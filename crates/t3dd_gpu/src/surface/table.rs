@@ -278,9 +278,9 @@ impl SurfaceTable {
         Ok(Self {
             records,
             free,
-            final_copy: AtomicU8::new(options.surface.final_copy as u8),
+            final_copy: AtomicU8::new(options.surface.final_copy.rank() as u8),
             history_images: AtomicU32::new(history.get()),
-            presented_times: AtomicU8::new(options.presented_times() as u8),
+            presented_times: AtomicU8::new(options.presented_times().rank() as u8),
             present_reserves: NonZeroU32::new(in_flight).unwrap_or(NonZeroU32::MIN),
         })
     }
@@ -297,9 +297,7 @@ impl SurfaceTable {
 
     /// The path `gpu.surface.final_copy` asks now.
     pub(crate) fn final_copy(&self) -> FinalCopyChoice {
-        FinalCopyChoice::ALL
-            .get(usize::from(self.final_copy.load(Ordering::Relaxed)))
-            .copied()
+        FinalCopyChoice::from_rank(usize::from(self.final_copy.load(Ordering::Relaxed)))
             .unwrap_or_default()
     }
 
@@ -310,15 +308,14 @@ impl SurfaceTable {
 
     /// What a realization under Metal keeps of the presented images.
     pub(crate) fn presented_times(&self) -> PresentedTimes {
-        PresentedTimes::ALL
-            .get(usize::from(self.presented_times.load(Ordering::Relaxed)))
-            .copied()
+        PresentedTimes::from_rank(usize::from(self.presented_times.load(Ordering::Relaxed)))
             .unwrap_or_default()
     }
 
     /// Carries `gpu.surface.final_copy`.
     pub(crate) fn set_final_copy(&self, choice: FinalCopyChoice) {
-        self.final_copy.store(choice as u8, Ordering::Relaxed);
+        self.final_copy
+            .store(choice.rank() as u8, Ordering::Relaxed);
     }
 
     /// Carries `gpu.timing.history_images`, a value the registry gave within its range.
@@ -328,7 +325,8 @@ impl SurfaceTable {
 
     /// Carries `gpu.metal.presented_times`.
     pub(crate) fn set_presented_times(&self, times: PresentedTimes) {
-        self.presented_times.store(times as u8, Ordering::Relaxed);
+        self.presented_times
+            .store(times.rank() as u8, Ordering::Relaxed);
     }
 
     /// Reserves a record for a surface about to be made: its rank, which `fill` takes, or
@@ -410,7 +408,7 @@ impl SurfaceTable {
     /// Writes the mode in service of the surface of `id`.
     pub(crate) fn write_mode(&self, id: RecordId, mode: PresentMode) {
         self.write(id.rank, |record| {
-            record.mode.store(mode as u8, Ordering::Relaxed);
+            record.mode.store(mode.rank() as u8, Ordering::Relaxed);
         });
     }
 
@@ -478,25 +476,35 @@ impl SurfaceTable {
 fn write_shape(record: &SurfaceRecord, shape: &RecordShape) {
     let desc = &shape.desc;
     record.name.store(desc.name.raw(), Ordering::Relaxed);
-    record.target.store(shape.target as u8, Ordering::Relaxed);
-    record.window.store(shape.window as u8, Ordering::Relaxed);
+    record
+        .target
+        .store(shape.target.rank() as u8, Ordering::Relaxed);
+    record
+        .window
+        .store(shape.window.rank() as u8, Ordering::Relaxed);
     record.width.store(shape.extent[0], Ordering::Relaxed);
     record.height.store(shape.extent[1], Ordering::Relaxed);
-    record.format.store(desc.format as u8, Ordering::Relaxed);
+    record
+        .format
+        .store(desc.format.rank() as u8, Ordering::Relaxed);
     record
         .color_space
-        .store(desc.color_space as u8, Ordering::Relaxed);
+        .store(desc.color_space.rank() as u8, Ordering::Relaxed);
     record
         .extended_range
         .store(u8::from(desc.extended_range), Ordering::Relaxed);
     record
         .opaque
         .store(u8::from(desc.opaque), Ordering::Relaxed);
-    record.path.store(shape.path as u8, Ordering::Relaxed);
+    record
+        .path
+        .store(shape.path.rank() as u8, Ordering::Relaxed);
     record.cases.store(shape.cases, Ordering::Relaxed);
     record.images.store(shape.images, Ordering::Relaxed);
     record.modes.store(shape.modes.bits(), Ordering::Relaxed);
-    record.mode.store(shape.mode as u8, Ordering::Relaxed);
+    record
+        .mode
+        .store(shape.mode.rank() as u8, Ordering::Relaxed);
 }
 
 /// Writes `bound` into `record`.
@@ -525,23 +533,21 @@ fn snapshot_of(rank: u32, record: &SurfaceRecord) -> Option<SurfaceSnapshot> {
         rank,
         generation: record.generation.load(Ordering::Relaxed),
         name: NameId::from_raw(record.name.load(Ordering::Relaxed)),
-        target: TargetSort::ALL.get(byte(&record.target)).copied()?,
-        window: WindowKind::ALL.get(byte(&record.window)).copied()?,
+        target: TargetSort::from_rank(byte(&record.target))?,
+        window: WindowKind::from_rank(byte(&record.window))?,
         extent: [
             record.width.load(Ordering::Relaxed),
             record.height.load(Ordering::Relaxed),
         ],
-        format: TextureFormat::ALL.get(byte(&record.format)).copied()?,
-        color_space: SurfaceColorSpace::ALL
-            .get(byte(&record.color_space))
-            .copied()?,
+        format: TextureFormat::from_rank(byte(&record.format))?,
+        color_space: SurfaceColorSpace::from_rank(byte(&record.color_space))?,
         extended_range: record.extended_range.load(Ordering::Relaxed) != 0,
         opaque: record.opaque.load(Ordering::Relaxed) != 0,
-        path: FinalPath::ALL.get(byte(&record.path)).copied()?,
+        path: FinalPath::from_rank(byte(&record.path))?,
         cases: record.cases.load(Ordering::Relaxed),
         images: record.images.load(Ordering::Relaxed),
         modes: PresentModes::of_bits(record.modes.load(Ordering::Relaxed)),
-        mode: PresentMode::ALL.get(byte(&record.mode)).copied()?,
+        mode: PresentMode::from_rank(byte(&record.mode))?,
         acquire_bound,
         // A generation is never zero: a word of zero, none yet.
         output: u32::try_from(output >> u32::BITS)

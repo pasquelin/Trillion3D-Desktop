@@ -44,7 +44,7 @@ impl GrantedScope {
     /// The class of effect of the scope, by its rank, [`Effect::ALL`] being the one list of the
     /// classes (checked at compile time below); `None` for `admin`.
     pub const fn effect(self) -> Option<Effect> {
-        Effect::of_rank(self as usize)
+        Effect::from_rank(self as usize)
     }
 }
 
@@ -70,7 +70,7 @@ impl ConfirmedClass {
     /// The class of effect: the class of its rank, [`Effect::ALL`] being the one list of the
     /// classes (checked at compile time below).
     pub const fn effect(self) -> Effect {
-        let Some(effect) = Effect::of_rank(self as usize) else {
+        let Some(effect) = Effect::from_rank(self as usize) else {
             panic!("each confirmed class is a class of effect, checked below")
         };
         effect

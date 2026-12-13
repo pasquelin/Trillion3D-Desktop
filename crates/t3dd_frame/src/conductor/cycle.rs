@@ -501,14 +501,16 @@ enum StageEnd {
     ConductorClosed,
 }
 
-impl StageEnd {
-    /// Fixed (format): the causes in the order of their words in the event: 0 `lease_dropped`,
-    /// 1 `conductor_closed`.
-    const ALL: [Self; 2] = [Self::LeaseDropped, Self::ConductorClosed];
+// The causes in the order of their words in the event: 0 `lease_dropped`, 1 `conductor_closed`.
+t3dd_base::define_choice_table!(StageEnd {
+    LeaseDropped,
+    ConductorClosed
+});
 
-    /// The word of the cause in the event: its rank in `ALL`.
-    fn word(self) -> u64 {
-        super::rank_in(&Self::ALL, self)
+impl StageEnd {
+    /// The word of the cause in the event: its rank.
+    const fn word(self) -> u64 {
+        self.rank() as u64
     }
 }
 
@@ -551,10 +553,14 @@ pub enum ViewRunState {
     Closed,
 }
 
-impl ViewRunState {
-    /// Fixed (structure): every state, in the order of their ranks.
-    pub const ALL: [Self; 4] = [Self::Open, Self::Owing, Self::Awaiting, Self::Closed];
+t3dd_base::define_choice_table!(ViewRunState {
+    Open,
+    Owing,
+    Awaiting,
+    Closed
+});
 
+impl ViewRunState {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {

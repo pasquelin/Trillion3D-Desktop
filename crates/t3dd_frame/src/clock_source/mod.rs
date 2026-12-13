@@ -63,6 +63,16 @@ pub enum ClockSourceKind {
     Audio,
 }
 
+// Every kind at its rank, the word the board of the state keeps it as.
+t3dd_base::define_choice_table!(ClockSourceKind {
+    Test,
+    Genlock,
+    Timecode,
+    Ptp,
+    XrRuntime,
+    Audio
+});
+
 /// A source of beats outside the engine, filled by a module. It runs on a peripheral thread
 /// of the scheduler (`DedicatedRole::Peripheral { clock: true }`), never on the conductor.
 pub trait ExternalClockSource: Send {

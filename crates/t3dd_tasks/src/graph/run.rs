@@ -159,10 +159,7 @@ const BAND_BITS: u64 = 0xFF;
 
 /// The band at place `at`.
 fn band_at(at: u8) -> Band {
-    Band::ALL
-        .get(usize::from(at))
-        .copied()
-        .unwrap_or(Band::Frame)
+    Band::from_rank(usize::from(at)).unwrap_or(Band::Frame)
 }
 
 /// What a run starts with.
@@ -240,7 +237,7 @@ pub(crate) fn start(
     run.steps.store(0, Ordering::Relaxed);
     run.version_base.store(base.0, Ordering::Relaxed);
     run.band
-        .store(u8::try_from(band.index()).unwrap_or(0), Ordering::Relaxed);
+        .store(u8::try_from(band.rank()).unwrap_or(0), Ordering::Relaxed);
     run.port.store(
         port.map_or(NO_PORT, |port| u32::from(port.0)),
         Ordering::Relaxed,
@@ -333,7 +330,7 @@ pub(crate) fn start_after(
     };
     // The base of the run armed: its slot's own, carried from its last run.
     let base = VersionBase(target.run.version_base.load(Ordering::Relaxed));
-    let mark = (u64::from(slot.index) + 1) << HALF_WORD | u64::try_from(band.index()).unwrap_or(0);
+    let mark = (u64::from(slot.index) + 1) << HALF_WORD | u64::try_from(band.rank()).unwrap_or(0);
     let armed = |poster| RunStart {
         slot,
         band,
@@ -755,7 +752,7 @@ impl<'a> Exec<'a> {
         match band {
             Band::Urgent => false,
             Band::Frame => {
-                !shared.band_masks[Band::Urgent.index()].is_empty(Ordering::Relaxed)
+                !shared.band_masks[Band::Urgent.rank()].is_empty(Ordering::Relaxed)
                     || !shared.globals.is_empty(Shelf::Band(Band::Urgent))
             }
             Band::Service | Band::Deferred => shared.frame_queued(),
@@ -1391,7 +1388,7 @@ impl<'a> Exec<'a> {
             && shared.tunables.service_helps.load(Ordering::Relaxed)
             && shared.family_size(Family::Frame) > 0
             && (shared.sleep.searching(Family::Frame) > 0
-                || !shared.sleep.sleepers[Family::Frame.index()].is_empty(Ordering::Relaxed))
+                || !shared.sleep.sleepers[Family::Frame.rank()].is_empty(Ordering::Relaxed))
     }
 
     /// Runs one batch of a parallel node, under the catch of a panic (§3.24), timed when the

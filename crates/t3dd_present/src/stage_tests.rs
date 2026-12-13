@@ -2168,10 +2168,10 @@ fn the_mode_follows_the_setting_and_is_said() {
     let mut listener = bench.listen(&["present.mode_changed"]);
     bench.change_setting(
         "present.mode",
-        SettingValue::Choice(crate::settings::ModeChoice::Fifo as u16),
+        t3dd_settings::SettingType::to_value(&crate::settings::ModeChoice::Fifo),
     );
     // Waited for by the event the test reads, said after the mode is set on the surface.
-    let fifo = u64::from(crate::settings::ModeChoice::Fifo as u8);
+    let fifo = crate::settings::ModeChoice::Fifo.rank() as u64;
     let mut heard = Vec::new();
     assert!(
         bench.until(|bench| {
@@ -2229,7 +2229,7 @@ fn the_images_in_flight_are_said_and_held_under_the_device() {
         );
         bench.change_setting(
             "present.images_in_flight",
-            SettingValue::Choice(crate::settings::InFlightChoice::Two as u16),
+            t3dd_settings::SettingType::to_value(&crate::settings::InFlightChoice::Two),
         );
         // Kept once the surface is made again with the images of the layer the setting asks:
         // its thread makes it at a turn without an image waiting.

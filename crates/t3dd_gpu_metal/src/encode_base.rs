@@ -611,7 +611,7 @@ impl MetalDevice {
             ReadKind::Texture => {
                 let (texture, place) = words.region().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let extent = [words.word(), words.word()];
-                let declared = TextureFormat::ALL.get(widen(words.word())).copied();
+                let declared = TextureFormat::from_rank(widen(words.word()));
                 let row_bytes = words.wide();
                 let named = self.texture(handles, texture)?;
                 // Every fault before a path blocked, in the order of the reference: the region

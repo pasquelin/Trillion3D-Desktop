@@ -43,25 +43,24 @@ pub enum Counter {
     ProbesRun,
 }
 
-impl Counter {
-    /// Fixed (structure): every counter, in the order of their places.
-    pub const ALL: [Counter; 14] = [
-        Self::TasksUrgent,
-        Self::TasksFrame,
-        Self::TasksService,
-        Self::TasksDeferred,
-        Self::StealsTaken,
-        Self::StealsMissed,
-        Self::EmptySearches,
-        Self::Sleeps,
-        Self::WakesReceived,
-        Self::SpinNanos,
-        Self::OverflowInline,
-        Self::QueueFullRefused,
-        Self::BlockingWaits,
-        Self::ProbesRun,
-    ];
+t3dd_base::define_choice_table!(Counter {
+    TasksUrgent,
+    TasksFrame,
+    TasksService,
+    TasksDeferred,
+    StealsTaken,
+    StealsMissed,
+    EmptySearches,
+    Sleeps,
+    WakesReceived,
+    SpinNanos,
+    OverflowInline,
+    QueueFullRefused,
+    BlockingWaits,
+    ProbesRun
+});
 
+impl Counter {
     /// The counter of the tasks run in `band`.
     #[inline]
     pub const fn tasks_of(band: Band) -> Self {
@@ -71,12 +70,6 @@ impl Counter {
             Band::Service => Self::TasksService,
             Band::Deferred => Self::TasksDeferred,
         }
-    }
-
-    /// Its place in the table.
-    #[inline]
-    pub(crate) const fn index(self) -> usize {
-        self as usize
     }
 
     /// Its name, as `task.worker.list` gives it.
@@ -123,7 +116,7 @@ impl Counters {
     /// Adds `amount` to `counter`: by its participant only, a load then a store.
     #[inline]
     pub(crate) fn add(&self, counter: Counter, amount: u64) {
-        let word = &self.values[counter.index()];
+        let word = &self.values[counter.rank()];
         word.store(
             word.load(Ordering::Relaxed).wrapping_add(amount),
             Ordering::Relaxed,
@@ -133,7 +126,7 @@ impl Counters {
     /// The value of `counter` since the last clear: the baseline read first, then the value,
     /// which never reads under it; never a wrap if it did.
     pub(crate) fn get(&self, counter: Counter) -> u64 {
-        let at = counter.index();
+        let at = counter.rank();
         let baseline = self.baseline[at].load(Ordering::Acquire);
         self.values[at]
             .load(Ordering::Relaxed)
@@ -176,7 +169,7 @@ mod tests {
         counters.add(Counter::TasksService, 1);
         assert_eq!(counters.get(Counter::TasksService), 1);
         for (at, counter) in Counter::ALL.iter().enumerate() {
-            assert_eq!(counter.index(), at);
+            assert_eq!(counter.rank(), at);
             assert!(!counter.name().is_empty());
         }
     }

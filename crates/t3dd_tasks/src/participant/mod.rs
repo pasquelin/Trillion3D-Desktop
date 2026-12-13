@@ -94,21 +94,11 @@ pub enum Family {
     Service,
 }
 
-impl Family {
-    /// Fixed (structure): both families, in the order of their places.
-    pub const ALL: [Family; 2] = [Self::Frame, Self::Service];
+t3dd_base::define_choice_table!(Family { Frame, Service });
 
+impl Family {
     /// The families: the length of every table kept per family.
     pub const COUNT: usize = Self::ALL.len();
-
-    /// Its place.
-    #[inline]
-    pub(crate) const fn index(self) -> usize {
-        match self {
-            Self::Frame => 0,
-            Self::Service => 1,
-        }
-    }
 
     /// Its name.
     pub const fn name(self) -> &'static str {
@@ -208,24 +198,20 @@ pub(crate) enum WaitedAbsence {
     WaitingForAHigherCreator,
 }
 
-impl WaitedAbsence {
-    /// Fixed (structure): every reason, by its stored value.
-    const ALL: [Self; 7] = [
-        Self::None,
-        Self::NoServiceWorker,
-        Self::NoneAsked,
-        Self::ServiceNotBelow,
-        Self::NoThread,
-        Self::ClassRefused,
-        Self::WaitingForAHigherCreator,
-    ];
+t3dd_base::define_choice_table!(WaitedAbsence {
+    None,
+    NoServiceWorker,
+    NoneAsked,
+    ServiceNotBelow,
+    NoThread,
+    ClassRefused,
+    WaitingForAHigherCreator
+});
 
+impl WaitedAbsence {
     /// The reason of a stored value.
     pub(crate) fn of(code: u8) -> Self {
-        Self::ALL
-            .get(usize::from(code))
-            .copied()
-            .unwrap_or(Self::None)
+        Self::from_rank(usize::from(code)).unwrap_or(Self::None)
     }
 
     /// Its name, as `task.worker.list` writes it; empty while a waited worker runs.
@@ -458,7 +444,7 @@ impl SlotState {
     pub(crate) fn running_band(&self, order: Ordering) -> Option<Band> {
         usize::from(self.running.load(order))
             .checked_sub(1)
-            .and_then(|band| Band::ALL.get(band).copied())
+            .and_then(Band::from_rank)
     }
 }
 
@@ -686,7 +672,7 @@ impl Tunables {
 
     /// The class of `family`.
     pub(crate) fn class_of(&self, family: Family) -> ThreadClass {
-        class_at(self.class[family.index()].load(Ordering::Relaxed))
+        class_at(self.class[family.rank()].load(Ordering::Relaxed))
     }
 
     /// The class of the conductor and of the attached threads that participate.
@@ -1109,10 +1095,10 @@ impl Shared {
     /// 19).
     #[inline]
     pub(crate) fn frame_queued(&self) -> bool {
-        let urgent = !self.band_masks[Band::Urgent.index()].is_empty(Ordering::Acquire);
+        let urgent = !self.band_masks[Band::Urgent.rank()].is_empty(Ordering::Acquire);
         // The mask of `Frame` is read only when that of `Urgent` is empty; unread, it counts
         // as marked, and is walked between runs.
-        let marked = urgent || !self.band_masks[Band::Frame.index()].is_empty(Ordering::Acquire);
+        let marked = urgent || !self.band_masks[Band::Frame.rank()].is_empty(Ordering::Acquire);
         if marked && self.runs_open.load(Ordering::Acquire) > 0 {
             return true;
         }
@@ -1143,8 +1129,8 @@ impl Shared {
         };
         let mut left = false;
         for band in [Band::Urgent, Band::Frame] {
-            if slot.queues[band.index()].len() == 0 {
-                self.band_masks[band.index()].remove_owned(place);
+            if slot.queues[band.rank()].len() == 0 {
+                self.band_masks[band.rank()].remove_owned(place);
             } else {
                 left = true;
             }
@@ -1155,7 +1141,7 @@ impl Shared {
     /// The workers wanted in `family`: one relaxed read.
     #[inline]
     pub(crate) fn family_size(&self, family: Family) -> u32 {
-        self.tunables.wanted[family.index()].load(Ordering::Relaxed)
+        self.tunables.wanted[family.rank()].load(Ordering::Relaxed)
     }
 
     /// The workers of `family` started now, as the rule of the numbers counts them: never a
@@ -1180,7 +1166,8 @@ impl Shared {
 
     /// Writes why no waited worker runs.
     pub(crate) fn set_waited_absence(&self, absence: WaitedAbsence) {
-        self.waited_absence.store(absence as u8, Ordering::Release);
+        self.waited_absence
+            .store(absence.rank() as u8, Ordering::Release);
     }
 
     /// Begins an application of the settings, before it changes any class: its number, the
@@ -1516,7 +1503,7 @@ mod class_tests {
     #[test]
     fn every_waited_absence_comes_back_from_its_value() {
         for absence in WaitedAbsence::ALL {
-            assert_eq!(WaitedAbsence::of(absence as u8), absence);
+            assert_eq!(WaitedAbsence::of(absence.rank() as u8), absence);
             assert_eq!(absence.name().is_empty(), absence == WaitedAbsence::None);
         }
     }

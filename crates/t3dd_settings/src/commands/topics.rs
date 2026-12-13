@@ -112,18 +112,22 @@ enum TargetKind {
     User = 3,
 }
 
-impl TargetKind {
-    /// Every kind, by its rank.
-    const ALL: &[Self] = &[Self::Common, Self::Track, Self::Output, Self::User];
+t3dd_base::define_choice_table!(TargetKind {
+    Common,
+    Track,
+    Output,
+    User
+});
 
+impl TargetKind {
     /// The kind whose rank is `rank`, if any.
     fn of(rank: u64) -> Option<Self> {
-        Self::ALL.get(usize::try_from(rank).ok()?).copied()
+        Self::from_rank(usize::try_from(rank).ok()?)
     }
 
     /// The kind, above the bits of the target.
     const fn word(self) -> u64 {
-        (self as u64) << TARGET_SHIFT
+        (self.rank() as u64) << TARGET_SHIFT
     }
 }
 
@@ -247,8 +251,8 @@ pub(crate) fn setting_changed_words(event: &SettingChanged, target: u64) -> Word
     let head = u64::from(event.key.0)
         | (u64::try_from(cause).unwrap_or_default() << CAUSE_SHIFT)
         | (u64::try_from(source).unwrap_or_default() << SOURCE_SHIFT)
-        | ((old_tag as u64) << OLD_SHIFT)
-        | ((new_tag as u64) << NEW_SHIFT);
+        | ((old_tag.rank() as u64) << OLD_SHIFT)
+        | ((new_tag.rank() as u64) << NEW_SHIFT);
     [head, event.version, event.invocation, old, new, target]
 }
 
@@ -272,21 +276,20 @@ enum ScalarTag {
     Name = 6,
 }
 
-impl ScalarTag {
-    /// Every tag, by its rank.
-    const ALL: &[Self] = &[
-        Self::None,
-        Self::Bool,
-        Self::Signed,
-        Self::Unsigned,
-        Self::Float,
-        Self::Choice,
-        Self::Name,
-    ];
+t3dd_base::define_choice_table!(ScalarTag {
+    None,
+    Bool,
+    Signed,
+    Unsigned,
+    Float,
+    Choice,
+    Name
+});
 
+impl ScalarTag {
     /// The tag whose rank is `byte`, if any.
     fn of(byte: u8) -> Option<Self> {
-        Self::ALL.get(usize::from(byte)).copied()
+        Self::from_rank(usize::from(byte))
     }
 }
 
@@ -341,7 +344,7 @@ pub(crate) fn pending_words(
     [
         u64::from(key.0),
         state as u64,
-        WaitMoment::of(target) as u64,
+        WaitMoment::of(target).rank() as u64,
         0,
         place,
         0,
@@ -362,10 +365,14 @@ pub enum WaitMoment {
     Program = 3,
 }
 
-impl WaitMoment {
-    /// Every moment, by the rank its word carries.
-    pub const ALL: &[Self] = &[Self::Resource, Self::Scene, Self::Module, Self::Program];
+t3dd_base::define_choice_table!(WaitMoment {
+    Resource,
+    Scene,
+    Module,
+    Program
+});
 
+impl WaitMoment {
     /// The moment of `target`.
     fn of(target: ReloadTarget) -> Self {
         match target {
@@ -449,7 +456,7 @@ mod tests {
             TargetKind::Output,
             TargetKind::User,
         ];
-        assert_eq!(targets.map(|kind| kind as u8), [0, 1, 2, 3]);
+        assert_eq!(targets.map(TargetKind::rank), [0, 1, 2, 3]);
         let tags = [
             ScalarTag::None,
             ScalarTag::Bool,
@@ -485,7 +492,7 @@ mod tests {
     #[test]
     fn events_carry_each_of_the_seven_sources() {
         assert_eq!(Source::ALL.len(), 7);
-        for &source in Source::ALL {
+        for source in Source::ALL {
             let position = match source {
                 Source::Declared => crate::registry::types::Position::Default { derived: false },
                 other => crate::registry::types::Position::direct(other, false),

@@ -38,23 +38,19 @@ pub enum LoanState {
     Orphan,
 }
 
-impl LoanState {
-    /// Fixed (format): every state, in the order of its number.
-    const ALL: [Self; 6] = [
-        Self::None,
-        Self::Home,
-        Self::Lent,
-        Self::Returned,
-        Self::ToDestroy,
-        Self::Orphan,
-    ];
+t3dd_base::define_choice_table!(LoanState {
+    None,
+    Home,
+    Lent,
+    Returned,
+    ToDestroy,
+    Orphan
+});
 
+impl LoanState {
     /// The state of number `number`.
     fn of(number: u8) -> Self {
-        Self::ALL
-            .get(usize::from(number))
-            .copied()
-            .unwrap_or(Self::None)
+        Self::from_rank(usize::from(number)).unwrap_or(Self::None)
     }
 }
 
@@ -115,7 +111,7 @@ impl SurfaceLoan {
     pub fn new(window: WindowId) -> Self {
         Self {
             window,
-            state: AtomicU8::new(LoanState::None as u8),
+            state: AtomicU8::new(LoanState::None.rank() as u8),
             ask: AtomicU8::new(LoanAsk::Create as u8),
             extent: AtomicU64::new(0),
             surface: BoundedQueue::new(ONE),
@@ -140,14 +136,19 @@ impl SurfaceLoan {
     /// Changes the state from `from` to `to`: whether it held `from`.
     fn exchange(&self, from: LoanState, to: LoanState) -> Result<(), LoanState> {
         self.state
-            .compare_exchange(from as u8, to as u8, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(
+                from.rank() as u8,
+                to.rank() as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
             .map(drop)
             .map_err(LoanState::of)
     }
 
     /// Writes `to`, the state `none` waking the thread that waits on the case.
     fn set(&self, to: LoanState) {
-        self.state.store(to as u8, Ordering::SeqCst);
+        self.state.store(to.rank() as u8, Ordering::SeqCst);
         if to == LoanState::None {
             self.wake_waiters();
         }
@@ -277,7 +278,7 @@ impl SurfaceLoan {
         let place = &self.waiters[side as usize];
         let _ = place.pop();
         let _ = place.push(thread);
-        if self.state.load(Ordering::SeqCst) == LoanState::None as u8 {
+        if self.state.load(Ordering::SeqCst) == LoanState::None.rank() as u8 {
             let _ = place.pop();
             return true;
         }

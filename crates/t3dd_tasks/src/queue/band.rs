@@ -16,20 +16,17 @@ pub enum Band {
     Deferred = 3,
 }
 
-impl Band {
-    /// Fixed (structure): the bands, from the highest to the lowest: the order a participant
-    /// takes them in.
-    pub const ALL: [Band; 4] = [Self::Urgent, Self::Frame, Self::Service, Self::Deferred];
+t3dd_base::define_choice_table!(Band {
+    Urgent,
+    Frame,
+    Service,
+    Deferred
+});
 
+impl Band {
     /// The number of bands: an invariant of the structure of the masks and of the order of
     /// taking (§9, constants).
     pub const COUNT: usize = Self::ALL.len();
-
-    /// The place of the band in `ALL`: its number.
-    #[inline]
-    pub const fn index(self) -> usize {
-        self as usize
-    }
 
     /// Whether the band holds the work of a frame (`Urgent` or `Frame`).
     #[inline]
@@ -54,16 +51,6 @@ mod tests {
 
     #[test]
     fn bands_are_ordered_by_priority() {
-        t3dd_base::test_support::lists_every_variant(Band::Urgent, &Band::ALL, |band| match band {
-            Band::Urgent => Some(Band::Frame),
-            Band::Frame => Some(Band::Service),
-            Band::Service => Some(Band::Deferred),
-            Band::Deferred => None,
-        });
-        // The chain says the list is whole; its place is the number `index` reads.
-        for (at, band) in Band::ALL.iter().enumerate() {
-            assert_eq!(band.index(), at);
-        }
         assert!(Band::Urgent.is_frame() && Band::Frame.is_frame());
         assert!(!Band::Service.is_frame() && !Band::Deferred.is_frame());
         assert_eq!(Band::Deferred.name(), "deferred");

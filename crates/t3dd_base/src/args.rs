@@ -112,26 +112,25 @@ const _: () = {
     }
 };
 
-impl ArgKind {
-    /// Fixed (structure): every kind, by its number.
-    const ALL: [ArgKind; 15] = [
-        Self::Empty,
-        Self::Unsigned,
-        Self::Signed,
-        Self::Float,
-        Self::Bool,
-        Self::Handle,
-        Self::Name,
-        Self::Wide,
-        Self::Duration,
-        Self::Instant,
-        Self::Tick,
-        Self::Text,
-        Self::Continuation,
-        Self::StableId,
-        Self::Float32,
-    ];
+crate::define_choice_table!(ArgKind {
+    Empty,
+    Unsigned,
+    Signed,
+    Float,
+    Bool,
+    Handle,
+    Name,
+    Wide,
+    Duration,
+    Instant,
+    Tick,
+    Text,
+    Continuation,
+    StableId,
+    Float32
+});
 
+impl ArgKind {
     /// The kind of a 4-bit number, read at its rank in `ALL`; `None` for an unused number.
     fn from_nibble(nibble: u64) -> Option<Self> {
         usize::try_from(nibble)
@@ -218,7 +217,7 @@ impl EncodedArgs {
     /// dropped stays. Used to read a record of the journal without its subject.
     pub fn without_leading(&self, count: usize) -> Self {
         let kind_of = |slot: usize| (self.kinds >> (KIND_BITS * slot)) & KIND_MASK;
-        let continuation = ArgKind::Continuation as u64;
+        let continuation = ArgKind::Continuation.rank() as u64;
         // The slots the first `count` values take: one each, and the continuations after
         // them.
         let mut skip = 0;

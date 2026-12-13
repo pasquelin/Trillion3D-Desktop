@@ -29,11 +29,6 @@ pub enum FinalCopyChoice {
     Direct,
 }
 
-impl FinalCopyChoice {
-    /// Fixed (structure): every choice, in the order of the variants.
-    pub(crate) const ALL: [Self; 4] = [Self::Auto, Self::Compose, Self::Copy, Self::Direct];
-}
-
 /// Setting default (gpu.surface.max): the windows the rule counts while no set declares
 /// `window.max`, a commented copy of the default `presentation.md` gives that setting; read by
 /// the rule alone.

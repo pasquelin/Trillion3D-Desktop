@@ -96,24 +96,16 @@ pub(crate) enum Signal {
     WorkerPanicked,
 }
 
-impl Signal {
-    /// Fixed (structure): every signal, in the order of their places.
-    pub(crate) const ALL: [Signal; 8] = [
-        Self::SystemSuspended,
-        Self::ClassRefused,
-        Self::TopologyChanged,
-        Self::WorkersChanged,
-        Self::BatchOverran,
-        Self::RunFailed,
-        Self::GraphInstalled,
-        Self::WorkerPanicked,
-    ];
-
-    /// Its place.
-    pub(crate) const fn index(self) -> usize {
-        self as usize
-    }
-}
+t3dd_base::define_choice_table!(Signal {
+    SystemSuspended,
+    ClassRefused,
+    TopologyChanged,
+    WorkersChanged,
+    BatchOverran,
+    RunFailed,
+    GraphInstalled,
+    WorkerPanicked
+});
 
 /// The generation of a signal and the word of its last change, on a line of their own: the
 /// writer touches one line, never the line of another signal.
@@ -315,12 +307,12 @@ impl TaskSignals {
     /// `signal` happened, with `word`: the word first, then the generation, which publishes
     /// it.
     pub(crate) fn raise(&self, signal: Signal, word: u64) {
-        self.entries[signal.index()].raise(word);
+        self.entries[signal.rank()].raise(word);
     }
 
     /// The generation of `signal`, and the word of its last change.
     pub(crate) fn read(&self, signal: Signal) -> (u64, u64) {
-        self.entries[signal.index()].read()
+        self.entries[signal.rank()].read()
     }
 
     /// The panics of the workers that stop the engine so far, and the word of
@@ -401,7 +393,7 @@ impl TaskSignals {
         stops: bool,
     ) {
         if let Some(counts) = self.worker_panics.get(place) {
-            counts[source.index()].fetch_add(1, Ordering::Relaxed);
+            counts[source.rank()].fetch_add(1, Ordering::Relaxed);
         }
         let head = name_head(message);
         let word = pair_word(
@@ -410,7 +402,7 @@ impl TaskSignals {
         );
         // Kept before the raise, which publishes it with the word.
         keep_at(&self.worker_panic_kept, place, word, head);
-        self.entries[Signal::WorkerPanicked.index()].raise_released(word);
+        self.entries[Signal::WorkerPanicked.rank()].raise_released(word);
         // After the raises: the host woken reads the panic they publish.
         if stops {
             self.keep_stopping_panic(place, word, head);
@@ -495,8 +487,8 @@ pub(crate) fn panic_values(counts: [u64; PanicSource::ALL.len()]) -> Vec<Counter
 /// The kind of a panic a frontier caught, in the word of `task.worker_panicked`: the family of
 /// the worker above the origin of the panic, each in its half.
 fn panic_kind(family: Family, source: PanicSource) -> u32 {
-    let family = t3dd_base::noise::saturated_u32(family.index());
-    let origin = t3dd_base::noise::saturated_u32(source.index());
+    let family = t3dd_base::noise::saturated_u32(family.rank());
+    let origin = t3dd_base::noise::saturated_u32(source.rank());
     (family << u16::BITS) | origin
 }
 
@@ -736,15 +728,12 @@ pub(crate) enum PanicSource {
     Engine,
 }
 
+t3dd_base::define_choice_table!(PanicSource {
+    Application,
+    Engine
+});
+
 impl PanicSource {
-    /// Fixed (structure): every source, in the order of their places.
-    pub(crate) const ALL: [PanicSource; 2] = [Self::Application, Self::Engine];
-
-    /// Its place.
-    pub(crate) const fn index(self) -> usize {
-        self as usize
-    }
-
     /// Its name, as `worker_panics` gives it.
     pub(crate) const fn name(self) -> &'static str {
         match self {

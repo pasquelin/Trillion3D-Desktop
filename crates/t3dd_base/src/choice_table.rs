@@ -2,10 +2,12 @@
 //! variants listed once, and the rank of each, checked against the enumeration by the compiler.
 
 /// Declares the table of a closed choice, an enumeration of variants without fields: `ALL`,
-/// every variant in the order it is written, and `rank`, the place of a variant in `ALL`, by
-/// an exhaustive `match`. What a setting, a reflected value or a byte holds a choice as is its
-/// rank, written by `rank` and read back from `ALL`: one numbering, never the number of a
-/// variant on one side and its place in a table on the other.
+/// every variant in the order it is written, `rank`, the place of a variant in `ALL`, by an
+/// exhaustive `match`, and `from_rank`, the variant of a rank. What a setting, a reflected value,
+/// a byte or a word holds a choice as is its rank, written by `rank` and read back by
+/// `from_rank`: one numbering, never the number of a variant on one side and its place in a
+/// table on the other. `#[derive(SettingChoice)]` gives a choice of a crate that sees the
+/// settings the same three, from its variants themselves.
 ///
 /// The compiler checks the list: a variant left out of it stops the compilation (`rank`
 /// matches every variant, without a wildcard), and so do a variant listed twice and a list
@@ -23,7 +25,8 @@
 /// t3dd_base::define_choice_table!(Side { Left, Right });
 /// assert_eq!(Side::ALL, [Side::Left, Side::Right]);
 /// assert_eq!(Side::Right.rank(), 1);
-/// assert_eq!(Side::ALL[Side::Left.rank()], Side::Left);
+/// assert_eq!(Side::from_rank(Side::Left.rank()), Some(Side::Left));
+/// assert_eq!(Side::from_rank(2), None);
 /// ```
 ///
 /// A variant left out stops the compilation:
@@ -52,7 +55,7 @@
 /// t3dd_base::define_choice_table!(Side { Right, Left });
 /// ```
 ///
-/// Meant for public types: `ALL` and `rank` are public.
+/// The type is `Copy`. Meant for public types: `ALL`, `rank` and `from_rank` are public.
 #[macro_export]
 macro_rules! define_choice_table {
     ($ty:ident { $($variant:ident),+ $(,)? }) => {
@@ -65,6 +68,15 @@ macro_rules! define_choice_table {
             /// reflected value or a byte holds it as.
             pub const fn rank(self) -> usize {
                 $crate::define_choice_table!(@rank self, [] [$($variant)+] [])
+            }
+
+            /// The choice of rank `rank` in `ALL`, as `rank` gives it; `None` past the last.
+            pub const fn from_rank(rank: usize) -> ::core::option::Option<Self> {
+                if rank < Self::ALL.len() {
+                    ::core::option::Option::Some(Self::ALL[rank])
+                } else {
+                    ::core::option::Option::None
+                }
             }
         }
 

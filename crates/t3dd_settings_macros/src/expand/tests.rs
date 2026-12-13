@@ -1341,6 +1341,9 @@ fn choice_values_are_ranks_of_variants() -> Result<(), String> {
         "0 => :: core :: option :: Option :: Some (Self :: Clamp) , 1 => :: core :: option :: \
          Option :: Some (Self :: Refuse) , 2 => :: core :: option :: Option :: Some (Self :: \
          HdrPq) , _ => :: core :: option :: Option :: None",
+        "pub const ALL : [Self ; 3] = [Self :: Clamp , Self :: Refuse , Self :: HdrPq] ;",
+        "pub const fn rank (self) -> usize { match self { Self :: Clamp => 0 , Self :: Refuse => \
+         1 , Self :: HdrPq => 2 , } }",
         "Self :: from_rank (usize :: from (* rank)) . ok_or (:: t3dd_settings :: KindMismatch)",
         "_ => :: core :: result :: Result :: Err (:: t3dd_settings :: KindMismatch)",
     ] {

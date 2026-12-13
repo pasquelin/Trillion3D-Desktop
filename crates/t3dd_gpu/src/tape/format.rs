@@ -200,16 +200,13 @@ pub enum HandleKind {
     Upload,
 }
 
-impl HandleKind {
-    /// Fixed (format): every kind, in the order of its value.
-    const ALL: [HandleKind; 5] = [
-        Self::Buffer,
-        Self::Texture,
-        Self::Pipeline,
-        Self::Accel,
-        Self::Upload,
-    ];
-}
+t3dd_base::define_choice_table!(HandleKind {
+    Buffer,
+    Texture,
+    Pipeline,
+    Accel,
+    Upload
+});
 
 /// A handle as a tape holds it: its kind, its index and its generation, in two words.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -245,7 +242,7 @@ impl HandleWord {
     /// The two words.
     pub(crate) const fn words(self) -> [u32; PAIR] {
         [
-            (self.kind as u32) << KIND_SHIFT | (self.index & INDEX_MASK),
+            (self.kind.rank() as u32) << KIND_SHIFT | (self.index & INDEX_MASK),
             self.generation,
         ]
     }
@@ -253,9 +250,7 @@ impl HandleWord {
     /// The handle the two words `first` and `second` hold; `None` for a kind the format does
     /// not have.
     pub(crate) fn read(first: u32, second: u32) -> Option<Self> {
-        let kind = HandleKind::ALL
-            .get(usize::try_from(first >> KIND_SHIFT).ok()?)
-            .copied()?;
+        let kind = HandleKind::from_rank(usize::try_from(first >> KIND_SHIFT).ok()?)?;
         Some(Self {
             kind,
             index: first & INDEX_MASK,
@@ -485,10 +480,11 @@ enum LoadKind {
     DontCare,
 }
 
-impl LoadKind {
-    /// Fixed (format): every kind, in the order of its value.
-    const ALL: [LoadKind; 3] = [Self::Load, Self::Clear, Self::DontCare];
-}
+t3dd_base::define_choice_table!(LoadKind {
+    Load,
+    Clear,
+    DontCare
+});
 
 /// What a render pass does with an attachment at its end.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -593,7 +589,8 @@ const fn load_kind(load: LoadAction) -> u32 {
         LoadAction::Load => LoadKind::Load,
         LoadAction::Clear(_) => LoadKind::Clear,
         LoadAction::DontCare => LoadKind::DontCare,
-    }) as u32
+    })
+    .rank() as u32
 }
 
 /// The kinds of a store action, as their word says them.
@@ -789,7 +786,7 @@ impl<'w> CommandWords<'w> {
         let region = self.region();
         let kind = usize::try_from(self.word())
             .ok()
-            .and_then(|kind| LoadKind::ALL.get(kind).copied());
+            .and_then(LoadKind::from_rank);
         let colour: [f32; CHANNELS] = core::array::from_fn(|_| f32::from_bits(self.word()));
         let load = match kind? {
             LoadKind::Load => LoadAction::Load,

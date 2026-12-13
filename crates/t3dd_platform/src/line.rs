@@ -121,16 +121,15 @@ pub enum SurfaceState {
     Revoked,
 }
 
-impl SurfaceState {
-    /// Fixed (format): every state, in the order of its number on the board.
-    pub const ALL: [Self; 5] = [
-        Self::None,
-        Self::Creating,
-        Self::Presenting,
-        Self::Releasing,
-        Self::Revoked,
-    ];
+t3dd_base::define_choice_table!(SurfaceState {
+    None,
+    Creating,
+    Presenting,
+    Releasing,
+    Revoked
+});
 
+impl SurfaceState {
     /// Its name, as the commands say it.
     pub const fn name(self) -> &'static str {
         match self {
@@ -140,19 +139,6 @@ impl SurfaceState {
             Self::Releasing => "releasing",
             Self::Revoked => "revoked",
         }
-    }
-
-    /// Its number on the board.
-    pub(crate) const fn number(self) -> u8 {
-        self as u8
-    }
-
-    /// The state of number `number`; `None` for an unknown one.
-    pub(crate) fn of(number: u8) -> Self {
-        Self::ALL
-            .get(usize::from(number))
-            .copied()
-            .unwrap_or_default()
     }
 }
 

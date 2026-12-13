@@ -18,11 +18,6 @@ pub enum PresentedTimes {
     Estimate,
 }
 
-impl PresentedTimes {
-    /// Fixed (structure): every choice, in the order of the variants.
-    pub(crate) const ALL: [Self; 2] = [Self::Keep, Self::Estimate];
-}
-
 /// The setting `gpu.metal.presented_times`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
 #[reflect(name = "gpu.metal_times_settings", version = 1, default)]

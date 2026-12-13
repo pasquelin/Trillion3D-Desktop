@@ -10,8 +10,8 @@ use crate::client::WindowMode;
 use crate::display::DisplayKey;
 
 /// How a window takes the screen, without the display it names: the mode a new window takes
-/// (`window.initial_mode`), and the mode of a window on the board, kept as its rank (`rank`),
-/// read back from `ALL`.
+/// (`window.initial_mode`), and the mode of a window on the board, kept as its rank (`rank`,
+/// written by `SettingChoice`), read back by `from_rank`.
 #[derive(
     Clone,
     Copy,
@@ -34,12 +34,6 @@ pub enum WindowModeKind {
     /// cadence.
     Exclusive,
 }
-
-t3dd_base::define_choice_table!(WindowModeKind {
-    Windowed,
-    Borderless,
-    Exclusive
-});
 
 impl WindowModeKind {
     /// The kind of `mode`.

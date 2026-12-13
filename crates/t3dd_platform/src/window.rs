@@ -80,8 +80,13 @@ pub(crate) mod flag {
 /// Fixed (math): the generation a slot starts at, and the one after the last.
 const FIRST_GENERATION: NonZeroU32 = NonZeroU32::MIN;
 
-// The rank of every mode fits the byte of a slot.
-const _: () = assert!(WindowModeKind::ALL.len() <= u8::MAX as usize);
+// The rank of every mode, cursor, icon and state of the surface fits its byte in a slot.
+const _: () = assert!(
+    WindowModeKind::ALL.len() <= u8::MAX as usize
+        && CursorMode::ALL.len() <= u8::MAX as usize
+        && CursorIcon::ALL.len() <= u8::MAX as usize
+        && SurfaceState::ALL.len() <= u8::MAX as usize
+);
 
 /// One slot of the board.
 struct BoardSlot {
@@ -374,12 +379,12 @@ impl WindowBoard {
             Ordering::Relaxed,
         );
         cell.cursor
-            .store(described.cursor.number(), Ordering::Relaxed);
+            .store(described.cursor.rank() as u8, Ordering::Relaxed);
         cell.cursor_icon
-            .store(described.cursor_icon.number(), Ordering::Relaxed);
+            .store(described.cursor_icon.rank() as u8, Ordering::Relaxed);
         cell.holders.store(described.holders, Ordering::Relaxed);
         cell.surface
-            .store(described.surface.number(), Ordering::Relaxed);
+            .store(described.surface.rank() as u8, Ordering::Relaxed);
         cell.seq
             .store(seq.wrapping_add(1).wrapping_add(1), Ordering::Release);
     }
@@ -510,18 +515,16 @@ impl WindowBoard {
             minimized: flags & flag::MINIMIZED != 0,
             maximized: flags & flag::MAXIMIZED != 0,
             visible: flags & flag::VISIBLE != 0,
-            cursor: CursorMode::of_number(raw.cursor),
-            cursor_icon: CursorIcon::of_number(raw.cursor_icon),
+            cursor: CursorMode::from_rank(usize::from(raw.cursor)).unwrap_or_default(),
+            cursor_icon: CursorIcon::from_rank(usize::from(raw.cursor_icon)).unwrap_or_default(),
             on_display,
             ime: flags & flag::IME != 0,
-            mode: WindowModeKind::ALL
-                .get(usize::from(raw.mode))
-                .copied()
+            mode: WindowModeKind::from_rank(usize::from(raw.mode))
                 .unwrap_or_default()
                 .on(display),
             decorations: flags & flag::DECORATED != 0,
             holders: raw.holders,
-            surface: SurfaceState::of(raw.surface),
+            surface: SurfaceState::from_rank(usize::from(raw.surface)).unwrap_or_default(),
         })
     }
 

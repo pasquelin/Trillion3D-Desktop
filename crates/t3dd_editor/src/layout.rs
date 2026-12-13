@@ -106,29 +106,29 @@ impl Layout {
 
     /// The window `panel` shows in, if it is detached.
     pub(crate) fn window(&self, panel: PanelId) -> Option<Rect> {
-        self.windows[panel.index()]
+        self.windows[panel.rank()]
     }
 
     /// Detaches `panel` into a window at `frame`, or moves the window it shows in; its icon
     /// stays on its rail, where it comes back.
     pub(crate) fn detach(&mut self, panel: PanelId, frame: Rect) {
-        self.windows[panel.index()] = Some(frame);
-        self.railed[panel.index()] = true;
+        self.windows[panel.rank()] = Some(frame);
+        self.railed[panel.rank()] = true;
     }
 
     /// Puts `panel` back in its zone: its window closes.
     pub(crate) fn attach(&mut self, panel: PanelId) {
-        self.windows[panel.index()] = None;
+        self.windows[panel.rank()] = None;
     }
 
     /// The zone of `panel`.
     pub(crate) fn zone(&self, panel: PanelId) -> PanelZone {
-        self.zones[panel.index()]
+        self.zones[panel.rank()]
     }
 
     /// Whether the icon of `panel` is on its rail.
     pub(crate) fn railed(&self, panel: PanelId) -> bool {
-        self.railed[panel.index()]
+        self.railed[panel.rank()]
     }
 
     /// The panels whose icons stand in `zone` on its rail, in their order, but `left_out`.
@@ -170,15 +170,15 @@ impl Layout {
         let at = at.or(after_last).unwrap_or(others);
         self.order.copy_within(at..others, at + 1);
         self.order[at] = panel;
-        self.zones[panel.index()] = zone;
-        self.railed[panel.index()] = true;
-        self.windows[panel.index()] = None;
+        self.zones[panel.rank()] = zone;
+        self.railed[panel.rank()] = true;
+        self.windows[panel.rank()] = None;
     }
 
     /// Puts the icon of `panel` on its rail, or takes it off (a panel detached comes back in its
     /// zone first).
     pub(crate) fn set_railed(&mut self, panel: PanelId, on: bool) {
-        self.railed[panel.index()] = on;
+        self.railed[panel.rank()] = on;
         if !on {
             self.attach(panel);
         }
@@ -209,13 +209,13 @@ pub(crate) fn written(layout: &Layout, open: &[bool; PANEL_COUNT], readout: Read
     let _ = writeln!(out, "{FILE_KIND} {FILE_VERSION}");
     let flag = |on: bool| u8::from(on);
     for panel in layout.order {
-        let zone = PanelZone::NAMES[layout.zone(panel).index()];
+        let zone = PanelZone::NAMES[layout.zone(panel).rank()];
         let _ = writeln!(
             out,
             "panel {} {zone} {} {}",
-            PanelId::NAMES[panel.index()],
+            PanelId::NAMES[panel.rank()],
             flag(layout.railed(panel)),
-            flag(open[panel.index()]),
+            flag(open[panel.rank()]),
         );
     }
     let sizes = layout.sizes;
@@ -236,7 +236,7 @@ pub(crate) fn written(layout: &Layout, open: &[bool; PANEL_COUNT], readout: Read
             let _ = writeln!(
                 out,
                 "window {} {} {} {} {}",
-                PanelId::NAMES[panel.index()],
+                PanelId::NAMES[panel.rank()],
                 frame.left,
                 frame.top,
                 frame.width,
@@ -286,14 +286,14 @@ pub(crate) fn read(text: &str) -> Result<Kept, String> {
                 let panel = PanelId::named(name).ok_or_else(|| format!("no panel « {name} »"))?;
                 let place = words.next().unwrap_or_default();
                 let zone = PanelZone::named(place).ok_or_else(|| format!("no zone « {place} »"))?;
-                if std::mem::replace(&mut seen[panel.index()], true) || placed >= PANEL_COUNT {
+                if std::mem::replace(&mut seen[panel.rank()], true) || placed >= PANEL_COUNT {
                     return Err(format!("the panel « {name} » twice"));
                 }
                 layout.order[placed] = panel;
                 placed += 1;
-                layout.zones[panel.index()] = zone;
-                layout.railed[panel.index()] = flag(words.next())?;
-                open[panel.index()] = flag(words.next())?;
+                layout.zones[panel.rank()] = zone;
+                layout.railed[panel.rank()] = flag(words.next())?;
+                open[panel.rank()] = flag(words.next())?;
             }
             Some("sizes") => {
                 let number = |word: Option<&str>| -> Result<f64, String> {
@@ -344,10 +344,10 @@ pub(crate) fn read(text: &str) -> Result<Kept, String> {
                 if width <= 0.0 || height <= 0.0 {
                     return Err("a window has no size".to_owned());
                 }
-                if layout.windows[panel.index()].is_some() {
+                if layout.windows[panel.rank()].is_some() {
                     return Err(format!("the window of « {name} » twice"));
                 }
-                layout.windows[panel.index()] = Some(Rect {
+                layout.windows[panel.rank()] = Some(Rect {
                     left: x,
                     top: y,
                     width,
@@ -373,7 +373,7 @@ pub(crate) fn read(text: &str) -> Result<Kept, String> {
     // their own aside; a window shows its panel open.
     for zone in PanelZone::ALL {
         let mut opened = PanelId::ALL.into_iter().filter(|panel| {
-            layout.zone(*panel) == zone && open[panel.index()] && layout.window(*panel).is_none()
+            layout.zone(*panel) == zone && open[panel.rank()] && layout.window(*panel).is_none()
         });
         if opened.nth(1).is_some() {
             return Err("two panels open in one zone".to_owned());
@@ -381,7 +381,7 @@ pub(crate) fn read(text: &str) -> Result<Kept, String> {
     }
     if PanelId::ALL
         .into_iter()
-        .any(|panel| layout.window(panel).is_some() && !open[panel.index()])
+        .any(|panel| layout.window(panel).is_some() && !open[panel.rank()])
     {
         return Err("a window of a panel closed".to_owned());
     }
@@ -475,8 +475,8 @@ mod tests {
         };
         layout.detach(PanelId::Properties, frame);
         let mut open = crate::session::OPENING_PANELS;
-        open[PanelId::Log.index()] = true;
-        open[PanelId::GameSetup.index()] = true;
+        open[PanelId::Log.rank()] = true;
+        open[PanelId::GameSetup.rank()] = true;
         let text = written(&layout, &open, ReadoutMode::Period);
         assert!(
             text.contains("\nwindow properties -1200.5 40 360 520.25\n"),
@@ -511,7 +511,7 @@ mod tests {
         let flat = text.replace(" 360 520.25", " 360 0");
         assert!(read(&flat).is_err(), "a window with no size");
         let mut closed = open;
-        closed[PanelId::Properties.index()] = false;
+        closed[PanelId::Properties.rank()] = false;
         assert!(
             read(&written(&layout, &closed, ReadoutMode::Image)).is_err(),
             "a window of a panel closed"

@@ -97,16 +97,15 @@ pub enum DisplayCard {
     NoDisplay,
 }
 
-impl DisplayCard {
-    /// Fixed (format): every value, in the order of its number.
-    const ALL: [Self; 5] = [
-        Self::Unread,
-        Self::ThisDevice,
-        Self::AnotherCard,
-        Self::NotSaid,
-        Self::NoDisplay,
-    ];
+t3dd_base::define_choice_table!(DisplayCard {
+    Unread,
+    ThisDevice,
+    AnotherCard,
+    NotSaid,
+    NoDisplay
+});
 
+impl DisplayCard {
     /// Its name, as `present.status` says it.
     pub const fn name(self) -> &'static str {
         match self {
@@ -201,12 +200,12 @@ impl WindowEntry {
             presenting: Mutex::new((None, None)),
             made: AtomicU64::new(0),
             made_images: AtomicU32::new(0),
-            card: AtomicU8::new(DisplayCard::Unread as u8),
+            card: AtomicU8::new(DisplayCard::Unread.rank() as u8),
             presenter: Mutex::new(None),
             occluded: AtomicBool::new(occluded),
             other_display: AtomicBool::new(false),
             hold: Mutex::new(None),
-            written: AtomicU8::new(SurfaceState::None as u8),
+            written: AtomicU8::new(SurfaceState::None.rank() as u8),
             closing_since: Mutex::new(None),
         }
     }
@@ -260,7 +259,7 @@ impl WindowEntry {
 
     /// Writes the state `now` of the surface of the window for the commands, when it changed.
     fn write_surface(&self, windows: &mut dyn LineWindows, now: SurfaceState) {
-        if self.written.swap(now as u8, Ordering::AcqRel) != now as u8 {
+        if self.written.swap(now.rank() as u8, Ordering::AcqRel) != now.rank() as u8 {
             windows.set_surface(self.loan.window(), now);
         }
     }
@@ -270,7 +269,7 @@ impl WindowEntry {
     pub(crate) fn note_made(&self, images: u32, card: DisplayCard) {
         self.made.fetch_add(1, Ordering::Relaxed);
         self.made_images.store(images, Ordering::Relaxed);
-        self.card.store(card as u8, Ordering::Relaxed);
+        self.card.store(card.rank() as u8, Ordering::Relaxed);
     }
 
     /// The images of the layer its surface was last made with; 0 before any.
@@ -350,10 +349,7 @@ impl WindowEntry {
     /// Which card drives its display, read as its surface was last made.
     pub fn display_card(&self) -> DisplayCard {
         let raw = usize::from(self.card.load(Ordering::Relaxed));
-        DisplayCard::ALL
-            .get(raw)
-            .copied()
-            .unwrap_or(DisplayCard::Unread)
+        DisplayCard::from_rank(raw).unwrap_or(DisplayCard::Unread)
     }
 
     /// Whether a life presents on the window: its access to the device set, read without a
@@ -850,7 +846,7 @@ impl Handoff {
         };
         // Written again when the hold parked changed too: the holders the commands read follow.
         if held_now != held_before {
-            entry.written.store(now as u8, Ordering::Release);
+            entry.written.store(now.rank() as u8, Ordering::Release);
             windows.set_surface(window, now);
         } else {
             entry.write_surface(windows, now);
@@ -1038,7 +1034,7 @@ impl SurfaceLine for PresentLine {
         }
         entry
             .written
-            .store(SurfaceState::None as u8, Ordering::Release);
+            .store(SurfaceState::None.rank() as u8, Ordering::Release);
         windows.set_surface(window, SurfaceState::None);
         self.handoff.ask_service();
         true

@@ -11,8 +11,12 @@ use std::{env, error::Error, fs, path::PathBuf};
 /// The table of the languages of the editor, the one source of the list.
 const LABELS: &str = "src/labels.rs";
 
-/// The head of each line of that table: `(Language::French, "fr"),`.
-const ROW_HEAD: &str = "(Language::";
+/// The line that opens the code of each language, `Language::code`, in the order of the
+/// languages.
+const CODES_HEAD: &str = "pub(crate) const fn code(self) -> &'static str {";
+
+/// The head of each arm of it: `Self::French => "fr",`.
+const ROW_HEAD: &str = "Self::";
 
 /// The head of the line of the editor's fallback, the language of development:
 /// `const FALLBACK: Language = Language::English;`.
@@ -28,8 +32,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     // Each row: its language's name and its code.
     let rows: Vec<(&str, &str)> = table
         .lines()
-        .filter_map(|line| line.trim().strip_prefix(ROW_HEAD))
-        .filter_map(|rest| Some((rest.split(',').next()?, rest.split('"').nth(1)?)))
+        .skip_while(|line| line.trim() != CODES_HEAD)
+        .skip_while(|line| !line.trim().starts_with(ROW_HEAD))
+        .map_while(|line| line.trim().strip_prefix(ROW_HEAD))
+        .filter_map(|rest| Some((rest.split(' ').next()?, rest.split('"').nth(1)?)))
         .collect();
     let fallback = table
         .lines()

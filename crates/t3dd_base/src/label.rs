@@ -441,16 +441,15 @@ pub enum PhotometricUnit {
     Exposure,
 }
 
-impl PhotometricUnit {
-    /// Fixed (structure): every unit.
-    pub const ALL: [PhotometricUnit; 5] = [
-        Self::LuminousFlux,
-        Self::LuminousIntensity,
-        Self::Illuminance,
-        Self::Luminance,
-        Self::Exposure,
-    ];
+crate::define_choice_table!(PhotometricUnit {
+    LuminousFlux,
+    LuminousIntensity,
+    Illuminance,
+    Luminance,
+    Exposure
+});
 
+impl PhotometricUnit {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {

@@ -47,31 +47,6 @@ pub enum WaitMethod {
     FutexDeadline,
 }
 
-impl WaitMethod {
-    /// Every method, in the order of their ranks.
-    const ALL: &[Self] = &[
-        Self::Park,
-        Self::ParkThenSpin,
-        Self::HelperSleep,
-        Self::FutexDeadline,
-    ];
-
-    /// The rank of the method in `ALL`, as a window of lateness keeps it.
-    #[inline]
-    fn rank(self) -> u8 {
-        u8::try_from(super::rank_in(Self::ALL, self)).unwrap_or_default()
-    }
-
-    /// The method of `rank`; the default past the last.
-    #[inline]
-    fn of_rank(rank: u8) -> Self {
-        Self::ALL
-            .get(usize::from(rank))
-            .copied()
-            .unwrap_or_default()
-    }
-}
-
 /// What the conductor's waits are worth: the lateness of its wakes past their deadline, at
 /// the 99th and 99.9th centiles of a sliding window, and how it waits. A wake late moves the
 /// start of a step, never what it computes.
@@ -318,7 +293,7 @@ impl LatenessCounts {
         Self {
             filled: AtomicUsize::new(0),
             classes: [const { AtomicU32::new(0) }; CLASSES],
-            method: AtomicU8::new(WaitMethod::Park.rank()),
+            method: AtomicU8::new(WaitMethod::Park.rank() as u8),
         }
     }
 
@@ -450,7 +425,9 @@ impl LatenessWindow {
     /// of the window says from now on.
     #[inline]
     pub fn reader(&self, method: WaitMethod) -> LatenessReader {
-        self.counts.method.store(method.rank(), Ordering::Relaxed);
+        self.counts
+            .method
+            .store(method.rank() as u8, Ordering::Relaxed);
         LatenessReader {
             counts: Arc::clone(&self.counts),
         }
@@ -467,7 +444,8 @@ pub struct LatenessReader {
 impl LatenessReader {
     /// How the waiter that writes the window waits.
     pub(crate) fn method(&self) -> WaitMethod {
-        WaitMethod::of_rank(self.counts.method.load(Ordering::Relaxed))
+        WaitMethod::from_rank(usize::from(self.counts.method.load(Ordering::Relaxed)))
+            .unwrap_or_default()
     }
 
     /// The precision of the wakes now: the centiles computed on the calling thread.

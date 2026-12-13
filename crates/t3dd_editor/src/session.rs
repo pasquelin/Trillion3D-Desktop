@@ -82,28 +82,27 @@ pub(crate) enum PanelId {
 }
 
 /// Fixed (structure): the count of the panels.
-pub(crate) const PANEL_COUNT: usize = 11;
+pub(crate) const PANEL_COUNT: usize = PanelId::ALL.len();
 
 /// Fixed (structure): the branches of the column of folders of the file browser that fold: the collections (0),
 /// the project (1).
 pub(crate) const FOLDER_BRANCHES: usize = 2;
 
-impl PanelId {
-    /// Every panel, in the order of [`Editor::panels`].
-    pub(crate) const ALL: [Self; PANEL_COUNT] = [
-        Self::Palette,
-        Self::SceneTree,
-        Self::Properties,
-        Self::Files,
-        Self::Log,
-        Self::Generation,
-        Self::Library,
-        Self::Quality,
-        Self::GameSetup,
-        Self::Problems,
-        Self::History,
-    ];
+t3dd_base::define_choice_table!(PanelId {
+    Palette,
+    SceneTree,
+    Properties,
+    Files,
+    Log,
+    Generation,
+    Library,
+    Quality,
+    GameSetup,
+    Problems,
+    History
+});
 
+impl PanelId {
     /// The names of the panels on the command line, in the order of [`Self::ALL`].
     pub(crate) const NAMES: [&'static str; PANEL_COUNT] = [
         "palette",
@@ -136,16 +135,6 @@ impl PanelId {
             Self::Log | Self::Problems | Self::History => PanelZone::LowEnd,
         }
     }
-
-    /// Its place: its rank of declaration, the order of [`Self::ALL`].
-    pub(crate) const fn index(self) -> usize {
-        self as usize
-    }
-
-    /// The panel of place `index`.
-    pub(crate) fn of(index: u32) -> Option<Self> {
-        by_place(&Self::ALL, index)
-    }
 }
 
 /// The one of `all` named `name`, `names` naming each in the same order: the lookup of a
@@ -157,9 +146,10 @@ fn by_name<T: Copy>(names: &[&str], all: &[T], name: &str) -> Option<T> {
         .and_then(|place| all.get(place).copied())
 }
 
-/// The one of `all` at the place `index`, as a command or a saved layout numbers it.
-fn by_place<T: Copy>(all: &[T], index: u32) -> Option<T> {
-    all.get(usize::try_from(index).ok()?).copied()
+/// The one of place `index`, as a command or a saved layout numbers it, read back by
+/// `from_rank`.
+pub(crate) fn by_place<T>(from_rank: fn(usize) -> Option<T>, index: u32) -> Option<T> {
+    usize::try_from(index).ok().and_then(from_rank)
 }
 
 /// The windows of the editor besides the main one and the settings, by their places in
@@ -178,27 +168,16 @@ pub(crate) enum WindowKind {
 
 /// Fixed (structure): how many windows of the editor there are besides the main one and the
 /// settings.
-pub(crate) const WINDOW_KINDS: usize = 4;
+pub(crate) const WINDOW_KINDS: usize = WindowKind::ALL.len();
 
-impl WindowKind {
-    /// Every window, in the order of [`Editor::windows`].
-    pub(crate) const ALL: [Self; WINDOW_KINDS] = [
-        Self::Modules,
-        Self::NewDocument,
-        Self::Licences,
-        Self::About,
-    ];
+t3dd_base::define_choice_table!(WindowKind {
+    Modules,
+    NewDocument,
+    Licences,
+    About
+});
 
-    /// Its place: its rank of declaration, the order of [`Self::ALL`].
-    pub(crate) const fn index(self) -> usize {
-        self as usize
-    }
-
-    /// The window of place `index`.
-    pub(crate) fn of(index: u32) -> Option<Self> {
-        by_place(&Self::ALL, index)
-    }
-}
+impl WindowKind {}
 
 /// A zone of the frame the panels take in turn: a half of a column, or of the low band. Declared
 /// in the order of [`Self::ALL`].
@@ -222,22 +201,20 @@ pub(crate) enum PanelZone {
 }
 
 /// Fixed (structure): the count of the zones.
-pub(crate) const ZONE_COUNT: usize = 8;
+pub(crate) const ZONE_COUNT: usize = PanelZone::ALL.len();
+
+t3dd_base::define_choice_table!(PanelZone {
+    Left,
+    LeftBottom,
+    LowStart,
+    LowStartSecond,
+    RightTop,
+    RightBottom,
+    LowEnd,
+    LowEndSecond
+});
 
 impl PanelZone {
-    /// Every zone: those the left rail carries (its column, then the start of the low band at
-    /// its foot), then those of the right rail; the first half of each before its second.
-    pub(crate) const ALL: [Self; ZONE_COUNT] = [
-        Self::Left,
-        Self::LeftBottom,
-        Self::LowStart,
-        Self::LowStartSecond,
-        Self::RightTop,
-        Self::RightBottom,
-        Self::LowEnd,
-        Self::LowEndSecond,
-    ];
-
     /// The names of the zones in the file of the layout, in the order of [`Self::ALL`].
     pub(crate) const NAMES: [&'static str; ZONE_COUNT] = [
         "left-top",
@@ -302,16 +279,6 @@ impl PanelZone {
             Self::LowEnd => Self::LowEndSecond,
             Self::LowEndSecond => Self::LowEnd,
         }
-    }
-
-    /// Its place in [`Self::ALL`]: its rank of declaration.
-    pub(crate) const fn index(self) -> usize {
-        self as usize
-    }
-
-    /// The zone of place `index`.
-    pub(crate) fn of(index: u32) -> Option<Self> {
-        by_place(&Self::ALL, index)
     }
 }
 
@@ -709,7 +676,7 @@ impl Editor {
                     }
                 }
                 for panel in PanelId::ALL {
-                    if hidden[panel.index()] && self.kept.layout.railed(panel) {
+                    if hidden[panel.rank()] && self.kept.layout.railed(panel) {
                         self.set_open(writ, panel, true);
                     }
                 }
@@ -717,7 +684,7 @@ impl Editor {
             None => {
                 let hidden = PanelId::ALL.map(|panel| in_zone(self, panel));
                 for panel in PanelId::ALL {
-                    if hidden[panel.index()] {
+                    if hidden[panel.rank()] {
                         self.set_open(writ, panel, false);
                     }
                 }
@@ -736,16 +703,16 @@ impl Editor {
         let apart = |panel: PanelId| kept.layout.window(panel).is_some();
         let mut open = PanelId::ALL.map(|panel| kept.open(panel) && apart(panel));
         for panel in PanelId::ALL {
-            if !hidden[panel.index()] || !kept.layout.railed(panel) || apart(panel) {
+            if !hidden[panel.rank()] || !kept.layout.railed(panel) || apart(panel) {
                 continue;
             }
             // The panels of one zone take it in turn: the last given back keeps it.
             for other in PanelId::ALL {
                 if kept.layout.zone(other) == kept.layout.zone(panel) && !apart(other) {
-                    open[other.index()] = false;
+                    open[other.rank()] = false;
                 }
             }
-            open[panel.index()] = true;
+            open[panel.rank()] = true;
         }
         open
     }
@@ -783,7 +750,7 @@ impl Editor {
         let kept = self.write();
         if kept.layout.window(panel).is_some() {
             if open {
-                kept.panels[panel.index()] = true;
+                kept.panels[panel.rank()] = true;
                 return;
             }
             kept.layout.attach(panel);
@@ -792,11 +759,11 @@ impl Editor {
         if open {
             for other in PanelId::ALL {
                 if kept.layout.zone(other) == zone && kept.layout.window(other).is_none() {
-                    kept.panels[other.index()] = false;
+                    kept.panels[other.rank()] = false;
                 }
             }
         }
-        kept.panels[panel.index()] = open;
+        kept.panels[panel.rank()] = open;
         let part = zone.part();
         if open {
             self.focused = Some(part);
@@ -812,7 +779,7 @@ impl Editor {
 impl Kept {
     /// Whether `panel` is open.
     pub(crate) fn open(&self, panel: PanelId) -> bool {
-        self.panels[panel.index()]
+        self.panels[panel.rank()]
     }
 }
 
@@ -1294,8 +1261,6 @@ impl Host {
 
 #[cfg(test)]
 mod tests {
-    use super::{PanelId, PanelZone, WindowKind};
-
     /// The projects opened are kept from one opening to the next: written, they read back in their
     /// order, the first `editor.recent_projects_most` of them; a file of another head is refused.
     #[test]
@@ -1329,58 +1294,6 @@ mod tests {
             super::recent_projects_read(gap, 16),
             Ok(vec![broken[1].clone()])
         );
-    }
-
-    /// A place is read from the rank of declaration: each list keeps that order.
-    #[test]
-    fn every_panel_zone_and_window_is_at_its_place_in_its_list() {
-        t3dd_base::test_support::lists_every_variant(PanelId::Palette, &PanelId::ALL, |panel| {
-            match panel {
-                PanelId::Palette => Some(PanelId::SceneTree),
-                PanelId::SceneTree => Some(PanelId::Properties),
-                PanelId::Properties => Some(PanelId::Files),
-                PanelId::Files => Some(PanelId::Log),
-                PanelId::Log => Some(PanelId::Generation),
-                PanelId::Generation => Some(PanelId::Library),
-                PanelId::Library => Some(PanelId::Quality),
-                PanelId::Quality => Some(PanelId::GameSetup),
-                PanelId::GameSetup => Some(PanelId::Problems),
-                PanelId::Problems => Some(PanelId::History),
-                PanelId::History => None,
-            }
-        });
-        t3dd_base::test_support::lists_every_variant(PanelZone::Left, &PanelZone::ALL, |zone| {
-            match zone {
-                PanelZone::Left => Some(PanelZone::LeftBottom),
-                PanelZone::LeftBottom => Some(PanelZone::LowStart),
-                PanelZone::LowStart => Some(PanelZone::LowStartSecond),
-                PanelZone::LowStartSecond => Some(PanelZone::RightTop),
-                PanelZone::RightTop => Some(PanelZone::RightBottom),
-                PanelZone::RightBottom => Some(PanelZone::LowEnd),
-                PanelZone::LowEnd => Some(PanelZone::LowEndSecond),
-                PanelZone::LowEndSecond => None,
-            }
-        });
-        t3dd_base::test_support::lists_every_variant(
-            WindowKind::Modules,
-            &WindowKind::ALL,
-            |kind| match kind {
-                WindowKind::Modules => Some(WindowKind::NewDocument),
-                WindowKind::NewDocument => Some(WindowKind::Licences),
-                WindowKind::Licences => Some(WindowKind::About),
-                WindowKind::About => None,
-            },
-        );
-        // The chains say the lists are whole; each place is the number `index` reads.
-        for (place, panel) in PanelId::ALL.into_iter().enumerate() {
-            assert_eq!(panel.index(), place, "{panel:?}");
-        }
-        for (place, zone) in PanelZone::ALL.into_iter().enumerate() {
-            assert_eq!(zone.index(), place, "{zone:?}");
-        }
-        for (place, kind) in WindowKind::ALL.into_iter().enumerate() {
-            assert_eq!(kind.index(), place, "{kind:?}");
-        }
     }
 
     /// On a screen that gives no rate, `editor.present.assumed_rate_hz` written between two images

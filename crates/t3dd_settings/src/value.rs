@@ -430,19 +430,21 @@ fn of_rank<T: Copy>(table: &[T], rank: u16) -> Result<T, KindMismatch> {
 
 /// Implements `SettingType` for the closed choices of the crates under the settings: the level
 /// of the journal, the choices of the memory, the placement of the frame workers, the choices
-/// of the commands. Each is the rank of its variant in its table `ALL` (`SettingValue::Choice`),
-/// as `#[derive(SettingChoice)]` writes for a choice of a crate above; a rank past the table is
-/// refused. A setting holds the type of its crate itself: none is copied variant by variant.
+/// of the commands. Each is its rank (`rank`, by `t3dd_base::define_choice_table!`,
+/// `SettingValue::Choice`), read back by `from_rank`, as `#[derive(SettingChoice)]` writes for a
+/// choice of a crate above; a rank past the table is refused. A setting holds the type of its crate itself: none is copied variant by variant.
 macro_rules! closed_choice_setting {
     ($($ty:ty),* $(,)?) => {
         $(
             impl SettingType for $ty {
                 fn to_value(&self) -> SettingValue {
-                    rank_value(&<$ty>::ALL, self)
+                    choice_value(self.rank())
                 }
                 fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
                     match value {
-                        SettingValue::Choice(rank) => of_rank(&<$ty>::ALL, *rank),
+                        SettingValue::Choice(rank) => {
+                            <$ty>::from_rank(usize::from(*rank)).ok_or(KindMismatch)
+                        }
                         _ => Err(KindMismatch),
                     }
                 }

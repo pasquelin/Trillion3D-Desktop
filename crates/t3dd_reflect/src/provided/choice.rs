@@ -15,9 +15,10 @@ use t3dd_base::{PhotometricUnit, Placement};
 use t3dd_journal::JournalLevel;
 use t3dd_journal::settings::DEFAULT_DEVELOPMENT_LEVEL;
 
-/// Implements the reflection of a closed choice of a foundation crate: its variants named by
-/// `$text` at their rank in `$ty::ALL`, read from a value of its type or from the rank of a
-/// variant chosen by its name; its starting value `$starting`, the one writing of the default
+/// Implements the reflection of a closed choice of a foundation crate, whose table its crate
+/// writes by `t3dd_base::define_choice_table!`: its variants named by `$text` at their rank in
+/// `$ty::ALL`, read from a value of its type or from the rank of a variant chosen by its name,
+/// their rank given by `rank` and read back by `from_rank`; its starting value `$starting`, the one writing of the default
 /// of its crate. With the texts of the level "texts" (the option `descriptions`): `doc`, the
 /// documentation of the type, and the documentation of each variant, listed in the order of
 /// `ALL`, which the compiler checks; and the former stable names (`aliases`), read only when a
@@ -129,11 +130,11 @@ macro_rules! reflect_choice {
                 }
 
                 fn variant_rank(&self) -> Option<usize> {
-                    $ty::ALL.iter().position(|choice| choice == self)
+                    Some(self.rank())
                 }
 
                 fn select_variant(&mut self, rank: usize) -> Result<(), ReflectError> {
-                    *self = *$ty::ALL.get(rank).ok_or(ReflectError::NoSuchField)?;
+                    *self = $ty::from_rank(rank).ok_or(ReflectError::NoSuchField)?;
                     Ok(())
                 }
             }

@@ -991,48 +991,42 @@ pub(crate) const CAPABILITY_NAME_MAX_BYTES: u32 = {
 /// Fixed (format): the three levels of driving by the GPU, in order.
 pub(crate) const INDIRECT_LEVELS: [u8; 3] = [1, 2, 3];
 
+t3dd_base::define_choice_table!(Technique {
+    Binding,
+    QueueSync,
+    Cuts,
+    AsyncCompute,
+    CopyQueue,
+    BackgroundQueue,
+    IndirectLevel1,
+    IndirectLevel2,
+    IndirectLevel3,
+    Mesh,
+    TileMemory,
+    Alias,
+    Sparse,
+    SamplerFeedback,
+    FileToGpu,
+    Rays,
+    CooperativeMatrix,
+    VariableRate,
+    Timing,
+    FaultDiagnosis,
+    NativePipelineCache,
+    MultiGpu,
+    SharedSurface,
+    Multiview,
+    Atomic64,
+    ForwardProgress,
+    HdrOutput,
+    XrSession,
+    DepthTextureCopy,
+    DepthTextureRead
+});
+
 impl Technique {
     /// Fixed (structure): the number of capabilities.
     pub const COUNT: usize = Self::ALL.len();
-
-    /// Fixed (structure): every capability, in the order of the table.
-    pub const ALL: [Self; 30] = [
-        Self::Binding,
-        Self::QueueSync,
-        Self::Cuts,
-        Self::AsyncCompute,
-        Self::CopyQueue,
-        Self::BackgroundQueue,
-        Self::IndirectLevel1,
-        Self::IndirectLevel2,
-        Self::IndirectLevel3,
-        Self::Mesh,
-        Self::TileMemory,
-        Self::Alias,
-        Self::Sparse,
-        Self::SamplerFeedback,
-        Self::FileToGpu,
-        Self::Rays,
-        Self::CooperativeMatrix,
-        Self::VariableRate,
-        Self::Timing,
-        Self::FaultDiagnosis,
-        Self::NativePipelineCache,
-        Self::MultiGpu,
-        Self::SharedSurface,
-        Self::Multiview,
-        Self::Atomic64,
-        Self::ForwardProgress,
-        Self::HdrOutput,
-        Self::XrSession,
-        Self::DepthTextureCopy,
-        Self::DepthTextureRead,
-    ];
-
-    /// Its rank in the table.
-    pub const fn rank(self) -> usize {
-        self as usize
-    }
 
     /// Its line of the table.
     pub fn row(self) -> &'static PathRow {

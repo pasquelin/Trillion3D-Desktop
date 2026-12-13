@@ -235,19 +235,16 @@ pub enum Layout {
     Present,
 }
 
-impl Layout {
-    /// Fixed (format): every layout, in the order of its value.
-    const ALL: [Layout; 8] = [
-        Self::Undefined,
-        Self::General,
-        Self::ColorTarget,
-        Self::DepthTarget,
-        Self::ShaderRead,
-        Self::CopySource,
-        Self::CopyDestination,
-        Self::Present,
-    ];
-}
+t3dd_base::define_choice_table!(Layout {
+    Undefined,
+    General,
+    ColorTarget,
+    DepthTarget,
+    ShaderRead,
+    CopySource,
+    CopyDestination,
+    Present
+});
 
 /// Levels and layers of a texture.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -464,7 +461,7 @@ fn write_cut(cut: &SyncCut, sink: &mut impl WordSink) {
                 range.mips,
                 range.first_layer,
                 range.layers,
-                from as u32 | (to as u32) << SECOND_SHIFT,
+                from.rank() as u32 | (to.rank() as u32) << SECOND_SHIFT,
             ] {
                 word(value);
             }
@@ -522,9 +519,7 @@ fn read_cut(words: &mut CommandWords<'_>) -> Option<SyncCut> {
             };
             let layouts = words.word();
             let layout = |shift: u32| {
-                Layout::ALL
-                    .get(usize::try_from(layouts >> shift & FIELD_MASK).ok()?)
-                    .copied()
+                Layout::from_rank(usize::try_from(layouts >> shift & FIELD_MASK).ok()?)
             };
             Some(SyncCut::Layout {
                 texture: TextureId::from_raw(raw?),

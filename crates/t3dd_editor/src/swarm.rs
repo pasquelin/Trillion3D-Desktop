@@ -140,22 +140,18 @@ pub(crate) enum EntityKind {
     Camera,
 }
 
-impl EntityKind {
-    /// Fixed (structure): the kinds, by their numbers.
-    const ALL: [Self; 5] = [
-        Self::Plane,
-        Self::Cube,
-        Self::Sun,
-        Self::Ambient,
-        Self::Camera,
-    ];
+t3dd_base::define_choice_table!(EntityKind {
+    Plane,
+    Cube,
+    Sun,
+    Ambient,
+    Camera
+});
 
+impl EntityKind {
     /// The kind of `kind`; a box for a number of no kind.
     pub(crate) fn of(kind: Kind) -> Self {
-        Self::ALL
-            .get(usize::from(kind.kind))
-            .copied()
-            .unwrap_or(Self::Cube)
+        Self::from_rank(usize::from(kind.kind)).unwrap_or(Self::Cube)
     }
 
     /// Its component.

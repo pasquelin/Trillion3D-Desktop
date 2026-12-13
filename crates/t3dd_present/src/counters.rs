@@ -33,22 +33,21 @@ pub enum LostReason {
     ImageAborted,
 }
 
-impl LostReason {
-    /// Fixed (format): every reason, in the order of its count.
-    pub const ALL: [Self; 11] = [
-        Self::NoReserve,
-        Self::AcquireTimeout,
-        Self::Occluded,
-        Self::Recreating,
-        Self::RejectedByApi,
-        Self::ReplacedUnseen,
-        Self::NoticeRingFull,
-        Self::RuntimeQueueBusy,
-        Self::ImageOverlap,
-        Self::DeviceEnded,
-        Self::ImageAborted,
-    ];
+t3dd_base::define_choice_table!(LostReason {
+    NoReserve,
+    AcquireTimeout,
+    Occluded,
+    Recreating,
+    RejectedByApi,
+    ReplacedUnseen,
+    NoticeRingFull,
+    RuntimeQueueBusy,
+    ImageOverlap,
+    DeviceEnded,
+    ImageAborted
+});
 
+impl LostReason {
     /// Its name, as `present.status` says it.
     pub const fn name(self) -> &'static str {
         match self {
@@ -64,11 +63,6 @@ impl LostReason {
             Self::DeviceEnded => "device_ended",
             Self::ImageAborted => "image_aborted",
         }
-    }
-
-    /// Its place among the counts: its number, the order of `ALL`. No search on the image.
-    const fn rank(self) -> usize {
-        self as usize
     }
 }
 

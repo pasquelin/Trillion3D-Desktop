@@ -44,18 +44,17 @@ pub enum Source {
     Session,
 }
 
-impl Source {
-    /// The seven sources, from the weakest to the strongest.
-    pub const ALL: &[Source] = &[
-        Self::Declared,
-        Self::AllProjects,
-        Self::Project,
-        Self::Platform,
-        Self::Scene,
-        Self::User,
-        Self::Session,
-    ];
+t3dd_base::define_choice_table!(Source {
+    Declared,
+    AllProjects,
+    Project,
+    Platform,
+    Scene,
+    User,
+    Session
+});
 
+impl Source {
     /// The name of the source, in messages and in the provenance.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -606,23 +605,6 @@ mod tests {
 
     use super::*;
     use crate::Settings;
-
-    /// `Source::ALL` lists every source once, in order:
-    /// the members of `SourceSet`.
-    #[test]
-    fn every_source_is_listed() {
-        t3dd_base::test_support::lists_every_variant(Source::Declared, Source::ALL, |source| {
-            match source {
-                Source::Declared => Some(Source::AllProjects),
-                Source::AllProjects => Some(Source::Project),
-                Source::Project => Some(Source::Platform),
-                Source::Platform => Some(Source::Scene),
-                Source::Scene => Some(Source::User),
-                Source::User => Some(Source::Session),
-                Source::Session => None,
-            }
-        });
-    }
 
     /// A set of one field.
     #[derive(Clone, Debug, PartialEq, Settings, Reflect)]

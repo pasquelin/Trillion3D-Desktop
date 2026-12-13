@@ -83,16 +83,15 @@ pub enum OutputState {
     Ended,
 }
 
-impl OutputState {
-    /// Fixed (format): every state, in the order of its number.
-    const ALL: [Self; 5] = [
-        Self::Creating,
-        Self::Running,
-        Self::Releasing,
-        Self::Failed,
-        Self::Ended,
-    ];
+t3dd_base::define_choice_table!(OutputState {
+    Creating,
+    Running,
+    Releasing,
+    Failed,
+    Ended
+});
 
+impl OutputState {
     /// Its name.
     pub const fn name(self) -> &'static str {
         match self {
@@ -271,9 +270,9 @@ impl OutputShared {
             republished: AtomicBool::new(false),
             thread: OnceLock::new(),
             pause_when_hidden: AtomicBool::new(false),
-            in_flight_choice: AtomicU8::new(InFlightChoice::Auto as u8),
+            in_flight_choice: AtomicU8::new(InFlightChoice::Auto.rank() as u8),
             device_cap: AtomicU32::new(0),
-            mode_choice: AtomicU8::new(ModeChoice::Auto as u8),
+            mode_choice: AtomicU8::new(ModeChoice::Auto.rank() as u8),
             mode: AtomicU32::new(0),
             layer_cap: AtomicU32::new(0),
             alive: AtomicBool::new(false),
@@ -289,7 +288,7 @@ impl OutputShared {
             ),
             acquire_periods: AtomicU32::new(0),
             rest_wake_ms: AtomicU32::new(0),
-            state: AtomicU8::new(OutputState::Creating as u8),
+            state: AtomicU8::new(OutputState::Creating.rank() as u8),
             rebuild: AtomicBool::new(false),
             service: OnceLock::new(),
             reread: AtomicBool::new(false),
@@ -328,15 +327,13 @@ impl OutputShared {
 
     /// Its state.
     pub fn state(&self) -> OutputState {
-        OutputState::ALL
-            .get(usize::from(self.state.load(Ordering::Acquire)))
-            .copied()
+        OutputState::from_rank(usize::from(self.state.load(Ordering::Acquire)))
             .unwrap_or(OutputState::Creating)
     }
 
     /// Writes its state.
     pub fn set_state(&self, state: OutputState) {
-        self.state.store(state as u8, Ordering::Release);
+        self.state.store(state.rank() as u8, Ordering::Release);
     }
 
     /// Writes `ended` as its thread ends: never over `failed`, which the module may have written
@@ -345,7 +342,8 @@ impl OutputShared {
         let _ = self
             .state
             .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                (state != OutputState::Failed as u8).then_some(OutputState::Ended as u8)
+                (state != OutputState::Failed.rank() as u8)
+                    .then_some(OutputState::Ended.rank() as u8)
             });
     }
 
@@ -456,8 +454,9 @@ impl OutputShared {
             Ordering::Relaxed,
         );
         self.in_flight_choice
-            .store(base.images_in_flight as u8, Ordering::Relaxed);
-        self.mode_choice.store(base.mode as u8, Ordering::Relaxed);
+            .store(base.images_in_flight.rank() as u8, Ordering::Relaxed);
+        self.mode_choice
+            .store(base.mode.rank() as u8, Ordering::Relaxed);
         self.acquire_periods
             .store(base.acquire_timeout_periods, Ordering::Relaxed);
         self.rest_wake_ms
@@ -472,7 +471,8 @@ impl OutputShared {
 
     /// `present.images_in_flight`, as the module last applied it.
     pub fn in_flight_asked(&self) -> InFlightChoice {
-        InFlightChoice::of(self.in_flight_choice.load(Ordering::Relaxed))
+        InFlightChoice::from_rank(usize::from(self.in_flight_choice.load(Ordering::Relaxed)))
+            .unwrap_or(InFlightChoice::Auto)
     }
 
     /// The images that may be in flight and why (`present.status`).
@@ -494,16 +494,17 @@ impl OutputShared {
 
     /// `present.mode`, as the module last applied it.
     pub fn mode_choice(&self) -> ModeChoice {
-        ModeChoice::of(self.mode_choice.load(Ordering::Relaxed))
+        ModeChoice::from_rank(usize::from(self.mode_choice.load(Ordering::Relaxed)))
+            .unwrap_or(ModeChoice::Auto)
     }
 
     /// Writes the mode in service: whether it differs from the one before (a change, said).
     pub(crate) fn note_mode(&self, resolved: ResolvedMode) -> bool {
         let word = u32::from_le_bytes([
             MODE_SET,
-            resolved.mode as u8,
-            resolved.reason as u8,
-            resolved.surface as u8,
+            resolved.mode.rank() as u8,
+            resolved.reason.rank() as u8,
+            resolved.surface.rank() as u8,
         ]);
         self.mode.swap(word, Ordering::AcqRel) != word
     }
@@ -512,11 +513,9 @@ impl OutputShared {
     pub fn mode(&self) -> Option<ResolvedMode> {
         let [set, mode, reason, surface] = self.mode.load(Ordering::Acquire).to_le_bytes();
         (set == MODE_SET).then(|| ResolvedMode {
-            mode: ModeChoice::of(mode),
-            reason: ModeReason::of(reason),
-            surface: t3dd_gpu::PresentMode::ALL
-                .get(usize::from(surface))
-                .copied()
+            mode: ModeChoice::from_rank(usize::from(mode)).unwrap_or(ModeChoice::Auto),
+            reason: ModeReason::from_rank(usize::from(reason)).unwrap_or(ModeReason::Chosen),
+            surface: t3dd_gpu::PresentMode::from_rank(usize::from(surface))
                 .unwrap_or(t3dd_gpu::PresentMode::Fifo),
         })
     }
@@ -739,7 +738,7 @@ impl PublishedTexture {
         };
         self.size.store(pack(size), Ordering::Release);
         // Its rank in `TextureFormat::ALL`, which lists the formats in the order of their numbers.
-        self.format.store(format as u8, Ordering::Release);
+        self.format.store(format.rank() as u8, Ordering::Release);
         self.word.store(texture.raw().to_word(), Ordering::Release);
     }
 
@@ -772,7 +771,7 @@ impl PublishedTexture {
 
 /// The format of its rank in `TextureFormat::ALL`; `None` for `NO_FORMAT`.
 fn format_of(rank: u8) -> Option<t3dd_gpu::TextureFormat> {
-    t3dd_gpu::TextureFormat::ALL.get(usize::from(rank)).copied()
+    t3dd_gpu::TextureFormat::from_rank(usize::from(rank))
 }
 
 /// The texture of a word, 0 for none.

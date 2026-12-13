@@ -22,20 +22,17 @@ pub enum LotKind {
     Image,
 }
 
-impl LotKind {
-    /// Fixed (structure): every kind, in the order of their slots, which is the order of
-    /// their declaration: the steps, the service and the image.
-    pub const ALL: [LotKind; 3] = [LotKind::Step, LotKind::Service, LotKind::Image];
+// Every kind at its rank, the order of their slots: the steps, the service and the image.
+t3dd_base::define_choice_table!(LotKind {
+    Step,
+    Service,
+    Image
+});
 
+impl LotKind {
     /// The kinds of lots a track runs, the steps and the service: those ranked before the
     /// image, the kind of a stage. A track's counts of lots are kept by them.
     pub const TRACK_KINDS: usize = LotKind::Image.rank();
-
-    /// The rank of the kind among `ALL`: its place in the declaration.
-    #[inline]
-    pub const fn rank(self) -> usize {
-        self as usize
-    }
 }
 
 t3dd_base::define_flags! {
@@ -212,21 +209,6 @@ mod tests {
 
     use super::*;
     use crate::conductor::output::OutputId;
-
-    /// `LotKind::ALL` lists every kind of lot once, in order:
-    /// the members of `LotKinds`.
-    #[test]
-    fn every_kind_of_lot_is_listed() {
-        t3dd_base::test_support::lists_every_variant(
-            LotKind::Step,
-            &LotKind::ALL,
-            |kind| match kind {
-                LotKind::Step => Some(LotKind::Service),
-                LotKind::Service => Some(LotKind::Image),
-                LotKind::Image => None,
-            },
-        );
-    }
 
     /// The filter of the returns (amendment 9, point 17): a lot that did not ask to wake the
     /// conductor wakes it only when its kind is awaited.

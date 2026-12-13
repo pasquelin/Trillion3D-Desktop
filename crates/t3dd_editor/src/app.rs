@@ -786,7 +786,7 @@ impl ShownChange {
             change.whole = true;
             return change;
         }
-        let mut mark = |panel: PanelId| change.panels[panel.index()] = true;
+        let mut mark = |panel: PanelId| change.panels[panel.rank()] = true;
         if before.chosen != *chosen {
             mark(PanelId::Properties);
             mark(PanelId::SceneTree);
@@ -3297,7 +3297,7 @@ impl Running {
             let words = panels::rank_words(shown.0, panels::ALL_WORD);
             self.set_field("palette.category".to_owned(), words, None);
         }
-        let place = PanelId::Palette.index();
+        let place = PanelId::Palette.rank();
         let kept = self.session.editor.kept().folds.folded_at(place);
         let changed = kept ^ shown.1;
         if changed != 0 {
@@ -3354,7 +3354,7 @@ impl Running {
                 return;
             }
             _ => {
-                let Some(panel) = PanelId::of(t3dd_base::noise::saturated_u32(place)) else {
+                let Some(panel) = PanelId::from_rank(place) else {
                     return;
                 };
                 if let Some(scroll) = self.panel_scroll(panel) {
@@ -3575,7 +3575,7 @@ impl Running {
         }
         self.follow_files_view();
         let folds = self.session.editor.kept().folds;
-        let palette = folds.folded_at(PanelId::Palette.index());
+        let palette = folds.folded_at(PanelId::Palette.rank());
         if self.inputs.shelves.folded() != palette {
             self.inputs.shelves.set_folded(palette);
             self.stale_panel(PanelId::Palette);
@@ -5179,7 +5179,7 @@ impl Running {
     /// the front those asked again, and shows in them what the commands changed.
     fn follow_windows(&mut self, event_loop: &ActiveEventLoop) {
         for kind in WindowKind::ALL {
-            let place = kind.index();
+            let place = kind.rank();
             let asked = self.session.editor.kept().windows[place];
             let open = self.windows.iter().position(|window| window.kind == kind);
             match (open, asked) {
@@ -5481,7 +5481,7 @@ impl Running {
             .and_then(|rank| self.session.samples.value(rank));
         match chosen {
             Some(crate::sample_data::Value::Choice(rank)) if *rank > 0 => {
-                Language::of_rank(usize::from(*rank) - 1).unwrap_or(self.opening_language)
+                Language::from_rank(usize::from(*rank) - 1).unwrap_or(self.opening_language)
             }
             _ => self.opening_language,
         }
@@ -6241,7 +6241,7 @@ impl Running {
             (&catalog, all),
         );
         let after = self.inputs.shelves.offset();
-        self.scrolled_by(PanelId::Palette.index(), (before, after));
+        self.scrolled_by(PanelId::Palette.rank(), (before, after));
         self.take_shelf(intent);
     }
 
@@ -6539,7 +6539,7 @@ impl Running {
         if used {
             self.stale_panel(PanelId::Files);
         }
-        self.scrolled_by(PanelId::Files.index(), moved);
+        self.scrolled_by(PanelId::Files.rank(), moved);
         used
     }
 
@@ -7556,7 +7556,7 @@ impl Running {
             return;
         }
         for panel in PanelId::ALL {
-            if change.panels[panel.index()] && self.session.editor.open(panel) {
+            if change.panels[panel.rank()] && self.session.editor.open(panel) {
                 self.stale_panel(panel);
             }
         }
@@ -8855,7 +8855,7 @@ impl App {
                     let mut panels = [false; crate::session::PANEL_COUNT];
                     for panel in PanelId::ALL {
                         let editor = &running.session.editor;
-                        panels[panel.index()] =
+                        panels[panel.rank()] =
                             running.zones.of(editor.kept().layout.zone(panel)).is_some()
                                 && editor.open(panel);
                     }
@@ -9332,10 +9332,8 @@ impl App {
         // The log and the history, and the tiles of the file browser and of a library, scroll by
         // their command, drawn from what is kept: the history back from its end.
         let tiles = match hit {
-            Some(Hit::FileTiles) => Some(PanelId::Files.index()),
-            Some(Hit::LibraryTiles(crate::ui::LibraryPlace::Band)) => {
-                Some(PanelId::Library.index())
-            }
+            Some(Hit::FileTiles) => Some(PanelId::Files.rank()),
+            Some(Hit::LibraryTiles(crate::ui::LibraryPlace::Band)) => Some(PanelId::Library.rank()),
             Some(Hit::LibraryTiles(crate::ui::LibraryPlace::Start)) => {
                 Some(crate::session::WELCOME_SCROLL)
             }
@@ -9349,7 +9347,7 @@ impl App {
             } else {
                 lines
             };
-            running.wheel_place(panel.index(), lines);
+            running.wheel_place(panel.rank(), lines);
         } else if let Some(panel) = scrolled
             .map(|under| under.unwrap_or(PanelId::Properties))
             .filter(|panel| running.panel_scroll(*panel).is_some())
@@ -9362,7 +9360,7 @@ impl App {
             });
             if let Some(moved) = moved {
                 running.stale_panel(panel);
-                running.scrolled_by(panel.index(), moved);
+                running.scrolled_by(panel.rank(), moved);
             }
         } else if hit == Some(Hit::Shelves) {
             let down = -lines * running.inputs.look.control as f32;
@@ -12035,7 +12033,7 @@ fn play(running: &mut Running, hit: Hit) {
                 .kept()
                 .folds
                 .open(fold.panel, fold.section);
-            let panel = t3dd_base::noise::saturated_u32(fold.panel.index());
+            let panel = t3dd_base::noise::saturated_u32(fold.panel.rank());
             running.call(
                 Action::Fold(panel, u32::from(fold.section), !open),
                 Source::Button,
@@ -15079,7 +15077,7 @@ mod tests {
         let marked = |panels: &[PanelId]| {
             let mut mask = [false; crate::session::PANEL_COUNT];
             for panel in panels {
-                mask[panel.index()] = true;
+                mask[panel.rank()] = true;
             }
             mask
         };
@@ -15153,8 +15151,8 @@ mod tests {
         let tree_and_properties = |before: &PanelsShown, after: &PanelsShown| {
             let change = ShownChange::of(before, after);
             !change.whole
-                && change.panels[PanelId::SceneTree.index()]
-                && change.panels[PanelId::Properties.index()]
+                && change.panels[PanelId::SceneTree.rank()]
+                && change.panels[PanelId::Properties.rank()]
         };
         // The entity chosen renamed.
         let before = shown_of(&mut session);
@@ -15186,7 +15184,7 @@ mod tests {
             };
             play(&mut session, "editor.filter.set", &args);
             let change = ShownChange::of(&before, &shown_of(&mut session));
-            assert!(change.panels[PanelId::SceneTree.index()], "{words}");
+            assert!(change.panels[PanelId::SceneTree.rank()], "{words}");
         }
     }
 

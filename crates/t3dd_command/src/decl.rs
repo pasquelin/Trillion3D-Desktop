@@ -36,17 +36,16 @@ pub enum Effect {
     External,
 }
 
-impl Effect {
-    /// Fixed (structure): every class, from the weakest to the strongest.
-    pub const ALL: [Effect; 6] = [
-        Self::Observe,
-        Self::Control,
-        Self::Edit,
-        Self::Persist,
-        Self::Destroy,
-        Self::External,
-    ];
+t3dd_base::define_choice_table!(Effect {
+    Observe,
+    Control,
+    Edit,
+    Persist,
+    Destroy,
+    External
+});
 
+impl Effect {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -69,19 +68,10 @@ impl Effect {
         1 << (self as u16)
     }
 
-    /// The class of rank `rank` in [`Effect::ALL`]; `None` past the last.
-    pub const fn of_rank(rank: usize) -> Option<Self> {
-        if rank < Self::ALL.len() {
-            Some(Self::ALL[rank])
-        } else {
-            None
-        }
-    }
-
     /// Whether `variants` are the classes, rank by rank, each named by its text form, then the
     /// choices named `then`, in order, and no more. The one list of the classes is
     /// [`Effect::ALL`]: a choice of a setting that names the classes asserts this at compile
-    /// time, and reads the class of its choice of rank `r` as `Effect::of_rank(r)`.
+    /// time, and reads the class of its choice of rank `r` as `Effect::from_rank(r)`.
     pub const fn choices_are(variants: &[VariantDesc], then: &[&str]) -> bool {
         if variants.len() != Self::ALL.len() + then.len() {
             return false;

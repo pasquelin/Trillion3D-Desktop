@@ -1449,7 +1449,7 @@ fn read_shape(shapes: &[ShapeCell], rank: u32, generation: u32) -> Option<Shape>
         mips: cell.mips.load(Ordering::Relaxed),
         layers: cell.layers.load(Ordering::Relaxed),
         samples: cell.samples.load(Ordering::Relaxed),
-        format: TextureFormat::ALL.get(widen(format)).copied()?,
+        format: TextureFormat::from_rank(widen(format))?,
     };
     // Acquire: a creation that cleared the generation before rewriting these words is seen
     // by the reading below.
@@ -2113,7 +2113,7 @@ impl ReferenceDevice {
             ReadKind::Texture => {
                 let place = read_place(&mut words).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let extent = [words.word(), words.word()];
-                let declared = TextureFormat::ALL.get(widen(words.word())).copied();
+                let declared = TextureFormat::from_rank(widen(words.word()));
                 let row_bytes = words.wide();
                 let (native, shape) = self.native_place(handles, place, extent)?;
                 copy_usages(Some(&shape), None)?;

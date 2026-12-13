@@ -166,10 +166,9 @@ pub(crate) fn run_inline(
     slot: u32,
 ) {
     let state = &shared.slots[place].state;
-    let before = state.running.swap(
-        u8::try_from(band.index() + 1).unwrap_or(0),
-        Ordering::AcqRel,
-    );
+    let before = state
+        .running
+        .swap(u8::try_from(band.rank() + 1).unwrap_or(0), Ordering::AcqRel);
     let running = RunningMark {
         running: &state.running,
         after: before,
@@ -291,7 +290,7 @@ pub(crate) fn hand_over_queues(shared: &Shared, place: usize) {
         return;
     };
     for band in Band::ALL {
-        let queue = &slot.queues[band.index()];
+        let queue = &slot.queues[band.rank()];
         while let Some(task) = queue.pop() {
             if let Err(task) = shared.globals.push(Shelf::Band(band), task) {
                 // The global queue is full: the task goes back where thieves find it.
@@ -301,7 +300,7 @@ pub(crate) fn hand_over_queues(shared: &Shared, place: usize) {
             notify_shelf(shared, Shelf::Band(band), place, false);
         }
         if queue.len() == 0 {
-            shared.band_masks[band.index()].remove(place, Ordering::SeqCst);
+            shared.band_masks[band.rank()].remove(place, Ordering::SeqCst);
         }
     }
 }
@@ -353,7 +352,7 @@ pub(crate) fn run_found(
         returned: false,
     };
     slot.state.running.store(
-        u8::try_from(found.band.index() + 1).unwrap_or(0),
+        u8::try_from(found.band.rank() + 1).unwrap_or(0),
         Ordering::Release,
     );
     let running = RunningMark {
@@ -459,7 +458,7 @@ pub(crate) fn spawn_worker(
     waited: bool,
 ) -> Result<(), super::TaskError> {
     let class = class_of_worker(shared, family, waited);
-    let stack = lock(&shared.creation).stack_bytes[family.index()];
+    let stack = lock(&shared.creation).stack_bytes[family.rank()];
     let name = format!("{WORKER_THREAD_PREFIX}{}-{place}", role_of(family, waited));
     let enlisted = shared.threads.enlist(ThreadRecord {
         name: name.clone(),
@@ -594,8 +593,8 @@ fn waited_class_refused(shared: &Shared, place: usize, application: u64) {
             shared.set_waited_absence(WaitedAbsence::ClassRefused);
             if shared.tunables.wanted_waited.load(Ordering::Acquire) > 0 {
                 let _back = shared.waited_absence.compare_exchange(
-                    WaitedAbsence::ClassRefused as u8,
-                    WaitedAbsence::None as u8,
+                    WaitedAbsence::ClassRefused.rank() as u8,
+                    WaitedAbsence::None.rank() as u8,
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 );
@@ -1213,11 +1212,10 @@ fn run_turns(
             super::caller::outside_task(|| serve_perf_hint(shared));
             rests(shared, slot, place, &mut turns.life);
         }
-        let spin_for =
-            NanoDuration(shared.tunables.spin_ns[family.index()].load(Ordering::Relaxed));
+        let spin_for = NanoDuration(shared.tunables.spin_ns[family.rank()].load(Ordering::Relaxed));
         let may_spin = turns.marks.searching()
             || shared.sleep.searching(family)
-                < shared.tunables.max_searching[family.index()].load(Ordering::Relaxed);
+                < shared.tunables.max_searching[family.rank()].load(Ordering::Relaxed);
         if may_spin && spin_for.0 > 0 {
             if !turns.marks.searching() {
                 turns.marks.set_searching(true);
@@ -1617,7 +1615,7 @@ fn sleep(
     joined_epoch: u64,
 ) -> Rest {
     let slot = &shared.slots[place];
-    let sleepers = &shared.sleep.sleepers[family.index()];
+    let sleepers = &shared.sleep.sleepers[family.rank()];
     sleepers.insert(place, Ordering::SeqCst);
     core::sync::atomic::fence(Ordering::SeqCst);
     #[cfg(test)]
@@ -1984,7 +1982,7 @@ pub(super) mod tests {
         let config = SchedulerConfig::for_tests(2, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
-        let frame_sleepers = &shared.sleep.sleepers[Family::Frame.index()];
+        let frame_sleepers = &shared.sleep.sleepers[Family::Frame.rank()];
         assert!(until(|| frame_sleepers.count() == 2));
         // The task in the global queue, nobody told yet.
         let posted = shared
@@ -2062,7 +2060,7 @@ pub(super) mod tests {
             Box::new(crate::test_support::WithoutTimekeeper),
         )?;
         let shared = &scheduler.shared;
-        let service = &shared.sleep.sleepers[Family::Service.index()];
+        let service = &shared.sleep.sleepers[Family::Service.rank()];
         assert!(until(|| service.count() == 2));
         let at = shared.clock.now().saturating_add(NanoDuration(200_000_000));
         crate::sleep::Sleep::set_deadline(shared, Some((at, &FIRE_KEEPER, TaskPayload::default())));
@@ -2120,7 +2118,7 @@ pub(super) mod tests {
             Box::new(crate::test_support::WithoutTimekeeper),
         )?;
         let shared = &scheduler.shared;
-        let service = &shared.sleep.sleepers[Family::Service.index()];
+        let service = &shared.sleep.sleepers[Family::Service.rank()];
         assert!(until(|| service.count() == 3));
         let far = shared
             .clock
@@ -2135,7 +2133,7 @@ pub(super) mod tests {
         ));
         let keeper = shared.sleep.keeper_place().ok_or(TaskError::Stopping)?;
         // A long spin: woken, the keeper searches long enough for the post to find it so.
-        shared.tunables.spin_ns[Family::Service.index()].store(1_000_000_000, Ordering::Relaxed);
+        shared.tunables.spin_ns[Family::Service.rank()].store(1_000_000_000, Ordering::Relaxed);
         let woken = |shared: &crate::participant::Shared| {
             shared
                 .slots
@@ -2155,7 +2153,7 @@ pub(super) mod tests {
             Band::Service,
         )?;
         assert!(until(|| KEEPER_COUNTED_RAN.load(Ordering::Acquire)));
-        shared.tunables.spin_ns[Family::Service.index()].store(0, Ordering::Relaxed);
+        shared.tunables.spin_ns[Family::Service.rank()].store(0, Ordering::Relaxed);
         assert!(until(|| service.count() == 3));
         assert_eq!(
             woken(shared) - before,
@@ -2369,7 +2367,7 @@ pub(super) mod tests {
     /// taken up.
     fn engine_fault_ends_the_worker(scheduler: &Scheduler) -> Result<(), TaskError> {
         let shared = &scheduler.shared;
-        assert!(until(|| shared.sleep.sleepers[Family::Frame.index()]
+        assert!(until(|| shared.sleep.sleepers[Family::Frame.rank()]
             .count()
             == 1));
         ENGINE_FAULT.store(core::ptr::from_ref(&**shared).addr(), Ordering::Release);
@@ -3444,7 +3442,7 @@ pub(super) mod tests {
             Box::new(crate::test_support::WithoutTimekeeper),
         )?;
         let shared = &scheduler.shared;
-        let service = &shared.sleep.sleepers[Family::Service.index()];
+        let service = &shared.sleep.sleepers[Family::Service.rank()];
         assert!(until(|| service.count() == 2));
         scheduler.arm_timer(crate::timer::TimerSpec {
             name: "test.panicking_due",
@@ -3779,7 +3777,7 @@ mod waited_tests {
     /// One worker of service of `scheduler` asleep — its bit posed, and parked —, the other not
     /// asleep.
     fn one_service_asleep(scheduler: &Scheduler) -> bool {
-        scheduler.shared.sleep.sleepers[Family::Service.index()].count() == 1
+        scheduler.shared.sleep.sleepers[Family::Service.rank()].count() == 1
             && parked_of(scheduler, Occupant::ServiceWorker) == 1
     }
 
@@ -3792,7 +3790,7 @@ mod waited_tests {
     /// Every worker of service of `scheduler` is asleep: its bit posed, and parked.
     fn service_asleep(scheduler: &Scheduler) -> bool {
         let shared = &scheduler.shared;
-        shared.sleep.sleepers[Family::Service.index()].count()
+        shared.sleep.sleepers[Family::Service.rank()].count()
             == shared.occupants_staying(Occupant::ServiceWorker)
             && staying_parked(scheduler, Occupant::ServiceWorker)
     }
@@ -3974,7 +3972,7 @@ mod waited_tests {
             .held_before_last_look
             .load(Ordering::Acquire)));
         assert!(waited_asleep(&scheduler));
-        let bits_alone = shared.sleep.sleepers[Family::Service.index()].count()
+        let bits_alone = shared.sleep.sleepers[Family::Service.rank()].count()
             == shared.occupants_staying(Occupant::ServiceWorker)
             && shared.sleep.waited_sleepers.count() == scheduler.worker_counts().waited;
         assert!(bits_alone, "the bits say everyone asleep");

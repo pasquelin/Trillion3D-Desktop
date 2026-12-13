@@ -516,8 +516,8 @@ mod in_force {
     // Every rank of `Prefault` fits the byte, under `PREFAULT_BY_RULE`.
     const _: () = assert!(Prefault::ALL.len() <= PREFAULT_BY_RULE as usize);
 
-    /// `memory.prefault` as `PREFAULT` holds it: its rank (`Prefault::rank`), read back from
-    /// `Prefault::ALL`; `PREFAULT_BY_RULE` stays apart from them.
+    /// `memory.prefault` as `PREFAULT` holds it: its rank (`Prefault::rank`), read back by
+    /// `Prefault::from_rank`; `PREFAULT_BY_RULE` stays apart from them.
     pub(super) const fn prefault_code(prefault: Prefault) -> u8 {
         prefault.rank() as u8
     }
@@ -525,9 +525,7 @@ mod in_force {
     /// What `PREFAULT` holds, as `memory.prefault`: the rule on this system for any other
     /// code (`PREFAULT_BY_RULE`).
     pub(super) fn prefault_from_code(code: u8) -> Prefault {
-        Prefault::ALL
-            .get(usize::from(code))
-            .copied()
+        Prefault::from_rank(usize::from(code))
             .unwrap_or_else(|| rules::prefault_rule(std::env::consts::OS))
     }
 

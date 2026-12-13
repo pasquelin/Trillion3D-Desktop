@@ -175,19 +175,19 @@ enum ReleaseCause {
     StageRemoved,
 }
 
-impl ReleaseCause {
-    /// Fixed (format): the causes in the order of their words in the event: 0 `key_dropped`, 1
-    /// `module_stopped`, 2 `command`, 3 `stage_removed`.
-    const ALL: [Self; 4] = [
-        Self::KeyDropped,
-        Self::ModuleStopped,
-        Self::Command,
-        Self::StageRemoved,
-    ];
+// The causes in the order of their words in the event: 0 `key_dropped`, 1 `module_stopped`,
+// 2 `command`, 3 `stage_removed`.
+t3dd_base::define_choice_table!(ReleaseCause {
+    KeyDropped,
+    ModuleStopped,
+    Command,
+    StageRemoved
+});
 
-    /// The word of the cause in the event: its rank in `ALL`.
-    fn word(self) -> u64 {
-        super::rank_in(&Self::ALL, self)
+impl ReleaseCause {
+    /// The word of the cause in the event: its rank.
+    const fn word(self) -> u64 {
+        self.rank() as u64
     }
 }
 

@@ -1611,7 +1611,7 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        if let Some(panel) = PanelId::of(args.panel) {
+        if let Some(panel) = crate::session::by_place(PanelId::from_rank, args.panel) {
             editor.set_open(writ(), panel, args.open);
         }
         Ok(NoResult::default())
@@ -1633,7 +1633,7 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        let Some(panel) = PanelId::of(args.panel) else {
+        let Some(panel) = crate::session::by_place(PanelId::from_rank, args.panel) else {
             return Ok(NoResult::default());
         };
         if u64::from(args.zone) == super::DETACHED {
@@ -1658,7 +1658,7 @@ pub mod commands {
             }
             editor.kept_mut(writ()).layout.detach(panel, frame);
             editor.set_open(writ(), panel, true);
-        } else if let Some(zone) = PanelZone::of(args.zone) {
+        } else if let Some(zone) = crate::session::by_place(PanelZone::from_rank, args.zone) {
             let open = editor.open(panel);
             editor.set_open(writ(), panel, false);
             let rank = usize::try_from(args.rank).unwrap_or(usize::MAX);
@@ -1683,7 +1683,7 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        if let Some(panel) = PanelId::of(args.panel) {
+        if let Some(panel) = crate::session::by_place(PanelId::from_rank, args.panel) {
             if !args.open {
                 editor.set_open(writ(), panel, false);
             }
@@ -1704,7 +1704,7 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        if let Some(panel) = PanelId::of(args.panel) {
+        if let Some(panel) = crate::session::by_place(PanelId::from_rank, args.panel) {
             editor.kept_mut(writ()).layout.set_railed(panel, true);
             editor.set_open(writ(), panel, true);
         }
@@ -1733,7 +1733,7 @@ pub mod commands {
     ) -> Result<(crate::ui::Edge, crate::editor::Sizes), CommandError> {
         let edge = usize::try_from(args.edge)
             .ok()
-            .and_then(|rank| crate::ui::Edge::ALL.get(rank).copied())
+            .and_then(crate::ui::Edge::from_rank)
             .ok_or_else(|| unknown("handle", args.edge))?;
         let sizes = kept.with(edge, args.size).ok_or_else(|| {
             refuse(
@@ -2249,7 +2249,7 @@ pub mod commands {
             kept.folder = None;
             kept.folders_open = [true; crate::session::FOLDER_BRANCHES];
             kept.scrolls[crate::session::FOLDERS_SCROLL] = 0.0;
-            kept.scrolls[PanelId::Files.index()] = 0.0;
+            kept.scrolls[PanelId::Files.rank()] = 0.0;
             // Among the projects opened, the most recent first, the oldest forgotten past
             // `editor.recent_projects_most`.
             kept.recent_projects.retain(|known| *known != folder);
@@ -2448,7 +2448,7 @@ pub mod commands {
             .ok()
             .filter(|place| *place < crate::session::SCROLL_PLACES)
             .ok_or_else(|| unknown("place that scrolls", panel))?;
-        Ok((place != PanelId::SceneTree.index()).then_some(place))
+        Ok((place != PanelId::SceneTree.rank()).then_some(place))
     }
 
     /// Keep only what holds these words in a panel: its search.
@@ -2778,8 +2778,8 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        if let Some(kind) = WindowKind::of(args.window) {
-            let place = kind.index();
+        if let Some(kind) = crate::session::by_place(WindowKind::from_rank, args.window) {
+            let place = kind.rank();
             editor.windows_front[place] = args.open && editor.kept().windows[place];
             editor.kept_mut(writ()).windows[place] = args.open;
         }
@@ -3286,7 +3286,7 @@ fn number(place: usize) -> u32 {
 /// The arguments of `panel` and of its switch `open`.
 fn panel_args(panel: PanelId, open: bool) -> PanelArgs {
     PanelArgs {
-        panel: number(panel.index()),
+        panel: number(panel.rank()),
         open,
     }
 }
@@ -3414,8 +3414,8 @@ impl Action {
             Self::PanelMove(panel, zone, rank) => visit(
                 commands::PanelMoveCommand::REF.name,
                 &PanelMoveArgs {
-                    panel: number(panel.index()),
-                    zone: number(zone.index()),
+                    panel: number(panel.rank()),
+                    zone: number(zone.rank()),
                     rank,
                     ..PanelMoveArgs::default()
                 },
@@ -3423,7 +3423,7 @@ impl Action {
             Self::PanelDetach(panel, frame) => visit(
                 commands::PanelMoveCommand::REF.name,
                 &PanelMoveArgs {
-                    panel: number(panel.index()),
+                    panel: number(panel.rank()),
                     zone: t3dd_base::noise::saturated_u32_of(DETACHED),
                     rank: 0,
                     x: frame.left as f32,
@@ -3523,7 +3523,7 @@ impl Action {
             Self::Window(kind, open) => visit(
                 commands::WindowSetCommand::REF.name,
                 &WindowArgs {
-                    window: number(kind.index()),
+                    window: number(kind.rank()),
                     open,
                 },
             ),
@@ -6296,7 +6296,7 @@ mod tests {
         let open_at = |session: &crate::session::Session, place: usize, section: u32| {
             session.editor.kept().folds.open_at(place, section)
         };
-        let properties = PanelId::Properties.index();
+        let properties = PanelId::Properties.rank();
         assert_eq!(
             open_at(&session, properties, 0),
             Some(true),
@@ -6519,7 +6519,7 @@ mod tests {
     fn a_panel_scrolls_by_its_command_no_higher_than_its_top() {
         let (mut host, mut session) = opened();
         let name = "editor.scroll.move";
-        let properties = PanelId::Properties.index();
+        let properties = PanelId::Properties.rank();
         let at =
             |session: &crate::session::Session, place: usize| session.editor.kept().scrolls[place];
         let down = format!(r#"{{"lines": -3.0, "panel": {properties}}}"#);
@@ -6536,7 +6536,7 @@ mod tests {
         assert_eq!(at(&session, folders), 2.0);
         // The tree of the scene, named or not, by its rows: its first row, of a scene that has
         // entities enough, moves; the places kept for the panels do not.
-        let tree = PanelId::SceneTree.index();
+        let tree = PanelId::SceneTree.rank();
         assert_eq!(at(&session, tree), 0.0);
         let past = format!(
             r#"{{"lines": -1.0, "panel": {}}}"#,
@@ -6679,7 +6679,7 @@ mod tests {
     #[test]
     fn every_place_that_scrolls_keeps_its_own_scroll_by_the_command() {
         let (mut host, mut session) = opened();
-        let tree = PanelId::SceneTree.index();
+        let tree = PanelId::SceneTree.rank();
         for place in (0..crate::session::SCROLL_PLACES).filter(|place| *place != tree) {
             let lines = place as f32 + 1.0;
             let json = format!(r#"{{"lines": -{lines}, "panel": {place}}}"#);
@@ -6904,7 +6904,7 @@ mod tests {
     #[test]
     fn a_place_scrolled_past_its_end_stops_there_and_comes_back_at_once() {
         let (mut host, mut session) = opened();
-        let log = PanelId::Log.index();
+        let log = PanelId::Log.rank();
         session.editor.scroll_ends[log] = 5.0;
         let name = "editor.scroll.move";
         let mut scroll = |session: &mut crate::session::Session, lines: f32| {

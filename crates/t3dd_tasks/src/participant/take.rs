@@ -181,13 +181,13 @@ impl Seeker {
             band,
             blocking: false,
         };
-        let mine = &shared.slots[self.place].queues[band.index()];
+        let mine = &shared.slots[self.place].queues[band.rank()];
         if let Some(task) = mine.pop() {
             return Some(found(task));
         }
         // Only the owner removes its bit, and only when it finds its queue empty: a bit can
         // never be missing for a queue that has work.
-        shared.band_masks[band.index()].remove_owned(self.place);
+        shared.band_masks[band.rank()].remove_owned(self.place);
         // Only an attached thread has an inbox: a worker never reads one.
         if self.occupant == Occupant::AttachedParticipant
             && let Some(task) = self.inbox(shared, band)
@@ -208,7 +208,7 @@ impl Seeker {
     fn inbox(&self, shared: &Shared, band: Band) -> Option<Found> {
         let slot = shared.slots.get(self.place)?;
         let inbox = slot.inbox.try_borrow().ok()?;
-        let bits = inbox.as_ref()?.get(band.index())?.pop()?;
+        let bits = inbox.as_ref()?.get(band.rank())?.pop()?;
         Some(Found {
             task: TaskRef::from_bits(bits),
             band,
@@ -265,7 +265,7 @@ impl Seeker {
     /// walked.
     #[inline]
     fn steal(&mut self, shared: &Shared, band: Band, tail: bool) -> Option<TaskRef> {
-        let mask = &shared.band_masks[band.index()];
+        let mask = &shared.band_masks[band.rank()];
         let me = &shared.slots[self.place];
         // Its domain is looked up at the first word of the mask with bits only: an empty band
         // costs the read of its mask alone.
@@ -320,7 +320,7 @@ fn try_victim(
     retries: u32,
     counting: bool,
 ) -> Option<TaskRef> {
-    let queue = &shared.slots.get(victim)?.queues[band.index()];
+    let queue = &shared.slots.get(victim)?.queues[band.rank()];
     if tail && queue.len() < TAIL_LEAST {
         return None;
     }
@@ -601,7 +601,7 @@ pub(crate) fn band_has(shared: &Shared, band: Band) -> bool {
 /// Whether a participant's queue of `band` holds `at_least` tasks, the global shelf left
 /// out: the mask asked first whether it is empty, in the order of the sleep, then walked.
 fn band_queues_hold(shared: &Shared, band: Band, at_least: usize) -> bool {
-    !shared.band_masks[band.index()].is_empty(Ordering::SeqCst)
+    !shared.band_masks[band.rank()].is_empty(Ordering::SeqCst)
         && queues_hold(shared, band, at_least)
 }
 
@@ -610,11 +610,11 @@ fn band_queues_hold(shared: &Shared, band: Band, at_least: usize) -> bool {
 /// did — and the global shelf left out.
 pub(crate) fn queues_hold(shared: &Shared, band: Band, at_least: usize) -> bool {
     let mut found = false;
-    shared.band_masks[band.index()].each_from(0, usize::MAX, Within::All, |victim| {
+    shared.band_masks[band.rank()].each_from(0, usize::MAX, Within::All, |victim| {
         found = shared
             .slots
             .get(victim)
-            .is_some_and(|slot| slot.queues[band.index()].len() >= at_least);
+            .is_some_and(|slot| slot.queues[band.rank()].len() >= at_least);
         !found
     });
     found
@@ -640,7 +640,7 @@ fn band_has_for(shared: &Shared, band: Band, tail: bool) -> bool {
 pub(crate) fn helper_takes_after_post(shared: &Shared, band: Band, queue: Option<usize>) -> bool {
     queue
         .and_then(|place| shared.slots.get(place))
-        .is_some_and(|slot| slot.queues[band.index()].len() >= TAIL_LEAST)
+        .is_some_and(|slot| slot.queues[band.rank()].len() >= TAIL_LEAST)
         || shared.globals.len(Shelf::Band(band)) >= TAIL_LEAST
 }
 
@@ -864,7 +864,7 @@ mod tests {
                 .store(u32::try_from(domain).unwrap_or(0), Ordering::Release);
             shared.domain_masks[domain].insert(place, Ordering::Release);
         }
-        let frame = Band::Frame.index();
+        let frame = Band::Frame.rank();
         for at in 0..3 {
             assert!(
                 shared.slots[1].queues[frame]

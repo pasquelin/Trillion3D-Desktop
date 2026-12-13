@@ -1,7 +1,9 @@
 //! What `#[derive(SettingChoice)]` writes: the `SettingType` of a closed choice, a value of
 //! which is the rank of its variant (`SettingValue::Choice`), in the order the variants are
 //! written, the order of their names in the reflection (`snake_case`, by `#[derive(Reflect)]`).
-//! Never a text, never a conversion: a rank past the variants is refused.
+//! Never a text, never a conversion: a rank past the variants is refused. With it, the table of
+//! the choice (`ALL`), the rank of a variant (`rank`) and the variant of a rank (`from_rank`), the
+//! three `t3dd_base::define_choice_table!` gives a choice of a crate under the settings.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -54,12 +56,26 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
     }
     let s = settings_crate();
     let (value, rank) = (local("value"), local("rank"));
-    let positions = (0..variants.len()).map(proc_macro2::Literal::usize_unsuffixed);
+    let positions: Vec<_> = (0..variants.len())
+        .map(proc_macro2::Literal::usize_unsuffixed)
+        .collect();
+    let count = proc_macro2::Literal::usize_unsuffixed(variants.len());
     let mismatch = quote!(::core::result::Result::Err(#s::KindMismatch));
     Ok(quote! {
         const _: () = {
             #[automatically_derived]
             impl #ident {
+                /// Fixed (structure): every choice, in the order its variants are written, each
+                /// at its rank.
+                pub const ALL: [Self; #count] = [#(Self::#variants),*];
+
+                /// Its rank, in the order its variants are written: what `from_rank` reads back.
+                pub const fn rank(self) -> usize {
+                    match self {
+                        #(Self::#variants => #positions,)*
+                    }
+                }
+
                 /// The choice of rank `rank`, in the order its variants are written; `None` past
                 /// the last.
                 pub const fn from_rank(#rank: usize) -> ::core::option::Option<Self> {

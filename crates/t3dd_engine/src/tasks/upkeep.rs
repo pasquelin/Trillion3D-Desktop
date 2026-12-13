@@ -51,28 +51,24 @@ pub(crate) enum TopologyWait {
     Given,
 }
 
-impl TopologyWait {
-    /// Fixed (structure): every state, in the order of its word.
-    const ALL: [Self; 6] = [
-        Self::None,
-        Self::Facts,
-        Self::Pass,
-        Self::Settling,
-        Self::Refused,
-        Self::Given,
-    ];
+t3dd_base::define_choice_table!(TopologyWait {
+    None,
+    Facts,
+    Pass,
+    Settling,
+    Refused,
+    Given
+});
 
+impl TopologyWait {
     /// The word of `self`.
     const fn word(self) -> u8 {
-        self as u8
+        self.rank() as u8
     }
 
     /// The state of `word`; `None` for a word no state writes.
     fn of_word(word: u8) -> Self {
-        Self::ALL
-            .get(usize::from(word))
-            .copied()
-            .unwrap_or(Self::None)
+        Self::from_rank(usize::from(word)).unwrap_or(Self::None)
     }
 
     /// Whether the topology read again goes to the scheduler with a configuration built now:

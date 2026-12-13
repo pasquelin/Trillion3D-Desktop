@@ -23,20 +23,14 @@ pub enum MemoryKind {
     DeviceVisible,
 }
 
+t3dd_base::define_choice_table!(MemoryKind {
+    Device,
+    Upload,
+    Readback,
+    DeviceVisible
+});
+
 impl MemoryKind {
-    /// Fixed (structure): every kind, in the order of its rank.
-    pub const ALL: [MemoryKind; 4] = [
-        MemoryKind::Device,
-        MemoryKind::Upload,
-        MemoryKind::Readback,
-        MemoryKind::DeviceVisible,
-    ];
-
-    /// Its rank in `ALL`.
-    pub const fn rank(self) -> usize {
-        self as usize
-    }
-
     /// The text form, for the commands.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -130,17 +124,16 @@ pub enum TextureFormat {
 /// `TextureFormat` (each format's definition).
 const TEXEL_BYTES: [u64; 6] = [4, 4, 8, 16, 4, 4];
 
-impl TextureFormat {
-    /// Every format, in the order of the variants.
-    pub const ALL: [TextureFormat; TEXEL_BYTES.len()] = [
-        Self::Rgba8Unorm,
-        Self::Bgra8Unorm,
-        Self::Rgba16Float,
-        Self::Rgba32Float,
-        Self::R32Float,
-        Self::Depth32Float,
-    ];
+t3dd_base::define_choice_table!(TextureFormat {
+    Rgba8Unorm,
+    Bgra8Unorm,
+    Rgba16Float,
+    Rgba32Float,
+    R32Float,
+    Depth32Float
+});
 
+impl TextureFormat {
     /// The least common multiple of `bytes` and of the bytes of a texel of every format: an
     /// offset that is a multiple of it suits a copy of `bytes`' alignment and a copy from a
     /// buffer to a texture of any format. No power of two is assumed; `bytes` is not zero.

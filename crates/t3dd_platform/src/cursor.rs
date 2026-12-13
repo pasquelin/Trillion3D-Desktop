@@ -21,10 +21,14 @@ pub enum CursorMode {
     Locked,
 }
 
-impl CursorMode {
-    /// Every mode, in the order of their names.
-    pub const ALL: &[Self] = &[Self::Visible, Self::Hidden, Self::Confined, Self::Locked];
+t3dd_base::define_choice_table!(CursorMode {
+    Visible,
+    Hidden,
+    Confined,
+    Locked
+});
 
+impl CursorMode {
     /// Fixed (format): its name in a command.
     pub const fn name(self) -> &'static str {
         match self {
@@ -38,19 +42,6 @@ impl CursorMode {
     /// The mode of its name.
     pub fn of_name(name: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|mode| mode.name() == name)
-    }
-
-    /// Fixed (format): its number in the table of the windows.
-    pub(crate) const fn number(self) -> u8 {
-        self as u8
-    }
-
-    /// The mode of its number.
-    pub(crate) fn of_number(number: u8) -> Self {
-        Self::ALL
-            .get(usize::from(number))
-            .copied()
-            .unwrap_or_default()
     }
 }
 
@@ -91,26 +82,25 @@ pub enum CursorIcon {
     NwseResize,
 }
 
-impl CursorIcon {
-    /// Every shape, in the order of their names.
-    pub const ALL: &[Self] = &[
-        Self::Default,
-        Self::Pointer,
-        Self::Text,
-        Self::Crosshair,
-        Self::Move,
-        Self::Grab,
-        Self::Grabbing,
-        Self::Wait,
-        Self::Progress,
-        Self::NotAllowed,
-        Self::Help,
-        Self::EwResize,
-        Self::NsResize,
-        Self::NeswResize,
-        Self::NwseResize,
-    ];
+t3dd_base::define_choice_table!(CursorIcon {
+    Default,
+    Pointer,
+    Text,
+    Crosshair,
+    Move,
+    Grab,
+    Grabbing,
+    Wait,
+    Progress,
+    NotAllowed,
+    Help,
+    EwResize,
+    NsResize,
+    NeswResize,
+    NwseResize
+});
 
+impl CursorIcon {
     /// Fixed (format): its name in a command, as the style sheets of the web name it.
     pub const fn name(self) -> &'static str {
         match self {
@@ -135,19 +125,6 @@ impl CursorIcon {
     /// The shape of its name.
     pub fn of_name(name: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|icon| icon.name() == name)
-    }
-
-    /// Fixed (format): its number in the table of the windows.
-    pub(crate) const fn number(self) -> u8 {
-        self as u8
-    }
-
-    /// The shape of its number.
-    pub(crate) fn of_number(number: u8) -> Self {
-        Self::ALL
-            .get(usize::from(number))
-            .copied()
-            .unwrap_or_default()
     }
 }
 
@@ -212,8 +189,8 @@ mod tests {
     #[test]
     fn every_shape_of_the_cursor_reads_back_by_its_name_and_its_number() {
         for icon in CursorIcon::ALL {
-            assert_eq!(CursorIcon::of_name(icon.name()), Some(*icon));
-            assert_eq!(CursorIcon::of_number(icon.number()), *icon);
+            assert_eq!(CursorIcon::of_name(icon.name()), Some(icon));
+            assert_eq!(CursorIcon::from_rank(icon.rank()), Some(icon));
         }
         assert_eq!(CursorIcon::of_name("pointing"), None);
     }
@@ -230,10 +207,10 @@ mod tests {
         assert_eq!(confined.grab, CursorGrab::Confined);
         assert!(confined.recenter && !confined.visible);
         for mode in CursorMode::ALL {
-            assert_eq!(CursorMode::of_name(mode.name()), Some(*mode));
-            assert_eq!(CursorMode::of_number(mode.number()), *mode);
-            if *mode != CursorMode::Locked {
-                assert!(!cursor_plan(*mode, false).recenter);
+            assert_eq!(CursorMode::of_name(mode.name()), Some(mode));
+            assert_eq!(CursorMode::from_rank(mode.rank()), Some(mode));
+            if mode != CursorMode::Locked {
+                assert!(!cursor_plan(mode, false).recenter);
             }
         }
     }
