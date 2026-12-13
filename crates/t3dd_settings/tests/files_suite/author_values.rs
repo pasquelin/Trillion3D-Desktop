@@ -2,7 +2,7 @@
 //! point 6): written in place in the order of the call, the comments, the spaces and the order of
 //! the author kept; a new file made as a command makes it; an absent platform file refused.
 
-use crate::common::{SCHEMA, index};
+use crate::common::{SCHEMA, changed_lines, index};
 use t3dd_command::{StoragePath, StorageRoot};
 use t3dd_settings::PROJECT_FILE;
 use t3dd_settings::file::{
@@ -51,38 +51,6 @@ format = "t3dd.settings.v1"
 [profiles.shadow_budget.small]   # the weakest machines
 "shadow.cascades" = 2
 "#;
-
-/// The lines of `before` that `after` no longer has, and the lines `after` has that `before` did
-/// not, the lines both keep matched in their order (a longest common subsequence of lines).
-fn changed_lines(before: &str, after: &str) -> (Vec<String>, Vec<String>) {
-    let (old, new): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
-    // kept[i][j]: the longest run of lines kept in common by old[i..] and new[j..].
-    let mut kept = vec![vec![0_usize; new.len() + 1]; old.len() + 1];
-    for i in (0..old.len()).rev() {
-        for j in (0..new.len()).rev() {
-            kept[i][j] = if old[i] == new[j] {
-                kept[i + 1][j + 1] + 1
-            } else {
-                kept[i + 1][j].max(kept[i][j + 1])
-            };
-        }
-    }
-    let (mut gone, mut came) = (Vec::new(), Vec::new());
-    let (mut i, mut j) = (0, 0);
-    while i < old.len() || j < new.len() {
-        if i < old.len() && j < new.len() && old[i] == new[j] {
-            i += 1;
-            j += 1;
-        } else if j < new.len() && (i == old.len() || kept[i][j + 1] >= kept[i + 1][j]) {
-            came.push(String::from(new[j]));
-            j += 1;
-        } else {
-            gone.push(String::from(old[i]));
-            i += 1;
-        }
-    }
-    (gone, came)
-}
 
 /// A value posed.
 fn set(index: &DeclIndex, name: &str, value: SettingValue) -> AuthorValue {
