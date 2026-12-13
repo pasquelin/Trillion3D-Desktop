@@ -7,8 +7,9 @@
 use t3dd_base::test_support::Outcome;
 use t3dd_command::Status;
 
-use crate::host::{Host, PROJECT_FILE, Start, project_path, value};
+use crate::host::{Host, Start, project_path, value};
 use crate::surface::plan_changes;
+use t3dd_settings::PROJECT_FILE;
 
 /// A profile of the tier under the name of its group, with comments around it.
 const BY_GROUP: &str = "format = \"t3dd.settings.v1\"\n\n# The tiers of the project.\n[profiles.calls_tier.high]   # the strong machines\n# Kept high.\n\"calls.quality\" = 6\n\"calls.detail\" = 5\n";

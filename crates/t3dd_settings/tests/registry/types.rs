@@ -2,7 +2,7 @@
 //! empty value is a true value and never the absence of an entry.
 
 use t3dd_base::{ColorSpace, HostProfile, Rate, TrackId};
-use t3dd_settings::test_support::PROJECT_FILE_PATH;
+use t3dd_settings::PROJECT_FILE;
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, FileLayer, Refusal, SettingTarget, SettingType, SettingValue,
     SettingsEntry, SettingsPublisher, Source, choice_value,
@@ -130,7 +130,7 @@ fn optional_setting_empty_is_not_absent() {
     let project = file(
         &probe,
         FileLayer::Project,
-        PROJECT_FILE_PATH,
+        PROJECT_FILE,
         &[("frame.output.rate_hz", SettingValue::Unsigned(120))],
     );
     let mut second = builder(HostProfile::Development);

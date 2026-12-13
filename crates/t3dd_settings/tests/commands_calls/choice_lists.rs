@@ -206,7 +206,8 @@ fn raising_project(count: usize, cap: u32) -> String {
 #[cfg(feature = "author-files")]
 #[test]
 fn file_check_reports_a_list_past_the_cap_it_would_have() -> Outcome {
-    use crate::host::{PROJECT_FILE, project_path};
+    use crate::host::project_path;
+    use t3dd_settings::PROJECT_FILE;
     use t3dd_settings::commands::forms::{CheckResult, DiffResult};
 
     let mut host = Host::new(Start {
@@ -273,7 +274,8 @@ fn file_check_reports_a_list_past_the_cap_it_would_have() -> Outcome {
 #[cfg(feature = "author-files")]
 #[test]
 fn a_reload_of_a_project_file_that_raises_the_cap_keeps_its_long_list() -> Outcome {
-    use crate::host::{PROJECT_FILE, project_path, value};
+    use crate::host::{project_path, value};
+    use t3dd_settings::PROJECT_FILE;
 
     // Frozen with the cap by default.
     let mut host = Host::new(Start {
@@ -376,7 +378,8 @@ fn refusals(envelope: &Envelope) -> Vec<(String, String, String)> {
 #[cfg(feature = "author-files")]
 #[test]
 fn a_reload_that_lowers_the_cap_refuses_the_longer_lists_of_every_layer() -> Outcome {
-    use crate::host::{PROJECT_FILE, project_path, queued};
+    use crate::host::{project_path, queued};
+    use t3dd_settings::PROJECT_FILE;
     use t3dd_settings::{FileLayer, FileOrigin, SourceSnapshot, prepare_source};
 
     let mut host = capped_host(PROJECT_AT_2048);
@@ -454,7 +457,8 @@ fn a_reload_that_lowers_the_cap_refuses_the_longer_lists_of_every_layer() -> Out
 /// Writes the file of the project `text` and reads it again, alone.
 #[cfg(feature = "author-files")]
 fn reload_project(host: &mut Host, text: &str) -> Outcome {
-    use crate::host::{PROJECT_FILE, project_path};
+    use crate::host::project_path;
+    use t3dd_settings::PROJECT_FILE;
     host.put(&project_path(PROJECT_FILE), text);
     let reload = host.run(
         "setting.file.reload",
@@ -538,7 +542,8 @@ const PROJECT_AT_512: &str =
 #[cfg(feature = "author-files")]
 #[test]
 fn a_reload_of_every_file_that_raises_the_cap_keeps_the_players_list() -> Outcome {
-    use crate::host::{PROJECT_FILE, project_path};
+    use crate::host::project_path;
+    use t3dd_settings::PROJECT_FILE;
 
     // Frozen at the cap by default; the file of the project raises it, and the file of the
     // player gives a list longer than the cap in force.
@@ -561,7 +566,8 @@ fn a_reload_of_every_file_that_raises_the_cap_keeps_the_players_list() -> Outcom
 #[cfg(feature = "author-files")]
 #[test]
 fn a_lowered_cap_names_the_last_file_that_imported_a_list() -> Outcome {
-    use crate::host::{PROJECT_FILE, project_path};
+    use crate::host::project_path;
+    use t3dd_settings::PROJECT_FILE;
 
     // Two files imported in turn give the session a list of 800 notes, the second after the
     // first: the path of each moves into the table of the files of the lists of the session.

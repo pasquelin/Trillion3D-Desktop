@@ -126,7 +126,7 @@ fn answer_of(out: &[Box<Envelope>], invocation: crate::ids::InvocationId) -> Out
 }
 
 /// The invocation of a call queued for a boundary.
-fn queued(ticket: CallTicket) -> Outcome<crate::ids::InvocationId> {
+pub(super) fn queued(ticket: CallTicket) -> Outcome<crate::ids::InvocationId> {
     match ticket {
         CallTicket::Queued(invocation) => Ok(invocation),
         CallTicket::Ready(envelope) => Err(format!("answered at once: {envelope:?}").into()),
@@ -1778,7 +1778,7 @@ fn conduct(host: &mut Prepared3) -> bool {
 }
 
 /// A waker of the conductor that counts its wakes.
-struct CountingWaker(std::sync::Arc<core::sync::atomic::AtomicUsize>);
+pub(super) struct CountingWaker(pub(super) std::sync::Arc<core::sync::atomic::AtomicUsize>);
 
 impl crate::registry::ServiceWaker for CountingWaker {
     fn wake(&self) {

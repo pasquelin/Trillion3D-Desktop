@@ -28,19 +28,11 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use bench_runner::{EXIT_FAILED, EXIT_REFUSED, EXIT_USAGE};
 use conformity_check::{
     LEAST_FILES_PER_BATCH, Report, Section, Settings, Severity, check_and_fingerprint, root_of,
 };
 use serde_json::{Value, json};
-
-/// Fixed (format): the exit status of a repository that does not conform, the one set of the
-/// tooling (docs/design/commandes.md §3.12.1).
-const EXIT_FAILED: u8 = 1;
-/// Fixed (format): the exit status of a command line not understood (commandes.md §3.12.1).
-const EXIT_USAGE: u8 = 2;
-/// Fixed (format): the exit status of a program refused, older than its sources (commandes.md
-/// §3.12.1).
-const EXIT_REFUSED: u8 = 3;
 
 /// The format of the answer in JSON.
 const FORMAT: &str = "t3dd.conformity.v1";

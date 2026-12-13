@@ -4,10 +4,11 @@
 
 use crate::common::{SCHEMA, index};
 use t3dd_command::{StoragePath, StorageRoot};
+use t3dd_settings::PROJECT_FILE;
 use t3dd_settings::file::{
     AuthorValue, NewAuthorFile, SettingsFileError, author_values_text, schema_directive,
 };
-use t3dd_settings::test_support::{PROJECT_FILE_PATH, interned, setting_key};
+use t3dd_settings::test_support::{interned, setting_key};
 use t3dd_settings::{DeclIndex, EntryValue, SettingValue};
 
 /// A file of the project as an author writes it: a comment at its head, a comment above each
@@ -229,7 +230,7 @@ fn an_absent_platform_file_is_refused_and_a_project_file_is_made() {
     );
     // The file of the project is made, its directive on the first line, then the format, then
     // the values sorted by name, whatever their order in the call.
-    let directive = schema_directive(PROJECT_FILE_PATH, SCHEMA);
+    let directive = schema_directive(PROJECT_FILE, SCHEMA);
     let made = written(
         None,
         &[

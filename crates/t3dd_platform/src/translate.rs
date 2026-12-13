@@ -19,8 +19,7 @@ use t3dd_collections::intern;
 use t3dd_input::{
     AttachedDevice, DeviceKind, EventTime, InputKind, InputPath, ProducerRing, TouchPhase,
 };
-
-use crate::backend::PAIR;
+use t3dd_math::PAIR_PARTS;
 
 /// Fixed (format): the code of the first button of the mouse, the others after it by their
 /// position; past the 232 usages of the page of the keyboard of HID (0 to 0xE7), which the keys
@@ -188,7 +187,7 @@ impl Translator {
         ring: Option<&mut ProducerRing>,
         window: u32,
         kind: InputKind,
-        delta: [f64; PAIR],
+        delta: [f64; PAIR_PARTS],
         at: Nanos,
     ) {
         let (Some(ring), Some(mouse)) = (ring, self.mouse) else {
@@ -232,7 +231,7 @@ impl Translator {
         window: u32,
         finger: u64,
         phase: TouchPhase,
-        position: [f64; PAIR],
+        position: [f64; PAIR_PARTS],
         pressure: Option<f32>,
         at: Nanos,
     ) {

@@ -11,10 +11,8 @@ use t3dd_command::{CommandError, StoragePath, StorageRoot};
 
 use crate::codes;
 use crate::commands::answer::{failure, read_value, refusal_error};
-pub(crate) use crate::commands::edit::PLATFORMS_FOLDER;
 use crate::commands::edit::{
-    AUTHOR_EXTENSION, AuthorTarget, AuthorWork, FileChange, FileWork, PROFILES_FOLDER,
-    PROJECT_FILE, all_projects_place, name_key, storage_path,
+    AuthorTarget, AuthorWork, FileChange, FileWork, all_projects_place, name_key, storage_path,
 };
 use crate::commands::forms::{
     ConditionArg, FactArg, MatchClearArgs, MatchSetArgs, NamedValue, NamesArgs, OrderArgs,
@@ -34,6 +32,7 @@ use crate::registry::profiles::{file_path, profile_sources, written_rank};
 use crate::registry::types::Refusal;
 use crate::source::{ConditionTest, EntryValue, FileLayer, ProfileDef, SourceSnapshot};
 use crate::value::SettingValue;
+use crate::{AUTHOR_EXTENSION, PLATFORMS_FOLDER, PROFILES_FOLDER, PROJECT_FILE};
 
 /// The path of a file of the project.
 pub(crate) fn project_path(relative: &str) -> Result<StoragePath, CommandError> {

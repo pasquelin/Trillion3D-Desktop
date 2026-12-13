@@ -136,7 +136,8 @@ fn user_save_writes_once_read() -> Outcome {
 #[cfg(feature = "author-files")]
 #[test]
 fn author_file_is_written_once_read() -> Outcome {
-    use crate::host::{PROJECT_FILE, project_path};
+    use crate::host::project_path;
+    use t3dd_settings::PROJECT_FILE;
     let mut host = with_project();
     let set = host.run_later(
         "setting.project.set",

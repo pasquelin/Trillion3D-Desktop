@@ -84,7 +84,7 @@ pub mod timing;
 mod variables;
 mod variant;
 
-pub use busy_round::busy_round;
+pub use busy_round::{MMIX_INCREMENT, MMIX_MULTIPLIER, busy_round};
 pub use cache_line::{
     CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, PAGE_READ_WITH, bytes_from, cache_line_by_sysctl,
     page_by_getconf,
@@ -227,8 +227,9 @@ pub fn launch_line(name: &str) -> String {
     format!("{CARGO} {}", launch_words(name).join(" "))
 }
 
-/// Fixed (structure): the folder of the benches, under the root of the repository.
-const BENCH_FOLDER: &str = "bench";
+/// Fixed (structure): the folder of the benches, under the root of the repository: the one of
+/// the tooling.
+pub const BENCH_FOLDER: &str = "bench";
 
 /// Fixed (structure): the folder where each bench builds, under the root of the repository
 /// (`target/bench/<name>`).
@@ -2735,9 +2736,8 @@ const WINDOWS_LISTING: &str = "[DateTime]::UtcNow.ToFileTimeUtc(); \
      $_.CreationDate.ToFileTimeUtc() } else { 0 }) }";
 
 /// Fixed (standard): the mark of the order of the bytes that may open a text of Unicode, which
-/// Windows PowerShell writes at the head of an output in UTF-8.
-#[cfg(any(windows, test, all(feature = "test-support", debug_assertions)))]
-const BYTE_ORDER_MARK: char = '\u{feff}';
+/// Windows PowerShell writes at the head of an output in UTF-8: the one of the tooling.
+pub const BYTE_ORDER_MARK: char = '\u{feff}';
 
 /// The processes of `listing`, the text of `WINDOWS_LISTING`, and the time of the reading, its
 /// first line. Windows gives no other parent to

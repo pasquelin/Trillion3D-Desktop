@@ -24,7 +24,7 @@ mod admin_writes;
 mod answer;
 mod catalog;
 mod declared;
-mod edit;
+pub(crate) mod edit;
 mod files;
 pub mod forms;
 mod observe;

@@ -76,14 +76,15 @@ use crate::source::{
     EntryValue, FileLayer, ParsedSettingsFile, PreparedSource, SourceSnapshot, prepare_source,
 };
 
-/// The extension of a file of the author.
-pub(crate) const AUTHOR_EXTENSION: &str = ".toml";
-/// The file of the project, in the project: a name of format, the one every project has.
-pub(crate) const PROJECT_FILE: &str = "settings/project.toml";
-/// The folder of the platform files, in the project.
-pub(crate) const PLATFORMS_FOLDER: &str = "settings/platforms";
-/// The folder of the files of profiles of the project.
-pub(crate) const PROFILES_FOLDER: &str = "settings/profiles";
+/// Fixed (format): the extension of a file of the author.
+pub const AUTHOR_EXTENSION: &str = ".toml";
+/// Fixed (format): the file of the project, in the project: a name of format, the one every
+/// project has, which the facade and the tooling read from here.
+pub const PROJECT_FILE: &str = "settings/project.toml";
+/// Fixed (format): the folder of the platform files, in the project.
+pub const PLATFORMS_FOLDER: &str = "settings/platforms";
+/// Fixed (format): the folder of the files of profiles of the project.
+pub const PROFILES_FOLDER: &str = "settings/profiles";
 
 /// Whether `path` is a file of profiles of the project: `settings/profiles/<name>.toml`, one
 /// level down. The one rule of the place, for a write of a profile and for a reading.

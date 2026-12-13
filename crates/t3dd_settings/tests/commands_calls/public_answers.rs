@@ -39,7 +39,9 @@ use t3dd_settings::{DeclaredKey, KeyedSetting, Settings, SettingsBuilder, Settin
 
 use crate::host::{Host, Start};
 #[cfg(feature = "author-files")]
-use crate::host::{PROJECT_FILE, all_projects_path, project_path};
+use crate::host::{all_projects_path, project_path};
+#[cfg(feature = "author-files")]
+use t3dd_settings::PROJECT_FILE;
 
 #[cfg(feature = "author-files")]
 /// A file of the project as its author keeps it: comments, blank lines, a value of a set with a
