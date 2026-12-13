@@ -54,6 +54,8 @@ tokio = { workspace = true, features = ["io-std"] }
 [dev-dependencies]
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_engine = { path = "../t3dd_engine", features = ["federation", "test-support"] }
+# The modules of the tests of the surfaces and their three compositions (C-8).
+t3dd_command = { path = "../t3dd_command", features = ["federation", "test-support"] }
 
 # The stop signals of the system, read beside those the facade reads, so that the tool closes its
 # gates and stops the trees of its federated calls before it ends (core.md amendment 74 point 14).

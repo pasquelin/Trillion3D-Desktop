@@ -1,0 +1,192 @@
+//! The tool against a real host (docs/design/commandes.md, amendment 43 point 9): the example `p1-simulation`, built for development with its module `link` on, launched
+//! with the folders of a test; the tool `t3dd` attached to it by its announcement.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use serde_json::Value;
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, TestFolder, until_within};
+use t3dd_engine::test_support::launch_arguments;
+
+/// The program built for the tests.
+const PROGRAM: &str = env!("CARGO_BIN_EXE_t3dd");
+/// The host of the tests: the example of a game without a window.
+const HOST_PACKAGE: &str = "p1-simulation";
+/// The option that builds it for development, its module `link` on.
+const HOST_FEATURE: &str = "t3dd-development";
+/// The bound of a message of the host, by default (`link.max_message_bytes`, 64 MiB).
+const HOST_BOUND: usize = 64 * 1024 * 1024;
+
+/// The program of the host, built once for every test of this file.
+fn host_program() -> Result<&'static Path, String> {
+    static BUILT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let output = Command::new(env!("CARGO"))
+                .args([
+                    "build",
+                    "--quiet",
+                    "--message-format=json",
+                    "-p",
+                    HOST_PACKAGE,
+                ])
+                .args(["--features", HOST_FEATURE])
+                .output()
+                .map_err(|error| error.to_string())?;
+            if !output.status.success() {
+                return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+            }
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|message| message["target"]["name"] == HOST_PACKAGE)
+                .find_map(|message| message["executable"].as_str().map(PathBuf::from))
+                .ok_or_else(|| "the host was built without a program".to_owned())
+        })
+        .as_ref()
+        .map(PathBuf::as_path)
+        .map_err(Clone::clone)
+}
+
+/// The arguments of a launch in `folder`: its folders of the user, its private folder
+/// `folder/run`, then `more`.
+fn arguments(folder: &Path, more: &[&str]) -> std::io::Result<Vec<String>> {
+    let runtime = folder.join("run");
+    std::fs::create_dir_all(&runtime)?;
+    let fact = format!("--fact=os.user_runtime_dir={}", runtime.display());
+    let mut all = vec![fact.as_str()];
+    all.extend_from_slice(more);
+    Ok(launch_arguments(folder, &folder.join("project"), &all))
+}
+
+/// A host launched in `folder`, stopped when dropped.
+struct Host(Child);
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _killed = self.0.kill();
+        let _ended = self.0.wait();
+    }
+}
+
+/// Launches the host in `folder` and waits for its announcement.
+fn launch_host(folder: &Path) -> Result<Host, Box<dyn std::error::Error>> {
+    let child = Command::new(host_program()?)
+        .args(arguments(folder, &[])?)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let announcement = folder
+        .join("run")
+        .join("t3dd")
+        .join(format!("h{}.json", child.id()));
+    let host = Host(child);
+    let seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
+        announcement.is_file()
+    });
+    if !seen {
+        return Err("the host never announced itself".into());
+    }
+    Ok(host)
+}
+
+/// `t3dd mcp` in `folder` with `more` before it, `lines` on its input.
+fn bridge(folder: &Path, more: &[&str], lines: &[String]) -> std::io::Result<Output> {
+    let mut words: Vec<&str> = more.to_vec();
+    words.push("mcp");
+    let mut child = Command::new(PROGRAM)
+        .args(arguments(folder, &words)?)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut input) = child.stdin.take() {
+        for line in lines {
+            input.write_all(line.as_bytes())?;
+            input.write_all(b"\n")?;
+        }
+    }
+    child.wait_with_output()
+}
+
+/// The opening of a session of MCP at the revision 2025-11-25.
+fn opening() -> [String; 2] {
+    [
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#.to_owned(),
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_owned(),
+    ]
+}
+
+/// A call of `name` with `args` by `command.call`, numbered `id`.
+fn call(id: u32, name: &str, args: &Value) -> String {
+    serde_json::json!({
+        "jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": {"name": "command.call", "arguments": {"name": name, "args": args}},
+    })
+    .to_string()
+}
+
+/// The answer numbered `id` in `output`.
+fn answer(output: &Output, id: u32) -> Option<Value> {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|message| message["id"] == id)
+}
+
+/// A bound of MCP above the bound of the host is said once at the attach, both values given;
+/// the host answers through the bridge.
+#[test]
+fn a_tool_bound_above_the_host_is_said_at_attach() -> Outcome {
+    let folder = TestFolder::new("cli-host-bound-said");
+    let _host = launch_host(folder.path())?;
+    let above = (2 * HOST_BOUND).to_string();
+    let set = format!("mcp.max_message_bytes={above}");
+    let mut lines = opening().to_vec();
+    lines.push(call(1, "session.info", &serde_json::json!({})));
+    let output = bridge(folder.path(), &["--set", &set], &lines)?;
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("past the bound of the host"), "{said}");
+    assert!(
+        said.contains(&above) && said.contains(&HOST_BOUND.to_string()),
+        "{said}"
+    );
+    let info = answer(&output, 1).ok_or("no answer")?;
+    assert_eq!(
+        info["result"]["structuredContent"]["result"]["host"], "game",
+        "{info}"
+    );
+    Ok(())
+}
+
+/// A call longer than the host reads is refused by the tool before it is sent:
+/// `command.limit_exceeded`, and the host still answers the next call.
+#[test]
+fn the_tool_refuses_before_sending_past_the_host_bound() -> Outcome {
+    let folder = TestFolder::new("cli-host-bound-refused");
+    let _host = launch_host(folder.path())?;
+    let set = format!("mcp.max_message_bytes={}", 2 * HOST_BOUND);
+    let long = "x".repeat(HOST_BOUND);
+    let mut lines = opening().to_vec();
+    lines.push(call(
+        1,
+        "session.info",
+        &serde_json::json!({ "padding": long }),
+    ));
+    lines.push(call(2, "session.info", &serde_json::json!({})));
+    let output = bridge(folder.path(), &["--set", &set], &lines)?;
+    let refused = answer(&output, 1).ok_or("no answer to the long call")?;
+    assert_eq!(
+        refused["result"]["structuredContent"]["error"]["code"],
+        "command.limit_exceeded",
+        "{}",
+        refused.to_string().chars().take(400).collect::<String>()
+    );
+    let next = answer(&output, 2).ok_or("no answer to the next call")?;
+    assert_eq!(next["result"]["structuredContent"]["status"], "done");
+    Ok(())
+}

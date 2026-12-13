@@ -234,3 +234,42 @@ fn parity_terminal_to_catalog() -> Outcome {
     }
     Ok(())
 }
+
+/// Fixed (structure): the seed of the third composition of modules (C-8), written in the test.
+const COMPOSITION_SEED: u64 = 0x7d3d_0006;
+
+/// C-8 on three compositions of modules (every module, the foundation alone, a part drawn by a
+/// seed): every command of the catalogue is a subcommand of the terminal, and no domain of a
+/// module absent is one.
+#[test]
+#[ignore = "run by the command-parity step"]
+fn parity_terminal() -> Outcome {
+    use t3dd_command::test_support::surface_modules::{compositions, every, registry};
+    for present in &compositions(COMPOSITION_SEED)? {
+        let registry = registry(present, None)?;
+        let catalog = leak_catalog(&registry.catalog().full);
+        let tree = cli_tree(catalog);
+        let names: Vec<&str> = catalog["commands"]
+            .as_array()
+            .ok_or("no commands")?
+            .iter()
+            .filter_map(|command| command["name"].as_str())
+            .collect();
+        assert_eq!(names.len(), registry.len(), "{present:?}");
+        for name in &names {
+            let mut node = &tree;
+            for word in name.split('.') {
+                node = node
+                    .find_subcommand(word)
+                    .ok_or_else(|| format!("{name} is not a subcommand ({present:?})"))?;
+            }
+        }
+        for absent in every().iter().filter(|module| !present.contains(module)) {
+            assert!(
+                tree.find_subcommand(absent).is_none(),
+                "the domain of the absent module {absent} is a subcommand"
+            );
+        }
+    }
+    Ok(())
+}

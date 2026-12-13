@@ -366,14 +366,17 @@ fn serve(served: &ServedBy, words: &[String]) -> u8 {
 fn follow_mcp_settings(served: &ServedBy, inboxes: Vec<SettingsInbox>) {
     let _followed = served.follow(
         McpSettings::DECL,
-        Box::new(move |values| {
-            if let Some(settings) = value_as::<McpSettings>(values) {
-                for inbox in &inboxes {
-                    inbox.post(settings);
-                }
-            }
-        }),
+        Box::new(move |values| post_settings(&inboxes, values)),
     );
+}
+
+/// Posts the copy `values` of `mcp.*` in each box of `inboxes`.
+fn post_settings(inboxes: &[SettingsInbox], values: &dyn Reflect) {
+    if let Some(settings) = value_as::<McpSettings>(values) {
+        for inbox in inboxes {
+            inbox.post(settings);
+        }
+    }
 }
 
 /// What the server of HTTP of the tool serves: a gate of its own, of the scopes `http.*`, over a
@@ -386,7 +389,8 @@ fn make_http_gate(
 ) -> Arc<HttpGate> {
     let settings: HttpSettings = resolved(served, HttpSettings::DECL);
     let mcp_settings: McpSettings = resolved(served, McpSettings::DECL);
-    let grants = settings.grants();
+    // The scopes of the settings, with those of `--grant` on top, as the facade gives them.
+    let grants = served.agent_source(settings.grants()).grants();
     let identity = ClientIdentity {
         client: CLIENT_NAME.to_owned(),
         terminal: false,
@@ -770,12 +774,17 @@ fn serve_mcp(
     if let Some(remote) = &remote
         && settings.max_message_bytes() > remote.max_message_bytes()
     {
+        let (ours, theirs) = (settings.max_message_bytes(), remote.max_message_bytes());
         t3dd_journal::journal!(
             warn,
             crate::CHANNEL,
             "mcp.max_message_bytes ({}) is past the bound of the host ({}): a longer message is refused before it is sent",
-            settings.max_message_bytes(),
-            remote.max_message_bytes()
+            ours,
+            theirs
+        );
+        // Said on the error stream too, which a client of MCP reads as the log of its server.
+        eprintln!(
+            "warning: mcp.max_message_bytes ({ours}) is past the bound of the host ({theirs}): a longer message is refused before it is sent"
         );
     }
     let local = gate.clone();
@@ -784,7 +793,7 @@ fn serve_mcp(
         served.commands(),
         remote,
         cli.catalog_cache_dir(),
-        Some(settings.grants()),
+        Some(served.agent_source(settings.grants()).grants()),
     ));
     let _given = context.host.set(Arc::downgrade(&host));
     let blocking = settings.blocking_threads();
@@ -882,6 +891,65 @@ mod tests {
             Some("13".to_owned())
         );
         assert_eq!(attach_asked(&words(&["hosts"])), None);
+    }
+
+    /// A host of tests with eight commands of the domain `demo`.
+    struct EightCommands;
+
+    impl McpHost for EightCommands {
+        fn generation(&self) -> u64 {
+            1
+        }
+        fn catalog(&self) -> Vec<u8> {
+            let commands: Vec<serde_json::Value> = (0..8)
+                .map(|rank| {
+                    serde_json::json!({
+                        "name": format!("demo.get_{rank}"), "title": "t", "effect": "observe",
+                        "undo": "none", "input_schema": {"type": "object"},
+                        "result_schema": {"type": "object"},
+                    })
+                })
+                .collect();
+            serde_json::json!({ "commands": commands })
+                .to_string()
+                .into_bytes()
+        }
+        fn call(&self, _call: &HostCall<'_>) -> Vec<u8> {
+            Vec::new()
+        }
+    }
+
+    /// The tools `tools/list` gives, read by `server`.
+    fn listed(server: &mut McpServer) -> usize {
+        let input: &[u8] = br#"{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}"#;
+        let mut output = Vec::new();
+        let served = t3dd_mcp::serve_lines(server, Box::new(input), &mut output);
+        assert!(served.is_ok());
+        // A list changed is told first, on a line of its own: the answer is the line of the request.
+        let answer = String::from_utf8_lossy(&output)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|message| message["id"] == 1)
+            .unwrap_or_default();
+        answer["result"]["tools"].as_array().map_or(0, Vec::len)
+    }
+
+    /// A copy of `mcp.*` the registry publishes reaches every server of MCP of the tool at its
+    /// next request (amendment 33 point 12 (e)).
+    #[test]
+    fn a_new_copy_of_the_settings_of_mcp_reaches_each_server() {
+        let mut servers = [
+            McpServer::new(Box::new(EightCommands), McpSettings::default()),
+            McpServer::new(Box::new(EightCommands), McpSettings::default()),
+        ];
+        let inboxes: Vec<SettingsInbox> = servers.iter().map(McpServer::settings_inbox).collect();
+        // `search`: the meta-tools only, none of the eight.
+        assert!(listed(&mut servers[0]) < 8);
+        let all = McpSettings::default().with_exposure(t3dd_mcp::Exposure::All);
+        post_settings(&inboxes, &all);
+        for server in &mut servers {
+            assert_eq!(listed(server), 8);
+        }
     }
 
     /// The names of the flags of the facade are those it reads.
