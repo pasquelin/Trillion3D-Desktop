@@ -1030,9 +1030,7 @@ fn resolve_with(
 ) -> Result<(Resolved, Refused), CommandError> {
     let mut builder = tooling_builder()
         .map_err(|error| internal(&format!("the settings of the tooling: {error}")))?;
-    let mut read = 0;
     if let Some(parsed) = project_file(root, &builder, admitted)? {
-        read = parsed.errors.len();
         builder.add_source_file(parsed);
     }
     builder.add_command_line(&session.values);
@@ -1051,6 +1049,13 @@ fn resolve_with(
             Vec::new(),
         )
     })?;
+    // The faults of the reading of the project file, the only file, counted by the freeze as a
+    // swap of the host counts them: its errors come first.
+    let read = report
+        .read_errors
+        .iter()
+        .find(|(path, _)| &**path == PROJECT_FILE)
+        .map_or(0, |(_, read)| *read);
     Ok((
         Resolved { registry },
         Refused {

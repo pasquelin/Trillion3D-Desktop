@@ -622,17 +622,24 @@ impl RepositoryRoot {
         }))
     }
 
-    /// The root; none outside a repository (no folder above the start holds `.git`); why it
-    /// could not be read otherwise (the current folder unread, git absent or refusing the
-    /// repository), never taken for « outside a repository ».
+    /// The root; none outside a work tree: no folder above the start holds `.git`, or the start
+    /// lies inside the `.git` of a repository, its store, where git gives no root; why it could
+    /// not be read otherwise (the current folder unread, git absent or refusing the
+    /// repository), never taken for « outside a repository ». The git of the tool never takes
+    /// `GIT_DIR` nor `GIT_WORK_TREE` (`git`, the one git command): the root is that of the folder
+    /// the tool was started from, which the `.git` it looks for says.
     pub fn read(&self) -> std::result::Result<Option<PathBuf>, String> {
         self.0
             .root
             .get_or_init(|| {
                 let start = self.0.start.as_ref().map_err(Clone::clone)?;
-                if !start
+                let in_a_store = start
                     .ancestors()
-                    .any(|folder| folder.join(GIT_ENTRY).exists())
+                    .any(|folder| folder.file_name().is_some_and(|name| name == GIT_ENTRY));
+                if in_a_store
+                    || !start
+                        .ancestors()
+                        .any(|folder| folder.join(GIT_ENTRY).exists())
                 {
                     return Ok(None);
                 }

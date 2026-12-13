@@ -1048,13 +1048,20 @@ pub(crate) fn apply(
 
 /// The refusal of a write whose values, `refused` by name, are in the file but refused by the
 /// registry once read back (`setting.written_not_applied`): what the host answers, and a tool
-/// that reads its file back (`docs/design/reglages.md`, amendment 54).
+/// that reads its file back (`docs/design/reglages.md`, amendment 54). A name refused by several
+/// entries is said once, in the order of its first refusal.
 pub fn written_not_applied(refused: &[String]) -> CommandError {
+    let mut seen = HashSet::with_capacity(refused.len());
+    let named: Vec<&str> = refused
+        .iter()
+        .map(String::as_str)
+        .filter(|name| seen.insert(*name))
+        .collect();
     failure(
         codes::WRITTEN_NOT_APPLIED,
         format!(
             "{}: written in the file, then refused by the registry, whose state changed meanwhile; the line stays, read as refused; backup.restore gives the former file back",
-            refused.join(", ")
+            named.join(", ")
         ),
     )
 }

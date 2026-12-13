@@ -553,15 +553,13 @@ mod tests {
     use t3dd_settings::commands::{
         AuthorFile, AuthorTarget, AuthorWrite, FileSettings, NameOrder, SCHEMA_PATH_DEFAULT,
         SETTING_COMMANDS, SettingsCatalog, SettingsSearch, author_values_to_set, file_write_plan,
-        project_path_fits, schema_answer, setting_provenance, settings_page, written_not_applied,
+        project_path_fits, schema_answer, setting_provenance, settings_page,
     };
 
     use super::commands::answer_read_back;
     use crate::commands::{TOOLING_RESERVE, Tool};
     use crate::process::{RepositoryRoot, Surroundings};
-    use crate::settings::{
-        PROJECT_FILE_INVALID, Refused, Resolved, SETS, Session, read_back, resolve,
-    };
+    use crate::settings::{PROJECT_FILE_INVALID, Resolved, SETS, Session, read_back, resolve};
 
     /// A file of the repository as its author keeps it: a head comment, a comment over each
     /// value, a comment at the end of a line.
@@ -1184,7 +1182,7 @@ format = "t3dd.settings.v1"
 
     #[test]
     fn the_catalogue_and_the_help_never_read_the_root_of_the_repository() {
-        // A folder in no repository: no folder above it holds `.git`.
+        // A folder of a test, in a repository or not: what holds it is not what is proved.
         let folder = TestFolder::new("dev-setting-lazy-root");
         let tool = tool_started_in(&folder, folder.path());
         // What the entry points `catalog` and `help` do: the registry made and frozen, its
@@ -1193,13 +1191,26 @@ format = "t3dd.settings.v1"
         assert!(!crate::commands::help(&tool.registry).is_empty());
         assert!(!tool.surroundings.repository.was_read());
         // A command of the repository reads it, once, for the copies of the surroundings too.
+        called(&tool, "dev.setting.list", "{}");
+        assert!(tool.surroundings.repository.was_read());
+    }
+
+    #[test]
+    fn the_store_of_a_repository_is_no_repository() {
+        // Inside the `.git` of a repository, git gives no root: no repository, never a failure.
+        let folder = TestFolder::new("dev-setting-in-a-store");
+        let store = folder.path().join("repository").join(".git");
+        if let Err(error) = std::fs::create_dir_all(&store) {
+            panic!("the store of the test is made: {error}");
+        }
+        let tool = tool_started_in(&folder, &store);
+        assert_eq!(tool.surroundings.repository.read(), Ok(None));
         let envelope = called(&tool, "dev.setting.list", "{}");
         assert_eq!(
             envelope.error_code(),
             Some(PROJECT_FILE_INVALID),
             "{envelope:?}"
         );
-        assert!(tool.surroundings.repository.was_read());
     }
 
     #[test]
@@ -1235,7 +1246,6 @@ format = "t3dd.settings.v1"
             _ => panic!("{name} is declared"),
         };
         let tail = key_of("dev.check.tail_lines");
-        let stem = key_of("dev.conformity.header_stem_chars");
         // The file is the same before and after the write: one reading is both.
         let before = after.registry();
         // Another entry refused: the write is done, the entry said.
@@ -1263,14 +1273,24 @@ format = "t3dd.settings.v1"
                 .any(|entry| entry.name == "dev.conformity.header_stem_chars"),
             "{result:?}"
         );
-        // The entry written refused by the registry, not by the reading of the file: written,
-        // not applied, as the host answers. The tooling declares no rule of a set, whose refusal
-        // is the registry's: the refusal of the reading is said as one here.
-        let refused = Refused {
-            read: 0,
-            errors: refused.errors.clone(),
+        // The entry written refused once read back, by the reading of the file (the source does
+        // not take it): a fault of the reading, counted as the host counts it, never a refusal
+        // of the registry; the write is done, the entry said, as the host answers. The count of
+        // the faults of the preparation of the source is proved where the freeze counts them
+        // (`the_freeze_counts_the_faults_of_the_reading_as_a_swap_counts_them`, `t3dd_settings`):
+        // a file of TOML gives no setting twice to the tooling, which has no former name.
+        let stem = key_of("dev.conformity.header_stem_chars");
+        assert!(
+            refused.errors[..refused.read]
+                .iter()
+                .any(|(_, _, error)| error.key == Some(stem)),
+            "{:?}",
+            refused.errors
+        );
+        let mut result = FileWritten {
+            files: vec![format!("project:{PROJECT_FILE}")],
+            ..FileWritten::default()
         };
-        let mut result = FileWritten::default();
         let write = AuthorWrite::Set {
             name: "dev.conformity.header_stem_chars",
             value: "3",
@@ -1283,8 +1303,14 @@ format = "t3dd.settings.v1"
             &mut result,
             &mut |_| {},
         );
-        let expected = written_not_applied(&["dev.conformity.header_stem_chars".to_owned()]);
-        assert_eq!(answered, Err(expected));
+        assert_eq!(answered, Ok(Applied::Done));
+        assert!(
+            result
+                .refused
+                .iter()
+                .any(|entry| entry.name == "dev.conformity.header_stem_chars"),
+            "{result:?}"
+        );
     }
 
     #[test]

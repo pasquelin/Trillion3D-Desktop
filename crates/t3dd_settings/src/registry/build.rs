@@ -356,6 +356,11 @@ pub struct FreezeReport {
     /// file and the layer it feeds, carried from where the error is born: what a host reads the
     /// layer of a refusal from, never from a text.
     pub file_errors: Vec<(Box<str>, FileLayer, FileError)>,
+    /// How many of the errors of each file in `file_errors`, the first of them, are faults of its
+    /// reading (the preparation of its source included), counted as a swap counts them
+    /// (`SwapOutcome::read_errors`): the others are entries the registry refused. A file with no
+    /// error is not named.
+    pub read_errors: Vec<(Box<str>, usize)>,
 }
 
 /// The lines refused, at the cap of every list or by the judgment of a set, each with the file it
@@ -1223,6 +1228,7 @@ impl SettingsRegistry {
         });
         for file in files {
             let mut prepared = prepare_source(&SourceSnapshot::default(), file);
+            let read_errors = prepared.errors.len();
             self.validate_snapshot(prepared.layer, &mut prepared.snapshot, &mut prepared.errors);
             if prepared.layer == FileLayer::AllProjects {
                 self.all_projects_errors.clone_from(&prepared.errors);
@@ -1236,6 +1242,7 @@ impl SettingsRegistry {
                     .as_ref()
                     .map_or_else(Box::default, |origin| origin.path.clone());
                 let layer = prepared.layer;
+                report.read_errors.push((path.clone(), read_errors));
                 report.file_errors.extend(
                     prepared
                         .errors

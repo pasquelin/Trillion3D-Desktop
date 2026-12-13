@@ -1004,3 +1004,15 @@ fn a_page_costs_the_same_allocations_whatever_the_registry_holds() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn a_setting_written_not_applied_is_named_once() {
+    let named = |names: &[&str]| {
+        let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+        t3dd_settings::commands::written_not_applied(&names)
+    };
+    assert_eq!(
+        named(&["calls.count", "duo.low", "calls.count"]),
+        named(&["calls.count", "duo.low"])
+    );
+}
