@@ -489,7 +489,7 @@ struct ServiceTrace {
     /// value reached, or the deadline `due` served at `now`.
     steps: [[AtomicU64; 3]; SERVICE_TRACE_STEPS],
     /// The steps the watcher took, those past `SERVICE_TRACE_STEPS` not written.
-    taken: AtomicU64,
+    taken: core::sync::atomic::AtomicUsize,
 }
 
 /// Fixed (test): the steps of the deadline of service a trace keeps, above the twenty or so of
@@ -508,17 +508,14 @@ impl ServiceTrace {
     fn new() -> Self {
         Self {
             steps: core::array::from_fn(|_| core::array::from_fn(|_| AtomicU64::new(0))),
-            taken: AtomicU64::new(0),
+            taken: core::sync::atomic::AtomicUsize::new(0),
         }
     }
 
     /// Writes a step, by the watcher alone; past the steps kept, only counts it.
     fn write(&self, kind: u64, now: u64, due: u64) {
         let taken = self.taken.load(Ordering::SeqCst);
-        if let Some(step) = usize::try_from(taken)
-            .ok()
-            .and_then(|index| self.steps.get(index))
-        {
+        if let Some(step) = self.steps.get(taken) {
             for (word, value) in step.iter().zip([kind, now, due]) {
                 word.store(value, Ordering::SeqCst);
             }
@@ -528,16 +525,16 @@ impl ServiceTrace {
     }
 
     /// The steps the watcher took so far.
-    fn taken(&self) -> u64 {
+    fn taken(&self) -> usize {
         self.taken.load(Ordering::SeqCst)
     }
 
     /// The step `index`, `[kind, now, due]`, if it was written.
-    fn step(&self, index: u64) -> Option<[u64; 3]> {
+    fn step(&self, index: usize) -> Option<[u64; 3]> {
         if index >= self.taken() {
             return None;
         }
-        let [kind, now, due] = self.steps.get(usize::try_from(index).ok()?)?;
+        let [kind, now, due] = self.steps.get(index)?;
         Some([kind, now, due].map(|word| word.load(Ordering::SeqCst)))
     }
 }
@@ -3106,7 +3103,7 @@ pub(crate) mod tests {
         );
         let taken = trace.taken();
         assert!(
-            usize::try_from(taken).is_ok_and(|taken| taken <= SERVICE_TRACE_STEPS),
+            taken <= SERVICE_TRACE_STEPS,
             "{taken} steps, past those the trace keeps"
         );
         let steps: Vec<[u64; 3]> = (0..taken).filter_map(|index| trace.step(index)).collect();
@@ -3152,22 +3149,21 @@ pub(crate) mod tests {
         // While images pass, every service point is followed by another deadline: a service point
         // that began its turn before the last image read the card before it, so a turn after it
         // sees that image reached.
-        let services: Vec<usize> = steps
+        // The last step is checked below: a service point after the last image.
+        let services = steps
             .iter()
-            .enumerate()
-            .filter(|(_, [kind, ..])| *kind == SERVICE_SERVED)
-            .map(|(index, _)| index)
-            .collect();
-        assert!(services.len() >= IMAGE_SERVICE_POINTS, "{services:?}");
-        for &index in &services {
-            if steps
-                .get(index)
-                .is_some_and(|[_, now, _]| *now < last_reach)
+            .filter(|[kind, ..]| *kind == SERVICE_SERVED)
+            .count();
+        assert!(
+            services >= IMAGE_SERVICE_POINTS,
+            "{services} service points traced"
+        );
+        for (index, pair) in steps.windows(2).enumerate() {
+            if let [[SERVICE_SERVED, now, _], [next, ..]] = pair
+                && *now < last_reach
             {
-                assert!(
-                    steps
-                        .get(index + 1)
-                        .is_some_and(|[kind, ..]| *kind == SERVICE_SET),
+                assert_eq!(
+                    *next, SERVICE_SET,
                     "step {index}: images still passed, no deadline followed"
                 );
             }
