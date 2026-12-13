@@ -5,6 +5,7 @@
 //! context of a handler carries neither the surface nor the client.
 
 use core::fmt::Write as _;
+use core::ops::ControlFlow;
 use core::sync::atomic::{Ordering, fence};
 
 use serde::de::DeserializeSeed;
@@ -186,6 +187,10 @@ enum Checked {
     /// The key of request is in flight: the call joins this first call, and runs nothing.
     Joined(InvocationId),
 }
+
+/// What the reading of a key of request gives: the call runs, with its key and the hash to note
+/// it in flight under (`Continue`), or is answered by its first call (`Break`).
+type KeyRead<'r> = ControlFlow<Checked, Option<(u64, &'r str)>>;
 
 /// Fixed (format): the longest key of request, in bytes, on every route. A field of the
 /// format a client makes without reading the settings of its host: a bound that changed from
@@ -695,23 +700,16 @@ impl Registry {
         // 1. The name, looked up in the index before the envelope is born: an envelope its
         // source keeps for that command, made new, or a new one (amendment 82 point 3).
         let found = self.find(request.name);
-        // A source that gives nothing back reads one word here, the capacity of its reserve;
-        // one that keeps envelopes reads the setting too (amendment 82, line D16).
-        if source.reserve.is_made() {
-            source.reserve.follow(self.envelope_reserve());
+        // A name the host does not know, looked up among the commands its providers inscribed,
+        // under the option and once a provider is declared only: a call of a command of the host
+        // reads nothing more (docs/design/commandes.md, amendment 87 point B5).
+        #[cfg(feature = "federation")]
+        if found.is_none()
+            && let Some(federated) = self.find_federated_call(request.name)
+        {
+            return self.call_federated(source, &request, invocation, track, federated);
         }
-        let mut envelope = match source.reserve.take(found) {
-            Some(mut kept) => {
-                kept.renew(invocation, track, source.origin, source.author);
-                kept
-            }
-            None => Box::new(Envelope::new(
-                invocation,
-                track,
-                source.origin,
-                source.author,
-            )),
-        };
+        let mut envelope = self.reserved_envelope(source, found, invocation, track);
         // Its command from the start: whatever refuses the call, the envelope given back is
         // kept for that command, with its boxes.
         envelope.command = found;
@@ -793,6 +791,148 @@ impl Registry {
             self.admit_switch(decl, field, args, source.grants)?;
         }
         self.finish_check(source, request, envelope, decl, id, typed, confirm)
+    }
+
+    /// The envelope of a call of the command `command`: one its source keeps for that command,
+    /// made new, or a new one (amendment 82 point 3). A source that gives nothing back reads one
+    /// word here, the capacity of its reserve; one that keeps envelopes reads the setting too
+    /// (amendment 82, line D16).
+    #[inline]
+    fn reserved_envelope(
+        &self,
+        source: &mut CallSource,
+        command: Option<CommandId>,
+        invocation: InvocationId,
+        track: TrackId,
+    ) -> Box<Envelope> {
+        if source.reserve.is_made() {
+            source.reserve.follow(self.envelope_reserve());
+        }
+        match source.reserve.take(command) {
+            Some(mut kept) => {
+                kept.renew(invocation, track, source.origin, source.author);
+                kept
+            }
+            None => Box::new(Envelope::new(
+                invocation,
+                track,
+                source.origin,
+                source.author,
+            )),
+        }
+    }
+
+    /// The gate of a command a provider inscribed (docs/design/commandes.md, amendment 87
+    /// point B5), the same steps: its class and `admin` from its entry of the catalogue; no
+    /// module; its arguments passed in JSON as given, never read here (the gate of the provider
+    /// reads them, and its refusal is relayed); the key of request; the approval of a person for
+    /// a tool newer than what the connection saw, by the generation of the name; the places of a
+    /// local source; then a job of the federation, whatever its class.
+    #[cfg(feature = "federation")]
+    fn call_federated(
+        &self,
+        source: &mut CallSource,
+        request: &CallRequest<'_>,
+        invocation: InvocationId,
+        track: TrackId,
+        federated: crate::federation::FederatedCall,
+    ) -> CallTicket {
+        // An envelope its source keeps for that command, as for any command: the envelopes of
+        // the commands of the providers never chase those of the host from the reserve.
+        let mut envelope = self.reserved_envelope(source, Some(federated.id), invocation, track);
+        envelope.command = Some(federated.id);
+        if request.request_key.is_some_and(|key| !key_in_bounds(key)) {
+            envelope.fail(key_out_of_bounds());
+            return CallTicket::Ready(envelope);
+        }
+        envelope.request_key = request.request_key.map(str::to_owned);
+        envelope.dry_run = request.dry_run;
+        envelope.group = request.group;
+        match self.check_federated(source, request, &federated, &mut envelope) {
+            Ok(Checked::Run(decl)) => self.dispatch(envelope, decl, Some(source), request.wait_ms),
+            Ok(Checked::Kept(kept)) => {
+                give_back_unused(source, envelope);
+                CallTicket::Ready(kept)
+            }
+            Ok(Checked::Joined(first)) => {
+                give_back_unused(source, envelope);
+                CallTicket::Queued(first)
+            }
+            Err(error) => {
+                envelope.fail(error);
+                CallTicket::Ready(envelope)
+            }
+        }
+    }
+
+    /// The steps 1 to 6 of the gate for a command a provider inscribed.
+    #[cfg(feature = "federation")]
+    fn check_federated(
+        &self,
+        source: &mut CallSource,
+        request: &CallRequest<'_>,
+        federated: &crate::federation::FederatedCall,
+        envelope: &mut Envelope,
+    ) -> Result<Checked, CommandError> {
+        // 2. The scopes: a remote origin sends game actions only, and a command of a provider is
+        // none; then its class and `admin`, as its entry says them.
+        if source.origin == CallOrigin::Network {
+            return Err(CommandError::new(
+                codes::NOT_FROM_REMOTE,
+                t3dd_base::message!("a remote origin sends game actions only"),
+            ));
+        }
+        let confirm = admit_named(
+            federated.name,
+            federated.effect,
+            federated.admin,
+            source.grants,
+            true,
+        )?;
+        // 4. The arguments, in JSON, as given: no type of the host describes them.
+        let CallArgs::Json(text) = &request.args else {
+            return Err(invalid(
+                "a federated command takes its arguments as JSON".to_owned(),
+                None,
+            ));
+        };
+        let text = if text.trim().is_empty() { "{}" } else { text };
+        envelope.args = Some(Box::new(crate::federation::FederatedArgs {
+            command: federated.name.to_owned(),
+            args: text.to_owned(),
+            provider: federated.provider,
+            epoch: federated.epoch,
+        }));
+        // 6. The key of request, read before the confirmation.
+        let noted = match self.read_request_key(source, request, federated.id)? {
+            ControlFlow::Continue(noted) => noted,
+            ControlFlow::Break(answered) => return Ok(answered),
+        };
+        envelope.grants = source.grants;
+        // The new tool: a connection that saw a generation older than that of the name, its
+        // entry new or changed since, asks a person first.
+        let seen = *source
+            .seen_generation
+            .get_or_insert_with(|| self.generation());
+        let new_tool = federated.generation > seen && !source.approved.contains(&federated.name);
+        let asks_person = (confirm || new_tool) && !request.dry_run;
+        let decl = federated.carrier();
+        if let Some(local) = source.local {
+            self.reserve_local_places(local, envelope, decl, asks_person)?;
+        }
+        // The journal keeps the call with its arguments as given.
+        envelope.args_ref = source
+            .args_log
+            .write(text.as_bytes(), self.args_log_bytes());
+        envelope.result = Some(result_box(decl, envelope)?);
+        if let Some(noted) = noted {
+            source.note_running(noted, federated.id, envelope.invocation);
+        }
+        // 5. The confirmation, once the key of request is read.
+        if asks_person {
+            return Err(self.park_for_confirmation(envelope, decl));
+        }
+        Ok(Checked::Run(decl))
     }
 
     /// The one scope that follows from an argument (§3.5.1, step 4; amendment 42 point 1): a
@@ -884,15 +1024,7 @@ impl Registry {
         grants: Grants,
         scopes: bool,
     ) -> Result<bool, CommandError> {
-        let effect = decl.effect();
-        let confirm = scopes && grants.confirms(effect);
-        if scopes && !grants.grants(effect) && !confirm {
-            return Err(permission_denied(decl.name, effect.as_str()));
-        }
-        if decl.admin && !grants.admin() {
-            return Err(permission_denied(decl.name, "admin"));
-        }
-        Ok(confirm)
+        admit_named(decl.name, decl.effect(), decl.admin, grants, scopes)
     }
 
     /// The scopes and the availability of `decl` for `grants`: whether it waits for a
@@ -910,6 +1042,34 @@ impl Registry {
             return Err(refusal.error(decl));
         }
         Ok(confirm)
+    }
+
+    /// The key of request of `request`, a call of the command `id`, a dry run aside: the call
+    /// runs (`Continue`, its key and the hash to note it in flight under, when its table has a
+    /// place), or is answered by its first call (`Break`). The one reading of a key, for a
+    /// command of the host and for a command a provider inscribed.
+    fn read_request_key<'r>(
+        &self,
+        source: &mut CallSource,
+        request: &CallRequest<'r>,
+        id: CommandId,
+    ) -> Result<KeyRead<'r>, CommandError> {
+        let Some(key) = request.request_key.filter(|_| !request.dry_run) else {
+            return Ok(ControlFlow::Continue(None));
+        };
+        // The bounds of its table as the settings stand, read for a call with a key alone.
+        source.follow_request_keys(self.request_keys_bounds());
+        match source.look_up_key(key, id) {
+            KeyLookup::Unknown(hash) => Ok(ControlFlow::Continue(hash.map(|hash| (hash, key)))),
+            KeyLookup::Kept(kept) => Ok(ControlFlow::Break(Checked::Kept(kept))),
+            KeyLookup::Running(first) => Ok(ControlFlow::Break(Checked::Joined(first))),
+            KeyLookup::Full => Err(keys_in_flight()),
+            KeyLookup::OtherCommand => Err(invalid(
+                "the key of request is taken by another call: give each call a key of its own"
+                    .to_owned(),
+                None,
+            )),
+        }
     }
 
     /// The end of the gate: the key of request, then the copy of typed arguments (`typed`),
@@ -933,26 +1093,10 @@ impl Registry {
     ) -> Result<Checked, CommandError> {
         // 6. The key of request, read before the confirmation, the step 5 below
         // (docs/design/commandes.md §3.5.1): a call again is never asked of a person twice.
-        let mut noted = None;
-        if let Some(key) = request.request_key
-            && !request.dry_run
-        {
-            // The bounds of its table as the settings stand, read for a call with a key alone.
-            source.follow_request_keys(self.request_keys_bounds());
-            match source.look_up_key(key, id) {
-                KeyLookup::Unknown(hash) => noted = hash.map(|hash| (hash, key)),
-                KeyLookup::Kept(kept) => return Ok(Checked::Kept(kept)),
-                KeyLookup::Running(first) => return Ok(Checked::Joined(first)),
-                KeyLookup::Full => return Err(keys_in_flight()),
-                KeyLookup::OtherCommand => {
-                    return Err(invalid(
-                        "the key of request is taken by another call: give each call a key of its own"
-                            .to_owned(),
-                        None,
-                    ));
-                }
-            }
-        }
+        let noted = match self.read_request_key(source, request, id)? {
+            ControlFlow::Continue(noted) => noted,
+            ControlFlow::Break(answered) => return Ok(answered),
+        };
         // The typed arguments, checked already, copied now that the call runs: into the box
         // the envelope keeps, or a new one.
         if let Some(value) = typed {
@@ -960,7 +1104,9 @@ impl Registry {
         }
         envelope.grants = source.grants;
         // The new tool: a connection that saw an older catalogue asks a person first.
-        let seen = *source.seen_generation.get_or_insert(self.generation);
+        let seen = *source
+            .seen_generation
+            .get_or_insert_with(|| self.generation());
         let generation = self.commands[id.index()].generation;
         let new_tool = generation > seen && !source.approved.contains(&decl.name);
         let asks_person = (confirm || new_tool) && !request.dry_run;
@@ -1057,7 +1203,13 @@ impl Registry {
                 CommandError::built(
                     codes::NEEDS_CONFIRMATION,
                     &NEEDS_CONFIRMATION,
-                    format!("{} waits for a person to confirm it", decl.name),
+                    format!(
+                        "{} waits for a person to confirm it",
+                        envelope
+                            .command
+                            .and_then(|id| self.command_name(id))
+                            .unwrap_or(decl.name)
+                    ),
                     vec![
                         ("token", BuiltDetail::Text(format!("{token:x}"))),
                         ("plan", BuiltDetail::Text(plan)),
@@ -1211,14 +1363,14 @@ impl Registry {
         self.tell_expired(expired);
         let took = !approved.is_empty();
         for mut call in approved {
-            let Some(decl) = call.command.and_then(|id| self.decl(id)) else {
+            let Some((decl, name)) = call.command.and_then(|id| self.call_decl(id)) else {
                 // Never dropped in silence: its caller hears it, and its key keeps the refusal.
                 call.fail(internal());
                 answered.push(call);
                 continue;
             };
-            if !source.approved.contains(&decl.name) {
-                source.approved.push(decl.name);
+            if !source.approved.contains(&name) {
+                source.approved.push(name);
             }
             if let CallTicket::Ready(done) = self.dispatch(call, decl, Some(&mut *source), 0) {
                 answered.push(done);
@@ -1599,7 +1751,10 @@ impl Registry {
         let to_job = decl.prepare.is_none()
             && (decl.phase == Phase::Background
                 || matches!(decl.entry, Entry::Persist(_) | Entry::Background { .. }));
-        if to_job && !envelope.dry_run {
+        // A command a provider inscribed is a job in a dry run too: the provider answers the
+        // dry run itself (docs/design/commandes.md, amendment 87 point B6). Read for a dry run
+        // of a job only.
+        if to_job && (!envelope.dry_run || is_federation_carrier(decl)) {
             self.start_job(&mut envelope, decl);
             // A caller that waits gets one answer: the final envelope when the job ends in
             // time, its `pending` at the deadline otherwise.
@@ -2022,11 +2177,26 @@ impl Registry {
     }
 }
 
+/// Whether `decl` is the declaration the jobs of the commands a provider inscribed run under
+/// (docs/design/commandes.md, amendment 87 point B5): never without the option `federation`.
+pub(crate) fn is_federation_carrier(decl: &CommandDecl) -> bool {
+    #[cfg(feature = "federation")]
+    {
+        crate::federation::is_carrier(decl)
+    }
+    #[cfg(not(feature = "federation"))]
+    {
+        let _ = decl;
+        false
+    }
+}
+
 /// Whether a call of `decl` may start a job, as its declaration says: a prepared command, whose
-/// job runs in a dry run too; or, but in a dry run, a command of the phase of jobs or of a class
-/// that runs as one.
+/// job runs in a dry run too, as the job of a command a provider inscribed; or, but in a dry
+/// run, a command of the phase of jobs or of a class that runs as one.
 fn may_start_a_job(decl: &'static CommandDecl, dry_run: bool) -> bool {
     decl.prepare.is_some()
+        || (dry_run && is_federation_carrier(decl))
         || (!dry_run
             && (decl.phase == Phase::Background
                 || matches!(decl.entry, Entry::Persist(_) | Entry::Background { .. })))
@@ -2040,6 +2210,27 @@ pub(crate) fn finish(envelope: &mut Envelope, outcome: Result<Applied, CommandEr
         Ok(Applied::Pending) => envelope.status = Status::Pending,
         Err(error) => envelope.fail(error),
     }
+}
+
+/// The scopes of the command `name`, of class `effect`, which needs the scope `admin` when
+/// `admin` says so, for `grants`: whether it waits for a person. `scopes`: whether its class is
+/// checked here. The one rule, for a command of the host and for a command a provider
+/// inscribed, whose class and `admin` come from its entry of the catalogue.
+fn admit_named(
+    name: &str,
+    effect: crate::decl::Effect,
+    admin: bool,
+    grants: Grants,
+    scopes: bool,
+) -> Result<bool, CommandError> {
+    let confirm = scopes && grants.confirms(effect);
+    if scopes && !grants.grants(effect) && !confirm {
+        return Err(permission_denied(name, effect.as_str()));
+    }
+    if admin && !grants.admin() {
+        return Err(permission_denied(name, "admin"));
+    }
+    Ok(confirm)
 }
 
 /// Gives back to the reserve of `source` an envelope the gate did not use (a call answered by
