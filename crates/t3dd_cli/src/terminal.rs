@@ -115,6 +115,10 @@ pub const PROCESS_ENTRY_POINTS: &[ProcessEntryPoint] = &[
         why: "the help is drawn from the catalogue; no action",
     },
     ProcessEntryPoint {
+        words: "serve",
+        why: "it keeps the tool alive as a server, without a terminal; a command answers and ends. --http only calls http.enable at the start",
+    },
+    ProcessEntryPoint {
         words: "--version",
         why: "the version of the tool; no action",
     },
@@ -185,9 +189,19 @@ fn call_arguments(command: Command) -> Command {
         )
 }
 
+/// Fixed (structure): the other words of the terminal for a command of the catalogue (§3.12.1):
+/// `t3dd http on` and `t3dd http off`.
+pub const ALIASES: &[(&str, &str)] = &[("http.enable", "on"), ("http.disable", "off")];
+
 /// The leaf of `command`: an option per field of its arguments.
 fn leaf(verb: &'static str, command: &'static Value) -> Command {
     let mut leaf = call_arguments(Command::new(verb).about(text(command, SUMMARY_KEY)));
+    let name = text(command, "name");
+    for (aliased, alias) in ALIASES {
+        if *aliased == name {
+            leaf = leaf.visible_alias(*alias);
+        }
+    }
     let fields = command
         .get(INPUT_SCHEMA_KEY)
         .and_then(|schema| schema.get(PROPERTIES_KEY))
@@ -340,10 +354,29 @@ fn arguments_of(
 
 /// The call `args` of `name`, made a dry run by `command.call` when asked.
 fn made_call(name: &str, args: Map<String, Value>, dry_run: bool) -> TerminalCall {
+    made_call_of(name, Value::Object(args), dry_run)
+}
+
+/// The call of `name` with the arguments `args`, a JSON text, made a dry run by `command.call`
+/// when asked: the route of a command of the server of HTTP.
+pub(crate) fn made_call_text(name: &str, args: &str, dry_run: bool) -> TerminalCall {
+    if !dry_run {
+        return TerminalCall {
+            name: name.to_owned(),
+            args: args.to_owned(),
+        };
+    }
+    // Arguments that are no JSON go as a text: the gate refuses them, naming the field.
+    let args = serde_json::from_str(args).unwrap_or_else(|_| Value::String(args.to_owned()));
+    made_call_of(name, args, true)
+}
+
+/// The call of `name` with `args`, made a dry run by `command.call` when asked.
+fn made_call_of(name: &str, args: Value, dry_run: bool) -> TerminalCall {
     if dry_run {
         let mut wrapped = Map::new();
         wrapped.insert(NAME.to_owned(), Value::String(name.to_owned()));
-        wrapped.insert(ARGS.to_owned(), Value::Object(args));
+        wrapped.insert(ARGS.to_owned(), args);
         wrapped.insert("dry_run".to_owned(), Value::Bool(true));
         return TerminalCall {
             name: CALL_BY_NAME.to_owned(),
@@ -352,7 +385,7 @@ fn made_call(name: &str, args: Map<String, Value>, dry_run: bool) -> TerminalCal
     }
     TerminalCall {
         name: name.to_owned(),
-        args: Value::Object(args).to_string(),
+        args: args.to_string(),
     }
 }
 

@@ -43,6 +43,9 @@ t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_utcp = { path = "../t3dd_utcp" }
 clap = { workspace = true }
+# The HTTP server of the tool (§3.9.1, §10): `hyper` 1 and its glue to `tokio`, HTTP/1.1 only.
+hyper = { workspace = true }
+hyper-util = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["io-std"] }
 
@@ -51,6 +54,11 @@ tokio = { workspace = true, features = ["io-std"] }
 [dev-dependencies]
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_engine = { path = "../t3dd_engine", features = ["federation", "test-support"] }
+
+# The stop signals of the system, read beside those the facade reads, so that the tool closes its
+# gates and stops the trees of its federated calls before it ends (core.md amendment 74 point 14).
+[target.'cfg(unix)'.dependencies]
+signal-hook = { workspace = true }
 
 [lints]
 workspace = true

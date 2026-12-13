@@ -17,22 +17,96 @@ const PROGRAM: &str = env!("CARGO_BIN_EXE_t3dd");
 /// Runs `t3dd` in `folder` with `words`, its private folder `folder/run`, `input` on its standard
 /// input.
 fn t3dd(folder: &Path, words: &[&str], input: &[u8]) -> std::io::Result<Output> {
+    let mut child = launched(folder, words)?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input)?;
+    }
+    child.wait_with_output()
+}
+
+/// `t3dd` launched in `folder` with `words`, as [`t3dd`] runs it, left running.
+fn launched(folder: &Path, words: &[&str]) -> std::io::Result<std::process::Child> {
     let runtime = folder.join("run");
     std::fs::create_dir_all(&runtime)?;
     let fact = format!("--fact=os.user_runtime_dir={}", runtime.display());
     let mut more = vec![fact.as_str()];
     more.extend_from_slice(words);
     let arguments = launch_arguments(folder, &folder.join("project"), &more);
-    let mut child = Command::new(PROGRAM)
+    Command::new(PROGRAM)
         .args(&arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(input)?;
-    }
-    child.wait_with_output()
+        .spawn()
+}
+
+/// One request of HTTP/1.1 to `address`, its status line and its body.
+fn request(address: &str, head: &str, body: &str) -> std::io::Result<(String, String)> {
+    use std::io::Read;
+    let mut stream = std::net::TcpStream::connect(address)?;
+    let written = format!(
+        "{head}\r\nHost: {address}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(written.as_bytes())?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer)?;
+    let status = answer.lines().next().unwrap_or_default().to_owned();
+    let body = answer
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.to_owned())
+        .unwrap_or_default();
+    Ok((status, body))
+}
+
+/// `t3dd serve --http` serves a command over HTTP to whom gives its token, and no one else.
+#[test]
+fn the_server_of_http_serves_a_command_to_its_token_only() -> Outcome {
+    let folder = TestFolder::new("cli-terminal-http");
+    let mut server = launched(folder.path(), &["serve", "--http"])?;
+    let dir = folder.path().join("run").join("t3dd");
+    let name = format!("t{}", server.id());
+    let announcement = dir.join(format!("{name}.http.json"));
+    let mut read = None;
+    let _seen = t3dd_base::test_support::until_within(
+        t3dd_base::test_support::TEST_WAIT_LIMIT,
+        std::time::Duration::from_millis(10),
+        &mut || {
+            read = std::fs::read(&announcement).ok();
+            read.is_some()
+        },
+    );
+    let served = (|| -> Outcome {
+        let read = read.ok_or("the server never announced itself")?;
+        let announced: Value = serde_json::from_slice(&read)?;
+        let address = announced["address"]
+            .as_str()
+            .ok_or("no address")?
+            .to_owned();
+        let token = std::fs::read_to_string(dir.join(format!("{name}.http.token")))?;
+        let (status, _) = request(&address, "POST /v1/commands/http.status HTTP/1.1", "{}")?;
+        assert!(status.contains("401"), "{status}");
+        let (status, body) = request(
+            &address,
+            &format!("POST /v1/commands/http.status HTTP/1.1\r\nAuthorization: Bearer {token}"),
+            "{}",
+        )?;
+        assert!(status.contains("200"), "{status}");
+        let envelope: Value = serde_json::from_str(&body)?;
+        assert_eq!(envelope["result"]["on"], true, "{envelope}");
+        let (status, _) = request(
+            &address,
+            &format!(
+                "POST /v1/commands/http.status HTTP/1.1\r\nAuthorization: Bearer {token}\r\nOrigin: http://a.page"
+            ),
+            "{}",
+        )?;
+        assert!(status.contains("403"), "{status}");
+        Ok(())
+    })();
+    server.kill()?;
+    server.wait()?;
+    served
 }
 
 /// The status of an output, as a byte.

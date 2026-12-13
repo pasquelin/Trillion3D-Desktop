@@ -15,7 +15,7 @@ use t3dd_command::grammar::{DEV_DOMAIN, TOOL_ALIAS};
 use t3dd_command::{Grants, Registry, ServiceWaker};
 use t3dd_engine::{HostLaunch, MainTrackHolder, ProgramCommands, ServedBy, error_text, start};
 use t3dd_link::{ClientCall, ClientIdentity, LinkSettings};
-use t3dd_mcp::{GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads};
+use t3dd_mcp::{GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads, SettingsInbox};
 use t3dd_process_transport::{CallSettings, LaunchDescription, LaunchSource, provider_declaration};
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::file::{FACT_FLAG, FILE_FLAG, SET_FLAG};
@@ -23,9 +23,10 @@ use t3dd_utcp::UtcpSettings;
 
 use crate::commands::{CONTEXT, ToolContext, tool_commands};
 use crate::hosts::{LaunchedHost, announced_hosts, choose_host, launch_host};
+use crate::http::HttpGate;
 use crate::relay::ToolHost;
 use crate::remote::RemoteHost;
-use crate::settings::{CliSettings, OutputMode, ProviderSettings, TOOL_SETS};
+use crate::settings::{CliSettings, HttpSettings, OutputMode, ProviderSettings, TOOL_SETS};
 use crate::terminal::{
     ATTACH, JSON, STATUS_DONE, STATUS_FAILED, STATUS_USAGE, call_of, cli_tree, code_status,
     exit_status, for_a_person, leak_catalog,
@@ -70,6 +71,12 @@ pub(crate) static HOST_FLAGS: &[HostFlag] = &[
     },
 ];
 
+/// Fixed (structure): the entry point that keeps the tool alive as a server.
+const SERVE: &str = "serve";
+/// Fixed (structure): the option of `serve` that switches the server of HTTP on.
+const HTTP: &str = "http";
+/// Fixed (format): the command that switches the server of HTTP on.
+const HTTP_ENABLE: &str = "http.enable";
 /// Fixed (structure): the entry point that serves MCP.
 const MCP: &str = "mcp";
 /// Fixed (structure): the option of `mcp` that launches a host.
@@ -184,6 +191,12 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
     }
 }
 
+/// The scopes of a person at the terminal: every class and `admin` (`approve` is never given to a
+/// source of the facade).
+fn person() -> Grants {
+    Grants::NONE.grant_all().grant_admin()
+}
+
 /// The threads of the tool's server: dedicated threads of the scheduler.
 struct HostThreads<'a>(&'a ServedBy);
 
@@ -296,6 +309,8 @@ fn serve(served: &ServedBy, words: &[String]) -> u8 {
         launch_look: cli.launch_look(),
         host: OnceLock::new(),
         utcp: Mutex::new(utcp),
+        http_gate: OnceLock::new(),
+        http: Mutex::new(None),
     });
     let registry = served.commands();
     let declared = registry.declare_provider(provider_declaration(
@@ -316,10 +331,131 @@ fn serve(served: &ServedBy, words: &[String]) -> u8 {
         );
     }
     let threads = HostThreads(served);
-    if words.iter().any(|word| word == MCP) {
-        return serve_mcp(served, words, &cli, context, &threads);
+    let mcp_settings: McpSettings = resolved(served, McpSettings::DECL);
+    // The one gate of the registry of the tool (the registry has one way out for its answers),
+    // with the scopes of a person; a narrower surface applies its own (`ToolHost`).
+    let gate = match GateHost::new(
+        served.commands(),
+        served.agent_source(person()),
+        &mcp_settings,
+        &threads,
+    ) {
+        Ok(gate) => gate,
+        Err(error) => {
+            eprintln!("the gate of the tool is not opened: {error}");
+            return STATUS_FAILED;
+        }
+    };
+    let status = if words.iter().any(|word| word == MCP) {
+        serve_mcp(served, words, &cli, context, &gate)
+    } else if words.iter().any(|word| word == SERVE) {
+        serve_server(served, words, &cli, context, &gate)
+    } else {
+        serve_terminal(served, words, &cli, context, &gate)
+    };
+    gate.close();
+    // The server of HTTP, if a call switched it on, stops with the tool.
+    if let Some(running) = crate::commands::locked(&context.http).take() {
+        running.stop();
     }
-    serve_terminal(served, words, &cli, context, &threads)
+    status
+}
+
+/// Posts each new copy of `mcp.*` the registry publishes in the boxes of the servers of MCP of
+/// the tool (amendment 33 point 12 (e)): read by each at its next request.
+fn follow_mcp_settings(served: &ServedBy, inboxes: Vec<SettingsInbox>) {
+    let _followed = served.follow(
+        McpSettings::DECL,
+        Box::new(move |values| {
+            if let Some(settings) = value_as::<McpSettings>(values) {
+                for inbox in &inboxes {
+                    inbox.post(settings);
+                }
+            }
+        }),
+    );
+}
+
+/// What the server of HTTP of the tool serves: a gate of its own, of the scopes `http.*`, over a
+/// connection of its own to the host `announcement`.
+fn make_http_gate(
+    served: &ServedBy,
+    gate: &GateHost,
+    cli: &CliSettings,
+    announcement: Option<t3dd_link::HostAnnouncement>,
+) -> Arc<HttpGate> {
+    let settings: HttpSettings = resolved(served, HttpSettings::DECL);
+    let mcp_settings: McpSettings = resolved(served, McpSettings::DECL);
+    let grants = settings.grants();
+    let identity = ClientIdentity {
+        client: CLIENT_NAME.to_owned(),
+        terminal: false,
+        resume: None,
+        wait: Some(cli.call_timeout()),
+    };
+    let remote = announcement.and_then(|announcement| {
+        RemoteHost::attach(announcement, identity, cli.call_timeout()).ok()
+    });
+    let host = Arc::new(ToolHost::new(
+        Box::new(gate.clone()),
+        served.commands(),
+        remote,
+        cli.catalog_cache_dir(),
+        Some(grants),
+    ));
+    let mcp = McpServer::new(Box::new(SharedHost(Arc::clone(&host))), mcp_settings);
+    Arc::new(HttpGate {
+        host,
+        mcp: Mutex::new(mcp),
+        settings,
+    })
+}
+
+/// The tool as a server, without a terminal: `t3dd serve [--http]`, until a stop signal.
+fn serve_server(
+    served: &ServedBy,
+    words: &[String],
+    cli: &CliSettings,
+    context: &'static ToolContext,
+    gate: &GateHost,
+) -> u8 {
+    let identity = ClientIdentity {
+        client: CLIENT_NAME.to_owned(),
+        terminal: false,
+        resume: None,
+        wait: Some(cli.call_timeout()),
+    };
+    let asked = attach_asked(words);
+    let announcement = attach(context, asked.as_deref(), identity, cli)
+        .ok()
+        .map(|remote| remote.announcement().clone());
+    let http = make_http_gate(served, gate, cli, announcement);
+    follow_mcp_settings(
+        served,
+        vec![crate::commands::locked(&http.mcp).settings_inbox()],
+    );
+    let _given = context.host.set(Arc::downgrade(&http.host));
+    let _set = context.http_gate.set(Arc::clone(&http));
+    if words
+        .iter()
+        .any(|word| word.strip_prefix("--") == Some(HTTP))
+    {
+        // `--http` is the word of the person who launched the tool: called with the scopes of a
+        // person, through the gate itself.
+        let envelope = gate.call(&HostCall::new(HTTP_ENABLE, "{}"));
+        write_answer(&envelope, cli.output(), true);
+        if exit_status(&envelope) != STATUS_DONE {
+            return exit_status(&envelope);
+        }
+    }
+    let (stopped, stop) = std::sync::mpsc::channel::<()>();
+    let closing = gate.clone();
+    let _watch = crate::stop::on_stop_signal(Box::new(move || {
+        closing.close();
+        let _told = stopped.send(());
+    }));
+    let _ended = stop.recv();
+    STATUS_DONE
 }
 
 /// The value of `--attach` in `words`, inline (`--attach=12`) or not.
@@ -362,22 +498,9 @@ fn serve_terminal(
     words: &[String],
     cli: &CliSettings,
     context: &'static ToolContext,
-    threads: &HostThreads<'_>,
+    gate: &GateHost,
 ) -> u8 {
-    let mcp_settings: McpSettings = resolved(served, McpSettings::DECL);
-    let person = Grants::NONE.grant_all().grant_admin();
-    let local = match GateHost::new(
-        served.commands(),
-        served.agent_source(person),
-        &mcp_settings,
-        threads,
-    ) {
-        Ok(local) => local,
-        Err(error) => {
-            eprintln!("the gate of the tool is not opened: {error}");
-            return STATUS_FAILED;
-        }
-    };
+    let local = gate.clone();
     let identity = ClientIdentity {
         client: CLIENT_NAME.to_owned(),
         terminal: io::stdin().is_terminal(),
@@ -412,6 +535,10 @@ fn serve_terminal(
     let catalog = leak_catalog(&host.catalog());
     let mut argv = vec![CLIENT_NAME.to_owned()];
     argv.extend(words.iter().cloned());
+    // A stop signal while the call waits answers it cut: the tool ends, and the trees of its
+    // federated calls are stopped with its registry.
+    let closing = local.clone();
+    let _watch = crate::stop::on_stop_signal(Box::new(move || closing.close()));
     let status = match cli_tree(catalog).try_get_matches_from(&argv) {
         Ok(matches) => match call_of(&matches, catalog) {
             Ok(Some(call)) => {
@@ -474,7 +601,7 @@ fn serve_mcp(
     words: &[String],
     cli: &CliSettings,
     context: &'static ToolContext,
-    threads: &HostThreads<'_>,
+    gate: &GateHost,
 ) -> u8 {
     let settings: McpSettings = resolved(served, McpSettings::DECL);
     let mut argv = vec![CLIENT_NAME.to_owned()];
@@ -560,18 +687,7 @@ fn serve_mcp(
             remote.max_message_bytes()
         );
     }
-    let local = match GateHost::new(
-        served.commands(),
-        served.agent_source(settings.grants()),
-        &settings,
-        threads,
-    ) {
-        Ok(local) => local,
-        Err(error) => {
-            eprintln!("the gate of the tool is not opened: {error}");
-            return STATUS_FAILED;
-        }
-    };
+    let local = gate.clone();
     let host = Arc::new(ToolHost::new(
         Box::new(local.clone()),
         served.commands(),
@@ -582,15 +698,14 @@ fn serve_mcp(
     let _given = context.host.set(Arc::downgrade(&host));
     let blocking = settings.blocking_threads();
     let server = McpServer::new(Box::new(SharedHost(Arc::clone(&host))), settings);
-    let inbox = server.settings_inbox();
-    let _followed = served.follow(
-        McpSettings::DECL,
-        Box::new(move |values| {
-            if let Some(settings) = value_as::<McpSettings>(values) {
-                inbox.post(settings);
-            }
-        }),
-    );
+    let mut inboxes = vec![server.settings_inbox()];
+    let announcement = host.remote().map(|remote| remote.announcement().clone());
+    let http = make_http_gate(served, gate, cli, announcement);
+    inboxes.push(crate::commands::locked(&http.mcp).settings_inbox());
+    let _set = context.http_gate.set(http);
+    follow_mcp_settings(served, inboxes);
+    let closing = local.clone();
+    let _watch = crate::stop::on_stop_signal(Box::new(move || closing.close()));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(blocking)
@@ -605,6 +720,7 @@ fn serve_mcp(
         Err(error) => Err(error),
     };
     local.close();
+
     if let Some(mut child) = launched {
         // The host launched for this client stops with it.
         let stopped = host

@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use t3dd_command::settings::PATH_SETTING_MAX_BYTES;
+use t3dd_command::{Effect, Grants};
+use t3dd_mcp::{ConfirmedClass, GrantedScope};
 use t3dd_process_transport::{
     CALL_WAIT_MS_LEAST, CALL_WAIT_MS_MOST, CallSettings, ERROR_TAIL_BYTES_LEAST,
     ERROR_TAIL_BYTES_MOST, EVENT_LINE_BYTES_LEAST, EVENT_LINE_BYTES_MOST, QUEUE_CAPACITY_LEAST,
@@ -16,7 +18,7 @@ use t3dd_process_transport::{
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::fact_names::USER_CACHE_DIR;
-use t3dd_settings::{FactView, SettingChoice, SettingSetDecl, SettingValue, Settings};
+use t3dd_settings::{FactView, SettingChoice, SettingList, SettingSetDecl, SettingValue, Settings};
 
 /// Fixed (format): the folder of the engine under the cache folder of the person, where the tool
 /// keeps the catalogues it read, by their fingerprints.
@@ -211,6 +213,95 @@ impl ProviderSettings {
     }
 }
 
+/// Setting bound (http.port): the highest port of TCP.
+pub const PORT_MOST: u32 = u16::MAX as u32;
+
+/// The settings `http.*`: the HTTP server of the tool, off by default (`http.enable`, `t3dd serve
+/// --http`), on `127.0.0.1` only, a bearer token always asked.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "http.settings", version = 1, default)]
+#[settings(domain = "http", group = none)]
+pub struct HttpSettings {
+    /// The port of the server on `127.0.0.1`; 0: one the system gives, written in the
+    /// announcement of the tool.
+    #[reflect(range(0..=PORT_MOST), unit = "none")]
+    #[setting(default = 0, machine = none,
+              origin = "reasoning: the system gives a free port, two tools never stand in each other's way",
+              sources = "user, session", writer = author,
+              takes_effect = reload(host, reason = "the port is taken when the server starts"))]
+    port: u32,
+
+    /// The origins of a browser admitted; a request that carries another `Origin` is refused.
+    #[setting(default = SettingList::new(), machine = none,
+              origin = "reasoning: a web page must not reach the tool; every request of a browser is refused",
+              sources = "user", writer = author, takes_effect = next_boundary)]
+    #[reflect(length(0..=64))]
+    allowed_origins: SettingList<String>,
+
+    /// The requests a connection may make in a second; past it, `429`.
+    #[reflect(range(1..=100_000), unit = "count(requests)")]
+    #[setting(default = 200, machine = none,
+              origin = "reasoning: an agent calls in bursts of a few tens; a loop gone wrong is stopped",
+              sources = "user", writer = author, takes_effect = next_boundary)]
+    max_requests_per_s: u32,
+
+    /// The scopes granted to a connection of HTTP: the classes of effect and `admin`, never
+    /// `approve`.
+    #[setting(default = SettingList::of(&[GrantedScope::Observe, GrantedScope::Control,
+                                          GrantedScope::Edit, GrantedScope::Persist]),
+              machine = none,
+              origin = "reasoning: what an agent may do without a person (§3.9.2); what is destroyed or leaves the machine waits for one",
+              sources = "user, session", writer = author, admin,
+              takes_effect = reload(host, reason = "the scopes of a connection are set when the server starts"))]
+    #[reflect(length(0..=7))]
+    grants: SettingList<GrantedScope>,
+
+    /// The classes of effect that wait for a person.
+    #[setting(default = SettingList::of(&[ConfirmedClass::Destroy, ConfirmedClass::External]),
+              machine = none,
+              origin = "reasoning: what takes the work of a person away in a block, or leaves the machine, waits for a person (§3.9.2)",
+              sources = "user, session", writer = author, admin,
+              takes_effect = reload(host, reason = "the scopes of a connection are set when the server starts"))]
+    #[reflect(length(0..=6))]
+    confirm_classes: SettingList<ConfirmedClass>,
+}
+
+impl HttpSettings {
+    /// `http.port`.
+    pub fn port(&self) -> u16 {
+        u16::try_from(self.port).unwrap_or_default()
+    }
+
+    /// `http.allowed_origins`.
+    pub fn allowed_origins(&self) -> Vec<&str> {
+        self.allowed_origins.texts()
+    }
+
+    /// `http.max_requests_per_s`.
+    pub fn max_requests_per_s(&self) -> u32 {
+        self.max_requests_per_s
+    }
+
+    /// The scopes of a connection of HTTP, read by the one rule of `mcp.*`
+    /// (`McpSettings::grants`): `approve` never given.
+    pub fn grants(&self) -> Grants {
+        let granted: Vec<Effect> = self
+            .grants
+            .iter()
+            .filter_map(GrantedScope::effect)
+            .collect();
+        let admin = self.grants.iter().any(|scope| scope.effect().is_none());
+        let confirmed: Vec<Effect> = self
+            .confirm_classes
+            .iter()
+            .map(ConfirmedClass::effect)
+            .collect();
+        t3dd_mcp::McpSettings::default()
+            .with_grants(&granted, admin, &confirmed)
+            .grants()
+    }
+}
+
 /// Every set the tool inscribes besides those of the facade: its own, `mcp.*` and `utcp.*` of the
 /// surfaces it serves, `link.*` (the private folder where it finds the hosts, read with the same
 /// sources as a host reads it), and the sets `project.*` of the tools of a project
@@ -219,6 +310,7 @@ impl ProviderSettings {
 pub static TOOL_SETS: &[&SettingSetDecl] = &[
     CliSettings::DECL,
     ProviderSettings::DECL,
+    HttpSettings::DECL,
     t3dd_mcp::McpSettings::DECL,
     t3dd_utcp::UtcpSettings::DECL,
     t3dd_link::LinkSettings::DECL,
@@ -259,6 +351,12 @@ mod tests {
         assert_eq!(provider.call_wait_setting, CALL_WAIT_SETTING);
         assert_eq!(provider.error_tail_bytes, 4_096);
         assert_eq!(provider.stopped_look, Duration::from_millis(100));
+        let http = HttpSettings::default();
+        assert_eq!(http.port(), 0);
+        assert!(http.allowed_origins().is_empty());
+        let grants = http.grants();
+        assert!(grants.grants(Effect::Persist) && !grants.grants(Effect::Destroy));
+        assert!(grants.confirms(Effect::Destroy) && !grants.admin() && !grants.approve());
     }
 
     /// `cli.catalog_cache_dir` is marked `admin`: the tool reads again what it finds there.

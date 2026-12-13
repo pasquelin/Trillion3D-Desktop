@@ -22,19 +22,22 @@ mod codes;
 mod commands;
 mod entry;
 mod hosts;
+mod http;
 mod relay;
 mod remote;
 mod settings;
+mod stop;
 mod terminal;
 
 pub use codes::{HOST_AMBIGUOUS, HOST_NONE, HOST_UNREACHABLE};
-pub use commands::{HostList, HostRow, Launched, Manual, tool_commands};
+pub use commands::{HostList, HostRow, HttpEnableArgs, HttpState, Launched, Manual, tool_commands};
 pub use entry::run;
 pub use hosts::{AnnouncedHost, LaunchedHost, announced_hosts, choose_host, launch_host};
 pub use relay::ToolHost;
 pub use remote::RemoteHost;
 pub use settings::{
-    CliSettings, ColorMode, OutputMode, PATH_BYTES_MOST, ProviderSettings, TOOL_SETS,
+    CliSettings, ColorMode, HttpSettings, OutputMode, PATH_BYTES_MOST, PORT_MOST, ProviderSettings,
+    TOOL_SETS,
 };
 pub use terminal::{
     PROCESS_ENTRY_POINTS, ProcessEntryPoint, SHORTCUTS, STATUS_DONE, STATUS_FAILED, STATUS_LINK,

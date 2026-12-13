@@ -61,7 +61,7 @@ pub struct ToolHost {
     cache: Option<std::path::PathBuf>,
     /// The scopes of the surface, applied to what is relayed; `None`: those the link gives (a
     /// terminal, whose person the host knows by the greeting).
-    relayed_grants: Option<Grants>,
+    surface_grants: Option<Grants>,
     merged: Mutex<Option<Merged>>,
 }
 
@@ -69,17 +69,17 @@ impl std::fmt::Debug for ToolHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ToolHost")
             .field("remote", &self.remote)
-            .field("relayed_grants", &self.relayed_grants)
+            .field("surface_grants", &self.surface_grants)
             .finish_non_exhaustive()
     }
 }
 
-/// The refusal of a relayed call whose class is not granted to the surface.
+/// The refusal of a call whose class is not granted to the surface.
 static NOT_GRANTED: MessageTemplate = MessageTemplate::checked(
     "{command} is of the class {effect}, not granted to this connection",
     &["command", "effect"],
     Some(
-        "grant the class by mcp.grants (or launch with --grant): a confirmation of a call relayed to a host is not carried by the link",
+        "grant the class by the scopes of the surface (mcp.grants, http.grants) or by --grant: a confirmation is not carried for such a connection yet",
     ),
     Some("setting.get"),
 );
@@ -88,7 +88,9 @@ static NOT_GRANTED: MessageTemplate = MessageTemplate::checked(
 static NOT_ADMIN: MessageTemplate = MessageTemplate::checked(
     "{command} is reserved to admin, not granted to this connection",
     &["command"],
-    Some("grant admin by mcp.grants, or call it from a terminal"),
+    Some(
+        "grant admin by the scopes of the surface (mcp.grants, http.grants), or call it from a terminal",
+    ),
     Some("setting.get"),
 );
 
@@ -126,21 +128,21 @@ static LOST: MessageTemplate = MessageTemplate::checked(
 
 impl ToolHost {
     /// The gate of the tool over `local`, the gate of its registry `registry`, attached to
-    /// `remote` when given; the catalogues of hosts kept in `cache`; the scopes `relayed_grants`
+    /// `remote` when given; the catalogues of hosts kept in `cache`; the scopes `surface_grants`
     /// applied to what is relayed, when the surface is narrower than the link.
     pub fn new(
         local: Box<dyn McpHost>,
         registry: Arc<Registry>,
         remote: Option<RemoteHost>,
         cache: Option<std::path::PathBuf>,
-        relayed_grants: Option<Grants>,
+        surface_grants: Option<Grants>,
     ) -> Self {
         Self {
             local,
             registry,
             remote,
             cache,
-            relayed_grants,
+            surface_grants,
             merged: Mutex::new(None),
         }
     }
@@ -173,13 +175,9 @@ impl ToolHost {
         }
         let local = self.local.catalog();
         let made = match &self.remote {
-            None => Merged {
-                generations,
-                bytes: Arc::new(local),
-                asks: HashMap::new(),
-            },
+            None => merge(&local, None, generations),
             Some(remote) => match remote.catalog(self.cache.as_deref()) {
-                Ok(host) => merge(&local, &host, generations),
+                Ok(host) => merge(&local, Some(&host), generations),
                 Err(error) => {
                     t3dd_journal::journal!(
                         warn,
@@ -187,11 +185,7 @@ impl ToolHost {
                         "the catalogue of the host is not read ({}): the tool lists its own commands only",
                         error.to_string().as_str()
                     );
-                    Merged {
-                        generations: (generations.0, u64::MAX),
-                        bytes: Arc::new(local),
-                        asks: HashMap::new(),
-                    }
+                    merge(&local, None, (generations.0, u64::MAX))
                 }
             },
         };
@@ -217,30 +211,43 @@ impl ToolHost {
         envelope.to_json(&self.registry).into_bytes()
     }
 
-    /// Relays `call` to `remote`, the scopes of the surface applied first.
-    fn relay(&self, remote: &RemoteHost, call: &HostCall<'_>) -> Vec<u8> {
+    /// The refusal of `call` by the scopes of the surface, when they do not admit it: one gate of
+    /// the tool serves every surface of the process, with the scopes of a person; a narrower
+    /// surface has its own applied here, before the call goes anywhere.
+    fn refused_by_scopes(&self, call: &HostCall<'_>) -> Option<Vec<u8>> {
+        let grants = self.surface_grants?;
         let called = called_name(call.name, call.args);
-        if let Some(grants) = self.relayed_grants
-            && let Some(asks) = self.asks(&called)
-        {
-            if grants.admits(asks.effect) != Some(false) {
-                return self.refused(refusal(
-                    codes::PERMISSION_DENIED,
-                    &NOT_GRANTED,
-                    &[
-                        ("command", called.into_owned()),
-                        ("effect", asks.effect.as_str().to_owned()),
-                    ],
-                ));
-            }
-            if asks.admin && !grants.admin() {
-                return self.refused(refusal(
-                    codes::PERMISSION_DENIED,
-                    &NOT_ADMIN,
-                    &[("command", called.into_owned())],
-                ));
-            }
+        let asks = self.asks(&called)?;
+        if grants.admits(asks.effect) != Some(false) {
+            return Some(self.refused(refusal(
+                codes::PERMISSION_DENIED,
+                &NOT_GRANTED,
+                &[
+                    ("command", called.into_owned()),
+                    ("effect", asks.effect.as_str().to_owned()),
+                ],
+            )));
         }
+        (asks.admin && !grants.admin()).then(|| {
+            self.refused(refusal(
+                codes::PERMISSION_DENIED,
+                &NOT_ADMIN,
+                &[("command", called.into_owned())],
+            ))
+        })
+    }
+
+    /// Relays `call` to `remote`. A call its client cancelled before it is sent is never sent,
+    /// and answers nothing; once sent, its job is cancelled by `job.cancel`, which the server of
+    /// MCP calls and which is relayed as any call.
+    fn relay(&self, remote: &RemoteHost, call: &HostCall<'_>) -> Vec<u8> {
+        if call
+            .cancelled
+            .is_some_and(|cancelled| cancelled.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return Vec::new();
+        }
+        let called = called_name(call.name, call.args);
         match remote.call(&ClientCall::new(call.name, call.args)) {
             Ok(envelope) => envelope,
             Err(error) => self.link_failed(&called, error),
@@ -282,9 +289,9 @@ impl ToolHost {
 }
 
 /// The catalogue of the host `host` with the commands of the tool's domains of `local` in place of
-/// its own of those domains; and what each command of the host asks. A catalogue that cannot be
-/// read gives the other alone.
-fn merge(local: &[u8], host: &[u8], generations: (u64, u64)) -> Merged {
+/// its own of those domains — `local` alone without a host —, and what each command asks of its
+/// caller. A catalogue that cannot be read gives the other alone.
+fn merge(local: &[u8], host: Option<&[u8]>, generations: (u64, u64)) -> Merged {
     let commands_of = |bytes: &[u8]| -> Option<(serde_json::Map<String, Value>, Vec<Value>)> {
         let Value::Object(mut catalog) = serde_json::from_slice::<Value>(bytes).ok()? else {
             return None;
@@ -294,49 +301,61 @@ fn merge(local: &[u8], host: &[u8], generations: (u64, u64)) -> Merged {
         };
         Some((catalog, commands))
     };
-    let name_of = |command: &Value| {
-        command
-            .get(NAME_KEY)
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_default()
-    };
-    let tool_command = |command: &Value| is_tool_domain(domain_of(&name_of(command)));
-    let (Some((mut catalog, host_commands)), Some((_, local_commands))) =
-        (commands_of(host), commands_of(local))
-    else {
+    let tool_command = |command: &Value| is_tool_domain(domain_of(name_of(command)));
+    let Some((local_catalog, local_commands)) = commands_of(local) else {
         return Merged {
             generations,
             bytes: Arc::new(local.to_vec()),
             asks: HashMap::new(),
         };
     };
-    let mut asks = HashMap::with_capacity(host_commands.len());
-    for command in &host_commands {
-        let effect = command
-            .get(EFFECT_KEY)
-            .and_then(Value::as_str)
-            .and_then(Effect::parse);
-        if let Some(effect) = effect {
-            let admin = command
-                .get(ADMIN_KEY)
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            asks.insert(name_of(command), Asks { effect, admin });
+    let (mut catalog, commands, bytes) = match host.and_then(commands_of) {
+        Some((catalog, host_commands)) => {
+            let commands: Vec<Value> = host_commands
+                .into_iter()
+                .filter(|command| !tool_command(command))
+                .chain(local_commands.into_iter().filter(tool_command))
+                .collect();
+            (catalog, commands, None)
         }
-    }
-    let commands: Vec<Value> = host_commands
-        .into_iter()
-        .filter(|command| !tool_command(command))
-        .chain(local_commands.into_iter().filter(tool_command))
-        .collect();
-    catalog.insert(COMMANDS_KEY.to_owned(), Value::Array(commands));
-    let bytes = serde_json::to_vec(&Value::Object(catalog)).unwrap_or_else(|_| local.to_vec());
+        None => (local_catalog, local_commands, Some(local.to_vec())),
+    };
+    let asks = asks_of(&commands);
+    let bytes = bytes.unwrap_or_else(|| {
+        catalog.insert(COMMANDS_KEY.to_owned(), Value::Array(commands));
+        serde_json::to_vec(&Value::Object(catalog)).unwrap_or_else(|_| local.to_vec())
+    });
     Merged {
         generations,
         bytes: Arc::new(bytes),
         asks,
     }
+}
+
+/// The name of a command of a catalogue.
+fn name_of(command: &Value) -> &str {
+    command
+        .get(NAME_KEY)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+/// What each command of `commands` asks of its caller: its class, and `admin`.
+fn asks_of(commands: &[Value]) -> HashMap<String, Asks> {
+    commands
+        .iter()
+        .filter_map(|command| {
+            let effect = command
+                .get(EFFECT_KEY)
+                .and_then(Value::as_str)
+                .and_then(Effect::parse)?;
+            let admin = command
+                .get(ADMIN_KEY)
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Some((name_of(command).to_owned(), Asks { effect, admin }))
+        })
+        .collect()
 }
 
 impl McpHost for ToolHost {
@@ -351,6 +370,9 @@ impl McpHost for ToolHost {
     }
 
     fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
+        if let Some(refused) = self.refused_by_scopes(call) {
+            return refused;
+        }
         match self.relayed_to(call.name, call.args) {
             Some(remote) => self.relay(remote, call),
             None => self.local.call(call),
@@ -358,6 +380,9 @@ impl McpHost for ToolHost {
     }
 
     fn call_value(&self, call: &HostCall<'_>) -> Value {
+        if let Some(refused) = self.refused_by_scopes(call) {
+            return serde_json::from_slice(&refused).unwrap_or(Value::Null);
+        }
         match self.relayed_to(call.name, call.args) {
             Some(remote) => {
                 serde_json::from_slice(&self.relay(remote, call)).unwrap_or(Value::Null)
@@ -386,7 +411,7 @@ mod tests {
     /// The merge keeps the host's commands and adds the tool's domains, each once.
     #[test]
     fn the_catalogue_merges_the_host_and_the_tool() -> Result<(), serde_json::Error> {
-        let merged = merge(LOCAL.as_bytes(), HOST.as_bytes(), (1, 2));
+        let merged = merge(LOCAL.as_bytes(), Some(HOST.as_bytes()), (1, 2));
         let read: Value = serde_json::from_slice(&merged.bytes)?;
         let names: Vec<&str> = read[COMMANDS_KEY]
             .as_array()
@@ -427,8 +452,8 @@ mod tests {
     /// A catalogue of the host that cannot be read leaves the tool's alone.
     #[test]
     fn an_unreadable_catalogue_of_the_host_leaves_the_tools() {
-        let merged = merge(LOCAL.as_bytes(), b"not json", (1, 2));
+        let merged = merge(LOCAL.as_bytes(), Some(b"not json"), (1, 2));
         assert_eq!(merged.bytes.as_slice(), LOCAL.as_bytes());
-        assert!(merged.asks.is_empty());
+        assert_eq!(merged.asks.len(), 2, "the tool's own commands are read");
     }
 }

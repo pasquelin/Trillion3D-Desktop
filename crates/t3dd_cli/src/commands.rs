@@ -26,6 +26,11 @@ pub(crate) struct ToolContext {
     pub(crate) host: OnceLock<Weak<ToolHost>>,
     /// The values of `utcp.*`, the copy the registry published last.
     pub(crate) utcp: Mutex<t3dd_utcp::UtcpSettings>,
+    /// What the server of HTTP serves, made when the tool serves (`t3dd serve`, `t3dd mcp`);
+    /// none in a call of the terminal, which ends with its answer.
+    pub(crate) http_gate: OnceLock<std::sync::Arc<crate::http::HttpGate>>,
+    /// The server of HTTP, while it runs.
+    pub(crate) http: Mutex<Option<crate::http::HttpRunning>>,
 }
 
 /// The context of the commands of the tool, set once by the process when it starts serving.
@@ -114,6 +119,42 @@ pub struct Manual {
     pub manual: String,
 }
 
+/// The arguments of `http.enable`.
+#[command_args]
+#[reflect(name = "http.enable_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HttpEnableArgs {
+    /// The port of 127.0.0.1; 0: `http.port`.
+    #[reflect(range(0..=65_535))]
+    pub port: u32,
+}
+
+/// What the HTTP server of the tool is.
+#[command_result]
+#[reflect(name = "http.state", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HttpState {
+    /// Whether it is on.
+    pub on: bool,
+    /// Its address, `127.0.0.1:<port>`; empty when off.
+    #[reflect(trusted)]
+    pub address: String,
+    /// Its port; 0 when off.
+    pub port: u32,
+    /// The connections it serves now.
+    pub connections: u64,
+    /// The origins of a browser it admits (`http.allowed_origins`).
+    #[reflect(trusted)]
+    pub allowed_origins: Vec<String>,
+}
+
+/// Locks `mutex`, a lock a fallen thread left taken all the same.
+pub(crate) fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The commands of the tool.
 #[t3dd_command::command_set]
 pub mod tool_commands {
@@ -126,7 +167,8 @@ pub mod tool_commands {
     use t3dd_utcp::{Template, TemplateSet, utcp_manual};
 
     use super::{
-        CONTEXT, HostList, HostRow, LaunchArgs, Launched, Manual, ManualArgs, ToolContext,
+        CONTEXT, HostList, HostRow, HttpEnableArgs, HttpState, LaunchArgs, Launched, Manual,
+        ManualArgs, ToolContext, locked,
     };
     use crate::hosts::{announced_hosts, launch_host, refusal};
 
@@ -290,14 +332,168 @@ pub mod tool_commands {
             })?;
             asked = Some(asked.unwrap_or(TemplateSet::NONE).with(template));
         }
-        let endpoints = context()?
-            .utcp
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .endpoints(asked, None)?;
+        let context = context()?;
+        let http = locked(&context.http)
+            .as_ref()
+            .and_then(|running| t3dd_utcp::HttpEndpoint::loopback(running.address()).ok());
+        let endpoints = locked(&context.utcp).endpoints(asked, http)?;
         let manual = utcp_manual(&host.catalog(), &endpoints)?;
         Ok(Manual {
             manual: String::from_utf8_lossy(manual.as_bytes()).into_owned(),
         })
+    }
+
+    /// The refusal of the server of HTTP where the tool does not serve.
+    static NO_SERVER: MessageTemplate = MessageTemplate::checked(
+        "the tool serves no HTTP in a call of the terminal, which ends with its answer",
+        &[],
+        Some("run `t3dd serve --http`, or call http.enable through `t3dd mcp`"),
+        None,
+    );
+
+    /// The refusal of a server of HTTP that does not start.
+    static NOT_STARTED: MessageTemplate = MessageTemplate::checked(
+        "the server of HTTP does not start: {why}",
+        &["why"],
+        Some("choose another http.port, or 0 for one the system gives"),
+        Some("http.status"),
+    );
+
+    /// What the server of HTTP is.
+    fn http_state(context: &ToolContext) -> HttpState {
+        let running = locked(&context.http);
+        let settings = context.http_gate.get().map(|gate| &gate.settings);
+        HttpState {
+            on: running.is_some(),
+            address: running
+                .as_ref()
+                .map(|running| running.address().to_string())
+                .unwrap_or_default(),
+            port: running
+                .as_ref()
+                .map_or(0, |running| u32::from(running.address().port())),
+            connections: running.as_ref().map_or(0, |running| running.connections()),
+            allowed_origins: settings
+                .map(|settings| {
+                    settings
+                        .allowed_origins()
+                        .iter()
+                        .map(|origin| (*origin).to_owned())
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Switch on the HTTP server of the tool, on 127.0.0.1.
+    ///
+    /// It serves MCP (`POST /mcp`), each command (`POST /v1/commands/<name>`) and the manual of
+    /// UTCP (`GET /utcp`); a bearer token always asked, written with the port in the announcement
+    /// of the tool in the private folder. `port` 0 takes `http.port`. Reserved to `admin`.
+    #[command(
+        name = "http.enable",
+        effect = control,
+        scope = global,
+        admin,
+        example(args = r#"{"port": 0}"#),
+    )]
+    fn http_enable(
+        args: &HttpEnableArgs,
+        out: &mut HttpState,
+        _ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let context = context()?;
+        let gate = context
+            .http_gate
+            .get()
+            .ok_or_else(|| refusal(codes::UNAVAILABLE, &NO_SERVER, &[]))?;
+        let dir = private_dir(context)?;
+        let mut running = locked(&context.http);
+        if running.is_some() {
+            drop(running);
+            *out = http_state(context);
+            return Ok(Applied::Unchanged);
+        }
+        let port = match u16::try_from(args.port) {
+            Ok(0) | Err(_) => gate.settings.port(),
+            Ok(port) => port,
+        };
+        let started =
+            crate::http::start(std::sync::Arc::clone(gate), port, dir).map_err(|error| {
+                refusal(
+                    codes::IO_FAILED,
+                    &NOT_STARTED,
+                    &[("why", error.to_string())],
+                )
+            })?;
+        *running = Some(started);
+        drop(running);
+        *out = http_state(context);
+        Ok(Applied::Done)
+    }
+
+    /// What `http.enable` would do.
+    #[plan]
+    fn http_enable_plan(
+        _args: &HttpEnableArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        Ok(Plan {
+            summary: "switch on the HTTP server of the tool on 127.0.0.1".to_owned(),
+            ..Plan::default()
+        })
+    }
+
+    /// Switch off the HTTP server of the tool.
+    ///
+    /// Its connections are cut, its calls in flight answered cut; its announcement and its token
+    /// removed. The answer gives the port it had, which `http.enable` takes again.
+    #[command(
+        name = "http.disable",
+        effect = control,
+        scope = global,
+        admin,
+        example(args = "{}"),
+    )]
+    fn http_disable(
+        _args: &t3dd_command::NoArgs,
+        out: &mut HttpState,
+        _ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let context = context()?;
+        *out = http_state(context);
+        let Some(running) = locked(&context.http).take() else {
+            return Ok(Applied::Unchanged);
+        };
+        running.stop();
+        out.on = false;
+        Ok(Applied::Done)
+    }
+
+    /// What `http.disable` would do.
+    #[plan]
+    fn http_disable_plan(
+        _args: &t3dd_command::NoArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        Ok(Plan {
+            summary: "switch off the HTTP server of the tool, its connections cut".to_owned(),
+            ..Plan::default()
+        })
+    }
+
+    /// Say whether the HTTP server of the tool is on, its address, its connections.
+    #[command(
+        name = "http.status",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        example(args = "{}"),
+    )]
+    fn http_status(
+        _args: &t3dd_command::NoArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<HttpState, CommandError> {
+        Ok(http_state(context()?))
     }
 }
