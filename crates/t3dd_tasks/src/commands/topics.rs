@@ -17,7 +17,7 @@
 use core::sync::atomic::Ordering;
 use std::backtrace::Backtrace;
 
-use t3dd_base::{Nanos, TickIndex};
+use t3dd_base::{Nanos, TickIndex, TrackId};
 use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, Registry, TopicDecl, TopicId};
 
 use super::declared::{
@@ -65,7 +65,7 @@ pub(crate) fn system_resumed(registry: &Registry, system: &SuspendedSystem) {
     if let Some(topic) = registry.topic(SYSTEM_RESUMED.name) {
         registry.emit(
             topic,
-            t3dd_command::MAIN_TRACK,
+            TrackId::MAIN,
             TickIndex(0),
             InvocationId::NONE,
             system_words(system),
@@ -145,7 +145,7 @@ impl ThrottleEvents {
         topic.is_some_and(|topic| {
             registry.emit(
                 topic,
-                t3dd_command::MAIN_TRACK,
+                TrackId::MAIN,
                 TickIndex(0),
                 InvocationId::NONE,
                 throttle_words(reading),
@@ -276,13 +276,7 @@ impl TaskEvents {
                 continue;
             }
             let words = state_words(scheduler, *topic, count, word);
-            if registry.emit(
-                id,
-                t3dd_command::MAIN_TRACK,
-                TickIndex(0),
-                InvocationId::NONE,
-                words,
-            ) {
+            if registry.emit(id, TrackId::MAIN, TickIndex(0), InvocationId::NONE, words) {
                 emitted += 1;
             }
         }
@@ -290,13 +284,7 @@ impl TaskEvents {
             let (topic, words) = priming_words(self.primed, self.priming_failed, &end);
             if let Some(id) = topic
                 && registry.subscribers(id) > 0
-                && registry.emit(
-                    id,
-                    t3dd_command::MAIN_TRACK,
-                    TickIndex(0),
-                    InvocationId::NONE,
-                    words,
-                )
+                && registry.emit(id, TrackId::MAIN, TickIndex(0), InvocationId::NONE, words)
             {
                 emitted += 1;
             }

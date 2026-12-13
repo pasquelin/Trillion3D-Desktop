@@ -521,7 +521,7 @@ impl Registry {
     pub fn announce_replacement(&self, next: &Registry) {
         self.emit_core(
             CoreTopic::CatalogChanged,
-            crate::gate::MAIN_TRACK,
+            TrackId::MAIN,
             TickIndex(0),
             InvocationId::NONE,
             [next.fingerprint().head_word(), next.generation(), 0],
@@ -1256,7 +1256,7 @@ impl Registry {
             *places,
             EventRecord::unnumbered(
                 gap,
-                crate::gate::MAIN_TRACK,
+                TrackId::MAIN,
                 TickIndex(0),
                 InvocationId::NONE,
                 [u64::try_from(rank).unwrap_or(u64::MAX), lost, 0, 0, 0, 0],
@@ -1433,7 +1433,7 @@ mod tests {
         let emit = || {
             registry.emit(
                 finished,
-                crate::gate::MAIN_TRACK,
+                TrackId::MAIN,
                 TickIndex(1),
                 InvocationId::NONE,
                 [1; 6],
@@ -1472,7 +1472,7 @@ mod tests {
         for word in 0..=places {
             let _kept = registry.emit(
                 finished,
-                crate::gate::MAIN_TRACK,
+                TrackId::MAIN,
                 TickIndex(word),
                 InvocationId::NONE,
                 [word; 6],
@@ -1497,7 +1497,7 @@ mod tests {
         let mut sorter = registry.event_sorter().ok_or("a sorter")?;
         registry.emit(
             finished,
-            crate::gate::MAIN_TRACK,
+            TrackId::MAIN,
             TickIndex(1),
             InvocationId::NONE,
             [1; 6],

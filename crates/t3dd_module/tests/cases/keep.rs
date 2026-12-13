@@ -8,11 +8,11 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    Inert, Latch, TRACK, ask, closed, commands, journal_lines_after, open_thread, prepared_host,
-    present, scheduler, serve, serve_until, switch_and_serve, until, world,
+    Inert, Latch, ask, closed, commands, journal_lines_after, open_thread, prepared_host, present,
+    scheduler, serve, serve_until, switch_and_serve, until, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::EngineError;
+use t3dd_base::{EngineError, TrackId};
 use t3dd_command::Registry;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
@@ -192,7 +192,7 @@ fn kept_after(
     let mut host = prepared_host(&[present], false, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -244,7 +244,7 @@ fn first_preparation_abandoned(
     // The switch-off taken while the preparation waits: the host abandons it, it does not stop
     // a module that ran.
     assert_eq!(host.board().state_of(name), Some(ModuleState::Stopping));
-    latch.open();
+    drop(latch);
     if !serve_until(host, ctx, name, ModuleState::Off) {
         return Err(format!("{name} never went off").into());
     }
@@ -570,7 +570,7 @@ fn a_value_kept_after_the_end_of_the_host_drops_caught() -> Outcome {
     let mut host = prepared_host(&[&P_LATE_KEEPER], false, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -583,7 +583,7 @@ fn a_value_kept_after_the_end_of_the_host_drops_caught() -> Outcome {
     let board = Arc::downgrade(&host.board());
     drop(host);
     // The host ended: the value is handed now, to the cell the preparation still holds.
-    latch.open();
+    drop(latch);
     assert!(
         until(|| board.upgrade().is_none()),
         "the outcomes kept the board"
@@ -647,7 +647,7 @@ fn a_prepared_module_holds_the_registry_on_its_thread() -> Outcome {
     let commands = commands()?;
     let host = prepared_host(&[&P_REGISTRY_HOLDER], true, &scheduler, &commands)?;
     // The preparation ended: what the thread reads now, it holds by itself.
-    latch.open();
+    drop(latch);
     assert!(until(|| HELD_REGISTRY
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

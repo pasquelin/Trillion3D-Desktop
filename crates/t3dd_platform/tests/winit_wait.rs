@@ -7,7 +7,10 @@
 //!
 //! **Run only when asked**: they open a window, which a machine without a screen (the CI, the
 //! daily check) has not. Without the variable `T3DD_WINDOW_LOOP_TESTS` set to `1`, the binary says
-//! « skipped » and succeeds. To run them, on a machine with a screen:
+//! its one test, `winit_wait`, ignored, with the reason, and succeeds. The arguments are read by
+//! `libtest-mimic` (`--list` lists the test without running it, a filter chooses it or leaves it
+//! out; `docs/design/presentation.md` amendment 32), and the test runs on the main thread. To run
+//! them, on a machine with a screen:
 //!
 //! ```text
 //! T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_platform --features conformance --test winit_wait
@@ -24,22 +27,16 @@
 //!   for ten seconds nothing of the engine wakes it (no turn, no `WaitUntil`), and the passages the
 //!   system gives of itself are counted and printed.
 
-use std::process::ExitCode;
+/// The `main` of a program of one test of a window, shared by such programs.
+#[macro_use]
+#[path = "common/one_test_on_main.rs"]
+mod one_test_on_main;
 
 #[cfg(debug_assertions)]
 #[path = "winit_wait/checks.rs"]
 mod checks;
 
-fn main() -> ExitCode {
-    #[cfg(debug_assertions)]
-    {
-        checks::run()
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        println!(
-            "winit_wait: skipped: the aids of the tests exist only with the assertions of debugging"
-        );
-        ExitCode::SUCCESS
-    }
-}
+/// The name of the one test of the binary: its two checks share the one loop of the process.
+const NAME: &str = "winit_wait";
+
+one_test_on_main!(NAME, debug_assertions, checks::run);

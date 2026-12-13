@@ -2352,7 +2352,7 @@ impl Registry {
         // the service lot of the main track, never its boundary.
         let global = decl.scope == crate::decl::Scope::Global;
         let (tracked, read_by) = if global {
-            (None, crate::gate::MAIN_TRACK)
+            (None, TrackId::MAIN)
         } else {
             let Some(inbound) = self.track(envelope.track) else {
                 envelope.fail(crate::gate::unknown_track(envelope.track));
@@ -3526,7 +3526,7 @@ impl Registry {
         // invocation drawn for it; boxed only once the point is read, never on a wait.
         let mut envelope = Envelope::new(
             spawned.invocation,
-            crate::gate::MAIN_TRACK,
+            TrackId::MAIN,
             spawned.origin,
             spawned.author,
         );
@@ -3960,12 +3960,7 @@ impl Registry {
         let born = answered.len();
         let (origin, author) = (source.origin, source.author);
         let answer = |invocation, status| {
-            let mut envelope = Box::new(Envelope::new(
-                invocation,
-                crate::gate::MAIN_TRACK,
-                origin,
-                author,
-            ));
+            let mut envelope = Box::new(Envelope::new(invocation, TrackId::MAIN, origin, author));
             envelope.status = status;
             envelope
         };

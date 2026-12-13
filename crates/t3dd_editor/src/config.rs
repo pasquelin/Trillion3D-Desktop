@@ -31,7 +31,8 @@ use t3dd_settings::{SettingKey, SettingValue};
 use crate::command::{self, Action, Combination, Held, KeyContext, SLOTS};
 use crate::engine_settings::{EngineSettings, Given, LineKind, LineNote};
 use crate::labels::{Label, Language, unit_words};
-use crate::sample_data::{self, Choice, Kind, PageId, RENDER_GROUPS, Samples, Value};
+use crate::panels::write_colour;
+use crate::sample_data::{self, Choice, Initial, Kind, PageId, RENDER_GROUPS, Samples, Value};
 use crate::session::Session;
 use crate::settings::WindowTarget;
 use crate::settings_origin::{
@@ -890,34 +891,39 @@ fn value_words(value: &Value, whole: bool) -> Option<String> {
         Value::Number(number) if whole => format!("{number:.0}"),
         Value::Number(number) => number.to_string(),
         Value::Text(text) => text.clone(),
-        Value::Color([blue, green, red, _]) => format!("#{red:02x}{green:02x}{blue:02x}"),
+        Value::Color(color) => {
+            let mut words = String::new();
+            write_colour(&mut words, *color);
+            words
+        }
         Value::None => return None,
     })
 }
 
-/// Writes after `out` the words of a value of the engine the window shows without setting it: in
-/// the room `out` already has, a list without a storage of its own.
-fn write_engine_words(out: &mut String, value: &SettingValue) {
-    use std::fmt::Write as _;
-    let _ = match value {
-        SettingValue::Empty => out.write_str("—"),
-        SettingValue::Bool(on) => write!(out, "{on}"),
-        SettingValue::Signed(number) => write!(out, "{number}"),
-        SettingValue::Unsigned(number) => write!(out, "{number}"),
-        SettingValue::Float(number) => write!(out, "{number}"),
-        SettingValue::Choice(rank) => write!(out, "{rank}"),
-        SettingValue::Text(text) => out.write_str(text),
-        SettingValue::List(items) => {
-            for (rank, item) in items.iter().enumerate() {
-                if rank > 0 {
-                    out.push_str(", ");
-                }
-                write_engine_words(out, item);
-            }
-            Ok(())
+/// Writes after `out` the default of the line of example `row` as a person reads it in
+/// `language`, from its declaration alone ([`sample_data::SampleRow::default`]), with no storage
+/// of its own: a number as the window writes it ([`settings_origin::write_readable_number`]; its
+/// unit stands in its field), a choice by its words, a switch by the words of its state, an empty
+/// text by the word that says it, a text and a colour as they are. Whether it has one: not a
+/// button that acts.
+fn write_default_words(out: &mut String, row: &sample_data::SampleRow, language: Language) -> bool {
+    match (row.default, row.kind) {
+        (Initial::Choice(rank), Kind::Choice(choices)) => {
+            let Some(choice) = choices.get(usize::from(rank)) else {
+                return false;
+            };
+            out.push_str(choice.text(language));
         }
-        other => write!(out, "{other:?}"),
-    };
+        (Initial::Number(number), _) => {
+            settings_origin::write_readable_number(out, number, crate::labels::decimal_sign());
+        }
+        (Initial::Bool(on), _) => out.push_str(settings_origin::switch_words(on, language)),
+        (Initial::Text(""), _) => out.push_str(Label::ValueEmpty.text(language)),
+        (Initial::Text(text), _) => out.push_str(text),
+        (Initial::Color(color), _) => write_colour(out, color),
+        (Initial::Choice(_) | Initial::None, _) => return false,
+    }
+    true
 }
 
 impl Config {
@@ -1099,12 +1105,14 @@ impl Config {
                     max,
                     step,
                     decimals,
+                    unit,
                 } => Control::Number(
                     NumberField::new(0.0),
                     NumberSpec {
                         min,
                         max,
-                        ..NumberSpec::new(step, decimals)
+                        // Its unit, declared with its line, written by its field.
+                        ..NumberSpec::new(step, decimals).unit(unit.words(language))
                     },
                 ),
                 Kind::Slider { min, max, step } => Control::Slider(
@@ -1503,7 +1511,7 @@ impl Config {
                 continue;
             }
             if row.staged.is_none() {
-                read_row(row, session);
+                read_row(row, session, self.language);
             }
         }
         if shortcuts_moved {
@@ -1598,7 +1606,7 @@ impl Config {
         if let Some(row) = self.rows.get_mut(index)
             && row.staged.is_none()
         {
-            read_row(row, session);
+            read_row(row, session, self.language);
         }
     }
 
@@ -2147,6 +2155,14 @@ impl Config {
         let Some(row) = self.rows.get(index) else {
             return false;
         };
+        // A line of example puts back the default its line declares, which its bubble says; one
+        // that writes a setting of the editor shows what that setting holds, not a default of its
+        // own.
+        if let Source::Sample(rank) = row.source {
+            return row.reset_differs() == Some(true)
+                && Samples::setting_of(rank).is_none()
+                && self.sample_back_tip(rank, index);
+        }
         let (Source::Engine(key), Some(level)) = (row.source, row.kept.back) else {
             return false;
         };
@@ -2174,7 +2190,11 @@ impl Config {
                     Label::TipComesBack.text(language),
                     &[
                         &source_words(position, language),
-                        &settings_origin::readable(value, crate::labels::decimal_sign()),
+                        &settings_origin::said_value(
+                            value,
+                            crate::labels::decimal_sign(),
+                            language,
+                        ),
                     ],
                 ),
                 // Asked only when the provenance is not read: one read that says nothing comes
@@ -2185,6 +2205,38 @@ impl Config {
                 None => {}
             }
         }
+        true
+    }
+
+    /// The words of the bubble of the button of the line of example `index`, of rank `rank` in
+    /// [`sample_data::ROWS`], that puts its default back: what comes back, the default its line
+    /// declares, in the words a person reads. Composed when the pointer comes onto the button, not
+    /// at each move over it, in the room the bubble already has. Whether the button has a bubble:
+    /// not a button that acts.
+    fn sample_back_tip(&mut self, rank: usize, index: usize) -> bool {
+        if self.tip.map(|(id, _)| id) == Some(TIP_BACK + index as u64) {
+            return true;
+        }
+        let Some(row) = sample_data::ROWS.get(rank) else {
+            return false;
+        };
+        let language = self.language;
+        let (name, explains) = &mut self.tip_words;
+        // The default is written first after the title, read from there into the explanation,
+        // then the title takes its room back: no storage of its own. A line with no default to
+        // say leaves the bubble shown as it was.
+        let start = name.len();
+        if !write_default_words(name, row, language) {
+            return false;
+        }
+        explains.clear();
+        crate::labels::fill(
+            explains,
+            Label::TipComesBack.text(language),
+            &[Label::SourceDefault.text(language), &name[start..]],
+        );
+        name.clear();
+        name.push_str(Label::TipBackToDefault.text(language));
         true
     }
 
@@ -2204,6 +2256,18 @@ impl Config {
         } else {
             TIP_LEVEL
         };
+        // The button of a line of example says its default while its value is not that default:
+        // put back (by the button, a command, Cancel), it has nothing to say any more, as the
+        // button of a line of the engine.
+        if from == TIP_BACK
+            && let Some(row) = self.rows.get(index(TIP_BACK))
+            && matches!(row.source, Source::Sample(_))
+        {
+            if row.reset_differs() != Some(true) {
+                self.tip = None;
+            }
+            return;
+        }
         // Composed again only when what it says moved: its provenance, the level it takes back.
         let said = self.rows.get(index(from)).and_then(|row| match row.source {
             Source::Engine(key) => Some((id, session.settings.origin_count(key), row.kept.back)),
@@ -3970,7 +4034,7 @@ impl Config {
             row.staged = None;
         }
         if row.staged.is_none() {
-            read_row(row, session);
+            read_row(row, session, self.language);
             // Nothing waits on the line any more: no dry run for it.
             self.forget_dry_run(index);
         }
@@ -4678,8 +4742,9 @@ fn line_note(
     })
 }
 
-/// Shows in `row` its value in `session`, and whether that value is not its default.
-fn read_row(row: &mut Row, session: &Session) {
+/// Shows in `row` its value in `session`, and whether that value is not its default; a value only
+/// read said in `language`.
+fn read_row(row: &mut Row, session: &Session, language: Language) {
     // A shortcut shows what the session holds, unless a capture waits on it.
     if let Control::Capture(shortcut) = &mut row.control {
         if shortcut.waiting().is_none() {
@@ -4705,7 +4770,7 @@ fn read_row(row: &mut Row, session: &Session) {
         Source::Engine(key) => {
             row.differs = session.settings.changed(key);
             if let Some(value) = session.settings.value(key) {
-                show_engine(&mut row.control, value);
+                show_engine(&mut row.control, value, language);
             }
         }
         Source::Shown => {}
@@ -4729,8 +4794,8 @@ fn show_value(control: &mut Control, value: &Value) {
     }
 }
 
-/// Shows the value of the engine `value` in `control`.
-fn show_engine(control: &mut Control, value: &SettingValue) {
+/// Shows the value of the engine `value` in `control`, a value only read said in `language`.
+fn show_engine(control: &mut Control, value: &SettingValue, language: Language) {
     match (control, value) {
         (Control::Toggle(_, on), SettingValue::Bool(now)) => *on = *now,
         (Control::Choice(_, _, chosen), SettingValue::Choice(rank)) => {
@@ -4746,9 +4811,11 @@ fn show_engine(control: &mut Control, value: &SettingValue) {
             }
         }
         (Control::Text(field), SettingValue::Text(words)) => field.set(words),
-        (Control::Readout(words), value) => {
+        // What the window only reads, a line of no kind it sets, the host gives as it writes it
+        // (JSON): said in words, as the other values are.
+        (Control::Readout(words), SettingValue::Text(text)) => {
             words.clear();
-            write_engine_words(words, value);
+            settings_origin::write_said_value(words, text, crate::labels::decimal_sign(), language);
         }
         _ => {}
     }
@@ -4930,10 +4997,8 @@ mod tests {
             if Samples::rank(&name).is_some() {
                 samples += 1;
                 let answer = match value {
-                    Some(value) => {
-                        host.call("editor.sample.set", Box::new(SettingArgs { name, value }))
-                    }
-                    None => host.call("editor.sample.clear", Box::new(SettingNameArgs { name })),
+                    Some(value) => host.lend("editor.sample.set", &SettingArgs { name, value }),
+                    None => host.lend("editor.sample.clear", &SettingNameArgs { name }),
                 };
                 assert!(answer.is_none(), "refused at once: {answer:?}");
                 continue;
@@ -5467,6 +5532,128 @@ mod tests {
             panic!("its button has a tooltip");
         };
         assert_eq!(tip.explains, "Revient : Défaut (100)");
+    }
+
+    /// A line of example writes its unit in its field, and its button that puts the default back
+    /// says the default its line declares (editeur.md amendment 18): its explanation writes
+    /// neither. Fault caught: a default or a unit written by hand in the words of a line (« 0,02 m
+    /// by default » where the line's default is 0,005), false as soon as its declaration moves.
+    #[test]
+    fn a_line_of_example_takes_its_unit_and_its_default_from_its_declaration() {
+        let (mut host, mut session, mut on) = opened();
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let setup = (&text, &look);
+        let name = "physics.penetration_slop";
+        let Some(rank) = Samples::rank(name) else {
+            panic!("{name} is a line of example");
+        };
+        assert_eq!(session.samples.set(rank, "0.02"), Ok(()));
+        let mut config = window(&session, setup, PageId::Physics);
+        let (index, _) = shown_line(&mut config, PageId::Physics, &|row| row.name == name, setup);
+        let Control::Number(_, spec) = &config.rows[index].control else {
+            panic!("{name} is a number");
+        };
+        assert_eq!(spec.unit, "m", "its field writes its unit");
+        let words = config.rows[index].said.help().to_owned();
+        assert!(
+            !words.chars().any(char::is_numeric),
+            "its explanation writes no number: {words}"
+        );
+        let Some(rect) = config
+            .visible
+            .iter()
+            .find_map(|(item, rect)| (*item == Item::Row(index)).then_some(*rect))
+        else {
+            panic!("{name} is seen");
+        };
+        let line = config.line_at(index, rect);
+        let reset = Rect::middle(line.reset);
+        let _ = config.event(Event::Move(reset, Mods::default()), setup, &session);
+        let Some((_, tip)) = config.tip() else {
+            panic!("its button says what comes back");
+        };
+        assert_eq!(tip.name, "Remettre la valeur par défaut");
+        let sign = crate::labels::decimal_sign();
+        assert_eq!(tip.explains, format!("Revient : Défaut (0{sign}005)"));
+        // Put back by its button, the pointer still on it: its bubble goes at once, as the one of
+        // a line of the engine, not at the next move of the pointer.
+        let intent = click(&mut config, reset, setup, &session);
+        let ConfigIntent::Calls(calls, false) = intent else {
+            panic!("the reset calls: {intent:?}")
+        };
+        play((&mut host, &mut session, &mut on), calls);
+        assert!(config.follow(&session), "the value put back is read");
+        assert_eq!(config.rows[index].reset_differs(), Some(false));
+        assert!(config.tip().is_none(), "its button says nothing more");
+        assert!(!config.back_tip(index, &session, false));
+        // A switch and an empty text say their default in words, never as a command writes them
+        // (« false », « »).
+        for (line, page, value, said) in [
+            ("debug.stats", PageId::Debug, "true", "Désactivé"),
+            ("project.summary", PageId::Project, "a summary", "Vide"),
+        ] {
+            let Some(rank) = Samples::rank(line) else {
+                panic!("{line} is a line of example");
+            };
+            assert_eq!(session.samples.set(rank, value), Ok(()));
+            let mut config = window(&session, setup, page);
+            let (index, _) = shown_line(&mut config, page, &|row| row.name == line, setup);
+            let Some(rect) = config
+                .visible
+                .iter()
+                .find_map(|(item, rect)| (*item == Item::Row(index)).then_some(*rect))
+            else {
+                panic!("{line} is seen");
+            };
+            let reset = Rect::middle(config.line_at(index, rect).reset);
+            let _ = config.event(Event::Move(reset, Mods::default()), setup, &session);
+            let Some((_, tip)) = config.tip() else {
+                panic!("{line}: its button says what comes back");
+            };
+            assert_eq!(tip.explains, format!("Revient : Défaut ({said})"), "{line}");
+        }
+    }
+
+    /// A value of the engine the window shows read only, which the host gives as it writes it
+    /// (JSON, the one way a line read only is given its value), is said as a person reads it, as
+    /// the other values are: a switch by its word, never « true »; a decimal with the sign of the
+    /// region; a list by its items, parted by « ; » where a comma parts the decimals, so that
+    /// « 0,01, 0,1 » never reads as four numbers; a choice by its name, without its quotes; an
+    /// empty value and an empty list by the word that says it.
+    #[test]
+    fn a_value_of_the_engine_read_only_is_said_in_words() {
+        let french = Language::French;
+        let sign = crate::labels::decimal_sign();
+        let list = crate::labels::list_sign(sign);
+        let decimals = |items: &[&str]| {
+            items
+                .iter()
+                .map(|item| item.replace('.', &sign.to_string()))
+                .collect::<Vec<_>>()
+                .join(list)
+        };
+        let shown = [
+            ("true", String::from("Activé")),
+            ("false", String::from("Désactivé")),
+            ("0.25", decimals(&["0.25"])),
+            ("[0.01,0.1,1,10.0]", decimals(&["0.01", "0.1", "1", "10"])),
+            ("\"fast\"", String::from("fast")),
+            ("\"\"", String::from("Vide")),
+            ("null", String::from("Vide")),
+            ("[]", String::from("Vide")),
+        ];
+        for (value, said) in shown {
+            let mut control = Control::Readout(String::from("before"));
+            show_engine(&mut control, &SettingValue::Text(Box::from(value)), french);
+            let Control::Readout(words) = &control else {
+                panic!("a line read only stays read only");
+            };
+            assert_eq!(*words, said, "{value}");
+        }
+        // Its list is parted by a semicolon exactly where a comma parts the decimals.
+        assert_eq!(crate::labels::list_sign(','), "; ");
+        assert_eq!(crate::labels::list_sign('.'), ", ");
     }
 
     /// The theme, the density, the accent and the reduced motion are set by the window: each line
@@ -6150,8 +6337,8 @@ mod tests {
             let Some(call) = Action::shortcut_of(action, slot, combination) else {
                 panic!("a place of a shortcut");
             };
-            let (name, args) = call.request(false);
-            assert!(host.call(name, args).is_none(), "{name} taken");
+            let (name, refused) = host.play(call, false);
+            assert!(refused.is_none(), "{name} taken");
             host.boundary(session);
         };
         for (action, slot, combination) in places {
@@ -7161,12 +7348,12 @@ mod tests {
             assert!(!config.follow(&session), "read once");
         }
         // A value refused is read again too: the line shows the one kept.
-        let answer = host.call(
+        let answer = host.lend(
             "editor.sample.set",
-            Box::new(SettingArgs {
+            &SettingArgs {
                 name: "debug.stats".to_owned(),
                 value: "maybe".to_owned(),
-            }),
+            },
         );
         assert!(answer.is_none());
         let _ = host.boundary(&mut session);
@@ -7933,11 +8120,11 @@ mod tests {
     fn copying_the_name_of_a_setting_is_a_command_of_the_editor() {
         let (mut host, mut session, _on) = opened();
         let name = "history.max_steps";
-        let refused = host.call(
+        let refused = host.lend(
             "editor.setting.copy_name",
-            Box::new(SettingNameArgs {
+            &SettingNameArgs {
                 name: String::from("no.such.setting"),
-            }),
+            },
         );
         assert!(refused.is_none(), "taken, refused at its boundary");
         let _ = host.boundary(&mut session);
@@ -7945,11 +8132,11 @@ mod tests {
             session.editor.copied, None,
             "nothing copied for a name unknown"
         );
-        let asked = host.call(
+        let asked = host.lend(
             "editor.setting.copy_name",
-            Box::new(SettingNameArgs {
+            &SettingNameArgs {
                 name: name.to_owned(),
-            }),
+            },
         );
         assert!(asked.is_none(), "{asked:?}");
         assert!(host.boundary(&mut session) > 0);

@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use machine::{one_level, quiet_config};
 use t3dd_alloc::counting::AllocationWindow;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until};
 use t3dd_tasks::test_support::{WorkerRole, worker_role_of};
 use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig, TaskError, ThreadProvider};
 
@@ -55,9 +55,9 @@ impl ThreadProvider for KeptOff {
                 // before the window opens.
                 if let Some(held) = &held {
                     held.arrived.fetch_add(1, Ordering::AcqRel);
-                    let _ = poll::until_within(TEST_WAIT_LIMIT, || {
-                        held.released.load(Ordering::Acquire)
-                    });
+                    // Let go by the guard of the test, whatever way it ends; at most the bound of
+                    // a whole test, as a last resort.
+                    held_until(&held.released);
                 }
                 body();
                 if let Some(held) = held {
@@ -85,6 +85,7 @@ fn a_worker_born_into_a_stop_allocates_nothing() {
     };
     let kept_off = KeptOff::default();
     let held = Arc::clone(&kept_off.0);
+    let released = Lift::releasing(&held.released);
     let scheduler = Scheduler::start_with(&config, &one_level(4), Box::new(kept_off))
         .unwrap_or_else(|error| panic!("{error}"));
     let report = scheduler.stop();
@@ -95,7 +96,7 @@ fn a_worker_born_into_a_stop_allocates_nothing() {
         "a thread of a worker of service never began"
     );
     let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
-    held.released.store(true, Ordering::Release);
+    drop(released);
     let left = poll::until_within(TEST_WAIT_LIMIT, || {
         held.left.load(Ordering::Acquire) == u64::from(SERVICE_WORKERS)
     });

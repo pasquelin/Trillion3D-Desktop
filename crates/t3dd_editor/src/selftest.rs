@@ -2090,7 +2090,7 @@ mod tests {
             };
             assert_eq!(taken, Ok(()), "{name} {value:?}");
             if name == BOOST_KEY_SETTING && value.is_some() {
-                let chosen = crate::test_kit::until(crate::test_kit::PATIENCE, || {
+                let chosen = crate::test_kit::until(|| {
                     session.serve_settings(&mut link);
                     session.settings.followed().navigation.now().boost_key
                         == crate::settings::BoostKey::Alt

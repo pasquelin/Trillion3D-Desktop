@@ -1571,7 +1571,7 @@ pub(crate) mod tests {
         // A period far longer than the bound of the test: a read that waits for it fails the
         // test, never holds it.
         let period = Duration::from_secs(3600);
-        let bound = Duration::from_secs(30);
+        let bound = t3dd_base::test_support::TEST_WAIT_LIMIT;
         let pace = std::sync::Arc::new(WatchPace::default());
         // Whether a read, paced or not, starts within the bound, on a thread of its own: `None`
         // when it still waits.

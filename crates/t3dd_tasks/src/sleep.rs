@@ -1241,6 +1241,8 @@ mod tests {
                 }
             })
         };
+        // The taker stops as the guard falls, whatever way the test ends.
+        let stopped = t3dd_base::test_support::Lift::releasing(&stop);
         let taker = {
             let (sleep, stop) = (Arc::clone(&sleep), Arc::clone(&stop));
             std::thread::spawn(move || {
@@ -1250,7 +1252,7 @@ mod tests {
             })
         };
         let armed = armer.join().is_ok();
-        stop.store(true, Ordering::Release);
+        drop(stopped);
         assert!(armed && taker.join().is_ok());
         assert!(sleep.in_accord(), "copy {:?}", sleep.deadline());
         // What is due is taken, then nothing is left set.

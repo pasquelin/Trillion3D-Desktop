@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use t3dd_command::HostFacts;
 
 use t3dd_base::test_support::{Outcome, TestFolder};
-use t3dd_base::{HostKind, HostProfile};
-use t3dd_command::{MAIN_TRACK, Registry, RegistryBuilder};
+use t3dd_base::{HostKind, HostProfile, TrackId};
+use t3dd_command::{Registry, RegistryBuilder};
 use t3dd_ecs::test_support::test_world;
 use t3dd_ecs::{TypeRegistry, World};
 use t3dd_module::{RunningModule, ServiceContext};
@@ -75,7 +75,7 @@ impl Told {
     /// Tells the module that `link.*` holds `settings`, every field marked.
     fn tell(&mut self, settings: &LinkSettings) {
         let mut ctx = ServiceContext {
-            track: MAIN_TRACK,
+            track: TrackId::MAIN,
             world: &mut self.world,
             output: None,
         };
@@ -463,7 +463,7 @@ fn two_tracks(
     let rate =
         core::num::NonZeroU32::new(HostFacts::for_tests().steps_per_second).ok_or("a rate")?;
     let limits = t3dd_command::PlayLimits::with_rules(rate);
-    let main = registry.open_track(MAIN_TRACK, &limits)?;
+    let main = registry.open_track(TrackId::MAIN, &limits)?;
     let second = registry.open_track(t3dd_base::TrackId::from_raw(other), &limits)?;
     Ok((registry, main, second))
 }

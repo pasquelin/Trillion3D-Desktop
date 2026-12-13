@@ -18,7 +18,7 @@ use t3dd_frame::ring::FrameSlot;
 use t3dd_frame::settings::FrameInterpolationSettings;
 use t3dd_math::{Quat, Vec3, WorldPosition};
 
-use l4_common::{TRACK, account, close_step, member_record, step_clock};
+use l4_common::{account, close_step, member_record, step_clock};
 
 /// The duration of a step, in nanoseconds of simulated time.
 const STEP: u64 = 8_000_000;
@@ -29,7 +29,7 @@ const SLOT_STEPS: usize = 8;
 /// A slot of the steps `first ..` whose display sets published `steps[i]` at step
 /// `first + i`.
 fn slot_of(first: u64, steps: &[Vec<TransformRecord>]) -> FrameSlot {
-    let mut slot = FrameSlot::new(TRACK, SLOT_STEPS);
+    let mut slot = FrameSlot::new(TrackId::MAIN, SLOT_STEPS);
     slot.restart(TickIndex(first));
     let mut case = FrameBuffer::new(account(), 0);
     for (at, records) in steps.iter().enumerate() {
@@ -142,7 +142,7 @@ fn interpolation_matches_the_computed_truth() {
     const ENTITIES: usize = 24;
     let mut draw = Draws::new(0x14);
     let truth = Truth::drawn(&mut draw, STEPS, ENTITIES);
-    let mut interpolation = CpuInterpolation::new(TRACK, account(), ENTITIES, SLOT_STEPS);
+    let mut interpolation = CpuInterpolation::new(TrackId::MAIN, account(), ENTITIES, SLOT_STEPS);
     let mut out = FrameBuffer::new(account(), ENTITIES);
     let mut published = 0_usize;
     let mut tau = 0_u64;
@@ -182,7 +182,7 @@ fn interpolation_matches_the_computed_truth() {
 
 #[test]
 fn interpolation_never_slides_a_jump() {
-    let mut interpolation = CpuInterpolation::new(TRACK, account(), 1, SLOT_STEPS);
+    let mut interpolation = CpuInterpolation::new(TrackId::MAIN, account(), 1, SLOT_STEPS);
     let mut out = FrameBuffer::new(account(), 1);
     let steps = [
         vec![member_record(0, flags::CPU_IN, [0.0; 3], Quat::IDENTITY)],
@@ -229,7 +229,7 @@ fn interpolation_never_slides_a_jump() {
 
 #[test]
 fn interpolation_keeps_far_positions_to_the_millimetre() {
-    let mut interpolation = CpuInterpolation::new(TRACK, account(), 1, SLOT_STEPS);
+    let mut interpolation = CpuInterpolation::new(TrackId::MAIN, account(), 1, SLOT_STEPS);
     let mut out = FrameBuffer::new(account(), 1);
     let far = 1.0e7;
     let from = [far + 0.123_456, -far, far * 0.5 + 0.000_7];
@@ -262,7 +262,7 @@ fn interpolation_keeps_far_positions_to_the_millimetre() {
 
 #[test]
 fn interpolation_turns_within_half_a_degree() {
-    let mut interpolation = CpuInterpolation::new(TRACK, account(), 1, SLOT_STEPS);
+    let mut interpolation = CpuInterpolation::new(TrackId::MAIN, account(), 1, SLOT_STEPS);
     let mut out = FrameBuffer::new(account(), 1);
     let turn = 30.0_f32.to_radians();
     let angles = [0.0, turn, 2.0 * turn, 2.5 * turn];
@@ -307,7 +307,7 @@ fn interpolation_turns_within_half_a_degree() {
 
 #[test]
 fn interpolation_counts_an_image_past_the_steps_and_extrapolates_one_step() {
-    let mut interpolation = CpuInterpolation::new(TRACK, account(), 1, SLOT_STEPS);
+    let mut interpolation = CpuInterpolation::new(TrackId::MAIN, account(), 1, SLOT_STEPS);
     interpolation.set_extrapolate_max_ticks(1);
     let mut out = FrameBuffer::new(account(), 1);
     interpolation.apply(&slot_of(
@@ -338,7 +338,7 @@ fn interpolation_counts_an_image_past_the_steps_and_extrapolates_one_step() {
     interpolation.sample(far_past, InterpolationMode::Latest, &mut out);
     assert_eq!(by_instance(&out, 1)[0], [4.0, 0.0, 0.0]);
     // Made without the setting: the steps its declaration gives by default, never none.
-    let mut fresh = CpuInterpolation::new(TRACK, account(), 1, SLOT_STEPS);
+    let mut fresh = CpuInterpolation::new(TrackId::MAIN, account(), 1, SLOT_STEPS);
     fresh.apply(&slot_of(
         0,
         &[
@@ -364,7 +364,7 @@ fn interpolation_shows_the_last_state_as_published() {
     );
     let first = member_record(0, flags::CPU_IN, [0.1, 0.2, 0.3], Quat::IDENTITY);
     let last = member_record(0, 0, [0.7, -1.9, 2.3], turned);
-    let mut interpolation = CpuInterpolation::new(TRACK, account(), 1, SLOT_STEPS);
+    let mut interpolation = CpuInterpolation::new(TrackId::MAIN, account(), 1, SLOT_STEPS);
     let mut out = FrameBuffer::new(account(), 1);
     interpolation.apply(&slot_of(0, &[vec![first], vec![last]]));
     let published = InterpolatedTransform {
@@ -390,7 +390,7 @@ fn interpolation_queues_only_its_set_and_counts_its_queue() {
     let account = declare_account("test.frame.l4.queue").unwrap_or_else(|_| panic!("an account"));
     let reserved = || account.stats().reserved_bytes;
     let before = reserved();
-    let mut interpolation = CpuInterpolation::new(TRACK, account, 1, 1);
+    let mut interpolation = CpuInterpolation::new(TrackId::MAIN, account, 1, 1);
     let made = reserved() - before;
     let record_bytes = size_of::<TransformRecord>() as u64;
     assert!(made >= record_bytes, "its queue is counted: {made}");
@@ -424,7 +424,7 @@ fn interpolation_queues_only_its_set_and_counts_its_queue() {
 
 #[test]
 fn interpolation_follows_the_set_in_and_out() {
-    let mut interpolation = CpuInterpolation::new(TRACK, account(), 2, SLOT_STEPS);
+    let mut interpolation = CpuInterpolation::new(TrackId::MAIN, account(), 2, SLOT_STEPS);
     let mut out = FrameBuffer::new(account(), 2);
     let steps = [
         vec![
@@ -484,7 +484,7 @@ fn sample_at_instant_is_exact_between_steps() {
     const ENTITIES: usize = 6;
     let mut draw = Draws::new(0x5a);
     let truth = Truth::drawn(&mut draw, STEPS, ENTITIES);
-    let mut interpolation = CpuInterpolation::new(TRACK, account(), ENTITIES, SLOT_STEPS);
+    let mut interpolation = CpuInterpolation::new(TrackId::MAIN, account(), ENTITIES, SLOT_STEPS);
     let mut out = FrameBuffer::new(account(), ENTITIES);
     let steps: Vec<_> = (0..6).map(|k| truth.published(k)).collect();
     interpolation.apply(&slot_of(0, &steps));
@@ -526,7 +526,7 @@ fn shutter_instants_use_kept_steps() {
     const ENTITIES: usize = 5;
     let mut draw = Draws::new(0x0b5);
     let truth = Truth::drawn(&mut draw, 3 * PER_IMAGE as usize, ENTITIES);
-    let mut interpolation = CpuInterpolation::new(TRACK, account(), ENTITIES, SLOT_STEPS);
+    let mut interpolation = CpuInterpolation::new(TrackId::MAIN, account(), ENTITIES, SLOT_STEPS);
     let mut out = FrameBuffer::new(account(), ENTITIES);
     for image in 0..3 {
         let first = image * PER_IMAGE;
@@ -568,10 +568,10 @@ fn shutter_instants_use_kept_steps() {
 #[test]
 fn interpolation_allocates_nothing_once_warm() {
     const ENTITIES: usize = 64;
-    let mut interpolation = CpuInterpolation::new(TRACK, account(), ENTITIES, SLOT_STEPS);
+    let mut interpolation = CpuInterpolation::new(TrackId::MAIN, account(), ENTITIES, SLOT_STEPS);
     let mut out = FrameBuffer::new(account(), ENTITIES);
     let mut many = FrameBuffer::new(account(), 2 * ENTITIES);
-    let mut slot = FrameSlot::new(TRACK, SLOT_STEPS);
+    let mut slot = FrameSlot::new(TrackId::MAIN, SLOT_STEPS);
     let mut case = FrameBuffer::new(account(), ENTITIES);
     let fill = |slot: &mut FrameSlot, case: &mut FrameBuffer<TransformRecord>, first: u64| {
         slot.restart(TickIndex(first));

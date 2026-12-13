@@ -632,6 +632,11 @@ mod test_mail {
     }
 }
 
+/// The answers the window holds for a later read in its look, each in the box it came in: the
+/// box moves from the outbound queue to the window and back to the reserve of its source, never
+/// copied.
+pub(crate) type HeldAnswers = Vec<Box<Envelope>>;
+
 /// The window's side of the host: its source of calls, its subscription to the topics, and the end
 /// of the host when the editor owns it.
 pub(crate) struct EngineHostLink {
@@ -654,9 +659,16 @@ pub(crate) struct EngineHostLink {
     /// The settings a test wrote in the file of the player, cleared when its link goes.
     #[cfg(test)]
     written_user: Vec<String>,
+    /// The answers the window reads after the events read with them (the readings of the session
+    /// before a save), held and read within the same look; the table keeps its room from one look
+    /// to the next, emptied, never made again (docs/design/editeur-reglages.md §6).
+    held: HeldAnswers,
     /// Every call sent, but the dry runs, in its order, with its arguments: what a test replays.
     #[cfg(test)]
     sent: Vec<(String, String)>,
+    /// Whether the calls lent are noted in what a test replays ([`Self::note_no_lent_call`]).
+    #[cfg(test)]
+    notes_lent: bool,
 }
 
 impl std::fmt::Debug for EngineHostLink {
@@ -675,7 +687,10 @@ impl EngineHostLink {
         wake: Arc<HostWake>,
         ending: Option<HostEnd>,
     ) -> Result<Self, String> {
-        let source = local_source(&commands, Grants::NONE.grant_all())?;
+        let mut source = local_source(&commands, Grants::NONE.grant_all())?;
+        // The window gives back what it reads: its reserve and its journal of arguments made now,
+        // before any call (docs/design/commandes.md, amendment 82 point 4).
+        source.reserve_envelopes(&commands);
         let topics: Vec<TopicId> = FOLLOWED_TOPICS
             .iter()
             .filter_map(|name| commands.topic(name))
@@ -698,8 +713,11 @@ impl EngineHostLink {
             written: Vec::new(),
             #[cfg(test)]
             written_user: Vec::new(),
+            held: Vec::new(),
             #[cfg(test)]
             sent: Vec::new(),
+            #[cfg(test)]
+            notes_lent: true,
         })
     }
 
@@ -711,9 +729,63 @@ impl EngineHostLink {
     }
 
     /// Calls `name` with the JSON `args`, never waiting: an answer ready now is given back, else
-    /// it comes through the outbound queue ([`Self::take_answers`]).
+    /// it comes through the outbound queue ([`Self::next_answer`]).
     pub(crate) fn call(&mut self, name: &str, args: &str) -> CallTicket {
         #[cfg(test)]
+        self.note_call(name, args);
+        self.commands
+            .call(&mut self.source, CallRequest::json(name, args))
+    }
+
+    /// Calls `name` with `args`, lent, never waiting, as [`Self::call`]: the registry copies them
+    /// into the box its source keeps, so that a call of a command whose envelope is kept
+    /// allocates nothing (docs/design/editeur.md, step 1b). Each envelope read is given back
+    /// ([`Self::give_back`]).
+    pub(crate) fn lend(&mut self, name: &str, args: &dyn Reflect) -> CallTicket {
+        #[cfg(test)]
+        if self.notes_lent {
+            match serde_json::to_string(&t3dd_reflect::ValueToSerde(args)) {
+                Ok(json) => self.note_call(name, &json),
+                Err(error) => panic!("the arguments of {name} in JSON: {error}"),
+            }
+        }
+        self.commands
+            .call(&mut self.source, CallRequest::lent(name, args))
+    }
+
+    /// Gives back `envelope`, read: the reserve of the source of the window keeps it, with its
+    /// boxes, for the next call of its command (docs/design/commandes.md, amendment 82 point 4).
+    pub(crate) fn give_back(&mut self, envelope: Box<Envelope>) {
+        self.source.give_back(envelope);
+    }
+
+    /// Holds `envelope`, an answer the window reads later in the same look ([`Self::take_held`]).
+    pub(crate) fn hold(&mut self, envelope: Box<Envelope>) {
+        self.held.push(envelope);
+    }
+
+    /// The answers held, taken out of their kept table while each is read; put back emptied
+    /// ([`Self::put_held`]).
+    pub(crate) fn take_held(&mut self) -> HeldAnswers {
+        std::mem::take(&mut self.held)
+    }
+
+    /// Puts back the table of the answers held, emptied: its room kept for the next look.
+    pub(crate) fn put_held(&mut self, mut held: HeldAnswers) {
+        held.clear();
+        self.held = held;
+    }
+
+    /// Whether the link holds an answer for a later read in its look ([`Self::hold`]).
+    #[cfg(test)]
+    pub(crate) fn holds(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// Notes the call of `name` with the JSON `args`: what a test replays, and the settings it
+    /// wrote, cleared when its link goes.
+    #[cfg(test)]
+    fn note_call(&mut self, name: &str, args: &str) {
         if let Some(written) = match name {
             "setting.set" => Some(&mut self.written),
             "setting.user.set" => Some(&mut self.written_user),
@@ -723,10 +795,21 @@ impl EngineHostLink {
         {
             written.push(named.clone());
         }
-        #[cfg(test)]
         self.sent.push((name.to_owned(), args.to_owned()));
-        self.commands
-            .call(&mut self.source, CallRequest::json(name, args))
+    }
+
+    /// The calls lent from now on are noted no more ([`Self::note_call`]), which allocates: what a
+    /// test that counts the allocations of a gesture asks, once the settings it writes are noted
+    /// (each cleared when its link goes).
+    #[cfg(test)]
+    pub(crate) fn note_no_lent_call(&mut self) {
+        self.notes_lent = false;
+    }
+
+    /// What the reserve of the envelopes of the window counted.
+    #[cfg(test)]
+    pub(crate) fn reserve_counts(&self) -> t3dd_command::ReserveCounts {
+        self.source.reserve_counts()
     }
 
     /// Calls `name` with the JSON `args` as a dry run, never waiting: nothing is written, the
@@ -893,7 +976,9 @@ impl EngineHostLink {
         };
         let (clear, clear_user) = (names(&mut self.written), names(&mut self.written_user));
         // The copies the lot of the clear posts come after its answer: a reading asked after it is
-        // answered after that lot.
+        // answered after that lot. One deadline for the three answers: a host that no longer
+        // answers (a test that panics on it) holds the drop one bound at most, never three.
+        let deadline = std::time::Instant::now() + t3dd_base::test_support::TEST_WAIT_LIMIT;
         for (name, args) in [
             ("setting.clear", clear),
             ("setting.user.clear", clear_user),
@@ -908,8 +993,8 @@ impl EngineHostLink {
                 continue;
             };
             let came = t3dd_base::test_support::until_within(
-                crate::test_kit::PATIENCE,
-                Duration::from_millis(1),
+                deadline.saturating_duration_since(std::time::Instant::now()),
+                t3dd_base::test_support::TEST_PAUSE,
                 &mut || {
                     std::iter::from_fn(|| self.next_answer())
                         .any(|answer| answer.invocation == asked)
@@ -939,8 +1024,9 @@ impl Drop for EngineHostLink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_kit::{PATIENCE, host_turn};
+    use crate::test_kit::host_turn;
     use std::sync::atomic::AtomicU32;
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// A wake given while the reader works, after it lowered the permit, calls the loop again: the
     /// reader lowers before it reads, never after. Fault caught: the permit lowered after the
@@ -990,13 +1076,13 @@ mod tests {
         else {
             panic!("the write is answered by the host");
         };
-        let answered = crate::test_kit::until(PATIENCE, || {
+        let answered = crate::test_kit::until(|| {
             std::iter::from_fn(|| link.next_answer()).any(|answer| answer.invocation == asked)
         });
         assert!(answered, "the value is taken");
         // What the link wrote is cleared at its end: answered only by a host that still serves.
         assert!(
-            link.stop_within(PATIENCE),
+            link.stop_within(TEST_WAIT_LIMIT),
             "the host ended within its bound"
         );
     }
@@ -1020,7 +1106,7 @@ mod tests {
         ) else {
             panic!("the write is answered by the host");
         };
-        let answered = crate::test_kit::until(PATIENCE, || {
+        let answered = crate::test_kit::until(|| {
             std::iter::from_fn(|| link.next_answer()).any(|answer| answer.invocation == asked)
         });
         assert!(answered, "the value is taken");
@@ -1065,11 +1151,11 @@ mod tests {
         let missing = folder.project().join("no-such-folder");
         let refused = HostStart::begin(
             arguments(&missing, &[], &folder.facts()),
-            (PATIENCE, PATIENCE),
+            (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
             &crate::engine_settings::FOLLOWED,
             HostWake::new(),
         )
-        .join(PATIENCE);
+        .join(TEST_WAIT_LIMIT);
         let Err(absent) = refused else {
             panic!("a project that is no folder is refused");
         };
@@ -1087,7 +1173,7 @@ mod tests {
         let start = || {
             HostStart::begin(
                 arguments(&folder.project(), &[], &folder.facts()),
-                (PATIENCE, PATIENCE),
+                (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
                 &crate::engine_settings::FOLLOWED,
                 HostWake::new(),
             )
@@ -1101,7 +1187,7 @@ mod tests {
         };
         drop(absent.end);
         // The next host starts: none runs any more.
-        let joined = start().join(PATIENCE);
+        let joined = start().join(TEST_WAIT_LIMIT);
         assert!(
             joined.is_ok(),
             "{:?}",

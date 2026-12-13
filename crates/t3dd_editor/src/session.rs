@@ -1,18 +1,21 @@
 //! The session of the editor and its host of commands: what every command reads and writes (the
 //! world of the scene, the state of the editor) and the engine's registry of commands
 //! (`t3dd_command`) that plays them. The window is a client of the registry: a key, a button, a
-//! row of a menu or a gesture of the mouse calls a command by its name (`Host::call`); the
-//! command is applied at the boundary of the next image (`Host::boundary`), on the session; its
-//! answer comes back in an envelope the log of the window reads (`Host::answers`).
+//! row of a menu or a gesture of the mouse calls a command by its name (`Host::play`, its
+//! arguments lent); the command is applied at the boundary of the next image (`Host::boundary`),
+//! on the session; its answer comes back in an envelope the log of the window reads
+//! (`Host::answer`), then gives back (`Host::give_back`).
 
 use std::any::{Any, TypeId};
 use std::num::NonZeroU32;
 
-use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed, TickIndex};
+use t3dd_base::{
+    HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed, TickIndex, TrackId,
+};
 use t3dd_command::{
     AuthorKind, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin, CallRequest, CallSource,
-    CallTicket, Capabilities, CommandSettingsValues, Envelope, Grants, HostFacts, MAIN_TRACK,
-    NoDocuments, OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput,
+    CallTicket, Capabilities, CommandSettingsValues, Envelope, Grants, HostFacts, NoDocuments,
+    OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput,
     TrackCommands, WorldAccess, WorldRead,
 };
 use t3dd_ecs::EntityHandle;
@@ -996,6 +999,8 @@ pub(crate) struct StepRate {
 /// The engine's registry of commands, and what its boundary keeps: the window calls through it.
 pub(crate) struct Host {
     registry: Registry,
+    /// The source of the calls of the window: it gives back every envelope it reads, which its
+    /// reserve keeps for the next call of the same command (`command.local.envelope_reserve`).
     source: CallSource,
     track: TrackCommands,
     limits: PlayLimits,
@@ -1070,7 +1075,7 @@ impl Host {
         let limits = PlayLimits::with_rules(steps);
         let sized = track_limits(rate)?;
         let track = registry
-            .open_track(MAIN_TRACK, &sized)
+            .open_track(TrackId::MAIN, &sized)
             .map_err(|error| failed("the main track", &error))?;
         let players = PlayerTable::new(&sized).map_err(|error| failed("the players", &error))?;
         let followed = engine_settings.followed();
@@ -1096,13 +1101,16 @@ impl Host {
             players,
             documents: OpenDocuments::default(),
         };
-        let source = CallSource::new(
+        let mut source = CallSource::new(
             WINDOW_SOURCE,
             CallOrigin::Local,
             Grants::NONE.grant_all(),
             (AuthorKind::Person, 0),
             false,
         );
+        // The window gives back what it reads: its reserve and its journal of arguments made now,
+        // before any call (docs/design/commandes.md, amendment 82 point 4).
+        source.reserve_envelopes(&registry);
         Ok((
             Self {
                 registry,
@@ -1121,10 +1129,23 @@ impl Host {
         ))
     }
 
-    /// Calls the command `name` with `args`: applied at the next boundary. A call refused at
-    /// once (an unknown name, arguments out of their bounds) gives its envelope at once.
-    pub(crate) fn call(&mut self, name: &str, args: Box<dyn Reflect>) -> Option<Box<Envelope>> {
-        self.request(CallRequest::value(name, args))
+    /// Calls the command of `action`, its arguments lent (`paused`, as
+    /// [`command::Action::with_args`] reads it): applied at the next boundary. Its name, and its
+    /// envelope if it is refused at once (an unknown name, arguments out of their bounds), to give
+    /// back once read ([`Self::give_back`]). Once its command has its envelope kept, a step of a
+    /// continuous gesture allocates nothing (docs/design/editeur.md, step 1b).
+    pub(crate) fn play(
+        &mut self,
+        action: command::Action,
+        paused: bool,
+    ) -> (&'static str, Option<Box<Envelope>>) {
+        action.with_args(paused, |name, args| (name, self.lend(name, args)))
+    }
+
+    /// Calls the command `name` with `args`, lent: applied at the next boundary. A call refused at
+    /// once gives its envelope at once, to give back once read ([`Self::give_back`]).
+    pub(crate) fn lend(&mut self, name: &str, args: &dyn Reflect) -> Option<Box<Envelope>> {
+        self.request(CallRequest::lent(name, args))
     }
 
     /// Calls the command `name` with arguments written in JSON, as a terminal or MCP sends them:
@@ -1150,12 +1171,25 @@ impl Host {
             .is_ok()
     }
 
-    /// Sends `request`: its envelope if it is refused at once.
+    /// Sends `request`: its envelope if it is refused at once, none for a call that waits for the
+    /// boundary.
     fn request(&mut self, request: CallRequest<'_>) -> Option<Box<Envelope>> {
         match self.registry.call(&mut self.source, request) {
             CallTicket::Ready(envelope) => Some(envelope),
             CallTicket::Queued(_) => None,
         }
+    }
+
+    /// Gives back `envelope`, read: the reserve of the source of the window keeps it, with its
+    /// boxes, for the next call of its command (docs/design/commandes.md, amendment 82 point 4).
+    pub(crate) fn give_back(&mut self, envelope: Box<Envelope>) {
+        self.source.give_back(envelope);
+    }
+
+    /// What the reserve of the envelopes of the window counted.
+    #[cfg(test)]
+    pub(crate) fn reserve_counts(&self) -> t3dd_command::ReserveCounts {
+        self.source.reserve_counts()
     }
 
     /// The rate the steps are numbered at, in steps a second.
@@ -1203,7 +1237,7 @@ impl Host {
                 steps: &mut self.steps,
                 tick: TickIndex(self.tick),
                 opens_step: true,
-                track: MAIN_TRACK,
+                track: TrackId::MAIN,
                 budget: self.budget,
                 play_limits: self.limits,
                 commands: &mut self.track,
@@ -1234,7 +1268,8 @@ impl Host {
         self.reads_left
     }
 
-    /// The next answer of a command applied, if any.
+    /// The next answer of a command applied, if any: given back once read
+    /// ([`Self::give_back`]).
     pub(crate) fn answer(&self) -> Option<Box<Envelope>> {
         self.registry.take_outbound()
     }

@@ -11,12 +11,12 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, TickIndex};
+use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, TickIndex, TrackId};
 use t3dd_command::test_support::{HeldJobs, TestServiceLot, listen};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandSettingsValues, Effect,
-    Grants, HostFacts, MAIN_TRACK, OpenDocuments, OutboundWaker, Registry, RegistryBuilder,
-    command_args, command_result, command_set,
+    Grants, HostFacts, OpenDocuments, OutboundWaker, Registry, RegistryBuilder, command_args,
+    command_result, command_set,
 };
 use t3dd_mcp::{
     GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads, SettingsInbox, StdThreads,
@@ -857,7 +857,7 @@ fn a_held_read_answers_when_its_event_is_sorted() -> Outcome {
     let publish = |topic, sorter: &mut t3dd_command::EventSorter| {
         registry.emit(
             topic,
-            MAIN_TRACK,
+            TrackId::MAIN,
             TickIndex(0),
             t3dd_command::InvocationId::NONE,
             [0; t3dd_command::EVENT_PAYLOAD_WORDS],
@@ -1299,7 +1299,7 @@ fn gate_host_source_is_an_agent_without_approve() -> Outcome {
     let waiting = set_on_a_thread(&gate, 1);
     boundary.apply(&registry, 1)?;
     joined(waiting, "the answer of the call at the boundary")?;
-    let record = registry.calls_page(MAIN_TRACK, 0, 16);
+    let record = registry.calls_page(TrackId::MAIN, 0, 16);
     let applied = record.calls.first().ok_or("the call recorded")?;
     assert_eq!(applied.origin, CallOrigin::Link as u8);
     assert_eq!(
@@ -2305,7 +2305,7 @@ fn gate_host_call_again_with_its_key_runs_once() -> Outcome {
     // nothing queued, the key left in flight.
     let again = called_by_name(&gate, &args)?;
     assert_eq!(again["error"]["code"], "command.busy", "{again}");
-    let advised = format!(" in {} ms ", registry.retry_after_ms(MAIN_TRACK));
+    let advised = format!(" in {} ms ", registry.retry_after_ms(TrackId::MAIN));
     assert!(
         again["error"]["message"]
             .as_str()
@@ -2407,7 +2407,7 @@ fn a_call_again_after_a_cancelled_job_wait_waits_its_own_bound_and_cancels_alone
     )?;
     assert_eq!(again["error"]["code"], "command.timeout", "{again}");
     assert_eq!(again["error"]["retryable"], true, "{again}");
-    let advised = format!(" in {} ms ", registry.retry_after_ms(MAIN_TRACK));
+    let advised = format!(" in {} ms ", registry.retry_after_ms(TrackId::MAIN));
     assert!(
         again["error"]["message"]
             .as_str()

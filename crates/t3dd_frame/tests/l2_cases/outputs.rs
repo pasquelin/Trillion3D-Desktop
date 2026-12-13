@@ -4,11 +4,11 @@
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Rate};
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, LoadLimit, MAIN_OUTPUT};
 use t3dd_frame::track::TrackState;
 use t3dd_settings::SettingValue;
-use t3dd_settings::test_support::name_key;
 use t3dd_tasks::TaskFault;
 
 use crate::l2_common::{

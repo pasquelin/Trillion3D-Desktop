@@ -88,6 +88,9 @@ t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 # The window of the test of the view of winit (`tests/winit_child_view.rs`).
 winit = { workspace = true }
+# The harness of the two programs of tests of a window, without the standard one: their test runs
+# on the main thread (`docs/design/gpu.md` amendment 55).
+libtest-mimic = { workspace = true }
 
 # The realisation of Metal, for the test of the view of winit on the systems of Apple.
 [target.'cfg(target_os = "macos")'.dev-dependencies]

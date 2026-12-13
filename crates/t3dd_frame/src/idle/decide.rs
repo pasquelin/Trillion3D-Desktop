@@ -251,7 +251,7 @@ mod tests {
     use core::sync::atomic::Ordering;
     use t3dd_base::test_support::Outcome;
 
-    use t3dd_base::{Rate, TickIndex};
+    use t3dd_base::{Rate, TickIndex, TrackId};
 
     use std::sync::Arc;
 
@@ -320,7 +320,7 @@ mod tests {
     fn the_closing_rule_allocates_nothing() -> Outcome {
         let rate = Rate::whole(120);
         let mut lot = TrackLot::new(
-            t3dd_base::test_support::TEST_TRACK,
+            TrackId::MAIN,
             world(0)?,
             crate::step::TrackBoundary::new(
                 crate::conductor::FrameSettings::default().track_clock(),

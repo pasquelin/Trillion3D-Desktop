@@ -1219,7 +1219,6 @@ fn places_past_the_bound(family: FamilyReserves, image_cases: u32) -> GpuError {
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use t3dd_base::NameKey;
     use t3dd_settings::{CpuLevel, FactSet, FactValue};
 
     use crate::backend::DeviceOptions;
@@ -1248,7 +1247,7 @@ mod tests {
     fn facts(l2: u64, cores: u32, l1d: u64) -> FactSet {
         let mut facts = FactSet::new();
         let level = CpuLevel {
-            name: NameKey::new("performance").unwrap_or_else(|error| panic!("{error}")),
+            name: t3dd_base::test_support::name_key("performance"),
             available: 4,
             max: 4,
             l1d_bytes: l1d,

@@ -7,11 +7,11 @@ use std::sync::{Mutex, PoisonError};
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, TRACK, ask, behind, closed, commands, install_launch, installed, launched,
-    prepared_host, present, scheduler, serve_with, settings_service, values, world, write_setting,
+    DIRECTORY, ask, behind, closed, commands, install_launch, installed, launched, prepared_host,
+    present, scheduler, serve_with, settings_service, values, world, write_setting,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, HostKind, HostProfile, ModuleName, MonotonicClock, NameKey};
+use t3dd_base::{EngineError, HostKind, HostProfile, ModuleName, MonotonicClock, NameKey, TrackId};
 use t3dd_frame::family::{FamilyCadence, SystemFamily};
 use t3dd_module::{
     InitialChoice, ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext,
@@ -20,6 +20,7 @@ use t3dd_module::{
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::SettingsService;
+use t3dd_settings::test_support::registry_of_sets;
 use t3dd_settings::{
     DeclaredKey, FactSet, FieldBits, SettingSetDecl, SettingSetValue, SettingValue, Settings,
     SettingsBuilder,
@@ -121,16 +122,19 @@ static P_TUNED: PresentModule = present("tuned", &[], &TUNED);
 fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.add_set(ModuleName("tuned"), TunedSettings::DECL)?;
-    let (mut registry, _) = builder.freeze()?;
+    let mut registry = registry_of_sets(
+        HostKind::Game,
+        &[("tuned", TunedSettings::DECL)],
+        FactSet::new(),
+        None,
+    )?;
     let mut world = world()?;
-    world.install_settings(registry.track_born(TRACK, None, None))?;
+    world.install_settings(registry.track_born(TrackId::MAIN, None, None))?;
     let mut host = prepared_host(&[&P_TUNED], true, &scheduler, &commands)?;
     install_launch(
         &mut host,
         &mut ServiceContext {
-            track: TRACK,
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         },
@@ -256,7 +260,7 @@ fn a_first_set_change_allocates_nothing() -> Outcome {
     let commands = commands()?;
     let (mut host, mut service, mut world) = counted_host(&P_FIRST_COUNTED, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -302,7 +306,7 @@ fn a_set_changed_in_the_installing_pass_reaches_its_module() -> Outcome {
         &commands,
     )?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -346,7 +350,7 @@ fn set_change_reaches_its_module_without_allocation() -> Outcome {
     let commands = commands()?;
     let (mut host, mut service, mut world) = counted_host(&P_MANY_COUNTED, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

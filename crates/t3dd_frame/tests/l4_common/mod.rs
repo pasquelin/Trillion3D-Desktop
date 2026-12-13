@@ -1,5 +1,5 @@
-//! What the programs of the publication, the interpolation and the cadence share: the track of
-//! their slots, the account of their buffers, the clock of a step, the record of an entity the
+//! What the programs of the publication, the interpolation and the cadence share: the account of
+//! their buffers, the clock of a step, the record of an entity the
 //! processor interpolates, and the close of a step whose display sets published records.
 
 use t3dd_alloc::{FrameBuffer, MemoryAccount, declare_account};
@@ -8,9 +8,6 @@ use t3dd_frame::clock::{SimClock, SimInstant};
 use t3dd_frame::publish::{TransformRecord, flags};
 use t3dd_frame::ring::FrameSlot;
 use t3dd_math::{Quat, Vec3, WorldPosition};
-
-/// The track of the tests, read by every case.
-pub use t3dd_base::test_support::TEST_TRACK as TRACK;
 
 /// The account of the buffers of the tests.
 pub fn account() -> MemoryAccount {

@@ -2,8 +2,8 @@
 //! (`t3dd_command`, module `editor`): every action of the window is one of them, whether a key,
 //! a button, a row of a menu or a gesture of the mouse plays it. The window is a client of the
 //! registry: it names a call by an [`Action`], which gives the name of its command and its
-//! arguments ([`Action::request`]); the registry applies it at the boundary of the next image on
-//! the session (`session.rs`). The same commands answer a terminal, MCP and UTCP once the
+//! arguments, lent ([`Action::with_args`]); the registry applies it at the boundary of the next
+//! image on the session (`session.rs`). The same commands answer a terminal, MCP and UTCP once the
 //! editor opens those surfaces.
 //!
 //! Here too: the keys that play an action and the session's shortcuts that change them
@@ -3269,13 +3269,13 @@ pub(crate) enum Action {
 }
 
 /// The arguments of `entity` and of the colour of red, green and blue `colour`.
-fn colour_args(entity: EntityHandle, [red, green, blue]: Rgb) -> Box<dyn Reflect> {
-    Box::new(ColourArgs {
+fn colour_args(entity: EntityHandle, [red, green, blue]: Rgb) -> ColourArgs {
+    ColourArgs {
         entity: entity_args(entity),
         red: u32::from(red),
         green: u32::from(green),
         blue: u32::from(blue),
-    })
+    }
 }
 
 /// The number an argument gives the place `place` (of a panel, a zone, a window).
@@ -3284,11 +3284,11 @@ fn number(place: usize) -> u32 {
 }
 
 /// The arguments of `panel` and of its switch `open`.
-fn panel_args(panel: PanelId, open: bool) -> Box<dyn Reflect> {
-    Box::new(PanelArgs {
+fn panel_args(panel: PanelId, open: bool) -> PanelArgs {
+    PanelArgs {
         panel: number(panel.index()),
         open,
-    })
+    }
 }
 
 /// The arguments of `entity`.
@@ -3301,86 +3301,92 @@ pub(crate) fn entity_args(entity: EntityHandle) -> EntityArgs {
 }
 
 impl Action {
-    /// The name of its command and its arguments; `paused` says whether the world stands
-    /// still (the pause starts it again then).
-    pub(crate) fn request(self, paused: bool) -> (&'static str, Box<dyn Reflect>) {
-        let none = || -> Box<dyn Reflect> { Box::new(t3dd_command::NoArgs::default()) };
-        let switch = |on| -> Box<dyn Reflect> { Box::new(SwitchArgs { on }) };
-        let camera = |across, up, closer| -> Box<dyn Reflect> {
-            Box::new(CameraArgs { across, up, closer })
-        };
+    /// Gives `visit` the name of its command and its arguments, made on the stack and lent
+    /// (docs/design/editeur.md, step 1b); `paused` says whether the world stands still (the pause
+    /// starts it again then). The registry copies lent arguments into the box its source keeps
+    /// (`CallRequest::lent`): a step of a continuous gesture, whose arguments are numbers,
+    /// allocates nothing; an action whose arguments carry a text (a page, a shortcut) makes it.
+    pub(crate) fn with_args<R>(
+        self,
+        paused: bool,
+        visit: impl FnOnce(&'static str, &dyn Reflect) -> R,
+    ) -> R {
+        let none = t3dd_command::NoArgs::default();
         match self {
-            Self::TogglePause if paused => (commands::ResumeCommand::REF.name, none()),
-            Self::TogglePause => (commands::PauseCommand::REF.name, none()),
-            Self::MoreBoxes => (commands::SwarmAddCommand::REF.name, none()),
-            Self::FewerBoxes => (commands::SwarmRemoveCommand::REF.name, none()),
-            Self::CameraBack => (commands::CameraRestoreCommand::REF.name, none()),
-            Self::Camera(across, up, closer) => (
+            Self::TogglePause if paused => visit(commands::ResumeCommand::REF.name, &none),
+            Self::TogglePause => visit(commands::PauseCommand::REF.name, &none),
+            Self::MoreBoxes => visit(commands::SwarmAddCommand::REF.name, &none),
+            Self::FewerBoxes => visit(commands::SwarmRemoveCommand::REF.name, &none),
+            Self::CameraBack => visit(commands::CameraRestoreCommand::REF.name, &none),
+            Self::Camera(across, up, closer) => visit(
                 commands::CameraMoveCommand::REF.name,
-                camera(across, up, closer),
+                &CameraArgs { across, up, closer },
             ),
-            Self::Look(across, up, forward) => (
+            Self::Look(across, up, forward) => visit(
                 commands::CameraLookCommand::REF.name,
-                Box::new(LookArgs {
+                &LookArgs {
                     across,
                     up,
                     forward,
-                }),
+                },
             ),
-            Self::Fly(forward, right, rise, metres) => (
+            Self::Fly(forward, right, rise, metres) => visit(
                 commands::CameraFlyCommand::REF.name,
-                Box::new(FlyArgs {
+                &FlyArgs {
                     forward,
                     right,
                     rise,
                     metres,
-                }),
+                },
             ),
-            Self::Slide(right, up) => (
+            Self::Slide(right, up) => visit(
                 commands::CameraSlideCommand::REF.name,
-                Box::new(SlideArgs { right, up }),
+                &SlideArgs { right, up },
             ),
-            Self::CameraSpeed(speed) => (
+            Self::CameraSpeed(speed) => visit(
                 commands::CameraSpeedSetCommand::REF.name,
-                Box::new(SpeedArgs { speed }),
+                &SpeedArgs { speed },
             ),
-            Self::Quit => (commands::AppCloseCommand::REF.name, none()),
-            Self::Undo => (commands::EditUndoCommand::REF.name, none()),
-            Self::Redo => (commands::EditRedoCommand::REF.name, none()),
-            Self::CreateBox => (commands::EntityCreateCommand::REF.name, none()),
-            Self::Remove => (commands::EntityRemoveCommand::REF.name, none()),
-            Self::Colour(entity, colour) => (
+            Self::Quit => visit(commands::AppCloseCommand::REF.name, &none),
+            Self::Undo => visit(commands::EditUndoCommand::REF.name, &none),
+            Self::Redo => visit(commands::EditRedoCommand::REF.name, &none),
+            Self::CreateBox => visit(commands::EntityCreateCommand::REF.name, &none),
+            Self::Remove => visit(commands::EntityRemoveCommand::REF.name, &none),
+            Self::Colour(entity, colour) => visit(
                 commands::ColourSetCommand::REF.name,
-                colour_args(entity, colour),
+                &colour_args(entity, colour),
             ),
-            Self::ColourShown(entity, colour) => (
+            Self::ColourShown(entity, colour) => visit(
                 commands::ColourShowCommand::REF.name,
-                colour_args(entity, colour),
+                &colour_args(entity, colour),
             ),
-            Self::ToolSelect => (commands::ToolSetCommand::REF.name, switch(false)),
-            Self::ToolMove => (commands::ToolSetCommand::REF.name, switch(true)),
-            Self::Frame(entity) => (
+            Self::ToolSelect => visit(
+                commands::ToolSetCommand::REF.name,
+                &SwitchArgs { on: false },
+            ),
+            Self::ToolMove => visit(commands::ToolSetCommand::REF.name, &SwitchArgs { on: true }),
+            Self::Frame(entity) => visit(
                 commands::CameraTargetSetCommand::REF.name,
-                Box::new(entity_args(entity)),
+                &entity_args(entity),
             ),
-            Self::FrameChosen => (commands::CameraTargetSetChosenCommand::REF.name, none()),
-            Self::Choose(entity) => (
+            Self::FrameChosen => visit(commands::CameraTargetSetChosenCommand::REF.name, &none),
+            Self::Choose(entity) => visit(
                 commands::SelectionSetCommand::REF.name,
-                Box::new(entity_args(entity)),
+                &entity_args(entity),
             ),
-            Self::ChooseNone => (commands::SelectionClearCommand::REF.name, none()),
-            Self::Place(entity, at) => (
+            Self::ChooseNone => visit(commands::SelectionClearCommand::REF.name, &none),
+            Self::Place(entity, at) => visit(
                 commands::PositionSetCommand::REF.name,
-                Box::new(PlaceArgs {
+                &PlaceArgs {
                     entity: entity_args(entity),
                     x: at.x,
                     y: at.y,
                     z: at.z,
-                }),
+                },
             ),
-            Self::Move(entity, from, to) => (
+            Self::Move(entity, from, to) => visit(
                 commands::EntityMoveCommand::REF.name,
-                Box::new(MoveArgs {
+                &MoveArgs {
                     entity: entity_args(entity),
                     from_x: from.x,
                     from_y: from.y,
@@ -3388,34 +3394,35 @@ impl Action {
                     to_x: to.x,
                     to_y: to.y,
                     to_z: to.z,
-                }),
+                },
             ),
-            Self::Show(entity, shown) => (
+            Self::Show(entity, shown) => visit(
                 commands::VisibilitySetCommand::REF.name,
-                Box::new(ShowArgs {
+                &ShowArgs {
                     entity: entity_args(entity),
                     shown,
-                }),
+                },
             ),
-            Self::HideChosen => (
+            Self::HideChosen => visit(
                 commands::VisibilitySetChosenCommand::REF.name,
-                switch(false),
+                &SwitchArgs { on: false },
             ),
-            Self::Panel(panel, open) => {
-                (commands::PanelSetCommand::REF.name, panel_args(panel, open))
-            }
-            Self::PanelMove(panel, zone, rank) => (
+            Self::Panel(panel, open) => visit(
+                commands::PanelSetCommand::REF.name,
+                &panel_args(panel, open),
+            ),
+            Self::PanelMove(panel, zone, rank) => visit(
                 commands::PanelMoveCommand::REF.name,
-                Box::new(PanelMoveArgs {
+                &PanelMoveArgs {
                     panel: number(panel.index()),
                     zone: number(zone.index()),
                     rank,
                     ..PanelMoveArgs::default()
-                }),
+                },
             ),
-            Self::PanelDetach(panel, frame) => (
+            Self::PanelDetach(panel, frame) => visit(
                 commands::PanelMoveCommand::REF.name,
-                Box::new(PanelMoveArgs {
+                &PanelMoveArgs {
                     panel: number(panel.index()),
                     zone: t3dd_base::noise::saturated_u32_of(DETACHED),
                     rank: 0,
@@ -3423,117 +3430,121 @@ impl Action {
                     y: frame.top as f32,
                     width: frame.width as f32,
                     height: frame.height as f32,
-                }),
+                },
             ),
-            Self::PanelRail(panel, open) => (
+            Self::PanelRail(panel, open) => visit(
                 commands::PanelRailCommand::REF.name,
-                panel_args(panel, open),
+                &panel_args(panel, open),
             ),
-            Self::PanelShow(panel) => (
+            Self::PanelShow(panel) => visit(
                 commands::PanelShowCommand::REF.name,
-                panel_args(panel, true),
+                &panel_args(panel, true),
             ),
-            Self::ResetLayout => (commands::LayoutResetCommand::REF.name, none()),
-            Self::ViewTool(list, line) => (
+            Self::ResetLayout => visit(commands::LayoutResetCommand::REF.name, &none),
+            Self::ViewTool(list, line) => visit(
                 commands::ViewToolSetCommand::REF.name,
-                Box::new(ViewToolArgs { list, line }),
+                &ViewToolArgs { list, line },
             ),
-            Self::FilesView(grid, tile) => (
+            Self::FilesView(grid, tile) => visit(
                 commands::FilesViewSetCommand::REF.name,
-                Box::new(FilesViewArgs { grid, tile }),
+                &FilesViewArgs { grid, tile },
             ),
-            Self::Fold(panel, section, open) => (
+            Self::Fold(panel, section, open) => visit(
                 commands::FoldSetCommand::REF.name,
-                Box::new(FoldArgs {
+                &FoldArgs {
                     panel,
                     section,
                     open,
-                }),
+                },
             ),
-            Self::DocumentOpen(document) => (
+            Self::DocumentOpen(document) => visit(
                 commands::DocumentOpenCommand::REF.name,
-                Box::new(DocumentArgs { document }),
+                &DocumentArgs { document },
             ),
-            Self::DocumentChoose(tab) => (
-                commands::DocumentChooseCommand::REF.name,
-                Box::new(TabArgs { tab }),
-            ),
-            Self::DocumentClose(tab) => (
-                commands::DocumentCloseCommand::REF.name,
-                Box::new(TabArgs { tab }),
-            ),
-            Self::LayoutSize(edge, size) => (
+            Self::DocumentChoose(tab) => {
+                visit(commands::DocumentChooseCommand::REF.name, &TabArgs { tab })
+            }
+            Self::DocumentClose(tab) => {
+                visit(commands::DocumentCloseCommand::REF.name, &TabArgs { tab })
+            }
+            Self::LayoutSize(edge, size) => visit(
                 commands::LayoutSizeSetCommand::REF.name,
-                Box::new(LayoutSizeArgs {
+                &LayoutSizeArgs {
                     edge: number(edge.rank()),
                     size,
-                }),
+                },
             ),
-            Self::Maximize(on) => (commands::ViewMaximizedSetCommand::REF.name, switch(on)),
-            Self::ToggleMaximize => (commands::ViewMaximizedSetCommand::REF.name, switch(true)),
-            Self::Scroll(lines) => (
-                commands::ScrollMoveCommand::REF.name,
-                Box::new(ScrollArgs { lines, panel: None }),
+            Self::Maximize(on) => visit(
+                commands::ViewMaximizedSetCommand::REF.name,
+                &SwitchArgs { on },
             ),
-            Self::ScrollPanel(place, lines) => (
+            Self::ToggleMaximize => visit(
+                commands::ViewMaximizedSetCommand::REF.name,
+                &SwitchArgs { on: true },
+            ),
+            Self::Scroll(lines) => visit(
                 commands::ScrollMoveCommand::REF.name,
-                Box::new(ScrollArgs {
+                &ScrollArgs { lines, panel: None },
+            ),
+            Self::ScrollPanel(place, lines) => visit(
+                commands::ScrollMoveCommand::REF.name,
+                &ScrollArgs {
                     lines,
                     panel: Some(place),
-                }),
+                },
             ),
-            Self::SceneOpen(on) => (commands::SceneRootSetCommand::REF.name, switch(on)),
-            Self::Folder(row) => (
-                commands::FolderSetCommand::REF.name,
-                Box::new(RowArgs { row }),
-            ),
-            Self::FolderBranch(branch, on) => (
+            Self::SceneOpen(on) => {
+                visit(commands::SceneRootSetCommand::REF.name, &SwitchArgs { on })
+            }
+            Self::Folder(row) => visit(commands::FolderSetCommand::REF.name, &RowArgs { row }),
+            Self::FolderBranch(branch, on) => visit(
                 commands::FolderBranchSetCommand::REF.name,
-                Box::new(BranchArgs { branch, on }),
+                &BranchArgs { branch, on },
             ),
-            Self::Sort(on) => (commands::SortSetCommand::REF.name, switch(on)),
-            Self::ReadoutPerImage(on) => (commands::ReadoutSetCommand::REF.name, switch(on)),
-            Self::Settings(true) => (
+            Self::Sort(on) => visit(commands::SortSetCommand::REF.name, &SwitchArgs { on }),
+            Self::ReadoutPerImage(on) => {
+                visit(commands::ReadoutSetCommand::REF.name, &SwitchArgs { on })
+            }
+            Self::Settings(true) => visit(
                 commands::SettingsOpenCommand::REF.name,
-                Box::new(SettingsOpenArgs::default()),
+                &SettingsOpenArgs::default(),
             ),
-            Self::SettingsPage(page) => (
+            Self::SettingsPage(page) => visit(
                 commands::SettingsOpenCommand::REF.name,
-                Box::new(SettingsOpenArgs {
+                &SettingsOpenArgs {
                     page: Some(crate::config::page_name(page).to_owned()),
                     ..SettingsOpenArgs::default()
-                }),
+                },
             ),
-            Self::Settings(false) => (commands::SettingsCloseCommand::REF.name, none()),
-            Self::FullScreen(on) => (commands::FullscreenSetCommand::REF.name, switch(on)),
-            Self::Window(kind, open) => (
+            Self::Settings(false) => visit(commands::SettingsCloseCommand::REF.name, &none),
+            Self::FullScreen(on) => {
+                visit(commands::FullscreenSetCommand::REF.name, &SwitchArgs { on })
+            }
+            Self::Window(kind, open) => visit(
                 commands::WindowSetCommand::REF.name,
-                Box::new(WindowArgs {
+                &WindowArgs {
                     window: number(kind.index()),
                     open,
-                }),
+                },
             ),
-            Self::Module(module, on) => (
+            Self::Module(module, on) => visit(
                 commands::ModuleSetCommand::REF.name,
-                Box::new(ModuleArgs { module, on }),
+                &ModuleArgs { module, on },
             ),
-            Self::Part(part, on) => (
+            Self::Part(part, on) => visit(
                 commands::ScenePartSetCommand::REF.name,
-                Box::new(PartArgs { part, on }),
+                &PartArgs { part, on },
             ),
-            Self::LogFilter(levels, topics) => (
+            Self::LogFilter(levels, topics) => visit(
                 commands::LogFilterSetCommand::REF.name,
-                Box::new(LogFilterArgs { levels, topics }),
+                &LogFilterArgs { levels, topics },
             ),
-            Self::ClearLog => (commands::LogClearCommand::REF.name, none()),
-            Self::ClearHistory => (commands::HistoryClearCommand::REF.name, none()),
-            Self::HistoryGo(row) => (
-                commands::HistoryGoCommand::REF.name,
-                Box::new(RowArgs { row }),
-            ),
-            Self::Shortcut(rank, slot, held) => (
+            Self::ClearLog => visit(commands::LogClearCommand::REF.name, &none),
+            Self::ClearHistory => visit(commands::HistoryClearCommand::REF.name, &none),
+            Self::HistoryGo(row) => visit(commands::HistoryGoCommand::REF.name, &RowArgs { row }),
+            Self::Shortcut(rank, slot, held) => visit(
                 commands::ShortcutSetCommand::REF.name,
-                Box::new(ShortcutArgs {
+                &ShortcutArgs {
                     action: usize::try_from(rank)
                         .ok()
                         .and_then(binding_name)
@@ -3545,7 +3556,7 @@ impl Action {
                         Held::Given(None) | Held::Default => String::new(),
                     },
                     default: held == Held::Default,
-                }),
+                },
             ),
         }
     }
@@ -3852,7 +3863,7 @@ pub(crate) fn binding_rank(name: &str) -> Option<usize> {
 static BOUND_NAMES: std::sync::LazyLock<[String; BOUND_COUNT]> = std::sync::LazyLock::new(|| {
     std::array::from_fn(|rank| {
         let (action, variant) = BOUND_LIST[rank];
-        let command = action.request(false).0;
+        let command = action.with_args(false, |name, _| name);
         match variant {
             "" => command.to_owned(),
             variant => format!("{command}:{variant}"),
@@ -5319,8 +5330,11 @@ mod tests {
             t3dd_controls::widgets::Key::Letter('u'),
             t3dd_controls::widgets::Mods::NONE.with_command(true),
         );
-        let (name, args) = Action::Shortcut(undo, 0, Held::Given(Some(combination))).request(false);
-        assert!(host.call(name, args).is_none(), "{name} taken");
+        let (name, refused) = host.play(
+            Action::Shortcut(undo, 0, Held::Given(Some(combination))),
+            false,
+        );
+        assert!(refused.is_none(), "{name} taken");
         host.boundary(&mut session);
         let status = host.answer().map(|envelope| envelope.status);
         assert_eq!(status, Some(Status::Done));
@@ -5332,8 +5346,11 @@ mod tests {
         );
         assert_eq!(session.shortcuts.words(Action::Undo), Some("⌘U"));
         // The same again changes nothing, and says so.
-        let (name, args) = Action::Shortcut(undo, 0, Held::Given(Some(combination))).request(false);
-        assert!(host.call(name, args).is_none(), "{name} taken");
+        let (name, refused) = host.play(
+            Action::Shortcut(undo, 0, Held::Given(Some(combination))),
+            false,
+        );
+        assert!(refused.is_none(), "{name} taken");
         host.boundary(&mut session);
         let status = host.answer().map(|envelope| envelope.status);
         assert_eq!(status, Some(Status::Unchanged));
@@ -5752,8 +5769,8 @@ mod tests {
                 let (mut host, mut session) = crate::test_kit::opened(boxes);
                 session.editor.making = making.then_some(boxes);
                 let asks = action.asks_world(&session);
-                let (name, args) = action.request(false);
-                if host.call(name, args).is_none() {
+                let (_, at_once) = host.play(action, false);
+                if at_once.is_none() {
                     host.boundary(&mut session);
                 }
                 let asked = session.editor.asked_world.is_some();
@@ -5780,8 +5797,8 @@ mod tests {
             panic!("an entity in the world");
         };
         let mut play = |session: &mut crate::session::Session, action: Action| {
-            let (name, args) = action.request(false);
-            assert!(host.call(name, args).is_none(), "{name} taken");
+            let (name, refused) = host.play(action, false);
+            assert!(refused.is_none(), "{name} taken");
             host.boundary(session);
             host.answer().map(|envelope| envelope.status)
         };
@@ -5844,8 +5861,8 @@ mod tests {
     #[test]
     fn what_is_called_before_a_world_in_the_same_image_is_applied_before_it() {
         let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
-        let (name, args) = Action::CreateBox.request(false);
-        assert!(host.call(name, args).is_none());
+        let (_, refused) = host.play(Action::CreateBox, false);
+        assert!(refused.is_none());
         host.boundary(&mut session);
         while host.answer().is_some() {}
         let Some(entity) = session.editor.kept().chosen else {
@@ -5859,17 +5876,14 @@ mod tests {
             entity: entity_args(entity),
             name: "Lamp".to_owned(),
         };
-        assert!(
-            host.call("editor.entity_name.set", Box::new(named))
-                .is_none()
-        );
+        assert!(host.lend("editor.entity_name.set", &named).is_none());
         for action in [
             Action::Colour(entity, [255, 0, 0]),
             Action::Move(entity, from, to),
             Action::MoreBoxes,
         ] {
-            let (name, args) = action.request(false);
-            assert!(host.call(name, args).is_none(), "{name} taken");
+            let (name, refused) = host.play(action, false);
+            assert!(refused.is_none(), "{name} taken");
         }
         assert_eq!(host.boundary(&mut session), 4, "one image applies them all");
         let codes: Vec<_> = std::iter::from_fn(|| host.answer())
@@ -6009,8 +6023,8 @@ mod tests {
         let rows = usize::try_from(session.swarm.entities()).unwrap_or(usize::MAX);
         assert!(rows > 1, "{rows} rows");
         session.editor.kept_mut(super::Writ::for_tests()).tree_first = 1;
-        let (name, args) = Action::Scroll(-1e30).request(false);
-        assert!(host.call(name, args).is_none());
+        let (_, refused) = host.play(Action::Scroll(-1e30), false);
+        assert!(refused.is_none());
         host.boundary(&mut session);
         assert_eq!(session.editor.kept().tree_first, rows - 1);
     }
@@ -6028,7 +6042,7 @@ mod tests {
                 panel: t3dd_base::noise::saturated_u32(place),
                 words: "a".to_owned(),
             };
-            assert!(host.call("editor.filter.set", Box::new(args)).is_none());
+            assert!(host.lend("editor.filter.set", &args).is_none());
             host.boundary(&mut session);
             let top = place == usize::from(tree);
             assert_eq!(session.editor.kept().tree_first == 0, top, "search {place}");
@@ -6610,7 +6624,7 @@ mod tests {
         }
         for action in actions {
             for paused in [false, true] {
-                let (name, _) = action.request(paused);
+                let name = action.with_args(paused, |name, _| name);
                 assert!(
                     host.resolves(name),
                     "{action:?} names {name}, which the registry holds"
@@ -6633,7 +6647,7 @@ mod tests {
                 panic!("{action:?} is named");
             };
             assert!(
-                name.starts_with(action.request(false).0),
+                name.starts_with(action.with_args(false, |name, _| name)),
                 "{name}: its command's"
             );
             assert_eq!(binding_rank(name), Some(rank), "{name} names it back");
@@ -6693,7 +6707,7 @@ mod tests {
     fn a_project_is_opened_by_its_command_and_a_folder_that_is_no_project_is_refused() {
         let (mut host, mut session) = opened();
         let name = "editor.project.open";
-        let test_folder = crate::test_kit::TestFolder::new(None);
+        let test_folder = crate::test_kit::HostTestFolder::new(None);
         let folder = test_folder.project();
         let json = format!(r#"{{"folder": "{}"}}"#, folder.display());
         for _ in 0..2 {
@@ -7421,8 +7435,8 @@ mod tests {
         let french = Language::French;
         let undone = Label::CannotBeUndone.text(french);
         for (action, for_good) in [(Action::CreateBox, false), (Action::ClearHistory, true)] {
-            let (name, args) = action.request(false);
-            assert!(host.call(name, args).is_none(), "{name} taken");
+            let (name, refused) = host.play(action, false);
+            assert!(refused.is_none(), "{name} taken");
             host.boundary(&mut session);
             let Some(done) = host.answer() else {
                 panic!("{name} answers");
@@ -7446,8 +7460,8 @@ mod tests {
     #[test]
     fn a_step_of_a_gesture_writes_no_line_and_a_put_back_one() {
         let (mut host, mut session) = opened();
-        let (name, args) = Action::CreateBox.request(false);
-        assert!(host.call(name, args).is_none());
+        let (_, refused) = host.play(Action::CreateBox, false);
+        assert!(refused.is_none());
         host.boundary(&mut session);
         let _ = host.answer();
         let Some(entity) = session.editor.kept().chosen else {
@@ -7455,8 +7469,8 @@ mod tests {
         };
         let mut answer = |action: Action, making: Option<u64>| {
             session.editor.making = making;
-            let (name, args) = action.request(false);
-            assert!(host.call(name, args).is_none(), "{name} taken");
+            let (name, refused) = host.play(action, false);
+            assert!(refused.is_none(), "{name} taken");
             host.boundary(&mut session);
             match host.answer() {
                 Some(envelope) => (name, envelope),
@@ -7551,8 +7565,8 @@ mod tests {
     #[test]
     fn undo_and_redo_are_refused_while_the_scene_is_not_in_front_and_their_rows_greyed() {
         let (mut host, mut session) = opened();
-        let (name, args) = Action::CreateBox.request(false);
-        assert!(host.call(name, args).is_none());
+        let (_, refused) = host.play(Action::CreateBox, false);
+        assert!(refused.is_none());
         host.boundary(&mut session);
         let _ = host.answer();
         assert_eq!(session.editor.history.depths(), (1, 0));
@@ -7614,8 +7628,8 @@ mod tests {
     #[test]
     fn what_edits_the_world_is_greyed_while_one_is_being_made() {
         let (mut host, mut session) = opened();
-        let (name, args) = Action::CreateBox.request(false);
-        assert!(host.call(name, args).is_none());
+        let (_, refused) = host.play(Action::CreateBox, false);
+        assert!(refused.is_none());
         host.boundary(&mut session);
         let _ = host.answer();
         let Some(entity) = session.editor.kept().chosen else {
@@ -7637,8 +7651,8 @@ mod tests {
         ];
         for action in BOUND.into_iter().chain(edits) {
             let live = action.has_work(&session.editor);
-            let (name, args) = action.request(false);
-            let code = match host.call(name, args) {
+            let (_, refused) = host.play(action, false);
+            let code = match refused {
                 Some(envelope) => envelope.error_code(),
                 None => {
                     host.boundary(&mut session);
@@ -7662,8 +7676,8 @@ mod tests {
     #[test]
     fn hiding_an_entity_hidden_already_chooses_it_no_more() {
         let (mut host, mut session) = opened();
-        let (name, args) = Action::CreateBox.request(false);
-        assert!(host.call(name, args).is_none());
+        let (_, refused) = host.play(Action::CreateBox, false);
+        assert!(refused.is_none());
         host.boundary(&mut session);
         let _ = host.answer();
         let Some(entity) = session.editor.kept().chosen else {
@@ -7671,8 +7685,8 @@ mod tests {
         };
         assert!(session.swarm.show(entity, false), "hidden from outside");
         let steps = session.editor.history.depths();
-        let (name, args) = Action::HideChosen.request(false);
-        assert!(host.call(name, args).is_none());
+        let (_, refused) = host.play(Action::HideChosen, false);
+        assert!(refused.is_none());
         host.boundary(&mut session);
         let _ = host.answer();
         assert_eq!(session.editor.kept().chosen, None, "chosen no more");
@@ -7685,8 +7699,8 @@ mod tests {
     fn hiding_what_is_chosen_chooses_nothing_and_undoing_gives_both_back() {
         let (mut host, mut session) = opened();
         let mut play = |action: Action, session: &mut crate::session::Session| {
-            let (name, args) = action.request(false);
-            assert!(host.call(name, args).is_none(), "{name}");
+            let (name, refused) = host.play(action, false);
+            assert!(refused.is_none(), "{name}");
             host.boundary(session);
             let _ = host.answer();
         };
@@ -7723,8 +7737,8 @@ mod tests {
         use crate::hand::{Hand, Pressed};
         let (mut host, mut session) = opened();
         let mut play = |action: Action, session: &mut crate::session::Session| {
-            let (name, args) = action.request(false);
-            assert!(host.call(name, args).is_none(), "{name}");
+            let (name, refused) = host.play(action, false);
+            assert!(refused.is_none(), "{name}");
             host.boundary(session);
             let _ = host.answer();
         };
@@ -7820,8 +7834,8 @@ mod tests {
     fn a_step_of_the_history_chosen_brings_the_scene_back_or_forward_to_just_after_it() {
         let (mut host, mut session) = opened();
         let mut play = |action: Action| {
-            let (name, args) = action.request(false);
-            if let Some(refused) = host.call(name, args) {
+            let (name, refused) = host.play(action, false);
+            if let Some(refused) = refused {
                 panic!("{name}, refused at once: {:?}", refused.status);
             }
             assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
@@ -7854,8 +7868,8 @@ mod tests {
     fn the_history_is_cleared_by_its_command_which_refuses_when_there_is_nothing_to_clear() {
         let (mut host, mut session) = opened();
         let mut play = |action: Action| {
-            let (name, args) = action.request(false);
-            if let Some(refused) = host.call(name, args) {
+            let (name, refused) = host.play(action, false);
+            if let Some(refused) = refused {
                 panic!("{name}, refused at once: {:?}", refused.status);
             }
             assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
@@ -7880,8 +7894,8 @@ mod tests {
         let (sun, sky_light) = (1 << 3, 1 << 4);
         assert_eq!(session.editor.kept().parts & (sun | sky_light), sky_light);
         let mut play = |action: Action| {
-            let (name, args) = action.request(false);
-            if let Some(refused) = host.call(name, args) {
+            let (name, refused) = host.play(action, false);
+            if let Some(refused) = refused {
                 return refused.status;
             }
             assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
@@ -7900,8 +7914,8 @@ mod tests {
     #[test]
     fn the_filters_of_the_log_its_clearing_and_every_search_are_commands_of_the_registry() {
         let (mut host, mut session) = opened();
-        let mut play = |name: &str, args: Box<dyn Reflect>| {
-            if let Some(refused) = host.call(name, args) {
+        let mut play = |name: &str, args: &dyn Reflect| {
+            if let Some(refused) = host.lend(name, args) {
                 panic!("{name}, refused at once: {:?}", refused.status);
             }
             assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
@@ -7909,16 +7923,17 @@ mod tests {
             assert_eq!(status, Some(Status::Done), "{name} is done");
             session.editor.log_cleared
         };
-        let (name, args) = Action::LogFilter(0b100, 0b10).request(false);
-        play(name, args);
-        let (name, args) = Action::ClearLog.request(false);
-        assert!(play(name, args), "the window is asked to clear the log");
+        Action::LogFilter(0b100, 0b10).with_args(false, &mut play);
+        assert!(
+            Action::ClearLog.with_args(false, &mut play),
+            "the window is asked to clear the log"
+        );
         for place in 0..crate::session::SEARCH_COUNT {
             let args = FilterArgs {
                 panel: t3dd_base::noise::saturated_u32(place),
                 words: "light".to_owned(),
             };
-            play("editor.filter.set", Box::new(args));
+            play("editor.filter.set", &args);
         }
         assert_eq!(
             (
@@ -7942,8 +7957,7 @@ mod tests {
         // `07-panneaux.md`: the button of a panel open whose part has the focus is in the accent.
         let (mut host, mut session) = opened();
         let mut play = |action: Action, session: &mut crate::session::Session| {
-            let (name, args) = action.request(false);
-            host.call(name, args);
+            let _ = host.play(action, false);
             host.boundary(session);
         };
         assert_eq!(
@@ -7967,8 +7981,8 @@ mod tests {
     fn a_panel_moved_lands_in_its_zone_open_if_it_was_and_the_layout_of_the_opening_comes_back() {
         let (mut host, mut session) = opened();
         let mut play = |action: Action, session: &mut crate::session::Session| {
-            let (name, args) = action.request(false);
-            assert!(host.call(name, args).is_none(), "{name} taken");
+            let (name, refused) = host.play(action, false);
+            assert!(refused.is_none(), "{name} taken");
             assert_eq!(host.boundary(session), 1, "{name} applied");
         };
         let editor = |session: &crate::session::Session| {
@@ -8107,8 +8121,8 @@ mod tests {
         let (mut host, mut session) = opened();
         // As the window plays it: a switch flips what the editor shows.
         let mut play = |action: Action, session: &mut crate::session::Session| {
-            let (name, args) = action.now(&session.editor).request(false);
-            assert!(host.call(name, args).is_none(), "{name} taken");
+            let (name, refused) = host.play(action.now(&session.editor), false);
+            assert!(refused.is_none(), "{name} taken");
             assert_eq!(host.boundary(session), 1, "{name} applied");
         };
         let frame = t3dd_math::Rect {
@@ -8171,8 +8185,7 @@ mod tests {
             panic!("an entity away from the target");
         };
         for (target, refused) in [(entity, false), (EntityHandle::DANGLING, true)] {
-            let (name, args) = Action::Frame(target).request(false);
-            host.call(name, args);
+            let _ = host.play(Action::Frame(target), false);
             host.boundary(&mut session);
             let status = host.answer().map(|envelope| envelope.status);
             assert_eq!(status == Some(Status::Done), !refused, "{status:?}");
@@ -8207,8 +8220,7 @@ mod tests {
         };
         let mut play = |session: &mut crate::session::Session, actions: &[Action]| {
             for action in actions {
-                let (name, args) = action.request(false);
-                host.call(name, args);
+                let _ = host.play(*action, false);
             }
             host.boundary(session);
         };
@@ -8234,8 +8246,7 @@ mod tests {
             panic!("an entity away from the target");
         };
         let mut frame = |session: &mut crate::session::Session| {
-            let (name, args) = Action::FrameChosen.request(false);
-            host.call(name, args);
+            let _ = host.play(Action::FrameChosen, false);
             host.boundary(session);
             host.answer().map(|envelope| envelope.status)
         };
@@ -8266,7 +8277,7 @@ mod tests {
                 entity: entity_args(entity),
                 name: name.to_owned(),
             };
-            host.call("editor.entity_name.set", Box::new(args));
+            host.lend("editor.entity_name.set", &args);
             host.boundary(session);
             host.answer().map(|envelope| envelope.status)
         };
@@ -8304,8 +8315,7 @@ mod tests {
         assert_eq!(session.names.all().len(), kept);
         // Undone three times: the name it had.
         for _ in 0..3 {
-            let (name, args) = Action::Undo.request(false);
-            host.call(name, args);
+            let _ = host.play(Action::Undo, false);
             host.boundary(&mut session);
         }
         let after = session.swarm.read(entity).map(|values| values.naming);

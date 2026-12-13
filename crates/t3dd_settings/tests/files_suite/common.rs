@@ -5,6 +5,7 @@ pub use t3dd_base::test_support::Draws;
 
 use crate::edge_filter::EdgeFilter;
 use crate::pick_choice::PickChoice;
+use t3dd_base::test_support::name_key;
 use t3dd_base::{ColorSpace, HostKind, HostProfile, HostSet, KnownModule, ModuleName, Rate};
 use t3dd_collections::{ContentHash, NameId};
 use t3dd_math::Vec3;
@@ -12,7 +13,7 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::file::{FileLimits, KeptEntries, parse_player_file, write_player_file};
 #[cfg(feature = "author-files")]
 use t3dd_settings::test_support::PROJECT_FILE_PATH;
-use t3dd_settings::test_support::{atlas_edge_rule, interned, name_key, setting_key};
+use t3dd_settings::test_support::{atlas_edge_rule, interned, setting_key};
 use t3dd_settings::{
     Address, DeclIndex, EntryValue, FileError, FileLayer, FileOrigin, KeyedSetting,
     ParsedSettingsFile, PreparedSource, RegistrySettings, SettingList, SettingValue, Settings,

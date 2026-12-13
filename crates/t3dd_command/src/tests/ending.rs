@@ -299,7 +299,7 @@ fn start(
     (place, subject): (u64, u64),
     wait_ms: u32,
 ) -> Outcome<Box<Envelope>> {
-    start_on(registry, source, (place, subject), (MAIN_TRACK, wait_ms))
+    start_on(registry, source, (place, subject), (TrackId::MAIN, wait_ms))
 }
 
 /// The same, called on `track`.
@@ -331,7 +331,7 @@ fn apply(
     let topic = registry.topic(topic).ok_or("the topic")?;
     Ok(registry.emit_after_outcome(
         topic,
-        MAIN_TRACK,
+        TrackId::MAIN,
         TickIndex(0),
         invocation,
         [subject, 0, 0, 0, 0, 0],
@@ -603,7 +603,7 @@ fn an_ending_wait_ignores_another_subject() -> Outcome {
     let done = registry.topic("ender.done").ok_or("the topic")?;
     registry.emit_after_outcome(
         done,
-        MAIN_TRACK,
+        TrackId::MAIN,
         TickIndex(0),
         waiting.invocation,
         [5, 0, 0, 0, 0, 0],
@@ -611,7 +611,7 @@ fn an_ending_wait_ignores_another_subject() -> Outcome {
     // Another call, its subject.
     registry.emit_after_outcome(
         done,
-        MAIN_TRACK,
+        TrackId::MAIN,
         TickIndex(0),
         InvocationId::NONE,
         [2, 0, 0, 0, 0, 0],
@@ -987,13 +987,19 @@ fn an_ending_wait_reads_past_a_page_that_holds_a_mark_of_losses() -> Outcome {
     let failed = registry.topic("ender.failed").ok_or("the topic")?;
     // One more than a queue holds: one is lost, and its mark ends the page.
     for _ in 0..=page {
-        registry.emit(failed, MAIN_TRACK, TickIndex(0), InvocationId::NONE, [0; 6]);
+        registry.emit(
+            failed,
+            TrackId::MAIN,
+            TickIndex(0),
+            InvocationId::NONE,
+            [0; 6],
+        );
     }
     registry.sort_events(&mut sorter);
     let done = registry.topic("ender.done").ok_or("the topic")?;
     registry.emit_after_outcome(
         done,
-        MAIN_TRACK,
+        TrackId::MAIN,
         TickIndex(0),
         waiting.invocation,
         [6, 0, 0, 0, 0, 0],

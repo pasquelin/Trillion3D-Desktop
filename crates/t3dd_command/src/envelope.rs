@@ -455,7 +455,7 @@ impl Envelope {
     pub fn link_interrupted(invocation: InvocationId) -> Self {
         let mut envelope = Self::new(
             invocation,
-            crate::gate::MAIN_TRACK,
+            TrackId::MAIN,
             CallOrigin::Link,
             Author::FIRST_PERSON,
         );
@@ -1508,7 +1508,7 @@ mod tests {
     fn measured(text: &str, value: f64) -> Envelope {
         let mut envelope = Envelope::new(
             InvocationId::NONE,
-            crate::gate::MAIN_TRACK,
+            TrackId::MAIN,
             CallOrigin::Link,
             Author::FIRST_PERSON,
         );
@@ -1679,7 +1679,7 @@ mod tests {
                 source: crate::ids::SourceId::live(5),
                 seq: 7,
             },
-            crate::gate::MAIN_TRACK,
+            TrackId::MAIN,
             CallOrigin::Link,
             Author::FIRST_PERSON,
         );

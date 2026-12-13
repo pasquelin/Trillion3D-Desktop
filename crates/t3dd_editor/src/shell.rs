@@ -1917,8 +1917,8 @@ mod tests {
                     .editor
                     .set_open(crate::command::Writ::for_tests(), *panel, false);
             }
-            let (name, args) = action.request(session.swarm.paused());
-            if let Some(refused) = host.call(name, args) {
+            let (name, refused) = host.play(action, session.swarm.paused());
+            if let Some(refused) = refused {
                 panic!("{name}, refused at once: {:?}", refused.status);
             }
             assert_eq!(host.boundary(&mut session), 1, "{name} is applied");

@@ -6,13 +6,13 @@ use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until};
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_frame::clock::ClockMode;
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, LockstepPhase, MAIN_OUTPUT, codes};
 use t3dd_frame::track::TrackState;
-use t3dd_settings::test_support::name_key;
 use t3dd_tasks::{
     AttachedRole, Band, Count, Counter, ExclusiveOutcome, TaskContext, TaskKind, TaskPayload,
     TaskTraits, ThreadKind,
@@ -20,9 +20,8 @@ use t3dd_tasks::{
 
 use crate::l2_common::journal::{journal_holds, journal_holds_after};
 use crate::l2_common::{
-    ImageProbe, Lift, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, graph_of,
-    idle_service, image_graph, images_made, locked, main_service, overlap, settle_but_held,
-    wait_for, within,
+    ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, graph_of, idle_service,
+    image_graph, images_made, locked, main_service, overlap, settle_but_held, wait_for, within,
 };
 
 #[test]
@@ -137,19 +136,20 @@ static FILL: TaskKind = TaskKind {
 };
 
 /// A track of 120 steps a second, `probe` its probe, at home at `start`, whose next lot is
-/// refused: every worker of `rig` held until `release`, every queue of the bands of a frame
-/// full.
-pub(super) struct RefusedTrack {
+/// refused: every worker of `rig` held until `release` falls, every queue of the bands of a
+/// frame full. `release` comes first, to fall before the rig: never a rig that waits for its
+/// held workers.
+pub(super) struct RefusedTrack<'a> {
+    pub release: Option<Lift<'a>>,
     pub rig: Rig,
     pub probe: Arc<Probe>,
     pub track: TrackId,
     pub start: Nanos,
-    pub release: Arc<core::sync::atomic::AtomicBool>,
 }
 
 /// Runs `body` on a `RefusedTrack` named `name`. The workers are released once `body` is done,
 /// or has failed, before the rig goes: never a rig that waits for its held workers.
-pub(super) fn with_refused_track(name: &str, body: impl FnOnce(&mut RefusedTrack)) {
+pub(super) fn with_refused_track(name: &str, body: impl FnOnce(&mut RefusedTrack<'_>)) {
     let config = short_queues();
     let mut rig = Rig::with(&config, &FrameSettings::default(), ConductorDrive::Owned);
     let probe = Arc::new(Probe::default());
@@ -159,14 +159,12 @@ pub(super) fn with_refused_track(name: &str, body: impl FnOnce(&mut RefusedTrack
     rig.settle(start);
     let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
     let mut refused = RefusedTrack {
+        release: Some(Lift::releasing(&release)),
         rig,
         probe,
         track,
         start,
-        release: Arc::clone(&release),
     };
-    // Taken after the rig, dropped before it.
-    let _lift = Lift::new(&release, true);
     jam(&refused.rig, &release, &config, &[Band::Frame]);
     body(&mut refused);
 }
@@ -198,7 +196,7 @@ fn refused_run_is_retried() {
             assert!(refused >= 1, "the lot was refused");
             assert_eq!(rig.conductor.status().run_refused[0], refused);
             assert!(!rig.conductor.in_flight_of(track), "the input came back");
-            release.store(true, Ordering::Release);
+            drop(release.take());
             wait_for("the lot retried", || {
                 rig.settle(start.saturating_add(NanoDuration(STEP_120)));
                 probe.count_of(track) >= 2
@@ -327,39 +325,40 @@ fn close_takes_back_its_lots_and_unregisters_its_port() {
             panic!("the slots of the track");
         };
         let port = rig.conductor.port_id();
-        // A lot in flight when the conductor closes: it waits for it.
-        probe.hold.store(true, Ordering::Release);
-        rig.cycle(rig.conductor.time());
-        assert!(rig.conductor.in_flight_of(track));
-        let holding = Arc::clone(&probe);
-        let releaser = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
-            holding.hold.store(false, Ordering::Release);
+        std::thread::scope(|scope| {
+            // A lot in flight when the conductor closes: it waits for it.
+            let held = Lift::holding(&probe.hold);
+            rig.cycle(rig.conductor.time());
+            assert!(rig.conductor.in_flight_of(track));
+            let releaser = scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(30));
+                drop(held);
+            });
+            let Rig {
+                conductor,
+                scheduler,
+                mut services,
+            } = rig;
+            if let Err(error) = conductor.close(&scheduler, &mut services) {
+                panic!("{error}");
+            }
+            // Read before the releaser is joined: a close that did not wait would return before
+            // the block was lifted.
+            assert!(
+                !probe.hold.load(Ordering::Acquire),
+                "close waited for its lot"
+            );
+            assert_eq!(
+                probe.steps_of(track),
+                vec![0],
+                "the lot came back before the close"
+            );
+            assert!(releaser.join().is_ok());
+            // The port and the slots are the scheduler's again: unknown to it now.
+            assert!(scheduler.unregister_port(port).is_err());
+            assert!(scheduler.release_graph_slot(slots.step).is_err());
+            assert!(scheduler.release_graph_slot(slots.service).is_err());
         });
-        let Rig {
-            conductor,
-            scheduler,
-            mut services,
-        } = rig;
-        if let Err(error) = conductor.close(&scheduler, &mut services) {
-            panic!("{error}");
-        }
-        // Read before the releaser is joined: a close that did not wait would return before
-        // the block was lifted.
-        assert!(
-            !probe.hold.load(Ordering::Acquire),
-            "close waited for its lot"
-        );
-        assert_eq!(
-            probe.steps_of(track),
-            vec![0],
-            "the lot came back before the close"
-        );
-        assert!(releaser.join().is_ok());
-        // The port and the slots are the scheduler's again: unknown to it now.
-        assert!(scheduler.unregister_port(port).is_err());
-        assert!(scheduler.release_graph_slot(slots.step).is_err());
-        assert!(scheduler.release_graph_slot(slots.service).is_err());
     });
 }
 
@@ -432,7 +431,7 @@ pub(super) fn jam(
     }
 }
 
-/// Holds every worker of `rig`, `workers` of them, with a task that turns until `release`, and
+/// Holds every worker of `rig`, `workers` of them, with a task held until `release` rises, and
 /// waits until each holds one: `workers` tasks in each band, so that each worker finds one it
 /// takes, whichever the others took first.
 fn hold_workers(rig: &Rig, release: &Arc<core::sync::atomic::AtomicBool>, workers: u32) {
@@ -448,9 +447,7 @@ fn hold_workers(rig: &Rig, release: &Arc<core::sync::atomic::AtomicBool>, worker
             TaskTraits::default(),
             Box::new(move |_| {
                 started.fetch_add(1, Ordering::AcqRel);
-                while !release.load(Ordering::Acquire) {
-                    std::thread::yield_now();
-                }
+                held_until(&release);
             }),
         );
         assert!(held.is_ok());
@@ -480,7 +477,7 @@ fn refused_image_keeps_its_slots_in_order() {
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         // Every worker held, every queue full: the image is refused, its slots go back.
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
-        let _lift = Lift::new(&release, true);
+        let lift = Lift::releasing(&release);
         jam(&rig, &release, &config, &[Band::Urgent]);
         stalled.store(false, Ordering::Release);
         rig.cycle(start.saturating_add(NanoDuration(2 * STEP_120)));
@@ -488,7 +485,7 @@ fn refused_image_keeps_its_slots_in_order() {
             rig.conductor.status().run_refused[2] >= 1,
             "the image was refused"
         );
-        release.store(true, Ordering::Release);
+        drop(lift);
         for step in 3..8 {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
@@ -710,7 +707,7 @@ fn refused_lot_of_no_step_is_tried_again() {
         }
         rig.ask_service(main);
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
-        let _lift = Lift::new(&release, true);
+        let lift = Lift::releasing(&release);
         jam(&rig, &release, &config, &[Band::Frame]);
         let report = rig.cycle(start);
         assert!(
@@ -722,7 +719,7 @@ fn refused_lot_of_no_step_is_tried_again() {
             report.deadline.is_some_and(|deadline| deadline > start),
             "tried again at a deadline: {report:?}"
         );
-        release.store(true, Ordering::Release);
+        drop(lift);
         wait_for("the service again", || {
             rig.settle(start.saturating_add(NanoDuration(STEP_120)));
             locked(&script.lots).len() >= 4
@@ -801,6 +798,8 @@ fn a_slow_skipping_stage_never_starves_the_master() {
             );
             let mut now = start.0;
             let mut out_for = 0;
+            // The hold of the slow stage's images, raised while one stays out.
+            let mut slow_held = None;
             // Three cycles a step: the step, the master, the slow stage.
             for _ in 0..720 {
                 now += third;
@@ -811,9 +810,12 @@ fn a_slow_skipping_stage_never_starves_the_master() {
                 } else {
                     out_for = 0;
                 }
-                let held = out_for < 3 * steps_out;
-                slow.hold.store(held, Ordering::Release);
-                if !held {
+                if out_for < 3 * steps_out {
+                    if slow_held.is_none() {
+                        slow_held = Some(Lift::holding(&slow.hold));
+                    }
+                } else {
+                    slow_held = None;
                     // Let go: wait for it to end, whatever the load of the machine.
                     wait_for("the slow stage's image", || {
                         slow.done.load(Ordering::Acquire) >= made
@@ -821,7 +823,7 @@ fn a_slow_skipping_stage_never_starves_the_master() {
                 }
                 settle_but_held(&mut rig, Nanos(now), wall, &slow);
             }
-            slow.hold.store(false, Ordering::Release);
+            drop(slow_held);
             rig.settle(Nanos(now));
             let status = rig.conductor.status();
             assert_eq!(status.slot_blocked, 0, "{steps_out}: {status:?}");
@@ -872,6 +874,8 @@ fn in_lockstep_each_image_shows_its_own_turn() {
         // The recording's images held 12 cycles each, while the steps and images go on.
         let mut now = start.0;
         let mut out_for = 0;
+        // The hold of the recording's images, raised while one stays out.
+        let mut recorded_held = None;
         for _ in 0..600 {
             now += STEP_120;
             let made = images_made(&rig, recording);
@@ -880,9 +884,12 @@ fn in_lockstep_each_image_shows_its_own_turn() {
             } else {
                 out_for = 0;
             }
-            let held = out_for < 12;
-            recorded.hold.store(held, Ordering::Release);
-            if !held {
+            if out_for < 12 {
+                if recorded_held.is_none() {
+                    recorded_held = Some(Lift::holding(&recorded.hold));
+                }
+            } else {
+                recorded_held = None;
                 // Let go: wait for it to end, whatever the load of the machine.
                 wait_for("the recording's image", || {
                     recorded.done.load(Ordering::Acquire) >= made
@@ -890,7 +897,7 @@ fn in_lockstep_each_image_shows_its_own_turn() {
             }
             settle_but_held(&mut rig, Nanos(now), recording, &recorded);
         }
-        recorded.hold.store(false, Ordering::Release);
+        drop(recorded_held);
         rig.settle(Nanos(now));
         assert!(probe.count_of(track) >= 40, "the track went on");
         let seen: Vec<u32> = locked(&images.images)
@@ -949,12 +956,12 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
                     until: Some(TickIndex(0)),
                 };
             }
-            images.hold.store(true, Ordering::Release);
+            let held = Lift::holding(&images.hold);
             rig.cycle(start);
             wait_for("every lot back but the image", || {
                 rig.conductor.lots_back() + 1 >= rig.conductor.in_flight()
             });
-            images.hold.store(false, Ordering::Release);
+            drop(held);
             wait_for("the image back", || {
                 rig.conductor.lots_back() >= rig.conductor.in_flight()
             });
@@ -1133,7 +1140,7 @@ fn refused_image_is_tried_again(
         rig.conductor.lots_back() >= rig.conductor.in_flight()
     });
     let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
-    let _lift = Lift::new(&release, true);
+    let lift = Lift::releasing(&release);
     jam(rig, &release, config, &[Band::Frame, Band::Urgent]);
     let now = start.saturating_add(NanoDuration(STEP_120));
     let report = rig.cycle(now);
@@ -1148,7 +1155,7 @@ fn refused_image_is_tried_again(
     else {
         panic!("no deadline within {bound} ns: {report:?}");
     };
-    release.store(true, Ordering::Release);
+    drop(lift);
     let mut at = retry;
     wait_for("the image again", || {
         rig.cycle(at);
@@ -1210,14 +1217,14 @@ fn a_refused_lot_of_steps_tries_no_service_behind_it() {
         // Every worker held, every queue full: the lot of steps due is refused.
         let played = probe.count_of(main);
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
-        let _lift = Lift::new(&release, true);
+        let lift = Lift::releasing(&release);
         jam(&rig, &release, &config, &[Band::Frame]);
         let now = start.saturating_add(NanoDuration(STEP_120));
         rig.cycle(now);
         let refused = rig.conductor.status().run_refused;
         assert!(refused[0] >= 1, "the lot of steps was refused: {refused:?}");
         assert_eq!(refused[1], 0, "no lot of service tried behind it");
-        release.store(true, Ordering::Release);
+        drop(lift);
         wait_for("the steps, then the service", || {
             rig.settle(start.saturating_add(NanoDuration(STEP_120)));
             probe.count_of(main) > played && locked(&script.lots).len() >= 2
@@ -1246,7 +1253,7 @@ fn a_service_due_never_spins_the_loop_on_a_full_queue() {
         assert_eq!(locked(&script.lots).len(), 1);
         // Every worker held, every queue full, for a while: each lot is refused.
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
-        let _lift = Lift::new(&release, true);
+        let _lift = Lift::releasing(&release);
         jam(&rig, &release, &config, &[Band::Frame]);
         wait_for("the deadline past", || {
             rig.scheduler.clock().now().0 > start.0 + MS
@@ -1359,7 +1366,7 @@ fn a_service_refused_while_its_track_waits_for_a_slot_keeps_a_deadline() {
         let played = probe.count_of(main);
         // Every worker held, every queue full: the service due is refused.
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
-        let _lift = Lift::new(&release, true);
+        let _lift = Lift::releasing(&release);
         jam(&rig, &release, &config, &[Band::Frame]);
         let at = Nanos(now + STEP_120);
         let report = rig.cycle(at);

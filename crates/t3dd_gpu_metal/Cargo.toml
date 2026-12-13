@@ -54,9 +54,9 @@ t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 # The window of the test of the surface on the main thread (`tests/surface_on_main.rs`).
 winit = { workspace = true }
-# The harness of the tests of a window on the main thread (`test_support`): the reading of the
-# arguments of the standard harness, the run of the loop of winit and the report of the test
-# (`run_window_test`, `run_once_on_main`), and the check of a fact (`check`).
+# The harness of the tests of a window on the main thread (`test_support`): the run of the loop of
+# winit and how the test ended (`run_window_test`, `run_once_on_main`), and what a test says where
+# the system sees no screen (`skipped_without_screen`).
 t3dd_platform = { path = "../t3dd_platform", features = ["test-support"] }
 # The module `gpu` installed by a host of the modules and served with the board of the outputs of
 # a conductor (`tests/readiness.rs`; `docs/design/gpu.md` amendment 47 line 14): the conductor and
@@ -65,14 +65,20 @@ t3dd_platform = { path = "../t3dd_platform", features = ["test-support"] }
 # (`t3dd_frame::test_support::OnDemandStage`).
 t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
 # The bound of a wait of the tests (`t3dd_base::test_support::TEST_WAIT_LIMIT`), in `src/tests.rs`,
-# opened by the option alone; the track of the tests and the wait for a fact
-# (`t3dd_base::test_support::TEST_TRACK`, `until_within`), in `tests/presents_alone.rs` and
+# opened by the option alone; the wait for a fact
+# (`t3dd_base::test_support::until_within`), in `tests/presents_alone.rs` and
 # `tests/readiness.rs`, built with the debug assertions only.
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
 t3dd_settings = { path = "../t3dd_settings" }
+
+# The harness of the two programs of tests of a window, without the standard one: their `main`
+# reads the arguments with it and runs their test on the main thread, on every target, since off
+# the systems of Apple it says the test ignored (`docs/design/gpu.md` amendment 55).
+[dev-dependencies]
+libtest-mimic = { workspace = true }
 
 # The test of the surface needs the main thread, which the standard harness does not give: its
 # `main` runs on it (`docs/design/gpu.md` amendment 27 line 5).

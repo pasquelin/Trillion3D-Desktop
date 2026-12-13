@@ -3,7 +3,9 @@
 //! of a head cut it receives, per native queue, and the sorts they hold back.
 
 use core::sync::atomic::AtomicU8;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 
 use crate::test_images::TestImages;
 
@@ -30,10 +32,6 @@ use crate::tape::format::{
 };
 use crate::tape::recorder::PassRecorder;
 use crate::tape::recorder::{PassHeader, PassRegion};
-
-/// Fixed (test): the longest a thread of a test waits for another at a meeting point; a meeting
-/// missed fails the test instead of holding it.
-const PATIENCE: Duration = Duration::from_secs(5);
 
 /// A cut from the copies to the stages `after`.
 const fn cut_to(after: StageMask) -> SyncCut {
@@ -178,7 +176,7 @@ fn set_owed_stop(device: &GpuDevice, hook: Option<OwedStopHook>) {
 }
 
 /// A meeting point of two threads of a test: one stops at it and waits to be let go, the other
-/// waits for it to stop, then lets it go. Never past `PATIENCE`.
+/// waits for it to stop, then lets it go. Never past `TEST_WAIT_LIMIT`.
 struct Meeting {
     state: AtomicU8,
 }
@@ -204,11 +202,12 @@ impl Meeting {
 
     /// Waits until the state is `state`.
     fn wait_for(&self, state: u8) {
-        let deadline = Instant::now() + PATIENCE;
-        while self.state.load(Ordering::SeqCst) != state {
-            assert!(Instant::now() < deadline, "a meeting missed");
-            std::thread::yield_now();
-        }
+        assert!(
+            until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                self.state.load(Ordering::SeqCst) == state
+            }),
+            "a meeting missed"
+        );
     }
 
     /// Stops here until let go.

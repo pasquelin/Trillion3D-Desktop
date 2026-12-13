@@ -1,9 +1,8 @@
 //! The settings `ecs.spatial.*`, read by their reader from the copy the world holds: each
 //! changes what it rules.
 
-use t3dd_base::HostKind;
 use t3dd_base::test_support::Outcome;
-use t3dd_base::test_support::TEST_TRACK;
+use t3dd_base::{HostKind, TrackId};
 use t3dd_ecs::World;
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{GlobalPlacement, PROPAGATE};
@@ -28,7 +27,7 @@ fn set_value(world: &mut World, name: &str, value: SettingValue) -> Outcome {
         FactSet::new(),
         Some(&[(name, value)]),
     )?;
-    world.install_settings(registry.track_born(TEST_TRACK, None, None))?;
+    world.install_settings(registry.track_born(TrackId::MAIN, None, None))?;
     world.apply_spatial_rules()?;
     Ok(())
 }

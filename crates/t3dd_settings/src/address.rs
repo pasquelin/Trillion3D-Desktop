@@ -92,7 +92,8 @@ impl fmt::Display for Address {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{name_key, user_profile};
+    use crate::test_support::user_profile;
+    use t3dd_base::test_support::name_key;
 
     #[test]
     fn addresses_read_in_every_form() {

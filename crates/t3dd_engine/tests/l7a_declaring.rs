@@ -74,9 +74,8 @@ impl ModuleDefinition for Lanes {
         declared.settings(LaneSettings::DECL);
         let keys = LANE_KINDS
             .iter()
-            .map(|kind| t3dd_base::NameKey::new(kind).map(DeclaredKey::plain))
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap_or_else(|error| panic!("the keys of the tests are names: {error:?}"));
+            .map(|kind| DeclaredKey::plain(t3dd_base::test_support::name_key(kind)))
+            .collect::<Vec<_>>();
         declared.setting_keys("lane_kinds", keys);
         declared.journal_channel("lanes", t3dd_module::channel_level!(LANES_CHANNEL_LEVEL));
         declared.commands(&lane_commands::SET);

@@ -585,10 +585,7 @@ mod tests {
     #[test]
     fn coverage_reads_a_declaration_once_for_all_its_keys() {
         let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        let kinds = ["sun", "spot", "area"].map(|text| match t3dd_base::NameKey::new(text) {
-            Ok(key) => key,
-            Err(error) => panic!("{text} is a key: {error:?}"),
-        });
+        let kinds = ["sun", "spot", "area"].map(t3dd_base::test_support::name_key);
         builder.declare_keys("trial_kinds", &kinds.map(crate::DeclaredKey::from));
         assert!(
             builder

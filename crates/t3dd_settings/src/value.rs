@@ -789,9 +789,7 @@ mod tests {
             assert_eq!(space.to_value(), choice_value(rank));
             assert_eq!(ColorSpace::from_value(&choice_value(rank)), Ok(*space));
         }
-        let Ok(key) = NameKey::new("studio_log") else {
-            panic!("a valid key");
-        };
+        let key = t3dd_base::test_support::name_key("studio_log");
         // A name key is kept in place, its own kind: never taken for a named space.
         assert_eq!(NameKey::from_value(&key.to_value()), Ok(key));
         assert_eq!(key.to_value().to_string(), "studio_log");
@@ -812,9 +810,7 @@ mod tests {
             "abcdefghijklmnopqrstuvwxyz01234",
             "a_________________________9999z",
         ] {
-            let Ok(key) = NameKey::new(text) else {
-                panic!("{text} is a key");
-            };
+            let key = t3dd_base::test_support::name_key(text);
             assert_eq!(PackedKey::pack(key).unpack(), Some(key), "{text}");
         }
         assert_eq!(

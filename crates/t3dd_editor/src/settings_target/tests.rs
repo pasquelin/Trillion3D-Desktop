@@ -1,12 +1,13 @@
 //! The tests of where the window of settings keeps a value (docs/design/editeur-reglages.md §14,
 //! lot L2), each named with the fault it catches. Those that write a file start a host of their
-//! own on a folder of their own (`TestFolder`): the host the tests share keeps its project as it
+//! own on a folder of their own (`HostTestFolder`): the host the tests share keeps its project as it
 //! is.
 
 use super::*;
 use crate::engine_host::EngineHostLink;
 use crate::engine_settings::{EngineSettings, Given, LineNote, Refusal};
-use crate::test_kit::{HostTurn, PATIENCE, TestFolder, host_turn};
+use crate::test_kit::{HostTestFolder, HostTurn, host_turn};
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_command::{CallTicket, Envelope, Status};
 use t3dd_settings::SettingKey;
 
@@ -27,7 +28,7 @@ const LOG_LINES: &str = "editor.log_lines";
 struct Alone {
     settings: EngineSettings,
     link: EngineHostLink,
-    folder: TestFolder,
+    folder: HostTestFolder,
     _turn: HostTurn,
 }
 
@@ -71,7 +72,7 @@ impl Alone {
         let link = &mut self.link;
         assert!(
             self.settings
-                .serve_until(link, PATIENCE, |settings| !settings.waits()),
+                .serve_until(link, |settings| !settings.waits()),
             "the host answers"
         );
     }
@@ -170,7 +171,7 @@ impl Alone {
 }
 
 /// A host started on `folder`, its link and the window's settings on it, the first page read.
-fn start(folder: &TestFolder) -> (EngineHostLink, EngineSettings) {
+fn start(folder: &HostTestFolder) -> (EngineHostLink, EngineSettings) {
     let (mut link, served) = match folder.start(&[]) {
         Ok(joined) => joined,
         Err(why) => panic!("the host starts: {why}"),
@@ -179,10 +180,10 @@ fn start(folder: &TestFolder) -> (EngineHostLink, EngineSettings) {
     // The schema the thread of the host reads at its start, as the editor takes it: read once more
     // on the calling thread, it would come again and make the lines anew in the middle of a test.
     assert!(
-        settings.serve_until(&mut link, PATIENCE, |settings| !settings.schema_pending()),
+        settings.serve_until(&mut link, |settings| !settings.schema_pending()),
         "the schema comes"
     );
-    assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+    assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
     (link, settings)
 }
 
@@ -194,7 +195,7 @@ fn answer_of(link: &mut EngineHostLink, name: &str, args: &str) -> Box<Envelope>
         CallTicket::Queued(asked) => asked,
     };
     let mut came = None;
-    let answered = crate::test_kit::until(PATIENCE, || {
+    let answered = crate::test_kit::until(|| {
         while let Some(envelope) = link.next_answer() {
             if envelope.invocation == asked && envelope.status != Status::Pending {
                 came = Some(envelope);
@@ -443,7 +444,7 @@ fn a_schema_come_late_keeps_the_gestures_and_the_values_waiting() {
     assert!(
         session
             .settings
-            .serve_until(link, PATIENCE, |settings| !settings.waits()),
+            .serve_until(link, |settings| !settings.waits()),
         "the host answers"
     );
     assert!(
@@ -925,7 +926,7 @@ fn a_value_applied_before_the_provenance_keeps_its_warning() {
     let key = host.key(PAGE_SIZE);
     let link = &mut host.link;
     // Stopped at the answer of the dry run: the provenance it asks is sent, not yet read.
-    assert!(host.settings.serve_until(link, PATIENCE, |settings| {
+    assert!(host.settings.serve_until(link, |settings| {
         matches!(settings.note(key), Some(LineNote::Masked { .. }))
     }));
     assert_eq!(host.settings.write(PAGE_SIZE, "30"), Ok(Level::Project));
@@ -962,7 +963,7 @@ fn a_trial_value_a_teammate_changed_is_put_in_the_project_as_shown() {
     );
     let key = host.key(STEPS);
     let link = &mut host.link;
-    assert!(host.settings.serve_until(link, PATIENCE, |settings| {
+    assert!(host.settings.serve_until(link, |settings| {
         settings.value(key) == Some(&SettingValue::Unsigned(75))
     }));
     assert_eq!(host.settings.move_to(STEPS, Level::Project), Ok(()));
@@ -994,7 +995,7 @@ fn the_same_value_applied_again_is_kept_as_written() {
     for (call, args, shown) in [("setting.set", &set, 65), ("setting.clear", &clear, 60)] {
         let _ = answer_of(&mut teammate, call, args);
         let link = &mut host.link;
-        assert!(host.settings.serve_until(link, PATIENCE, |settings| {
+        assert!(host.settings.serve_until(link, |settings| {
             settings.value(key) == Some(&SettingValue::Unsigned(shown))
         }));
     }
@@ -1027,7 +1028,7 @@ fn a_target_chosen_after_another_holds_while_the_first_answers() {
         panic!("the choice of the project");
     };
     let link = &mut host.link;
-    assert!(host.settings.serve_until(link, PATIENCE, |settings| {
+    assert!(host.settings.serve_until(link, |settings| {
         settings.value(key) == Some(&SettingValue::Choice(project))
     }));
     assert_eq!(
@@ -1056,7 +1057,7 @@ fn a_value_kept_by_ok_before_the_provenance_keeps_its_warning() {
     host.settings.send_calls(&mut host.link);
     let key = host.key(PAGE_SIZE);
     let link = &mut host.link;
-    assert!(host.settings.serve_until(link, PATIENCE, |settings| {
+    assert!(host.settings.serve_until(link, |settings| {
         matches!(settings.note(key), Some(LineNote::Masked { .. }))
     }));
     // OK: the values applied, then the window closed.
@@ -1219,20 +1220,20 @@ fn an_editor_preference_goes_to_all_projects_and_follows_every_project() {
     } = host;
     drop(link);
     drop(settings);
-    let other = TestFolder::new(None);
+    let other = HostTestFolder::new(None);
     let started = crate::engine_host::HostStart::begin(
         crate::engine_host::arguments(&other.project(), &[], &folder.facts()),
-        (PATIENCE, PATIENCE),
+        (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
         &crate::engine_settings::FOLLOWED,
         crate::engine_host::HostWake::new(),
     )
-    .join(PATIENCE);
+    .join(TEST_WAIT_LIMIT);
     let (mut link, served) = match started {
         Ok(joined) => joined,
         Err(absent) => panic!("the host of the other project starts: {}", absent.why),
     };
     let mut settings = EngineSettings::of_host(served.follows);
-    assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
+    assert!(settings.serve_until(&mut link, |settings| {
         !settings.schema_pending() && !settings.waits()
     }));
     let Some(key) = settings.key(LOG_LINES) else {
@@ -1266,7 +1267,7 @@ fn moving_an_all_projects_value_to_the_project_writes_two_files_each_with_its_pr
     host.quiet();
     let key = host.key(STEPS);
     let link = &mut host.link;
-    assert!(host.settings.serve_until(link, PATIENCE, |settings| {
+    assert!(host.settings.serve_until(link, |settings| {
         settings.given(key) == Some(&Given::Level(Level::AllProjects))
     }));
     assert_eq!(host.settings.move_to(STEPS, Level::Project), Ok(()));

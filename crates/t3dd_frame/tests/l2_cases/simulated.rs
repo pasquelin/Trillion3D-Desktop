@@ -17,9 +17,10 @@ use crate::l2_common::scenarios::{
     LongStages, ManyTracks, Recorded, Stages, long_stages, many_tracks, recorded, shown_steps,
 };
 use crate::l2_common::{
-    ImageProbe, Lift, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, images_made,
+    ImageProbe, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, images_made,
     settle_but_held, wait_for, within,
 };
+use t3dd_base::test_support::Lift;
 
 /// The cycles a long image is held: four steps at 120 Hz, about 33 ms, longer than the period
 /// of a stage at 144 or 60 images a second.
@@ -34,8 +35,9 @@ struct Long<'a> {
     images: &'a ImageProbe,
     /// The cycles its image in flight has been out.
     out_for: u32,
-    /// The images let go at the drop, even when an assertion fails first.
-    _lift: Lift<'a>,
+    /// The hold of its image in flight, lowered as it falls, even when an assertion fails
+    /// first.
+    held: Option<Lift<'a>>,
 }
 
 impl<'a> Long<'a> {
@@ -45,7 +47,7 @@ impl<'a> Long<'a> {
             output,
             images,
             out_for: 0,
-            _lift: Lift::holding(&images.hold),
+            held: Some(Lift::holding(&images.hold)),
         }
     }
 
@@ -60,11 +62,11 @@ impl<'a> Long<'a> {
             self.out_for = 0;
         }
         if self.out_for >= LONG_CYCLES {
-            self.images.hold.store(false, Ordering::Release);
+            self.held = None;
             wait_for("the long image", || {
                 self.images.done.load(Ordering::Acquire) >= made
             });
-            self.images.hold.store(true, Ordering::Release);
+            self.held = Some(Lift::holding(&self.images.hold));
             self.out_for = 0;
         }
         settle_but_held(rig, now, self.output, self.images);
@@ -208,7 +210,7 @@ fn every_step_in_simulated_time(settings: &FrameSettings) -> ConductorStatus {
         let _ = track.pause(Nanos(now));
     }
     let played = probe.count_of(track) as u64;
-    long.hold.store(false, Ordering::Release);
+    drop(held);
     for _ in 0..CYCLES {
         if shown_steps(&long) >= played {
             break;
@@ -252,16 +254,16 @@ fn wakes_in_simulated_time(tracks: u16) -> Waits {
     // The instant the image in flight comes back.
     let mut image_back: Option<Nanos> = None;
     // The image let go even when an assertion fails first.
-    let _lift = Lift::holding(&images.hold);
+    let mut held = Some(Lift::holding(&images.hold));
     while waits.images < 120 {
         // The image back by now: let go, then waited for at the port (the lots of steps of the
         // cycle before are there already), so that this cycle takes it back.
         if image_back.is_some_and(|back| back <= now) {
-            images.hold.store(false, Ordering::Release);
+            drop(held.take());
             wait_for("the image", || {
                 rig.conductor.lots_back() >= rig.conductor.in_flight()
             });
-            images.hold.store(true, Ordering::Release);
+            held = Some(Lift::holding(&images.hold));
             image_back = None;
         }
         let before = images_made(&rig, output);

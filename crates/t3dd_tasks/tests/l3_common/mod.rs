@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use t3dd_base::ModuleName;
-use t3dd_base::test_support::{TEST_RUN_LIMIT, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_tasks::test_support::{exclusive_node, played_lot, pumped_until};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CoreOccupancy, ExclusiveOutcome, FrameTask, GraphSlot,
@@ -299,11 +299,11 @@ pub fn fill_queues(harness: &mut Harness, at: u64) -> u64 {
     (local + global) as u64
 }
 
-/// Runs every task that filled the queues, at `at`: they all ran within `TEST_RUN_LIMIT`
-/// (`pumped_until`).
+/// Runs every task that filled the queues, at `at`: they all ran within `TEST_WAIT_LIMIT`
+/// (`pumped_until`), below the bound of the whole test (`within`).
 pub fn drain_fillers(harness: &mut Harness, at: u64, count: u64) {
     let filled = counter_at(&FILLED, at);
-    let ran = pumped_until(&mut harness.me, TEST_RUN_LIMIT, &mut |_| {
+    let ran = pumped_until(&mut harness.me, TEST_WAIT_LIMIT, &mut |_| {
         filled.load(Ordering::Acquire) >= count
     });
     assert!(
