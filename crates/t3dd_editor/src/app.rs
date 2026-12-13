@@ -7875,7 +7875,7 @@ impl Running {
     }
 }
 
-/// Sends the command of `action` through `host` (`paused`, as [`Action::lend`] reads it), called by
+/// Sends the command of `action` through `host` (`paused`, as [`Action::with_args`] reads it), called by
 /// `source`, a step of a gesture or not (`step`): the journal of the events and the log of the
 /// commands told ([`note_sent`]). Its name, and whether it waits for the boundary. Once its command
 /// has its envelope kept, a step of a continuous gesture allocates nothing (docs/design/

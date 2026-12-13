@@ -39,6 +39,7 @@ use t3dd_settings::commands::forms::{
     SchemaResult, SetArgs, SettingState, Written,
 };
 use t3dd_settings::commands::{MASKED_PLAN, SettingChangedEvent, invocation_word};
+use t3dd_settings::file::json_string;
 use t3dd_settings::{SettingKey, SettingSetDecl, SettingSetValue, SettingValue};
 
 use crate::engine_host::{Copier, EngineHostLink};
@@ -1481,7 +1482,7 @@ impl EngineSettings {
             self.gesture(key, |line| line.kept = None);
             self.say(key, Some(LineNote::SessionChanged(level)));
             // In flight already, by the save it leaves: this write takes its place.
-            self.send(key, &Step::Write(level, value));
+            self.send(key, Step::Write(level, value));
         }
         if kept.is_empty() {
             self.saving.remove(at);
@@ -1549,7 +1550,7 @@ impl EngineSettings {
             })
             .flatten();
         if let Some(next) = next {
-            self.send(key, &next);
+            self.send(key, next);
         }
     }
 
@@ -1732,7 +1733,7 @@ impl EngineSettings {
                 })
                 .flatten();
             if let Some(now) = now {
-                self.send(key, &now);
+                self.send(key, now);
             }
         }
         Ok(())
@@ -1783,31 +1784,25 @@ impl EngineSettings {
     /// flight (one in flight per line, §3.3).
     fn give(&mut self, key: SettingKey, step: Step) {
         if let Some(now) = self.gesture(key, |line| line.gesture.give(step)).flatten() {
-            self.send(key, &now);
+            self.send(key, now);
         }
     }
 
     /// Sends `step` for the line `key`: its arguments written at the sending, in those the window
     /// keeps ([`KeptSteps`]).
-    fn send(&mut self, key: SettingKey, step: &Step) {
+    fn send(&mut self, key: SettingKey, step: Step) {
         if self.line(key).is_none() {
             return;
         }
-        let command = match step {
+        let command = match &step {
             Step::Write(level, _) => level.set_command(),
             Step::Clear(level) => level.clear_command(),
         };
         let trial = matches!(step, Step::Write(Level::Trial, _));
-        self.outbox.push_back((
-            command,
-            Carried::Step(key, step.clone()),
-            Asked::Write(key, trial),
-            false,
-        ));
         // The value the window asked: what a limit of the device brought within it was. A scalar,
         // kept with no allocation; none once a value is taken back, or for a value that is no
         // number.
-        let asked = match step {
+        let asked = match &step {
             Step::Write(
                 _,
                 value @ (SettingValue::Signed(_)
@@ -1816,6 +1811,13 @@ impl EngineSettings {
             ) => Some(value.clone()),
             _ => None,
         };
+        // The step moved into the queue: a text or a list it carries is not copied.
+        self.outbox.push_back((
+            command,
+            Carried::Step(key, step),
+            Asked::Write(key, trial),
+            false,
+        ));
         if let Some(line) = self.lines.get_mut(key.index())
             && line.live.set_asked(asked, &line.declared)
         {
@@ -2575,10 +2577,9 @@ impl KeptSteps {
                 &self.file
             }
             Step::Clear(_) => {
-                self.names.names.truncate(1);
-                match self.names.names.first_mut() {
-                    Some(name) => put_text(name, &line.name),
-                    None => self.names.names.push(line.name.to_string()),
+                self.names.names.resize_with(1, String::new);
+                for name in &mut self.names.names {
+                    put_text(name, &line.name);
                 }
                 self.names.prefix = None;
                 self.names.all = false;
@@ -2586,12 +2587,6 @@ impl KeptSteps {
             }
         }
     }
-}
-
-/// Writes `text` in the kept text `place`, which keeps its room.
-fn put_text(place: &mut String, text: &str) {
-    place.clear();
-    place.push_str(text);
 }
 
 /// Writes in `words`, in place, the value `value` of `line` as the command line gives it: a number
@@ -2606,27 +2601,22 @@ fn write_words(words: &mut String, line: &Line, value: &SettingValue) {
         SettingValue::Float(number) => write!(words, "{number}"),
         SettingValue::Choice(rank) => {
             if let Some(choice) = line.choices.get(usize::from(*rank)) {
-                push_json_text(words, choice);
+                json_string(choice, words);
             }
             Ok(())
         }
         SettingValue::Text(text) => {
-            push_json_text(words, text);
+            json_string(text, words);
             Ok(())
         }
         _ => Ok(()),
     };
 }
 
-/// Writes `text` at the end of `words`, quoted in JSON, in the room `words` holds.
-fn push_json_text(words: &mut String, text: &str) {
-    let mut bytes = std::mem::take(words).into_bytes();
-    let start = bytes.len();
-    // The writer of JSON writes the text whole or fails: nothing of it kept then.
-    if serde_json::to_writer(&mut bytes, text).is_err() {
-        bytes.truncate(start);
-    }
-    *words = String::from_utf8(bytes).unwrap_or_default();
+/// Writes `text` in the kept text `place`, which keeps its room.
+fn put_text(place: &mut String, text: &str) {
+    place.clear();
+    place.push_str(text);
 }
 
 /// The line of the setting `name`, from `entry`, its schema: kind, bounds, choices, sentence, and
@@ -3544,7 +3534,7 @@ mod tests {
             line.kept = Some(SettingValue::Unsigned(60));
             line.gesture.end(Level::Project);
         });
-        settings.send(key, &Step::Write(Level::Trial, SettingValue::Unsigned(60)));
+        settings.send(key, Step::Write(Level::Trial, SettingValue::Unsigned(60)));
         settings.flush(&mut link);
         for arrival in arrivals {
             match *arrival {
@@ -4728,7 +4718,7 @@ mod tests {
             Some(StateNote::Clamped { asked, .. }) => asked.as_deref().map(str::to_owned),
             other => panic!("a value brought within its limit: {other:?}"),
         };
-        settings.send(key, &Step::Write(Level::Trial, SettingValue::Unsigned(64)));
+        settings.send(key, Step::Write(Level::Trial, SettingValue::Unsigned(64)));
         settings.take_answered(
             key,
             &clamped_state(VERSIONED, "16"),
@@ -4737,7 +4727,7 @@ mod tests {
         );
         assert_eq!(asked(&settings).as_deref(), Some("64"));
         // Asked again, brought within the same limit: the note names the new value at once.
-        settings.send(key, &Step::Write(Level::Trial, SettingValue::Unsigned(128)));
+        settings.send(key, Step::Write(Level::Trial, SettingValue::Unsigned(128)));
         assert_eq!(asked(&settings).as_deref(), Some("128"));
         // An event of the window's own call: what it asked is still what the limit brought.
         let own = event_of(&settings, VERSIONED, (12, WINDOW_CALL), 16);
@@ -4911,7 +4901,7 @@ mod tests {
         let (_turn, mut settings, _link, key) = versioned_line();
         let asked =
             |settings: &EngineSettings| settings.line(key).and_then(|line| line.live.asked.clone());
-        settings.send(key, &Step::Write(Level::Trial, SettingValue::Unsigned(64)));
+        settings.send(key, Step::Write(Level::Trial, SettingValue::Unsigned(64)));
         settings.take_answered(
             key,
             &clamped_state(VERSIONED, "16"),
@@ -4922,9 +4912,9 @@ mod tests {
         let same_pass = event_of(&settings, VERSIONED, (21, OTHER_CALL), 16);
         settings.changed_by(&same_pass, false);
         assert_eq!(asked(&settings), None, "another writer of the same pass");
-        settings.send(key, &Step::Write(Level::Trial, SettingValue::Unsigned(64)));
+        settings.send(key, Step::Write(Level::Trial, SettingValue::Unsigned(64)));
         assert_eq!(asked(&settings), Some(SettingValue::Unsigned(64)));
-        settings.send(key, &Step::Clear(Level::Trial));
+        settings.send(key, Step::Clear(Level::Trial));
         assert_eq!(asked(&settings), None, "taken back");
     }
 

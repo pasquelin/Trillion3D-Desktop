@@ -3300,396 +3300,282 @@ pub(crate) fn entity_args(entity: EntityHandle) -> EntityArgs {
     }
 }
 
-/// The arguments the window lends the registry, one value of each kind, kept from one call to the
-/// next (docs/design/editeur.md, §6 and step 1b): an action writes its arguments in the place of
-/// their kind ([`Action::lend`]) and the registry copies them into the box its source keeps
-/// (`CallRequest::lent`), so that a step of a continuous gesture allocates nothing. A text is
-/// written again in its place, which keeps its room: it allocates only past the longest written
-/// there yet. Made once, with the source of the window ([`crate::session::Host`]).
-#[derive(Debug, Default)]
-pub(crate) struct KeptArgs {
-    none: t3dd_command::NoArgs,
-    switch: SwitchArgs,
-    camera: CameraArgs,
-    look: LookArgs,
-    fly: FlyArgs,
-    slide: SlideArgs,
-    speed: SpeedArgs,
-    colour: ColourArgs,
-    entity: EntityArgs,
-    place: PlaceArgs,
-    moved: MoveArgs,
-    show: ShowArgs,
-    panel: PanelArgs,
-    panel_move: PanelMoveArgs,
-    view_tool: ViewToolArgs,
-    files_view: FilesViewArgs,
-    fold: FoldArgs,
-    document: DocumentArgs,
-    tab: TabArgs,
-    layout_size: LayoutSizeArgs,
-    scroll: ScrollArgs,
-    row: RowArgs,
-    branch: BranchArgs,
-    settings_open: SettingsOpenArgs,
-    window: WindowArgs,
-    module: ModuleArgs,
-    part: PartArgs,
-    log_filter: LogFilterArgs,
-    shortcut: ShortcutArgs,
-}
-
-/// Writes `value` in its kept place `place`, lent as it stands now.
-fn put<T: Reflect>(place: &mut T, value: T) -> &dyn Reflect {
-    *place = value;
-    place
-}
-
-/// Writes `text` in the kept text `place`, which keeps its room.
-fn put_text(place: &mut String, text: &str) {
-    place.clear();
-    place.push_str(text);
-}
-
-impl SettingsOpenArgs {
-    /// Written again in place to open the window on `page` (by its name), or as it is: no search,
-    /// no line, brought to the front.
-    fn on_page(&mut self, page: Option<&str>) -> &dyn Reflect {
-        match page {
-            Some(page) => put_text(self.page.get_or_insert_with(String::new), page),
-            None => self.page = None,
-        }
-        self.search = None;
-        self.name = None;
-        self.in_place = false;
-        self
-    }
-}
-
-impl ShortcutArgs {
-    /// Written again in place to give the place `slot` of the shortcut of the action of rank
-    /// `rank` among [`BOUND`] what `held` says.
-    fn given(&mut self, rank: u32, slot: u32, held: Held) -> &dyn Reflect {
-        let action = usize::try_from(rank)
-            .ok()
-            .and_then(binding_name)
-            .unwrap_or_default();
-        put_text(&mut self.action, action);
-        self.slot = slot;
-        self.keys.clear();
-        if let Held::Given(Some(combination)) = held {
-            push_combination_words(&mut self.keys, combination);
-        }
-        self.default = held == Held::Default;
-        self
-    }
-}
-
 impl Action {
-    /// The name of its command, and its arguments written in their kept place among `kept`, lent
-    /// to the call (docs/design/editeur.md, step 1b); `paused` says whether the world stands still
-    /// (the pause starts it again then). Writing them allocates nothing, but a text longer than
-    /// any its place held.
-    pub(crate) fn lend(self, paused: bool, kept: &mut KeptArgs) -> (&'static str, &dyn Reflect) {
+    /// Gives `visit` the name of its command and its arguments, made on the stack and lent
+    /// (docs/design/editeur.md, step 1b); `paused` says whether the world stands still (the pause
+    /// starts it again then). The registry copies lent arguments into the box its source keeps
+    /// (`CallRequest::lent`): a step of a continuous gesture, whose arguments are numbers,
+    /// allocates nothing; an action whose arguments carry a text (a page, a shortcut) makes it.
+    pub(crate) fn with_args<R>(
+        self,
+        paused: bool,
+        visit: impl FnOnce(&'static str, &dyn Reflect) -> R,
+    ) -> R {
+        let none = t3dd_command::NoArgs::default();
         match self {
-            Self::TogglePause if paused => (commands::ResumeCommand::REF.name, &kept.none),
-            Self::TogglePause => (commands::PauseCommand::REF.name, &kept.none),
-            Self::MoreBoxes => (commands::SwarmAddCommand::REF.name, &kept.none),
-            Self::FewerBoxes => (commands::SwarmRemoveCommand::REF.name, &kept.none),
-            Self::CameraBack => (commands::CameraRestoreCommand::REF.name, &kept.none),
-            Self::Camera(across, up, closer) => (
+            Self::TogglePause if paused => visit(commands::ResumeCommand::REF.name, &none),
+            Self::TogglePause => visit(commands::PauseCommand::REF.name, &none),
+            Self::MoreBoxes => visit(commands::SwarmAddCommand::REF.name, &none),
+            Self::FewerBoxes => visit(commands::SwarmRemoveCommand::REF.name, &none),
+            Self::CameraBack => visit(commands::CameraRestoreCommand::REF.name, &none),
+            Self::Camera(across, up, closer) => visit(
                 commands::CameraMoveCommand::REF.name,
-                put(&mut kept.camera, CameraArgs { across, up, closer }),
+                &CameraArgs { across, up, closer },
             ),
-            Self::Look(across, up, forward) => (
+            Self::Look(across, up, forward) => visit(
                 commands::CameraLookCommand::REF.name,
-                put(
-                    &mut kept.look,
-                    LookArgs {
-                        across,
-                        up,
-                        forward,
-                    },
-                ),
+                &LookArgs {
+                    across,
+                    up,
+                    forward,
+                },
             ),
-            Self::Fly(forward, right, rise, metres) => (
+            Self::Fly(forward, right, rise, metres) => visit(
                 commands::CameraFlyCommand::REF.name,
-                put(
-                    &mut kept.fly,
-                    FlyArgs {
-                        forward,
-                        right,
-                        rise,
-                        metres,
-                    },
-                ),
+                &FlyArgs {
+                    forward,
+                    right,
+                    rise,
+                    metres,
+                },
             ),
-            Self::Slide(right, up) => (
+            Self::Slide(right, up) => visit(
                 commands::CameraSlideCommand::REF.name,
-                put(&mut kept.slide, SlideArgs { right, up }),
+                &SlideArgs { right, up },
             ),
-            Self::CameraSpeed(speed) => (
+            Self::CameraSpeed(speed) => visit(
                 commands::CameraSpeedSetCommand::REF.name,
-                put(&mut kept.speed, SpeedArgs { speed }),
+                &SpeedArgs { speed },
             ),
-            Self::Quit => (commands::AppCloseCommand::REF.name, &kept.none),
-            Self::Undo => (commands::EditUndoCommand::REF.name, &kept.none),
-            Self::Redo => (commands::EditRedoCommand::REF.name, &kept.none),
-            Self::CreateBox => (commands::EntityCreateCommand::REF.name, &kept.none),
-            Self::Remove => (commands::EntityRemoveCommand::REF.name, &kept.none),
-            Self::Colour(entity, colour) => (
+            Self::Quit => visit(commands::AppCloseCommand::REF.name, &none),
+            Self::Undo => visit(commands::EditUndoCommand::REF.name, &none),
+            Self::Redo => visit(commands::EditRedoCommand::REF.name, &none),
+            Self::CreateBox => visit(commands::EntityCreateCommand::REF.name, &none),
+            Self::Remove => visit(commands::EntityRemoveCommand::REF.name, &none),
+            Self::Colour(entity, colour) => visit(
                 commands::ColourSetCommand::REF.name,
-                put(&mut kept.colour, colour_args(entity, colour)),
+                &colour_args(entity, colour),
             ),
-            Self::ColourShown(entity, colour) => (
+            Self::ColourShown(entity, colour) => visit(
                 commands::ColourShowCommand::REF.name,
-                put(&mut kept.colour, colour_args(entity, colour)),
+                &colour_args(entity, colour),
             ),
-            Self::ToolSelect => (
+            Self::ToolSelect => visit(
                 commands::ToolSetCommand::REF.name,
-                put(&mut kept.switch, SwitchArgs { on: false }),
+                &SwitchArgs { on: false },
             ),
-            Self::ToolMove => (
-                commands::ToolSetCommand::REF.name,
-                put(&mut kept.switch, SwitchArgs { on: true }),
-            ),
-            Self::Frame(entity) => (
+            Self::ToolMove => visit(commands::ToolSetCommand::REF.name, &SwitchArgs { on: true }),
+            Self::Frame(entity) => visit(
                 commands::CameraTargetSetCommand::REF.name,
-                put(&mut kept.entity, entity_args(entity)),
+                &entity_args(entity),
             ),
-            Self::FrameChosen => (commands::CameraTargetSetChosenCommand::REF.name, &kept.none),
-            Self::Choose(entity) => (
+            Self::FrameChosen => visit(commands::CameraTargetSetChosenCommand::REF.name, &none),
+            Self::Choose(entity) => visit(
                 commands::SelectionSetCommand::REF.name,
-                put(&mut kept.entity, entity_args(entity)),
+                &entity_args(entity),
             ),
-            Self::ChooseNone => (commands::SelectionClearCommand::REF.name, &kept.none),
-            Self::Place(entity, at) => (
+            Self::ChooseNone => visit(commands::SelectionClearCommand::REF.name, &none),
+            Self::Place(entity, at) => visit(
                 commands::PositionSetCommand::REF.name,
-                put(
-                    &mut kept.place,
-                    PlaceArgs {
-                        entity: entity_args(entity),
-                        x: at.x,
-                        y: at.y,
-                        z: at.z,
-                    },
-                ),
+                &PlaceArgs {
+                    entity: entity_args(entity),
+                    x: at.x,
+                    y: at.y,
+                    z: at.z,
+                },
             ),
-            Self::Move(entity, from, to) => (
+            Self::Move(entity, from, to) => visit(
                 commands::EntityMoveCommand::REF.name,
-                put(
-                    &mut kept.moved,
-                    MoveArgs {
-                        entity: entity_args(entity),
-                        from_x: from.x,
-                        from_y: from.y,
-                        from_z: from.z,
-                        to_x: to.x,
-                        to_y: to.y,
-                        to_z: to.z,
-                    },
-                ),
+                &MoveArgs {
+                    entity: entity_args(entity),
+                    from_x: from.x,
+                    from_y: from.y,
+                    from_z: from.z,
+                    to_x: to.x,
+                    to_y: to.y,
+                    to_z: to.z,
+                },
             ),
-            Self::Show(entity, shown) => (
+            Self::Show(entity, shown) => visit(
                 commands::VisibilitySetCommand::REF.name,
-                put(
-                    &mut kept.show,
-                    ShowArgs {
-                        entity: entity_args(entity),
-                        shown,
-                    },
-                ),
+                &ShowArgs {
+                    entity: entity_args(entity),
+                    shown,
+                },
             ),
-            Self::HideChosen => (
+            Self::HideChosen => visit(
                 commands::VisibilitySetChosenCommand::REF.name,
-                put(&mut kept.switch, SwitchArgs { on: false }),
+                &SwitchArgs { on: false },
             ),
-            Self::Panel(panel, open) => (
+            Self::Panel(panel, open) => visit(
                 commands::PanelSetCommand::REF.name,
-                put(&mut kept.panel, panel_args(panel, open)),
+                &panel_args(panel, open),
             ),
-            Self::PanelMove(panel, zone, rank) => (
+            Self::PanelMove(panel, zone, rank) => visit(
                 commands::PanelMoveCommand::REF.name,
-                put(
-                    &mut kept.panel_move,
-                    PanelMoveArgs {
-                        panel: number(panel.index()),
-                        zone: number(zone.index()),
-                        rank,
-                        ..PanelMoveArgs::default()
-                    },
-                ),
+                &PanelMoveArgs {
+                    panel: number(panel.index()),
+                    zone: number(zone.index()),
+                    rank,
+                    ..PanelMoveArgs::default()
+                },
             ),
-            Self::PanelDetach(panel, frame) => (
+            Self::PanelDetach(panel, frame) => visit(
                 commands::PanelMoveCommand::REF.name,
-                put(
-                    &mut kept.panel_move,
-                    PanelMoveArgs {
-                        panel: number(panel.index()),
-                        zone: t3dd_base::noise::saturated_u32_of(DETACHED),
-                        rank: 0,
-                        x: frame.left as f32,
-                        y: frame.top as f32,
-                        width: frame.width as f32,
-                        height: frame.height as f32,
-                    },
-                ),
+                &PanelMoveArgs {
+                    panel: number(panel.index()),
+                    zone: t3dd_base::noise::saturated_u32_of(DETACHED),
+                    rank: 0,
+                    x: frame.left as f32,
+                    y: frame.top as f32,
+                    width: frame.width as f32,
+                    height: frame.height as f32,
+                },
             ),
-            Self::PanelRail(panel, open) => (
+            Self::PanelRail(panel, open) => visit(
                 commands::PanelRailCommand::REF.name,
-                put(&mut kept.panel, panel_args(panel, open)),
+                &panel_args(panel, open),
             ),
-            Self::PanelShow(panel) => (
+            Self::PanelShow(panel) => visit(
                 commands::PanelShowCommand::REF.name,
-                put(&mut kept.panel, panel_args(panel, true)),
+                &panel_args(panel, true),
             ),
-            Self::ResetLayout => (commands::LayoutResetCommand::REF.name, &kept.none),
-            Self::ViewTool(list, line) => (
+            Self::ResetLayout => visit(commands::LayoutResetCommand::REF.name, &none),
+            Self::ViewTool(list, line) => visit(
                 commands::ViewToolSetCommand::REF.name,
-                put(&mut kept.view_tool, ViewToolArgs { list, line }),
+                &ViewToolArgs { list, line },
             ),
-            Self::FilesView(grid, tile) => (
+            Self::FilesView(grid, tile) => visit(
                 commands::FilesViewSetCommand::REF.name,
-                put(&mut kept.files_view, FilesViewArgs { grid, tile }),
+                &FilesViewArgs { grid, tile },
             ),
-            Self::Fold(panel, section, open) => (
+            Self::Fold(panel, section, open) => visit(
                 commands::FoldSetCommand::REF.name,
-                put(
-                    &mut kept.fold,
-                    FoldArgs {
-                        panel,
-                        section,
-                        open,
-                    },
-                ),
+                &FoldArgs {
+                    panel,
+                    section,
+                    open,
+                },
             ),
-            Self::DocumentOpen(document) => (
+            Self::DocumentOpen(document) => visit(
                 commands::DocumentOpenCommand::REF.name,
-                put(&mut kept.document, DocumentArgs { document }),
+                &DocumentArgs { document },
             ),
-            Self::DocumentChoose(tab) => (
-                commands::DocumentChooseCommand::REF.name,
-                put(&mut kept.tab, TabArgs { tab }),
-            ),
-            Self::DocumentClose(tab) => (
-                commands::DocumentCloseCommand::REF.name,
-                put(&mut kept.tab, TabArgs { tab }),
-            ),
-            Self::LayoutSize(edge, size) => (
+            Self::DocumentChoose(tab) => {
+                visit(commands::DocumentChooseCommand::REF.name, &TabArgs { tab })
+            }
+            Self::DocumentClose(tab) => {
+                visit(commands::DocumentCloseCommand::REF.name, &TabArgs { tab })
+            }
+            Self::LayoutSize(edge, size) => visit(
                 commands::LayoutSizeSetCommand::REF.name,
-                put(
-                    &mut kept.layout_size,
-                    LayoutSizeArgs {
-                        edge: number(edge.rank()),
-                        size,
-                    },
-                ),
+                &LayoutSizeArgs {
+                    edge: number(edge.rank()),
+                    size,
+                },
             ),
-            Self::Maximize(on) => (
+            Self::Maximize(on) => visit(
                 commands::ViewMaximizedSetCommand::REF.name,
-                put(&mut kept.switch, SwitchArgs { on }),
+                &SwitchArgs { on },
             ),
-            Self::ToggleMaximize => (
+            Self::ToggleMaximize => visit(
                 commands::ViewMaximizedSetCommand::REF.name,
-                put(&mut kept.switch, SwitchArgs { on: true }),
+                &SwitchArgs { on: true },
             ),
-            Self::Scroll(lines) => (
+            Self::Scroll(lines) => visit(
                 commands::ScrollMoveCommand::REF.name,
-                put(&mut kept.scroll, ScrollArgs { lines, panel: None }),
+                &ScrollArgs { lines, panel: None },
             ),
-            Self::ScrollPanel(place, lines) => (
+            Self::ScrollPanel(place, lines) => visit(
                 commands::ScrollMoveCommand::REF.name,
-                put(
-                    &mut kept.scroll,
-                    ScrollArgs {
-                        lines,
-                        panel: Some(place),
-                    },
-                ),
+                &ScrollArgs {
+                    lines,
+                    panel: Some(place),
+                },
             ),
-            Self::SceneOpen(on) => (
-                commands::SceneRootSetCommand::REF.name,
-                put(&mut kept.switch, SwitchArgs { on }),
-            ),
-            Self::Folder(row) => (
-                commands::FolderSetCommand::REF.name,
-                put(&mut kept.row, RowArgs { row }),
-            ),
-            Self::FolderBranch(branch, on) => (
+            Self::SceneOpen(on) => {
+                visit(commands::SceneRootSetCommand::REF.name, &SwitchArgs { on })
+            }
+            Self::Folder(row) => visit(commands::FolderSetCommand::REF.name, &RowArgs { row }),
+            Self::FolderBranch(branch, on) => visit(
                 commands::FolderBranchSetCommand::REF.name,
-                put(&mut kept.branch, BranchArgs { branch, on }),
+                &BranchArgs { branch, on },
             ),
-            Self::Sort(on) => (
-                commands::SortSetCommand::REF.name,
-                put(&mut kept.switch, SwitchArgs { on }),
-            ),
-            Self::ReadoutPerImage(on) => (
-                commands::ReadoutSetCommand::REF.name,
-                put(&mut kept.switch, SwitchArgs { on }),
-            ),
-            Self::Settings(true) => (
+            Self::Sort(on) => visit(commands::SortSetCommand::REF.name, &SwitchArgs { on }),
+            Self::ReadoutPerImage(on) => {
+                visit(commands::ReadoutSetCommand::REF.name, &SwitchArgs { on })
+            }
+            Self::Settings(true) => visit(
                 commands::SettingsOpenCommand::REF.name,
-                kept.settings_open.on_page(None),
+                &SettingsOpenArgs::default(),
             ),
-            Self::SettingsPage(page) => (
+            Self::SettingsPage(page) => visit(
                 commands::SettingsOpenCommand::REF.name,
-                kept.settings_open
-                    .on_page(Some(crate::config::page_name(page))),
+                &SettingsOpenArgs {
+                    page: Some(crate::config::page_name(page).to_owned()),
+                    ..SettingsOpenArgs::default()
+                },
             ),
-            Self::Settings(false) => (commands::SettingsCloseCommand::REF.name, &kept.none),
-            Self::FullScreen(on) => (
-                commands::FullscreenSetCommand::REF.name,
-                put(&mut kept.switch, SwitchArgs { on }),
-            ),
-            Self::Window(kind, open) => (
+            Self::Settings(false) => visit(commands::SettingsCloseCommand::REF.name, &none),
+            Self::FullScreen(on) => {
+                visit(commands::FullscreenSetCommand::REF.name, &SwitchArgs { on })
+            }
+            Self::Window(kind, open) => visit(
                 commands::WindowSetCommand::REF.name,
-                put(
-                    &mut kept.window,
-                    WindowArgs {
-                        window: number(kind.index()),
-                        open,
-                    },
-                ),
+                &WindowArgs {
+                    window: number(kind.index()),
+                    open,
+                },
             ),
-            Self::Module(module, on) => (
+            Self::Module(module, on) => visit(
                 commands::ModuleSetCommand::REF.name,
-                put(&mut kept.module, ModuleArgs { module, on }),
+                &ModuleArgs { module, on },
             ),
-            Self::Part(part, on) => (
+            Self::Part(part, on) => visit(
                 commands::ScenePartSetCommand::REF.name,
-                put(&mut kept.part, PartArgs { part, on }),
+                &PartArgs { part, on },
             ),
-            Self::LogFilter(levels, topics) => (
+            Self::LogFilter(levels, topics) => visit(
                 commands::LogFilterSetCommand::REF.name,
-                put(&mut kept.log_filter, LogFilterArgs { levels, topics }),
+                &LogFilterArgs { levels, topics },
             ),
-            Self::ClearLog => (commands::LogClearCommand::REF.name, &kept.none),
-            Self::ClearHistory => (commands::HistoryClearCommand::REF.name, &kept.none),
-            Self::HistoryGo(row) => (
-                commands::HistoryGoCommand::REF.name,
-                put(&mut kept.row, RowArgs { row }),
-            ),
-            Self::Shortcut(rank, slot, held) => (
+            Self::ClearLog => visit(commands::LogClearCommand::REF.name, &none),
+            Self::ClearHistory => visit(commands::HistoryClearCommand::REF.name, &none),
+            Self::HistoryGo(row) => visit(commands::HistoryGoCommand::REF.name, &RowArgs { row }),
+            Self::Shortcut(rank, slot, held) => visit(
                 commands::ShortcutSetCommand::REF.name,
-                kept.shortcut.given(rank, slot, held),
+                &ShortcutArgs {
+                    action: usize::try_from(rank)
+                        .ok()
+                        .and_then(binding_name)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    slot,
+                    keys: match held {
+                        Held::Given(Some(combination)) => combination_words(combination),
+                        Held::Given(None) | Held::Default => String::new(),
+                    },
+                    default: held == Held::Default,
+                },
             ),
         }
     }
 
     /// The name of its command and its arguments in a box of their own, as a test sends them
-    /// ([`crate::session::Host::call`]): [`Self::lend`], copied out of a place of its own.
+    /// ([`crate::session::Host::call`]): [`Self::with_args`], copied into a box. Kept for the
+    /// tests that send an action by its name and its box.
     #[cfg(test)]
     pub(crate) fn request(self, paused: bool) -> (&'static str, Box<dyn Reflect>) {
-        let mut kept = KeptArgs::default();
-        let (name, lent) = self.lend(paused, &mut kept);
-        let Some(made) = lent.type_desc().default_value else {
-            panic!("the arguments of {name} have a default");
-        };
-        let mut boxed = made();
-        if let Err(error) = t3dd_reflect::copy_value(&mut *boxed, lent) {
-            panic!("the arguments of {name} copied: {error:?}");
-        }
-        (name, boxed)
+        self.with_args(paused, |name, lent| {
+            let Some(made) = lent.type_desc().default_value else {
+                panic!("the arguments of {name} have a default");
+            };
+            let mut boxed = made();
+            if let Err(error) = t3dd_reflect::copy_value(&mut *boxed, lent) {
+                panic!("the arguments of {name} copied: {error:?}");
+            }
+            (name, boxed)
+        })
     }
 
     /// The words of its row in a menu, and of its button.
@@ -3994,7 +3880,7 @@ pub(crate) fn binding_rank(name: &str) -> Option<usize> {
 static BOUND_NAMES: std::sync::LazyLock<[String; BOUND_COUNT]> = std::sync::LazyLock::new(|| {
     std::array::from_fn(|rank| {
         let (action, variant) = BOUND_LIST[rank];
-        let command = action.lend(false, &mut KeptArgs::default()).0;
+        let command = action.with_args(false, |name, _| name);
         match variant {
             "" => command.to_owned(),
             variant => format!("{command}:{variant}"),
@@ -4670,16 +4556,9 @@ fn read_combination(words: &str) -> Option<Combination> {
 /// The words of `combination`, as the page of the shortcuts writes it ([`read_combination`]
 /// reads them back).
 pub(crate) fn combination_words(combination: Combination) -> String {
-    let mut words = String::new();
-    push_combination_words(&mut words, combination);
-    words
-}
-
-/// Writes the words of `combination` ([`combination_words`]) at the end of `out`.
-fn push_combination_words(out: &mut String, combination: Combination) {
     let mut words = t3dd_controls::widgets::Small::new();
     t3dd_controls::widgets::shortcut_words(&mut words, combination, &KEY_WORDS);
-    out.push_str(words.as_str());
+    words.as_str().to_owned()
 }
 
 /// The sign, in small case, of the key at the place of the keyboard named `name` (`KeyQ`,

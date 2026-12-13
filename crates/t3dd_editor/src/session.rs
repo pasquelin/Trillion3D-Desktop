@@ -2,7 +2,7 @@
 //! world of the scene, the state of the editor) and the engine's registry of commands
 //! (`t3dd_command`) that plays them. The window is a client of the registry: a key, a button, a
 //! row of a menu or a gesture of the mouse calls a command by its name (`Host::play`, its
-//! arguments lent from those the window keeps); the command is applied at the boundary of the
+//! arguments lent); the command is applied at the boundary of the
 //! next image (`Host::boundary`), on the session; its answer comes back in an envelope the log of
 //! the window reads (`Host::answer`), then gives back (`Host::give_back`).
 
@@ -1000,8 +1000,6 @@ pub(crate) struct Host {
     /// The source of the calls of the window: it gives back every envelope it reads, which its
     /// reserve keeps for the next call of the same command (`command.local.envelope_reserve`).
     source: CallSource,
-    /// The arguments the window lends its calls, kept from one call to the next.
-    kept: command::KeptArgs,
     track: TrackCommands,
     limits: PlayLimits,
     budget: BoundaryBudget,
@@ -1124,7 +1122,6 @@ impl Host {
             Self {
                 registry,
                 source,
-                kept: command::KeptArgs::default(),
                 track,
                 budget: BoundaryBudget::with_defaults(
                     t3dd_base::NS_PER_SECOND / u64::from(rate_hz),
@@ -1139,21 +1136,22 @@ impl Host {
         ))
     }
 
-    /// Calls the command of `action`, its arguments written in those the window keeps and lent
-    /// (`paused`, as [`command::Action::lend`] reads it): applied at the next boundary. Its name,
-    /// and its envelope if it is refused at once (an unknown name, arguments out of their bounds),
-    /// to give back once read ([`Self::give_back`]). Once its command has its envelope kept, it
-    /// allocates nothing (docs/design/editeur.md, step 1b).
+    /// Calls the command of `action`, its arguments lent (`paused`, as
+    /// [`command::Action::with_args`] reads it): applied at the next boundary. Its name, and its
+    /// envelope if it is refused at once (an unknown name, arguments out of their bounds), to give
+    /// back once read ([`Self::give_back`]). Once its command has its envelope kept, a step of a
+    /// continuous gesture allocates nothing (docs/design/editeur.md, step 1b).
     pub(crate) fn play(
         &mut self,
         action: command::Action,
         paused: bool,
     ) -> (&'static str, Option<Box<Envelope>>) {
-        let (name, args) = action.lend(paused, &mut self.kept);
-        let ticket = self
-            .registry
-            .call(&mut self.source, CallRequest::lent(name, args));
-        (name, refused_at_once(ticket))
+        action.with_args(paused, |name, args| {
+            let ticket = self
+                .registry
+                .call(&mut self.source, CallRequest::lent(name, args));
+            (name, refused_at_once(ticket))
+        })
     }
 
     /// Calls the command `name` with `args`, lent: applied at the next boundary. A call refused at
