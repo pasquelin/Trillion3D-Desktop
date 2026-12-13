@@ -5,6 +5,8 @@
 //! with texts of the same version share it. The OpenAPI 3.1 form of the routes of the tool
 //! comes from the same writer of schemas.
 
+use core::borrow::Borrow;
+
 use serde_json::{Map, Value, json};
 use t3dd_collections::{ContentHash, ContentHasher};
 
@@ -505,9 +507,7 @@ pub(crate) fn build(entries: &[CatalogEntry<'_>], modules: &[&str]) -> Catalog {
         })
         .collect();
     let empty = Pieces::default();
-    let commands: Vec<&Encoded> = encoded.iter().collect();
-    let (full, index, fingerprint) = write_catalog(&empty, &commands, modules, texts);
-    drop(commands);
+    let (full, index, fingerprint) = write_catalog(&empty, &encoded, modules, texts);
     // Each command's bytes moved into the catalogue, never copied.
     let mut describe = Vec::with_capacity(encoded.len());
     #[cfg(feature = "federation")]
@@ -577,27 +577,28 @@ struct Pieces<'a> {
 /// they were encoded, the head written around them, each key named once. The text is the one
 /// the writer of `serde_json` gives a map of these keys in this order; the fingerprint hashes,
 /// in pieces, the form `{format, api_level, modules, commands}` of the forms without texts.
-fn write_catalog(
+fn write_catalog<C: Borrow<Encoded>>(
     first: &Pieces<'_>,
-    then: &[&Encoded],
+    then: &[C],
     modules: &[&str],
     texts: bool,
 ) -> (Vec<u8>, Vec<u8>, ContentHash) {
+    let then = || then.iter().map(Borrow::borrow);
     let describes = first
         .describe
         .iter()
         .map(Vec::as_slice)
-        .chain(then.iter().map(|command| command.describe.as_slice()));
+        .chain(then().map(|command| command.describe.as_slice()));
     let entries = first
         .index
         .iter()
         .map(Vec::as_slice)
-        .chain(then.iter().map(|command| command.index.as_slice()));
+        .chain(then().map(|command| command.index.as_slice()));
     let forms = first
         .textless
         .iter()
         .map(Vec::as_slice)
-        .chain(then.iter().map(|command| command.textless.as_slice()));
+        .chain(then().map(|command| command.textless.as_slice()));
     let format = serde_json::to_vec(CATALOG_FORMAT).unwrap_or_default();
     let level = serde_json::to_vec(&API_LEVEL).unwrap_or_default();
     let modules = serde_json::to_vec(modules).unwrap_or_default();
@@ -634,11 +635,8 @@ fn write_catalog(
         + b"{[]}".len();
     let sized = |pieces: &[Vec<u8>], encoded: fn(&Encoded) -> &[u8]| {
         let commands: usize = pieces.iter().map(Vec::len).sum::<usize>()
-            + then
-                .iter()
-                .map(|command| encoded(command).len())
-                .sum::<usize>();
-        commands + pieces.len() + then.len() + head
+            + then().map(|command| encoded(command).len()).sum::<usize>();
+        commands + pieces.len() + then().len() + head
     };
     let mut full = WrittenBytes(Vec::with_capacity(sized(first.describe, |command| {
         command.describe.as_slice()

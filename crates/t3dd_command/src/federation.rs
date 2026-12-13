@@ -529,11 +529,11 @@ pub(crate) struct Federated {
 }
 
 /// What each catalogue of today reads of a command a provider inscribed: its encoding, the
-/// fields its search reads, and what `command.list` says of it.
+/// fields its search reads (its name, summary, details and example, in that order: its summary
+/// is the one `command.list` says), and its phase.
 pub(crate) struct Parts {
     encoded: catalog::Encoded,
     search: [String; crate::search::FIELDS],
-    summary: String,
     phase: String,
 }
 
@@ -550,7 +550,8 @@ impl Federated {
 
     /// Its summary, as the provider wrote it; empty when it wrote none.
     pub(crate) fn summary(&self) -> &str {
-        &self.parts.summary
+        let [_, summary, _, _] = &self.parts.search;
+        summary
     }
 
     /// Its phase, as the provider wrote it; empty when it wrote none.
@@ -1767,11 +1768,9 @@ fn kept_entries(domains: &[&str], read: Vec<Value>, texts: bool) -> (Vec<Kept>, 
         let textless = catalog::textless_entry(&entry);
         let fingerprint = ContentHash::of(&serde_json::to_vec(&textless).unwrap_or_default());
         let whole = ContentHash::of(&serde_json::to_vec(&entry).unwrap_or_default());
-        let read = CatalogCommand::read(&entry);
         let parts = Parts {
             encoded: catalog::encode_federated(&entry, &textless, texts),
             search: catalog::search_fields_of(&entry),
-            summary: read.summary.unwrap_or_default().to_owned(),
             phase: entry[catalog::PHASE_KEY]
                 .as_str()
                 .unwrap_or_default()
