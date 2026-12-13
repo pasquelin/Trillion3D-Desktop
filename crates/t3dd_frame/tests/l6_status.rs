@@ -842,21 +842,22 @@ fn says_the_counts_of_the_rest() {
     // done or not.
     let let_go = {
         let (drawings, gates) = (Arc::clone(&images), Arc::clone(&waits));
-        LetGo::new(&rig, move || {
+        LetGo::new(move || {
             drawings.hold.store(false, Ordering::Release);
             gates.gate.store(false, Ordering::SeqCst);
         })
     };
-    images.hold.store(true, Ordering::Release);
     rig.run_until(TEST_WAIT_LIMIT, move || {
         let _let_go = &let_go;
         match said.load(Ordering::Acquire) {
             // At rest, and held there until the request is raised, whatever else wakes the
             // loop: the gate closed before the rest is read, so that a loop seen resting has
-            // not left the rest when the request comes, and the request wakes it.
+            // not left the rest when the request comes, and the request wakes it. The image it
+            // asks held before the request, under the guard of the steps.
             0 => {
                 waits.gate.store(true, Ordering::SeqCst);
                 if waits.resting.load(Ordering::SeqCst) {
+                    images.hold.store(true, Ordering::Release);
                     before.store(skipped_and_out(&watched).0, Ordering::Release);
                     requests.request_all();
                     said.store(1, Ordering::Release);

@@ -441,7 +441,8 @@ impl WatchShared {
     }
 }
 
-/// For the tests: while `hold` is set, says `held` and turns until a test lets it go. A hold is
+/// For the tests: while `hold` is set, says `held` and waits by the one wait of a hold of the
+/// tests (`t3dd_base::test_support::held_while`) until a test lets it go. A hold is
 /// raised by a guard that lowers it as it falls (`WatcherHold`, or the tests' `Lift`), so a
 /// test that fails, panics or returns early never leaves it raised; its bound of last resort is
 /// `TEST_RUN_LIMIT`, above every wait of the tests (`tests::BOUND`, `TEST_WAIT_LIMIT`), so it

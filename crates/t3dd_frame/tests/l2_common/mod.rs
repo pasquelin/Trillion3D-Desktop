@@ -65,21 +65,22 @@ pub fn wait_by(deadline: Instant, what: &str, mut done: impl FnMut() -> bool) {
 /// of the holds a test raises inside those steps, where a `Lift` (`t3dd_base::test_support`),
 /// which borrows its flag, cannot follow. Moved into the steps, it falls with them as the watch
 /// of the loop ends, and runs `lower`, which lowers those holds: a loop held by a step that never
-/// came is let go, drains, and the test fails with its own message, at its own bound. A check of
-/// a step that fails asks the loop to stop as well, which `run_until` does not then: the loop
-/// drains and the test fails at once, with the message of that check (core.md amendment 71
-/// point 2).
+/// came is let go, drains, and the test fails with its own message, at its own bound. The stop of
+/// the loop when a check of a step fails is asked by the watch of `run_until` alone, its own
+/// guard: the loop drains and the test fails at once, with the message of that check (core.md
+/// amendment 71 point 2).
 pub struct LetGo {
     lower: Option<Box<dyn FnOnce() + Send>>,
-    stop: ConductorStop,
+    /// The stop of the loop, for the watch of `run_until` only.
+    stop: Option<ConductorStop>,
 }
 
 impl LetGo {
-    /// The guard of the loop of `rig` that runs `lower` as it falls.
-    pub fn new(rig: &Rig, lower: impl FnOnce() + Send + 'static) -> Self {
+    /// The guard of the steps of a loop that runs `lower` as it falls.
+    pub fn new(lower: impl FnOnce() + Send + 'static) -> Self {
         Self {
             lower: Some(Box::new(lower)),
-            stop: rig.conductor.stop_handle(),
+            stop: None,
         }
     }
 }
@@ -91,8 +92,10 @@ impl Drop for LetGo {
         }
         // Asked only on a failed check: otherwise `run_until` asked it, and a stop asked once
         // the loop ended would be kept for a later run.
-        if std::thread::panicking() {
-            self.stop.request();
+        if let Some(stop) = &self.stop
+            && std::thread::panicking()
+        {
+            stop.request();
         }
     }
 }
@@ -869,15 +872,20 @@ impl Rig {
         let seen = Arc::clone(&ended);
         let stopper = std::thread::spawn(move || {
             // A check of a step that fails stops the loop as it unwinds.
-            let watch = LetGo { lower: None, stop };
+            let watch = LetGo {
+                lower: None,
+                stop: Some(stop),
+            };
             // Looked at each millisecond: `done` takes the locks the workers record under.
             let _came = t3dd_base::test_support::until_within(
                 bound,
                 t3dd_base::test_support::TEST_PAUSE,
                 &mut || done() || seen.load(Ordering::Acquire),
             );
-            if !seen.load(Ordering::Acquire) {
-                watch.stop.request();
+            if let Some(stop) = &watch.stop
+                && !seen.load(Ordering::Acquire)
+            {
+                stop.request();
             }
         });
         let ran = self.conductor.run(&self.scheduler, &mut self.services);
