@@ -2663,8 +2663,8 @@ listés. **Non vérifié** : la page de Godot n'a été lue que par les extraits
 | | |
 |---|---|
 | **Écrit par** | l'implémenteur du pas 4b (branche `lot/editeur-auto-essai-hors-livre`, partie de `develop` à `1b7fdffa7`), le 2026-12-13, et repris aux deux tours de la relecture complète et à la conformité ; numéro vérifié libre le 2026-12-13 sur toutes les branches locales et distantes et dans les fichiers de tous les arbres de `.claude/worktrees/` : le 20 y est partout le plus haut |
-| **Nature** | **brouillon, à valider (DEC-233)** ; amendement de précision : il dit comment le pas 4b tient sa ligne du §14.2 et le point 10 de l'amendement 16, là où le design ne disait ni ce que devient `--open`, qui joue des gestes de l'auto-essai, ni où vivent les aides que l'auto-essai lit dans d'autres fichiers ; **aucune promesse n'est retirée** (DEC-264) ; aucun réglage, aucune commande, aucune dépendance neufs ; une feature neuve de `t3dd_controls` (point 7) ; une exception à la règle 07 demandée (point 7) ; aucun `unsafe` |
-| **Validé par** | — |
+| **Nature** | **validé par l'agent qui conduit le 2026-12-14 (DEC-233), après deux tours de relecture complète, la conformité, la relecture par le conducteur des deux corrections du passage en fenêtre et l'auto-essai passé en fenêtre (325 pas)** ; amendement de précision : il dit comment le pas 4b tient sa ligne du §14.2 et le point 10 de l'amendement 16, là où le design ne disait ni ce que devient `--open`, qui joue des gestes de l'auto-essai, ni où vivent les aides que l'auto-essai lit dans d'autres fichiers ; **aucune promesse n'est retirée** (DEC-264) ; aucun réglage, aucune commande, aucune dépendance neufs ; une feature neuve de `t3dd_controls` (point 7) ; une exception à la règle 07 demandée (point 7) ; aucun `unsafe` |
+| **Validé par** | l'agent qui conduit, le 2026-12-14 (DEC-233) |
 
 | # | Ce qui change | Où |
 |:--:|---------------|----|
