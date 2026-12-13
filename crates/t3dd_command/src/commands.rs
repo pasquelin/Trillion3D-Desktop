@@ -285,13 +285,20 @@ mod declared {
         // the order of their names: of no module, available while inscribed (docs/design/
         // commandes.md, amendment 87 point B9).
         #[cfg(feature = "federation")]
-        if page.next_cursor == 0 && args.module.as_deref().is_none_or(str::is_empty) {
-            for (name, summary, effect, phase) in registry.federated_index() {
+        if page.next_cursor == 0
+            && args.module.as_deref().is_none_or(str::is_empty)
+            && let Some(today) = registry.today()
+        {
+            // Filtered on the borrowed entry: only a command the page keeps is copied.
+            for command in today.federated() {
                 let keep = args
                     .domain
                     .as_deref()
-                    .is_none_or(|domain| crate::grammar::domain_of(&name) == domain)
-                    && args.effect.as_deref().is_none_or(|wanted| wanted == effect);
+                    .is_none_or(|domain| crate::grammar::domain_of(command.name()) == domain)
+                    && args
+                        .effect
+                        .as_deref()
+                        .is_none_or(|wanted| wanted == command.effect().as_str());
                 if !keep {
                     continue;
                 }
@@ -304,10 +311,14 @@ mod declared {
                     break;
                 }
                 page.commands.push(IndexEntry {
-                    name,
-                    summary,
-                    effect,
-                    phase,
+                    name: command.name().to_owned(),
+                    summary: if registry.catalog.texts {
+                        command.summary().to_owned()
+                    } else {
+                        String::new()
+                    },
+                    effect: command.effect().as_str().to_owned(),
+                    phase: command.phase().to_owned(),
                     module: String::new(),
                     available: true,
                     reason: String::new(),

@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use serde_json::Value;
 use t3dd_base::{BuiltDetail, RawHandle, TrackId};
-use t3dd_collections::{BoundedQueue, ContentHash, FastMap, NameId, intern};
+use t3dd_collections::{BoundedQueue, ContentHash, FastMap, NameId, SeededSet, intern};
 use t3dd_reflect::Reflect;
 
 use crate::catalog::{self, Catalog, CatalogCommand, Described};
@@ -452,7 +452,7 @@ pub(crate) struct Today {
 
 /// One command a provider inscribed.
 #[derive(Clone)]
-struct Federated {
+pub(crate) struct Federated {
     name: &'static str,
     rank: u32,
     provider: usize,
@@ -462,6 +462,78 @@ struct Federated {
     fingerprint: ContentHash,
     /// Its entry, as the provider wrote it.
     entry: Value,
+    /// Its entry without texts, made once at its inscription: what its fingerprint reads and
+    /// what each catalogue of today merges.
+    textless: Value,
+}
+
+impl Federated {
+    /// Its name.
+    pub(crate) fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Its class.
+    pub(crate) fn effect(&self) -> Effect {
+        self.effect
+    }
+
+    /// Its summary, as the provider wrote it; empty when it wrote none.
+    pub(crate) fn summary(&self) -> &str {
+        CatalogCommand::read(&self.entry)
+            .summary
+            .unwrap_or_default()
+    }
+
+    /// Its phase, as the provider wrote it; empty when it wrote none.
+    pub(crate) fn phase(&self) -> &str {
+        self.entry[catalog::PHASE_KEY].as_str().unwrap_or_default()
+    }
+}
+
+impl Today {
+    /// The commands the providers inscribed, in the order of their names: borrowed, so that a
+    /// listing allocates only for the ones it keeps.
+    pub(crate) fn federated(&self) -> &[Federated] {
+        &self.commands
+    }
+}
+
+/// An entry of a catalogue a provider wrote, kept for its inscription.
+struct Kept {
+    name: String,
+    entry: Value,
+    effect: Effect,
+    admin: bool,
+    textless: Value,
+    fingerprint: ContentHash,
+}
+
+/// How many of the commands `after` are not among `before`, and of `before` not among `after`:
+/// both in the order of their names, counted in one merge.
+fn added_and_withdrawn(before: &[&Federated], after: &[Federated]) -> (usize, usize) {
+    let (mut old, mut new) = (before.iter().peekable(), after.iter().peekable());
+    let (mut added, mut withdrawn) = (0, 0);
+    loop {
+        match (old.peek(), new.peek()) {
+            (Some(known), Some(command)) => match known.name.cmp(command.name) {
+                core::cmp::Ordering::Less => {
+                    withdrawn += 1;
+                    old.next();
+                }
+                core::cmp::Ordering::Greater => {
+                    added += 1;
+                    new.next();
+                }
+                core::cmp::Ordering::Equal => {
+                    old.next();
+                    new.next();
+                }
+            },
+            (Some(_), None) => return (added, withdrawn + old.count()),
+            (None, _) => return (added + new.count(), withdrawn),
+        }
+    }
 }
 
 /// A command a provider inscribed, as the gate reads it.
@@ -894,25 +966,19 @@ impl Registry {
     /// The name of the federated command `id`, whatever its generation, interned for the life of
     /// the process.
     pub(crate) fn federated_name(&self, id: CommandId) -> Option<&'static str> {
-        let rank = self.federated_rank(id)?;
-        self.federation
-            .get()?
-            .names
-            .get(rank)?
-            .get()
-            .map(|name| name.text())
+        self.federated_name_id(id).map(NameId::text)
     }
 
     /// The number of the name of the federated command `id` in the table of names of the
     /// process.
     pub(crate) fn federated_name_number(&self, id: CommandId) -> Option<u32> {
+        self.federated_name_id(id).map(NameId::raw)
+    }
+
+    /// The interned name of the federated command `id`, once a name took its rank.
+    fn federated_name_id(&self, id: CommandId) -> Option<NameId> {
         let rank = self.federated_rank(id)?;
-        self.federation
-            .get()?
-            .names
-            .get(rank)?
-            .get()
-            .map(|name| name.raw())
+        self.federation.get()?.names.get(rank)?.get().copied()
     }
 
     /// The declaration the jobs of the federated command `id` run under, and its name.
@@ -921,8 +987,9 @@ impl Registry {
         id: CommandId,
     ) -> Option<(&'static CommandDecl, &'static str)> {
         let rank = self.federated_rank(id)?;
-        let name = self.federated_name(id)?;
-        let held = self.federation.get()?.held(rank)?;
+        let federation = self.federation.get()?;
+        let name = federation.names.get(rank)?.get()?.text();
+        let held = federation.held(rank)?;
         Some((carrier_of(held.effect, held.admin), name))
     }
 
@@ -1163,27 +1230,54 @@ impl Registry {
         }
         let read = read_catalog(declared.name, bytes)?;
         let mut skipped = Vec::new();
-        let mut kept: Vec<(String, Value, Effect, bool, ContentHash)> = Vec::new();
-        for entry in read {
-            let Some(name) = CatalogCommand::name_of(&entry) else {
+        // Decided on the entries borrowed, before any moves: a name met again inside the domains
+        // of the provider is skipped, its first entry that reads kept (one look in a set).
+        let mut seen = SeededSet::default();
+        let mut decided = Vec::with_capacity(read.len());
+        for entry in &read {
+            let command = CatalogCommand::read(entry);
+            let Some(name) = command.name else {
+                decided.push(None);
                 continue;
             };
-            let effect = CatalogCommand::read(&entry).effect.and_then(Effect::parse);
-            let inside = check_command_name(name).is_ok()
-                && declared.domains.contains(&domain_of(name))
-                && !kept.iter().any(|(known, ..)| known == name);
-            match effect {
-                Some(effect) if inside => {
-                    let admin = CatalogCommand::read(&entry).admin;
-                    let fingerprint = ContentHash::of(
-                        &serde_json::to_vec(&catalog::textless_entry(&entry)).unwrap_or_default(),
-                    );
-                    kept.push((name.to_owned(), entry, effect, admin, fingerprint));
-                }
-                _ => skipped.push(name.to_owned()),
+            let effect = command.effect.and_then(Effect::parse).filter(|_| {
+                check_command_name(name).is_ok()
+                    && declared.domains.contains(&domain_of(name))
+                    && seen.insert(name)
+            });
+            decided.push(effect.map(|effect| {
+                let textless = catalog::textless_entry(entry);
+                let fingerprint =
+                    ContentHash::of(&serde_json::to_vec(&textless).unwrap_or_default());
+                (
+                    name.to_owned(),
+                    effect,
+                    command.admin,
+                    textless,
+                    fingerprint,
+                )
+            }));
+            if effect.is_none() {
+                skipped.push(name.to_owned());
             }
         }
-        kept.sort_by(|left, right| left.0.cmp(&right.0));
+        drop(seen);
+        let mut kept: Vec<Kept> = read
+            .into_iter()
+            .zip(decided)
+            .filter_map(|(entry, decided)| {
+                let (name, effect, admin, textless, fingerprint) = decided?;
+                Some(Kept {
+                    name,
+                    entry,
+                    effect,
+                    admin,
+                    textless,
+                    fingerprint,
+                })
+            })
+            .collect();
+        kept.sort_by(|left, right| left.name.cmp(&right.name));
         // One inscription at a time: the book, the table and the catalogue of today move together.
         let mut book = federation.book();
         let today = federation.today();
@@ -1192,14 +1286,11 @@ impl Registry {
             .flat_map(|today| today.commands.iter())
             .filter(|command| command.provider == provider)
             .collect();
-        let commands: Vec<String> = kept.iter().map(|(name, ..)| name.clone()).collect();
+        let commands: Vec<String> = kept.iter().map(|command| command.name.clone()).collect();
         let unchanged = before.len() == kept.len()
-            && before
-                .iter()
-                .zip(&kept)
-                .all(|(known, (name, _, _, _, fingerprint))| {
-                    known.name == name && known.fingerprint == *fingerprint
-                });
+            && before.iter().zip(&kept).all(|(known, command)| {
+                known.name == command.name && known.fingerprint == command.fingerprint
+            });
         if unchanged {
             return Ok(Inscribed {
                 generation: self.generation(),
@@ -1213,7 +1304,7 @@ impl Registry {
         let used = book.ranks.len();
         let new_names = kept
             .iter()
-            .filter(|(name, ..)| !book.by_name.contains_key(name.as_str()))
+            .filter(|command| !book.by_name.contains_key(command.name.as_str()))
             .count();
         if used.saturating_add(new_names) > federation.names.len() {
             return Err(refused_with(
@@ -1239,7 +1330,15 @@ impl Registry {
         }
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let mut inscribed = Vec::with_capacity(kept.len());
-        for (name, entry, effect, admin, fingerprint) in kept {
+        for Kept {
+            name,
+            entry,
+            effect,
+            admin,
+            textless,
+            fingerprint,
+        } in kept
+        {
             let interned = intern(&name).map_err(|error| {
                 refused(
                     codes::LIMIT_EXCEEDED,
@@ -1273,9 +1372,10 @@ impl Registry {
                     rank
                 }
             };
+            let index = usize::try_from(rank).map_err(|_| crate::gate::internal())?;
             let held = book
                 .ranks
-                .get_mut(usize::try_from(rank).map_err(|_| crate::gate::internal())?)
+                .get_mut(index)
                 .ok_or_else(crate::gate::internal)?;
             // A name back with its entry changed takes this generation: a person approves it
             // again.
@@ -1283,10 +1383,7 @@ impl Registry {
                 held.generation = generation;
                 held.fingerprint = fingerprint;
             }
-            if let Some(word) = federation
-                .held
-                .get(usize::try_from(rank).map_err(|_| crate::gate::internal())?)
-            {
+            if let Some(word) = federation.held.get(index) {
                 word.store(
                     HeldWord {
                         provider,
@@ -1306,16 +1403,10 @@ impl Registry {
                 generation: held.generation,
                 fingerprint,
                 entry,
+                textless,
             });
         }
-        let added = inscribed
-            .iter()
-            .filter(|command| !before.iter().any(|known| known.name == command.name))
-            .count();
-        let withdrawn = before
-            .iter()
-            .filter(|known| !inscribed.iter().any(|command| command.name == known.name))
-            .count();
+        let (added, withdrawn) = added_and_withdrawn(&before, &inscribed);
         let mut others: Vec<Federated> = today
             .iter()
             .flat_map(|today| today.commands.iter())
@@ -1398,7 +1489,7 @@ impl Registry {
             let mut described = catalog::described(&entries, texts);
             described.extend(federated.iter().map(|command| Described {
                 full: command.entry.clone(),
-                textless: catalog::textless_entry(&command.entry),
+                textless: command.textless.clone(),
             }));
             let merged = catalog::assemble(described, &module_names, texts);
             let fields: Vec<[String; crate::search::FIELDS]> = federated
@@ -1435,31 +1526,6 @@ impl Registry {
         self.announce_catalog(self.fingerprint(), generation);
     }
 
-    /// The commands a provider inscribed, for `command.list`, after those of the host: each
-    /// name, summary, class and phase, in the order of their names.
-    pub(crate) fn federated_index(&self) -> Vec<(String, String, String, String)> {
-        let Some(today) = self.today() else {
-            return Vec::new();
-        };
-        today
-            .commands
-            .iter()
-            .map(|command| {
-                let text = |key: &str| command.entry[key].as_str().unwrap_or_default().to_owned();
-                (
-                    command.name.to_owned(),
-                    if self.catalog.texts {
-                        text("summary")
-                    } else {
-                        String::new()
-                    },
-                    command.effect.as_str().to_owned(),
-                    text(catalog::PHASE_KEY),
-                )
-            })
-            .collect()
-    }
-
     /// The search of `query` in the catalogue of today, best first, at most `limit`: each hit's
     /// name and summary, and its score.
     pub(crate) fn search_today(
@@ -1485,10 +1551,7 @@ impl Registry {
                     Some(rank) => today.commands.get(rank).map(|command| {
                         (
                             command.name.to_owned(),
-                            command.entry["summary"]
-                                .as_str()
-                                .unwrap_or_default()
-                                .to_owned(),
+                            command.summary().to_owned(),
                             hit.score,
                         )
                     }),

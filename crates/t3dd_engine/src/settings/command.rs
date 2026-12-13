@@ -813,8 +813,8 @@ pub struct PersistSettings {
     pub lock_attempts: u32,
 }
 
-/// Every set of `CommandCoreSettings`.
-#[cfg(not(feature = "federation"))]
+/// Every set of `CommandCoreSettings`; under the option `federation`, those of the federation of
+/// the providers outside the host, last.
 pub const COMMAND_SETS: &[&SettingSetDecl] = &[
     CommandSettings::DECL,
     CommandSearchSettings::DECL,
@@ -829,25 +829,7 @@ pub const COMMAND_SETS: &[&SettingSetDecl] = &[
     ConfirmationSettings::DECL,
     HistorySettings::DECL,
     PersistSettings::DECL,
-];
-
-/// Every set of `CommandCoreSettings`, with those of the federation of the providers outside
-/// the host, last.
-#[cfg(feature = "federation")]
-pub const COMMAND_SETS: &[&SettingSetDecl] = &[
-    CommandSettings::DECL,
-    CommandSearchSettings::DECL,
-    CommandPlaySettings::DECL,
-    CommandEnvelopeSettings::DECL,
-    CommandLocalSettings::DECL,
-    JobSettings::DECL,
-    EventSettings::DECL,
-    SessionSettings::DECL,
-    ScriptSettings::DECL,
-    GestureSettings::DECL,
-    ConfirmationSettings::DECL,
-    HistorySettings::DECL,
-    PersistSettings::DECL,
+    #[cfg(feature = "federation")]
     CommandProviderSettings::DECL,
 ];
 

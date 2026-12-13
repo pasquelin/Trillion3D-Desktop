@@ -2,11 +2,12 @@
 //! B), on a stand-in of the transport (`Scripted`): it keeps the readings and the calls it is
 //! given, answers them when the test says so, and notes the cancels and the closes; no process.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use serde_json::{Value, json};
 
+use super::global_service::{CountingWaker, count_service_wakes};
 use super::*;
 use crate::codes;
 use crate::envelope::Status;
@@ -15,23 +16,32 @@ use crate::federation::{
     ProviderReply, ProviderTransport,
 };
 use crate::gate::{CallRequest, CallTicket};
-use crate::ids::JobId;
+use crate::ids::{InvocationId, JobId};
 use crate::registry::ServiceWaker;
-use crate::test_support::{Heard, HeldJobs, KeptAnswers, envelope_json, local_person};
+use crate::test_support::{
+    Heard, HeldJobs, KeptAnswers, answered_now, envelope_json, local_person,
+};
 
 // --- The stand-in of the transport ----------------------------------------------------------
+
+/// What the stand-in of the transport keeps under its lock.
+#[derive(Default)]
+struct ScriptHeld {
+    /// The readings of the catalogue asked, not answered yet.
+    readings: Vec<ProviderReply>,
+    /// The calls handed, not answered yet.
+    calls: Vec<(ProviderCall, ProviderReply)>,
+    /// The calls the test said left the queue of the transport.
+    started: Vec<ProviderCallId>,
+    /// The cancels heard, in their order.
+    cancels: Vec<ProviderCallId>,
+}
 
 /// What the stand-in of the transport holds, shared with the test.
 #[derive(Default)]
 struct Script {
-    /// The readings of the catalogue asked, not answered yet.
-    readings: Mutex<Vec<ProviderReply>>,
-    /// The calls handed, not answered yet.
-    calls: Mutex<Vec<(ProviderCall, ProviderReply)>>,
-    /// The calls the test said left the queue of the transport.
-    started: Mutex<Vec<ProviderCallId>>,
-    /// The cancels heard, in their order.
-    cancels: Mutex<Vec<ProviderCallId>>,
+    /// The readings, calls, starts and cancels, under one lock.
+    held: Mutex<ScriptHeld>,
     /// The closes heard.
     closes: AtomicUsize,
     /// The calls handed so far.
@@ -41,54 +51,40 @@ struct Script {
 }
 
 impl Script {
+    /// What the stand-in keeps, locked.
+    fn held(&self) -> MutexGuard<'_, ScriptHeld> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Answers the oldest reading asked with `outcome`: whether one was asked.
     fn answer_reading(&self, outcome: ProviderOutcome) -> bool {
         let reply = {
-            let mut readings = self.readings.lock().unwrap_or_else(PoisonError::into_inner);
-            (!readings.is_empty()).then(|| readings.remove(0))
+            let mut held = self.held();
+            (!held.readings.is_empty()).then(|| held.readings.remove(0))
         };
         reply.map(|reply| reply.answer(outcome)).is_some()
     }
 
     /// Takes the oldest call of `command` handed and not answered.
     fn take_call(&self, command: &str) -> Option<(ProviderCall, ProviderReply)> {
-        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        let position = calls
+        let mut held = self.held();
+        let position = held
+            .calls
             .iter()
             .position(|(call, _)| &*call.command == command)?;
-        Some(calls.remove(position))
+        Some(held.calls.remove(position))
     }
 
-    /// The calls waiting in the stand-in.
-    fn waiting(&self) -> usize {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+    /// Takes the oldest call of `command` and answers it `done`, with an empty result.
+    fn answer_done(&self, command: &str) -> Outcome {
+        let (_, reply) = self.take_call(command).ok_or("no call handed")?;
+        reply.answer(ProviderOutcome::Written(written_envelope("done")));
+        Ok(())
     }
 
-    /// Says the call `id` left the queue of the transport: a cancel then stops it in flight.
-    fn start(&self, id: ProviderCallId) {
-        self.started
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(id);
-    }
-
-    /// Whether the call `id` left the queue.
-    fn has_started(&self, id: ProviderCallId) -> bool {
-        self.started
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&id)
-    }
-
-    /// The cancels heard.
-    fn cancels(&self) -> Vec<ProviderCallId> {
-        self.cancels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    /// Says the call of `job` left the queue of the transport: a cancel then stops it in flight.
+    fn start(&self, job: JobId) {
+        self.held().started.push(call_id(job));
     }
 }
 
@@ -97,66 +93,46 @@ struct Scripted(Arc<Script>);
 
 impl ProviderTransport for Scripted {
     fn read_catalog(&self, _read: ProviderRead, reply: ProviderReply) {
-        self.0
-            .readings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(reply);
+        self.0.held().readings.push(reply);
     }
 
     fn call(&self, call: ProviderCall, reply: ProviderReply) {
         self.0.handed.fetch_add(1, Ordering::Relaxed);
-        self.0
-            .calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((call, reply));
+        self.0.held().calls.push((call, reply));
     }
 
     fn cancel(&self, call: ProviderCallId) {
-        self.0
-            .cancels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(call);
-        if self.0.deaf_to_cancels.load(Ordering::Relaxed) {
-            return;
-        }
-        let held = {
-            let mut calls = self.0.calls.lock().unwrap_or_else(PoisonError::into_inner);
-            calls
+        let answered = {
+            let mut held = self.0.held();
+            held.cancels.push(call);
+            if self.0.deaf_to_cancels.load(Ordering::Relaxed) {
+                return;
+            }
+            let started = held.started.contains(&call);
+            held.calls
                 .iter()
-                .position(|(held, _)| held.id == call)
-                .map(|position| calls.remove(position))
+                .position(|(handed, _)| handed.id == call)
+                .map(|position| (held.calls.remove(position).1, started))
         };
-        if let Some((_, reply)) = held {
-            let started = self.0.has_started(call);
+        // Answered out of the lock: the reply wakes the provider.
+        if let Some((reply, started)) = answered {
             reply.answer(ProviderOutcome::Cancelled { started });
         }
     }
 
     fn close(&self) {
         self.0.closes.fetch_add(1, Ordering::Relaxed);
-        let held: Vec<_> = self
-            .0
-            .calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .drain(..)
-            .collect();
-        for (call, reply) in held {
-            let started = self.0.has_started(call.id);
+        let answered: Vec<_> = {
+            let mut held = self.0.held();
+            let ScriptHeld { calls, started, .. } = &mut *held;
+            calls
+                .drain(..)
+                .map(|(call, reply)| (reply, started.contains(&call.id)))
+                .collect()
+        };
+        for (reply, started) in answered {
             reply.answer(ProviderOutcome::Cancelled { started });
         }
-    }
-}
-
-/// The wakes of a provider, counted.
-struct Wakes(Arc<AtomicUsize>);
-
-impl ServiceWaker for Wakes {
-    fn wake(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -164,6 +140,9 @@ impl ServiceWaker for Wakes {
 
 /// The domains of the provider of these tests.
 const DEV: &[&str] = &["dev"];
+
+/// The arguments of `command.provider.enable` and `command.provider.disable` for `dev`.
+const DEV_PROVIDER: &str = "{\"provider\":\"dev\"}";
 
 /// A registry of the foundation, the module `demo` and the commands of the federation, of
 /// `values`, its jobs held for the test.
@@ -175,16 +154,22 @@ fn federated_registry(values: &CommandSettingsValues) -> Outcome<(Registry, Arc<
     Ok((registry, jobs))
 }
 
-/// The provider `dev` declared on `registry`: its script and the count of its wakes.
-fn declare_dev(registry: &Registry) -> Outcome<(Arc<Script>, Arc<AtomicUsize>)> {
+/// The provider `dev` declared on `registry`, woken by `wake`: its script.
+fn declare_dev_waking(registry: &Registry, wake: Box<dyn ServiceWaker>) -> Outcome<Arc<Script>> {
     let script = Arc::new(Script::default());
-    let wakes = Arc::new(AtomicUsize::new(0));
     registry.declare_provider(ProviderDecl {
         name: "dev",
         domains: DEV,
         transport: Box::new(Scripted(Arc::clone(&script))),
-        wake: Box::new(Wakes(Arc::clone(&wakes))),
+        wake,
     })?;
+    Ok(script)
+}
+
+/// The provider `dev` declared on `registry`: its script and the count of its wakes.
+fn declare_dev(registry: &Registry) -> Outcome<(Arc<Script>, Arc<AtomicUsize>)> {
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let script = declare_dev_waking(registry, Box::new(CountingWaker(Arc::clone(&wakes))))?;
     Ok((script, wakes))
 }
 
@@ -257,11 +242,31 @@ fn written(status: &str, result: &Value, error: &Value) -> Vec<u8> {
     .unwrap_or_default()
 }
 
+/// An envelope of `status` with an empty result, with an error when it failed.
+fn written_envelope(status: &str) -> Vec<u8> {
+    let error = if status == "failed" {
+        json!({"code": "dev.setting_unreadable", "message": "no", "retryable": false, "details": {}})
+    } else {
+        Value::Null
+    };
+    written(status, &json!({}), &error)
+}
+
+/// The identifier the transport knows the call of `job` by.
+fn call_id(job: JobId) -> ProviderCallId {
+    ProviderCallId(job.raw().to_word())
+}
+
 /// The final answer to `invocation`, once out.
-fn final_answer(
+fn final_answer(registry: &Registry, invocation: InvocationId) -> Outcome<Box<Envelope>> {
+    final_answer_among(registry, &mut KeptAnswers::default(), invocation)
+}
+
+/// The final answer to `invocation`, once out, the answers to other calls kept in `answers`.
+fn final_answer_among(
     registry: &Registry,
     answers: &mut KeptAnswers,
-    invocation: crate::ids::InvocationId,
+    invocation: InvocationId,
 ) -> Outcome<Box<Envelope>> {
     Ok(answers
         .take_final(registry, invocation)
@@ -271,10 +276,11 @@ fn final_answer(
 /// Calls `name` with `args` as a person at a terminal (every class, `admin`): the envelope given
 /// at once.
 fn call_as_person(registry: &Registry, name: &str, args: &str) -> Outcome<Box<Envelope>> {
-    Ok(registry
-        .call(&mut local_person(true), CallRequest::json(name, args))
-        .ready()
-        .ok_or("the call waits for a boundary")?)
+    Ok(answered_now(
+        registry,
+        &mut local_person(true),
+        CallRequest::json(name, args),
+    )?)
 }
 
 /// Reads the catalogue of `dev` again with `outcome` as its answer: the final envelope of
@@ -285,17 +291,12 @@ fn enable_with(
     script: &Script,
     outcome: ProviderOutcome,
 ) -> Outcome<Box<Envelope>> {
-    let pending = call_as_person(
-        registry,
-        "command.provider.enable",
-        "{\"provider\":\"dev\"}",
-    )?;
+    let pending = call_as_person(registry, "command.provider.enable", DEV_PROVIDER)?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
     jobs.run_once(registry);
     assert!(script.answer_reading(outcome), "no reading asked");
-    registry.service_providers();
-    jobs.run_once(registry);
-    final_answer(registry, &mut KeptAnswers::default(), pending.invocation)
+    serve(registry, jobs);
+    final_answer(registry, pending.invocation)
 }
 
 /// Inscribes `catalogue` for `dev`: the final envelope of `command.provider.enable`.
@@ -313,7 +314,7 @@ fn result_json(registry: &Registry, envelope: &Envelope) -> Value {
     envelope_json(registry, envelope)["result"].clone()
 }
 
-/// Calls the federated `name` with `args` from `source`: its `pending`, and its job handed to
+/// Calls the federated command of `request` from `source`: its `pending`, and its job handed to
 /// the transport.
 fn call_federated(
     registry: &Registry,
@@ -321,10 +322,7 @@ fn call_federated(
     source: &mut CallSource,
     request: CallRequest<'_>,
 ) -> Outcome<Box<Envelope>> {
-    let pending = registry
-        .call(source, request)
-        .ready()
-        .ok_or("the call waits for a boundary")?;
+    let pending = answered_now(registry, source, request)?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
     jobs.run_once(registry);
     Ok(pending)
@@ -335,7 +333,7 @@ fn job_of(envelope: &Envelope) -> Outcome<JobId> {
     Ok(envelope.job.ok_or("no job")?)
 }
 
-/// Takes the answer of the job `job` up: the pass of service, then its step.
+/// Takes the answers of the provider up: the pass of service, then the steps of their jobs.
 fn serve(registry: &Registry, jobs: &HeldJobs) {
     registry.service_providers();
     jobs.run_once(registry);
@@ -484,7 +482,7 @@ fn declare_as(
         name,
         domains,
         transport: Box::new(Scripted(Arc::new(Script::default()))),
-        wake: Box::new(Wakes(Arc::new(AtomicUsize::new(0)))),
+        wake: Box::new(CountingWaker(Arc::new(AtomicUsize::new(0)))),
     })
 }
 
@@ -555,7 +553,7 @@ fn a_federated_call_is_a_job_whatever_its_class() -> Outcome {
             &Value::Null,
         )));
         serve(&registry, &jobs);
-        let answer = final_answer(&registry, &mut KeptAnswers::default(), pending.invocation)?;
+        let answer = final_answer(&registry, pending.invocation)?;
         assert_eq!(answer.status, Status::Done, "{answer:?}");
         let json = envelope_json(&registry, &answer);
         // The bytes of the result are those the provider wrote.
@@ -581,7 +579,7 @@ fn a_federated_call_is_a_job_whatever_its_class() -> Outcome {
         &Value::Null,
     )));
     serve(&registry, &jobs);
-    let answer = final_answer(&registry, &mut KeptAnswers::default(), pending.invocation)?;
+    let answer = final_answer(&registry, pending.invocation)?;
     assert!(answer.dry_run, "{answer:?}");
     assert_eq!(answer.status, Status::Done);
     Ok(())
@@ -598,7 +596,7 @@ fn the_answer_goes_to_the_caller_s_source() -> Outcome {
             crate::ids::CallOrigin::Local,
             crate::endpoint::Grants::interface(),
             (crate::ids::AuthorKind::Person, 0),
-            Box::new(Wakes(Arc::clone(&wakes))),
+            Box::new(CountingWaker(Arc::clone(&wakes))),
         )
     };
     let mut first = open()?;
@@ -608,19 +606,11 @@ fn the_answer_goes_to_the_caller_s_source() -> Outcome {
     let calls = [
         first.call(&registry, request()).ready().ok_or("waits")?,
         second.call(&registry, request()).ready().ok_or("waits")?,
-        registry
-            .call(&mut linked, request())
-            .ready()
-            .ok_or("waits")?,
+        answered_now(&registry, &mut linked, request())?,
     ];
     jobs.run_once(&registry);
     for _ in 0..calls.len() {
-        let (_, reply) = script.take_call("dev.check.run").ok_or("no call handed")?;
-        reply.answer(ProviderOutcome::Written(written(
-            "done",
-            &json!({}),
-            &Value::Null,
-        )));
+        script.answer_done("dev.check.run")?;
     }
     serve(&registry, &jobs);
     let first_answers: Vec<_> = core::iter::from_fn(|| first.next_answer(&registry)).collect();
@@ -694,11 +684,7 @@ fn the_tool_s_event_lines_move_job_progress() -> Outcome {
     );
     // No line: no event.
     assert!(said(&[]).is_empty());
-    reply.answer(ProviderOutcome::Written(written(
-        "done",
-        &json!({}),
-        &Value::Null,
-    )));
+    reply.answer(ProviderOutcome::Written(written_envelope("done")));
     serve(&registry, &jobs);
     assert_eq!(
         registry.job_report(job_of(&pending)?).progress_permille,
@@ -724,22 +710,25 @@ fn a_queued_call_cancelled_is_skipped() -> Outcome {
     let job = job_of(&pending)?;
     assert!(registry.cancel_job(job)?);
     // The stand-in saw the cancel before it launched the call, and answered it skipped.
-    assert_eq!(script.cancels(), [ProviderCallId(job.raw().to_word())]);
-    assert_eq!(script.waiting(), 0);
+    let held = script.held();
+    assert_eq!(held.cancels, [call_id(job)]);
+    assert!(held.calls.is_empty());
+    drop(held);
     serve(&registry, &jobs);
-    let answer = final_answer(&registry, &mut KeptAnswers::default(), pending.invocation)?;
+    let answer = final_answer(&registry, pending.invocation)?;
     assert_eq!(answer.error_code(), Some(codes::CANCELLED), "{answer:?}");
     assert_eq!(detail(&registry, &answer, "written"), "none");
     assert_eq!(registry.job_report(job).state, "cancelled");
     // Cancelled before its job handed it: never handed at all.
     let handed = script.handed.load(Ordering::Relaxed);
-    let pending = registry
-        .call(&mut source, CallRequest::json("dev.setting.save", "{}"))
-        .ready()
-        .ok_or("waits")?;
+    let pending = answered_now(
+        &registry,
+        &mut source,
+        CallRequest::json("dev.setting.save", "{}"),
+    )?;
     assert!(registry.cancel_job(job_of(&pending)?)?);
     jobs.run_once(&registry);
-    let answer = final_answer(&registry, &mut KeptAnswers::default(), pending.invocation)?;
+    let answer = final_answer(&registry, pending.invocation)?;
     assert_eq!(answer.error_code(), Some(codes::CANCELLED), "{answer:?}");
     assert_eq!(detail(&registry, &answer, "written"), "none");
     assert_eq!(script.handed.load(Ordering::Relaxed), handed);
@@ -762,10 +751,10 @@ fn an_in_flight_persist_cancelled_says_written_unknown() -> Outcome {
         let mut source = local_person(true);
         let pending = call_federated(&registry, &jobs, &mut source, CallRequest::json(name, "{}"))?;
         let job = job_of(&pending)?;
-        script.start(ProviderCallId(job.raw().to_word()));
+        script.start(job);
         assert!(registry.cancel_job(job)?);
         serve(&registry, &jobs);
-        let answer = final_answer(&registry, &mut KeptAnswers::default(), pending.invocation)?;
+        let answer = final_answer(&registry, pending.invocation)?;
         assert_eq!(answer.error_code(), Some(codes::CANCELLED), "{answer:?}");
         assert_eq!(detail(&registry, &answer, "written"), written, "{name}");
     }
@@ -797,23 +786,13 @@ fn a_cancel_that_meets_an_end_stays_cancelled() -> Outcome {
             .ok_or("no call handed")?;
         reply.answer(ProviderOutcome::Written(written_envelope(status)));
         serve(&registry, &jobs);
-        let answer = final_answer(&registry, &mut KeptAnswers::default(), pending.invocation)?;
+        let answer = final_answer(&registry, pending.invocation)?;
         assert_eq!(answer.status, Status::Failed, "{answer:?}");
         assert_eq!(answer.error_code(), Some(codes::CANCELLED));
         assert_eq!(detail(&registry, &answer, "written"), written, "{status}");
         assert_eq!(registry.job_report(job).state, "cancelled");
     }
     Ok(())
-}
-
-/// An envelope of `status`, with an error when it failed.
-fn written_envelope(status: &str) -> Vec<u8> {
-    let error = if status == "failed" {
-        json!({"code": "dev.setting_unreadable", "message": "no", "retryable": false, "details": {}})
-    } else {
-        Value::Null
-    };
-    written(status, &json!({}), &error)
 }
 
 // --- The answers that are no output ------------------------------------------------------------
@@ -855,7 +834,7 @@ fn each_outcome_reaches_the_caller_with_its_code() -> Outcome {
         let (_, reply) = script.take_call("dev.check.run").ok_or("no call handed")?;
         reply.answer(outcome);
         serve(&registry, &jobs);
-        let answer = final_answer(&registry, &mut KeptAnswers::default(), pending.invocation)?;
+        let answer = final_answer(&registry, pending.invocation)?;
         assert_eq!(answer.error_code(), Some(code), "{answer:?}");
         let json = envelope_json(&registry, &answer);
         assert_eq!(json["error"]["details"]["provider"], "dev");
@@ -908,7 +887,7 @@ fn a_reply_dropped_unanswered_ends_the_call_failed() -> Outcome {
     let (_, reply) = script.take_call("dev.check.run").ok_or("no call handed")?;
     drop(reply);
     serve(&registry, &jobs);
-    let answer = final_answer(&registry, &mut KeptAnswers::default(), pending.invocation)?;
+    let answer = final_answer(&registry, pending.invocation)?;
     assert_eq!(
         answer.error_code(),
         Some(codes::PROVIDER_FAILED),
@@ -939,12 +918,7 @@ fn a_reply_wakes_the_service_once_and_nothing_polls() -> Outcome {
     }
     assert_eq!(wakes.load(Ordering::SeqCst), before);
     assert!(!registry.global_work());
-    let (_, reply) = script.take_call("dev.check.run").ok_or("no call handed")?;
-    reply.answer(ProviderOutcome::Written(written(
-        "done",
-        &json!({}),
-        &Value::Null,
-    )));
+    script.answer_done("dev.check.run")?;
     assert_eq!(wakes.load(Ordering::SeqCst), before + 1);
     assert_eq!(jobs.held(), 0);
     assert!(
@@ -954,7 +928,7 @@ fn a_reply_wakes_the_service_once_and_nothing_polls() -> Outcome {
     assert_eq!(registry.service_providers(), 1);
     assert_eq!(jobs.held(), 1);
     jobs.run_once(&registry);
-    let answer = final_answer(&registry, &mut KeptAnswers::default(), pending.invocation)?;
+    let answer = final_answer(&registry, pending.invocation)?;
     assert_eq!(answer.status, Status::Done);
     Ok(())
 }
@@ -971,12 +945,11 @@ fn the_mailbox_never_overflows() -> Outcome {
     let mut source = local_person(true);
     let mut pending = Vec::new();
     for _ in 0..4 {
-        pending.push(
-            registry
-                .call(&mut source, CallRequest::json("dev.check.run", "{}"))
-                .ready()
-                .ok_or("waits")?,
-        );
+        pending.push(answered_now(
+            &registry,
+            &mut source,
+            CallRequest::json("dev.check.run", "{}"),
+        )?);
     }
     assert!(
         pending.iter().all(|envelope| envelope.job.is_some()),
@@ -989,18 +962,14 @@ fn the_mailbox_never_overflows() -> Outcome {
         for step in 1..=3 {
             reply.event(&format!("dev.check.step_done step={step} steps=3"));
         }
-        reply.answer(ProviderOutcome::Written(written(
-            "done",
-            &json!({}),
-            &Value::Null,
-        )));
+        reply.answer(ProviderOutcome::Written(written_envelope("done")));
     }
     assert_eq!(registry.service_providers(), 4);
     assert_eq!(heard.since(&registry, 8).len(), 4);
     jobs.run_once(&registry);
     let mut answers = KeptAnswers::default();
     for envelope in &pending {
-        let answer = final_answer(&registry, &mut answers, envelope.invocation)?;
+        let answer = final_answer_among(&registry, &mut answers, envelope.invocation)?;
         assert_eq!(answer.status, Status::Done, "{answer:?}");
     }
     Ok(())
@@ -1024,13 +993,9 @@ fn disable_withdraws_in_a_new_generation_and_stops_its_calls() -> Outcome {
         &mut source,
         CallRequest::json("dev.setting.save", "{}"),
     )?;
-    script.start(ProviderCallId(job_of(&first)?.raw().to_word()));
+    script.start(job_of(&first)?);
     let generation = registry.generation();
-    let answer = call_as_person(
-        &registry,
-        "command.provider.disable",
-        "{\"provider\":\"dev\"}",
-    )?;
+    let answer = call_as_person(&registry, "command.provider.disable", DEV_PROVIDER)?;
     assert_eq!(answer.status, Status::Done, "{answer:?}");
     let result = result_json(&registry, &answer);
     assert_eq!(result["withdrawn"], 2);
@@ -1047,15 +1012,11 @@ fn disable_withdraws_in_a_new_generation_and_stops_its_calls() -> Outcome {
     serve(&registry, &jobs);
     let mut answers = KeptAnswers::default();
     for pending in [first, second] {
-        let answer = final_answer(&registry, &mut answers, pending.invocation)?;
+        let answer = final_answer_among(&registry, &mut answers, pending.invocation)?;
         assert_eq!(answer.error_code(), Some(codes::CANCELLED), "{answer:?}");
     }
     // Withdrawn already: nothing more.
-    let again = call_as_person(
-        &registry,
-        "command.provider.disable",
-        "{\"provider\":\"dev\"}",
-    )?;
+    let again = call_as_person(&registry, "command.provider.disable", DEV_PROVIDER)?;
     assert_eq!(again.status, Status::Unchanged, "{again:?}");
     Ok(())
 }
@@ -1070,10 +1031,7 @@ fn token_of(registry: &Registry, envelope: &Envelope) -> Outcome<u64> {
 
 /// `source` sees the catalogue as it stands: its first call.
 fn sees_the_catalogue(registry: &Registry, source: &mut CallSource) -> Outcome {
-    let seen = registry
-        .call(source, CallRequest::json("command.list", "{}"))
-        .ready()
-        .ok_or("waits")?;
+    let seen = answered_now(registry, source, CallRequest::json("command.list", "{}"))?;
     assert_eq!(seen.status, Status::Done, "{seen:?}");
     Ok(())
 }
@@ -1085,10 +1043,11 @@ fn a_connection_that_saw_an_older_generation_asks_a_person_first() -> Outcome {
     let mut agent = linked_agent(7);
     sees_the_catalogue(&registry, &mut agent)?;
     enable(&registry, &jobs, &script, tooling())?;
-    let asked = registry
-        .call(&mut agent, CallRequest::json("dev.check.run", "{}"))
-        .ready()
-        .ok_or("waits")?;
+    let asked = answered_now(
+        &registry,
+        &mut agent,
+        CallRequest::json("dev.check.run", "{}"),
+    )?;
     assert_eq!(
         asked.error_code(),
         Some(codes::NEEDS_CONFIRMATION),
@@ -1130,11 +1089,7 @@ fn a_name_back_with_the_same_entry_keeps_its_approval() -> Outcome {
         CallRequest::json("dev.check.run", "{}"),
     )?;
     let id = first.command;
-    call_as_person(
-        &registry,
-        "command.provider.disable",
-        "{\"provider\":\"dev\"}",
-    )?;
+    call_as_person(&registry, "command.provider.disable", DEV_PROVIDER)?;
     enable(&registry, &jobs, &script, tooling())?;
     // Back with the same entry: its rank, its generation, no approval asked.
     let back = call_federated(
@@ -1149,10 +1104,11 @@ fn a_name_back_with_the_same_entry_keeps_its_approval() -> Outcome {
     let mut changed = entry("dev.check.run", "observe", "how many steps");
     changed["input_schema"]["properties"]["steps"]["type"] = json!("number");
     enable(&registry, &jobs, &script, catalogue(&[changed]))?;
-    let asked = registry
-        .call(&mut agent, CallRequest::json("dev.check.run", "{}"))
-        .ready()
-        .ok_or("waits")?;
+    let asked = answered_now(
+        &registry,
+        &mut agent,
+        CallRequest::json("dev.check.run", "{}"),
+    )?;
     assert_eq!(
         asked.error_code(),
         Some(codes::NEEDS_CONFIRMATION),
@@ -1199,16 +1155,9 @@ fn a_replaced_registry_takes_its_providers_again() -> Outcome {
     assert!(call.job.is_some(), "{call:?}");
     assert_eq!(new_script.handed.load(Ordering::Relaxed), 1);
     // The call in flight on the old registry ends there, by its transport, to its source.
-    let (_, reply) = old_script
-        .take_call("dev.check.run")
-        .ok_or("no call handed")?;
-    reply.answer(ProviderOutcome::Written(written(
-        "done",
-        &json!({}),
-        &Value::Null,
-    )));
+    old_script.answer_done("dev.check.run")?;
     serve(&old, &old_jobs);
-    let answer = final_answer(&old, &mut KeptAnswers::default(), in_flight.invocation)?;
+    let answer = final_answer(&old, in_flight.invocation)?;
     assert_eq!(answer.status, Status::Done, "{answer:?}");
     assert_eq!(
         old.command_name(answer.command.ok_or("no command")?),
@@ -1223,26 +1172,25 @@ fn typed_arguments_to_a_federated_command_are_refused() -> Outcome {
     let (script, _) = declare_dev(&registry)?;
     enable(&registry, &jobs, &script, tooling())?;
     let mut source = local_person(true);
-    let value = registry
-        .call(
-            &mut source,
-            CallRequest::value(
-                "dev.check.run",
-                Box::new(crate::commands::NoArgs::default()),
-            ),
-        )
-        .ready()
-        .ok_or("waits")?;
+    let value = answered_now(
+        &registry,
+        &mut source,
+        CallRequest::value(
+            "dev.check.run",
+            Box::new(crate::commands::NoArgs::default()),
+        ),
+    )?;
     assert_eq!(
         value.error_code(),
         Some(codes::INVALID_ARGUMENTS),
         "{value:?}"
     );
     let lent = crate::commands::NoArgs::default();
-    let lent = registry
-        .call(&mut source, CallRequest::lent("dev.check.run", &lent))
-        .ready()
-        .ok_or("waits")?;
+    let lent = answered_now(
+        &registry,
+        &mut source,
+        CallRequest::lent("dev.check.run", &lent),
+    )?;
     assert_eq!(
         lent.error_code(),
         Some(codes::INVALID_ARGUMENTS),
@@ -1293,18 +1241,10 @@ fn a_failed_reread_keeps_the_commands_inscribed() -> Outcome {
 fn a_second_enable_while_reading_is_refused_with_its_job() -> Outcome {
     let (registry, jobs) = federated_registry(&settings())?;
     let (script, _) = declare_dev(&registry)?;
-    let reading = call_as_person(
-        &registry,
-        "command.provider.enable",
-        "{\"provider\":\"dev\"}",
-    )?;
+    let reading = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
     let job = job_of(&reading)?;
     jobs.run_once(&registry);
-    let second = call_as_person(
-        &registry,
-        "command.provider.enable",
-        "{\"provider\":\"dev\"}",
-    )?;
+    let second = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
     assert_eq!(
         second.error_code(),
         Some(codes::INVALID_STATE),
@@ -1317,7 +1257,7 @@ fn a_second_enable_while_reading_is_refused_with_its_job() -> Outcome {
     );
     assert!(script.answer_reading(ProviderOutcome::Written(tooling())));
     serve(&registry, &jobs);
-    let done = final_answer(&registry, &mut KeptAnswers::default(), reading.invocation)?;
+    let done = final_answer(&registry, reading.invocation)?;
     assert_eq!(done.status, Status::Done, "{done:?}");
     Ok(())
 }
@@ -1359,11 +1299,7 @@ fn provider_list_says_state_generation_and_last_error() -> Outcome {
     assert_eq!(entry["name"], "dev");
     assert_eq!(entry["domains"], json!(["dev"]));
     assert_eq!(entry["state"], "off");
-    let reading = call_as_person(
-        &registry,
-        "command.provider.enable",
-        "{\"provider\":\"dev\"}",
-    )?;
+    let reading = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
     jobs.run_once(&registry);
     assert_eq!(listed(&registry)?["state"], "reading");
     assert!(script.answer_reading(ProviderOutcome::Failed {
@@ -1371,7 +1307,7 @@ fn provider_list_says_state_generation_and_last_error() -> Outcome {
         exit: "exit code 1".to_owned(),
     }));
     serve(&registry, &jobs);
-    final_answer(&registry, &mut KeptAnswers::default(), reading.invocation)?;
+    final_answer(&registry, reading.invocation)?;
     let entry = listed(&registry)?;
     assert_eq!(entry["state"], "failed");
     assert_eq!(entry["last_error"], "command.provider_failed");
@@ -1415,7 +1351,7 @@ fn a_relayed_code_is_read_by_its_text() -> Outcome {
         &error,
     )));
     serve(&registry, &jobs);
-    let answer = final_answer(&registry, &mut KeptAnswers::default(), pending.invocation)?;
+    let answer = final_answer(&registry, pending.invocation)?;
     assert_eq!(answer.status, Status::Failed);
     assert_eq!(answer.error_code(), None);
     assert_eq!(answer.error_code_text(), Some("command.invalid_arguments"));
@@ -1484,26 +1420,16 @@ impl ServiceWaker for ThroughTheRegistry {
 
 #[test]
 fn a_provider_woken_through_the_registry_is_served_by_the_next_pass() -> Outcome {
-    let registry = Arc::new(registry_with(&settings(), host(true), |builder| {
-        builder.add_set(&FEDERATION_SET).map(|_| ())
-    })?);
-    let jobs = held_jobs(&registry);
-    let service = Arc::new(AtomicUsize::new(0));
-    registry.set_service_waker(Box::new(Wakes(Arc::clone(&service))));
-    let script = Arc::new(Script::default());
-    registry.declare_provider(ProviderDecl {
-        name: "dev",
-        domains: DEV,
-        transport: Box::new(Scripted(Arc::clone(&script))),
-        wake: Box::new(ThroughTheRegistry(Arc::downgrade(&registry))),
-    })?;
+    let (registry, jobs) = federated_registry(&settings())?;
+    let registry = Arc::new(registry);
+    let service = count_service_wakes(&registry);
+    let script = declare_dev_waking(
+        &registry,
+        Box::new(ThroughTheRegistry(Arc::downgrade(&registry))),
+    )?;
     let mut lot = crate::test_support::TestServiceLot::open(&registry)?;
     let mut lent = crate::test_support::ResourceList::new(Vec::new());
-    let pending = call_as_person(
-        &registry,
-        "command.provider.enable",
-        "{\"provider\":\"dev\"}",
-    )?;
+    let pending = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
     jobs.run_once(&registry);
     lot.run(&registry, &mut lent);
     let woken = service.load(Ordering::SeqCst);
@@ -1514,7 +1440,7 @@ fn a_provider_woken_through_the_registry_is_served_by_the_next_pass() -> Outcome
     lot.run(&registry, &mut lent);
     assert_eq!(jobs.held(), 1);
     jobs.run_once(&registry);
-    let done = final_answer(&registry, &mut KeptAnswers::default(), pending.invocation)?;
+    let done = final_answer(&registry, pending.invocation)?;
     assert_eq!(done.status, Status::Done, "{done:?}");
     assert!(registry.describe("dev.check.run").is_ok());
     Ok(())

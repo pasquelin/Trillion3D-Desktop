@@ -112,6 +112,7 @@ fn held<T: AsRef<[String]>>(terms: &[T], forms: &[String]) -> bool {
 }
 
 /// The rules of a search, from its settings.
+#[derive(Clone)]
 struct Rules {
     stemming: Stemming,
     stop_words: Vec<String>,
@@ -213,11 +214,7 @@ impl SearchIndex {
     /// as the frozen index counts them, the table of synonyms reused as it was cut.
     #[cfg(feature = "federation")]
     pub(crate) fn of_documents(&self, documents: &[[&str; FIELDS]]) -> Self {
-        let rules = Rules {
-            stemming: self.rules.stemming,
-            stop_words: self.rules.stop_words.clone(),
-            short_word_letters: self.rules.short_word_letters,
-        };
+        let rules = self.rules.clone();
         let (documents, averages, frequencies) = count_documents(documents, &rules);
         Self {
             documents,
@@ -231,55 +228,7 @@ impl SearchIndex {
             stop_lefts: self.stop_lefts.clone(),
         }
     }
-}
 
-/// The counts of the words of `documents` under `rules`: each document, the average length of
-/// each field, and the number of documents each word appears in.
-fn count_documents(
-    documents: &[[&str; FIELDS]],
-    rules: &Rules,
-) -> (Vec<Document>, [f64; FIELDS], FastMap<String, u32>) {
-    let mut index_documents = Vec::with_capacity(documents.len());
-    let mut frequencies: FastMap<String, u32> = FastMap::default();
-    let mut totals = [0.0; FIELDS];
-    for fields in documents {
-        let mut counts: Vec<FastMap<String, u32>> = Vec::with_capacity(FIELDS);
-        let mut lengths = [0.0; FIELDS];
-        for (field, text) in fields.iter().enumerate() {
-            let mut count: FastMap<String, u32> = FastMap::default();
-            for word in words(text, rules) {
-                lengths[field] += 1.0;
-                // Counted under each of its forms: a query word meets it by any.
-                for form in forms(&word, rules) {
-                    *count.entry(form).or_insert(0) += 1;
-                }
-            }
-            totals[field] += lengths[field];
-            counts.push(count);
-        }
-        // The words of the document, each once: the keys of its tables of counts, a word
-        // counted in the first field that holds it.
-        for (field, count) in counts.iter().enumerate() {
-            for word in count.keys() {
-                if !counts[..field]
-                    .iter()
-                    .any(|before| before.contains_key(word))
-                {
-                    *frequencies.entry(word.clone()).or_insert(0) += 1;
-                }
-            }
-        }
-        index_documents.push(Document { counts, lengths });
-    }
-    let count = documents.len().max(1) as f64;
-    let mut averages = [0.0; FIELDS];
-    for (average, total) in averages.iter_mut().zip(totals) {
-        *average = (total / count).max(f64::MIN_POSITIVE);
-    }
-    (index_documents, averages, frequencies)
-}
-
-impl SearchIndex {
     /// The commands that match `query`, best first, at most `limit`; equal scores keep the
     /// order of the catalogue, so the ranks are deterministic.
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
@@ -394,6 +343,52 @@ impl SearchIndex {
         }
         idf * weighted * (self.k1 + 1.0) / (weighted + self.k1)
     }
+}
+
+/// The counts of the words of `documents` under `rules`: each document, the average length of
+/// each field, and the number of documents each word appears in.
+fn count_documents(
+    documents: &[[&str; FIELDS]],
+    rules: &Rules,
+) -> (Vec<Document>, [f64; FIELDS], FastMap<String, u32>) {
+    let mut index_documents = Vec::with_capacity(documents.len());
+    let mut frequencies: FastMap<String, u32> = FastMap::default();
+    let mut totals = [0.0; FIELDS];
+    for fields in documents {
+        let mut counts: Vec<FastMap<String, u32>> = Vec::with_capacity(FIELDS);
+        let mut lengths = [0.0; FIELDS];
+        for (field, text) in fields.iter().enumerate() {
+            let mut count: FastMap<String, u32> = FastMap::default();
+            for word in words(text, rules) {
+                lengths[field] += 1.0;
+                // Counted under each of its forms: a query word meets it by any.
+                for form in forms(&word, rules) {
+                    *count.entry(form).or_insert(0) += 1;
+                }
+            }
+            totals[field] += lengths[field];
+            counts.push(count);
+        }
+        // The words of the document, each once: the keys of its tables of counts, a word
+        // counted in the first field that holds it.
+        for (field, count) in counts.iter().enumerate() {
+            for word in count.keys() {
+                if !counts[..field]
+                    .iter()
+                    .any(|before| before.contains_key(word))
+                {
+                    *frequencies.entry(word.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+        index_documents.push(Document { counts, lengths });
+    }
+    let count = documents.len().max(1) as f64;
+    let mut averages = [0.0; FIELDS];
+    for (average, total) in averages.iter_mut().zip(totals) {
+        *average = (total / count).max(f64::MIN_POSITIVE);
+    }
+    (index_documents, averages, frequencies)
 }
 
 #[cfg(test)]

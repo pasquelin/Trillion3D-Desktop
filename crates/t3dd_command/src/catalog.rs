@@ -274,7 +274,7 @@ fn strip_schema_texts(schema: &mut Value) {
 #[cfg(feature = "federation")]
 pub(crate) fn search_fields_of(entry: &Value) -> [String; crate::search::FIELDS] {
     let text = |key: &str| entry[key].as_str().unwrap_or_default().to_owned();
-    let example = entry[EXAMPLES_KEY][0][EXAMPLE_ARGS_KEY].clone();
+    let example = &entry[EXAMPLES_KEY][0][EXAMPLE_ARGS_KEY];
     [
         text(NAME_KEY),
         text(SUMMARY_KEY),
@@ -493,10 +493,11 @@ pub(crate) fn assemble(entries: Vec<Described>, modules: &[&str], texts: bool) -
     });
     let fingerprint = ContentHash::of(&serde_json::to_vec(&fingerprint_source).unwrap_or_default());
     let texts_word = if texts { TEXTS_PRESENT } else { TEXTS_ABSENT };
+    let fingerprint_text = fingerprint.to_string();
     let full = json!({
         (FORMAT_KEY): CATALOG_FORMAT,
         (API_LEVEL_KEY): API_LEVEL,
-        (FINGERPRINT_KEY): fingerprint.to_string(),
+        (FINGERPRINT_KEY): fingerprint_text,
         (TEXTS_KEY): texts_word,
         (MODULES_KEY): modules,
         (COMMANDS_KEY): commands,
@@ -504,7 +505,7 @@ pub(crate) fn assemble(entries: Vec<Described>, modules: &[&str], texts: bool) -
     let index = json!({
         (FORMAT_KEY): CATALOG_FORMAT,
         (API_LEVEL_KEY): API_LEVEL,
-        (FINGERPRINT_KEY): fingerprint.to_string(),
+        (FINGERPRINT_KEY): fingerprint_text,
         (TEXTS_KEY): texts_word,
         (COMMANDS_KEY): index,
     });

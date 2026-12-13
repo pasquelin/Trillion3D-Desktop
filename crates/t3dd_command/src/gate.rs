@@ -5,6 +5,7 @@
 //! context of a handler carries neither the surface nor the client.
 
 use core::fmt::Write as _;
+use core::ops::ControlFlow;
 use core::sync::atomic::{Ordering, fence};
 
 use serde::de::DeserializeSeed;
@@ -833,9 +834,8 @@ impl Registry {
         envelope.request_key = request.request_key.map(str::to_owned);
         envelope.dry_run = request.dry_run;
         envelope.group = request.group;
-        let decl = federated.carrier();
         match self.check_federated(source, request, &federated, &mut envelope) {
-            Ok(Checked::Run(_)) => self.dispatch(envelope, decl, Some(source), request.wait_ms),
+            Ok(Checked::Run(decl)) => self.dispatch(envelope, decl, Some(source), request.wait_ms),
             Ok(Checked::Kept(kept)) => CallTicket::Ready(kept),
             Ok(Checked::Joined(first)) => CallTicket::Queued(first),
             Err(error) => {
@@ -882,25 +882,10 @@ impl Registry {
             args: text.to_owned(),
         }));
         // 6. The key of request, read before the confirmation.
-        let mut noted = None;
-        if let Some(key) = request.request_key
-            && !request.dry_run
-        {
-            source.follow_request_keys(self.request_keys_bounds());
-            match source.look_up_key(key, federated.id) {
-                KeyLookup::Unknown(hash) => noted = hash.map(|hash| (hash, key)),
-                KeyLookup::Kept(kept) => return Ok(Checked::Kept(kept)),
-                KeyLookup::Running(first) => return Ok(Checked::Joined(first)),
-                KeyLookup::Full => return Err(keys_in_flight()),
-                KeyLookup::OtherCommand => {
-                    return Err(invalid(
-                        "the key of request is taken by another call: give each call a key of its own"
-                            .to_owned(),
-                        None,
-                    ));
-                }
-            }
-        }
+        let noted = match self.read_request_key(source, request, federated.id)? {
+            ControlFlow::Continue(noted) => noted,
+            ControlFlow::Break(answered) => return Ok(answered),
+        };
         envelope.grants = source.grants;
         // The new tool: a connection that saw a generation older than that of the name, its
         // entry new or changed since, asks a person first.
@@ -1035,6 +1020,34 @@ impl Registry {
         Ok(confirm)
     }
 
+    /// The key of request of `request`, a call of the command `id`, a dry run aside: the call
+    /// runs (`Continue`, its key and the hash to note it in flight under, when its table has a
+    /// place), or is answered by its first call (`Break`). The one reading of a key, for a
+    /// command of the host and for a command a provider inscribed.
+    fn read_request_key<'r>(
+        &self,
+        source: &mut CallSource,
+        request: &CallRequest<'r>,
+        id: CommandId,
+    ) -> Result<ControlFlow<Checked, Option<(u64, &'r str)>>, CommandError> {
+        let Some(key) = request.request_key.filter(|_| !request.dry_run) else {
+            return Ok(ControlFlow::Continue(None));
+        };
+        // The bounds of its table as the settings stand, read for a call with a key alone.
+        source.follow_request_keys(self.request_keys_bounds());
+        match source.look_up_key(key, id) {
+            KeyLookup::Unknown(hash) => Ok(ControlFlow::Continue(hash.map(|hash| (hash, key)))),
+            KeyLookup::Kept(kept) => Ok(ControlFlow::Break(Checked::Kept(kept))),
+            KeyLookup::Running(first) => Ok(ControlFlow::Break(Checked::Joined(first))),
+            KeyLookup::Full => Err(keys_in_flight()),
+            KeyLookup::OtherCommand => Err(invalid(
+                "the key of request is taken by another call: give each call a key of its own"
+                    .to_owned(),
+                None,
+            )),
+        }
+    }
+
     /// The end of the gate: the key of request, then the copy of typed arguments (`typed`),
     /// the journal of arguments, the stamp, the confirmation. The key is read first, a dry run
     /// aside: a call again whose first call ran or runs still is never copied, logged, stamped
@@ -1056,26 +1069,10 @@ impl Registry {
     ) -> Result<Checked, CommandError> {
         // 6. The key of request, read before the confirmation, the step 5 below
         // (docs/design/commandes.md §3.5.1): a call again is never asked of a person twice.
-        let mut noted = None;
-        if let Some(key) = request.request_key
-            && !request.dry_run
-        {
-            // The bounds of its table as the settings stand, read for a call with a key alone.
-            source.follow_request_keys(self.request_keys_bounds());
-            match source.look_up_key(key, id) {
-                KeyLookup::Unknown(hash) => noted = hash.map(|hash| (hash, key)),
-                KeyLookup::Kept(kept) => return Ok(Checked::Kept(kept)),
-                KeyLookup::Running(first) => return Ok(Checked::Joined(first)),
-                KeyLookup::Full => return Err(keys_in_flight()),
-                KeyLookup::OtherCommand => {
-                    return Err(invalid(
-                        "the key of request is taken by another call: give each call a key of its own"
-                            .to_owned(),
-                        None,
-                    ));
-                }
-            }
-        }
+        let noted = match self.read_request_key(source, request, id)? {
+            ControlFlow::Continue(noted) => noted,
+            ControlFlow::Break(answered) => return Ok(answered),
+        };
         // The typed arguments, checked already, copied now that the call runs: into the box
         // the envelope keeps, or a new one.
         if let Some(value) = typed {
@@ -2189,13 +2186,11 @@ pub(crate) fn finish(envelope: &mut Envelope, outcome: Result<Applied, CommandEr
     }
 }
 
-/// Gives back to the reserve of `source` an envelope the gate did not use (a call answered by
-/// its key of request): kept with its boxes when the source keeps envelopes, let go otherwise.
 /// The scopes of the command `name`, of class `effect`, which needs the scope `admin` when
 /// `admin` says so, for `grants`: whether it waits for a person. `scopes`: whether its class is
 /// checked here. The one rule, for a command of the host and for a command a provider
 /// inscribed, whose class and `admin` come from its entry of the catalogue.
-pub(crate) fn admit_named(
+fn admit_named(
     name: &str,
     effect: crate::decl::Effect,
     admin: bool,
@@ -2212,6 +2207,8 @@ pub(crate) fn admit_named(
     Ok(confirm)
 }
 
+/// Gives back to the reserve of `source` an envelope the gate did not use (a call answered by
+/// its key of request): kept with its boxes when the source keeps envelopes, let go otherwise.
 fn give_back_unused(source: &mut CallSource, envelope: Box<Envelope>) {
     if source.keeps_envelopes() {
         source.give_back(envelope);
