@@ -7,10 +7,11 @@
 use core::hash::BuildHasher as _;
 
 use t3dd_base::{SessionCounter, TrackId};
+use t3dd_reflect::{Reflect, ValueToSerde};
 
 use crate::codes;
 use crate::decl::{CommandId, Effect};
-use crate::envelope::{ArgsRef, Envelope, Status};
+use crate::envelope::{ArgsRef, ByteCounter, Envelope, Status};
 use crate::ids::{Author, AuthorId, AuthorKind, CallOrigin, InvocationId, SourceId};
 use crate::play::PlayBindings;
 
@@ -148,38 +149,127 @@ pub(crate) struct ArgsLog {
     /// before is lost.
     floor: u64,
     capacity: usize,
+    /// Made whole at once, at its capacity, so that it never grows again: the ring of a source
+    /// that keeps envelopes, made whole ahead of its calls by [`ArgsLog::make_whole_at`], or at
+    /// its next write once its reserve is made at a first give back.
+    whole: bool,
+    /// The calls applied whose arguments were not kept: the serializer refused them, or wrote
+    /// them otherwise the second time. Only a fault of the reflection of a type does that (an
+    /// enumeration without its variant, a wrapper without its field): arguments read from JSON
+    /// and typed arguments are checked first, a float that is not finite refused at the gate,
+    /// so that no call of a sound type reaches it.
+    not_kept: u64,
 }
 
 impl ArgsLog {
-    /// Writes `args`. The ring follows `session.args_log_bytes` (`capacity`): allocated at
-    /// the first call of the source, and again when the setting changes, what it held lost.
-    pub(crate) fn write(&mut self, args: &[u8], capacity: u64) -> ArgsRef {
+    /// Follows `session.args_log_bytes` (`capacity`): a new ring when the setting changed, what
+    /// it held lost.
+    fn follow(&mut self, capacity: u64) {
         let capacity = usize::try_from(capacity).unwrap_or(usize::MAX);
         if capacity != self.capacity {
             self.bytes = Vec::new();
             self.capacity = capacity;
             self.floor = self.end;
         }
+    }
+
+    /// Where an argument of `len` bytes goes, `len` within the ring: its absolute position and
+    /// its place in the ring. A tail too short is left: the argument starts the next turn.
+    fn place_of(&self, len: usize) -> (u64, usize) {
+        let ring = u64::try_from(self.capacity).unwrap_or(u64::MAX);
+        let at = self.end;
+        let place = usize::try_from(at % ring).unwrap_or(0);
+        if place + len > self.capacity {
+            (at + ring - u64::try_from(place).unwrap_or(0), 0)
+        } else {
+            (at, place)
+        }
+    }
+
+    /// Makes the ring hold `place..place + len`: grown up to it on its first turn, never past
+    /// its capacity; or, for a ring kept whole, made whole again after a change of its capacity.
+    fn make_room(&mut self, place: usize, len: usize) {
+        if self.whole {
+            self.make_whole();
+        } else if place + len > self.bytes.len() {
+            self.bytes.resize(place + len, 0);
+        }
+    }
+
+    /// Makes the ring whole, once: one allocation of zeros, whose pages the system fills only
+    /// at their first touch, and what the ring held copied at its start. Never a fill of zeros
+    /// over the whole capacity, which would touch every page during a call.
+    fn make_whole(&mut self) {
+        if self.bytes.len() >= self.capacity {
+            return;
+        }
+        let mut whole = vec![0; self.capacity];
+        whole[..self.bytes.len()].copy_from_slice(&self.bytes);
+        self.bytes = whole;
+    }
+
+    /// Makes the ring whole ahead of the calls of a source that keeps envelopes, at
+    /// `session.args_log_bytes` (`capacity`): out of the path of a call.
+    pub(crate) fn make_whole_at(&mut self, capacity: u64) {
+        self.whole = true;
+        self.follow(capacity);
+        self.make_whole();
+    }
+
+    /// The reference of `len` bytes written at `at`, the end moved past them.
+    fn written(&mut self, at: u64, len: usize) -> ArgsRef {
+        let len = t3dd_base::noise::saturated_u32(len);
+        self.end = at + u64::from(len);
+        ArgsRef { at, len }
+    }
+
+    /// Writes `args`, a copy made already (the arguments of a command that carries nested
+    /// arguments). The ring follows `session.args_log_bytes` (`capacity`).
+    pub(crate) fn write(&mut self, args: &[u8], capacity: u64) -> ArgsRef {
+        self.follow(capacity);
         let len = args.len();
         if len == 0 || len > self.capacity {
             return ArgsRef::default();
         }
-        let ring = u64::try_from(self.capacity).unwrap_or(u64::MAX);
-        let mut at = self.end;
-        let mut place = usize::try_from(at % ring).unwrap_or(0);
-        if place + len > self.capacity {
-            // The tail is too short: the argument starts the next turn.
-            at += ring - u64::try_from(place).unwrap_or(0);
-            place = 0;
-        }
-        if place + len > self.bytes.len() {
-            // The first turn: the ring grows up to its capacity, never past it.
-            self.bytes.resize(place + len, 0);
-        }
+        let (at, place) = self.place_of(len);
+        self.make_room(place, len);
         self.bytes[place..place + len].copy_from_slice(args);
-        let len = t3dd_base::noise::saturated_u32(len);
-        self.end = at + u64::from(len);
-        ArgsRef { at, len }
+        self.written(at, len)
+    }
+
+    /// Writes the canonical JSON of `args` in its place, without a copy aside and without an
+    /// allocation once the ring is made (docs/design/commandes.md, amendment 82 point 5): the
+    /// same serializer twice, first into a counter, then into the place of the length counted.
+    /// Nothing is written, nor any kept entry touched, for arguments empty or longer than the
+    /// ring. Arguments the serializer refuses, or writes otherwise the second time, are not
+    /// kept, and are counted; the place of a second pass is used all the same.
+    pub(crate) fn write_with(&mut self, capacity: u64, args: &dyn Reflect) -> ArgsRef {
+        self.follow(capacity);
+        let mut counter = ByteCounter::unbounded();
+        if serde_json::to_writer(&mut counter, &ValueToSerde(args)).is_err() {
+            self.not_kept = self.not_kept.saturating_add(1);
+            return ArgsRef::default();
+        }
+        let len = usize::try_from(counter.bytes).unwrap_or(usize::MAX);
+        if len == 0 || len > self.capacity {
+            return ArgsRef::default();
+        }
+        let (at, place) = self.place_of(len);
+        self.make_room(place, len);
+        let mut slot = ArgsSlot {
+            out: &mut self.bytes[place..place + len],
+            written: 0,
+            short: false,
+        };
+        let wrote = serde_json::to_writer(&mut slot, &ValueToSerde(args)).is_ok();
+        let exact = wrote && !slot.short && slot.written == len;
+        let reference = self.written(at, len);
+        if exact {
+            reference
+        } else {
+            self.not_kept = self.not_kept.saturating_add(1);
+            ArgsRef::default()
+        }
     }
 
     /// The arguments at `reference`, when still kept.
@@ -198,6 +288,215 @@ impl ArgsLog {
         self.bytes
             .get(place..place + usize::try_from(reference.len).ok()?)
     }
+}
+
+/// The place of the arguments of one call in the ring, as a writer that never fails: it copies
+/// what fits and keeps a lack of room to itself, so that the serializer never makes its error
+/// (docs/design/commandes.md, amendment 82 point 5).
+struct ArgsSlot<'a> {
+    out: &'a mut [u8],
+    written: usize,
+    /// More was given than the place holds.
+    short: bool,
+}
+
+impl std::io::Write for ArgsSlot<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let taken = buf.len().min(self.out.len() - self.written);
+        self.out[self.written..self.written + taken].copy_from_slice(&buf[..taken]);
+        self.written += taken;
+        self.short |= taken < buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What the reserve of envelopes of a source counted (docs/design/commandes.md, amendment 82
+/// point 4): a copy, of numbers the source writes alone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ReserveCounts {
+    /// The envelopes it keeps now.
+    pub kept: u32,
+    /// The calls that took an envelope of their own command.
+    pub hits: u64,
+    /// The calls, once the reserve is made, that took none of their command: an envelope of
+    /// another command, its boxes made again, or a new one.
+    pub misses: u64,
+    /// The envelopes given back and let go: of another source, or past the reserve.
+    pub dropped: u64,
+    /// The calls applied whose arguments the journal of the source did not keep, the
+    /// serializer having refused them: a fault of the reflection of their type, never a value
+    /// (the gate refuses a float that is not finite first).
+    pub args_not_kept: u64,
+}
+
+/// The envelopes a source keeps for its next calls (docs/design/commandes.md, amendment 82
+/// points 3 and 4): at most `command.local.envelope_reserve`, each with the boxes of its last
+/// command. A list of a fixed capacity, made ahead by [`CallSource::reserve_envelopes`], or
+/// at the first give back with one place, which the next call takes to the setting; never
+/// grown by a give back. Never made for a source that gives nothing back, whose call reads one
+/// word of it: its capacity (amendment 82, line D16).
+#[derive(Default)]
+pub(crate) struct EnvelopeReserve {
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call is what crosses the queues: kept whole, it goes out again without an allocation"
+    )]
+    kept: Vec<Box<Envelope>>,
+    /// `command.local.envelope_reserve`, as the gate last read it for a call of this source:
+    /// read only once the reserve is made.
+    most: u32,
+    /// Whether the reserve has had the setting (`most`): made by `reserve_envelopes`, or taken
+    /// to the setting by the first call after a first give back. Until then, a reserve of one
+    /// place.
+    sized: bool,
+    hits: u64,
+    misses: u64,
+    dropped: u64,
+}
+
+impl EnvelopeReserve {
+    /// An envelope kept, for a call of `command`: one of that command, found in at most as many
+    /// comparisons as envelopes kept. Else, while the reserve has room, none: the gate makes a
+    /// new one, which comes back to the reserve, so that each command of a gesture ends with
+    /// its own. Only a full reserve gives another command's, the one kept the longest, its
+    /// boxes let go. A name the index does not know takes nothing. The order of the list is
+    /// the order of the give backs, the oldest first. A reserve made counts the call, a hit or
+    /// a miss. The envelope is made new by the gate.
+    pub(crate) fn take(
+        &mut self,
+        command: Option<crate::decl::CommandId>,
+    ) -> Option<Box<Envelope>> {
+        if self.kept.capacity() == 0 {
+            return None;
+        }
+        let Some(command) = command else {
+            // A name the index does not know: a miss, nothing taken.
+            self.misses = self.misses.saturating_add(1);
+            return None;
+        };
+        if let Some(at) = self
+            .kept
+            .iter()
+            .position(|envelope| envelope.command == Some(command))
+        {
+            self.hits = self.hits.saturating_add(1);
+            // In order: the oldest stays first.
+            return Some(self.kept.remove(at));
+        }
+        self.misses = self.misses.saturating_add(1);
+        if self.kept.is_empty() || !self.is_full() {
+            return None;
+        }
+        let mut oldest = self.kept.remove(0);
+        if let Some(boxes) = oldest.kept.as_deref_mut() {
+            // The boxes of another command go: the next call makes its own.
+            *boxes = crate::envelope::KeptBoxes::default();
+        }
+        Some(oldest)
+    }
+
+    /// Keeps `envelope`, read by its caller: its arguments and its result go back to its kept
+    /// boxes, made at its first give back. A full reserve lets its oldest envelope go, counted,
+    /// and keeps the one that comes back, the one a gesture calls again; a reserve of no place
+    /// (`most` at 0) lets the envelope go, counted. The reserve is made at the first give back,
+    /// at `most` places; a smaller `most` lets the oldest past it go, a greater waits for
+    /// [`CallSource::reserve_envelopes`].
+    fn keep(&mut self, mut envelope: Box<Envelope>) {
+        if self.kept.capacity() == 0 {
+            if self.sized {
+                // A reserve of no place (`most` at 0): the envelope goes.
+                self.dropped = self.dropped.saturating_add(1);
+                return;
+            }
+            // The first give back, the setting not read yet: one place, which the next call
+            // takes to the setting (`follow`).
+            self.kept = Vec::with_capacity(1);
+        }
+        self.let_go_past(self.places());
+        if self.is_full() {
+            self.dropped = self.dropped.saturating_add(1);
+            if self.kept.is_empty() {
+                return;
+            }
+            self.kept.remove(0);
+        }
+        let boxes = envelope.kept.get_or_insert_with(Box::default);
+        if let Some(args) = envelope.args.take() {
+            boxes.args = Some(args);
+        }
+        if let Some(result) = envelope.result.take() {
+            boxes.result = Some(result);
+        }
+        self.kept.push(envelope);
+    }
+
+    /// The envelopes the reserve keeps at most: `most` within its places, or its places while
+    /// it has not had the setting.
+    fn places(&self) -> usize {
+        let most = usize::try_from(self.most).unwrap_or(usize::MAX);
+        if self.sized {
+            most.min(self.kept.capacity())
+        } else {
+            self.kept.capacity()
+        }
+    }
+
+    /// Whether the reserve holds as many envelopes as it may: a give back lets the oldest go,
+    /// and a call of another command takes the oldest.
+    fn is_full(&self) -> bool {
+        self.kept.len() >= self.places()
+    }
+
+    /// Whether the reserve is made: one word read, all a source that gives nothing back pays.
+    pub(crate) fn is_made(&self) -> bool {
+        self.kept.capacity() > 0
+    }
+
+    /// Follows `command.local.envelope_reserve` as the gate reads it for a call of a source
+    /// whose reserve is made: a smaller value takes effect at the next give back; the first
+    /// reading after a first give back makes the reserve at its value.
+    pub(crate) fn follow(&mut self, most: u32) {
+        if self.sized {
+            self.most = most;
+        } else {
+            self.make(most);
+        }
+    }
+
+    /// Lets go, and counts, the oldest envelopes kept past `most`: the most recent stay.
+    fn let_go_past(&mut self, most: usize) {
+        let over = self.kept.len().saturating_sub(most);
+        self.kept.drain(..over);
+        self.dropped = self
+            .dropped
+            .saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
+    }
+
+    /// Makes the reserve at `most` places: a reserve of another capacity is made again, what
+    /// it held kept as far as it holds, the rest let go and counted.
+    fn make(&mut self, most: u32) {
+        self.most = most;
+        self.sized = true;
+        let places = usize::try_from(most).unwrap_or(usize::MAX);
+        if self.kept.capacity() == places {
+            return;
+        }
+        self.let_go_past(places);
+        let mut made = Vec::with_capacity(places);
+        made.append(&mut self.kept);
+        self.kept = made;
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The readings of `command.local.envelope_reserve` on this thread, for the tests that
+    /// prove a source that gives nothing back never reads it.
+    pub(crate) static RESERVE_READS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// A key of request a source holds (docs/design/commandes.md §3.9.3): in flight while its first
@@ -299,6 +598,8 @@ pub struct CallSource {
     /// The gate stamped a game action of this source since the flag was last taken: what a
     /// replay reads after each call it gives, to know the tracks its end marks.
     pub(crate) stamped_play: bool,
+    /// The envelopes it keeps for its next calls, once it gives them back.
+    pub(crate) reserve: EnvelopeReserve,
 }
 
 impl CallSource {
@@ -341,6 +642,7 @@ impl CallSource {
             nearest: None,
             nearest_advanced: false,
             stamped_play: false,
+            reserve: EnvelopeReserve::default(),
         }
     }
 
@@ -788,6 +1090,55 @@ impl CallSource {
     pub fn arguments(&self, envelope: &Envelope) -> Option<&[u8]> {
         self.args_log.read(envelope.args_ref)
     }
+
+    /// Gives back `envelope`, read, for a call of this source to come (docs/design/
+    /// commandes.md, amendment 82 point 4): kept with its boxes, so that a call of the same
+    /// command allocates nothing. An envelope of another source, or one past the reserve, is
+    /// let go and counted (`ReserveCounts::dropped`): a fault of the caller, not of the
+    /// registry. A source that never gives back keeps no reserve.
+    pub fn give_back(&mut self, envelope: Box<Envelope>) {
+        if envelope.invocation.source != self.id {
+            self.reserve.dropped = self.reserve.dropped.saturating_add(1);
+            return;
+        }
+        self.reserve.keep(envelope);
+        // A reserve made at a first give back: the ring is kept whole from its next write.
+        self.args_log.whole |= self.keeps_envelopes();
+    }
+
+    /// Makes the reserve of envelopes ahead of the first give back, at
+    /// `command.local.envelope_reserve` as `registry` holds it: what a source that gives its
+    /// envelopes back calls when it opens. A greater value set since is taken here.
+    pub fn reserve_envelopes(&mut self, registry: &crate::Registry) {
+        self.reserve.make(registry.envelope_reserve());
+        // A reserve of no place: the ring grows again only as far as it is written.
+        self.args_log.whole = false;
+        if self.keeps_envelopes() {
+            self.args_log.make_whole_at(registry.args_log_bytes());
+        }
+    }
+
+    /// What the reserve of envelopes counted, and the arguments its journal did not keep.
+    pub fn reserve_counts(&self) -> ReserveCounts {
+        ReserveCounts {
+            kept: t3dd_base::noise::saturated_u32(self.reserve.kept.len()),
+            hits: self.reserve.hits,
+            misses: self.reserve.misses,
+            dropped: self.reserve.dropped,
+            args_not_kept: self.args_log.not_kept,
+        }
+    }
+
+    /// The bytes its journal of arguments holds now, for the tests that look at its memory.
+    #[cfg(test)]
+    pub(crate) fn args_log_bytes(&self) -> usize {
+        self.args_log.bytes.len()
+    }
+
+    /// Whether this source keeps envelopes: its reserve is made.
+    pub(crate) fn keeps_envelopes(&self) -> bool {
+        self.reserve.is_made()
+    }
 }
 
 impl crate::Registry {
@@ -814,6 +1165,22 @@ impl crate::Registry {
     pub fn joined_wait(&self, wait_ms: u32) -> Option<core::time::Duration> {
         self.bounded_wait_ms(wait_ms, &self.live.job_wait_max_ms)
             .map(|bounded| core::time::Duration::from_millis(u64::from(bounded)))
+    }
+
+    /// `session.args_log_bytes`: the bytes of the journal of the arguments of each source. One
+    /// atomic read.
+    pub(crate) fn args_log_bytes(&self) -> u64 {
+        self.live
+            .session_args_log_bytes
+            .load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// `command.local.envelope_reserve`: the envelopes a source that gives them back keeps.
+    /// One atomic read.
+    pub(crate) fn envelope_reserve(&self) -> u32 {
+        #[cfg(test)]
+        RESERVE_READS.with(|reads| reads.set(reads.get() + 1));
+        crate::settings::LiveSettings::get(&self.live.local_envelope_reserve)
     }
 
     /// The delay a refusal worth retrying advises on `track`, as `busy` advises it: the

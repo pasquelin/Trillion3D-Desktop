@@ -14,6 +14,8 @@ mod provided;
 mod reader;
 mod recorder;
 mod refusals;
+#[cfg(feature = "serde")]
+mod same_refusals;
 mod trace;
 mod types;
 mod values;

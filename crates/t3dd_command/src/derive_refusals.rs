@@ -1366,6 +1366,21 @@ mod trust_on_arguments_refused {
     //! ```
 }
 
+mod skip_on_arguments_refused {
+    //! `skip` on a field of arguments, whose box is kept from one call to the next and written
+    //! by a copy that walks every field (twin: `trust_on_arguments_refused`):
+    //!
+    //! ```compile_fail
+    //! #[t3dd_command::command_args]
+    //! #[reflect(name = "demo.label_args", default)]
+    //! #[derive(Default)]
+    //! pub struct LabelArgs {
+    //!     #[reflect(skip)]
+    //!     pub label: String,
+    //! }
+    //! ```
+}
+
 mod reflection_derived_twice_refused {
     //! `Reflect` derived beside `#[command_args]`, which poses it (twin:
     //! `trust_on_arguments_refused`):
