@@ -1,0 +1,65 @@
+# The render graph
+
+The render graph orders the work of the graphics card for each image of an output (a window, or
+an image rendered off screen). Each pass says once what it reads and writes; the graph deduces
+the order of the passes, the synchronizations between them and the memory of their working
+images. It is the module `render_graph`, which requires the module `gpu`.
+
+## What it does for you
+
+- **Compiled once, kept.** The graph of an output is compiled when its passes change, never at
+  each image. An image whose passes did not change records nothing again: unchanged passes reuse
+  their commands of the image before.
+- **Nothing drawn twice.** A view that keeps its output (the 3D view of the editor, say) and
+  whose inputs did not change is not submitted at all, nor are the passes that serve only it.
+- **Shared memory.** Working images that do not live at the same time share their memory, on
+  every graphics API, in one arena per graphics card shared by all its windows.
+- **Synchronizations by measure.** Whether the synchronizations are precise or coarse is decided
+  per graphics card by a table of policy; a card never measured takes the precise ones.
+
+## Declaring passes
+
+A module that draws gives an output a *contribution*: its working images and buffers, the
+resources it imports from outside the graph (the image of a window), the ones it exports (the
+image of a view), and its passes. Each use of a pass is a typed call that gives back a token;
+the token is the only way to the index a shader reads the resource by.
+
+```rust
+let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+let scene = builder.texture(name("scene"), &desc);
+let window = builder.import_texture(name("window"), imported, Use::Undefined, Use::Present);
+let mut pass = builder.pass(name("draw"));
+pass.color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+pass.record(Box::new(Draw));
+let mut pass = builder.pass(name("show"));
+pass.copy_from(DeclaredResource::Texture(scene));
+pass.copy_to(DeclaredResource::Texture(window));
+pass.record(Box::new(Show));
+sink.deposit(output, builder.finish()?)?;
+```
+
+A pass gives a *stamp* of what its recording depends on besides the graph. A pass without one
+records at every image (always right, counted by `render_graph.status`). Give one to every pass
+that can: it is what lets an unchanged image record nothing.
+
+A pass that reads an image block (the camera of a view) records at every image for now.
+
+## Commands
+
+| Command | What it does |
+|---------|--------------|
+| `render_graph.status` | the outputs, their refused compilations, what is blocked |
+| `render_graph.output.list` | the outputs: identifier, name, passes, capacity |
+| `render_graph.graph.get` | the compiled form of an output: its passes in order, their uses and cuts |
+| `render_graph.graph.check` | replays the form against the strictest model of the graphics APIs |
+| `render_graph.pass.list`, `render_graph.pass.get` | the passes, and what the last image did with each |
+| `render_graph.pass.enable`, `render_graph.pass.disable` | switches an optional pass and its group |
+| `render_graph.resource.list`, `render_graph.resource.get` | the resources: role, life, place in the arena |
+| `render_graph.memory.get` | the arena of an output, its lower bound, its kept resources |
+| `render_graph.memory.trim` | gives back the arenas held past what the forms in place need |
+| `render_graph.stats.read` | the counts of the images of an output, and the passes culled |
+| `render_graph.timing.read` | the times of the passes on the card (once the card's timers are read) |
+| `render_graph.policy.list`, `render_graph.policy.set` | the table of policy of each card, and forcing one of its lines |
+
+The settings `render_graph.*` are listed with their defaults by `setting.list`, and shown in the
+Settings window of the editor.

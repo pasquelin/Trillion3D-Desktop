@@ -1876,6 +1876,37 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
 8. **Les coupures d'une ressource qui sort** (importation, exportation, historique) se posent à la
    sortie de sa dernière passe (`exit`), vers l'usage de sortie ; une ressource gardée entre à chaque
    image depuis son usage de sortie, la disposition de la première image comprise.
+9. **Les crochets d'une sortie sont un objet qui fabrique ses nœuds** (`OutputHooks`, un trait aux
+   trois méthodes `head`, `before_submit`, `after_submit`), et non trois listes de `NodeSpec` : un
+   nœud appartient au graphe qui le reçoit, si bien qu'une recompilation, qui fait un nouveau graphe,
+   doit en refaire.
+10. **`OutputDesc` ne porte pas la case des bandes** (`tapes`) : le graphe la fait lui-même pour chaque
+    forme (`ImageTapesSlot::new(access, form.kept_places())`), parce que le nombre de places gardées
+    n'est connu qu'après la compilation (la réponse à G2) et que les bandes gardées d'une forme
+    tombent avec elle (§3.7).
+11. **La compilation tourne au point de service du module**, hors de l'image, et non dans une tâche
+    `Deferred` : le contrat des modules (`ModuleOpener`) n'ouvre pas `Scheduler::spawn_boxed`, et ses
+    tâches fixes ne portent qu'une charge bornée. L'image ne l'attend jamais ; le lot de service, si.
+    Demande à `core.md` ou `ordonnanceur.md` : une voie pour un module de poser une tâche en boîte
+    hors image, qui rend son résultat à son point de service.
+12. **Les régions de l'anneau d'envoi des images** sont ouvertes par le point de service du module
+    (`GpuDevice::begin_upload_region`, « au point de service seulement ») pour chaque appareil dont
+    une forme porte des blocs de l'image ; la tranche des blocs est prise par le plan de chaque image
+    dans la bande de tête. `reserve_frame_pools`, que nomme le §3.5, n'existe pas dans `t3dd_gpu` :
+    seul `claim_image_cases` est appelé.
+13. **L'adresse d'un bloc pour le nœud du verrou se lit par son nom** (`OutputImage::image_block(name)`),
+    un `ImageBlockId` n'étant unique que dans sa contribution ; une passe qui lit un bloc
+    s'enregistre à chaque image (sa bande nomme la tranche de l'image) jusqu'à G1.
+14. **Une bande recordée se garde seulement si sa passe a une empreinte propre**, ne lit aucun bloc
+    et n'écrit aucune lecture en retour : `CommandTape::keep` jette la bande qu'il refuse, et la
+    couche ne dit pas d'avance si une bande nomme l'anneau d'envoi (`names_upload_ring` n'est pas
+    publique). **Demande G7 à `gpu.md`** : `CommandTape::try_keep(self) -> Result<KeptTape,
+    CommandTape>`, ou la lecture publique de ce fait.
+15. **Le réglage `arena.scope = image`** donne à chaque sortie son propre réservoir, sans partage
+    entre sorties ; le réservoir par image en vol attend le lot `graphe-politiques`, qui le mesure.
+16. **Les coupures d'une passe de rendu** sont posées juste après l'ouverture de la passe (le
+    recorder de `gpu.md` ouvre la passe de rendu dans `begin_render`) ; la réalisation les hisse
+    devant la passe (`HeadCuts`). À confirmer par `gpu.md`.
 
 ## 16. Validation
 
