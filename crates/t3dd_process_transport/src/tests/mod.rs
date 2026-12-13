@@ -17,7 +17,7 @@ use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -27,7 +27,7 @@ use t3dd_command::{
     Registry, RegistryBuilder, ServiceWaker, Status,
 };
 
-use crate::{CallSettings, LaunchDescription, LaunchSource, provider_declaration};
+use crate::{CallSettings, LaunchDescription, LaunchSource, locked, provider_declaration};
 use probe::Probe;
 
 // The allocator that counts every allocation of the process (`reading_a_line_allocates_nothing`).
@@ -143,11 +143,6 @@ impl ServiceWaker for WakeOf {
         *locked(&self.0.count) += 1;
         self.0.woken.notify_all();
     }
-}
-
-/// Locks `mutex`, a lock a failed test left taken all the same.
-pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The folder of a trial, removed with it.

@@ -2,7 +2,7 @@
 //! sockets of the transport; a call launched, on that pair and the pipe of the call. The thread of
 //! the transport speaks to it by three words on the pair.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
 use std::process::ChildStderr;
 use std::sync::mpsc::Sender;
@@ -10,7 +10,8 @@ use std::thread::{self, JoinHandle};
 
 use rustix::event::{PollFd, PollFlags, poll};
 
-use super::{LineReader, SharedStream, lock};
+use super::{LineReader, SharedStream, read_again_on_interrupt};
+use crate::locked;
 use crate::transport::Stop;
 
 /// Fixed (structure): the word that says a pipe is in the case, to take.
@@ -84,7 +85,7 @@ struct Reading<'a> {
 /// The loop of the reading thread, until the word `CLOSE`, or the end of the pair (the thread of
 /// the transport gone).
 fn read_until_closed(pair: &UnixStream, stream: &SharedStream, stops: &Sender<Stop>) {
-    let line_bytes = lock(stream).line_bytes;
+    let line_bytes = locked(stream).line_bytes;
     let mut reading = Reading {
         stream,
         stops,
@@ -124,7 +125,7 @@ impl Reading<'_> {
             }
         };
         #[cfg(test)]
-        if let Some(probe) = &lock(self.stream).probe {
+        if let Some(probe) = &locked(self.stream).probe {
             probe.reader_round();
         }
         Ok(ready)
@@ -167,7 +168,7 @@ impl Reading<'_> {
         for &word in words.get(..heard).unwrap_or_default() {
             match word {
                 STREAM_GIVEN => {
-                    let mut case = lock(self.stream);
+                    let mut case = locked(self.stream);
                     self.lines.fit(case.line_bytes);
                     self.pipe = case.pipe.take();
                 }
@@ -203,15 +204,5 @@ impl Reading<'_> {
         }
         self.lines.finish(self.stream);
         let _told = self.stops.send(Stop::Drained);
-    }
-}
-
-/// Reads into `into`, made again when the system interrupts the read.
-fn read_again_on_interrupt(from: &mut impl Read, into: &mut [u8]) -> io::Result<usize> {
-    loop {
-        match from.read(into) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            read => return read,
-        }
     }
 }

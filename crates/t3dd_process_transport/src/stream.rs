@@ -15,10 +15,13 @@ pub(crate) use unix::{ReaderControl, spawn_reader};
 #[cfg(windows)]
 pub(crate) use windows::{ReaderControl, spawn_reader};
 
+use std::io::{self, Read};
 use std::process::ChildStderr;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use t3dd_command::ProviderReply;
+
+use crate::locked;
 
 /// The case the stream and the answer share, made once per transport: the reply of the call in
 /// flight, the pipe handed to the reading thread, the end kept and the count of the lines cut.
@@ -47,19 +50,15 @@ pub(crate) struct CallStream {
 pub(crate) type SharedStream = Arc<Mutex<CallStream>>;
 
 impl CallStream {
-    /// The case of a transport of the provider of `domains`, its line `line_bytes` long at most,
-    /// its end kept `tail_bytes` long.
-    pub(crate) fn shared(
-        domains: &'static [&'static str],
-        line_bytes: usize,
-        tail_bytes: usize,
-    ) -> SharedStream {
+    /// The case of a transport of the provider of `domains`; its longest line and its end kept
+    /// are set by the description and at each call.
+    pub(crate) fn shared(domains: &'static [&'static str]) -> SharedStream {
         Arc::new(Mutex::new(Self {
             reply: None,
             pipe: None,
-            tail: Tail::with_capacity(tail_bytes),
+            tail: Tail::with_capacity(0),
             cut_lines: 0,
-            line_bytes,
+            line_bytes: 0,
             domains,
             #[cfg(test)]
             probe: None,
@@ -104,10 +103,14 @@ impl CallStream {
     }
 }
 
-/// Locks the case; a lock a fallen thread left is taken all the same: what it holds stays whole
-/// between two lines.
-pub(crate) fn lock(stream: &Mutex<CallStream>) -> MutexGuard<'_, CallStream> {
-    stream.lock().unwrap_or_else(PoisonError::into_inner)
+/// Reads into `into`, made again when the system interrupts the read.
+fn read_again_on_interrupt(from: &mut impl Read, into: &mut [u8]) -> io::Result<usize> {
+    loop {
+        match from.read(into) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            read => return read,
+        }
+    }
 }
 
 /// Fixed (structure): the end of a line.
@@ -138,7 +141,7 @@ pub(crate) struct Tail {
 
 impl Tail {
     /// An empty end, `capacity` bytes long at most.
-    pub(crate) fn with_capacity(capacity: usize) -> Self {
+    fn with_capacity(capacity: usize) -> Self {
         Self {
             bytes: Vec::with_capacity(capacity),
             capacity,
@@ -146,15 +149,14 @@ impl Tail {
         }
     }
 
-    /// Its capacity.
-    pub(crate) fn capacity(&self) -> usize {
-        self.capacity
-    }
-
-    /// Empties it, its capacity kept.
-    pub(crate) fn clear(&mut self) {
-        self.bytes.clear();
-        self.start = 0;
+    /// Empties it for a call, made again only when `capacity` changed.
+    pub(crate) fn reset(&mut self, capacity: usize) {
+        if self.capacity == capacity {
+            self.bytes.clear();
+            self.start = 0;
+        } else {
+            *self = Self::with_capacity(capacity);
+        }
     }
 
     /// Keeps `more` after what it holds, the oldest bytes let go past its capacity.
@@ -183,13 +185,15 @@ impl Tail {
         }
     }
 
-    /// What it holds, oldest first, as text: the bytes that are not text replaced.
+    /// What it holds, oldest first, as text: the bytes that are not text replaced, copied once
+    /// when they all are.
     pub(crate) fn text(&self) -> String {
         let (newest, oldest) = self.bytes.split_at(self.start);
         let mut ordered = Vec::with_capacity(self.bytes.len());
         ordered.extend_from_slice(oldest);
         ordered.extend_from_slice(newest);
-        String::from_utf8_lossy(&ordered).into_owned()
+        String::from_utf8(ordered)
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
     }
 }
 
@@ -232,7 +236,7 @@ impl LineReader {
         let line_bytes = self.buffer.len().saturating_sub(1);
         let from = self.filled;
         self.filled = self.filled.saturating_add(read).min(self.buffer.len());
-        let mut case = lock(stream);
+        let mut case = locked(stream);
         let mut line_start = 0;
         let mut search = from;
         while let Some(end) = self
@@ -270,7 +274,7 @@ impl LineReader {
 
     /// Ends the stream: a line left incomplete goes to the end kept, not passed.
     pub(crate) fn finish(&mut self, stream: &Mutex<CallStream>) {
-        let mut case = lock(stream);
+        let mut case = locked(stream);
         if let Some(rest) = self.buffer.get(..self.filled)
             && !rest.is_empty()
             && !self.skipping

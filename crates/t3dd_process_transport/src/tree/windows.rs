@@ -109,7 +109,7 @@ impl TreeHeld {
 
 impl Drop for TreeHeld {
     fn drop(&mut self) {
+        // The copy of the handle closes with the field, after the job is terminated.
         self.last_signal();
-        self.job = None;
     }
 }

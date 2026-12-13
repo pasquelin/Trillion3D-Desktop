@@ -16,11 +16,11 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -31,6 +31,7 @@ use t3dd_command::{
 };
 
 use crate::bounds::{LONGEST_CALL_WAIT, NOT_LAUNCHED, OUTPUT_EXTENSION, OUTPUT_FOLDER};
+use crate::locked;
 use crate::stream::{self, CallStream, ReaderControl, SharedStream};
 use crate::tree::{Launched, Leader, LeaderEnd, TreeHeld};
 
@@ -209,11 +210,6 @@ pub(crate) enum Stop {
     Drained,
 }
 
-/// Locks `mutex`; a lock a fallen thread left is taken all the same.
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// Answers `reply` that nothing was launched, for `reason`.
 fn not_launched(reply: ProviderReply, reason: String) {
     reply.answer(ProviderOutcome::Failed {
@@ -253,38 +249,34 @@ impl ChildTransport {
     /// fell; `Busy` when the queue is full.
     fn submit(&self, request: Request) {
         let mut lanes = locked(&self.lanes);
-        let request = match self.hand(&mut lanes, request) {
+        let refused = match self.hand(&mut lanes, request) {
             Ok(()) => return,
-            Err(Refused::Busy(request)) => request,
             Err(Refused::Dead(request)) => {
                 // The thread of the transport fell: it is born again, once.
                 let dead = lanes.live.take();
                 lanes.ended = dead.map(|generation| generation.transport);
                 match self.hand(&mut lanes, request) {
                     Ok(()) => return,
-                    Err(Refused::Busy(request) | Refused::Dead(request)) => request,
-                    Err(Refused::Unborn(request, reason)) => {
-                        drop(lanes);
-                        not_launched(request.into_reply(), reason);
-                        return;
-                    }
+                    Err(refused) => refused,
                 }
             }
-            Err(Refused::Unborn(request, reason)) => {
-                drop(lanes);
-                not_launched(request.into_reply(), reason);
-                return;
-            }
+            Err(refused) => refused,
         };
         drop(lanes);
-        request.into_reply().answer(ProviderOutcome::Busy);
+        match refused {
+            Refused::Busy(request) | Refused::Dead(request) => {
+                request.into_reply().answer(ProviderOutcome::Busy);
+            }
+            Refused::Unborn(request, reason) => not_launched(request.into_reply(), reason),
+        }
     }
 
     /// Hands `request` to the threads alive, born first when none is.
     fn hand(&self, lanes: &mut Lanes, request: Request) -> Result<(), Refused> {
-        if lanes.live.is_none() {
-            match self.birth(lanes.ended.take()) {
-                Ok(generation) => lanes.live = Some(generation),
+        let generation = match lanes.live.take() {
+            Some(generation) => generation,
+            None => match self.birth(lanes.ended.take()) {
+                Ok(generation) => generation,
                 Err(error) => {
                     return Err(Refused::Unborn(
                         request,
@@ -293,11 +285,9 @@ impl ChildTransport {
                         ),
                     ));
                 }
-            }
-        }
-        let Some(generation) = lanes.live.as_ref() else {
-            return Err(Refused::Dead(request));
+            },
         };
+        let generation = lanes.live.insert(generation);
         if !self.admit() {
             return Err(Refused::Busy(request));
         }
@@ -531,12 +521,10 @@ impl Transporter {
     ) -> Self {
         let folder = std::env::temp_dir().join(OUTPUT_FOLDER);
         remove_old_outputs(&folder);
-        let tail_bytes =
-            usize::try_from(common.source.call_settings().error_tail_bytes).unwrap_or(usize::MAX);
-        let stream = CallStream::shared(common.domains, 0, tail_bytes);
+        let stream = CallStream::shared(common.domains);
         #[cfg(test)]
         {
-            stream::lock(&stream).probe = Some(Arc::clone(&common.probe));
+            locked(&stream).probe = Some(Arc::clone(&common.probe));
         }
         #[cfg(windows)]
         let inherited = inherited.flatten();
@@ -606,7 +594,7 @@ impl Transporter {
             self.common
                 .capacity
                 .store(description.queue_capacity.get(), Ordering::Release);
-            stream::lock(&self.stream).line_bytes =
+            locked(&self.stream).line_bytes =
                 usize::try_from(description.event_line_bytes.get()).unwrap_or(usize::MAX);
         }
     }
@@ -836,8 +824,15 @@ impl Transporter {
             self.common.instance,
             self.launched
         ));
-        let file = fs::create_dir_all(&self.folder)
-            .and_then(|()| File::create_new(&path))
+        // The folder is made again only when missing: one call to the system per launch otherwise.
+        let file = File::create_new(&path)
+            .or_else(|error| {
+                if error.kind() == io::ErrorKind::NotFound {
+                    fs::create_dir_all(&self.folder).and_then(|()| File::create_new(&path))
+                } else {
+                    Err(error)
+                }
+            })
             .map_err(|error| {
                 format!(
                     "the file of the output of the call, {}, could not be made: {error}",
@@ -884,12 +879,9 @@ impl Transporter {
             stderr,
         } = launched;
         {
-            let mut case = stream::lock(&self.stream);
-            let tail_bytes = usize::try_from(settings.error_tail_bytes).unwrap_or(usize::MAX);
-            if case.tail.capacity() != tail_bytes {
-                case.tail = stream::Tail::with_capacity(tail_bytes);
-            }
-            case.tail.clear();
+            let mut case = locked(&self.stream);
+            case.tail
+                .reset(usize::try_from(settings.error_tail_bytes).unwrap_or(usize::MAX));
             case.cut_lines = 0;
             case.pipe = Some(stderr);
             case.reply = Some(reply);
@@ -909,7 +901,7 @@ impl Transporter {
             drop(tree);
             drop(output);
             let reply = {
-                let mut case = stream::lock(&self.stream);
+                let mut case = locked(&self.stream);
                 case.pipe = None;
                 case.reply.take()
             };
@@ -949,9 +941,9 @@ impl Transporter {
         let Some(flight) = self.flight.take() else {
             return;
         };
-        let reply = stream::lock(&self.stream).reply.take();
+        let reply = locked(&self.stream).reply.take();
         // The end kept becomes text once, for an outcome `Failed` only.
-        let outcome = outcome_of(&flight, || stream::lock(&self.stream).tail.text());
+        let outcome = outcome_of(&flight, || locked(&self.stream).tail.text());
         #[cfg(test)]
         if let ProviderOutcome::Written(written) = &outcome {
             self.common.probe.output_read(written.len());
@@ -1068,26 +1060,23 @@ fn outcome_of(flight: &Flight, tail: impl FnOnce() -> String) -> ProviderOutcome
             };
         }
     };
-    let bytes = match fs::metadata(&flight.output.0) {
-        Ok(metadata) => metadata.len(),
-        Err(error) => {
-            return ProviderOutcome::Failed {
-                error_tail: tail(),
-                exit: format!("{status}; its output could not be read: {error}"),
-            };
+    // One opening: its length read from it, then its bytes.
+    let read = File::open(&flight.output.0).and_then(|mut file| {
+        let bytes = file.metadata()?.len();
+        if bytes > flight.most_bytes || bytes == 0 {
+            return Ok(Err(bytes));
         }
-    };
-    if bytes > flight.most_bytes {
-        return ProviderOutcome::TooLarge { bytes };
-    }
-    if bytes == 0 {
-        return ProviderOutcome::Failed {
+        let mut written = Vec::with_capacity(usize::try_from(bytes).unwrap_or(0));
+        file.read_to_end(&mut written)?;
+        Ok(Ok(written))
+    });
+    match read {
+        Ok(Ok(written)) => ProviderOutcome::Written(written),
+        Ok(Err(0)) => ProviderOutcome::Failed {
             error_tail: tail(),
             exit: status.to_string(),
-        };
-    }
-    match fs::read(&flight.output.0) {
-        Ok(written) => ProviderOutcome::Written(written),
+        },
+        Ok(Err(bytes)) => ProviderOutcome::TooLarge { bytes },
         Err(error) => ProviderOutcome::Failed {
             error_tail: tail(),
             exit: format!("{status}; its output could not be read: {error}"),

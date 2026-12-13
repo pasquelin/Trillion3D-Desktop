@@ -206,16 +206,22 @@ fn a_finished_stream_leaves_the_poll_set() -> Outcome {
     use std::process::ChildStderr;
     use std::sync::mpsc;
 
-    use crate::stream::{CallStream, lock, spawn_reader};
+    use crate::locked;
+    use crate::stream::{CallStream, spawn_reader};
     use crate::transport::Stop;
 
-    let stream = CallStream::shared(&["dev"], 4_096, 4_096);
+    let stream = CallStream::shared(&["dev"]);
+    {
+        let mut case = locked(&stream);
+        case.line_bytes = 4_096;
+        case.tail.reset(4_096);
+    }
     let probe = std::sync::Arc::new(Probe::default());
-    lock(&stream).probe = Some(std::sync::Arc::clone(&probe));
+    locked(&stream).probe = Some(std::sync::Arc::clone(&probe));
     let (stops, heard) = mpsc::channel();
     let (reader, handle) = spawn_reader(std::sync::Arc::clone(&stream), stops)?;
     let (pipe, mut writer) = std::io::pipe()?;
-    lock(&stream).pipe = Some(ChildStderr::from(OwnedFd::from(pipe)));
+    locked(&stream).pipe = Some(ChildStderr::from(OwnedFd::from(pipe)));
     reader.give()?;
     writer.write_all(b"dev.trial.step_done step=1 steps=1\n")?;
     drop(writer);

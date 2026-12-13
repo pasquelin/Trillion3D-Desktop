@@ -19,8 +19,8 @@ pub const LONGEST_CALL_WAIT: Duration = Duration::from_secs(60 * 60);
 pub const CALL_WAIT_MS_LEAST: u64 = 1_000;
 
 /// Fixed (bound): the greatest deadline of a call, [`LONGEST_CALL_WAIT`] in milliseconds,
-/// computed from it and never written twice.
-pub const CALL_WAIT_MS_MOST: u64 = duration_millis(LONGEST_CALL_WAIT);
+/// computed from its whole seconds and never written twice.
+pub const CALL_WAIT_MS_MOST: u64 = LONGEST_CALL_WAIT.as_secs() * MILLIS_PER_SECOND;
 
 /// Fixed (bound): the least capacity of the queue of a transport: one call waiting.
 pub const QUEUE_CAPACITY_LEAST: u32 = 1;
@@ -58,15 +58,6 @@ pub(crate) const OUTPUT_EXTENSION: &str = "out";
 
 /// Fixed (structure): the `exit` of an outcome `Failed` when nothing was launched.
 pub(crate) const NOT_LAUNCHED: &str = "not launched";
-
-/// The whole milliseconds of `duration`, at compile time; a duration past `u64::MAX`
-/// milliseconds is held at that.
-const fn duration_millis(duration: Duration) -> u64 {
-    let Some(whole) = duration.as_secs().checked_mul(MILLIS_PER_SECOND) else {
-        return u64::MAX;
-    };
-    whole.saturating_add(duration.subsec_millis() as u64)
-}
 
 /// Fixed (standard): the milliseconds of a second.
 const MILLIS_PER_SECOND: u64 = 1_000;

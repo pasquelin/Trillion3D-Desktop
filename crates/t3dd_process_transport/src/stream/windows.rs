@@ -5,11 +5,12 @@
 //! transport waits for that end until the deadline of the call at most, and leaves this thread
 //! otherwise.
 
-use std::io::{self, Read};
+use std::io;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 
-use super::{LineReader, SharedStream, lock};
+use super::{LineReader, SharedStream, read_again_on_interrupt};
+use crate::locked;
 use crate::transport::Stop;
 
 /// The way the thread of the transport says a pipe is in the case.
@@ -45,23 +46,22 @@ pub(crate) fn spawn_reader(
 
 /// The loop of the reading thread: a pipe taken from the case at each word, read to its end.
 fn read_until_closed(hearing: &Receiver<()>, stream: &SharedStream, stops: &Sender<Stop>) {
-    let line_bytes = lock(stream).line_bytes;
+    let line_bytes = locked(stream).line_bytes;
     let mut lines = LineReader::new(line_bytes);
     while hearing.recv().is_ok() {
         let pipe = {
-            let mut case = lock(stream);
+            let mut case = locked(stream);
             lines.fit(case.line_bytes);
             case.pipe.take()
         };
         if let Some(mut pipe) = pipe {
             loop {
-                let read = pipe.read(lines.room());
+                let read = read_again_on_interrupt(&mut pipe, lines.room());
                 #[cfg(test)]
-                if let Some(probe) = &lock(stream).probe {
+                if let Some(probe) = &locked(stream).probe {
                     probe.reader_round();
                 }
                 match read {
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                     Ok(0) | Err(_) => break,
                     Ok(read) => lines.took(read, stream),
                 }

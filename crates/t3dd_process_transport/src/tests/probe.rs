@@ -5,7 +5,9 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
+
+use crate::locked;
 
 /// A step of a tree, in its order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -108,34 +110,22 @@ impl Probe {
     /// A step of a tree.
     pub(crate) fn step(&self, step: TreeStep) {
         let launch = Self::count(&self.launches);
-        self.steps
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((launch, step));
+        locked(&self.steps).push((launch, step));
     }
 
     /// The file of the output of a call launched.
     pub(crate) fn output(&self, path: &Path) {
-        self.outputs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(path.to_path_buf());
+        locked(&self.outputs).push(path.to_path_buf());
     }
 
     /// The files of the outputs of the calls launched so far.
     pub(crate) fn outputs(&self) -> Vec<PathBuf> {
-        self.outputs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        locked(&self.outputs).clone()
     }
 
     /// The steps of the trees so far, in their order, each with the number of its launch.
     pub(crate) fn steps(&self) -> Vec<(u64, TreeStep)> {
-        self.steps
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        locked(&self.steps).clone()
     }
 
     /// A count.
