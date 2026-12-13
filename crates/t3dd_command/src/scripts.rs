@@ -676,20 +676,22 @@ pub(crate) fn line_command(
             federated: false,
         });
     }
+    // A name another provider inscribes now: refused, whether its provider holds it here or not.
+    #[cfg(feature = "federation")]
+    if let Some(provider) = provider
+        && let Some(holder) = registry
+            .federated_holder(name)
+            .filter(|holder| *holder != provider)
+    {
+        return Err(not_its_provider(
+            line,
+            provider,
+            Some(holder),
+            format!("recorded from the provider `{provider}`, inscribed now by `{holder}`"),
+        ));
+    }
     #[cfg(feature = "federation")]
     if let Some(federated) = registry.find_federated_call(name) {
-        if let Some(provider) = provider
-            && let Some(holder) = registry
-                .provider_of(federated.id)
-                .filter(|holder| *holder != provider)
-        {
-            return Err(not_its_provider(
-                line,
-                provider,
-                Some(holder),
-                format!("recorded from the provider `{provider}`, inscribed now by `{holder}`"),
-            ));
-        }
         return Ok(LineCommand {
             decl: federated.carrier(),
             name: federated.name,
@@ -699,18 +701,6 @@ pub(crate) fn line_command(
     let Some(provider) = provider else {
         return Err(registry.unknown(name));
     };
-    #[cfg(feature = "federation")]
-    if let Some(holder) = registry
-        .federated_holder(name)
-        .filter(|holder| *holder != provider)
-    {
-        return Err(not_its_provider(
-            line,
-            provider,
-            Some(holder),
-            format!("recorded from the provider `{provider}`, inscribed now by `{holder}`"),
-        ));
-    }
     let held = if cfg!(feature = "federation") {
         "which this host does not hold: declare it, or switch it on"
     } else {

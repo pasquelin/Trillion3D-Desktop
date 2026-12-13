@@ -1077,12 +1077,6 @@ fn disable_withdraws_in_a_new_generation_and_stops_its_calls() -> Outcome {
 
 // --- The approval of a person -----------------------------------------------------------------
 
-/// The token of the confirmation `envelope` waits for.
-fn token_of(registry: &Registry, envelope: &Envelope) -> Outcome<u64> {
-    let token = detail(registry, envelope, "token");
-    Ok(u64::from_str_radix(token.as_str().ok_or("no token")?, 16)?)
-}
-
 /// `source` sees the catalogue as it stands: its first call.
 fn sees_the_catalogue(registry: &Registry, source: &mut CallSource) -> Outcome {
     let seen = answered_now(registry, source, CallRequest::json("command.list", "{}"))?;

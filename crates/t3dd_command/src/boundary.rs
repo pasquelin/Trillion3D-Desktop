@@ -3199,17 +3199,16 @@ impl<'w> ServicePass<'w> {
     /// end: its end, a continuation of that call, enters the record alone, never counted nor
     /// said as a call (docs/design/commandes.md, amendment 94 point 6 (f)).
     fn applied(&mut self, envelope: &mut Envelope) {
-        if core::mem::replace(&mut envelope.recorded, true) {
-            if envelope.kind == CallKind::JobEnd {
-                let rank = self.rank;
-                self.rank += 1;
-                self.record_entry(envelope, rank);
-            }
+        let again = core::mem::replace(&mut envelope.recorded, true);
+        if again && envelope.kind != CallKind::JobEnd {
             return;
         }
         let rank = self.rank;
         self.rank += 1;
         self.record_entry(envelope, rank);
+        if again {
+            return;
+        }
         self.registry.emit_core(
             CoreTopic::Applied,
             TrackId::MAIN,

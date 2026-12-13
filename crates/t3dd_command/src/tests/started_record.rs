@@ -270,10 +270,8 @@ impl Session {
 
     /// Calls `name` with `args`, queued for a boundary.
     fn queue(&self, source: &mut CallSource, name: &str, args: &str) -> Outcome {
-        match self.registry.call(source, CallRequest::json(name, args)) {
-            CallTicket::Queued(_) => Ok(()),
-            CallTicket::Ready(envelope) => Err(format!("answered at once: {envelope:?}").into()),
-        }
+        super::global_service::queued(self.registry.call(source, CallRequest::json(name, args)))
+            .map(drop)
     }
 
     /// Calls `request`, a job started at once: its `pending`.
@@ -370,23 +368,14 @@ fn steps_of(script: &Script) -> Vec<u64> {
         .collect()
 }
 
-/// A call of `name` with the value `value`, as an export writes it.
-fn call(name: &str, value: i64) -> (String, String) {
-    (name.to_owned(), format!("{{\"value\":{value}}}"))
+/// A call of `name` with the value `number`, as an export writes it.
+fn call(name: &str, number: i64) -> (String, String) {
+    (name.to_owned(), value(number))
 }
 
 /// The arguments of the value `value`.
 fn value(value: i64) -> String {
     format!("{{\"value\":{value}}}")
-}
-
-/// The token of the request of a call that waits for a person.
-fn token_of(registry: &Registry, envelope: &Envelope) -> Outcome<u64> {
-    let json = crate::test_support::envelope_json(registry, envelope);
-    let token = json["error"]["details"]["token"]
-        .as_str()
-        .ok_or("no token")?;
-    Ok(u64::from_str_radix(token, 16)?)
 }
 
 /// The header of the scripts of these tests.
@@ -440,13 +429,11 @@ fn a_job_start_allocates_nothing_after_the_first() -> Outcome {
     let session = Session::new()?;
     let mut source = interface();
     // The first start makes the ring of the source; the thread is served once by the readers.
-    let pending = session.start(&mut source, CallRequest::json("gi.check", &value(1)))?;
+    let mut pending = session.start(&mut source, CallRequest::json("gi.check", &value(1)))?;
     let registry = &session.registry;
     for round in 0..64 {
         let counted = allocation_counter::measure(|| {
-            if let Some(date) = registry.start_date(&pending, &GI_SCAN, &mut source) {
-                crate::gate::note_start(date, &pending, &mut source);
-            }
+            registry.start_recorded(&mut pending, &GI_SCAN, Some(&mut source), |_, _, _| {});
         })
         .count_total;
         assert_eq!(counted, 0, "round {round}");
@@ -463,14 +450,17 @@ fn a_reserved_local_source_allocates_nothing_at_its_first_start() -> Outcome {
     let (mut local, _) = super::local_source::open_local(registry)?;
     local.reserve_envelopes(registry)?;
     // A pending of a job, made by another source: what the first start of the local one writes.
-    let pending = session.start(&mut interface(), CallRequest::json("gi.check", &value(1)))?;
+    let mut pending = session.start(&mut interface(), CallRequest::json("gi.check", &value(1)))?;
     // A thread already served: one load of each reader before the count.
     let mut served = crate::record::JobStart::default();
     registry.date_start(TrackId::MAIN, &mut served);
     let counted = allocation_counter::measure(|| {
-        if let Some(date) = registry.start_date(&pending, &GI_SCAN, &mut local.source) {
-            crate::gate::note_start(date, &pending, &mut local.source);
-        }
+        registry.start_recorded(
+            &mut pending,
+            &GI_SCAN,
+            Some(&mut local.source),
+            |_, _, _| {},
+        );
     })
     .count_total;
     assert_eq!(counted, 0);
@@ -514,18 +504,8 @@ fn a_dry_run_or_a_refused_job_is_not_recorded() -> Outcome {
         .ready()
         .ok_or("now")?;
     assert_eq!(busy.error_code(), Some(codes::BUSY), "{busy:?}");
-    for (registry, source, kept) in [
-        (&session.registry, &mut source, 0),
-        (&full.registry, &mut caller, 1),
-    ] {
-        let page = registry
-            .call(
-                source,
-                CallRequest::json("session.list_calls", "{\"scope\":\"started\"}"),
-            )
-            .ready()
-            .and_then(|envelope| envelope.result_as::<crate::commands::CallList>().cloned())
-            .ok_or("a page")?;
+    for (session, source, kept) in [(&session, &mut source, 0), (&full, &mut caller, 1)] {
+        let page = session.list(source, "{\"scope\":\"started\"}")?;
         assert_eq!(page.calls.len(), kept, "{page:?}");
     }
     Ok(())
@@ -817,59 +797,20 @@ static GI_DURING_SET: CommandSet = CommandSet {
 
 #[test]
 fn a_job_started_during_an_open_pass_stays_before_a_later_global_call_of_its_source() -> Outcome {
-    let registry = registry_with(&settings(), host(true), |builder| {
-        builder.add_set(&GI_DURING_SET)
-    })?;
-    let _jobs = held_jobs(&registry);
-    let mut main = Track::open(&registry, TrackId::MAIN)?;
-    let mut lent = TestWorld::lent(&main.limits);
-    let mut record = registry.open_global_record();
-    let mut waiting = VecDeque::new();
-    let mut lot = |main: &mut Track, lent: &mut TestWorld| {
-        let played = TickIndex(main.tick);
-        main.step(&registry);
-        crate::boundary::apply_global_writes(
-            &registry,
-            crate::boundary::GlobalInput {
-                lent,
-                steps: &mut main.history,
-                tick: played,
-                waiting: &mut waiting,
-                ids: &mut main.commands.ids,
-                record: record.as_mut(),
-                budget: None,
-            },
-        );
-    };
-    let mut other = CallSource::interface(9);
-    match registry.call(&mut other, CallRequest::json("gi.simulate", "{}")) {
-        CallTicket::Queued(_) => {}
-        CallTicket::Ready(envelope) => return Err(format!("{envelope:?}").into()),
-    }
+    let mut session = Session::of(&settings(), &[&GI_DURING_SET])?;
+    session.queue(&mut CallSource::interface(9), "gi.simulate", "{}")?;
     *DURING_THE_PASS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(interface());
     // The pass that runs `gi.simulate` is open when the job starts and the global call is queued.
-    lot(&mut main, &mut lent);
-    lot(&mut main, &mut lent);
+    session.step();
+    session.step();
     let mut source = DURING_THE_PASS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take()
         .ok_or("the source lent")?;
-    let text = registry
-        .call(
-            &mut source,
-            CallRequest::json("session.export_script", "{}"),
-        )
-        .ready()
-        .and_then(|envelope| {
-            envelope
-                .result_as::<crate::scripts::ExportResult>()
-                .map(|result| result.script.clone())
-        })
-        .ok_or("a script")?;
-    let script = Script::parse(&text)?;
+    let script = session.export(&mut source)?;
     assert_eq!(calls_of(&script), [call("gi.check", 8), call("gi.set", 9)]);
     Ok(())
 }
@@ -1483,10 +1424,7 @@ mod federated {
             .registry
             .call(
                 &mut interface(),
-                CallRequest::json(
-                    "script.validate",
-                    &serde_json::json!({"script": script.to_text()}).to_string(),
-                ),
+                CallRequest::json("script.validate", &args),
             )
             .ready()
             .and_then(|envelope| {

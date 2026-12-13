@@ -898,11 +898,7 @@ mod declared {
             next = number;
             if track.is_none_or(|track| track.to_raw() == start.track) {
                 page.calls.push(CallEntry {
-                    invocation: crate::ids::InvocationId {
-                        source: source.id(),
-                        seq: start.seq,
-                    }
-                    .to_string(),
+                    invocation: start.invocation(source.id()).to_string(),
                     name: registry
                         .command_name(crate::decl::CommandId(start.command))
                         .map_or_else(String::new, str::to_owned),
@@ -910,8 +906,8 @@ mod declared {
                     rank: 0,
                     status: Status::Pending.as_str().to_owned(),
                     pass: 0,
-                    job: crate::record::job_of_word(start.job)
-                        .map(|job| job.to_string())
+                    job: t3dd_base::RawHandle::from_word(start.job)
+                        .map(|raw| crate::ids::JobId::from_raw(raw).to_string())
                         .unwrap_or_default(),
                     job_end: false,
                 });

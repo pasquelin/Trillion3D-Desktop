@@ -924,6 +924,15 @@ pub(crate) mod gate_extra {
     };
 }
 
+/// The token of the request of a call that waits for a person.
+fn token_of(registry: &Registry, envelope: &Envelope) -> Outcome<u64> {
+    let json = crate::test_support::envelope_json(registry, envelope);
+    let token = json["error"]["details"]["token"]
+        .as_str()
+        .ok_or("no token")?;
+    Ok(u64::from_str_radix(token, 16)?)
+}
+
 /// The interface of the editor.
 pub(crate) fn interface() -> CallSource {
     CallSource::interface(1)

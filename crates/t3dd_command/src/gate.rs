@@ -1755,13 +1755,7 @@ impl Registry {
         // dry run itself (docs/design/commandes.md, amendment 87 point B6). Read for a dry run
         // of a job only.
         if to_job && (!envelope.dry_run || is_federation_carrier(decl)) {
-            let date = source
-                .as_deref_mut()
-                .and_then(|source| self.start_date(&envelope, decl, source));
-            self.start_job(&mut envelope, decl);
-            if let (Some(date), Some(source)) = (date, source.as_deref_mut()) {
-                note_start(date, &envelope, source);
-            }
+            self.start_recorded(&mut envelope, decl, source.as_deref_mut(), Self::start_job);
             // A caller that waits gets one answer: the final envelope when the job ends in
             // time, its `pending` at the deadline otherwise.
             if let (Some(job), Some(deadline), Some(source)) =
@@ -2137,13 +2131,7 @@ impl Registry {
             envelope.args = Some(args);
             envelope.spawned = spawned;
             // A job started at the gate: it enters the record of its source at its start.
-            let date = source
-                .as_deref_mut()
-                .and_then(|source| self.start_date(envelope, decl, source));
-            self.continue_as_job(envelope, decl);
-            if let (Some(date), Some(source)) = (date, source) {
-                note_start(date, envelope, source);
-            }
+            self.start_recorded(envelope, decl, source, Self::continue_as_job);
             return;
         }
         envelope.result = Some(result);
@@ -2193,12 +2181,31 @@ impl Registry {
 }
 
 impl Registry {
+    /// Starts the job of `envelope` by `launch` and writes its start in the ring of `source`
+    /// (docs/design/commandes.md, amendment 94 point 1): the date read before the launch, the
+    /// start written after it (amendment 95 point 1), the one order for every start at the gate.
+    pub(crate) fn start_recorded(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+        mut source: Option<&mut CallSource>,
+        launch: fn(&Self, &mut Envelope, &'static CommandDecl),
+    ) {
+        let date = source
+            .as_deref_mut()
+            .and_then(|source| self.start_date(envelope, decl, source));
+        launch(self, envelope, decl);
+        if let (Some(date), Some(source)) = (date, source) {
+            note_start(date, envelope, source);
+        }
+    }
+
     /// The date of a job about to start at the gate for `source` (docs/design/commandes.md,
     /// amendment 94 points 1 and 3), its ring of starts following `session.starts_capacity`:
     /// read before the job is launched, so that its end, applied at a boundary however soon,
     /// never ranks before its start. Nothing for a dry run, which writes nothing, nor for a
     /// source that keeps no start.
-    pub(crate) fn start_date(
+    fn start_date(
         &self,
         envelope: &Envelope,
         decl: &'static CommandDecl,
@@ -2233,13 +2240,9 @@ impl Registry {
 
 /// Writes the start `date` of the job of `envelope` in the ring of `source`, once the job has
 /// started: a copy of nine words. Nothing for a job refused (`busy`, no runner): nothing left.
-pub(crate) fn note_start(
-    mut date: crate::record::JobStart,
-    envelope: &Envelope,
-    source: &mut CallSource,
-) {
+fn note_start(mut date: crate::record::JobStart, envelope: &Envelope, source: &mut CallSource) {
     if let Some(job) = envelope.job {
-        date.job = crate::record::job_word(job);
+        date.job = job.raw().to_word();
         source.starts.note(date);
     }
 }
