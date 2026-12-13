@@ -931,7 +931,7 @@ fn words_for(modules: usize) -> usize {
 
 /// The heads of the codes the decider answers with, hashed once when a host is born.
 fn rule_codes() -> RuleCodes {
-    let head = |code: &t3dd_base::ErrorCode| crate::commands::name_head(code.as_str());
+    let head = |code: &t3dd_base::ErrorCode| t3dd_collections::name_head(code.as_str());
     RuleCodes {
         start_cancelled: head(&codes::START_CANCELLED),
         stop_cancelled: head(&codes::STOP_CANCELLED),
@@ -1267,10 +1267,10 @@ mod test_kit {
     use std::num::NonZeroUsize;
 
     use t3dd_base::test_support::Outcome;
-    use t3dd_base::{EngineError, HostKind, HostSet, NanoDuration};
+    use t3dd_base::{EngineError, HostKind, HostSet, InitialState, NanoDuration};
 
     use super::ModuleHostValues;
-    use crate::contract::{InitialState, ModuleDefinition, PreparedModule, PresentModule};
+    use crate::contract::{ModuleDefinition, PreparedModule, PresentModule};
     use crate::declarations::ModuleDeclarations;
     use crate::prepare::PrepareContext;
 

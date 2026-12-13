@@ -2369,7 +2369,7 @@ fn library_scroll(place: LibraryPlace) -> usize {
 /// The state of a button the engine cannot play yet: greyed, its bubble saying why.
 fn greyed() -> ButtonState {
     let mut state = ButtonState::default();
-    state.disabled = true;
+    state.set_disabled(true);
     state
 }
 

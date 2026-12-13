@@ -456,7 +456,7 @@ impl ScrolledTree {
 
     /// The state of a row, its eye greyed with the others.
     fn row_state(&self, mut row: TreeRow) -> TreeRow {
-        row.eye.disabled = self.eyes_greyed;
+        row.eye.set_disabled(self.eyes_greyed);
         row
     }
 

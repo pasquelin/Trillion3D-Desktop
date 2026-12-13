@@ -1307,7 +1307,7 @@ fn a_menu_that_follows_the_pointer_opens_over_its_button_and_closes_a_moment_aft
     );
     assert!(!menu.is_open());
     // Greyed: nothing opens.
-    menu.button_mut().disabled = true;
+    menu.button_mut().set_disabled(true);
     hover(&mut menu, Event::Move((0.0, 0.0), NONE));
     assert_eq!(
         hover(&mut menu, Event::Move(Rect::middle(rect), NONE)),

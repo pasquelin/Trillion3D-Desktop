@@ -1,41 +1,11 @@
-//! The load fingerprint of a module (`docs/design/core.md` §3.16): what the
-//! generated list of the modules computes for each, so that a module rebuilt with another
-//! compiler, other options or another catalogue entry is refused with a readable reason
-//! before it is loaded in its place.
+//! The check of the load fingerprint of a module (`docs/design/core.md` §3.16): a module
+//! rebuilt with another compiler, other options or another catalogue entry is refused with a
+//! readable reason before it is loaded in its place. The fingerprint itself is a shape of the
+//! foundation (`t3dd_base::LoadFingerprint`), which the generation of the list computes too.
 
-use t3dd_base::{EngineError, ModuleName};
+use t3dd_base::{EngineError, LoadFingerprint, ModuleName};
 
 use crate::codes;
-
-/// Fixed (format): the bytes of each part of a load fingerprint, as the generated list writes
-/// them.
-pub const FINGERPRINT_PART_BYTES: usize = 16;
-
-/// The load fingerprint of a module: three parts, compared one by one.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct LoadFingerprint {
-    /// From the whole version text of the compiler.
-    pub toolchain: [u8; FINGERPRINT_PART_BYTES],
-    /// From the target and the features the module's crate is built with.
-    pub build_options: [u8; FINGERPRINT_PART_BYTES],
-    /// From the entry of the module in the catalogue of the modules.
-    pub api_catalog: [u8; FINGERPRINT_PART_BYTES],
-}
-
-impl LoadFingerprint {
-    /// The name of the first part that differs between `self` and `other`, in the order of
-    /// the fields; `None` when they are equal.
-    pub fn first_difference(&self, other: &Self) -> Option<&'static str> {
-        [
-            ("toolchain", self.toolchain == other.toolchain),
-            ("build_options", self.build_options == other.build_options),
-            ("api_catalog", self.api_catalog == other.api_catalog),
-        ]
-        .into_iter()
-        .find(|(_, same)| !same)
-        .map(|(name, _)| name)
-    }
-}
 
 /// Checks that the fingerprint `found` of `module` is the one the host expects.
 ///
@@ -64,6 +34,7 @@ pub fn check_load_fingerprint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_base::FINGERPRINT_PART_BYTES;
 
     fn fingerprint(seed: u8) -> LoadFingerprint {
         LoadFingerprint {

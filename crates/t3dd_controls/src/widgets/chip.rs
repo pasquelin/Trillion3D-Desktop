@@ -62,8 +62,8 @@ impl Chip {
         } else {
             look.muted
         };
-        let ground = on.then(|| look.faded(look.elevated, state.disabled));
-        let ink = look.faded(ink, state.disabled);
+        let ground = on.then(|| look.faded(look.elevated, state.disabled()));
+        let ink = look.faded(ink, state.disabled());
         draw_short(canvas, (text, look), rect, (label, ink, ground));
     }
 }

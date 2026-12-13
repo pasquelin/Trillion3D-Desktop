@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use t3dd_base::{EngineError, HostKind, MessageTemplate};
+use t3dd_base::{EngineError, HostKind, InitialState, MessageTemplate};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, TableLike, value};
 
 use crate::build_mark::DESCRIPTIONS_OPTION;
@@ -121,7 +121,7 @@ pub struct CatalogModule {
     /// The facts without which it is blocked.
     pub needs: Vec<String>,
     /// Whether it is on at the launch, by the profile of the launch.
-    pub initial_state: CatalogInitialState,
+    pub initial_state: InitialState,
     /// Whether a new project takes it.
     pub active_by_default: bool,
     /// The mark it takes when a project takes it without saying one.
@@ -133,16 +133,6 @@ pub struct CatalogModule {
     /// Whether its crate offers the option that puts the explanations of the commands in a
     /// build (`descriptions`), which the feature `t3dd-test` of a game turns on.
     pub offers_descriptions: bool,
-}
-
-/// Whether a module is switched on at the launch, in development and in a shipped game: the
-/// key `initial-state` of its manifest, which every module gives: it has no default.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CatalogInitialState {
-    /// On in development (and in a host without a window).
-    pub development: bool,
-    /// On in a shipped game.
-    pub shipped: bool,
 }
 
 impl CatalogModule {
@@ -645,7 +635,7 @@ fn state_text(on: bool) -> &'static str {
 
 /// The state at the launch of the module of `fields`, from its `initial-state`: refused when
 /// it lacks, or when a profile says neither `on` nor `off`.
-fn read_initial_state(fields: &dyn Fields) -> Result<CatalogInitialState, EngineError> {
+fn read_initial_state(fields: &dyn Fields) -> Result<InitialState, EngineError> {
     let state = |profile: &str| -> Result<bool, EngineError> {
         match fields.entry(key::INITIAL_STATE, profile)?.as_deref() {
             Some(STATE_ON) => Ok(true),
@@ -657,7 +647,7 @@ fn read_initial_state(fields: &dyn Fields) -> Result<CatalogInitialState, Engine
             None => Err(fields.refused(&format!("no `{}.{profile}`", key::INITIAL_STATE))),
         }
     };
-    Ok(CatalogInitialState {
+    Ok(InitialState {
         development: state(key::DEVELOPMENT)?,
         shipped: state(key::SHIPPED)?,
     })
@@ -1052,7 +1042,7 @@ pub(crate) mod tests {
                 .collect(),
             provides: Vec::new(),
             needs: Vec::new(),
-            initial_state: CatalogInitialState {
+            initial_state: InitialState {
                 development: true,
                 shipped: true,
             },
@@ -1146,7 +1136,7 @@ pub(crate) mod tests {
         let Some(first) = catalog.modules.first_mut() else {
             panic!("the sample has modules");
         };
-        first.initial_state = CatalogInitialState {
+        first.initial_state = InitialState {
             development: true,
             shipped: false,
         };
@@ -1157,7 +1147,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             read.modules.first().map(|module| module.initial_state),
-            Some(CatalogInitialState {
+            Some(InitialState {
                 development: true,
                 shipped: false,
             })

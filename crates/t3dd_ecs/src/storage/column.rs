@@ -20,7 +20,7 @@ use t3dd_reflect::{Reflect, Reflected};
 
 use crate::change::marks::{ChunkMarks, WORD_BITS, WORD_ROWS};
 use crate::registry::ArchetypeId;
-use crate::registry::decl::BundleValue;
+use crate::registry::decl::{BundleValue, GroupOf};
 use crate::registry::detached::{DetachedColumn, DetachedVec, stage_from_source, taken_value};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::storage::{ColumnCells, Row, Switches, as_index};
@@ -356,13 +356,13 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
     /// Drops the value staged, if any.
     fn unstage(&mut self);
     /// The group value of the value staged, through `group_of`.
-    fn staged_group(&self, group_of: fn(&dyn Any) -> Option<u128>) -> Result<u128, EcsError>;
+    fn staged_group(&self, group_of: GroupOf) -> Result<u128, EcsError>;
     /// The group value of the value at `row`.
     fn group_of_row(
         &mut self,
         archetype: ArchetypeId,
         row: Row,
-        group_of: fn(&dyn Any) -> Option<u128>,
+        group_of: GroupOf,
     ) -> Result<u128, EcsError>;
     /// Pushes the value staged at `row`, the next row of its chunk, changed at `version`; its
     /// switch on.
@@ -565,7 +565,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         self.staged = None;
     }
 
-    fn staged_group(&self, group_of: fn(&dyn Any) -> Option<u128>) -> Result<u128, EcsError> {
+    fn staged_group(&self, group_of: GroupOf) -> Result<u128, EcsError> {
         self.staged
             .as_ref()
             .and_then(|value| group_of(value))
@@ -576,7 +576,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         &mut self,
         archetype: ArchetypeId,
         row: Row,
-        group_of: fn(&dyn Any) -> Option<u128>,
+        group_of: GroupOf,
     ) -> Result<u128, EcsError> {
         let (chunk, offset, _) = self.chunk_mut(archetype, row)?;
         chunk
