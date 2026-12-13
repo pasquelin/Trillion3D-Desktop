@@ -2,13 +2,14 @@
 //! loop on the thread of the facade, until the server ends; then the stop, in its order.
 
 use std::process::ExitCode;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError};
 
+use t3dd_base::TrackId;
 use t3dd_tasks::DedicatedSpec;
 
 use super::ServedBy;
-use crate::boot::RunningHost;
+use crate::boot::{MainTrackHolder, RunningHost};
 use crate::service_only::LoopWaker;
 use crate::stop::{StopReport, stop};
 
@@ -69,8 +70,16 @@ impl RunningHost {
             ..
         } = self;
         let state = Arc::clone(&service_loop.state);
+        let main_track = if service_loop.program_holds_main() {
+            MainTrackHolder::Program
+        } else {
+            MainTrackHolder::Facade
+        };
         let served = ServedBy {
             commands: Arc::clone(&service_loop.commands),
+            main_track,
+            opener_given: AtomicBool::new(false),
+            loop_waker: Arc::clone(service_loop.waker()),
             agent,
             scheduler: Arc::downgrade(&service_loop.scheduler),
             grants,
@@ -102,6 +111,13 @@ impl RunningHost {
         }
         service_loop.run_until(&|_| end.outcome.get().is_some());
         state.serving.store(false, Ordering::Release);
+        // A main track the program left open — its holder lives on, and did not close it —: closed
+        // here, the calls of its queue answered `command.unavailable`; those its guard holds are
+        // answered when its holder lets it go (`core.md` amendment 68 point 6 (iv)). The stop never
+        // waits for a boundary nobody plays.
+        if main_track == MainTrackHolder::Program {
+            let _closed = service_loop.commands.close_track(TrackId::MAIN);
+        }
         let (report, stopped_by) = stop(service_loop, &threads);
         // A server that failed says why, whatever ended the host: a panic read by the stop
         // leaves that first cause said all the same, and a stop asked has its line written too,

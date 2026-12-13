@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use t3dd_base::{HostKind, HostProfile};
-use t3dd_engine::{HostLaunch, ServedBy, ServerCounters, error_text, start};
+use t3dd_engine::{HostLaunch, ProgramCommands, ServedBy, ServerCounters, error_text, start};
 use t3dd_mcp::{GateHost, McpServer, McpSettings, ServeThreads, serve_lines_on};
 use t3dd_reflect::value_as;
 use t3dd_settings::SettingSetDecl;
@@ -25,7 +25,10 @@ struct HostThreads<'a>(&'a ServedBy);
 
 impl ServeThreads for HostThreads<'_> {
     fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
-        self.0.spawn_dedicated(name, body)
+        // The code and the text of a refusal kept in the message of the error.
+        self.0
+            .spawn_dedicated(name, body)
+            .map_err(|error| io::Error::other(error_text(&error)))
     }
 }
 
@@ -89,6 +92,7 @@ fn main() -> ExitCode {
         profile: HostProfile::Headless,
         arguments: std::env::args().skip(1).collect(),
         sets: PASSED_SETS,
+        program: ProgramCommands::NONE,
     };
     match start(launch) {
         Ok(host) => host.serve_without_track(Box::new(serve)),

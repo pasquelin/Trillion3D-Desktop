@@ -1,0 +1,514 @@
+//! One registry of commands per process (`docs/design/core.md` amendment 68): the program of a
+//! host without a conductor inscribes its commands and its codes in the registry of the host, and
+//! holds the main track on a thread of its own — its window —, where it plays the boundary; the
+//! facade neither opens nor serves that track. The tests run one at a time, each host on a project
+//! of its own (`common::Project`).
+
+#[path = "common/calls.rs"]
+mod calls;
+#[expect(
+    dead_code,
+    reason = "the helpers of the tests of the facade, shared whole: this program uses a part of them"
+)]
+mod common;
+#[path = "common/program.rs"]
+mod program;
+
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use t3dd_base::TrackId;
+use t3dd_command::test_support::{KeptAnswers, envelope_json, interface_person};
+use t3dd_command::{CallRequest, CallTicket, Registry, Status};
+use t3dd_engine::{EngineBuilder, MainTrackHolder, ProgramCommands, start};
+
+use self::calls::{call, json};
+use self::common::{Project, alone, look_for, started};
+use self::program::{
+    PROGRAM, WindowEnd, answer_of, open_window, program_host, program_launch, serve_program,
+};
+
+/// Calls `name` with `args` as a person, through the outbound queue, and waits for its final
+/// answer: its status and its code of error, if any.
+fn called(
+    registry: &Registry,
+    name: &str,
+    args: &str,
+) -> Result<(Status, Option<t3dd_base::ErrorCode>), String> {
+    match registry.call(&mut interface_person(), CallRequest::json(name, args)) {
+        CallTicket::Ready(envelope) => Ok((envelope.status, envelope.error_code())),
+        CallTicket::Queued(invocation) => {
+            let envelope = answer_of(registry, &mut KeptAnswers::default(), invocation)?;
+            Ok((envelope.status, envelope.error_code()))
+        }
+    }
+}
+
+/// A call of the program, sent by a source whose answers go to the outbound queue the link reads,
+/// is applied on the thread of the window, and its answer reaches the outbound queue. Fault
+/// posed: the facade opens the main track itself → the opening of the program refused, or the
+/// command played on the world without entities.
+#[test]
+fn a_program_track_serves_the_commands_of_the_program_on_its_thread() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = program_host(&project, &[]);
+    let boundary = host.service_loop().boundary();
+    let (code, _report) = serve_program(host, move |served| {
+        let window = open_window(&served, boundary)?;
+        let registry = served.commands();
+        let (status, error) = called(&registry, "test.counter.add", r#"{"by": 3}"#)?;
+        if status != Status::Done {
+            return Err(format!("test.counter.add answers {status:?}, {error:?}"));
+        }
+        let total = look_for(|| {
+            let total = window.seen.total.load(std::sync::atomic::Ordering::SeqCst);
+            (total == 3).then_some(total)
+        });
+        if total != Some(3) {
+            return Err(String::from("the counter of the window does not read 3"));
+        }
+        window.end(WindowEnd::Close).map(drop)
+    });
+    assert_eq!(code, ExitCode::SUCCESS);
+}
+
+/// `command.list`, read through the outbound queue, names both a command of the program and a
+/// command of the host: one catalogue in one registry. Fault posed: the sets of the program left
+/// out → `test.counter.add` unknown.
+#[test]
+fn one_registry_holds_the_program_and_the_host_commands() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = program_host(&project, &[]);
+    let names: Vec<String> = ["test", "setting"]
+        .iter()
+        .flat_map(|domain| {
+            let envelope = call(
+                &mut host,
+                "command.list",
+                &format!(r#"{{"domain":"{domain}"}}"#),
+            );
+            let page = json(&host, &envelope);
+            page["result"]["commands"]
+                .as_array()
+                .unwrap_or_else(|| panic!("command.list gives its commands: {page}"))
+                .iter()
+                .map(|entry| entry["name"].as_str().unwrap_or_default().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for name in ["test.counter.add", "setting.set"] {
+        assert!(names.iter().any(|held| held == name), "{name} in {names:?}");
+    }
+}
+
+/// The program of the tests with a command that the foundation declares already.
+#[t3dd_command::command_set]
+mod twice_commands {
+    use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
+
+    /// Answer nothing, under the name of a command of the foundation.
+    #[command(name = "setting.set", effect = observe, scope = global, example(args = "{}"))]
+    fn twice(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+        Ok(NoResult::default())
+    }
+}
+
+/// A set of the program that declares `setting.set` refuses the start, `engine.freeze_refused`,
+/// both sets named. Fault posed: the set of the program that replaces that of the foundation in
+/// silence.
+#[test]
+fn a_program_command_named_like_a_host_command_is_refused() {
+    let _alone = alone();
+    let project = Project::new(None);
+    const TWICE: ProgramCommands = ProgramCommands {
+        sets: &[&twice_commands::SET],
+        ..PROGRAM
+    };
+    let Err(refused) = start(program_launch(&project, &[], TWICE)) else {
+        panic!("a command declared twice is refused");
+    };
+    assert_eq!(refused.code.as_str(), "engine.freeze_refused");
+    let text = t3dd_engine::error_text(&refused);
+    for said in ["setting.set", "the foundation", "the program (editor)"] {
+        assert!(text.contains(said), "{said} in {text}");
+    }
+}
+
+/// In a host whose program holds the main track, a server started before the track is open is
+/// refused, `engine.main_track_not_open`; once the track is open with its waker, it starts, and
+/// its first call finds the track open. Fault posed: the server started before the track → its
+/// first call answered `command.not_found`.
+#[test]
+fn the_program_track_is_open_before_any_server() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = program_host(&project, &[]);
+    let boundary = host.service_loop().boundary();
+    let (code, _report) = serve_program(host, move |served| {
+        match served.spawn_dedicated("t3dd-test-early", Box::new(|| {})) {
+            Err(refused) if refused.code.as_str() == "engine.main_track_not_open" => {}
+            other => return Err(format!("a server before the track: {other:?}")),
+        }
+        let window = open_window(&served, boundary)?;
+        let registry = served.commands();
+        let (said, heard) = std::sync::mpsc::channel();
+        served
+            .spawn_dedicated(
+                "t3dd-test-server",
+                Box::new(move || {
+                    let _said = said.send(called(&registry, "test.counter.add", r#"{"by": 1}"#));
+                }),
+            )
+            .map_err(|refused| t3dd_engine::error_text(&refused))?;
+        let answered = heard
+            .recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT)
+            .map_err(|_| String::from("the server says nothing"))??;
+        if answered != (Status::Done, None) {
+            return Err(format!("the first call of the server: {answered:?}"));
+        }
+        window.end(WindowEnd::Close).map(drop)
+    });
+    assert_eq!(code, ExitCode::SUCCESS);
+}
+
+/// Fixed (test): how soon a global call deposited on the track of the program is answered by
+/// node S2, its service asleep before the call: far under any due of the loop, the reading of the
+/// pressure off.
+const GLOBAL_ANSWER_WITHIN: Duration = Duration::from_secs(1);
+
+/// A `setting.set` deposited on the track of the program crosses its boundary to node S2, which
+/// applies it, the loop of the service asleep before the call, answered well before a second.
+/// Fault posed: the boundary of the program that does not wake node S2 → the answer only at a due.
+#[test]
+fn a_setting_call_crosses_the_program_track_to_the_service() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = program_host(&project, &[]);
+    let boundary = host.service_loop().boundary();
+    let state = Arc::clone(host.state());
+    let (code, _report) = serve_program(host, move |served| {
+        let window = open_window(&served, boundary)?;
+        let registry = served.commands();
+        let _rest = common::counts_at_rest(&state, "the loop asleep before the call");
+        let began = Instant::now();
+        let (status, error) = called(
+            &registry,
+            "setting.set",
+            r#"{"name":"name.max_bytes","value":"200"}"#,
+        )?;
+        let took = began.elapsed();
+        if status != Status::Done || took >= GLOBAL_ANSWER_WITHIN {
+            return Err(format!(
+                "setting.set answers {status:?}, {error:?}, after {took:?}"
+            ));
+        }
+        window.end(WindowEnd::Close).map(drop)
+    });
+    assert_eq!(code, ExitCode::SUCCESS);
+}
+
+/// The window closed — or let go by a panic of its thread —: an `engine.stop` received after
+/// stops the host at the next lot, without any boundary. Fault posed: the stop left to the wake of
+/// a dead window → never answered.
+#[test]
+fn a_stop_after_the_program_track_closed_passes() {
+    for how in [WindowEnd::Close, WindowEnd::Panic] {
+        let _alone = alone();
+        let project = Project::new(None);
+        let mut host = program_host(&project, &[]);
+        let boundary = host.service_loop().boundary();
+        let (code, _report) = serve_program(host, move |served| {
+            let window = open_window(&served, boundary)?;
+            let panicked = window.end(how)?;
+            if panicked != (how == WindowEnd::Panic) {
+                return Err(format!("the window ended {how:?}, panicked {panicked}"));
+            }
+            let registry = served.commands();
+            if registry.track_ready(TrackId::MAIN) {
+                return Err(format!(
+                    "the track is still ready after the window ended {how:?}"
+                ));
+            }
+            let (status, error) = called(&registry, "engine.stop", "{}")?;
+            if status != Status::Done {
+                return Err(format!("engine.stop answers {status:?}, {error:?}"));
+            }
+            // Answered: node S2 ran it, the loop takes it.
+            Ok(())
+        });
+        assert_eq!(code, ExitCode::SUCCESS, "{how:?}");
+    }
+}
+
+/// A code of the program is in the table of the host, owned by the kind of its host; a code of
+/// the program the foundation holds refuses the start. Fault posed: the lists of the program left
+/// out of the table.
+#[test]
+fn a_program_code_is_in_the_code_table() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = program_host(&project, &[]);
+    let envelope = call(&mut host, "error.list", r#"{"domain":"test"}"#);
+    let page = envelope_json(host.commands(), &envelope);
+    let owner = page["result"]["codes"]
+        .as_array()
+        .and_then(|codes| {
+            codes
+                .iter()
+                .find(|entry| entry["code"] == "test.counter_full")
+        })
+        .map(|entry| entry["owner"].as_str().unwrap_or_default().to_owned());
+    assert_eq!(owner.as_deref(), Some("editor"), "{page}");
+    drop(host);
+    static TAKEN: t3dd_base::CodeList = t3dd_base::CodeList {
+        codes: &[&t3dd_command::codes::UNAVAILABLE],
+        about: &[" A code of the foundation, again."],
+    };
+    const TAKEN_BY_THE_PROGRAM: ProgramCommands = ProgramCommands {
+        codes: &[&TAKEN],
+        ..PROGRAM
+    };
+    let Err(refused) = start(program_launch(&project, &[], TAKEN_BY_THE_PROGRAM)) else {
+        panic!("a code of the foundation declared by the program is refused");
+    };
+    assert_eq!(refused.code, t3dd_module::codes::DECLARED_TWICE);
+    let text = t3dd_engine::error_text(&refused);
+    assert!(text.contains("the program editor"), "{text}");
+}
+
+/// A host with a conductor given `MainTrackHolder::Program` is refused at its start,
+/// `engine.main_track_held`, before any thread. Fault posed: the refusal forgotten → two holders
+/// of the main track.
+#[test]
+fn a_program_track_in_a_host_with_a_conductor_is_refused() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let refused = EngineBuilder::new(
+        t3dd_base::HostKind::Editor,
+        t3dd_base::HostProfile::Headless,
+    )
+    .arguments(project.arguments(&[]))
+    .program(PROGRAM)
+    .start()
+    .err()
+    .unwrap_or_else(|| panic!("a conductor and a program that holds the main track"));
+    assert_eq!(refused.code.as_str(), "engine.main_track_held");
+    // Before any thread: a host starts in the process right after.
+    drop(started(start(program_launch(
+        &project,
+        &[],
+        ProgramCommands {
+            main_track: MainTrackHolder::Facade,
+            ..PROGRAM
+        },
+    ))));
+}
+
+/// The window deposits calls and lets its boundary cut some by its budget, then panics: every
+/// call it held, in the queue and in its tables, is answered; the track is no longer ready; an
+/// `engine.stop` held before is released at the next lot, and the host stops. Fault posed: no
+/// `Drop` that closes → the stop held, the calls without an answer.
+#[test]
+fn a_program_track_whose_thread_panicked_is_closed_and_answered() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = program_host(&project, &[]);
+    let (mut budget, limits) = host.service_loop().boundary();
+    // The least budget a boundary has: its first call applied, the others cut.
+    budget.budget_permille = 1;
+    let (code, _report) = serve_program(host, move |served| {
+        let window = open_window(&served, (budget, limits))?;
+        window.auto(false)?;
+        let registry = served.commands();
+        let mut source = interface_person();
+        let mut calls = Vec::new();
+        // The queue of the track filled: every call it takes.
+        let mut fill = |calls: &mut Vec<_>| {
+            while let CallTicket::Queued(invocation) = registry.call(
+                &mut source,
+                CallRequest::json("test.counter.add", r#"{"by": 1}"#),
+            ) {
+                calls.push(invocation);
+            }
+        };
+        // Calls in its tables: a boundary applies its first, the budget cuts the others, kept for
+        // the next.
+        let mut cut = false;
+        for _ in 0..CUT_ROUNDS_MOST {
+            fill(&mut calls);
+            if window.play()?.goes_on {
+                cut = true;
+                break;
+            }
+        }
+        if !cut {
+            return Err(String::from("no boundary kept a call for the next"));
+        }
+        // Calls in its queue, then the stop behind them, held: no boundary reads them.
+        fill(&mut calls);
+        let CallTicket::Queued(stop) =
+            registry.call(&mut source, CallRequest::json("engine.stop", "{}"))
+        else {
+            return Err(String::from("the stop is refused"));
+        };
+        if !window.end(WindowEnd::Panic)? {
+            return Err(String::from("the window did not panic"));
+        }
+        if registry.track_ready(TrackId::MAIN) {
+            return Err(String::from("the track is still ready"));
+        }
+        let mut answers = KeptAnswers::default();
+        // Those of the queue answer that the track closed, those of its tables that no track is
+        // open; those applied before, done.
+        let (mut of_the_queue, mut of_the_tables) = (0, 0);
+        for invocation in calls {
+            let answer = answer_of(&registry, &mut answers, invocation)?;
+            match (answer.status, answer.error_code()) {
+                (Status::Done, None) => {}
+                (Status::Failed, Some(code)) if code == t3dd_command::codes::UNAVAILABLE => {
+                    of_the_queue += 1;
+                }
+                (Status::Failed, Some(code)) if code == t3dd_command::codes::NOT_FOUND => {
+                    of_the_tables += 1;
+                }
+                other => return Err(format!("a call held answers {other:?}")),
+            }
+        }
+        if of_the_queue == 0 || of_the_tables == 0 {
+            return Err(format!(
+                "{of_the_queue} calls of the queue and {of_the_tables} of the tables answered"
+            ));
+        }
+        let stopped = answer_of(&registry, &mut answers, stop)?;
+        if stopped.status != Status::Done {
+            return Err(format!("the stop answers {stopped:?}"));
+        }
+        Ok(())
+    });
+    assert_eq!(code, ExitCode::SUCCESS);
+}
+
+/// Fixed (test): the rounds of a full queue and a boundary of the least budget a test plays until
+/// one cuts its calls: a full queue takes far longer than the budget, the first round does.
+const CUT_ROUNDS_MOST: usize = 8;
+
+/// A deposit made by the thread that holds the track calls nothing; a deposit from another thread
+/// calls the wake of the track once. Fault posed: the wake called for each deposit of the holder.
+#[test]
+fn the_window_s_own_deposit_wakes_nothing() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = program_host(&project, &[]);
+    let boundary = host.service_loop().boundary();
+    let (code, _report) = serve_program(host, move |served| {
+        let window = open_window(&served, boundary)?;
+        window.auto(false)?;
+        let registry = served.commands();
+        let wakes = || window.seen.wakes.load(std::sync::atomic::Ordering::SeqCst);
+        let before = wakes();
+        let own = window.deposit()?;
+        if wakes() != before {
+            return Err(String::from("the deposit of the holder woke its track"));
+        }
+        window.play()?;
+        let mut answers = KeptAnswers::default();
+        answer_of(&registry, &mut answers, own)?;
+        let CallTicket::Queued(other) = registry.call(
+            &mut interface_person(),
+            CallRequest::json("test.counter.add", r#"{"by": 1}"#),
+        ) else {
+            return Err(String::from("the call of another thread is queued"));
+        };
+        if wakes() != before + 1 {
+            return Err(format!(
+                "a deposit from another thread wakes the track once: {}",
+                wakes() - before
+            ));
+        }
+        window.play()?;
+        answer_of(&registry, &mut answers, other)?;
+        window.end(WindowEnd::Close).map(drop)
+    });
+    assert_eq!(code, ExitCode::SUCCESS);
+}
+
+/// A program that returns from its serve without closing its track — its window lives on, and
+/// plays no more —: at the stop, the calls left in its queue are answered `command.unavailable`,
+/// and the stop does not hang. Fault posed: the stop that waits for a boundary nobody plays.
+#[test]
+fn a_program_track_left_open_is_closed_at_the_stop() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = program_host(&project, &[]);
+    let boundary = host.service_loop().boundary();
+    let registry = Arc::clone(host.commands());
+    let (kept, left) = std::sync::mpsc::channel();
+    let (code, _report) = serve_program(host, move |served| {
+        let window = open_window(&served, boundary)?;
+        window.auto(false)?;
+        let registry = served.commands();
+        let CallTicket::Queued(invocation) = registry.call(
+            &mut interface_person(),
+            CallRequest::json("test.counter.add", r#"{"by": 1}"#),
+        ) else {
+            return Err(String::from("the call is queued"));
+        };
+        // The window is kept past the serve: it lives on, holding its track.
+        kept.send((window, invocation))
+            .map_err(|_| String::from("the window is kept"))
+    });
+    assert_eq!(code, ExitCode::SUCCESS);
+    let (window, invocation) = left
+        .recv()
+        .unwrap_or_else(|_| panic!("the window is kept past the serve"));
+    let answer = answer_of(&registry, &mut KeptAnswers::default(), invocation)
+        .unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(answer.status, Status::Failed, "{answer:?}");
+    assert_eq!(
+        answer.error_code(),
+        Some(t3dd_command::codes::UNAVAILABLE),
+        "{answer:?}"
+    );
+    drop(window);
+}
+
+/// Fixed (test): the boundaries the window plays before it counts: what the first ones keep.
+const SETTLE_PLAYS: usize = 4;
+
+/// A boundary of the track of the program where nothing comes allocates nothing on the thread of
+/// the window, after its first boundaries and a call played: the boundary of each image of the
+/// program costs no allocation at rest (D4). Fault posed: a table made again at each boundary →
+/// counted.
+#[test]
+fn a_program_boundary_allocates_nothing_when_nothing_comes() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = program_host(&project, &[]);
+    let boundary = host.service_loop().boundary();
+    let (code, _report) = serve_program(host, move |served| {
+        let window = open_window(&served, boundary)?;
+        window.auto(false)?;
+        let registry = served.commands();
+        let CallTicket::Queued(invocation) = registry.call(
+            &mut interface_person(),
+            CallRequest::json("test.counter.add", r#"{"by": 1}"#),
+        ) else {
+            return Err(String::from("the call is queued"));
+        };
+        for _ in 0..SETTLE_PLAYS {
+            window.play()?;
+        }
+        answer_of(&registry, &mut KeptAnswers::default(), invocation)?;
+        let counted = window.play_counted()?;
+        if counted != 0 {
+            return Err(format!(
+                "a boundary where nothing comes allocated {counted} times"
+            ));
+        }
+        window.end(WindowEnd::Close).map(drop)
+    });
+    assert_eq!(code, ExitCode::SUCCESS);
+}

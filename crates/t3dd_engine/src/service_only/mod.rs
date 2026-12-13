@@ -8,7 +8,8 @@
 //!
 //! A lot: S1 (`begin_lot`, `apply_waiting`, `start_due_saves`); the boundary « commands only »
 //! of the main track (`apply_surface_writes` on `TrackId::MAIN`, no simulation) and the reads of
-//! node 2; S2 (`apply_global_writes`, the lent state presenting `SettingsService` and
+//! node 2, when the facade holds that track (a program that holds it plays them on its own
+//! thread, `docs/design/core.md` amendment 68); S2 (`apply_global_writes`, the lent state presenting `SettingsService` and
 //! `SchedulerHandle`); `close_pass`, `give_back_version`, the changed sets put in force;
 //! `free_released`, `service_storage`; then the scheduler's side: its topics and the facts it
 //! gives back; then the events of the lot sorted, after its last emitter, by the one sorter of
@@ -116,6 +117,14 @@ impl LoopWaker {
     fn wake_for_journal(&self) {
         // Relaxed: a count read by `engine.host.status` and the tests, ordering nothing.
         self.journal_wakes.fetch_add(1, Ordering::Relaxed);
+        self.unpark();
+    }
+
+    /// Wakes the loop to decide its sleep again, no mark raised: it runs no lot and counts no
+    /// sleep, and reads its dues anew. The boundary of a program that holds the main track arms
+    /// the due of a stop held behind stuck calls on the thread of the program: the loop, asleep
+    /// without that due, sleeps until it from now on (`sleep_due`). Lock-free, allocates nothing.
+    pub(crate) fn look_again(&self) {
         self.unpark();
     }
 
@@ -290,12 +299,22 @@ pub struct LotReport {
     pub applied: u32,
 }
 
+/// The main track a facade holds: its world without entities and what its boundary holds.
+pub(crate) struct FacadeTrack {
+    /// Its world: the tables of its boundary, no entity.
+    pub(crate) world: ServiceOnlyWorld,
+    /// What its boundary holds of its own.
+    pub(crate) commands: TrackCommands,
+}
+
 /// The loop of a host without a track, and everything a lot works on.
 pub struct ServiceOnlyLoop {
     pub(crate) commands: Arc<Registry>,
     pub(crate) lent: Lent,
-    pub(crate) world: ServiceOnlyWorld,
-    pub(crate) main: TrackCommands,
+    /// The main track, when the facade holds it; none when the program holds it
+    /// (`docs/design/core.md` amendment 68 point 5): a lot then plays neither its boundary nor
+    /// its reads.
+    pub(crate) facade_track: Option<FacadeTrack>,
     pub(crate) history: NoDocuments,
     pub(crate) tick: u64,
     /// What node S2 holds of its own: its waiting table, reserved once, and its range of the
@@ -372,27 +391,40 @@ impl ServiceOnlyLoop {
         service.apply_waiting();
         let saves_due = if self.flush { Nanos(u64::MAX) } else { now };
         service.start_due_saves(&self.commands, &mut self.saves, saves_due);
-        let boundary = apply_surface_writes(
-            &self.commands,
-            BoundaryInput {
-                world: &mut self.world,
-                steps: &mut self.history,
-                tick: TickIndex(self.tick),
-                // Each lot is a step of the commands of the main track: the ranks of its calls
-                // start again at each lot, as they did.
-                opens_step: true,
-                track: TrackId::MAIN,
-                budget: self.budget,
-                play_limits: self.play,
-                commands: &mut self.main,
-                hook: None,
-            },
-        );
-        // Every read that waits in the table, those a former lot left at the end of its budget
-        // with those of this boundary: none waits for a read new to it.
-        let waiting = boundary_read_count(&self.world);
-        let reads = play_boundary_reads(&self.commands, &self.world, FIRST_READ..waiting, deadline);
-        self.reads_left = reads.left > 0;
+        // The boundary of the main track and its reads, when the facade holds it; the program
+        // that holds it plays them on its own thread.
+        let boundary_applied = match &mut self.facade_track {
+            Some(track) => {
+                let boundary = apply_surface_writes(
+                    &self.commands,
+                    BoundaryInput {
+                        world: &mut track.world,
+                        steps: &mut self.history,
+                        tick: TickIndex(self.tick),
+                        // Each lot is a step of the commands of the main track: the ranks of its
+                        // calls start again at each lot, as they did.
+                        opens_step: true,
+                        track: TrackId::MAIN,
+                        budget: self.budget,
+                        play_limits: self.play,
+                        commands: &mut track.commands,
+                        hook: None,
+                    },
+                );
+                // Every read that waits in the table, those a former lot left at the end of its
+                // budget with those of this boundary: none waits for a read new to it.
+                let waiting = boundary_read_count(&track.world);
+                let reads = play_boundary_reads(
+                    &self.commands,
+                    &track.world,
+                    FIRST_READ..waiting,
+                    deadline,
+                );
+                self.reads_left = reads.left > 0;
+                boundary.applied
+            }
+            None => NO_CALL,
+        };
         // The pass receives the end of the budget of the lot, on the clock of the host, which is
         // the registry's: what it does not begin by then waits for the next lot.
         let global = apply_global_writes(
@@ -417,7 +449,7 @@ impl ServiceOnlyLoop {
         self.apply_topology_read(changed && !gave_read);
         self.lent.service.free_released();
         let _woken = self.commands.service_storage();
-        let applied = boundary.applied.saturating_add(global.applied);
+        let applied = boundary_applied.saturating_add(global.applied);
         self.active_since_poll |= changed || applied != NO_CALL;
         self.serve_scheduler();
         // After the last emitter of the lot (the pass, the sets put in force, the scheduler's
@@ -636,18 +668,29 @@ impl ServiceOnlyLoop {
         }
     }
 
-    /// When the loop has work next, `None` when it has none until a wake: among them, the due by
-    /// which a lot lets `engine.stop` pass calls stuck before it (`Registry::stop_due`).
+    /// When the loop has work next, `None` when it has none until a wake: among them, when the
+    /// facade holds the main track, the due by which a lot lets `engine.stop` pass calls stuck
+    /// before it (`Registry::stop_due`). When the program holds it, that due is no due of a lot:
+    /// the sleep reads it (`sleep_due`), and its end wakes the track of the program.
     pub fn next_due(&self) -> Option<Nanos> {
+        let stop_passes = self
+            .facade_track
+            .as_ref()
+            .and_then(|_| self.commands.stop_due());
         [
             self.lent.service.next_due(),
             self.next_pressure,
             self.stop_due,
-            self.commands.stop_due(),
+            stop_passes,
         ]
         .into_iter()
         .flatten()
         .min()
+    }
+
+    /// Whether the program, not the facade, holds the main track (amendment 68 point 5).
+    pub(crate) fn program_holds_main(&self) -> bool {
+        self.facade_track.is_none()
     }
 
     /// Whether work waits that a lot would serve now: a wake, the registry's global work, a
@@ -667,10 +710,18 @@ impl ServiceOnlyLoop {
 
     /// When the loop wakes of itself from its sleep: its next due, the due of a drain of the
     /// journal tried again, or, events waiting, the end of the interval between two passes of
-    /// the sorter at rest, the nearer; `None` when only a wake ends its sleep.
+    /// the sorter at rest, the nearer; `None` when only a wake ends its sleep. When the program
+    /// holds the main track, the due of the stop held behind stuck calls too, as the conductor
+    /// reads it (`Registry::stop_due_or_wake`): before it, the loop sleeps until it; past it, the
+    /// track of the program is woken by its mark and the loop sleeps without it, never a lot run
+    /// for nothing (D16).
     fn sleep_due(&self) -> Option<Nanos> {
         let events = self.sorter.next_at_rest(&self.commands);
-        [self.next_due(), self.drain_retry_due, events]
+        let stop_passes = self
+            .program_holds_main()
+            .then(|| self.commands.stop_due_or_wake())
+            .flatten();
+        [self.next_due(), self.drain_retry_due, events, stop_passes]
             .into_iter()
             .flatten()
             .min()

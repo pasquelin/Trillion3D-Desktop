@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::{MemoryStorage, StorageBackend, StorageRoot};
 
-use crate::boot::{HostLaunch, RunningHost, start_on};
+use crate::boot::{HostLaunch, ProgramCommands, RunningHost, start_on};
 use crate::test_support::user_fact_arguments;
 
 /// Never two hosts together.
@@ -55,6 +55,7 @@ pub(crate) fn host(more: &[&str]) -> TestHost {
         profile: HostProfile::Headless,
         arguments,
         sets: &[],
+        program: ProgramCommands::NONE,
     };
     match start_on(launch, None, files_of_the_test) {
         Ok(host) => TestHost {

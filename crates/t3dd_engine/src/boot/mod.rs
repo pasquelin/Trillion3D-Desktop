@@ -4,8 +4,8 @@
 //! once and replaced by the facts given; the registry of settings built with every set; the
 //! files read through the storage, then the command line; the registry frozen; its catalogue
 //! and its search; the values of layer 0 (memory, journal, names), so that the arenas of the
-//! scheduler are made with their policy; the scheduler; the registry of commands built (the
-//! handle of the scheduler, the place of the file of the player and the state of the host
+//! scheduler are made with their policy; the scheduler; the registry of commands built (the sets
+//! of the foundation, of the program and of the modules, in this order; the handle of the scheduler, the place of the file of the player and the state of the host
 //! published) and frozen; the settings service; the values of the commands and the energy. A
 //! start refused says its error, its code and its hint; nothing is served.
 
@@ -26,7 +26,8 @@ use t3dd_settings::fact_names::{
 use t3dd_alloc::rules::BUDGET_BYTES_LOWEST;
 use t3dd_alloc::{MachineMemoryFacts, MemoryRuleFacts, PressureWatcher, read_machine_memory_facts};
 use t3dd_base::{
-    HostKind, HostProfile, MonotonicClock, NanoDuration, SessionSeed, ThreadStopwatch, TrackId,
+    CodeList, HostKind, HostProfile, MonotonicClock, NanoDuration, SessionSeed, ThreadStopwatch,
+    TrackId,
 };
 use t3dd_collections::{ContentHash, drawn_bits, install_hash_seed, unseeded_tables};
 use t3dd_command::{
@@ -63,7 +64,7 @@ use crate::events::HostSorter;
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
 use crate::run::{self, DeclaredModules};
 use crate::service_only::{
-    JournalWaker, Lent, LoopWaker, RegistryWaker, ServiceOnlyLoop, ServiceOnlyWorld,
+    FacadeTrack, JournalWaker, Lent, LoopWaker, RegistryWaker, ServiceOnlyLoop, ServiceOnlyWorld,
     forget_posted_drain, lot_rate,
 };
 use crate::settings::apply::{ChangedParts, FoundationInForce};
@@ -92,6 +93,44 @@ pub struct HostLaunch {
     pub arguments: Vec<String>,
     /// The sets of the crates the facade does not link (`mcp.*` for the settings host).
     pub sets: &'static [&'static SettingSetDecl],
+    /// The commands, the codes and the main track of the program; `ProgramCommands::NONE` brings
+    /// none (`docs/design/core.md` amendment 68).
+    pub program: ProgramCommands,
+}
+
+/// What the program of a host brings to the one registry of commands of its process
+/// (`docs/design/core.md` amendment 68 point 3): its sets of commands, inscribed after those of the
+/// foundation and before those of the modules; its lists of error codes, in the table of the codes
+/// of the host under its kind; and who holds the main track. Data of the launch, the structure of
+/// the program, not a behaviour: given as `sets` are.
+#[derive(Clone, Copy)]
+pub struct ProgramCommands {
+    /// The sets of commands of the program.
+    pub sets: &'static [&'static t3dd_command::CommandSet],
+    /// The lists of error codes of the program.
+    pub codes: &'static [&'static CodeList],
+    /// Who opens and serves the main track.
+    pub main_track: MainTrackHolder,
+}
+
+impl ProgramCommands {
+    /// Neither a set nor a code, the main track left to the facade: a host as it was before.
+    pub const NONE: Self = Self {
+        sets: &[],
+        codes: &[],
+        main_track: MainTrackHolder::Facade,
+    };
+}
+
+/// Who opens and serves the main track of a host without a conductor (amendment 68 point 5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainTrackHolder {
+    /// The facade opens and serves the main track: a world without entities, on the thread of the
+    /// host.
+    Facade,
+    /// The program opens it before any server (`ServedBy::program_track_opener`), serves its
+    /// boundary on its own thread, and closes it before `serve` returns.
+    Program,
 }
 
 /// What a host that runs a conductor adds to its launch (amendment 28 point 2 (a)), filled by
@@ -1066,6 +1105,11 @@ pub(crate) fn start_parts(
     conductor: &ConductorLaunch,
     storage_of: StorageOf,
 ) -> Result<StartParts, EngineError> {
+    // A conductor holds its tracks: refused before anything of the process is touched, before
+    // any thread (amendment 68 point 5).
+    if launch.program.main_track == MainTrackHolder::Program {
+        return Err(error::main_track_held());
+    }
     common_start(launch, Some(StartModules::Run(conductor)), storage_of)
 }
 
@@ -1176,7 +1220,25 @@ fn common_start(
                 .flat_map(|(_, declared)| declared.command_sets().iter().copied()),
         )
     });
-    for set in base_sets.iter().copied().chain(module_sets) {
+    for set in base_sets.iter().copied() {
+        builder
+            .add_set(set)
+            .map_err(|refused| error::freeze("commands", &refused))?;
+    }
+    // The sets of the program after those of the foundation and before those of the modules
+    // (amendment 68 point 4): one catalogue. A name the foundation or the program holds already
+    // refuses the start, both sets named.
+    let program_sets = launch.program.sets;
+    for (rank, set) in program_sets.iter().copied().enumerate() {
+        builder.add_set(set).map_err(|refused| {
+            let before = base_sets.iter().chain(&program_sets[..rank]).copied();
+            error::freeze(
+                "commands",
+                &program_set_refused(&refused, set, before, launch.kind),
+            )
+        })?;
+    }
+    for set in module_sets {
         builder
             .add_set(set)
             .map_err(|refused| error::freeze("commands", &refused))?;
@@ -1188,6 +1250,7 @@ fn common_start(
     // holds (point 173), before the registry freezes.
     let code_table = CodeTable::build(
         FOUNDATION_LISTS,
+        (launch.kind, launch.program.codes),
         modules
             .iter()
             .flat_map(ModuleHost::declarations)
@@ -1384,16 +1447,11 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         main_thread: _,
         signals,
     } = parts;
-    // The main track, without a world.
-    let main = commands
-        .open_track(TrackId::MAIN, &play)
-        .map_err(|refused| error::part("the main track", &refused))?;
-    let mut players = PlayerTable::new(&play)
-        .map_err(|refused| error::part("the table of the players", &refused))?;
-    let _local = players.add(true);
-    let world = ServiceOnlyWorld {
-        reads: BoundaryReads::new(&main),
-        players,
+    // The main track, without a world, when the facade holds it; the program opens its own
+    // otherwise, before any server (amendment 68 point 5).
+    let facade_track = match launch.program.main_track {
+        MainTrackHolder::Facade => Some(facade_main_track(&commands, &play)?),
+        MainTrackHolder::Program => None,
     };
     let resolved_sets: Vec<Box<dyn Reflect>> = launch
         .sets
@@ -1432,8 +1490,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
             service,
             scheduler: SchedulerHandle::new(&scheduler),
         },
-        world,
-        main,
+        facade_track,
         history: NoDocuments,
         tick: FIRST_STEP,
         global,
@@ -1476,6 +1533,27 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
     })
 }
 
+/// The main track a facade holds: opened with the bounds `play`, its world without entities, its
+/// table of players with the local player.
+fn facade_main_track(
+    commands: &t3dd_command::Registry,
+    play: &t3dd_command::PlayLimits,
+) -> Result<FacadeTrack, EngineError> {
+    let main = commands
+        .open_track(TrackId::MAIN, play)
+        .map_err(|refused| error::part("the main track", &refused))?;
+    let mut players = PlayerTable::new(play)
+        .map_err(|refused| error::part("the table of the players", &refused))?;
+    let _local = players.add(true);
+    Ok(FacadeTrack {
+        world: ServiceOnlyWorld {
+            reads: BoundaryReads::new(&main),
+            players,
+        },
+        commands: main,
+    })
+}
+
 /// The name of the project a host runs, as the registry of commands says it (`session.info`, the
 /// announcement of the link): the last part of the path of its folder, what is no text in it
 /// replaced by the character of replacement, as the fingerprint reads the path; empty for a
@@ -1485,6 +1563,36 @@ fn project_name(project: &Path) -> String {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// What a set of the program refused by the registry says: the refusal, and, for a command the
+/// foundation or the program declares already, both sets named (amendment 68 point 4); `before`
+/// are the sets inscribed before it, `kind` the kind of the host of the program.
+fn program_set_refused<'a>(
+    refused: &t3dd_command::RegistrationError,
+    set: &t3dd_command::CommandSet,
+    mut before: impl Iterator<Item = &'a t3dd_command::CommandSet>,
+    kind: HostKind,
+) -> String {
+    let held = before.find_map(|held| {
+        set.commands.iter().find_map(|decl| {
+            held.commands
+                .iter()
+                .any(|other| other.name == decl.name)
+                .then_some((decl.name, held))
+        })
+    });
+    let kind = kind.as_str();
+    match held.map(|(name, held)| (name, held.module)) {
+        Some((name, None)) => format!(
+            "{refused}: the command {name} is declared by the set of the foundation and by the set of the program ({kind})"
+        ),
+        Some((name, Some(module))) => format!(
+            "{refused}: the command {name} is declared by the set of the module {} and by the set of the program ({kind})",
+            module.0
+        ),
+        None => format!("{refused}: a set of the program ({kind})"),
+    }
 }
 
 /// The fingerprint of the project: the head of the hash of its folder.

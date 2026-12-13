@@ -47,8 +47,14 @@ pub mod test_support;
 mod working;
 
 pub use boot::error::{EngineError, said as error_text};
-pub use boot::{BootStep, HostLaunch, MachineReads, RunningHost, start, start_declaring};
-pub use host::{HostState, HostStatus, LaunchGrants, Serve, ServedBy, ServerCounters, SetFollower};
+pub use boot::{
+    BootStep, HostLaunch, MachineReads, MainTrackHolder, ProgramCommands, RunningHost, start,
+    start_declaring,
+};
+pub use host::{
+    HostState, HostStatus, LaunchGrants, ProgramBoundaryReport, ProgramStep, ProgramTrack,
+    ProgramTrackOpener, Serve, ServedBy, ServerCounters, SetFollower,
+};
 pub use run::{Engine, EngineBuilder, ExitCause, ExitReport};
 pub use service_only::{LoopWaker, LotReport, ServiceOnlyLoop, journal_drain_on_its_way};
 pub use stop::StopReport;
