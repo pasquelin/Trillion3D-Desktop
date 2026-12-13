@@ -4,11 +4,11 @@
 |---|---|
 | **Chantier** | P3 |
 | **Statut** | BROUILLON |
-| **Date** | 2026-12-11 (reprise le même jour après sa conformité, G1 à G3, M1 à M13, faibles 1 à 13, et l'état de l'art) ; **reprise le 2026-12-13 pour DEC-316** (« je veux voir le moteur 3D moi dans l'editeur ») : premier lot court qui donne une image 3D, le reste en lots qui l'amènent au niveau visé (§14), le chemin de la première image 3D (§14.1), état de l'art revérifié (§8) |
+| **Date** | 2026-12-11 (reprise le même jour après sa conformité, G1 à G3, M1 à M13, faibles 1 à 13, et l'état de l'art) ; **reprise le 2026-12-13 pour DEC-316** (« je veux voir le moteur 3D moi dans l'editeur ») : premier lot court qui donne une image 3D, le reste en lots qui l'amènent au niveau visé (§14), le chemin de la première image 3D (§14.1), état de l'art revérifié (§8) ; **reprise le même jour après sa conformité** (G1 à G4, M1 à M8, faibles 1 à 10) : la passe finale et son lot (§3.20), l'état réel de chaque prérequis et la porte (§14.1, DEC-317), les choix tranchés par l'agent qui conduit (§13.4) |
 | **Specs d'entrée** | `docs/specs/renderer-scene-et-culling.md` (relue en entier le 2026-12-11, §17 compris) ; pour ce que le renderer porte du shading : `docs/specs/renderer-shading-et-eclairage.md` (§1 à §4.3, §11 à §14, §17.3 et §17.4) ; à connaître : `docs/specs/geometrie-virtualisee.md` (par l'étude du rendu, §2.2) |
-| **Études d'entrée** | `docs/references/etude-rendu.md` (§2.0, §2.2, §4.3) ; `etude-matieres-eclairage.md` (§2.2, §2.3, §3.3, §4) ; `etude-gpu-shaders.md` (B-GPU-6, T-GPU-8, T-GPU-10 à 12) ; `etude-image-temporelle.md` (R3) ; `etude-ombres.md` (§10, question 8) ; `etude-usages-hors-jeu.md` (T-FILM-9, T-FILM-12, T-XR-3, T-XR-4, T-PV-1) ; `etude-monde-ouvert.md` (T-MON-2) ; `etude-animation.md` (T-ANI-11) ; `etude-interface-jeu.md` (T-UI-5) ; `etude-export-web.md` (T-WEB-14) ; `trillion3d-geometrie-et-lod.md` (§3, §8, §12) ; `trillion3d-lumiere-et-reflets.md` (§12.1, propositions du renderer) |
+| **Études d'entrée** | `docs/references/etude-rendu.md` (§2.0, §2.2, §4.3) ; `etude-matieres-eclairage.md` (§2.2, §2.3, §3.3, §4) ; `etude-gpu-shaders.md` (B-GPU-6, T-GPU-8, T-GPU-10 à 12) ; `etude-image-temporelle.md` (R3) ; `etude-ombres.md` (§10, question 8) ; `etude-usages-hors-jeu.md` (T-FILM-9, T-FILM-12, T-XR-3, T-XR-4, T-PV-1) ; `etude-monde-ouvert.md` (T-MON-2) ; `etude-animation.md` (T-ANI-11) ; `etude-interface-jeu.md` (T-UI-5) ; `etude-export-web.md` (T-WEB-14) ; `trillion3d-geometrie-et-lod.md` (§3, §8, §12) ; `trillion3d-lumiere-et-reflets.md` (§12.1, propositions du renderer). **Études verrouillées de DEC-150** (brief de P3, « Études d'entrée obligatoires ») et ce qu'elles imposent ici : `etude-gpu-shaders.md` (T-GPU-8, T-GPU-10 à 12 : §3.13, §8) ; `etude-affichage-latence.md` (T-LAT-12 : linéaire et flottant jusqu'à la passe de sortie, §3.20) ; `etude-matieres-eclairage.md` (T-RND-1, T-RND-3 : §3.10, §3.14) ; `etude-ombres.md` (T-RND-29 : §3.21) ; `etude-image-temporelle.md` (T-RND-43, T-RND-50 : §3.15, §3.17) ; `etude-brevets-rendu.md` (T-NON-2, T-NON-5 : §8) ; `etude-animation.md` (T-ANI-11 : §3.21) ; `etude-usages-hors-jeu.md` (T-FILM-9, T-FILM-12, T-XR-3, T-XR-4, T-PV-1 : §3.8, §3.19) |
 | **Crates concernées** | `t3dd_renderer` (couche 3 ; bibliothèque et module `render`) ; `t3dd_geometry` (couche 3 ; bibliothèque sans module) ; par demande à leurs designs : `t3dd_frame`, `t3dd_gpu`, `t3dd_render_graph`, `t3dd_present` |
-| **Designs dont celui-ci dépend** | `render-graph.md` (VALIDÉ, DEC-314), `gpu.md` (VALIDÉ, §3.2, §3.5, §3.7, §3.8, §3.13, §3.15, §3.16), `presentation.md` (VALIDÉ, §3.11, §3.13, §13.6), `frame.md` (VALIDÉ, §3.6, §3.9, §3.10), `ecs.md` (VALIDÉ, §3.7, §3.12), `scene.md` (VALIDÉ), `editeur.md` (VALIDÉ, §3.10, pas 10), `interface-de-jeu.md` (§13.6 demande 14), `mires.md` (§15) ; **écrit contre le brouillon** `shaders-et-pipelines.md` (`cdc256433`, à sa porte) : ce qui changerait s'il changeait est au §13.7 |
+| **Designs dont celui-ci dépend** | `render-graph.md` (VALIDÉ, DEC-314), `gpu.md` (VALIDÉ, §3.2, §3.5, §3.7, §3.8, §3.13, §3.15, §3.16), `presentation.md` (VALIDÉ, §3.11, §3.13, §13.6), `frame.md` (VALIDÉ, §3.6, §3.9, §3.10), `ecs.md` (VALIDÉ, §3.7, §3.12), `scene.md` (VALIDÉ), `editeur.md` (VALIDÉ, §3.10, pas 10), `interface-de-jeu.md` (**BROUILLON**, §13.6 demande 14), `mires.md` (**BROUILLON** ; son amendement 1, le calibreur, validé par DEC-315 ; §15) ; **écrit contre le brouillon** `shaders-et-pipelines.md` (`cdc256433`, à sa porte, non délégué) : ce qui changerait s'il changeait est au §13.7 ; **amendements demandés, non écrits** le 2026-12-13 : G-R1, G-R2 (`gpu.md`), F-R1 à F-R3 (`frame.md`), F-R3, P-R1 à P-R3 (`presentation.md`), R-R1 (`render-graph.md`), E-R1 (`mires.md`, `editeur.md`) (§13.6) |
 
 ## Résumé pour le mainteneur (une page)
 
@@ -26,7 +26,7 @@ couleur des matières et la lumière viennent ensuite (`eclairage.md`).
    se voit, objet par objet puis paquet de triangles par paquet. Le travail du processeur par image
    ne dépend ni du nombre d'objets ni du nombre de passes.
 2. Unreal envoie **un ordre de dessin par combinaison d'objet et de matière** visible. Ici, il y a
-   **au plus huit ordres de dessin par vue**, quelle que soit la scène : la carte remplit elle-même
+   **au plus huit ordres de dessin par vue pour la géométrie**, quelle que soit la scène : la carte remplit elle-même
    le contenu de chacun.
 3. Pour savoir ce qui est caché derrière un mur, Unreal **demande à la carte et lit la réponse une
    image ou plus en retard** : un objet qui sort de derrière un mur apparaît en retard. Ici, la carte
@@ -50,22 +50,29 @@ gardée sur la carte, tri des objets visibles par la carte, un seul ordre de des
 visibilité), avec une **lumière simple** (un soleil et une lumière d'ambiance). Ce n'est pas un rendu
 jetable : tout ce que le lot écrit reste ; la lumière simple devient, quand `eclairage.md` apporte la
 vraie, une vue de diagnostic (« lumière simple », §3.16). On la voit d'abord dans une fenêtre du
-moteur (l'exemple `examples/p3-premiere-scene`), **puis dans l'éditeur** : par le calibreur, qui lance
+moteur (l'exemple `examples/p3-premiere-scene`), **puis dans l'éditeur** : par le calibreur (`calibreur-apercu`), qui lance
 cette fenêtre depuis l'éditeur dès la fin du lot (une ligne de sa liste), puis dans la vue 3D même au
 pas 10 d'`editeur.md` (§14.1). Le second lot (`rendu-L2`) complète le socle (rien n'est refait quand
 rien ne change, deux sortes de faces, élimination plus fine, table mesurée) ; les autres lots amènent
 l'image au niveau visé (occlusion, niveaux de détail, mouvement lissé, blocs).
 
-**Ce qu'il faut avant le premier lot** (§14.1) : ce design validé, `shaders-et-pipelines.md` validé, et
-une dizaine de lots courts d'autres designs (la chaîne des shaders, le dessin sous Metal, le graphe de
-rendu, la lecture des mouvements). Le premier lot lui-même est court ; c'est ce chemin qui fait la
-date de la première image.
+**Ce qu'il faut avant le premier lot** (§14.1) : ce design validé (DEC-317 le délègue à l'agent qui
+conduit), `shaders-et-pipelines.md` validé (**par le mainteneur** : sa porte n'est pas déléguée), sept
+amendements d'autres designs à écrire et valider, et **douze lots d'autres designs** : la chaîne des
+shaders (`gpu-L6`, `shader-L1`, `shader-build-L1`, et le banc qui choisit le compilateur), le dessin
+sous Metal (`metal-pont-dessin`, `metal-dessin`), le graphe de rendu (`graphe-L1`, déjà parti,
+`frame-graphe-remplace`, `graphe-sortie`), la lecture des mouvements (`frame-consommateurs`,
+`present-consommateurs`) et la passe qui montre juste à l'écran une image linéaire
+(`present-passe-finale`). **Trois sont longs** : `graphe-L1`, `shader-L1` et `shader-build-L1` ; les
+autres sont courts. Le premier lot lui-même est court ; c'est ce chemin qui fait la date de la
+première image, et la moitié en attend la porte de `shaders-et-pipelines.md`.
 
-**Ce qui revient au mainteneur** (§13.4) : onze choix, chacun avec ma recommandation. Les plus
-importants : faire passer le chemin de la première image 3D avant la porte de P1 (recommandé : oui,
-comme pour la première fenêtre), la façon de tester les objets cachés (recommandé : « ce qui était
-visible d'abord », sans retard), et la façon dont l'image entre dans l'éditeur (recommandé : par le
-calibreur d'abord, dans la vue 3D au pas 10).
+**Ce qui est tranché, et ce qui revient au mainteneur** (§13.4) : onze choix, tranchés le 2026-12-13
+par l'agent qui conduit selon ma recommandation (DEC-090, DEC-317), que le mainteneur peut reprendre ;
+les plus importants : tester les objets cachés en deux temps dans la même image, sans retard ; faire
+entrer l'image dans l'éditeur par le calibreur d'abord, dans la vue 3D au pas 10. **Reste au mainteneur**
+la confirmation d'une lecture de DEC-316 par le conducteur : le chemin de la première image passe avant
+les portes de P1 et de P2 (question 10) ; et la porte de `shaders-et-pipelines.md`.
 
 ## 1. Objectifs et non-objectifs
 
@@ -125,7 +132,7 @@ calibreur d'abord, dans la vue 3D au pas 10).
 | Ce que le système fait mieux | Par rapport à quel constat de spec | Mesure qui le montrera |
 |------------------------------|-------------------------------------|------------------------|
 | **Le processeur ne parcourt jamais la scène** : le temps processeur du rendu par image et par vue est constant, quel que soit le nombre d'objets (Unreal : balayage de toutes les primitives par vue et par image, appel virtuel par primitive visible, tri et fusion par passe) ; seuil proposé : au plus **50 µs par image plus 5 µs par vue** pour les nœuds du rendu sur la machine de mesure, de 10³ à 10⁶ instances | SCN-F1, SCN-F2, SCN-F11, §10 de la spec | `bench/rendu-1m-instances` (temps processeur des nœuds du rendu, 10³ à 10⁶ instances, 1 à 8 vues) ; `cmp-objets-dynamiques` (profileur des deux côtés) |
-| **Au plus huit ordres de dessin par vue** (quatre groupes de tramage, deux phases), quelle que soit la scène (Unreal : un dessin indirect par commande fusionnée, qui croît avec les combinaisons visibles) | SCN-F3, SHG-F5 | compteur `render.cull.stats` (`draws`) sur tous les bancs ; essai `draw_count_does_not_grow_with_the_scene` |
+| **Au plus huit ordres de dessin par vue pour la géométrie** (quatre groupes de tramage, deux phases ; les passes plein écran et de calcul de la vue sont en nombre fixe, connu à la compilation), quelle que soit la scène (Unreal : un dessin indirect par commande fusionnée, qui croît avec les combinaisons visibles) | SCN-F3, SHG-F5 | compteur `render.cull.stats` (`draws`) sur tous les bancs ; essai `draw_count_does_not_grow_with_the_scene` |
 | **Aucune lecture en retard pour l'occlusion** : latence de zéro image, résultat conservateur, jamais d'attente du processeur (Unreal : requêtes matérielles lues une image ou plus tard, boîtes élargies par heuristique, apparitions tardives) | SCN-F5, CL-8, CL-9 | essai `occlusion_never_loses_a_visible_meshlet` (tampon de visibilité identique avec et sans occlusion, mille poses tirées au hasard) ; `bench/rendu-occlusion` (temps de la carte, avec et sans) |
 | **Un objet qui bouge envoie 64 octets** (son enregistrement de pas, lu tel quel par la carte) ; un changement de matière ou de maillage, une fiche fixe de 32 octets ; rien de plus (Unreal : la fiche entière, 704 octets, et toutes les instances de la primitive) | SCN-F7, CL-3 | `render.scene.get` (`bytes_sent`) ; essai `one_moved_instance_among_100k_sends_one_record` |
 | **Scène et caméra immobiles : aucune passe de la vue n'est soumise** (Unreal : tout refait) | EX-1, §4.3 de la spec, SHG-F3 | `bench/scene-immobile-gpu` avec une vraie scène (C-5) ; essai `still_view_submits_none_of_its_passes` |
@@ -846,7 +853,7 @@ silence. Essai `overflow_never_leaves_a_hole`.
 **Les fils persistants, plus tard et seulement où ils sont sûrs.** Un parcours de hiérarchie par des
 fils qui se passent le travail économise, d'après Karis, de 10 à 60 % (« une optimisation, pas une
 exigence ») ; il demande que la carte garantisse la progression entre groupes, qu'Apple ne garantit
-qu'à partir d'Apple11 (fiche des capacités de Metal du 23 octobre 2026). En P3, deux niveaux de blocs
+qu'à partir d'Apple11 (fiche des capacités de Metal du 23 octobre 2026, https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf). En P3, deux niveaux de blocs
 n'en ont pas besoin, et rien n'en est écrit ; P10 ajoutera à la table de politique (§3.13) une ligne
 `traversal` (`levels`, ou `persistent` seulement là où la capacité `forward_progress` de `gpu.md` §3.5
 est lue), remplie par la mesure.
@@ -866,7 +873,7 @@ tous les niveaux », « une seule synchronisation entre groupes au lieu d'une pa
 https://gpuopen.com/manuals/fidelityfx_sdk/techniques/single-pass-downsampler/), écrite par nous en
 Slang, et compatible avec l'absence de progression garantie (aucun groupe n'attend un autre). Sans
 atomique de portée appareil, un lancement par groupe de niveaux. Test d'occlusion : le rectangle
-d'écran de la sphère ou de la boîte projetée choisit le niveau où il couvre au plus 2 × 2 cases ;
+d'écran de la sphère ou de la boîte projetée choisit le niveau où il couvre au plus `render.cull.occlusion_texels` × `render.cull.occlusion_texels` cases (2 par défaut ; RE Engine propose 2 × 2, 4 × 4 et 8 × 8, plus coûteux à tester mais plus fins selon la taille des paquets à l'écran, REAC 2025, §8) ;
 la profondeur la plus proche de l'objet est comparée à la plus lointaine des cases. La pyramide est
 une ressource transitoire du graphe (`render-graph.md` §3.10) : elle ne survit pas à l'image, et
 partage sa mémoire avec les autres transitoires.
@@ -932,7 +939,7 @@ compte le dit (`render.cull.stats`, `double_sided_as_one`). `rendu-L2` apporte l
 le tri par comptage et l'encodage par le noyau commun, et retire l'écriture directe (aucun code gardé
 pour rien).
 
-**Trois chemins de tramage, une interface** (T-RND-2, `etude-rendu.md` §2.2.3, B-GPU-6). Les deux
+**Trois chemins de tramage, une interface** (T-RND-2, `etude-rendu.md` §2.2.3, B-GPU-6). Les trois
 lisent la même liste et le même format de paquet ; la **table de politique du renderer**
 (`RenderPolicy`, par appareil, sur le modèle de `render-graph.md` §3.11) choisit, mesure à l'appui :
 
@@ -965,6 +972,22 @@ borne la liste à 2²⁵ paquets par vue et par image ; la répartition des bits
 `render.meshlet.max_triangles` (un champ de moins si les paquets ont au plus 64 triangles, et la
 liste peut alors doubler). Ce n'est pas un réglage libre : c'est un invariant de structure déduit
 d'un réglage, dit à la compilation de la vue.
+
+**La borne de la liste visible, comptée, et ce qui se passe au-delà** (M8). La capacité de la liste
+d'une vue est `render.cull.visible_capacity`, bornée par le champ d'indice (2²⁵ paquets à 128
+triangles, 2²⁶ à 64). **Bornée** : la passe des paquets prend sa case par un compteur atomique et
+n'écrit que sous la capacité. **Comptée** : chaque paquet refusé ajoute un au compteur de débordement
+de la vue, lu en différé (`render.cull.stats`, `overflow`), l'événement `render.cull_overflow` part au
+point de service (regroupé, jamais un par image) et `render.status` le dit. **Au-delà** : avant
+`rendu-niveaux`, un paquet refusé **n'est pas dessiné** (un trou possible, dit et compté, jamais
+silencieux) ; le point de service fait grandir la capacité jusqu'à la borne, pour l'image suivante ;
+à la borne même, 2²⁵ paquets visibles font 4,2 × 10⁹ triangles dans une seule vue, plus que ce que
+tient la mémoire d'une carte d'aujourd'hui (au moins 200 octets de géométrie par paquet, soit 6,7 Gio
+de paquets **visibles**), et des milliers de fois plus que les pixels d'un écran de 4 112 × 2 658 : le
+cas ne se produit que pour une scène sans niveaux de détail, que le budget de mémoire refuse avant. À
+partir de `rendu-niveaux`, la **réserve grossière** (§3.10) garantit qu'aucun débordement ne fait de
+trou. Essai `visible_overflow_is_counted_and_said` (capacité forcée à 1 024 sur une scène de 4 096
+paquets visibles : le compte vaut 3 072, l'événement part une fois).
 
 **Le stockage en P3 : deux plans** — la cible de profondeur du matériel et une cible entière de 32
 bits. Pourquoi, alors que T-RND-3 parle d'un tampon de 64 bits avec un plan B en deux écritures de 32 :
@@ -1025,7 +1048,9 @@ Pour que le premier lot donne une image vraie avant `eclairage.md`, la section `
 passe de calcul, `shade_plain` : elle lit le tampon de visibilité, reconstruit la normale
 du triangle (par la bibliothèque de §3.14), et calcule une lumière **simple et physiquement sage** :
 un soleil (direction, éclairement, couleur) et une lumière d'ambiance hémisphérique (ciel, sol), sur
-une matière diffuse de la couleur `RenderedMesh.tint`, en lumière linéaire, en demi-flottants. Ses
+une matière diffuse de la couleur `RenderedMesh.tint` (diffus de Lambert, albédo divisé par π : une face
+blanche face au soleil par défaut vaut environ 0,95), en lumière linéaire, en demi-flottants ; la
+tonalité et la fonction de transfert de l'écran sont dans la passe finale de `present` (§3.20). Ses
 valeurs sont des réglages (`render.plain_light.*`), que l'éditeur écrit depuis le soleil de sa scène.
 Elle n'a ni ombre, ni reflet, ni matière.
 
@@ -1160,6 +1185,52 @@ la sortie : un trou qui change de taille ne recompile rien, `render-graph.md` §
 `keeps_output`, dans l'usage « lue par les fragments ». L'export est **linéaire, en demi-flottants**
 (T-LAT-12 : linéaire et flottant jusqu'à la passe de sortie) ; la passe de sortie de `present`
 (`presentation.md` §3.13) applique le profil de l'écran à ce qu'elle compose (demande P-R1, §13.6).
+
+**La vue principale d'une sortie, jusqu'à l'écran** (le cas du premier lot : la fenêtre de
+`examples/p3-premiere-scene`, et demain l'écran d'un jeu). La vue `Main` n'écrit jamais l'image de la
+couche : sa couleur reste **linéaire, en demi-flottants** (T-LAT-12), donc le chemin `copy` de `present`,
+qui copie une image déjà prête pour l'écran, ne sert pas. Le chemin est celui de **`compose`**, en quatre
+temps, tous des passes déclarées au graphe de la sortie :
+
+1. le renderer écrit la vue dans sa couleur exportée (`ViewImage`), à la taille de la vue ;
+2. la **passe finale** de `present` (le contrat de `presentation.md` §3.13 : « elle lit l'image de
+   sortie en lumière linéaire, en flottants ; elle reçoit le profil, le pic lu de l'écran et le blanc de
+   papier ; elle applique la tonalité, le passage de gamut et la fonction de transfert du profil, puis
+   compose l'interface au blanc de papier ») lit l'image de la vue, dans son rectangle ;
+3. elle applique la **tonalité** (ci-dessous), le passage du gamut de travail (primaires sRGB/Rec.709
+   linéaires) à celui du profil (sRGB, Display P3, Rec.2020), puis la **fonction de transfert** du profil
+   (sRGB pour `sdr`, linéaire étendu pour l'EDR d'Apple, PQ ou HLG plus tard) ;
+4. elle compose l'interface au blanc de papier, et écrit l'image de la couche.
+
+Ce contrat n'avait pas de contenu avant P3c (`presentation.md` le renvoie à `image-finale.md`). Une
+image linéaire envoyée telle quelle à l'écran **saturerait** : avec la lumière simple, une face blanche
+face au soleil vaut environ 0,95 (éclairement 3,0, diffus de Lambert divisé par π), le ciel s'ajoute, et
+tout ce qui dépasse 1 serait coupé net, avec un virage des teintes. Ce design demande donc à
+`presentation.md` (**P-R3**, §13.6) d'écrire **un premier contenu définitif** de la passe finale, au lot
+**`present-passe-finale`**, sur le chemin de la première image (§14.1) :
+
+- **la tonalité « neutre » de Khronos** (*PBR Neutral*, 2024) par défaut : elle rend **à l'identique**
+  les couleurs de base jusqu'à un seuil, puis comprime les hautes lumières en désaturant, pour que les
+  couleurs d'un objet physiquement décrit restent celles de son asset ; elle tient en une dizaine de
+  lignes de shader et sert déjà dans Filament, Babylon.js, three.js et le visualiseur glTF de Khronos
+  (§8) ; c'est la tonalité la plus juste pour un éditeur qui montre des assets, et celle de l'export web ;
+- **un réglage `present.final.tone_curve`** (`neutral`, `none` pour le diagnostic) : la liste est ouverte ;
+  `image-finale.md` (P3c) y ajoute les tonalités « film » (AgX, ACES 2.0, mesurées pour C-11) et place
+  avant la passe finale l'exposition automatique, le bloom et l'étalonnage ; **rien de ce que
+  `present-passe-finale` écrit n'est jeté** : P3c ajoute des choix et des passes, il ne remplace pas
+  celle-ci ;
+- **en EDR ou HDR**, la courbe neutre est étirée jusqu'au rapport du pic lu de l'écran au blanc de papier
+  (le seuil de compression monte avec lui) : le blanc de papier reste le blanc d'une face éclairée, les
+  hautes lumières montent jusqu'au pic sans couper ; ce prolongement n'est pas dans la publication de
+  Khronos (écrite pour le SDR) : il est dit comme nôtre, et sa forme est confirmée par `image-finale.md`
+  sur la mire de calibration de T-LAT-12 ;
+- toutes ses variantes (une par profil et par tonalité) sont compilées au chargement (C-3).
+
+La même passe sert la **vue de l'éditeur** : l'image de la vue est posée dans le trou par la passe
+finale, avec la même tonalité ; P-R1 est ainsi tenue par P-R3 (une seule passe, aucun second chemin).
+Le moteur étudié applique à sa sortie une transformation de type film dérivée d'ACES (sa documentation
+de la sortie HDR, §8) ; ici la tonalité neutre garde la couleur de l'asset, dans l'éditeur comme dans
+la première image, et le choix « film » est un réglage du projet.
 
 **Ce que reçoit la composition** (`interface-de-jeu.md` demande 14) : `ViewImage { bind: BindIndex,
 timeline: u64 }`, l'indice de liaison de l'image et le numéro de l'image qui l'a écrite, lus par le
@@ -1425,13 +1496,13 @@ Défauts locaux relevés par les specs :
 | Défaut de spec | Réponse du design | Vérification |
 |----------------|-------------------|--------------|
 | `SCN-F1` culling processeur linéaire par vue | aucune élimination sur le processeur ; sur la carte, blocs puis instances puis paquets (§3.10) | `bench/rendu-1m-instances` : temps processeur constant de 10³ à 10⁶ |
-| `SCN-F2` pertinence recalculée par appel virtuel | aucune pertinence : une instance a ses calques et ses drapeaux dans sa fiche fixe, lus par la carte | idem |
+| `SCN-F2` pertinence recalculée par appel virtuel | aucune pertinence : une instance a ses calques et ses drapeaux dans sa fiche fixe, lus par la carte | `bench/rendu-1m-instances` : temps processeur constant de 10³ à 10⁶ instances (aucun calcul par objet ne peut s'y cacher) |
 | `SCN-F3` un dessin indirect par commande fusionnée | quatre groupes, quatre dessins par phase (§3.13) | `draw_count_does_not_grow_with_the_scene` |
 | `SCN-F4` double culling, deux modèles de visibilité | un seul modèle, sur la carte, pour toutes les instances et toutes les vues | revue ; essai `every_instance_goes_through_the_same_cull` |
 | `SCN-F5` occlusion par requêtes et retours processeur | deux phases, pyramide de l'image courante, aucune lecture (§3.10) | `occlusion_never_loses_a_visible_meshlet` |
 | `SCN-F6` mise à jour séquentielle sur le fil de rendu | aucun fil de rendu ; deux écritures par changement dans un nœud court, remplissage parallèle pour les lots | `bench/rendu-1m-instances` (ajouts en masse) |
 | `SCN-F7` mise à jour au grain de la primitive entière | grain de l'enregistrement : 64 o par mouvement, 32 o par changement | `one_moved_instance_among_100k_sends_one_record` |
-| `SCN-F8` représentations dupliquées | une seule représentation côté rendu (les tableaux de la carte), avec une copie processeur des seules fiches fixes pour l'envoi ; aucun octree | revue (§6) |
+| `SCN-F8` représentations dupliquées | une seule représentation côté rendu (les tableaux de la carte), avec une copie processeur des seules fiches fixes pour l'envoi ; aucun octree | revue (§6) : la mémoire relevée par `render.scene.get` égale la somme des tableaux du §6, essai `scene_memory_is_its_arrays` |
 | `SCN-F9` invalidations globales larges | un réglage de forme recompile la contribution d'une vue en fond (`render-graph.md` §3.7) ; la scène n'est jamais renvoyée ; une échelle de distance de vue est une constante de vue, pas une donnée par instance | `distance_scale_change_sends_no_instance` |
 | `SCN-F10` niveau de détail sans marge | marge de montée et de descente (§3.12) | `lod_is_stable_under_camera_oscillation` ; mire `object-detail` |
 | `SCN-F11` allocations par image de la préparation de passe | aucune préparation de passe par image ; zéro allocation | `image_allocates_nothing_once_warm` |
@@ -1477,6 +1548,7 @@ Le chemin de chaque plateforme et son état viennent de la table du §3.22.
 | T-AUD-8 scène de rayons partagée | MUST | réserve | même format de paquet et mêmes instances (§3.21) | P6b |
 | T-MON-2 matrices en double, rendu relatif à la caméra | MUST | oui | §3.6 | mesuré ici (essai au millimètre) ; mire « loin de l'origine » |
 | T-EFX-5, T-EFX-9, T-EFX-16 effets | MUST | non ici | effets et décalques : leurs designs ; les sections réservées les accueilleront | — |
+| T-LAT-12 sortie linéaire et flottante jusqu'à la passe de sortie, tonalité adaptée au pic réel | SHOULD | pour sa part | la couleur d'une vue est linéaire, en demi-flottants, jusqu'à la passe finale de `present` ; la tonalité et la fonction de transfert sont dans cette seule passe (§3.20, P-R3) | mesurable : EDR de l'écran de la machine de mesure |
 | T-WEB-14 peu de commandes d'API à l'export | SHOULD | oui | quatre dessins par phase et par vue, même au chemin 2 (export) | `prep-web-dispatch` (P8b) |
 | T-NON-2, T-NON-5 | interdits | respectés | aucun tirage de lumière ici ; aucun rejet d'historique ici | — |
 | T-NON-8 graphes de travail comme cœur | interdit | respecté | rien n'en dépend | — |
@@ -1490,7 +1562,8 @@ Les techniques MUST du chantier non appliquées ici (T-RND-4, T-RND-5) le sont p
 
 Recherche faite le 2026-12-11 (DEC-313), sur les deux dernières années d'abord, **revérifiée le
 2026-12-13** pour la reprise de DEC-316 (cinq lignes ajoutées en fin de table : la version 5.8 du moteur
-étudié, Bevy 0.19, RE Engine, le dessin indirect de Metal 4, la forme commune des arguments de dessin).
+étudié, Bevy 0.19, RE Engine, le dessin indirect de Metal 4, la forme commune des arguments de dessin), puis
+la tonalité de la passe finale (une ligne, après la conformité du même jour).
 Chaque source ne dit que ce qui est rapporté ; ce qui n'a pu être lu est au §13.3.
 
 | Technique récente | Source et date | Gain attendu ici (images par seconde, qualité d'image) | Retenue ? | Mesure qui le justifie ou banc qui le montrera |
@@ -1501,7 +1574,7 @@ Chaque source ne dit que ce qui est rapporté ; ce qui n'a pu être lu est au §
 | Grappes de géométrie à identifiant persistant de 32 bits, seaux par état de pipeline à indice persistant par passe, visibilité de l'image d'avant de chaque grappe, dessins « visibles » puis « précédemment éliminés » ; paquets ajoutés ensuite pour les shaders de maillage (un groupe de 256 fils par grappe, un fil par paquet, sortie de 64 bits par paquet, nombres de paquets visibles relus de façon asynchrone) ; niveaux discrets choisis exprès pour que rayons et tramage voient la même géométrie | Remedy, *Alan Wake 2*, REAC 2024, https://enginearchitecture.org/downloads/REAC_2024_Remedy.pdf : 225 000 grappes de géométrie (tranches de maillage à un état de rendu) dans un lieu du jeu, 197 000 dans l'ensemble opaque | C-10 : peu de dessins, élimination fine | oui : groupes de tramage à clé stable (§3.13), bits de l'image d'avant (§3.10), niveaux discrets en P3 ; **non** pour la relecture des nombres (capacités au point de service, réserve grossière, §3.10) | `draw_count_does_not_grow_with_the_scene` |
 | Tri par comptage dont la clé est le pipeline ; le schéma en deux temps **décrit puis abandonné** sur casques au profit de boîtes votées contre une profondeur de basse résolution, parce que l'aller-retour de profondeur entre deux phases coûte « plus de 0,5 ms » sur une carte à tuiles ; l'élimination par triangle « contre-productive » (elle refait le classement du matériel) ; le tampon de visibilité « peu pratique » sur Adreno 600 | Vulkanised 2026 (février), *GPU-Driven Rendering in the Quest 2 and 3*, https://vulkan.org/user/pages/09.events/vulkanised-2026/1415-Lucas-Silva-DevshGraphicsProgramming.pptx.pdf | C-10 : arguments faits par la carte ; et trois réserves sur tuiles | oui pour le tri par comptage ; **les réserves deviennent des lignes de la table mesurée** (`occlusion_shape`, `triangle_cull` éteint par défaut sur tuiles, `visibility_storage`) | `bench/rendu-occlusion`, `bench/rendu-chemins` |
 | Le forward bat le tampon de visibilité sur une puce d'Apple à forte densité (200 000 instances : 5,44 ms contre 7,80 ms), parce que l'élimination des surfaces cachées du matériel rend le forward presque plat, et parce que la résolution du tampon lit les instances sans cohérence ; le classement des pixels par instance est proposé pour corriger | blog d'un moteur pour navigateur (WebGPU), 6 mai 2026, https://app.cinevva.com/blog/2026-05-06-open-world-browser-part-21-visibility-buffer — **source informelle, non relue par des pairs, sur WebGPU** | C-10 sur Apple : le chemin « G-buffer en tuile » de l'étude des matières peut gagner | **un indice, pas une preuve** : il appuie le banc B2 (`eclairage.md`) et la règle « aucun effet de bord dans le fragment opaque » (§3.14) ; les lectures de la reconstruction se rangent par paquet visible, donc déjà groupées par instance | B2 de l'étude des matières ; `bench/rendu-chemins` |
-| Shaders de maillage à lancement indirect sous Metal | Apple : `drawMeshThreadgroups(indirectBuffer:…)` existe sur l'encodeur de rendu de Metal 3 depuis macOS 13 et iOS 16, et sur celui de Metal 4 depuis macOS 26 (https://developer.apple.com/documentation/metal/mtl4rendercommandencoder/drawmeshthreadgroups(indirectbuffer:threadsperobjectthreadgroup:threadspermeshthreadgroup:)) ; la fiche des capacités de Metal (23 octobre 2026) réserve le dessin de maillage indirect à **Apple9** (`gpu.md` §3.2 P-3) : la porte est la famille, pas le système | C-10 sur M3 et plus | oui, chemin `mesh` indirect écrit, bloqué sur Apple8 | `bench/rendu-chemins` sur une machine Apple9 |
+| Shaders de maillage à lancement indirect sous Metal | Apple : `drawMeshThreadgroups(indirectBuffer:…)` existe sur l'encodeur de rendu de Metal 3 depuis macOS 13 et iOS 16, et sur celui de Metal 4 depuis macOS 26 (https://developer.apple.com/documentation/metal/mtl4rendercommandencoder/drawmeshthreadgroups(indirectbuffer:threadsperobjectthreadgroup:threadspermeshthreadgroup:)) ; la fiche des capacités de Metal (23 octobre 2026, https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf) réserve le dessin de maillage indirect à **Apple9** (`gpu.md` §3.2 P-3) : la porte est la famille, pas le système | C-10 sur M3 et plus | oui, chemin `mesh` indirect écrit, bloqué sur Apple8 | `bench/rendu-chemins` sur une machine Apple9 |
 | Graphes de travail avec nœuds de maillage | Microsoft, juillet 2024, https://devblogs.microsoft.com/directx/d3d12-mesh-nodes-in-work-graphs/ ; AMD, https://gpuopen.com/learn/work_graphs_mesh_nodes/work_graphs_mesh_nodes-intro/ (élimination et classement en nœuds de calcul qui nourrissent le tramage) ; NVIDIA, étude de cas, https://developer.nvidia.com/blog/work-graphs-in-direct3d-12-a-case-study-of-deferred-shading : « le gain doit dépasser le coût de l'exécution du graphe » | C-10 possible sur Direct3D 12 | **non comme cœur** (T-NON-8, absent de Metal) ; le module éteint de `gpu.md` pourra porter un chemin, mesuré | — |
 | Géométrie virtualisée d'Ubisoft, livrée | Ubisoft, « Micropolygon Rendering in Anvil », **GDC 2026** (12 mars), dans *Assassin's Creed Shadows* : tramage, extensions des matières différées, chargement piloté par la carte ; sans support public lu (https://80.lv/articles/ubisoft-shows-off-micropolygon-rendering-in-anvil-engine) | C-10 et C-11 sur la géométrie massive | plus tard (P10) ; confirme le format de paquet unique dès P3 | — |
 | Feuillage en voxels de la taille du pixel, assemblages instanciés, skinning de la géométrie virtualisée | Epic, notes de version 5.7, novembre 2025, https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-7-release-notes | ce que CMP-2 trouvera en face en P3 | non en P3 : P6c et P10 ; le risque est au §13.2 | `cmp-geometrie-massive` |
@@ -1515,13 +1588,14 @@ Chaque source ne dit que ce qui est rapporté ; ce qui n'a pu être lu est au §
 | Ordre des dessins pour l'élimination des surfaces cachées sur tuiles : opaques, puis ceux qui rejettent des pixels, puis translucides | Apple, WWDC20, session 10602, https://developer.apple.com/videos/play/wwdc2020/10602/ ; Qualcomm, https://docs.qualcomm.com/doc/80-78185-2/topic/mobile_best_practices.html | C-10 sur cartes à tuiles (aucun chiffre publié) | oui, dans le tri par comptage (§3.13) | `bench/rendu-chemins` (scène découpée) |
 | Tampon de visibilité recommandé par le fabricant de la machine de mesure (première passe légère : identifiants de primitive) | Apple, présentation technique 111431 (M5), https://developer.apple.com/videos/play/tech-talks/111431/ | C-10 sur Apple | oui, les deux plans (§3.14) | `bench/rendu-chemins` |
 | Taux d'ombrage variable en calcul avec un tampon de visibilité (le taux matériel ne cadence plus un ombrage fait en calcul) : 1 à 2 ms gagnées par image | Microsoft, avril 2026, *Variable Rate Compute Shaders* de *DOOM: The Dark Ages*, https://developer.microsoft.com/en-us/games/articles/2026/04/variable-rate-compute-shaders-doom-the-dark-ages/ (Xbox Series S) | C-10, et la fovéation des yeux (T-XR-4) | **demandé à `eclairage.md`** : l'ombrage des matières est chez lui ; la fovéation fixe de ce design ne vaut que pour le tramage de la visibilité | mire à nommer par `eclairage.md` |
-| Nanite sur GPU Mali à tuiles, tramage hybride : arbres de 634 000 triangles par maillage, 199,36 ms sans contre 26,16 ms avec | Arm, mars 2026, https://developer.arm.com/community/arm-community-blogs/b/mobile-graphics-and-gaming-blog/posts/mali-and-unreal-engine-s-nanite-enabling-the-future-of-mobile-graphics | ce que CMP-2 trouvera en face | appuie la fiche de CMP-2 en deux scènes (§13.2) | `bench/cmp-geometrie-massive` |
+| La géométrie virtualisée du moteur étudié sur GPU Mali à tuiles, tramage hybride : arbres de 634 000 triangles par maillage, 199,36 ms sans contre 26,16 ms avec | Arm, mars 2026, https://developer.arm.com/community/arm-community-blogs/b/mobile-graphics-and-gaming-blog/posts/mali-and-unreal-engine-s-nanite-enabling-the-future-of-mobile-graphics | ce que CMP-2 trouvera en face | appuie la fiche de CMP-2 en deux scènes (§13.2) | `bench/cmp-geometrie-massive` |
 | Activision et Frostbite, 2024 à 2026 | rien trouvé sur le rendu piloté par la carte : la publication d'Activision la plus proche est de 2021 (*Geometry Rendering Pipeline Architecture*, https://research.activision.com/publications/2021/09/geometry-rendering-pipeline-architecture) ; Frostbite : aucune présentation de cette période trouvée sur le sujet | — | — | §13.3 |
 | Ce qu'apporte la version 5.8 du moteur étudié (juin 2026) au rendu des objets : une **élimination hiérarchique des instances sur le processeur** pour les instances classiques (éteinte par défaut), des **ressources réservées** pour sa scène de la carte « pour réduire les à-coups au redimensionnement et le pic de mémoire » (plus de double copie), une scène de la carte **réenvoyée en entier** quand l'échelle des distances de vue change, le tri de l'avant vers l'arrière hors de son rendu mobile ; rien sur Metal | Epic, annonce du 2026-06, https://www.unrealengine.com/news/unreal-engine-5-8-is-now-available ; relevé des performances de la version, https://tomlooman.com/unreal-engine-5-8-performance-highlights/ (lu le 2026-12-13) | la barre de CMP-1 bouge peu : son élimination reste sur le processeur pour ces objets | **dépassé** : aucune élimination sur le processeur (§3.10) ; la croissance par blocs sans copie (§3.5) fait déjà ce que ses ressources réservées visent ; un changement de réglage de distance ne réenvoie rien (la distance est lue par la carte, §3.10) | `bench/cmp-objets-dynamiques` (profileur des deux côtés) |
 | Bevy 0.19 (19 juin 2026) : la préparation des lots passe sur la carte (« bin unpacking », « presque 1,5 ms » de moins sur un million de cubes ; `many_cubes` de 49,47 à 18,77 ms) ; le choix des distances de vue sur la carte ; sur Metal, la liaison sans emplacement des seules textures (pas des tableaux de tampons), « environ +15 % » sur Bistro Exterior **sur un M2 Max**, la machine de mesure | https://bevy.org/news/bevy-0-19/ (lu le 2026-12-13) | C-10 : confirme qu'un moteur Rust gagne en sortant le processeur de la boucle, **et que Metal limite les tableaux de tampons liés** | oui : le renderer ne lie aucun tableau de tampons par matière ; il lit des tableaux par adresse (§3.5) et ses textures par la table de liaison de `gpu.md` | `bench/rendu-1m-instances` sur Metal |
 | Paquets en production sur console, deux phases (élimination des instances puis des paquets, tramage logiciel et matériel, pyramide, puis seconde phase), tampon de visibilité, bits de visibilité par maillage (256 bits) et par paquet ; « instance » de 80 octets ; sur PlayStation 5, *Dragon's Dogma 2* : de 19 510 à 8 172 commandes, processeur du rendu de 5,50 à 3,89 ms, carte de 27,05 à 19,90 ms, mémoire vidéo de 6,82 à 5,96 Gio ; *Monster Hunter Wilds* : carte de 34,21 à 27,61 ms ; répartir le travail d'une instance sur plusieurs vagues : élimination des paquets de 0,54 à 0,05 ms | Capcom, RE Engine, *Meshlet Rendering Pipeline*, REAC 2025, https://enginearchitecture.org/downloads/REAC_2025_Capcom.pdf (texte des diapositives extrait le 2026-12-13) | C-10 : un moteur livré gagne de 20 à 26 % de carte et moins de commandes par la même forme que ce design | oui, il confirme la forme (deux phases, bits par paquet, tampon de visibilité, §3.10, §3.14) ; la répartition du travail de leurs paquets confirme la nôtre : un fil par paquet candidat, par somme préfixe et recherche dichotomique (§3.10, lot `rendu-L2`) ; le premier lot prend leur première forme, un groupe par instance visible, qu'ils mesurent plus lente (§3.10, « Au premier lot ») ; nos fiches restent plus petites (64 octets de mouvement, 32 de fiche fixe, §3.5) | `bench/rendu-1m-instances`, `bench/cmp-geometrie-massive` |
 | Le dessin indirect de Metal 4 lit ses arguments **à une adresse de la carte** (`drawPrimitives(primitiveType:indirectBuffer:)`, adresse alignée sur 4 octets, tampon marqué résident par un ensemble de résidence), « pour un travail piloté par la carte, où un calcul décide des arguments » ; la même forme existe pour le dessin indexé | Apple, https://developer.apple.com/documentation/metal/mtl4rendercommandencoder/drawprimitives(primitivetype:indirectbuffer:) et https://developer.apple.com/documentation/metal/mtl4rendercommandencoder/drawindexedprimitives(primitivetype:indextype:indexbuffer:indexbufferlength:indirectbuffer:) (lues le 2026-12-13) | le premier lot dessine sans aucun aller-retour : la passe d'élimination écrit le nombre d'instances, le dessin le lit | oui (premier lot : un dessin indirect simple, §14) | essai `render_image_never_waits_on_the_gpu` |
 | Les arguments d'un dessin indirect non indexé ont **la même forme dans les trois API** (quatre entiers de 32 bits : sommets, instances, premier sommet, première instance) : `MTLDrawPrimitivesIndirectArguments`, `VkDrawIndirectCommand`, `D3D12_DRAW_ARGUMENTS` | Apple, https://developer.apple.com/documentation/metal/mtldrawprimitivesindirectarguments ; Khronos, https://registry.khronos.org/vulkan/specs/latest/man/html/VkDrawIndirectCommand.html ; Microsoft, https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_draw_arguments | le premier lot n'attend pas le noyau commun d'encodage (`noyaux-L1`) : la passe d'élimination écrit directement l'enregistrement, juste sous les trois API | oui (premier lot, un seul groupe) ; le tri par groupes et le dessin multiple à compte passent par le noyau commun au lot `rendu-L2` | essai `first_image_matches_the_reference_rasterizer` |
+| Tonalité pour montrer des assets physiquement décrits : la tonalité « neutre » de Khronos (*PBR Neutral*, 2024) rend les couleurs de base à l'identique jusqu'à un seuil puis comprime les hautes lumières ; reprise par Filament, Babylon.js, three.js, `<model-viewer>` et le visualiseur glTF de Khronos ; les tonalités « film » (AgX, ACES) rendent mieux les scènes très contrastées mais déplacent les couleurs ; ACES 2.0 : transformations de sortie publiées (aperçu dans OpenColorIO 2.4, septembre 2024), aucune adoption confirmée dans un moteur temps réel ; un moteur en cours d'intégration signale que les sorties HDR d'ACES 2.0 posent le gris moyen à environ 14,5 cd/m² et demandent un facteur d'accord avec le SDR ; le moteur étudié applique à sa sortie HDR la transformation de visualisation d'ACES | Khronos, https://gamedev.net/news/khronos-pbr-neutral-tone-mapper-released-for-true-to-life-color-rendering-of-3d-objects-r2733 et https://www.khronos.org/news/cn/khronos-pbr-3d ; Blender, https://projects.blender.org/blender/blender/pulls/118936 ; OpenColorIO 2.4, https://opencolorio.readthedocs.io/en/latest/releases/ocio_2_4.html ; ACES Central, https://community.acescentral.com/t/aces-2-in-game-engines-variable-reference-max-luminance/5734 ; Epic, https://dev.epicgames.com/documentation/unreal-engine/high-dynamic-range-display-output-in-unreal-engine (lues le 2026-12-13) | C-11 : les couleurs d'un asset restent celles de l'asset dans l'éditeur et dans la première image ; aucune coupure des hautes lumières | **oui, par défaut** de la passe finale (P-R3, §3.20) ; les tonalités « film » viennent avec `image-finale.md` (P3c), mesurées pour C-11 ; le prolongement en EDR est nôtre, dit comme tel | mire de calibration de T-LAT-12 (`image-finale.md`) ; captures côte à côte de P3 |
 
 ### Notions tirées de Trillion3D
 
@@ -1537,7 +1611,7 @@ ne se reprend pas ; ses tailles (paquets de 128, seuil d'un pixel) sont des indi
 | D-20 : précision de position insuffisante sur grandes pièces | **retenu** : grille propre au maillage, pas choisi par l'étendue (§3.7) | `quantized_positions_hold_the_requested_precision` |
 | D-3, D-4 : erreur non monotone, parties minces qui disparaissent | **retenu** dans `geometrie-niveaux` : monotonie vérifiée et refus ; coût de disparition d'une partie mince | `error_is_monotone_or_refused` ; corpus de cas de `trillion3d-geometrie-et-lod.md` EX-36 porté en essais |
 | D-14 : partage de maillages par adresse | **retenu** : partage par contenu (`MeshKey`), résidence par maillage | `two_instances_share_one_mesh` |
-| EX-17 : état de résidence partagé par toutes les instances d'un modèle | **retenu** (§3.7) | idem |
+| EX-17 : état de résidence partagé par toutes les instances d'un modèle | **retenu** (§3.7) | `two_instances_share_one_mesh` |
 | EX-16 : tout décidé sur la carte parce que le navigateur relit tard | **dépassé** : le natif choisit le lieu de chaque décision ; visibilité sur la carte, structure au processeur, rangement en retard non attendu (§3.10) | — |
 | Culling par « boîte qui ne couvre aucun centre de pixel » | **retenu** comme test de taille du paquet (§3.10), dans le respect de la gigue | `subpixel_meshlet_never_hides_a_covered_sample` |
 | Occlusion en deux passes contre la pyramide de l'image d'avant reprojetée, et amorce de la pyramide quand l'historique manque | **dépassé** : la phase 2 teste contre la pyramide **de l'image courante** ; aucune amorce n'est nécessaire (après un saut, la phase 1 est pauvre, l'image reste juste) | `occlusion_never_loses_a_visible_meshlet` |
@@ -1631,6 +1705,7 @@ valeur écrite est le point de départ, le banc nommé la fixe.
 | `render.cull.still_after_steps` | entier | 120 ; à mesurer (rangements par seconde contre blocs marqués) | 1 à 10⁶ | pas | projet | immédiat | — |
 | `render.cull.meshlet_bits_budget_mib` | entier | règle : 1 % de `gpu.memory.budget_bytes` | 0 à 4 096 | Mio | appareil | point de service | une valeur par niveau |
 | `render.cull.visible_capacity` | entier | règle : un paquet pour 8 pixels de la plus grande vue, au plus 2²⁵ ; grandit seule au point de service | 2¹⁰ à 2²⁵ | paquets | vue | recompilation en fond | — |
+| `render.cull.occlusion_texels` | choix (2, 4, 8) | 2 ; à mesurer (`bench/rendu-occlusion` : temps du test contre paquets éliminés en plus) | 2 à 8 | cases par côté | projet, appareil | recompilation en fond | — |
 | `render.cull.backface_cone` | booléen | vrai | — | — | projet | immédiat | — |
 | `render.cull.small_meshlets` | booléen | vrai | — | — | projet | immédiat | — |
 | `render.cull.overflow_coarsen_px` | flottant | 0,5 ; à mesurer (images où la vue reste en débordement) | 0,05 à 16 | pixels par image | vue | immédiat | — |
@@ -1659,7 +1734,7 @@ valeur écrite est le point de départ, le banc nommé la fixe.
 | `render.mesh.position_precision_m` | flottant | 0,000 1 ; à mesurer (indice de Trillion3D : 2⁻⁷ cm, environ 0,08 mm) | 10⁻⁶ à 0,01 | m | projet | rechargement | — |
 | `render.lod.levels` | entier | 8 ; à mesurer (`geometrie-niveaux`) | 1 à 16 | niveaux | projet | rechargement | — |
 | `render.lod.reduction_permille` | entier | 500 ; à mesurer | 100 à 900 | ‰ des triangles | projet | rechargement | — |
-| `render.lod.thin_part_weight` | flottant | à mesurer sur le corpus des cas minces (leçon D-4) | 0 à 100 | — | projet | rechargement | — |
+| `render.lod.thin_part_weight` | flottant | 1,0 : la disparition d'une partie mince coûte autant d'erreur que l'aire qu'elle couvrait (même unité que l'erreur géométrique de la quadrique), point de départ raisonné ; ajusté sur le corpus des cas minces de Trillion3D (leçon D-4) par `geometrie-niveaux` | 0 à 100 | — | projet | rechargement | — |
 | `render.view.always_on` (`render_diag`) | booléen | faux ; un diagnostic : aucune passe d'une vue n'est éteinte (§3.17), pour lever un doute sur un interrupteur | — | — | vue | immédiat | — |
 | `render.stats.history_ms` | entier | 2 000 | 0 à 60 000 | ms | moteur | immédiat | — |
 
@@ -1671,7 +1746,8 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 | triangles par paquet, borne dure | 128 | invariant de structure : 7 bits du tampon de visibilité |
 | sommets par paquet, borne dure | 256 | invariant de structure : indice local sur 8 bits |
 | place « aucune » | `u32::MAX` | invariant de structure de la table entité → place |
-| taille de `DrawDelta` | 32 octets | format du canal, généré d'une source |
+| taille de `DrawDelta` | 64 octets | format du canal, généré d'une source (§3.4 : la somme de ses champs) |
+| taille de la fiche fixe (`InstanceRecord`) | 32 octets | format de la carte, généré d'une source (§3.5) ; c'est elle qu'un changement de matière ou de maillage envoie |
 | taille de `TransformRecord` | 64 octets | format de `frame.md` |
 | répartition des bits de la charge utile | déduite de `render.meshlet.max_triangles` | invariant de structure déduit d'un réglage, dit à la compilation de la vue |
 
@@ -1682,7 +1758,7 @@ vue 3D de P3b.
 
 | Ce que le système montre | Forme | Crate où ce code vit | Lot qui le livre | Commandes appelées |
 |--------------------------|-------|----------------------|------------------|--------------------|
-| la première scène du rendu (`examples/p3-premiere-scene`) lancée depuis l'éditeur, en volet ou dans sa fenêtre, avant la vue 3D (DEC-316, E-R1) | ligne du calibreur | `t3dd_editor` (`calibrator.rs`, lot `calibreur`) | le temps « Première scène du rendu » du calibreur | `render.status`, `render.scene.get`, `render.view.set` (par le lien de l'enfant) |
+| la première scène du rendu (`examples/p3-premiere-scene`) lancée depuis l'éditeur, en volet ou dans sa fenêtre, avant la vue 3D (DEC-316, E-R1) | ligne du calibreur | `t3dd_editor` (`calibrator.rs`, lot `calibreur-apercu`) | le temps « Première scène du rendu » de `calibreur-apercu` | `render.status`, `render.scene.get`, `render.view.set` (par le lien de l'enfant) |
 | la vue 3D sur le rendu du moteur, composée sans copie, la grille et les poignées en aides | outil de la vue 3D | `t3dd_editor` (`view.rs`, `editeur.md` pas 10) | `editeur-vue-rendu` | `render.view.open`, `render.view.set`, `render.view.close`, `render.helpers.*` |
 | les lignes de `RenderedMesh` dans l'inspecteur (maillage, teinte, calques, drapeaux, indication de mouvement, niveau, distance) | lignes d'inspecteur (réflexion) | `t3dd_editor` | P3b (l'inspecteur tiré de la réflexion) | `component.set` |
 | le menu de diagnostic de la vue (visibilité, paquets, instances, blocs, pyramide, vitesse, niveau, mobiles) et « figer l'élimination » | vue de diagnostic | `t3dd_editor` | `editeur-rendu-diagnostic` | `render.debug.view`, `render.cull.freeze` |
@@ -1786,14 +1862,38 @@ tire que des nombres comparés aux nôtres.
   formes de base, tramée aussi par un tramage de référence sur le processeur dans l'essai : même
   objet à chaque pixel, hors arêtes) ; `extent_change_under_capacity_recompiles_nothing` ;
   `view_image_change_requests_a_redraw_without_dirtying_the_ui` ;
-  `plain_light_is_declared_only_without_the_lighting_module` ;
+  `plain_light_is_declared_only_without_the_lighting_module` ; `scene_memory_is_its_arrays` ; `visible_overflow_is_counted_and_said` ;
   `double_sided_surface_draws_one_sided_and_counts` ;
-  **pour G2** : `two_outputs_at_different_instants_each_show_their_own` (deux sorties d'un même appareil,
+  **pour deux sorties à des instants différents** : `two_outputs_at_different_instants_each_show_their_own` (deux sorties d'un même appareil,
   deux τ différents : chacune montre son instant, la scène n'applique chaque pas qu'une fois) et
-  `a_step_is_applied_once_per_device` ; **pour G3** : `vanished_instance_stops_drawing`,
+  `a_step_is_applied_once_per_device` ; **pour les disparitions et les publications complètes** : `vanished_instance_stops_drawing`,
   `vanished_then_reborn_index_takes_a_new_slot`, `complete_publication_replaces_without_interpolating`,
   `complete_channel_publication_drops_absent_instances`, `cpu_membership_change_does_not_make_a_mover`,
   `added_mesh_on_a_still_entity_gets_its_placement`.
+  **Où tournent ces essais** (M7) : le backend de référence de `gpu.md` exécute les bandes (copies,
+  effacements, remplissages, arguments indirects) **mais aucun shader** ; tout essai qui lit une image ou
+  un résultat de la carte tourne donc **sur Metal seulement** (et sur Vulkan et Direct3D 12 en CI quand
+  leurs réalisations existent). **Sur la référence et sur Metal** : ce qui se joue sur le processeur ou
+  dans la forme des bandes : `render_without_views_costs_one_word_per_image`,
+  `one_moved_instance_among_100k_sends_one_record` (octets écrits dans l'anneau d'envoi),
+  `image_allocates_nothing_once_warm`, `burst_beyond_headroom_loses_nothing`,
+  `add_and_remove_in_one_step_never_enters`, `slot_is_not_reused_while_the_gpu_reads_it`,
+  `mesh_pending_draws_nothing_and_counts`, `two_instances_share_one_mesh`, `failed_section_hook_keeps_the_view`,
+  `stale_view_id_is_refused`, `render_image_never_waits_on_the_gpu`, `transform_record_layout_matches_its_shader_mirror`,
+  `shared_structs_match_their_slang_source`, `render_creates_no_pipeline_after_load` (compte des
+  créations), `extent_change_under_capacity_recompiles_nothing`,
+  `view_image_change_requests_a_redraw_without_dirtying_the_ui`,
+  `plain_light_is_declared_only_without_the_lighting_module`, `scene_memory_is_its_arrays`,
+  `a_step_is_applied_once_per_device`, `vanished_then_reborn_index_takes_a_new_slot`,
+  `complete_channel_publication_drops_absent_instances`, `cpu_membership_change_does_not_make_a_mover`,
+  `added_mesh_on_a_still_entity_gets_its_placement`. **Sur Metal seulement** (une image ou un résultat
+  de shader est lu) : `first_image_matches_the_reference_rasterizer`,
+  `relative_position_is_millimetric_at_1e7_m`, `camera_is_read_by_address_in_every_pass` (le bloc relu
+  par chaque passe), `double_sided_surface_draws_one_sided_and_counts`,
+  `two_outputs_at_different_instants_each_show_their_own`, `vanished_instance_stops_drawing`,
+  `complete_publication_replaces_without_interpolating`, `visible_overflow_is_counted_and_said`. La
+  même règle vaut pour les lots suivants : un essai qui lit une image est marqué « carte » et ne tourne
+  que sur une réalisation.
 - `rendu-L2` (le socle complet) : `still_view_submits_none_of_its_passes` ;
   `draw_count_does_not_grow_with_the_scene` ; `opaque_one_and_two_sided_groups_sort_in_order` ;
   `meshlet_cull_balances_an_instance_with_many_meshlets` (un maillage de 10⁴ paquets parmi des petits :
@@ -1859,14 +1959,14 @@ publié au rapport de P3.
 | Le chemin `instances` fait tourner le shader de sommets trois fois par triangle, sans réemploi | les chemins `indices` (cache de sommets du matériel) et `mesh` mesurés ; la table prend le gagnant |
 | Le rendu partiel d'Apple (tampon des sommets de la tuile plein) sur les grandes scènes | compteur relevé par `bench/rendu-chemins` et `bench/cmp-geometrie-massive` ; le chemin `instances` écrit peu par sommet |
 | La réserve des mobiles déborde dans une rafale (une explosion de 10⁵ objets) | l'instance prend le dernier état (pas d'interpolation le temps d'une image), comptée ; la réserve grandit au point de service ; `bench/rendu-mobiles` donne la règle de capacité |
-| **Le chemin de la première image 3D est long** (onze lots d'autres designs avant `rendu-L1`, §14.1), et plusieurs attendent une porte (P1 pour le graphe, un banc publié pour la chaîne des shaders) | la question 10 (le chemin passe avant les portes, comme la première fenêtre) et la question 11 (le dessin sous Metal sorti en deux lots courts) ; `geometrie-L1` part dès la validation, en parallèle ; le conducteur tient l'ordre du §14.1 dans le plan |
+| **Le chemin de la première image 3D est long** (douze lots d'autres designs avant `rendu-L1`, dont trois longs : `graphe-L1`, `shader-L1`, `shader-build-L1`, §14.1), plusieurs amendements sont encore à écrire, et la moitié du chemin attend la porte de `shaders-et-pipelines.md`, que le mainteneur tient | la décision 10 du conducteur (le chemin passe avant les portes de P1 et de P2) et la 11 (le dessin sous Metal sorti en deux lots courts) ; ce qui peut partir sans le mainteneur part (§14.1) ; le banc B-GPU-8 se lance tout de suite ; le conducteur tient l'ordre du §14.1 dans le plan |
 | Une vue éteinte alors qu'une entrée de l'ensemble de verrou arrive entre le plan et la soumission | l'image part avec la vue gardée, une image est aussitôt redemandée : une image de retard, comptée (`render.view_latched_after_off`) ; le fait « aucune entrée de l'ensemble de verrou » de `present` (P-R2) rend le cas rare |
 | L'historique de tampon et la règle « une couche n'avance pas quand ses écrivains sont sautés » manquent à `graphe-L1` | demande R-R1 ; d'ici là, l'état de vue tourne à chaque image et la vue n'est pas éteinte (juste, plus coûteux), compté |
 | Le rangement des blocs, fait en retard, laisse des blocs gonflés après de grands mouvements d'objets « immobiles » | l'élimination reste juste (recalage dans l'image) ; `render.cull.still_after_steps` et l'indication de mouvement (`Still`, `Moving`) ; les blocs gonflés sont comptés |
 | Les bits de paquets coûtent trop de mémoire sur une petite carte | le budget les borne ; une instance sans bits retombe sur le bit d'instance (plus de travail, jamais une erreur) |
 | Le tri par comptage et les sommes préfixes dépendent des noyaux communs (`noyaux-L1`) | `rendu-L2` en dépend explicitement (le premier lot s'en passe : un groupe, un compteur atomique, §3.13) ; essais des noyaux comparés au processeur |
 | Un interrupteur mal écrit éteint une vue qui a changé | les interrupteurs ne lisent que des faits du processeur listés au §3.17 ; `render_graph.kept.enabled = false` et `render.view.always_on` (diagnostic) pour lever le doute ; chaque passe a son essai avec et sans extinction, images comparées |
-| La composition de `present` n'applique pas le profil de l'écran à l'image d'une vue | demande P-R1, **dépendance du premier lot** (aucune conversion provisoire dans le renderer : DEC-316 ne veut rien de jetable) ; si `presentation.md` la refuse, la conversion vit dans la section `Export` comme passe définitive de la vue exportée, et `image-finale.md` en fixe le contenu |
+| La passe finale de `present` n'a pas de contenu avant P3c : une image linéaire saturerait à l'écran (G1 de la conformité du 2026-12-13) | P-R3 : la passe finale reçoit un premier contenu définitif (tonalité neutre, gamut, fonction de transfert), au lot `present-passe-finale`, dépendance du premier lot (§3.20) ; aucune conversion provisoire dans le renderer |
 
 ### 13.3 Ce qui n'a pas pu être vérifié
 
@@ -1902,59 +2002,68 @@ publié au rapport de P3.
 - **Le source du moteur étudié** n'a pas été relu pour ce design : la spec suffit à chaque choix
   structurant.
 
-### 13.4 Questions pour le mainteneur (recommandation en premier)
+### 13.4 Les choix, tranchés le 2026-12-13 (recommandation en premier)
 
-1. **Comment tester les objets cachés.** (a) **Recommandé** : en deux temps dans la même image — ce
+Le mainteneur, absent la nuit du 2026-12-13 au 14, a délégué la validation de ce design à l'agent qui
+conduit (DEC-317). **L'agent qui conduit a tranché chaque question par la recommandation (a)**
+(DEC-090) ; ces choix sont consignés ici et dans `docs/plan/ETAT.md`, et le mainteneur peut les
+reprendre à son retour. La question 10 est écrite à part : elle porte sur la conduite, pas sur ce
+design.
+
+1. **Comment tester les objets cachés.** **Décision du conducteur du 2026-12-13 (DEC-090) : (a).** (a) **Recommandé** : en deux temps dans la même image — ce
    qui était visible d'abord, puis tout le reste contre la profondeur fraîche ; aucun retard, aucune
    apparition tardive, aucune heuristique, juste même quand la caméra saute ; à revoir en P10 avec la
    hiérarchie (le piège est écrit) ; (b) contre la profondeur de l'image d'avant, recalée sur la
    caméra (la forme de la géométrie virtualisée publiée ; Bevy y signale des problèmes de précision).
-2. **Comment la première image 3D entre dans l'éditeur** (DEC-316 a tranché la taille du premier lot :
+2. **Comment la première image 3D entre dans l'éditeur** **Décision du conducteur du 2026-12-13 (DEC-090) : (a).** (DEC-316 a tranché la taille du premier lot :
    court). (a) **Recommandé** : en deux temps. D'abord **par le calibreur** dès la fin de `rendu-L1` :
    une ligne « Première scène du rendu » dans sa liste lance l'exemple `p3-premiere-scene` comme il lance
    l'image d'essai (un programme enfant, dans sa fenêtre ou en volet, piloté par le lien) ; aucun code
    de rendu dans l'éditeur, rien de jetable. Puis **dans la vue 3D même**, au pas 10 d'`editeur.md`
    (`editeur-vue-rendu`), qui attend le pas 9 (l'éditeur affiché par le moteur) et `rendu-L2` ; (b)
-   avancer les pas 8, 9 et 10 de l'éditeur juste après `rendu-L1`, devant les pas 5 à 7 : la vraie vue
-   3D plus tôt, mais la file de l'éditeur bouleversée et la mire `editor-cadence` rejouée sur un chemin
-   neuf ; (c) attendre le pas 10 seulement.
-3. **Le stockage du tampon de visibilité.** (a) **Recommandé** : deux plans par défaut (ce que le
+   avancer dans la file unique de l'éditeur les pas qui mènent à la vue 3D (8a `editeur-boutons-systeme`,
+   8 `editeur-fenetre`, 9 `editeur-affichage`, 10 `editeur-vue-rendu`) devant les pas 5 à 7
+   (`editeur-disposition`, `editeur-transactions`, `calibreur-apercu`) : la vraie vue plus tôt, mais le
+   pas 8 attend aussi `fenetre-L1` et `frame-accroche-entrees`, le pas 9 `presentation-L3`, le calibreur
+   (qui porte la ligne de E-R1) reculerait, et la mire `editor-cadence` se rejouerait sur un chemin neuf ;
+   (c) attendre le pas 10 seulement.
+3. **Le stockage du tampon de visibilité.** **Décision du conducteur du 2026-12-13 (DEC-090) : (a).** (a) **Recommandé** : deux plans par défaut (ce que le
    matériel fait de lui-même, ce qu'Apple recommande, et qui garde l'élimination des surfaces cachées
    sur ses puces), la forme de 64 bits écrite et prise si la mesure la dit plus rapide ; (b) la forme de
    64 bits par défaut là où la carte a les atomiques 64 bits.
-4. **Le chemin de tramage avant la mesure.** (a) **Recommandé** : le chemin simple (`instances`) par
+4. **Le chemin de tramage avant la mesure.** **Décision du conducteur du 2026-12-13 (DEC-090) : (a).** (a) **Recommandé** : le chemin simple (`instances`) par
    défaut, les trois chemins écrits, la table mesurée par carte décide ; (b) les shaders de maillage
    par défaut là où ils existent.
-5. **La mémoire du lissage du mouvement.** (a) **Recommandé** : une réserve des seuls objets en
+5. **La mémoire du lissage du mouvement.** **Décision du conducteur du 2026-12-13 (DEC-090) : (a).** (a) **Recommandé** : une réserve des seuls objets en
    mouvement, avec quelques états datés, et chaque vue lisse à son propre instant (deux fenêtres à des
    cadences différentes montrent chacune le bon instant ; un million d'objets immobiles ne paient
    rien) ; (b) deux états pour tous les objets, un seul instant pour toutes les vues (plus simple,
    environ 100 Mio de plus par million d'objets, faux quand deux fenêtres n'ont pas la même cadence).
-6. **Le numéro d'un objet pour la carte.** (a) **Recommandé** : l'enregistrement de mouvement garde le
+6. **Le numéro d'un objet pour la carte.** **Décision du conducteur du 2026-12-13 (DEC-090) : (a).** (a) **Recommandé** : l'enregistrement de mouvement garde le
    numéro de l'entité, et le rendu le traduit sur la carte (une lecture de 4 octets) : un même
    enregistrement sert au rendu, aux lumières et aux autres (amendement F-R1 de `frame.md`, une
    phrase) ; (b) la simulation écrit le numéro du rendu dans l'enregistrement.
-7. **Comment les modules de rendu partagent une vue.** (a) **Recommandé** : le renderer construit une
+7. **Comment les modules de rendu partagent une vue.** **Décision du conducteur du 2026-12-13 (DEC-090) : (a).** (a) **Recommandé** : le renderer construit une
    contribution par sortie, avec la scène une fois et les sections de chaque vue, où les autres modules
    ajoutent leurs passes, sans amender le graphe de rendu ; (b) chaque module dépose sa propre
    contribution et le graphe apprend à nommer les ressources d'une autre.
-8. **La géométrie massive face à Unreal avant P10.** (a) **Recommandé** : P3 compare avec des niveaux de
+8. **La géométrie massive face à Unreal avant P10.** **Décision du conducteur du 2026-12-13 (DEC-090) : (a).** (a) **Recommandé** : P3 compare avec des niveaux de
    détail par objet et l'élimination fine, publie CMP-2 tel qu'il est, **en deux scènes**, et prépare
    P10 par trois petits travaux sans risque pour l'image (le banc « tramage logiciel contre matériel »,
    la construction hors ligne de la hiérarchie avec `clusterlod` pour étalon, la fiche en deux
    scènes) ; (b) avancer en P3 la hiérarchie continue de paquets à l'image : plus de chances sur la
    scène « énorme maillage », chantier bien plus long, et la phase 1 de l'occlusion à réécrire.
-9. **Le fondu entre niveaux de détail.** (a) **Recommandé** : écrit, éteint par défaut (le saut sous le
+9. **Le fondu entre niveaux de détail.** **Décision du conducteur du 2026-12-13 (DEC-090) : (a).** (a) **Recommandé** : écrit, éteint par défaut (le saut sous le
    pixel est caché par l'agrandisseur), allumé si la mire le demande ; (b) allumé par défaut.
-10. **Le chemin de la première image 3D avant les portes** (§14.1). Le brief de P3 dit « dépend de P2
-    validé », et le code de `render-graph.md` et de la plupart des lots de `gpu.md` attend la porte de
-    P1 (DEC-241, DEC-314). (a) **Recommandé** : inscrire les lots du §14.1 au **chemin de la première
-    image 3D**, comme DEC-258 l'a fait pour la première fenêtre : chacun part dès que son design est
-    validé et ses propres dépendances fusionnées, avant les portes de P1 et de P2, sur les places du
-    moteur que DEC-316 donne ; `geometrie-L1` part dès la validation de ce design (une crate pure, sans
-    carte) ; (b) seulement `geometrie-L1` et les lots de ce design, les autres à leur porte ; (c)
-    attendre la porte de P2 pour tout.
-11. **Le dessin sous Metal en premier** (demande G-R2 à `gpu.md`). Les lots `metal-pont-L2` et `metal-L2`
+10. **Le chemin de la première image 3D avant les portes de P1 et de P2** (§14.1). **Décision de
+    l'agent qui conduit (DEC-090), que le mainteneur peut reprendre à son retour** : DEC-316 (« voir le
+    moteur 3D dans l'éditeur au plus vite », P3 ouvert avant la fin de P1) se lit comme faisant passer
+    les lots du §14.1 **avant les portes de P1 et de P2**, comme DEC-258 l'a fait pour la première
+    fenêtre : chacun part dès que son design (ou son amendement) est validé et que ses propres
+    dépendances sont fusionnées. **Reste au mainteneur la seule confirmation** de cette lecture ; s'il
+    la refuse, les lots des autres designs attendent leur porte et la première image avec eux (§14.1,
+    « La porte »).
+11. **Le dessin sous Metal en premier** **Décision du conducteur du 2026-12-13 (DEC-090) : (a).** (demande G-R2 à `gpu.md`). Les lots `metal-pont-L2` et `metal-L2`
     portent le dessin avec beaucoup d'autres choses (structures d'accélération, captures, surfaces
     partagées, compteurs…). (a) **Recommandé** : en sortir deux lots courts, `metal-pont-dessin` et
     `metal-dessin` (pipelines de rendu et de calcul, états de profondeur, dessins et lancements directs
@@ -1975,17 +2084,18 @@ son nombre de dessins par vue, et si sa géométrie virtualisée tourne sur la m
 | `frame.md` | **F-R2** : une ligne cisaillée est suivie, dans la même voie, d'un enregistrement linéaire de suite de 64 octets (la matrice 3 × 3 en `f32` et l'entité), drapeau `SHEARED_LINEAR` | amendement, avant `rendu-mobiles` ; d'ici là la décomposition polaire, comptée |
 | `frame.md` | **F-R3** : un module peut s'inscrire comme **consommateur des emplacements** : il reçoit, une fois par image et sans attendre ni allouer, les tampons de **ses** canaux et, pour un consommateur de la carte, les voies de placement (voie de tête comprise) des pas que l'image prend, qu'il prend par échange contre des tampons vides de sa réserve et ne rend qu'après le compteur des images en vol, le canal de présentation tardive, l'instant affiché (`DisplayInstant`) et les numéros de pas ; ses canaux suivent la règle de la suite (publication complète à l'ouverture, amendement 21 point 1) | amendement, avant `rendu-L1` ; son code au lot court **`frame-consommateurs`** de `frame.md` (avec F-R1), sur le chemin de la première image 3D (§14.1) |
 | `presentation.md` | **F-R3, côté `present`** : la tête du graphe de l'image (`OutputHooks::head`) appelle les consommateurs des emplacements **avant `PlanImageTask`**, pour que les faits du processeur soient à jour quand le plan éteint les passes | amendement, avant `rendu-L1` ; son code au lot court **`present-consommateurs`** de `presentation.md`, après `frame-consommateurs` et `graphe-sortie` (§14.1) |
-| `presentation.md` | **P-R1** : la composition (`compose`) reçoit l'image d'une vue linéaire en demi-flottants et lui applique le profil de l'écran, comme à l'image de la sortie ; sinon le dire, et la conversion devient une passe définitive de la section `Export` (§13.2) | amendement ou réponse, avant `rendu-L1` ; si son code manque à `present`, il rejoint `present-consommateurs` |
+| `presentation.md` | **P-R1** : la composition (`compose`) reçoit l'image d'une vue linéaire en demi-flottants et lui applique le profil de l'écran, comme à l'image de la sortie ; **tenue par P-R3** (la même passe finale, §3.20) | amendement de `presentation.md`, avec P-R3 |
+| `presentation.md` | **P-R3** (DEC-316) : un **premier contenu définitif** de la passe finale du chemin `compose` (§3.13 de `presentation.md`) : la tonalité neutre de Khronos par défaut, le réglage `present.final.tone_curve` (`neutral`, `none` ; liste ouverte à `image-finale.md`), son prolongement au pic de l'écran en EDR et HDR, le passage de gamut et la fonction de transfert du profil, l'image d'une vue lue dans son rectangle ; au lot **`present-passe-finale`** ; `image-finale.md` (P3c) ajoute des tonalités et des passes avant elle, sans la remplacer (§3.20) | amendement de `presentation.md`, avant `rendu-L1` ; son lot sur le chemin du §14.1 |
 | `presentation.md` | **P-R2** : le nœud du verrou réécrit aussi, dans le bloc `late_placements` du renderer, les entrées des entités de l'ensemble de verrou (adresse et table entité → entrée données par le renderer) ; et `present` publie au plan le fait « aucune entrée de l'ensemble de verrou depuis la frontière » | amendement, avant `rendu-tardif` |
 | `render-graph.md` | **R-R1** : (a) un **historique de tampon** (`history` pour un tampon, deux couches) ; (b) une couche d'historique **n'avance pas** à une image où toutes les passes qui écrivent sa couche courante sont sautées ; (c) la forme d'API de l'interrupteur d'une passe facultative (« une passe `optional` que son auteur éteint pour cette image ») si `graphe-L1` ne la donne pas : `PassRecord::is_off(&self, image: &ImageFacts) -> bool`, lu par `PlanImageTask` | amendement, avant `rendu-occlusion` (premier historique) ; d'ici là, aucun état de vue d'une image à l'autre n'existe (`rendu-L1` n'en a pas) |
-| `gpu.md` | **G-R2** (DEC-316, question 11 du §13.4) : sortir de `metal-pont-L2` un lot court **`metal-pont-dessin`** (pipelines de rendu et de calcul créés depuis une bibliothèque compilée, états de profondeur et de gabarit, dessins et lancements directs et indirects à adresse, passe de rendu avec cible de profondeur), et de `metal-L2` un lot court **`metal-dessin`** (leur encodage depuis les bandes : `metal-L1`, `metal-pont-dessin`, `gpu-L6`), qui partent d'abord ; le reste des deux lots suit inchangé, sans ces parts | amendement, avant `rendu-L1` |
+| `gpu.md` | **G-R2** (DEC-316, question 11 du §13.4) : sortir de `metal-pont-L2` un lot court **`metal-pont-dessin`** : pipelines de rendu et de calcul créés depuis une bibliothèque compilée, états de profondeur et de gabarit, dessins et lancements directs et indirects à adresse, passe de rendu avec cible de profondeur, **les tables d'arguments de Metal 4 (P179)** qu'ils emploient, et **le contrôle des accès déclarés** (§3.9 de `gpu.md`, DEC-241 : table des enregistrements d'accès, entrée de `submit`, règle et refus), qui reste dans le jeu livré ; et de `metal-L2` un lot court **`metal-dessin`** : pipelines, dessins, lancements, indirect de niveau 1, encodés depuis les bandes. **Aucune promesse retirée, même un temps** (DEC-264) : `metal-dessin` garde ses dépendances à `gpu-L5` et `gpu-L7` ; tant qu'ils ne sont pas fusionnés, ses essais qui en ont besoin (`undeclared_direct_access_is_skipped`, le remplissage de l'entrée de `submit` depuis la liste de la bande, les portées de temps) sont écrits et marqués « en attente », comme ceux de `graphe-L1`, et s'allument à leur fusion ; d'ici là, les dessins sont couverts par le contrôle des accès déclarés de la frontière (rempli à la main par l'essai), la couche de validation de Metal allumée dans les essais (`MTL_DEBUG_LAYER`), le jeu de conformité de `gpu-L3` et l'essai d'image de `rendu-L1` ; le reste des deux lots suit inchangé, sans ces parts | amendement de `gpu.md`, avant `metal-pont-dessin` ; validé par l'agent qui conduit (DEC-233) |
 | `gpu.md` | **G-R1** : une ligne `subgroup` à la table des capacités (largeur lue, opérations de vote, de somme et de mélange par API) | amendement, avant `rendu-L2` ; d'ici là la compaction passe par la mémoire partagée du groupe |
 | `gpu.md` | rappel : **G1, la racine d'image** (demande de `render-graph.md`), pour que les passes qui lisent la caméra se gardent | le lot de `gpu.md` qui l'écrit |
 | `eclairage.md` | prendre la section `Lighting` quand son module est pris (la lumière simple, `shade_plain`, n'est alors plus déclarée, §3.16) ; remplir la section `AfterGeometry` (classement des matières, par tuiles ou classes) en lisant le tampon de visibilité par `shaders/surface.slang` ; donner le tableau des paramètres de matière lu par la découpe ; décrire la structure de la frame après la géométrie et ses sections réservées ; le chemin « G-buffer en tuile » mesuré par B2 ; la pré-exposition ; **un taux d'ombrage en calcul** pour l'ombrage des matières (la voie d'id Software, 1 à 2 ms, Microsoft avril 2026), qui sert aussi la fovéation des yeux | son design (P3) |
 | `upscaling.md` | le contrat de la vitesse et des masques (§3.15), à la définition de la vue, sans vecteurs de plus basse définition recalés (T-NON-5) ; la gigue dans le bloc de caméra ; le fait « gigue figée » d'une vue convergée (un interrupteur des passes, §3.17) ; ses historiques en historiques du graphe ; la section `Resolve` | son design (P3) |
 | `niveaux-de-rendu.md` | une valeur par niveau pour `render.lod.error_px`, `render.lod.bias_eighths`, `render.cull.occlusion`, `render.cull.meshlet_bits_budget_mib` | son design (P3) |
 | `editeur.md` | le pas 10 (`editeur-vue-rendu`) dépend de `rendu-L1`, `rendu-L2` (rien n'est refait quand seul un panneau change) et `rendu-aides` (la grille) ; la sélection de P3b passe par `rendu-designation` ; un pas `editeur-rendu-diagnostic` après P3b et `rendu-diagnostic` | amendement d'`editeur.md` au départ du pas 10 |
-| `editeur.md`, `mires.md` | **E-R1** (DEC-316, question 2 du §13.4) : une ligne **« Première scène du rendu »** dans la liste du calibreur (`mires.md` amendement 1, le lot `calibreur`) : elle lance l'exemple `examples/p3-premiere-scene` comme l'image d'essai (un programme enfant, en volet ou dans sa fenêtre, piloté par le lien quand il en ouvre un), grisée avec sa raison tant que l'exemple n'existe pas ou que la carte manque ; un temps de plus du calibreur, après le temps 2 | amendement de `mires.md` (amendement 1) et d'`editeur.md` (pas 7), à la fin de `rendu-L1` |
+| `editeur.md`, `mires.md` | **E-R1** (DEC-316, question 2 du §13.4) : une ligne **« Première scène du rendu »** dans la liste du calibreur (`mires.md` amendement 1, le lot `calibreur-apercu`, temps 0 à 4 ; son temps 1, l'image d'essai d'un programme enfant dans un volet, est le prérequis de cette ligne) : elle lance l'exemple `examples/p3-premiere-scene` comme l'image d'essai (un programme enfant, en volet ou dans sa fenêtre, piloté par le lien quand il en ouvre un), grisée avec sa raison tant que l'exemple n'existe pas ou que la carte manque ; un temps de plus de `calibreur-apercu`, après son temps 2 | amendement de `mires.md` (amendement 1) et d'`editeur.md` (pas 7), à la fin de `rendu-L1` |
 | `mires.md` | les lots `mires-rendu-echelle` (`scale-render`, avec la partie « loin de l'origine » en image), `mires-rendu-detail` (`object-detail`), `mires-rendu-mouvement` (`motion-reprojection`), `mires-rendu-scintillement` (`fine-detail-flicker`), leurs fichiers nommés par son amendement | amendement de `mires.md` |
 | `interface-de-jeu.md` | la forme `ViewImage { bind, timeline }` et `ViewOutputId` (§3.20) ; le texte posé dans le monde passe par son chemin de courbes (T-UI-4), ancré par l'interpolateur du processeur (§3.18) | le lot `ui-dessin-carte` |
 | `commandes.md` | le domaine de codes `geometry` de la bibliothèque `t3dd_geometry` (sans module), inscrit à l'annuaire par `geometrie-L1` ; si l'annuaire n'admet que des domaines de module, ses codes deviennent `render.geometry_*` sans autre changement | `geometrie-L1` |
@@ -2043,11 +2153,21 @@ tous les paquets de la scène. Ce sont des formes justes, non des manques. **Ce 
 (l'écriture directe de l'enregistrement de dessin, le lancement d'un groupe par instance) est retiré
 dans le même lot, jamais gardé à côté.
 
-**La porte du code.** Le brief de P3 : « dépend de P2 validé ». Le code attend la validation de ce
-design **et** la porte de P2, sauf ce que la question 10 du §13.4 inscrit au chemin de la première image
-3D (§14.1, DEC-316). Les
-bancs préparatoires d'appels de la plateforme (`bench-prep-tramage-micro`) suivent la règle « Mesurer
-avant la porte » (`docs/regles/03`).
+**La porte du code** (DEC-316, DEC-317). Le code de ce design attend **sa validation** (STOP-design),
+que DEC-317 délègue, pour ce design et cette nuit, à l'agent qui conduit après trois relectures de
+conformité ; il n'attend pas la porte de P1 ni celle de P2. Les lots des autres designs du chemin
+suivent la décision du conducteur écrite à la question 10 du §13.4 et au §14.1. Les bancs
+préparatoires d'appels de la plateforme ou de bibliothèques tierces (`bench-prep-tramage-micro`, le banc
+B-GPU-8) suivent la règle « Mesurer avant la porte » (`docs/regles/03`).
+
+**L'exception aux coutures de `rendu-L2`.** `rendu-L2` est le seul lot qui **réécrit** (et non complète
+d'une ligne) des fichiers de `rendu-L1` : `R/shaders/cull_instances.slang` (la liste des instances par
+compteur atomique devient la liste compacte par somme préfixe), `R/shaders/cull_meshlets.slang` (le
+lancement d'un groupe par instance devient un fil par paquet, l'écriture directe de l'enregistrement de
+dessin est retirée, le cône et la taille s'ajoutent), `R/src/cull/mod.rs` (la préparation des deux
+lancements) et `R/src/view/sections.rs` (le tri par groupes entre l'élimination et le tramage). C'est
+permis parce qu'aucun autre lot ne part sur ces fichiers avant sa fusion : tous ceux qui les touchent
+dépendent de `rendu-L2`. Après lui, la règle des coutures s'applique à nouveau à ces fichiers.
 
 | Lot | Contenu | Fichiers possédés | Lignes hors de ses fichiers (coutures) | Dépend de | Critère de fin |
 |-----|---------|-------------------|----------------------------------------|-----------|----------------|
@@ -2056,8 +2176,8 @@ avant la porte » (`docs/regles/03`).
 | `geometrie-hierarchie` | la construction hors ligne de la hiérarchie de paquets (§3.7), sans usage à l'image ; son banc contre `clusterlod` (outil du banc) | `G/src/hierarchy/**`, `G/tests/hierarchy.rs`, `bench/geometrie-hierarchie/**` | `G/src/lib.rs` (mod) ; sa section du manuel | `geometrie-niveaux` | `cluster_hierarchy_matches_its_reference` ; banc lancé une fois, résultat versé |
 | `bench-geometrie-paquets` | `bench/geometrie-paquets` : notre découpeur contre meshoptimizer 1.0 (par `meshopt` 0.7.0, outil du banc), temps, remplissage, bornes ; l'efficacité de l'élimination sur la carte quand `rendu-L1` est là | `bench/geometrie-paquets/**` | — | `geometrie-L1` ; la partie « sur la carte » après `rendu-L1` | fiche, commande, résultat versé (agent de mesures) |
 | `bench-prep-tramage-micro` | banc préparatoire : tramage logiciel (maximum atomique de 64 bits) contre matériel de triangles d'un pixel sur la machine de mesure, compteur de rendus partiels ; par l'interface sûre de `t3dd_metal_bridge`, appels de la plateforme seulement | `bench/prep-tramage-micro/**` | — | `metal-L2` | fiche, commande, résultat versé (agent de mesures) |
-| `rendu-L1` | **La première image 3D** (DEC-316, court). Le module `render` (manifeste, installation, point de service, ses réglages) ; `RenderedMesh` (le composant entier ; formes de base et maillages nommés ; un asset est « non chargé » avant P4) ; l'extraction, les canaux `DrawDelta` et `AddedPlacement`, la publication complète ; `SceneIntake` (consommateur des emplacements, idempotent par le numéro de pas ; `VANISHED`, `CPU_*`, pas complets) ; la passe découpable `scene_upload` ; la scène de la carte (places, quarantaine, table entité → place, fiches fixes, places d'attente, croissance par blocs) ; les maillages (construction en fond, réserve de géométrie, résidence par maillage) ; une contribution par sortie, la section de la scène une fois, les sections des vues et `SectionHook` ; les vues `Main` et `Editor` en perspective et orthographique, les blocs de caméra, `view_setup` ; `scene_apply` (un placement remplace le dernier état) ; l'élimination en une phase : instances (tronc, distance, calques) par compteur atomique, puis paquets (tronc) en un groupe par instance visible (§3.10, « Au premier lot ») ; **un** groupe de tramage, opaque à une face, dont la passe des paquets écrit elle-même l'enregistrement du dessin indirect (§3.13, « Au premier lot ») ; le chemin `instances` ; le tampon de visibilité en deux plans ; `R/shaders/surface.slang` ; la lumière simple `shade_plain` (§3.16) ; la sortie de vue (`keeps_output`, `ViewImage`, demande d'image) ; commandes `render.status`, `scene.get`, `mesh.list`, `view.list`, `view.get`, `view.open`, `view.close`, `view.set`, `cull.stats` (phase unique) ; **l'exemple `examples/p3-premiere-scene`** : une fenêtre, un sol et une vingtaine de formes de base de couleurs différentes, le soleil et le ciel de la lumière simple, une caméra qui tourne autour quand on le demande, tout par commandes (`render.view.set`, `entity.*`, `component.set`, `setting.set render.plain_light.*`) et lançable sans fenêtre (capture) | `R/**` **sauf les fichiers neufs des autres lots**, nommés à leur ligne ; `docs/manual/render.md` ; `examples/p3-premiere-scene/**` | les lignes de la crate dans `tools/crates.tsv` et `docs/architecture/crates.md` ; le membre de l'exemple au `Cargo.toml` racine | `geometrie-L1` ; `graphe-L1`, `frame-graphe-remplace`, `graphe-sortie` ; `gpu-L6`, `metal-pont-dessin`, `metal-dessin` (demande G-R2) ; `shader-L1`, `shader-build-L1` ; `frame-consommateurs`, `present-consommateurs` (F-R1, F-R3) ; la réponse P-R1 | essais `rendu-L1` du §12 (G2 et G3 compris) sur le backend de référence et sur Metal ; **`examples/p3-premiere-scene` montre sur la machine de mesure, dans sa fenêtre, les formes à leur place, vues par la caméra, éclairées par la lumière simple, et sa capture égale le tramage de référence de l'essai** ; la caméra déplacée par commande montre la scène sous l'angle demandé ; `image_allocates_nothing_once_warm` ; `tools/check.sh` |
-| `rendu-L2` | **Le socle complet.** Les faits du processeur et les interrupteurs de toutes les passes (§3.17) ; le groupe opaque à deux faces, le tri par comptage par groupe et l'encodage des dessins par le noyau commun (§3.13) ; la répartition des paquets par somme préfixe et recherche dichotomique (§3.10) ; le cône de faces arrière et la taille des paquets ; la table `RenderPolicy` (structure, lignes « non mesuré ») ; commandes `render.instance.list`, `instance.get`, `mesh.get`, `mesh.register`, `mesh.unregister`, `scene.trim`, `stats.read`, `policy.list`, `policy.set` ; **le banc de base `bench/rendu-1m-instances`** (écrit ici, relancé sans être modifié par les lots suivants) | `R/src/view/switches.rs`, `R/src/raster/groups.rs`, `R/src/cull/meshlet_spread.rs`, `R/src/policy/mod.rs`, `R/src/commands/instances.rs` (avec `scene.trim`), `R/src/commands/mesh_edit.rs`, `R/src/commands/stats.rs`, `R/src/commands/policy.rs`, `R/shaders/sort_groups.slang`, `R/shaders/cull_fine.slang`, `R/tests/socle.rs`, `bench/rendu-1m-instances/**` (neufs) | `R/src/lib.rs` ; `R/src/view/sections.rs` (le tri) ; `R/shaders/cull_instances.slang` (la répartition, le cône et la taille ; l'écriture directe et le lancement par instance retirés) ; `R/src/commands/mod.rs`, `R/src/settings/mod.rs` ; manifeste ; manuel | `rendu-L1` ; `noyaux-L1` ; G-R1 (sinon la compaction par la mémoire partagée du groupe) ; R-R1 (c) si `graphe-L1` ne donne pas l'interrupteur d'auteur | essais `rendu-L2` du §12 ; `still_view_submits_none_of_its_passes` ; `bench/rendu-1m-instances` lancé une fois, ligne de base versée |
+| `rendu-L1` | **La première image 3D** (DEC-316, court). Le module `render` (manifeste, installation, point de service, ses réglages) ; `RenderedMesh` (le composant entier ; formes de base et maillages nommés ; un asset est « non chargé » avant P4) ; l'extraction, les canaux `DrawDelta` et `AddedPlacement`, la publication complète ; `SceneIntake` (consommateur des emplacements, idempotent par le numéro de pas ; `VANISHED`, `CPU_*`, pas complets) ; la passe découpable `scene_upload` ; la scène de la carte (places, quarantaine, table entité → place, fiches fixes, places d'attente, croissance par blocs) ; les maillages (construction en fond, réserve de géométrie, résidence par maillage) ; une contribution par sortie, la section de la scène une fois, les sections des vues et `SectionHook` ; les vues `Main` et `Editor` en perspective et orthographique, les blocs de caméra, `view_setup` ; `scene_apply` (un placement remplace le dernier état) ; l'élimination en une phase : instances (tronc, distance, calques) par compteur atomique, puis paquets (tronc) en un groupe par instance visible (§3.10, « Au premier lot ») ; **un** groupe de tramage, opaque à une face, dont la passe des paquets écrit elle-même l'enregistrement du dessin indirect (§3.13, « Au premier lot ») ; le chemin `instances` ; le tampon de visibilité en deux plans ; `R/shaders/surface.slang` ; la lumière simple `shade_plain` (§3.16) ; la sortie de vue (`keeps_output`, `ViewImage`, demande d'image) ; commandes `render.status`, `scene.get`, `mesh.list`, `view.list`, `view.get`, `view.open`, `view.close`, `view.set`, `cull.stats` (phase unique) ; **l'exemple `examples/p3-premiere-scene`** : une fenêtre, un sol et une vingtaine de formes de base de couleurs différentes, le soleil et le ciel de la lumière simple, une caméra qui tourne autour quand on le demande, tout par commandes (`render.view.set`, `entity.*`, `component.set`, `setting.set render.plain_light.*`) et lançable sans fenêtre (capture) | `R/**` **sauf les fichiers neufs des autres lots**, nommés à leur ligne ; `docs/manual/render.md` ; `examples/p3-premiere-scene/**` | les lignes de la crate dans `tools/crates.tsv` et `docs/architecture/crates.md` ; le membre de l'exemple au `Cargo.toml` racine | ce design validé (DEC-317) ; `geometrie-L1` ; `graphe-L1`, `frame-graphe-remplace`, `graphe-sortie` ; `gpu-L6`, `metal-pont-dessin`, `metal-dessin` (demande G-R2) ; `shader-L1`, `shader-build-L1` ; `frame-consommateurs`, `present-consommateurs` (F-R1, F-R3) ; `present-passe-finale` (P-R1, P-R3) ; le tout dans l'ordre du §14.1 | essais `rendu-L1` du §12 (sorties à deux instants, disparitions et publications complètes compris) sur le backend de référence et sur Metal ; **`examples/p3-premiere-scene` montre sur la machine de mesure, dans sa fenêtre, les formes à leur place, vues par la caméra, éclairées par la lumière simple, et sa capture égale le tramage de référence de l'essai** (la capture : la commande `gpu.texture.export` de `gpu-L3`, en PNG, sur la couleur exportée de la vue, lue en différé par l'anneau de lecture de `gpu.md` §3.13 ; et, pour l'image à l'écran, `gpu.surface.export`) ; la caméra déplacée par commande montre la scène sous l'angle demandé ; `image_allocates_nothing_once_warm` ; `tools/check.sh` |
+| `rendu-L2` | **Le socle complet.** Les faits du processeur et les interrupteurs de toutes les passes (§3.17) ; le groupe opaque à deux faces, le tri par comptage par groupe et l'encodage des dessins par le noyau commun (§3.13) ; la répartition des paquets par somme préfixe et recherche dichotomique (§3.10) ; le cône de faces arrière et la taille des paquets ; la table `RenderPolicy` (structure, lignes « non mesuré ») ; commandes `render.instance.list`, `instance.get`, `mesh.get`, `mesh.register`, `mesh.unregister`, `scene.trim`, `stats.read`, `policy.list`, `policy.set` ; **le banc de base `bench/rendu-1m-instances`** (écrit ici, relancé sans être modifié par les lots suivants) | `R/src/view/switches.rs`, `R/src/raster/groups.rs`, `R/src/cull/meshlet_spread.rs`, `R/src/policy/mod.rs`, `R/src/commands/instances.rs` (avec `scene.trim`), `R/src/commands/mesh_edit.rs`, `R/src/commands/stats.rs`, `R/src/commands/policy.rs`, `R/shaders/sort_groups.slang`, `R/shaders/cull_fine.slang`, `R/tests/socle.rs`, `bench/rendu-1m-instances/**` (neufs) | `R/src/lib.rs` ; `R/src/commands/mod.rs`, `R/src/settings/mod.rs` ; manifeste ; manuel ; **réécrits par l'exception aux coutures** (ci-dessus) : `R/shaders/cull_instances.slang`, `R/shaders/cull_meshlets.slang`, `R/src/cull/mod.rs`, `R/src/view/sections.rs` | `rendu-L1` ; `noyaux-L1` ; G-R1 (sinon la compaction par la mémoire partagée du groupe) ; R-R1 (c) si `graphe-L1` ne donne pas l'interrupteur d'auteur | essais `rendu-L2` du §12 ; `still_view_submits_none_of_its_passes` ; `bench/rendu-1m-instances` lancé une fois, ligne de base versée |
 | `rendu-aides` | les dessins d'aide (§3.18) et la grille analytique ; commandes `render.helpers.draw`, `render.helpers.clear` | `R/src/helpers/**`, `R/shaders/helpers.slang`, `R/shaders/grid.slang`, `R/tests/helpers.rs` | `R/src/lib.rs` ; `R/src/view/sections.rs` (section `Helpers`) ; `R/src/commands/mod.rs`, `R/src/settings/mod.rs` ; manifeste ; manuel | `rendu-L2` | `unchanged_helper_batch_keeps_its_tape` ; la grille capturée égale à celle de la vue provisoire de l'éditeur (DEC-284) |
 | `editeur-vue-rendu` (file unique de l'éditeur, pas 10 d'`editeur.md`) | la vue 3D sur le renderer, la grille et les poignées en aides, la vue provisoire retirée | ceux d'`editeur.md` pas 10 | — | `rendu-L2`, `rendu-aides` | ceux d'`editeur.md` pas 10 (DEC-039, `editor-cadence`) |
 | `rendu-mobiles` | la réserve des mobiles à K états datés, l'interpolation à τ de chaque vue, la vitesse universelle et ses masques réservés, l'historique « τ et matrices d'avant » de la vue, la table creuse des matrices cisaillées (après F-R2) ; `bench/rendu-mobiles` | `R/src/scene/movers.rs`, `R/src/passes/velocity.rs`, `R/shaders/movers.slang`, `R/shaders/velocity.slang`, `R/tests/movers.rs`, `bench/rendu-mobiles/**` | `R/src/lib.rs` ; `R/shaders/scene_apply.slang` (appel de la réserve) ; `R/shaders/placement.slang` (source mobile) ; `R/src/view/sections.rs` (`velocity`) ; `R/src/view/resources.rs` (vitesse, historique) ; réglages ; manifeste ; manuel | `rendu-L2` ; R-R1 (historique de tampon) ; F-R2 pour les cisaillés | essais `rendu-mobiles` du §12 ; banc lancé une fois au calme, résultat versé |
@@ -2086,24 +2206,60 @@ date, c'est ce qu'il emploie des autres designs. Le chemin ci-dessous est le plu
 l'architecture définitive ; les mêmes lots servent `exemple-L3` de `presentation.md` (porte de P2) :
 rien n'y est fait pour la seule démonstration.
 
-| Ordre | Lot | Design | Ce qu'il apporte à l'image | Attend |
-|:---:|-----|--------|----------------------------|--------|
-| 0 | — | ce design et `shaders-et-pipelines.md` **validés** par le mainteneur ; les amendements G-R2 (`gpu.md`), F-R1 et F-R3 (`frame.md`, `presentation.md`) et la réponse P-R1 validés | — | la porte STOP-design |
-| 1 | `geometrie-L1` | ce design | les formes de base découpées en paquets, prêtes à envoyer | 0 ; une crate pure, sans carte : part aussitôt, **en parallèle de tout le reste** |
-| 1 | `graphe-L1` | `render-graph.md` (VALIDÉ) | les passes déclarées, la mémoire de l'image | la question 10 (avant la porte de P1) |
-| 1 | `frame-consommateurs` | `frame.md` (F-R1, F-R3) | les mouvements des objets lus par le rendu, sans copie | 0 |
-| 1 | `metal-pont-dessin` | `gpu.md` (G-R2) | la frontière Metal qui sait dessiner et calculer | 0 ; une place de frontière (DEC-242) |
-| 1 | `gpu-L6` | `gpu.md` | les pipelines natifs créés en fond | `gpu-L3` (fusionné) ; `shaders-et-pipelines.md` validé et ses demandes G-S2 à G-S4 à `gpu.md` |
-| 2 | `shader-L1` | `shaders-et-pipelines.md` | les pipelines demandés au chargement, jamais pendant le jeu | `gpu-L6` ; son amendement d'`ordonnanceur.md` |
-| 2 | `frame-graphe-remplace`, `graphe-sortie` | `render-graph.md` | la fenêtre rendue par le graphe | `graphe-L1` (et `frame-etages-en-marche`, fusionné) |
-| 3 | `shader-build-L1` | `shaders-et-pipelines.md` | les shaders écrits en Slang, compilés pour Metal | `shader-L1` ; le banc B-GPU-8 publié ; son amendement de `workspace.md` |
-| 3 | `metal-dessin` | `gpu.md` (G-R2) | les dessins et lancements encodés sous Metal | `metal-L1` (fusionné), `metal-pont-dessin`, `gpu-L6` |
-| 3 | `present-consommateurs` | `presentation.md` (F-R3, P-R1) | les mouvements pris à la tête de l'image ; l'image de la vue au profil de l'écran | `frame-consommateurs`, `graphe-sortie` |
-| 4 | **`rendu-L1`** | ce design | **la première image 3D**, dans la fenêtre de `examples/p3-premiere-scene` | tout ce qui précède |
-| 5 | `calibreur`, temps « Première scène du rendu » | `mires.md`, `editeur.md` (E-R1) | **la même scène lancée depuis l'éditeur**, par son calibreur | `rendu-L1` ; le temps 2 du calibreur |
-| 5 | `rendu-L2` | ce design | rien n'est refait quand rien ne bouge ; deux faces ; élimination plus fine | `rendu-L1`, `noyaux-L1` |
-| 6 | `rendu-aides` | ce design | la grille et les poignées dessinées par le moteur | `rendu-L2` |
-| 7 | `editeur-vue-rendu` (pas 10) | `editeur.md` | **la vue 3D de l'éditeur dessinée par le moteur**, sans copie ; la vue provisoire retirée | `rendu-L2`, `rendu-aides` ; le pas 9 (`editeur-affichage`) |
+**La porte** (décision de l'agent qui conduit, DEC-090, question 10 du §13.4) : DEC-316 fait passer ce
+chemin **avant les portes de P1 et de P2**, comme DEC-258 pour la première fenêtre ; le mainteneur peut
+reprendre cette lecture à son retour. Le code de **ce** design attend sa validation, que DEC-317 délègue
+à l'agent qui conduit. **`shaders-et-pipelines.md` n'est pas validé, et DEC-317 ne délègue pas sa
+porte** : tout ce qui compile ou crée un shader attend le mainteneur. Honnêtement, cela coupe le chemin
+en deux :
+
+- **peut partir sans le mainteneur** : `geometrie-L1` (dès ce design validé) ; `graphe-L1` (**déjà
+  parti**, branche `lot/graphe-L1`) ; `metal-pont-dessin` (dès G-R2 validé par l'agent qui conduit) ;
+  `frame-consommateurs` (dès F-R1 et F-R3 validés) ; `frame-graphe-remplace` et `graphe-sortie` (dès les
+  amendements F1 de `frame.md` et P1 de `presentation.md`, que `render-graph.md` demande, écrits et
+  validés) ; `present-consommateurs` ; le banc **B-GPU-8** (un banc préparatoire de la chaîne de
+  compilation, sur des outils tiers) ;
+- **attend le mainteneur** (la porte de `shaders-et-pipelines.md`, puis ses amendements) : `gpu-L6`,
+  `shader-L1`, `shader-build-L1`, `metal-dessin`, `present-passe-finale`, `noyaux-L1`, et donc
+  `rendu-L1`.
+
+**Ordre 0 : ce qui doit être écrit ou validé, et son état réel le 2026-12-13.**
+
+| Prérequis | Pour quel lot | État le 2026-12-13 |
+|-----------|---------------|--------------------|
+| ce design | tous ceux de ce design | brouillon ; validation déléguée à l'agent qui conduit (DEC-317), après trois conformités |
+| `shaders-et-pipelines.md` | `gpu-L6`, `shader-L1`, `shader-build-L1`, `noyaux-L1`, `present-passe-finale`, `metal-dessin` | **brouillon à sa porte** (`cdc256433`, huit questions au mainteneur) ; non délégué |
+| ses demandes : S1 à `render-graph.md` (règle des trois variantes, refus des cibles) ; l'amendement d'`ordonnanceur.md` (préparation sur les workers de frame à l'écran de chargement) ; l'amendement de `workspace.md` (la chaîne Slang) ; G-S2 à G-S4 à `gpu.md` (types de pipeline) | `shader-L1` (ordonnanceur), `shader-build-L1` (workspace), `gpu-L6` (G-S2 à G-S4), les passes déclarées (S1) | **non écrites** : elles s'écrivent après la validation de `shaders-et-pipelines.md` |
+| G-R2 (`gpu.md`) | `metal-pont-dessin`, `metal-dessin` | **non écrite** : à écrire par l'architecte, validée par l'agent qui conduit (DEC-233) |
+| F-R1, F-R3 (`frame.md`) ; F-R3 côté `present`, P-R1 et P-R3 (`presentation.md`) | `frame-consommateurs`, `present-consommateurs`, `present-passe-finale` | **non écrites** : idem |
+| F1 (`frame.md`, `OutputBoard::replace_graph`) et P1 (`presentation.md`, `present` construit son graphe par `RenderGraphs`), demandés par `render-graph.md` (VALIDÉ, DEC-314) | `frame-graphe-remplace`, `graphe-sortie` | **non écrites** : ni `replace_graph` dans `frame.md`, ni `RenderGraphs` dans `presentation.md` |
+| le banc B-GPU-8 (la chaîne de Metal choisie par la mesure) | `shader-build-L1` | **n'existe pas** (aucun `bench/` ne le porte) : un lot de mesures, `bench-b-gpu-8`, à lancer |
+| `gpu-L3`, `metal-L1`, `frame-etages-en-marche`, `frame-disparitions` | `gpu-L6`, `metal-dessin`, `graphe-sortie`, `rendu-L1` | **fusionnés** |
+
+**Les lots, dans l'ordre.** Douze lots d'autres designs, plus `geometrie-L1` de celui-ci, précèdent `rendu-L1` ; les **longs** sont
+`graphe-L1` (le socle du graphe de rendu), `shader-L1` (le module des shaders) et `shader-build-L1` (la
+chaîne Slang vers trois API) ; les autres sont courts.
+
+| Ordre | Lot | Design | Ce qu'il apporte à l'image | Attend | Peut partir sans le mainteneur ? |
+|:---:|-----|--------|----------------------------|--------|:---:|
+| 1 | `geometrie-L1` | ce design | les formes de base découpées en paquets, prêtes à envoyer | ce design validé ; une crate pure, sans carte, **en parallèle de tout le reste** | oui |
+| 1 | `graphe-L1` | `render-graph.md` (VALIDÉ) | les passes déclarées, la mémoire de l'image | — (parti) | oui (parti) |
+| 1 | `frame-consommateurs` | `frame.md` (F-R1, F-R3) | les mouvements des objets lus par le rendu, sans copie | F-R1, F-R3 validés | oui |
+| 1 | `metal-pont-dessin` | `gpu.md` (G-R2) | la frontière Metal qui sait dessiner et calculer, tables d'arguments et contrôle des accès compris | G-R2 validé ; une place de frontière (DEC-242) | oui |
+| 1 | `bench-b-gpu-8` | `shaders-et-pipelines.md` (B-GPU-8) | le choix mesuré de la chaîne de compilation vers Metal | un agent de mesures ; outils tiers seulement | oui (banc préparatoire) |
+| 2 | `frame-graphe-remplace`, `graphe-sortie` | `render-graph.md` | la fenêtre rendue par le graphe | `graphe-L1` ; F1 et P1 écrits et validés | oui |
+| 2 | `gpu-L6` | `gpu.md` | les pipelines natifs créés en fond | `gpu-L3` (fusionné) ; `shaders-et-pipelines.md` validé, G-S2 à G-S4 | **non** |
+| 3 | `shader-L1` | `shaders-et-pipelines.md` | les pipelines demandés au chargement, jamais pendant le jeu | `gpu-L6` ; l'amendement d'`ordonnanceur.md` | **non** |
+| 3 | `metal-dessin` | `gpu.md` (G-R2) | les dessins et lancements encodés sous Metal | `metal-L1` (fusionné), `metal-pont-dessin`, `gpu-L6` ; `gpu-L5`, `gpu-L7` gardés, leurs essais « en attente » (§13.6, G-R2) | **non** |
+| 3 | `present-consommateurs` | `presentation.md` (F-R3) | les mouvements pris à la tête de l'image | `frame-consommateurs`, `graphe-sortie` | oui |
+| 4 | `shader-build-L1` | `shaders-et-pipelines.md` | les shaders écrits en Slang, compilés pour Metal | `shader-L1` ; `bench-b-gpu-8` publié ; l'amendement de `workspace.md` | **non** |
+| 4 | `noyaux-L1` | `gpu.md` | somme préfixe, tri, encodage des arguments (pour `rendu-L2`, pas pour la première image) | `gpu-L6` ; `shaders-et-pipelines.md` validé et son premier lot | **non** |
+| 5 | `present-passe-finale` | `presentation.md` (P-R1, P-R3) | la tonalité neutre et la fonction de transfert : l'image linéaire montrée juste à l'écran | `shader-build-L1`, `graphe-sortie` | **non** |
+| 6 | **`rendu-L1`** | ce design | **la première image 3D**, dans la fenêtre de `examples/p3-premiere-scene` | tout ce qui précède, sauf `noyaux-L1` | **non** (attend la chaîne des shaders) |
+| 7 | `calibreur-apercu`, temps « Première scène du rendu » | `mires.md`, `editeur.md` (E-R1) | **la même scène lancée depuis l'éditeur**, par son calibreur | `rendu-L1` ; le temps 2 de `calibreur-apercu` | — |
+| 7 | `rendu-L2` | ce design | rien n'est refait quand rien ne bouge ; deux faces ; élimination plus fine | `rendu-L1`, `noyaux-L1` | — |
+| 8 | `rendu-aides` | ce design | la grille et les poignées dessinées par le moteur | `rendu-L2` | — |
+| 9 | `editeur-vue-rendu` (pas 10) | `editeur.md` | **la vue 3D de l'éditeur dessinée par le moteur**, sans copie ; la vue provisoire retirée | `rendu-L2`, `rendu-aides` ; le pas 9 (`editeur-affichage`) | — |
 
 **Ce qu'on voit à la fin de `rendu-L1`** : une fenêtre du moteur, sur la machine de mesure, qui montre un
 sol et une vingtaine de formes de base (boîtes, sphères, cylindres, cônes, capsules, tores) de couleurs
@@ -2111,7 +2267,7 @@ différentes, à leur place, en perspective, éclairées par un soleil et la lum
 la face opposée au soleil, sans ombre portée, sans reflet, sans matière : P3c et `eclairage.md`). On
 tourne autour par une commande ; on déplace, ajoute ou retire un objet par les commandes du monde, et
 l'image le suit à l'image suivante. Les comptes (`render.scene.get`, `render.cull.stats`) disent combien
-d'objets et de paquets sont dessinés, en **un seul ordre de dessin**. À la fin du temps du calibreur,
+d'objets et de paquets sont dessinés, en **un seul ordre de dessin**. À la fin du temps « Première scène du rendu » de `calibreur-apercu`,
 la même fenêtre s'ouvre depuis l'éditeur ; au pas 10, la scène de l'éditeur elle-même est dessinée par le
 moteur dans sa vue 3D.
 
