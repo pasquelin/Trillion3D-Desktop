@@ -1,9 +1,11 @@
 # Recording a session and replaying it
 
-Every call you make to the engine, from a terminal, an AI agent or the editor, enters the
-record of your session. `session.export_script` turns that record into a script
-(`t3dd.script.v1`, one JSON object per line); `script.run` replays it, and gives back the
-same results and the same identities.
+The calls you make to the engine, from a terminal, an AI agent or the editor, enter the
+record of your session, except the commands played at once that start no job (a read, a
+`job.cancel`): those are not recorded. `session.export_script` turns that record into a
+script (`t3dd.script.v1`, one JSON object per line); `script.run` replays it, and gives back
+the same results and the same identities, unless a job ends sooner than it did when it was
+recorded (see below).
 
 ## What the record keeps
 
@@ -11,11 +13,13 @@ same results and the same identities.
   commands**, applied once per pass of the service lot. An export of the main track merges
   both, in the order they applied, even when the engine is at rest and many lots share one
   step.
-- **The background jobs you start**: a bake, a save, a nested `script.run`, a command of the
-  tooling (`dev.check`, `dev.build_time.measure`). Each job enters the record when it
+- **The background jobs you start**: a write of a setting file, a nested `script.run`, a
+  command of the tooling (`dev.build_time.measure`). Each job enters the record when it
   starts, at the place where it started among your other calls.
 - **The end of a job that changes the world**, at the place where it was applied. It is a
-  line of end, not a second call: a replay never runs a job twice.
+  line of end, not a second call: a replay never runs a job twice. A job that does not touch
+  the world (a measure of the tooling, a check) has no line of end: the lines after it do
+  not wait for it, except with `"timing":"asap"`.
 
 `session.list_calls` reads the record:
 
@@ -33,13 +37,14 @@ gives. An entry marked `job_end` is the end of a job, not a call.
 
 ```
 {"format":"t3dd.script.v1","seed":"00000000000000a1"}
-{"call":"demo.set","args":{"value":1},"track":0,"tick":0}
-{"call":"gi.generate","args":{"value":5},"track":0,"tick":0}
-{"call":"dev.check.run","args":{},"track":0,"tick":1,"provider":"dev"}
-{"job_end":{"of":3,"at":4}}
+{"call":"setting.set","args":{"name":"editor.growth","value":"100"},"track":0,"tick":0}
+{"call":"setting.project.set","args":{"name":"setting.list_page_size","value":"50"},"track":0,"tick":0}
+{"call":"dev.build_time.measure","args":{"mode":"no_change"},"track":0,"tick":1,"provider":"dev"}
+{"job_end":{"of":3,"at":2}}
 ```
 
-- `job_end` says where the end of the job of the call of line `of` applied, at step `at`.
+- `job_end` says where the end of the job of the call of line `of` applied, at step `at`:
+  here, the write of `settings/project.toml` started on line 3.
 - `provider` names the program outside the engine that declared the command (the tooling,
   for instance). Without it, the engine plays the command of that name, whoever declares it.
 
