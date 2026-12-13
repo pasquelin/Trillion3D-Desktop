@@ -13,7 +13,7 @@
 //!   raised, and every output of the device is bound again: their kept tapes do not survive it.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::AtomicU64;
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::MemoryAccount;
@@ -136,6 +136,10 @@ pub struct GraphSettings {
     pub limit_passes: u32,
     /// `render_graph.limits.resources`.
     pub limit_resources: u32,
+    /// `render_graph.extent.shrink_after_ms`, in nanoseconds.
+    pub shrink_after_ns: u64,
+    /// `render_graph.memory.release_after_ms`, in nanoseconds.
+    pub release_after_ns: u64,
 }
 
 /// What a point of service did.
@@ -149,17 +153,51 @@ pub struct ServeReport {
     pub failed: u32,
     /// Arenas made anew.
     pub arenas: u32,
+    /// Arenas given back after `render_graph.memory.release_after_ms` without a form.
+    pub arenas_released: u32,
 }
 
-/// A compilation said by the module (`render_graph.compiled`, `render_graph.compile_failed`).
+/// What the module says of its outputs at its point of service, each by its event.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Said {
-    /// The output.
-    pub output: RenderOutputId,
-    /// The refusal, for a compilation refused.
-    pub refused: Option<RenderGraphError>,
-    /// The passes of the form compiled.
-    pub passes: u32,
+pub enum Said {
+    /// A form compiled, made and bound (`render_graph.compiled`).
+    Compiled {
+        /// The output.
+        output: RenderOutputId,
+        /// The passes of the form.
+        passes: u32,
+    },
+    /// A compilation refused (`render_graph.compile_failed`).
+    Refused {
+        /// The output.
+        output: RenderOutputId,
+        /// The refusal.
+        error: RenderGraphError,
+    },
+    /// Passes skipped since the last point of service (`render_graph.pass_skipped`): one event
+    /// that counts, never one per image.
+    Skipped {
+        /// The output.
+        output: RenderOutputId,
+        /// The passes skipped.
+        passes: u64,
+    },
+    /// An import whose producer is gone, said once (`render_graph.import_lost`).
+    ImportLost {
+        /// The output.
+        output: RenderOutputId,
+        /// The imports lost at the last image.
+        imports: u64,
+    },
+    /// An optional pass switched (`render_graph.pass_state_changed`).
+    Switched {
+        /// The output.
+        output: RenderOutputId,
+        /// The position of the pass in the order of submission.
+        position: u32,
+        /// Whether it is off now.
+        off: bool,
+    },
 }
 
 /// The arena of the transients of one device.
@@ -169,6 +207,10 @@ struct DeviceArena {
     generation: u64,
     heaps: [Option<(HeapId, u64)>; CLASSES],
     claims: Arc<AtomicU64>,
+    /// The gate of its device, to give its heaps back.
+    access: ImageAccess,
+    /// Since when no form in place needs its heaps, on the clock of the engine.
+    idle_since: Option<u64>,
 }
 
 /// The objects a form made, given back when another replaces it.
@@ -193,6 +235,12 @@ struct Output {
     ready: Option<BoundGraph>,
     failed: Option<RenderGraphError>,
     arena_generation: u64,
+    /// Since when its capacity is larger than a new form would take.
+    oversized_since: Option<u64>,
+    /// The passes skipped already said.
+    skipped_said: u64,
+    /// Whether a lost import was said.
+    lost_said: bool,
 }
 
 /// The outputs of the graph: the state of the module.
@@ -211,6 +259,8 @@ pub struct RenderGraphs {
     settings_version: u64,
     /// The compilations made since the module last said them.
     said: Vec<Said>,
+    /// The instant of the point of service, on the clock of the engine.
+    now_ns: u64,
 }
 
 impl core::fmt::Debug for RenderGraphs {
@@ -251,6 +301,7 @@ impl RenderGraphs {
             module,
             settings_version: 0,
             said: Vec::new(),
+            now_ns: 0,
         }
     }
 
@@ -410,6 +461,9 @@ impl RenderGraphs {
             ready: None,
             failed: None,
             arena_generation: 0,
+            oversized_since: None,
+            skipped_said: 0,
+            lost_said: false,
         };
         let slot = match self.outputs.iter().position(Option::is_none) {
             Some(free) => free,
@@ -511,7 +565,8 @@ impl RenderGraphs {
 
     /// The point of service: applies the contributions, then compiles, makes and binds the form
     /// of every output whose shape key changed, and makes the graph of its image.
-    pub fn serve(&mut self, compiler: &GraphCompiler) -> ServeReport {
+    pub fn serve(&mut self, compiler: &GraphCompiler, now_ns: u64) -> ServeReport {
+        self.now_ns = now_ns;
         let mut report = ServeReport::default();
         while let Some(deposit) = self.queue.pop() {
             report.applied += 1;
@@ -539,7 +594,107 @@ impl RenderGraphs {
             self.serve_output(slot, compiler, &mut report);
         }
         self.open_regions();
+        self.watch_images();
+        report.arenas_released = self.release_idle_arenas();
         report
+    }
+
+    /// Notes what the images of each output did since the last point of service: the passes
+    /// skipped, an import lost.
+    fn watch_images(&mut self) {
+        for (slot, output) in self.outputs.iter_mut().enumerate() {
+            let Some(output) = output.as_mut() else {
+                continue;
+            };
+            let Some(image) = &output.image else {
+                continue;
+            };
+            let id = RenderOutputId {
+                slot: t3dd_base::noise::saturated_u32(slot),
+                generation: self.generations.get(slot).copied().unwrap_or(0),
+            };
+            let skipped = image.counts.skipped.load(Ordering::Relaxed);
+            if skipped > output.skipped_said {
+                self.said.push(Said::Skipped {
+                    output: id,
+                    passes: skipped - output.skipped_said,
+                });
+            }
+            output.skipped_said = skipped;
+            let lost = image.counts.imports_lost.load(Ordering::Relaxed);
+            if lost > 0 && !output.lost_said {
+                self.said.push(Said::ImportLost {
+                    output: id,
+                    imports: lost,
+                });
+            }
+            output.lost_said = lost > 0;
+        }
+    }
+
+    /// Gives back the heaps of each arena no form in place has needed for
+    /// `render_graph.memory.release_after_ms`: how many arenas were given back.
+    fn release_idle_arenas(&mut self) -> u32 {
+        let mut released = 0;
+        let now = self.now_ns;
+        let after = self.settings.release_after_ns;
+        for arena in &mut self.arenas {
+            let needed = self.outputs.iter().flatten().any(|output| {
+                output.desc.access.group() == arena.group
+                    && output
+                        .image
+                        .as_ref()
+                        .is_some_and(|image| image.form().arena_bytes() > 0)
+            });
+            if needed || arena.heaps.iter().all(Option::is_none) {
+                arena.idle_since = None;
+                continue;
+            }
+            let since = *arena.idle_since.get_or_insert(now);
+            if now.saturating_sub(since) < after {
+                continue;
+            }
+            if let Some(device) = arena.access.enter() {
+                for (heap, _) in arena.heaps.iter().flatten() {
+                    let _ = device.destroy(DeviceObject::Heap(*heap));
+                }
+            }
+            arena.heaps = [None; CLASSES];
+            arena.generation += 1;
+            arena.idle_since = None;
+            released += 1;
+        }
+        released
+    }
+
+    /// When the module wants to be served again without a request, on the clock of the engine:
+    /// the end of the wait of a capacity too large or of an arena no form needs.
+    pub fn next_due(&self) -> Option<u64> {
+        let shrink = self
+            .outputs
+            .iter()
+            .flatten()
+            .filter_map(|output| output.oversized_since)
+            .map(|since| since.saturating_add(self.settings.shrink_after_ns));
+        let release = self
+            .arenas
+            .iter()
+            .filter_map(|arena| arena.idle_since)
+            .map(|since| since.saturating_add(self.settings.release_after_ns));
+        shrink.chain(release).min()
+    }
+
+    /// Notes a switch of an optional pass of `output`, said at the next point of service, which
+    /// it asks.
+    pub(crate) fn note_switch(&mut self, output: RenderOutputId, position: u32, off: bool) {
+        self.said.push(Said::Switched {
+            output,
+            position,
+            off,
+        });
+        if let Some(service) = self.service.get() {
+            service.request();
+        }
     }
 
     /// Opens the regions of the upload ring of the images of every device of an output whose
@@ -579,10 +734,25 @@ impl RenderGraphs {
             return;
         };
         let rendered = rendered_extent(output.extent.read(), output.desc.guard_band_permille);
-        let capacity = if output.image.is_some() && fits(rendered, output.capacity) {
+        let wanted = capacity_for(rendered, self.settings.headroom_permille);
+        let fitting = output.image.is_some() && fits(rendered, output.capacity);
+        // A capacity larger than a new form would take is kept
+        // `render_graph.extent.shrink_after_ms` before a smaller form gives the memory back.
+        let oversized = fitting && output.capacity != wanted && fits(wanted, output.capacity);
+        let now = self.now_ns;
+        let since = oversized.then(|| output.oversized_since.unwrap_or(now));
+        let shrink =
+            since.is_some_and(|since| now.saturating_sub(since) >= self.settings.shrink_after_ns);
+        let capacity = if fitting && !shrink {
             output.capacity
         } else {
-            capacity_for(rendered, self.settings.headroom_permille)
+            wanted
+        };
+        if let Some(entry) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+            entry.oversized_since = if shrink { None } else { since };
+        }
+        let Some(output) = self.outputs.get(slot).and_then(Option::as_ref) else {
+            return;
         };
         let generation = self
             .arenas
@@ -611,9 +781,8 @@ impl RenderGraphs {
                     .and_then(Option::as_ref)
                     .and_then(|output| output.image.as_ref())
                     .map_or(0, |image| image.form().passes.len());
-                self.said.push(Said {
+                self.said.push(Said::Compiled {
                     output: id,
-                    refused: None,
                     passes: t3dd_base::noise::saturated_u32(passes),
                 });
             }
@@ -622,11 +791,7 @@ impl RenderGraphs {
                 if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
                     output.failed = Some(error);
                 }
-                self.said.push(Said {
-                    output: id,
-                    refused: Some(error),
-                    passes: 0,
-                });
+                self.said.push(Said::Refused { output: id, error });
             }
         }
         if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
@@ -671,7 +836,7 @@ impl RenderGraphs {
         let form = compile(&output.sets, &input, footprints)?;
         let scope =
             policy.arena_under(self.settings.arena.map_or(ByPolicy::Auto, ByPolicy::Forced));
-        let arena_made = self.grow_arena(&device, group, &form, scope)?;
+        let arena_made = self.grow_arena(&device, &access, &form, scope)?;
         let arena = self
             .arenas
             .iter()
@@ -718,16 +883,19 @@ impl RenderGraphs {
     fn grow_arena(
         &mut self,
         device: &GpuDevice,
-        group: u32,
+        access: &ImageAccess,
         form: &CompiledRenderGraph,
         scope: ArenaScope,
     ) -> Result<bool, RenderGraphError> {
+        let group = access.group();
         if !self.arenas.iter().any(|arena| arena.group == group) {
             self.arenas.push(DeviceArena {
                 group,
                 generation: 0,
                 heaps: [None; CLASSES],
                 claims: Arc::default(),
+                access: access.clone(),
+                idle_since: None,
             });
         }
         let account = self.account;

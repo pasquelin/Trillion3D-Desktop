@@ -342,6 +342,14 @@ impl RenderGraphSettings {
             },
             limit_passes: self.limits.passes,
             limit_resources: self.limits.resources,
+            shrink_after_ns: t3dd_base::NanoDuration::from_millis(u64::from(
+                self.extent.shrink_after_ms,
+            ))
+            .0,
+            release_after_ns: t3dd_base::NanoDuration::from_millis(u64::from(
+                self.memory.release_after_ms,
+            ))
+            .0,
         }
     }
 }

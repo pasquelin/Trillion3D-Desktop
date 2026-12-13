@@ -9,7 +9,7 @@
 
 use core::num::NonZeroUsize;
 
-use t3dd_base::{EngineError, HasErrorCode as _, ModuleName};
+use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, Nanos};
 use t3dd_ecs::{Resource, ResourceSet, World};
 use t3dd_module::{
     HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
@@ -19,7 +19,7 @@ use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 
 use crate::compile::FootprintSource;
-use crate::graphs::RenderGraphs;
+use crate::graphs::{RenderGraphs, Said};
 use crate::settings::{
     RenderGraphAliasSettings, RenderGraphArenaSettings, RenderGraphBaseSettings,
     RenderGraphCutsSettings, RenderGraphExtentSettings, RenderGraphKeptSettings,
@@ -131,8 +131,14 @@ impl ModuleDefinition for RenderGraphModule {
         Ok(Box::new(Prepared {
             state: RenderGraphState { graphs, settings },
             opener: context.opener().clone(),
-            compiled: context.emitter(crate::commands::COMPILED.name)?,
-            failed: context.emitter(crate::commands::COMPILE_FAILED.name)?,
+            clock: context.clock(),
+            emitters: Emitters {
+                compiled: context.emitter(crate::commands::COMPILED.name)?,
+                failed: context.emitter(crate::commands::COMPILE_FAILED.name)?,
+                skipped: context.emitter(crate::commands::PASS_SKIPPED.name)?,
+                import_lost: context.emitter(crate::commands::IMPORT_LOST.name)?,
+                switched: context.emitter(crate::commands::PASS_STATE_CHANGED.name)?,
+            },
         }))
     }
 }
@@ -141,8 +147,8 @@ impl ModuleDefinition for RenderGraphModule {
 struct Prepared {
     state: RenderGraphState,
     opener: ModuleOpener,
-    compiled: TopicEmitter,
-    failed: TopicEmitter,
+    clock: MonotonicClock,
+    emitters: Emitters,
 }
 
 /// Takes the state out of `world`.
@@ -168,8 +174,9 @@ impl PreparedModule for Prepared {
         });
         Ok(Box::new(Running {
             _opener: self.opener,
-            compiled: self.compiled,
-            failed: self.failed,
+            clock: self.clock,
+            due: None,
+            emitters: self.emitters,
         }))
     }
 }
@@ -178,8 +185,55 @@ impl PreparedModule for Prepared {
 struct Running {
     /// Held for the life of the module: its service is asked through it.
     _opener: ModuleOpener,
+    clock: MonotonicClock,
+    /// When the module wants to be served again without a request.
+    due: Option<u64>,
+    emitters: Emitters,
+}
+
+/// The emitters of the events of the module.
+struct Emitters {
     compiled: TopicEmitter,
     failed: TopicEmitter,
+    skipped: TopicEmitter,
+    import_lost: TopicEmitter,
+    switched: TopicEmitter,
+}
+
+impl Running {
+    /// Says `said` by its event: one compare and a store into the ring of the event, nothing
+    /// when no one listens.
+    fn say(&self, said: Said) {
+        let emitters = &self.emitters;
+        let (emitter, output, first, second) = match said {
+            Said::Compiled { output, passes } => (&emitters.compiled, output, u64::from(passes), 0),
+            Said::Refused { output, error } => {
+                let code = error.code();
+                let rank = crate::codes::LIST
+                    .codes
+                    .iter()
+                    .position(|known| **known == code)
+                    .map_or(0, |rank| {
+                        u64::try_from(rank).map_or(u64::MAX, |rank| rank + 1)
+                    });
+                (&emitters.failed, output, rank, 0)
+            }
+            Said::Skipped { output, passes } => (&emitters.skipped, output, passes, 0),
+            Said::ImportLost { output, imports } => (&emitters.import_lost, output, imports, 0),
+            Said::Switched {
+                output,
+                position,
+                off,
+            } => (
+                &emitters.switched,
+                output,
+                u64::from(position),
+                u64::from(off),
+            ),
+        };
+        let (slot, generation) = RenderGraphs::words(output);
+        let _ = emitter.emit([slot, generation, first, second, 0, 0]);
+    }
 }
 
 /// Writes the set `values` into `settings`: whether it was one of the module's.
@@ -233,30 +287,18 @@ impl RunningModule for Running {
         let Some(compiler) = ctx.output.and_then(|board| board.graph_compiler()) else {
             return;
         };
+        let now = self.clock.now().0;
         if let Ok(mut state) = ctx.world.resource_mut::<RenderGraphState>() {
-            let _ = state.graphs.serve(&compiler);
+            let _ = state.graphs.serve(&compiler, now);
             for said in state.graphs.take_said() {
-                let (slot, generation) = RenderGraphs::words(said.output);
-                match said.refused {
-                    None => {
-                        let _ =
-                            self.compiled
-                                .emit([slot, generation, u64::from(said.passes), 0, 0, 0]);
-                    }
-                    Some(error) => {
-                        let code = error.code();
-                        let rank = crate::codes::LIST
-                            .codes
-                            .iter()
-                            .position(|known| **known == code)
-                            .map_or(0, |rank| {
-                                u64::try_from(rank).map_or(u64::MAX, |rank| rank + 1)
-                            });
-                        let _ = self.failed.emit([slot, generation, rank, 0, 0, 0]);
-                    }
-                }
+                self.say(said);
             }
+            self.due = state.graphs.next_due();
         }
+    }
+
+    fn service_due(&self) -> Option<Nanos> {
+        self.due.map(Nanos)
     }
 
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {

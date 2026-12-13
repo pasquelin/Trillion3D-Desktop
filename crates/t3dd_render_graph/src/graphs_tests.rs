@@ -71,6 +71,8 @@ fn settings() -> GraphSettings {
         },
         limit_passes: 64,
         limit_resources: 64,
+        shrink_after_ns: 1_000,
+        release_after_ns: 1_000,
     }
 }
 
@@ -167,13 +169,13 @@ fn shape_unchanged_compiles_nothing() {
     assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
     let compiler = scheduler.graph_compiler();
     assert_eq!(
-        graphs.serve(&compiler).compiled,
+        graphs.serve(&compiler, 0).compiled,
         1,
         "{:?}",
         graphs.failure(id)
     );
     assert_eq!(
-        graphs.serve(&compiler).compiled,
+        graphs.serve(&compiler, 0).compiled,
         0,
         "an unchanged shape compiles nothing"
     );
@@ -205,18 +207,18 @@ fn extent_change_under_capacity_never_recompiles() {
             .is_ok()
     );
     let compiler = scheduler.graph_compiler();
-    assert_eq!(graphs.serve(&compiler).compiled, 1);
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
     let extent = graphs
         .extent_handle(id)
         .unwrap_or_else(|error| panic!("the extent: {error}"));
     extent.write([40, 70]);
     assert_eq!(
-        graphs.serve(&compiler).compiled,
+        graphs.serve(&compiler, 0).compiled,
         0,
         "under the headroom of an eighth"
     );
     extent.write([200, 64]);
-    assert_eq!(graphs.serve(&compiler).compiled, 1, "past the capacity");
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1, "past the capacity");
     let capacity = graphs
         .image(id)
         .map(|image| image.form().capacity())
@@ -251,9 +253,9 @@ fn render_graph_without_outputs_costs_nothing() {
     let (scheduler, _device) = reference();
     let mut graphs = graphs(4);
     let compiler = scheduler.graph_compiler();
-    let _ = graphs.serve(&compiler);
+    let _ = graphs.serve(&compiler, 0);
     let counted = allocation_counter::measure(|| {
-        let report = graphs.serve(&compiler);
+        let report = graphs.serve(&compiler, 0);
         assert_eq!(report.compiled, 0);
     });
     assert_eq!(counted.count_total, 0);
@@ -276,7 +278,7 @@ fn arena_change_drops_the_kept_tapes_of_its_forms() {
             .deposit(small, contribution(&device, &log, 1_000))
             .is_ok()
     );
-    assert_eq!(graphs.serve(&compiler).arenas, 1);
+    assert_eq!(graphs.serve(&compiler, 0).arenas, 1);
     let before = graphs.image(small).map(|image| Arc::as_ptr(&image));
     assert!(
         graphs
@@ -284,9 +286,9 @@ fn arena_change_drops_the_kept_tapes_of_its_forms() {
             .deposit(large, contribution(&device, &log, 4_000))
             .is_ok()
     );
-    let report = graphs.serve(&compiler);
+    let report = graphs.serve(&compiler, 0);
     assert_eq!(report.arenas, 1, "the arena grows for the large output");
-    let report = graphs.serve(&compiler);
+    let report = graphs.serve(&compiler, 0);
     assert_eq!(
         report.compiled, 1,
         "the small output is bound again on the new arena"
@@ -314,4 +316,71 @@ fn install(scheduler: &Scheduler, graph: t3dd_tasks::BoundGraph) -> t3dd_tasks::
         panic!("installed: {}", refused.error);
     }
     slot
+}
+
+/// A capacity larger than a new form would take is kept for `shrink_after_ms`, then a smaller
+/// form gives the memory back. Fault seen failing: a capacity never made smaller, the memory of a
+/// window shrunk kept for its whole life.
+#[test]
+fn a_capacity_too_large_shrinks_after_its_wait() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [200, 200], &log);
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let compiler = scheduler.graph_compiler();
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let extent = graphs
+        .extent_handle(id)
+        .unwrap_or_else(|error| panic!("the extent: {error}"));
+    extent.write([64, 64]);
+    assert_eq!(
+        graphs.serve(&compiler, 10).compiled,
+        0,
+        "kept during its wait"
+    );
+    assert!(
+        graphs.next_due().is_some(),
+        "the module asks to be served after the wait"
+    );
+    assert_eq!(
+        graphs.serve(&compiler, 2_000).compiled,
+        1,
+        "made smaller after it"
+    );
+    let capacity = graphs
+        .image(id)
+        .map(|image| image.form().capacity())
+        .unwrap_or_default();
+    assert!(capacity[0] < 200, "{capacity:?}");
+}
+
+/// An arena that no form needs any more is given back after `release_after_ms`. Fault seen
+/// failing: the heaps of a closed window held until the module stops.
+#[test]
+fn an_arena_without_forms_is_given_back_after_its_wait() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [32, 32], &log);
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let compiler = scheduler.graph_compiler();
+    assert_eq!(graphs.serve(&compiler, 0).arenas, 1);
+    assert!(graphs.close_output(id).is_ok());
+    assert_eq!(
+        graphs.serve(&compiler, 10).arenas_released,
+        0,
+        "kept during its wait"
+    );
+    assert_eq!(graphs.serve(&compiler, 5_000).arenas_released, 1);
 }

@@ -61,7 +61,9 @@ const fn role_name(role: ResourceRole) -> &'static str {
     }
 }
 
-pub(crate) use set::{COMPILE_FAILED, COMPILED, SET};
+pub(crate) use set::{
+    COMPILE_FAILED, COMPILED, IMPORT_LOST, PASS_SKIPPED, PASS_STATE_CHANGED, SET,
+};
 
 #[t3dd_command::command_set(module = "render_graph")]
 mod set {
@@ -574,6 +576,12 @@ mod set {
         if !image.switch_pass(name, off) {
             return Err(unknown_name());
         }
+        let position = image
+            .form()
+            .pass_names()
+            .position(|pass| pass == name)
+            .map_or(u32::MAX, t3dd_base::noise::saturated_u32);
+        state.graphs.note_switch(id, position, off);
         Ok(Switched { off })
     }
 
@@ -745,6 +753,27 @@ mod set {
     /// among the codes of `render_graph` plus one; `render_graph.status` says it by name.
     #[event_topic(name = "render_graph.compile_failed")]
     pub(crate) type CompileFailed = OutputEventWords;
+
+    /// Passes of an output were skipped since the last point of service.
+    ///
+    /// Its words: the output (its slot, its generation), then the passes skipped: one event that
+    /// counts, never one per image.
+    #[event_topic(name = "render_graph.pass_skipped")]
+    pub(crate) type PassSkipped = OutputEventWords;
+
+    /// An import of an output lost its producer: the neutral texture is read in its place.
+    ///
+    /// Its words: the output (its slot, its generation), then the imports lost; said once until
+    /// none is lost.
+    #[event_topic(name = "render_graph.import_lost")]
+    pub(crate) type ImportLost = OutputEventWords;
+
+    /// An optional pass of an output was switched on or off.
+    ///
+    /// Its words: the output (its slot, its generation), then the position of the pass in the
+    /// order of submission, then 1 when it is off.
+    #[event_topic(name = "render_graph.pass_state_changed")]
+    pub(crate) type PassStateChanged = OutputEventWords;
 
     /// What a trim gave back.
     #[t3dd_command::command_result]
