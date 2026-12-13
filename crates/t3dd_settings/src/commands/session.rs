@@ -255,15 +255,25 @@ pub(crate) fn file_write_lines(
     given: GivenValues<'_>,
     source: Source,
 ) -> Vec<String> {
+    // One value, the common case: judged alone, nothing gathered.
+    if let GivenValues::One { name, value } = given {
+        let Some(key) = common_key(registry, name) else {
+            return Vec::new();
+        };
+        return match left_of(registry, key, (name, value), source) {
+            Some(Left::Masked(position)) => vec![masked_line(registry, position)],
+            Some(Left::Leaves(after)) => {
+                left_lines(registry, texts, (key, crate::Address::Common), &after)
+            }
+            None => Vec::new(),
+        };
+    }
     // Each setting named with its common value, a file of the author holding no other; the
     // last value of each, in the order of the call, before anything is judged: the plan never
     // poses a value the write does not leave.
     let mut named: Vec<(SettingKey, &str, &str)> = given
         .pairs()
-        .filter_map(|(name, value)| {
-            let (key, address) = target_of(registry, name).ok()?;
-            (address == crate::Address::Common).then_some((key, name, value))
-        })
+        .filter_map(|(name, value)| Some((common_key(registry, name)?, name, value)))
         .collect();
     let mut seen = HashSet::with_capacity(named.len());
     named.reverse();
@@ -272,12 +282,7 @@ pub(crate) fn file_write_lines(
     let left: Vec<(SettingKey, Left)> = named
         .into_iter()
         .filter_map(|(key, name, value)| {
-            let row = first_row(registry, key, crate::Address::Common)?;
-            if let Some(stronger) = stronger_than(&row, source, |_| false) {
-                return Some((key, Left::Masked(stronger.position)));
-            }
-            let after = written_in_file(registry, (key, &row), (name, value), source)?;
-            Some((key, Left::Leaves(after)))
+            Some((key, left_of(registry, key, (name, value), source)?))
         })
         .collect();
     // The values that act once written, standing together in their sets.
@@ -303,6 +308,34 @@ pub(crate) fn file_write_lines(
         }
     }
     lines
+}
+
+/// The setting `name` names with its common value, the only one a file of the author holds;
+/// none for a name refused or an address (`target_of`, the one rule of the address).
+fn common_key(registry: &SettingsRegistry, name: &str) -> Option<SettingKey> {
+    let (key, address) = target_of(registry, name).ok()?;
+    (address == crate::Address::Common).then_some(key)
+}
+
+/// What a write of `value` to `name` (the setting `key`) in the file of the author `source`
+/// leaves: masked by a stronger position than the file, or the value once written; none for a
+/// value its kind refuses.
+fn left_of(
+    registry: &SettingsRegistry,
+    key: SettingKey,
+    (name, value): (&str, &str),
+    source: Source,
+) -> Option<Left> {
+    let row = first_row(registry, key, crate::Address::Common)?;
+    if let Some(stronger) = stronger_than(&row, source, |_| false) {
+        return Some(Left::Masked(stronger.position));
+    }
+    Some(Left::Leaves(written_in_file(
+        registry,
+        (key, &row),
+        (name, value),
+        source,
+    )?))
 }
 
 /// The start of the line of a plan that says a stronger position masks the value written: the

@@ -32,8 +32,8 @@ format = "t3dd.settings.v1"
 "#;
 
 /// `AUTHOR` once `shadow.distance` is changed in place, `shadow.label` added and
-/// `shadow.cascades` removed, in one call: only those three lines change; the comment above a
-/// removed entry stays, as a removal by name leaves it.
+/// `shadow.cascades` removed, in one call: only the lines of those three entries change; the
+/// comment above the removed entry goes with it, as `FileEdit::Remove` takes it.
 const AUTHOR_AFTER: &str = r#"# The settings of the demo.
 format = "t3dd.settings.v1"
 
@@ -50,6 +50,38 @@ format = "t3dd.settings.v1"
 [profiles.shadow_budget.small]   # the weakest machines
 "shadow.cascades" = 2
 "#;
+
+/// The lines of `before` that `after` no longer has, and the lines `after` has that `before` did
+/// not, the lines both keep matched in their order (a longest common subsequence of lines).
+fn changed_lines(before: &str, after: &str) -> (Vec<String>, Vec<String>) {
+    let (old, new): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
+    // kept[i][j]: the longest run of lines kept in common by old[i..] and new[j..].
+    let mut kept = vec![vec![0_usize; new.len() + 1]; old.len() + 1];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            kept[i][j] = if old[i] == new[j] {
+                kept[i + 1][j + 1] + 1
+            } else {
+                kept[i + 1][j].max(kept[i][j + 1])
+            };
+        }
+    }
+    let (mut gone, mut came) = (Vec::new(), Vec::new());
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() || j < new.len() {
+        if i < old.len() && j < new.len() && old[i] == new[j] {
+            i += 1;
+            j += 1;
+        } else if j < new.len() && (i == old.len() || kept[i][j + 1] >= kept[i + 1][j]) {
+            came.push(String::from(new[j]));
+            j += 1;
+        } else {
+            gone.push(String::from(old[i]));
+            i += 1;
+        }
+    }
+    (gone, came)
+}
 
 /// A value posed.
 fn set(index: &DeclIndex, name: &str, value: SettingValue) -> AuthorValue {
@@ -87,9 +119,23 @@ fn author_values_keep_comments_and_order() {
         removed(&index, "shadow.cascades"),
     ];
     let text = written(Some(AUTHOR), &values, MADE);
-    // One text, and only the three lines of the call changed: every other line, every comment
-    // and the comment at the end of the line of the value changed are kept, in their order; the
-    // new value at the end of `[values]`; the profile left as it was.
+    // One text, and only the lines of the three entries of the call changed: the removed entry
+    // and the comment above it gone, the value changed in place with the comment at the end of
+    // its line, the new value at the end of `[values]`; every other line kept, in its order.
+    assert_eq!(
+        changed_lines(AUTHOR, &text),
+        (
+            vec![
+                String::from("# Few cascades: the scene is small."),
+                String::from("\"shadow.cascades\" = 3   # tuned on the demo"),
+                String::from("\"shadow.distance\" = 120.0   # metres"),
+            ],
+            vec![
+                String::from("\"shadow.distance\" = 80.5   # metres"),
+                String::from("\"shadow.label\" = \"valley\""),
+            ],
+        )
+    );
     assert_eq!(text, AUTHOR_AFTER);
     // A selector goes to `[select]`, in place.
     let chosen = written(
@@ -107,6 +153,35 @@ fn author_values_keep_comments_and_order() {
             "\"render.shadow_level\" = \"medium\"",
             "\"render.shadow_level\" = \"small\""
         )
+    );
+    // A selector the file does not hold yet goes to the end of `[select]`, not to `[values]`.
+    let unchosen = AUTHOR.replace(
+        "\"render.shadow_level\" = \"medium\"   # chosen on the demo\n",
+        "",
+    );
+    let fresh = written(
+        Some(&unchosen),
+        &[set(
+            &index,
+            "render.shadow_level",
+            SettingValue::Name(interned("small")),
+        )],
+        MADE,
+    );
+    assert_eq!(
+        changed_lines(&unchosen, &fresh),
+        (
+            Vec::new(),
+            vec![String::from("\"render.shadow_level\" = \"small\"")]
+        )
+    );
+    // In `[select]`, before `[values]` (a comment alone in a table stays at its end).
+    let select = fresh.find("[select]").ok_or("[select]");
+    let chosen_at = fresh.find("\"render.shadow_level\"").ok_or("the selector");
+    let values = fresh.find("[values]").ok_or("[values]");
+    assert!(
+        matches!((select, chosen_at, values), (Ok(s), Ok(c), Ok(v)) if s < c && c < v),
+        "{fresh}"
     );
 }
 

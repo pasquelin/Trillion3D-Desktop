@@ -2064,16 +2064,9 @@ impl SettingsRegistry {
         let Some(reference) = self.reference(info.set, ctx) else {
             return Outweighing::default();
         };
-        let posed;
-        let set = if reference.read(info.field) == *value {
-            reference
-        } else {
-            let mut copy = reference.clone_set();
-            if copy.write(info.field, value).is_err() {
-                return Outweighing::default();
-            }
-            posed = copy;
-            &*posed
+        let mut copied = None;
+        let Some(set) = posed_set(reference, [(info.field, value)], &mut copied) else {
+            return Outweighing::default();
         };
         outweighing_on(info, state, rule, set)
     }
@@ -2109,22 +2102,12 @@ impl SettingsRegistry {
             let Some(reference) = self.reference(set_rank, ctx) else {
                 continue;
             };
-            let value_of = |at: usize| posed.get(at).map(|(_, value)| *value);
-            let copied;
-            let set = if group.iter().all(|&(_, at, (info, _, _))| {
-                value_of(at).is_some_and(|value| reference.read(info.field) == *value)
-            }) {
-                reference
-            } else {
-                let mut copy = reference.clone_set();
-                let written = group.iter().all(|&(_, at, (info, _, _))| {
-                    value_of(at).is_some_and(|value| copy.write(info.field, value).is_ok())
-                });
-                if !written {
-                    continue;
-                }
-                copied = copy;
-                &*copied
+            let fields = group.iter().filter_map(|&(_, at, (info, _, _))| {
+                posed.get(at).map(|(_, value)| (info.field, *value))
+            });
+            let mut copied = None;
+            let Some(set) = posed_set(reference, fields, &mut copied) else {
+                continue;
             };
             for &(_, at, (info, state, rule)) in group {
                 if let Some(slot) = out.get_mut(at) {
@@ -5639,6 +5622,33 @@ impl JudgeScratch {
             self.pending.push((set, ctx));
         }
     }
+}
+
+/// The set `reference` with the values `posed` of its fields: the reference itself when it holds
+/// them all already, nothing copied; otherwise one copy, kept in `copied`, with each written. None
+/// when a value does not fit its field. The one choice between the reference and a copy, for one
+/// value (`SettingsRegistry::outweighing`) and for several (`outweighing_together`).
+fn posed_set<'s, 'v, I>(
+    reference: &'s dyn crate::decl::SettingSetValue,
+    posed: I,
+    copied: &'s mut Option<Box<dyn crate::decl::SettingSetValue>>,
+) -> Option<&'s dyn crate::decl::SettingSetValue>
+where
+    I: IntoIterator<Item = (FieldIndex, &'v SettingValue)>,
+    I::IntoIter: Clone,
+{
+    let posed = posed.into_iter();
+    if posed
+        .clone()
+        .all(|(field, value)| reference.read(field) == *value)
+    {
+        return Some(reference);
+    }
+    let mut copy = reference.clone_set();
+    for (field, value) in posed {
+        copy.write(field, value).ok()?;
+    }
+    Some(&**copied.insert(copy))
 }
 
 /// A setting whose set declares what outweighs what: its declaration, its set, the rule.

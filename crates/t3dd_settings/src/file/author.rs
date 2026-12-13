@@ -1084,16 +1084,6 @@ fn selects(index: &DeclIndex, key: SettingKey) -> bool {
     index.decl(key).is_some_and(|decl| decl.selects.is_some())
 }
 
-/// The path of the section that holds the value of `key`: `[select]` for a selector, `[values]`
-/// otherwise.
-fn value_path(index: &DeclIndex, key: SettingKey) -> &'static [&'static str] {
-    if selects(index, key) {
-        &[SELECT]
-    } else {
-        &[VALUES]
-    }
-}
-
 impl FileSection {
     /// The section of a file that holds the value of `key`: `[select]` for a selector, `[values]`
     /// otherwise.
@@ -1105,16 +1095,21 @@ impl FileSection {
         }
     }
 
-    /// Calls `with` on the path of its table: a profile's, as `tables` found it.
+    /// Calls `with` on the path of its table: a profile's, as `tables` found it. The one writing
+    /// of the path of a section, for an edit and for a value (`author_values_text`, which writes
+    /// no profile and gives no tables: a profile without them is refused).
     fn with_path<R>(
         &self,
-        (tables, index): (&ProfileTables, &DeclIndex),
+        (tables, index): (Option<&ProfileTables>, &DeclIndex),
         with: impl FnOnce(&[&str]) -> Result<R, SettingsFileError>,
     ) -> Result<R, SettingsFileError> {
         match self {
             Self::Values => with(&[VALUES]),
             Self::Select => with(&[SELECT]),
-            Self::Profile { selector, name } => with(&tables.path(index, *selector, name)),
+            Self::Profile { selector, name } => match tables {
+                Some(tables) => with(&tables.path(index, *selector, name)),
+                None => Err(value_error(index, *selector)),
+            },
         }
     }
 }
@@ -1437,12 +1432,12 @@ fn apply(
             key,
             value,
         } => {
-            section.with_path((tables, index), |path| {
+            section.with_path((Some(tables), index), |path| {
                 edit_value(document, values, *key, path, Some(value))
             })?;
         }
         FileEdit::Remove { section, key } => {
-            section.with_path((tables, index), |path| {
+            section.with_path((Some(tables), index), |path| {
                 edit_value(document, values, *key, path, None)
             })?;
         }
@@ -1700,8 +1695,9 @@ pub fn author_values_text(
                 reader: &mut ValueReader<'_>,
                 value: &AuthorValue|
      -> Result<(), SettingsFileError> {
-        let path = value_path(index, value.key);
-        edit_value(document, reader, value.key, path, value.value.as_ref())
+        FileSection::of_value(index, value.key).with_path((None, index), |path| {
+            edit_value(document, reader, value.key, path, value.value.as_ref())
+        })
     };
     match (read, new_file) {
         (Some(read), _) => {

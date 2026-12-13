@@ -1433,8 +1433,11 @@ pub struct AuthorValuesWritten {
 /// nothing to do between the reading and the writing (`docs/design/reglages.md`, amendment 52,
 /// point 8): the bounded reading (`limits`), the text (`author_values_text`), then, when it
 /// changed, one write by the one way of a command (temporary file, kept copy, resume record,
-/// rename); in a dry run nothing is touched and the answer says what would be written. The host
-/// takes the same three steps in its job, every file read before one is edited.
+/// rename). Given a context in a dry run, nothing is touched and the answer says what would be
+/// written (`WrittenFiles::dry_run`); no tool gives it one today: the command of a tool runs at
+/// once, and its dry run answers its plan without running it (`docs/design/reglages.md`,
+/// amendment 56, point 2). The host takes the same three steps in its job, every file read before
+/// one is edited.
 #[cfg(feature = "author-files")]
 pub fn write_author_values(
     ctx: &mut PersistCtx<'_>,
