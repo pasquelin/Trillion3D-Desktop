@@ -49,9 +49,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockE
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
+use t3dd_base::TrackId;
 use t3dd_command::{
-    CallRequest, CallSource, CallTicket, Envelope, InvocationId, KeyTaking, MAIN_TRACK,
-    NearestWait, OutboundWaker, Registry,
+    CallRequest, CallSource, CallTicket, Envelope, InvocationId, KeyTaking, NearestWait,
+    OutboundWaker, Registry,
 };
 
 use crate::host::{HostCall, McpHost};
@@ -1088,7 +1089,7 @@ impl GateHost {
         // Read before the gate, off every lock: the wait a call again would ask (parsed only for
         // a call by name with a key), and the delay a refusal advises (one atomic read).
         let wait = commands.joined_wait(asked_wait_ms(call));
-        let retry_after_ms = commands.retry_after_ms(MAIN_TRACK);
+        let retry_after_ms = commands.retry_after_ms(TrackId::MAIN);
         let mut source = self
             .gate
             .source

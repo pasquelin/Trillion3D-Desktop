@@ -692,9 +692,7 @@ mod tests {
         // The default is the main stage, read from its constant.
         assert_eq!(FrameOutputSettings::PHASE_MASTER_DEFAULT, MAIN_OUTPUT);
         assert_eq!(FrameSettings::default().phase_master, MAIN_OUTPUT);
-        let Ok(side) = NameKey::new("side") else {
-            panic!("side is a name key");
-        };
+        let side = t3dd_base::test_support::name_key("side");
         let sets = FrameConductorSettings {
             output: FrameOutputSettings {
                 phase_master: side,

@@ -16,7 +16,6 @@ use crate::decl::{Applied, CommandDecl, Effect, Entry, HandlerResult, JobStep};
 use crate::endpoint::Grants;
 use crate::envelope::Envelope;
 use crate::error::{CommandError, built};
-use crate::gate::MAIN_TRACK;
 use crate::ids::{InvocationId, JobId, SourceId};
 use crate::persist::{self, StoragePath};
 use crate::record::{REPLAYED_SOURCE, Script, ScriptLine, ScriptRun};
@@ -758,7 +757,7 @@ pub(crate) fn script_run(
     // A line that waits for a person: the call approved is taken again, with this source.
     state.run.take_approved(registry);
     let tick = registry
-        .track(MAIN_TRACK)
+        .track(TrackId::MAIN)
         .map_or(0, |track| track.next_tick.load(Ordering::Acquire));
     while state.run.submit_due(registry, TickIndex(tick)).is_some() {
         state.unchecked += 1;
@@ -780,7 +779,7 @@ pub(crate) fn script_run(
         } else if let Some(due) = state.run.next_due() {
             // Nothing to wait for but the step of the next line: the boundary of the main
             // track wakes it then, never a turn for nothing.
-            registry.sleep_until(job, MAIN_TRACK, TickIndex(due));
+            registry.sleep_until(job, TrackId::MAIN, TickIndex(due));
             ctx.sleep();
         }
         return Ok(JobStep::Continue);

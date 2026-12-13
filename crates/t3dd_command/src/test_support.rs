@@ -29,9 +29,9 @@ use crate::{
     BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource,
     CallTicket, Capabilities, CommandId, CommandSet, CommandSettingsValues, Envelope, EventSorter,
     GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts, JobId, JobPoll, JobPriority,
-    JobTask, MAIN_TRACK, NoDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder,
-    SentCommandSink, ShippedOutput, SourceId, SpawnRefused, Status, StepSink, TopicId,
-    TrackCommands, apply_global_writes, apply_surface_writes,
+    JobTask, NoDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, SentCommandSink,
+    ShippedOutput, SourceId, SpawnRefused, Status, StepSink, TopicId, TrackCommands,
+    apply_global_writes, apply_surface_writes,
 };
 
 pub mod surface_modules;
@@ -574,7 +574,7 @@ impl TestServiceLot {
         let rate = NonZeroU32::new(registry.host().steps_per_second).ok_or("a rate of steps")?;
         let limits = PlayLimits::with_rules(rate);
         let main = registry
-            .open_track(MAIN_TRACK, &limits)
+            .open_track(TrackId::MAIN, &limits)
             .map_err(|error| format!("the main track opens: {error:?}"))?;
         let mut players = PlayerTable::new(&limits)
             .map_err(|error| format!("the table of the players: {error:?}"))?;
@@ -634,7 +634,7 @@ impl TestServiceLot {
                 steps: &mut self.history,
                 tick: TickIndex(self.tick),
                 opens_step: true,
-                track: MAIN_TRACK,
+                track: TrackId::MAIN,
                 budget: BoundaryBudget::with_defaults(self.step_ns),
                 play_limits: self.limits,
                 commands: &mut self.main,
@@ -1092,7 +1092,7 @@ impl SentCommandSink for CountingSink<'_> {
     }
 
     fn track(&self) -> TrackId {
-        crate::MAIN_TRACK
+        TrackId::MAIN
     }
 
     fn steps(&mut self) -> &mut dyn StepSink {
@@ -1137,7 +1137,7 @@ mod tests {
         for word in 0..count {
             registry.emit(
                 topic,
-                crate::MAIN_TRACK,
+                TrackId::MAIN,
                 TickIndex(word),
                 crate::InvocationId::NONE,
                 [word; crate::EVENT_PAYLOAD_WORDS],

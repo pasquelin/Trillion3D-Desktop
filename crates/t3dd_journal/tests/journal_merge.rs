@@ -17,7 +17,7 @@ use t3dd_journal::{
 
 mod common;
 use common::fix_the_budget;
-use t3dd_base::test_support::TEST_RUN_LIMIT;
+use t3dd_base::test_support::{Lift, TEST_RUN_LIMIT};
 
 /// The pairs of threads, and the rounds of each.
 const PAIRS: usize = 8;
@@ -148,8 +148,11 @@ fn journal_merge_keeps_cross_thread_order() {
     assert!(set_record_observer(Box::new(OrderCheck)).is_ok());
     set_record_subscribers(1);
     let flags: [AtomicU64; PAIRS] = [const { AtomicU64::new(0) }; PAIRS];
-    let draining = AtomicBool::new(true);
+    let draining = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // Lowered as it falls, a failure included: the threads that loop on it end before the
+        // scope waits for them.
+        let draining_on = Lift::holding(&draining);
         scope.spawn(|| {
             while draining.load(Ordering::Acquire) {
                 drain();
@@ -192,7 +195,7 @@ fn journal_merge_keeps_cross_thread_order() {
         {
             std::thread::yield_now();
         }
-        draining.store(false, Ordering::Release);
+        drop(draining_on);
         assert!(joined, "a writer failed");
     });
     let seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);

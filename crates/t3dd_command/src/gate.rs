@@ -187,9 +187,6 @@ enum Checked {
     Joined(InvocationId),
 }
 
-/// The main track: the one that accepts the global commands (`TrackId::MAIN`).
-pub const MAIN_TRACK: TrackId = TrackId::MAIN;
-
 /// Fixed (format): the longest key of request, in bytes, on every route. A field of the
 /// format a client makes without reading the settings of its host: a bound that changed from
 /// one project to another would make a key good here and refused there, and calling again
@@ -694,7 +691,7 @@ impl Registry {
             return self.call_by_name(source, &request);
         }
         let invocation = source.next_invocation();
-        let track = request.track.unwrap_or(MAIN_TRACK);
+        let track = request.track.unwrap_or(TrackId::MAIN);
         // 1. The name, looked up in the index before the envelope is born: an envelope its
         // source keeps for that command, made new, or a new one (amendment 82 point 3).
         let found = self.find(request.name);
@@ -1159,7 +1156,7 @@ impl Registry {
         };
         self.emit_core(
             crate::events::CoreTopic::ConfirmationResolved,
-            MAIN_TRACK,
+            TrackId::MAIN,
             TickIndex(0),
             InvocationId::NONE,
             [token, outcome, 0],
@@ -1410,7 +1407,7 @@ impl Registry {
                 _ => false,
             };
         let track = if decl.scope == Scope::Global {
-            MAIN_TRACK
+            TrackId::MAIN
         } else {
             envelope.track
         };

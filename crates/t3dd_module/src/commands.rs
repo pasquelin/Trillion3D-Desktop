@@ -8,11 +8,9 @@
 use std::sync::Arc;
 
 use t3dd_base::TickIndex;
-use t3dd_base::{EngineError, ErrorCode, ModuleName};
+use t3dd_base::{EngineError, ErrorCode, ModuleName, TrackId};
 use t3dd_collections::{Ones, WORD_BITS, name_head};
-use t3dd_command::{
-    CommandError, EVENT_PAYLOAD_WORDS, InvocationId, MAIN_TRACK, Registry, SourceId,
-};
+use t3dd_command::{CommandError, EVENT_PAYLOAD_WORDS, InvocationId, Registry, SourceId};
 
 use crate::host::{
     ChangeCause, Direction, ModuleBoard, ModuleChange, RecordedState, SwitchDecision, SwitchFound,
@@ -87,7 +85,7 @@ fn emit_words(registry: &Registry, topic: &str, given: &[u64], (invocation, ends
                     let seq = t3dd_base::noise::saturated_u32_of(invocation & u64::from(u32::MAX));
                     InvocationId { source, seq }
                 };
-                registry.emit_after_outcome(topic, MAIN_TRACK, TickIndex(0), called, words);
+                registry.emit_after_outcome(topic, TrackId::MAIN, TickIndex(0), called, words);
             }
         }
     }

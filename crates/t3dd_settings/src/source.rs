@@ -661,10 +661,7 @@ mod tests {
     #[test]
     fn lines_moved_are_no_change_of_shape() {
         let origin = FileOrigin {
-            layer: FileLayer::Platform(match NameKey::new("small") {
-                Ok(key) => key,
-                Err(error) => panic!("a key: {error:?}"),
-            }),
+            layer: FileLayer::Platform(t3dd_base::test_support::name_key("small")),
             path: Box::from("small.toml"),
             content: ContentHash::of(b""),
         };

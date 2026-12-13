@@ -11,14 +11,13 @@
 use core::time::Duration;
 use std::time::Instant;
 
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_gpu::conformance::{
     CaseComparison, CaseFailure, CaseOutcome, NO_ADAPTER_AT_THE_FLOOR, open_auto_device, play,
     play_against_reference,
 };
 use t3dd_gpu::{DeviceOptions, GpuDevice, GpuError};
 
-/// How long a case waits for the card.
-const PATIENCE: Duration = Duration::from_secs(5);
 /// How long service points run before a case is played again.
 const SETTLE: Duration = Duration::from_millis(50);
 
@@ -91,9 +90,9 @@ enum Admitted {
 /// `comparison` played again on `device` while the pools of the background run short, each
 /// time after service points for [`SETTLE`]: the pools a case before held come back once the card
 /// let them go, and a refusal counted makes the reservoir grow at the next service point, within
-/// its bound. Never past [`PATIENCE`].
+/// its bound. Never past `TEST_WAIT_LIMIT`.
 fn played_with_pools(device: &GpuDevice, mut comparison: CaseComparison) -> CaseComparison {
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     while matches!(
         refusal(comparison.played),
         Some(GpuError::PoolExhausted { .. })
@@ -104,7 +103,7 @@ fn played_with_pools(device: &GpuDevice, mut comparison: CaseComparison) -> Case
             let _ = device.serve_objects();
             std::thread::yield_now();
         }
-        comparison.played = play(device, comparison.case, PATIENCE);
+        comparison.played = play(device, comparison.case, TEST_WAIT_LIMIT);
     }
     comparison
 }
@@ -117,7 +116,7 @@ fn no_case_gives_a_wrong_result() {
     let Ok(device) = device else {
         panic!("a device of Metal opens: {device:?}");
     };
-    let compared = play_against_reference(&device, PATIENCE);
+    let compared = play_against_reference(&device, TEST_WAIT_LIMIT);
     let Ok(compared) = compared else {
         panic!("the reference opens: {compared:?}");
     };

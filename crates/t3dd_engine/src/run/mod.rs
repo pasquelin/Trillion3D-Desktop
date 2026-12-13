@@ -537,7 +537,7 @@ mod tests {
     use std::sync::PoisonError;
     use std::sync::atomic::Ordering;
 
-    use t3dd_base::test_support::TestFolder;
+    use t3dd_base::test_support::{TestFolder, until_within};
     use t3dd_base::{HostKind, HostProfile};
     use t3dd_command::test_support::interface_person;
 
@@ -1183,21 +1183,19 @@ mod tests {
     /// Runs `engine` by short runs until its conductor gives its worlds the costs of the
     /// propagation: what it gives them. Bounded: past `BOUND`, the test fails.
     fn run_until_costs(engine: &mut super::LocalEngine) -> t3dd_ecs::spatial::PropagationCosts {
-        let began = std::time::Instant::now();
-        loop {
+        // A short run before each look, kept in the fact waited for.
+        let mut costs = None;
+        let _came = until_within(BOUND, std::time::Duration::ZERO, &mut || {
             run_a_little(engine);
-            if let Some(costs) = engine
+            costs = engine
                 .running
                 .as_ref()
-                .and_then(|running| running.conductor.propagation_costs())
-            {
-                return costs;
-            }
-            assert!(
-                began.elapsed() < BOUND,
-                "the conductor took no costs of the propagation within {BOUND:?}"
-            );
-        }
+                .and_then(|running| running.conductor.propagation_costs());
+            costs.is_some()
+        });
+        costs.unwrap_or_else(|| {
+            panic!("the conductor took no costs of the propagation within {BOUND:?}")
+        })
     }
 
     /// The costs of the propagation of the placement are measured once per process, on the
@@ -1237,14 +1235,18 @@ mod tests {
             panic!("the host measures");
         };
         follow.topology_changed(topology);
-        let began = std::time::Instant::now();
-        while measures() < before + 2 {
-            let _costs = run_until_costs(&mut first);
-            assert!(
-                began.elapsed() < BOUND,
-                "no measure after the change of the topology within {BOUND:?}"
-            );
-        }
+        // The runs until the costs between two looks, kept in the fact waited for.
+        let measured_again = until_within(BOUND, std::time::Duration::ZERO, &mut || {
+            let measured = measures() >= before + 2;
+            if !measured {
+                let _costs = run_until_costs(&mut first);
+            }
+            measured
+        });
+        assert!(
+            measured_again,
+            "no measure after the change of the topology within {BOUND:?}"
+        );
         let _report = first.stop();
         // A second host of the process: the measure kept, none made.
         let mut second = start("second", None);

@@ -1302,13 +1302,13 @@ fn too_few_steps(capacity: usize) -> FrameError {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::test_support::TEST_TRACK;
+    use t3dd_base::TrackId;
 
     use super::*;
 
-    /// The ring of `TEST_TRACK`, of `slots` slots of 16 steps, through the stages of `order`.
+    /// The ring of `TrackId::MAIN`, of `slots` slots of 16 steps, through the stages of `order`.
     fn ring_of(slots: usize, order: RingOrder) -> FrameRing {
-        match FrameRing::new(TEST_TRACK, slots, 16, order) {
+        match FrameRing::new(TrackId::MAIN, slots, 16, order) {
             Ok(ring) => ring,
             Err(error) => panic!("a ring of {slots} slots: {error}"),
         }
@@ -1319,7 +1319,7 @@ mod tests {
     #[test]
     fn a_ring_of_too_few_slots_is_refused() {
         let fewest = usize::from(MIN_RING_SLOTS);
-        let refused = FrameRing::new(TEST_TRACK, fewest - 1, 16, ONE);
+        let refused = FrameRing::new(TrackId::MAIN, fewest - 1, 16, ONE);
         let Err(error) = refused else {
             panic!("a ring under the fewest slots is refused");
         };
@@ -1342,7 +1342,7 @@ mod tests {
         let steps = FramePipelineSettings::MAX_PENDING_TICKS_RANGE;
         let fewest = usize::try_from(*steps.start()).unwrap_or(usize::MAX);
         let fewest_slots = usize::from(MIN_RING_SLOTS);
-        let Err(error) = FrameRing::new(TEST_TRACK, fewest_slots, fewest - 1, ONE) else {
+        let Err(error) = FrameRing::new(TrackId::MAIN, fewest_slots, fewest - 1, ONE) else {
             panic!("slots under the fewest steps are refused");
         };
         assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
@@ -1355,8 +1355,8 @@ mod tests {
             panic!("frame.pipeline.max_pending_ticks is declared");
         };
         assert!(text.contains(decl.name), "{text}");
-        assert!(FrameRing::new(TEST_TRACK, fewest_slots, fewest, ONE).is_ok());
-        assert_eq!(FrameSlot::new(TEST_TRACK, 0).capacity(), 0);
+        assert!(FrameRing::new(TrackId::MAIN, fewest_slots, fewest, ONE).is_ok());
+        assert_eq!(FrameSlot::new(TrackId::MAIN, 0).capacity(), 0);
     }
 
     /// One stage, the phase master.
@@ -1610,7 +1610,7 @@ mod tests {
         };
         assert_eq!(slot.first(), TickIndex(7));
         assert_eq!(ring.free_slots(), 0);
-        let mut full = FrameSlot::new(TEST_TRACK, 1);
+        let mut full = FrameSlot::new(TrackId::MAIN, 1);
         assert!(full.close_tick(SimClock::default()).is_ok());
         assert_eq!(full.close_tick(SimClock::default()), Err(SegmentIndexFull));
     }

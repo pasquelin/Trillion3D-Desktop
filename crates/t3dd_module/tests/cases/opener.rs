@@ -5,14 +5,14 @@
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Lift, Outcome, held_until};
 
 use super::common::{
-    Inert, KeptOpener, TRACK, ask, closed, commands, install_launch, prepared_host,
-    prepared_host_on, present, scheduler, scheduler_with, serve, switch_and_serve, until, world,
+    Inert, KeptOpener, ask, closed, commands, install_launch, prepared_host, prepared_host_on,
+    present, scheduler, scheduler_with, serve, switch_and_serve, until, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, ModuleName, MonotonicClock, Nanos};
+use t3dd_base::{EngineError, ModuleName, MonotonicClock, Nanos, TrackId};
 use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
     PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput,
@@ -108,7 +108,7 @@ fn opening_at_the_service_node_is_allowed() -> Outcome {
     let mut host = prepared_host(&[&P_KEEPER], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -220,7 +220,7 @@ fn serve_is_not_called_at_rest() -> Outcome {
     let mut host = prepared_host(&[&P_AT_REST, &P_NEIGHBOUR], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -255,7 +255,7 @@ fn serve_is_called_when_asked() -> Outcome {
     let mut host = prepared_host(&[&P_ASKED], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -287,7 +287,7 @@ fn a_command_requests_its_module_service() -> Outcome {
     let mut host = prepared_host(&[&P_COMMANDED], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -328,7 +328,7 @@ fn a_request_during_preparation_is_not_lost() -> Outcome {
     let mut host = prepared_host(&[&P_EARLY], false, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -452,7 +452,7 @@ fn opener_refused_after_stop() -> Outcome {
     let mut host = prepared_host(&[&P_REVOKED], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -538,7 +538,8 @@ impl ThreadProvider for HoldingProvider {
     ) -> Result<(), TaskError> {
         if name == RACING {
             self.gate.entered.store(true, Ordering::Release);
-            if !until(|| self.gate.go.load(Ordering::Acquire)) {
+            held_until(&self.gate.go);
+            if !self.gate.go.load(Ordering::Acquire) {
                 return Err(TaskError::ThreadSpawnFailed {
                     reason: "the test never let the racing thread go",
                 });
@@ -572,11 +573,13 @@ fn an_opening_racing_the_stop_is_closed() -> Outcome {
     let scheduler = scheduler_with(Box::new(HoldingProvider {
         gate: Arc::clone(&gate),
     }))?;
+    // Raised as it falls, the test failed or not, before the scheduler: the racing thread goes.
+    let go = Lift::releasing(&gate.go);
     let commands = commands()?;
     let mut host = prepared_host(&[&P_RACER], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -589,7 +592,7 @@ fn an_opening_racing_the_stop_is_closed() -> Outcome {
     });
     assert!(until(|| gate.entered.load(Ordering::Acquire)));
     host.stop_all(&mut ctx, ChangeCause::HostStop);
-    gate.go.store(true, Ordering::Release);
+    drop(go);
     let opened = racer
         .join()
         .map_err(|_| "the thread that opened panicked")?;
@@ -623,7 +626,7 @@ fn a_forgotten_timer_is_disarmed_and_counted() -> Outcome {
     let mut host = prepared_host(&[&P_FORGETFUL], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -671,7 +674,7 @@ fn a_request_of_a_dead_life_serves_nothing() -> Outcome {
     let mut host = prepared_host(&[&P_DEAD], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

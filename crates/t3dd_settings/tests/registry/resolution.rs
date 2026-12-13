@@ -14,7 +14,8 @@ use crate::{
     builder, entry, file, file_origin, freeze, key, names, position, prepared, run, swap_in, value,
     write, write_in,
 };
-use t3dd_settings::test_support::{interned, memory_facts, name_key};
+use t3dd_base::test_support::name_key;
+use t3dd_settings::test_support::{interned, memory_facts};
 
 /// A profile of `selector`.
 pub(crate) fn profile(

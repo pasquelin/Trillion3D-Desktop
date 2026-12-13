@@ -17,20 +17,21 @@ mod asleep;
 #[path = "l2_common/rest.rs"]
 mod rest;
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Barrier, Mutex};
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use core::time::Duration;
+use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::conductor::{FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
 use t3dd_frame::test_support::OnDemandStage;
 use t3dd_frame::track::TrackState;
-use t3dd_settings::test_support::name_key;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, Scheduler};
 
 use asleep::put_to_sleep;
 use l2_common::{
-    Probe, Rig, STEP_120, TestStage, graph_of, hold_while, idle_service, image, locked, within,
+    LetGo, Probe, Rig, STEP_120, TestStage, graph_of, idle_service, image, locked, within,
     within_alone,
 };
 use rest::{Relay, seen_rig};
@@ -82,7 +83,7 @@ fn drawing_graph(scheduler: &Scheduler, drawings: &Arc<Drawings>) -> BoundGraph 
                 .map(|slot| slot.end().0 - 1)
                 .max(),
         });
-        hold_while(&drawings.hold);
+        held_while(&drawings.hold);
         drawings.done.fetch_add(1, Ordering::AcqRel);
         Ok(ExclusiveOutcome::Finish)
     })
@@ -210,31 +211,47 @@ fn image_requests_from_several_sources_give_one_image_per_stage() {
         // served at the cycle that sees it or at the next, never lost, never twice.
         const ROUNDS: usize = 1_000;
         let requests = rig.conductor.image_requests();
-        let go = Arc::new(Barrier::new(2));
-        let sent = Arc::new(AtomicBool::new(false));
-        let source = {
-            let (go, sent) = (Arc::clone(&go), Arc::clone(&sent));
-            std::thread::spawn(move || {
-                for _ in 0..ROUNDS {
-                    go.wait();
+        // The round the source may send, raised by the test; the request of a round sent; the
+        // source let go if the test ends first.
+        let (turn, sent, aborted) = (
+            AtomicUsize::new(0),
+            AtomicBool::new(false),
+            AtomicBool::new(false),
+        );
+        let now = start.saturating_add(NanoDuration(10 * STEP_120));
+        std::thread::scope(|scope| {
+            // Raised as the test ends, failed or not, before the scope joins the source.
+            let _abort = Lift::releasing(&aborted);
+            let source = scope.spawn(|| {
+                for round in 1..=ROUNDS {
+                    // Met at most `TEST_WAIT_LIMIT`, the source let go by the test.
+                    let met = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                        turn.load(Ordering::Acquire) >= round || aborted.load(Ordering::Acquire)
+                    });
+                    if !met || aborted.load(Ordering::Acquire) {
+                        return;
+                    }
                     requests.request(a);
                     sent.store(true, Ordering::Release);
-                    go.wait();
                 }
-            })
-        };
-        let now = start.saturating_add(NanoDuration(10 * STEP_120));
-        for round in 1..=ROUNDS {
-            go.wait();
-            while !sent.load(Ordering::Acquire) {
-                rig.cycle(now);
+            });
+            for round in 1..=ROUNDS {
+                // The request of the last round seen and cleared: the source sends the next.
+                turn.store(round, Ordering::Release);
+                let came = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                    let came = sent.load(Ordering::Acquire);
+                    if !came {
+                        rig.cycle(now);
+                    }
+                    came
+                });
+                assert!(came, "round {round}: the request never sent");
+                sent.store(false, Ordering::Release);
+                rig.settle(now);
+                assert_eq!(shown_a.count(), 1 + round, "round {round}: one image");
             }
-            go.wait();
-            sent.store(false, Ordering::Release);
-            rig.settle(now);
-            assert_eq!(shown_a.count(), 1 + round, "round {round}: one image");
-        }
-        assert!(source.join().is_ok());
+            assert!(source.join().is_ok());
+        });
         assert_eq!((shown_b.count(), ticking.count()), (1, 1));
     });
 }
@@ -296,7 +313,16 @@ fn an_image_request_at_rest_wakes_the_conductor_once() {
         let (watch, watched, said) = (Arc::clone(&seen), Arc::clone(&shown), Arc::clone(&step));
         let episode_said = Arc::clone(&episode);
         let base = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
-        rig.run_until(TEST_WAIT_LIMIT / 2, move || {
+        // The gate and the hold the steps raise, lowered as the steps fall, done or not.
+        let lowered = {
+            let (waits, drawings) = (Arc::clone(&seen), Arc::clone(&shown));
+            LetGo::new(move || {
+                waits.gate.store(false, Ordering::Release);
+                drawings.hold.store(false, Ordering::Release);
+            })
+        };
+        rig.run_until(TEST_WAIT_LIMIT, move || {
+            let _lowered = &lowered;
             match said.load(Ordering::Acquire) {
                 0 if watch.resting.load(Ordering::Acquire) => {
                     for (base, count) in base.iter().zip([&watch.woken, &watch.timed]) {
@@ -386,7 +412,7 @@ fn an_image_request_in_play_wakes_nothing() {
         let before = Arc::clone(&played_before);
         let steps = move || u64::try_from(playing.count_of(track)).unwrap_or(u64::MAX);
         // Until the image is drawn and the track has played a step more since the request.
-        rig.run_until(TEST_WAIT_LIMIT / 2, move || {
+        rig.run_until(TEST_WAIT_LIMIT, move || {
             if !asked.load(Ordering::Acquire) && steps() >= 2 {
                 before.store(steps(), Ordering::Release);
                 requests.request(window);
@@ -579,7 +605,13 @@ fn a_request_raised_before_the_rest_keeps_the_conductor_from_sleeping() {
         let said = Arc::clone(&step);
         // The wakes of the loop when the held image is let go.
         let woken_at = AtomicU64::new(0);
-        rig.run_until(TEST_WAIT_LIMIT / 2, move || {
+        // The hold the steps raise, lowered as the steps fall, done or not.
+        let lowered = {
+            let drawings = Arc::clone(&shown);
+            LetGo::new(move || drawings.hold.store(false, Ordering::Release))
+        };
+        rig.run_until(TEST_WAIT_LIMIT, move || {
+            let _lowered = &lowered;
             match said.load(Ordering::Acquire) {
                 // At rest: one cycle, by a wake of the test, whose relay asks for the image.
                 0 if watch.resting.load(Ordering::Acquire) => {

@@ -1615,12 +1615,12 @@ mod tests {
     use core::num::NonZeroU32;
 
     use t3dd_base::RawHandle;
-    use t3dd_base::test_support::until_within;
+    use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
     use t3dd_tasks::{NativeThreads, Scheduler, SchedulerConfig};
     use t3dd_topology::test_support::one_level_machine;
 
     use super::*;
-    use crate::tests::{LOOK, PATIENCE, test_name};
+    use crate::tests::test_name;
 
     /// Fixed (test): the cores of the machine the scheduler runs on.
     const CORES: u16 = 4;
@@ -1633,7 +1633,7 @@ mod tests {
                 DedicatedSpec::sleeping_service(THREAD_NAME),
                 Box::new(|context| {
                     while !context.should_stop() {
-                        std::thread::park_timeout(LOOK);
+                        std::thread::park_timeout(TEST_PAUSE);
                     }
                 }),
             )
@@ -1668,7 +1668,7 @@ mod tests {
     /// in any case, so that a failure leaves no thread behind.
     fn ends(output: &Output) -> bool {
         let thread = output.thread.as_ref().unwrap_or_else(|| panic!("a thread"));
-        let ended = until_within(PATIENCE, LOOK, &mut || thread.is_finished());
+        let ended = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || thread.is_finished());
         thread.request_stop();
         ended
     }

@@ -1,6 +1,6 @@
 //! The background jobs: band, pause and resume, checkpoints, waits.
 
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Lift, Outcome};
 
 use super::*;
 use crate::envelope::Status;
@@ -22,7 +22,7 @@ fn start(registry: &Registry) -> Outcome<crate::ids::JobId> {
 fn background_job_never_takes_frame_time() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let _job = start(&registry)?;
     let report = track.step(&registry);
     assert_eq!(report.applied, 0, "a job is never applied by a boundary");
@@ -1289,7 +1289,7 @@ static CLOSING_SET: CommandSet = CommandSet {
 fn life_end_applied_at_a_boundary_erases_the_point_before_it_is_posted() -> Outcome {
     for answers in BOTH {
         let (storage, registry, runner) = life(answers)?;
-        let mut track = Track::open(&registry, MAIN_TRACK)?;
+        let mut track = Track::open(&registry, TrackId::MAIN)?;
         let asked = registry
             .call(&mut interface(), CallRequest::json("ck.run", "{}"))
             .ready()
@@ -1418,7 +1418,7 @@ fn cancelled_job_waiting_on_its_storage_waits_for_its_answer() -> Outcome {
 fn reserved_place_is_hidden_until_its_start() -> Outcome {
     let registry = registry()?;
     let _runner = held_jobs(&registry);
-    let place = registry.reserve_job(MAIN_TRACK)?;
+    let place = registry.reserve_job(TrackId::MAIN)?;
     let id = place.id();
     // Neither listed nor known: a job that never started is not shown.
     assert!(registry.job_info(id).is_none());
@@ -1584,8 +1584,9 @@ fn disk_a_living_owner_is_never_adopted() -> Outcome {
         // The owner writes its first checkpoint while the other lists the folders.
         std::thread::scope(|scope| {
             scope.spawn(|| {
+                // Raised as the owner's run ends, or panics: the reader stops.
+                let _done = Lift::releasing(&done);
                 owner_runner.run_once(&owner);
-                done.store(true, std::sync::atomic::Ordering::Release);
             });
             scope.spawn(|| {
                 while !done.load(std::sync::atomic::Ordering::Acquire) {
@@ -1944,7 +1945,7 @@ fn adoption_and_mark_in_one_hold_resume_each_point_once() -> Outcome {
                 let _ = heir.step_job(task);
             }
         });
-        gap_seen.recv_timeout(std::time::Duration::from_secs(10))?;
+        gap_seen.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT)?;
         // The end of another resume of this registry gives the folder back at that moment,
         // on its own thread: only once nothing of it is marked.
         let (given, given_seen) = std::sync::mpsc::channel::<()>();
@@ -2235,6 +2236,9 @@ fn disk_an_owner_frozen_while_others_list_and_resume_is_never_adopted() -> Outco
         let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| -> Outcome {
             let owner_side = scope.spawn(|| -> Result<Registry, String> {
+                // Raised as the owner's side ends, by its end, a failure or a panic: the other
+                // side stops listing.
+                let owner_done = Lift::releasing(&done);
                 let owner = on_disk(&roots, &[&DEMO_SET_OF]).map_err(|error| error.to_string())?;
                 let owner_runner = held_jobs(&owner);
                 let job = start(&owner).map_err(|error| error.to_string())?;
@@ -2242,7 +2246,7 @@ fn disk_an_owner_frozen_while_others_list_and_resume_is_never_adopted() -> Outco
                 owner.cancel_job(job).map_err(|error| error.to_string())?;
                 while owner_runner.run_once(&owner) > 0 {}
                 let _ = drain(&owner);
-                done.store(true, std::sync::atomic::Ordering::Release);
+                drop(owner_done);
                 Ok(owner)
             });
             // Meanwhile the other lists the folders and resumes what it finds.
@@ -3099,7 +3103,7 @@ fn a_resume_answers_busy_while_the_one_place_is_taken() -> Outcome {
     // marked nor read.
     assert_eq!(
         refused.error,
-        Some(registry.busy(MAIN_TRACK)),
+        Some(registry.busy(TrackId::MAIN)),
         "{refused:?}"
     );
     assert_eq!(storage.begun(), begun);
@@ -3498,7 +3502,7 @@ fn a_panicking_resumed_command_gives_its_one_place_back() -> Outcome {
 #[test]
 fn a_resumed_command_applied_at_a_boundary_ends_once() -> Outcome {
     let (storage, registry, runner) = life_with(Answers::AtOnce, &one_place())?;
-    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let path = left_closing_run(&registry, &runner, &storage)?;
     let mut heard = crate::test_support::listen(
         &registry,
@@ -4646,7 +4650,7 @@ fn a_paused_resume_cancelled_as_its_first_point_goes_to_disk_never_says_resumed(
 #[test]
 fn life_resume_from_elsewhere_of_a_track_job_is_applied_by_its_track() -> Outcome {
     let (storage, registry, runner) = life(Answers::AtRelease)?;
-    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let job = registry
         .call(&mut interface(), CallRequest::json("ck.run", "{}"))
         .ready()

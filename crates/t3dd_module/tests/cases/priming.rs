@@ -5,11 +5,11 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    TRACK, closed, commands, install_launch, prepared_host, present, scheduler, switch_and_serve,
-    until, world,
+    closed, commands, install_launch, prepared_host, present, scheduler, switch_and_serve, until,
+    world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, ErrorCode, ModuleName};
+use t3dd_base::{EngineError, ErrorCode, ModuleName, TrackId};
 use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleState, PrepareContext, PreparedModule,
     PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
@@ -115,7 +115,7 @@ fn a_priming_enlisted_by_the_preparation_falls_with_its_module() -> Outcome {
     let mut host = prepared_host(&[&P_PRIMER], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

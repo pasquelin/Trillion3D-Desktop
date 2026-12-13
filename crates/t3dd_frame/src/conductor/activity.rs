@@ -58,7 +58,8 @@ use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::CacheAligned;
 use t3dd_base::{
-    EngineError, ErrorCode, HasErrorCode, ModuleName, MonotonicClock, NameKey, Nanos, message,
+    EngineError, ErrorCode, HasErrorCode, ModuleName, MonotonicClock, NameKey, Nanos, TrackId,
+    message,
 };
 use t3dd_collections::{BoundedQueue, NameId};
 use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, Registry};
@@ -474,7 +475,7 @@ impl Board {
         };
         registry.emit(
             topic,
-            t3dd_command::MAIN_TRACK,
+            TrackId::MAIN,
             t3dd_base::TickIndex(0),
             InvocationId::NONE,
             words,
@@ -1697,6 +1698,7 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_base::test_support::Lift;
 
     fn board(holders: u32) -> OutputBoard {
         let board = OutputBoard::new(
@@ -1893,6 +1895,8 @@ mod tests {
         let releaser = board.activity_releaser();
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| -> Result<(), FrameError> {
+            // Raised as it falls, a failure included: the releaser ends before the scope waits.
+            let releasing = Lift::releasing(&done);
             scope.spawn(|| {
                 while !done.load(Ordering::Acquire) {
                     let _ = releaser.release(ModuleName("frame_test.first"));
@@ -1909,7 +1913,7 @@ mod tests {
                 drop(hold);
                 drop(key);
             }
-            done.store(true, Ordering::Release);
+            drop(releasing);
             Ok(())
         })?;
         assert!(board.board.held_by_module().is_empty());

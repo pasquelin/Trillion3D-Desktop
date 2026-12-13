@@ -7,16 +7,16 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, TEST_RUN_LIMIT};
 
 use super::common::{
-    DIRECTORY, Heard, Inert, TRACK, ask, behind, closed, commands, grace_service, head_of,
-    install_launch, long_grace_ms, open_thread, past, place, points_with_work, prepared_host,
-    present, said_host, scheduler, serve, serve_until, serve_until_with, serve_with,
-    short_grace_ms, switch_and_serve, switch_and_serve_with, switch_of, until, values, world,
+    DIRECTORY, Heard, Inert, ask, behind, closed, commands, grace_service, head_of, install_launch,
+    long_grace_ms, open_thread, past, place, points_with_work, prepared_host, present, said_host,
+    scheduler, serve, serve_until, serve_until_with, serve_with, short_grace_ms, switch_and_serve,
+    switch_and_serve_with, switch_of, until, values, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_base::{EngineError, MonotonicClock, TrackId};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, OfferLease, PrepareContext,
     PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, codes,
@@ -182,7 +182,7 @@ impl ModuleDefinition for Taker {
             .unwrap_or_else(PoisonError::into_inner) = Some(release);
         // The lease stays on the thread until `released` closes.
         let hold = move || {
-            let _ = released.recv();
+            let _ = released.recv_timeout(TEST_RUN_LIMIT);
             drop(lease);
         };
         if self.keeps == Keeps::OutsideThread {
@@ -243,7 +243,7 @@ fn an_offer_reaches_the_module_that_requires_it() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -278,7 +278,7 @@ fn an_offer_comes_back_when_its_taker_stops() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -318,7 +318,7 @@ fn an_offer_comes_back_when_a_thread_holding_it_ends() -> Outcome {
     let mut service = grace_service(long_grace_ms()?, &[])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -366,7 +366,7 @@ fn a_taker_restarted_waits_for_its_offer() -> Outcome {
     let mut service = grace_service(long_grace_ms()?, &[])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -429,7 +429,7 @@ fn a_panicking_taker_gives_its_offer_back() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -472,7 +472,7 @@ fn an_offer_dies_with_its_offerer() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -594,7 +594,7 @@ fn a_taker_waiting_for_a_blocked_supplier_lets_the_node_rest() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -655,7 +655,7 @@ fn a_taker_waits_for_a_lease_held_outside_its_threads() -> Outcome {
     let mut service = grace_service(long_grace_ms()?, &[])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -724,7 +724,7 @@ fn a_lease_held_past_its_time_fails_the_start() -> Outcome {
     let mut service = grace_service(grace_ms, &[])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -835,7 +835,7 @@ fn an_offer_knows_whether_it_is_taken() -> Outcome {
     let commands = commands()?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -919,7 +919,7 @@ fn an_offer_of_a_module_that_offers_nothing_is_refused() -> Outcome {
     let commands = commands()?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -996,7 +996,7 @@ fn a_host_offer_reaches_its_module() -> Outcome {
     super::common::prepare_and_attach(&mut host, true, &scheduler, &commands, commands.clock())?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1028,7 +1028,7 @@ fn a_missing_host_offer_is_absent_not_a_failure() -> Outcome {
     let mut host = prepared_host(&[&P_MISSING], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

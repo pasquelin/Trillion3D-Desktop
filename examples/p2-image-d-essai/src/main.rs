@@ -38,12 +38,13 @@ use t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES;
 use t3dd_alloc::{CACHE_ALIGNMENT_BYTES, MachineMemoryFacts, read_machine_memory_facts};
 use t3dd_base::{
     HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration, SessionSeed, TickIndex,
+    TrackId,
 };
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
     Capabilities, CommandSettingsValues, Envelope, GlobalCommands, Grants, HistoryBounds,
-    HistoryStore, HostFacts, MAIN_TRACK, NativeFiles, PlayLimits, Registry, RegistryBuilder,
-    ShippedOutput, Status, StorageRoot, TrackCommands, WorldAccess, WorldRead,
+    HistoryStore, HostFacts, NativeFiles, PlayLimits, Registry, RegistryBuilder, ShippedOutput,
+    Status, StorageRoot, TrackCommands, WorldAccess, WorldRead,
 };
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
 use t3dd_gpu::{
@@ -549,7 +550,7 @@ impl Session {
         source.set_grants(Grants::interface().grant_all());
         let steps = NonZeroU32::new(STEPS_PER_SECOND).ok_or("a rate of steps")?;
         let limits = PlayLimits::with_rules(steps);
-        let track = registry.open_track(MAIN_TRACK, &limits)?;
+        let track = registry.open_track(TrackId::MAIN, &limits)?;
         let boundary = BoundaryWorld {
             reads: BoundaryReads::new(&track),
         };
@@ -596,7 +597,7 @@ impl Session {
         let wanted = self.host.board().wanted_generation();
         self.host.graphs_in_force(wanted);
         let mut ctx = ServiceContext {
-            track: MAIN_TRACK,
+            track: TrackId::MAIN,
             world: &mut self.world,
             output: None,
         };
@@ -653,7 +654,7 @@ impl Session {
                 steps: &mut self.history,
                 tick: TickIndex(self.tick),
                 opens_step: true,
-                track: MAIN_TRACK,
+                track: TrackId::MAIN,
                 budget: BoundaryBudget::with_defaults(self.step_nanos),
                 play_limits: self.limits,
                 commands: &mut self.track,
@@ -722,7 +723,7 @@ impl Session {
             ..
         } = self;
         let mut ctx = ServiceContext {
-            track: MAIN_TRACK,
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         };

@@ -8,12 +8,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Heard, Inert, TRACK, closed, command_settings, commands, host_facts, install_launch,
+    DIRECTORY, Heard, Inert, closed, command_settings, commands, host_facts, install_launch,
     prepared_host, present, scheduler, switch_and_serve, world,
 };
-use t3dd_base::{EngineError, ErrorCode, ModuleName};
+use t3dd_base::{EngineError, ErrorCode, ModuleName, TrackId};
 use t3dd_command::{
-    CommandSet, EVENT_PAYLOAD_WORDS, InvocationId, MAIN_TRACK, Registry, RegistryBuilder, TopicDecl,
+    CommandSet, EVENT_PAYLOAD_WORDS, InvocationId, Registry, RegistryBuilder, TopicDecl,
 };
 use t3dd_module::commands::ModuleEventWords;
 use t3dd_module::{
@@ -78,7 +78,7 @@ fn plugged(heard: &mut Heard, commands: &Registry) -> Outcome<Vec<u64>> {
     assert_eq!(records.len(), said.len());
     let none = InvocationId::NONE;
     for record in &records {
-        assert_eq!(record.track, MAIN_TRACK.to_raw());
+        assert_eq!(record.track, TrackId::MAIN.to_raw());
         assert_eq!(record.tick, 0);
         assert_eq!(record.invocation, (none.source.to_word(), none.seq));
     }
@@ -150,7 +150,7 @@ fn a_running_module_emits_its_topic() -> Outcome {
     let mut host = prepared_host(&[&P_RUNNING], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -187,7 +187,7 @@ fn an_emitter_of_a_dead_life_emits_nothing() -> Outcome {
     let mut host = prepared_host(&[&P_DEAD], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -362,7 +362,7 @@ fn emitting_unheard_allocates_and_records_nothing() -> Outcome {
     let mut host = prepared_host(&[&P_UNHEARD], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

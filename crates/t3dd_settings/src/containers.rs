@@ -416,10 +416,8 @@ mod tests {
             Some(SettingList::<u32>::of(&[1, 2])),
             SettingValue::List(Box::new([SettingValue::Unsigned(3)])),
         );
-        let named = |text: &str| match t3dd_base::NameKey::new(text) {
-            Ok(key) => t3dd_base::ColorSpace::Named(key),
-            Err(error) => panic!("{text} is a key: {error:?}"),
-        };
+        let named =
+            |text: &str| t3dd_base::ColorSpace::Named(t3dd_base::test_support::name_key(text));
         // A color space a project names is a key kept in place: alone, optional (present to
         // empty, empty to present, present to present) or in a list, it swaps without heap.
         let stage = || named("stage").to_value();

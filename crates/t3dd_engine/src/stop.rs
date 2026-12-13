@@ -264,10 +264,14 @@ mod tests {
     use crate::service_only::test_host::host;
 
     /// Fixed (test): the longest a test waits for what another thread does.
-    const BOUND: Duration = Duration::from_secs(10);
-    /// Fixed (test): the budget of the writes of the stop, in milliseconds, above `BOUND`: the
+    const BOUND: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
+    /// Fixed (test): the budget of the writes of the stop, in milliseconds, twice `BOUND`: the
     /// stop never gives up a write the test holds less than `BOUND`.
-    const STOP_BUDGET: &str = "--set=engine.stop.user_files_budget_ms=60000";
+    const STOP_BUDGET_MS: u128 = BOUND.as_millis() * 2;
+    // The budget of the writes of the stop stays within its setting.
+    const _: () = assert!(
+        STOP_BUDGET_MS <= crate::settings::foundation::STOP_USER_FILES_BUDGET_MS_HIGHEST as u128
+    );
 
     /// A panic of a worker under `task.panic.on_system = stop` that comes during the stop of a
     /// host without a track — while the stop waits for a file of the player being written — is
@@ -275,10 +279,11 @@ mod tests {
     /// posed: the code of the exit decided by the loop alone, before the stop → a success.
     #[test]
     fn a_panic_during_the_stop_of_a_host_without_a_track_fails_the_exit() {
+        let stop_budget = format!("--set=engine.stop.user_files_budget_ms={STOP_BUDGET_MS}");
         let mut test = host(&[
             "--set=task.panic.on_system=stop",
             "--set=setting.user_save_delay_ms=60000",
-            STOP_BUDGET,
+            &stop_budget,
         ]);
         test.host.service_loop().lot();
         test.host.settings_service().mark_user_changed(None);

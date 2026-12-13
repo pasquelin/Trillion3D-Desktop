@@ -12,7 +12,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread::{self, JoinHandle, ThreadId};
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::test_support::until_within;
+use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 use t3dd_base::{FrameIndex, MonotonicClock, NanoDuration, Rate};
 use t3dd_collections::NameId;
 use t3dd_gpu::conformance::open_reference;
@@ -35,10 +35,6 @@ use crate::settings::{InFlightChoice, PresentBaseSettings};
 use crate::stage::{ImageSubmitted, OutputShared, OutputState, PresentStage, ReadFault};
 use crate::thread::{PresentThreadParts, ThreadEnd, run};
 
-/// Fixed (test): the longest any step of a test waits for; only a fault reaches it.
-pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
-/// Fixed (test): the pause between two looks.
-pub(crate) const LOOK: Duration = Duration::from_millis(1);
 /// Fixed (test): the size of the windows of the tests, in pixels.
 pub(crate) const SIZE: [u32; crate::PAIR] = [64, 48];
 /// Fixed (test): the cadence of the display of the tests.
@@ -56,8 +52,20 @@ const MEASURED_FROM: u64 = 12;
 /// Fixed (test): the end of the images of the card alone.
 const MEASURED_TO: u64 = 20;
 /// Fixed (test): the longest sleep of a thread of presentation in the tests that see whether it is
-/// woken: far past the patience of a test, so that only a wake makes it turn.
+/// woken: above the bound of every wait of those tests (`ASLEEP_WAIT`), so that a wait gives up
+/// before the thread turns by itself, and only a wake makes it turn. The highest that
+/// `present.rest_wake_ms` admits.
 const LONG_REST_MS: u32 = 60_000;
+
+/// Fixed (test): the bound of every wait of a test whose thread of presentation may sleep
+/// `LONG_REST_MS` (`Rig::until`, `joined` — the end of the thread at `Presenting::stopped` —, the
+/// gate closed): the bound of an inner wait, strictly below that sleep, so that the end of the
+/// sleep never brings a fact only a wake should bring, and a lost wake fails the wait.
+const ASLEEP_WAIT: Duration = TEST_INNER_WAIT_LIMIT;
+
+// A thread asleep never turns by itself before a wait of its test gives up: `Rig::until`,
+// `joined` and the wait of the gate closed all take `ASLEEP_WAIT`.
+const _: () = assert!(LONG_REST_MS as u128 > ASLEEP_WAIT.as_millis());
 /// Fixed (test): the time a thread at rest is watched.
 const AT_REST: Duration = Duration::from_millis(300);
 /// Fixed (test): the most turns a thread at rest takes in `AT_REST`: the turn it was in, and one.
@@ -151,7 +159,7 @@ pub(crate) fn reference_loop(log: NativeLog, display: DisplayInfo) -> ReferenceL
         let _ = pump.run(&NoEnd);
     });
     let (main_id, events) = started
-        .recv_timeout(PATIENCE)
+        .recv_timeout(TEST_WAIT_LIMIT)
         .unwrap_or_else(|error| panic!("the loop starts: {error}"));
     ReferenceLoop {
         main,
@@ -241,10 +249,12 @@ pub(crate) fn presented_and_lost(counters: &crate::counters::OutputCounters) -> 
     )
 }
 
-/// The end of the thread of `handle`, once it finished within the patience of the tests; `None`
-/// when it did not finish (left behind, never waited for without a bound) or panicked.
+/// The end of the thread of `handle`, once it finished within `ASLEEP_WAIT`, below the sleep of
+/// a thread of presentation asleep (`LONG_REST_MS`): a stop whose wake is lost fails here, and is
+/// never caught by the end of that sleep; `None` when it did not finish (left behind, never waited
+/// for without a bound) or panicked.
 pub(crate) fn joined<T>(handle: JoinHandle<T>) -> Option<T> {
-    if !until_within(PATIENCE, LOOK, &mut || handle.is_finished()) {
+    if !until_within(ASLEEP_WAIT, TEST_PAUSE, &mut || handle.is_finished()) {
         return None;
     }
     handle.join().ok()
@@ -288,9 +298,11 @@ impl Rig {
         }
     }
 
-    /// Waits until `done`, waking the loop at each look.
+    /// Waits until `done`, waking the loop at each look, at most `ASLEEP_WAIT`: below the sleep of
+    /// a thread asleep (`LONG_REST_MS`), so that a fact that only a wake brings is never brought by
+    /// the end of that sleep.
     fn until(&self, mut done: impl FnMut() -> bool) -> bool {
-        until_within(PATIENCE, LOOK, &mut || {
+        until_within(ASLEEP_WAIT, TEST_PAUSE, &mut || {
             self.client.wake_loop();
             done()
         })
@@ -354,7 +366,8 @@ impl Rig {
         (window, entry, presenting)
     }
 
-    /// As `presenting`, its sleep far past the test: the thread turns only when woken.
+    /// As `presenting`, its sleep above the bound of the waits of the test (`LONG_REST_MS`): the
+    /// thread turns only when woken.
     fn presenting_asleep(&self) -> (WindowId, Arc<WindowEntry>, Presenting) {
         let window = self.window();
         let entry = self.entry(window);
@@ -473,7 +486,9 @@ fn shutdown_releases_surfaces_before_windows_on(surface_thread: crate::handoff::
         rig.holders(window)
     );
     rig.leave();
-    let ended = until_within(PATIENCE, LOOK, &mut || presenting.handle.is_finished());
+    let ended = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+        presenting.handle.is_finished()
+    });
     // Stopped whatever happened, so that a failure never leaves a thread behind.
     let end = presenting.stopped();
     assert!(ended, "the closing of the window ended its thread");
@@ -534,7 +549,9 @@ fn failed_present_thread_hands_its_surface_to_the_main_thread() {
     shared.push_notice_for_tests(image_submitted(1));
     shared.wake();
     assert!(
-        until_within(PATIENCE, LOOK, &mut || presenting.handle.is_finished()),
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || presenting
+            .handle
+            .is_finished()),
         "the thread ends"
     );
     assert!(
@@ -568,7 +585,9 @@ fn a_surface_back_that_fails_ends_on_the_main_thread() {
     resized_by_the_system(&entry, window, [SIZE[0] + 1, SIZE[1] + 1]);
     presenting.shared.wake();
     assert!(
-        until_within(PATIENCE, LOOK, &mut || presenting.handle.is_finished()),
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || presenting
+            .handle
+            .is_finished()),
         "the thread ends on the output refused: {:?} {:?} {:?}",
         presenting.shared.output(),
         presenting.shared.state(),
@@ -626,7 +645,7 @@ fn restart_never_makes_two_surfaces_on(surface_thread: crate::handoff::SurfaceTh
             assert!(rig.holders(window) <= 2, "never two surfaces");
             assert_eq!(next.shared.state(), waiting);
             rig.client.wake_loop();
-            thread::sleep(LOOK);
+            thread::sleep(TEST_PAUSE);
         }
         let _ = presenting.stopped();
         rig.running(&next.shared);
@@ -1065,8 +1084,8 @@ fn present_loop_allocates_nothing() {
     drop(surface);
 }
 
-/// A notice of its window wakes the thread of presentation at once: its sleep set far past the
-/// patience of the test, the size the system gives the window reaches its surface and its output.
+/// A notice of its window wakes the thread of presentation at once: its sleep set above the bound
+/// of the waits of the test, the size the system gives the window reaches its surface and its output.
 /// Fault seen failing: the line that pushes the notice into the ring without waking the thread
 /// (the size waits for the end of its sleep).
 #[test]
@@ -1438,7 +1457,10 @@ fn a_read_asked_while_the_device_is_away_never_spins_the_thread() {
     let shared = &presenting.shared;
     drop(rig.device.take());
     assert!(
-        until_within(PATIENCE, LOOK, &mut || rig.access.enter().is_none()),
+        until_within(ASLEEP_WAIT, TEST_PAUSE, &mut || rig
+            .access
+            .enter()
+            .is_none()),
         "the gate closed"
     );
     shared.ask_reread();
@@ -1619,7 +1641,7 @@ fn off_apple_a_thread_started_with_the_loop_at_rest_makes_its_surface() {
     let shared = Arc::clone(&presenting.shared);
     // Looked at without a wake of the loop: only the thread wakes it.
     assert!(
-        until_within(PATIENCE, LOOK, &mut || shared.state()
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || shared.state()
             == OutputState::Running),
         "the surface made, the output presenting: {:?}",
         shared.state()
@@ -1681,7 +1703,7 @@ fn off_apple_a_closing_never_waits_for_its_surface() {
     // Still held past `window.surface_release_warn_ms`: said slow, the closing going on, the
     // loop not woken by the test: the closing gives it its next passage.
     assert!(
-        until_within(PATIENCE, LOOK, &mut || rig
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || rig
             .handoff
             .slow_releases
             .load(Ordering::Relaxed)

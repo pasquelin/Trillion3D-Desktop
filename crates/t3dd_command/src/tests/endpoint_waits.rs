@@ -99,7 +99,7 @@ fn the_nearest_deadline_of_the_waits_reads_without_the_source() -> Outcome {
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
     registry.emit(
         finished,
-        MAIN_TRACK,
+        TrackId::MAIN,
         TickIndex(0),
         InvocationId::NONE,
         [0; 6],
@@ -187,7 +187,7 @@ fn a_dropped_wait_leaves_its_source_and_its_deadline() -> Outcome {
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
     registry.emit(
         finished,
-        MAIN_TRACK,
+        TrackId::MAIN,
         TickIndex(0),
         InvocationId::NONE,
         [0; 6],
@@ -225,7 +225,15 @@ fn the_sorter_wakes_the_endpoint_for_a_topic_read_or_waited_on() -> Outcome {
     let progress = registry.topic("job.progress").ok_or("the other topic")?;
     let reader = crate::ids::SourceId::live(99);
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let emit = |topic| registry.emit(topic, MAIN_TRACK, TickIndex(0), InvocationId::NONE, [0; 6]);
+    let emit = |topic| {
+        registry.emit(
+            topic,
+            TrackId::MAIN,
+            TickIndex(0),
+            InvocationId::NONE,
+            [0; 6],
+        )
+    };
     // A record of `topic` emitted while a subscription reads it, that subscription ended before
     // the pass: the record waits in the queue of a topic no one reads any more.
     let emitted_then_left = |topic| -> Outcome {
@@ -344,7 +352,13 @@ fn a_held_read_of_events_reads_again_only_past_where_it_looked() -> Outcome {
         .ok_or("another reader")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
     let mut publish = |topic| {
-        registry.emit(topic, MAIN_TRACK, TickIndex(0), InvocationId::NONE, [0; 6]);
+        registry.emit(
+            topic,
+            TrackId::MAIN,
+            TickIndex(0),
+            InvocationId::NONE,
+            [0; 6],
+        );
         registry.sort_events(&mut sorter);
     };
     // A read of `job.finished` that waits, after what is there.
@@ -402,7 +416,7 @@ fn a_wait_of_events_counted_after_the_pass_that_numbered_its_event_wakes_the_end
     let after = registry.events_level();
     registry.emit(
         finished,
-        MAIN_TRACK,
+        TrackId::MAIN,
         TickIndex(0),
         InvocationId::NONE,
         [0; 6],
@@ -457,7 +471,7 @@ fn a_wait_of_events_that_registers_keeps_the_level_it_read() -> Outcome {
     let after = registry.events_level();
     registry.emit(
         progress,
-        MAIN_TRACK,
+        TrackId::MAIN,
         TickIndex(0),
         InvocationId::NONE,
         [0; 6],

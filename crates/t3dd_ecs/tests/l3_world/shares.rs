@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Lift, Outcome};
 
 use t3dd_base::StableId;
 use t3dd_ecs::change::WorldVersion;
@@ -212,6 +212,8 @@ fn share_that_comes_during_a_change_never_breaks_it() -> Outcome {
             share
         })
     };
+    // Raised as it falls, a change that fails included: the reader ends.
+    let stopping = Lift::releasing(&stop);
     // Changes while the share comes and goes: each goes to its end, or refuses before it
     // starts; never half done. The run goes on until each side has passed and been refused.
     let (mut done, mut refused) = (0_u32, 0_u32);
@@ -241,7 +243,7 @@ fn share_that_comes_during_a_change_never_breaks_it() -> Outcome {
             Err(other) => return Err(other.into()),
         }
     }
-    stop.store(true, Ordering::Relaxed);
+    drop(stopping);
     let share = reader.join().map_err(|_| "the reader panicked")?;
     assert!(done > 0, "no change passed");
     assert!(refused > 0, "no change refused");

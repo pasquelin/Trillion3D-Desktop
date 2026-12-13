@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use t3dd_base::NanoDuration;
+use t3dd_base::{NanoDuration, TrackId};
 use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
 use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
 use t3dd_command::test_support::{Heard, interface_person};
@@ -1069,7 +1069,7 @@ fn sorting_allocates_nothing_once_the_ring_of_the_topic_is_made() {
     let emit = || {
         commands.emit(
             topic,
-            t3dd_command::MAIN_TRACK,
+            TrackId::MAIN,
             t3dd_base::TickIndex(0),
             t3dd_command::InvocationId::NONE,
             [1; t3dd_command::EVENT_PAYLOAD_WORDS],
@@ -1268,8 +1268,8 @@ fn engine_stop_waits_while_a_task_command_holds_the_scheduler() {
         t3dd_tasks::TaskTraits::default(),
         Box::new(move |ctx| {
             noted_began.store(true, Ordering::Release);
-            // Bounded by the looks of the tests, never panicking on its worker: past the bound,
-            // the test fails on what it reads.
+            // Bounded by the wait of the tests (`look_for`, at most `TEST_WAIT_LIMIT`), never
+            // panicking on its worker: past the bound, the test fails on what it reads.
             let stop = look_for(|| {
                 let post = ctx.spawn_fixed(
                     &t3dd_tasks::test_support::DOES_NOTHING,

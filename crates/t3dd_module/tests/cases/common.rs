@@ -8,12 +8,10 @@ use std::thread::ThreadId;
 use std::time::Instant;
 
 use t3dd_alloc::{TrimReport, TrimScope};
-/// The track of the tests, read by every case.
-pub use t3dd_base::test_support::TEST_TRACK as TRACK;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{Lift, TEST_PAUSE, TEST_WAIT_LIMIT, held_until, until_within};
 use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
-    NanoDuration, Nanos,
+    NanoDuration, Nanos, TrackId,
 };
 /// The result of `name` called with `args`, read as `T`.
 pub use t3dd_command::test_support::result_now as result;
@@ -50,13 +48,10 @@ use t3dd_topology::{CpuTopology, ThreadClass};
 
 use t3dd_base::test_support::Outcome;
 
-/// Fixed (structure): the pause between two looks of a wait: short against any wait, long
-/// enough that a test waiting leaves its cores to the threads it waits for.
-const LOOK_PAUSE: Duration = Duration::from_micros(100);
-
-/// Waits until `done`, at most `TEST_WAIT_LIMIT`, pausing between two looks: whether it came.
+/// Waits until `done`, at most `TEST_WAIT_LIMIT`, the pause of the tests between two looks:
+/// whether it came.
 pub fn until(mut done: impl FnMut() -> bool) -> bool {
-    t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut done)
+    until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut done)
 }
 
 /// The records of the channel `module` of the journal numbered past `after` that hold `text`,
@@ -345,14 +340,14 @@ impl Latch {
         }
     }
 
-    /// Holds the latch shut for a test: it opens when the guard is opened or dropped, so that a
-    /// test that fails before it opens it never keeps the worker of service waiting.
-    pub fn held(&'static self) -> LatchHeld {
+    /// Holds the latch shut for a test: it opens when the guard falls (`drop`), at its place or
+    /// as a test that failed unwinds, so that it never keeps the worker of service waiting.
+    pub fn held(&'static self) -> Lift<'static> {
         assert!(
             !self.open.load(Ordering::Acquire),
             "a latch is held once, shut"
         );
-        LatchHeld { latch: self }
+        Lift::releasing(&self.open)
     }
 
     /// The preparations that began.
@@ -365,14 +360,31 @@ impl Latch {
         self.open.store(true, Ordering::Release);
     }
 
-    /// Waits until the latch opens. Bounded: a test that fails before it opens the latch ends,
-    /// the worker freed, the preparation failed.
+    /// Waits until the code it tells opened the latch (`signal`): a fact, at most
+    /// `TEST_WAIT_LIMIT`.
+    ///
+    /// # Errors
+    ///
+    /// `witness.latch_shut`: the latch never opened.
+    pub fn reached(&self) -> Result<(), EngineError> {
+        Self::opened(until(|| self.open.load(Ordering::Acquire)))
+    }
+
+    /// Waits, held, until the guard of the test opens the latch (`held`): at most the bound of
+    /// last resort of a hold, so that a test that fails before it opens the latch ends, the
+    /// worker freed, the preparation failed.
     ///
     /// # Errors
     ///
     /// `witness.latch_shut`: the latch never opened.
     pub fn pass(&self) -> Result<(), EngineError> {
-        if until(|| self.open.load(Ordering::Acquire)) {
+        held_until(&self.open);
+        Self::opened(self.open.load(Ordering::Acquire))
+    }
+
+    /// Whether the latch opened, as an error when it did not.
+    fn opened(open: bool) -> Result<(), EngineError> {
+        if open {
             return Ok(());
         }
         t3dd_base::error_code!(SHUT = "witness.latch_shut");
@@ -380,25 +392,6 @@ impl Latch {
             SHUT,
             t3dd_base::message!("the latch of the test never opened"),
         ))
-    }
-}
-
-/// A latch held shut by a test: opened as it drops.
-#[must_use = "a guard not kept opens its latch at once"]
-pub struct LatchHeld {
-    latch: &'static Latch,
-}
-
-impl LatchHeld {
-    /// Lets the preparations waiting, and those to come, go.
-    pub fn open(self) {
-        drop(self);
-    }
-}
-
-impl Drop for LatchHeld {
-    fn drop(&mut self) {
-        self.latch.signal();
     }
 }
 
@@ -483,19 +476,19 @@ impl RunningModule for Held {
 pub fn switch_when_entered<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     board: Arc<ModuleBoard>,
-    (entered, released): (&'static Latch, LatchHeld),
+    (entered, released): (&'static Latch, Lift<'static>),
     name: &'static str,
     sent: Vec<Switch>,
 ) -> std::thread::ScopedJoinHandle<'scope, Result<(), String>> {
     scope.spawn(move || {
         let deposited = entered
-            .pass()
+            .reached()
             .and_then(|()| {
                 sent.into_iter()
                     .try_for_each(|switch| board.request(name, switch).map(drop))
             })
             .map_err(|error| error.to_string());
-        released.open();
+        drop(released);
         deposited
     })
 }
@@ -1276,7 +1269,7 @@ pub fn launched(
     commands: &Arc<Registry>,
 ) -> Outcome<(ModuleHost, World)> {
     let mut world = world()?;
-    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
+    world.install_settings(service.registry_mut().track_born(TrackId::MAIN, None, None))?;
     let mut host = prepared_host(present, all_on, scheduler, commands)?;
     let set_count = service.registry().set_count();
     host.launch_recipe(launch_target(&world)?, set_count)?;
@@ -1292,7 +1285,7 @@ pub fn installed(
 ) -> Outcome<(ModuleHost, World)> {
     let (mut host, mut world) = launched(present, true, service, scheduler, commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1400,58 +1393,55 @@ struct Holder {
 impl SteppedJob for Holder {
     fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
         self.started.fetch_add(1, Ordering::AcqRel);
-        // Bounded: a test that fails before it lets go ends, its worker freed.
-        let _ = until(|| self.go.load(Ordering::Acquire));
+        held_until(&self.go);
         JobStep::Done
     }
 }
 
-/// Places of the table of the jobs held: let go when the guard drops, so that a test that fails
-/// before it lets them go never keeps the worker of service waiting.
-#[must_use = "a guard not kept lets its places go at once"]
+/// Places of the table of the jobs a test holds: the flag that lets them go, raised by the
+/// guard the test takes before it holds them (`Lift::releasing(places.let_go())`), so that a
+/// test that fails before it lets them go never keeps the worker of service waiting; and the
+/// holders a worker took.
+#[derive(Default)]
 pub struct HeldPlaces {
     go: Arc<AtomicBool>,
     started: Arc<AtomicU32>,
 }
 
 impl HeldPlaces {
+    /// The flag that lets the places go, for the guard of the test.
+    pub fn let_go(&self) -> &AtomicBool {
+        &self.go
+    }
+
     /// The holders a worker took: begun, and holding it.
     pub fn started(&self) -> u32 {
         self.started.load(Ordering::Acquire)
     }
-}
 
-impl Drop for HeldPlaces {
-    fn drop(&mut self) {
-        self.go.store(true, Ordering::Release);
+    /// Holds `places` places of the table of the jobs of `scheduler`, behind the one worker of
+    /// service, once every job before has given its place back, until the flag of `let_go` is
+    /// raised.
+    pub fn hold(&self, scheduler: &Scheduler, places: u32) -> Outcome {
+        if !until(|| scheduler.status().jobs.in_use == 0) {
+            return Err("the table of the jobs never emptied".into());
+        }
+        let spawner = scheduler.job_spawner();
+        let traits = JobTraits {
+            priority: JobPriority::Normal,
+            blocking: true,
+        };
+        for _ in 0..places {
+            spawner.spawn_job(
+                Box::new(Holder {
+                    go: Arc::clone(&self.go),
+                    started: Arc::clone(&self.started),
+                }),
+                traits,
+            )?;
+        }
+        Ok(())
     }
-}
-
-/// Holds `places` places of the table of the jobs of `scheduler`, behind the one worker of
-/// service, once every job before has given its place back: the guard that lets them go.
-pub fn hold_job_places(scheduler: &Scheduler, places: u32) -> Outcome<HeldPlaces> {
-    if !until(|| scheduler.status().jobs.in_use == 0) {
-        return Err("the table of the jobs never emptied".into());
-    }
-    let held = HeldPlaces {
-        go: Arc::new(AtomicBool::new(false)),
-        started: Arc::new(AtomicU32::new(0)),
-    };
-    let spawner = scheduler.job_spawner();
-    let traits = JobTraits {
-        priority: JobPriority::Normal,
-        blocking: true,
-    };
-    for _ in 0..places {
-        spawner.spawn_job(
-            Box::new(Holder {
-                go: Arc::clone(&held.go),
-                started: Arc::clone(&held.started),
-            }),
-            traits,
-        )?;
-    }
-    Ok(held)
 }
 
 /// The declarations of a module of the tests, made by `declare` on an empty set.

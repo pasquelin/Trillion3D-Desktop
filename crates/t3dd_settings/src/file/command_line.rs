@@ -673,9 +673,7 @@ mod tests {
         // absent, a text that looks like a number or holds what JSON escapes, a real that is
         // a whole number, the levels of cores with every key; a text with a backslash, an accent
         // that combines, a line break and quotes.
-        let Ok(big) = NameKey::new("big") else {
-            panic!("a valid level name");
-        };
+        let big = t3dd_base::test_support::name_key("big");
         let levels = FactValue::Levels(Box::new([CpuLevel {
             name: big,
             available: 3,

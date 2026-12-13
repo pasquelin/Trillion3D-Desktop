@@ -63,8 +63,6 @@ mod apple {
     const FIRST_UPDATE: Duration = Duration::from_secs(2);
     /// How long each later update may take: past it, an image leaked.
     const NEXT_UPDATE: Duration = Duration::from_secs(2);
-    /// How long the whole test may take on the main thread.
-    const WHOLE: Duration = Duration::from_secs(30);
     /// The slice the main thread sleeps between two looks at the thread of presentation.
     const LOOK: Duration = Duration::from_millis(5);
     /// The latency of the display link, in images.
@@ -281,7 +279,7 @@ mod apple {
             }
             if self.presenter.as_ref().is_some_and(JoinHandle::is_finished) {
                 self.end(event_loop, Ok(None));
-            } else if began.elapsed() > WHOLE {
+            } else if began.elapsed() > t3dd_base::test_support::TEST_RUN_LIMIT {
                 self.end(event_loop, Err("the test ends in its time".to_owned()));
             } else {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + LOOK));

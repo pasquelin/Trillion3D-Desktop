@@ -5,6 +5,8 @@
 //! its long list.
 
 use serde_json::json;
+#[cfg(feature = "author-files")]
+use t3dd_base::TrackId;
 use t3dd_base::test_support::Outcome;
 use t3dd_command::{Envelope, Status, StoragePath, StorageRoot};
 use t3dd_settings::codes;
@@ -391,7 +393,7 @@ fn a_reload_that_lowers_the_cap_refuses_the_longer_lists_of_every_layer() -> Out
     let parsed = t3dd_settings::file::parse_settings_file(
         &scene,
         FileOrigin {
-            layer: FileLayer::Scene(t3dd_command::MAIN_TRACK),
+            layer: FileLayer::Scene(TrackId::MAIN),
             path: Box::from(scene_path),
             content: t3dd_collections::ContentHash::of(scene.as_bytes()),
         },
@@ -399,7 +401,7 @@ fn a_reload_that_lowers_the_cap_refuses_the_longer_lists_of_every_layer() -> Out
         &t3dd_settings::RegistrySettings::reading_at_launch(),
     );
     let _copies = registry.track_born(
-        t3dd_command::MAIN_TRACK,
+        TrackId::MAIN,
         None,
         Some(prepare_source(&SourceSnapshot::default(), parsed)),
     );

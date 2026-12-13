@@ -9,14 +9,24 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use t3dd_base::test_support::TEST_PAUSE;
 use t3dd_mcp::{GateHost, McpSettings};
 use t3dd_reflect::{NumericRange, Reflected};
 use t3dd_settings::SettingRef;
 
 /// How long a test waits for a fact (a line written, an answer, a thread ended) before it
 /// fails: wide, it never decides a success (that is the fact seen); a fault that keeps the fact
-/// from coming fails the test instead of holding it, and a core with it.
+/// from coming fails the test instead of holding it, and a core with it. Not the common bound of
+/// a wait of the tests (`t3dd_base::test_support::TEST_WAIT_LIMIT`, 60 s): the waits the tests
+/// hold ([`LONG_WAIT_MS`]) are cut by the settings to 50 s, and the wait for a fact must end
+/// first, so that a test fails on its own fact, never on the end of a wait it holds.
 pub const FACT_WAIT: Duration = Duration::from_secs(30);
+
+// The wait for a fact ends before a held wait is cut by the settings.
+const _: () = assert!(
+    FACT_WAIT.as_millis() < t3dd_command::settings::defaults::JOB_WAIT_MAX_MS as u128
+        && FACT_WAIT.as_millis() < t3dd_command::settings::defaults::EVENT_READ_WAIT_MAX_MS as u128
+);
 
 /// A wait a test asks (`job.wait`, `event.read`) and never sees end at its deadline: ten
 /// minutes, above every default bound of the waits. The settings cut it to their bound
@@ -24,14 +34,10 @@ pub const FACT_WAIT: Duration = Duration::from_secs(30);
 /// [`FACT_WAIT`]: a test that waits for a fact fails before such a wait ends.
 pub const LONG_WAIT_MS: u64 = 600_000;
 
-/// The pause between two looks at a fact no event tells: it leaves the core to the threads the
-/// test waits for, and never decides anything (the fact does).
-const LOOK_PAUSE: Duration = Duration::from_millis(1);
-
 /// Looks at `fact` until it holds, the thread parked briefly between two looks; fails, saying
 /// `what` was waited for, past [`FACT_WAIT`].
 pub fn until(what: &str, mut fact: impl FnMut() -> bool) -> Result<(), String> {
-    if t3dd_base::test_support::until_within(FACT_WAIT, LOOK_PAUSE, &mut fact) {
+    if t3dd_base::test_support::until_within(FACT_WAIT, TEST_PAUSE, &mut fact) {
         Ok(())
     } else {
         Err(format!("{what}: not seen within {FACT_WAIT:?}"))

@@ -237,18 +237,19 @@ impl Spawned {
 
     /// How the child ended, within `BOUND`.
     fn ended(&mut self) -> ExitStatus {
-        let start = Instant::now();
-        loop {
-            match self.child.try_wait() {
-                Ok(Some(status)) => return status,
-                Ok(None) => {}
-                Err(error) => panic!("the child is waited for: {error}"),
-            }
-            if start.elapsed() > BOUND {
-                panic!("the child did not end within {BOUND:?} of the signal");
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        let mut status = None;
+        let _ended = t3dd_base::test_support::until_within(
+            BOUND,
+            t3dd_base::test_support::TEST_PAUSE,
+            &mut || {
+                status = self
+                    .child
+                    .try_wait()
+                    .unwrap_or_else(|error| panic!("the child is waited for: {error}"));
+                status.is_some()
+            },
+        );
+        status.unwrap_or_else(|| panic!("the child did not end within {BOUND:?} of the signal"))
     }
 }
 

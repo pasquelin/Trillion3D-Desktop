@@ -5,6 +5,7 @@
 use core::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use t3dd_base::test_support::Lift;
 use t3dd_collections::{FixedRecord, RingRead, SequencedRing};
 
 /// Words of the record: enough that a torn copy has room to happen.
@@ -41,15 +42,6 @@ impl FixedRecord for Stamped {
     }
 }
 
-/// Tells the readers to stop when dropped.
-struct StopReaders<'a>(&'a AtomicBool);
-
-impl Drop for StopReaders<'_> {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-    }
-}
-
 /// Records the writer writes.
 const RECORDS: u64 = 2_000_000;
 /// Readers at once.
@@ -65,7 +57,7 @@ fn concurrent_readers_never_take_a_torn_record() {
         // any panic of this thread, a failed start of a reader thread included: either way
         // the readers already started are told to stop, and the test fails instead of
         // hanging.
-        let stop = StopReaders(&done);
+        let stop = Lift::releasing(&done);
         let readers: Vec<_> = (0..READERS)
             .map(|reader_rank| {
                 let reader = ring.reader();

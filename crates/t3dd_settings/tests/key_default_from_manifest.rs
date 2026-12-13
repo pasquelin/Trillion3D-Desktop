@@ -9,9 +9,9 @@ mod derive_common;
 
 use derive_common::{registry_with_file, value};
 use t3dd_base::ModuleName;
+use t3dd_base::test_support::name_key;
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{SettingsCatalog, SettingsSearch};
-use t3dd_settings::test_support::name_key;
 use t3dd_settings::{DeclaredKey, KeyDefault, KeyedSetting, SettingValue, Settings, key_default};
 
 /// The keys of the test.

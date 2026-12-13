@@ -8,12 +8,12 @@ use std::sync::{Mutex, PoisonError};
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    Latch, TRACK, ask, behind, closed, commands, launched, present, scheduler, serve_with,
+    Latch, ask, behind, closed, commands, launched, present, scheduler, serve_with,
     settings_service, write_setting,
 };
 use super::settings::{TunedSettings, WRITTEN_WIDTH};
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::EngineError;
+use t3dd_base::{EngineError, TrackId};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
     PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput, StopContext,
@@ -112,7 +112,7 @@ fn a_set_changed_while_its_module_prepares_reaches_it_at_install() -> Outcome {
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
     let (mut host, mut world) = launched(&[&P_HELD], false, &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -131,7 +131,7 @@ fn a_set_changed_while_its_module_prepares_reaches_it_at_install() -> Outcome {
         (0, 0),
         "{report:?}"
     );
-    held_latch.open();
+    drop(held_latch);
     // The preparation ran, its outcome given: the next pass installs it, no set changed.
     assert!(behind(&scheduler)?);
     let report = serve_with(&mut host, &mut ctx, &mut service);
@@ -193,13 +193,13 @@ fn a_set_per_world_is_told_the_same_at_install_and_by_the_pass() -> Outcome {
         SettingValue::Unsigned(TRACK_WIDTH),
     );
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
     ask(&host, "trackwise", true, 4)?;
     serve_with(&mut host, &mut ctx, &mut service);
-    trackwise_latch.open();
+    drop(trackwise_latch);
     assert!(behind(&scheduler)?);
     write_setting(
         &mut service,
@@ -278,7 +278,7 @@ fn installing_a_module_allocates_no_field_bits() -> Outcome {
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
     let (mut host, mut world) = launched(&[&P_QUIET], false, &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

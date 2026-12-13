@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::NanoDuration;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_collections::{NameId, intern};
 use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, auto_adapter};
 use t3dd_gpu::test_images::TestImages;
@@ -38,8 +39,6 @@ use crate::table::{BufferShape, Found, Native};
 #[cfg(debug_assertions)]
 mod stop_in_slices;
 
-/// How long a step waits for the card.
-pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
 /// The texels of the textures: a row of 16 bytes in `rgba8_unorm`.
 const EXTENT: [u32; 2] = [4, 4];
 /// The bytes of a row of the textures.
@@ -56,7 +55,7 @@ const FIRST: ([f32; 4], [u8; 4]) = ([1.0, 0.0, 1.0, 1.0], [255, 0, 255, 255]);
 const SECOND: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 /// The deadline of a wait a cut or a wake from another thread ends: the bound of a wait of a
 /// test (`TEST_WAIT_LIMIT`), far past what the test allows the end to take.
-const CUT_DEADLINE: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
+const CUT_DEADLINE: Duration = TEST_WAIT_LIMIT;
 /// The deadline of a wait for a value never submitted.
 const SHORT_DEADLINE: Duration = Duration::from_millis(20);
 /// How soon a notification ends a wait, its scheduling included: far before its deadline.
@@ -123,9 +122,9 @@ pub(crate) fn metal(device: &GpuDevice) -> &MetalDevice {
         .unwrap_or_else(|| panic!("the realization is Metal"))
 }
 
-/// Waits until the card reached `value` on `role` of `device`, at most [`PATIENCE`].
+/// Waits until the card reached `value` on `role` of `device`, at most [`TEST_WAIT_LIMIT`].
 pub(crate) fn reach(device: &GpuDevice, role: QueueRole, value: u64) {
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     while device.completed(role) < value {
         assert!(
             Instant::now() < deadline,
@@ -135,12 +134,18 @@ pub(crate) fn reach(device: &GpuDevice, role: QueueRole, value: u64) {
     }
 }
 
-/// Service points of `device` until `done`, at most [`PATIENCE`]; past it, the test fails on
-/// `what`.
-pub(crate) fn serve_until(device: &GpuDevice, what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + PATIENCE;
+/// Passes of `pass` (a service point of a device, of its memory) until `done`, a pass before each
+/// look, at most [`TEST_WAIT_LIMIT`]; past it, the test fails on `what`. A loop of its own: the
+/// tests of the crate are built also under the profile `bridge-alloc`, where
+/// `t3dd_base::test_support::until_within` (behind the debug assertions) is not there.
+pub(crate) fn served_until<R>(
+    mut pass: impl FnMut() -> R,
+    what: &str,
+    mut done: impl FnMut() -> bool,
+) {
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     loop {
-        let _ = device.serve_objects();
+        let _ = pass();
         if done() {
             return;
         }
@@ -150,14 +155,14 @@ pub(crate) fn serve_until(device: &GpuDevice, what: &str, mut done: impl FnMut()
 }
 
 /// `tapes` submitted in the background on `role` after `waits`, a service point while the pools
-/// of the background run short, at most [`PATIENCE`]: the value of the submission.
+/// of the background run short, at most [`TEST_WAIT_LIMIT`]: the value of the submission.
 fn submit_in_background(
     device: &GpuDevice,
     role: QueueRole,
     tapes: &[&CommandTape],
     waits: &[t3dd_gpu::TimelinePoint],
 ) -> u64 {
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     let submitted = loop {
         match device.submit_background(role, tapes, waits, None) {
             Err(GpuError::PoolExhausted { .. }) if Instant::now() < deadline => {
@@ -173,14 +178,14 @@ fn submit_in_background(
     point.value
 }
 
-/// What `ticket` of `ring` gives once its writer is done, at most [`PATIENCE`], and the bytes
+/// What `ticket` of `ring` gives once its writer is done, at most [`TEST_WAIT_LIMIT`], and the bytes
 /// it read.
 pub(crate) fn read_ticket(
     device: &GpuDevice,
     ring: &ReadbackRing,
     mut ticket: ReadTicket,
 ) -> (ReadOutcome, Vec<u8>) {
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     loop {
         let mut read = Vec::new();
         let outcome = ring.try_take(device, ticket, &mut |bytes| read = bytes.to_vec());
@@ -303,15 +308,19 @@ impl Card {
 
     /// Service points until every object made is resident.
     fn settle(&self) {
-        serve_until(&self.device, "the objects become resident", || {
-            self.textures
-                .iter()
-                .all(|texture| self.device.texture_state(*texture) == ResourceState::Ready)
-                && self
-                    .buffers
+        served_until(
+            || self.device.serve_objects(),
+            "the objects become resident",
+            || {
+                self.textures
                     .iter()
-                    .all(|buffer| self.device.buffer_state(*buffer) == ResourceState::Ready)
-        });
+                    .all(|texture| self.device.texture_state(*texture) == ResourceState::Ready)
+                    && self
+                        .buffers
+                        .iter()
+                        .all(|buffer| self.device.buffer_state(*buffer) == ResourceState::Ready)
+            },
+        );
     }
 
     /// A render pass on `colors`, with nothing in it.
@@ -452,9 +461,11 @@ fn readback_slots_start_on_the_texture_copy_step() {
         .device
         .create_readback_ring(SLOTS as u32, row + texel)
         .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
-    serve_until(&card.device, "the ring becomes resident", || {
-        ring.is_ready(&card.device)
-    });
+    served_until(
+        || card.device.serve_objects(),
+        "the ring becomes resident",
+        || ring.is_ready(&card.device),
+    );
     let clear = card.render(&[ColorAttachment {
         target: TextureRegion::corner(texture),
         load: LoadAction::Clear(FIRST.0),
@@ -1090,12 +1101,11 @@ fn rings_let_go_keep_their_rank_until_their_buffer_is_given_back() {
     }
     assert!(released > 0, "a ring is made");
     // Their buffers given back by the service points, their ranks are free again.
-    let deadline = Instant::now() + PATIENCE;
-    while metal.rings.pending() != 0 {
-        assert!(Instant::now() < deadline, "the buffers are given back");
-        let _ = metal.service();
-        std::thread::yield_now();
-    }
+    served_until(
+        || metal.service(),
+        "the buffers are given back",
+        || metal.rings.pending() == 0,
+    );
     assert!(metal.create_readback_ring(1, READ_SLOT_BYTES).is_ok());
 }
 
@@ -1229,9 +1239,11 @@ fn a_heap_footprint_is_what_metal_makes() {
         assert_eq!(made, Some(footprint.bytes), "{bytes} bytes asked");
         assert_eq!(device.memory_status().taken_bytes, before + footprint.bytes);
         assert_eq!(device.destroy(DeviceObject::Heap(heap)), Ok(()));
-        serve_until(&device, "the heap is given back", || {
-            device.resource(DeviceObject::Heap(heap)).is_none()
-        });
+        served_until(
+            || device.serve_objects(),
+            "the heap is given back",
+            || device.resource(DeviceObject::Heap(heap)).is_none(),
+        );
         assert_eq!(device.memory_status().taken_bytes, before, "given back");
     }
     assert_eq!(device.memory_report().heaps_past_footprint, 0);
@@ -1408,7 +1420,7 @@ fn a_heap_retire_never_waits_for_a_placement() {
         scope.spawn(|| {
             let _ = said.send(metal.release(heap));
         });
-        let released = heard.recv_timeout(PATIENCE);
+        let released = heard.recv_timeout(TEST_WAIT_LIMIT);
         // The placement ends: a release that waited for it ends too.
         drop(placing);
         released
@@ -1416,12 +1428,11 @@ fn a_heap_retire_never_waits_for_a_placement() {
     assert_eq!(released, Ok(Err(NotYet)), "the release comes again at once");
     drop(held);
     // The placement ended, the heap is given back at a service point.
-    let deadline = Instant::now() + PATIENCE;
-    while metal.release(heap) != Ok(Released::Gone) {
-        assert!(Instant::now() < deadline, "the heap is given back");
-        let _ = metal.service();
-        std::thread::yield_now();
-    }
+    served_until(
+        || metal.service(),
+        "the heap is given back",
+        || metal.release(heap) == Ok(Released::Gone),
+    );
 }
 
 #[test]
@@ -1477,12 +1488,11 @@ fn a_release_waits_for_the_retirement_the_boundary_took() {
     assert!(matches!(metal.objects().find(slot), Found::Live(_)));
     metal.objects().end_marking(slot, false);
     assert_eq!(metal.retire(slot), Ok(()));
-    let deadline = Instant::now() + PATIENCE;
-    while metal.release(slot) != Ok(Released::Gone) {
-        assert!(Instant::now() < deadline, "the buffer is given back");
-        let _ = metal.service();
-        std::thread::yield_now();
-    }
+    served_until(
+        || metal.service(),
+        "the buffer is given back",
+        || metal.release(slot) == Ok(Released::Gone),
+    );
 }
 
 /// Releases `slot`, retired, at service points until it is gone: the slot of the boundary it
@@ -1496,12 +1506,11 @@ fn release_to_the_end(metal: &MetalDevice, slot: NativeSlot) -> bridge::NativeSl
     };
     drop(held);
     assert_eq!(metal.retire(slot), Ok(()));
-    let deadline = Instant::now() + PATIENCE;
-    while metal.release(slot) != Ok(Released::Gone) {
-        assert!(Instant::now() < deadline, "the object is given back");
-        let _ = metal.service();
-        std::thread::yield_now();
-    }
+    served_until(
+        || metal.service(),
+        "the object is given back",
+        || metal.release(slot) == Ok(Released::Gone),
+    );
     native
 }
 
@@ -1550,12 +1559,11 @@ fn an_object_the_boundary_gave_back_already_is_gone() {
     assert_eq!(metal.rings.pending(), 1);
     // Retired, it is given back at a service point, and nothing is left held back.
     assert_eq!(metal.bridge().retire(live), Ok(()));
-    let deadline = Instant::now() + PATIENCE;
-    while metal.rings.pending() != 0 {
-        assert!(Instant::now() < deadline, "the buffer is given back");
-        let _ = metal.service();
-        std::thread::yield_now();
-    }
+    served_until(
+        || metal.service(),
+        "the buffer is given back",
+        || metal.rings.pending() == 0,
+    );
 }
 
 #[test]
@@ -1719,7 +1727,7 @@ fn a_wait_is_reached_at_once_and_times_out_never_before_its_deadline() {
     let queue = device.queues().native(QueueRole::Main);
     let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
     reach(&device, QueueRole::Main, value);
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     let reached = metal.wait_any(&[NativeWait { queue, value }], NanoDuration(0));
     assert_eq!(
         reached,
@@ -1760,7 +1768,7 @@ fn posed_from_another_thread(
             let outcome = metal.wait_any(armed, long);
             (outcome, Instant::now())
         });
-        let in_the_box = Instant::now() + PATIENCE;
+        let in_the_box = Instant::now() + TEST_WAIT_LIMIT;
         while !metal.watch.is_waiting() {
             assert!(Instant::now() < in_the_box, "the watch thread waits");
             std::thread::yield_now();
@@ -1877,7 +1885,7 @@ fn a_second_waiter_arms_then_the_bound_thread_takes_its_notification() {
     }];
     let short = NanoDuration::from_duration(SHORT_DEADLINE);
     // This thread sleeps once, and is the bound one: a wake left by the opening is taken first.
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     while watch.wait_any(metal, &after, short) != WaitOutcome::TimedOut {
         assert!(Instant::now() < deadline, "the bound thread sleeps");
     }
@@ -1955,7 +1963,7 @@ fn metal_watch_wakes_on_first_queue() {
         },
     ];
     let watch = &metal.watch;
-    let deadline = NanoDuration::from_duration(PATIENCE);
+    let deadline = NanoDuration::from_duration(TEST_WAIT_LIMIT);
     let ready = Barrier::new(2);
     let (ended, posed, value) = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
@@ -1970,7 +1978,7 @@ fn metal_watch_wakes_on_first_queue() {
         });
         ready.wait();
         // The value is submitted once the notification of the copy queue is armed.
-        let armed_by = Instant::now() + PATIENCE;
+        let armed_by = Instant::now() + TEST_WAIT_LIMIT;
         while watch.armed_at(copy) != Some(next_copy) {
             assert!(Instant::now() < armed_by, "the copy queue is armed");
             std::thread::yield_now();
@@ -2102,10 +2110,14 @@ fn background_wait_on_its_own_queue_begins_with_a_cut() {
                 .create_buffer(&buffer_desc(BUFFER_BYTES, MemoryKind::Device, both), None)
                 .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
         });
-        serve_until(&device, "the buffers become resident", || {
-            made.iter()
-                .all(|buffer| device.buffer_state(*buffer) == ResourceState::Ready)
-        });
+        served_until(
+            || device.serve_objects(),
+            "the buffers become resident",
+            || {
+                made.iter()
+                    .all(|buffer| device.buffer_state(*buffer) == ResourceState::Ready)
+            },
+        );
         let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
         let mut pass = device
             .begin_copy(&PassHeader::on(2, role, PassRegion::without()))
@@ -2169,7 +2181,7 @@ fn export_after_a_fresh_ring_is_read_whole() {
             .device
             .create_readback_ring(1, READ_SLOT_BYTES)
             .unwrap_or_else(|error| panic!("a fresh ring: {error:?}"));
-        let deadline = Instant::now() + PATIENCE;
+        let deadline = Instant::now() + TEST_WAIT_LIMIT;
         while !ring.is_ready(&card.device) {
             assert!(Instant::now() < deadline, "the ring becomes ready");
             waited += 1;
@@ -2237,9 +2249,11 @@ fn a_cut_owed_orders_the_next_image() {
         let ring = device
             .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
             .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
-        serve_until(&device, "the objects become resident", || {
-            device.buffer_state(filled) == ResourceState::Ready && ring.is_ready(&device)
-        });
+        served_until(
+            || device.serve_objects(),
+            "the objects become resident",
+            || device.buffer_state(filled) == ResourceState::Ready && ring.is_ready(&device),
+        );
         let mut images = images(&device);
         let head_cuts = || {
             metal(&device)
@@ -2348,12 +2362,16 @@ impl Folded {
         let ring = device
             .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
             .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
-        serve_until(&device, "the objects become resident", || {
-            [shared, source, small]
-                .iter()
-                .all(|texture| device.texture_state(*texture) == ResourceState::Ready)
-                && ring.is_ready(&device)
-        });
+        served_until(
+            || device.serve_objects(),
+            "the objects become resident",
+            || {
+                [shared, source, small]
+                    .iter()
+                    .all(|texture| device.texture_state(*texture) == ResourceState::Ready)
+                    && ring.is_ready(&device)
+            },
+        );
         let images = images(&device);
         Some(Self {
             device,
@@ -2646,7 +2664,7 @@ fn a_background_round_allocates_nothing() {
     reach(&card.device, QueueRole::Main, point.value);
     assert_eq!(counted.count_total, 0, "the allocations of a round");
     // The reading of the round, its case taken by `read_slot`.
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     let mut ticket = ticket;
     let taken = loop {
         let mut outcome = None;
@@ -2732,7 +2750,7 @@ fn metal_memory_says_what_the_card_holds() {
         "held: {before} before, {made} after"
     );
     assert_eq!(device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     while device.serve_objects().released == 0 {
         assert!(Instant::now() < deadline, "the buffer is given back");
         std::thread::yield_now();
@@ -2819,10 +2837,14 @@ fn the_native_table_follows_the_epochs() {
         .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
     assert_eq!(device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
     let mut reached = None;
-    serve_until(&device, "the epoch reached rises past a retirement", || {
-        reached = device.native_table().reached_epoch;
-        reached.is_some_and(|reached| reached > epoch)
-    });
+    served_until(
+        || device.serve_objects(),
+        "the epoch reached rises past a retirement",
+        || {
+            reached = device.native_table().reached_epoch;
+            reached.is_some_and(|reached| reached > epoch)
+        },
+    );
     // No service point since that reading: the boundary is still at its epoch.
     assert_eq!(
         reached,

@@ -5,18 +5,19 @@
 
 use serde_json::json;
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::name_key;
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::Status;
 use t3dd_reflect::{Reflect, Reflected};
 use t3dd_settings::commands::forms::{CoverageResult, Description, GetResult, ProvenanceResult};
 use t3dd_settings::commands::{SettingsCatalog, SettingsSearch, settings_manual};
-use t3dd_settings::test_support::{PROJECT_FILE_PATH, file_origin, name_key};
+use t3dd_settings::test_support::{PROJECT_FILE_PATH, file_origin, named_write};
 use t3dd_settings::{
     ClearRequest, ClearWhat, CommandLineSetting, DeclaredKey, DefaultRule, EntryValue, FactView,
     FileLayer, FileLimit, FilePosition, KeyDefault, KeySetFault, Lookup, ParsedSettingsFile,
     SettingChoice, SettingDecl, SettingSetDecl, SettingTarget, SettingType, SettingValue, Settings,
     SettingsBatch, SettingsBuilder, SettingsEntry, SettingsError, SettingsRegistry, Source,
-    VersionOut, WriteRequest, codes,
+    VersionOut, codes,
 };
 
 use crate::host::{
@@ -242,14 +243,13 @@ fn keyed_default_costs_nothing_after_the_freeze() -> Outcome {
         // A write of the key, then its clear: back to the default its module gives.
         batch.push(
             step,
-            SettingsEntry::Write(WriteRequest {
-                target: fast(),
-                value: EntryValue::Value(SettingValue::Unsigned(
+            named_write(
+                Source::Session,
+                FAST,
+                EntryValue::Value(SettingValue::Unsigned(
                     u64::from(FAST_LANE_WEIGHT) + 1 + step % 2,
                 )),
-                source: Source::Session,
-                dry_run: false,
-            }),
+            ),
         );
         batch.push(
             step,

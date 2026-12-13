@@ -22,9 +22,8 @@ use super::trial::{
 };
 use crate::l2_common::facts::{named_session_write, registry_of};
 use crate::l2_common::settings::{TrialOutput, TrialTrack, world_value};
-use crate::l2_common::{
-    Lift, Rig, STEP_120, graph_of, idle_service, locked, lot, wait_for, within,
-};
+use crate::l2_common::{Rig, STEP_120, graph_of, idle_service, locked, lot, wait_for, within};
+use t3dd_base::test_support::Lift;
 
 /// A settings service of the sets of the tests.
 fn settings() -> SettingsService {

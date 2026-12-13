@@ -1,13 +1,13 @@
 //! What the tests of this crate and of the crates that declare settings share, and nothing the
 //! crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
 //! crates): the origin of a file of the tests, a file that gives values, the effective common value
-//! of a setting, a key, an interned name, the key of a declared setting, the edge of the shadow
+//! of a setting, an interned name, the key of a declared setting, the edge of the shadow
 //! atlas the test sets derive, the facts of a machine's memory, a write of the session (an entry,
 //! or applied to a service by name), the profile of a person, a file written by hand, the registry
 //! of the sets of a crate, the facts of a synthetic machine, the waits of a reload a lot said, the
 //! rows of `setting.pending.list`, a list of notes long enough to meet a cap of lists, a path
 //! of the project, the settings service of a registry of the tests (reglages.md amendment
-//! 43), and a chain of derived defaults under a check.
+//! 43), a chain of derived defaults under a check, and the entry that swaps in a project file.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};
@@ -41,12 +41,26 @@ pub fn file_with_values(
     origin: FileOrigin,
     values: &[(&str, SettingValue)],
 ) -> ParsedSettingsFile {
+    file_with_owned_values(
+        index,
+        origin,
+        values.iter().map(|(name, value)| (*name, value.clone())),
+    )
+}
+
+/// [`file_with_values`], the values moved into the file, never copied: a list of a million
+/// items, past the cap of every list.
+pub(crate) fn file_with_owned_values<'a>(
+    index: &DeclIndex,
+    origin: FileOrigin,
+    values: impl IntoIterator<Item = (&'a str, SettingValue)>,
+) -> ParsedSettingsFile {
     let mut parsed = ParsedSettingsFile::new(origin);
     for (line, (name, value)) in (1..).zip(values) {
         parsed.push_value(
             index,
             name,
-            EntryValue::Value(value.clone()),
+            EntryValue::Value(value),
             FilePosition { line, column: 1 },
         );
     }
@@ -60,6 +74,27 @@ pub fn project_file(index: &DeclIndex, values: &[(&str, SettingValue)]) -> Parse
         file_origin(FileLayer::Project, PROJECT_FILE_PATH),
         values,
     )
+}
+
+/// The entry that swaps in the project file of the tests giving `values`, named through `index`,
+/// its content told apart by `made`: a file whose content differs from the one held is never
+/// taken as unchanged. How a running program takes new values of the settings of the project,
+/// the one writing of it for the tests of every crate (core.md amendment 71).
+pub fn project_swap(
+    index: &DeclIndex,
+    values: &[(&str, SettingValue)],
+    made: u64,
+) -> SettingsEntry {
+    let origin = FileOrigin {
+        layer: FileLayer::Project,
+        path: Box::from(PROJECT_FILE_PATH),
+        content: ContentHash::of(&made.to_le_bytes()),
+    };
+    let file = file_with_values(index, origin, values);
+    SettingsEntry::SwapSource(Box::new(crate::prepare_source(
+        &crate::SourceSnapshot::default(),
+        file,
+    )))
 }
 
 /// The registry of a `host` in development with each set of `sets` under its module, the facts
@@ -109,17 +144,13 @@ pub fn effective_value(registry: &SettingsRegistry, name: &str) -> SettingValue 
     common_value(registry, name).unwrap_or_else(|| panic!("{name} has a value"))
 }
 
-/// The key `text`; panics when it is not one.
-pub fn name_key(text: &str) -> NameKey {
-    match NameKey::new(text) {
-        Ok(key) => key,
-        Err(error) => panic!("{text} is a key: {error:?}"),
-    }
-}
-
 /// The profile of the person `name`; panics when `name` is not a key.
 pub fn user_profile(name: &str) -> UserProfileId {
-    UserProfileId(name_key(name))
+    // Not `t3dd_base::test_support::name_key`: an option of the tests turns on no other.
+    match NameKey::new(name) {
+        Ok(key) => UserProfileId(key),
+        Err(error) => panic!("{name} is a key: {error:?}"),
+    }
 }
 
 /// Writes `text` at `path` of `storage`, as a person editing the file by hand; panics when the

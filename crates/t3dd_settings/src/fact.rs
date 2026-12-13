@@ -775,9 +775,7 @@ mod tests {
     use super::*;
 
     fn level(name: &str, available: u32, max: u32) -> CpuLevel {
-        let Ok(name) = NameKey::new(name) else {
-            panic!("a valid level name");
-        };
+        let name = t3dd_base::test_support::name_key(name);
         CpuLevel {
             name,
             available,

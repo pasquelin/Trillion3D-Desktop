@@ -3,14 +3,14 @@
 //! of the launch stays prepared or running; the switch-on refused fails with the code of the
 //! refusal itself.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{Lift, Outcome, TEST_WAIT_LIMIT};
 
 use super::common::{
-    DIRECTORY, Heard, Log, Step, Witness, board_registry, closed, commands, head_of,
-    hold_job_places, prepare_on, present, scheduler, scheduler_refusing_preparations,
-    scheduler_with_low_service, scheduler_with_one_blocking_place, until, values, witness,
+    DIRECTORY, Heard, HeldPlaces, Log, Step, Witness, board_registry, closed, commands, head_of,
+    prepare_on, present, scheduler, scheduler_refusing_preparations, scheduler_with_low_service,
+    scheduler_with_one_blocking_place, until, values, witness,
 };
 use t3dd_base::{EngineError, MonotonicClock, NanoDuration};
 use t3dd_command::Registry;
@@ -44,7 +44,9 @@ fn a_launch_refusal_waits_for_the_preparations_already_posted() -> Outcome {
     // Every place of the table of the jobs but one is held: the first preparation takes the
     // last, behind the holders on the one worker of service; the second is refused.
     let places = scheduler.status().jobs.stepped_places;
-    let held = hold_job_places(&scheduler, places.saturating_sub(1))?;
+    let holders = HeldPlaces::default();
+    let held = Lift::releasing(holders.let_go());
+    holders.hold(&scheduler, places.saturating_sub(1))?;
     let (launched, refusal_recorded) = std::thread::scope(|scope| {
         // Lets the holders go once the refusal of the second is in the history: its outcome
         // « interrupted » is then the first of the queue, whatever the speed of the machine.
@@ -148,8 +150,10 @@ fn a_launch_plays_its_preparations_while_the_service_is_held() -> Outcome {
     let commands = commands()?;
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[&P_HELPED], DIRECTORY, values(), clock)?;
-    let held = hold_job_places(&scheduler, 1)?;
-    if !until(|| held.started() == 1) {
+    let places = HeldPlaces::default();
+    let held = Lift::releasing(places.let_go());
+    places.hold(&scheduler, 1)?;
+    if !until(|| places.started() == 1) {
         return Err("the worker of service never took the holder".into());
     }
     let (ended, launched) = std::sync::mpsc::channel();
@@ -250,10 +254,13 @@ static P_NOTES_WHERE: PresentModule = present("notes_where", &[], &NOTES_WHERE);
 fn a_launch_is_prepared_by_the_waited_worker_at_its_class() -> Outcome {
     let commands = commands()?;
     let clock = MonotonicClock::start();
-    let hold = Arc::new(AtomicBool::new(true));
+    let hold = Arc::new(AtomicBool::new(false));
+    let held = Lift::holding(&hold);
     let scheduler = scheduler_with_low_service(ThreadClass::Economy, &hold)?;
+    // Bound again after the scheduler, so that it falls before it.
+    let held = held;
     let prepared = prepared_where(&scheduler, &commands, clock);
-    hold.store(false, Ordering::Release);
+    drop(held);
     scheduler.stop();
     match prepared?.as_slice() {
         [
