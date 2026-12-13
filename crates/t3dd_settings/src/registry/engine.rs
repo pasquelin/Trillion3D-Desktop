@@ -2092,32 +2092,33 @@ impl SettingsRegistry {
             .take(posed.len())
             .collect();
         // The values whose set has a rule, grouped by set: one sort, never a search per value.
-        let mut ruled: Vec<(usize, usize)> = posed
+        // Each with its declaration, its set and its rule, looked up once.
+        let mut ruled: Vec<(usize, usize, Ruled<'_>)> = posed
             .iter()
             .enumerate()
-            .filter_map(|(at, (key, _))| Some((self.outweighs_rule(*key)?.0.set, at)))
+            .filter_map(|(at, (key, _))| {
+                let ruled = self.outweighs_rule(*key)?;
+                Some((ruled.0.set, at, ruled))
+            })
             .collect();
-        ruled.sort_unstable();
+        ruled.sort_unstable_by_key(|&(set, at, _)| (set, at));
         for group in ruled.chunk_by(|a, b| a.0 == b.0) {
-            let Some(&(set_rank, _)) = group.first() else {
+            let Some(&(set_rank, _, _)) = group.first() else {
                 continue;
             };
             let Some(reference) = self.reference(set_rank, ctx) else {
                 continue;
             };
-            let field_of = |at: usize| -> Option<(FieldIndex, &SettingValue)> {
-                let (key, value) = posed.get(at)?;
-                Some((self.info(*key)?.field, *value))
-            };
+            let value_of = |at: usize| posed.get(at).map(|(_, value)| *value);
             let copied;
-            let set = if group.iter().all(|&(_, at)| {
-                field_of(at).is_some_and(|(field, value)| reference.read(field) == *value)
+            let set = if group.iter().all(|&(_, at, (info, _, _))| {
+                value_of(at).is_some_and(|value| reference.read(info.field) == *value)
             }) {
                 reference
             } else {
                 let mut copy = reference.clone_set();
-                let written = group.iter().all(|&(_, at)| {
-                    field_of(at).is_some_and(|(field, value)| copy.write(field, value).is_ok())
+                let written = group.iter().all(|&(_, at, (info, _, _))| {
+                    value_of(at).is_some_and(|value| copy.write(info.field, value).is_ok())
                 });
                 if !written {
                     continue;
@@ -2125,10 +2126,8 @@ impl SettingsRegistry {
                 copied = copy;
                 &*copied
             };
-            for &(_, at) in group {
-                if let (Some((key, _)), Some(slot)) = (posed.get(at), out.get_mut(at))
-                    && let Some((info, state, rule)) = self.outweighs_rule(*key)
-                {
+            for &(_, at, (info, state, rule)) in group {
+                if let Some(slot) = out.get_mut(at) {
                     *slot = outweighing_on(info, state, rule, set);
                 }
             }
@@ -2138,14 +2137,7 @@ impl SettingsRegistry {
 
     /// The declaration of `key`, its set and the rule of what outweighs what in it; none for a
     /// set without a rule, almost every set, or a setting per key.
-    fn outweighs_rule(
-        &self,
-        key: SettingKey,
-    ) -> Option<(
-        &crate::registry::SettingInfo,
-        &crate::registry::SetState,
-        crate::decl::SetOutweighs,
-    )> {
+    fn outweighs_rule(&self, key: SettingKey) -> Option<Ruled<'_>> {
         let info = self.info(key).filter(|info| info.key_slot.is_none())?;
         let state = self.sets.get(info.set)?;
         Some((info, state, state.decl.outweighs?))
@@ -5648,6 +5640,13 @@ impl JudgeScratch {
         }
     }
 }
+
+/// A setting whose set declares what outweighs what: its declaration, its set, the rule.
+type Ruled<'r> = (
+    &'r crate::registry::SettingInfo,
+    &'r crate::registry::SetState,
+    crate::decl::SetOutweighs,
+);
 
 /// What the other settings of the set of the setting `info` do to it, read on `set` (the
 /// reference of its set, or a copy with values posed): the setting whose value outweighs it, and

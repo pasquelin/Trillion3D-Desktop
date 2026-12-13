@@ -239,7 +239,7 @@ enum Left {
     /// A stronger position than the file keeps its value.
     Masked(Position),
     /// The common value of the setting once written.
-    Leaves(SettingKey, SettingValue),
+    Leaves(SettingValue),
 }
 
 /// What the plan of a write of `given` in the file of the author `source` says of the values it
@@ -255,29 +255,36 @@ pub(crate) fn file_write_lines(
     given: GivenValues<'_>,
     source: Source,
 ) -> Vec<String> {
-    let mut left: Vec<(SettingKey, Left)> = given
+    // Each setting named with its common value, a file of the author holding no other; the
+    // last value of each, in the order of the call, before anything is judged: the plan never
+    // poses a value the write does not leave.
+    let mut named: Vec<(SettingKey, &str, &str)> = given
         .pairs()
-        .filter(|(name, _)| !name.contains('@'))
         .filter_map(|(name, value)| {
             let (key, address) = target_of(registry, name).ok()?;
-            let row = first_row(registry, key, address)?;
+            (address == crate::Address::Common).then_some((key, name, value))
+        })
+        .collect();
+    let mut seen = HashSet::with_capacity(named.len());
+    named.reverse();
+    named.retain(|(key, _, _)| seen.insert(*key));
+    named.reverse();
+    let left: Vec<(SettingKey, Left)> = named
+        .into_iter()
+        .filter_map(|(key, name, value)| {
+            let row = first_row(registry, key, crate::Address::Common)?;
             if let Some(stronger) = stronger_than(&row, source, |_| false) {
                 return Some((key, Left::Masked(stronger.position)));
             }
             let after = written_in_file(registry, (key, &row), (name, value), source)?;
-            Some((key, Left::Leaves(key, after)))
+            Some((key, Left::Leaves(after)))
         })
         .collect();
-    // The last value of each setting named, in the order of the call.
-    let mut seen = HashSet::with_capacity(left.len());
-    left.reverse();
-    left.retain(|(key, _)| seen.insert(*key));
-    left.reverse();
     // The values that act once written, standing together in their sets.
     let posed: Vec<(SettingKey, &SettingValue)> = left
         .iter()
-        .filter_map(|(_, left)| match left {
-            Left::Leaves(key, value) => Some((*key, value)),
+        .filter_map(|(key, left)| match left {
+            Left::Leaves(value) => Some((*key, value)),
             Left::Masked(_) => None,
         })
         .collect();

@@ -779,8 +779,18 @@ fn several_values_are_judged_together_in_the_plan() -> Outcome {
         ]),
         ["outweighs floor.wanted: 5", "outweighed by floor.least: 8"]
     );
-    // A name with an address, which a file of the author refuses, says nothing.
-    assert!(lines(&[named("floor.wanted@0", "5")]).is_empty());
+    // A name with an address, which a file of the author refuses, says nothing: beside a common
+    // value of the same set, only the lines of the common value stay.
+    assert_eq!(
+        lines(&[named("floor.wanted@0", "1"), named("floor.wanted", "5")]),
+        ["outweighed by floor.least: 10"]
+    );
+    // A setting named twice whose last value is refused: nothing said of it, never its first
+    // value. Fault seen failing: the first value was judged and said.
+    assert!(
+        lines(&[named("floor.least", "20"), named("floor.least", "many")]).is_empty(),
+        "the last value of a setting named twice"
+    );
     Ok(())
 }
 
