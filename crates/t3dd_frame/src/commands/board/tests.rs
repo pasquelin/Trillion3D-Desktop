@@ -18,10 +18,10 @@ use t3dd_tasks::{
 use t3dd_topology::CpuTopology;
 
 use super::{
-    BOARD_RECORDS, ClockMode, ClockSourceKind, ConductorHolds, ConductorRecord, ConductorTallies,
-    CycleCounts, CycleWords, DueWord, MainServiceCounts, OutputImages, OutputPlace, OutputRecord,
-    RoleWord, StateWord, StatusBoard, StatusReader, StepMode, TrackCounts, TrackProgress,
-    TrackRecord, ViewRecord, ViewRunState, ViewTable, WaitMethod,
+    BOARD_RECORDS, ClockMode, ClockSourceKind, ConductorEvents, ConductorHolds, ConductorRecord,
+    ConductorTallies, CycleCounts, CycleWords, DueWord, MainServiceCounts, OutputImages,
+    OutputPlace, OutputRecord, RoleWord, StateWord, StatusBoard, StatusReader, StepMode,
+    TrackCounts, TrackProgress, TrackRecord, ViewRecord, ViewRunState, ViewTable, WaitMethod,
 };
 use crate::clock::SimSpeed;
 use crate::conductor::{
@@ -582,16 +582,18 @@ fn records_read_back_as_written() {
                 s2_ns: 125,
                 budget_reads: 126,
             },
-            births: 127,
-            births_refused: 128,
-            step_graphs_refused: 129,
-            clock_reloads: 130,
-            clock_reloads_refused: 131,
-            system_image_requests: 132,
-            system_image_wakes: 133,
-            service_lots_idle: 134,
-            stages_added: 135,
-            stages_removed: 136,
+            events: ConductorEvents {
+                births: 127,
+                births_refused: 128,
+                step_graphs_refused: 129,
+                clock_reloads: 130,
+                clock_reloads_refused: 131,
+                system_image_requests: 132,
+                system_image_wakes: 133,
+                service_lots_idle: 134,
+                stages_added: 135,
+                stages_removed: 136,
+            },
             stage_requests_refused: 137,
             stage_requests_cancelled: 138,
             stage_requests_in_flight: 139,

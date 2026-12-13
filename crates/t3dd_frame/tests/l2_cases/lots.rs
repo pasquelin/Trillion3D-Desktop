@@ -762,7 +762,7 @@ fn the_master_sees_each_step_at_its_next_image() {
             .collect();
         assert!(seen.len() >= 50, "{} images", seen.len());
         assert!(seen.iter().all(|&ticks| ticks == 1), "{seen:?}");
-        assert_eq!(rig.conductor.status().pending_blocked, 0);
+        assert_eq!(rig.conductor.status().holds.pending_blocked, 0);
     });
 }
 
@@ -826,8 +826,8 @@ fn a_slow_skipping_stage_never_starves_the_master() {
             drop(slow_held);
             rig.settle(Nanos(now));
             let status = rig.conductor.status();
-            assert_eq!(status.slot_blocked, 0, "{steps_out}: {status:?}");
-            assert_eq!(status.pending_blocked, 0, "{steps_out}: {status:?}");
+            assert_eq!(status.holds.slot_blocked, 0, "{steps_out}: {status:?}");
+            assert_eq!(status.holds.pending_blocked, 0, "{steps_out}: {status:?}");
             assert_eq!(rig.conductor.steps_skipped(master), Some(0));
             assert!(
                 rig.conductor

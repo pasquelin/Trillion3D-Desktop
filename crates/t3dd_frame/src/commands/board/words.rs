@@ -53,7 +53,8 @@ impl<'a> WordsIn<'a> {
 /// A value kept in one word.
 pub(super) trait Word: Sized {
     /// What a word that names no value reads as, in a field that is never absent: the greatest
-    /// number, or the first variant.
+    /// number, `false`, or, for a choice, the variant it names as its fallback in
+    /// `choice_words!`.
     const MISFIT: Self;
 
     /// Its word.

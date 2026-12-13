@@ -578,7 +578,7 @@ impl Bench {
 
     /// The lots of service of the main track that came back having done nothing.
     fn idle_lots(&self) -> u64 {
-        self.rig.conductor.status().service_lots_idle
+        self.rig.conductor.status().events.service_lots_idle
     }
 }
 

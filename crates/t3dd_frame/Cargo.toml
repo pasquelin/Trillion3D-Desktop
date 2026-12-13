@@ -102,8 +102,8 @@ t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 # Its own aids of the tests, for its programs of tests (`FrameConductor::play_slice_in_force`).
 t3dd_frame = { path = ".", features = ["test-support"] }
 # The level "texts" of the reflection, for the tests that compare the form of an answer, its
-# documentation included, with its form written before
-# (`t3dd_command::test_support::written_as_before`).
+# documentation included, with its form kept from before
+# (`t3dd_command::test_support::written_as_kept`).
 t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
 
 [lints]

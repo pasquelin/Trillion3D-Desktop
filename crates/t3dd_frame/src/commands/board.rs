@@ -339,8 +339,8 @@ in_words! {
         pub last_image_ns: Option<u64>,
         /// Since when it rests, if it does, on the clock of the engine.
         pub rested_at_ns: Option<u64>,
-        /// A stage that may skip and does not rest: the instant after which it counts as hidden if no
-        /// image shows it before, on the clock of the engine.
+        /// A stage that may skip and does not rest: the instant after which it counts as hidden
+        /// if no image shows it before, on the clock of the engine.
         pub hidden_after_ns: Option<u64>,
     }
 }
@@ -416,7 +416,7 @@ impl ViewRecord {
 fixed_records!(TrackRecord, OutputRecord, ViewRecord, ConductorRecord);
 
 in_words! {
-/// The state of the conductor that a cycle seldom changes, as its last cycle left it: written
+    /// The state of the conductor that a cycle seldom changes, as its last cycle left it: written
     /// only when it changed. What changes at each cycle is in `CycleCounts`.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub struct ConductorRecord {
@@ -455,11 +455,12 @@ in_words! {
 }
 
 in_words! {
-    /// What held the lots of the conductor back, and the lots it launched for settings: kept in
-    /// its record, and flattened into the conductor of `frame.status`.
+    /// What held the lots of the conductor back, and the lots it launched for settings: held by
+    /// the conductor itself (`ConductorStatus`), kept in its record, and flattened into the
+    /// conductor of `frame.status`.
     #[t3dd_command::command_result]
     #[reflect(name = "frame.conductor_holds", default)]
-    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
     pub struct ConductorHolds {
         /// The cycles the main track's lot of service was held back by a mailbox
         /// (`frame.settings.held_back`).
@@ -504,17 +505,14 @@ in_words! {
 }
 
 in_words! {
-    /// The tallies of the conductor its record keeps beside its state, flattened into the
-    /// conductor of `frame.status`.
+    /// What the conductor counts as it goes: the births, the reloads of the clocks, the images
+    /// asked by the system, the lots of service for nothing and the output stages. Held by the
+    /// conductor itself (`ConductorStatus`), kept in its record, and flattened into the conductor
+    /// of `frame.status`.
     #[t3dd_command::command_result]
-    #[reflect(name = "frame.conductor_tallies", default)]
-    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-    pub struct ConductorTallies {
-        /// The drains of the journal refused at rest, in the process: each woke the loop.
-        pub drains_refused: u64,
-        /// The counts of the main service.
-        #[reflect(flatten)]
-        pub main_service: MainServiceCounts,
+    #[reflect(name = "frame.conductor_events", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub struct ConductorEvents {
         /// The tracks born at node S2 and added.
         pub births: u64,
         /// The births refused: by the table, by node S2, or when added.
@@ -543,6 +541,24 @@ in_words! {
         /// The output stages removed: the lease of their module dropped, or the conductor
         /// closed.
         pub stages_removed: u64,
+    }
+}
+
+in_words! {
+    /// The tallies of the conductor its record keeps beside its state, flattened into the
+    /// conductor of `frame.status`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.conductor_tallies", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct ConductorTallies {
+        /// The drains of the journal refused at rest, in the process: each woke the loop.
+        pub drains_refused: u64,
+        /// The counts of the main service.
+        #[reflect(flatten)]
+        pub main_service: MainServiceCounts,
+        /// The births, the clocks, the images asked by the system and the output stages.
+        #[reflect(flatten)]
+        pub events: ConductorEvents,
         /// The requests of stages given back to their module: every case of answer or place of
         /// the queue taken, or the conductor closed. The module asks again.
         pub stage_requests_refused: u64,
@@ -1262,14 +1278,7 @@ fn conductor_record(
     ConductorRecord {
         run_refused: status.run_refused,
         stage_failed: status.stage_failed,
-        holds: ConductorHolds {
-            settings_held_back: status.settings_held_back,
-            settings_only_lots: status.settings_only_lots,
-            woken_by_settings: status.woken_by_settings,
-            slot_blocked: status.slot_blocked,
-            pending_blocked: status.pending_blocked,
-            service_graphs_refused: status.service_graphs_refused,
-        },
+        holds: status.holds,
         main_track: conductor.main_track().map(TrackId::to_raw),
         phase_master: master.map(|(output, _)| output.0),
         master_fell_back: master.is_some_and(|(_, fell_back)| fell_back),
@@ -1284,16 +1293,7 @@ fn conductor_record(
         tallies: ConductorTallies {
             drains_refused: crate::idle::drains_refused(),
             main_service: service,
-            births: status.births,
-            births_refused: status.births_refused,
-            step_graphs_refused: status.step_graphs_refused,
-            clock_reloads: status.clock_reloads,
-            clock_reloads_refused: status.clock_reloads_refused,
-            system_image_requests: status.system_image_requests,
-            system_image_wakes: status.system_image_wakes,
-            service_lots_idle: status.service_lots_idle,
-            stages_added: status.stages_added,
-            stages_removed: status.stages_removed,
+            events: status.events,
             stage_requests_refused: requests.refused,
             stage_requests_cancelled: requests.cancelled,
             stage_requests_in_flight: requests.in_flight,

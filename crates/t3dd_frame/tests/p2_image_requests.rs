@@ -389,7 +389,7 @@ fn an_image_request_at_rest_wakes_the_conductor_once() {
         // The request's wake, and the image's: none of the burst left a wake behind.
         assert_eq!(woken, 2, "{woken} wakes");
         // The first request woke it, and none of the burst did.
-        assert_eq!(rig.conductor.status().system_image_wakes, 1);
+        assert_eq!(rig.conductor.status().events.system_image_wakes, 1);
     });
 }
 
@@ -426,7 +426,7 @@ fn an_image_request_in_play_wakes_nothing() {
         assert_eq!(shown.count(), 1, "the image was drawn");
         assert_eq!(calls.load(Ordering::Acquire), 1);
         assert_eq!(
-            rig.conductor.status().system_image_wakes,
+            rig.conductor.status().events.system_image_wakes,
             0,
             "a request in play woke the conductor"
         );
@@ -501,7 +501,7 @@ fn a_cycle_without_request_serves_draws_and_allocates_nothing() {
         requests.request_all();
         rig.settle(start);
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
-        let served = |rig: &Rig| rig.conductor.status().system_image_requests;
+        let served = |rig: &Rig| rig.conductor.status().events.system_image_requests;
         let (served_before, calls_before) = (served(&rig), calls.load(Ordering::Acquire));
         let images_before = (shown.count(), ticking.count());
         let mut now = start.0 + 2 * STEP_120;
@@ -647,7 +647,7 @@ fn a_request_raised_before_the_rest_keeps_the_conductor_from_sleeping() {
         let status = rig.conductor.status();
         // The request found the conductor awake: it woke nothing; the conductor, going to rest,
         // found it, skipped its sleep once, and served it.
-        assert_eq!(status.system_image_wakes, 0);
+        assert_eq!(status.events.system_image_wakes, 0);
         assert_eq!(status.sleeps_skipped, 1, "{status:?}");
         assert_eq!(shown.count(), 1);
     });

@@ -320,7 +320,7 @@ fn held_service_sleeps_instead_of_spinning() {
         assert!(main_probe.count_of(main) >= before + 20);
         let spent = status.cycles - cycles;
         assert!(spent < 200, "{spent} cycles for 20 steps");
-        assert!(status.settings_held_back > 0);
+        assert!(status.holds.settings_held_back > 0);
         assert_eq!(locked(&script.lots).len(), 3, "held back all along");
     });
 }
@@ -464,7 +464,7 @@ fn long_images_try(stages: Stages) -> Result<(), String> {
     rig.run_until(TEST_WAIT_LIMIT, move || counting.count_of(track) >= 40);
     assert!(probe.count_of(track) >= 40);
     // Never blocked for want of a slot; the master never skips a step.
-    let blocked = rig.conductor.status().slot_blocked;
+    let blocked = rig.conductor.status().holds.slot_blocked;
     if blocked > 0 {
         return Err(format!(
             "{stages:?}: blocked {blocked} times for want of a slot"
@@ -500,7 +500,7 @@ fn a_stage_of_every_step_skips_nothing() {
         // With the defaults, `max_pending_ticks` (16 steps at 120 Hz) never fills: the
         // recording takes its steps sooner.
         let status = every_step_try(&defaults);
-        assert_eq!(status.pending_blocked, 0, "{status:?}");
+        assert_eq!(status.holds.pending_blocked, 0, "{status:?}");
         let settings = FrameSettings {
             track_clock: TrackClockSettings {
                 max_pending_ticks: Some(4),
@@ -510,8 +510,8 @@ fn a_stage_of_every_step_skips_nothing() {
             ..defaults
         };
         let status = every_step_try(&settings);
-        assert_eq!(status.slot_blocked, 0, "{status:?}");
-        assert!(status.pending_blocked > 0, "{status:?}");
+        assert_eq!(status.holds.slot_blocked, 0, "{status:?}");
+        assert!(status.holds.pending_blocked > 0, "{status:?}");
     });
 }
 

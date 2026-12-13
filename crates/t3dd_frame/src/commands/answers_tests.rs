@@ -1,15 +1,16 @@
 //! The answers of `frame.status` that flatten parts of the records of the board (`frame.md`
 //! amendment 53) keep the form they had when they wrote every field themselves: the conductor, a
 //! track and an output stage, the same schema, documentation included, the same fingerprint, the
-//! same JSON for the same values. Each form is kept in `forms/`, as `form_of` wrote it on `develop`
-//! at `c1b2614e5`, before the parts, for the values below and the default value.
+//! same JSON for the same values. Each form is kept in `forms/`: the form of the structures as
+//! `develop` held them at `c1b2614e5`, before the parts, passed through the `form_of` of this
+//! branch, for the values below and the default value.
 
 use t3dd_command::test_support::written_as_kept;
 
 use super::{
-    ActivityHolderEntry, ConductorEntry, ConductorHolds, ConductorTallies, MainServiceCounts,
-    OutputEntry, OutputImages, OutputPlace, SourceEntry, TrackCounts, TrackEntry, TrackProgress,
-    ViewRunEntry,
+    ActivityHolderEntry, ConductorEntry, ConductorEvents, ConductorHolds, ConductorTallies,
+    MainServiceCounts, OutputEntry, OutputImages, OutputPlace, SourceEntry, TrackCounts,
+    TrackEntry, TrackProgress, ViewRunEntry,
 };
 
 /// The external source of the values compared.
@@ -67,16 +68,18 @@ fn the_conductor_is_answered_as_before() -> Result<(), String> {
                 s2_ns: 31,
                 budget_reads: 32,
             },
-            births: 33,
-            births_refused: 34,
-            step_graphs_refused: 35,
-            clock_reloads: 36,
-            clock_reloads_refused: 37,
-            system_image_requests: 38,
-            system_image_wakes: 39,
-            service_lots_idle: 40,
-            stages_added: 41,
-            stages_removed: 42,
+            events: ConductorEvents {
+                births: 33,
+                births_refused: 34,
+                step_graphs_refused: 35,
+                clock_reloads: 36,
+                clock_reloads_refused: 37,
+                system_image_requests: 38,
+                system_image_wakes: 39,
+                service_lots_idle: 40,
+                stages_added: 41,
+                stages_removed: 42,
+            },
             stage_requests_refused: 43,
             stage_requests_cancelled: 44,
             stage_requests_in_flight: 45,

@@ -40,7 +40,7 @@ use super::waiter::{ConductorWaiter, WaitMethod, WaitPrecision, WakeCause, WakeH
 use super::waiter_choice::WaitChange;
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
-use crate::commands::{StatusBoard, TouchedMarks};
+use crate::commands::{ConductorEvents, ConductorHolds, StatusBoard, TouchedMarks};
 use crate::idle::{Rest, due_to_wake, jumps_slept_steps};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::publish::PublishCursor;
@@ -612,14 +612,10 @@ pub struct ConductorStatus {
     pub wakes_woken: u64,
     /// Its lots refused by the scheduler, by kind of lot (`frame.run_refused`).
     pub run_refused: [u64; LotKind::ALL.len()],
-    /// The cycles the main track's service lot was held back (`frame.settings.held_back`).
-    pub settings_held_back: u64,
+    /// What held its lots back, and the lots it launched for settings.
+    pub holds: ConductorHolds,
     /// The lots that failed, by kind (`frame.stage_failed`).
     pub stage_failed: [u64; LotKind::ALL.len()],
-    /// The lots of steps of no step launched for a paused track with settings to apply.
-    pub settings_only_lots: u64,
-    /// The sleeping tracks woken by settings.
-    pub woken_by_settings: u64,
     /// The service lots launched for the deadline of the service of the main track: the nearer
     /// of the deadline of the settings service and of the due of service of the modules
     /// (`MainServiceLoad::modules_due`).
@@ -630,45 +626,11 @@ pub struct ConductorStatus {
     pub markers: u64,
     /// The waits of the conductor's own loop.
     pub waits: u64,
-    /// The lots that found no slot of their track to write in: every slot in a lot, an image,
-    /// or waiting for a stage that never skips.
-    pub slot_blocked: u64,
-    /// The lots held back by `max_pending_ticks`: the steps not yet taken by the stages that
-    /// never skip filled it.
-    pub pending_blocked: u64,
-    /// The graphs of service a lot bound that the scheduler refused to install.
-    pub service_graphs_refused: u64,
     /// The sleeps skipped because a lot was already back, or, at rest, because the system had
     /// asked for an image already: a cycle follows at once.
     pub sleeps_skipped: u64,
-    /// The reloads of the clock of a track its world refused, waiting for its next lot of
-    /// service.
-    pub clock_reloads_refused: u64,
-    /// The reloads of the clock of a track the conductor put in place: its bounds, its steps
-    /// per image and the ring they ask, back with its lot of service.
-    pub clock_reloads: u64,
-    /// The tracks born at node S2 and added.
-    pub births: u64,
-    /// The births refused: by the table, by node S2, or when added.
-    pub births_refused: u64,
-    /// The graphs of steps a lot of service bound that the scheduler refused to install.
-    pub step_graphs_refused: u64,
-    /// The cycles that found the summary of the image requests raised: a request of the
-    /// system, an image asked again after the scheduler refused it, or an empty pass, the flag
-    /// taken by the cycle before. Never a cycle without a request.
-    pub system_image_requests: u64,
-    /// The requests of an image by the system that woke the conductor at rest; in play, a
-    /// request wakes nothing.
-    pub system_image_wakes: u64,
-    /// The lots of service of the main track that came back with nothing done
-    /// (`ServiceLoad::progress` zero): a source of lots for nothing, the first of each series
-    /// said in the journal with the reasons it was launched for.
-    pub service_lots_idle: u64,
-    /// The output stages added: before `run`, or asked through the board (`frame.md` amendment
-    /// 39).
-    pub stages_added: u64,
-    /// The output stages removed: their lease dropped, or the conductor closed.
-    pub stages_removed: u64,
+    /// The births, the clocks, the images asked by the system and the output stages.
+    pub events: ConductorEvents,
     /// The cycles at which a stage due waited for the image of its group out (amendment 39 point
     /// 7), counted once per group.
     pub group_waits: u64,
@@ -1660,7 +1622,10 @@ impl FrameConductor {
     /// The counts of the conductor.
     pub fn status(&self) -> ConductorStatus {
         ConductorStatus {
-            system_image_wakes: self.board.requests().wakes(),
+            events: ConductorEvents {
+                system_image_wakes: self.board.requests().wakes(),
+                ..self.status.events
+            },
             ..self.status
         }
     }
@@ -2497,7 +2462,7 @@ impl FrameConductor {
             return Err(StageRefused::Lockstep(Box::new(error)));
         }
         self.open_runs_for_a_stage(at);
-        self.status.stages_added += 1;
+        self.status.events.stages_added += 1;
         self.stage_added = true;
         self.board.emit(
             crate::commands::OUTPUT_ADDED.name,
@@ -2822,7 +2787,7 @@ impl FrameConductor {
         let Some(end) = end else {
             return true;
         };
-        self.status.stages_removed += 1;
+        self.status.events.stages_removed += 1;
         self.board.emit(
             crate::commands::OUTPUT_REMOVED.name,
             [
@@ -3737,7 +3702,7 @@ impl FrameConductor {
             return;
         }
         let every = summary.every;
-        self.status.system_image_requests += 1;
+        self.status.events.system_image_requests += 1;
         // Each flag is taken in every case: a request for every stage answers its own. The walk
         // stops with the places; a place that holds no stage lets its flag go.
         for (rank, (stage, taken)) in self
@@ -4366,7 +4331,7 @@ impl FrameConductor {
         if let Some(graph) = graph {
             if !graph.main && self.main_track == Some(track) {
                 // The main track keeps a main graph: the one before stays.
-                self.status.service_graphs_refused += 1;
+                self.status.holds.service_graphs_refused += 1;
                 t3dd_journal::journal!(
                     warn,
                     "frame",
@@ -4383,7 +4348,7 @@ impl FrameConductor {
                     // Between two lots of the track no run of its graph of service is in flight;
                     // a refusal (a thread's inbox too small) keeps the graph before, and is
                     // counted.
-                    self.status.service_graphs_refused += 1;
+                    self.status.holds.service_graphs_refused += 1;
                 } else {
                     entry.main_service = main;
                     entry.trim_nodes = trim;
@@ -4425,7 +4390,7 @@ impl FrameConductor {
                     // A birth handed to a lot whose node S2 makes no track.
                     if birth.refused.is_none() {
                         birth.refused = Some(crate::service::birth_not_prepared());
-                        self.status.births_refused += 1;
+                        self.status.events.births_refused += 1;
                     }
                     continue;
                 };
@@ -4434,7 +4399,7 @@ impl FrameConductor {
                     if birth.refused.is_none() {
                         birth.refused = Some(crate::service::birth_not_prepared());
                     }
-                    self.status.births_refused += 1;
+                    self.status.events.births_refused += 1;
                 }
             }
             services.give_back(bundle);
@@ -4553,7 +4518,7 @@ impl FrameConductor {
             self.idle_series = false;
             return;
         }
-        self.status.service_lots_idle += 1;
+        self.status.events.service_lots_idle += 1;
         if self.idle_series {
             return;
         }
@@ -4607,7 +4572,7 @@ impl FrameConductor {
             }
             Err(refused) => refused,
         };
-        status.step_graphs_refused += 1;
+        status.events.step_graphs_refused += 1;
         let code = t3dd_base::HasErrorCode::code(&refused.error);
         if entry.step_retired {
             entry.step_kept = Some(refused.graph);
@@ -4657,11 +4622,11 @@ impl FrameConductor {
         // retires others, so the list never holds more than its room.
         entry.old_rings.clear();
         if !reload.done {
-            status.clock_reloads_refused += 1;
+            status.events.clock_reloads_refused += 1;
             return;
         }
         entry.clock_reload = None;
-        status.clock_reloads += 1;
+        status.events.clock_reloads += 1;
         let mut limits = reload.limits;
         let running = sim.clock.limits().max_pending_ticks;
         let wanted = reload.limits.max_pending_ticks;
@@ -4796,7 +4761,7 @@ impl FrameConductor {
         spec.paused = true;
         match self.insert_track(scheduler, Some(place), spec, world, graphs, boundary) {
             Ok(_) => {
-                self.status.births += 1;
+                self.status.events.births += 1;
                 // Born with the last measure: no lot of service only to give it again.
                 if self.costs_measure != 0 && costs == self.costs {
                     let measure = self.costs_measure;
@@ -4815,7 +4780,7 @@ impl FrameConductor {
                 );
                 // A place filled then refused is free again; one still reserved is released.
                 self.tracks.release(place);
-                self.status.births_refused += 1;
+                self.status.events.births_refused += 1;
                 if let Some(birth) = bundle.and_then(|bundle| {
                     bundle
                         .births
@@ -5056,7 +5021,7 @@ impl FrameConductor {
                             // the steps it slept through.
                             rest.wake(sim, now);
                             touched.track(track);
-                            status.woken_by_settings += 1;
+                            status.holds.woken_by_settings += 1;
                         }
                         None
                     }
@@ -5215,7 +5180,7 @@ impl FrameConductor {
                 let asked = other || returns_half;
                 let held = asked && self.main_held_back(out_before, &mut held_back);
                 if held {
-                    self.status.settings_held_back += 1;
+                    self.status.holds.settings_held_back += 1;
                     self.service_held = true;
                 }
                 if asked && !held {
@@ -5377,7 +5342,7 @@ impl FrameConductor {
                     }
                     Err(error) => {
                         birth.refused = Some(error);
-                        self.status.births_refused += 1;
+                        self.status.events.births_refused += 1;
                     }
                 }
             }
@@ -5696,7 +5661,7 @@ impl FrameConductor {
         if due && (entry.blocked == Blocked::Slot || !entry.ring.can_take_for_steps(first)) {
             if entry.blocked != Blocked::Slot {
                 block(entry, &mut self.blocked, Blocked::Slot);
-                self.status.slot_blocked += 1;
+                self.status.holds.slot_blocked += 1;
             }
             return StepsLaunch::Nothing;
         }
@@ -5788,14 +5753,14 @@ impl FrameConductor {
                 // Found above; never lost between: the clock as it was.
                 sim.clock = clock_before;
                 block(entry, &mut self.blocked, Blocked::Slot);
-                self.status.slot_blocked += 1;
+                self.status.holds.slot_blocked += 1;
                 return StepsLaunch::Nothing;
             };
             Some(slot.anchored(sim.clock.real_anchor()))
         } else {
             if due && pending >= sim.clock.limits().max_pending_ticks {
                 if entry.blocked != Blocked::Room {
-                    self.status.pending_blocked += 1;
+                    self.status.holds.pending_blocked += 1;
                 }
                 block(entry, &mut self.blocked, Blocked::Room);
             }
@@ -5870,7 +5835,7 @@ impl FrameConductor {
                 report.launched += 1;
                 report.steps = report.steps.saturating_add(plan.ticks);
                 if plan.ticks == 0 {
-                    self.status.settings_only_lots += 1;
+                    self.status.holds.settings_only_lots += 1;
                 }
                 if markers && is_main && plan.ticks > 0 {
                     self.sim_started = true;
@@ -7512,8 +7477,8 @@ mod tests {
         assert_eq!(
             (
                 conductor.stage_count(),
-                status.stages_added,
-                status.stages_removed
+                status.events.stages_added,
+                status.events.stages_removed
             ),
             (0, 0, 0),
             "nothing kept, nothing counted"
@@ -7626,7 +7591,7 @@ mod tests {
             1,
             "the refused stage left nothing; the first stays"
         );
-        assert_eq!(conductor.status().stages_added, 1);
+        assert_eq!(conductor.status().events.stages_added, 1);
         // Its place given back by the stage that leaves: the next stage takes it, one generation
         // higher.
         drop(first);

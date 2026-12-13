@@ -569,11 +569,15 @@ fn status_says_the_counts_of_the_conductor() {
             .rig
             .add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, now));
         scene.rig.settle(now);
-        let asked = scene.rig.conductor.status().system_image_requests;
+        let asked = scene.rig.conductor.status().events.system_image_requests;
         scene.rig.conductor.image_requests().request(stage);
         scene.rig.settle(now);
         let status = scene.rig.conductor.status();
-        assert_eq!(status.system_image_requests, asked + 1, "the request found");
+        assert_eq!(
+            status.events.system_image_requests,
+            asked + 1,
+            "the request found"
+        );
         let main = scene.rig.conductor.main_track();
         let Some(track) = scene.grouped.into_iter().find(|&track| Some(track) != main) else {
             panic!("a track that is not the main one");
@@ -583,20 +587,29 @@ fn status_says_the_counts_of_the_conductor() {
         scene.rig.settle_with(&mut facade, now);
         assert!(facade.birth.is_none(), "the birth left with the lot");
         let status = scene.rig.conductor.status();
-        assert_eq!(status.births_refused, 1, "the birth refused");
+        assert_eq!(status.events.births_refused, 1, "the birth refused");
         let said: FrameStatus = result(&registry, "frame.status", "{}");
         let said = &said.conductor;
         assert_eq!(
-            said.tallies.system_image_requests,
-            status.system_image_requests
+            said.tallies.events.system_image_requests,
+            status.events.system_image_requests
         );
-        assert_eq!(said.tallies.births, status.births);
-        assert_eq!(said.tallies.births_refused, status.births_refused);
-        assert_eq!(said.tallies.step_graphs_refused, status.step_graphs_refused);
-        assert_eq!(said.tallies.clock_reloads, status.clock_reloads);
+        assert_eq!(said.tallies.events.births, status.events.births);
         assert_eq!(
-            said.tallies.clock_reloads_refused,
-            status.clock_reloads_refused
+            said.tallies.events.births_refused,
+            status.events.births_refused
+        );
+        assert_eq!(
+            said.tallies.events.step_graphs_refused,
+            status.events.step_graphs_refused
+        );
+        assert_eq!(
+            said.tallies.events.clock_reloads,
+            status.events.clock_reloads
+        );
+        assert_eq!(
+            said.tallies.events.clock_reloads_refused,
+            status.events.clock_reloads_refused
         );
         let load = scene.rig.conductor.main_service_load().map(|load| {
             (
@@ -921,7 +934,10 @@ fn says_the_counts_of_the_rest() {
     let now = rig.conductor.time();
     rig.settle(now);
     let status = rig.conductor.status();
-    assert_eq!(status.system_image_wakes, 1, "the request at rest woke it");
+    assert_eq!(
+        status.events.system_image_wakes, 1,
+        "the request at rest woke it"
+    );
     let before = skipped_before.load(Ordering::Acquire);
     assert_eq!(
         status.sleeps_skipped,
@@ -930,8 +946,8 @@ fn says_the_counts_of_the_rest() {
     );
     let said: FrameStatus = result(&registry, "frame.status", "{}");
     assert_eq!(
-        said.conductor.tallies.system_image_wakes,
-        status.system_image_wakes
+        said.conductor.tallies.events.system_image_wakes,
+        status.events.system_image_wakes
     );
     assert_eq!(said.conductor.sleeps_skipped, status.sleeps_skipped);
 }
