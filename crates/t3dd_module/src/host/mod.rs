@@ -57,7 +57,7 @@ pub use switch_outcomes::{OutcomeRecord, SwitchOutcome};
 
 use crate::codes;
 use crate::contract::{PreparedModule, PresentModule, RunningModule};
-use crate::declarations::{ModuleDeclarations, declared_twice};
+use crate::declarations::{ModuleDeclarations, declared_twice, declared_twice_by};
 use crate::offer::OfferPlace;
 use crate::order::place;
 use crate::output::{LeftOver, StartOutput};
@@ -344,9 +344,11 @@ impl ModuleHost {
     ///
     /// # Errors
     ///
-    /// A requirement unknown or in a loop (`module.requires_unknown`,
-    /// `module.requires_cycle`); a `declare` that failed (`module.step_failed`, the module and
-    /// its code named); a name declared by two modules (`module.declared_twice`, both named).
+    /// A module given twice in `present` (`module.declared_twice`); a requirement unknown or in a
+    /// loop (`module.requires_unknown`, `module.requires_cycle`); a `declare` that failed
+    /// (`module.step_failed`, the module and its code named); a name declared by two modules
+    /// (`module.declared_twice`, both named), or an error code or an offer declared twice by one
+    /// module (`module.declared_twice`); an offer taken twice (`module.offer_taken_twice`).
     pub fn declare(
         present: &[&'static PresentModule],
         directory: &'static [KnownModule],
@@ -991,17 +993,48 @@ pub(crate) fn step_failed(step: &str, module: ModuleName, error: &EngineError) -
 }
 
 /// Refuses a name declared by two modules: a command or a topic, a set of settings, a journal
-/// channel, a memory account, a family of systems, a set of keys, an error code; and a fact, a
-/// capability or a `stop_wait` that a module may not declare.
+/// channel, a memory account, a family of systems, a set of keys, an error code; an error code
+/// one module declares twice; and a fact, a capability or a `stop_wait` that a module may not
+/// declare.
 fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
-    // At the start of the program only: the names are copied into the table.
-    let mut seen: FastMap<(&'static str, String), ModuleName> = FastMap::default();
-    let mut note = |what: &'static str, name: &str, module: ModuleName| match seen
-        .insert((what, name.to_owned()), module)
-    {
-        Some(first) if first != module => Err(declared_twice(what, name, first, module)),
-        _ => Ok(()),
-    };
+    // At the start of the program only: the table borrows the names from the declarations, each
+    // checked and noted by one hashed search, without a copy.
+    // Made at its size, from the length of every list of every module: it never grows.
+    let names: usize = modules
+        .iter()
+        .map(|module| {
+            let declared = &module.declarations;
+            let commands: usize = declared
+                .command_sets()
+                .iter()
+                .map(|set| set.commands.len() + set.topics.len())
+                .sum();
+            let settings: usize = declared
+                .setting_sets()
+                .iter()
+                .map(|set| set.settings.len())
+                .sum();
+            commands
+                + settings
+                + declared.channels().len()
+                + declared.accounts().len()
+                + declared.families().len()
+                + declared.keyed_sets().len()
+                + declared.codes().len()
+        })
+        .sum();
+    let mut seen: FastMap<(&'static str, &str), ModuleName> =
+        FastMap::with_capacity_and_hasher(names, Default::default());
+    // Whether `module` itself declared the name already. A name declared twice by one module is
+    // refused here for an error code only, which no registry after this one checks: a command,
+    // a topic, a setting, a channel or a family twice are refused by their own registries; a
+    // memory account is kept once at its declaration; a set of keys declared again the same
+    // changes nothing (`SettingsBuilder::declare_keys`).
+    let mut note =
+        |what: &'static str, name, module: ModuleName| match seen.insert((what, name), module) {
+            Some(first) if first != module => Err(declared_twice(what, name, first, module)),
+            again => Ok(again.is_some()),
+        };
     for module in modules {
         let name = module.present.name;
         if name.0.is_empty() {
@@ -1034,7 +1067,9 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
             note("set of keys", keys.name, name)?;
         }
         for code in declared.codes() {
-            note("error code", code.as_str(), name)?;
+            if note("error code", code.as_str(), name)? {
+                return Err(declared_twice_by("error code", code.as_str(), name));
+            }
         }
         for &capability in declared.capabilities() {
             check_capability(capability, name)?;
@@ -1051,13 +1086,22 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// Refuses an offer taken from a module not required (`module.offer_not_required`), never made
-/// by the module named (`module.offer_unknown`), or taken by two modules
-/// (`module.offer_taken_twice`, both named).
+/// Refuses an offer declared twice by its module (`module.declared_twice`: it would hold two
+/// places, the second never filled, and be listed twice), taken from a module not required
+/// (`module.offer_not_required`), never made by the module named (`module.offer_unknown`), or
+/// taken twice, by two modules or by one (`module.offer_taken_twice`).
 fn check_offers(modules: &[Hosted]) -> Result<(), EngineError> {
     let mut takers: Vec<(&str, &str, ModuleName)> = Vec::new();
     for module in modules {
         let taker = module.present.name;
+        // A module makes a handful of offers: each compared with those before it, without a
+        // table.
+        let offered = module.declarations.offered();
+        for (at, &name) in offered.iter().enumerate() {
+            if offered[..at].contains(&name) {
+                return Err(declared_twice_by("offer", name, taker));
+            }
+        }
         for &(from, name) in module.declarations.taken() {
             let fault = if !module.present.requires.contains(&from) {
                 Some((codes::OFFER_NOT_REQUIRED, "a module it does not require"))
@@ -1091,7 +1135,8 @@ fn check_offers(modules: &[Hosted]) -> Result<(), EngineError> {
 }
 
 /// Notes `taker` as the taker of the offer `name` of `from` (`OFFERED_BY_HOST` for a value of the
-/// host): refused (`module.offer_taken_twice`, both named) when a module took it already.
+/// host): refused (`module.offer_taken_twice`) when a module took it already, both named, or
+/// when `taker` itself did, named once.
 fn take_once<'a>(
     takers: &mut Vec<(&'a str, &'a str, ModuleName)>,
     (from, name, taker): (&'a str, &'a str, ModuleName),
@@ -1103,12 +1148,29 @@ fn take_once<'a>(
         takers.push((from, name, taker));
         return Ok(());
     };
-    let message = if from == crate::prepare::OFFERED_BY_HOST {
+    let by_host = from == crate::prepare::OFFERED_BY_HOST;
+    let message = if first == taker && by_host {
+        t3dd_base::message!(
+            "the value {name} the program of the host offers is taken twice by the module {taker}",
+            name = name,
+            taker = taker.0;
+            hint = "take each value once"
+        )
+    } else if first == taker {
+        t3dd_base::message!(
+            "the offer {name} of {from} is taken twice by the module {taker}",
+            name = name,
+            from = from,
+            taker = taker.0;
+            hint = "take each offer once"
+        )
+    } else if by_host {
         t3dd_base::message!(
             "the value {name} the program of the host offers is taken by the module {first} and by the module {second}",
             name = name,
             first = first.0,
-            second = taker.0
+            second = taker.0;
+            hint = "let one module only take the value {name}"
         )
     } else {
         t3dd_base::message!(
@@ -1116,7 +1178,8 @@ fn take_once<'a>(
             name = name,
             from = from,
             first = first.0,
-            second = taker.0
+            second = taker.0;
+            hint = "let one module only take the offer {name} of {from}"
         )
     };
     Err(EngineError::new(codes::OFFER_TAKEN_TWICE, message))
@@ -1434,6 +1497,86 @@ mod tests {
         drop(lent);
         assert_eq!(Arc::strong_count(list), 1);
         Ok(())
+    }
+
+    static OFFERS_TWICE: NeverPrepared = NeverPrepared {
+        declare: |declared| {
+            declared.offers(FIRST);
+            declared.offers(SECOND);
+            declared.offers(FIRST);
+        },
+    };
+    static P_OFFERS_TWICE: PresentModule =
+        present_switched("twice_offerer", &[], &OFFERS_TWICE, false);
+
+    static TAKES_TWICE: NeverPrepared = NeverPrepared {
+        declare: |declared| {
+            declared.takes("lend_offerer", FIRST);
+            declared.takes("lend_offerer", FIRST);
+        },
+    };
+    static P_TAKES_TWICE: PresentModule =
+        present_switched("twice_taker", &["lend_offerer"], &TAKES_TWICE, false);
+    static TAKES_HOST_TWICE: NeverPrepared = NeverPrepared {
+        declare: |declared| {
+            declared.takes_from_host(FIRST);
+            declared.takes_from_host(FIRST);
+        },
+    };
+    static P_TAKES_HOST_TWICE: PresentModule =
+        present_switched("twice_host_taker", &[], &TAKES_HOST_TWICE, false);
+
+    /// An offer, or a value of the host, one module takes twice refuses the declaration, saying
+    /// it is taken twice by that module, named once.
+    #[test]
+    fn an_offer_taken_twice_by_one_module_names_it_once() {
+        for (present, said) in [
+            (
+                [&P_OFFERER, &P_TAKES_TWICE],
+                format!(
+                    "the offer {FIRST} of lend_offerer is taken twice by the module twice_taker"
+                ),
+            ),
+            (
+                [&P_OFFERER, &P_TAKES_HOST_TWICE],
+                format!(
+                    "the value {FIRST} the program of the host offers is taken twice by the module twice_host_taker"
+                ),
+            ),
+        ] {
+            let refused =
+                ModuleHost::declare(&present, &[], host_values(), MonotonicClock::start()).err();
+            let Some(refused) = refused else {
+                panic!("the module took its offer twice");
+            };
+            assert_eq!(refused.code, crate::codes::OFFER_TAKEN_TWICE);
+            let text = refused.to_string();
+            assert!(text.contains(&said), "{text}");
+        }
+    }
+
+    /// An offer its module declares twice refuses the declaration, the offer and the module
+    /// named: it would hold a second place, never filled, and be listed twice.
+    #[test]
+    fn an_offer_declared_twice_by_its_module_is_refused() {
+        let refused = ModuleHost::declare(
+            &[&P_OFFERS_TWICE],
+            &[],
+            host_values(),
+            MonotonicClock::start(),
+        )
+        .err();
+        let Some(refused) = refused else {
+            panic!("the module declared its offer twice");
+        };
+        assert_eq!(refused.code, crate::codes::DECLARED_TWICE);
+        let text = refused.to_string();
+        assert!(
+            text.contains(&format!(
+                "the offer {FIRST} is declared twice by the module twice_offerer"
+            )),
+            "{text}"
+        );
     }
 
     /// A reserve too large says the largest value admitted while one the setting admits

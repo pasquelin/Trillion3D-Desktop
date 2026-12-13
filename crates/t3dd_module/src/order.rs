@@ -34,9 +34,32 @@ enum Walk {
 ///
 /// # Errors
 ///
-/// A module requires a module not present (`module.requires_unknown`), or the modules
-/// require one another in a loop (`module.requires_cycle`); each names the modules.
+/// A module given twice (`module.declared_twice`, the module named); a module requires a
+/// module not present (`module.requires_unknown`), or the modules require one another in a loop
+/// (`module.requires_cycle`); each names the modules.
 pub(crate) fn place(present: &[&'static PresentModule]) -> Result<Vec<Placed>, EngineError> {
+    // A module given twice, side by side once the names are sorted: one sort, at the launch.
+    // The empty name is left to its own refusal (`module.name_empty`), however many give it.
+    let mut names: Vec<&str> = present
+        .iter()
+        .map(|module| module.name.0)
+        .filter(|name| !name.is_empty())
+        .collect();
+    names.sort_unstable();
+    if let Some((twice, _)) = names
+        .iter()
+        .zip(names.iter().skip(1))
+        .find(|(name, next)| name == next)
+    {
+        return Err(EngineError::new(
+            codes::DECLARED_TWICE,
+            t3dd_base::message!(
+                "the module {module} is given twice in the modules present",
+                module = *twice;
+                hint = "give each module once in the modules present"
+            ),
+        ));
+    }
     // The requirements by the place of each module in `present`.
     let mut needed: Vec<Vec<usize>> = Vec::with_capacity(present.len());
     for module in present {
