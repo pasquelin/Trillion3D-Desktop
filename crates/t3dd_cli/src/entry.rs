@@ -389,13 +389,6 @@ fn serve_terminal(
         Ok(remote) => (Some(remote), None),
         Err(refused) => (None, Some(refused)),
     };
-    // A host named and not reached is said at once: no call goes elsewhere than where it was sent.
-    if asked.is_some()
-        && let Some(refused) = &not_attached
-    {
-        eprintln!("{refused}");
-        return code_status(refused.code().as_str());
-    }
     let host = Arc::new(ToolHost::new(
         Box::new(local.clone()),
         served.commands(),
@@ -403,6 +396,18 @@ fn serve_terminal(
         cli.catalog_cache_dir(),
         None,
     ));
+    let json = words
+        .iter()
+        .any(|word| word.strip_prefix("--") == Some(JSON));
+    // A host named and not reached is said at once: no call goes elsewhere than where it was sent.
+    if asked.is_some()
+        && let Some(refused) = not_attached
+    {
+        let envelope = host.refused(refused);
+        write_answer(&envelope, cli.output(), json);
+        local.close();
+        return exit_status(&envelope);
+    }
     let _given = context.host.set(Arc::downgrade(&host));
     let catalog = leak_catalog(&host.catalog());
     let mut argv = vec![CLIENT_NAME.to_owned()];
@@ -430,8 +435,9 @@ fn serve_terminal(
                 }
                 (ErrorKind::InvalidSubcommand, Some(refused)) => {
                     // A command of a host, and no host: how to launch or reach one.
-                    eprintln!("{refused}");
-                    code_status(refused.code().as_str())
+                    let envelope = host.refused(refused.clone());
+                    write_answer(&envelope, cli.output(), json);
+                    exit_status(&envelope)
                 }
                 _ => {
                     let _shown = error.print();

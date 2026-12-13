@@ -46,9 +46,11 @@ clap = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["io-std"] }
 
-# For the tests only: the folder of a test removed at its end, and the outcome of a test.
+# For the tests only: the folder of a test removed at its end, and the outcome of a test; the
+# launch of a host of a test, its folders of the user given as facts.
 [dev-dependencies]
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+t3dd_engine = { path = "../t3dd_engine", features = ["federation", "test-support"] }
 
 [lints]
 workspace = true
