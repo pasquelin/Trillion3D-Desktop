@@ -38,16 +38,37 @@ pub enum ToolHost {
     Tab,
 }
 
-/// The state of a button, kept by the caller.
+/// Fixed (standard): the keys that press a button when the caller gives it the keys.
+pub(super) const PRESSING_KEYS: &[Key] = &[Key::Enter, Key::Space];
+
+/// The state of a control that is pressed, kept by the caller: a button, and the state a switch
+/// ([`super::Toggle`]) and a box to check ([`super::Checkbox`]) hold.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ButtonState {
     /// The pointer over it.
     pointer: Pointer,
     /// Whether it cannot be played.
-    pub disabled: bool,
+    disabled: bool,
 }
 
 impl ButtonState {
+    /// Whether it cannot be played.
+    #[inline]
+    pub fn disabled(&self) -> bool {
+        self.disabled
+    }
+
+    /// Makes it playable or not: the one way to grey a control that is pressed. Greyed, it lets
+    /// go of the press it held: the release that follows plays nothing, even once it can be
+    /// played again.
+    #[inline]
+    pub fn set_disabled(&mut self, disabled: bool) {
+        if disabled {
+            self.pointer.let_go();
+        }
+        self.disabled = disabled;
+    }
+
     /// A button at rest, playable.
     pub const AT_REST: Self = Self {
         pointer: Pointer::AT_REST,
@@ -65,15 +86,25 @@ impl ButtonState {
 
     /// Takes `event` for the button at `rect`; gives [`Intent::Pressed`] when it is pressed.
     pub fn event(&mut self, event: Event<'_>, rect: Rect) -> Intent {
-        let pressed = match event {
-            Event::Key(Key::Enter | Key::Space, _) => true,
-            _ => self.pointer.click(event, rect),
-        };
-        if pressed && !self.disabled {
+        if self.played(event, rect, PRESSING_KEYS) {
             Intent::Pressed
         } else {
             Intent::None
         }
+    }
+
+    /// Takes `event` for the control at `rect`: whether it is played, by a click on it (the
+    /// main button down on it, then up on it) or by one of `keys`, and can be played. A control
+    /// that cannot be played takes no press, and greying it lets go of the one it held (it never
+    /// shows pressed, and a release on it plays nothing once it can be played again); the
+    /// pointer over it is followed all the same: its tooltip still says why.
+    pub(super) fn played(&mut self, event: Event<'_>, rect: Rect, keys: &[Key]) -> bool {
+        let played = match event {
+            Event::Key(key, _) => keys.contains(&key),
+            Event::Down(..) if self.disabled => false,
+            _ => self.pointer.click(event, rect),
+        };
+        played && !self.disabled
     }
 
     /// Whether it shows as under the pointer (never when it cannot be played).
@@ -357,5 +388,46 @@ impl ToolButton {
             glyph,
             look.faded(ink, disabled),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_kit::click;
+    use super::*;
+
+    /// A press held when the button turns greyed is let go as it greys: its release, once the
+    /// button can be played again, plays nothing, with or without a press while greyed.
+    #[test]
+    fn greying_a_button_lets_go_of_the_press_held() {
+        let rect = Rect::new(0, 0, 20, 20);
+        let [down, up] = click((10.0, 10.0));
+        let mut state = ButtonState::AT_REST;
+        assert_eq!(state.event(down, rect), Intent::None);
+        assert!(state.pressed());
+        state.set_disabled(true);
+        assert!(!state.pressed(), "the press held is let go");
+        state.set_disabled(false);
+        assert_eq!(
+            state.event(up, rect),
+            Intent::None,
+            "the lost release plays nothing"
+        );
+        assert_eq!(state.event(down, rect), Intent::None);
+        state.set_disabled(true);
+        assert_eq!(state.event(down, rect), Intent::None);
+        assert!(!state.pressed(), "a greyed press is not held");
+        state.set_disabled(false);
+        assert_eq!(
+            state.event(up, rect),
+            Intent::None,
+            "the lost release plays nothing"
+        );
+        assert_eq!(state.event(down, rect), Intent::None);
+        assert_eq!(
+            state.event(up, rect),
+            Intent::Pressed,
+            "a whole click plays again"
+        );
     }
 }

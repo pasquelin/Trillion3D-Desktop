@@ -121,7 +121,7 @@ impl TrackLot {
     /// Whether the track asks for its lot of service, for any reason.
     #[inline]
     pub(crate) fn asks_service(&self) -> bool {
-        self.wants_service || self.wait_retry
+        asks_service(self.wants_service, self.wait_retry)
     }
 
     /// The track of the lot.
@@ -375,6 +375,18 @@ impl MainServiceLoad {
     /// the steady state.
     pub(crate) fn reserve_for(&mut self, owners: usize, tracks: usize) {
         self.route.reserve_for(owners);
+        self.beside_route().reserve_for(owners, tracks);
+    }
+
+    /// Back from a lot of service: takes the room reserved in `spare` while it was out, when
+    /// a track or a stage was added meanwhile. No allocation.
+    pub(crate) fn exchange_room(&mut self, spare: &mut SpareOwnerLists) {
+        self.route.exchange_room(&mut spare.route);
+        self.beside_route().exchange_room(spare.beside_route());
+    }
+
+    /// Its lists beside its route.
+    fn beside_route(&mut self) -> BesideRoute<'_> {
         BesideRoute {
             returned: &mut self.returned,
             first_unplanned: &mut self.first_unplanned,
@@ -382,18 +394,6 @@ impl MainServiceLoad {
             clock_waits: &mut self.clock_waits,
             removed: &mut self.removed,
         }
-        .reserve_for(owners, tracks);
-    }
-
-    /// Back from a lot of service: takes the room reserved in `spare` while it was out, when
-    /// a track or a stage was added meanwhile. No allocation.
-    pub(crate) fn exchange_room(&mut self, spare: &mut SpareOwnerLists) {
-        self.route.exchange_room(&mut spare.route);
-        exchange_room(&mut self.returned, &mut spare.returned);
-        exchange_room(&mut self.first_unplanned, &mut spare.first_unplanned);
-        exchange_room(&mut self.reloaded, &mut spare.reloaded);
-        exchange_room(&mut self.clock_waits, &mut spare.clock_waits);
-        exchange_room(&mut self.removed, &mut spare.removed);
     }
 }
 
@@ -417,6 +417,23 @@ impl BesideRoute<'_> {
         reserve_total(self.clock_waits, tracks);
         reserve_total(self.removed, tracks);
     }
+
+    /// Takes the room of `other`'s lists in exchange for its own, list by list. No allocation.
+    fn exchange_room(self, other: BesideRoute<'_>) {
+        exchange_room(self.returned, other.returned);
+        exchange_room(self.first_unplanned, other.first_unplanned);
+        exchange_room(self.reloaded, other.reloaded);
+        exchange_room(self.clock_waits, other.clock_waits);
+        exchange_room(self.removed, other.removed);
+    }
+}
+
+/// Whether a track asks for its lot of service, for any reason: it wants it
+/// (`TrackLot::wants_service`), or it is asked again once its retry is due
+/// (`TrackLot::wait_retry`). The one rule of the lot and of what the conductor reads of it.
+#[inline]
+pub(crate) const fn asks_service(wants_service: bool, wait_retry: bool) -> bool {
+    wants_service || wait_retry
 }
 
 /// The room of a list of the rings and clocks said reloaded, for `tracks` tracks: each of the
@@ -443,6 +460,11 @@ impl SpareOwnerLists {
     /// list left smaller from an exchange (always empty) is replaced here.
     pub(crate) fn reserve_for(&mut self, owners: usize, tracks: usize) {
         reserve_total(&mut self.route, owners);
+        self.beside_route().reserve_for(owners, tracks);
+    }
+
+    /// Its lists beside the route.
+    fn beside_route(&mut self) -> BesideRoute<'_> {
         BesideRoute {
             returned: &mut self.returned,
             first_unplanned: &mut self.first_unplanned,
@@ -450,7 +472,6 @@ impl SpareOwnerLists {
             clock_waits: &mut self.clock_waits,
             removed: &mut self.removed,
         }
-        .reserve_for(owners, tracks);
     }
 }
 

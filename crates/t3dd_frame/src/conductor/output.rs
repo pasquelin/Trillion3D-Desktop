@@ -207,11 +207,7 @@ impl OutputRedraw {
 
     /// The rank of the rule in `ALL`, as the board of the state keeps it.
     pub fn rank(self) -> u64 {
-        Self::ALL
-            .iter()
-            .position(|&redraw| redraw == self)
-            .and_then(|rank| u64::try_from(rank).ok())
-            .unwrap_or(u64::MAX)
+        super::rank_in(&Self::ALL, self)
     }
 }
 
@@ -266,11 +262,7 @@ impl ImageReason {
 
     /// The rank of the reason in `ALL`, as the board of the state keeps it.
     pub fn rank(self) -> u64 {
-        Self::ALL
-            .iter()
-            .position(|&reason| reason == self)
-            .and_then(|rank| u64::try_from(rank).ok())
-            .unwrap_or(u64::MAX)
+        super::rank_in(&Self::ALL, self)
     }
 }
 

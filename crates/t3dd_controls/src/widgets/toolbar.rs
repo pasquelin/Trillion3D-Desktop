@@ -442,7 +442,7 @@ impl Toolbar {
             let Some(state) = self.items.get_mut(index) else {
                 break;
             };
-            state.button_mut().disabled = item.disabled();
+            state.button_mut().set_disabled(item.disabled());
             // The pointer coming over an item opens its list; a list opens at the press on it, as
             // a desktop does; the modes of a tool armed at the press of the second button.
             let hovers = matches!(event, Event::Move(point, _) if rect.contains(point))
@@ -604,7 +604,7 @@ impl Toolbar {
         {
             let state = self.items.get(index).copied().unwrap_or_default();
             let mut button = *state.button();
-            button.disabled = items[index].disabled();
+            button.set_disabled(items[index].disabled());
             let open = state.is_open();
             match items[index] {
                 ToolItem::Tool(tool) => ToolButton::draw_kept(
