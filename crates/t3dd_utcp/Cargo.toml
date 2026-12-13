@@ -15,7 +15,9 @@ design = "docs/design/commandes.md"
 # A crate of the `t3dd` tool, never in a program a host runs (docs/design/commandes.md §3.2).
 kind = "tool"
 # t3dd_command is public: every refusal is its error of a command, with a stable code.
-public-deps = ["t3dd_command"]
+# t3dd_user_folders is public: the two lists of the variables of the folders of the person are
+# those of the crate that reads them, re-exported here (docs/design/core.md amendment 79 point 9).
+public-deps = ["t3dd_command", "t3dd_user_folders"]
 
 # The manual UTCP 1.1 (docs/design/commandes.md §3.12.3), written by a pure function from the
 # catalogue `t3dd.catalog.v1` of the registry: its names, its schemas (the one writer of
@@ -24,6 +26,9 @@ public-deps = ["t3dd_command"]
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
 t3dd_command = { path = "../t3dd_command" }
+# The variables of the environment the folders of the person are read from, which the `cli`
+# template passes on.
+t3dd_user_folders = { path = "../t3dd_user_folders" }
 serde_json = { workspace = true }
 
 # For the tests only, never in what the crate ships: validates each manual against our schema

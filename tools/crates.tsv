@@ -10,6 +10,7 @@ t3dd_unix_signal_disposition	P1	0	docs/design/core.md	lib	Boundary crate to the 
 t3dd_collections	P1	0	docs/design/core.md	lib	Engine containers: hash maps, interned names, queues and rings, small containers and content hashes, sets of bits (some atomic, shared between threads), and the stable order of a graph of indices.
 t3dd_journal	P1	0	docs/design/core.md	lib	Engine log, written without allocation or contention.
 t3dd_topology	P1	0	docs/design/ordonnanceur.md	lib	CPU topology detection and placement of critical threads.
+t3dd_user_folders	P1	0	docs/design/core.md	lib	The four folders the system gives the person (configuration, data, cache, run), read once from the environment by the rule of each family of systems; absent where the system gives none, never guessed.
 t3dd_tasks	P1	1	docs/design/ordonnanceur.md	lib	Work-stealing task scheduler and per-frame dependency graph.
 t3dd_ecs	P1	1	docs/design/ecs.md	lib	Archetype ECS with SoA storage, change detection and deferred structural commands.
 t3dd_ecs_macros	P1	1	docs/design/ecs.md	macro	Derive macros for t3dd_ecs.

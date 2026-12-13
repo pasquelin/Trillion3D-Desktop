@@ -62,6 +62,9 @@ t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_frame = { path = "../t3dd_frame" }
 # The host of the modules of a host that runs a conductor (docs/design/core.md §3.7).
 t3dd_module = { path = "../t3dd_module" }
+# The four folders of the person, read once at the start (docs/design/core.md §3.7 step 1,
+# amendment 79): the rule the tooling reads too, without the facade.
+t3dd_user_folders = { path = "../t3dd_user_folders" }
 
 # The stop signals of the system (docs/design/core.md amendment 53): on the systems of the Unix
 # family, SIGTERM, SIGINT and SIGHUP; under Windows, the console events.

@@ -3349,6 +3349,7 @@ dependencies = [
  "t3dd_tasks",
  "t3dd_topology",
  "t3dd_unix_signal_disposition",
+ "t3dd_user_folders",
 ]
 
 [[package]]
@@ -3884,6 +3885,10 @@ name = "t3dd_upscale"
 version = "0.0.0"
 
 [[package]]
+name = "t3dd_user_folders"
+version = "0.0.0"
+
+[[package]]
 name = "t3dd_utcp"
 version = "0.0.0"
 dependencies = [
@@ -3891,6 +3896,7 @@ dependencies = [
  "serde_json",
  "t3dd_base",
  "t3dd_command",
+ "t3dd_user_folders",
 ]
 
 [[package]]

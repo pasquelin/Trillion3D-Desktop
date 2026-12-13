@@ -10,7 +10,9 @@ use super::common::{
     DIRECTORY, ask, behind, closed, commands, install_launch, installed, launched, prepared_host,
     present, scheduler, serve_with, settings_service, values, world, write_setting,
 };
-use t3dd_base::{EngineError, HostKind, HostProfile, ModuleName, MonotonicClock, NameKey, TrackId};
+use t3dd_base::{
+    CodeList, EngineError, HostKind, HostProfile, ModuleName, MonotonicClock, NameKey, TrackId,
+};
 use t3dd_frame::family::{FamilyCadence, SystemFamily};
 use t3dd_module::{
     InitialChoice, ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext,
@@ -401,11 +403,19 @@ mod keyed_codes {
     }
 }
 
-/// A module that declares, under `keys`, a set of keys and a set of resources, and its error
-/// codes under `codes`.
+/// A second list of codes of the keyed module that holds its code again, under another static.
+mod keyed_codes_again {
+    t3dd_base::error_codes! {
+        /// The code of the tests, written in a second list.
+        pub KEYED_FAILED = "keyed.failed";
+    }
+}
+
+/// A module that declares, under `keys`, a set of keys and a set of resources, and the lists of
+/// error codes `codes`, in order.
 struct Keyed {
     keys: bool,
-    codes: bool,
+    codes: &'static [&'static CodeList],
 }
 
 impl ModuleDefinition for Keyed {
@@ -416,8 +426,8 @@ impl ModuleDefinition for Keyed {
             declared.setting_keys("keyed_lanes", vec![key("near")?, key("far")?]);
             declared.resources(&KEYED_RESOURCES);
         }
-        if self.codes {
-            declared.error_codes(&keyed_codes::LIST);
+        for list in self.codes {
+            declared.error_codes(list);
         }
         Ok(declared)
     }
@@ -442,22 +452,34 @@ static KEYED_RESOURCES: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {
 
 static KEYED: Keyed = Keyed {
     keys: true,
-    codes: true,
+    codes: &[&keyed_codes::LIST],
 };
 static CODED: Keyed = Keyed {
     keys: false,
-    codes: true,
+    codes: &[&keyed_codes::LIST],
+};
+/// One list of codes given twice: its code declared twice by the module.
+static CODED_TWICE: Keyed = Keyed {
+    keys: false,
+    codes: &[&keyed_codes::LIST, &keyed_codes::LIST],
+};
+/// Two lists that hold one code, under two statics: one text declared twice by the module.
+static CODED_IN_TWO_LISTS: Keyed = Keyed {
+    keys: false,
+    codes: &[&keyed_codes::LIST, &keyed_codes_again::LIST],
 };
 /// Keys alone: two of them declare one set of keys twice, and nothing else.
 static KEYS_ONLY: Keyed = Keyed {
     keys: true,
-    codes: false,
+    codes: &[],
 };
 static P_KEYED: PresentModule = present("keyed", &[], &KEYED);
 static P_KEYS_ONLY: PresentModule = present("k1", &[], &KEYS_ONLY);
 static P_KEYS_ONLY_TOO: PresentModule = present("k2", &[], &KEYS_ONLY);
 static P_CODED: PresentModule = present("c1", &[], &CODED);
 static P_CODED_TOO: PresentModule = present("c2", &[], &CODED);
+static P_CODED_TWICE: PresentModule = present("c3", &[], &CODED_TWICE);
+static P_CODED_IN_TWO_LISTS: PresentModule = present("c4", &[], &CODED_IN_TWO_LISTS);
 
 /// The keys a module declares come out of the host in order and reach the registry of the
 /// settings: declared there again differently, the freeze refuses them.
@@ -526,6 +548,27 @@ fn a_code_declared_twice_is_refused() {
         };
         assert_eq!(code, t3dd_module::codes::DECLARED_TWICE);
         assert!(text.contains(what), "{text}");
+    }
+}
+
+/// An error code one module declares twice — one list given twice, or two lists that hold one
+/// code — refuses the declaration, naming the code and the module: it would be twice in
+/// `error.list` and in the fingerprint of the table.
+#[test]
+fn a_code_one_module_declares_twice_is_refused() {
+    for (present, module) in [(&P_CODED_TWICE, "c3"), (&P_CODED_IN_TWO_LISTS, "c4")] {
+        let refused =
+            ModuleHost::declare(&[present], DIRECTORY, values(), MonotonicClock::start()).err();
+        let Some(refused) = refused else {
+            panic!("the module {module} declared its code twice");
+        };
+        assert_eq!(refused.code, t3dd_module::codes::DECLARED_TWICE);
+        let text = refused.to_string();
+        assert!(
+            text.contains(keyed_codes::KEYED_FAILED.as_str())
+                && text.contains(&format!("declared twice by the module {module}")),
+            "{text}"
+        );
     }
 }
 
