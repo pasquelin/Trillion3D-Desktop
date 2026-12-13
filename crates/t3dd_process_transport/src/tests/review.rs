@@ -9,27 +9,25 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use t3dd_command::test_support::Heard;
-use t3dd_command::{Envelope, Status, codes};
+use t3dd_command::{Status, codes};
 
 use super::roles::CRLF_LINE_BYTES;
 use super::{Outcome, STATE_LOOK, TEST_WAIT_LIMIT, Trial};
 use crate::transport::read_at_most;
 
-/// A call `hang` named `first` in flight, then two calls `envelope` waiting behind it.
-fn one_in_flight_two_waiting(trial: &mut Trial) -> Outcome<[Box<Envelope>; 3]> {
-    let first = trial.call("hang", "first")?;
-    trial.ready("first")?;
-    trial.ready("grandchild")?;
-    let second = trial.call("envelope", "second")?;
-    let third = trial.call("envelope", "third")?;
-    Ok([first, second, third])
-}
-
 #[test]
 fn a_close_with_calls_waiting_leaves_the_next_generation_its_whole_queue() -> Outcome {
     let mut trial = Trial::of("plain")?;
     trial.enabled()?;
-    let waiting = one_in_flight_two_waiting(&mut trial)?;
+    // A call in flight, then two waiting behind it.
+    let first = trial.call("hang", "first")?;
+    trial.ready("first")?;
+    trial.ready("grandchild")?;
+    let waiting = [
+        first,
+        trial.call("envelope", "second")?,
+        trial.call("envelope", "third")?,
+    ];
     // Closed with two calls waiting, read again at once: the generation born counts its own
     // calls, whatever the one closed takes off its own.
     trial.disable()?;

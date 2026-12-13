@@ -249,8 +249,8 @@ impl Trial {
         locked(&self.launch)
     }
 
-    /// Calls `name` with `args` as a person at a terminal ([`person`]): the envelope given at once, its job stepped once (a federated call is
-    /// handed to the transport).
+    /// Calls `name` with `args` as a person at a terminal ([`person`]): the envelope given at once,
+    /// its job stepped once (a federated call is handed to the transport).
     pub(crate) fn ask(&mut self, name: &str, args: &str) -> Outcome<Box<Envelope>> {
         let envelope = answered_now(&self.registry, &mut person(), CallRequest::json(name, args))?;
         self.jobs.run_once(&self.registry);

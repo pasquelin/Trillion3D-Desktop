@@ -67,8 +67,8 @@ pub(crate) fn spawn_reader(
     let handle = thread::Builder::new()
         .name("provider-read".to_owned())
         .spawn(move || {
-            let _gone = GoneOnExit(stops.clone());
-            read_until_closed(&theirs, &stream, &stops);
+            let gone = GoneOnExit(stops);
+            read_until_closed(&theirs, &stream, &gone.0);
         })?;
     Ok((ReaderControl { pair: ours }, handle))
 }

@@ -597,22 +597,22 @@ impl Transporter {
             left_said: false,
             #[cfg(windows)]
             inherited,
-            helpers_stops: helpers_stops.clone(),
+            helpers_stops,
         };
         transporter.describe();
-        transporter.bear_helpers(&helpers_stops);
+        transporter.bear_helpers();
         transporter
     }
 
     /// Bears the waiting thread and, unless a reading thread of an earlier generation is still
     /// left, the reading thread; a refusal is kept as the reason every call fails.
-    fn bear_helpers(&mut self, stops: &Sender<Stop>) {
+    fn bear_helpers(&mut self) {
         #[cfg(windows)]
         if let Some(inherited) = self.inherited.take_if(|left| left.is_finished()) {
             let _ended = inherited.join();
             self.left = false;
         }
-        match spawn_waiter(Arc::clone(&self.common), stops.clone()) {
+        match spawn_waiter(Arc::clone(&self.common), self.helpers_stops.clone()) {
             Ok(waiter) => self.waiter = Some(waiter),
             Err(error) => self.unborn = Some(error.to_string()),
         }
@@ -620,11 +620,8 @@ impl Transporter {
         let reader_free = self.inherited.is_none();
         #[cfg(unix)]
         let reader_free = true;
-        if reader_free {
-            match stream::spawn_reader(Arc::clone(&self.stream), stops.clone()) {
-                Ok(reader) => self.reader = Some(reader),
-                Err(error) => self.unborn = Some(error.to_string()),
-            }
+        if reader_free && let Err(reason) = self.bear_reader() {
+            self.unborn = Some(reason);
         }
         #[cfg(test)]
         self.common.probe.threads_born(
