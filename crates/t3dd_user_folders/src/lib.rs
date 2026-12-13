@@ -134,7 +134,10 @@ fn folders_by_rule(
         || folder(HOME).or_else(|| home_record().filter(|record| !record.as_os_str().is_empty()));
     match rule {
         FolderRule::Apple => {
-            let library = home().map(|home| home.join(APPLE_LIBRARY));
+            let library = home().map(|mut home| {
+                home.push(APPLE_LIBRARY);
+                home
+            });
             let support = library.as_ref().map(|library| library.join(APPLE_SUPPORT));
             UserFolders {
                 config: support.clone(),

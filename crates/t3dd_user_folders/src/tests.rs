@@ -36,6 +36,7 @@ fn record_never_read() -> Option<PathBuf> {
     panic!("the record of the person was read")
 }
 
+/// The folder `text`, as a rule gives it.
 fn path(text: &str) -> Option<PathBuf> {
     Some(PathBuf::from(text))
 }
