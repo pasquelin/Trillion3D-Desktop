@@ -50,7 +50,7 @@ pub use endpoints::{
     UNIX_INHERITED_VARIABLES, UtcpEndpoints, WINDOWS_FOLDER_VARIABLES, WINDOWS_INHERITED_VARIABLES,
 };
 pub use manual::{STREAMED_COMMAND, TOKEN_VARIABLE, UTCP_VERSION, UtcpManual, utcp_manual};
-pub use settings::UtcpSettings;
+pub use settings::{PROGRAM_BYTES_MOST, TEMPLATES_MOST, UtcpSettings};
 
 #[cfg(test)]
 mod tests;

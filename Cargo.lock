@@ -3180,6 +3180,22 @@ version = "0.0.0"
 [[package]]
 name = "t3dd_cli"
 version = "0.0.0"
+dependencies = [
+ "clap",
+ "serde_json",
+ "t3dd_base",
+ "t3dd_command",
+ "t3dd_engine",
+ "t3dd_journal",
+ "t3dd_link",
+ "t3dd_mcp",
+ "t3dd_process_transport",
+ "t3dd_project_settings",
+ "t3dd_reflect",
+ "t3dd_settings",
+ "t3dd_utcp",
+ "tokio",
+]
 
 [[package]]
 name = "t3dd_collections"

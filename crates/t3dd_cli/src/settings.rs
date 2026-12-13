@@ -1,0 +1,274 @@
+//! The settings of the tool (docs/design/commandes.md §9.4; `core.md` amendment 74 point 14):
+//! `cli.*`, how the terminal writes and how long it waits, and `cli.provider.*`, the transport of
+//! the providers outside the tool. Declared here, by the derivation of `t3dd_settings`, each
+//! default and each bound written once; their sources are those of the tool: the default, the
+//! person (`user`) and the command line (`session`). The tool inscribes them with the sets of the
+//! crates it links ([`TOOL_SETS`]).
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use t3dd_command::settings::PATH_SETTING_MAX_BYTES;
+use t3dd_process_transport::{
+    CALL_WAIT_MS_LEAST, CALL_WAIT_MS_MOST, CallSettings, ERROR_TAIL_BYTES_LEAST,
+    ERROR_TAIL_BYTES_MOST, EVENT_LINE_BYTES_LEAST, EVENT_LINE_BYTES_MOST, QUEUE_CAPACITY_LEAST,
+    QUEUE_CAPACITY_MOST, STOPPED_LOOK_MS_LEAST, STOPPED_LOOK_MS_MOST,
+};
+use t3dd_reflect::Reflect;
+use t3dd_settings::fact_names::USER_CACHE_DIR;
+use t3dd_settings::{FactView, SettingChoice, SettingSetDecl, SettingValue, Settings};
+
+/// Fixed (format): the folder of the engine under the cache folder of the person, where the tool
+/// keeps the catalogues it read, by their fingerprints.
+const ENGINE_SUBDIR: &str = t3dd_link::ENGINE_SUBDIR;
+
+/// Setting bound (cli.catalog_cache_dir): the cell of a path of `t3dd_command`, in the width of a
+/// length.
+pub const PATH_BYTES_MOST: u32 = {
+    assert!(PATH_SETTING_MAX_BYTES <= u32::MAX as usize);
+    PATH_SETTING_MAX_BYTES as u32
+};
+
+/// How the terminal writes an answer (`cli.output`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "cli.output_choice")]
+pub enum OutputMode {
+    /// The envelope as JSON when the output is not a terminal, for a person otherwise.
+    Auto,
+    /// Always the envelope, as JSON.
+    Json,
+    /// Always for a person: tables for the lists, `key: value` for the objects.
+    Human,
+}
+
+/// Whether the terminal writes in colour (`cli.color`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "cli.color_choice")]
+pub enum ColorMode {
+    /// Colour only towards a terminal.
+    Auto,
+    /// Always.
+    Always,
+    /// Never.
+    Never,
+}
+
+/// `cli.catalog_cache_dir`: `t3dd/` under the cache folder of the person; empty where the system
+/// gives none (the tool then keeps no catalogue on the disk).
+fn catalog_cache_dir(view: &FactView<'_>) -> SettingValue {
+    view.folder_under(USER_CACHE_DIR, ENGINE_SUBDIR)
+}
+
+/// The settings `cli.*`: how the terminal writes an answer and how long it waits for one.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "cli.settings", version = 1, default)]
+#[settings(domain = "cli", group = none)]
+pub struct CliSettings {
+    /// How an answer is written: the envelope as JSON, or for a person.
+    #[setting(default = OutputMode::Auto, machine = none,
+              origin = "reasoning: an output redirected is read by a program, a terminal by a person",
+              sources = "user, session", writer = author, takes_effect = next_boundary)]
+    output: OutputMode,
+
+    /// Whether the terminal writes in colour.
+    #[setting(default = ColorMode::Auto, machine = none,
+              origin = "reasoning: colour only towards a terminal",
+              sources = "user, session", writer = author, takes_effect = next_boundary)]
+    color: ColorMode,
+
+    /// How long the tool waits for the answer of a call to a host.
+    #[reflect(range(1_000..=3_600_000), unit = "ms")]
+    #[setting(default = 60_000, machine = none,
+              origin = "trillion3d: trillion3d-actions-et-mcp.md §3.6",
+              sources = "user, session", writer = author, takes_effect = next_boundary)]
+    call_timeout_ms: u32,
+
+    /// What the tool keeps of `cli.call_timeout_ms` to write and carry an answer.
+    #[reflect(range(100..=60_000), unit = "ms")]
+    #[setting(default = 1_000, machine = none,
+              origin = "reasoning: writing and carrying an answer, under the second; to_measure: bench/commandes-latence, the slowest writing seen, doubled",
+              sources = "user, session", writer = author, takes_effect = next_boundary)]
+    timeout_margin_ms: u32,
+
+    /// The folder where the tool keeps the catalogues it read, by their fingerprints; empty: none
+    /// kept. Marked `admin`: the tool reads again what it finds there, and a catalogue decides
+    /// what the terminal offers (amendment 43 point 88 (b)).
+    #[reflect(length(0..=PATH_BYTES_MOST))]
+    #[setting(default = derived(catalog_cache_dir, reads = ["os.user_cache_dir"]),
+              origin = "fact: os.user_cache_dir: the cache folder of the person",
+              sources = "user", writer = author, admin, takes_effect = next_boundary)]
+    catalog_cache_dir: String,
+
+    /// How often the tool looks for the announcement of a host it launched (`host.launch`,
+    /// `t3dd mcp --launch`), until `cli.call_timeout_ms` has passed.
+    #[reflect(range(1..=1_000), unit = "ms")]
+    #[setting(default = 20, machine = none,
+              origin = "reasoning: a host announces itself once its module link is on, tens to hundreds of milliseconds after its launch; a look costs the reading of a small folder",
+              sources = "user, session", writer = author, takes_effect = next_boundary)]
+    launch_look_ms: u32,
+}
+
+impl CliSettings {
+    /// `cli.output`.
+    pub fn output(&self) -> OutputMode {
+        self.output
+    }
+
+    /// `cli.color`.
+    pub fn color(&self) -> ColorMode {
+        self.color
+    }
+
+    /// How long the link waits for an answer: `cli.call_timeout_ms`.
+    pub fn call_timeout(&self) -> Duration {
+        Duration::from_millis(u64::from(self.call_timeout_ms))
+    }
+
+    /// The longest wait a call may ask the host for (`job.wait`, `event.read`): what
+    /// `cli.call_timeout_ms` leaves once `cli.timeout_margin_ms` is kept.
+    pub fn longest_host_wait_ms(&self) -> u32 {
+        self.call_timeout_ms.saturating_sub(self.timeout_margin_ms)
+    }
+
+    /// How often the tool looks for the announcement of a host it launched.
+    pub fn launch_look(&self) -> Duration {
+        Duration::from_millis(u64::from(self.launch_look_ms))
+    }
+
+    /// The folder of the catalogues kept; `None` when the setting is empty.
+    pub fn catalog_cache_dir(&self) -> Option<PathBuf> {
+        (!self.catalog_cache_dir.is_empty()).then(|| PathBuf::from(&self.catalog_cache_dir))
+    }
+}
+
+/// The settings `cli.provider.*`: the transport of a provider outside the tool, a child process
+/// per call (`t3dd_process_transport`); the bounds are those the crate of the transport publishes.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "cli.provider_settings", version = 1, default)]
+#[settings(domain = "cli.provider", group = none)]
+pub struct ProviderSettings {
+    /// The deadline of a call of a provider: past it, its whole tree of processes is stopped.
+    #[reflect(range(CALL_WAIT_MS_LEAST..=CALL_WAIT_MS_MOST), unit = "ms")]
+    #[setting(default = 600_000, machine = none,
+              origin = "reasoning: the first call after a change of the tooling builds it again, minutes on a loaded machine; to_measure: bench/editeur-reglages, the scenario of the first call of the tooling",
+              sources = "user, session", writer = author, takes_effect = next_boundary)]
+    call_wait_ms: u64,
+
+    /// The calls the transport keeps waiting: one more answers `command.busy`.
+    #[reflect(range(QUEUE_CAPACITY_LEAST..=QUEUE_CAPACITY_MOST), unit = "count(calls)")]
+    #[setting(default = 64, machine = none,
+              origin = "reasoning: an agent may call in bursts by MCP while a person calls at the terminal",
+              sources = "user, session", writer = author,
+              takes_effect = reload(resource("provider_transport"), reason = "the queue is made at each birth of the thread of the transport and at each command.provider.enable"))]
+    queue_capacity: u32,
+
+    /// The end of the error stream of a failed call kept and said (0: none).
+    #[reflect(range(ERROR_TAIL_BYTES_LEAST..=ERROR_TAIL_BYTES_MOST), unit = "bytes")]
+    #[setting(default = 4_096, machine = none,
+              origin = "reasoning: the end of an error of the compiler, about fifty lines",
+              sources = "user, session", writer = author, takes_effect = next_boundary)]
+    error_tail_bytes: u32,
+
+    /// The longest event line of a provider passed on.
+    #[reflect(range(EVENT_LINE_BYTES_LEAST..=EVENT_LINE_BYTES_MOST), unit = "bytes")]
+    #[setting(default = 4_096, machine = none,
+              origin = "reasoning: an event line of the tooling with its margin; a line is not a document",
+              sources = "user, session", writer = author,
+              takes_effect = reload(resource("provider_transport"), reason = "the buffer of a line is made at each birth of the thread of the transport and at each command.provider.enable"))]
+    event_line_bytes: u32,
+
+    /// The pause before a child frozen from outside is looked at again.
+    #[reflect(range(STOPPED_LOOK_MS_LEAST..=STOPPED_LOOK_MS_MOST), unit = "ms")]
+    #[setting(default = 100, machine = none,
+              origin = "reasoning: a freeze only comes from outside; a tenth of a second is soon enough to see it end",
+              sources = "user, session", writer = author, takes_effect = next_boundary)]
+    stopped_look_ms: u64,
+}
+
+/// Fixed (structure): the name of the setting of the deadline of a call, said by an answer that
+/// ran out of it.
+const CALL_WAIT_SETTING: &str = "cli.provider.call_wait_ms";
+
+impl ProviderSettings {
+    /// The settings of one call, as the transport reads them.
+    pub fn call_settings(&self) -> CallSettings {
+        CallSettings {
+            call_wait: Duration::from_millis(self.call_wait_ms),
+            call_wait_setting: CALL_WAIT_SETTING,
+            error_tail_bytes: self.error_tail_bytes,
+            stopped_look: Duration::from_millis(self.stopped_look_ms),
+        }
+    }
+
+    /// `cli.provider.queue_capacity`.
+    pub fn queue_capacity(&self) -> u32 {
+        self.queue_capacity
+    }
+
+    /// `cli.provider.event_line_bytes`.
+    pub fn event_line_bytes(&self) -> u32 {
+        self.event_line_bytes
+    }
+}
+
+/// Every set the tool inscribes besides those of the facade: its own, `mcp.*` and `utcp.*` of the
+/// surfaces it serves, `link.*` (the private folder where it finds the hosts, read with the same
+/// sources as a host reads it), and the sets `project.*` of the tools of a project
+/// (`t3dd_project_settings::SETTING_SETS`, each named here once more: a test keeps both lists in
+/// step).
+pub static TOOL_SETS: &[&SettingSetDecl] = &[
+    CliSettings::DECL,
+    ProviderSettings::DECL,
+    t3dd_mcp::McpSettings::DECL,
+    t3dd_utcp::UtcpSettings::DECL,
+    t3dd_link::LinkSettings::DECL,
+    t3dd_project_settings::BuildMarkSettings::DECL,
+    t3dd_project_settings::PresenceSettings::DECL,
+    t3dd_project_settings::CreateSettings::DECL,
+    t3dd_project_settings::CargoSettings::DECL,
+    t3dd_project_settings::RustcSettings::DECL,
+    t3dd_project_settings::VcsSettings::DECL,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every set of the tools of a project is inscribed by the tool: the two lists in step.
+    #[test]
+    fn the_sets_of_a_project_are_inscribed() {
+        for set in t3dd_project_settings::SETTING_SETS {
+            assert!(
+                TOOL_SETS.iter().any(|known| core::ptr::eq(*known, *set)),
+                "{} is not inscribed by the tool",
+                set.domain
+            );
+        }
+    }
+
+    /// The defaults read as the design writes them.
+    #[test]
+    fn the_defaults_are_those_of_the_design() {
+        let cli = CliSettings::default();
+        assert_eq!(cli.output(), OutputMode::Auto);
+        assert_eq!(cli.color(), ColorMode::Auto);
+        assert_eq!(cli.call_timeout(), Duration::from_secs(60));
+        assert_eq!(cli.longest_host_wait_ms(), 59_000);
+        let provider = ProviderSettings::default().call_settings();
+        assert_eq!(provider.call_wait, Duration::from_secs(600));
+        assert_eq!(provider.call_wait_setting, CALL_WAIT_SETTING);
+        assert_eq!(provider.error_tail_bytes, 4_096);
+        assert_eq!(provider.stopped_look, Duration::from_millis(100));
+    }
+
+    /// `cli.catalog_cache_dir` is marked `admin`: the tool reads again what it finds there.
+    #[test]
+    fn the_folder_of_the_catalogues_is_marked_admin() {
+        let marked = CliSettings::DECL
+            .settings
+            .iter()
+            .find(|setting| setting.name == "cli.catalog_cache_dir")
+            .map(|setting| setting.admin);
+        assert_eq!(marked, Some(true));
+    }
+}

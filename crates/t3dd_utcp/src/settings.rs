@@ -13,13 +13,13 @@ use crate::endpoints::{ClientSystem, HttpEndpoint, PROGRAM, Template, TemplateSe
 
 /// Setting bound (utcp.cli.program): the cell of a path of `t3dd_command`, in the width of a
 /// length.
-const PROGRAM_BYTES_MOST: u32 = {
+pub const PROGRAM_BYTES_MOST: u32 = {
     assert!(PATH_SETTING_MAX_BYTES <= u32::MAX as usize);
     PATH_SETTING_MAX_BYTES as u32
 };
 
 /// Setting bound (utcp.templates): each template at most once.
-const TEMPLATES_MOST: u32 = {
+pub const TEMPLATES_MOST: u32 = {
     assert!(Template::ALL.len() <= u32::MAX as usize);
     Template::ALL.len() as u32
 };
@@ -87,12 +87,17 @@ impl UtcpSettings {
         &self.cli_program
     }
 
-    /// What a manual offers under these settings, with the HTTP server of the tool at `http`
+    /// What a manual offers under these settings — the templates `templates` asked by a call,
+    /// those of `utcp.templates` when it asks none —, with the HTTP server of the tool at `http`
     /// when it is on: refused when the program or a variable is not one the shell of a client
     /// reads as itself.
-    pub fn endpoints(&self, http: Option<HttpEndpoint>) -> Result<UtcpEndpoints, CommandError> {
+    pub fn endpoints(
+        &self,
+        templates: Option<TemplateSet>,
+        http: Option<HttpEndpoint>,
+    ) -> Result<UtcpEndpoints, CommandError> {
         let variables = self.cli_inherited_variables.texts();
-        let endpoints = UtcpEndpoints::new(self.templates())
+        let endpoints = UtcpEndpoints::new(templates.unwrap_or_else(|| self.templates()))
             .with_program(&self.cli_program)?
             .with_inherited_variables(&variables)?;
         Ok(match http {
@@ -113,7 +118,7 @@ mod tests {
     #[test]
     fn the_defaults_give_the_endpoints_of_this_system() -> Result<(), CommandError> {
         let settings = UtcpSettings::default();
-        let endpoints = settings.endpoints(None)?;
+        let endpoints = settings.endpoints(None, None)?;
         assert_eq!(
             endpoints.templates(),
             TemplateSet::NONE.with(Template::Cli).with(Template::Http)
@@ -134,7 +139,9 @@ mod tests {
     #[test]
     fn the_http_server_reaches_the_endpoints() -> Result<(), CommandError> {
         let at = HttpEndpoint::loopback(SocketAddr::from((Ipv4Addr::LOCALHOST, 7400)))?;
-        let endpoints = UtcpSettings::default().endpoints(Some(at))?;
+        let endpoints = UtcpSettings::default()
+            .endpoints(Some(TemplateSet::NONE.with(Template::Cli)), Some(at))?;
+        assert_eq!(endpoints.templates(), TemplateSet::NONE.with(Template::Cli));
         assert_eq!(endpoints.http(), Some(at));
         Ok(())
     }
@@ -147,7 +154,10 @@ mod tests {
             ..UtcpSettings::default()
         };
         assert_eq!(
-            settings.endpoints(None).err().map(|error| error.code()),
+            settings
+                .endpoints(None, None)
+                .err()
+                .map(|error| error.code()),
             Some(t3dd_command::codes::INVALID_ARGUMENTS)
         );
     }
