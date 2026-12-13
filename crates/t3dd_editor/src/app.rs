@@ -11064,6 +11064,10 @@ impl ApplicationHandler<Wake> for App {
             // the window follows: read now, a turn of the loop asked only when something moved.
             Wake::EngineHost => {
                 if running.serve_settings() {
+                    // The language the host holds now, written from the window, a terminal or a
+                    // program: the window follows it at once, whether a command was applied or
+                    // not.
+                    running.follow_language();
                     running.woken = true;
                 }
             }
