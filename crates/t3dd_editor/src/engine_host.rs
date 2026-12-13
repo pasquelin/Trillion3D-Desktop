@@ -657,6 +657,9 @@ pub(crate) struct EngineHostLink {
     /// Every call sent, but the dry runs, in its order, with its arguments: what a test replays.
     #[cfg(test)]
     sent: Vec<(String, String)>,
+    /// Whether the calls lent are noted in what a test replays ([`Self::note_no_lent_call`]).
+    #[cfg(test)]
+    notes_lent: bool,
 }
 
 impl std::fmt::Debug for EngineHostLink {
@@ -675,7 +678,10 @@ impl EngineHostLink {
         wake: Arc<HostWake>,
         ending: Option<HostEnd>,
     ) -> Result<Self, String> {
-        let source = local_source(&commands, Grants::NONE.grant_all())?;
+        let mut source = local_source(&commands, Grants::NONE.grant_all())?;
+        // The window gives back what it reads: its reserve and its journal of arguments made now,
+        // before any call (docs/design/commandes.md, amendment 82 point 4).
+        source.reserve_envelopes(&commands);
         let topics: Vec<TopicId> = FOLLOWED_TOPICS
             .iter()
             .filter_map(|name| commands.topic(name))
@@ -700,6 +706,8 @@ impl EngineHostLink {
             written_user: Vec::new(),
             #[cfg(test)]
             sent: Vec::new(),
+            #[cfg(test)]
+            notes_lent: true,
         })
     }
 
@@ -714,6 +722,37 @@ impl EngineHostLink {
     /// it comes through the outbound queue ([`Self::take_answers`]).
     pub(crate) fn call(&mut self, name: &str, args: &str) -> CallTicket {
         #[cfg(test)]
+        self.note_call(name, args);
+        self.commands
+            .call(&mut self.source, CallRequest::json(name, args))
+    }
+
+    /// Calls `name` with `args`, lent, never waiting, as [`Self::call`]: the registry copies them
+    /// into the box its source keeps, so that a call of a command whose envelope is kept
+    /// allocates nothing (docs/design/editeur.md, step 1b). Each envelope read is given back
+    /// ([`Self::give_back`]).
+    pub(crate) fn lend(&mut self, name: &str, args: &dyn Reflect) -> CallTicket {
+        #[cfg(test)]
+        if self.notes_lent {
+            match serde_json::to_string(&t3dd_reflect::ValueToSerde(args)) {
+                Ok(json) => self.note_call(name, &json),
+                Err(error) => panic!("the arguments of {name} in JSON: {error}"),
+            }
+        }
+        self.commands
+            .call(&mut self.source, CallRequest::lent(name, args))
+    }
+
+    /// Gives back `envelope`, read: the reserve of the source of the window keeps it, with its
+    /// boxes, for the next call of its command (docs/design/commandes.md, amendment 82 point 4).
+    pub(crate) fn give_back(&mut self, envelope: Box<Envelope>) {
+        self.source.give_back(envelope);
+    }
+
+    /// Notes the call of `name` with the JSON `args`: what a test replays, and the settings it
+    /// wrote, cleared when its link goes.
+    #[cfg(test)]
+    fn note_call(&mut self, name: &str, args: &str) {
         if let Some(written) = match name {
             "setting.set" => Some(&mut self.written),
             "setting.user.set" => Some(&mut self.written_user),
@@ -723,10 +762,21 @@ impl EngineHostLink {
         {
             written.push(named.clone());
         }
-        #[cfg(test)]
         self.sent.push((name.to_owned(), args.to_owned()));
-        self.commands
-            .call(&mut self.source, CallRequest::json(name, args))
+    }
+
+    /// The calls lent from now on are noted no more ([`Self::note_call`]), which allocates: what a
+    /// test that counts the allocations of a gesture asks, once the settings it writes are noted
+    /// (each cleared when its link goes).
+    #[cfg(test)]
+    pub(crate) fn note_no_lent_call(&mut self) {
+        self.notes_lent = false;
+    }
+
+    /// What the reserve of the envelopes of the window counted.
+    #[cfg(test)]
+    pub(crate) fn reserve_counts(&self) -> t3dd_command::ReserveCounts {
+        self.source.reserve_counts()
     }
 
     /// Calls `name` with the JSON `args` as a dry run, never waiting: nothing is written, the

@@ -1737,22 +1737,16 @@ impl Running {
             Action::Scroll(_) => Some(None),
             _ => None,
         };
-        let (name, args) = action.request(self.session.swarm.paused());
-        let refused = self.host.call(name, args);
-        if refused.is_none() {
+        let paused = self.session.swarm.paused();
+        let (name, waits) = send_action(
+            (&mut self.host, &mut self.log, &mut self.events),
+            (action, paused),
+            (source, step),
+            self.language,
+        );
+        if waits {
             self.note_waiting(name, scrolled);
         }
-        match &refused {
-            Some(envelope) => self.events.fact(format_args!(
-                "command {name} from {source:?}: refused at once, {:?}",
-                envelope.status
-            )),
-            None => self
-                .events
-                .fact(format_args!("command {name} from {source:?}: queued")),
-        }
-        self.log
-            .sent((name, source, step), refused.as_deref(), self.language);
         self.woken = true;
     }
 
@@ -2592,15 +2586,12 @@ impl Running {
         let mut answered = 0_u32;
         while let Some(envelope) = self.host.answer() {
             answered = answered.saturating_add(1);
-            let name = self.host.name_of(&envelope);
+            let name = read_answer(
+                (&mut self.host, &mut self.log, &mut self.events),
+                envelope,
+                self.language,
+            );
             self.scroll_answered |= self.answered(name);
-            let for_good = self.host.loses_for_good(&envelope);
-            self.events.fact(format_args!(
-                "command {name} applied: {:?}",
-                envelope.status
-            ));
-            self.log
-                .answered((name, for_good), &envelope, self.language);
         }
         applied.max(answered)
     }
@@ -3498,7 +3489,7 @@ impl Running {
                 };
                 self.send(
                     command::commands::ProjectOpenCommand::REF.name,
-                    Box::new(args),
+                    &args,
                     Source::Window,
                 );
             }
@@ -3508,7 +3499,7 @@ impl Running {
                 if gone && recent.contains(&folder) {
                     self.send(
                         command::commands::RecentProjectRemoveCommand::REF.name,
-                        Box::new(command::FolderArgs { folder }),
+                        &command::FolderArgs { folder },
                         Source::Window,
                     );
                 }
@@ -3563,7 +3554,7 @@ impl Running {
         };
         self.send(
             command::commands::ProjectOpenCommand::REF.name,
-            Box::new(args),
+            &args,
             source,
         );
     }
@@ -3686,7 +3677,7 @@ impl Running {
         };
         self.send(
             command::commands::FieldSetCommand::REF.name,
-            Box::new(args),
+            &args,
             Source::Mouse,
         );
     }
@@ -5661,7 +5652,7 @@ impl Running {
         if let Some(args) = asked {
             self.send(
                 command::commands::SettingsOpenCommand::REF.name,
-                Box::new(args),
+                &args,
                 Source::Mouse,
             );
         }
@@ -5833,17 +5824,18 @@ impl Running {
     /// refused before it is sent is said, never in silence.
     fn call_setting(&mut self, name: String, value: Option<String>) {
         if crate::sample_data::Samples::rank(&name).is_some() {
-            let (command, args): (&str, Box<dyn t3dd_reflect::Reflect>) = match value {
-                Some(value) => (
+            match value {
+                Some(value) => self.send(
                     command::commands::SampleSetCommand::REF.name,
-                    Box::new(command::SettingArgs { name, value }),
+                    &command::SettingArgs { name, value },
+                    Source::Button,
                 ),
-                None => (
+                None => self.send(
                     command::commands::SampleResetCommand::REF.name,
-                    Box::new(command::SettingNameArgs { name }),
+                    &command::SettingNameArgs { name },
+                    Source::Button,
                 ),
-            };
-            self.send(command, args, Source::Button);
+            }
             return;
         }
         // A value the program gives (the project opened, a list of a panel, the self-test): the
@@ -5895,10 +5887,10 @@ impl Running {
             SettingsAsk::RemoveFromPlatform(name) => settings.remove_from_platform(name),
             // The editor's own command, asked of no host: its name on the clipboard of the system.
             SettingsAsk::CopyName(name) => {
-                let args = Box::new(command::SettingNameArgs { name: name.clone() });
+                let args = command::SettingNameArgs { name: name.clone() };
                 self.send(
                     command::commands::SettingCopyNameCommand::REF.name,
-                    args,
+                    &args,
                     Source::Button,
                 );
                 return;
@@ -5977,15 +5969,19 @@ impl Running {
         }
     }
 
-    /// Sends the command `name` with `args`, called by `source` and no step of a gesture: refused
-    /// at once, its line of the log is written now, else at its answer ([`command::Log::sent`]).
-    fn send(&mut self, name: &str, args: Box<dyn t3dd_reflect::Reflect>, source: Source) {
-        let refused = self.host.call(name, args);
-        if refused.is_none() {
+    /// Sends the command `name` with `args`, lent, called by `source` and no step of a gesture:
+    /// refused at once, its line of the log is written now, else at its answer
+    /// ([`command::Log::sent`]).
+    fn send(&mut self, name: &str, args: &dyn t3dd_reflect::Reflect, source: Source) {
+        let refused = self.host.lend(name, args);
+        if note_sent(
+            (&mut self.host, &mut self.log),
+            (name, source, false),
+            refused,
+            self.language,
+        ) {
             self.note_waiting(name, None);
         }
-        self.log
-            .sent((name, source, false), refused.as_deref(), self.language);
     }
 
     /// A call of the command `name` the window sent waits for its answer (`scrolled`, the place of
@@ -6435,7 +6431,7 @@ impl Running {
         };
         self.send(
             command::commands::EntityNameSetCommand::REF.name,
-            Box::new(args),
+            &args,
             Source::Key,
         );
     }
@@ -6495,7 +6491,7 @@ impl Running {
             let args = command::NamedArgs { name };
             self.send(
                 command::commands::CollectionCreateCommand::REF.name,
-                Box::new(args),
+                &args,
                 Source::Button,
             );
         }
@@ -7127,7 +7123,7 @@ impl Running {
         };
         self.send(
             command::commands::FilterSetCommand::REF.name,
-            Box::new(args),
+            &args,
             Source::Key,
         );
         self.woken = true;
@@ -7877,6 +7873,66 @@ impl Running {
         }
         result
     }
+}
+
+/// Sends the command of `action` through `host` (`paused`, as [`Action::lend`] reads it), called by
+/// `source`, a step of a gesture or not (`step`): the journal of the events and the log of the
+/// commands told ([`note_sent`]). Its name, and whether it waits for the boundary. Once its command
+/// has its envelope kept, a step of a continuous gesture allocates nothing (docs/design/
+/// editeur.md, step 1b).
+fn send_action(
+    (host, log, events): (&mut Host, &mut Log, &mut EventsLog),
+    (action, paused): (Action, bool),
+    (source, step): (Source, bool),
+    language: Language,
+) -> (&'static str, bool) {
+    let (name, refused) = host.play(action, paused);
+    match &refused {
+        Some(envelope) => events.fact(format_args!(
+            "command {name} from {source:?}: refused at once, {:?}",
+            envelope.status
+        )),
+        None => events.fact(format_args!("command {name} from {source:?}: queued")),
+    }
+    let waits = note_sent((host, log), (name, source, step), refused, language);
+    (name, waits)
+}
+
+/// The log of the commands told that the call of `name` by `source`, a step of a gesture or not
+/// (`step`), is sent; `refused`, its envelope when it was refused at once, written now in
+/// `language`, then given back to `host`. Whether the call waits for the boundary.
+fn note_sent(
+    (host, log): (&mut Host, &mut Log),
+    (name, source, step): (&str, Source, bool),
+    refused: Option<Box<t3dd_command::Envelope>>,
+    language: Language,
+) -> bool {
+    log.sent((name, source, step), refused.as_deref(), language);
+    match refused {
+        Some(envelope) => {
+            host.give_back(envelope);
+            false
+        }
+        None => true,
+    }
+}
+
+/// Reads the answer `envelope` of a call applied: the journal of the events and the log of the
+/// commands told, in `language`, then the envelope given back to `host`. The name of its command.
+fn read_answer(
+    (host, log, events): (&mut Host, &mut Log, &mut EventsLog),
+    envelope: Box<t3dd_command::Envelope>,
+    language: Language,
+) -> &'static str {
+    let name = host.name_of(&envelope);
+    let for_good = host.loses_for_good(&envelope);
+    events.fact(format_args!(
+        "command {name} applied: {:?}",
+        envelope.status
+    ));
+    log.answered((name, for_good), &envelope, language);
+    host.give_back(envelope);
+    name
 }
 
 /// Whether the log, open (`shown`), is to be painted again: a line was written in it (its
@@ -13482,6 +13538,10 @@ fn api_name(api: ApiPath) -> &'static str {
         ApiPath::Metal4 => "Metal 4",
     }
 }
+
+// The steps of a continuous gesture, which allocate nothing once warm.
+#[cfg(test)]
+mod gesture_tests;
 
 #[cfg(test)]
 mod tests {

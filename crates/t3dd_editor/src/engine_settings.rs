@@ -24,6 +24,7 @@
 
 use std::any::Any;
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -34,8 +35,8 @@ use t3dd_reflect::{Reflect, Reflected, TypeDesc, value_as};
 // The start of the line of the plan of a dry run that says a stronger position masks the value
 // written: the registry's own, never written again here (demand K of editeur-reglages.md).
 use t3dd_settings::commands::forms::{
-    FileWritten, GetResult, ListResult, PendingResult, ProvenanceResult, SchemaResult,
-    SettingState, Written,
+    FileWritten, GetResult, ListResult, NamesArgs, PendingResult, ProjectSetArgs, ProvenanceResult,
+    SchemaResult, SetArgs, SettingState, Written,
 };
 use t3dd_settings::commands::{MASKED_PLAN, SettingChangedEvent, invocation_word};
 use t3dd_settings::{SettingKey, SettingSetDecl, SettingSetValue, SettingValue};
@@ -575,7 +576,9 @@ pub(crate) struct EngineSettings {
     by_name: Vec<u32>,
     /// The calls of the window not sent yet, each a dry run or not: sent at the next look of the
     /// link ([`Self::serve`]), in the same turn of the loop.
-    outbox: VecDeque<(&'static str, String, Asked, bool)>,
+    outbox: VecDeque<(&'static str, Carried, Asked, bool)>,
+    /// The arguments the steps of the lines are lent in, kept from one sending to the next.
+    kept_steps: KeptSteps,
     /// The calls of the window in flight, by their invocation.
     asked: Vec<(InvocationId, Asked)>,
     /// Why there is no host, when there is none: none when a host serves the editor (its link is
@@ -703,6 +706,7 @@ impl EngineSettings {
             lines: Vec::new(),
             by_name: Vec::new(),
             outbox: VecDeque::new(),
+            kept_steps: KeptSteps::default(),
             asked: Vec::new(),
             absent: Some(absent),
             version: 0,
@@ -882,6 +886,11 @@ impl EngineSettings {
         for (_, _, waiting, _) in &mut self.outbox {
             *waiting = asked(*waiting);
         }
+        // The step of a line gone is not sent: its arguments are written from its line.
+        self.outbox.retain_mut(|(_, carried, _, _)| match carried {
+            Carried::Step(key, _) => to(*key).map(|new| *key = new).is_some(),
+            Carried::Json(_) => true,
+        });
         // In place: a key gone leaves, the others take their new keys.
         let remap = |keys: &mut Vec<SettingKey>| {
             keys.retain_mut(|key| to(*key).map(|new| *key = new).is_some());
@@ -1778,18 +1787,23 @@ impl EngineSettings {
         }
     }
 
-    /// Sends `step` for the line `key`: its arguments written in JSON now.
+    /// Sends `step` for the line `key`: its arguments written at the sending, in those the window
+    /// keeps ([`KeptSteps`]).
     fn send(&mut self, key: SettingKey, step: &Step) {
-        let Some(line) = self.line(key) else {
+        if self.line(key).is_none() {
             return;
-        };
-        let names = || serde_json::json!({"names": [&*line.name]}).to_string();
-        let (command, args) = match step {
-            Step::Write(level, value) => (level.set_command(), write_args(line, value)),
-            Step::Clear(level) => (level.clear_command(), names()),
+        }
+        let command = match step {
+            Step::Write(level, _) => level.set_command(),
+            Step::Clear(level) => level.clear_command(),
         };
         let trial = matches!(step, Step::Write(Level::Trial, _));
-        self.call(command, args, Asked::Write(key, trial));
+        self.outbox.push_back((
+            command,
+            Carried::Step(key, step.clone()),
+            Asked::Write(key, trial),
+            false,
+        ));
         // The value the window asked: what a limit of the device brought within it was. A scalar,
         // kept with no allocation; none once a value is taken back, or for a value that is no
         // number.
@@ -1811,12 +1825,14 @@ impl EngineSettings {
 
     /// Calls `name` with `args` for `asked`, at the next look of the link ([`Self::serve`]).
     fn call(&mut self, name: &'static str, args: String, asked: Asked) {
-        self.outbox.push_back((name, args, asked, false));
+        self.outbox
+            .push_back((name, Carried::Json(args), asked, false));
     }
 
     /// Calls `name` with `args` for `asked` as a dry run, at the next look of the link.
     fn call_dry(&mut self, name: &'static str, args: String, asked: Asked) {
-        self.outbox.push_back((name, args, asked, true));
+        self.outbox
+            .push_back((name, Carried::Json(args), asked, true));
     }
 
     /// Sends the calls the window asked since the last look, and nothing else: what a gesture does
@@ -1829,9 +1845,10 @@ impl EngineSettings {
     }
 
     /// Sends the calls waiting: an answer ready now is read at once (and what it asks is sent in
-    /// turn), else when it comes.
+    /// turn), else when it comes. The step of a line is lent: a value sent during a gesture
+    /// allocates nothing once its command has its envelope kept (docs/design/editeur.md, step 1b).
     fn flush(&mut self, link: &mut EngineHostLink) {
-        while let Some((name, args, asked, dry)) = self.outbox.pop_front() {
+        while let Some((name, carried, asked, dry)) = self.outbox.pop_front() {
             // A write of the trial: the version the line holds as it goes, which its answer,
             // without a version of its own, stands for.
             if let Asked::Write(key, true) = asked
@@ -1839,17 +1856,26 @@ impl EngineSettings {
             {
                 line.sent_at = line.version;
             }
-            let ticket = if dry {
-                link.call_dry(name, &args)
-            } else {
-                link.call(name, &args)
+            let ticket = match &carried {
+                Carried::Json(args) if dry => link.call_dry(name, args),
+                Carried::Json(args) => link.call(name, args),
+                Carried::Step(key, step) => {
+                    let Some(line) = self.lines.get(key.index()) else {
+                        continue;
+                    };
+                    link.lend(name, self.kept_steps.lend(line, step))
+                }
             };
             match ticket {
                 // A job started: its end comes later, as another answer of the same call.
                 CallTicket::Ready(envelope) if envelope.status == Status::Pending => {
                     self.asked.push((envelope.invocation, asked));
+                    link.give_back(envelope);
                 }
-                CallTicket::Ready(envelope) => self.answer(asked, &envelope),
+                CallTicket::Ready(envelope) => {
+                    self.answer(asked, &envelope);
+                    link.give_back(envelope);
+                }
                 CallTicket::Queued(invocation) => self.asked.push((invocation, asked)),
             }
         }
@@ -1873,8 +1899,25 @@ impl EngineSettings {
         link.lower();
         self.take_schema(link);
         self.flush(link);
-        // The readings of the session before a save, taken after the events read with them: a
-        // change of another writer they hold is seen before the keeping is judged.
+        let rechecks = self.take_answers(link);
+        self.take_follows();
+        self.read_events(link);
+        for (asked, envelope) in rechecks {
+            self.answer(asked, &envelope);
+            link.give_back(envelope);
+        }
+        self.flush(link);
+        // The end of the host, whatever drops its link, waited for as long as its close.
+        link.bound_stop(self.stop_bound_now());
+        before != (self.version, self.seen)
+    }
+
+    /// Reads the answers of the window come since the last look, each envelope given back to the
+    /// link once read (docs/design/editeur.md, step 1b); the readings of the session before a
+    /// save are left to the caller, which reads them after the events read with them: a change of
+    /// another writer they hold is seen before the keeping is judged. Allocates nothing for a
+    /// scalar answered.
+    fn take_answers(&mut self, link: &mut EngineHostLink) -> Vec<(Asked, Box<Envelope>)> {
         let mut rechecks = Vec::new();
         while let Some(envelope) = link.next_answer() {
             let at = self
@@ -1888,20 +1931,13 @@ impl EngineSettings {
                 let (_, asked) = self.asked.swap_remove(at);
                 if matches!(asked, Asked::Recheck(_)) {
                     rechecks.push((asked, envelope));
-                } else {
-                    self.answer(asked, &envelope);
+                    continue;
                 }
+                self.answer(asked, &envelope);
             }
+            link.give_back(envelope);
         }
-        self.take_follows();
-        self.read_events(link);
-        for (asked, envelope) in rechecks {
-            self.answer(asked, &envelope);
-        }
-        self.flush(link);
-        // The end of the host, whatever drops its link, waited for as long as its close.
-        link.bound_stop(self.stop_bound_now());
-        before != (self.version, self.seen)
+        rechecks
     }
 
     /// Takes the copies of the sets the editor follows posted since the last look: nothing when
@@ -2499,23 +2535,98 @@ impl EngineSettings {
     }
 }
 
-/// The arguments of `setting.set` (or `setting.user.set`) that give `line` the value `value`, in
-/// JSON, written when the call is sent: a choice by the name of its variant, a text quoted.
-fn write_args(line: &Line, value: &SettingValue) -> String {
-    let words = match value {
-        SettingValue::Bool(on) => on.to_string(),
-        SettingValue::Signed(number) => number.to_string(),
-        SettingValue::Unsigned(number) => number.to_string(),
-        SettingValue::Float(number) => number.to_string(),
-        SettingValue::Choice(rank) => line
-            .choices
-            .get(usize::from(*rank))
-            .and_then(|choice| serde_json::to_string(choice).ok())
-            .unwrap_or_default(),
-        SettingValue::Text(text) => serde_json::to_string(&**text).unwrap_or_default(),
-        _ => String::new(),
+/// What a call of the window carries until it is sent: its arguments in JSON, written when it is
+/// asked; or the step of a line, whose arguments are written at the sending, in those the window
+/// keeps ([`KeptSteps`]), and lent.
+#[derive(Debug)]
+enum Carried {
+    Json(String),
+    Step(SettingKey, Step),
+}
+
+/// The arguments the window lends the steps of its lines, one value of each kind, kept from one
+/// sending to the next (docs/design/editeur-reglages.md §6, docs/design/editeur.md step 1b): a
+/// step writes its words again in place, which keep their room, so that a value sent during a
+/// gesture allocates nothing once its words fit.
+#[derive(Debug, Default)]
+struct KeptSteps {
+    /// A value of the session or of the file of the player (`setting.set`, `setting.user.set`).
+    session: SetArgs,
+    /// A value of a file of the project or of all the projects (`setting.project.set`,
+    /// `setting.all_projects.set`).
+    file: ProjectSetArgs,
+    /// A value taken back (`setting.clear` and those of each file).
+    names: NamesArgs,
+}
+
+impl KeptSteps {
+    /// The arguments of `step` for `line`, written in their kept place: a choice by the name of
+    /// its variant, a text quoted, as on the command line.
+    fn lend(&mut self, line: &Line, step: &Step) -> &dyn Reflect {
+        match step {
+            Step::Write(Level::Trial | Level::Player, value) => {
+                put_text(&mut self.session.name, &line.name);
+                write_words(&mut self.session.value, line, value);
+                &self.session
+            }
+            Step::Write(Level::Project | Level::AllProjects, value) => {
+                put_text(&mut self.file.name, &line.name);
+                write_words(&mut self.file.value, line, value);
+                &self.file
+            }
+            Step::Clear(_) => {
+                self.names.names.truncate(1);
+                match self.names.names.first_mut() {
+                    Some(name) => put_text(name, &line.name),
+                    None => self.names.names.push(line.name.to_string()),
+                }
+                self.names.prefix = None;
+                self.names.all = false;
+                &self.names
+            }
+        }
+    }
+}
+
+/// Writes `text` in the kept text `place`, which keeps its room.
+fn put_text(place: &mut String, text: &str) {
+    place.clear();
+    place.push_str(text);
+}
+
+/// Writes in `words`, in place, the value `value` of `line` as the command line gives it: a number
+/// or a switch as it reads, a choice by the name of its variant and a text, both quoted in JSON.
+fn write_words(words: &mut String, line: &Line, value: &SettingValue) {
+    words.clear();
+    // Writing in a text never fails.
+    let _ = match value {
+        SettingValue::Bool(on) => write!(words, "{on}"),
+        SettingValue::Signed(number) => write!(words, "{number}"),
+        SettingValue::Unsigned(number) => write!(words, "{number}"),
+        SettingValue::Float(number) => write!(words, "{number}"),
+        SettingValue::Choice(rank) => {
+            if let Some(choice) = line.choices.get(usize::from(*rank)) {
+                push_json_text(words, choice);
+            }
+            Ok(())
+        }
+        SettingValue::Text(text) => {
+            push_json_text(words, text);
+            Ok(())
+        }
+        _ => Ok(()),
     };
-    serde_json::json!({"name": &*line.name, "value": words}).to_string()
+}
+
+/// Writes `text` at the end of `words`, quoted in JSON, in the room `words` holds.
+fn push_json_text(words: &mut String, text: &str) {
+    let mut bytes = std::mem::take(words).into_bytes();
+    let start = bytes.len();
+    // The writer of JSON writes the text whole or fails: nothing of it kept then.
+    if serde_json::to_writer(&mut bytes, text).is_err() {
+        bytes.truncate(start);
+    }
+    *words = String::from_utf8(bytes).unwrap_or_default();
 }
 
 /// The line of the setting `name`, from `entry`, its schema: kind, bounds, choices, sentence, and
@@ -3103,6 +3214,10 @@ impl FollowedSets {
         }
     }
 }
+
+// The values a gesture sends, which allocate nothing once warm.
+#[cfg(test)]
+mod drag_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4645,7 +4760,10 @@ mod tests {
             settings
                 .outbox
                 .back()
-                .map(|(name, args, ..)| (*name, args.clone()))
+                .and_then(|(name, carried, ..)| match carried {
+                    Carried::Json(args) => Some((*name, args.clone())),
+                    Carried::Step(..) => None,
+                })
         };
         let module = settings
             .line(key)

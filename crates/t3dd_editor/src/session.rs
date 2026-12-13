@@ -1,9 +1,10 @@
 //! The session of the editor and its host of commands: what every command reads and writes (the
 //! world of the scene, the state of the editor) and the engine's registry of commands
 //! (`t3dd_command`) that plays them. The window is a client of the registry: a key, a button, a
-//! row of a menu or a gesture of the mouse calls a command by its name (`Host::call`); the
-//! command is applied at the boundary of the next image (`Host::boundary`), on the session; its
-//! answer comes back in an envelope the log of the window reads (`Host::answers`).
+//! row of a menu or a gesture of the mouse calls a command by its name (`Host::play`, its
+//! arguments lent from those the window keeps); the command is applied at the boundary of the
+//! next image (`Host::boundary`), on the session; its answer comes back in an envelope the log of
+//! the window reads (`Host::answer`), then gives back (`Host::give_back`).
 
 use std::any::{Any, TypeId};
 use std::num::NonZeroU32;
@@ -996,7 +997,11 @@ pub(crate) struct StepRate {
 /// The engine's registry of commands, and what its boundary keeps: the window calls through it.
 pub(crate) struct Host {
     registry: Registry,
+    /// The source of the calls of the window: it gives back every envelope it reads, which its
+    /// reserve keeps for the next call of the same command (`command.local.envelope_reserve`).
     source: CallSource,
+    /// The arguments the window lends its calls, kept from one call to the next.
+    kept: command::KeptArgs,
     track: TrackCommands,
     limits: PlayLimits,
     budget: BoundaryBudget,
@@ -1005,6 +1010,15 @@ pub(crate) struct Host {
     tick: u64,
     /// A read was left by the deadline of the last boundary: the next image plays it.
     reads_left: bool,
+}
+
+/// The envelope of a call refused at once, given by `ticket`; none for a call that waits for the
+/// boundary.
+fn refused_at_once(ticket: CallTicket) -> Option<Box<Envelope>> {
+    match ticket {
+        CallTicket::Ready(envelope) => Some(envelope),
+        CallTicket::Queued(_) => None,
+    }
 }
 
 /// The limits the main track is opened with: those of `rate`, its tables sized for every rate
@@ -1096,17 +1110,21 @@ impl Host {
             players,
             documents: OpenDocuments::default(),
         };
-        let source = CallSource::new(
+        let mut source = CallSource::new(
             WINDOW_SOURCE,
             CallOrigin::Local,
             Grants::NONE.grant_all(),
             (AuthorKind::Person, 0),
             false,
         );
+        // The window gives back what it reads: its reserve and its journal of arguments made now,
+        // before any call (docs/design/commandes.md, amendment 82 point 4).
+        source.reserve_envelopes(&registry);
         Ok((
             Self {
                 registry,
                 source,
+                kept: command::KeptArgs::default(),
                 track,
                 budget: BoundaryBudget::with_defaults(
                     t3dd_base::NS_PER_SECOND / u64::from(rate_hz),
@@ -1121,8 +1139,31 @@ impl Host {
         ))
     }
 
-    /// Calls the command `name` with `args`: applied at the next boundary. A call refused at
-    /// once (an unknown name, arguments out of their bounds) gives its envelope at once.
+    /// Calls the command of `action`, its arguments written in those the window keeps and lent
+    /// (`paused`, as [`command::Action::lend`] reads it): applied at the next boundary. Its name,
+    /// and its envelope if it is refused at once (an unknown name, arguments out of their bounds),
+    /// to give back once read ([`Self::give_back`]). Once its command has its envelope kept, it
+    /// allocates nothing (docs/design/editeur.md, step 1b).
+    pub(crate) fn play(
+        &mut self,
+        action: command::Action,
+        paused: bool,
+    ) -> (&'static str, Option<Box<Envelope>>) {
+        let (name, args) = action.lend(paused, &mut self.kept);
+        let ticket = self
+            .registry
+            .call(&mut self.source, CallRequest::lent(name, args));
+        (name, refused_at_once(ticket))
+    }
+
+    /// Calls the command `name` with `args`, lent: applied at the next boundary. A call refused at
+    /// once gives its envelope at once, to give back once read ([`Self::give_back`]).
+    pub(crate) fn lend(&mut self, name: &str, args: &dyn Reflect) -> Option<Box<Envelope>> {
+        self.request(CallRequest::lent(name, args))
+    }
+
+    /// Calls the command `name` with `args` in a box of their own, as a test sends them.
+    #[cfg(test)]
     pub(crate) fn call(&mut self, name: &str, args: Box<dyn Reflect>) -> Option<Box<Envelope>> {
         self.request(CallRequest::value(name, args))
     }
@@ -1152,10 +1193,19 @@ impl Host {
 
     /// Sends `request`: its envelope if it is refused at once.
     fn request(&mut self, request: CallRequest<'_>) -> Option<Box<Envelope>> {
-        match self.registry.call(&mut self.source, request) {
-            CallTicket::Ready(envelope) => Some(envelope),
-            CallTicket::Queued(_) => None,
-        }
+        refused_at_once(self.registry.call(&mut self.source, request))
+    }
+
+    /// Gives back `envelope`, read: the reserve of the source of the window keeps it, with its
+    /// boxes, for the next call of its command (docs/design/commandes.md, amendment 82 point 4).
+    pub(crate) fn give_back(&mut self, envelope: Box<Envelope>) {
+        self.source.give_back(envelope);
+    }
+
+    /// What the reserve of the envelopes of the window counted.
+    #[cfg(test)]
+    pub(crate) fn reserve_counts(&self) -> t3dd_command::ReserveCounts {
+        self.source.reserve_counts()
     }
 
     /// The rate the steps are numbered at, in steps a second.
@@ -1234,7 +1284,8 @@ impl Host {
         self.reads_left
     }
 
-    /// The next answer of a command applied, if any.
+    /// The next answer of a command applied, if any: given back once read
+    /// ([`Self::give_back`]).
     pub(crate) fn answer(&self) -> Option<Box<Envelope>> {
         self.registry.take_outbound()
     }

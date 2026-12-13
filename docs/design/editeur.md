@@ -2415,6 +2415,66 @@ est sur `lot/doublons-28-petits`, le 15 sur `lot/composants-calibreur`, le 16 su
    `settings_origin.rs` (neuf), `config.rs`, `labels.rs` : le cadenas existe déjà (`Icon::Padlock`), aucune icône ne
    lui revient.
 
+### Amendement 19 — ce que le pas 1b a fixé : la boîte gardée, l'enveloppe rendue, les fichiers du chemin d'un appel (2026-12-13)
+
+**Brouillon, à valider** (DEC-233). Écrit par l'implémenteur du pas 1b (branche
+`lot/editeur-geste-sans-allocation`, partie de `develop` à `b10dba68e`) ; numéro vérifié libre sur toutes les
+branches du dépôt le 2026-12-13 (le 17 est sur `develop`, le 18 sur `lot/doublons-32-aides-de-ligne`).
+Amendement de précision : il dit comment le pas 1b tient ce que sa ligne (§14.2), le §6 et la ligne C-2 du §12
+promettent, là où le design ne le disait pas. **Aucune promesse n'est retirée** (DEC-264) ; aucun réglage neuf,
+aucune dépendance neuve, aucun `unsafe`. Il raccorde ce que `commandes.md` amendement 85, point 13, a livré sans
+appelant : `CallRequest::lent`, `CallSource::give_back`, `CallSource::reserve_envelopes` et la réserve
+`command.local.envelope_reserve` (défaut 8).
+
+1. **La boîte gardée de la fenêtre** (`command::KeptArgs`) : une valeur de chaque sorte d'arguments, faite une
+   fois avec la source de la fenêtre. Une action écrit ses arguments à la place de leur sorte et les prête
+   (`Action::lend`, qui remplace `Action::request`, gardé pour les essais seuls et bâti sur lui) ; un texte est
+   réécrit en place (`clear` puis `push_str`), sa place gardant sa capacité. Elle vit dans `session::Host`, à
+   côté de la source qui prête : `Host::play` (l'action), `Host::lend` (des arguments que l'appelant tient,
+   `App::send`), `Host::give_back` ; `Host::call` (une boîte neuve) ne reste que pour les essais. À l'ouverture,
+   la source appelle `reserve_envelopes` : la réserve et l'anneau du journal des arguments sont faits avant
+   tout appel.
+2. **L'enveloppe rendue sur chaque chemin de la fenêtre** : la réponse lue à la frontière (`read_answer`), un
+   refus immédiat (`note_sent`), dans `app.rs` ; le chemin d'un appel est écrit une fois, en fonctions libres
+   (`send_action`, `note_sent`, `read_answer`) que la boucle et l'essai appellent.
+3. **La fenêtre Réglages** (L1 d'`editeur-reglages.md` fusionné) : la valeur d'une ligne n'est plus écrite en
+   JSON à l'envoi. La file des appels (`outbox`) porte soit du JSON, soit le pas d'une ligne (`Carried`) ; le
+   pas est écrit à l'envoi dans des arguments gardés (`KeptSteps` : `SetArgs` pour la séance et le fichier du
+   joueur, `ProjectSetArgs` pour les fichiers du projet et de tous les projets, `NamesArgs` pour un retrait),
+   par une seule écriture des mots de la valeur (`write_words`, qui remplace `write_args` : un nombre tel qu'il
+   s'écrit, un choix par le nom de sa variante et un texte, tous deux en JSON, en place), puis prêté
+   (`EngineHostLink::lend`). Les réponses lues (`take_answers`, sorti de `serve`), une réponse prête tout de
+   suite et une réponse `pending` sont rendues (`EngineHostLink::give_back`) ; la source du lien fait sa
+   réserve à l'ouverture. Un pas dont la ligne a quitté le schéma entre sa demande et son envoi n'est pas
+   envoyé (ses arguments s'écrivent depuis sa ligne ; sa réponse était déjà lâchée, `Asked::Dropped`).
+4. **Les fichiers hors de la ligne du lot**, chacun pour ce chemin seul : `session.rs` (le `Host`, point 1),
+   `engine_settings.rs` (point 3 : la ligne d'envoi de la fenêtre Réglages n'est pas dans `engine_host.rs`
+   seul, elle part de `EngineSettings::send` et `flush`), et deux fichiers d'essais neufs,
+   `app/gesture_tests.rs` et `engine_settings/drag_tests.rs`, déclarés d'une ligne chacun (les modules d'essais
+   existants sont laissés à `lot/doublons-31-aides-essai-2`). Dans `engine_host.rs`, la note des appels que
+   les essais rejouent est écrite une fois (`note_call`), pour le JSON et pour les arguments prêtés (relus en
+   JSON, dans les essais seuls) ; un essai qui compte les allocations l'arrête après ses premiers appels
+   (`note_no_lent_call`).
+5. **Les essais** (chacun vu rouge en remettant `drop` à la place de la remise) :
+   `a_camera_drag_allocates_nothing_per_image` (dix secondes à 120 images par seconde, les cinq gestes de la
+   caméra l'un après l'autre, par le chemin de la fenêtre, frontière et lecture de la réponse comprises :
+   aucune allocation après la première image de chaque geste) et `a_settings_drag_allocates_nothing_per_value`
+   (deux cents valeurs d'un curseur, chacune envoyée et sa réponse lue : aucune allocation après les quatre
+   premières).
+6. **Ce qui alloue encore, dit** : la lecture des événements des sujets que suit la fenêtre Réglages, à un
+   réveil, en une page à elle (`EventsRead`, `editeur-reglages.md` amendement 6, point 10) ; elle n'est pas
+   sur le chemin d'un envoi, que promet `editeur-reglages.md` §6, et l'essai la laisse hors du compte. Un geste
+   qui n'est pas continu et dont les arguments portent un texte neuf (un nom tapé, un dossier, une recherche)
+   garde l'allocation de ce texte chez l'appelant ; la boîte des arguments et l'enveloppe, elles, ne sont plus
+   faites.
+7. **La technique, vérifiée (DEC-313, le 2026-12-13)** : garder une collection de travail dans une structure et
+   la vider sans perdre sa capacité (*The Rust Performance Book*, « Heap Allocations », « Reusing
+   Collections », https://nnethercote.github.io/perf-book/heap-allocations.html) ; une réserve d'objets
+   réemployés plutôt que faits et rendus (*Game Programming Patterns*, « Object Pool »,
+   https://gameprogrammingpatterns.com/object-pool.html). Une arène par image (`bumpalo`, l'allocation par
+   phase, https://docs.rs/bumpalo) a été écartée : l'enveloppe traverse la file de la piste et revient une
+   image plus tard au moins, hors de la phase d'une image, et sa forme (`Box<Envelope>`) est celle du registre.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
