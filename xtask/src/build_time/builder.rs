@@ -1581,8 +1581,13 @@ mod tests {
     /// source of the tool calls the wait of the system itself.
     #[test]
     fn the_wait_without_taking_back_is_the_shared_one() -> Result<()> {
-        // The name of the call of the system, made of two parts: this test does not find itself.
-        let system_wait = ["wait", "id"].concat();
+        // The names of the waits of the system, each made of two parts: this test does not find
+        // itself. A comment that names one is not a call.
+        let system_waits = [
+            ["wait", "id"].concat(),
+            ["wait", "pid"].concat(),
+            ["process::", "wait"].concat(),
+        ];
         let shared_wait = ["t3dd_process_transport::", "wait_for_end_unreaped("].concat();
         let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let builder = sources.join("build_time").join("builder.rs");
@@ -1590,7 +1595,11 @@ mod tests {
         let mut builder_calls_it = false;
         for file in crate::math_api::rust_files(&sources)? {
             let text = fs::read_to_string(&file).map_err(Error::io("read", &file))?;
-            if text.contains(&system_wait) {
+            let calls_one = text
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .any(|line| system_waits.iter().any(|wait| line.contains(wait.as_str())));
+            if calls_one {
                 writing_it.push(file.clone());
             }
             if file == builder {

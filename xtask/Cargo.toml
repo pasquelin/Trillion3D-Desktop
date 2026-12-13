@@ -70,8 +70,7 @@ t3dd_process_transport = { path = "../crates/t3dd_process_transport", default-fe
 # (`test_support::process_list`), for the tests of the stop of a timed build.
 bench-runner = { path = "../bench/shared", features = ["test-support"] }
 # The folder of a test, removed at its end (`t3dd_base::test_support::TestFolder`), a file written
-# with its folders (`write_file`), and the one wait for a fact (`until_within`) under the bound of
-# a wait of the tests (`TEST_WAIT_LIMIT`).
+# with its folders (`write_file`), and the one wait for a fact (`until_within`).
 t3dd_base = { path = "../crates/t3dd_base", features = ["test-support"] }
 # The examples of each command validated against the schema of its arguments in the
 # catalogue, by a validator that is not ours.
