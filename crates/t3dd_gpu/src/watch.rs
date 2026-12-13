@@ -282,8 +282,8 @@ struct WatchShared {
     #[cfg(test)]
     service_asks: AtomicU64,
     /// For the tests: the deadlines of service the images brought, every deadline served, the
-    /// deadline of each wait of the watcher, and each turn that saw an image and left no deadline,
-    /// in order. A deadline set by the layer is not traced, only its service.
+    /// deadline asked by each wait of the watcher, and the start of each of its turns, in order. A deadline set by the layer is not
+    /// traced, only its service.
     #[cfg(test)]
     service_trace: ServiceTrace,
 }
@@ -426,6 +426,13 @@ impl WatchShared {
         }
     }
 
+    /// For the tests: a turn of the watcher begins, before it reads the card.
+    #[cfg(test)]
+    fn trace_turn(&self) {
+        let now = self.since_origin(Instant::now());
+        self.service_trace.write(SERVICE_TURN, now, now);
+    }
+
     /// For the tests: a wait of the watcher from `now`, at most `timeout` (`u64::MAX` for none),
     /// written in its trace of the deadline of service.
     #[cfg(test)]
@@ -497,8 +504,9 @@ impl Drop for WatcherHold {
 struct ServiceTrace {
     /// The steps written, each `[kind, now, at]`, `now` and `at` in nanoseconds since the origin
     /// of the watcher: `SERVICE_SET`, an image brought the deadline to `at`; `SERVICE_SERVED`, the
-    /// deadline `at` served; `SERVICE_WAIT`, the watcher waits until `at` (`u64::MAX` for no
-    /// deadline); `SERVICE_MISSED`, a turn saw an image and left no deadline set.
+    /// deadline `at` served; `SERVICE_WAIT`, the watcher asks to wait until `at` (`u64::MAX` for
+    /// no deadline); `SERVICE_TURN`, a turn begins at `now` (`at` the same), before it reads the
+    /// card.
     steps: Box<[[AtomicU64; 3]]>,
     /// The steps the watcher took, those past `SERVICE_TRACE_STEPS` not written.
     taken: core::sync::atomic::AtomicUsize,
@@ -517,9 +525,9 @@ const SERVICE_SERVED: u64 = 1;
 /// For the tests: a step of the trace, a wait of the watcher and its deadline.
 #[cfg(test)]
 const SERVICE_WAIT: u64 = 2;
-/// For the tests: a step of the trace, a turn that saw an image and left no deadline set.
+/// For the tests: a step of the trace, a turn of the watcher begins, before it reads the card.
 #[cfg(test)]
-const SERVICE_MISSED: u64 = 3;
+const SERVICE_TURN: u64 = 3;
 
 #[cfg(test)]
 impl ServiceTrace {
@@ -1429,6 +1437,8 @@ fn watch(
     #[cfg(any(test, feature = "test-support"))]
     shared.looping.store(true, Ordering::SeqCst);
     while !shared.stop.load(Ordering::SeqCst) {
+        #[cfg(test)]
+        shared.trace_turn();
         read_card(backend, &mut completed);
         let reached = completed.iter().zip(&before).any(|(now, was)| now > was);
         before.copy_from_slice(&completed);
@@ -1590,10 +1600,6 @@ fn serve_due(
                 .min(next);
             #[cfg(test)]
             shared.service_trace.write(SERVICE_SET, now_ns, next);
-        }
-        #[cfg(test)]
-        if due == u64::MAX {
-            shared.service_trace.write(SERVICE_MISSED, now_ns, due);
         }
     }
     due_instant(shared, due)
@@ -3077,10 +3083,11 @@ pub(crate) mod tests {
     /// - each deadline an image brings lies `stall_ms` ahead of the turn that saw it, is never
     ///   brought again before it is served, and never before the service point before it (so at
     ///   most one service point per `stall_ms`);
-    /// - no turn sees an image and leaves no deadline set (so one service point per `stall_ms`,
-    ///   not one every few turns);
-    /// - no deadline is served before its time, and no wait of the watcher lasts past the deadline
-    ///   set (so a service point comes at its deadline, not at the end of a longer wait);
+    /// - after a service point, the first turn certain to see an image passed since brings the
+    ///   next deadline: the first that begins once that image was reached (so one service point
+    ///   per `stall_ms` and an image, not one every few turns);
+    /// - no deadline is served before its time, and no wait of the watcher is asked past the
+    ///   deadline set (so a service point comes at its deadline, not at the end of a longer wait);
     /// - the last image is followed by a service point, then the watcher sleeps without a deadline
     ///   and stays quiet.
     ///
@@ -3088,8 +3095,8 @@ pub(crate) mod tests {
     /// when none is set, no service point under the deadline of a minute; it brings the deadline
     /// again at every turn that sees an image, none served while images pass; it brings it at
     /// every turn, images or not, never quiet after them; it brings it twice the delay ahead; it
-    /// brings it at one turn with an image out of two; it sleeps a second, idle, with a deadline
-    /// set.
+    /// brings it at one turn with an image out of two; it misses the image of one turn that sees
+    /// one out of two; it sleeps a second, idle, with a deadline set.
     #[test]
     fn images_bring_a_service_point_every_stall_delay() -> Outcome {
         let scheduler = scheduler()?;
@@ -3103,14 +3110,17 @@ pub(crate) mod tests {
         );
         let asks = device.watch.service_asks();
         let began = Instant::now();
+        // Each image as the test reaches it: when the reach begins and when it ended.
+        let mut reaches: Vec<(u64, u64)> = Vec::new();
         // Images pass until they brought their service points, however slow the machine.
         let last_reach = loop {
             let point = submitted(&device);
-            let reach_began = Instant::now();
+            let reach_began = shared.since_origin(Instant::now());
             reach(&device, point);
+            reaches.push((reach_began, shared.since_origin(Instant::now())));
             let served = device.watch.service_asks() - asks;
             if served >= IMAGE_SERVICE_POINTS {
-                break shared.since_origin(reach_began);
+                break reach_began;
             }
             assert!(
                 began.elapsed() < BOUND,
@@ -3128,6 +3138,11 @@ pub(crate) mod tests {
                 .find(|[kind, ..]| *kind == SERVICE_SERVED)
         };
         assert!(
+            trace.taken() <= SERVICE_TRACE_STEPS,
+            "{} steps, past those the trace keeps",
+            trace.taken()
+        );
+        assert!(
             until(|| {
                 let taken = trace.taken();
                 let last = taken.checked_sub(1).and_then(|index| trace.step(index));
@@ -3141,18 +3156,17 @@ pub(crate) mod tests {
                     })
                     && trace.taken() == taken
             }),
-            "no service point followed the last image, or the watcher never stayed quiet"
+            "no service point followed the last image, or the watcher never stayed quiet ({} steps \
+             traced, {SERVICE_TRACE_STEPS} kept)",
+            trace.taken()
         );
-        let taken = trace.taken();
-        assert!(
-            taken <= SERVICE_TRACE_STEPS,
-            "{taken} steps, past those the trace keeps"
-        );
+        let steps: Vec<[u64; 3]> = (0..trace.taken())
+            .filter_map(|index| trace.step(index))
+            .collect();
         let began = shared.since_origin(began);
         let mut set: Option<u64> = None;
         let mut last_served: Option<u64> = None;
-        for (index, [kind, now, at]) in (0..taken).filter_map(|index| trace.step(index)).enumerate()
-        {
+        for (index, &[kind, now, at]) in steps.iter().enumerate() {
             match kind {
                 SERVICE_SET => {
                     assert_eq!(set, None, "step {index}: brought again before its service");
@@ -3174,9 +3188,42 @@ pub(crate) mod tests {
                     set.is_none_or(|due| at <= due.max(now)),
                     "step {index}: a wait until {at} past the deadline {set:?}"
                 ),
-                SERVICE_MISSED => panic!("step {index}: a turn saw an image and left no deadline"),
+                SERVICE_TURN => {}
                 _ => panic!("step {index}: a step of kind {kind}"),
             }
+        }
+        // After each service point, the first image whose reach began after it was not seen by
+        // the turn that served. The first turn that begins once that reach ended reads the card
+        // after it, so it sees an image (that one, unless a turn before saw it) and brings the
+        // next deadline if none was brought since: before the next turn begins, or the trace ends.
+        let is_turn = |step: &[u64; 3]| step[0] == SERVICE_TURN;
+        for (index, [_, served, _]) in steps
+            .iter()
+            .enumerate()
+            .filter(|(_, [kind, ..])| *kind == SERVICE_SERVED)
+        {
+            let Some(&(_, seen)) = reaches.iter().find(|(reach_began, _)| reach_began > served)
+            else {
+                continue;
+            };
+            let after = steps.get(index + 1..).unwrap_or_default();
+            let turn_end = after
+                .iter()
+                .position(|step| is_turn(step) && step[1] > seen)
+                .and_then(|turn| {
+                    let next = turn + 1;
+                    after
+                        .get(next..)
+                        .and_then(|rest| rest.iter().position(is_turn))
+                        .map(|position| next + position)
+                })
+                .unwrap_or(after.len());
+            assert!(
+                after
+                    .get(..turn_end)
+                    .is_some_and(|turn| turn.iter().any(|[kind, ..]| *kind == SERVICE_SET)),
+                "step {index}: no deadline brought by the first turn that saw the image after it"
+            );
         }
         drop(device);
         scheduler.stop();
