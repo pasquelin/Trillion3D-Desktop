@@ -34,7 +34,7 @@ fn holds(text: &str, part: &str) -> Result<(), String> {
 
 #[test]
 fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
-    let cases: [(DeriveInput, &str); 21] = [
+    let cases: [(DeriveInput, &str); 22] = [
         (
             parse_quote! {
                 #[reflect(name = "demo.light")]
@@ -243,6 +243,16 @@ fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
             },
             "a field of a variant is not flattened",
         ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.cue")]
+                struct Cue {
+                    #[reflect(timecode(format_field = "format"))]
+                    at: Timecode,
+                }
+            },
+            "no field `format` beside this one holds the format of the time code",
+        ),
     ];
     for (input, expected) in &cases {
         holds(&refused(input)?, expected)?;
@@ -375,7 +385,7 @@ fn marks_of_trust_and_paths_are_written_as_their_flags() -> Result<(), String> {
 
 #[test]
 fn refusals_at_compile_time_are_written_with_the_field() -> Result<(), String> {
-    let cases: [(DeriveInput, &str); 12] = [
+    let cases: [(DeriveInput, &str); 13] = [
         (
             parse_quote! {
                 #[reflect(name = "demo.cue")]
@@ -498,6 +508,19 @@ fn refusals_at_compile_time_are_written_with_the_field() -> Result<(), String> {
             },
             "the fields flattened from `timing` and from `counts` into `Report` share a name or a \
              former name",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.clip")]
+                struct Clip {
+                    #[reflect(timecode(format_field = "format"))]
+                    start: Timecode,
+                    #[reflect(flatten)]
+                    timing: Timing,
+                }
+            },
+            "no field `format` beside the field `start` of `Clip`, of its own or flattened, holds \
+             a `TimecodeFormat` for its time code",
         ),
     ];
     for (input, expected) in &cases {

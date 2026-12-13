@@ -110,6 +110,88 @@ pub struct Outer {
     pub extra: u8,
 }
 
+/// A clip whose time code takes its format from a field flattened beside it: the format is
+/// found among the fields of the owner, as the reading finds it.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(name = "test.flat_clip", default)]
+pub struct Clip {
+    /// Its start.
+    #[reflect(timecode(format_field = "format"))]
+    pub start: Timecode,
+    /// Its timing. This text documents the field in Rust only: the fields of `Timing` describe
+    /// themselves in the descriptor.
+    #[reflect(flatten)]
+    pub timing: Timing,
+}
+
+impl Default for Clip {
+    fn default() -> Self {
+        Self {
+            start: MIDNIGHT,
+            timing: Timing::default(),
+        }
+    }
+}
+
+/// Counts without a `Default`, each of their fields starting by its `default`.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(name = "test.flat_started")]
+pub struct StartedCounts {
+    /// The hits.
+    #[reflect(default = 3)]
+    pub hits: u64,
+    /// The misses.
+    #[reflect(default)]
+    pub misses: u32,
+}
+
+/// A tally without a `Default`: its own field by its `default`, its flattened field by the
+/// starting value of its type.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(name = "test.flat_tally")]
+pub struct Tally {
+    /// Its name.
+    #[reflect(default = "tally".to_owned())]
+    pub name: String,
+    #[reflect(flatten)]
+    pub counts: StartedCounts,
+}
+
+/// The twin of `Tally`, every field written by itself, each with its `default`.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(name = "test.flat_tally")]
+pub struct WrittenTally {
+    /// Its name.
+    #[reflect(default = "tally".to_owned())]
+    pub name: String,
+    /// The hits.
+    #[reflect(default = 3)]
+    pub hits: u64,
+    /// The misses.
+    #[reflect(default)]
+    pub misses: u32,
+}
+
+/// A tally whose flattened type has no starting value: it has none either, as its twin
+/// written flat would not.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(name = "test.flat_unstarted")]
+pub struct Unstarted {
+    /// Its name.
+    #[reflect(default = "tally".to_owned())]
+    pub name: String,
+    #[reflect(flatten)]
+    pub counts: NoStart,
+}
+
+/// Counts without a `Default` nor a `default` on their field: no starting value shown.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(name = "test.flat_no_start")]
+pub struct NoStart {
+    /// The hits.
+    pub hits: u64,
+}
+
 /// A structure whose one field is flattened.
 #[derive(Clone, Debug, Default, PartialEq, Reflect)]
 #[reflect(name = "test.flat_only", default)]
@@ -243,4 +325,74 @@ fn every_rank_reaches_its_field() -> Outcome {
 fn a_flattened_structure_starts_as_its_default() {
     assert_eq!(Report::starting(), Some(Report::default()));
     assert!(Report::TYPE_DESC.default_value.is_some());
+}
+
+#[test]
+fn a_time_code_finds_its_format_among_the_flattened_fields() -> Outcome {
+    // The `///` of the flattened field stays in Rust: the fields of `Timing` describe
+    // themselves, with their own documentation, and no field is named for it.
+    assert_eq!(names(Clip::TYPE_DESC), ["start", "at", "format"]);
+    let docs: Vec<_> = Clip::TYPE_DESC
+        .fields
+        .iter()
+        .map(|field| field.texts.doc())
+        .collect();
+    let own: Vec<_> = Timing::TYPE_DESC
+        .fields
+        .iter()
+        .map(|field| field.texts.doc())
+        .collect();
+    assert_eq!(docs[1..], own[..]);
+    let clip = Clip {
+        start: LATER,
+        timing: Timing {
+            at: LATER,
+            format: FILM,
+        },
+    };
+    let mut read = Clip::default();
+    transfer(&clip, &mut read)?;
+    assert_eq!(read, clip);
+    // A frame past the rate of the format flattened beside it is refused: the format was found.
+    let late = Clip {
+        start: Timecode {
+            frames: 30,
+            ..LATER
+        },
+        ..clip
+    };
+    let refused = transfer(&late, &mut Clip::default())
+        .err()
+        .ok_or("a frame past the rate is refused")?;
+    assert!(
+        format!("{refused:?}").contains("a time code of the format of its field"),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_flattened_field_starts_as_its_type_does() -> Outcome {
+    // Its own field by its `default`, its flattened field by the starting value of its type:
+    // a starting value shown, as its twin written flat shows one.
+    assert!(Tally::TYPE_DESC.default_value.is_some());
+    assert!(WrittenTally::TYPE_DESC.default_value.is_some());
+    let started = Tally::starting().ok_or("a tally starts")?;
+    assert_eq!(
+        (
+            started.name.as_str(),
+            started.counts.hits,
+            started.counts.misses
+        ),
+        ("tally", 3, 0)
+    );
+    let boxed = (Tally::TYPE_DESC.default_value.ok_or("a boxed start")?)();
+    assert_eq!(value_as::<Tally>(&*boxed), Some(&started));
+    let mut read = WrittenTally::starting().ok_or("its twin starts")?;
+    transfer(&started, &mut read)?;
+    assert_eq!(read.hits, 3);
+    // A flattened type without a starting value leaves its owner without one.
+    assert!(NoStart::TYPE_DESC.default_value.is_none());
+    assert!(Unstarted::TYPE_DESC.default_value.is_none());
+    Ok(())
 }

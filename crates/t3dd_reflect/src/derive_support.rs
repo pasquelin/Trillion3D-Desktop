@@ -371,14 +371,46 @@ pub const fn flattens(desc: &TypeDesc) -> bool {
 
 /// Whether `name` is the name or a former name of one of `fields`.
 pub const fn names_a_field(fields: &[FieldDesc], name: &str) -> bool {
+    field_named(fields, name).is_some()
+}
+
+/// Whether the field of `fields` named `name` (its name or a former name) holds the format of a
+/// time code: the field a time code of the owner names (`timecode(format_field = …)`), found
+/// among the fields flattened into it, as the reading finds it at run time.
+pub const fn names_a_timecode_format(fields: &[FieldDesc], name: &str) -> bool {
+    match field_named(fields, name) {
+        Some(field) => matches!(field.value_kind, ValueKind::TimecodeFormat),
+        None => false,
+    }
+}
+
+/// The field of `fields` whose name or former name is `name`, the first one.
+const fn field_named<'a>(fields: &'a [FieldDesc], name: &str) -> Option<&'a FieldDesc> {
     let mut at = 0;
     while at < fields.len() {
         if is_named(&fields[at], name) {
-            return true;
+            return Some(&fields[at]);
         }
         at += 1;
     }
-    false
+    None
+}
+
+/// The starting value of `T`, boxed: the `TypeDesc::default_value` of a structure whose every
+/// field starts, by its `default` or, flattened, by the starting value of its type, which the
+/// descriptor of that type shows (the expansion names this function only then, at compile
+/// time). `T::starting` then gives a value: it builds each field the same way, and the starting
+/// value of a type is there exactly when its descriptor shows one (`Reflected::starting`).
+///
+/// # Panics
+///
+/// Never for a derived type. Only for a type written by hand whose `starting` gives none while
+/// its descriptor shows a starting value, which `Reflected::starting` forbids.
+pub fn boxed_starting<T: Reflected>() -> Box<dyn Reflect> {
+    match T::starting() {
+        Some(made) => Box::new(made),
+        None => panic!("a flattened type shows a starting value its `starting` does not give"),
+    }
 }
 
 /// Whether a field of `first` and a field of `second` share a name or a former name.

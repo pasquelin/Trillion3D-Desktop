@@ -222,6 +222,61 @@ fn field_names(fields: &[&FieldInfo]) -> Vec<(String, Span)> {
     names
 }
 
+/// The check of the field `format_field` names as holding the format of the time code of
+/// `field` (`label` in the messages): a field of its own beside it, by its name, whose type is a
+/// `TimecodeFormat`; or else, when fields beside it are flattened, a field of one of their types,
+/// by its name or a former name, of that kind — known at compile time only, where their
+/// descriptors are, as the reading finds it at run time among the fields of the owner.
+fn format_field_check(
+    r: &TokenStream,
+    format_field: &LitStr,
+    field: &FieldInfo,
+    label: &str,
+    siblings: &[FieldInfo],
+) -> syn::Result<TokenStream> {
+    let wanted = format_field.value();
+    let reflected = || siblings.iter().filter(|sibling| !sibling.attrs.skip);
+    if let Some(sibling) = reflected().find(|sibling| {
+        !sibling.attrs.flatten && sibling.name == wanted && sibling.name != field.name
+    }) {
+        let format_ty = sibling.ty;
+        return Ok(check_at(
+            format_field.span(),
+            &quote!(::core::matches!(
+                <#format_ty as #r::Reflected>::VALUE_KIND,
+                #r::ValueKind::TimecodeFormat
+            )),
+            &format!(
+                "the field `{wanted}` named by the time code of {label} is not a `TimecodeFormat`"
+            ),
+        ));
+    }
+    let flattened: Vec<TokenStream> = reflected()
+        .filter(|sibling| sibling.attrs.flatten)
+        .map(|sibling| {
+            let ty = sibling.ty;
+            quote!(#r::derive_support::names_a_timecode_format(
+                <#ty as #r::Reflected>::TYPE_DESC.fields,
+                #format_field
+            ))
+        })
+        .collect();
+    if flattened.is_empty() {
+        return Err(syn::Error::new(
+            format_field.span(),
+            format!("no field `{wanted}` beside this one holds the format of the time code"),
+        ));
+    }
+    Ok(check_at(
+        format_field.span(),
+        &quote!(#(#flattened)||*),
+        &format!(
+            "no field `{wanted}` beside {label}, of its own or flattened, holds a `TimecodeFormat` \
+             for its time code"
+        ),
+    ))
+}
+
 /// The constants a field of the reflection needs: its descriptor and its checks.
 struct FieldCode {
     desc: TokenStream,
@@ -300,33 +355,13 @@ fn field_code(
                     quote!(#r::TimecodeFormatSource::Fixed(#checked))
                 }
                 TimecodeSource::Field(format_field) => {
-                    let wanted = format_field.value();
-                    let Some(sibling) = siblings.iter().find(|sibling| {
-                        !sibling.attrs.skip
-                            && !sibling.attrs.flatten
-                            && sibling.name == wanted
-                            && sibling.name != *name
-                    }) else {
-                        return Err(syn::Error::new(
-                            format_field.span(),
-                            format!(
-                                "no field `{wanted}` beside this one holds the format of the \
-                                 time code"
-                            ),
-                        ));
-                    };
-                    let format_ty = sibling.ty;
-                    checks.extend(check_at(
-                        format_field.span(),
-                        &quote!(::core::matches!(
-                            <#format_ty as #r::Reflected>::VALUE_KIND,
-                            #r::ValueKind::TimecodeFormat
-                        )),
-                        &format!(
-                            "the field `{wanted}` named by the time code of {label} is not a \
-                             `TimecodeFormat`"
-                        ),
-                    ));
+                    checks.extend(format_field_check(
+                        r,
+                        format_field,
+                        field,
+                        &label,
+                        siblings,
+                    )?);
                     quote!(#r::TimecodeFormatSource::Field(#format_field))
                 }
             };
@@ -688,7 +723,8 @@ fn derive_struct(
 
     // The starting value: the `Default` of the type; or, without it, each field by its
     // `default` or the starting value of its type (none when one has none). Only a
-    // structure whose every field has a `default` shows one in its descriptor.
+    // structure whose every field has a `default` — a flattened field counting the starting
+    // value its type shows — shows one in its descriptor.
     let defaults = fields
         .iter()
         .filter(|field| field.attrs.default.is_some())
@@ -733,14 +769,54 @@ fn derive_struct(
             }
         }
     };
-    let boxed = if defaults == fields.len() && defaults > 0 {
+    // A field flattened without a `default` starts as its type does: it counts as having a
+    // `default` when the descriptor of its type shows a starting value, known at compile time,
+    // as its twin written flat would give each of its fields one.
+    let flattened_starts: Vec<TokenStream> = fields
+        .iter()
+        .filter(|field| field.attrs.flatten && field.attrs.default.is_none())
+        .map(|field| {
+            let ty = field.ty;
+            quote!(<#ty as #r::Reflected>::TYPE_DESC.default_value.is_some())
+        })
+        .collect();
+    let probed = quote!(#r::derive_support::DefaultProbe::<Self>::BOXED);
+    // The starting value boxed, when it is chosen at compile time: a constant of its own, as a
+    // choice is not promoted into the descriptor.
+    let mut started_item = TokenStream::new();
+    let boxed = if defaults + flattened_starts.len() != fields.len() || fields.is_empty() {
+        probed
+    } else if flattened_starts.is_empty() {
         // Every field has a `default`: the same value as `starting`, which no `?` can miss.
         let every = fieldwise();
         quote!(#some((|| -> ::std::boxed::Box<dyn #r::Reflect> {
             ::std::boxed::Box::new(#every)
         }) as fn() -> ::std::boxed::Box<dyn #r::Reflect>))
     } else {
-        quote!(#r::derive_support::DefaultProbe::<Self>::BOXED)
+        // `starting`, boxed, when every type flattened starts; a type whose fields are all
+        // flattened keeps its `Default` first, as `starting` does.
+        let started = quote! {
+            if #(#flattened_starts)&&* {
+                #some(#r::derive_support::boxed_starting::<#ident>
+                    as fn() -> ::std::boxed::Box<dyn #r::Reflect>)
+            } else {
+                #none
+            }
+        };
+        let chosen = if defaults > 0 {
+            started
+        } else {
+            quote!(match #r::derive_support::DefaultProbe::<#ident>::BOXED {
+                #some(#make) => #some(#make),
+                #none => #started,
+            })
+        };
+        let name = local("STARTING_BOXED");
+        started_item = quote! {
+            const #name: ::core::option::Option<fn() -> ::std::boxed::Box<dyn #r::Reflect>> =
+                #chosen;
+        };
+        quote!(#name)
     };
 
     let constructor = match shape {
@@ -776,6 +852,7 @@ fn derive_struct(
         const _: () = {
             use #r::derive_support::WithoutDefault as _;
             #joined
+            #started_item
             impl #r::Reflected for #ident {
                 const VALUE_KIND: #r::ValueKind = #value_kind;
                 const TYPE_DESC: &'static #r::TypeDesc = &#type_desc;

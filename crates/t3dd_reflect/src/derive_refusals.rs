@@ -982,3 +982,26 @@ mod flattened_value_read_whole_refused {
     //! }
     //! ```
 }
+
+mod flattened_time_code_format_of_another_kind_refused {
+    //! A time code whose format a field flattened beside it names, but that field holds no
+    //! format: refused at compile time, where the fields of the type flattened are known:
+    //!
+    //! ```compile_fail,E0080
+    //! # use t3dd_base::Timecode;
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.timing")]
+    //! struct Timing {
+    //!     format: u32,
+    //! }
+    //!
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.clip")]
+    //! struct Clip {
+    //!     #[reflect(timecode(format_field = "format"))]
+    //!     start: Timecode,
+    //!     #[reflect(flatten)]
+    //!     timing: Timing,
+    //! }
+    //! ```
+}
