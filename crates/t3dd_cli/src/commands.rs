@@ -125,7 +125,7 @@ pub struct Manual {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HttpEnableArgs {
     /// The port of 127.0.0.1; 0: `http.port`.
-    #[reflect(range(0..=65_535))]
+    #[reflect(range(0..=crate::settings::PORT_MOST))]
     pub port: u32,
 }
 
@@ -352,16 +352,14 @@ pub mod tool_commands {
     /// The manual of UTCP of the catalogue the tool serves, for the templates `templates` (none:
     /// those of `utcp.templates`), the server of HTTP offered while it runs.
     fn manual_of(templates: &[String]) -> Result<Vec<u8>, CommandError> {
-        let args = ManualArgs {
-            templates: templates.to_vec(),
-        };
-        let host = context()?
+        let context = context()?;
+        let host = context
             .host
             .get()
             .and_then(std::sync::Weak::upgrade)
             .ok_or_else(|| refusal(codes::UNAVAILABLE, &NOT_SERVING, &[]))?;
         let mut asked = None;
-        for name in &args.templates {
+        for name in templates {
             let template = Template::from_name(name).ok_or_else(|| {
                 refusal(
                     codes::INVALID_ARGUMENTS,
@@ -371,7 +369,6 @@ pub mod tool_commands {
             })?;
             asked = Some(asked.unwrap_or(TemplateSet::NONE).with(template));
         }
-        let context = context()?;
         let http = locked(&context.http)
             .as_ref()
             .and_then(|running| t3dd_utcp::HttpEndpoint::loopback(running.address()).ok());
@@ -455,16 +452,20 @@ pub mod tool_commands {
     fn http_state(context: &ToolContext) -> HttpState {
         let running = locked(&context.http);
         let settings = context.http_gate.get().map(|gate| &gate.settings);
+        let (on, address, port, connections) = match running.as_ref() {
+            Some(running) => (
+                true,
+                running.address().to_string(),
+                u32::from(running.address().port()),
+                running.connections(),
+            ),
+            None => Default::default(),
+        };
         HttpState {
-            on: running.is_some(),
-            address: running
-                .as_ref()
-                .map(|running| running.address().to_string())
-                .unwrap_or_default(),
-            port: running
-                .as_ref()
-                .map_or(0, |running| u32::from(running.address().port())),
-            connections: running.as_ref().map_or(0, |running| running.connections()),
+            on,
+            address,
+            port,
+            connections,
             allowed_origins: settings
                 .map(|settings| {
                     settings

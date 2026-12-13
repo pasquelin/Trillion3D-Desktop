@@ -8,7 +8,6 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use t3dd_command::settings::PATH_SETTING_MAX_BYTES;
 use t3dd_command::{Effect, Grants};
 use t3dd_mcp::{ConfirmedClass, GrantedScope};
 use t3dd_process_transport::{
@@ -26,10 +25,7 @@ const ENGINE_SUBDIR: &str = t3dd_link::ENGINE_SUBDIR;
 
 /// Setting bound (cli.catalog_cache_dir): the cell of a path of `t3dd_command`, in the width of a
 /// length.
-pub const PATH_BYTES_MOST: u32 = {
-    assert!(PATH_SETTING_MAX_BYTES <= u32::MAX as usize);
-    PATH_SETTING_MAX_BYTES as u32
-};
+pub use t3dd_link::PATH_BYTES_MOST;
 
 /// How the terminal writes an answer (`cli.output`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
@@ -275,6 +271,14 @@ impl HttpSettings {
     /// `http.allowed_origins`.
     pub fn allowed_origins(&self) -> Vec<&str> {
         self.allowed_origins.texts()
+    }
+
+    /// Whether `origin` is one of `http.allowed_origins`, read without a list made.
+    pub fn admits_origin(&self, origin: &str) -> bool {
+        self.allowed_origins
+            .values()
+            .iter()
+            .any(|value| matches!(value, SettingValue::Text(text) if &**text == origin))
     }
 
     /// `http.max_requests_per_s`.

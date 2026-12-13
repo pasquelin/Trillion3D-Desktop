@@ -18,7 +18,7 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -39,14 +39,12 @@ const MCP_ROUTE: &str = "/mcp";
 const COMMANDS_ROUTE: &str = t3dd_command::COMMANDS_ROUTE;
 /// Fixed (format): the route of the manual of UTCP.
 const MANUAL_ROUTE: &str = "/utcp";
-/// Fixed (format): the query that asks a dry run of a command.
-const DRY_RUN_QUERY: &str = "dry_run=true";
 /// Fixed (format): the command that gives the manual of UTCP.
 const GET_MANUAL: &str = "utcp.get_manual";
 /// Fixed (standard): the scheme of a bearer token (RFC 6750, §2.1).
 const BEARER: &str = "Bearer ";
 /// Fixed (standard): the type of a body of JSON.
-const JSON_TYPE: &str = "application/json";
+const JSON_TYPE: &str = t3dd_command::JSON_MEDIA_TYPE;
 /// Fixed (standard): the names of the local loopback a header `Host` may give.
 const LOOPBACK_NAMES: &[&str] = &["127.0.0.1", "localhost"];
 /// Fixed (format): the start of the names of the files of the tool in the private folder.
@@ -227,6 +225,12 @@ fn answer(status: StatusCode, body: String) -> Response<String> {
     response
 }
 
+/// `bytes` as a text, moved without a copy when they are UTF-8.
+fn text_of(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+}
+
 /// Whether a header `Host` names the local loopback at `port`.
 fn local_host(host: &str, port: u16) -> bool {
     let (name, given) = host.rsplit_once(':').unwrap_or((host, ""));
@@ -235,7 +239,7 @@ fn local_host(host: &str, port: u16) -> bool {
 
 /// Whether a request of a connection passes its count of the second: counts it.
 fn within_rate(rate: &Mutex<(Instant, u32)>, most: u32) -> bool {
-    let mut rate = rate.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut rate = locked(rate);
     if rate.0.elapsed() >= RATE_WINDOW {
         *rate = (Instant::now(), 0);
     }
@@ -282,7 +286,8 @@ async fn serve(
     if !within_rate(rate, gate.settings.max_requests_per_s()) {
         return answer(StatusCode::TOO_MANY_REQUESTS, String::new());
     }
-    let headers = request.headers();
+    let (parts, body) = request.into_parts();
+    let headers = &parts.headers;
     let header = |name: &str| {
         headers
             .get(name)
@@ -292,7 +297,7 @@ async fn serve(
         return answer(StatusCode::FORBIDDEN, String::new());
     }
     if let Some(origin) = header(ORIGIN.as_str())
-        && !gate.settings.allowed_origins().contains(&origin)
+        && !gate.settings.admits_origin(origin)
     {
         return answer(StatusCode::FORBIDDEN, String::new());
     }
@@ -305,22 +310,21 @@ async fn serve(
         );
         return refused;
     }
-    let method = request.method().clone();
-    let path = request.uri().path().to_owned();
-    let dry_run = request.uri().query() == Some(DRY_RUN_QUERY);
-    let mcp_method = header("mcp-method").map(str::to_owned);
-    let mcp_name = header("mcp-name").map(str::to_owned);
+    let method = &parts.method;
+    let path = parts.uri.path();
+    let dry_run = parts.uri.query().and_then(|query| query.split_once('='))
+        == Some((t3dd_command::DRY_RUN_PARAMETER, "true"));
     let most =
         usize::try_from(locked(&gate.mcp).settings().max_message_bytes()).unwrap_or(usize::MAX);
-    let Some(body) = bounded_body(request.into_body(), most).await else {
+    let Some(body) = bounded_body(body, most).await else {
         return answer(StatusCode::BAD_REQUEST, String::new());
     };
     if path == MCP_ROUTE {
         return serve_mcp(
             gate,
             method.as_str(),
-            mcp_method.as_deref(),
-            mcp_name.as_deref(),
+            header("mcp-method"),
+            header("mcp-name"),
             &body,
         )
         .await;
@@ -339,10 +343,7 @@ async fn serve(
             .and_then(|read| read.result_text("manual").map(str::to_owned));
         return match manual {
             Some(manual) => answer(StatusCode::OK, manual),
-            None => answer(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                String::from_utf8_lossy(&envelope).into_owned(),
-            ),
+            None => answer(StatusCode::INTERNAL_SERVER_ERROR, text_of(envelope)),
         };
     }
     if method == Method::POST
@@ -353,14 +354,11 @@ async fn serve(
         let args = if body.is_empty() {
             "{}".to_owned()
         } else {
-            String::from_utf8_lossy(&body).into_owned()
+            text_of(body)
         };
-        let call = crate::terminal::made_call_text(name, &args, dry_run);
+        let call = crate::terminal::made_call_text(name, args, dry_run);
         let envelope = call_off_the_executor(Arc::clone(&gate.host), call.name, call.args).await;
-        return answer(
-            StatusCode::OK,
-            String::from_utf8_lossy(&envelope).into_owned(),
-        );
+        return answer(StatusCode::OK, text_of(envelope));
     }
     answer(StatusCode::NOT_FOUND, String::new())
 }
@@ -386,7 +384,7 @@ async fn serve_mcp(
             HttpStep::Answered(reply) => {
                 let status =
                     StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                return answer(status, String::from_utf8_lossy(&reply.body).into_owned());
+                return answer(status, text_of(reply.body));
             }
             HttpStep::Call(call) => {
                 let Ok(called) = tokio::task::spawn_blocking(move || call.call_host()).await else {

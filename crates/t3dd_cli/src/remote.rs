@@ -6,10 +6,11 @@
 use std::borrow::Cow;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::commands::locked;
 use t3dd_link::{
     ClientCall, ClientIdentity, HostAnnouncement, LinkClient, LinkError, SessionToken,
 };
@@ -98,11 +99,7 @@ impl RemoteHost {
     /// What the link says: the host not reached, the link broken (`Interrupted`), no answer in
     /// time (`TimedOut`), a call too long for the host (`TooLarge`, nothing sent).
     pub fn call(&self, call: &ClientCall<'_>) -> Result<Vec<u8>, LinkError> {
-        let taken = self
-            .idle
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop();
+        let taken = locked(&self.idle).pop();
         let mut client = match taken {
             Some(client) => client,
             None => {
@@ -116,11 +113,9 @@ impl RemoteHost {
         client.set_read_timeout(Some(self.timeout))?;
         let answered = client.call(call);
         match &answered {
-            Ok(_) | Err(LinkError::TooLarge { .. } | LinkError::Refused { .. }) => self
-                .idle
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(client),
+            Ok(_) | Err(LinkError::TooLarge { .. } | LinkError::Refused { .. }) => {
+                locked(&self.idle).push(client);
+            }
             Err(_) => {}
         }
         answered.map(|envelope| envelope.bytes().to_vec())

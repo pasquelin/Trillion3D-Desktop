@@ -38,6 +38,20 @@ pub struct AnnouncedHost {
 ///
 /// The folder cannot be read.
 pub fn announced_hosts(dir: &Path) -> io::Result<Vec<AnnouncedHost>> {
+    announced_hosts_where(dir, |_, _| true)
+}
+
+/// The hosts announced in `dir` that `kept` keeps by their file and their announcement, as
+/// [`announced_hosts`] gives them: only they are tried, so a running host is not knocked on for
+/// nothing.
+///
+/// # Errors
+///
+/// The folder cannot be read.
+pub(crate) fn announced_hosts_where(
+    dir: &Path,
+    kept: impl Fn(&Path, &HostAnnouncement) -> bool,
+) -> io::Result<Vec<AnnouncedHost>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -53,6 +67,9 @@ pub fn announced_hosts(dir: &Path) -> io::Result<Vec<AnnouncedHost>> {
         let Ok(announcement) = HostAnnouncement::read(&file) else {
             continue;
         };
+        if !kept(&file, &announcement) {
+            continue;
+        }
         let reachable = answers(&announcement.transport);
         hosts.push(AnnouncedHost {
             announcement,
@@ -232,11 +249,9 @@ pub fn launch_host(
     let pid = child.id();
     let started = Instant::now();
     loop {
-        let found = announced_hosts(dir).ok().and_then(|hosts| {
-            hosts
-                .into_iter()
-                .find(|host| host.announcement.pid == pid && host.reachable)
-        });
+        let found = announced_hosts_where(dir, |_, announcement| announcement.pid == pid)
+            .ok()
+            .and_then(|hosts| hosts.into_iter().find(|host| host.reachable));
         if let Some(host) = found {
             return Ok(LaunchedHost {
                 child,

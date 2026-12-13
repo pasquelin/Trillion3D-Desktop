@@ -11,23 +11,22 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::{Map, Value};
 use t3dd_base::MessageTemplate;
 use t3dd_command::grammar::NAME_MIN_SEGMENTS;
-use t3dd_command::{CALL_BY_NAME, CommandError, Status, WrittenEnvelope, codes};
+use t3dd_command::{
+    CALL_BY_NAME, CatalogCommand, CatalogSchema, CommandError, Status, WrittenEnvelope, codes,
+};
 
 use crate::codes::{HOST_AMBIGUOUS, HOST_NONE, HOST_UNREACHABLE};
 use crate::hosts::refusal;
 
-/// Fixed (format): the key of the commands of a catalogue.
-const COMMANDS_KEY: &str = "commands";
-/// Fixed (format): the key of the schema of the arguments of a command.
-const INPUT_SCHEMA_KEY: &str = "input_schema";
+/// Fixed (format): the key of the commands of a catalogue `t3dd.catalog.v1`.
+pub(crate) const COMMANDS_KEY: &str = "commands";
+
 /// Fixed (format): the key of the fields of a schema.
 const PROPERTIES_KEY: &str = "properties";
 /// Fixed (format): the key of the type of a schema.
 const TYPE_KEY: &str = "type";
 /// Fixed (format): the key of the description of a schema.
 const DESCRIPTION_KEY: &str = "description";
-/// Fixed (format): the key of the summary of a command.
-const SUMMARY_KEY: &str = "summary";
 /// Fixed (format): the type of a schema whose value is a text, taken as it is written.
 const STRING_TYPE: &str = "string";
 /// Fixed (format): the key of the status a result of a lot or a script carries.
@@ -146,11 +145,7 @@ pub fn leak_catalog(catalog: &[u8]) -> &'static Value {
 
 /// The commands of a catalogue.
 fn commands(catalog: &'static Value) -> impl Iterator<Item = &'static Value> {
-    catalog
-        .get(COMMANDS_KEY)
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    catalog[COMMANDS_KEY].as_array().into_iter().flatten()
 }
 
 /// The text `key` of `value`, or an empty text.
@@ -158,8 +153,18 @@ fn text(value: &'static Value, key: &str) -> &'static str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
+/// The name of `command`, an entry of the catalogue, or an empty text.
+fn name_of(command: &'static Value) -> &'static str {
+    CatalogCommand::name_of(command).unwrap_or_default()
+}
+
+/// The fields of the arguments of `command`, an entry of the catalogue.
+fn fields_of(command: &Value) -> Option<&Map<String, Value>> {
+    command[CatalogSchema::Input.key()][PROPERTIES_KEY].as_object()
+}
+
 /// The options of the global arguments every subcommand takes.
-fn global_arguments(command: Command) -> Command {
+pub(crate) fn global_arguments(command: Command) -> Command {
     command
         .arg(
             Arg::new(JSON)
@@ -209,17 +214,15 @@ pub const ALIASES: &[(&str, &str)] = &[("http.enable", "on"), ("http.disable", "
 
 /// The leaf of `command`: an option per field of its arguments.
 fn leaf(verb: &'static str, command: &'static Value) -> Command {
-    let mut leaf = call_arguments(Command::new(verb).about(text(command, SUMMARY_KEY)));
-    let name = text(command, "name");
+    let read = CatalogCommand::read(command);
+    let mut leaf = call_arguments(Command::new(verb).about(read.summary.unwrap_or_default()));
+    let name = read.name.unwrap_or_default();
     for (aliased, alias) in ALIASES {
         if *aliased == name {
             leaf = leaf.visible_alias(*alias);
         }
     }
-    let fields = command
-        .get(INPUT_SCHEMA_KEY)
-        .and_then(|schema| schema.get(PROPERTIES_KEY))
-        .and_then(Value::as_object);
+    let fields = fields_of(command);
     if let Some((_, filled)) = FILE_FIELDS.iter().find(|(command, _)| *command == name) {
         leaf = leaf.arg(
             Arg::new(FILE)
@@ -326,7 +329,7 @@ pub fn cli_tree(catalog: &'static Value) -> Command {
             ),
     );
     for command in commands(catalog) {
-        let path: Vec<&'static str> = text(command, "name").split('.').collect();
+        let path: Vec<&'static str> = name_of(command).split('.').collect();
         // A domain named as a word of the terminal keeps its commands under `call`.
         let reserved = path.first().is_some_and(|domain| reserved_word(domain));
         if path.len() >= NAME_MIN_SEGMENTS && !reserved {
@@ -390,10 +393,7 @@ fn arguments_of(
         },
         None => Map::new(),
     };
-    let fields = command
-        .and_then(|command| command.get(INPUT_SCHEMA_KEY))
-        .and_then(|schema| schema.get(PROPERTIES_KEY))
-        .and_then(Value::as_object);
+    let fields = command.and_then(fields_of);
     for (field, schema) in fields.into_iter().flatten() {
         if let Ok(Some(raw)) = matches.try_get_one::<String>(field) {
             args.insert(field.clone(), field_value(raw, Some(schema)));
@@ -409,15 +409,15 @@ fn made_call(name: &str, args: Map<String, Value>, dry_run: bool) -> TerminalCal
 
 /// The call of `name` with the arguments `args`, a JSON text, made a dry run by `command.call`
 /// when asked: the route of a command of the server of HTTP.
-pub(crate) fn made_call_text(name: &str, args: &str, dry_run: bool) -> TerminalCall {
+pub(crate) fn made_call_text(name: &str, args: String, dry_run: bool) -> TerminalCall {
     if !dry_run {
         return TerminalCall {
             name: name.to_owned(),
-            args: args.to_owned(),
+            args,
         };
     }
     // Arguments that are no JSON go as a text: the gate refuses them, naming the field.
-    let args = serde_json::from_str(args).unwrap_or_else(|_| Value::String(args.to_owned()));
+    let args = serde_json::from_str(&args).unwrap_or(Value::String(args));
     made_call_of(name, args, true)
 }
 
@@ -441,7 +441,7 @@ fn made_call_of(name: &str, args: Value, dry_run: bool) -> TerminalCall {
 
 /// The command of `catalog` named `name`.
 fn command_named(catalog: &'static Value, name: &str) -> Option<&'static Value> {
-    commands(catalog).find(|command| text(command, "name") == name)
+    commands(catalog).find(|command| name_of(command) == name)
 }
 
 /// The call the terminal asks by `matches`, read from the tree of `catalog`; `None` for an entry
@@ -532,22 +532,21 @@ static UNREAD_FILE: MessageTemplate = MessageTemplate::checked(
 /// failure; 2 a command line not understood; 3 a refusal; 4 the link; 5 a lot that went on past
 /// a failed step.
 pub fn exit_status(envelope: &[u8]) -> u8 {
-    let Some(read) = WrittenEnvelope::read(envelope) else {
+    status_of(WrittenEnvelope::read(envelope).as_ref())
+}
+
+/// The exit status of the terminal for an envelope already read, `None` when it is not one.
+pub(crate) fn status_of(read: Option<&WrittenEnvelope>) -> u8 {
+    let Some(read) = read else {
         return STATUS_FAILED;
     };
     match read.status() {
         Status::Done | Status::Unchanged => {
-            let partial = serde_json::from_slice::<Value>(envelope)
-                .ok()
-                .and_then(|value| {
-                    value
-                        .get("result")
-                        .and_then(|result| result.get(RESULT_STATUS_KEY))
-                        .and_then(Value::as_str)
-                        .map(|status| status == PARTIAL_STATUS)
-                })
-                .unwrap_or(false);
-            if partial { STATUS_PARTIAL } else { STATUS_DONE }
+            if read.result_text(RESULT_STATUS_KEY) == Some(PARTIAL_STATUS) {
+                STATUS_PARTIAL
+            } else {
+                STATUS_DONE
+            }
         }
         Status::Pending => STATUS_DONE,
         Status::Failed => code_status(read.error_code().unwrap_or_default()),

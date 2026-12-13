@@ -10,27 +10,23 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use t3dd_base::MessageTemplate;
 use t3dd_command::grammar::{domain_of, is_tool_domain};
-use t3dd_command::{CommandError, Effect, Envelope, Grants, InvocationId, Registry, codes};
+use t3dd_command::{
+    CatalogCommand, CommandError, Effect, Envelope, Grants, InvocationId, Registry, codes,
+    take_catalog_commands,
+};
 use t3dd_link::{ClientCall, LinkError};
 use t3dd_mcp::{HostCall, McpHost};
 
 use crate::codes::HOST_UNREACHABLE;
+use crate::commands::locked;
 use crate::hosts::refusal;
 use crate::remote::{RemoteHost, called_name};
-
-/// Fixed (format): the key of the commands of a catalogue `t3dd.catalog.v1`.
-const COMMANDS_KEY: &str = "commands";
-/// Fixed (format): the key of the name of a command of a catalogue.
-const NAME_KEY: &str = "name";
-/// Fixed (format): the key of the class of effect of a command of a catalogue.
-const EFFECT_KEY: &str = "effect";
-/// Fixed (format): the key that says a command is reserved to `admin`.
-const ADMIN_KEY: &str = "admin";
+use crate::terminal::COMMANDS_KEY;
 
 /// What a relayed command asks of the scopes of its caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,7 +40,7 @@ struct Merged {
     /// The pair of generations it was made for: the tool's, the host's.
     generations: (u64, u64),
     /// The catalogue, as JSON.
-    bytes: Arc<Vec<u8>>,
+    bytes: Vec<u8>,
     /// What each command of the host asks.
     asks: HashMap<String, Asks>,
 }
@@ -62,7 +58,7 @@ pub struct ToolHost {
     /// The scopes of the surface, applied to what is relayed; `None`: those the link gives (a
     /// terminal, whose person the host knows by the greeting).
     surface_grants: Option<Grants>,
-    merged: Mutex<Option<Merged>>,
+    merged: Mutex<Option<Arc<Merged>>>,
 }
 
 impl std::fmt::Debug for ToolHost {
@@ -152,26 +148,25 @@ impl ToolHost {
         self.remote.as_ref()
     }
 
-    /// The host a call of `name` goes to: none for a command of the tool's domains (`host`,
-    /// `http`, `utcp`, `mcp`, `cli`, `project`, and the provider `dev`), or when the tool is
-    /// attached to none.
-    fn relayed_to(&self, name: &str, args: &str) -> Option<&RemoteHost> {
+    /// The host a call of the command `called` goes to: none for a command of the tool's domains
+    /// (`host`, `http`, `utcp`, `mcp`, `cli`, `project`, and the provider `dev`), or when the tool
+    /// is attached to none.
+    fn relayed_to(&self, called: &str) -> Option<&RemoteHost> {
         let remote = self.remote.as_ref()?;
-        let called = called_name(name, args);
-        (!is_tool_domain(domain_of(&called))).then_some(remote)
+        (!is_tool_domain(domain_of(called))).then_some(remote)
     }
 
-    /// The catalogue of today, merged when it changed.
-    fn merged(&self) -> Arc<Vec<u8>> {
+    /// The catalogue of today, merged when it changed. The lock is never held while the host is
+    /// asked: two calls that find it stale at once may both merge, and the last one is kept.
+    fn merged(&self) -> Arc<Merged> {
         let generations = (
             self.local.generation(),
             self.remote.as_ref().map_or(0, RemoteHost::generation),
         );
-        let mut merged = self.merged.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(today) = merged.as_ref()
+        if let Some(today) = locked(&self.merged).as_ref()
             && today.generations == generations
         {
-            return Arc::clone(&today.bytes);
+            return Arc::clone(today);
         }
         let local = self.local.catalog();
         let made = match &self.remote {
@@ -189,19 +184,14 @@ impl ToolHost {
                 }
             },
         };
-        let bytes = Arc::clone(&made.bytes);
-        *merged = Some(made);
-        bytes
+        let made = Arc::new(made);
+        *locked(&self.merged) = Some(Arc::clone(&made));
+        made
     }
 
     /// What `name` asks of its caller, as the catalogue of the host says it.
     fn asks(&self, name: &str) -> Option<Asks> {
-        self.merged();
-        self.merged
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .and_then(|merged| merged.asks.get(name).copied())
+        self.merged().asks.get(name).copied()
     }
 
     /// The envelope of a refusal made by the tool, of no call.
@@ -214,16 +204,15 @@ impl ToolHost {
     /// The refusal of `call` by the scopes of the surface, when they do not admit it: one gate of
     /// the tool serves every surface of the process, with the scopes of a person; a narrower
     /// surface has its own applied here, before the call goes anywhere.
-    fn refused_by_scopes(&self, call: &HostCall<'_>) -> Option<Vec<u8>> {
+    fn refused_by_scopes(&self, called: &str) -> Option<Vec<u8>> {
         let grants = self.surface_grants?;
-        let called = called_name(call.name, call.args);
-        let asks = self.asks(&called)?;
+        let asks = self.asks(called)?;
         if grants.admits(asks.effect) != Some(false) {
             return Some(self.refused(refusal(
                 codes::PERMISSION_DENIED,
                 &NOT_GRANTED,
                 &[
-                    ("command", called.into_owned()),
+                    ("command", called.to_owned()),
                     ("effect", asks.effect.as_str().to_owned()),
                 ],
             )));
@@ -232,7 +221,7 @@ impl ToolHost {
             self.refused(refusal(
                 codes::PERMISSION_DENIED,
                 &NOT_ADMIN,
-                &[("command", called.into_owned())],
+                &[("command", called.to_owned())],
             ))
         })
     }
@@ -240,17 +229,16 @@ impl ToolHost {
     /// Relays `call` to `remote`. A call its client cancelled before it is sent is never sent,
     /// and answers nothing; once sent, its job is cancelled by `job.cancel`, which the server of
     /// MCP calls and which is relayed as any call.
-    fn relay(&self, remote: &RemoteHost, call: &HostCall<'_>) -> Vec<u8> {
+    fn relay(&self, remote: &RemoteHost, call: &HostCall<'_>, called: &str) -> Vec<u8> {
         if call
             .cancelled
             .is_some_and(|cancelled| cancelled.load(std::sync::atomic::Ordering::Acquire))
         {
             return Vec::new();
         }
-        let called = called_name(call.name, call.args);
         match remote.call(&ClientCall::new(call.name, call.args)) {
             Ok(envelope) => envelope,
-            Err(error) => self.link_failed(&called, error),
+            Err(error) => self.link_failed(called, error),
         }
     }
 
@@ -292,20 +280,16 @@ impl ToolHost {
 /// its own of those domains — `local` alone without a host —, and what each command asks of its
 /// caller. A catalogue that cannot be read gives the other alone.
 fn merge(local: &[u8], host: Option<&[u8]>, generations: (u64, u64)) -> Merged {
-    let commands_of = |bytes: &[u8]| -> Option<(serde_json::Map<String, Value>, Vec<Value>)> {
-        let Value::Object(mut catalog) = serde_json::from_slice::<Value>(bytes).ok()? else {
-            return None;
-        };
-        let Some(Value::Array(commands)) = catalog.remove(COMMANDS_KEY) else {
-            return None;
-        };
+    let commands_of = |bytes: &[u8]| -> Option<(Value, Vec<Value>)> {
+        let mut catalog = serde_json::from_slice::<Value>(bytes).ok()?;
+        let commands = take_catalog_commands(&mut catalog)?;
         Some((catalog, commands))
     };
     let tool_command = |command: &Value| is_tool_domain(domain_of(name_of(command)));
     let Some((local_catalog, local_commands)) = commands_of(local) else {
         return Merged {
             generations,
-            bytes: Arc::new(local.to_vec()),
+            bytes: local.to_vec(),
             asks: HashMap::new(),
         };
     };
@@ -322,22 +306,19 @@ fn merge(local: &[u8], host: Option<&[u8]>, generations: (u64, u64)) -> Merged {
     };
     let asks = asks_of(&commands);
     let bytes = bytes.unwrap_or_else(|| {
-        catalog.insert(COMMANDS_KEY.to_owned(), Value::Array(commands));
-        serde_json::to_vec(&Value::Object(catalog)).unwrap_or_else(|_| local.to_vec())
+        catalog[COMMANDS_KEY] = Value::Array(commands);
+        serde_json::to_vec(&catalog).unwrap_or_else(|_| local.to_vec())
     });
     Merged {
         generations,
-        bytes: Arc::new(bytes),
+        bytes,
         asks,
     }
 }
 
 /// The name of a command of a catalogue.
 fn name_of(command: &Value) -> &str {
-    command
-        .get(NAME_KEY)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
+    CatalogCommand::name_of(command).unwrap_or_default()
 }
 
 /// What each command of `commands` asks of its caller: its class, and `admin`.
@@ -345,15 +326,15 @@ fn asks_of(commands: &[Value]) -> HashMap<String, Asks> {
     commands
         .iter()
         .filter_map(|command| {
-            let effect = command
-                .get(EFFECT_KEY)
-                .and_then(Value::as_str)
-                .and_then(Effect::parse)?;
-            let admin = command
-                .get(ADMIN_KEY)
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            Some((name_of(command).to_owned(), Asks { effect, admin }))
+            let read = CatalogCommand::read(command);
+            let effect = read.effect.and_then(Effect::parse)?;
+            Some((
+                read.name.unwrap_or_default().to_owned(),
+                Asks {
+                    effect,
+                    admin: read.admin,
+                },
+            ))
         })
         .collect()
 }
@@ -366,26 +347,34 @@ impl McpHost for ToolHost {
     }
 
     fn catalog(&self) -> Vec<u8> {
-        self.merged().as_ref().clone()
+        self.merged().bytes.clone()
     }
 
     fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
-        if let Some(refused) = self.refused_by_scopes(call) {
+        if self.surface_grants.is_none() && self.remote.is_none() {
+            return self.local.call(call);
+        }
+        let called = called_name(call.name, call.args);
+        if let Some(refused) = self.refused_by_scopes(&called) {
             return refused;
         }
-        match self.relayed_to(call.name, call.args) {
-            Some(remote) => self.relay(remote, call),
+        match self.relayed_to(&called) {
+            Some(remote) => self.relay(remote, call, &called),
             None => self.local.call(call),
         }
     }
 
     fn call_value(&self, call: &HostCall<'_>) -> Value {
-        if let Some(refused) = self.refused_by_scopes(call) {
+        if self.surface_grants.is_none() && self.remote.is_none() {
+            return self.local.call_value(call);
+        }
+        let called = called_name(call.name, call.args);
+        if let Some(refused) = self.refused_by_scopes(&called) {
             return serde_json::from_slice(&refused).unwrap_or(Value::Null);
         }
-        match self.relayed_to(call.name, call.args) {
+        match self.relayed_to(&called) {
             Some(remote) => {
-                serde_json::from_slice(&self.relay(remote, call)).unwrap_or(Value::Null)
+                serde_json::from_slice(&self.relay(remote, call, &called)).unwrap_or(Value::Null)
             }
             None => self.local.call_value(call),
         }
@@ -418,7 +407,7 @@ mod tests {
             .map(|commands| {
                 commands
                     .iter()
-                    .filter_map(|c| c[NAME_KEY].as_str())
+                    .filter_map(CatalogCommand::name_of)
                     .collect()
             })
             .unwrap_or_default();

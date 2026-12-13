@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use clap::{Arg, ArgAction, Command};
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::grammar::{DEV_DOMAIN, TOOL_ALIAS};
-use t3dd_command::{Grants, Registry, ServiceWaker, Status};
+use t3dd_command::{Grants, JobState, Registry, ServiceWaker, Status, WrittenEnvelope};
 use t3dd_engine::{HostLaunch, MainTrackHolder, ProgramCommands, ServedBy, error_text, start};
 use t3dd_link::{ClientCall, ClientIdentity, LinkSettings};
 use t3dd_mcp::{GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads, SettingsInbox};
@@ -22,14 +22,14 @@ use t3dd_settings::file::{FACT_FLAG, FILE_FLAG, SET_FLAG};
 use t3dd_utcp::UtcpSettings;
 
 use crate::commands::{CONTEXT, ToolContext, tool_commands};
-use crate::hosts::{LaunchedHost, announced_hosts, choose_host, launch_host};
+use crate::hosts::{LaunchedHost, announced_hosts_where, choose_host, launch_host};
 use crate::http::HttpGate;
 use crate::relay::ToolHost;
 use crate::remote::RemoteHost;
 use crate::settings::{CliSettings, HttpSettings, OutputMode, ProviderSettings, TOOL_SETS};
 use crate::terminal::{
     ATTACH, FOLLOW, JSON, STATUS_DONE, STATUS_FAILED, STATUS_USAGE, call_of, cli_tree, code_status,
-    exit_status, follow_of, for_a_person, leak_catalog,
+    exit_status, follow_of, for_a_person, global_arguments, leak_catalog, status_of,
 };
 
 /// An argument the facade reads, before the tool reads the rest: its name without its dashes,
@@ -250,10 +250,7 @@ impl LaunchSource for DevLaunch {
                     here.display()
                 )
             })?;
-        let provider = self
-            .provider
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let provider = crate::commands::locked(&self.provider);
         Ok(LaunchDescription {
             program: self.cargo.clone().into(),
             folder: folder.to_path_buf(),
@@ -266,10 +263,7 @@ impl LaunchSource for DevLaunch {
     }
 
     fn call_settings(&self) -> CallSettings {
-        self.provider
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .call_settings()
+        crate::commands::locked(&self.provider).call_settings()
     }
 }
 
@@ -347,9 +341,9 @@ fn serve(served: &ServedBy, words: &[String]) -> u8 {
         }
     };
     let status = if words.iter().any(|word| word == MCP) {
-        serve_mcp(served, words, &cli, context, &gate)
+        serve_mcp(served, words, &cli, context, &gate, mcp_settings)
     } else if words.iter().any(|word| word == SERVE) {
-        serve_server(served, words, &cli, context, &gate)
+        serve_server(served, words, &cli, context, &gate, mcp_settings)
     } else {
         serve_terminal(served, words, &cli, context, &gate)
     };
@@ -379,27 +373,28 @@ fn post_settings(inboxes: &[SettingsInbox], values: &dyn Reflect) {
     }
 }
 
-/// What the server of HTTP of the tool serves: a gate of its own, of the scopes `http.*`, over a
-/// connection of its own to the host `announcement`.
+/// The identity the tool greets a host with; `terminal`: whether a person types at it.
+fn identity_of(cli: &CliSettings, terminal: bool) -> ClientIdentity {
+    ClientIdentity {
+        client: CLIENT_NAME.to_owned(),
+        terminal,
+        resume: None,
+        wait: Some(cli.call_timeout()),
+    }
+}
+
+/// What the server of HTTP of the tool serves: a gate of its own, of the scopes `http.*`, over
+/// `remote`, a connection of its own to the host.
 fn make_http_gate(
     served: &ServedBy,
     gate: &GateHost,
     cli: &CliSettings,
-    announcement: Option<t3dd_link::HostAnnouncement>,
+    remote: Option<RemoteHost>,
+    mcp_settings: McpSettings,
 ) -> Arc<HttpGate> {
     let settings: HttpSettings = resolved(served, HttpSettings::DECL);
-    let mcp_settings: McpSettings = resolved(served, McpSettings::DECL);
     // The scopes of the settings, with those of `--grant` on top, as the facade gives them.
     let grants = served.agent_source(settings.grants()).grants();
-    let identity = ClientIdentity {
-        client: CLIENT_NAME.to_owned(),
-        terminal: false,
-        resume: None,
-        wait: Some(cli.call_timeout()),
-    };
-    let remote = announcement.and_then(|announcement| {
-        RemoteHost::attach(announcement, identity, cli.call_timeout()).ok()
-    });
     let host = Arc::new(ToolHost::new(
         Box::new(gate.clone()),
         served.commands(),
@@ -422,18 +417,11 @@ fn serve_server(
     cli: &CliSettings,
     context: &'static ToolContext,
     gate: &GateHost,
+    mcp_settings: McpSettings,
 ) -> u8 {
-    let identity = ClientIdentity {
-        client: CLIENT_NAME.to_owned(),
-        terminal: false,
-        resume: None,
-        wait: Some(cli.call_timeout()),
-    };
     let asked = attach_asked(words);
-    let announcement = attach(context, asked.as_deref(), identity, cli)
-        .ok()
-        .map(|remote| remote.announcement().clone());
-    let http = make_http_gate(served, gate, cli, announcement);
+    let remote = attach(context, asked.as_deref(), identity_of(cli, false), cli).ok();
+    let http = make_http_gate(served, gate, cli, remote, mcp_settings);
     follow_mcp_settings(
         served,
         vec![crate::commands::locked(&http.mcp).settings_inbox()],
@@ -484,7 +472,14 @@ fn attach(
     cli: &CliSettings,
 ) -> Result<RemoteHost, t3dd_command::CommandError> {
     let dir = context.private_dir.clone().unwrap_or_default();
-    let hosts = announced_hosts(&dir).unwrap_or_default();
+    // A host named is the only one tried.
+    let pid = asked.and_then(|asked| asked.parse::<u32>().ok());
+    let hosts = announced_hosts_where(&dir, |file, announcement| {
+        asked.is_none_or(|asked| {
+            Some(announcement.pid) == pid || file == std::path::Path::new(asked)
+        })
+    })
+    .unwrap_or_default();
     let announcement = choose_host(&hosts, asked, &dir)?;
     let shown = announcement.pid.to_string();
     RemoteHost::attach(announcement, identity, cli.call_timeout()).map_err(|error| {
@@ -504,20 +499,14 @@ fn serve_terminal(
     context: &'static ToolContext,
     gate: &GateHost,
 ) -> u8 {
-    let local = gate.clone();
-    let identity = ClientIdentity {
-        client: CLIENT_NAME.to_owned(),
-        terminal: io::stdin().is_terminal(),
-        resume: None,
-        wait: Some(cli.call_timeout()),
-    };
     let asked = attach_asked(words);
+    let identity = identity_of(cli, io::stdin().is_terminal());
     let (remote, not_attached) = match attach(context, asked.as_deref(), identity, cli) {
         Ok(remote) => (Some(remote), None),
         Err(refused) => (None, Some(refused)),
     };
     let host = Arc::new(ToolHost::new(
-        Box::new(local.clone()),
+        Box::new(gate.clone()),
         served.commands(),
         remote,
         cli.catalog_cache_dir(),
@@ -532,7 +521,6 @@ fn serve_terminal(
     {
         let envelope = host.refused(refused);
         write_answer(&envelope, cli.output(), json);
-        local.close();
         return exit_status(&envelope);
     }
     let _given = context.host.set(Arc::downgrade(&host));
@@ -541,7 +529,7 @@ fn serve_terminal(
     argv.extend(words.iter().cloned());
     // A stop signal while the call waits answers it cut: the tool ends, and the trees of its
     // federated calls are stopped with its registry.
-    let closing = local.clone();
+    let closing = gate.clone();
     let stopped = Arc::new(AtomicBool::new(false));
     let told = Arc::clone(&stopped);
     let _watch = crate::stop::on_stop_signal(Box::new(move || {
@@ -549,27 +537,26 @@ fn serve_terminal(
         closing.close();
     }));
     let status = match cli_tree(catalog).try_get_matches_from(&argv) {
-        Ok(matches) if follow_of(&matches).is_some() => {
-            let (topics, after) = follow_of(&matches).unwrap_or_default();
-            follow(&host, &topics, after, cli, &stopped)
-        }
-        Ok(matches) => match call_of(&matches, catalog) {
-            Ok(Some(call)) => {
-                let envelope = host.call(&HostCall::new(&call.name, &call.args));
-                let (envelope, job_failed) = waited(&host, envelope, cli, &stopped);
-                write_answer(&envelope, cli.output(), matches.get_flag(JSON));
-                if job_failed {
-                    STATUS_FAILED
-                } else {
+        Ok(matches) => match follow_of(&matches) {
+            Some((topics, after)) => follow(&host, &topics, after, cli, &stopped),
+            None => match call_of(&matches, catalog) {
+                Ok(Some(call)) => {
+                    let envelope = host.call(&HostCall::new(&call.name, &call.args));
+                    let (envelope, job_failed) = waited(&host, envelope, cli, &stopped);
+                    write_answer(&envelope, cli.output(), json);
+                    if job_failed {
+                        STATUS_FAILED
+                    } else {
+                        exit_status(&envelope)
+                    }
+                }
+                Ok(None) => STATUS_USAGE,
+                Err(refused) => {
+                    let envelope = host.refused(refused);
+                    write_answer(&envelope, cli.output(), json);
                     exit_status(&envelope)
                 }
-            }
-            Ok(None) => STATUS_USAGE,
-            Err(refused) => {
-                let envelope = host.refused(refused);
-                write_answer(&envelope, cli.output(), matches.get_flag(JSON));
-                exit_status(&envelope)
-            }
+            },
         },
         Err(error) => {
             use clap::error::ErrorKind;
@@ -591,16 +578,20 @@ fn serve_terminal(
             }
         }
     };
-    local.close();
     status
 }
 
 /// Fixed (format): the command a terminal waits for a job with, its fields.
 const JOB_WAIT: (&str, &str, &str, &str) = ("job.wait", "id", "wait_ms", "state");
-/// Fixed (format): the states of a job that has not ended.
-const JOB_GOES_ON: [&str; 2] = ["running", "paused"];
-/// Fixed (format): the states of a job that ended without its effect.
-const JOB_FAILED: [&str; 2] = ["failed", "cancelled"];
+/// The states of a job that has not ended (`JobState::is_over` false): `finishing` too, whose
+/// result is not written yet.
+const JOB_GOES_ON: [&str; 3] = [
+    JobState::Running.as_str(),
+    JobState::Paused.as_str(),
+    JobState::Finishing.as_str(),
+];
+/// The states of a job that ended without its effect.
+const JOB_FAILED: [&str; 2] = [JobState::Failed.as_str(), JobState::Cancelled.as_str()];
 
 /// The answer a person waits for: a call answered `pending` with a job is waited for by
 /// `job.wait`, again until the job ends (or a stop signal comes); the last answer of `job.wait`
@@ -624,9 +615,12 @@ fn waited(
     let mut answer = envelope;
     while !stopped.load(Ordering::Acquire) {
         answer = host.call(&HostCall::new(command, &args));
-        let read: serde_json::Value = serde_json::from_slice(&answer).unwrap_or_default();
-        let state = read["result"][state_field].as_str().unwrap_or_default();
-        if exit_status(&answer) != STATUS_DONE || !JOB_GOES_ON.contains(&state) {
+        let read = WrittenEnvelope::read(&answer);
+        let state = read
+            .as_ref()
+            .and_then(|read| read.result_text(state_field))
+            .unwrap_or_default();
+        if status_of(read.as_ref()) != STATUS_DONE || !JOB_GOES_ON.contains(&state) {
             return (answer, JOB_FAILED.contains(&state));
         }
     }
@@ -647,25 +641,32 @@ fn follow(
     stopped: &AtomicBool,
 ) -> u8 {
     let (topics_field, after_field, wait_field, last_field) = EVENT_READ_FIELDS;
+    let mut args = serde_json::json!({
+        topics_field: topics,
+        after_field: after,
+        wait_field: cli.longest_host_wait_ms(),
+    });
     let mut after = after;
-    let mut out = io::stdout();
     while !stopped.load(Ordering::Acquire) {
-        let args = serde_json::json!({
-            topics_field: topics,
-            after_field: after,
-            wait_field: cli.longest_host_wait_ms(),
-        });
+        args[after_field] = after.into();
         let envelope = host.call(&HostCall::new(FOLLOW.2, &args.to_string()));
-        if exit_status(&envelope) != STATUS_DONE {
+        let status = exit_status(&envelope);
+        if status != STATUS_DONE {
             write_answer(&envelope, cli.output(), true);
-            return exit_status(&envelope);
+            return status;
         }
         let read: serde_json::Value = serde_json::from_slice(&envelope).unwrap_or_default();
-        for event in read["result"]["events"].as_array().into_iter().flatten() {
-            if writeln!(out, "{event}").and_then(|()| out.flush()).is_err() {
-                // The reader of the output left: nothing more to write to.
-                return STATUS_DONE;
-            }
+        // One lock and one write to the system for each lot read, not for each event.
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        let written = read["result"]["events"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .try_for_each(|event| writeln!(out, "{event}"))
+            .and_then(|()| out.flush());
+        if written.is_err() {
+            // The reader of the output left: nothing more to write to.
+            return STATUS_DONE;
         }
         after = read["result"][last_field].as_u64().unwrap_or(after);
     }
@@ -697,18 +698,11 @@ fn serve_mcp(
     cli: &CliSettings,
     context: &'static ToolContext,
     gate: &GateHost,
+    settings: McpSettings,
 ) -> u8 {
-    let settings: McpSettings = resolved(served, McpSettings::DECL);
     let mut argv = vec![CLIENT_NAME.to_owned()];
     argv.extend(words.iter().cloned());
-    let matches = match Command::new(CLIENT_NAME)
-        .arg(Arg::new(ATTACH).long(ATTACH).global(true))
-        .args(HOST_FLAGS.iter().map(|flag| {
-            Arg::new(flag.name)
-                .long(flag.name)
-                .global(true)
-                .action(ArgAction::Append)
-        }))
+    let matches = match global_arguments(Command::new(CLIENT_NAME))
         .subcommand(mcp_subcommand())
         .try_get_matches_from(&argv)
     {
@@ -721,12 +715,7 @@ fn serve_mcp(
     let Some((_, mcp)) = matches.subcommand() else {
         return STATUS_USAGE;
     };
-    let identity = ClientIdentity {
-        client: CLIENT_NAME.to_owned(),
-        terminal: false,
-        resume: None,
-        wait: Some(cli.call_timeout()),
-    };
+    let identity = identity_of(cli, false);
     let mut launched: Option<Child> = None;
     let remote = match mcp.get_one::<String>(LAUNCH) {
         Some(program) => {
@@ -774,22 +763,17 @@ fn serve_mcp(
     if let Some(remote) = &remote
         && settings.max_message_bytes() > remote.max_message_bytes()
     {
-        let (ours, theirs) = (settings.max_message_bytes(), remote.max_message_bytes());
-        t3dd_journal::journal!(
-            warn,
-            crate::CHANNEL,
+        let said = format!(
             "mcp.max_message_bytes ({}) is past the bound of the host ({}): a longer message is refused before it is sent",
-            ours,
-            theirs
+            settings.max_message_bytes(),
+            remote.max_message_bytes()
         );
+        t3dd_journal::journal!(warn, crate::CHANNEL, "{}", said.as_str());
         // Said on the error stream too, which a client of MCP reads as the log of its server.
-        eprintln!(
-            "warning: mcp.max_message_bytes ({ours}) is past the bound of the host ({theirs}): a longer message is refused before it is sent"
-        );
+        eprintln!("warning: {said}");
     }
-    let local = gate.clone();
     let host = Arc::new(ToolHost::new(
-        Box::new(local.clone()),
+        Box::new(gate.clone()),
         served.commands(),
         remote,
         cli.catalog_cache_dir(),
@@ -797,14 +781,22 @@ fn serve_mcp(
     ));
     let _given = context.host.set(Arc::downgrade(&host));
     let blocking = settings.blocking_threads();
-    let server = McpServer::new(Box::new(SharedHost(Arc::clone(&host))), settings);
+    let server = McpServer::new(Box::new(SharedHost(Arc::clone(&host))), settings.clone());
     let mut inboxes = vec![server.settings_inbox()];
-    let announcement = host.remote().map(|remote| remote.announcement().clone());
-    let http = make_http_gate(served, gate, cli, announcement);
+    // The server of HTTP has a connection of its own to the same host.
+    let remote = host.remote().and_then(|remote| {
+        RemoteHost::attach(
+            remote.announcement().clone(),
+            identity_of(cli, false),
+            cli.call_timeout(),
+        )
+        .ok()
+    });
+    let http = make_http_gate(served, gate, cli, remote, settings);
     inboxes.push(crate::commands::locked(&http.mcp).settings_inbox());
     let _set = context.http_gate.set(http);
     follow_mcp_settings(served, inboxes);
-    let closing = local.clone();
+    let closing = gate.clone();
     let _watch = crate::stop::on_stop_signal(Box::new(move || closing.close()));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -819,7 +811,8 @@ fn serve_mcp(
         )),
         Err(error) => Err(error),
     };
-    local.close();
+    // Closed before the host launched is stopped; `serve` closes it again, which does nothing.
+    gate.close();
 
     if let Some(mut child) = launched {
         // The host launched for this client stops with it.

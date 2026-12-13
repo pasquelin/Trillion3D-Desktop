@@ -82,11 +82,6 @@ impl UtcpSettings {
             .fold(TemplateSet::NONE, |set, template| set.with(template))
     }
 
-    /// The program of the `cli` template.
-    pub fn cli_program(&self) -> &str {
-        &self.cli_program
-    }
-
     /// What a manual offers under these settings — the templates `templates` asked by a call,
     /// those of `utcp.templates` when it asks none —, with the HTTP server of the tool at `http`
     /// when it is on: refused when the program or a variable is not one the shell of a client
