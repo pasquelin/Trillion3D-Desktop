@@ -5,6 +5,7 @@
 //! its long list.
 
 use serde_json::json;
+#[cfg(feature = "author-files")]
 use t3dd_base::TrackId;
 use t3dd_base::test_support::Outcome;
 use t3dd_command::{Envelope, Status, StoragePath, StorageRoot};
