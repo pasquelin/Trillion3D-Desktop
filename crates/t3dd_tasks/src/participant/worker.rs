@@ -3804,9 +3804,8 @@ mod waited_tests {
 
     /// Every worker of `scheduler`, of service and waited, comes to sleep: a worker of service
     /// still in its first search, or in the last look of its sleep, would take a waited step in
-    /// the window where no waited worker counts free (point 5 (c), test (q)). Parked is not
-    /// enough: a park may return at once (`SlotState::parked`); asleep twice, `TEST_POLL` apart, with
-    /// no sleep nor wake counted between, is.
+    /// the window where no waited worker counts free (point 5 (c), test (q)). Read by
+    /// `stays_asleep`.
     fn everyone_asleep(scheduler: &Scheduler) -> bool {
         stays_asleep(scheduler, everyone_asleep_now)
     }
@@ -4381,13 +4380,14 @@ mod waited_tests {
     /// the waited worker comes to its own —: the test proves T4 as well. Fault seen failing: T4
     /// that wakes nobody — the other token never runs while the waited worker holds.
     ///
-    /// The risk known: a park that returns with no wake (an interrupted wait of the system; the
-    /// parkers of the standard library do not make one). At any time while the waited worker
-    /// holds its token, it gives the same roles as T4, so a T4 broken would pass with it. Right
-    /// in the instant of T1 to T3, it lets the worker of service take a token, as the rule allows
-    /// there, and maybe the other as well, the waited worker off the cores: the test then fails,
-    /// never passes wrongly. The other token runs on the worker of service, of its class of
-    /// economy, as the search of `test.after` does.
+    /// The risk known: a park that returns with no wake. The contract of `std::thread::park`
+    /// allows it; its implementations of today loop on their state and make none in practice:
+    /// rare, not ruled out. At any time while the waited worker holds its token, it gives the
+    /// same roles as T4, so a T4 broken would pass with it. Right in the instant of T1 to T3, it
+    /// lets the worker of service take a token, as the rule allows there: one, and the waited
+    /// worker takes the other at T3 — the test passes without T4 put to the proof —; both, the
+    /// waited worker off the cores, and the test fails. The other token runs on the worker of
+    /// service, of its class of economy, as the search of `test.after` does.
     #[test]
     fn a_worker_of_service_leaves_the_waited_tokens_to_a_free_waited_worker()
     -> Result<(), TaskError> {
