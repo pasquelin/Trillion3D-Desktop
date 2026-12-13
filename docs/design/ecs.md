@@ -6031,6 +6031,7 @@ Le statut et le bloc « Validation » ne changent pas.
 | 4 | **Ce qui change de visible** : rien (noms réfléchis, noms des variantes, valeur de départ inchangés). Les textes de documentation de ces types et de leurs variantes (niveau « textes ») ne sont plus portés : rien ne les lit pour un choix (le catalogue ne prend que les titres, les catégories et l'affichage de l'éditeur, que ces choix n'ont pas ; le schéma ne prend que les noms des variantes) | §3.14 |
 | 5 | **Coût** : `variant_rank` cherche parmi au plus cinq variantes ; jamais dans une image (une lecture ou une écriture par la réflexion) | §6 |
 | 6 | **Essai** : `every_choice_of_the_foundation_is_named_by_its_text_at_its_rank` (`provided/choice.rs`) : pour chaque choix, autant de variantes que la table, chacune nommée par son texte, son rang rendu par `variant_rank`, relue d'une `ChosenVariant` et d'une copie, choisie par `select_variant` ; un rang au-delà de la table refusé sans rien changer ; la valeur de départ est l'un des choix | §12 |
+| 7 | **`PhotometricUnit` passe par la même macro** (relecture du 2026-12-13) : sa réflexion, écrite à la main dans `provided/base.rs` (table des variantes, valeur de départ, `Reflected`, `Reflect`), était ce qu'écrit `reflect_choice!` ; elle est retirée et `choice.rs` l'écrit (`base.photometric_unit`, au texte de chaque unité, départ `PhotometricUnit::ALL[0]`, comme avant). L'essai du point 6 la couvre. `ColorSpace`, qui a la variante `named` à champ, garde son écriture | §3.14 |
 
 
 ## 16. Validation

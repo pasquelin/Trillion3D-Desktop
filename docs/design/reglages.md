@@ -4004,6 +4004,7 @@ pub fn json_string(text: &str, out: &mut String);   // a text quoted in JSON at 
 | 4 | **Ce qui change de visible** : rien ; les valeurs écrites dans les fichiers, les défauts, les noms des choix et le schéma sont ceux d'avant | — |
 | 5 | **Coût** : `to_value` cherche le rang parmi au plus cinq choix au lieu d'un `match`, seulement quand le registre lit ou écrit une valeur, jamais dans une image | §6 |
 | 6 | **Essai** : `the_choices_of_the_crates_under_the_settings_are_their_ranks` (`value.rs`) : chaque choix des treize types est la valeur de son rang et revient de lui ; un rang au-delà de la table et un nombre sont refusés | §12 |
+| 7 | **Le rang écrit une fois** (relecture du 2026-12-13) : deux fonctions privées de `value.rs`, `rank_value` (le rang d'un choix dans sa table, `Empty` s'il n'y est pas) et `of_rank` (le choix d'un rang, refusé au-delà), servent à `closed_choice_setting!` et aux espaces connus de `ColorSpace`, qui l'écrivait à part | §4 |
 
 
 ## 16. Validation

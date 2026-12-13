@@ -8497,6 +8497,7 @@ latence de plus. Le statut et le bloc « Validation » ne changent pas.
 |:--:|---------------|----|
 | 1 | **`OnOffChoice` est retiré** (`crates/t3dd_gpu/src/settings/base.rs`, et sa réexportation dans `src/lib.rs`) : c'était une copie, variante pour variante (`auto`, `on`, `off`), de `t3dd_tasks::Choice` (`ordonnanceur.md` amendement 68), que `t3dd_gpu` voit déjà. `GpuTileSettings::mode` et `PathSettingValues::tile` tiennent `t3dd_tasks::Choice` ; le §4 se lit `pub struct PathSettingValues<'a> { pub queue: &'a GpuQueueSettings, pub tile: t3dd_tasks::Choice, … }`. `AutoOffChoice` reste (deux choix seulement) | §4, §9 |
 | 2 | **Ce qui change de visible** : le réglage, ses valeurs écrites (`auto`, `on`, `off`), son défaut et son schéma ne changent pas. **Le nom réfléchi du type** de `gpu.tile.mode` passe de `gpu.on_off_choice` à `task.auto_on_off_choice` (celui du type commun) : il ne paraît que là où la réflexion nomme les types (le catalogue des types), jamais dans un fichier de réglages ni dans la réponse d'une commande de réglages | — |
+| 2 bis | **Le nom réfléchi gardé, et pourquoi** (relecture du 2026-12-13) : `task.auto_on_off_choice`. Un nom stable commence par le module qui déclare le type (`ecs.md` §3.4) : `Choice` est déclaré par `t3dd_tasks`, son préfixe est `task.` ; la suite, `auto_on_off_choice`, dit la chose sans domaine (allumé, éteint ou laissé à une règle). Un préfixe `gpu.` ou neutre enfreindrait la règle, et la réflexion ne donne qu’un nom à un type | — |
 | 3 | **Coût** : aucun | §6 |
 
 

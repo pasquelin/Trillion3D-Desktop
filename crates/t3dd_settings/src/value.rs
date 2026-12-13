@@ -403,23 +403,30 @@ impl SettingType for ColorSpace {
     fn to_value(&self) -> SettingValue {
         match self {
             Self::Named(key) => SettingValue::Key(PackedKey::pack(*key)),
-            known => ColorSpace::KNOWN
-                .iter()
-                .position(|space| space == known)
-                .and_then(|rank| u16::try_from(rank).ok())
-                .map_or(SettingValue::Empty, SettingValue::Choice),
+            known => rank_value(&ColorSpace::KNOWN, known),
         }
     }
     fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
         match value {
-            SettingValue::Choice(rank) => ColorSpace::KNOWN
-                .get(usize::from(*rank))
-                .copied()
-                .ok_or(KindMismatch),
+            SettingValue::Choice(rank) => of_rank(&ColorSpace::KNOWN, *rank),
             SettingValue::Key(key) => key.unpack().map(ColorSpace::Named).ok_or(KindMismatch),
             _ => Err(KindMismatch),
         }
     }
+}
+
+/// A closed choice as the rank of its variant in `table`, the table that lists its variants
+/// (`SettingValue::Choice`); `Empty` for a choice the table does not hold.
+fn rank_value<T: PartialEq>(table: &[T], choice: &T) -> SettingValue {
+    table
+        .iter()
+        .position(|listed| listed == choice)
+        .map_or(SettingValue::Empty, choice_value)
+}
+
+/// The choice of `table` at `rank`; a rank past the table is refused.
+fn of_rank<T: Copy>(table: &[T], rank: u16) -> Result<T, KindMismatch> {
+    table.get(usize::from(rank)).copied().ok_or(KindMismatch)
 }
 
 /// Implements `SettingType` for the closed choices of the crates under the settings: the level
@@ -432,17 +439,11 @@ macro_rules! closed_choice_setting {
         $(
             impl SettingType for $ty {
                 fn to_value(&self) -> SettingValue {
-                    <$ty>::ALL
-                        .iter()
-                        .position(|choice| choice == self)
-                        .map_or(SettingValue::Empty, choice_value)
+                    rank_value(&<$ty>::ALL, self)
                 }
                 fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
                     match value {
-                        SettingValue::Choice(rank) => <$ty>::ALL
-                            .get(usize::from(*rank))
-                            .copied()
-                            .ok_or(KindMismatch),
+                        SettingValue::Choice(rank) => of_rank(&<$ty>::ALL, *rank),
                         _ => Err(KindMismatch),
                     }
                 }

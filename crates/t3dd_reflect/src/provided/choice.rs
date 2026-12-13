@@ -1,12 +1,13 @@
-//! The closed choices of the foundation crates that a setting holds: the level of a channel of
-//! the journal, the choices of the memory, the placement of the frame workers. Each is an
-//! enumeration of variants without fields, listed once by its crate in its table `ALL` and
-//! named there by its text; reflected here, the one crate that may: none of those crates
-//! depends on the reflection. A setting holds the type of its crate itself, never a copy of
-//! its variants.
+//! The closed choices of the foundation crates: the unit of light, and those a setting holds,
+//! the level of a channel of the journal, the choices of the memory, the placement of the frame
+//! workers. Each is an enumeration of variants without fields, listed once by its crate in its
+//! table `ALL` and named there by its text; reflected here, the one crate that may: none of
+//! those crates depends on the reflection. A setting holds the type of its crate itself, never a
+//! copy of its variants.
 
 use t3dd_alloc::settings::{ArenaRetention, HugePages, Prefault, ReleaseOn, TrimOnPressure};
 use t3dd_alloc::{AllocatorChoice, PoolLayout, PoolOverflow};
+use t3dd_base::PhotometricUnit;
 use t3dd_journal::JournalLevel;
 use t3dd_topology::Placement;
 
@@ -93,6 +94,14 @@ macro_rules! reflect_choice {
     };
 }
 
+reflect_choice!(
+    /// A unit of light, written by its text (`lm`, `cd`…); it starts at the first of the list,
+    /// only what an item is made with before its value is read.
+    PhotometricUnit,
+    "base.photometric_unit",
+    as_str,
+    PhotometricUnit::ALL[0]
+);
 reflect_choice!(
     /// The level of a channel of the journal (`journal.level.*`).
     JournalLevel,
@@ -198,6 +207,7 @@ mod tests {
 
     #[test]
     fn every_choice_of_the_foundation_is_named_by_its_text_at_its_rank() {
+        names_and_ranks(&PhotometricUnit::ALL, PhotometricUnit::as_str);
         names_and_ranks(&JournalLevel::ALL, JournalLevel::as_str);
         names_and_ranks(&ArenaRetention::ALL, ArenaRetention::as_str);
         names_and_ranks(&PoolOverflow::ALL, PoolOverflow::as_str);
