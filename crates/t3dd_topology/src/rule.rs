@@ -3,6 +3,7 @@
 //! worker (§3.23 point 1), the cores kept for the threads that occupy one during the frame
 //! (§3.24 point 2), and how the frame workers are placed (§3.4).
 
+use t3dd_base::Placement;
 use t3dd_base::noise::{real, saturated_u32_of, whole_of, whole_rounded_up};
 
 use crate::topology::CpuTopology;
@@ -362,38 +363,6 @@ impl SystemKind {
             Self::Web
         } else {
             Self::Other
-        }
-    }
-}
-
-/// How the frame workers are placed (`task.pin_workers`, §3.4). Its `Default` is `off`, what
-/// `placement_rule` gives where it knows nothing: the value a set of settings holds before the
-/// rule is read.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub enum Placement {
-    /// Not placed: the class alone steers them.
-    #[default]
-    Off,
-    /// Each frame worker's mask is the units of the fast levels (`WorkerPlan::frame_units`).
-    Level,
-    /// The same preference, soft: the system may move the thread under contention; the only
-    /// placement that crosses the groups of 64 processors of Windows.
-    LevelSoft,
-    /// One core per worker, along the domains: on a measure only, never a default.
-    Core,
-}
-
-impl Placement {
-    /// Fixed (structure): every placement, in the order of its rank as a setting.
-    pub const ALL: [Self; 4] = [Self::Off, Self::Level, Self::LevelSoft, Self::Core];
-
-    /// The name of the choice.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Level => "level",
-            Self::LevelSoft => "level_soft",
-            Self::Core => "core",
         }
     }
 }

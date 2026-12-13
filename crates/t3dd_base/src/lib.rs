@@ -1,6 +1,8 @@
 //! Foundation types: handles, ids, time, errors, module names and hosts, the units every
 //! crate counts in, the one reading of a numeric build setting, the one reading of the
-//! text of a caught panic, and the one writing of a set of flags (`define_flags!`).
+//! text of a caught panic, the one writing of a set of flags (`define_flags!`) and of the
+//! table of a closed choice (`define_choice_table!`), and the placement of the frame workers
+//! (`Placement`), a choice the reflection and the settings name.
 //!
 //! Work package P1. Design: `docs/design/core.md` (§3.3, §3.12, §3.13, §3.16, §4;
 //! amendments 2 and 3, §15).
@@ -19,6 +21,7 @@
 mod anchor;
 mod args;
 mod build_setting;
+mod choice_table;
 mod error;
 mod extension;
 mod field_path;
@@ -30,6 +33,7 @@ mod message;
 mod module;
 pub mod noise;
 mod panic_text;
+mod placement;
 mod rate;
 // The aids the tests share: the bound of a wait with the option alone, the others behind the
 // debug assertions too (core.md amendment 69 point 7).
@@ -72,6 +76,7 @@ pub use module::{
     LoadFingerprint, ModuleName, ShippedOutput,
 };
 pub use panic_text::panic_text;
+pub use placement::Placement;
 pub use rate::{AtomicRate, RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
 pub use text::{
     DECIMAL_64_BYTES, DECIMAL_BASE, HEX_DIGITS_PER_BYTE, StackText, hex_digit_value, put_text,
