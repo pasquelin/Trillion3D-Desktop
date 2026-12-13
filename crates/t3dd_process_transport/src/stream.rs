@@ -3,7 +3,8 @@
 //! the buffer of the reading, the event lines of the provider passed to `ProviderReply::event`
 //! borrowed from it, every line kept in the bounded end of the stream (`Tail`). The end of a call
 //! never waits for the end of the stream: under Unix, a drain bounded by what the pipe held at the
-//! word; under Windows, the end of the pipe follows the job, awaited until the deadline at most.
+//! word; under Windows, the end of the pipe follows the job, awaited until the later of the
+//! deadline of the call and `STREAM_END_WAIT` after the end of its leader, at most.
 
 #[cfg(unix)]
 mod unix;
@@ -67,10 +68,10 @@ impl CallStream {
         }))
     }
 
-    /// Passes one complete line, its end of line taken off: kept in the end of the stream, and,
-    /// when it is text and an event of the provider, given to the reply of the call.
+    /// Passes one complete line, its end of line (`\n` or `\r\n`) already taken off: kept in the
+    /// end of the stream, and, when it is text and an event of the provider, given to the reply of
+    /// the call.
     fn pass_line(&mut self, line: &[u8]) {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
         self.tail.push(line);
         self.tail.push(LINE_END);
         if let (Ok(text), Some(reply)) = (core::str::from_utf8(line), &self.reply)
@@ -108,22 +109,28 @@ impl CallStream {
 /// Tells the thread of the transport, when the reading thread ends, whatever stopped it (a word
 /// `CLOSE`, a fault of the system, a panic), that it is gone: a drain asked is never awaited from
 /// a thread that will not answer.
-pub(crate) struct GoneOnExit(pub(crate) Sender<Stop>);
+/// It carries the number of the reading thread, so that the end of one replaced already is never
+/// taken for the end of the one that replaced it.
+pub(crate) struct GoneOnExit(pub(crate) Sender<Stop>, pub(crate) u64);
 
 impl Drop for GoneOnExit {
     fn drop(&mut self) {
         // The thread of the transport gone too: no one is left to tell.
-        let _told = self.0.send(Stop::ReaderGone);
+        let _told = self.0.send(Stop::ReaderGone(self.1));
     }
 }
 
-/// Whether the reading thread falls now, as a test asks.
+/// Whether the reading thread falls now, as a test asks: at the pipe it is given, or, with
+/// `after_call`, once the stream of a call is done.
 #[cfg(test)]
-pub(crate) fn falls(stream: &Mutex<CallStream>) -> bool {
+pub(crate) fn falls(stream: &Mutex<CallStream>, after_call: bool) -> bool {
     locked(stream).probe.as_ref().is_some_and(|probe| {
-        probe
-            .reader_falls
-            .swap(false, core::sync::atomic::Ordering::SeqCst)
+        let lever = if after_call {
+            &probe.reader_falls_after_call
+        } else {
+            &probe.reader_falls
+        };
+        lever.swap(false, core::sync::atomic::Ordering::SeqCst)
     })
 }
 
@@ -285,7 +292,7 @@ impl LineReader {
                     case.cut_line(text, line_bytes);
                     case.end_cut_line();
                 } else {
-                    case.pass_line(line);
+                    case.pass_line(text);
                 }
             }
             line_start = end + 1;

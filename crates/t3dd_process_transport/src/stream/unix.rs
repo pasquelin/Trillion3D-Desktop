@@ -54,7 +54,8 @@ impl ReaderControl {
     }
 }
 
-/// Makes the pair and the reading thread of the case `stream`, which tells its ends on `stops`.
+/// Makes the pair and the reading thread numbered `number` of the case `stream`, which tells its
+/// ends on `stops`.
 ///
 /// # Errors
 ///
@@ -62,12 +63,13 @@ impl ReaderControl {
 pub(crate) fn spawn_reader(
     stream: SharedStream,
     stops: Sender<Stop>,
+    number: u64,
 ) -> io::Result<(ReaderControl, JoinHandle<()>)> {
     let (ours, theirs) = UnixStream::pair()?;
     let handle = thread::Builder::new()
         .name("provider-read".to_owned())
         .spawn(move || {
-            let gone = GoneOnExit(stops);
+            let gone = GoneOnExit(stops, number);
             read_until_closed(&theirs, &stream, &gone.0);
         })?;
     Ok((ReaderControl { pair: ours }, handle))
@@ -172,14 +174,20 @@ impl Reading<'_> {
             match word {
                 STREAM_GIVEN => {
                     #[cfg(test)]
-                    if super::falls(self.stream) {
+                    if super::falls(self.stream, false) {
                         return false;
                     }
                     let mut case = locked(self.stream);
                     self.lines.fit(case.line_bytes);
                     self.pipe = case.pipe.take();
                 }
-                DRAIN => self.drain(),
+                DRAIN => {
+                    self.drain();
+                    #[cfg(test)]
+                    if super::falls(self.stream, true) {
+                        return false;
+                    }
+                }
                 CLOSE => return false,
                 _ => {}
             }

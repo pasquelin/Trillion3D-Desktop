@@ -218,3 +218,45 @@ fn a_reading_thread_gone_ends_the_call_and_the_next_is_served() -> Outcome {
     assert_eq!(done.status, Status::Done, "{done:?}");
     Ok(())
 }
+
+#[test]
+fn a_reading_thread_dead_between_two_calls_is_replaced_and_the_queue_served() -> Outcome {
+    let mut trial = Trial::of("plain")?;
+    trial.enabled()?;
+    trial.launch().settings.call_wait = Duration::from_secs(20);
+    // The reading thread ends once the stream of the first call is done, its end not heard yet
+    // when the next call is given: replaced, it reads the two calls waiting, which write more
+    // than a pipe holds.
+    trial
+        .probe
+        .reader_falls_after_call
+        .store(true, Ordering::SeqCst);
+    let first = trial.call("lines", "first")?;
+    super::wait_until("the line of the first call", || {
+        super::probe::Probe::count(&trial.probe.lines) >= 1
+    })?;
+    let waiting = [
+        trial.call("flood_err", "second")?,
+        trial.call("flood_err", "third")?,
+    ];
+    fs::File::create(trial.dir().join("go"))?;
+    for pending in std::iter::once(&first).chain(&waiting) {
+        let done = trial.answer(pending)?;
+        assert_eq!(done.status, Status::Done, "{done:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pipe_never_taken_is_handed_to_a_reading_thread_born_again() -> Outcome {
+    let mut trial = Trial::of("plain")?;
+    trial.enabled()?;
+    trial.launch().settings.call_wait = Duration::from_secs(20);
+    // The reading thread ends before it takes the pipe of a call that writes more than a pipe
+    // holds: another is born and given it, and the call ends, never blocked.
+    trial.probe.reader_falls.store(true, Ordering::SeqCst);
+    let pending = trial.call("flood_err", "child")?;
+    let done = trial.answer(&pending)?;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    Ok(())
+}

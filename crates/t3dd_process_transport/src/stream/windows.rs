@@ -2,8 +2,8 @@
 //! the write end of the pipe inheritable only while it launches the child, under a lock of the
 //! whole process: every holder of it is in the job, which the last signal empties, so the end of
 //! the pipe follows the last signal. No safe way unblocks a synchronous read: the thread of the
-//! transport waits for that end until the deadline of the call at most, and leaves this thread
-//! otherwise.
+//! transport waits for that end until the later of the deadline of the call and `STREAM_END_WAIT`
+//! after the end of its leader, and leaves this thread otherwise.
 
 use std::io;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -27,8 +27,8 @@ impl ReaderControl {
     }
 }
 
-/// Makes the reading thread of the case `stream`, which tells its ends on `stops`. It stops once
-/// its control is let go and no pipe is in hand.
+/// Makes the reading thread numbered `number` of the case `stream`, which tells its ends on
+/// `stops`. It stops once its control is let go and no pipe is in hand.
 ///
 /// # Errors
 ///
@@ -36,12 +36,13 @@ impl ReaderControl {
 pub(crate) fn spawn_reader(
     stream: SharedStream,
     stops: Sender<Stop>,
+    number: u64,
 ) -> io::Result<(ReaderControl, JoinHandle<()>)> {
     let (given, hearing) = channel();
     let handle = thread::Builder::new()
         .name("provider-read".to_owned())
         .spawn(move || {
-            let gone = GoneOnExit(stops);
+            let gone = GoneOnExit(stops, number);
             read_until_closed(&hearing, &stream, &gone.0);
         })?;
     Ok((ReaderControl { given }, handle))
@@ -53,7 +54,7 @@ fn read_until_closed(hearing: &Receiver<()>, stream: &SharedStream, stops: &Send
     let mut lines = LineReader::new(line_bytes);
     while hearing.recv().is_ok() {
         #[cfg(test)]
-        if super::falls(stream) {
+        if super::falls(stream, false) {
             return;
         }
         let pipe = {
@@ -77,5 +78,9 @@ fn read_until_closed(hearing: &Receiver<()>, stream: &SharedStream, stops: &Send
         lines.finish(stream);
         // The thread of the transport gone, no one is left to tell.
         let _told = stops.send(Stop::StreamEnded);
+        #[cfg(test)]
+        if super::falls(stream, true) {
+            return;
+        }
     }
 }

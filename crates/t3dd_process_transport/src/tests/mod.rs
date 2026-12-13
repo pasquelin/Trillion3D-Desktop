@@ -22,7 +22,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use t3dd_command::test_support::{HeldJobs, KeptAnswers, answered_now};
+use t3dd_command::test_support::{HeldJobs, KeptAnswers, TEST_LISTENER, answered_now};
 use t3dd_command::{
     AuthorKind, CORE_SET, CallOrigin, CallRequest, CallSource, CommandSettingsValues, Envelope,
     FEDERATION_SET, Grants, HostFacts, JobId, Registry, RegistryBuilder, ServiceWaker, Status,
@@ -367,7 +367,8 @@ impl Trial {
     }
 }
 
-/// The sources of the calls made so far by this process: the number of each.
+/// The sources of the calls made so far by this process, counted down below the number of the
+/// listener of the tests, never among those the registry gives (`take_source_number`, from 1 up).
 static SOURCES: AtomicU32 = AtomicU32::new(0);
 
 /// A person at a terminal of the machine, every class and `admin` granted, who has seen the
@@ -375,7 +376,10 @@ static SOURCES: AtomicU32 = AtomicU32::new(0);
 /// calls never meet, and an answer is never taken for another's.
 fn person() -> CallSource {
     CallSource::new(
-        SOURCES.fetch_add(1, Ordering::Relaxed) + 1,
+        TEST_LISTENER
+            .number
+            .saturating_sub(1)
+            .saturating_sub(SOURCES.fetch_add(1, Ordering::Relaxed)),
         CallOrigin::Local,
         Grants::NONE.grant_all().grant_admin(),
         (AuthorKind::Person, 0),

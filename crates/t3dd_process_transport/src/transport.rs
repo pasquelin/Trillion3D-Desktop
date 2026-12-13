@@ -32,7 +32,7 @@ use t3dd_command::{
 
 use crate::bounds::{
     LONGEST_CALL_WAIT, NOT_LAUNCHED, OUTPUT_EXTENSION, OUTPUT_FOLDER, OUTPUT_NAME_TRIES,
-    QUEUE_CAPACITY_LEAST,
+    QUEUE_CAPACITY_MOST,
 };
 use crate::locked;
 use crate::stream::{self, CallStream, ReaderControl, SharedStream};
@@ -126,7 +126,7 @@ struct Common {
     /// The domains of the provider.
     domains: &'static [&'static str],
     /// The capacity of the queue, from the last description; 0 before the first, which admits as
-    /// the least capacity does.
+    /// the greatest capacity does.
     capacity: AtomicU32,
     /// The calls and readings launched so far by every generation, never set back: the third word
     /// of the names of their files.
@@ -216,9 +216,10 @@ pub(crate) enum Stop {
     /// The drain asked is done.
     #[cfg(unix)]
     Drained,
-    /// The reading thread ended, whatever stopped it: its drain counts as done, and the stream of
-    /// a call in flight as ended.
-    ReaderGone,
+    /// The reading thread of this number ended, whatever stopped it: its drain counts as done, and
+    /// the stream of a call in flight as ended, unless its pipe was never taken and is handed to
+    /// another.
+    ReaderGone(u64),
 }
 
 /// Answers `reply` that nothing was launched, for `reason`.
@@ -322,13 +323,13 @@ impl ChildTransport {
     }
 
     /// Admits one more request in `admitted`, the count of a generation, against the capacity of
-    /// the queue (the least capacity before the first description): whether there was room.
+    /// the queue (the greatest capacity before the first description: bounded, and nothing refused
+    /// wrongly): whether there was room.
     fn admit(&self, admitted: &AtomicU32) -> bool {
-        let capacity = self
-            .common
-            .capacity
-            .load(Ordering::Acquire)
-            .max(QUEUE_CAPACITY_LEAST);
+        let capacity = match self.common.capacity.load(Ordering::Acquire) {
+            0 => QUEUE_CAPACITY_MOST,
+            described => described,
+        };
         admitted
             .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < capacity).then_some(count + 1)
@@ -529,8 +530,10 @@ struct Transporter {
     reader: Option<(ReaderControl, JoinHandle<()>)>,
     /// The waiting thread and its lane, once born.
     waiter: Option<(Sender<Leader>, JoinHandle<()>)>,
-    /// Why the reading or the waiting thread could not be born.
+    /// Why the waiting thread could not be born; the reading thread is born again at each launch.
     unborn: Option<String>,
+    /// The number of the last reading thread born: the end of an earlier one is not its end.
+    reader_number: u64,
     /// The folder of the files of the calls.
     folder: PathBuf,
     /// The call in flight.
@@ -553,7 +556,8 @@ struct Transporter {
 
 /// The reason a call is refused while a reading thread is left, under Windows.
 #[cfg(windows)]
-const LEFT_REASON: &str = "the error stream of an earlier call is still held outside its job";
+pub(crate) const LEFT_REASON: &str =
+    "the error stream of an earlier call is still held outside its job";
 
 impl Transporter {
     /// The thread of the transport at its birth: the old files removed, the launch described, the
@@ -588,6 +592,7 @@ impl Transporter {
             reader: None,
             waiter: None,
             unborn: None,
+            reader_number: 0,
             folder,
             flight: None,
             closing: false,
@@ -604,8 +609,9 @@ impl Transporter {
         transporter
     }
 
-    /// Bears the waiting thread and, unless a reading thread of an earlier generation is still
-    /// left, the reading thread; a refusal is kept as the reason every call fails.
+    /// Bears the waiting thread, whose refusal is kept as the reason every call fails, and, unless
+    /// a reading thread of an earlier generation is still left, the reading thread, tried again at
+    /// each launch when refused.
     fn bear_helpers(&mut self) {
         #[cfg(windows)]
         if let Some(inherited) = self.inherited.take_if(|left| left.is_finished()) {
@@ -620,8 +626,9 @@ impl Transporter {
         let reader_free = self.inherited.is_none();
         #[cfg(unix)]
         let reader_free = true;
-        if reader_free && let Err(reason) = self.bear_reader() {
-            self.unborn = Some(reason);
+        if reader_free {
+            // Refused, it is tried again at the next launch, which says the reason.
+            let _born = self.bear_reader();
         }
         #[cfg(test)]
         self.common.probe.threads_born(
@@ -679,7 +686,7 @@ impl Transporter {
             Stop::Close => self.close(),
             Stop::LeaderEnded(end) => self.leader_ended(end),
             Stop::StreamEnded => self.stream_ended(),
-            Stop::ReaderGone => self.reader_gone(),
+            Stop::ReaderGone(number) => self.reader_gone(number),
             #[cfg(unix)]
             Stop::Drained => {
                 if self
@@ -693,22 +700,80 @@ impl Transporter {
         }
     }
 
-    /// The reading thread is gone: it is joined, and another is born at the next launch; the
-    /// stream of a call in flight counts as ended, and its drain as done.
-    fn reader_gone(&mut self) {
+    /// The reading thread `number` is gone (an earlier one, replaced already, is let be): it is
+    /// joined. A call in flight whose pipe it never took has the pipe handed to a reading thread
+    /// born again, drained when its leader ended already; failing that, the pipe is closed, so that
+    /// its writers meet the end of the pipe rather than a pipe full. Otherwise the stream of the
+    /// call counts as ended, and its drain as done.
+    fn reader_gone(&mut self, number: u64) {
+        if number != self.reader_number {
+            return;
+        }
         if let Some((_, handle)) = self.reader.take() {
             let _joined = handle.join();
         }
         #[cfg(windows)]
         {
             self.left = false;
+            self.left_said = false;
+        }
+        let Some(ending) = self
+            .flight
+            .as_ref()
+            .map(|flight| matches!(flight.phase, Phase::Ending { .. }))
+        else {
+            return;
+        };
+        if locked(&self.stream).pipe.is_some() {
+            if self.hand_pipe_again(ending) {
+                return;
+            }
+            locked(&self.stream).pipe = None;
         }
         if let Some(flight) = self.flight.as_mut() {
             flight.stream_ended = true;
-            if matches!(flight.phase, Phase::Ending { .. }) {
-                self.finish();
-            }
         }
+        if ending {
+            self.finish();
+        }
+    }
+
+    /// Bears a reading thread and hands it the pipe in the case, then the drain when `drain`
+    /// (Unix): whether it holds the pipe.
+    fn hand_pipe_again(&mut self, drain: bool) -> bool {
+        if self.bear_reader().is_err() {
+            return false;
+        }
+        let Some((reader, _)) = self.reader.as_ref() else {
+            return false;
+        };
+        if reader.give().is_err() {
+            return false;
+        }
+        #[cfg(unix)]
+        if drain && reader.drain().is_err() {
+            return false;
+        }
+        // Under Windows, the end of the pipe follows the job: no drain.
+        #[cfg(windows)]
+        let _drained_by_its_end = drain;
+        true
+    }
+
+    /// Hands the pipe in the case to the reading thread; one dead whose end was not heard yet is
+    /// joined and replaced first: whether a reading thread holds the pipe.
+    fn give_pipe(&mut self) -> bool {
+        if self
+            .reader
+            .as_ref()
+            .is_some_and(|(reader, _)| reader.give().is_ok())
+        {
+            return true;
+        }
+        if let Some((_, handle)) = self.reader.take() {
+            let _joined = handle.join();
+        }
+        self.hand_pipe_again(false)
     }
 
     /// Moves the requests arrived to the queue, in their order.
@@ -972,6 +1037,9 @@ impl Transporter {
             leader,
             stderr,
         } = launched;
+        // A test hands the stream of a child it launched outside any job in place of the call's.
+        #[cfg(test)]
+        let stderr = self.common.probe.foreign_stream().unwrap_or(stderr);
         {
             let mut case = locked(&self.stream);
             case.tail
@@ -980,11 +1048,7 @@ impl Transporter {
             case.pipe = Some(stderr);
             case.reply = Some(reply);
         }
-        let given = self
-            .reader
-            .as_ref()
-            .is_some_and(|(reader, _)| reader.give().is_ok());
-        let waited = given
+        let waited = self.give_pipe()
             && self
                 .waiter
                 .as_ref()
@@ -1079,11 +1143,14 @@ impl Transporter {
     /// once; a call is refused, with the reason, when the system refuses it.
     fn bear_reader(&mut self) -> Result<(), String> {
         if self.reader.is_none() {
-            let reader = stream::spawn_reader(Arc::clone(&self.stream), self.helpers_stops.clone())
-                .map_err(|error| {
-                    format!("the reading thread of the transport could not be born: {error}")
-                })?;
+            let number = self.reader_number + 1;
+            let reader =
+                stream::spawn_reader(Arc::clone(&self.stream), self.helpers_stops.clone(), number)
+                    .map_err(|error| {
+                        format!("the reading thread of the transport could not be born: {error}")
+                    })?;
             self.reader = Some(reader);
+            self.reader_number = number;
         }
         Ok(())
     }

@@ -46,6 +46,10 @@ pub(crate) const SEVEN: i32 = 7;
 /// line its test sets.
 pub(crate) const CRLF_LINE_BYTES: usize = 256;
 
+/// Fixed (test): the bytes the role `flood_err` writes on its error stream, past the capacity of a
+/// pipe on every system.
+const FLOOD_ERR_BYTES: usize = 1 << 20;
+
 /// Fixed (test): the event lines the role `measure` writes once the test opened its window.
 pub(crate) const MEASURED_LINES: u64 = 64;
 
@@ -151,6 +155,14 @@ fn play(words: &[String]) -> i32 {
             line.extend_from_slice(b"\r\n");
             say(&line);
             say(b"dev.trial.step_done step=2 steps=4\r\n");
+            written(&envelope())
+        }
+        "flood_err" => {
+            // More than any pipe holds: a pipe nobody reads blocks it.
+            let line = b"   Compiling trial v0.1.0 (/trial): a line of the noise of a build\n";
+            for _ in 0..FLOOD_ERR_BYTES / line.len() {
+                say(line);
+            }
             written(&envelope())
         }
         "measure" => {

@@ -45,9 +45,15 @@ pub(crate) struct Probe {
     pub(crate) fall: AtomicBool,
     /// The thread of the transport falls at the next cancel it hears.
     pub(crate) fall_at_cancel: AtomicBool,
+    /// The error stream of a child a test launched outside any job, handed to the transport in
+    /// place of the stream of its next call.
+    pub(crate) foreign: Mutex<Option<std::process::ChildStderr>>,
     /// The reading thread ends at the next pipe it is given, as a fault of the system would end
     /// it.
     pub(crate) reader_falls: AtomicBool,
+    /// The reading thread ends once the stream of its next call is done, before the next call is
+    /// given to it.
+    pub(crate) reader_falls_after_call: AtomicBool,
 }
 
 thread_local! {
@@ -131,6 +137,11 @@ impl Probe {
     /// The steps of the trees so far, in their order, each with the number of its launch.
     pub(crate) fn steps(&self) -> Vec<(u64, TreeStep)> {
         locked(&self.steps).clone()
+    }
+
+    /// The error stream a test handed for the next call, taken.
+    pub(crate) fn foreign_stream(&self) -> Option<std::process::ChildStderr> {
+        locked(&self.foreign).take()
     }
 
     /// A count.

@@ -219,7 +219,7 @@ fn a_finished_stream_leaves_the_poll_set() -> Outcome {
     let probe = std::sync::Arc::new(Probe::default());
     locked(&stream).probe = Some(std::sync::Arc::clone(&probe));
     let (stops, heard) = mpsc::channel();
-    let (reader, handle) = spawn_reader(std::sync::Arc::clone(&stream), stops)?;
+    let (reader, handle) = spawn_reader(std::sync::Arc::clone(&stream), stops, 1)?;
     let (pipe, mut writer) = std::io::pipe()?;
     locked(&stream).pipe = Some(ChildStderr::from(OwnedFd::from(pipe)));
     reader.give()?;
@@ -244,50 +244,60 @@ fn a_finished_stream_leaves_the_poll_set() -> Outcome {
 #[test]
 #[cfg(windows)]
 fn a_left_reader_holds_the_next_calls_and_then_frees_them() -> Outcome {
-    use std::io::Write;
-    use std::os::windows::io::OwnedHandle;
-    use std::process::ChildStderr;
-    use std::sync::mpsc;
+    use std::process::{Command, Stdio};
 
-    use crate::locked;
-    use crate::stream::{CallStream, spawn_reader};
-    use crate::transport::Stop;
+    use t3dd_command::grammar::{ARGS_OPTION, CALL_ENTRY};
 
-    // Written at the level of the reading thread (docs/design/core.md, amendment 74, draft note
-    // on point 16): no safe way puts the stream of a real launch outside its job.
-    let stream = CallStream::shared(&["dev"]);
-    {
-        let mut case = locked(&stream);
-        case.line_bytes = 4_096;
-        case.tail.reset(4_096);
-    }
-    let (stops, heard) = mpsc::channel();
-    let (reader, handle) = spawn_reader(std::sync::Arc::clone(&stream), stops)?;
-    // A pipe whose write end the test holds, outside any job: the reading thread stays on it.
-    let (pipe, mut held) = std::io::pipe()?;
-    locked(&stream).pipe = Some(ChildStderr::from(OwnedHandle::from(pipe)));
-    reader.give()?;
-    held.write_all(b"dev.trial.step_done step=1 steps=1\n")?;
-    assert!(
-        heard.recv_timeout(super::QUIET_LOOK).is_err(),
-        "the stream ended while it was held"
+    use super::STATE_LOOK;
+    use super::roles::{TRIAL_COMMAND, args_of, lead};
+    use crate::transport::LEFT_REASON;
+
+    let mut trial = Trial::of("plain")?;
+    trial.enabled()?;
+    // A child launched by the test with a plain command, outside any job: its error stream, a
+    // real one, held by a process the last signal of a call does not reach, is handed to the
+    // transport in place of the stream of the next call.
+    let mut holder = Command::new(std::env::current_exe()?)
+        .args(lead("plain"))
+        .args([CALL_ENTRY, TRIAL_COMMAND, ARGS_OPTION])
+        .arg(args_of("lines", trial.dir(), "holder"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let held = holder.stderr.take().ok_or("no error stream")?;
+    *crate::locked(&trial.probe.foreign) = Some(held);
+    trial.launch().settings.call_wait = std::time::Duration::from_secs(1);
+    // The call ends with what was read, its reading thread left on the stream held.
+    let pending = trial.call("envelope", "child")?;
+    let done = trial.answer(&pending);
+    let refused = trial
+        .call("envelope", "refused")
+        .and_then(|next| trial.answer(&next));
+    // The holder freed, whatever the answers: it ends, and is reaped.
+    File::create(trial.dir().join("go"))?;
+    holder.wait()?;
+    let done = done?;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    // While the reading thread is left, the next calls are refused, the reason said.
+    let refused = refused?;
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::PROVIDER_FAILED),
+        "{refused:?}"
     );
-    // The pipe of the next call waits for the reading thread left.
-    let (next, next_writer) = std::io::pipe()?;
-    locked(&stream).pipe = Some(ChildStderr::from(OwnedHandle::from(next)));
-    reader.give()?;
-    drop(held);
-    assert!(matches!(
-        heard.recv_timeout(TEST_WAIT_LIMIT)?,
-        Stop::StreamEnded
-    ));
-    // Freed, it takes the next pipe and reads it to its end.
-    drop(next_writer);
-    assert!(matches!(
-        heard.recv_timeout(TEST_WAIT_LIMIT)?,
-        Stop::StreamEnded
-    ));
-    drop(reader);
-    handle.join().map_err(|_| "the reading thread fell")?;
-    Ok(())
+    assert!(trial.detail(&refused, "error_tail").contains(LEFT_REASON));
+    // Its stream ended, the reading thread is the reading thread again: the calls go on.
+    let since = Instant::now();
+    loop {
+        let next = trial.call("envelope", "next")?;
+        let answer = trial.answer(&next)?;
+        if answer.status == Status::Done {
+            return Ok(());
+        }
+        if since.elapsed() > TEST_WAIT_LIMIT {
+            return Err(format!("the calls never went on: {answer:?}").into());
+        }
+        std::thread::sleep(STATE_LOOK);
+    }
 }
