@@ -40,7 +40,9 @@ use super::waiter::{ConductorWaiter, WaitMethod, WaitPrecision, WakeCause, WakeH
 use super::waiter_choice::WaitChange;
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
-use crate::commands::{ConductorEvents, ConductorHolds, StatusBoard, TouchedMarks};
+use crate::commands::{
+    ConductorEvents, ConductorHolds, StatusBoard, TouchedMarks, TrackCounts, count_of,
+};
 use crate::idle::{Rest, due_to_wake, jumps_slept_steps};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::publish::PublishCursor;
@@ -262,25 +264,6 @@ impl TrackEntry {
         }
         lot.world.set_trim_requested(false);
     }
-}
-
-/// What the board of the state reads of the entry of a track, copied in one search.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct TrackCounts {
-    /// The slots of its ring asked (`frame.pipeline.slots`).
-    pub(crate) slots_asked: usize,
-    /// The slots of its ring in effect.
-    pub(crate) slots: usize,
-    /// Its lots of steps and of service launched.
-    pub(crate) lots: [u64; LotKind::TRACK_KINDS],
-    /// Its lots of steps and of service refused.
-    pub(crate) refused: [u64; LotKind::TRACK_KINDS],
-    /// The steps it played.
-    pub(crate) steps: u64,
-    /// The sleeps its clock mode held awake.
-    pub(crate) sleeps_held: u64,
-    /// Whether it has a lot in flight.
-    pub(crate) in_flight: bool,
 }
 
 /// What the conductor keeps of an output stage.
@@ -1934,7 +1917,10 @@ impl FrameConductor {
                 ClockMode::Realtime | ClockMode::AsFastAsPossible => {}
             }
         }
-        let beating = self.source.as_ref().is_some_and(|feed| !feed.state().lost);
+        let beating = self
+            .source
+            .as_ref()
+            .is_some_and(|feed| !feed.state().standing.lost);
         paced.beats &= beating;
         paced
     }
@@ -2024,8 +2010,8 @@ impl FrameConductor {
         let mut fell_back = false;
         if let Some(source) = &self.source {
             let state = source.state();
-            sim.clock.set_external_source(state.cadence);
-            if state.lost && sim.clock.mode() == ClockMode::External {
+            sim.clock.set_external_source(state.standing.cadence);
+            if state.standing.lost && sim.clock.mode() == ClockMode::External {
                 // Born while the source is lost: in real time like the others, back to the
                 // source at its return.
                 sim.clock.set_mode(ClockMode::Realtime, self.last_now);
@@ -2914,7 +2900,7 @@ impl FrameConductor {
             self.settings.external_timeout_periods,
             now,
         )?;
-        let cadence = feed.state().cadence;
+        let cadence = feed.state().standing.cadence;
         self.source = Some(feed);
         self.touched.every_track(&self.tracks);
         // The beat of a source replaced is spent; the tracks that fell back to real time
@@ -3041,19 +3027,37 @@ impl FrameConductor {
         Some((self.settings.pipeline_slots, entry.ring.slots()))
     }
 
-    /// What the board of the state reads of the entry of `track`, found once: its slots, its
-    /// lots, its steps, the sleeps its clock mode held, and whether a lot of it is out.
-    pub(crate) fn track_counts(&self, track: TrackId) -> Option<TrackCounts> {
-        let entry = self.entry(track)?;
-        Some(TrackCounts {
-            slots_asked: self.settings.pipeline_slots,
-            slots: entry.ring.slots(),
-            lots: entry.lots,
-            refused: entry.refused,
-            steps: entry.steps,
-            sleeps_held: entry.sleeps_held,
-            in_flight: entry.flight.is_some(),
-        })
+    /// The limits in effect of the track `id`, `track` in the table, its counts and its lots, as
+    /// the board of the state keeps them: those of its clock and its queue, then those of its
+    /// entry, found once; zero where it has no entry.
+    pub(crate) fn track_counts(&self, id: TrackId, track: &SimTrack) -> TrackCounts {
+        let clock = &track.clock;
+        let limits = clock.limits();
+        let dropped = clock.dropped();
+        let entry = self.entry(id);
+        let narrow = |count: usize| t3dd_base::noise::saturated_u32(count);
+        TrackCounts {
+            max_ticks_per_job: limits.max_ticks_per_job,
+            max_backlog_ticks: limits.max_backlog_ticks,
+            max_pending_ticks: limits.max_pending_ticks,
+            lockstep_substeps: clock.lockstep_substeps(),
+            drops: dropped.events,
+            dropped_ticks: dropped.ticks,
+            dropped_ns: dropped.real_ns,
+            steps_played: entry.map_or(0, |entry| entry.steps),
+            steps_slept: track.steps_slept(),
+            sleeps_held: entry.map_or(0, |entry| entry.sleeps_held),
+            pipeline_slots_asked: entry.map_or(0, |_| narrow(self.settings.pipeline_slots)),
+            pipeline_slots: entry.map_or(0, |entry| narrow(entry.ring.slots())),
+            in_flight: entry.is_some_and(|entry| entry.flight.is_some()),
+            waits_for_output: clock.mode() == ClockMode::Lockstep && self.stage_count() == 0,
+            step_lots: entry.map_or(0, |entry| count_of(&entry.lots, LotKind::Step)),
+            service_lots: entry.map_or(0, |entry| count_of(&entry.lots, LotKind::Service)),
+            step_lots_refused: entry.map_or(0, |entry| count_of(&entry.refused, LotKind::Step)),
+            service_lots_refused: entry
+                .map_or(0, |entry| count_of(&entry.refused, LotKind::Service)),
+            dated_entries: narrow(track.queue.len()),
+        }
     }
 
     /// The slots the ring of a track at `rate` needs: at least one

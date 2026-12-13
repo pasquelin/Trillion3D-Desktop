@@ -18,7 +18,7 @@ use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwap;
 
-use t3dd_base::{Nanos, TrackId};
+use t3dd_base::{Nanos, Rate, TrackId};
 use t3dd_collections::{BitSet, FixedRecord, RingRead, RingReader, SequencedRing};
 
 use words::{Words, WordsIn, WordsOut, fixed_records, in_words};
@@ -26,8 +26,8 @@ use words::{Words, WordsIn, WordsOut, fixed_records, in_words};
 use crate::clock::{ClockMode, Due, StepMode, tick_start};
 use crate::clock_source::{ClockSourceKind, ClockSourceState};
 use crate::conductor::{
-    ConductorStatus, FrameConductor, LatenessReader, LotKind, OutputId, ViewRunState, WaitMethod,
-    WaitPrecision,
+    ConductorStatus, FrameConductor, FrameLoad, LatenessReader, LotKind, OutputId, ViewRunState,
+    WaitMethod, WaitPrecision,
 };
 use crate::track::{SimTrack, TrackRole, TrackState, TrackTable};
 
@@ -378,12 +378,9 @@ in_words! {
         pub images_refused: u64,
         /// The steps it skipped to show newer ones (`frame.output.steps_skipped`).
         pub steps_skipped: u64,
-        /// The time of its last image on the processor, in nanoseconds.
-        pub cpu_ns: u64,
-        /// The time of its last image on the graphics card, when the stage reported it.
-        pub gpu_ns: Option<u64>,
-        /// The time between the starts of its last two images, in nanoseconds.
-        pub period_ns: u64,
+        /// The load of its last image, as the conductor publishes it.
+        #[reflect(flatten)]
+        pub load: FrameLoad,
     }
 }
 
@@ -436,18 +433,11 @@ in_words! {
         pub wait_method: WaitMethod,
         /// The period of an image it aims at, in nanoseconds, if any.
         pub frame_period_ns: Option<u64>,
-        /// The kind of the external source that drives the loop, if one does.
-        pub source: Option<ClockSourceKind>,
-        /// The numerator of the rate of its beats.
-        pub source_num: u32,
-        /// The denominator of the rate of its beats.
-        pub source_den: u32,
-        /// Whether the source is lost.
-        pub source_lost: bool,
-        /// The times it was lost.
-        pub source_losses: u64,
-        /// The times it came back.
-        pub source_restorations: u64,
+        /// What the external source that drives the loop is, if one does: its kind, its rate,
+        /// whether it is lost.
+        pub source: Option<SourceStanding>,
+        /// The times it was lost and came back; none while no source drives the loop.
+        pub source_tally: SourceTally,
         /// Its tallies: the journal, the main service, the births, the clocks, the images asked by
         /// the system and the output stages.
         pub tallies: ConductorTallies,
@@ -576,28 +566,70 @@ in_words! {
 }
 
 in_words! {
+    /// What an external source is to the conductor apart from its beats and its losses: held by
+    /// its feed (`ClockSourceState`), and kept in the record of the conductor.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct SourceStanding {
+        /// What the source is.
+        pub kind: ClockSourceKind,
+        /// The rate of its beats.
+        pub cadence: Rate,
+        /// Whether it is lost: the tracks it drove run in real time.
+        pub lost: bool,
+    }
+}
+
+in_words! {
+    /// The times an external source was lost and came back: held by its feed
+    /// (`ClockSourceState`), kept in the record of the conductor, and flattened into the source of
+    /// `frame.status`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.source_tally", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub struct SourceTally {
+        /// The times it was lost (`frame.clock_source_lost`).
+        pub losses: u64,
+        /// The times it came back (`frame.clock_source_restored`).
+        pub restorations: u64,
+    }
+}
+
+in_words! {
+    /// What the last cycle of the conductor changed at once: its instant, its sleep, its wakes and
+    /// its lots in flight. Read apart from its record, and flattened into the conductor of
+    /// `frame.status`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.conductor_cycle", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct ConductorCycle {
+        /// The instant of its last cycle, in nanoseconds.
+        pub now_ns: u64,
+        /// The instant it sleeps until, in nanoseconds; none: until something wakes it.
+        pub deadline_ns: Option<u64>,
+        /// Its cycles.
+        pub cycles: u64,
+        /// Its wakes at a deadline.
+        pub wakes_at_deadline: u64,
+        /// Its wakes before a deadline, by a lot that came back or a command.
+        pub wakes_woken: u64,
+        /// The sleeps it skipped because a lot was already back, or, at rest, because the
+        /// system had asked for an image already: a cycle followed at once.
+        pub sleeps_skipped: u64,
+        /// The lots in flight.
+        pub in_flight: u64,
+    }
+}
+
+in_words! {
     /// What changes at each cycle of the conductor, read apart from its record: written by plain
     /// relaxed stores, read without any agreement between them (counters that go up, but
     /// `in_flight`, a number of the moment, and two instants).
     #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
     pub(crate) struct CycleCounts {
-        /// The instant of the cycle.
-        pub(crate) now: u64,
-        /// The instant it sleeps until; none: until woken.
-        pub(crate) deadline: Option<u64>,
-        /// Its cycles.
-        pub(crate) cycles: u64,
-        /// Its wakes at a deadline.
-        pub(crate) wakes_at_deadline: u64,
-        /// Its wakes before a deadline.
-        pub(crate) wakes_woken: u64,
-        /// The lots in flight.
-        pub(crate) in_flight: u64,
+        /// Its instant, its sleep, its wakes and its lots in flight.
+        pub(crate) conductor: ConductorCycle,
         /// The beats of the external source received.
         pub(crate) source_beats: u64,
-        /// The sleeps skipped because a lot was already back, or, at rest, because the system had
-        /// asked for an image already: moved in play, by a lot back before the sleep.
-        pub(crate) sleeps_skipped: u64,
     }
 }
 
@@ -1118,7 +1150,7 @@ fn write_at<R: FixedRecord + PartialEq>(
 }
 
 /// The count of the kind `kind` in `counts`, kept in the order of `LotKind::rank`.
-pub(super) fn count_of(counts: &[u64], kind: LotKind) -> u64 {
+pub(crate) fn count_of(counts: &[u64], kind: LotKind) -> u64 {
     counts.get(kind.rank()).copied().unwrap_or_default()
 }
 
@@ -1147,10 +1179,6 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
         Due::NextBeat => (DueWord::NextBeat, None),
     };
     let next = clock.next_tick();
-    let limits = clock.limits();
-    let dropped = clock.dropped();
-    let counts = conductor.track_counts(id).unwrap_or_default();
-    let narrow = |count: usize| t3dd_base::noise::saturated_u32(count);
     TrackRecord {
         live: true,
         track: id.to_raw(),
@@ -1170,27 +1198,7 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
         step_mode: clock.step_mode(),
         clock_mode: clock.mode(),
         speed_bits: clock.real_anchor().speed.as_f64().to_bits(),
-        counts: TrackCounts {
-            max_ticks_per_job: limits.max_ticks_per_job,
-            max_backlog_ticks: limits.max_backlog_ticks,
-            max_pending_ticks: limits.max_pending_ticks,
-            lockstep_substeps: clock.lockstep_substeps(),
-            drops: dropped.events,
-            dropped_ticks: dropped.ticks,
-            dropped_ns: dropped.real_ns,
-            steps_played: counts.steps,
-            steps_slept: track.steps_slept(),
-            sleeps_held: counts.sleeps_held,
-            pipeline_slots_asked: narrow(counts.slots_asked),
-            pipeline_slots: narrow(counts.slots),
-            in_flight: counts.in_flight,
-            waits_for_output: clock.mode() == ClockMode::Lockstep && conductor.stage_count() == 0,
-            step_lots: count_of(&counts.lots, LotKind::Step),
-            service_lots: count_of(&counts.lots, LotKind::Service),
-            step_lots_refused: count_of(&counts.refused, LotKind::Step),
-            service_lots_refused: count_of(&counts.refused, LotKind::Service),
-            dated_entries: narrow(track.queue.len()),
-        },
+        counts: conductor.track_counts(id, track),
         due,
         due_at,
     }
@@ -1219,9 +1227,7 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
             images,
             images_refused,
             steps_skipped: conductor.steps_skipped(output).unwrap_or_default(),
-            cpu_ns: load.cpu_ns,
-            gpu_ns: load.gpu_ns,
-            period_ns: load.period_ns,
+            load,
         },
         redraw: word_of(drawing.redraw.rank()),
         reason: drawing.reason.map(|reason| word_of(reason.rank())),
@@ -1253,14 +1259,19 @@ fn cycle_counts(
     deadline: Option<Nanos>,
 ) -> CycleCounts {
     CycleCounts {
-        now: now.0,
-        deadline: deadline.map(|at| at.0),
-        cycles: status.cycles,
-        wakes_at_deadline: status.wakes_at_deadline,
-        wakes_woken: status.wakes_woken,
-        in_flight: u64::try_from(conductor.in_flight()).unwrap_or(u64::MAX),
+        // The counts of the cycle are the conductor's own (`ConductorStatus`), which the engine
+        // reads field by field: gathered here with the instant, the sleep and the lots in
+        // flight, which it does not hold (`frame.md` amendment 53 point 10).
+        conductor: ConductorCycle {
+            now_ns: now.0,
+            deadline_ns: deadline.map(|at| at.0),
+            cycles: status.cycles,
+            wakes_at_deadline: status.wakes_at_deadline,
+            wakes_woken: status.wakes_woken,
+            sleeps_skipped: status.sleeps_skipped,
+            in_flight: u64::try_from(conductor.in_flight()).unwrap_or(u64::MAX),
+        },
         source_beats: source.map_or(0, |state| state.beats),
-        sleeps_skipped: status.sleeps_skipped,
     }
 }
 
@@ -1284,12 +1295,8 @@ fn conductor_record(
         master_fell_back: master.is_some_and(|(_, fell_back)| fell_back),
         wait_method,
         frame_period_ns: conductor.target_frame_period().map(|period| period.0),
-        source: source.map(|state| state.kind),
-        source_num: source.map_or(0, |state| state.cadence.num()),
-        source_den: source.map_or(0, |state| state.cadence.den()),
-        source_lost: source.is_some_and(|state| state.lost),
-        source_losses: source.map_or(0, |state| state.losses),
-        source_restorations: source.map_or(0, |state| state.restorations),
+        source: source.map(|state| state.standing),
+        source_tally: source.map(|state| state.tally).unwrap_or_default(),
         tallies: ConductorTallies {
             drains_refused: crate::idle::drains_refused(),
             main_service: service,
@@ -1303,7 +1310,7 @@ fn conductor_record(
     }
 }
 
-mod words;
+pub(super) mod words;
 
 #[cfg(test)]
 mod tests;

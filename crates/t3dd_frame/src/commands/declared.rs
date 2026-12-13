@@ -19,8 +19,9 @@ mod set {
     use t3dd_command::{CommandError, ControlCtx, NoArgs, ObserveCtx, Plan, published};
 
     use super::super::board::{
-        ConductorHolds, ConductorRecord, ConductorTallies, CycleCounts, OutputImages, OutputPlace,
-        OutputRecord, StatusReader, TrackCounts, TrackProgress, TrackRecord, ViewRecord, count_of,
+        ConductorCycle, ConductorHolds, ConductorRecord, ConductorTallies, CycleCounts,
+        OutputImages, OutputPlace, OutputRecord, SourceTally, StatusReader, TrackCounts,
+        TrackProgress, TrackRecord, ViewRecord, count_of,
     };
     use crate::clock::{ClockMode, StepMode};
     use crate::clock_source::ClockSourceKind;
@@ -189,18 +190,29 @@ mod set {
     }
 
     impl TrackEntry {
-        /// The entry of `record`, under a conductor whose main track is `main`.
+        /// The entry of `record`, under a conductor whose main track is `main`: what
+        /// `frame.track.list` says of it, written once (`TrackListEntry::of`), and the rest.
         fn of(record: &TrackRecord, main: Option<u16>) -> Self {
+            // Its next step is in its progress, taken whole.
+            let TrackListEntry {
+                track,
+                name,
+                role,
+                group,
+                state,
+                next_tick: _,
+                rate,
+            } = TrackListEntry::of(record);
             Self {
-                track: u32::from(record.track),
-                name: name_of(record.name).to_owned(),
+                track,
+                name,
                 main: main == Some(record.track),
-                role: record.role.as_str().to_owned(),
+                role,
                 authority: record.authority.map(u32::from),
-                group: record.group.map(u32::from),
-                state: record.state.as_str().to_owned(),
+                group,
+                state,
                 progress: record.progress,
-                rate: rate_text(record.rate_num, record.rate_den),
+                rate,
                 step_mode: step_mode_text(record.step_mode).to_owned(),
                 clock_mode: clock_mode_text(record.clock_mode).to_owned(),
                 time_scale: f64::from_bits(record.speed_bits),
@@ -226,10 +238,9 @@ mod set {
         pub lost: bool,
         /// The beats it sent.
         pub beats: u64,
-        /// The times it was lost (`frame.clock_source_lost`).
-        pub losses: u64,
-        /// The times it came back (`frame.clock_source_restored`).
-        pub restorations: u64,
+        /// The times it was lost and came back.
+        #[reflect(flatten)]
+        pub tally: SourceTally,
     }
 
     /// The conductor, as `frame.status` gives it.
@@ -237,21 +248,9 @@ mod set {
     #[reflect(name = "frame.conductor_entry", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct ConductorEntry {
-        /// The instant of its last cycle, in nanoseconds.
-        pub now_ns: u64,
-        /// The instant it sleeps until, in nanoseconds; none: until something wakes it.
-        pub deadline_ns: Option<u64>,
-        /// Its cycles.
-        pub cycles: u64,
-        /// Its wakes at a deadline.
-        pub wakes_at_deadline: u64,
-        /// Its wakes before a deadline, by a lot that came back or a command.
-        pub wakes_woken: u64,
-        /// The sleeps it skipped because a lot was already back, or, at rest, because the
-        /// system had asked for an image already: a cycle followed at once.
-        pub sleeps_skipped: u64,
-        /// The lots in flight.
-        pub in_flight: u64,
+        /// Its instant, its sleep, its wakes and its lots in flight, as its last cycle left them.
+        #[reflect(flatten)]
+        pub cycle: ConductorCycle,
         /// The lots of steps the scheduler refused, tried again (`frame.run_refused`).
         pub step_lots_refused: u64,
         /// The lots of service the scheduler refused, tried again.
@@ -298,13 +297,7 @@ mod set {
         /// last cycle, and of the precision `wait` of its wakes, each read apart.
         fn of(record: &ConductorRecord, cycle: &CycleCounts, wait: Option<WaitPrecision>) -> Self {
             Self {
-                now_ns: cycle.now,
-                deadline_ns: cycle.deadline,
-                cycles: cycle.cycles,
-                wakes_at_deadline: cycle.wakes_at_deadline,
-                wakes_woken: cycle.wakes_woken,
-                sleeps_skipped: cycle.sleeps_skipped,
-                in_flight: cycle.in_flight,
+                cycle: cycle.conductor,
                 step_lots_refused: count_of(&record.run_refused, LotKind::Step),
                 service_lots_refused: count_of(&record.run_refused, LotKind::Service),
                 image_lots_refused: count_of(&record.run_refused, LotKind::Image),
@@ -320,13 +313,13 @@ mod set {
                 wait_method: wait_method_text(record.wait_method).to_owned(),
                 wait_samples: wait.map_or(0, |wait| wait.samples),
                 frame_period_ns: record.frame_period_ns,
-                clock_source: record.source.map(|kind| SourceEntry {
-                    kind: source_kind_text(kind).to_owned(),
-                    rate: rate_text(record.source_num, record.source_den),
-                    lost: record.source_lost,
+                clock_source: record.source.map(|source| SourceEntry {
+                    kind: source_kind_text(source.kind).to_owned(),
+                    rate: source.cadence.to_string(),
+                    // Its beats, read apart from the record, come between: it stays a field.
+                    lost: source.lost,
                     beats: cycle.source_beats,
-                    losses: record.source_losses,
-                    restorations: record.source_restorations,
+                    tally: record.source_tally,
                 }),
                 tallies: record.tallies,
             }
@@ -410,6 +403,11 @@ mod set {
         ) -> Self {
             let from = views.partition_point(|view| view.output < record.output);
             let to = views.partition_point(|view| view.output <= record.output);
+            let Drawing {
+                redraw,
+                resting_since_ns,
+                last_image_reason,
+            } = Drawing::of(record);
             Self {
                 hidden: record.hidden_after_ns.is_some_and(|after| now > after),
                 runs: views
@@ -425,10 +423,10 @@ mod set {
                 output: u32::from(record.output),
                 place: record.place,
                 images: record.images,
-                redraw: redraw_text(record.redraw).to_owned(),
-                last_image_reason: record.reason.and_then(reason_text).map(str::to_owned),
+                redraw,
+                last_image_reason,
                 last_image_ns: record.last_image_ns,
-                resting_since_ns: record.rested_at_ns,
+                resting_since_ns,
                 activity_holders: activities
                     .iter()
                     .filter(|stage| stage.output == record.output)
@@ -439,6 +437,26 @@ mod set {
                         holder: place.holder.to_owned(),
                     })
                     .collect(),
+            }
+        }
+    }
+
+    /// How a stage draws, as `frame.status` and `frame.output.activity.list` say it, written
+    /// once: their orders differ, so neither flattens it.
+    #[derive(Default)]
+    struct Drawing {
+        redraw: String,
+        resting_since_ns: Option<u64>,
+        last_image_reason: Option<String>,
+    }
+
+    impl Drawing {
+        /// How the stage of `record` draws.
+        fn of(record: &OutputRecord) -> Self {
+            Self {
+                redraw: redraw_text(record.redraw).to_owned(),
+                resting_since_ns: record.rested_at_ns,
+                last_image_reason: record.reason.and_then(reason_text).map(str::to_owned),
             }
         }
     }
@@ -585,17 +603,21 @@ mod set {
         let outputs = stages
             .into_iter()
             .map(|stage| {
-                let record = drawn.iter().find(|record| record.output == stage.output);
+                // Empty before the conductor's first cycle.
+                let Drawing {
+                    redraw,
+                    resting_since_ns,
+                    last_image_reason,
+                } = drawn
+                    .iter()
+                    .find(|record| record.output == stage.output)
+                    .map(Drawing::of)
+                    .unwrap_or_default();
                 ActivityStageEntry {
                     output: u32::from(stage.output),
-                    redraw: record
-                        .map(|record| redraw_text(record.redraw).to_owned())
-                        .unwrap_or_default(),
-                    resting_since_ns: record.and_then(|record| record.rested_at_ns),
-                    last_image_reason: record
-                        .and_then(|record| record.reason)
-                        .and_then(reason_text)
-                        .map(str::to_owned),
+                    redraw,
+                    resting_since_ns,
+                    last_image_reason,
                     holds: stage.total,
                     places_max: stage.bound,
                     refused: stage.refused,
@@ -828,7 +850,11 @@ mod set {
         reader.outputs(|record| {
             // A stage removed is said no more.
             if record.live {
-                outputs.push(OutputEntry::of(&record, &activities, (&views, cycle.now)));
+                outputs.push(OutputEntry::of(
+                    &record,
+                    &activities,
+                    (&views, cycle.conductor.now_ns),
+                ));
             }
         });
         Ok(FrameStatus {
@@ -863,6 +889,21 @@ mod set {
         pub rate: String,
     }
 
+    impl TrackListEntry {
+        /// The entry of `record`: what `frame.status` and `frame.track.describe` say of it too.
+        fn of(record: &TrackRecord) -> Self {
+            Self {
+                track: u32::from(record.track),
+                name: name_of(record.name).to_owned(),
+                role: record.role.as_str().to_owned(),
+                group: record.group.map(u32::from),
+                state: record.state.as_str().to_owned(),
+                next_tick: record.progress.next_tick,
+                rate: rate_text(record.rate_num, record.rate_den),
+            }
+        }
+    }
+
     /// What `frame.track.list` answers.
     #[t3dd_command::command_result]
     #[reflect(name = "frame.track_list_result", default)]
@@ -889,15 +930,7 @@ mod set {
         // The board keeps no count of the tracks alive: the list grows.
         let mut tracks = Vec::new();
         let ControlFlow::<Infallible>::Continue(()) = reader.tracks(|record| {
-            tracks.push(TrackListEntry {
-                track: u32::from(record.track),
-                name: name_of(record.name).to_owned(),
-                role: record.role.as_str().to_owned(),
-                group: record.group.map(u32::from),
-                state: record.state.as_str().to_owned(),
-                next_tick: record.progress.next_tick,
-                rate: rate_text(record.rate_num, record.rate_den),
-            });
+            tracks.push(TrackListEntry::of(&record));
             ControlFlow::Continue(())
         });
         Ok(TrackList { tracks })

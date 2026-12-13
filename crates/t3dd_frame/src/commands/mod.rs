@@ -11,11 +11,13 @@ mod answers_tests;
 mod board;
 mod declared;
 
+pub(crate) use board::words::{Words, WordsIn, WordsOut, in_words};
 pub use board::{
-    ConductorEvents, ConductorHolds, ConductorRecord, ConductorTallies, MainServiceCounts,
-    OutputImages, OutputPlace, StatusBoard, StatusReader, TrackCounts, TrackProgress,
+    ConductorCycle, ConductorEvents, ConductorHolds, ConductorRecord, ConductorTallies,
+    MainServiceCounts, OutputImages, OutputPlace, SourceStanding, SourceTally, StatusBoard,
+    StatusReader, TrackCounts, TrackProgress,
 };
-pub(crate) use board::{TouchedMarks, word_of};
+pub(crate) use board::{TouchedMarks, count_of, word_of};
 pub use declared::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
     ActivityPlaceEntry, ActivityStageEntry, ConductorEntry, FrameEventWords, FrameStatus,

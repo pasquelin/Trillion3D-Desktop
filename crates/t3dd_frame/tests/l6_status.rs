@@ -258,7 +258,10 @@ fn status_says_role_group_and_state() {
         assert_eq!(one.counts.pipeline_slots_asked as usize, asked);
         assert_eq!(one.counts.pipeline_slots as usize, in_effect);
         // The conductor: its cycles, as it counted them.
-        assert_eq!(status.conductor.cycles, scene.rig.conductor.status().cycles);
+        assert_eq!(
+            status.conductor.cycle.cycles,
+            scene.rig.conductor.status().cycles
+        );
         assert!(status.outputs.is_empty());
         // One track by its name, and by its number; the list says each.
         let described: TrackEntry = result(
@@ -479,6 +482,7 @@ fn status_board_allocates_nothing_once_warm() {
         let cycles = |registry: &Registry| {
             result::<FrameStatus>(registry, "frame.status", "{}")
                 .conductor
+                .cycle
                 .cycles
         };
         // Warm: every track and the conductor have their ring.
@@ -706,7 +710,7 @@ fn says_what_the_conductor_holds(
         assert_eq!(entry.images.images_refused, refused, "{after}: {output:?}");
         let load = conductor.frame_load(output).unwrap_or_default();
         assert_eq!(
-            entry.images.cpu_ns, load.cpu_ns,
+            entry.images.load.cpu_ns, load.cpu_ns,
             "{after}: the load of {output:?}"
         );
         assert_eq!(
@@ -837,7 +841,10 @@ fn status_board_sees_every_change() {
 /// `frame.status`, read now: the sleeps skipped and the lots out, as the last cycle wrote them.
 fn skipped_and_out(registry: &Registry) -> (u64, u64) {
     let status: FrameStatus = result(registry, "frame.status", "{}");
-    (status.conductor.sleeps_skipped, status.conductor.in_flight)
+    (
+        status.conductor.cycle.sleeps_skipped,
+        status.conductor.cycle.in_flight,
+    )
 }
 
 /// The two counts of the conductor's own loop at rest, each moved by its path once, as
@@ -949,5 +956,5 @@ fn says_the_counts_of_the_rest() {
         said.conductor.tallies.events.system_image_wakes,
         status.events.system_image_wakes
     );
-    assert_eq!(said.conductor.sleeps_skipped, status.sleeps_skipped);
+    assert_eq!(said.conductor.cycle.sleeps_skipped, status.sleeps_skipped);
 }

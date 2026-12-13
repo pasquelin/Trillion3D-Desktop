@@ -8,10 +8,11 @@
 use t3dd_command::test_support::written_as_kept;
 
 use super::{
-    ActivityHolderEntry, ConductorEntry, ConductorEvents, ConductorHolds, ConductorTallies,
-    MainServiceCounts, OutputEntry, OutputImages, OutputPlace, SourceEntry, TrackCounts,
-    TrackEntry, TrackProgress, ViewRunEntry,
+    ActivityHolderEntry, ConductorCycle, ConductorEntry, ConductorEvents, ConductorHolds,
+    ConductorTallies, MainServiceCounts, OutputEntry, OutputImages, OutputPlace, SourceEntry,
+    SourceTally, TrackCounts, TrackEntry, TrackProgress, ViewRunEntry,
 };
+use crate::conductor::FrameLoad;
 
 /// The external source of the values compared.
 fn source() -> SourceEntry {
@@ -20,21 +21,25 @@ fn source() -> SourceEntry {
         rate: "60000/1001".to_owned(),
         lost: true,
         beats: 70,
-        losses: 71,
-        restorations: 72,
+        tally: SourceTally {
+            losses: 71,
+            restorations: 72,
+        },
     }
 }
 
 #[test]
 fn the_conductor_is_answered_as_before() -> Result<(), String> {
     let now = ConductorEntry {
-        now_ns: 1,
-        deadline_ns: Some(2),
-        cycles: 3,
-        wakes_at_deadline: 4,
-        wakes_woken: 5,
-        sleeps_skipped: 6,
-        in_flight: 7,
+        cycle: ConductorCycle {
+            now_ns: 1,
+            deadline_ns: Some(2),
+            cycles: 3,
+            wakes_at_deadline: 4,
+            wakes_woken: 5,
+            sleeps_skipped: 6,
+            in_flight: 7,
+        },
         step_lots_refused: 8,
         service_lots_refused: 9,
         image_lots_refused: 10,
@@ -159,9 +164,11 @@ fn an_output_stage_is_answered_as_before() -> Result<(), String> {
             images: 4,
             images_refused: 5,
             steps_skipped: 6,
-            cpu_ns: 7,
-            gpu_ns: Some(8),
-            period_ns: 9,
+            load: FrameLoad {
+                cpu_ns: 7,
+                gpu_ns: Some(8),
+                period_ns: 9,
+            },
         },
         redraw: "while_awake".to_owned(),
         last_image_reason: Some("input".to_owned()),

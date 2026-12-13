@@ -18,10 +18,11 @@ use t3dd_tasks::{
 use t3dd_topology::CpuTopology;
 
 use super::{
-    BOARD_RECORDS, ClockMode, ClockSourceKind, ConductorEvents, ConductorHolds, ConductorRecord,
-    ConductorTallies, CycleCounts, CycleWords, DueWord, MainServiceCounts, OutputImages,
-    OutputPlace, OutputRecord, RoleWord, StateWord, StatusBoard, StatusReader, StepMode,
-    TrackCounts, TrackProgress, TrackRecord, ViewRecord, ViewRunState, ViewTable, WaitMethod,
+    BOARD_RECORDS, ClockMode, ClockSourceKind, ConductorCycle, ConductorEvents, ConductorHolds,
+    ConductorRecord, ConductorTallies, CycleCounts, CycleWords, DueWord, FrameLoad,
+    MainServiceCounts, OutputImages, OutputPlace, OutputRecord, RoleWord, SourceStanding,
+    SourceTally, StateWord, StatusBoard, StatusReader, StepMode, TrackCounts, TrackProgress,
+    TrackRecord, ViewRecord, ViewRunState, ViewTable, WaitMethod,
 };
 use crate::clock::SimSpeed;
 use crate::conductor::{
@@ -267,7 +268,11 @@ fn conductor_record_not_written_on_an_ordinary_cycle() -> Outcome {
     let before = rig.reader.cycle();
     for _ in 0..20 {
         rig.cycle(now)?;
-        assert_eq!(rig.reader.cycle().in_flight, 1, "the lot out is counted");
+        assert_eq!(
+            rig.reader.cycle().conductor.in_flight,
+            1,
+            "the lot out is counted"
+        );
         rig.finish(now)?;
         now = now.saturating_add(NanoDuration(STEP_120));
     }
@@ -276,11 +281,11 @@ fn conductor_record_not_written_on_an_ordinary_cycle() -> Outcome {
         written,
         "no record of the conductor written on an ordinary cycle"
     );
-    let after = rig.reader.cycle();
+    let (before, after) = (before.conductor, rig.reader.cycle().conductor);
     assert!(after.cycles >= before.cycles + 40, "{before:?} {after:?}");
-    assert!(after.now > before.now);
+    assert!(after.now_ns > before.now_ns);
     assert_eq!(after.in_flight, 0);
-    assert!(after.deadline.is_some(), "its next step is a deadline");
+    assert!(after.deadline_ns.is_some(), "its next step is a deadline");
     assert_eq!(
         after.sleeps_skipped, before.sleeps_skipped,
         "no sleep skipped on an ordinary cycle"
@@ -311,9 +316,9 @@ fn a_host_driven_cycle_writes_its_deadline_on_the_board() -> Outcome {
     rig.conductor
         .run_one_image(&rig.scheduler, &mut rig.services, last, None)?;
     assert_eq!(rig.conductor.in_flight(), 0, "the track is home");
-    let cycle = rig.reader.cycle();
-    assert_eq!(cycle.now, last.0, "the host's last image");
-    assert!(cycle.deadline.is_some(), "its next step is a deadline");
+    let cycle = rig.reader.cycle().conductor;
+    assert_eq!(cycle.now_ns, last.0, "the host's last image");
+    assert!(cycle.deadline_ns.is_some(), "its next step is a deadline");
     Ok(())
 }
 
@@ -500,9 +505,11 @@ fn records_read_back_as_written() {
             images: 102,
             images_refused: 103,
             steps_skipped: 104,
-            cpu_ns: 105,
-            gpu_ns: Some(106),
-            period_ns: 107,
+            load: FrameLoad {
+                cpu_ns: 105,
+                gpu_ns: Some(106),
+                period_ns: 107,
+            },
         },
         redraw: 1,
         reason: Some(5),
@@ -532,7 +539,10 @@ fn records_read_back_as_written() {
             ..output.place
         },
         images: OutputImages {
-            gpu_ns: None,
+            load: FrameLoad {
+                gpu_ns: None,
+                ..output.images.load
+            },
             ..output.images
         },
         redraw: 0,
@@ -550,6 +560,11 @@ fn records_read_back_as_written() {
     };
     read_back([view]);
     read_back(ViewRunState::ALL.map(|state| ViewRecord { state, ..view }));
+    let source = SourceStanding {
+        kind: ClockSourceKind::Audio,
+        cadence: Rate::new_const(116, 117),
+        lost: true,
+    };
     let conductor = ConductorRecord {
         run_refused: [101, 102, 103],
         stage_failed: [104, 105, 106],
@@ -566,12 +581,11 @@ fn records_read_back_as_written() {
         master_fell_back: true,
         wait_method: WaitMethod::FutexDeadline,
         frame_period_ns: Some(115),
-        source: Some(ClockSourceKind::Audio),
-        source_num: 116,
-        source_den: 117,
-        source_lost: true,
-        source_losses: 118,
-        source_restorations: 119,
+        source: Some(source),
+        source_tally: SourceTally {
+            losses: 118,
+            restorations: 119,
+        },
         tallies: ConductorTallies {
             drains_refused: 120,
             main_service: MainServiceCounts {
@@ -607,15 +621,15 @@ fn records_read_back_as_written() {
         ..conductor
     }));
     read_back(ClockSourceKind::ALL.map(|kind| ConductorRecord {
-        source: Some(kind),
+        source: Some(SourceStanding { kind, ..source }),
         ..conductor
     }));
     read_back([false, true].map(|master_fell_back| ConductorRecord {
         master_fell_back,
         ..conductor
     }));
-    read_back([false, true].map(|source_lost| ConductorRecord {
-        source_lost,
+    read_back([false, true].map(|lost| ConductorRecord {
+        source: Some(SourceStanding { lost, ..source }),
         ..conductor
     }));
     read_back([ConductorRecord {
@@ -642,19 +656,24 @@ fn records_read_back_as_written() {
 fn cycle_counts_read_back_as_stored() {
     let words = CycleWords::default();
     let counts = CycleCounts {
-        now: 101,
-        deadline: Some(102),
-        cycles: 103,
-        wakes_at_deadline: 104,
-        wakes_woken: 105,
-        in_flight: 106,
-        source_beats: 107,
-        sleeps_skipped: 108,
+        conductor: ConductorCycle {
+            now_ns: 101,
+            deadline_ns: Some(102),
+            cycles: 103,
+            wakes_at_deadline: 104,
+            wakes_woken: 105,
+            sleeps_skipped: 106,
+            in_flight: 107,
+        },
+        source_beats: 108,
     };
     for counts in [
         counts,
         CycleCounts {
-            deadline: None,
+            conductor: ConductorCycle {
+                deadline_ns: None,
+                ..counts.conductor
+            },
             ..counts
         },
     ] {
