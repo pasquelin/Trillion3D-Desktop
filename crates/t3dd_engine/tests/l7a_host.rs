@@ -8,6 +8,12 @@
 #[path = "common/calls.rs"]
 mod calls;
 mod common;
+#[path = "common/program.rs"]
+#[expect(
+    dead_code,
+    reason = "the program of the tests that holds the main track, shared whole: this program uses a part of it"
+)]
+mod program;
 #[path = "common/service.rs"]
 mod service;
 
@@ -237,6 +243,18 @@ fn p1_settings_host_is_unchanged() {
             registry.name(key)
         );
     }
+    // Launched with `ProgramCommands::NONE` (`docs/design/core.md` amendment 68): no command of a
+    // program inscribed, and the main track served by the facade, without a wake of its own.
+    let mut host = host;
+    let envelope = call(&mut host, "command.list", r#"{"domain":"test"}"#);
+    let page = json(&host, &envelope);
+    assert_eq!(
+        page["result"]["commands"].as_array().map(Vec::len),
+        Some(0),
+        "{page}"
+    );
+    assert!(!host.commands().track_ready(TrackId::MAIN));
+    assert_eq!(set(&mut host, "probe.count", "4").status, Status::Done);
 }
 
 #[test]
@@ -968,18 +986,32 @@ fn service_only_lot_allocates_nothing_when_nothing_changes() {
     let longest = t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_HIGHEST.to_string();
     let interval = format!("memory.pressure.poll_interval_ms={longest}");
     let ceiling = format!("memory.pressure.idle_poll_max_ms={longest}");
-    let mut host = project.launch(&["--set", &interval, "--set", &ceiling], &[]);
-    // The first lots take what they keep: the first reading, the drains of the journal.
-    for _ in 0..SETTLE_ROUNDS {
-        host.service_loop().lot();
-    }
-    let between = allocation_counter::measure(|| {
-        host.service_loop().lot();
-    });
-    assert_eq!(
-        between.count_total, 0,
-        "a lot where nothing changes allocates nothing"
-    );
+    let pressure = ["--set", &interval, "--set", &ceiling];
+    // In both kinds of host: the facade holds the main track, or the program does
+    // (`docs/design/core.md` amendment 68), whose lot plays no boundary and makes nothing again
+    // for it.
+    let settled_lot_allocates_nothing = |host: &mut RunningHost, holder: &str| {
+        // The first lots take what they keep: the first reading, the drains of the journal.
+        for _ in 0..SETTLE_ROUNDS {
+            host.service_loop().lot();
+        }
+        let between = allocation_counter::measure(|| {
+            host.service_loop().lot();
+        });
+        assert_eq!(
+            between.count_total, 0,
+            "a lot where nothing changes allocates nothing, the main track held by the {holder}"
+        );
+    };
+    let mut host = started(start(program::program_launch(
+        &project,
+        &pressure,
+        program::PROGRAM,
+    )));
+    settled_lot_allocates_nothing(&mut host, "program");
+    drop(host);
+    let mut host = project.launch(&pressure, &[]);
+    settled_lot_allocates_nothing(&mut host, "facade");
     // Then at its shortest interval, which does not grow at rest: a whole round of the loop at
     // rest is a lot, the sleep until the due of the pressure, and the lot of the due. The
     // reading of the system is the allocator's own: the round adds nothing to it while the
@@ -1041,6 +1073,390 @@ fn probe_allocations() -> u64 {
 /// Rounds of the loop a test lets pass before it measures: the readings and the drains of
 /// the start are over.
 const SETTLE_ROUNDS: u64 = 8;
+
+/// The calls of the program a test deposits and its window plays.
+const PROGRAM_DEPOSITS: usize = 100;
+
+/// The wakes the registry gave the loop of the host, as `engine.host.status` reads them.
+fn loop_wakes(registry: &t3dd_command::Registry) -> Result<u64, String> {
+    status_count(registry, "wakes")
+}
+
+/// The count `field` of `engine.host.status`.
+fn status_count(registry: &t3dd_command::Registry, field: &str) -> Result<u64, String> {
+    let status = t3dd_command::test_support::answer_json(
+        registry,
+        &mut interface_person(),
+        CallRequest::json("engine.host.status", "{}"),
+    )
+    .ok_or("engine.host.status answers at once")?;
+    // A whole of 64 bits is written as a text.
+    status["result"][field]
+        .as_str()
+        .and_then(|count| count.parse().ok())
+        .ok_or_else(|| format!("engine.host.status gives its {field}: {status}"))
+}
+
+/// In a host whose program holds the main track, calls of the program deposited and played by its
+/// window add no lot to the loop of the service, and none calls its wake: what touches the track
+/// wakes the program alone (`docs/design/core.md` amendment 68 point 5). Fault posed: the own wake
+/// of the track not set → each deposit wakes the loop and runs a lot for nothing.
+#[test]
+fn a_program_deposit_wakes_no_lot_of_the_service() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = program::program_host(&project, &[]);
+    let boundary = host.service_loop().boundary();
+    let state = Arc::clone(host.state());
+    let (code, _report) = program::serve_program(host, move |served| {
+        let window = program::open_window(&served, boundary, program::Plays::OfItself)?;
+        let registry = served.commands();
+        let before = counts_at_rest(&state, "the loop at rest before the deposits");
+        let wakes = loop_wakes(&registry)?;
+        let mut source = interface_person();
+        let mut answers = t3dd_command::test_support::KeptAnswers::default();
+        for _ in 0..PROGRAM_DEPOSITS {
+            let invocation = t3dd_command::test_support::queued(registry.call(
+                &mut source,
+                CallRequest::json("test.counter.add", r#"{"by": 1}"#),
+            ));
+            program::answer_of(&registry, &mut answers, invocation)?;
+        }
+        let after = counts_at_rest(&state, "the loop at rest after the deposits");
+        let woken = loop_wakes(&registry)?;
+        if after.lots != before.lots || woken != wakes {
+            return Err(format!(
+                "the deposits of the program ran lots or woke the loop: {before:?} then {after:?}, {wakes} wakes then {woken}"
+            ));
+        }
+        window.end(program::WindowEnd::Close).map(drop)
+    });
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+}
+
+/// Fixed (test): how long the calls before a stop may stay stuck before the stop passes them
+/// (`command.stop_wait_max_ms`): short, so that the test waits little, far past the few
+/// boundaries the test plays.
+const STOP_WAIT_OF_THE_TEST_MS: u64 = 250;
+
+/// Fixed (test): the rounds of calls and boundaries that fill the tables of the main track, the
+/// outbound queue being full: the queue, then the tables, at the least capacities, take three.
+const FILL_ROUNDS_MOST: u32 = 8;
+
+/// Fixed (test): the sleeps of the loop counted from the arming of the due of the stop to two
+/// dues later, at most: the due of the stop runs no lot and counts no sleep.
+const SLEEPS_PAST_THE_DUE_MOST: u64 = 2;
+
+/// A host whose program holds the main track, its queues at their least capacities (which the
+/// project gives) and `command.stop_wait_max_ms` at `wait_ms`, on a project of its own, kept with
+/// it.
+fn host_whose_stop_waits(wait_ms: u64) -> (Project, RunningHost) {
+    let queues = format!(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"command.inbound_capacity\" = {}\n\"command.outbound_capacity\" = {}\n",
+        t3dd_command::settings::bounds::INBOUND_CAPACITY_LEAST,
+        t3dd_command::settings::bounds::OUTBOUND_CAPACITY_LEAST
+    );
+    let project = Project::new(Some(&queues));
+    let wait = format!("command.stop_wait_max_ms={wait_ms}");
+    let host = program::program_host(&project, &["--set", &wait]);
+    (project, host)
+}
+
+/// Holds the stop of the host behind stuck calls: the outbound queue, which nobody reads, then the
+/// tables of the track, then its queue, filled; `engine.stop` deposited; a boundary of `window`
+/// that finds it held and arms the due of the wait. That due.
+fn hold_the_stop(
+    registry: &t3dd_command::Registry,
+    window: &program::Window,
+) -> Result<t3dd_base::Nanos, String> {
+    let mut source = interface_person();
+    let mut fill = || {
+        while let t3dd_command::CallTicket::Queued(_) = registry.call(
+            &mut source,
+            CallRequest::json("test.counter.add", r#"{"by": 1}"#),
+        ) {}
+    };
+    let mut rounds = 0;
+    loop {
+        fill();
+        if window.play()?.applied == 0 {
+            break;
+        }
+        rounds += 1;
+        if rounds > FILL_ROUNDS_MOST {
+            return Err(String::from("the tables of the track never fill"));
+        }
+    }
+    fill();
+    let t3dd_command::CallTicket::Queued(_stop) = registry.call(
+        &mut interface_person(),
+        CallRequest::json("engine.stop", "{}"),
+    ) else {
+        return Err(String::from("the stop takes its own place"));
+    };
+    window.play()?;
+    registry
+        .stop_due()
+        .ok_or_else(|| String::from("a due of the stop is armed"))
+}
+
+/// Waits until the own wake of the track of `window` was called more than `before` times, within
+/// `limit`.
+fn woken_past(
+    window: &program::Window,
+    before: u64,
+    limit: std::time::Duration,
+    what: &str,
+) -> Result<(), String> {
+    let woken =
+        t3dd_base::test_support::until_within(limit, std::time::Duration::ZERO, &mut || {
+            window.seen.wakes.load(Ordering::SeqCst) > before
+        });
+    woken
+        .then_some(())
+        .ok_or_else(|| format!("{what} does not wake the track of the program within {limit:?}"))
+}
+
+/// Fixed (test): how soon after the boundary that armed it a due of the stop wakes the track:
+/// many times the wait of the test, far under what anything else of the host would take to wake
+/// the loop asleep (a wake of the journal, which might read it by chance).
+const DUE_WAKES_WITHIN: std::time::Duration =
+    std::time::Duration::from_millis(STOP_WAIT_OF_THE_TEST_MS * 20);
+
+/// In a host whose program holds the main track, a stop held behind stuck calls, the window not
+/// playing its boundary: at the due of `command.stop_wait_max_ms`, the wake of the track is called
+/// once, the loop of the service runs no lot, and its sleeps, from the arming to two dues later,
+/// stay at most two. Fault posed: the sleep that keeps `stop_due` in place of what
+/// `stop_due_or_wake` gives → the loop runs again without end on a due past.
+#[test]
+fn the_stop_due_wakes_the_program_track_and_runs_no_lot() {
+    let _alone = alone();
+    let (_project, mut host) = host_whose_stop_waits(STOP_WAIT_OF_THE_TEST_MS);
+    let boundary = host.service_loop().boundary();
+    let state = Arc::clone(host.state());
+    let (code, _report) = program::serve_program(host, move |served| {
+        let window = program::open_window(&served, boundary, program::Plays::WhenTold)?;
+        let registry = served.commands();
+        let due = hold_the_stop(&registry, &window)?;
+        // Read at once: the due may come while the loop is looked at.
+        let wakes = || window.seen.wakes.load(Ordering::SeqCst);
+        let own = wakes();
+        let before = counts_at_rest(&state, "the loop at rest before the due");
+        woken_past(&window, own, DUE_WAKES_WITHIN, &format!("the due {due:?}"))?;
+        // A second due later: the loop has slept through it too.
+        std::thread::sleep(std::time::Duration::from_millis(STOP_WAIT_OF_THE_TEST_MS));
+        let after = counts_at_rest(&state, "the loop at rest two dues later");
+        let slept = after.sleeps.saturating_sub(before.sleeps);
+        if after.lots != before.lots || slept > SLEEPS_PAST_THE_DUE_MOST || wakes() != own + 1 {
+            return Err(format!(
+                "past the due: {before:?} then {after:?}, {} wakes of the track",
+                wakes() - own
+            ));
+        }
+        // Closed, the track lets the stop pass.
+        window.end(program::WindowEnd::Close).map(drop)
+    });
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+}
+
+/// The due of the stop past and the track woken for it, a client takes an answer, and the next
+/// boundary moves the calls before the stop: it arms a new due, and the track is woken at that one
+/// too, the loop asleep without any due since the first. Fault posed: the boundary that wakes the
+/// loop only for a due where none was → the new due never read, the track never woken again.
+#[test]
+fn a_due_moved_by_a_boundary_wakes_the_track_again() {
+    let _alone = alone();
+    let (_project, mut host) = host_whose_stop_waits(STOP_WAIT_OF_THE_TEST_MS);
+    let boundary = host.service_loop().boundary();
+    let (code, _report) = program::serve_program(host, move |served| {
+        let window = program::open_window(&served, boundary, program::Plays::WhenTold)?;
+        let registry = served.commands();
+        let first = hold_the_stop(&registry, &window)?;
+        let own = window.seen.wakes.load(Ordering::SeqCst);
+        woken_past(&window, own, DUE_WAKES_WITHIN, "the first due")?;
+        // A client takes an answer: room for one, which the next boundary moves on.
+        registry
+            .take_outbound()
+            .ok_or_else(|| String::from("an answer waits in the outbound queue"))?;
+        window.play()?;
+        let second = registry.stop_due();
+        if second.is_none() || second == Some(first) {
+            return Err(format!(
+                "the boundary that moved the calls arms a new due: {first:?} then {second:?}"
+            ));
+        }
+        woken_past(
+            &window,
+            window.seen.wakes.load(Ordering::SeqCst),
+            DUE_WAKES_WITHIN,
+            "the second due",
+        )?;
+        window.end(program::WindowEnd::Close).map(drop)
+    });
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+}
+
+/// Fixed (test): the answers a slow reader takes, one per boundary, while the due of the stop is
+/// ahead: far fewer boundaries than the wait of the test lasts.
+const SLOW_READER_TAKES: usize = 8;
+
+/// Fixed (test): how far ahead the due of the stop must be for a boundary of the slow reader to
+/// be played: half the wait of the test, far longer than a boundary.
+const AHEAD_MARGIN_NS: u64 = STOP_WAIT_OF_THE_TEST_MS * t3dd_base::NS_PER_MS / HALF;
+
+/// Fixed (math): a half.
+const HALF: u64 = 2;
+
+/// A slow reader that takes an answer at each image of the program, the stop held: each boundary
+/// moves the calls before the stop and arms a new due, while the one before is still ahead — the
+/// loop wakes at it and reads the new one —: no wake of the loop for those (DEC-080), only for the
+/// first due, and for a due armed once the one before passed. Fault posed: the loop woken at each
+/// due that changes → one wake of the service per image.
+#[test]
+fn a_slow_reader_wakes_the_loop_once_per_due() {
+    let _alone = alone();
+    let (_project, mut host) = host_whose_stop_waits(STOP_WAIT_OF_THE_TEST_MS);
+    let boundary = host.service_loop().boundary();
+    let state = Arc::clone(host.state());
+    let (code, _report) = program::serve_program(host, move |served| {
+        let window = program::open_window(&served, boundary, program::Plays::WhenTold)?;
+        let registry = served.commands();
+        hold_the_stop(&registry, &window)?;
+        let armed = state.due_wakes();
+        let clock = registry.clock();
+        let mut moved_ahead = 0;
+        for _ in 0..SLOW_READER_TAKES {
+            // Played only with the due before far enough ahead that it cannot pass during the
+            // boundary, whatever the load of the machine: then no wake is due.
+            let before = registry.stop_due();
+            if before.is_none_or(|due| due.0.saturating_sub(clock.now().0) < AHEAD_MARGIN_NS) {
+                break;
+            }
+            registry
+                .take_outbound()
+                .ok_or_else(|| String::from("an answer waits in the outbound queue"))?;
+            window.play()?;
+            moved_ahead += u32::from(registry.stop_due() != before);
+        }
+        if moved_ahead == 0 {
+            return Err(String::from("no boundary moved the calls before the stop"));
+        }
+        let woken = state.due_wakes().saturating_sub(armed);
+        if woken != 0 {
+            return Err(format!(
+                "{moved_ahead} dues armed while the one before was ahead woke the loop {woken} times"
+            ));
+        }
+        window.end(program::WindowEnd::Close).map(drop)
+    });
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+}
+
+/// Fixed (test): the wait of the stop the host starts with in the test that lowers it: far past
+/// what the test waits for a wake, so that only the lowered due wakes the track in time.
+const STOP_WAIT_BEFORE_LOWERED_MS: u64 = 600_000;
+
+/// Fixed (test): the rounds of one call and one boundary that fill the outbound queue and the
+/// tables of the track, at their least capacities.
+const ONE_BY_ONE_ROUNDS_MOST: u32 = 64;
+
+/// Fixed (test): the calls behind the lowering of the wait, before the stop: the boundaries that
+/// hand the lowering to node S2 and that arm the lowered due move some of them, and the stop stays
+/// held behind the others.
+const CALLS_AFTER_THE_LOWERING: usize = 4;
+
+/// The stop held behind stuck calls under a long `command.stop_wait_max_ms`, the wait lowered
+/// meanwhile (a `setting.set` among the calls before the stop, handed to node S2 as a client takes
+/// answers): the boundary that moves the calls next arms a due earlier than the one before, still
+/// ahead, and the loop is woken to read it, so that the track is woken at the new due. Fault
+/// posed: the loop woken only for a due where none was ahead → the track woken at the old due,
+/// minutes later.
+#[test]
+fn a_lowered_stop_wait_wakes_the_track_at_the_new_due() {
+    let _alone = alone();
+    let (_project, mut host) = host_whose_stop_waits(STOP_WAIT_BEFORE_LOWERED_MS);
+    let boundary = host.service_loop().boundary();
+    let state = Arc::clone(host.state());
+    let (code, _report) = program::serve_program(host, move |served| {
+        let window = program::open_window(&served, boundary, program::Plays::WhenTold)?;
+        let registry = served.commands();
+        let mut source = interface_person();
+        let mut queued = |name: &str, args: &str| match registry
+            .call(&mut source, CallRequest::json(name, args))
+        {
+            t3dd_command::CallTicket::Queued(_) => Ok(()),
+            t3dd_command::CallTicket::Ready(answer) => {
+                Err(format!("{name} is not queued: {answer:?}"))
+            }
+        };
+        let add = r#"{"by": 1}"#;
+        // One call at a time, each played, until the tables are full: one call left in the queue.
+        let mut rounds = 0;
+        loop {
+            queued("test.counter.add", add)?;
+            if window.play()?.applied == 0 {
+                break;
+            }
+            rounds += 1;
+            if rounds > ONE_BY_ONE_ROUNDS_MOST {
+                return Err(String::from("the tables of the track never fill"));
+            }
+        }
+        let lowered = format!(
+            r#"{{"name":"command.stop_wait_max_ms","value":"{STOP_WAIT_OF_THE_TEST_MS}"}}"#
+        );
+        queued("setting.set", &lowered)?;
+        for _ in 0..CALLS_AFTER_THE_LOWERING {
+            queued("test.counter.add", add)?;
+        }
+        queued("engine.stop", "{}")?;
+        // The stop held, its long due armed.
+        window.play()?;
+        let first = registry
+            .stop_due()
+            .ok_or_else(|| String::from("a due of the stop is armed"))?;
+        let changed = status_count(&registry, "changed_lots")?;
+        // Two answers taken, two boundaries: the call before the lowering, then the lowering
+        // handed to node S2, which puts it in force.
+        for _ in 0..2 {
+            registry
+                .take_outbound()
+                .ok_or_else(|| String::from("an answer waits in the outbound queue"))?;
+            window.play()?;
+        }
+        let in_force = look_for(|| {
+            status_count(&registry, "changed_lots")
+                .is_ok_and(|now| now > changed)
+                .then_some(())
+        });
+        if in_force.is_none() {
+            return Err(String::from("the lowered wait is not put in force"));
+        }
+        // The lot that counted the change puts it in force before its end: the loop at rest has
+        // ended it.
+        let _rest = counts_at_rest(&state, "the loop at rest, the lowered wait in force");
+        let before = registry.stop_due();
+        let armed = state.due_wakes();
+        registry
+            .take_outbound()
+            .ok_or_else(|| String::from("an answer waits in the outbound queue"))?;
+        window.play()?;
+        // Past the wake the take of an answer gives the track: only the due wakes it now.
+        let own = window.seen.wakes.load(Ordering::SeqCst);
+        let lowered_due = registry.stop_due();
+        if lowered_due.is_none() || lowered_due >= before || before.is_none_or(|due| due < first) {
+            return Err(format!(
+                "a due earlier than the one before: {first:?}, {before:?}, then {lowered_due:?}"
+            ));
+        }
+        woken_past(&window, own, DUE_WAKES_WITHIN, "the lowered due")?;
+        if state.due_wakes() <= armed {
+            return Err(String::from("the loop is not woken for the lowered due"));
+        }
+        window.end(program::WindowEnd::Close).map(drop)
+    });
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+}
 
 /// The lots that sort an event each while the allocations are counted: fewer than the places of
 /// a ring (`event.ring_capacity`), so that none is let go.
@@ -1172,7 +1588,7 @@ fn boundary_reader_reads_the_declared_sets() {
         max_per_second: 31,
         max_per_tick: Some(9),
         max_lead_ms: 375,
-        late_policy: t3dd_engine::settings::command::LateChoice::Drop,
+        late_policy: t3dd_command::LatePolicy::Drop,
         max_players: 3,
         pending_capacity: Some(100),
         seq_sources_per_player: 2,

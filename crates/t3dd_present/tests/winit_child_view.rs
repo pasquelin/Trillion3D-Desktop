@@ -37,10 +37,9 @@ mod apple {
     use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device};
     use t3dd_gpu::test_support::{watched_device, window_surface};
     use t3dd_gpu::{
-        AccessMask, BackgroundSubmit, BufferTexels, DeviceOptions, FinalPath, FinalStep, GpuDevice,
-        GpuError, GpuSurface, Layout, MemoryKind, OutputLastWrite, PassHeader, QueueRole,
-        StageMask, SurfaceColorSpace, SurfaceDesc, TextureCopy, TextureDesc, TextureFormat,
-        TextureId, TextureRegion, TextureUsage,
+        BackgroundSubmit, DeviceOptions, FinalStep, GpuDevice, GpuError, GpuSurface,
+        OutputLastWrite, PassHeader, QueueRole, SurfaceDesc, TextureDesc, TextureFormat, TextureId,
+        TextureUsage,
     };
     use t3dd_platform::test_support::outcome::Ran;
     use t3dd_platform::test_support::{WindowTest, WithoutLoop, run_window_test};
@@ -57,8 +56,6 @@ mod apple {
     const SIDE: u32 = 320;
     /// The format of the images of the layer.
     const FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
-    /// The bytes of a texel.
-    const TEXEL: u32 = 4;
     /// The colour of the middle of the image, blue green red alpha: opaque.
     const MIDDLE: [u8; 4] = [0x30, 0x90, 0xF0, 0xFF];
     /// The colour of its corners: transparent.
@@ -73,12 +70,6 @@ mod apple {
     const WAIT: NanoDuration = NanoDuration(2_000_000_000);
     /// The cores of the machine of the scheduler of the watcher.
     const CORES: u16 = 4;
-    /// What the copy into the output leaves it in.
-    const COPIED: OutputLastWrite = OutputLastWrite {
-        layout: Layout::CopyDestination,
-        stages: StageMask::COPY,
-        accesses: AccessMask::COPY_WRITE,
-    };
 
     /// The test on the main thread.
     struct OnMain {
@@ -94,7 +85,9 @@ mod apple {
     fn image(side: u32) -> Vec<u8> {
         let corner = side / CORNER_PART;
         let far = side - corner;
-        let mut bytes = Vec::with_capacity((side * side * TEXEL) as usize);
+        let mut bytes = Vec::with_capacity(
+            usize::try_from(u64::from(side * side) * FORMAT.texel_bytes()).unwrap_or(0),
+        );
         for y in 0..side {
             for x in 0..side {
                 let in_corner = (x < corner || x >= far) && (y < corner || y >= far);
@@ -108,20 +101,15 @@ mod apple {
     fn output(device: &GpuDevice, extent: [u32; 2]) -> Result<TextureId, String> {
         let texture = device
             .create_texture(
-                &TextureDesc {
-                    width: extent[0],
-                    height: extent[1],
-                    mips: 1,
-                    layers: 1,
-                    samples: 1,
-                    format: FORMAT,
-                    usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
-                    kind: MemoryKind::Device,
-                    account: t3dd_alloc::declare_account("present.test")
+                &TextureDesc::one_level(
+                    extent,
+                    FORMAT,
+                    TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+                    t3dd_alloc::declare_account("present.test")
                         .map_err(|error| format!("{error}"))?,
-                    name: t3dd_collections::intern("present.test")
+                    t3dd_collections::intern("present.test")
                         .map_err(|error| format!("{error:?}"))?,
-                },
+                ),
                 None,
             )
             .map_err(|error| format!("the output: {error:?}"))?;
@@ -143,19 +131,8 @@ mod apple {
         let mut pass = device
             .begin_copy(&PassHeader::main(1, leased.pass_region()))
             .map_err(|error| format!("a pass: {error:?}"))?;
-        let mut written = Ok(());
-        let range = pass
-            .upload(bytes.len(), &mut |out| written = out.write(0, &bytes))
-            .map_err(|error| format!("an upload: {error:?}"))?;
-        written.map_err(|error| format!("the image written: {error:?}"))?;
-        pass.copy_texture(&TextureCopy::BufferToTexture {
-            from: BufferTexels {
-                range,
-                row_bytes: side * TEXEL,
-            },
-            to: TextureRegion::corner(texture),
-            extent: [side, side],
-        });
+        pass.upload_texels(&bytes, texture, [side, side], FORMAT)
+            .map_err(|error| format!("the image sent: {error:?}"))?;
         let tape = pass.finish().map_err(|error| format!("{error:?}"))?;
         let point = match device
             .submit_background(QueueRole::Main, &[&tape], &[], Some(&mut leased))
@@ -210,15 +187,12 @@ mod apple {
     fn present_on(device: &Arc<GpuDevice>, surface: &mut GpuSurface) -> Result<u32, String> {
         let extent = surface.extent();
         let desc = SurfaceDesc {
-            name: t3dd_collections::intern("present.test").map_err(|error| format!("{error:?}"))?,
-            extent,
-            format: FORMAT,
-            color_space: SurfaceColorSpace::Srgb,
-            extended_range: false,
             opaque: false,
-            wants: FinalPath::Copy,
-            images: None,
-            present_mode: None,
+            ..SurfaceDesc::copied(
+                t3dd_collections::intern("present.test").map_err(|error| format!("{error:?}"))?,
+                extent,
+                FORMAT,
+            )
         };
         surface
             .configure(device, &desc)
@@ -241,7 +215,9 @@ mod apple {
                     FrameIndex(frame),
                     output,
                     image,
-                    FinalStep::Copy { last_write: COPIED },
+                    FinalStep::Copy {
+                        last_write: OutputLastWrite::COPY_WRITE,
+                    },
                     None,
                 )
                 .map_err(|error| format!("a presentation: {error:?}"))?;

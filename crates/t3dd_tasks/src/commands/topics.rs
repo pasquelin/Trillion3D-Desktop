@@ -849,7 +849,7 @@ mod tests {
         assert_eq!(
             words[WORKER_PANIC_ORIGIN],
             u64::from(t3dd_base::noise::saturated_u32(
-                PanicSource::Application.index()
+                PanicSource::Application.rank()
             )),
             "the origin of the panic that stops the engine"
         );

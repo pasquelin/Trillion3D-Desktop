@@ -29,6 +29,7 @@ use crate::commands::forms::{
     MigratedEntry, PLATFORM_SOURCE, PathArgs, RefusedEntry, SchemaGenerateArgs, SchemaWritten,
 };
 use crate::commands::observe::{self, ProfileCheckWork, differences};
+use crate::commands::search::NameOrder;
 use crate::commands::service::SettingsService;
 use crate::commands::session::{facts_of, internal};
 use crate::commands::work::{merge_files, schema_file};
@@ -195,13 +196,13 @@ pub(crate) fn layer_of(
     }
     let relative = path.relative.as_str();
     if path.root == t3dd_command::StorageRoot::Project {
-        if relative == crate::commands::edit::PROJECT_FILE {
+        if relative == crate::PROJECT_FILE {
             return FileLayer::Project;
         }
         if let Some(name) = relative
-            .strip_prefix(crate::commands::edit::PLATFORMS_FOLDER)
+            .strip_prefix(crate::PLATFORMS_FOLDER)
             .and_then(|rest| rest.strip_prefix('/'))
-            .and_then(|rest| rest.strip_suffix(crate::commands::edit::AUTHOR_EXTENSION))
+            .and_then(|rest| rest.strip_suffix(crate::AUTHOR_EXTENSION))
             .and_then(|name| NameKey::new(name).ok())
         {
             return FileLayer::Platform(name);
@@ -266,14 +267,14 @@ fn read_answered(
 /// as rows answered, or as the source a file is written from (`to_file`), never both.
 fn exported(
     registry: &SettingsRegistry,
-    by_name: &[SettingKey],
+    order: &NameOrder,
     args: &ExportArgs,
     to_file: bool,
 ) -> (Vec<Exported>, SourceSnapshot) {
     let mut texts = ValueTexts::new(registry.decl_index());
     let mut values = Vec::new();
     let mut snapshot = SourceSnapshot::default();
-    for &key in by_name {
+    for &key in order.keys() {
         let Some(resolved) = registry.resolved_at(key, Ctx::Common) else {
             continue;
         };
@@ -346,7 +347,12 @@ pub(crate) fn export_prepare(
     let search = crate::commands::answer::search(ctx.registry())?;
     let (values, snapshot) = ctx
         .with_module_state::<SettingsService, _>(|service| {
-            exported(service.registry(), search.by_name(), args, path.is_some())
+            exported(
+                service.registry(),
+                search.name_order(),
+                args,
+                path.is_some(),
+            )
         })
         .map_err(|_| no_service())?;
     Ok(match path {
@@ -530,11 +536,7 @@ pub(crate) fn import_run(
 /// The entries refused from the error of a file, into `out`: the setting it names (an entry the
 /// registry refused names its setting; another error names none), its code, its place; then one
 /// per further fault of the same sort, at its own place.
-pub(crate) fn push_refused_entries(
-    index: &DeclIndex,
-    error: &FileError,
-    out: &mut Vec<RefusedEntry>,
-) {
+pub fn push_refused_entries(index: &DeclIndex, error: &FileError, out: &mut Vec<RefusedEntry>) {
     let name = error
         .key
         .map_or_else(String::new, |key| String::from(index.name(key)));
@@ -1628,9 +1630,9 @@ pub(crate) fn get_prepare(
     ctx: &mut ControlCtx<'_>,
 ) -> Result<Prepared, CommandError> {
     if args.facts.is_empty() {
-        let by_name = crate::commands::answer::search(ctx.registry())?.by_name();
+        let order = crate::commands::answer::search(ctx.registry())?.name_order();
         *result = ctx
-            .with_module_state::<SettingsService, _>(|service| observe::get(service, by_name, args))
+            .with_module_state::<SettingsService, _>(|service| observe::get(service, order, args))
             .map_err(|_| no_service())??;
         return Ok(Prepared::Answered(Applied::Unchanged));
     }
@@ -1696,11 +1698,8 @@ pub(crate) fn get_run(
         )
     })?;
     // The order of the names of the registry frozen here, made in the job.
-    let mut by_name: Vec<SettingKey> = (0..registry.len())
-        .filter_map(crate::registry::key_at)
-        .collect();
-    by_name.sort_unstable_by(|a, b| registry.name(*a).cmp(registry.name(*b)));
-    *result = observe::get_in(&registry, &by_name, &work.args, work.page_size)?;
+    let order = NameOrder::of(registry.decl_index());
+    *result = observe::get_in(&registry, &order, &work.args, work.page_size)?;
     Ok(JobStep::Done)
 }
 

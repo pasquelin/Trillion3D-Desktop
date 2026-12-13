@@ -2691,19 +2691,13 @@ mod tests {
     }
 
     impl t3dd_module::PreparedModule for Graphed {
-        fn install(
-            self: Box<Self>,
-            _ctx: &mut ServiceContext<'_>,
-            _output: &mut t3dd_module::StartOutput,
-        ) -> Result<Box<dyn t3dd_module::RunningModule>, t3dd_base::EngineError> {
-            Ok(self)
-        }
+        t3dd_module::installs_as_is!();
     }
 
     impl t3dd_module::RunningModule for Graphed {
-        fn trim(&mut self, _scope: t3dd_alloc::TrimScope, _report: &mut t3dd_alloc::TrimReport) {}
+        t3dd_module::trims_nothing!();
 
-        fn stop(self: Box<Self>, _context: &mut t3dd_module::StopContext<'_>) {}
+        t3dd_module::stops_nothing!();
     }
 
     static GRAPHED: Graphed = Graphed;
@@ -2712,8 +2706,8 @@ mod tests {
             development: false,
             shipped: false,
         },
-        ..t3dd_module::test_support::present_module(
-            "graphed",
+        ..t3dd_module::PresentModule::new(
+            t3dd_base::ModuleName("graphed"),
             &[],
             t3dd_base::HostSet::of(&[HostKind::Game]),
             &GRAPHED,
@@ -3830,9 +3824,9 @@ mod tests {
             panic!("the conductor gave its last counts");
         };
         assert!(
-            status.sleeps_skipped <= STOP_SKIPS_MOST,
+            status.tally.sleeps_skipped <= STOP_SKIPS_MOST,
             "{} waits skipped: the drain turned empty",
-            status.sleeps_skipped
+            status.tally.sleeps_skipped
         );
     }
 

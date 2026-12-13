@@ -86,7 +86,7 @@ impl CallRecordEntry {
             tick: tick.0,
             rank,
             status: envelope.status as u8,
-            origin: envelope.origin as u8,
+            origin: envelope.origin.byte(),
             code: envelope
                 .error_code()
                 .map_or(NO_CODE, |code| registry.code_rank(code)),
@@ -120,7 +120,7 @@ impl CallRecordEntry {
             tick: tick.0,
             rank,
             status: status as u8,
-            origin: CallOrigin::System as u8,
+            origin: CallOrigin::System.byte(),
             code: NO_CODE,
             args_at: 0,
             args_len: 0,

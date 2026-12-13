@@ -8,12 +8,11 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::thread::ThreadId;
 
 use t3dd_base::test_support::{Lift, TestFolder};
-use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule};
+use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName};
 use t3dd_command::Registry;
 use t3dd_module::{
     BuildMark, EngineEnd, InitialState, LoopLeave, MainThreadDoor, MainThreadLoop,
-    ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
-    RunningModule, ServiceContext, StartOutput, StopContext,
+    ModuleDefinition, PrepareContext, PreparedModule, PresentModule, RunningModule,
 };
 use t3dd_tasks::{AttachedRole, DedicatedRole, SchedulerHandle, ThreadKind};
 
@@ -250,9 +249,7 @@ impl MainThreadLoop for ProbeLoop {
 struct Window;
 
 impl ModuleDefinition for Window {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -276,24 +273,18 @@ impl ModuleDefinition for Window {
 }
 
 impl PreparedModule for Window {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Window {
-    fn trim(&mut self, _scope: t3dd_alloc::TrimScope, _report: &mut t3dd_alloc::TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// The module `window` of the tests, on at the start.
-static WINDOW: PresentModule = t3dd_module::test_support::present_module(
-    "window",
+static WINDOW: PresentModule = PresentModule::new(
+    ModuleName("window"),
     &[],
     HostSet::of(&[HostKind::Game]),
     &Window,
@@ -305,8 +296,8 @@ static WINDOW_OFF: PresentModule = PresentModule {
         development: false,
         shipped: false,
     },
-    ..t3dd_module::test_support::present_module(
-        "window",
+    ..PresentModule::new(
+        ModuleName("window"),
         &[],
         HostSet::of(&[HostKind::Game]),
         &Window,
@@ -314,8 +305,8 @@ static WINDOW_OFF: PresentModule = PresentModule {
 };
 
 /// A module of the tests that is not the window.
-static OTHER: PresentModule = t3dd_module::test_support::present_module(
-    "watcher",
+static OTHER: PresentModule = PresentModule::new(
+    ModuleName("watcher"),
     &[],
     HostSet::of(&[HostKind::Game]),
     &Window,

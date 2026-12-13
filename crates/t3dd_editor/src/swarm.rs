@@ -140,32 +140,23 @@ pub(crate) enum EntityKind {
     Camera,
 }
 
-impl EntityKind {
-    /// Fixed (structure): the kinds, by their numbers.
-    const ALL: [Self; 5] = [
-        Self::Plane,
-        Self::Cube,
-        Self::Sun,
-        Self::Ambient,
-        Self::Camera,
-    ];
+t3dd_base::define_choice_table!(pub(crate) EntityKind {
+    Plane,
+    Cube,
+    Sun,
+    Ambient,
+    Camera
+} read byte);
 
+impl EntityKind {
     /// The kind of `kind`; a box for a number of no kind.
     pub(crate) fn of(kind: Kind) -> Self {
-        Self::ALL
-            .get(usize::from(kind.kind))
-            .copied()
-            .unwrap_or(Self::Cube)
+        Self::from_byte(kind.kind).unwrap_or(Self::Cube)
     }
 
-    /// Its component.
+    /// Its component: its rank, which `of` reads back.
     pub(crate) fn component(self) -> Kind {
-        let place = Self::ALL.iter().position(|kind| *kind == self);
-        Kind {
-            kind: place
-                .and_then(|place| u8::try_from(place).ok())
-                .unwrap_or(1),
-        }
+        Kind { kind: self.byte() }
     }
 
     /// Whether it has a shape the view draws and a click chooses.

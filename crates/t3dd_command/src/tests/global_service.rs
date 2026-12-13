@@ -126,7 +126,7 @@ fn answer_of(out: &[Box<Envelope>], invocation: crate::ids::InvocationId) -> Out
 }
 
 /// The invocation of a call queued for a boundary.
-fn queued(ticket: CallTicket) -> Outcome<crate::ids::InvocationId> {
+pub(super) fn queued(ticket: CallTicket) -> Outcome<crate::ids::InvocationId> {
     match ticket {
         CallTicket::Queued(invocation) => Ok(invocation),
         CallTicket::Ready(envelope) => Err(format!("answered at once: {envelope:?}").into()),
@@ -1775,29 +1775,6 @@ fn conduct(host: &mut Prepared3) -> bool {
     }
     host.lot();
     true
-}
-
-/// A waker of the conductor that counts its wakes.
-struct CountingWaker(std::sync::Arc<core::sync::atomic::AtomicUsize>);
-
-impl crate::registry::ServiceWaker for CountingWaker {
-    fn wake(&self) {
-        self.0.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-/// Installs a counting waker of the conductor on `registry`, the first it is given (a second
-/// would never be woken: the test fails): the count of its wakes. The one counting waker of the
-/// tests of the crate.
-pub(super) fn count_service_wakes(
-    registry: &Registry,
-) -> std::sync::Arc<core::sync::atomic::AtomicUsize> {
-    let wakes = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
-    assert!(
-        registry.set_service_waker(Box::new(CountingWaker(std::sync::Arc::clone(&wakes)))),
-        "the registry had a waker of the service already"
-    );
-    wakes
 }
 
 /// How many times the conductor was woken.
@@ -4537,7 +4514,7 @@ fn a_job_end_without_its_command_ends_its_job() -> Outcome {
         .collect();
     assert_eq!(
         finished,
-        vec![(job.raw().to_word(), JobState::Failed as u64)],
+        vec![(job.raw().to_word(), JobState::Failed.rank() as u64)],
         "job.finished said, failed"
     );
     // Its place given back: under a bound of one running job, another starts.
@@ -4621,7 +4598,7 @@ fn a_late_job_end_after_two_removals_is_answered() -> Outcome {
         .collect();
     assert_eq!(
         finished,
-        vec![(job.raw().to_word(), JobState::Failed as u64)]
+        vec![(job.raw().to_word(), JobState::Failed.rank() as u64)]
     );
     // Its place given back: a third table opens, and a job of it starts under a bound of one.
     let _third = Track::open(&registry, TrackId::MAIN)?;

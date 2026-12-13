@@ -10,10 +10,11 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{ErrorCode, HasErrorCode, Nanos};
+use t3dd_math::PAIR_PARTS;
 
 use crate::codes;
 use crate::devices::{AttachedDevice, DeviceKind, DeviceState};
-use crate::record::{InputKind, InputRecord, PAIR, RecordFlags, TouchPhase};
+use crate::record::{InputKind, InputRecord, RecordFlags, TouchPhase};
 use crate::ring::{InputShared, as_count};
 
 /// One event to inject.
@@ -26,7 +27,7 @@ pub(crate) struct InjectedEvent<'a> {
     pub code: u16,
     /// The value: for a key or a button, pressed when the first is not zero; for an axis,
     /// the first; for a motion, both displacements; for a touch, the position.
-    pub value: [f64; PAIR],
+    pub value: [f64; PAIR_PARTS],
     /// The injected device; the first of the door when absent.
     pub device: Option<AttachedDevice>,
     /// The compact window, `NO_WINDOW` for none.
@@ -46,7 +47,12 @@ pub(crate) struct InjectedEvent<'a> {
 impl InjectedEvent<'static> {
     /// An event of `kind` on `code` with `value` at `at`, to the first injected device, of no
     /// window, without the arguments of a touch or a text.
-    pub(crate) const fn bare(kind: InputKind, code: u16, value: [f64; PAIR], at: Nanos) -> Self {
+    pub(crate) const fn bare(
+        kind: InputKind,
+        code: u16,
+        value: [f64; PAIR_PARTS],
+        at: Nanos,
+    ) -> Self {
         Self {
             kind,
             code,

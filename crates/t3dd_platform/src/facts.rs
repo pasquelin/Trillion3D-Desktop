@@ -3,12 +3,12 @@
 //! of the displays changed, and the words of the events of the windows.
 
 use t3dd_command::EVENT_PAYLOAD_WORDS;
+use t3dd_math::PAIR_PARTS;
 use t3dd_settings::FactValue;
 use t3dd_settings::fact_names::{
     DISPLAY_ANY_HDR, DISPLAY_ANY_VARIABLE_REFRESH, DISPLAY_COUNT, DISPLAY_MAX_REFRESH_HZ,
 };
 
-use crate::backend::PAIR;
 use crate::client::WindowId;
 use crate::display::{DisplayInfo, DisplayReads, pack};
 
@@ -72,12 +72,25 @@ pub(crate) enum Topic {
     SurfaceReleaseSlow,
 }
 
-impl Topic {
-    /// Its rank among the emitters.
-    pub(crate) const fn rank(self) -> usize {
-        self as usize
-    }
-}
+// Its rank among the emitters (`rank`).
+t3dd_base::define_choice_table!(pub(crate) Topic {
+    Created,
+    Destroyed,
+    Resized,
+    Moved,
+    FocusChanged,
+    OcclusionChanged,
+    VisibilityChanged,
+    ModeChanged,
+    CloseRequested,
+    DisplayAdded,
+    DisplayRemoved,
+    DisplayChanged,
+    WindowDisplayChanged,
+    SurfaceRevoked,
+    SurfaceRestored,
+    SurfaceReleaseSlow
+});
 
 /// The words of an event of the domain.
 pub(crate) type Words = [u64; EVENT_PAYLOAD_WORDS];
@@ -102,7 +115,7 @@ pub(crate) fn count_words(changed: u32, now: usize) -> Words {
 }
 
 /// Two 32-bit numbers in one word, the first high.
-pub(crate) fn pair(pair: [u32; PAIR]) -> u64 {
+pub(crate) fn pair(pair: [u32; PAIR_PARTS]) -> u64 {
     pack(pair[0], pair[1])
 }
 

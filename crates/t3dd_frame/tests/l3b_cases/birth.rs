@@ -205,7 +205,7 @@ fn born_track_has_its_graphs_before_step_0() {
         assert_eq!(rig.conductor.tracks().len(), 2);
         assert!(rig.conductor.track_slots(track).is_some());
         assert_eq!(rig.conductor.track_steps(track), Some(0));
-        assert_eq!(rig.conductor.status().births, 1);
+        assert_eq!(rig.conductor.status().events.births, 1);
         // Born paused: it waits for its first step until it is resumed, then plays on the
         // graphs installed when it was added.
         let start = rig.conductor.time();
@@ -286,7 +286,7 @@ fn birth_refusals_go_back_with_the_bundle() {
         assert!(births.iter().all(|birth| birth.graphs.step.is_some()));
         assert!(births.iter().all(|birth| birth.graphs.service.is_some()));
         assert_eq!(rig.conductor.tracks().len(), 1);
-        assert_eq!(rig.conductor.status().births_refused, 1);
+        assert_eq!(rig.conductor.status().events.births_refused, 1);
         let (track, _) = add_track(&mut rig, "l3b.after_refusal", &[], true);
         assert_eq!(track.to_raw(), 1, "the place reserved is free again");
     });
@@ -346,7 +346,7 @@ fn service_graph_installed_between_lots() {
         // the system the new graph holds.
         assert_eq!(rig.conductor.track_slots(track).cloned(), slots);
         assert!(!ran(world, "trial.second").is_empty());
-        assert_eq!(rig.conductor.status().service_graphs_refused, 0);
+        assert_eq!(rig.conductor.status().holds.service_graphs_refused, 0);
         assert!(
             facade
                 .back
@@ -541,7 +541,7 @@ fn authority_switch_never_loses_the_track() {
             rig.home_lot(track).world.authority_check(),
             AuthorityCheck::Remote
         );
-        assert_eq!(rig.conductor.status().step_graphs_refused, 0);
+        assert_eq!(rig.conductor.status().events.step_graphs_refused, 0);
         assert!(
             facade
                 .back
@@ -565,11 +565,11 @@ fn a_track_removed_at_node_s2_leaves_the_table() {
             "values of its own while it lives"
         );
         let start = rig.conductor.time();
-        let idle = rig.conductor.status().service_lots_idle;
+        let idle = rig.conductor.status().events.service_lots_idle;
         facade.removals.push(TrackRemoval::new(track));
         rig.settle_with(&mut facade, start);
         // The lot launched to accept it did something: never counted idle.
-        assert_eq!(rig.conductor.status().service_lots_idle, idle);
+        assert_eq!(rig.conductor.status().events.service_lots_idle, idle);
         let removals: Vec<&TrackRemoval> = facade.removals_back().collect();
         assert_eq!(removals.len(), 1);
         assert!(removals[0].accepted && removals[0].refused.is_none());
@@ -771,7 +771,7 @@ fn a_place_removed_is_born_again() {
         assert_eq!(place, Some(track), "the place removed is born again");
         assert_eq!(rig.conductor.tracks().len(), 2);
         assert_eq!(rig.conductor.track_steps(track), Some(0));
-        assert_eq!(rig.conductor.status().births, 2);
+        assert_eq!(rig.conductor.status().events.births, 2);
     });
 }
 

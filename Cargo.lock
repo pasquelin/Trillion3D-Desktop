@@ -801,7 +801,7 @@ dependencies = [
  "read-fonts",
  "roxmltree",
  "smallvec",
- "windows",
+ "windows 0.62.2",
  "windows-core 0.62.2",
  "yeslogic-fontconfig-sys",
 ]
@@ -940,7 +940,7 @@ dependencies = [
  "bitflags 2.13.2",
  "libc",
  "raw-cpuid",
- "windows",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -2224,20 +2224,18 @@ version = "0.0.0"
 dependencies = [
  "png",
  "raw-window-handle",
- "serde_json",
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command",
- "t3dd_ecs",
+ "t3dd_engine",
  "t3dd_gpu",
  "t3dd_gpu_module",
- "t3dd_journal",
  "t3dd_metal_bridge",
  "t3dd_module",
+ "t3dd_reflect",
  "t3dd_settings",
  "t3dd_tasks",
- "t3dd_topology",
  "winit",
 ]
 
@@ -2441,6 +2439,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "process-wrap"
+version = "11.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a09c5e166b18572c1a5a18ba88b6626bb6c869fb63f1f20da7246b173e9e140"
+dependencies = [
+ "indexmap",
+ "nix",
+ "windows 0.101.0",
 ]
 
 [[package]]
@@ -3114,7 +3123,7 @@ dependencies = [
  "ntapi",
  "objc2-core-foundation",
  "objc2-io-kit",
- "windows",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -3197,6 +3206,7 @@ name = "t3dd_command"
 version = "0.0.0"
 dependencies = [
  "allocation-counter",
+ "arc-swap",
  "jsonschema",
  "loom",
  "serde",
@@ -3339,6 +3349,7 @@ dependencies = [
  "t3dd_tasks",
  "t3dd_topology",
  "t3dd_unix_signal_disposition",
+ "t3dd_user_folders",
 ]
 
 [[package]]
@@ -3473,6 +3484,7 @@ dependencies = [
  "t3dd_collections",
  "t3dd_command",
  "t3dd_ecs",
+ "t3dd_math",
  "t3dd_module",
  "t3dd_reflect",
  "t3dd_settings",
@@ -3511,7 +3523,6 @@ dependencies = [
  "serde_json",
  "socket2",
  "sysctl",
- "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command",
@@ -3619,7 +3630,6 @@ dependencies = [
  "allocation-counter",
  "libtest-mimic",
  "raw-window-handle",
- "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command",
@@ -3669,6 +3679,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3dd_process_transport"
+version = "0.0.0"
+dependencies = [
+ "process-wrap",
+ "rustix 1.1.6",
+ "t3dd_alloc",
+ "t3dd_command",
+ "t3dd_journal",
+]
+
+[[package]]
 name = "t3dd_profiling"
 version = "0.0.0"
 dependencies = [
@@ -3707,8 +3728,10 @@ dependencies = [
  "allocation-counter",
  "serde",
  "serde_json",
+ "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
+ "t3dd_journal",
  "t3dd_math",
  "t3dd_reflect_macros",
  "toml_edit",
@@ -3772,6 +3795,7 @@ dependencies = [
  "allocation-counter",
  "jsonschema",
  "serde_json",
+ "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command",
@@ -3861,6 +3885,10 @@ name = "t3dd_upscale"
 version = "0.0.0"
 
 [[package]]
+name = "t3dd_user_folders"
+version = "0.0.0"
+
+[[package]]
 name = "t3dd_utcp"
 version = "0.0.0"
 dependencies = [
@@ -3868,6 +3896,7 @@ dependencies = [
  "serde_json",
  "t3dd_base",
  "t3dd_command",
+ "t3dd_user_folders",
 ]
 
 [[package]]
@@ -4494,10 +4523,24 @@ version = "0.62.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "527fadee13e0c05939a6a05d5bd6eec6cd2e3dbd648b9f8e447c6518133d8580"
 dependencies = [
- "windows-collections",
+ "windows-collections 0.3.2",
  "windows-core 0.62.2",
- "windows-future",
- "windows-numerics",
+ "windows-future 0.3.2",
+ "windows-numerics 0.3.1",
+]
+
+[[package]]
+name = "windows"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa86febe1d5f623619e56067e9c6f84c368cf94f9f36df738875a0dc5affd752"
+dependencies = [
+ "windows-collections 0.101.0",
+ "windows-core 0.101.0",
+ "windows-future 0.101.0",
+ "windows-numerics 0.101.0",
+ "windows-reference",
+ "windows-time",
 ]
 
 [[package]]
@@ -4507,6 +4550,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23b2d95af1a8a14a3c7367e1ed4fc9c20e0a26e79551b1454d72583c97cc6610"
 dependencies = [
  "windows-core 0.62.2",
+]
+
+[[package]]
+name = "windows-collections"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c988c3f56b2a0cf740d2837950f25c43539ea6c004a5244085ce6749e1c61f29"
+dependencies = [
+ "windows-core 0.101.0",
 ]
 
 [[package]]
@@ -4536,6 +4588,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-core"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27abecb0bac0f1602c4e0d0c885aca58e9a2a25d852135b96e4d0f9daf989aac"
+dependencies = [
+ "windows-implement 0.101.0",
+ "windows-interface 0.101.0",
+ "windows-link 0.101.0",
+ "windows-result 0.101.0",
+ "windows-strings 0.101.0",
+]
+
+[[package]]
 name = "windows-future"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4543,7 +4608,18 @@ checksum = "e1d6f90251fe18a279739e78025bd6ddc52a7e22f921070ccdc67dde84c605cb"
 dependencies = [
  "windows-core 0.62.2",
  "windows-link 0.2.1",
- "windows-threading",
+ "windows-threading 0.2.1",
+]
+
+[[package]]
+name = "windows-future"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c1de418ec955682054a08c9a2925719c76af9408397fd89fc7c2418bd3b2551"
+dependencies = [
+ "windows-core 0.101.0",
+ "windows-link 0.101.0",
+ "windows-threading 0.101.0",
 ]
 
 [[package]]
@@ -4562,6 +4638,17 @@ name = "windows-implement"
 version = "0.100.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1bc1bc82e5a1b1a4d7255861b07881a0407b552f50a4d8543c0c7276fa96f6e8"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "windows-implement"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33a7f9008fbe08b219a4d9b2db1ceff71b9ed7f0e02472a3bf2046a2b258f933"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4591,6 +4678,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-interface"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67d1b654cf5aa8120c8c796fe6c88f0e0407512c341e83ea7bb65b933b596474"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "windows-link"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4603,6 +4701,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b39de7c7fe78858b0144c50c3fc000bab3be17d5e9b85b1053871693c7f7415"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-numerics"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4610,6 +4714,25 @@ checksum = "6e2e40844ac143cdb44aead537bbf727de9b044e107a0f1220392177d15b0f26"
 dependencies = [
  "windows-core 0.62.2",
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-numerics"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d54e417b9761be91da0ab663a5e393e9e54820e55fa9a1d902b978bda3a71ba"
+dependencies = [
+ "windows-core 0.101.0",
+]
+
+[[package]]
+name = "windows-reference"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0a017bb8eab108f37103deaa4eaad24ce324c30c6f72628a59250be24c87466"
+dependencies = [
+ "windows-core 0.101.0",
+ "windows-time",
 ]
 
 [[package]]
@@ -4631,6 +4754,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-result"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a02baed928b12dbc90e3a37d1504af179d275e13427510f6bcded0607c9251a7"
+dependencies = [
+ "windows-link 0.101.0",
+]
+
+[[package]]
 name = "windows-strings"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4646,6 +4778,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a70b590c684f1d2854f74999896f7c0558f1bdde62f599088599e20ea1d2f60"
 dependencies = [
  "windows-link 0.100.0",
+]
+
+[[package]]
+name = "windows-strings"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3301e29c2a308301e0e84fe4242684b1310864f3e15aba65b4ae41f1a44f7f95"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -4706,6 +4847,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3949bd5b99cafdf1c7ca86b43ca564028dfe27d66958f2470940f73d86d75b37"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-threading"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e1e41d72a0564ebe2cbb9487ed918acfc71d541683b84816a424dc3c7939592"
+dependencies = [
+ "windows-link 0.101.0",
+]
+
+[[package]]
+name = "windows-time"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "186ef23b1710095987bf5281bd19e3669934d4353946f24cbdcfd0ed4f2deff6"
+dependencies = [
+ "windows-core 0.101.0",
 ]
 
 [[package]]
@@ -4952,6 +5111,7 @@ dependencies = [
  "t3dd_command",
  "t3dd_reflect",
  "t3dd_settings",
+ "t3dd_user_folders",
 ]
 
 [[package]]

@@ -28,7 +28,7 @@ use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_gpu::{
     BackendChoice, GpuBackend, GpuDevice, GpuModule, GpuSettings, QueueRole, module_device,
 };
-use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
+use t3dd_module::test_support::{self, PrepareGiven, host_values, types_of};
 use t3dd_module::{
     ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
     Switch, SwitchSense,
@@ -54,7 +54,7 @@ use crate::tests::{
 /// The module `gpu` on the reference backend alone.
 static GPU: GpuModule = GpuModule::new(&[], Some(t3dd_gpu::reference::REFERENCE_REALIZATION));
 static PRESENT_GPU: PresentModule =
-    present_module("gpu", &[], HostSet::of(&[HostKind::Game]), &GPU);
+    PresentModule::new(ModuleName("gpu"), &[], HostSet::of(&[HostKind::Game]), &GPU);
 /// The module `gpu` on the reference backend whose adapter the listing says drives the display of
 /// the tests.
 static GPU_OF_THE_DISPLAY: GpuModule = GpuModule::new(
@@ -64,8 +64,8 @@ static GPU_OF_THE_DISPLAY: GpuModule = GpuModule::new(
         make: drives_the_display_of_the_tests,
     }),
 );
-static PRESENT_GPU_OF_THE_DISPLAY: PresentModule = present_module(
-    "gpu",
+static PRESENT_GPU_OF_THE_DISPLAY: PresentModule = PresentModule::new(
+    ModuleName("gpu"),
     &[],
     HostSet::of(&[HostKind::Game]),
     &GPU_OF_THE_DISPLAY,
@@ -104,8 +104,8 @@ fn drives_the_display_of_the_tests(
     let inner = (t3dd_gpu::reference::REFERENCE_REALIZATION.make)(options)?;
     Ok(Box::new(DrivesTheDisplay(inner)))
 }
-static PRESENT_PRESENT: PresentModule = present_module(
-    "present",
+static PRESENT_PRESENT: PresentModule = PresentModule::new(
+    ModuleName("present"),
     &["gpu"],
     HostSet::of(&[HostKind::Game]),
     &crate::module::MODULE,
@@ -1127,7 +1127,7 @@ fn present_reload_recreates_surfaces_in_kept_windows() {
 #[test]
 fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
     const NAME: &str = "present.layer_images";
-    let three = SettingValue::Choice(crate::settings::LayerImagesChoice::Three as u16);
+    let three = t3dd_settings::SettingType::to_value(&crate::settings::LayerImagesChoice::Three);
     let mut bench = Bench::new(true);
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
@@ -2168,10 +2168,10 @@ fn the_mode_follows_the_setting_and_is_said() {
     let mut listener = bench.listen(&["present.mode_changed"]);
     bench.change_setting(
         "present.mode",
-        SettingValue::Choice(crate::settings::ModeChoice::Fifo as u16),
+        t3dd_settings::SettingType::to_value(&crate::settings::ModeChoice::Fifo),
     );
     // Waited for by the event the test reads, said after the mode is set on the surface.
-    let fifo = u64::from(crate::settings::ModeChoice::Fifo as u8);
+    let fifo = crate::settings::ModeChoice::Fifo.rank() as u64;
     let mut heard = Vec::new();
     assert!(
         bench.until(|bench| {
@@ -2229,7 +2229,7 @@ fn the_images_in_flight_are_said_and_held_under_the_device() {
         );
         bench.change_setting(
             "present.images_in_flight",
-            SettingValue::Choice(crate::settings::InFlightChoice::Two as u16),
+            t3dd_settings::SettingType::to_value(&crate::settings::InFlightChoice::Two),
         );
         // Kept once the surface is made again with the images of the layer the setting asks:
         // its thread makes it at a turn without an image waiting.

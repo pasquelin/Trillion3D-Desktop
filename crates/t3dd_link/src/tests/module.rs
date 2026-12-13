@@ -10,8 +10,8 @@ use t3dd_base::{HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_command::test_support::OneResource;
 use t3dd_module::test_support::{PrepareGiven, TEST_DEDICATED_THREADS, host_values, prepare};
 use t3dd_module::{
-    ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleState, PresentModule,
-    RecordedState, ServeLent, ServeReport, Switch, SwitchSense,
+    ChangeCause, InitialState, ModuleHost, ModuleState, PresentModule, RecordedState, ServeLent,
+    ServeReport, Switch, SwitchSense,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::fact_names::USER_RUNTIME_DIR;
@@ -37,25 +37,19 @@ static DIRECTORY: &[KnownModule] = &[];
 /// Fixed (structure): the invocation that asks the switches of the tests.
 const SWITCH_INVOCATION: u64 = 7;
 
-/// The module `link` of the game, as the generated list names it.
+/// The module `link` of the game, written by hand (`PresentModule::new`).
 static P_LINK: PresentModule = PresentModule {
-    name: ModuleName("link"),
-    extra_domains: &[],
-    requires: &[],
-    hosts: HostSet::of(&[HostKind::Game]),
     switch_needs_admin: true,
-    needs: &[],
     initial_state: InitialState {
         development: true,
         shipped: false,
     },
-    module: &MODULE,
-    reloadable: false,
-    fingerprint: LoadFingerprint {
-        toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-    },
+    ..PresentModule::new(
+        ModuleName("link"),
+        &[],
+        HostSet::of(&[HostKind::Game]),
+        &MODULE,
+    )
 };
 
 /// The settings service of a host whose settings `link.*` are those a registry of settings

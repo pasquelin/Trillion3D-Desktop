@@ -19,7 +19,9 @@ use crate::model::handles::{BindIndex, BufferId, TextureId};
 use crate::queue::QueueRole;
 use crate::readback::{ReadOutcome, ReadSource};
 use crate::retire::tests::{buffer_desc, buffer_with, device, heap_desc, reference, texture_desc};
-use crate::settings::memory::{OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST};
+use crate::settings::memory::{
+    IMAGES_IN_FLIGHT_SETTING, OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST,
+};
 use crate::tape::format::{
     BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, IndirectBatch,
     RenderPassDesc, StoreAction, TextureCopy, TextureRegion,
@@ -314,7 +316,7 @@ fn a_misaligned_fill_is_skipped_and_counted() {
     let fill = tape(&device, |pass| pass.fill_buffer(range, u32::MAX));
     let report = run(&device, &[&fill]);
     assert_eq!(report.commands, 0);
-    assert_eq!(report.skipped[SkipReason::Faulty as usize], 1);
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1);
     assert!(matches!(
         report.first_skip,
         Some(GpuError::OutOfBounds { .. })
@@ -505,7 +507,7 @@ fn indirect_batch_count_from_gpu() {
         })
         .unwrap_or_else(|error| panic!("a pass of indirect draws: {error}"));
     let report = run(&device, &[&past]);
-    assert_eq!(report.skipped[SkipReason::Faulty as usize], 1);
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1);
     assert_eq!(reference(&device).indirect_draws(), 3);
 }
 
@@ -560,7 +562,7 @@ fn the_cases_of_the_images_refused_say_their_own_capacity() {
         matches!(
             refused,
             GpuError::TableFull { capacity, setting, .. }
-                if capacity == taken && setting.contains("gpu.images_in_flight_capacity")
+                if capacity == taken && setting.contains(IMAGES_IN_FLIGHT_SETTING)
         ),
         "{refused:?}"
     );
@@ -834,9 +836,9 @@ fn a_multisampled_target_is_a_path_the_reference_blocks() {
         .and_then(crate::tape::recorder::PassRecorder::finish)
         .unwrap_or_else(|error| panic!("a render pass: {error}"));
     let report = run(&device, &[&pass]);
-    assert_eq!(report.skipped[SkipReason::PathBlocked as usize], 1);
+    assert_eq!(report.skipped[SkipReason::PathBlocked.rank()], 1);
     assert_eq!(
-        report.skipped[SkipReason::Faulty as usize],
+        report.skipped[SkipReason::Faulty.rank()],
         0,
         "never at fault"
     );
@@ -980,7 +982,7 @@ fn a_copy_without_its_usages_is_skipped_and_counted() {
     for (at, copy) in copies.iter().enumerate() {
         let report = run(&device, &[copy]);
         assert_eq!(report.commands, 0, "copy {at} skipped: {report:?}");
-        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "copy {at}");
+        assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1, "copy {at}");
         assert!(
             matches!(report.first_skip, Some(GpuError::UsageMismatch { .. })),
             "copy {at}: {report:?}"
@@ -1053,7 +1055,7 @@ fn a_texture_read_takes_its_format_from_its_caller() {
     );
     let report = run(&device, &[&copy]);
     assert_eq!(report.commands, 2, "{report:?}");
-    assert_eq!(report.skipped[SkipReason::Faulty as usize], 1);
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1);
     assert!(matches!(
         report.first_skip,
         Some(GpuError::InvalidDescription { .. })
@@ -1222,7 +1224,7 @@ fn kept_tape_after_destroy_is_not_resubmitted() {
     // Its tape encoded anew: the command at fault is skipped and said.
     let (batch, report) = encoded(&device, &[kept.tape()], BatchKind::Image);
     assert_eq!(report.commands, 0);
-    assert_eq!(report.skipped[SkipReason::UseAfterDestroy as usize], 1);
+    assert_eq!(report.skipped[SkipReason::UseAfterDestroy.rank()], 1);
     assert!(submitted(&device, batch).is_ok());
     assert!(every_word_is(&content(&device, target), 2_u32));
     // The native rank of the source given back, then made again: a form that names its new
@@ -1336,7 +1338,7 @@ fn stale_at_the_plan_in_an_image() {
     images.run();
     assert_eq!(device.image.kept_reencoded(), 1, "encoded, not resubmitted");
     assert_eq!(
-        device.image.skipped()[SkipReason::UseAfterDestroy as usize],
+        device.image.skipped()[SkipReason::UseAfterDestroy.rank()],
         1,
         "the fill of Z skipped"
     );
@@ -1787,7 +1789,7 @@ fn span_of(offset: u64, bytes: u64) -> core::ops::Range<usize> {
 /// Asserts that `report` says one command skipped at fault, out of bounds, and none encoded.
 fn refused_out_of_bounds(report: &EncodeReport, what: &str) {
     assert_eq!(report.commands, 0, "{what}: {report:?}");
-    assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{what}");
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1, "{what}");
     assert!(
         matches!(report.first_skip, Some(GpuError::OutOfBounds { .. })),
         "{what}: {report:?}"
@@ -1986,11 +1988,7 @@ fn usage_mismatch_is_refused() {
     for (refusal, tape) in &refused {
         let report = run(&device, &[tape]);
         assert_eq!(report.commands, 0, "{refusal:?}: {report:?}");
-        assert_eq!(
-            report.skipped[SkipReason::Faulty as usize],
-            1,
-            "{refusal:?}"
-        );
+        assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1, "{refusal:?}");
         assert_eq!(report.first_skip, Some(*refusal), "{report:?}");
     }
     for buffer in [readable, writable, either] {
@@ -2029,7 +2027,7 @@ fn usage_mismatch_is_refused() {
     ] {
         let (report, drawn) = indirect(args, count);
         assert_eq!(report.commands, 2, "{what}: the fill and the pass only");
-        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{what}");
+        assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1, "{what}");
         assert!(
             matches!(report.first_skip, Some(GpuError::UsageMismatch { .. })),
             "{what}: {report:?}"

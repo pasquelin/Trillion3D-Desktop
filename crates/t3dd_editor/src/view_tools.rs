@@ -35,17 +35,8 @@ pub(crate) enum Bar {
     Row,
 }
 
-impl Bar {
-    /// Fixed (structure): its place or its count, in the group above.
-    pub(crate) const ALL: [Self; 2] = [Self::Column, Self::Row];
-
-    pub(crate) fn index(self) -> usize {
-        match self {
-            Self::Column => 0,
-            Self::Row => 1,
-        }
-    }
-}
+// Its place, or their count, in the group above.
+t3dd_base::define_choice_table!(pub(crate) Bar { Column, Row });
 
 /// What the bars know of the editor: whether the tool that moves is armed, the entity chosen, if
 /// one is, whether the scene is the document in front, the speed of the camera, in metres a
@@ -862,7 +853,7 @@ impl ViewTools {
         let laid_chosen = held.chosen.is_some();
         if bar == Bar::Column && laid_chosen != self.laid_chosen {
             self.laid_chosen = laid_chosen;
-            self.bars[Bar::Column.index()].close();
+            self.bars[Bar::Column.rank()].close();
         }
         let Self {
             bars,
@@ -876,37 +867,37 @@ impl ViewTools {
         let (line, speed) = speed_word.of(held.speed, language, &words.speeds.choices);
         let lines = Lines::new(words, chosen.with_speed(line), (language, speed));
         let (items, count) = lines.items(bar, held, *keep);
-        let at = frames[bar.index()].map_or((0, 0), |frame| (frame.x, frame.y));
-        with(&mut bars[bar.index()], &items[..count], at)
+        let at = frames[bar.rank()].map_or((0, 0), |frame| (frame.x, frame.y));
+        with(&mut bars[bar.rank()], &items[..count], at)
     }
 
     /// The instant of the clock a submenu of the list open of the bar `bar` waited for opens at,
     /// if one waits.
     #[cfg(all(test, debug_assertions))]
     pub(crate) fn due(&self, bar: Bar) -> Option<u64> {
-        self.bars[bar.index()].due()
+        self.bars[bar.rank()].due()
     }
 
     /// Whether the list open of the bar `bar`, if any, was asked for by a click or the keys: only
     /// then does it take the keys.
     pub(crate) fn asked(&self, bar: Bar) -> bool {
-        self.bars[bar.index()].asked()
+        self.bars[bar.rank()].asked()
     }
 
     /// The buttons of the items of the bar `bar` and their lists: what the window gives the clock
     /// to, and the pointer over the surface of the list open.
     pub(crate) fn menus_mut(&mut self, bar: Bar) -> impl Iterator<Item = &mut MenuButton> {
-        self.bars[bar.index()].menus_mut()
+        self.bars[bar.rank()].menus_mut()
     }
 
     /// What is seen of the bar `bar`: its item open, lit, pressed ([`Toolbar::face`]).
     pub(crate) fn face(&self, bar: Bar) -> t3dd_controls::widgets::ToolbarFace {
-        self.bars[bar.index()].face()
+        self.bars[bar.rank()].face()
     }
 
     /// The frame of the bar `bar` where it was last drawn, if it was.
     pub(crate) fn frame(&self, bar: Bar) -> Option<Rect> {
-        self.frames[bar.index()]
+        self.frames[bar.rank()]
     }
 
     /// Takes `event` of the main window for the bar `bar`: what it asks of the editor.
@@ -1133,10 +1124,10 @@ impl ViewTools {
         let (line, speed) = speed_word.of(held.speed, language, &words.speeds.choices);
         let lines = Lines::new(words, chosen.with_speed(line), (language, speed));
         for bar in Bar::ALL {
-            if let Some(frame) = frames[bar.index()] {
+            if let Some(frame) = frames[bar.rank()] {
                 let (items, count) = lines.items(bar, held, *keep);
-                let drawn = (&mut *canvas, &mut shadows[bar.index()]);
-                bars[bar.index()].draw(drawn, (text, look), (frame.x, frame.y), &items[..count]);
+                let drawn = (&mut *canvas, &mut shadows[bar.rank()]);
+                bars[bar.rank()].draw(drawn, (text, look), (frame.x, frame.y), &items[..count]);
             }
         }
     }
@@ -1156,13 +1147,13 @@ impl ViewTools {
         }
         let column_at = (view.x + inset, view.y + inset);
         // A view too low for the column wraps it into a second column, within its inset.
-        self.bars[Bar::Column.index()].wrap_at(Some(view.h - crate::numbers::TWICE * inset));
+        self.bars[Bar::Column.rank()].wrap_at(Some(view.h - crate::numbers::TWICE * inset));
         let (column_w, column_h) = self.with(Bar::Column, state, |toolbar, items, _| {
             toolbar.size((text, look), items)
         });
         let fits = column_h <= view.h - crate::numbers::TWICE * inset
             && column_w <= view.w - crate::numbers::TWICE * inset;
-        self.frames[Bar::Column.index()] =
+        self.frames[Bar::Column.rank()] =
             fits.then(|| Rect::new(column_at.0, column_at.1, column_w, column_h));
         let row_at = (column_at.0 + column_w + inset, column_at.1);
         let room = view.right() - inset - row_at.0;
@@ -1184,7 +1175,7 @@ impl ViewTools {
             let _ = self.event(Bar::Row, Event::FocusLost, (text, look), state);
         }
         let row_fits = fits && row_w <= room && row_h <= view.h - crate::numbers::TWICE * inset;
-        self.frames[Bar::Row.index()] =
+        self.frames[Bar::Row.rank()] =
             row_fits.then(|| Rect::new(row_at.0, row_at.1, row_w, row_h));
     }
 

@@ -292,9 +292,9 @@ pub struct PathRow {
     pub(crate) capability: &'static str,
     /// The settings that force it; empty when nothing forces it.
     pub(crate) forced_by: &'static str,
-    /// The chain of each column, in the order of `ApiFamily::COLUMNS`, most preferred first;
+    /// The chain of each column, in the order of `ApiFamily::ALL`, most preferred first;
     /// empty where the family has no native path.
-    pub(crate) cells: [&'static [Link]; ApiFamily::COLUMNS.len()],
+    pub(crate) cells: [&'static [Link]; ApiFamily::ALL.len()],
     /// Its fallback, when no link is carried.
     pub(crate) fallback: Option<PathId>,
     /// What forces its native chain, if a setting may.
@@ -320,7 +320,7 @@ pub(crate) enum ForceBy {
 impl PathRow {
     /// The chain of the column `family`.
     pub fn cell(&self, family: ApiFamily) -> &'static [Link] {
-        self.cells[family.column()]
+        self.cells[family.rank()]
     }
 
     /// The force a value of `gpu.path.force` asks of this row (`auto` follows); `None` when
@@ -490,7 +490,7 @@ const fn metal4(path: PathId) -> Link {
 /// A row nothing forces.
 const fn unforced(
     capability: &'static str,
-    cells: [&'static [Link]; ApiFamily::COLUMNS.len()],
+    cells: [&'static [Link]; ApiFamily::ALL.len()],
     fallback: Option<PathId>,
 ) -> PathRow {
     PathRow {
@@ -963,7 +963,7 @@ const _: () = {
     let mut row = 0;
     while row < PATH_TABLE.len() {
         let mut column = 0;
-        while column < ApiFamily::COLUMNS.len() {
+        while column < ApiFamily::ALL.len() {
             assert!(PATH_TABLE[row].cells[column].len() <= u8::BITS as usize);
             column += 1;
         }
@@ -991,48 +991,42 @@ pub(crate) const CAPABILITY_NAME_MAX_BYTES: u32 = {
 /// Fixed (format): the three levels of driving by the GPU, in order.
 pub(crate) const INDIRECT_LEVELS: [u8; 3] = [1, 2, 3];
 
+t3dd_base::define_choice_table!(Technique {
+    Binding,
+    QueueSync,
+    Cuts,
+    AsyncCompute,
+    CopyQueue,
+    BackgroundQueue,
+    IndirectLevel1,
+    IndirectLevel2,
+    IndirectLevel3,
+    Mesh,
+    TileMemory,
+    Alias,
+    Sparse,
+    SamplerFeedback,
+    FileToGpu,
+    Rays,
+    CooperativeMatrix,
+    VariableRate,
+    Timing,
+    FaultDiagnosis,
+    NativePipelineCache,
+    MultiGpu,
+    SharedSurface,
+    Multiview,
+    Atomic64,
+    ForwardProgress,
+    HdrOutput,
+    XrSession,
+    DepthTextureCopy,
+    DepthTextureRead
+});
+
 impl Technique {
     /// Fixed (structure): the number of capabilities.
     pub const COUNT: usize = Self::ALL.len();
-
-    /// Fixed (structure): every capability, in the order of the table.
-    pub const ALL: [Self; 30] = [
-        Self::Binding,
-        Self::QueueSync,
-        Self::Cuts,
-        Self::AsyncCompute,
-        Self::CopyQueue,
-        Self::BackgroundQueue,
-        Self::IndirectLevel1,
-        Self::IndirectLevel2,
-        Self::IndirectLevel3,
-        Self::Mesh,
-        Self::TileMemory,
-        Self::Alias,
-        Self::Sparse,
-        Self::SamplerFeedback,
-        Self::FileToGpu,
-        Self::Rays,
-        Self::CooperativeMatrix,
-        Self::VariableRate,
-        Self::Timing,
-        Self::FaultDiagnosis,
-        Self::NativePipelineCache,
-        Self::MultiGpu,
-        Self::SharedSurface,
-        Self::Multiview,
-        Self::Atomic64,
-        Self::ForwardProgress,
-        Self::HdrOutput,
-        Self::XrSession,
-        Self::DepthTextureCopy,
-        Self::DepthTextureRead,
-    ];
-
-    /// Its rank in the table.
-    pub const fn rank(self) -> usize {
-        self as usize
-    }
 
     /// Its line of the table.
     pub fn row(self) -> &'static PathRow {
@@ -1065,7 +1059,7 @@ impl Technique {
 /// The rank of `path` in the chain of `technique` under `family`: a path outside that chain
 /// fails the build where the rank is a constant.
 pub(crate) const fn link_rank(technique: Technique, family: ApiFamily, path: PathId) -> usize {
-    let cell = PATH_TABLE[technique.rank()].cells[family.column()];
+    let cell = PATH_TABLE[technique.rank()].cells[family.rank()];
     let mut rank = 0;
     while rank < cell.len() {
         if cell[rank].path.0 == path.0 {
@@ -1075,15 +1069,6 @@ pub(crate) const fn link_rank(technique: Technique, family: ApiFamily, path: Pat
     }
     panic!("the path is a link of the cell")
 }
-
-// Each capability stands at its own rank: its state and its row are never another's.
-const _: () = {
-    let mut rank = 0;
-    while rank < Technique::COUNT {
-        assert!(Technique::ALL[rank].rank() == rank);
-        rank += 1;
-    }
-};
 
 /// What the settings force, one value per capability, in the order of the table.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -1501,7 +1486,7 @@ mod tests {
         for (technique, (name, cells, fallback)) in Technique::ALL.into_iter().zip(DESIGN_TABLE) {
             let row = technique.row();
             assert_eq!(row.capability, name);
-            for (family, design) in ApiFamily::COLUMNS.into_iter().zip(cells) {
+            for (family, design) in ApiFamily::ALL.into_iter().zip(cells) {
                 let written: Vec<String> = row
                     .cell(family)
                     .iter()

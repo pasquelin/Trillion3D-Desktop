@@ -11,15 +11,13 @@ use t3dd_command::{CommandError, StoragePath, StorageRoot};
 
 use crate::codes;
 use crate::commands::answer::{failure, read_value, refusal_error};
-pub(crate) use crate::commands::edit::PLATFORMS_FOLDER;
 use crate::commands::edit::{
-    AUTHOR_EXTENSION, AuthorWork, FileChange, FileWork, PROFILES_FOLDER, PROJECT_FILE,
-    all_projects_place, name_key, storage_path,
+    AuthorTarget, AuthorWork, FileChange, FileWork, all_projects_place, name_key, storage_path,
 };
 use crate::commands::forms::{
-    ConditionArg, FactArg, MatchClearArgs, MatchSetArgs, NamesArgs, OrderArgs, PlatformArgs,
-    PlatformClearArgs, PlatformCreateArgs, PlatformSetArgs, ProfileArgs, ProfileClearArgs,
-    ProfileWriteArgs, ProjectSetArgs, SaveArgs, SaveTarget,
+    ConditionArg, FactArg, MatchClearArgs, MatchSetArgs, NamedValue, NamesArgs, OrderArgs,
+    PlatformArgs, PlatformClearArgs, PlatformCreateArgs, PlatformSetArgs, ProfileArgs,
+    ProfileClearArgs, ProfileWriteArgs, ProjectSetArgs, SaveArgs, SaveTarget,
 };
 use crate::commands::observe::{Aim, key_named};
 use crate::commands::service::SettingsService;
@@ -27,13 +25,14 @@ use crate::commands::session::{facts_of, session_keys};
 use crate::commands::set::ProfileTableUse;
 use crate::decl::{Selects, Source, TakesEffect, Writer};
 use crate::fact::FactValue;
-use crate::file::{FileEdit, FileSection};
+use crate::file::{AuthorValue, FileEdit, FileSection};
 use crate::index::SettingKey;
 use crate::registry::SettingsRegistry;
 use crate::registry::profiles::{file_path, profile_sources, written_rank};
-use crate::registry::types::{Position, Refusal};
+use crate::registry::types::Refusal;
 use crate::source::{ConditionTest, EntryValue, FileLayer, ProfileDef, SourceSnapshot};
 use crate::value::SettingValue;
+use crate::{AUTHOR_EXTENSION, PLATFORMS_FOLDER, PROFILES_FOLDER, PROJECT_FILE};
 
 /// The path of a file of the project.
 pub(crate) fn project_path(relative: &str) -> Result<StoragePath, CommandError> {
@@ -71,6 +70,21 @@ pub(crate) fn checked_value(
     source: Source,
     posed: Posed,
 ) -> Result<(SettingKey, EntryValue), CommandError> {
+    let mut entries = [checked_given(registry, name, text, source)?];
+    checked_entries(registry, source, &mut entries, posed)?;
+    let [entry] = entries;
+    Ok(entry)
+}
+
+/// The value `text` of `name` for a file of `source`, alone: the name (`writable_key`), then
+/// the value read by its kind and its bounds; its set is judged by the caller
+/// (`checked_entries`).
+fn checked_given(
+    registry: &SettingsRegistry,
+    name: &str,
+    text: &str,
+    source: Source,
+) -> Result<(SettingKey, EntryValue), CommandError> {
     let key = writable_key(registry, name, source)?;
     let value = read_value(
         registry.decl_index(),
@@ -78,10 +92,102 @@ pub(crate) fn checked_value(
         name,
         text,
     )?;
-    let mut entries = [(key, value)];
-    checked_entries(registry, source, &mut entries, posed)?;
-    let [(_, value)] = entries;
     Ok((key, value))
+}
+
+/// The values `given` (each a name and its value as text) checked by the registry for a file of
+/// `source`, in the order given: each name (`writable_key`) and each value (its kind and its
+/// bounds), then one judgment of their sets together (`checked_entries`, amendment 19, point 57
+/// (b)). The check of several values given by name for a file of the author
+/// (`author_values_to_set`, `docs/design/reglages.md`, amendment 52, point 5); one value is
+/// `checked_value`, by the same `checked_given`.
+fn checked_values<'a>(
+    registry: &mut SettingsRegistry,
+    source: Source,
+    given: impl IntoIterator<Item = (&'a str, &'a str)>,
+    posed: Posed,
+) -> Result<Vec<(SettingKey, EntryValue)>, CommandError> {
+    let given = given.into_iter();
+    let mut entries = Vec::with_capacity(given.size_hint().0);
+    for (name, text) in given {
+        entries.push(checked_given(registry, name, text, source)?);
+    }
+    checked_entries(registry, source, &mut entries, posed)?;
+    Ok(entries)
+}
+
+/// The values `given` for the file `target`, checked as `checked_values` checks them, each posed.
+fn author_values<'a>(
+    registry: &mut SettingsRegistry,
+    target: AuthorTarget,
+    given: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<Vec<AuthorValue>, CommandError> {
+    let entries = checked_values(registry, target.source(), given, Posed::InFile(None))?;
+    Ok(entries
+        .into_iter()
+        .map(|(key, value)| AuthorValue {
+            key,
+            value: Some(value),
+        })
+        .collect())
+}
+
+/// The values `values` for the file of the author `target`, checked by `registry` as the host
+/// checks them before it writes the file (`docs/design/reglages.md`, amendment 52, point 5): each
+/// name (`@` refused, a setting known, a source the setting admits, no setting of the build, no
+/// value of the author in a shipped game), each value by its kind and its bounds, then one
+/// judgment of their sets together; each posed, in the order given. A refusal is the error the
+/// host answers, code and message. The registry lent is given back as it was: nothing is posed in
+/// it. The file for all the projects is refused where the host has no such source by
+/// [`AuthorFile::of`](crate::commands::AuthorFile::of), which a caller asks first.
+pub fn author_values_to_set(
+    registry: &mut SettingsRegistry,
+    target: AuthorTarget,
+    values: &[NamedValue],
+) -> Result<Vec<AuthorValue>, CommandError> {
+    author_values(
+        registry,
+        target,
+        values
+            .iter()
+            .map(|given| (given.name.as_str(), given.value.as_str())),
+    )
+}
+
+/// The values a clear removes from a file of the author, and the settings the file held.
+pub struct AuthorClear {
+    /// Each setting named, its entry removed.
+    pub values: Vec<AuthorValue>,
+    /// Those the file held a value of: the only ones the answer speaks of (amendment 45).
+    pub held: Vec<SettingKey>,
+}
+
+/// The values a clear `args` removes from the file of the author `target`, as `registry` holds
+/// it (`docs/design/reglages.md`, amendment 52, point 5): each name given (an unknown one
+/// refused, as the host refuses it), and each value the file holds under the prefix or all of
+/// them; and those the file held.
+pub fn author_values_to_clear(
+    registry: &SettingsRegistry,
+    target: AuthorTarget,
+    args: &NamesArgs,
+) -> Result<AuthorClear, CommandError> {
+    let snapshot = match target {
+        AuthorTarget::Project => &registry.project,
+        AuthorTarget::AllProjects => &registry.all_projects,
+    };
+    let keys = keys_in(
+        registry,
+        snapshot,
+        &args.names,
+        args.prefix.as_deref(),
+        args.all,
+    )?;
+    let held = held_in(snapshot, &keys);
+    let values = keys
+        .into_iter()
+        .map(|key| AuthorValue { key, value: None })
+        .collect();
+    Ok(AuthorClear { values, held })
 }
 
 /// The values `entries` for the file of `source` checked by the registry as `posed` says, in
@@ -146,16 +252,10 @@ fn writable_key(
     Ok(key)
 }
 
-/// The section of a file that holds `key`: `[select]` for a selector, `[values]` otherwise.
+/// The section of a file that holds `key`: `[select]` for a selector, `[values]` otherwise, by
+/// the one rule of the files (`FileSection::of_value`).
 fn section_of(registry: &SettingsRegistry, key: SettingKey) -> FileSection {
-    if registry
-        .info(key)
-        .is_some_and(|info| info.decl.selects.is_some())
-    {
-        FileSection::Select
-    } else {
-        FileSection::Values
-    }
+    FileSection::of_value(registry.decl_index(), key)
 }
 
 /// An edit of a file of the author.
@@ -163,27 +263,30 @@ fn edits(edits: Vec<FileEdit>, create: bool) -> FileChange {
     FileChange::Edit { edits, create }
 }
 
-/// The work on the file of the project, as the registry holds it; made when absent.
-fn project_file(
-    registry: &SettingsRegistry,
-    change: Vec<FileEdit>,
-) -> Result<FileWork, CommandError> {
+/// Values written to a file of the author; made when it does not exist and `create`.
+fn values(values: Vec<AuthorValue>, create: bool) -> FileChange {
+    FileChange::Values { values, create }
+}
+
+/// The work `change` on the file of the project, as the registry holds it.
+fn project_file(registry: &SettingsRegistry, change: FileChange) -> Result<FileWork, CommandError> {
     Ok(FileWork::of(
         FileLayer::Project,
         project_path(PROJECT_FILE)?,
         Some(&registry.project),
-        edits(change, true),
+        change,
     ))
 }
 
-/// The work on the file for all the projects at `place`, as the registry holds it; made when
-/// absent. `place` comes from `all_projects_place`, asked before anything is judged.
+/// The work on the file for all the projects at `place`, as the registry holds it: values
+/// written, the file made when absent. `place` comes from `all_projects_place`, asked before
+/// anything is judged.
 fn all_projects_file(
     registry: &SettingsRegistry,
     place: StoragePath,
-    change: Vec<FileEdit>,
+    change: Vec<AuthorValue>,
 ) -> FileWork {
-    FileWork::all_projects(registry, place, edits(change, true))
+    FileWork::all_projects(registry, place, values(change, true))
 }
 
 /// The snapshot of the platform file `platform`, which must exist.
@@ -206,17 +309,17 @@ fn platform_snapshot(
         })
 }
 
-/// The work on the platform file `platform`, which must exist.
+/// The work `change` on the platform file `platform`, which must exist.
 fn platform_file(
     registry: &SettingsRegistry,
     platform: NameKey,
-    change: Vec<FileEdit>,
+    change: FileChange,
 ) -> Result<FileWork, CommandError> {
     Ok(FileWork::of(
         FileLayer::Platform(platform),
         platform_path(platform)?,
         Some(platform_snapshot(registry, platform)?),
-        edits(change, false),
+        change,
     ))
 }
 
@@ -256,25 +359,15 @@ pub(crate) fn project_set(
     service: &mut SettingsService,
     args: &ProjectSetArgs,
 ) -> Result<AuthorWork, CommandError> {
-    let (key, value) = checked_value(
+    let target = AuthorTarget::Project;
+    let change = author_values(
         service.registry_mut(),
-        &args.name,
-        &args.value,
-        Source::Project,
-        Posed::InFile(None),
+        target,
+        [(args.name.as_str(), args.value.as_str())],
     )?;
-    let registry = service.registry();
-    let section = section_of(registry, key);
-    let file = project_file(
-        registry,
-        vec![FileEdit::Set {
-            section,
-            key,
-            value,
-        }],
-    )?;
-    let aim = Aim::Direct(Position::direct(Source::Project, false));
-    Ok(AuthorWork::new(service, vec![file]).writes(vec![key], aim))
+    let written = change.iter().map(|value| value.key).collect();
+    let file = project_file(service.registry(), values(change, true))?;
+    Ok(AuthorWork::new(service, vec![file]).writes(written, target.written_aim()))
 }
 
 /// `setting.project.clear`: values removed from `settings/project.toml`.
@@ -282,25 +375,14 @@ pub(crate) fn project_clear(
     service: &mut SettingsService,
     args: &NamesArgs,
 ) -> Result<AuthorWork, CommandError> {
+    let target = AuthorTarget::Project;
     let registry = service.registry();
-    let keys = keys_in(
-        registry,
-        &registry.project,
-        &args.names,
-        args.prefix.as_deref(),
-        args.all,
-    )?;
-    let change = keys
-        .iter()
-        .map(|key| FileEdit::Remove {
-            section: section_of(registry, *key),
-            key: *key,
-        })
-        .collect();
-    let held = held_in(&registry.project, &keys);
-    let file = project_file(registry, change)?;
-    let aim = Aim::Cleared(Position::direct(Source::Project, false));
-    Ok(AuthorWork::new(service, vec![file]).writes(held, aim))
+    let AuthorClear {
+        values: change,
+        held,
+    } = author_values_to_clear(registry, target, args)?;
+    let file = project_file(registry, values(change, true))?;
+    Ok(AuthorWork::new(service, vec![file]).writes(held, target.cleared_aim()))
 }
 
 /// `setting.all_projects.set`: a value of the file for all the projects, or the choice of a
@@ -310,27 +392,16 @@ pub(crate) fn all_projects_set(
     service: &mut SettingsService,
     args: &ProjectSetArgs,
 ) -> Result<AuthorWork, CommandError> {
+    let target = AuthorTarget::AllProjects;
     let place = all_projects_place(service.registry())?;
-    let (key, value) = checked_value(
+    let change = author_values(
         service.registry_mut(),
-        &args.name,
-        &args.value,
-        Source::AllProjects,
-        Posed::InFile(None),
+        target,
+        [(args.name.as_str(), args.value.as_str())],
     )?;
-    let registry = service.registry();
-    let section = section_of(registry, key);
-    let file = all_projects_file(
-        registry,
-        place,
-        vec![FileEdit::Set {
-            section,
-            key,
-            value,
-        }],
-    );
-    let aim = Aim::Direct(Position::direct(Source::AllProjects, false));
-    Ok(AuthorWork::new(service, vec![file]).writes(vec![key], aim))
+    let written = change.iter().map(|value| value.key).collect();
+    let file = all_projects_file(service.registry(), place, change);
+    Ok(AuthorWork::new(service, vec![file]).writes(written, target.written_aim()))
 }
 
 /// `setting.all_projects.clear`: values removed from the file for all the projects.
@@ -338,26 +409,15 @@ pub(crate) fn all_projects_clear(
     service: &mut SettingsService,
     args: &NamesArgs,
 ) -> Result<AuthorWork, CommandError> {
+    let target = AuthorTarget::AllProjects;
     let registry = service.registry();
     let place = all_projects_place(registry)?;
-    let keys = keys_in(
-        registry,
-        &registry.all_projects,
-        &args.names,
-        args.prefix.as_deref(),
-        args.all,
-    )?;
-    let change = keys
-        .iter()
-        .map(|key| FileEdit::Remove {
-            section: section_of(registry, *key),
-            key: *key,
-        })
-        .collect();
-    let held = held_in(&registry.all_projects, &keys);
+    let AuthorClear {
+        values: change,
+        held,
+    } = author_values_to_clear(registry, target, args)?;
     let file = all_projects_file(registry, place, change);
-    let aim = Aim::Cleared(Position::direct(Source::AllProjects, false));
-    Ok(AuthorWork::new(service, vec![file]).writes(held, aim))
+    Ok(AuthorWork::new(service, vec![file]).writes(held, target.cleared_aim()))
 }
 
 /// A limit of the device given as text: a number, never `auto`.
@@ -429,7 +489,7 @@ pub(crate) fn platform_set(
             String::from("give a `value`, a `limit`, or both"),
         ));
     }
-    let file = platform_file(registry, platform, change)?;
+    let file = platform_file(registry, platform, edits(change, false))?;
     // A platform whose conditions do not hold on this machine fills no place: nothing to say.
     let aim = registry
         .posed_in(Source::Platform, Some(platform))
@@ -464,7 +524,7 @@ pub(crate) fn platform_clear(
     limits.dedup();
     change.extend(limits.into_iter().map(|key| FileEdit::RemoveLimit { key }));
     let held = held_in(snapshot, &keys);
-    let file = platform_file(registry, platform, change)?;
+    let file = platform_file(registry, platform, edits(change, false))?;
     // A platform whose conditions do not hold on this machine fills no place: nothing to say.
     let aim = registry
         .posed_in(Source::Platform, Some(platform))
@@ -595,7 +655,7 @@ pub(crate) fn platform_create(
         None,
         edits(conditions, true),
     );
-    let project = project_file(registry, vec![FileEdit::SetOrder { order }])?;
+    let project = project_file(registry, edits(vec![FileEdit::SetOrder { order }], true))?;
     let mut work = AuthorWork::new(service, vec![new, project]);
     if by_name_only(&args.conditions) {
         work = work.warn(codes::warnings::PLATFORM_MATCHES_BY_NAME_ONLY);
@@ -628,7 +688,7 @@ pub(crate) fn platform_remove(
     );
     let mut order = current_order(registry);
     order.retain(|held| *held != platform);
-    let project = project_file(registry, vec![FileEdit::SetOrder { order }])?;
+    let project = project_file(registry, edits(vec![FileEdit::SetOrder { order }], true))?;
     Ok(AuthorWork::new(service, vec![removed, project]))
 }
 
@@ -644,7 +704,7 @@ pub(crate) fn match_set(
         .iter()
         .map(|given| condition(registry, given))
         .collect::<Result<Vec<_>, _>>()?;
-    let file = platform_file(registry, platform, change)?;
+    let file = platform_file(registry, platform, edits(change, false))?;
     let mut work = AuthorWork::new(service, vec![file]);
     if by_name_only(&args.conditions) {
         work = work.warn(codes::warnings::PLATFORM_MATCHES_BY_NAME_ONLY);
@@ -679,7 +739,7 @@ pub(crate) fn match_clear(
         .into_iter()
         .map(|fact| FileEdit::RemoveCondition { fact })
         .collect();
-    let file = platform_file(registry, platform, change)?;
+    let file = platform_file(registry, platform, edits(change, false))?;
     Ok(AuthorWork::new(service, vec![file]))
 }
 
@@ -716,7 +776,7 @@ pub(crate) fn order_set(
             ),
         ));
     }
-    let file = project_file(registry, vec![FileEdit::SetOrder { order }])?;
+    let file = project_file(registry, edits(vec![FileEdit::SetOrder { order }], true))?;
     Ok(AuthorWork::new(service, vec![file]))
 }
 
@@ -1343,18 +1403,17 @@ pub(crate) fn save_to_file(
     // is judged once, whatever the count of its settings saved (point 57 (b)).
     checked_entries(service.registry_mut(), source, &mut entries, posed)?;
     let registry = service.registry();
-    let change: Vec<FileEdit> = entries
+    let change: Vec<AuthorValue> = entries
         .into_iter()
-        .map(|(key, value)| FileEdit::Set {
-            section: section_of(registry, key),
+        .map(|(key, value)| AuthorValue {
             key,
-            value,
+            value: Some(value),
         })
         .collect();
     let file = match (platform, all_projects) {
-        (Some(platform), _) => platform_file(registry, platform, change)?,
+        (Some(platform), _) => platform_file(registry, platform, values(change, false))?,
         (None, Some(place)) => all_projects_file(registry, place, change),
-        (None, None) => project_file(registry, change)?,
+        (None, None) => project_file(registry, values(change, true))?,
     };
     let aim = registry
         .posed_in(source, platform)

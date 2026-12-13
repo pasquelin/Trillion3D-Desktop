@@ -46,15 +46,14 @@ conformance = []
 # (docs/regles/07-conventions-rust.md).
 test-support = []
 
-# What a running module gives back of its reserves (t3dd_alloc); the base types, the queues and
-# the names (t3dd_base, t3dd_collections); the attachment of the main thread (t3dd_tasks); the contract of the modules the module `window`
-# fulfils (t3dd_module); the settings `window.*` (t3dd_settings, t3dd_reflect); its commands
+# The base types, the queues and the names (t3dd_base, t3dd_collections); the attachment of
+# the main thread (t3dd_tasks); the contract of the modules the module `window` fulfils
+# (t3dd_module); the settings `window.*` (t3dd_settings, t3dd_reflect); its commands
 # (t3dd_command) and the world their state lives in (t3dd_ecs); the ring of the window
 # (t3dd_input); the channel `window` of the journal, what the loop says of a surface slow to go
 # (t3dd_journal); the rectangle of the plane of the frames the plans of the buttons place
 # (t3dd_math, docs/design/gpu.md amendment 53).
 [dependencies]
-t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
 t3dd_command = { path = "../t3dd_command" }

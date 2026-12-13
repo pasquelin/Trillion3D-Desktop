@@ -937,7 +937,7 @@ fn ending_wait_never_loses_an_answer() {
 #[test]
 fn a_cancelled_ending_wait_is_told_at_the_next_pass_of_the_service() -> Outcome {
     let registry = ender_registry()?;
-    let woken = super::global_service::count_service_wakes(&registry);
+    let woken = super::count_service_wakes(&registry);
     let mut lot = crate::test_support::TestServiceLot::open(&registry)?;
     let mut lent = crate::test_support::ResourceList::default();
     let mut source = linked_agent(2);

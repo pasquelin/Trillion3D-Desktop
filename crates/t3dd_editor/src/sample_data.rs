@@ -1604,7 +1604,7 @@ impl Samples {
         let words = match (kind, value) {
             (Mirror::Language, Value::Choice(chosen)) => usize::from(*chosen)
                 .checked_sub(1)
-                .and_then(crate::labels::Language::of_rank)
+                .and_then(crate::labels::Language::from_rank)
                 .map_or("", crate::labels::Language::code)
                 .to_owned(),
             (Mirror::Choice, Value::Choice(chosen)) => chosen.to_string(),

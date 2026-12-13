@@ -11,8 +11,9 @@ use t3dd_settings::commands::forms::{
     CheckResult, DiffResult, FileWritten, MigrateResult, ProfileRow, SelectorList,
 };
 
-use crate::host::{Host, PROJECT_FILE, Start, project_path, queued, value};
+use crate::host::{Host, Start, project_path, queued, value};
 use crate::surface::{outweighing_warned, plan_changes};
+use t3dd_settings::PROJECT_FILE;
 
 /// A project that orders its platforms and holds a profile of the tier.
 const SHAPED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n\n[platforms]\norder = [\"small\"]\n\n[profiles.calls_tier.high]\n\"calls.quality\" = 6\n";

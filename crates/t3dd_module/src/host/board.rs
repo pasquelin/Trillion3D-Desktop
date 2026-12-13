@@ -47,22 +47,18 @@ pub(crate) enum StateByte {
     Blocked,
 }
 
-impl StateByte {
-    /// Fixed (structure): every state, at the place of its byte.
-    const ALL: [Self; 5] = [
-        Self::Off,
-        Self::Starting,
-        Self::On,
-        Self::Stopping,
-        Self::Blocked,
-    ];
+t3dd_base::define_choice_table!(pub(crate) StateByte {
+    Off,
+    Starting,
+    On,
+    Stopping,
+    Blocked
+} read byte);
 
+impl StateByte {
     /// The byte read back; a byte no state writes reads off.
     fn of(byte: u8) -> Self {
-        Self::ALL
-            .get(usize::from(byte))
-            .copied()
-            .unwrap_or(Self::Off)
+        Self::from_byte(byte).unwrap_or(Self::Off)
     }
 
     /// As a state of a module, blocked by `capability`.
@@ -195,7 +191,7 @@ impl BoardEntry {
             required_by,
             declared,
             facts: FactBox::new(gives),
-            state: AtomicU8::new(StateByte::Off as u8),
+            state: AtomicU8::new(StateByte::Off.byte()),
             asked_on: AtomicBool::new(false),
             mark: AtomicU64::new(0),
             alive: AtomicU32::new(0),
@@ -365,7 +361,7 @@ impl BoardEntry {
     /// the state is written: a reader never sees it blocked by nothing. A state off forgets the
     /// due of its service too: the board may outlive a host dropped without its stop.
     pub(crate) fn publish(&self, byte: StateByte) {
-        self.state.store(byte as u8, Ordering::Release);
+        self.state.store(byte.byte(), Ordering::Release);
         if byte != StateByte::Blocked {
             self.clear_blocked();
         }
@@ -1709,7 +1705,7 @@ mod tests {
     use crate::commands::status_of;
     use crate::contract::{PresentModule, RunningModule};
     use crate::host::test_kit::{
-        NeverPrepared, empty_commands, host_values, present_module, test_world,
+        NeverPrepared, empty_commands, host_values, present_switched, test_world,
     };
     use t3dd_collections::name_head;
 
@@ -1718,7 +1714,7 @@ mod tests {
         declare: |_declared| {},
     };
 
-    static PRESENT: PresentModule = present_module("waiting_part", &[], &UNPREPARED, true);
+    static PRESENT: PresentModule = present_switched("waiting_part", &[], &UNPREPARED, true);
 
     /// The ranks of the sets the core is told of, shared with the test.
     struct ToldRanks(std::sync::Arc<std::sync::Mutex<Vec<usize>>>);
@@ -1828,7 +1824,7 @@ mod tests {
     }
 
     impl RunningModule for Noting {
-        fn trim(&mut self, _scope: t3dd_alloc::TrimScope, _report: &mut t3dd_alloc::TrimReport) {}
+        crate::trims_nothing!();
 
         fn settings_changed(
             &mut self,
@@ -1843,7 +1839,7 @@ mod tests {
             }
         }
 
-        fn stop(self: Box<Self>, _context: &mut crate::output::StopContext<'_>) {}
+        crate::stops_nothing!();
     }
 
     /// Gives the host the module at `place` running `running`, as its installation leaves it:

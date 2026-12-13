@@ -37,10 +37,14 @@ pub enum HostKind {
     Server,
 }
 
-impl HostKind {
-    /// Fixed (structure): every host.
-    pub const ALL: [HostKind; 4] = [Self::Game, Self::Editor, Self::Tool, Self::Server];
+crate::define_choice_table!(HostKind {
+    Game,
+    Editor,
+    Tool,
+    Server
+});
 
+impl HostKind {
     /// The text form, as in the `hosts` of a manifest.
     pub const fn as_str(self) -> &'static str {
         match self {

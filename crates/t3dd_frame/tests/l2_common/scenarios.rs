@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use t3dd_base::test_support::name_key;
 use t3dd_base::{Nanos, Rate, TrackId};
-use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, OutputId};
+use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, OutputId, TrackClockSettings};
 
 use super::{ImageProbe, Probe, Rig, TestStage, idle_service, image_graph, locked};
 
@@ -58,8 +58,11 @@ pub fn long_stages(stages: Stages) -> LongStages {
         }
     };
     let settings = FrameSettings {
-        max_pending_ticks: Some(64),
-        max_backlog_ticks: Some(256),
+        track_clock: TrackClockSettings {
+            max_pending_ticks: Some(64),
+            max_backlog_ticks: Some(256),
+            ..defaults.track_clock
+        },
         pipeline_slots: asked,
         ..defaults
     };
@@ -155,7 +158,7 @@ pub fn recorded(settings: &FrameSettings) -> Recorded {
     let Some(limit) = limit else {
         panic!("the track");
     };
-    if let Some(asked) = settings.max_pending_ticks {
+    if let Some(asked) = settings.track_clock.max_pending_ticks {
         assert_eq!(limit, asked, "the limit asked is the one in force");
     }
     Recorded {

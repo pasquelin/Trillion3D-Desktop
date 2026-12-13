@@ -9,7 +9,7 @@ use t3dd_command::{command_args, command_result, command_set};
 use crate::bench_projects::Report;
 use crate::bench_run::{Asked, OUTPUT_ARGUMENT, RUN_COMMAND};
 use crate::error::Result;
-use crate::settings::{self, MachineGiven, Session};
+use crate::settings::{self, MachineArgs, Session};
 
 /// The arguments of `dev.bench.check`.
 #[command_args]
@@ -86,40 +86,10 @@ pub struct BenchRunArgs {
     /// it runs: its fiche names them); never a `T3DD_BENCH_*` variable, which is a setting with
     /// its argument, nor a value with a line break.
     pub variables: Vec<String>,
-    /// The load the other programs may take, in percent of one core, or `auto`, the rule on
-    /// the levels of cores read on the machine (`dev.bench.load_limit_percent`).
-    pub load_limit_percent: Option<String>,
-    /// The longest wait for a quiet machine (`dev.bench.wait_limit_seconds`).
-    #[reflect(unit = "s")]
-    pub wait_limit_seconds: Option<u32>,
-    /// The pause between two looks at the load (`dev.bench.poll_seconds`).
-    #[reflect(unit = "s")]
-    pub poll_seconds: Option<u32>,
-    /// The pause for the chip to cool after the builds of the bench
-    /// (`dev.bench.cooldown_seconds`).
-    #[reflect(unit = "s")]
-    pub cooldown_seconds: Option<u32>,
-    /// Whether a compiler may run beside the measure (`dev.bench.allow_compilers`).
-    pub allow_compilers: Option<bool>,
-    /// The programs that compile (`dev.bench.compilers`).
-    pub compilers: Option<Vec<String>>,
-    /// The programs that are another bench (`dev.bench.tools`).
-    pub tools: Option<Vec<String>>,
-    /// The busiest programs written in the conditions (`dev.bench.listed_processes`).
-    pub listed_processes: Option<u32>,
-    /// The highest thermal pressure of a machine at rest (`dev.bench.thermal_pressure_limit`).
-    pub thermal_pressure_limit: Option<u32>,
-    /// How close, in percent, a value read for a core must be to the greatest of a level to be
-    /// of it (`dev.bench.same_level_percent`).
-    #[reflect(unit = "percent")]
-    pub same_level_percent: Option<u32>,
-    /// The changes of the clock the bench reads for its step (`dev.bench.clock_step_changes`).
-    #[reflect(unit = "count(changes)")]
-    pub clock_step_changes: Option<u32>,
-    /// The factor of the noise rule, in thousandths of the larger interquartile range
-    /// (`dev.bench.noise_iqr_permille`).
-    #[reflect(unit = "count(thousandths)")]
-    pub noise_iqr_permille: Option<u32>,
+    /// The settings of the machine side, each argument named by its key: their fields among
+    /// those of the run.
+    #[reflect(flatten)]
+    pub machine: MachineArgs,
 }
 
 impl BenchRunArgs {
@@ -127,21 +97,7 @@ impl BenchRunArgs {
     /// limit that is neither `auto` nor a whole number.
     fn session(&self) -> Result<Session> {
         let mut session = Session::new();
-        MachineGiven {
-            load_limit_percent: self.load_limit_percent.as_deref(),
-            wait_limit_seconds: self.wait_limit_seconds,
-            poll_seconds: self.poll_seconds,
-            cooldown_seconds: self.cooldown_seconds,
-            allow_compilers: self.allow_compilers,
-            compilers: self.compilers.as_deref(),
-            tools: self.tools.as_deref(),
-            listed_processes: self.listed_processes,
-            thermal_pressure_limit: self.thermal_pressure_limit,
-            same_level_percent: self.same_level_percent,
-            clock_step_changes: self.clock_step_changes,
-            noise_iqr_permille: self.noise_iqr_permille,
-        }
-        .give(&mut session)?;
+        self.machine.give(&mut session)?;
         Ok(session)
     }
 

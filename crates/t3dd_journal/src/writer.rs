@@ -735,7 +735,7 @@ impl ThreadWriter {
                 take_idle_wake()
             }
             Err(record) => {
-                entry.lost[record.site.level().index()].fetch_add(1, Ordering::Relaxed);
+                entry.lost[record.site.level().rank()].fetch_add(1, Ordering::Relaxed);
                 false
             }
         }
@@ -873,7 +873,7 @@ fn publish(record: WriterRecord) {
             }
         }
         Ok(None) | Err(_) => {
-            UNATTRIBUTED_LOST[site.level().index()].fetch_add(1, Ordering::Relaxed);
+            UNATTRIBUTED_LOST[site.level().rank()].fetch_add(1, Ordering::Relaxed);
         }
     }
 }

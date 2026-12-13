@@ -12,6 +12,7 @@ pub mod foundation;
 pub mod memory;
 
 use t3dd_base::{HostProfile, ModuleName};
+use t3dd_frame::step::FRAME_MODULE;
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::commands::SETTING_MODULE;
 use t3dd_settings::{
@@ -50,9 +51,6 @@ pub(crate) const FACADE_MODULE: ModuleName = ModuleName("engine");
 
 /// The module of the world, whose sets the facade inscribes.
 const ECS_MODULE: ModuleName = ModuleName("ecs");
-
-/// The module of the conductor, whose sets the facade inscribes.
-const FRAME_MODULE: ModuleName = ModuleName("frame");
 
 /// The sets `EngineCoreSettings` gathers: the crates of layer 0 and the engine.
 pub(crate) fn engine_core_sets() -> impl Iterator<Item = &'static SettingSetDecl> {
@@ -197,6 +195,11 @@ pub(crate) fn command_sets(registry: &SettingsRegistry) -> CommandCoreSettings {
         confirmation: resolved::<ConfirmationSettings>(registry, ConfirmationSettings::DECL),
         history: resolved::<HistorySettings>(registry, HistorySettings::DECL),
         persist: resolved::<PersistSettings>(registry, PersistSettings::DECL),
+        #[cfg(feature = "federation")]
+        provider: resolved::<self::command::CommandProviderSettings>(
+            registry,
+            self::command::CommandProviderSettings::DECL,
+        ),
     }
 }
 

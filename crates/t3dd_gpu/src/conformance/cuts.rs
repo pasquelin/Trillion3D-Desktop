@@ -25,19 +25,11 @@ pub(super) const AFTER_COLOUR: SyncCut = SyncCut::Stages {
     after_access: AccessMask::COPY_READ,
 };
 
-/// The first level and layer, the only ones the textures of the suite have.
-const FIRST_LEVEL: SubresourceRange = SubresourceRange {
-    first_mip: 0,
-    mips: 1,
-    first_layer: 0,
-    layers: 1,
-};
-
 /// The change of the layout of `texture` from `from` to `to`.
 pub(super) const fn layout(texture: TextureId, from: Layout, to: Layout) -> SyncCut {
     SyncCut::Layout {
         texture,
-        range: FIRST_LEVEL,
+        range: SubresourceRange::FIRST_LEVEL,
         from,
         to,
     }

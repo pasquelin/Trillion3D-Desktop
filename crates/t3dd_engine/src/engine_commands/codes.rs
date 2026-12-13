@@ -1,10 +1,12 @@
 //! The table of the error codes of a host (`docs/design/core.md` amendment 29 point 4 (d), point
 //! 173): every list of the foundation the facade links, named once here with its crate, merged at
-//! the start with the codes of the modules present, the module for owner, in one table sorted by
-//! text. A code of a module the foundation already holds is refused there, before the registry of
-//! commands freezes; `error.list` reads the table.
+//! the start with the codes of the program of the host (amendment 68 point 4), the kind of its host
+//! for owner, and with those of the modules present, the module for owner, in one table sorted by
+//! text. A code of the program the foundation already holds, or a code of a module the foundation
+//! or the program already holds, is refused there, before the registry of commands freezes;
+//! `error.list` reads the table.
 
-use t3dd_base::{CodeList, EngineError, ErrorCode, ModuleName};
+use t3dd_base::{CodeList, EngineError, ErrorCode, HostKind, ModuleName};
 use t3dd_collections::{CONTENT_HASH_TEXT_BYTES, ContentHasher};
 
 /// Every list of codes of the foundation the facade links, with who owns it: the crate, or the
@@ -48,12 +50,14 @@ const fn of_crate(name: &'static str, list: &'static CodeList) -> (CodeOwner, &'
     (CodeOwner::Foundation(name), list)
 }
 
-/// Who declares a code: a crate of the foundation, or a module — present, or one whose code the
-/// foundation writes.
+/// Who declares a code: a crate of the foundation, the program of the host, or a module — present,
+/// or one whose code the foundation writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CodeOwner {
     /// A crate of the foundation, by its name.
     Foundation(&'static str),
+    /// The program of the host, by the kind of its host (`editor` for the editor).
+    Program(HostKind),
     /// A module, by its name: present, or the module `link`, whose code the foundation writes.
     Module(ModuleName),
 }
@@ -63,6 +67,7 @@ impl CodeOwner {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Foundation(name) => name,
+            Self::Program(kind) => kind.as_str(),
             Self::Module(module) => module.0,
         }
     }
@@ -103,17 +108,53 @@ fn about_of(list: &CodeList, rank: usize) -> String {
         .map_or_else(String::new, |doc| description(doc))
 }
 
+/// Adds the codes of `lists`, each with its description, `owner` for owner, to `entries`, each
+/// checked against the first `held` of them, sorted by text: a code they hold already is refused.
+fn add_owned(
+    entries: &mut Vec<CodeEntry>,
+    held: usize,
+    owner: CodeOwner,
+    lists: &[&'static CodeList],
+) -> Result<(), EngineError> {
+    for list in lists {
+        for (rank, code) in list.codes.iter().enumerate() {
+            let found =
+                entries[..held].binary_search_by(|entry| entry.code.as_str().cmp(code.as_str()));
+            if let Ok(at) = found {
+                return Err(declared_twice(**code, entries[at].owner, owner));
+            }
+            entries.push(CodeEntry {
+                code: **code,
+                about: about_of(list, rank),
+                owner,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Fixed (structure): two codes side by side, what a code declared twice is once sorted.
+const PAIR: usize = 2;
+
+/// Sorts `entries` by text: the order of the table, and of the searches of `add_owned`.
+fn sort_by_text(entries: &mut [CodeEntry]) {
+    entries.sort_unstable_by(|left, right| left.code.as_str().cmp(right.code.as_str()));
+}
+
 impl CodeTable {
-    /// The table of `foundation` and of the codes of `modules`, each module with its own lists,
-    /// each code with its description.
+    /// The table of `foundation`, of the codes of the program of the host (`program`: the kind of
+    /// its host and its lists) and of the codes of `modules`, each module with its own lists, each
+    /// code with its description.
     ///
     /// # Errors
     ///
-    /// A code of a module the foundation already holds (`module.declared_twice`), the code, the
-    /// module and the crate named: two modules that declare one code are refused before, by the
-    /// merge of their declarations.
+    /// A code of the program the foundation already holds, or a code of a module the foundation or
+    /// the program already holds (`module.declared_twice`), the code and both owners named: two
+    /// modules that declare one code, or one module that declares it twice, are refused before,
+    /// by the merge of their declarations.
     pub(crate) fn build<'a>(
         foundation: &[(CodeOwner, &'static CodeList)],
+        program: (HostKind, &[&'static CodeList]),
         modules: impl Iterator<Item = (ModuleName, &'a [&'static CodeList])>,
     ) -> Result<Self, EngineError> {
         let mut entries: Vec<CodeEntry> = Vec::new();
@@ -126,25 +167,35 @@ impl CodeTable {
                 });
             }
         }
-        entries.sort_unstable_by(|left, right| left.code.as_str().cmp(right.code.as_str()));
+        sort_by_text(&mut entries);
+        let (kind, program_lists) = program;
         let foundation_count = entries.len();
-        for (module, lists) in modules {
-            for list in lists {
-                for (rank, code) in list.codes.iter().enumerate() {
-                    let found = entries[..foundation_count]
-                        .binary_search_by(|entry| entry.code.as_str().cmp(code.as_str()));
-                    if let Ok(at) = found {
-                        return Err(taken_by_the_foundation(**code, module, entries[at].owner));
-                    }
-                    entries.push(CodeEntry {
-                        code: **code,
-                        about: about_of(list, rank),
-                        owner: CodeOwner::Module(module),
-                    });
-                }
+        add_owned(
+            &mut entries,
+            foundation_count,
+            CodeOwner::Program(kind),
+            program_lists,
+        )?;
+        // The codes of the program among those each module is checked against: one sort more when
+        // it brings some, none otherwise.
+        if !program_lists.is_empty() {
+            sort_by_text(&mut entries);
+            // A code two lists of the program declare, side by side once sorted.
+            let twice = entries.windows(PAIR).find(|pair| {
+                matches!(
+                    (pair[0].owner, pair[1].owner),
+                    (CodeOwner::Program(_), CodeOwner::Program(_))
+                ) && pair[0].code.as_str() == pair[1].code.as_str()
+            });
+            if let Some(pair) = twice {
+                return Err(declared_twice(pair[1].code, pair[0].owner, pair[1].owner));
             }
         }
-        entries.sort_by(|left, right| left.code.as_str().cmp(right.code.as_str()));
+        let held = entries.len();
+        for (module, lists) in modules {
+            add_owned(&mut entries, held, CodeOwner::Module(module), lists)?;
+        }
+        sort_by_text(&mut entries);
         let mut hasher = ContentHasher::new();
         for entry in &entries {
             hasher.update(entry.code.as_str().as_bytes());
@@ -169,23 +220,56 @@ impl CodeTable {
     }
 }
 
-/// The refusal of a code of `module` that the foundation holds: the message of two modules that
-/// declare one name, the crate in place of the first module.
-fn taken_by_the_foundation(code: ErrorCode, module: ModuleName, owner: CodeOwner) -> EngineError {
-    let message = match owner {
-        CodeOwner::Foundation(crate_name) => t3dd_base::message!(
+/// The refusal of a code of `second` — the program or a module — that `first` holds already: the
+/// message of two modules that declare one name, each owner said as what it is, in the words of
+/// the template (an argument of a message is kept short).
+fn declared_twice(code: ErrorCode, first: CodeOwner, second: CodeOwner) -> EngineError {
+    let by_the_program = matches!(second, CodeOwner::Program(_));
+    let (code, second) = (code.as_str(), second.name());
+    let message = match (first, by_the_program) {
+        (CodeOwner::Foundation(first), false) => t3dd_base::message!(
             "the error code {code} is declared by the crate {first} and by the module {second}",
-            code = code.as_str(),
-            first = crate_name,
-            second = module.0;
+            code = code,
+            first = first,
+            second = second;
             hint = "give the error code of the module a name of its own"
         ),
-        CodeOwner::Module(first) => t3dd_base::message!(
-            "the error code {code} is written by the foundation for the module {first} and declared by the module {second}",
-            code = code.as_str(),
-            first = first.0,
-            second = module.0;
+        (CodeOwner::Foundation(first), true) => t3dd_base::message!(
+            "the error code {code} is declared by the crate {first} and by the program {second}",
+            code = code,
+            first = first,
+            second = second;
+            hint = "give the error code of the program a name of its own"
+        ),
+        // Two lists of the program.
+        (CodeOwner::Program(first), true) => t3dd_base::message!(
+            "the error code {code} is declared twice by the program {first}",
+            code = code,
+            first = first.as_str();
+            hint = "give each error code of the program one declaration"
+        ),
+        // A module only comes after the program.
+        (CodeOwner::Program(first), false) => t3dd_base::message!(
+            "the error code {code} is declared by the program {first} and by the module {second}",
+            code = code,
+            first = first.as_str(),
+            second = second;
             hint = "give the error code of the module a name of its own"
+        ),
+        // A code the foundation writes for a module (`link.interrupted`).
+        (CodeOwner::Module(first), false) => t3dd_base::message!(
+            "the error code {code} is written by the foundation for the module {first} and declared by the module {second}",
+            code = code,
+            first = first.0,
+            second = second;
+            hint = "give the error code of the module a name of its own"
+        ),
+        (CodeOwner::Module(first), true) => t3dd_base::message!(
+            "the error code {code} is written by the foundation for the module {first} and declared by the program {second}",
+            code = code,
+            first = first.0,
+            second = second;
+            hint = "give the error code of the program a name of its own"
         ),
     };
     EngineError::new(t3dd_module::codes::DECLARED_TWICE, message)
@@ -193,7 +277,7 @@ fn taken_by_the_foundation(code: ErrorCode, module: ModuleName, owner: CodeOwner
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::{CodeList, ErrorCode};
+    use t3dd_base::{CodeList, ErrorCode, HostKind};
 
     use super::{CodeOwner, CodeTable};
 
@@ -207,6 +291,7 @@ mod tests {
         };
         let table = CodeTable::build(
             &[(CodeOwner::Foundation("demo"), &LIST)],
+            (HostKind::Tool, &[]),
             core::iter::empty(),
         )
         .unwrap_or_else(|refused| panic!("{}", refused.code));
@@ -214,5 +299,36 @@ mod tests {
             table.entries().first().map(|entry| entry.about.as_str()),
             Some("First line.\nsecond line.")
         );
+    }
+
+    /// A code two lists of the program declare refuses the table (`module.declared_twice`), the
+    /// program named. Fault posed: the lists of the program checked against the foundation only →
+    /// the code twice in the table.
+    #[test]
+    fn a_code_two_lists_of_the_program_declare_is_refused() {
+        static ONCE: ErrorCode = ErrorCode::declare("demo.once");
+        static FOUNDATION: CodeList = CodeList {
+            codes: &[&ONCE],
+            about: &[" A code of the foundation."],
+        };
+        static TWICE: ErrorCode = ErrorCode::declare("demo.twice");
+        static FIRST: CodeList = CodeList {
+            codes: &[&TWICE],
+            about: &[" A code of the program."],
+        };
+        static SECOND: CodeList = CodeList {
+            codes: &[&TWICE],
+            about: &[" The same code, again."],
+        };
+        let refused = CodeTable::build(
+            &[(CodeOwner::Foundation("demo"), &FOUNDATION)],
+            (HostKind::Editor, &[&FIRST, &SECOND]),
+            core::iter::empty(),
+        )
+        .err()
+        .unwrap_or_else(|| panic!("a code declared twice by the program is refused"));
+        assert_eq!(refused.code, t3dd_module::codes::DECLARED_TWICE);
+        let text = crate::error_text(&refused);
+        assert!(text.contains("twice by the program editor"), "{text}");
     }
 }

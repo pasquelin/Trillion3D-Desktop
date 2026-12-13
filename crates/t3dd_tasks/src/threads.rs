@@ -219,7 +219,7 @@ fn maker_class() -> ThreadClass {
             ReadBack::NotReadable => None,
         })
         .unwrap_or(UNREAD_CLASS);
-    core::cmp::min_by_key(class, ThreadClass::Critical, |class| class.rank())
+    core::cmp::min_by_key(class, ThreadClass::Critical, |class| class.priority())
 }
 
 /// The class of a dedicated thread of `spec` made now by the calling thread, its role giving
@@ -235,7 +235,7 @@ fn dedicated_class(
         return spec.class.unwrap_or(role_class);
     }
     let higher = |one: ThreadClass, other: ThreadClass| {
-        core::cmp::max_by_key(one, other, |class| class.rank())
+        core::cmp::max_by_key(one, other, |class| class.priority())
     };
     higher(
         higher(waited_class, spec.class.unwrap_or(waited_class)),
@@ -359,7 +359,7 @@ pub(crate) struct Opened {
 struct Listed {
     record: ThreadRecord,
     opened: Opened,
-    /// The classes whose refusal was said for this thread, one bit per place in
+    /// The classes whose refusal was said for this thread, one bit per rank in
     /// `ThreadClass::ALL` (amendment 55 of the scheduler): said once per thread and per class.
     said_refused: u8,
     waits_for_end: Option<Thread>,

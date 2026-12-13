@@ -57,7 +57,7 @@ static READ_PLAYED: TaskKind = TaskKind {
 
 /// The band a bound task names in its payload.
 fn payload_of(band: Band) -> TaskPayload {
-    TaskPayload([u64::try_from(band.index()).unwrap_or(u64::MAX), 0, 0, 0])
+    TaskPayload([band.rank() as u64, 0, 0, 0])
 }
 
 /// What a boxed task of `band`, posted from outside, read where it ran.

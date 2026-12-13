@@ -11,7 +11,7 @@ use t3dd_base::{MonotonicClock, Rate, TimecodeFormat};
 use t3dd_collections::SpscRing;
 use t3dd_frame::clock::ClockMode;
 use t3dd_frame::clock_source::{ClockSourceKind, ExternalClockSource, ExternalTick};
-use t3dd_frame::conductor::{FrameSettings, WakeHandle};
+use t3dd_frame::conductor::{FrameSettings, TrackClockSettings, WakeHandle};
 use t3dd_tasks::DedicatedContext;
 
 use super::Rig;
@@ -81,8 +81,24 @@ impl ExternalClockSource for TestSource {
 pub fn external() -> FrameSettings {
     FrameSettings {
         clock_mode: ClockMode::External,
-        max_ticks_per_job: Some(64),
-        max_backlog_ticks: Some(4_096),
+        track_clock: TrackClockSettings {
+            max_ticks_per_job: Some(64),
+            max_backlog_ticks: Some(4_096),
+            ..FrameSettings::default().track_clock
+        },
+        ..FrameSettings::default()
+    }
+}
+
+/// The settings of a loop in lockstep, `substeps` steps per image of the output, all else at
+/// its default.
+pub fn lockstep(substeps: u32) -> FrameSettings {
+    FrameSettings {
+        clock_mode: ClockMode::Lockstep,
+        track_clock: TrackClockSettings {
+            lockstep_substeps: Some(substeps),
+            ..FrameSettings::default().track_clock
+        },
         ..FrameSettings::default()
     }
 }

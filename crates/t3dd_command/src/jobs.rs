@@ -28,7 +28,6 @@ use crate::settings::{LiveSettings, PERMILLE_WHOLE};
 
 /// The state of a job, as `job.status` reads it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[repr(u8)]
 pub enum JobState {
     /// The place is free.
     Free,
@@ -47,17 +46,20 @@ pub enum JobState {
     Finishing,
 }
 
+t3dd_base::define_choice_table!(pub(crate) JobState {
+    Free,
+    Running,
+    Paused,
+    Finished,
+    Failed,
+    Cancelled,
+    Finishing
+} read byte);
+
 impl JobState {
+    /// The state of the word `word`; `Free` for a word no state has.
     fn from_word(word: u8) -> Self {
-        match word {
-            1 => Self::Running,
-            2 => Self::Paused,
-            3 => Self::Finished,
-            4 => Self::Failed,
-            5 => Self::Cancelled,
-            6 => Self::Finishing,
-            _ => Self::Free,
-        }
+        Self::from_byte(word).unwrap_or(Self::Free)
     }
 
     /// The text form.
@@ -233,7 +235,7 @@ impl JobTable {
             slots: (0..places.get())
                 .map(|_| JobSlot {
                     generation: AtomicU32::new(0),
-                    state: AtomicU8::new(JobState::Free as u8),
+                    state: AtomicU8::new(JobState::Free.byte()),
                     cancel: AtomicBool::new(false),
                     pause: AtomicBool::new(false),
                     progress: AtomicU32::new(0),
@@ -338,7 +340,7 @@ impl JobTable {
             .state
             .compare_exchange(
                 RESERVED,
-                JobState::Running as u8,
+                JobState::Running.byte(),
                 Ordering::AcqRel,
                 Ordering::Acquire,
             )
@@ -353,7 +355,7 @@ impl JobTable {
 
     /// Frees the place of a job the runner refused before it ever ran.
     fn free_unrun(&self, id: JobId) {
-        self.free_from(id, JobState::Running as u8);
+        self.free_from(id, JobState::Running.byte());
     }
 
     /// Frees the place of `id` from the state `from` only: one job less runs.
@@ -363,7 +365,7 @@ impl JobTable {
                 .state
                 .compare_exchange(
                     from,
-                    JobState::Free as u8,
+                    JobState::Free.byte(),
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 )
@@ -394,7 +396,7 @@ impl JobTable {
                 let word = slot.state.load(Ordering::Acquire);
                 let state = JobState::from_word(word);
                 // Free is its own word: a place being taken (`CLAIMING`) is not free.
-                if word == JobState::Free as u8 {
+                if word == JobState::Free.byte() {
                     free.get_or_insert(rank);
                 } else if state.is_over() {
                     ended += 1;
@@ -405,7 +407,7 @@ impl JobTable {
                 }
             }
             let (rank, current) = match (free, oldest) {
-                (Some(rank), _) => (rank, JobState::Free as u8),
+                (Some(rank), _) => (rank, JobState::Free.byte()),
                 (None, Some((rank, _, word))) if ended > kept => (rank, word),
                 _ => return None,
             };
@@ -480,6 +482,19 @@ pub struct JobControl {
     /// Refused by a runner that stops (the engine stopping): its end keeps every point, its
     /// own and the old one of a resume, as a cancel does, and erases none (amendment 75).
     pub(crate) stopped: bool,
+    /// For the job of a command a provider inscribed: the number of its name in the table of
+    /// names of the process, plus one; 0 for any other job (docs/design/commandes.md, amendment
+    /// 87 point B5). A word, so that the task the runner moves at each step stays small.
+    #[cfg(feature = "federation")]
+    pub(crate) federated: u32,
+    /// The call of the job is handed to the transport of its provider: what it waits for is
+    /// the answer.
+    #[cfg(feature = "federation")]
+    pub(crate) handed: bool,
+    /// Its step said that nothing changed: the job ends `unchanged` (the reading again of a
+    /// catalogue that inscribes nothing new, amendment 87 point B12).
+    #[cfg(feature = "federation")]
+    pub(crate) unchanged: bool,
 }
 
 /// What the housekeeping after a checkpoint chose, kept from the run that chose it to its
@@ -601,6 +616,12 @@ impl JobControl {
             point_durable: false,
             woken_while_clearing: false,
             stopped: false,
+            #[cfg(feature = "federation")]
+            federated: 0,
+            #[cfg(feature = "federation")]
+            handed: false,
+            #[cfg(feature = "federation")]
+            unchanged: false,
         }
     }
 
@@ -663,8 +684,17 @@ impl JobTask {
         self.priority
     }
 
-    /// The name of its command.
+    /// The name of its command: that of a command a provider inscribed, for its job.
     pub fn command(&self) -> &'static str {
+        #[cfg(feature = "federation")]
+        if let Some(name) = self
+            .control
+            .federated
+            .checked_sub(1)
+            .and_then(t3dd_collections::NameId::from_raw)
+        {
+            return name.text();
+        }
         self.decl.name
     }
 }
@@ -1640,18 +1670,31 @@ impl Registry {
         let mut job_envelope = envelope.hand_over();
         job_envelope.job = Some(id);
         job_envelope.stamp = None;
-        // Only a prepared command runs its job in a dry run: its storage refuses every change.
-        job_envelope.dry_run = decl.prepare.is_some() && job_envelope.dry_run;
+        // Only a prepared command runs its job in a dry run: its storage refuses every change;
+        // and the job of a command a provider inscribed, whose provider answers the dry run.
+        job_envelope.dry_run = (decl.prepare.is_some() || crate::gate::is_federation_carrier(decl))
+            && job_envelope.dry_run;
         if decl.prepare.is_some() {
             // What its preparation warned of goes with its final answer too.
             job_envelope.warnings = envelope.warnings.clone();
         }
         let mut storage = Box::new(StorageLog::new(StorageWake(id.raw().to_word())));
         storage.reads_only = job_envelope.dry_run;
+        let control = JobControl::fresh(id, envelope, (0, Vec::new()), args_json, storage);
+        // The job of a command a provider inscribed knows its name.
+        #[cfg(feature = "federation")]
+        let control = JobControl {
+            federated: envelope
+                .command
+                .filter(|_| crate::gate::is_federation_carrier(decl))
+                .and_then(|id| self.federated_name_number(id))
+                .map_or(0, |raw| raw.saturating_add(1)),
+            ..control
+        };
         let task = JobTask {
             decl,
             envelope: job_envelope,
-            control: JobControl::fresh(id, envelope, (0, Vec::new()), args_json, storage),
+            control,
             priority,
         };
         envelope.status = Status::Pending;
@@ -1743,7 +1786,7 @@ impl Registry {
             self.jobs.ends.fetch_add(1, Ordering::AcqRel) + 1,
             Ordering::Release,
         );
-        slot.state.store(state as u8, Ordering::Release);
+        slot.state.store(state.byte(), Ordering::Release);
     }
 
     /// Runs one step of a job: what the runner of the facade calls, on the band of the
@@ -1752,6 +1795,12 @@ impl Registry {
         let Some(slot) = self.jobs.slot(task.control.id) else {
             return JobPoll::Done;
         };
+        // The job of a command a provider inscribed: handed to the transport, then ended by its
+        // answer, never by a handler here (docs/design/commandes.md, amendment 87 point B6).
+        #[cfg(feature = "federation")]
+        if crate::gate::is_federation_carrier(task.decl) {
+            return self.step_federated(slot, task);
+        }
         if task.envelope.spawned.as_ref().is_some_and(|spawned| {
             matches!(spawned.resume, crate::envelope::ResumeStep::Clearing(_))
         }) {
@@ -1785,7 +1834,8 @@ impl Registry {
         if slot.pause.load(Ordering::Acquire) {
             // One atomic change of state: a wake that came late takes up a job paused
             // already, which says `job.paused` once.
-            if slot.state.swap(JobState::Paused as u8, Ordering::AcqRel) != JobState::Paused as u8 {
+            if slot.state.swap(JobState::Paused.byte(), Ordering::AcqRel) != JobState::Paused.byte()
+            {
                 self.job_paused_or_resumed(CoreTopic::JobPaused, &task.control);
             }
             #[cfg(test)]
@@ -1884,6 +1934,10 @@ impl Registry {
                     && !task.control.answers_pending
                 {
                     task.envelope.status = Status::Done;
+                    #[cfg(feature = "federation")]
+                    if task.control.unchanged {
+                        task.envelope.status = Status::Unchanged;
+                    }
                 }
                 self.close_job(slot, task, JobState::Finished)
             }
@@ -2177,7 +2231,7 @@ impl Registry {
             }
             task.control.ending = true;
             slot.state
-                .store(JobState::Finishing as u8, Ordering::Release);
+                .store(JobState::Finishing.byte(), Ordering::Release);
             return self.post_job_end(slot, task);
         }
         self.finish_job(slot, task, state);
@@ -2495,7 +2549,7 @@ impl Registry {
                 job,
                 envelope.invocation,
                 envelope.track,
-                [state as u64, 0],
+                [u64::from(state.byte()), 0],
             );
         }
     }
@@ -2505,6 +2559,9 @@ impl Registry {
     pub(crate) fn continue_as_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
         envelope.result = decl.result.default_value.map(|make| make());
         envelope.warnings = Warnings::default();
+        // A call of a local source whose declaration announced no job: the place of the end of
+        // its job, when its source has one (amendment 82 point 10).
+        self.promise_one_more(envelope, decl);
         self.start_job(envelope, decl);
     }
 
@@ -2523,6 +2580,10 @@ impl Registry {
     }
 
     fn finish_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) {
+        // The case of a job that waited for a provider outside the host waits for no one any
+        // more: its answer, come or late, is let go (docs/design/commandes.md, amendment 92).
+        #[cfg(feature = "federation")]
+        self.release_provider_case(task.control.id);
         // What a resume marked and did not erase, and a folder it adopted and did not give
         // back, go back, in memory: the storage was left at its last step, through its log.
         // Its one place is the job's own, given back by `end_job`.
@@ -2540,7 +2601,7 @@ impl Registry {
             task.control.id,
             task.control.invocation,
             task.control.track,
-            [state as u64, 0],
+            [u64::from(state.byte()), 0],
         );
         task.envelope.args = None;
         // The dry run of a prepared command answers its plan; what its preparation handed on
@@ -2553,11 +2614,13 @@ impl Registry {
             // It reran a call whose answer (`pending`) its caller has already, and whose
             // result comes by the job it started: kept for `job.status`, never sent twice.
             slot.keep_outcome(task.control.id, Box::new(task.envelope.duplicate()));
+            // Never sent: the places of a local source it holds go back now.
+            self.release_local(&mut task.envelope);
             self.end_job(slot, state);
             return;
         }
         self.end_job(slot, state);
-        self.deliver(task.envelope);
+        self.send_out(task.envelope);
     }
 
     /// What `job.status` reads.
@@ -2656,10 +2719,18 @@ impl Registry {
         // Closes the cancel against the keeping of a pause (`park`): the flag written, then
         // the task looked for; one of the two sees the other.
         fence(Ordering::SeqCst);
+        // A job that waits for the answer of a provider outside the host: the cancel goes to its
+        // transport, which answers it (skipped before it left, its tree stopped in flight), and
+        // that answer ends the job (docs/design/commandes.md, amendment 87 point B11).
+        #[cfg(feature = "federation")]
+        if self.cancel_provider_call(id) {
+            return Ok(true);
+        }
         // A job parked goes back to the runner: its own last step ends it, its storage
         // through its log; nothing touches the storage on this thread.
         if let Some(task) = slot.parked.pop() {
-            slot.state.store(JobState::Running as u8, Ordering::Release);
+            slot.state
+                .store(JobState::Running.byte(), Ordering::Release);
             self.spawn_or_fail(slot, task);
         } else if let Some(runner) = self.runner.get() {
             // A job its runner holds aside (paused for energy) is reached through the runner.
@@ -2712,12 +2783,12 @@ impl Registry {
         // (`job_info`, `pause_job`, `cancel_job`, with `Acquire`): `Release` on the change
         // gives them what was written before it. A failed exchange uses nothing it read:
         // `Relaxed`.
-        if slot.state.load(Ordering::Relaxed) == JobState::Paused as u8
+        if slot.state.load(Ordering::Relaxed) == JobState::Paused.byte()
             && slot
                 .state
                 .compare_exchange(
-                    JobState::Paused as u8,
-                    JobState::Running as u8,
+                    JobState::Paused.byte(),
+                    JobState::Running.byte(),
                     Ordering::Release,
                     Ordering::Relaxed,
                 )
@@ -3217,7 +3288,9 @@ impl Registry {
         let mut bytes = format!(
             "{CHECKPOINT_FORMAT}\ncommand\t{}\ncatalog\t{}\nproject\t{:0width$x}\nstage\t{stage}\nargs\t{}{CHECKPOINT_HEADER_END}",
             command.name,
-            self.fingerprint(),
+            // The frozen catalogue of the host: a provider enabled or disabled meanwhile never
+            // makes a point of the host stale (docs/design/commandes.md, amendment 92).
+            self.catalog.fingerprint,
             self.host.project_fingerprint,
             String::from_utf8_lossy(&control.args_json),
             width = WORD_DIGITS,
@@ -3438,7 +3511,7 @@ impl Registry {
             return None;
         };
         // Another catalogue, or another project: the state is not this one's.
-        let stale = catalog != self.fingerprint().to_string()
+        let stale = catalog != self.catalog.fingerprint.to_string()
             || project
                 != format!(
                     "{:0width$x}",
@@ -3911,6 +3984,93 @@ impl Registry {
         ended
     }
 
+    /// One step of the job of a command a provider inscribed (docs/design/commandes.md,
+    /// amendment 87 points B6 and B11): its first hands the call to the transport of its provider
+    /// and parks, as a job that waits on its storage, no thread waiting; taken up by the pass of
+    /// service once the answer came, the next relays it and ends the job. Cancelled before it
+    /// left, it ends `cancelled` without leaving; once left, its cancel goes to the transport
+    /// (`cancel_job`), whose answer ends it, `cancelled` whatever came.
+    #[cfg(feature = "federation")]
+    fn step_federated(&self, slot: &JobSlot, mut task: JobTask) -> JobPoll {
+        if let Some((state, _)) = task.control.closing {
+            return self.close_job(slot, task, state);
+        }
+        // A wake of a step before this one is spent: only one after it takes the job up again.
+        slot.forget_storage_wake();
+        slot.forget_sleep_wake();
+        if !task.control.handed {
+            if slot.cancel.load(Ordering::Acquire) {
+                let outcome = crate::federation::ProviderOutcome::Cancelled { started: false };
+                let state = self.settle_federated(&mut task.envelope, task.decl, outcome, true);
+                return self.close_job(slot, task, state);
+            }
+            let handed = match (task.envelope.command, task.envelope.args.as_deref()) {
+                (Some(command), Some(args)) => self.hand_to_provider(
+                    task.control.id,
+                    command,
+                    args,
+                    (
+                        task.envelope.invocation,
+                        task.envelope.track,
+                        task.envelope.dry_run,
+                    ),
+                ),
+                _ => Err(crate::gate::internal()),
+            };
+            match handed {
+                Ok(crate::federation::Handed::Left) => {}
+                // Its provider disabled since the gate: it never left.
+                Ok(crate::federation::Handed::Disabled) => {
+                    let outcome = crate::federation::ProviderOutcome::Cancelled { started: false };
+                    let state = self.settle_federated(&mut task.envelope, task.decl, outcome, true);
+                    return self.close_job(slot, task, state);
+                }
+                Err(error) => {
+                    task.envelope.fail(error);
+                    return self.close_job(slot, task, JobState::Failed);
+                }
+            }
+            task.control.handed = true;
+            // Against `cancel_job`, which writes the cancel, passes a barrier, then looks for the
+            // call in its case: one of the two sees the other, and the transport hears it.
+            fence(Ordering::SeqCst);
+            if slot.cancel.load(Ordering::Relaxed) {
+                self.cancel_provider_call(task.control.id);
+            }
+            return self.park(slot, task, Parking::Wait);
+        }
+        let Some(outcome) = self.take_provider_outcome(task.control.id) else {
+            return self.park(slot, task, Parking::Wait);
+        };
+        let cancelled = slot.cancel.load(Ordering::Acquire);
+        let state = self.settle_federated(&mut task.envelope, task.decl, outcome, cancelled);
+        self.close_job(slot, task, state)
+    }
+
+    /// Publishes the progress of the job `id`, started by `invocation` on `track`, which waits
+    /// for the answer of a provider: `job.progress`, its ratio in thousandths and its stage.
+    #[cfg(feature = "federation")]
+    pub(crate) fn publish_job_progress(
+        &self,
+        id: JobId,
+        (invocation, track): (InvocationId, TrackId),
+        permille: u32,
+        stage: u32,
+    ) {
+        let Some(slot) = self.jobs.slot(id) else {
+            return;
+        };
+        slot.progress.store(permille, Ordering::Release);
+        slot.stage.store(stage, Ordering::Release);
+        self.job_event(
+            false,
+            id,
+            invocation,
+            track,
+            [u64::from(permille), u64::from(stage)],
+        );
+    }
+
     /// Takes a parked job again: what it waited on came (a sleep due, an answer, room made).
     /// `true` when it was parked.
     pub(crate) fn wake_job(&self, id: JobId) -> bool {
@@ -4309,8 +4469,8 @@ impl Registry {
         crate::commands::JobReport {
             id: id.to_string(),
             command: info
-                .and_then(|info| self.decl(crate::decl::CommandId(info.command)))
-                .map_or_else(String::new, |decl| decl.name.to_owned()),
+                .and_then(|info| self.command_name(crate::decl::CommandId(info.command)))
+                .map_or_else(String::new, str::to_owned),
             state: info
                 .map_or(JobState::Free, |info| info.state)
                 .as_str()
@@ -4323,9 +4483,15 @@ impl Registry {
                 .filter(|info| info.state.is_over())
                 .and_then(|_| {
                     self.job_error(id)
-                        .or_else(|| outcome.as_ref().and_then(Envelope::error_code))
+                        .map(|code| code.as_str().to_owned())
+                        .or_else(|| {
+                            outcome
+                                .as_ref()
+                                .and_then(Envelope::error_code_text)
+                                .map(str::to_owned)
+                        })
                 })
-                .map_or_else(String::new, |code| code.as_str().to_owned()),
+                .unwrap_or_default(),
             result: outcome.map_or_else(String::new, |envelope| envelope.to_json(self)),
             stopped: false,
             // A replay whose stop was asked waits for no one: its request is refused.

@@ -4,9 +4,12 @@
 //! tests, each written once; the host of the tests, one service lot and the gate of the commands
 //! of a module (amendment 50 point 2 (a) and (d), amendment 51), the source of a person at a
 //! terminal and of one at the interface, a call answered at once and one that waits (`call_now`,
-//! `queued`), an answer read as JSON, a registry of the tests, the topics a test hears with their
-//! sorter and what it hears of them (`Heard`), the result an answer carries and the runner that
-//! holds the background jobs for the test to step (amendment 50 point 2 (c)), each written once;
+//! `queued`), an answer read as JSON, the form of a type and its comparison with the form kept
+//! of it (`form_of`, `written_as_kept`, amendment 93), a value written as JSON and read back
+//! (`read_back`), a registry of the tests, the topics a test hears with their sorter and what it
+//! hears of them (`Heard`), the result an answer carries and the runner
+//! that holds the background jobs for the test to step (amendment 50 point 2 (c)), each written
+//! once;
 //! and the three modules the tests of the surfaces declare with the macros (`surface_modules`,
 //! amendment 64), written once.
 
@@ -37,23 +40,23 @@ use crate::{
 pub mod surface_modules;
 
 /// Fixed (test): the number of the person at a terminal whose calls the tests make
-/// ([`local_person`]). The sources of the aids take the last numbers below the reserved ones
-/// (`SourceId::ENGINE`, `SourceId::SYSTEM`): `Registry::take_source_number` counts up from 1 and
-/// goes up to `SourceId::ENGINE.number - 1`, so it reaches them, but only after about four
-/// billion sources, which no test takes (the one test of its last numbers brings a registry of
-/// its own near them, and calls no aid): short of that, a source of an aid is not one the
-/// registry gave (a host takes 1 for its saves and 2 for the agent of its server). Each aid has
-/// its own number.
-const TERMINAL_PERSON: u32 = SourceId::ENGINE.number - 1;
+/// ([`local_person`]). The sources of the aids take the last numbers below the range of the
+/// local sources (`crate::ids::LOCAL_SOURCE_FIRST`, just under the reserved ones):
+/// `Registry::take_source_number` counts up from 1 and goes up to that range, so it reaches them,
+/// but only after about four billion sources, which no test takes (the one test of its last
+/// numbers brings a registry of its own near them, and calls no aid): short of that, a source of
+/// an aid is not one the registry gave (a host takes 1 for its saves and 2 for the agent of its
+/// server), nor is it read as a local source. Each aid has its own number.
+const TERMINAL_PERSON: u32 = crate::ids::LOCAL_SOURCE_FIRST - 1;
 
 /// Fixed (test): the number of the person at the interface whose calls the tests make
 /// ([`interface_person`]), below [`TERMINAL_PERSON`] for the same reason.
-const INTERFACE_PERSON: u32 = SourceId::ENGINE.number - 2;
+const INTERFACE_PERSON: u32 = crate::ids::LOCAL_SOURCE_FIRST - 2;
 
 /// Fixed (test): the source a test subscribes to the topics it hears ([`Heard::of`], and the
 /// [`listen`] of a test on the registry of a host), below `INTERFACE_PERSON` for the same
 /// reason.
-pub const TEST_LISTENER: SourceId = SourceId::live(SourceId::ENGINE.number - 3);
+pub const TEST_LISTENER: SourceId = SourceId::live(crate::ids::LOCAL_SOURCE_FIRST - 3);
 
 /// The phrases of the refusals the keys of request make that a copy, even reworded, keeps: one
 /// per refusal, in the order of [`refusals_written_again`], each checked against its text.
@@ -255,6 +258,125 @@ pub fn answer_json(
         CallTicket::Ready(envelope) => Some(envelope_json(registry, &envelope)),
         CallTicket::Queued(_) => None,
     }
+}
+
+/// The form `values`, all of one type (refused otherwise), are written in: the stable name of
+/// their type, the fingerprint of its shape, its schema without the texts and, when the build
+/// holds them (the level "texts" of the reflection, `descriptions`), with them, and the JSON each
+/// value is written as in an answer (`ValueToSerde`, as the envelope). What [`written_as_kept`]
+/// compares, and what a test keeps of a type to prove later that its form did not change.
+fn form_of(values: &[&dyn Reflect]) -> Result<serde_json::Value, String> {
+    let desc = values.first().ok_or("no value to write")?.type_desc();
+    if let Some(other) = values
+        .iter()
+        .find(|value| !value.type_desc().same_type(desc))
+    {
+        return Err(format!(
+            "the values are of one type: `{}` beside `{}`",
+            other.type_desc().stable_name,
+            desc.stable_name
+        ));
+    }
+    let mut form = serde_json::Map::new();
+    form.insert("name".to_owned(), desc.stable_name.into());
+    form.insert("fingerprint".to_owned(), desc.shape_hash.into());
+    form.insert(
+        "schema".to_owned(),
+        crate::schema_of(desc, crate::SchemaStyle { texts: false }),
+    );
+    if t3dd_reflect::DESCRIPTIONS_BUILT {
+        form.insert(
+            "schema_with_texts".to_owned(),
+            crate::schema_of(desc, crate::SchemaStyle { texts: true }),
+        );
+    }
+    let written = values
+        .iter()
+        .map(|value| {
+            serde_json::to_value(t3dd_reflect::ValueToSerde(*value))
+                .map_err(|error| error.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    form.insert("values".to_owned(), written.into());
+    Ok(form.into())
+}
+
+/// Whether `values` are written in `kept`, the form (`form_of`) a test took of their type and of
+/// the same values before a change that should leave it as it was: the name, the fingerprint,
+/// the schema and each value, compared as written, the order of their fields included; and, when
+/// the build holds the texts, the schema with them, but for the fields of `texts_changed`, whose
+/// documentation must differ from the one kept, said each time, and still be written (each of
+/// them a field of the type, checked with or without the texts). What a type that flattens part
+/// of its fields (docs/design/ecs.md, amendment 66) proves against the form it had when it wrote
+/// each field itself; the failure says what differs, both forms written out.
+pub fn written_as_kept(
+    values: &[&dyn Reflect],
+    kept: &str,
+    texts_changed: &[&str],
+) -> Result<(), String> {
+    let mut kept: serde_json::Value =
+        serde_json::from_str(kept).map_err(|error| error.to_string())?;
+    let now = form_of(values)?;
+    // The name as text, not as the JSON it is written in.
+    let name = now["name"].as_str().ok_or("the form names no type")?;
+    // Each field said changed is a field of the type, whether the build holds the texts or not.
+    if let Some(field) = texts_changed.iter().find(|field| {
+        now.pointer(&format!("/schema/properties/{field}"))
+            .is_none()
+    }) {
+        return Err(format!("`{field}` is not a field of `{name}`"));
+    }
+    let mut parts = vec!["name", "fingerprint", "schema", "values"];
+    if t3dd_reflect::DESCRIPTIONS_BUILT {
+        parts.push("schema_with_texts");
+        for field in texts_changed {
+            let path = format!("/schema_with_texts/properties/{field}");
+            let text = now
+                .pointer(&format!("{path}/description"))
+                .cloned()
+                .ok_or_else(|| format!("the field `{field}` is no longer documented"))?;
+            let slot = kept
+                .pointer_mut(&format!("{path}/description"))
+                .ok_or_else(|| format!("the kept form documents no field `{field}`"))?;
+            if text == *slot {
+                return Err(format!("the documentation of `{field}` did not change"));
+            }
+            *slot = text;
+        }
+    }
+    for part in parts {
+        let (written, written_before) = (&now[part], &kept[part]);
+        // Written out, so that the order of the fields counts.
+        let (written, written_before) = (written.to_string(), written_before.to_string());
+        if written != written_before {
+            return Err(format!(
+                "`{name}`: the {part} changed:\n{written}\nagainst\n{written_before}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `value` written as JSON as an answer writes it (`ValueToSerde`), then read back as the
+/// arguments of a command are read (`ReflectSeed`, an unknown field refused, the names looked up
+/// only), into the starting value of its type: the way a value of arguments goes to a caller and
+/// comes back. A test compares what comes back with `value`.
+pub fn read_back<T: t3dd_reflect::Reflected>(value: &T) -> Result<T, String> {
+    use serde::de::DeserializeSeed;
+    let text = serde_json::to_string(&t3dd_reflect::ValueToSerde(value))
+        .map_err(|error| error.to_string())?;
+    let mut target = T::starting().ok_or("the type has no starting value to read into")?;
+    let mut deserializer = serde_json::Deserializer::from_str(&text);
+    let mut seed = t3dd_reflect::ReflectSeed::new(
+        &mut target,
+        t3dd_reflect::UnknownFields::Refuse,
+        t3dd_reflect::NameRule::LookupOnly,
+    );
+    (&mut seed)
+        .deserialize(&mut deserializer)
+        .and_then(|()| deserializer.end())
+        .map_err(|error| format!("{text} is not read back: {error}"))?;
+    Ok(target)
 }
 
 /// The invocation of a call that waits: an answer at once fails the test, with its envelope.

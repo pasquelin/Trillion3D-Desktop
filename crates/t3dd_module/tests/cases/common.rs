@@ -26,7 +26,7 @@ use t3dd_ecs::{SystemDecl, TypeRegistry, World};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_journal::test_support::{count_after, settle_within};
-use t3dd_module::test_support::{TEST_DEDICATED_THREADS, host_values, present_module};
+use t3dd_module::test_support::{TEST_DEDICATED_THREADS, host_values};
 use t3dd_module::{
     ChangeCause, HeldResource, LeftOver, ModuleBoard, ModuleDeclarations, ModuleDefinition,
     ModuleHost, ModuleHostValues, ModuleOpener, ModuleState, ModuleStateSettings, PrepareContext,
@@ -264,19 +264,13 @@ impl RunningModule for Witness {
 pub struct Inert;
 
 impl PreparedModule for Inert {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Inert {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// Opens through `opener` the thread `name` of a module of the tests, running `body`: a refusal
@@ -436,9 +430,7 @@ impl Held {
 }
 
 impl ModuleDefinition for Held {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -461,12 +453,17 @@ impl PreparedModule for Held {
 
 impl RunningModule for Held {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
-        assert!(!self.trim_panics, "the trim panics on purpose");
+        trim_panics_if(self.trim_panics);
     }
 
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
         self.pass(HeldStep::Stop);
     }
+}
+
+/// The trim of a module of the tests that panics on purpose when `panics`.
+pub fn trim_panics_if(panics: bool) {
+    assert!(!panics, "the trim panics on purpose");
 }
 
 /// Deposits, from a thread of `scope`, the switches `sent` of the module `name` on `board`, in
@@ -526,7 +523,12 @@ pub const fn present(
     requires: &'static [&'static str],
     module: &'static dyn ModuleDefinition,
 ) -> PresentModule {
-    present_module(name, requires, HostSet::of(&[HostKind::Game]), module)
+    PresentModule::new(
+        ModuleName(name),
+        requires,
+        HostSet::of(&[HostKind::Game]),
+        module,
+    )
 }
 
 /// The directory of the tests: no module beyond those present.

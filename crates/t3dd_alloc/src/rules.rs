@@ -160,10 +160,18 @@ pub const fn pressure_critical_rule(allowed_bytes: u64, fraction: f64, cap_bytes
 /// `memory.budget.class_cap_bytes`, its default for `class`: its line of
 /// [`DEFAULT_BUDGET_CLASS_CAP_BYTES`].
 pub const fn class_cap_rule(class: DeviceClass) -> Option<u64> {
-    // The table is in the order of `DeviceClass::ALL`, the order of the variants: a test
-    // holds it.
-    DEFAULT_BUDGET_CLASS_CAP_BYTES[class as usize].1
+    DEFAULT_BUDGET_CLASS_CAP_BYTES[class.rank()].1
 }
+
+// Each line of the caps at the rank of its class: a line out of its place stops the
+// compilation.
+const _: () = {
+    let mut rank = 0;
+    while rank < DEFAULT_BUDGET_CLASS_CAP_BYTES.len() {
+        assert!(DEFAULT_BUDGET_CLASS_CAP_BYTES[rank].0.rank() == rank);
+        rank += 1;
+    }
+};
 
 /// `memory.budget_bytes`: the smaller of the allowed memory and the cap of the device's
 /// class. Nothing is lifted: a cap is never under the lowest budget, which the declaration
@@ -383,16 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn the_caps_of_the_classes_are_in_the_order_of_the_classes() {
-        for (at, class) in DeviceClass::ALL.into_iter().enumerate() {
-            let line = DEFAULT_BUDGET_CLASS_CAP_BYTES.get(at).copied();
-            assert_eq!(line.map(|(held, _)| held), Some(class), "{class}");
-            assert_eq!(
-                line.and_then(|(_, cap)| cap),
-                class_cap_rule(class),
-                "{class}"
-            );
-        }
+    fn the_caps_of_the_classes_are_written_out() {
         // Each cap, written: the test does not read the table it checks.
         assert_eq!(class_cap_rule(DeviceClass::Desktop), None);
         assert_eq!(class_cap_rule(DeviceClass::Laptop), None);

@@ -236,15 +236,15 @@ fn status_says_role_group_and_state() {
         // State: the first plays, the second is paused where it stopped, the third at step 0.
         assert_eq!(one.state, "awake");
         assert_eq!(
-            one.steps_played,
+            one.counts.steps_played,
             scene.rig.conductor.track_steps(first).unwrap_or(0)
         );
-        assert!(one.steps_played >= STEPS);
+        assert!(one.counts.steps_played >= STEPS);
         assert_eq!(two.state, "paused");
-        assert_eq!(two.state_tick, Some(paused_at.0));
+        assert_eq!(two.progress.state_tick, Some(paused_at.0));
         assert_eq!(three.state, "paused");
-        assert_eq!(three.state_tick, Some(0));
-        assert_eq!(three.steps_played, 0);
+        assert_eq!(three.progress.state_tick, Some(0));
+        assert_eq!(three.counts.steps_played, 0);
         // The clock of each track, and its ring asked and in effect.
         assert_eq!(one.rate, "120");
         assert_eq!(three.rate, "60");
@@ -255,10 +255,13 @@ fn status_says_role_group_and_state() {
             .conductor
             .pipeline_slots(first)
             .unwrap_or_default();
-        assert_eq!(one.pipeline_slots_asked as usize, asked);
-        assert_eq!(one.pipeline_slots as usize, in_effect);
+        assert_eq!(one.counts.pipeline_slots_asked as usize, asked);
+        assert_eq!(one.counts.pipeline_slots as usize, in_effect);
         // The conductor: its cycles, as it counted them.
-        assert_eq!(status.conductor.cycles, scene.rig.conductor.status().cycles);
+        assert_eq!(
+            status.conductor.cycle.tally.cycles,
+            scene.rig.conductor.status().tally.cycles
+        );
         assert!(status.outputs.is_empty());
         // One track by its name, and by its number; the list says each.
         let described: TrackEntry = result(
@@ -479,6 +482,8 @@ fn status_board_allocates_nothing_once_warm() {
         let cycles = |registry: &Registry| {
             result::<FrameStatus>(registry, "frame.status", "{}")
                 .conductor
+                .cycle
+                .tally
                 .cycles
         };
         // Warm: every track and the conductor have their ring.
@@ -569,11 +574,15 @@ fn status_says_the_counts_of_the_conductor() {
             .rig
             .add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, now));
         scene.rig.settle(now);
-        let asked = scene.rig.conductor.status().system_image_requests;
+        let asked = scene.rig.conductor.status().events.system_image_requests;
         scene.rig.conductor.image_requests().request(stage);
         scene.rig.settle(now);
         let status = scene.rig.conductor.status();
-        assert_eq!(status.system_image_requests, asked + 1, "the request found");
+        assert_eq!(
+            status.events.system_image_requests,
+            asked + 1,
+            "the request found"
+        );
         let main = scene.rig.conductor.main_track();
         let Some(track) = scene.grouped.into_iter().find(|&track| Some(track) != main) else {
             panic!("a track that is not the main one");
@@ -583,22 +592,43 @@ fn status_says_the_counts_of_the_conductor() {
         scene.rig.settle_with(&mut facade, now);
         assert!(facade.birth.is_none(), "the birth left with the lot");
         let status = scene.rig.conductor.status();
-        assert_eq!(status.births_refused, 1, "the birth refused");
+        assert_eq!(status.events.births_refused, 1, "the birth refused");
         let said: FrameStatus = result(&registry, "frame.status", "{}");
         let said = &said.conductor;
-        assert_eq!(said.system_image_requests, status.system_image_requests);
-        assert_eq!(said.births, status.births);
-        assert_eq!(said.births_refused, status.births_refused);
-        assert_eq!(said.step_graphs_refused, status.step_graphs_refused);
-        assert_eq!(said.clock_reloads, status.clock_reloads);
-        assert_eq!(said.clock_reloads_refused, status.clock_reloads_refused);
-        let load = scene
-            .rig
-            .conductor
-            .main_service_load()
-            .map(|load| (load.overran, load.s2_ns, load.budget_reads));
         assert_eq!(
-            Some((said.overran, said.s2_ns, said.budget_reads)),
+            said.tallies.events.system_image_requests,
+            status.events.system_image_requests
+        );
+        assert_eq!(said.tallies.events.births, status.events.births);
+        assert_eq!(
+            said.tallies.events.births_refused,
+            status.events.births_refused
+        );
+        assert_eq!(
+            said.tallies.events.step_graphs_refused,
+            status.events.step_graphs_refused
+        );
+        assert_eq!(
+            said.tallies.events.clock_reloads,
+            status.events.clock_reloads
+        );
+        assert_eq!(
+            said.tallies.events.clock_reloads_refused,
+            status.events.clock_reloads_refused
+        );
+        let load = scene.rig.conductor.main_service_load().map(|load| {
+            (
+                load.counts.overran,
+                load.counts.s2_ns,
+                load.counts.budget_reads,
+            )
+        });
+        assert_eq!(
+            Some((
+                said.tallies.main_service.overran,
+                said.tallies.main_service.s2_ns,
+                said.tallies.main_service.budget_reads
+            )),
             load,
             "the counts of the main service, at home"
         );
@@ -631,28 +661,28 @@ fn says_what_the_conductor_holds(
         };
         assert_eq!(entry.state, state, "{after}: the state of {raw}");
         assert_eq!(
-            entry.next_tick,
+            entry.progress.next_tick,
             track.clock.next_tick().0,
             "{after}: the next step of {raw}"
         );
         assert_eq!(
-            entry.steps_played,
+            entry.counts.steps_played,
             conductor.track_steps(*id).unwrap_or(0),
             "{after}: the steps of {raw}"
         );
         assert_eq!(
-            entry.steps_slept,
+            entry.counts.steps_slept,
             track.steps_slept(),
             "{after}: the steps slept by {raw}"
         );
         assert_eq!(
-            entry.in_flight,
+            entry.counts.in_flight,
             conductor.in_flight_of(*id),
             "{after}: the lot of {raw}"
         );
         let (lots, _) = conductor.track_lots(*id).unwrap_or_default();
         assert_eq!(
-            Some(entry.step_lots),
+            Some(entry.counts.step_lots),
             lots.get(LotKind::Step.rank()).copied(),
             "{after}: the lots of {raw}"
         );
@@ -674,12 +704,18 @@ fn says_what_the_conductor_holds(
             "{after}: the order"
         );
         let (images, refused) = conductor.output_images(output).unwrap_or_default();
-        assert_eq!(entry.images, images, "{after}: the images of {output:?}");
-        assert_eq!(entry.images_refused, refused, "{after}: {output:?}");
-        let load = conductor.frame_load(output).unwrap_or_default();
-        assert_eq!(entry.cpu_ns, load.cpu_ns, "{after}: the load of {output:?}");
         assert_eq!(
-            entry.steps_skipped,
+            entry.images.images, images,
+            "{after}: the images of {output:?}"
+        );
+        assert_eq!(entry.images.images_refused, refused, "{after}: {output:?}");
+        let load = conductor.frame_load(output).unwrap_or_default();
+        assert_eq!(
+            entry.images.load.cpu_ns, load.cpu_ns,
+            "{after}: the load of {output:?}"
+        );
+        assert_eq!(
+            entry.images.steps_skipped,
             conductor.steps_skipped(output).unwrap_or_default(),
             "{after}: the steps {output:?} skipped"
         );
@@ -806,7 +842,10 @@ fn status_board_sees_every_change() {
 /// `frame.status`, read now: the sleeps skipped and the lots out, as the last cycle wrote them.
 fn skipped_and_out(registry: &Registry) -> (u64, u64) {
     let status: FrameStatus = result(registry, "frame.status", "{}");
-    (status.conductor.sleeps_skipped, status.conductor.in_flight)
+    (
+        status.conductor.cycle.tally.sleeps_skipped,
+        status.conductor.cycle.in_flight,
+    )
 }
 
 /// The two counts of the conductor's own loop at rest, each moved by its path once, as
@@ -903,14 +942,23 @@ fn says_the_counts_of_the_rest() {
     let now = rig.conductor.time();
     rig.settle(now);
     let status = rig.conductor.status();
-    assert_eq!(status.system_image_wakes, 1, "the request at rest woke it");
+    assert_eq!(
+        status.events.system_image_wakes, 1,
+        "the request at rest woke it"
+    );
     let before = skipped_before.load(Ordering::Acquire);
     assert_eq!(
-        status.sleeps_skipped,
+        status.tally.sleeps_skipped,
         before + 1,
         "the relay's request skipped one sleep: {status:?}"
     );
     let said: FrameStatus = result(&registry, "frame.status", "{}");
-    assert_eq!(said.conductor.system_image_wakes, status.system_image_wakes);
-    assert_eq!(said.conductor.sleeps_skipped, status.sleeps_skipped);
+    assert_eq!(
+        said.conductor.tallies.events.system_image_wakes,
+        status.events.system_image_wakes
+    );
+    assert_eq!(
+        said.conductor.cycle.tally.sleeps_skipped,
+        status.tally.sleeps_skipped
+    );
 }

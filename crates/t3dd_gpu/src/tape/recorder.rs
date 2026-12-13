@@ -21,13 +21,14 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
-use crate::device::GpuDevice;
+use crate::device::{GpuDevice, TexelsStaging};
 use crate::memory::kinds::DeviceObject;
+use crate::memory::kinds::TextureFormat;
 use crate::memory::range_buffer::RangeBuffer;
 use crate::memory::upload_bytes::UploadBytes;
 use crate::memory::upload_ring::{IMAGE_OFF_MAIN, Lease, NO_REGION, OPEN};
 use crate::model::error::GpuError;
-use crate::model::handles::{BufferId, PipelineId};
+use crate::model::handles::{BufferId, PipelineId, TextureId};
 use crate::queue::QueueRole;
 use crate::readback::{ReadSource, ReadTicket, ReadbackRing};
 use crate::retire::widen;
@@ -37,11 +38,11 @@ use crate::tape::cut::{
     AccessMask, PassKinds, StageMask, command_kinds, object_of, object_word, raw_of,
 };
 use crate::tape::format::{
-    ATTACHMENT_WORDS, AccelBuild, BufferCopy, BufferRange, BufferRef, CommandWords, DrawArgs,
-    EXTENT_AXES, GROUP_AXES, HandleWord, INDIRECT_WORDS, IndirectBatch, MAX_COMMAND_WORDS, Opcode,
-    RANGE_WORDS, READ_BACK_HEAD_WORDS, READ_TEXTURE_WORDS, REGION_WORDS, ReadKind, RenderPassDesc,
-    TEXELS_WORDS, TextureCopy, TimingLabel, WIDE_WORDS, WordSink, accel_word, header,
-    pipeline_word, read_header,
+    ATTACHMENT_WORDS, AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CommandWords,
+    DrawArgs, EXTENT_AXES, GROUP_AXES, HandleWord, INDIRECT_WORDS, IndirectBatch,
+    MAX_COMMAND_WORDS, Opcode, RANGE_WORDS, READ_BACK_HEAD_WORDS, READ_TEXTURE_WORDS, REGION_WORDS,
+    ReadKind, RenderPassDesc, TEXELS_WORDS, TextureCopy, TextureRegion, TimingLabel, WIDE_WORDS,
+    WordSink, accel_word, header, pipeline_word, read_header,
 };
 
 /// The kinds of pass a tape records.
@@ -785,7 +786,7 @@ impl<'d> PassRecorder<'d> {
             TextureCopy::TextureToTexture { .. } => REGION_WORDS + REGION_WORDS,
         };
         self.command(Opcode::CopyTexture, 1 + ends + EXTENT_WORDS, |sink| {
-            sink.word(copy.kind() as u32);
+            sink.word(copy.kind().word());
             let extent = match copy {
                 TextureCopy::BufferToTexture { from, to, extent } => {
                     sink.texels(from);
@@ -807,6 +808,76 @@ impl<'d> PassRecorder<'d> {
                 sink.word(*axis);
             }
         });
+    }
+
+    /// Sends `texels`, the rows of `extent` texels of `format` packed one after the other,
+    /// through the upload ring in the region of the pass, then records their copy into the
+    /// corner of `texture`: a texture filled from the processor by one upload and one copy.
+    /// In the ring, each row starts on the step of the rows of a copy of the device
+    /// (`GpuDevice::texels_upload_bytes` gives the bytes taken): one write of the whole when the
+    /// packed rows already fall on it, one write per row otherwise.
+    ///
+    /// `format` is the one its caller declares, as for a read back: the format of `texture` is
+    /// not read (that would take the lock of the information of its table while a pass
+    /// records), so a format that is not the texture's goes unseen here; the copy then reads
+    /// the texels with the bytes of a texel of `format`.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.usage_mismatch` in a render pass, where a copy is not allowed; `gpu.out_of_bounds`
+    /// when `extent` has no width or no height, when `texels` is not exactly the bytes of
+    /// `extent` texels of `format`, or when a row in the ring passes what 32 bits count. Each of
+    /// those is refused before anything is taken from the ring. Then what [`Self::upload`]
+    /// refuses.
+    pub fn upload_texels(
+        &mut self,
+        texels: &[u8],
+        texture: TextureId,
+        extent: [u32; EXTENT_AXES],
+        format: TextureFormat,
+    ) -> Result<(), GpuError> {
+        if self.kind == PassKind::Render {
+            return Err(GpuError::UsageMismatch {
+                what: "an upload of texels in a render pass",
+            });
+        }
+        let TexelsStaging {
+            packed,
+            pitch,
+            row_bytes,
+            staged,
+            ..
+        } = self
+            .device
+            .texels_staging(extent, format)
+            .filter(|staging| staging.texels == texels.len())
+            .ok_or_else(Self::texels_refused)?;
+        let mut written = Ok(());
+        let range = self.upload(staged, &mut |bytes| {
+            written = if pitch == packed {
+                bytes.write(0, texels)
+            } else {
+                texels
+                    .chunks_exact(packed)
+                    .enumerate()
+                    .try_for_each(|(row, line)| bytes.write(row * pitch, line))
+            };
+        })?;
+        written?;
+        self.copy_texture(&TextureCopy::BufferToTexture {
+            from: BufferTexels { range, row_bytes },
+            to: TextureRegion::corner(texture),
+            extent,
+        });
+        Ok(())
+    }
+
+    /// The refusal of texels of an extent of no width or no height, that are not the bytes of
+    /// the extent of their texture, or whose rows in the ring pass what the copy counts.
+    const fn texels_refused() -> GpuError {
+        GpuError::OutOfBounds {
+            what: "texels of an upload, the bytes of the extent of their texture",
+        }
     }
 
     /// Fills `range` with `value`, repeated; its offset and its bytes are multiples of 4.
@@ -881,7 +952,7 @@ impl<'d> PassRecorder<'d> {
             sink.word(slot);
             match from {
                 ReadSource::Buffer(range) => {
-                    sink.word(ReadKind::Buffer as u32);
+                    sink.word(ReadKind::Buffer.word());
                     sink.range(&range);
                 }
                 ReadSource::Texture {
@@ -889,12 +960,12 @@ impl<'d> PassRecorder<'d> {
                     extent,
                     format,
                 } => {
-                    sink.word(ReadKind::Texture as u32);
+                    sink.word(ReadKind::Texture.word());
                     sink.region(&from);
                     for axis in extent {
                         sink.word(axis);
                     }
-                    sink.word(format as u32);
+                    sink.word(format.word());
                     sink.wide(row_bytes);
                 }
             }
@@ -1991,7 +2062,7 @@ mod tests {
         );
         assert_eq!(report.refused, None);
         assert_eq!(report.commands, 0);
-        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1);
+        assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1);
         assert!(matches!(
             report.first_skip,
             Some(GpuError::UsageMismatch { .. })

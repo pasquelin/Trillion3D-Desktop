@@ -15,7 +15,6 @@ mod service;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName, TrackId};
 use t3dd_command::test_support::{
@@ -23,8 +22,8 @@ use t3dd_command::test_support::{
 };
 use t3dd_command::{CallRequest, CallTicket, Grants, Registry};
 use t3dd_module::{
-    BuildMark, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    BuildMark, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
+    RunningModule, ServiceContext, StartOutput, StopContext,
 };
 
 use self::common::{Project, alone};
@@ -178,31 +177,18 @@ impl PreparedModule for Watcher {
 }
 
 impl RunningModule for Watcher {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
-/// The module of the tests, as the generated list of a program names it.
-static WATCHER: PresentModule = PresentModule {
-    name: ModuleName("watcher"),
-    extra_domains: &[],
-    requires: &[],
-    hosts: HostSet::of(&[HostKind::Game]),
-    switch_needs_admin: false,
-    needs: &[],
-    initial_state: InitialState {
-        development: true,
-        shipped: true,
-    },
-    module: &Watcher,
-    reloadable: false,
-    fingerprint: LoadFingerprint {
-        toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-    },
-};
+/// The module of the tests, written by hand (`PresentModule::new`).
+static WATCHER: PresentModule = PresentModule::new(
+    ModuleName("watcher"),
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &Watcher,
+);
 
 /// The modules of a program of the tests: the watcher alone.
 static WATCHED: [&PresentModule; 1] = [&WATCHER];
@@ -513,7 +499,7 @@ impl ModuleDefinition for Coded {
     }
 }
 
-/// The module that declares codes, as the generated list of a program names it.
+/// The module that declares codes, written by hand (`PresentModule::new`).
 static CODED: PresentModule = PresentModule {
     name: ModuleName("coded"),
     module: &Coded,
@@ -823,7 +809,7 @@ impl ModuleDefinition for Budgeted {
     }
 }
 
-/// The module that declares a family, as the generated list of a program names it.
+/// The module that declares a family, written by hand (`PresentModule::new`).
 static BUDGETED: PresentModule = PresentModule {
     name: ModuleName("budgeted"),
     module: &Budgeted,
@@ -1044,9 +1030,7 @@ struct RuledRunning {
 }
 
 impl ModuleDefinition for Ruled {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -1060,17 +1044,11 @@ impl ModuleDefinition for Ruled {
 }
 
 impl PreparedModule for RuledRunning {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for RuledRunning {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         if RULED_DONE.load(Ordering::Relaxed) {
@@ -1087,10 +1065,10 @@ impl RunningModule for RuledRunning {
         }
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
-/// The module that reads the rules of its world, as the generated list of a program names it.
+/// The module that reads the rules of its world, written by hand (`PresentModule::new`).
 static RULED: PresentModule = PresentModule {
     name: ModuleName("ruled"),
     module: &Ruled,
@@ -1525,9 +1503,7 @@ static HELD_BY_THE_TEST: AtomicU32 = AtomicU32::new(0);
 struct Slow;
 
 impl ModuleDefinition for Slow {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -1555,7 +1531,7 @@ static SLOW_BEGAN: AtomicU64 = AtomicU64::new(0);
 /// The instant it ended.
 static SLOW_ENDED: AtomicU64 = AtomicU64::new(0);
 
-/// The module whose preparation is slow, as the generated list of a program names it.
+/// The module whose preparation is slow, written by hand (`PresentModule::new`).
 static SLOW: PresentModule = PresentModule {
     name: ModuleName("slow"),
     module: &Slow,
@@ -1950,9 +1926,7 @@ struct TickingRunning {
 }
 
 impl ModuleDefinition for Ticking {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -1967,17 +1941,11 @@ impl ModuleDefinition for Ticking {
 }
 
 impl PreparedModule for TickingRunning {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for TickingRunning {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
         let now = self.clock.now();
@@ -1997,10 +1965,10 @@ impl RunningModule for TickingRunning {
         self.due
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
-/// The module that ticks, as the generated list of a program names it.
+/// The module that ticks, written by hand (`PresentModule::new`).
 static TICKING: PresentModule = PresentModule {
     name: ModuleName("ticking"),
     module: &Ticking,
@@ -2483,9 +2451,7 @@ static NOTED_ON: Mutex<Vec<std::thread::Thread>> = Mutex::new(Vec::new());
 struct Noting;
 
 impl ModuleDefinition for Noting {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -2499,7 +2465,7 @@ impl ModuleDefinition for Noting {
     }
 }
 
-/// The module whose preparation notes its thread, as the generated list of a program names it.
+/// The module whose preparation notes its thread, written by hand (`PresentModule::new`).
 static NOTING: PresentModule = PresentModule {
     name: ModuleName("noting"),
     module: &Noting,
@@ -3521,9 +3487,7 @@ struct PanicsAtStop;
 struct PanicsAtStopRunning(Arc<Registry>);
 
 impl ModuleDefinition for PanicsAtStop {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -3536,17 +3500,11 @@ impl ModuleDefinition for PanicsAtStop {
 }
 
 impl PreparedModule for PanicsAtStopRunning {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for PanicsAtStopRunning {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     /// A task of the frame panics, once counted; what came of it kept for the test.
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
@@ -3559,7 +3517,7 @@ impl RunningModule for PanicsAtStopRunning {
 /// What came of the panic the stop of `PanicsAtStop` made, once it stopped.
 static PANICKED_AT_STOP: Mutex<Option<Result<(), String>>> = Mutex::new(None);
 
-/// The module whose stop makes a worker panic, as the generated list of a program names it.
+/// The module whose stop makes a worker panic, written by hand (`PresentModule::new`).
 static PANICS_AT_STOP: PresentModule = PresentModule {
     name: ModuleName("panics_at_stop"),
     module: &PanicsAtStop,
@@ -3661,7 +3619,7 @@ impl ModuleDefinition for Crashing {
     }
 }
 
-/// The module whose system panics, as the generated list of a program names it.
+/// The module whose system panics, written by hand (`PresentModule::new`).
 static CRASHING: PresentModule = PresentModule {
     name: ModuleName("crashing"),
     module: &Crashing,
@@ -3817,9 +3775,7 @@ struct PlacerRunning {
 }
 
 impl ModuleDefinition for Placer {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -3855,7 +3811,7 @@ impl PreparedModule for PlacerRunning {
 }
 
 impl RunningModule for PlacerRunning {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         if PLACED_DONE.load(Ordering::Relaxed) {
@@ -3895,10 +3851,10 @@ impl RunningModule for PlacerRunning {
         }
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
-/// The module that places one, as the generated list of a program names it.
+/// The module that places one, written by hand (`PresentModule::new`).
 static PLACER: PresentModule = PresentModule {
     name: ModuleName("placer"),
     module: &Placer,

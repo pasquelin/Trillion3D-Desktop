@@ -7,7 +7,8 @@ use t3dd_command::Status;
 use t3dd_settings::codes;
 use t3dd_settings::commands::forms::FileWritten;
 
-use crate::host::{Host, PROJECT_FILE, Start, project_path, queued, value};
+use crate::host::{Host, Start, project_path, queued, value};
+use t3dd_settings::PROJECT_FILE;
 
 /// The project file the tests start from.
 const PROJECT: &str =

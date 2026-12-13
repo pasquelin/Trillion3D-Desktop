@@ -15,35 +15,33 @@ design = "docs/design/gpu.md"
 [lib]
 path = "src/test_pattern.rs"
 
-# A tool, without a window: it serves the host of the modules itself, as the tests of the module
-# do, on a scheduler it starts, and calls `gpu.texture.export` through the registry. The module
-# `gpu` takes the reference backend under its option; the realization of the platform joins it
-# with its lot.
+# A game without a window: the facade starts it with the module `gpu` and the module of the
+# example (docs/design/gpu.md amendment 59), which draws the test pattern and calls
+# `gpu.texture.export` through the registry. The module `gpu` takes the reference backend under its
+# option; the realization of the platform joins it with its lot.
 [dependencies]
-# The facts of the machine the scheduler and the world are made on.
+# The allocator of the engine.
 t3dd_alloc = { path = "../../crates/t3dd_alloc" }
-# The kinds of host, the clock, the identities of the session.
+# The kinds of host, the errors, the names of the modules.
 t3dd_base = { path = "../../crates/t3dd_base" }
 # The interned name of the objects of the example.
 t3dd_collections = { path = "../../crates/t3dd_collections" }
-# The registry of the commands, its storage of files and its node S2.
+# The registry of the commands the module calls.
 t3dd_command = { path = "../../crates/t3dd_command" }
-# The world the state of the module lives in.
-t3dd_ecs = { path = "../../crates/t3dd_ecs" }
+# The facade that starts the engine.
+t3dd_engine = { path = "../../crates/t3dd_engine" }
 # The layer: the device, its passes, its background submissions.
 t3dd_gpu = { path = "../../crates/t3dd_gpu", features = ["reference-backend"] }
 # The module `gpu`, with the reference backend.
 t3dd_gpu_module = { path = "../../crates/t3dd_gpu_module", features = ["reference-backend"] }
-# The clock the journal keeps: one origin for the scheduler, the host and the registry.
-t3dd_journal = { path = "../../crates/t3dd_journal" }
-# The host of the modules: declared, prepared, installed, served, stopped.
+# The contract of the modules.
 t3dd_module = { path = "../../crates/t3dd_module" }
-# The copies of the settings a preparation reads.
+# The declaration of the settings of a drawing of the test pattern.
+t3dd_reflect = { path = "../../crates/t3dd_reflect" }
+# The derive of those settings.
 t3dd_settings = { path = "../../crates/t3dd_settings" }
-# The scheduler the preparations and the jobs of the commands run on.
+# The thread of the module that draws.
 t3dd_tasks = { path = "../../crates/t3dd_tasks" }
-# The topology of the cores the scheduler follows.
-t3dd_topology = { path = "../../crates/t3dd_topology" }
 
 # The window the test pattern is shown in under Metal (`--window`), and the handles of the window
 # the surface owns.
@@ -55,10 +53,15 @@ t3dd_metal_bridge = { path = "../../crates/t3dd_metal_bridge" }
 
 # For the tests only: the reader of the file written.
 [dev-dependencies]
-# The folder of a test, removed at its end (`t3dd_base::test_support::TestFolder`).
+# The folder of a test, removed at its end (`t3dd_base::test_support::TestFolder`), and the
+# launch of the engine with the folders of the user given as facts
+# (`t3dd_engine::test_support::launch_arguments`).
 t3dd_base = { path = "../../crates/t3dd_base", features = ["test-support"] }
+t3dd_engine = { path = "../../crates/t3dd_engine", features = ["test-support"] }
+# The device of the reference and its service points, for the test of the library
+# (`t3dd_gpu::conformance`).
+t3dd_gpu = { path = "../../crates/t3dd_gpu", features = ["conformance", "reference-backend"] }
 png = { workspace = true }
-serde_json = { workspace = true }
 
 [lints]
 workspace = true

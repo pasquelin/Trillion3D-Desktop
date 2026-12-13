@@ -18,7 +18,7 @@ use t3dd_base::HasErrorCode;
 use crate::entity::world::World;
 use crate::registry::error::EcsError;
 use crate::registry::rules::{EcsRules, RulesApplied};
-use crate::settings::{EcsSettings, EcsSpatialSettings, SpatialRules};
+use crate::settings::{EcsSettings, EcsSpatialSettings};
 
 /// What a module of the socle takes from its set of settings when a version changes it: its
 /// rules, copied out of the published copy, at the boundary (step 1c, no node running).
@@ -186,7 +186,7 @@ impl World {
             .settings
             .try_borrow_mut()
             .map_err(|_| EcsError::Busy)?;
-        let rules = SpatialRules::of_copy(copies.get(EcsSpatialSettings::DECL));
+        let rules = EcsSpatialSettings::of_copy(copies.get(EcsSpatialSettings::DECL));
         crate::spatial::set_spatial_rules(cells, rules)?;
         *held = SettingsCopies::from_published(copies, self.version);
         cells

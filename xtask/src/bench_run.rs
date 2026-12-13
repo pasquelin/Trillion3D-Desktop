@@ -32,7 +32,7 @@ use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
-use conformity_check::layout::BENCH_FOLDER;
+use bench_runner::BENCH_FOLDER;
 use conformity_check::toml_document::Document;
 
 use crate::error::{EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE, Error, Result};
@@ -945,10 +945,11 @@ mod shell_tests {
     use super::tests::{BENCH, base, repository};
     use super::*;
     use crate::error::Answer;
-    use crate::settings::{MachineGiven, PROJECT_FILE, Session, machine_values, resolve};
+    use crate::settings::{MachineArgs, Session, machine_values, resolve};
     use crate::test_support::{
         StopsWhenDropped, TemporaryDirectory, executable_script, process_exists, within,
     };
+    use t3dd_settings::PROJECT_FILE;
 
     /// Where the fake Cargo writes what it receives.
     const RECORD: &str = "received.txt";
@@ -980,7 +981,7 @@ mod shell_tests {
 
     /// The run `given` asks for in the repository `root`, its settings resolved as a call
     /// resolves them: the default, the project file, then the call.
-    fn asked(root: &TemporaryDirectory, given: &MachineGiven<'_>, trial: bool) -> Result<Asked> {
+    fn asked(root: &TemporaryDirectory, given: &MachineArgs, trial: bool) -> Result<Asked> {
         let mut session = Session::new();
         given.give(&mut session)?;
         let resolved = resolve(root.path(), &session).map_err(|error| Error::Failed {
@@ -1027,9 +1028,9 @@ mod shell_tests {
             PROJECT_FILE,
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.bench.cooldown_seconds\" = 7\n\"dev.bench.clock_step_changes\" = 1234\n\"dev.bench.noise_iqr_permille\" = 3000\n",
         );
-        let given = MachineGiven {
+        let given = MachineArgs {
             noise_iqr_permille: Some(1500),
-            ..MachineGiven::default()
+            ..MachineArgs::default()
         };
         let result = format!(
             "tiny: {}bench/resultats/brut/tiny/x/trial.json",
@@ -1099,7 +1100,7 @@ mod shell_tests {
             message: error.to_string(),
         })?;
         let cargo = fake_cargo(&tools, "cargo", &["tiny: measured"], "exit 0")?;
-        let asked = asked(&root, &MachineGiven::default(), true)?;
+        let asked = asked(&root, &MachineArgs::default(), true)?;
         let (refused, events) = run_with(&asked, &root, &tools, &cargo);
         assert!(
             matches!(
@@ -1165,7 +1166,7 @@ mod shell_tests {
                 mark_wait: LEFT_RUNNING_MARK_WAIT,
                 ..super::tests::END
             },
-            ..asked(&root, &MachineGiven::default(), true)?
+            ..asked(&root, &MachineArgs::default(), true)?
         };
         let (ran, events) = within(RUN_DEFECT_WAIT, &mut left_running, || {
             run_with(&asked, &root, &tools, &cargo)
@@ -1198,7 +1199,7 @@ mod shell_tests {
                 mark_wait: MARK_NEVER_WAITED,
                 ..super::tests::END
             },
-            ..asked(&root, &MachineGiven::default(), true)?
+            ..asked(&root, &MachineArgs::default(), true)?
         };
         let mut progress = Vec::new();
         let ran = run(
@@ -1232,7 +1233,7 @@ mod shell_tests {
                 after_end: Duration::ZERO,
                 ..super::tests::END
             },
-            ..asked(&root, &MachineGiven::default(), true)?
+            ..asked(&root, &MachineArgs::default(), true)?
         };
         let (ran, _) = run_with(&asked, &root, &tools, &cargo);
         assert_eq!(ran?.result.as_deref(), Some("bench/x.json"));
@@ -1247,7 +1248,7 @@ mod shell_tests {
     fn the_end_of_the_bench_is_the_answer() -> Result<()> {
         let root = repository()?;
         let tools = TemporaryDirectory::create("bench-run-tools");
-        let asked = asked(&root, &MachineGiven::default(), false)?;
+        let asked = asked(&root, &MachineArgs::default(), false)?;
         // A refusal as the machine side of the benches writes it: over several lines, the
         // changes of the tree one a line, the reason at the end.
         let refused_tree = format!(

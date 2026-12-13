@@ -203,7 +203,7 @@ fn running(rig: &mut Rig, track: TrackId, name: &str) -> Option<SettingValue> {
 
 /// The clock every track reads by default, `change` made to it.
 fn clock_with(change: impl FnOnce(&mut TrackClockSettings)) -> TrackClockSettings {
-    let mut clock = FrameSettings::default().track_clock();
+    let mut clock = FrameSettings::default().track_clock;
     change(&mut clock);
     clock
 }
@@ -297,7 +297,11 @@ fn clock_settings_take_effect_as_declared() {
                 Some(SettingValue::Unsigned(value)),
                 "{name}"
             );
-            assert_eq!(rig.conductor.status().clock_reloads_refused, 0, "{name}");
+            assert_eq!(
+                rig.conductor.status().events.clock_reloads_refused,
+                0,
+                "{name}"
+            );
         }
     });
 }
@@ -386,7 +390,7 @@ fn master_moved_with_a_reload_waiting() {
         // The track paused paces nothing: the master follows its cadence, and the conductor rests.
         let at = rig.conductor.time();
         rig.settle(at);
-        assert_eq!(rig.conductor.status().clock_reloads_refused, 1);
+        assert_eq!(rig.conductor.status().events.clock_reloads_refused, 1);
         // The main output, 30 images a second, becomes the phase master.
         image_stage(&mut rig, MAIN_OUTPUT, 30, &images);
         assert_eq!(substeps_of(&rig, track), Some(4));
@@ -468,7 +472,7 @@ fn slot_settings_wait_for_the_ring_reload() {
         assert_ne!(before, Some(5));
         assert_eq!(pending(&rig, other), Some(5));
         assert!(service_lots(&rig, other) > served_before);
-        assert_eq!(rig.conductor.status().clock_reloads_refused, 0);
+        assert_eq!(rig.conductor.status().events.clock_reloads_refused, 0);
     });
 }
 
@@ -791,7 +795,7 @@ fn stage_added_while_a_ring_reload_waits() {
     let at = rig.conductor.time();
     rig.settle(at);
     assert_eq!(
-        rig.conductor.status().clock_reloads_refused,
+        rig.conductor.status().events.clock_reloads_refused,
         1,
         "the reload waits"
     );
@@ -942,7 +946,7 @@ fn written_while_out(values: [u32; 2]) -> Written {
     let start = rig.conductor.time();
     play(&mut rig, start, 0..2);
     let before = limits(&rig, other);
-    let clock_reloads = |rig: &Rig| rig.conductor.status().clock_reloads;
+    let clock_reloads = |rig: &Rig| rig.conductor.status().events.clock_reloads;
     let reloaded_before = clock_reloads(&rig);
     let at = start.saturating_add(NanoDuration(2 * STEP_120));
     {
@@ -1281,7 +1285,7 @@ fn a_refused_reload_waits_for_the_next_lot_of_service() {
         let at = rig.conductor.time();
         rig.settle(at);
         // Refused: the world, the clock and the ring as they were; counted and said.
-        assert_eq!(rig.conductor.status().clock_reloads_refused, 1);
+        assert_eq!(rig.conductor.status().events.clock_reloads_refused, 1);
         assert_eq!(limits(&rig, track), limits_before);
         assert_eq!(backlog(&mut rig), backlog_before);
         assert_eq!(slots(&rig), slots_before);
@@ -1292,7 +1296,7 @@ fn a_refused_reload_waits_for_the_next_lot_of_service() {
         rig.settle(at);
         assert!(limits(&rig, track).is_some_and(|limits| limits.max_backlog_ticks == wanted));
         assert_eq!(backlog(&mut rig), wanted);
-        assert_eq!(rig.conductor.status().clock_reloads_refused, 1);
+        assert_eq!(rig.conductor.status().events.clock_reloads_refused, 1);
     });
 }
 

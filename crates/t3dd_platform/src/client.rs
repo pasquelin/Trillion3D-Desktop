@@ -15,8 +15,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use t3dd_base::define_handle;
 use t3dd_collections::BoundedQueue;
+use t3dd_math::PAIR_PARTS;
 
-use crate::backend::{LoopWaker, PAIR, WindowError};
+use crate::backend::{LoopWaker, WindowError};
 use crate::codes;
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayBoard, DisplayKey, DisplayListView};
@@ -93,7 +94,7 @@ pub struct WindowSpec {
     pub title: Box<str>,
     /// The size of its inner area, in pixels; the system's choice when absent, a part of the
     /// display (`window.initial_size_permille`).
-    pub size_px: Option<[u32; PAIR]>,
+    pub size_px: Option<[u32; PAIR_PARTS]>,
     /// How it takes the screen.
     pub mode: WindowMode,
     /// Whether the system draws its frame.
@@ -109,9 +110,9 @@ pub enum WindowChange {
     /// Its title, at most `window.title_max_bytes` bytes.
     Title(Box<str>),
     /// The size of its inner area, in pixels.
-    Size([u32; PAIR]),
+    Size([u32; PAIR_PARTS]),
     /// The position of its outer frame, in pixels.
-    Position([i32; PAIR]),
+    Position([i32; PAIR_PARTS]),
     /// How it takes the screen.
     Mode(WindowMode),
     /// The cursor over it.
@@ -228,28 +229,23 @@ impl PumpCounts {
     }
 }
 
-/// Fixed (format): what the loop knows of the displays, its number on the link.
-#[repr(u8)]
+/// Fixed (format): what the loop knows of the displays, its rank on the link.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum DisplaysSeen {
     /// Not read yet.
-    Unknown = 0,
+    Unknown,
     /// The last read found none: a session without a display.
-    None = 1,
+    None,
     /// The last read found at least one.
-    Some = 2,
+    Some,
 }
 
+t3dd_base::define_choice_table!(pub(crate) DisplaysSeen { Unknown, None, Some } read byte);
+
 impl DisplaysSeen {
-    /// The state of its number.
-    fn of(number: u8) -> Self {
-        const NONE: u8 = DisplaysSeen::None as u8;
-        const SOME: u8 = DisplaysSeen::Some as u8;
-        match number {
-            NONE => Self::None,
-            SOME => Self::Some,
-            _ => Self::Unknown,
-        }
+    /// The state of its byte; not read yet for a byte no state has.
+    fn of(byte: u8) -> Self {
+        Self::from_byte(byte).unwrap_or(Self::Unknown)
     }
 }
 
@@ -282,10 +278,10 @@ pub(crate) struct LoopLink {
     /// Whether a start waits for a display: what the loop reads at each passage, without the
     /// lock.
     display_waiting: AtomicBool,
-    /// The class the loop posed on the main thread, its place in `ThreadClass::ALL` plus one; 0
+    /// The class the loop posed on the main thread, its rank (`ThreadClass::rank`) plus one; 0
     /// before it attached it.
     main_class: AtomicU8,
-    /// The class of the main thread read back from the system, its place plus one; 0 where
+    /// The class of the main thread read back from the system, its rank plus one; 0 where
     /// nothing reads it.
     main_class_read: AtomicU8,
     /// The lines of the main thread registered and not taken by the loop yet
@@ -307,7 +303,7 @@ impl LoopLink {
             failed: AtomicBool::new(false),
             next: BoundedQueue::new(NonZeroUsize::MIN),
             gone: AtomicBool::new(false),
-            displays_seen: AtomicU8::new(DisplaysSeen::Unknown as u8),
+            displays_seen: AtomicU8::new(DisplaysSeen::Unknown.byte()),
             display_wait: Mutex::new(None),
             display_wait_number: AtomicU64::new(0),
             display_waiting: AtomicBool::new(false),
@@ -330,7 +326,7 @@ impl LoopLink {
         } else {
             DisplaysSeen::None
         };
-        self.displays_seen.store(seen as u8, Ordering::Release);
+        self.displays_seen.store(seen.byte(), Ordering::Release);
         // Called out of the lock, which `take_display_wait` gives back on its return.
         if any
             && self.display_waiting.load(Ordering::Acquire)
@@ -402,13 +398,7 @@ impl LoopLink {
         posed: t3dd_topology::ThreadClass,
         read: t3dd_topology::ReadBack,
     ) {
-        let number = |class: t3dd_topology::ThreadClass| {
-            t3dd_topology::ThreadClass::ALL
-                .iter()
-                .position(|known| *known == class)
-                .and_then(|at| u8::try_from(at + 1).ok())
-                .unwrap_or(0)
-        };
+        let number = |class: t3dd_topology::ThreadClass| class.byte() + 1;
         self.main_class.store(number(posed), Ordering::Relaxed);
         self.main_class_read
             .store(class_read(read).map_or(0, number), Ordering::Relaxed);
@@ -479,11 +469,14 @@ pub(crate) fn class_read(read: t3dd_topology::ReadBack) -> Option<t3dd_topology:
     }
 }
 
-/// The class of its place plus one in `ThreadClass::ALL`; none for 0.
+// Every rank plus one fits a byte.
+const _: () = assert!(t3dd_topology::ThreadClass::ALL.len() < u8::MAX as usize);
+
+/// The class of its rank plus one (`ThreadClass::rank`); none for 0.
 fn class_of_number(number: u8) -> Option<t3dd_topology::ThreadClass> {
     usize::from(number)
         .checked_sub(1)
-        .and_then(|at| t3dd_topology::ThreadClass::ALL.get(at).copied())
+        .and_then(t3dd_topology::ThreadClass::from_rank)
 }
 
 /// What the loop and every client of one life share: the table, the displays, the queue of the
@@ -712,9 +705,9 @@ pub struct WindowView {
     /// Its title.
     pub title: String,
     /// The size of its inner area, in pixels.
-    pub size_px: [u32; PAIR],
+    pub size_px: [u32; PAIR_PARTS],
     /// The position of its outer frame, in pixels.
-    pub position_px: [i32; PAIR],
+    pub position_px: [i32; PAIR_PARTS],
     /// Its scale.
     pub scale: f64,
     /// Whether it has the focus.

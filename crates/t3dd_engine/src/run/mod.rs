@@ -39,7 +39,7 @@ pub(crate) use world::{main_rate, step_period};
 
 use self::source::FacadeServices;
 use crate::boot::files::host_storage;
-use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
+use crate::boot::{ConductorLaunch, HostLaunch, ProgramCommands, start_parts};
 use crate::engine_commands::StopAsk;
 use crate::stop::{StopReport, finish};
 
@@ -145,6 +145,7 @@ impl EngineBuilder {
                 profile,
                 arguments: std::env::args().skip(1).collect(),
                 sets: &[],
+                program: ProgramCommands::NONE,
             },
             conductor: ConductorLaunch {
                 present: &[],
@@ -187,6 +188,16 @@ impl EngineBuilder {
         self
     }
 
+    /// The commands and the codes of the program (`docs/design/core.md` amendment 68): its sets
+    /// inscribed after those of the foundation and before those of the modules, its codes in the
+    /// table of the host. The start refuses `MainTrackHolder::Program` (`engine.main_track_held`),
+    /// before any thread: a conductor holds its tracks. `ProgramCommands::NONE` by default.
+    #[must_use]
+    pub fn program(mut self, program: ProgramCommands) -> Self {
+        self.launch.program = program;
+        self
+    }
+
     /// Offers `value` under the name `name` to the modules that take it
     /// (`ModuleDeclarations::takes_from_host`): a console gives its makers of input producers so
     /// (`input.producer_makers`). The host of the modules holds it as long as the engine; a
@@ -217,6 +228,27 @@ impl EngineBuilder {
             Some(wait) => EngineSide::Away(Box::new(main_thread::start_away(parts, wait)?)),
         };
         Ok(Engine { side })
+    }
+
+    /// The whole life of a program that runs the engine: starts it, runs its conductor until a
+    /// stop is asked, then stops it in order; the code the process ends with. A refusal of the
+    /// start, or a run that failed, is said on the standard error (`error_text`) and ends the
+    /// process on a failure, the engine stopped first when it had started. Written once for every
+    /// program of the engine.
+    pub fn run_to_exit(self) -> ExitCode {
+        let mut engine = match self.start() {
+            Ok(engine) => engine,
+            Err(refused) => {
+                eprintln!("{}", crate::error_text(&refused));
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Err(failed) = engine.run() {
+            eprintln!("{}", crate::error_text(&failed));
+            let _report = engine.stop();
+            return ExitCode::FAILURE;
+        }
+        engine.stop().exit_code()
     }
 }
 
@@ -543,7 +575,7 @@ mod tests {
 
     use super::{ExitCause, NO_MARK};
     use crate::boot::files::host_storage;
-    use crate::boot::{BootStep, ConductorLaunch, HostLaunch, start_parts};
+    use crate::boot::{BootStep, ConductorLaunch, HostLaunch, ProgramCommands, start_parts};
     use crate::service_only::test_host::ONE_AT_A_TIME;
     use crate::test_support::launch_arguments;
 
@@ -619,6 +651,7 @@ mod tests {
             profile: HostProfile::Headless,
             arguments,
             sets: &[],
+            program: ProgramCommands::NONE,
         }
     }
 
@@ -841,7 +874,7 @@ mod tests {
                     .run()
                     .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
                 let report = engine.stop();
-                let _sent = done.send((run.cause, report.conductor.map(|status| status.cycles)));
+                let _sent = done.send((run.cause, report.conductor.map(|last| last.tally.cycles)));
             });
             let commands = commands
                 .recv_timeout(BOUND)
@@ -1082,8 +1115,8 @@ mod tests {
                 development: false,
                 shipped: false,
             },
-            ..t3dd_module::test_support::present_module(
-                "stocked",
+            ..t3dd_module::PresentModule::new(
+                t3dd_base::ModuleName("stocked"),
                 &[],
                 t3dd_base::HostSet::of(&[HostKind::Game]),
                 module,

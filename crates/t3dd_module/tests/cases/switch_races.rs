@@ -21,8 +21,8 @@ use t3dd_command::{
 };
 use t3dd_module::commands::SwitchOutcomeEntry;
 use t3dd_module::{
-    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext,
-    PreparedModule, PresentModule, ServiceContext, Switch, SwitchSense, codes,
+    ChangeCause, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
+    PresentModule, ServiceContext, Switch, SwitchSense, codes,
 };
 
 /// The switch `on` of the module, by `invocation`, without the cascade.
@@ -91,9 +91,7 @@ struct Blocks {
 }
 
 impl ModuleDefinition for Blocks {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -115,9 +113,7 @@ impl ModuleDefinition for Blocks {
 struct Plain;
 
 impl ModuleDefinition for Plain {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,

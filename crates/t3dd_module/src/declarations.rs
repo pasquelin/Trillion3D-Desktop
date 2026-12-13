@@ -192,7 +192,8 @@ impl ModuleDeclarations {
 
     /// Its error codes, with their descriptions: a list its crate writes by
     /// `t3dd_base::error_codes!` (`codes::LIST`), which `error.list` reads. A module may give
-    /// several. A code declared by two modules is refused, both named.
+    /// several. A code declared by two modules is refused, both named; a code the module
+    /// declares twice, in one list or in two, is refused too.
     pub fn error_codes(&mut self, list: &'static CodeList) {
         self.codes.extend_from_slice(list.codes);
         self.code_lists.push(list);
@@ -207,6 +208,7 @@ impl ModuleDeclarations {
     }
 
     /// A value its preparation offers to a module that requires it (`PrepareContext::offer`).
+    /// Declared once: a name declared twice is refused at the launch (`module.declared_twice`).
     pub fn offers(&mut self, name: &'static str) {
         self.offered.push(name);
     }
@@ -414,6 +416,20 @@ pub(crate) fn declared_twice(
             first = first.0,
             second = second.0;
             hint = "give the {what} of each module a name of its own"
+        ),
+    )
+}
+
+/// The error of a name one module declares twice: the module named.
+pub(crate) fn declared_twice_by(what: &str, name: &str, module: ModuleName) -> EngineError {
+    EngineError::new(
+        codes::DECLARED_TWICE,
+        t3dd_base::message!(
+            "the {what} {name} is declared twice by the module {module}",
+            what = what,
+            name = name,
+            module = module.0;
+            hint = "declare each {what} of the module once"
         ),
     )
 }

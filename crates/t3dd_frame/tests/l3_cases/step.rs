@@ -167,7 +167,7 @@ fn paused_run_never_opens_step() {
         rig.settle(start);
         // A lot of no step applied the version, and the step was never opened: no system ran,
         // the world came back out of a step, the track still paused at its step 0.
-        assert_eq!(rig.conductor.status().settings_only_lots, 1);
+        assert_eq!(rig.conductor.status().holds.settings_only_lots, 1);
         assert!(order(world).is_empty());
         let lot = rig.home_lot(track);
         assert!(lot.world.step().is_none());

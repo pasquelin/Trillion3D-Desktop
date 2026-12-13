@@ -1243,8 +1243,10 @@ enum ScopeSlot {
     User,
 }
 
+t3dd_base::define_choice_table!(pub(crate) ScopeSlot { Track, Output, User });
+
 /// The scopes with stores of their own: track, output, user.
-pub(crate) const COPIED_SCOPES: usize = ScopeSlot::User as usize + 1;
+pub(crate) const COPIED_SCOPES: usize = ScopeSlot::ALL.len();
 
 /// The rank of the stores of a scope: track, output, user; none for a global setting.
 pub(crate) const fn scope_rank(scope: Scope) -> Option<usize> {
@@ -1254,7 +1256,7 @@ pub(crate) const fn scope_rank(scope: Scope) -> Option<usize> {
         Scope::Output => ScopeSlot::Output,
         Scope::User => ScopeSlot::User,
     };
-    Some(slot as usize)
+    Some(slot.rank())
 }
 
 /// The key at a rank of the dense stores.

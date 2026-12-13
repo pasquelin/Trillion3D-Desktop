@@ -9,6 +9,7 @@ use t3dd_settings::{SettingChoice, Settings};
 /// given to `create_surface`; the other realizations ignore it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
 #[reflect(name = "gpu.presented_times_choice")]
+#[setting_choice(table, read, byte, crate)]
 pub enum PresentedTimes {
     /// The presented images are kept until their time, which the API then gives.
     #[default]
@@ -16,11 +17,6 @@ pub enum PresentedTimes {
     /// No image kept after its batch: the time given is the target time or that of the link,
     /// said estimated.
     Estimate,
-}
-
-impl PresentedTimes {
-    /// Fixed (structure): every choice, in the order of the variants.
-    pub(crate) const ALL: [Self; 2] = [Self::Keep, Self::Estimate];
 }
 
 /// The setting `gpu.metal.presented_times`.

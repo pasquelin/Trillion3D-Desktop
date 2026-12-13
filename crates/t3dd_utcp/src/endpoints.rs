@@ -89,27 +89,13 @@ static VARIABLE_NOT_A_NAME: MessageTemplate = MessageTemplate::checked(
     None,
 );
 
-/// The variables of the environment the engine reads under Unix to find the folders of the
-/// user, written once here (the facade reads them, `core.md` §3.7; no crate publishes them):
-/// the configuration, the data, the cache (`reglages.md` §3.6, `os.user_*_dir`: under Linux
-/// `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_CACHE_HOME`, else under `$HOME`; under macOS
-/// under `$HOME`), the private folder where the tool finds its hosts (`commandes.md` §3.9.1:
-/// `$XDG_RUNTIME_DIR` under Linux, `$TMPDIR` under macOS). The `cli` template passes on each:
-/// without them, `t3dd call` run by a client of UTCP would read other folders than the
-/// terminal does.
-pub const UNIX_FOLDER_VARIABLES: &[&str] = &[
-    "HOME",
-    "TMPDIR",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_CACHE_HOME",
-    "XDG_RUNTIME_DIR",
-];
-
-/// The variables the engine reads under Windows to find the folders of the user
-/// (`reglages.md` §3.6: `%APPDATA%` for the configuration, `%LOCALAPPDATA%` for the data, the
-/// cache and the private folder of `commandes.md` §3.9.1).
-pub const WINDOWS_FOLDER_VARIABLES: &[&str] = &["APPDATA", "LOCALAPPDATA"];
+/// The variables of the environment the engine reads to find the folders of the person, under
+/// Unix (`UNIX_FOLDER_VARIABLES`) and under Windows (`WINDOWS_FOLDER_VARIABLES`), published by the
+/// crate that reads them (`core.md` amendment 79): the configuration, the data, the cache
+/// (`reglages.md` §3.6, `os.user_*_dir`), and the private folder where the tool finds its hosts
+/// (`commandes.md` §3.9.1). The `cli` template passes on each: without them, `t3dd call` run by
+/// a client of UTCP would read other folders than the terminal does.
+pub use t3dd_user_folders::{UNIX_FOLDER_VARIABLES, WINDOWS_FOLDER_VARIABLES};
 
 /// The variables of the environment the reference client of UTCP passes to a `cli` command
 /// under Unix when the template names none (`python-utcp`,

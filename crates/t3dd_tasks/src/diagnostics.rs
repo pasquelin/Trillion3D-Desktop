@@ -25,10 +25,10 @@ use t3dd_topology::{
 use crate::atomics::{Atomics, Hardware};
 use crate::counters::Counter;
 use crate::graph::{
-    Determinism, GraphError, GraphSlot, NodeOrigin, NodeReading, SuspendedSystem,
+    Determinism, GraphError, GraphSlot, NodeActivity, NodeOrigin, NodeReading, SuspendedSystem,
     codes as graph_codes,
 };
-use crate::lane::LaneReading;
+use crate::lane::{LaneActivity, LaneReading};
 use crate::participant::{
     AttachedRole, Family, Occupant, ParticipantSlot, Scheduler, SchedulerConfig, lock, real_of,
 };
@@ -96,24 +96,16 @@ pub(crate) enum Signal {
     WorkerPanicked,
 }
 
-impl Signal {
-    /// Fixed (structure): every signal, in the order of their places.
-    pub(crate) const ALL: [Signal; 8] = [
-        Self::SystemSuspended,
-        Self::ClassRefused,
-        Self::TopologyChanged,
-        Self::WorkersChanged,
-        Self::BatchOverran,
-        Self::RunFailed,
-        Self::GraphInstalled,
-        Self::WorkerPanicked,
-    ];
-
-    /// Its place.
-    pub(crate) const fn index(self) -> usize {
-        self as usize
-    }
-}
+t3dd_base::define_choice_table!(pub(crate) Signal {
+    SystemSuspended,
+    ClassRefused,
+    TopologyChanged,
+    WorkersChanged,
+    BatchOverran,
+    RunFailed,
+    GraphInstalled,
+    WorkerPanicked
+});
 
 /// The generation of a signal and the word of its last change, on a line of their own: the
 /// writer touches one line, never the line of another signal.
@@ -315,12 +307,12 @@ impl TaskSignals {
     /// `signal` happened, with `word`: the word first, then the generation, which publishes
     /// it.
     pub(crate) fn raise(&self, signal: Signal, word: u64) {
-        self.entries[signal.index()].raise(word);
+        self.entries[signal.rank()].raise(word);
     }
 
     /// The generation of `signal`, and the word of its last change.
     pub(crate) fn read(&self, signal: Signal) -> (u64, u64) {
-        self.entries[signal.index()].read()
+        self.entries[signal.rank()].read()
     }
 
     /// The panics of the workers that stop the engine so far, and the word of
@@ -401,7 +393,7 @@ impl TaskSignals {
         stops: bool,
     ) {
         if let Some(counts) = self.worker_panics.get(place) {
-            counts[source.index()].fetch_add(1, Ordering::Relaxed);
+            counts[source.rank()].fetch_add(1, Ordering::Relaxed);
         }
         let head = name_head(message);
         let word = pair_word(
@@ -410,7 +402,7 @@ impl TaskSignals {
         );
         // Kept before the raise, which publishes it with the word.
         keep_at(&self.worker_panic_kept, place, word, head);
-        self.entries[Signal::WorkerPanicked.index()].raise_released(word);
+        self.entries[Signal::WorkerPanicked.rank()].raise_released(word);
         // After the raises: the host woken reads the panic they publish.
         if stops {
             self.keep_stopping_panic(place, word, head);
@@ -495,8 +487,8 @@ pub(crate) fn panic_values(counts: [u64; PanicSource::ALL.len()]) -> Vec<Counter
 /// The kind of a panic a frontier caught, in the word of `task.worker_panicked`: the family of
 /// the worker above the origin of the panic, each in its half.
 fn panic_kind(family: Family, source: PanicSource) -> u32 {
-    let family = t3dd_base::noise::saturated_u32(family.index());
-    let origin = t3dd_base::noise::saturated_u32(source.index());
+    let family = t3dd_base::noise::saturated_u32(family.rank());
+    let origin = t3dd_base::noise::saturated_u32(source.rank());
     (family << u16::BITS) | origin
 }
 
@@ -736,15 +728,12 @@ pub(crate) enum PanicSource {
     Engine,
 }
 
+t3dd_base::define_choice_table!(pub(crate) PanicSource {
+    Application,
+    Engine
+});
+
 impl PanicSource {
-    /// Fixed (structure): every source, in the order of their places.
-    pub(crate) const ALL: [PanicSource; 2] = [Self::Application, Self::Engine];
-
-    /// Its place.
-    pub(crate) const fn index(self) -> usize {
-        self as usize
-    }
-
     /// Its name, as `worker_panics` gives it.
     pub(crate) const fn name(self) -> &'static str {
         match self {
@@ -2028,38 +2017,9 @@ pub struct NodeEntry {
     pub writes: Vec<u32>,
     /// Its successors, by rank.
     pub successors: Vec<u32>,
-    /// The blocks of the plan the node last kept: 0 with no plan, or for a node that is not
-    /// parallel. See `task.graph.get` for when a plan is kept.
-    pub plan_blocks: u32,
-    /// The rows of the plan the node last kept, when it gave them: absent with no plan.
-    pub plan_rows: Option<u32>,
-    /// The blocks of a batch in the plan the node last kept: 0 with no plan.
-    pub batch_blocks: u32,
-    /// The batches it ran in the last run ended.
-    pub last_batches: u32,
-    /// Its time in the last run ended, in nanoseconds: its batches, or its exclusive run,
-    /// summed; 0 when it did not run in it (suspended, switched off, absent, its plan
-    /// empty); none when `task.node_timing` was off at the start of that run.
-    pub last_run_ns: Option<u64>,
-    /// The cost learnt per row, in nanoseconds; 0: not learnt.
-    pub cost_per_row_ns: f64,
-    /// The batches past their budget.
-    pub overruns: u32,
-    /// The longest of them, in nanoseconds.
-    pub longest_ns: u64,
-    /// Whether it is suspended after a panic.
-    pub suspended: bool,
-    /// Whether it is switched off: it plans nothing until it is switched on.
-    pub switched_off: bool,
-    /// The steps it ran in, over the runs of the graph ended since it was compiled.
-    pub runs: u64,
-    /// The steps of those runs it did not run in (held, its module absent, its plan nothing,
-    /// its bound thread gone, its task refused or its input taken before it ran, its run
-    /// failed or ended before it).
-    pub skips: u64,
-    /// Its time summed over the runs ended it ran in timed, in nanoseconds; none until the
-    /// first of them.
-    pub total_ns: Option<u64>,
+    /// What it kept of its plans and its runs, its fields among those of the node.
+    #[reflect(flatten)]
+    pub activity: NodeActivity,
 }
 
 /// What `task.graph.get` answers.
@@ -2108,19 +2068,7 @@ impl NodeEntry {
             reads: node.access.reads().iter().map(|key| key.0).collect(),
             writes: node.access.writes().iter().map(|key| key.0).collect(),
             successors: node.successors.iter().map(|next| next.0).collect(),
-            plan_blocks: node.plan_blocks,
-            plan_rows: node.plan_rows,
-            batch_blocks: node.batch_blocks,
-            last_batches: node.last_batches,
-            last_run_ns: node.last_run_ns,
-            cost_per_row_ns: node.cost_per_row_ns,
-            overruns: node.overruns,
-            longest_ns: node.longest_ns,
-            suspended: node.suspended,
-            switched_off: node.switched_off,
-            runs: node.runs,
-            skips: node.skips,
-            total_ns: node.total_ns,
+            activity: node.activity,
         }
     }
 }
@@ -2149,7 +2097,7 @@ pub(crate) fn graph_of(scheduler: &Scheduler, slot: GraphSlot) -> Result<GraphRe
         // a time (0 for one that did not run), one not timed none, a body just installed none
         // either. The end of a run writes them one by one: a reading that falls in it may
         // mix two runs, with no promise of a whole one.
-        last_run_timed: nodes.iter().any(|node| node.last_run_ns.is_some()),
+        last_run_timed: nodes.iter().any(|node| node.activity.last_run_ns.is_some()),
         nodes: nodes.iter().map(NodeEntry::of).collect(),
     })
 }
@@ -2165,19 +2113,9 @@ pub struct LaneEntry {
     /// Its band.
     #[reflect(trusted)]
     pub band: String,
-    /// The most of its elements that run together.
-    pub max_concurrent: u32,
-    /// The places taken now.
-    pub active: u32,
-    /// The elements that wait, the head stopped included.
-    pub waiting: u64,
-    /// Whether its head waits for a prerequisite.
-    pub stopped: bool,
-    /// The elements dropped at the closes of the lanes of its case, since start.
-    pub dropped: u64,
-    /// The elements lost to a panic since start: the element whose call panicked, or a head a
-    /// drain could not keep.
-    pub lost: u64,
+    /// Its places and its elements, their fields among those of the lane.
+    #[reflect(flatten)]
+    pub activity: LaneActivity,
 }
 
 /// What `task.lane.list` answers.
@@ -2198,12 +2136,7 @@ pub(crate) fn lanes_of(scheduler: &Scheduler) -> LaneList {
             .map(|lane: &LaneReading| LaneEntry {
                 name: lane.name.to_owned(),
                 band: band_name(lane.band),
-                max_concurrent: lane.max_concurrent,
-                active: lane.active,
-                waiting: wide(lane.waiting),
-                stopped: lane.stopped,
-                dropped: lane.dropped,
-                lost: lane.lost,
+                activity: lane.activity,
             })
             .collect(),
     }
@@ -2257,6 +2190,9 @@ pub(crate) fn timers_of(scheduler: &Scheduler) -> TimerList {
             .collect(),
     }
 }
+
+#[cfg(test)]
+mod answers_tests;
 
 #[cfg(test)]
 mod tests {

@@ -4,16 +4,16 @@
 //! once and replaced by the facts given; the registry of settings built with every set; the
 //! files read through the storage, then the command line; the registry frozen; its catalogue
 //! and its search; the values of layer 0 (memory, journal, names), so that the arenas of the
-//! scheduler are made with their policy; the scheduler; the registry of commands built (the
-//! handle of the scheduler, the place of the file of the player and the state of the host
-//! published) and frozen; the settings service; the values of the commands and the energy. A
+//! scheduler are made with their policy; the scheduler; the registry of commands built (the sets
+//! of the foundation, of the program and of the modules, in this order; the handle of the
+//! scheduler, the place of the file of the player and the state of the host published) and frozen;
+//! the settings service; the values of the commands and the energy. A
 //! start refused says its error, its code and its hint; nothing is served.
 
 pub mod arguments;
 pub mod error;
 pub mod facts;
 pub mod files;
-pub mod folders;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -26,7 +26,8 @@ use t3dd_settings::fact_names::{
 use t3dd_alloc::rules::BUDGET_BYTES_LOWEST;
 use t3dd_alloc::{MachineMemoryFacts, MemoryRuleFacts, PressureWatcher, read_machine_memory_facts};
 use t3dd_base::{
-    HostKind, HostProfile, MonotonicClock, NanoDuration, SessionSeed, ThreadStopwatch, TrackId,
+    CodeList, HostKind, HostProfile, MonotonicClock, NanoDuration, SessionSeed, ThreadStopwatch,
+    TrackId,
 };
 use t3dd_collections::{ContentHash, drawn_bits, install_hash_seed, unseeded_tables};
 use t3dd_command::{
@@ -47,6 +48,7 @@ use t3dd_settings::{
 };
 use t3dd_tasks::{Scheduler, SchedulerHandle, TASK_SET};
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
+use t3dd_user_folders::read_user_folders;
 
 use self::arguments::{Launched, project_folder, read_arguments};
 use self::error::EngineError;
@@ -56,14 +58,13 @@ use self::facts::{
 use self::files::{
     FilesRead, Reader, host_storage, out_of_the_session, session_path, set_aside_player_file,
 };
-use self::folders::read_user_folders;
 use crate::engine_commands::codes::{CodeTable, FOUNDATION_LISTS};
 use crate::engine_commands::{FOUNDATION_SET, FoundationFacts, STOP_COMMAND, StopAsk};
 use crate::events::HostSorter;
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
 use crate::run::{self, DeclaredModules};
 use crate::service_only::{
-    JournalWaker, Lent, LoopWaker, RegistryWaker, ServiceOnlyLoop, ServiceOnlyWorld,
+    FacadeTrack, JournalWaker, Lent, LoopWaker, RegistryWaker, ServiceOnlyLoop, ServiceOnlyWorld,
     forget_posted_drain, lot_rate,
 };
 use crate::settings::apply::{ChangedParts, FoundationInForce};
@@ -92,6 +93,44 @@ pub struct HostLaunch {
     pub arguments: Vec<String>,
     /// The sets of the crates the facade does not link (`mcp.*` for the settings host).
     pub sets: &'static [&'static SettingSetDecl],
+    /// The commands, the codes and the main track of the program; `ProgramCommands::NONE` brings
+    /// none (`docs/design/core.md` amendment 68).
+    pub program: ProgramCommands,
+}
+
+/// What the program of a host brings to the one registry of commands of its process
+/// (`docs/design/core.md` amendment 68 point 3): its sets of commands, inscribed after those of the
+/// foundation and before those of the modules; its lists of error codes, in the table of the codes
+/// of the host under its kind; and who holds the main track. Data of the launch, the structure of
+/// the program, not a behaviour: given as `sets` are.
+#[derive(Clone, Copy)]
+pub struct ProgramCommands {
+    /// The sets of commands of the program.
+    pub sets: &'static [&'static t3dd_command::CommandSet],
+    /// The lists of error codes of the program.
+    pub codes: &'static [&'static CodeList],
+    /// Who opens and serves the main track.
+    pub main_track: MainTrackHolder,
+}
+
+impl ProgramCommands {
+    /// Neither a set nor a code, the main track left to the facade: a host as it was before.
+    pub const NONE: Self = Self {
+        sets: &[],
+        codes: &[],
+        main_track: MainTrackHolder::Facade,
+    };
+}
+
+/// Who opens and serves the main track of a host without a conductor (amendment 68 point 5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainTrackHolder {
+    /// The facade opens and serves the main track: a world without entities, on the thread of the
+    /// host.
+    Facade,
+    /// The program opens it before any server (`ServedBy::program_track_opener`), serves its
+    /// boundary on its own thread, and closes it before `serve` returns.
+    Program,
 }
 
 /// What a host that runs a conductor adds to its launch (amendment 28 point 2 (a)), filled by
@@ -1066,6 +1105,11 @@ pub(crate) fn start_parts(
     conductor: &ConductorLaunch,
     storage_of: StorageOf,
 ) -> Result<StartParts, EngineError> {
+    // A conductor holds its tracks: refused before anything of the process is touched, before
+    // any thread (amendment 68 point 5).
+    if launch.program.main_track == MainTrackHolder::Program {
+        return Err(error::main_track_held());
+    }
     common_start(launch, Some(StartModules::Run(conductor)), storage_of)
 }
 
@@ -1157,6 +1201,8 @@ fn common_start(
     );
     let base_sets: &[&'static t3dd_command::CommandSet] = &[
         &t3dd_command::CORE_SET,
+        #[cfg(feature = "federation")]
+        &t3dd_command::FEDERATION_SET,
         &SETTING_COMMANDS,
         &TASK_SET,
         &HOST_SET,
@@ -1164,22 +1210,46 @@ fn common_start(
     ];
     // Couture B: a host with a conductor adds the commands of the loop, those of the host of the
     // modules and the sets of each module present, in the order of the start.
-    let module_sets = modules.iter().flat_map(|host| {
-        [
-            &t3dd_frame::commands::FRAME_SET,
-            &t3dd_module::commands::SET,
-            &crate::engine_commands::tracks::TRACK_SET,
-        ]
-        .into_iter()
-        .chain(
-            host.declarations()
-                .flat_map(|(_, declared)| declared.command_sets().iter().copied()),
-        )
-    });
-    for set in base_sets.iter().copied().chain(module_sets) {
-        builder
-            .add_set(set)
-            .map_err(|refused| error::freeze("commands", &refused))?;
+    let module_sets = || {
+        modules.iter().flat_map(|host| {
+            [
+                &t3dd_frame::commands::FRAME_SET,
+                &t3dd_module::commands::SET,
+                &crate::engine_commands::tracks::TRACK_SET,
+            ]
+            .into_iter()
+            .map(|set| (set, NamedSet::Conductor))
+            .chain(
+                host.declarations()
+                    .flat_map(|(_, declared)| declared.command_sets().iter().copied())
+                    .map(|set| (set, NamedSet::of(set))),
+            )
+        })
+    };
+    // The sets of the program after those of the foundation and before those of the modules
+    // (amendment 68 point 4): one catalogue. A name declared twice, the program being one of the
+    // two, refuses the start with both sets named; any other, as the registry says it.
+    // Built again only by a refusal, which reads the sets before it: nothing kept when every set
+    // is inscribed.
+    let kind = launch.kind.as_str();
+    let named_sets = || {
+        base_sets
+            .iter()
+            .map(|set| (*set, NamedSet::of(set)))
+            .chain(
+                launch
+                    .program
+                    .sets
+                    .iter()
+                    .map(|set| (*set, NamedSet::Program(kind))),
+            )
+            .chain(module_sets())
+    };
+    for (rank, (set, named)) in named_sets().enumerate() {
+        builder.add_set(set).map_err(|refused| {
+            let inscribed: Vec<_> = named_sets().take(rank).collect();
+            set_refused(&refused, set, named, &inscribed)
+        })?;
     }
     // `engine.stop` has a place of its own on its way to node S2: a caller that never reads its
     // answers cannot hold the stop back (`commandes.md` amendment 67, `core.md` amendment 60).
@@ -1188,6 +1258,7 @@ fn common_start(
     // holds (point 173), before the registry freezes.
     let code_table = CodeTable::build(
         FOUNDATION_LISTS,
+        (launch.kind, launch.program.codes),
         modules
             .iter()
             .flat_map(ModuleHost::declarations)
@@ -1384,16 +1455,11 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         main_thread: _,
         signals,
     } = parts;
-    // The main track, without a world.
-    let main = commands
-        .open_track(TrackId::MAIN, &play)
-        .map_err(|refused| error::part("the main track", &refused))?;
-    let mut players = PlayerTable::new(&play)
-        .map_err(|refused| error::part("the table of the players", &refused))?;
-    let _local = players.add(true);
-    let world = ServiceOnlyWorld {
-        reads: BoundaryReads::new(&main),
-        players,
+    // The main track, without a world, when the facade holds it; the program opens its own
+    // otherwise, before any server (amendment 68 point 5).
+    let facade_track = match launch.program.main_track {
+        MainTrackHolder::Facade => Some(facade_main_track(&commands, &play)?),
+        MainTrackHolder::Program => None,
     };
     let resolved_sets: Vec<Box<dyn Reflect>> = launch
         .sets
@@ -1432,8 +1498,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
             service,
             scheduler: SchedulerHandle::new(&scheduler),
         },
-        world,
-        main,
+        facade_track,
         history: NoDocuments,
         tick: FIRST_STEP,
         global,
@@ -1476,6 +1541,27 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
     })
 }
 
+/// The main track a facade holds: opened with the bounds `play`, its world without entities, its
+/// table of players with the local player.
+fn facade_main_track(
+    commands: &t3dd_command::Registry,
+    play: &t3dd_command::PlayLimits,
+) -> Result<FacadeTrack, EngineError> {
+    let main = commands
+        .open_track(TrackId::MAIN, play)
+        .map_err(|refused| error::part("the main track", &refused))?;
+    let mut players = PlayerTable::new(play)
+        .map_err(|refused| error::part("the table of the players", &refused))?;
+    let _local = players.add(true);
+    Ok(FacadeTrack {
+        world: ServiceOnlyWorld {
+            reads: BoundaryReads::new(&main),
+            players,
+        },
+        commands: main,
+    })
+}
+
 /// The name of the project a host runs, as the registry of commands says it (`session.info`, the
 /// announcement of the link): the last part of the path of its folder, what is no text in it
 /// replaced by the character of replacement, as the fingerprint reads the path; empty for a
@@ -1485,6 +1571,93 @@ fn project_name(project: &Path) -> String {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// A set of commands as a refusal of a name declared twice names it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NamedSet {
+    /// A set of the foundation.
+    Foundation,
+    /// A set a conductor brings: its loop, the host of the modules, the tracks.
+    Conductor,
+    /// The set of a module, by its module.
+    Module(&'static str),
+    /// A set of the program, by the kind of its host.
+    Program(&'static str),
+}
+
+impl NamedSet {
+    /// A set of the foundation or of a module, by its module.
+    fn of(set: &t3dd_command::CommandSet) -> Self {
+        set.module
+            .map_or(Self::Foundation, |module| Self::Module(module.0))
+    }
+}
+
+impl core::fmt::Display for NamedSet {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Foundation => f.write_str("the set of the foundation"),
+            Self::Conductor => f.write_str("the set of the conductor"),
+            Self::Module(module) => write!(f, "the set of the module {module}"),
+            Self::Program(kind) => write!(f, "the set of the program ({kind})"),
+        }
+    }
+}
+
+/// The refusal of `set` (`named`) by the registry, `inscribed` the sets before it: for a name
+/// declared twice (`command.name_duplicate`) where the program is one of the two, both sets named
+/// (amendment 68 point 4) — the first command of `set`, in its order, that a set before it or
+/// `set` itself declares already, as the registry reads them; « twice by » the one set when `set`
+/// declares it twice, or is passed twice —; a set of the program refused for another cause says
+/// it is the program's; any other refusal as the registry says it. The owner of a name is not
+/// kept in the registry: `t3dd_command` does not change, and the start, refused, reads the sets
+/// again here.
+fn set_refused(
+    refused: &t3dd_command::RegistrationError,
+    set: &t3dd_command::CommandSet,
+    named: NamedSet,
+    inscribed: &[(&t3dd_command::CommandSet, NamedSet)],
+) -> EngineError {
+    let held = (refused.code() == t3dd_command::codes::NAME_DUPLICATE)
+        .then(|| {
+            set.commands.iter().enumerate().find_map(|(rank, decl)| {
+                if set.commands[..rank]
+                    .iter()
+                    .any(|other| other.name == decl.name)
+                {
+                    // Twice in `set` itself.
+                    return Some((decl.name, None));
+                }
+                inscribed
+                    .iter()
+                    .find(|(before, _)| before.commands.iter().any(|other| other.name == decl.name))
+                    // The same set passed twice is the one set.
+                    .map(|&(before, named_before)| {
+                        (
+                            decl.name,
+                            (!(core::ptr::eq(before, set) && named_before == named))
+                                .then_some(named_before),
+                        )
+                    })
+            })
+        })
+        .flatten();
+    let program = matches!(named, NamedSet::Program(_));
+    match held {
+        Some((name, None)) if program => error::freeze(
+            "commands",
+            &format!("{refused}: the command {name} is declared twice by {named}"),
+        ),
+        Some((name, Some(before))) if program || matches!(before, NamedSet::Program(_)) => {
+            error::freeze(
+                "commands",
+                &format!("{refused}: the command {name} is declared by {before} and by {named}"),
+            )
+        }
+        _ if program => error::freeze("commands", &format!("{refused}: {named}")),
+        _ => error::freeze("commands", refused),
+    }
 }
 
 /// The fingerprint of the project: the head of the hash of its folder.

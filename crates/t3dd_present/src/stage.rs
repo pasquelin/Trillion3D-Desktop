@@ -83,16 +83,15 @@ pub enum OutputState {
     Ended,
 }
 
-impl OutputState {
-    /// Fixed (format): every state, in the order of its number.
-    const ALL: [Self; 5] = [
-        Self::Creating,
-        Self::Running,
-        Self::Releasing,
-        Self::Failed,
-        Self::Ended,
-    ];
+t3dd_base::define_choice_table!(pub(crate) OutputState {
+    Creating,
+    Running,
+    Releasing,
+    Failed,
+    Ended
+} read byte);
 
+impl OutputState {
     /// Its name.
     pub const fn name(self) -> &'static str {
         match self {
@@ -192,7 +191,7 @@ pub struct OutputShared {
     /// The configurations of its surface a read of the capabilities made, for the tests.
     #[cfg(test)]
     pub(crate) configures: AtomicU64,
-    /// What goes wrong in each read of the capabilities (`ReadFault`, by its number), for the
+    /// What goes wrong in each read of the capabilities (`ReadFault`, by its rank), for the
     /// tests.
     #[cfg(test)]
     pub(crate) read_fault: AtomicU8,
@@ -219,16 +218,18 @@ pub struct OutputShared {
 
 /// What goes wrong in a read of the capabilities, for the tests.
 #[cfg(test)]
-#[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ReadFault {
     /// Nothing.
-    None = 0,
+    None,
     /// The system refuses to say what the surface carries.
-    Refused = 1,
+    Refused,
     /// The surface carries no format of the standard range any more.
-    NoStandardFormat = 2,
+    NoStandardFormat,
 }
+
+#[cfg(test)]
+t3dd_base::define_choice_table!(pub(crate) ReadFault { None, Refused, NoStandardFormat } read byte);
 
 /// The images out at once of the outputs that share it, and the most ever: for the tests.
 #[cfg(test)]
@@ -271,9 +272,9 @@ impl OutputShared {
             republished: AtomicBool::new(false),
             thread: OnceLock::new(),
             pause_when_hidden: AtomicBool::new(false),
-            in_flight_choice: AtomicU8::new(InFlightChoice::Auto as u8),
+            in_flight_choice: AtomicU8::new(InFlightChoice::Auto.byte()),
             device_cap: AtomicU32::new(0),
-            mode_choice: AtomicU8::new(ModeChoice::Auto as u8),
+            mode_choice: AtomicU8::new(ModeChoice::Auto.byte()),
             mode: AtomicU32::new(0),
             layer_cap: AtomicU32::new(0),
             alive: AtomicBool::new(false),
@@ -289,7 +290,7 @@ impl OutputShared {
             ),
             acquire_periods: AtomicU32::new(0),
             rest_wake_ms: AtomicU32::new(0),
-            state: AtomicU8::new(OutputState::Creating as u8),
+            state: AtomicU8::new(OutputState::Creating.byte()),
             rebuild: AtomicBool::new(false),
             service: OnceLock::new(),
             reread: AtomicBool::new(false),
@@ -303,7 +304,7 @@ impl OutputShared {
             #[cfg(test)]
             configures: AtomicU64::new(0),
             #[cfg(test)]
-            read_fault: AtomicU8::new(ReadFault::None as u8),
+            read_fault: AtomicU8::new(ReadFault::None.byte()),
             #[cfg(test)]
             read_attempts: AtomicU64::new(0),
             #[cfg(test)]
@@ -328,15 +329,12 @@ impl OutputShared {
 
     /// Its state.
     pub fn state(&self) -> OutputState {
-        OutputState::ALL
-            .get(usize::from(self.state.load(Ordering::Acquire)))
-            .copied()
-            .unwrap_or(OutputState::Creating)
+        OutputState::from_byte(self.state.load(Ordering::Acquire)).unwrap_or(OutputState::Creating)
     }
 
     /// Writes its state.
     pub fn set_state(&self, state: OutputState) {
-        self.state.store(state as u8, Ordering::Release);
+        self.state.store(state.byte(), Ordering::Release);
     }
 
     /// Writes `ended` as its thread ends: never over `failed`, which the module may have written
@@ -345,7 +343,7 @@ impl OutputShared {
         let _ = self
             .state
             .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                (state != OutputState::Failed as u8).then_some(OutputState::Ended as u8)
+                (state != OutputState::Failed.byte()).then_some(OutputState::Ended.byte())
             });
     }
 
@@ -456,8 +454,8 @@ impl OutputShared {
             Ordering::Relaxed,
         );
         self.in_flight_choice
-            .store(base.images_in_flight as u8, Ordering::Relaxed);
-        self.mode_choice.store(base.mode as u8, Ordering::Relaxed);
+            .store(base.images_in_flight.byte(), Ordering::Relaxed);
+        self.mode_choice.store(base.mode.byte(), Ordering::Relaxed);
         self.acquire_periods
             .store(base.acquire_timeout_periods, Ordering::Relaxed);
         self.rest_wake_ms
@@ -472,7 +470,8 @@ impl OutputShared {
 
     /// `present.images_in_flight`, as the module last applied it.
     pub fn in_flight_asked(&self) -> InFlightChoice {
-        InFlightChoice::of(self.in_flight_choice.load(Ordering::Relaxed))
+        InFlightChoice::from_byte(self.in_flight_choice.load(Ordering::Relaxed))
+            .unwrap_or(InFlightChoice::Auto)
     }
 
     /// The images that may be in flight and why (`present.status`).
@@ -494,16 +493,16 @@ impl OutputShared {
 
     /// `present.mode`, as the module last applied it.
     pub fn mode_choice(&self) -> ModeChoice {
-        ModeChoice::of(self.mode_choice.load(Ordering::Relaxed))
+        ModeChoice::from_byte(self.mode_choice.load(Ordering::Relaxed)).unwrap_or(ModeChoice::Auto)
     }
 
     /// Writes the mode in service: whether it differs from the one before (a change, said).
     pub(crate) fn note_mode(&self, resolved: ResolvedMode) -> bool {
         let word = u32::from_le_bytes([
             MODE_SET,
-            resolved.mode as u8,
-            resolved.reason as u8,
-            resolved.surface as u8,
+            resolved.mode.byte(),
+            resolved.reason.byte(),
+            resolved.surface.byte(),
         ]);
         self.mode.swap(word, Ordering::AcqRel) != word
     }
@@ -512,11 +511,9 @@ impl OutputShared {
     pub fn mode(&self) -> Option<ResolvedMode> {
         let [set, mode, reason, surface] = self.mode.load(Ordering::Acquire).to_le_bytes();
         (set == MODE_SET).then(|| ResolvedMode {
-            mode: ModeChoice::of(mode),
-            reason: ModeReason::of(reason),
-            surface: t3dd_gpu::PresentMode::ALL
-                .get(usize::from(surface))
-                .copied()
+            mode: ModeChoice::from_byte(mode).unwrap_or(ModeChoice::Auto),
+            reason: ModeReason::from_byte(reason).unwrap_or(ModeReason::Chosen),
+            surface: t3dd_gpu::PresentMode::from_byte(surface)
                 .unwrap_or(t3dd_gpu::PresentMode::Fifo),
         })
     }
@@ -652,17 +649,14 @@ impl OutputShared {
     /// What goes wrong in each read of the capabilities, for the tests.
     #[cfg(test)]
     pub(crate) fn read_fault(&self) -> ReadFault {
-        match self.read_fault.load(Ordering::Relaxed) {
-            1 => ReadFault::Refused,
-            2 => ReadFault::NoStandardFormat,
-            _ => ReadFault::None,
-        }
+        ReadFault::from_byte(self.read_fault.load(Ordering::Relaxed)).unwrap_or(ReadFault::None)
     }
 
     /// Sets what goes wrong in each read of the capabilities, for the tests.
     #[cfg(test)]
     pub(crate) fn set_read_fault(&self, fault: ReadFault) {
-        self.read_fault.store(fault as u8, Ordering::Relaxed);
+        // Every rank fits a byte (`t3dd_base::CHOICE_RANKS`).
+        self.read_fault.store(fault.byte(), Ordering::Relaxed);
     }
 
     /// What the last read of the capabilities found (formats, modes), the reads asked and made,
@@ -739,7 +733,7 @@ impl PublishedTexture {
         };
         self.size.store(pack(size), Ordering::Release);
         // Its rank in `TextureFormat::ALL`, which lists the formats in the order of their numbers.
-        self.format.store(format as u8, Ordering::Release);
+        self.format.store(format.byte(), Ordering::Release);
         self.word.store(texture.raw().to_word(), Ordering::Release);
     }
 
@@ -758,7 +752,11 @@ impl PublishedTexture {
             let size = self.size.load(Ordering::Acquire);
             let format = self.format.load(Ordering::Acquire);
             if self.word.load(Ordering::Relaxed) == word {
-                return Some((texture, unpack(size), format_of(format)));
+                return Some((
+                    texture,
+                    unpack(size),
+                    t3dd_gpu::TextureFormat::from_byte(format),
+                ));
             }
         }
         None
@@ -766,13 +764,8 @@ impl PublishedTexture {
 
     /// The format last published.
     fn format(&self) -> Option<t3dd_gpu::TextureFormat> {
-        format_of(self.format.load(Ordering::Acquire))
+        t3dd_gpu::TextureFormat::from_byte(self.format.load(Ordering::Acquire))
     }
-}
-
-/// The format of its rank in `TextureFormat::ALL`; `None` for `NO_FORMAT`.
-fn format_of(rank: u8) -> Option<t3dd_gpu::TextureFormat> {
-    t3dd_gpu::TextureFormat::ALL.get(usize::from(rank)).copied()
 }
 
 /// The texture of a word, 0 for none.

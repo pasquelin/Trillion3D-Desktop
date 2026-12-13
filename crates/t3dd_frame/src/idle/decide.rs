@@ -322,9 +322,7 @@ mod tests {
         let mut lot = TrackLot::new(
             TrackId::MAIN,
             world(0)?,
-            crate::step::TrackBoundary::new(
-                crate::conductor::FrameSettings::default().track_clock(),
-            ),
+            crate::step::TrackBoundary::new(crate::conductor::FrameSettings::default().track_clock),
             RateAnchor::at_birth(rate),
             SimStep::of_rate(rate),
             1,

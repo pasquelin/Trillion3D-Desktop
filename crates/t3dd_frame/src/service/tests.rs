@@ -103,7 +103,7 @@ fn counted_service_of(
     let mut lot = TrackLot::new(
         TrackId::MAIN,
         world,
-        crate::step::TrackBoundary::new(crate::conductor::FrameSettings::default().track_clock()),
+        crate::step::TrackBoundary::new(crate::conductor::FrameSettings::default().track_clock),
         RateAnchor::at_birth(rate),
         SimStep::of_rate(rate),
         8,
@@ -142,7 +142,11 @@ fn service_at_rest_allocates_nothing() -> Outcome {
     assert!(load.route.is_empty());
     assert_eq!(load.due.0, None);
     assert_eq!(
-        (load.swaps, load.swaps_failed, load.swaps_overran),
+        (
+            load.counts.swaps,
+            load.counts.swaps_failed,
+            load.counts.swaps_overran
+        ),
         (0, 0, 0)
     );
     assert_eq!(lot.plan.first, TickIndex(0));

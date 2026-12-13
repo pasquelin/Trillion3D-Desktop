@@ -617,15 +617,15 @@ mod tests {
     #[test]
     fn a_closed_panel_gives_its_room() {
         let mut editor = Editor::new(crate::history::DEPTH);
-        editor.kept_mut(crate::command::Writ::for_tests()).panels[PanelId::Palette.index()] = false;
-        editor.kept_mut(crate::command::Writ::for_tests()).panels[PanelId::Files.index()] = false;
+        editor.kept_mut(crate::command::Writ::for_tests()).panels[PanelId::Palette.rank()] = false;
+        editor.kept_mut(crate::command::Writ::for_tests()).panels[PanelId::Files.rank()] = false;
         let zones = arrange((3200, 2000), 2.0, &editor, Sizes::opening());
         assert_eq!(zones.left, None);
         assert_eq!(zones.low_start, None);
         assert_eq!(zones.document.x, zones.left_rail.right());
         let padding = px(theme::chart().columns_padding, 2.0);
         assert_eq!(zones.document.bottom(), zones.status.y - padding);
-        editor.kept_mut(crate::command::Writ::for_tests()).panels[PanelId::SceneTree.index()] =
+        editor.kept_mut(crate::command::Writ::for_tests()).panels[PanelId::SceneTree.rank()] =
             false;
         let zones = arrange((3200, 2000), 2.0, &editor, Sizes::opening());
         assert_eq!(zones.right_top, None);
@@ -666,7 +666,7 @@ mod tests {
             "the right column down to the bottom"
         );
         assert_eq!(low.bottom(), zones.status.y - 6);
-        editor.kept_mut(crate::command::Writ::for_tests()).panels[PanelId::Problems.index()] = true;
+        editor.kept_mut(crate::command::Writ::for_tests()).panels[PanelId::Problems.rank()] = true;
         let zones = arrange((1440, 900), 1.0, &editor, Sizes::opening());
         let (Some(low), Some(log), Some(properties)) =
             (zones.low_start, zones.low_end, zones.right_bottom)

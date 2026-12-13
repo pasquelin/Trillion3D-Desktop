@@ -6,7 +6,8 @@
 //! - `cargo xtask call <name> --args '<json>'` runs one command and writes its envelope
 //!   (`t3dd.result.v1`) on standard output, the events of the call as lines on standard
 //!   error; with `--result-text <field>`, it writes the text of that field of the result
-//!   instead of the envelope, for a script that passes it on to another command;
+//!   instead of the envelope, for a script that passes it on to another command; with
+//!   `--dry-run`, it answers as a dry run in a host does: the plan, nothing done;
 //! - `cargo xtask help` writes the commands and how to call them.
 //!
 //! The tool is a provider of commands outside any host: the tool `t3dd` federates it, and runs
@@ -28,9 +29,13 @@ mod conformity;
 mod crate_graph;
 mod events;
 mod features;
+#[cfg(test)]
+mod flattened_tests;
 mod hardcoded;
 mod math;
+mod settings;
 mod settings_coverage;
+mod shipped_build;
 mod skeleton;
 #[cfg(test)]
 mod tests;
@@ -38,39 +43,30 @@ mod tests;
 use std::collections::VecDeque;
 use std::env;
 use std::io::Write;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use serde_json::Value;
 use t3dd_base::{BuiltDetail, HostKind, HostProfile, MessageTemplate, SessionSeed};
+use t3dd_command::grammar::{
+    ARG_OPTION, ARGS_OPTION, CALL_ENTRY, CATALOG_ENTRY, DRY_RUN_OPTION, TOOL_ALIAS,
+};
+use t3dd_command::persist::{PendingNames, StorageLock};
 use t3dd_command::{
     AuthorKind, BackgroundRunner, CallOrigin, CallRequest, CallSource, CallTicket, Capabilities,
     CommandError, CommandSet, CommandSettingsValues, Envelope, Grants, HostFacts, JobPoll, JobTask,
-    RegistrationError, Registry, RegistryBuilder, ShippedOutput, SpawnRefused, Status, codes,
+    NativeFiles, RegistrationError, Registry, RegistryBuilder, ShippedOutput, SpawnRefused, Status,
+    StorageBackend, StorageError, StorageOp, StoragePath, StorageResult, StorageRoot, StorageStart,
+    StorageTicket, StorageWake, codes,
 };
 
 use crate::error::{Answer, EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE, Error};
-use crate::process::Surroundings;
-
-/// What follows `cargo` to call the tool: the alias the Cargo configuration of the workspace
-/// declares.
-pub const TOOL_ALIAS: &str = "xtask";
-
-/// The entry point that writes the catalogue.
-pub const CATALOG_ENTRY: &str = "catalog";
-
-/// The entry point that runs one command.
-pub const CALL_ENTRY: &str = "call";
+use crate::process::{RepositoryRoot, Surroundings};
 
 /// The entry point that writes the help.
 pub const HELP_ENTRY: &str = "help";
-
-/// The option of `call` that carries the arguments, as JSON.
-pub const ARGS_OPTION: &str = "--args";
-
-/// The option of `call` that carries one value of an argument, followed by the name of the
-/// argument and the value, repeated for each value of a list.
-pub const ARG_OPTION: &str = "--arg";
 
 /// The option of `call` that writes the text of a field of the result instead of the
 /// envelope.
@@ -91,7 +87,9 @@ pub static SETS: &[&CommandSet] = &[
     &features::commands::SET,
     &hardcoded::commands::SET,
     &math::commands::SET,
+    &settings::commands::SET,
     &settings_coverage::commands::SET,
+    &shipped_build::commands::SET,
     &skeleton::commands::SET,
     &events::topics::SET,
 ];
@@ -105,8 +103,14 @@ const SESSION_SEED: u64 = 0;
 const STEPS_PER_SECOND: u32 = 1;
 
 /// Fixed (structure): the fingerprint of the project a checkpoint belongs to: the tool writes
-/// no checkpoint (its storage is in memory), so it resumes none.
+/// no checkpoint (its jobs end in the call, and its storage has no root of checkpoints), so it
+/// resumes none.
 const PROJECT_FINGERPRINT: u64 = 0;
+
+/// Fixed (structure): the reserve of the kept copies of the tooling, under the folder of data of
+/// the person: apart from the reserve of the engine, whose settings `persist.*` the tool does not
+/// declare (docs/design/workspace.md, amendment 45, points 5 and 10).
+const TOOLING_RESERVE: &str = "t3dd/tooling-backup";
 
 /// Fixed (structure): the memory allowed to the process, from which the registry bounds its
 /// history of undo: the tool keeps no document, hence no history; the registry takes its lower
@@ -171,6 +175,119 @@ impl Drop for Unseat {
     }
 }
 
+/// The native storage of the engine for the tool, its roots made at the first operation of a
+/// command: the repository (the root `project`) is read then, never by a start that runs no
+/// command of the repository (the catalogue, the help); the reserve of the tooling is the root
+/// `backup`. A root the surroundings do not give refuses its paths.
+struct ToolFiles {
+    /// The root of the repository, read at the first operation.
+    repository: RepositoryRoot,
+    /// The reserve of the tooling, under the folder of data.
+    reserve: Option<PathBuf>,
+    /// The storage with its roots, made at the first operation.
+    native: OnceLock<NativeFiles>,
+    /// The storage without a root: what answers the registry when it looks at the root of the
+    /// checkpoints (at its freeze, their lock and those left), which the tool never keeps.
+    unplaced: NativeFiles,
+}
+
+impl ToolFiles {
+    /// The storage with its roots, made once: a root of the repository that cannot be read is
+    /// none, its paths refused; the commands say why before they reach the storage.
+    fn native(&self) -> &NativeFiles {
+        self.native.get_or_init(|| {
+            let roots = self
+                .repository
+                .read()
+                .ok()
+                .flatten()
+                .map(|repository| (StorageRoot::Project, repository))
+                .into_iter()
+                .chain(
+                    self.reserve
+                        .clone()
+                        .map(|reserve| (StorageRoot::Backup, reserve)),
+                )
+                .collect();
+            NativeFiles::new(roots)
+        })
+    }
+
+    /// The storage that answers for `root`: the one without a root for the checkpoints, which
+    /// the tool never keeps (the repository is not read for them); the one with its roots else.
+    fn files_of(&self, root: StorageRoot) -> &NativeFiles {
+        if root == StorageRoot::Checkpoint {
+            &self.unplaced
+        } else {
+            self.native()
+        }
+    }
+}
+
+/// The root `op` works in: that of its path, of the first of its two paths, or the one it names.
+fn root_of(op: &StorageOp<'_>) -> StorageRoot {
+    match op {
+        StorageOp::Read(path)
+        | StorageOp::Exists(path)
+        | StorageOp::Remove(path)
+        | StorageOp::List(path)
+        | StorageOp::ListFolders(path)
+        | StorageOp::RemoveFolder(path)
+        | StorageOp::SyncFolder(path)
+        | StorageOp::ReadAtMost { path, .. }
+        | StorageOp::Write { path, .. }
+        | StorageOp::Rename { from: path, .. }
+        | StorageOp::LinkOrCopy { from: path, .. } => path.root,
+        StorageOp::RootExists(root) => *root,
+    }
+}
+
+impl StorageBackend for ToolFiles {
+    fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
+        self.files_of(root_of(&op)).begin(op, wake)
+    }
+
+    fn take(&self, ticket: StorageTicket) -> Option<StorageResult> {
+        self.native.get().and_then(|native| native.take(ticket))
+    }
+
+    fn woken(&self, out: &mut dyn FnMut(StorageWake)) {
+        if let Some(native) = self.native.get() {
+            native.woken(out);
+        }
+    }
+
+    fn answers_at_once(&self) -> bool {
+        // The same kind of storage, with or without its roots.
+        self.unplaced.answers_at_once()
+    }
+
+    fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
+        self.files_of(path.root).try_lock(path)
+    }
+
+    fn write_locked(
+        &self,
+        path: &StoragePath,
+        bytes: &[u8],
+        sync: bool,
+    ) -> Result<Option<StorageLock>, StorageError> {
+        self.files_of(path.root).write_locked(path, bytes, sync)
+    }
+
+    fn create_locked(
+        &self,
+        path: &StoragePath,
+        attempts: u32,
+    ) -> Result<StorageLock, StorageError> {
+        self.files_of(path.root).create_locked(path, attempts)
+    }
+
+    fn pending_names(&self) -> Option<&PendingNames> {
+        self.native().pending_names()
+    }
+}
+
 /// The registry of the tool.
 pub struct Tool {
     /// The registry: the commands of [`SETS`].
@@ -182,13 +299,35 @@ pub struct Tool {
 }
 
 impl Tool {
-    /// The registry of the tool.
+    /// The registry of the tool, on the surroundings of the process.
     pub fn new() -> Result<Self, RegistrationError> {
-        let settings = CommandSettingsValues::with_rules(None, MEMORY_ALLOWED_BYTES);
+        Self::with_surroundings(Surroundings::of_the_process())
+    }
+
+    /// The registry of the tool on `surroundings`: those of the process, or those a test gives.
+    /// Its storage is the native one of the engine, with two roots: `project`, the repository,
+    /// and `backup`, the reserve of the tooling under the folder of data; a root the
+    /// surroundings do not give refuses its paths. Of the settings `persist.*`, the tool poses
+    /// the folder of its reserve and keeps the defaults of the engine for the others; it writes
+    /// no checkpoint (docs/design/workspace.md, amendment 45, points 5 and 10).
+    pub fn with_surroundings(surroundings: Surroundings) -> Result<Self, RegistrationError> {
+        let reserve = surroundings
+            .data_folder
+            .as_ref()
+            .map(|folder| folder.join(TOOLING_RESERVE));
+        let mut settings = CommandSettingsValues::with_rules(None, MEMORY_ALLOWED_BYTES);
+        settings.persist_backup_dir.clone_from(&reserve);
+        let files = ToolFiles {
+            repository: surroundings.repository.clone(),
+            reserve,
+            native: OnceLock::new(),
+            unplaced: NativeFiles::new(Vec::new()),
+        };
         let mut builder = RegistryBuilder::new(&[], &settings, HOST);
         for set in SETS {
             builder.add_set(set)?;
         }
+        builder.with_storage(Box::new(files));
         let registry = builder.freeze()?;
         let (sender, jobs) = mpsc::channel();
         // A registry just frozen has no runner yet: this one is always installed.
@@ -196,7 +335,7 @@ impl Tool {
         Ok(Self {
             registry,
             jobs,
-            surroundings: Surroundings::of_the_process(),
+            surroundings,
         })
     }
 
@@ -227,22 +366,23 @@ impl Tool {
         })
     }
 
-    /// Runs the command `name` with the arguments `args`, as JSON: its envelope, once the
-    /// command ended, its events rendered on `events` as they come; `events` is given back. A
-    /// call the registry would answer later is a defect of the tool, said as such.
+    /// Runs the command `name` with the arguments `args`, as JSON, or its dry run when
+    /// `dry_run` is set (the plan, as a host answers it): its envelope, once the command ended,
+    /// its events rendered on `events` as they come; `events` is given back. A call the
+    /// registry would answer later is a defect of the tool, said as such.
     pub fn call(
         &self,
         name: &str,
         args: &str,
+        dry_run: bool,
         events: Box<dyn Write>,
     ) -> (Result<Box<Envelope>, String>, Box<dyn Write>) {
         let mut source = call_source();
         let following = events::follow(&self.registry, source.id(), events);
+        let request = CallRequest::json(name, args);
+        let request = if dry_run { request.dry_run() } else { request };
         let answer = self.seated(|| {
-            match self
-                .registry
-                .call(&mut source, CallRequest::json(name, args))
-            {
+            match self.registry.call(&mut source, request) {
                 CallTicket::Ready(envelope) if envelope.status != Status::Pending => Some(envelope),
                 // A `persist` command: its job runs here, to its end.
                 CallTicket::Ready(envelope) if envelope.job.is_some() => self.run_jobs(&envelope),
@@ -313,6 +453,16 @@ static REFUSED: MessageTemplate = MessageTemplate::checked(
 /// The name of the detail that carries the reason of a refusal.
 const REASON_DETAIL: &str = "reason";
 
+/// A refusal of `code` whose text the tool built, `reason` in the details.
+pub fn refusal(code: t3dd_base::ErrorCode, what: String, reason: &str) -> CommandError {
+    CommandError::built(
+        code,
+        &REFUSED,
+        what,
+        vec![(REASON_DETAIL, BuiltDetail::Text(reason.to_owned()))],
+    )
+}
+
 /// An error of `code` whose text the tool built.
 fn built(code: t3dd_base::ErrorCode, text: String) -> CommandError {
     CommandError::built(code, &BUILT, text, Vec::new())
@@ -323,12 +473,7 @@ fn built(code: t3dd_base::ErrorCode, text: String) -> CommandError {
 pub fn command_error(error: &Error, failed: t3dd_base::ErrorCode) -> CommandError {
     match error.answer() {
         Answer::Invalid => built(codes::INVALID_ARGUMENTS, error.to_string()),
-        Answer::Refused { reason } => CommandError::built(
-            codes::UNAVAILABLE,
-            &REFUSED,
-            error.to_string(),
-            vec![(REASON_DETAIL, BuiltDetail::Text(reason.to_owned()))],
-        ),
+        Answer::Refused { reason } => refusal(codes::UNAVAILABLE, error.to_string(), reason),
         Answer::Failed => built(failed, error.to_string()),
     }
 }
@@ -386,6 +531,8 @@ enum Entry {
         args: CallArguments,
         /// The field of the result written instead of the envelope.
         result_text: Option<String>,
+        /// Whether the call is a dry run: the plan, nothing done.
+        dry_run: bool,
     },
 }
 
@@ -411,11 +558,19 @@ fn entry(arguments: &[String]) -> Result<Entry, String> {
             let mut args = None;
             let mut values = Vec::new();
             let mut result_text = None;
+            let mut dry_run = false;
             let mut words = rest.iter();
             while let Some(word) = words.next() {
                 let slot = match word.as_str() {
                     ARGS_OPTION => &mut args,
                     RESULT_TEXT_OPTION => &mut result_text,
+                    DRY_RUN_OPTION => {
+                        if dry_run {
+                            return Err(format!("`{DRY_RUN_OPTION}` is given twice"));
+                        }
+                        dry_run = true;
+                        continue;
+                    }
                     ARG_OPTION => {
                         let (Some(argument), Some(value)) = (words.next(), words.next()) else {
                             return Err(format!("`{ARG_OPTION}` needs a name and a value"));
@@ -427,7 +582,7 @@ fn entry(arguments: &[String]) -> Result<Entry, String> {
                         return Err(format!(
                             "`{other}` is not an option of `{CALL_ENTRY}`: it takes \
                              {ARGS_OPTION} '<json>' or {ARG_OPTION} <name> <value>, and \
-                             {RESULT_TEXT_OPTION} <field>. {}",
+                             {DRY_RUN_OPTION} or {RESULT_TEXT_OPTION} <field>. {}",
                             see_help()
                         ));
                     }
@@ -450,10 +605,18 @@ fn entry(arguments: &[String]) -> Result<Entry, String> {
                 (None, true) => CallArguments::Json(String::new()),
                 (None, false) => CallArguments::Values(values),
             };
+            // A dry run answers a plan, never the result of the command: no field to write.
+            if dry_run && result_text.is_some() {
+                return Err(format!(
+                    "`{DRY_RUN_OPTION}` and `{RESULT_TEXT_OPTION}` cannot go together: a dry run \
+                     answers a plan, not the result of the command"
+                ));
+            }
             Ok(Entry::Call {
                 name: name.clone(),
                 args,
                 result_text,
+                dry_run,
             })
         }
         [first, ..] => Err(format!(
@@ -493,6 +656,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
             name,
             args,
             result_text,
+            dry_run,
         } => {
             // A field the result cannot hold is refused before the command runs: a misspelt
             // field never runs a command for nothing.
@@ -522,7 +686,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
                     }
                 }
             };
-            let (answer, events) = tool.call(&name, &args, errors);
+            let (answer, events) = tool.call(&name, &args, dry_run, errors);
             errors = events;
             let envelope = match answer {
                 Ok(envelope) => envelope,
@@ -532,14 +696,18 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
                 }
             };
             let status = exit_status(&envelope);
-            let written = envelope.to_json(&tool.registry);
+            // The error and the field are read in the envelope held here: never a text written
+            // then read again, nothing built for them.
             if status != 0 {
-                let _written =
-                    writeln!(errors, "error: {name}: {}", error_message(&written)).is_ok();
+                let message = envelope.error_text();
+                let message = message
+                    .as_deref()
+                    .unwrap_or("it did not end well; its envelope says how");
+                let _written = writeln!(errors, "error: {name}: {message}").is_ok();
             }
             match result_text {
                 // The text alone, for a script that passes it on.
-                Some(field) if status == 0 => match result_field(&written, &field) {
+                Some(field) if status == 0 => match envelope.result_text(&field) {
                     Some(text) => writeln!(out, "{text}").map(|()| status),
                     None => {
                         let _written = writeln!(
@@ -552,8 +720,10 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
                 },
                 // The script reads text, never an envelope: a failed one goes where a person
                 // reads it.
-                Some(_) => writeln!(errors, "{written}").map(|()| status),
-                None => writeln!(out, "{written}").map(|()| status),
+                Some(_) => {
+                    writeln!(errors, "{}", envelope.to_json(&tool.registry)).map(|()| status)
+                }
+                None => writeln!(out, "{}", envelope.to_json(&tool.registry)).map(|()| status),
             }
         }
     };
@@ -563,22 +733,18 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
     })
 }
 
-/// Whether the result of a command declares a text field `field`, as its description in the
-/// catalogue (`described`, [`described_command`]) says. A command the registry does not know
-/// (`None`) is left to the call, which answers it.
+/// Whether the result of a command declares a text field `field`, optional or not, as its
+/// description in the catalogue (`described`, [`described_command`]) says: a field of the kind
+/// text, the one [`Envelope::result_text`] reads (a name or an identifier written as a string
+/// is not one). A command the registry does not know (`None`) is left to the call, which
+/// answers it.
 fn holds_text_field(described: Option<&Value>, field: &str) -> bool {
     let Some(described) = described else {
         return true;
     };
-    let kind = &described["result_schema"]["properties"][field]["type"];
-    kind.as_str() == Some(TEXT_TYPE)
-        || kind
-            .as_array()
-            .is_some_and(|kinds| kinds.iter().any(|kind| kind.as_str() == Some(TEXT_TYPE)))
+    let schema = value_schema(&described["result_schema"]["properties"][field]);
+    schema[t3dd_command::VALUE_KIND_MARK].as_str() == Some(t3dd_reflect::ValueKind::Text.label())
 }
-
-/// The type of a text in the schemas of the catalogue.
-const TEXT_TYPE: &str = "string";
 
 /// The description of the command `name` in the catalogue, read as JSON; `None` when the
 /// registry does not know it (the call answers that). A description that does not read holds
@@ -587,7 +753,13 @@ fn described_command(registry: &Registry, name: &str) -> Option<Value> {
     registry
         .describe(name)
         .ok()
-        .map(|described| serde_json::from_slice(described).unwrap_or(Value::Null))
+        .map(|described| read_description(described).unwrap_or(Value::Null))
+}
+
+/// A description of the catalogue, its bytes read as JSON: whether the registry lends the
+/// bytes or a view that holds them, the same line reads them.
+fn read_description(described: impl Deref<Target = [u8]>) -> serde_json::Result<Value> {
+    serde_json::from_slice(&described)
 }
 
 /// The arguments of a command formed as JSON from `values`, each value read as the schema of
@@ -665,25 +837,6 @@ const BOOLEAN_TYPE: &str = "boolean";
 /// The type of the absent case of an optional value in the schemas of the catalogue.
 const NULL_TYPE: &str = "null";
 
-/// The text of the field `field` of the result of the envelope `written`; `None` when it has
-/// none.
-fn result_field(written: &str, field: &str) -> Option<String> {
-    let written: Value = serde_json::from_str(written).ok()?;
-    written
-        .get("result")?
-        .get(field)?
-        .as_str()
-        .map(str::to_owned)
-}
-
-/// The message of the error of the envelope `written`, or what stands for it when it has none.
-fn error_message(written: &str) -> String {
-    serde_json::from_str::<Value>(written)
-        .ok()
-        .and_then(|envelope| envelope["error"]["message"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| "it did not end well; its envelope says how".to_owned())
-}
-
 /// The help: the entry points, the commands with their class and summary, the statuses.
 fn help(registry: &Registry) -> String {
     let mut text = format!(
@@ -693,11 +846,13 @@ fn help(registry: &Registry) -> String {
          Usage:\n\
          \x20 cargo {TOOL_ALIAS} {CATALOG_ENTRY}\n\
          \x20     the catalogue of the commands (t3dd.catalog.v1), their arguments and results\n\
-         \x20 cargo {TOOL_ALIAS} {CALL_ENTRY} <name> [{ARGS_OPTION} '<json>' | {ARG_OPTION} <argument> <value>...] [{RESULT_TEXT_OPTION} <field>]\n\
+         \x20 cargo {TOOL_ALIAS} {CALL_ENTRY} <name> [{ARGS_OPTION} '<json>' | {ARG_OPTION} <argument> <value>...] [{DRY_RUN_OPTION}] [{RESULT_TEXT_OPTION} <field>]\n\
          \x20     runs a command: its envelope (t3dd.result.v1) on standard output, its events\n\
          \x20     as lines on standard error; its arguments as one JSON object, or value by value\n\
          \x20     ({ARG_OPTION} repeated for each item of a list), formed by the tool; with\n\
-         \x20     {RESULT_TEXT_OPTION}, the text of one field of its result instead of the envelope\n\
+         \x20     {DRY_RUN_OPTION}, what the call would do, its plan, nothing done (the class of\n\
+         \x20     each command in the catalogue says which have one); with {RESULT_TEXT_OPTION},\n\
+         \x20     the text of one field of its result instead of the envelope (not with {DRY_RUN_OPTION})\n\
          \x20 cargo {TOOL_ALIAS} {HELP_ENTRY}\n\
          \n\
          Commands:\n"

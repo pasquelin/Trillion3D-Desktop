@@ -17,6 +17,9 @@ pub(crate) use declared::{
     CallList, EventPage, GestureList, HistoryPage, JobList, ListResult, PlayerList, ScriptErrors,
     SubscriptionResult,
 };
+/// The results the tests of the federation read.
+#[cfg(all(test, feature = "federation"))]
+pub(crate) use declared::{CatalogResult, SearchResult};
 pub use declared::{JobReport, NoArgs, NoResult};
 /// The commands that change the players of a world, and their arguments, as the boundary
 /// reads them.
@@ -55,7 +58,7 @@ pub const EVENT_UNSUBSCRIBE: &str = "event.unsubscribe";
 /// The name of `confirmation.list`, which a surface names to a person who must confirm.
 pub const CONFIRMATION_LIST: &str = "confirmation.list";
 
-pub(crate) use declared::page_limit;
+pub(crate) use declared::{LocalSourceStatus, page_limit};
 
 #[crate::command_set]
 mod declared {
@@ -278,6 +281,50 @@ mod declared {
                 reason: unavailable.unwrap_or_default(),
             });
         }
+        // The commands the providers outside the host inscribed, after those of the host, in
+        // the order of their names: of no module, available while inscribed (docs/design/
+        // commandes.md, amendment 87 point B9).
+        #[cfg(feature = "federation")]
+        if page.next_cursor == 0
+            && args.module.as_deref().is_none_or(str::is_empty)
+            && let Some(today) = registry.today()
+        {
+            // Filtered on the borrowed entry: only a command the page keeps is copied.
+            for command in today.federated() {
+                let keep = args
+                    .domain
+                    .as_deref()
+                    .is_none_or(|domain| crate::grammar::domain_of(command.name()) == domain)
+                    && args
+                        .effect
+                        .as_deref()
+                        .is_none_or(|wanted| wanted == command.effect().as_str());
+                if !keep {
+                    continue;
+                }
+                rank += 1;
+                if rank <= args.cursor {
+                    continue;
+                }
+                if t3dd_base::noise::saturated_u32(page.commands.len()) >= limit {
+                    page.next_cursor = rank - 1;
+                    break;
+                }
+                page.commands.push(IndexEntry {
+                    name: command.name().to_owned(),
+                    summary: if registry.catalog.texts {
+                        command.summary().to_owned()
+                    } else {
+                        String::new()
+                    },
+                    effect: command.effect().as_str().to_owned(),
+                    phase: command.phase().to_owned(),
+                    module: String::new(),
+                    available: true,
+                    reason: String::new(),
+                });
+            }
+        }
         *out = page;
         Ok(Applied::Done)
     }
@@ -336,14 +383,26 @@ mod declared {
             &registry.live.list_limit,
             &registry.live.list_limit_max,
         );
-        let hits = registry
-            .search
-            .search(&args.query, usize::try_from(limit).unwrap_or(usize::MAX));
+        let most = usize::try_from(limit).unwrap_or(usize::MAX);
+        // The catalogue of today, once a provider inscribed commands: its index holds them too.
+        #[cfg(feature = "federation")]
+        if let Some(hits) = registry.search_today(&args.query, most) {
+            page.hits = hits
+                .into_iter()
+                .map(|(name, summary, score)| SearchHit {
+                    name,
+                    summary,
+                    score,
+                })
+                .collect();
+            return Ok(Applied::Done);
+        }
+        let hits = registry.search.search(&args.query, most);
         for hit in hits {
-            if let Some(command) = registry.commands.get(hit.rank) {
+            if let Some((name, summary)) = registry.hit_of_the_host(hit.rank) {
                 page.hits.push(SearchHit {
-                    name: command.decl.name.to_owned(),
-                    summary: command.decl.summary.to_owned(),
+                    name: name.to_owned(),
+                    summary: summary.to_owned(),
                     score: hit.score,
                 });
             }
@@ -384,7 +443,7 @@ mod declared {
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         let bytes = ctx.registry().describe(&args.name)?;
-        out.json = String::from_utf8_lossy(bytes).into_owned();
+        out.json = String::from_utf8_lossy(&bytes).into_owned();
         Ok(Applied::Done)
     }
 
@@ -487,6 +546,41 @@ mod declared {
         pub outbound: u64,
         /// Confirmations waiting.
         pub confirmations: u64,
+        /// The answers local sources never read, let go at their close, or once a source let go
+        /// without its close.
+        pub local_answers_unread: u64,
+        /// The answers to a local source let go because its generation had ended: they came after
+        /// its close.
+        pub local_answers_late: u64,
+        /// The answers to a local source let go because the overflow of its place was full.
+        pub local_answers_dropped: u64,
+        /// Each local source open, with its counts (docs/design/commandes.md, amendment 82
+        /// point 7).
+        pub local_sources: Vec<LocalSourceStatus>,
+    }
+
+    /// What `command.status` says of one local source open.
+    #[crate::command_result]
+    #[reflect(name = "command.local_source_status", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct LocalSourceStatus {
+        /// Its number.
+        pub source: u32,
+        /// Its origin.
+        #[reflect(trusted)]
+        pub origin: String,
+        /// The envelopes its reserve keeps.
+        pub reserve_kept: u64,
+        /// The calls that took an envelope of their own command.
+        pub reserve_hits: u64,
+        /// The calls that took none of their command.
+        pub reserve_misses: u64,
+        /// The envelopes given back and let go.
+        pub reserve_dropped: u64,
+        /// The places of answers it holds: answers promised, and answers waiting to be read.
+        pub answers_in_flight: u64,
+        /// The answers that came to it without a place, kept in its overflow.
+        pub answers_unplaced: u64,
     }
 
     /// Count the queues, the deferred and slow commands, the builds of the catalogue.
@@ -506,6 +600,16 @@ mod declared {
         page.busy_refusals = registry.counters.busy_refusals.load(Ordering::Relaxed);
         page.outbound = u64::try_from(registry.outbound.len()).unwrap_or(u64::MAX);
         page.confirmations = u64::try_from(registry.confirmations.count(now)).unwrap_or(u64::MAX);
+        page.local_answers_unread = registry
+            .counters
+            .local_answers_unread
+            .load(Ordering::Relaxed);
+        page.local_answers_late = registry.counters.local_answers_late.load(Ordering::Relaxed);
+        page.local_answers_dropped = registry
+            .counters
+            .local_answers_dropped
+            .load(Ordering::Relaxed);
+        page.local_sources = registry.local_source_statuses();
         Ok(Applied::Done)
     }
 
@@ -731,8 +835,8 @@ mod declared {
             page.calls.push(CallEntry {
                 invocation: call.invocation().to_string(),
                 name: registry
-                    .decl(crate::decl::CommandId(call.command))
-                    .map_or_else(String::new, |decl| decl.name.to_owned()),
+                    .command_name(crate::decl::CommandId(call.command))
+                    .map_or_else(String::new, str::to_owned),
                 tick: call.tick,
                 rank: call.rank,
                 pass: call.pass,
@@ -1561,8 +1665,8 @@ mod declared {
                     token: format!("{:x}", parked.token),
                     command: parked
                         .command
-                        .and_then(|id| registry.decl(id))
-                        .map_or_else(String::new, |decl| decl.name.to_owned()),
+                        .and_then(|id| registry.command_name(id))
+                        .map_or_else(String::new, str::to_owned),
                     plan: parked.plan,
                     job: replay.map_or_else(String::new, |(job, _)| job.to_string()),
                     line: replay.map_or(0, |(_, line)| t3dd_base::noise::saturated_u32(line)),

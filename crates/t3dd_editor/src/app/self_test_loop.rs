@@ -139,7 +139,7 @@ pub(super) fn report_image(
             let mut panels = [false; crate::session::PANEL_COUNT];
             for panel in PanelId::ALL {
                 let editor = &running.session.editor;
-                panels[panel.index()] =
+                panels[panel.rank()] =
                     running.zones.of(editor.kept().layout.zone(panel)).is_some()
                         && editor.open(panel);
             }

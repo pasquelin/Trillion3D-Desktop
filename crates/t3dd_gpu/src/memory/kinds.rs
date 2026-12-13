@@ -8,6 +8,7 @@ use t3dd_collections::NameId;
 use crate::binding::{SamplerId, ViewId};
 use crate::model::capability::least_common_multiple;
 use crate::model::handles::{BufferId, HeapId, TextureId};
+use crate::tape::format::EXTENT_AXES;
 
 /// The kind of memory of a resource.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -23,20 +24,14 @@ pub enum MemoryKind {
     DeviceVisible,
 }
 
+t3dd_base::define_choice_table!(pub(crate) MemoryKind {
+    Device,
+    Upload,
+    Readback,
+    DeviceVisible
+} read);
+
 impl MemoryKind {
-    /// Fixed (structure): every kind, in the order of its rank.
-    pub const ALL: [MemoryKind; 4] = [
-        MemoryKind::Device,
-        MemoryKind::Upload,
-        MemoryKind::Readback,
-        MemoryKind::DeviceVisible,
-    ];
-
-    /// Its rank in `ALL`.
-    pub const fn rank(self) -> usize {
-        self as usize
-    }
-
     /// The text form, for the commands.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -126,21 +121,22 @@ pub enum TextureFormat {
     Depth32Float,
 }
 
-/// Fixed (format): the bytes of one texel of each format, in the order of the variants of
-/// `TextureFormat` (each format's definition).
-const TEXEL_BYTES: [u64; 6] = [4, 4, 8, 16, 4, 4];
+/// Fixed (format): the bytes of one texel of each format, at the rank of the format (each
+/// format's definition): a format added or removed without its line stops the compilation.
+const TEXEL_BYTES: [u64; TextureFormat::ALL.len()] = [4, 4, 8, 16, 4, 4];
+
+t3dd_base::define_choice_table!(TextureFormat {
+    Rgba8Unorm,
+    Bgra8Unorm,
+    Rgba16Float,
+    Rgba32Float,
+    R32Float,
+    Depth32Float
+} read byte);
+
+crate::tape::format::tape_word!(pub(crate) TextureFormat, read pub);
 
 impl TextureFormat {
-    /// Every format, in the order of the variants.
-    pub const ALL: [TextureFormat; TEXEL_BYTES.len()] = [
-        Self::Rgba8Unorm,
-        Self::Bgra8Unorm,
-        Self::Rgba16Float,
-        Self::Rgba32Float,
-        Self::R32Float,
-        Self::Depth32Float,
-    ];
-
     /// The least common multiple of `bytes` and of the bytes of a texel of every format: an
     /// offset that is a multiple of it suits a copy of `bytes`' alignment and a copy from a
     /// buffer to a texture of any format. No power of two is assumed; `bytes` is not zero.
@@ -156,7 +152,7 @@ impl TextureFormat {
 
     /// The bytes of one texel.
     pub const fn texel_bytes(self) -> u64 {
-        TEXEL_BYTES[self as usize]
+        TEXEL_BYTES[self.rank()]
     }
 
     /// The text form, for the commands.
@@ -213,6 +209,29 @@ pub struct TextureDesc {
 }
 
 impl TextureDesc {
+    /// The texture of `width` × `height` texels of `format` and `usage`, one level, one layer
+    /// and one sample, in the memory of the device, under `account` and `name`.
+    pub const fn one_level(
+        [width, height]: [u32; EXTENT_AXES],
+        format: TextureFormat,
+        usage: TextureUsage,
+        account: MemoryAccount,
+        name: NameId,
+    ) -> Self {
+        Self {
+            width,
+            height,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+            format,
+            usage,
+            kind: MemoryKind::Device,
+            account,
+            name,
+        }
+    }
+
     /// The bytes of its texels packed without padding, every level, layer and sample: what it
     /// holds, not what an API lays it out in.
     pub fn packed_bytes(&self) -> u64 {

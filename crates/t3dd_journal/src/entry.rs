@@ -147,7 +147,7 @@ pub(crate) fn highest_lost(lost: &[u64; LEVEL_COUNT]) -> Option<JournalLevel> {
     JournalLevel::ALL
         .into_iter()
         .rev()
-        .find(|level| lost[level.index()] > 0)
+        .find(|level| lost[level.rank()] > 0)
 }
 
 /// Records lost by a ring that was full, or written where no ring could hold them, as the
@@ -195,7 +195,7 @@ impl JournalGap {
 
     /// The records of `level` lost.
     pub fn lost(&self, level: JournalLevel) -> u64 {
-        self.lost[level.index()]
+        self.lost[level.rank()]
     }
 
     /// Every record lost.

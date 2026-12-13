@@ -6,6 +6,7 @@
 
 use std::io;
 
+use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use t3dd_base::{
     ArgValue, BuildSetting, BuiltDetail, ErrorCode, ErrorMessage, MessageArgs, MessageTemplate,
@@ -61,14 +62,42 @@ pub enum Status {
     Pending,
 }
 
+/// Fixed (format): the text of [`Status::Done`], written by [`Status::as_str`] and read by
+/// [`Status::of_text`], as each text below: a status is spelt once, in this module; the schema
+/// of the envelope (`schema.rs`) reads them through [`Status::ALL`].
+const DONE_TEXT: &str = "done";
+
+/// Fixed (format): the text of [`Status::Unchanged`].
+const UNCHANGED_TEXT: &str = "unchanged";
+
+/// Fixed (format): the text of [`Status::Failed`].
+const FAILED_TEXT: &str = "failed";
+
+/// Fixed (format): the text of [`Status::Pending`].
+const PENDING_TEXT: &str = "pending";
+
 impl Status {
+    /// Fixed (format): every status, in the order the schema of the envelope lists them.
+    pub(crate) const ALL: [Status; 4] = [Self::Done, Self::Unchanged, Self::Failed, Self::Pending];
+
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Done => "done",
-            Self::Unchanged => "unchanged",
-            Self::Failed => "failed",
-            Self::Pending => "pending",
+            Self::Done => DONE_TEXT,
+            Self::Unchanged => UNCHANGED_TEXT,
+            Self::Failed => FAILED_TEXT,
+            Self::Pending => PENDING_TEXT,
+        }
+    }
+
+    /// The status a text names, as [`Status::as_str`] writes it; `None` for any other text.
+    fn of_text(text: &str) -> Option<Self> {
+        match text {
+            DONE_TEXT => Some(Self::Done),
+            UNCHANGED_TEXT => Some(Self::Unchanged),
+            FAILED_TEXT => Some(Self::Failed),
+            PENDING_TEXT => Some(Self::Pending),
+            _ => None,
         }
     }
 }
@@ -210,6 +239,43 @@ pub struct Envelope {
     /// first give back, only for a source that keeps envelopes; boxed, so that any other envelope
     /// carries one empty word.
     pub(crate) kept: Option<Box<KeptBoxes>>,
+    /// The places of answers this call still holds in the queue of its local source
+    /// (docs/design/commandes.md, amendment 82 point 10): taken at the gate, one for each answer
+    /// the call may still give; 0 for a call of any other source. It travels with the call from
+    /// one path to the next; a hand over leaves one with the answer given now and moves the rest
+    /// to who carries the call on (`hand_over`).
+    pub(crate) local_promised: u8,
+    /// The generation of the place of the local source these places were taken in: an answer
+    /// of a generation ended is let go, never given to the next holder of the place.
+    pub(crate) local_generation: u64,
+    /// The answer of a provider outside the host, relayed (docs/design/commandes.md, amendment
+    /// 87 point B7): its result, its error and its warnings, written as the provider wrote them in
+    /// place of those of the host. A box: one word for any other envelope.
+    #[cfg(feature = "federation")]
+    pub(crate) relayed: Option<Box<Relayed>>,
+}
+
+/// What an envelope relays of the answer of a provider outside the host: the members of the
+/// envelope its provider wrote, read once (`WrittenEnvelope`), written again as they were.
+#[cfg(feature = "federation")]
+#[derive(Clone, Debug)]
+pub(crate) struct Relayed {
+    /// Its result as JSON; `Null` when it holds none.
+    pub(crate) result: serde_json::Value,
+    /// Its error as JSON; `Null` when it holds none.
+    pub(crate) error: serde_json::Value,
+    /// The codes of its warnings, in their order.
+    pub(crate) warnings: Vec<String>,
+    /// The warnings past those it wrote in full.
+    pub(crate) warnings_dropped: u32,
+}
+
+#[cfg(feature = "federation")]
+impl Relayed {
+    /// The code of its error, when it holds one.
+    pub(crate) fn error_code(&self) -> Option<&str> {
+        self.error.get(CODE_KEY)?.as_str()
+    }
 }
 
 /// The boxes of the last command of an envelope a source keeps (docs/design/commandes.md,
@@ -417,6 +483,10 @@ impl Envelope {
             args_ref: ArgsRef::default(),
             prepared: None,
             kept: None,
+            local_promised: 0,
+            local_generation: 0,
+            #[cfg(feature = "federation")]
+            relayed: None,
         }
     }
 
@@ -597,7 +667,12 @@ impl Envelope {
 
     /// The call handed over to who carries it on (a job, a confirmation): its arguments
     /// and its result move into a pending envelope of the same call; this one keeps the rest.
+    /// Of the places of answers of a local source the call holds, this one keeps the place of
+    /// the answer it gives now, and the call carried on takes the others (amendment 82 point 10).
     pub(crate) fn hand_over(&mut self) -> Box<Envelope> {
+        let kept_here = self.local_promised.min(1);
+        let handed = self.local_promised - kept_here;
+        self.local_promised = kept_here;
         Box::new(Envelope {
             invocation: self.invocation,
             command: self.command,
@@ -630,6 +705,10 @@ impl Envelope {
             prepared: self.prepared.take(),
             // The kept boxes stay with this envelope, which its caller gives back.
             kept: None,
+            local_promised: handed,
+            local_generation: self.local_generation,
+            #[cfg(feature = "federation")]
+            relayed: None,
         })
     }
 
@@ -705,12 +784,78 @@ impl Envelope {
             args_ref: self.args_ref,
             prepared: None,
             kept: None,
+            // A copy holds no place of answer: only the call does.
+            local_promised: 0,
+            local_generation: 0,
+            #[cfg(feature = "federation")]
+            relayed: self.relayed.clone(),
         }
     }
 
-    /// The code of the error, when failed.
+    /// The code of the error, when failed: always a code of the host, `None` for an envelope a
+    /// provider outside the host answered and the host relays (docs/design/commandes.md,
+    /// amendment 87 point B7): a relayed failure is known by its status, its code read by
+    /// [`Envelope::error_code_text`].
     pub fn error_code(&self) -> Option<ErrorCode> {
         self.error.as_ref().map(CommandError::code)
+    }
+
+    /// The code of the error as text, when failed: the code of the host, or, under the option
+    /// `federation`, the code an envelope relays from a provider outside the host, which is no
+    /// code of the host (`dev.*`, or a general code the provider gave). What a reader of a code
+    /// reads, as the status of exit of a terminal (docs/design/commandes.md, amendment 87 point
+    /// B7).
+    pub fn error_code_text(&self) -> Option<&str> {
+        if let Some(error) = &self.error {
+            return Some(error.code().as_str());
+        }
+        #[cfg(feature = "federation")]
+        {
+            self.relayed.as_deref().and_then(Relayed::error_code)
+        }
+        #[cfg(not(feature = "federation"))]
+        None
+    }
+
+    /// The message of the error, when failed: the text the envelope writes in `message`, its
+    /// names written by their text; `None` when it holds no text, so that a reader says what
+    /// stands for it. Off the frame.
+    /// Under the option `federation`, the message of the error an envelope relays.
+    pub fn error_text(&self) -> Option<String> {
+        if let Some(error) = &self.error {
+            return Some(message_text(error)).filter(|text| !text.is_empty());
+        }
+        #[cfg(feature = "federation")]
+        {
+            self.relayed
+                .as_deref()
+                .and_then(|relayed| relayed.error.get(MESSAGE_KEY)?.as_str())
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        }
+        #[cfg(not(feature = "federation"))]
+        None
+    }
+
+    /// The text of the field `field` of the result, as the envelope writes it; `None` when the
+    /// result has no such field, or when it holds no text (an optional text absent included).
+    /// Under the option `federation`, the text of the field `field` of the result an envelope
+    /// relays.
+    pub fn result_text(&self, field: &str) -> Option<&str> {
+        #[cfg(feature = "federation")]
+        if let Some(relayed) = self.relayed.as_deref() {
+            return relayed.result.get(field)?.as_str();
+        }
+        let result = self.result.as_deref()?;
+        let rank = result
+            .type_desc()
+            .fields
+            .iter()
+            .position(|described| described.name == field)?;
+        let value = result.field(rank)?;
+        t3dd_reflect::value_as::<String>(value)
+            .or_else(|| t3dd_reflect::value_as::<Option<String>>(value)?.as_ref())
+            .map(String::as_str)
     }
 
     /// The result as `T`, when it is one.
@@ -906,6 +1051,262 @@ impl NameLookup for EngineNames {
     }
 }
 
+/// The text of the message of `error`, its names written by their text: what an envelope writes
+/// in `message`; empty when it cannot be written.
+pub(crate) fn message_text(error: &CommandError) -> String {
+    let mut text = String::new();
+    if error.0.message.write_text(&EngineNames, &mut text).is_err() {
+        text.clear();
+    }
+    text
+}
+
+/// Fixed (format): the key of the format of an envelope, written by [`EnvelopeJson`] and read
+/// by [`WrittenEnvelope`], as each key below: the name of a field is written once, in this
+/// module, which the schema of the envelope (`schema.rs`) reads too.
+pub(crate) const FORMAT_KEY: &str = "format";
+
+/// Fixed (format): the key of the status of an envelope.
+pub(crate) const STATUS_KEY: &str = "status";
+
+/// Fixed (format): the key of the result of an envelope.
+pub(crate) const RESULT_KEY: &str = "result";
+
+/// Fixed (format): the key of the error of an envelope.
+pub(crate) const ERROR_KEY: &str = "error";
+
+/// Fixed (format): the key of the code, in the error of an envelope.
+pub(crate) const CODE_KEY: &str = "code";
+
+/// Fixed (format): the key of the message, in the error of an envelope.
+pub(crate) const MESSAGE_KEY: &str = "message";
+
+/// Fixed (format): the key that says whether an envelope answers a dry run.
+pub(crate) const DRY_RUN_KEY: &str = "dry_run";
+
+/// Fixed (format): the key of the warnings of an envelope.
+pub(crate) const WARNINGS_KEY: &str = "warnings";
+
+/// Fixed (format): the key of the number of warnings past those an envelope carries in full.
+pub(crate) const WARNINGS_DROPPED_KEY: &str = "warnings_dropped";
+
+/// An envelope (`t3dd.result.v1`) another process wrote, read once, for the program that
+/// receives it: its status, whether it answers a dry run, its result, its error and its
+/// warnings. Read in one pass over the text: the other members of the envelope are skipped as
+/// they are read, never built. Never for an envelope of this process, which is read where it is
+/// held.
+#[derive(Clone, Debug)]
+pub struct WrittenEnvelope {
+    status: Status,
+    dry_run: bool,
+    /// The result as JSON; `Null` when the envelope holds none.
+    result: serde_json::Value,
+    /// The error as JSON; `Null` when the envelope holds none.
+    error: serde_json::Value,
+    /// The codes of the warnings, as written.
+    warnings: Vec<String>,
+    /// The number of warnings past those written in full.
+    warnings_dropped: u32,
+}
+
+impl WrittenEnvelope {
+    /// The envelope `written` holds; `None` for a text that is not one: not JSON, not an
+    /// object, not of the format `t3dd.result.v1`, or without a status this format knows.
+    pub fn read(written: &[u8]) -> Option<WrittenEnvelope> {
+        let mut reader = serde_json::Deserializer::from_slice(written);
+        let read = reader.deserialize_map(WrittenVisitor).ok()?;
+        reader.end().ok()?;
+        read
+    }
+
+    /// What became of the call.
+    pub fn status(&self) -> Status {
+        self.status
+    }
+
+    /// Whether the envelope answers a dry run.
+    pub fn dry_run(&self) -> bool {
+        self.dry_run
+    }
+
+    /// The text of the field `field` of the result; `None` when the result has no such field,
+    /// or when it is not a text.
+    pub fn result_text(&self, field: &str) -> Option<&str> {
+        self.result.get(field)?.as_str()
+    }
+
+    /// The code of the error, when the envelope holds one.
+    pub fn error_code(&self) -> Option<&str> {
+        self.error.get(CODE_KEY)?.as_str()
+    }
+
+    /// The message of the error, when the envelope holds one.
+    pub fn error_message(&self) -> Option<&str> {
+        self.error.get(MESSAGE_KEY)?.as_str()
+    }
+
+    /// The codes of the warnings, in their order.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// The number of warnings past those written in full ([`WrittenEnvelope::warnings`]):
+    /// counted by the writer, so that none is lost unsaid.
+    pub fn warnings_dropped(&self) -> u32 {
+        self.warnings_dropped
+    }
+
+    /// Its status, and what an envelope of the host relays of it: its result, its error and its
+    /// warnings, moved, never copied (docs/design/commandes.md, amendment 87 point B7).
+    #[cfg(feature = "federation")]
+    pub(crate) fn into_relayed(self) -> (Status, Relayed) {
+        (
+            self.status,
+            Relayed {
+                result: self.result,
+                error: self.error,
+                warnings: self.warnings,
+                warnings_dropped: self.warnings_dropped,
+            },
+        )
+    }
+}
+
+/// The reader of the members of an envelope, in one pass: the envelope, or `None` when its
+/// format is not `t3dd.result.v1`, or its status missing or unknown.
+struct WrittenVisitor;
+
+impl<'de> Visitor<'de> for WrittenVisitor {
+    type Value = Option<WrittenEnvelope>;
+
+    fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("an envelope, a JSON object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut format = false;
+        let mut status = None;
+        let mut dry_run = false;
+        let mut result = serde_json::Value::Null;
+        let mut error = serde_json::Value::Null;
+        let mut warnings = Vec::new();
+        let mut warnings_dropped = 0;
+        while let Some(key) = map.next_key::<WrittenKey>()? {
+            match key {
+                WrittenKey::Format => format = map.next_value::<FormatText>()?.0,
+                WrittenKey::Status => status = map.next_value::<StatusText>()?.0,
+                WrittenKey::Warnings => warnings = map.next_value()?,
+                WrittenKey::WarningsDropped => warnings_dropped = map.next_value()?,
+                WrittenKey::DryRun => dry_run = map.next_value()?,
+                WrittenKey::Result => result = map.next_value()?,
+                WrittenKey::Error => error = map.next_value()?,
+                WrittenKey::Other => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(status.filter(|_| format).map(|status| WrittenEnvelope {
+            status,
+            dry_run,
+            result,
+            error,
+            warnings,
+            warnings_dropped,
+        }))
+    }
+}
+
+/// A key of an envelope, as its reader tells them apart.
+enum WrittenKey {
+    Format,
+    Status,
+    Warnings,
+    WarningsDropped,
+    DryRun,
+    Result,
+    Error,
+    /// A member the reader skips.
+    Other,
+}
+
+impl<'de> Deserialize<'de> for WrittenKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_identifier(WrittenKeyVisitor)
+    }
+}
+
+/// The reader of a key of an envelope.
+struct WrittenKeyVisitor;
+
+impl Visitor<'_> for WrittenKeyVisitor {
+    type Value = WrittenKey;
+
+    fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("a key of an envelope")
+    }
+
+    fn visit_str<E: de::Error>(self, key: &str) -> Result<WrittenKey, E> {
+        Ok(match key {
+            FORMAT_KEY => WrittenKey::Format,
+            STATUS_KEY => WrittenKey::Status,
+            DRY_RUN_KEY => WrittenKey::DryRun,
+            RESULT_KEY => WrittenKey::Result,
+            ERROR_KEY => WrittenKey::Error,
+            WARNINGS_KEY => WrittenKey::Warnings,
+            WARNINGS_DROPPED_KEY => WrittenKey::WarningsDropped,
+            _ => WrittenKey::Other,
+        })
+    }
+}
+
+/// Whether the format of an envelope, read from its text, is `t3dd.result.v1`.
+struct FormatText(bool);
+
+impl<'de> Deserialize<'de> for FormatText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_str(FormatTextVisitor)
+    }
+}
+
+/// The reader of the text of a format.
+struct FormatTextVisitor;
+
+impl Visitor<'_> for FormatTextVisitor {
+    type Value = FormatText;
+
+    fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("the format of an envelope, a text")
+    }
+
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<FormatText, E> {
+        Ok(FormatText(text == RESULT_FORMAT))
+    }
+}
+
+/// The status of an envelope, read from its text; `None` for a text this format does not know.
+struct StatusText(Option<Status>);
+
+impl<'de> Deserialize<'de> for StatusText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_str(StatusTextVisitor)
+    }
+}
+
+/// The reader of the text of a status.
+struct StatusTextVisitor;
+
+impl Visitor<'_> for StatusTextVisitor {
+    type Value = StatusText;
+
+    fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("the status of an envelope, a text")
+    }
+
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<StatusText, E> {
+        Ok(StatusText(Status::of_text(text)))
+    }
+}
+
 /// The envelope and the registry that writes it.
 struct EnvelopeJson<'a> {
     envelope: &'a Envelope,
@@ -916,17 +1317,9 @@ impl Serialize for EnvelopeJson<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let envelope = self.envelope;
         let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("format", RESULT_FORMAT)?;
-        map.serialize_entry("status", envelope.status.as_str())?;
-        map.serialize_entry("result", &envelope.result.as_deref().map(ValueToSerde))?;
-        map.serialize_entry(
-            "error",
-            &envelope.error.as_ref().map(|error| ErrorJson {
-                error,
-                envelope,
-                registry: self.registry,
-            }),
-        )?;
+        map.serialize_entry(FORMAT_KEY, RESULT_FORMAT)?;
+        map.serialize_entry(STATUS_KEY, envelope.status.as_str())?;
+        self.result_and_error(&mut map)?;
         map.serialize_entry(
             "invocation",
             &InvocationJson {
@@ -949,10 +1342,8 @@ impl Serialize for EnvelopeJson<'_> {
         map.serialize_entry("undo", &envelope.undo.map(UndoJson))?;
         map.serialize_entry("undoable", &envelope.undo.is_some())?;
         map.serialize_entry("job", &envelope.job.map(DisplayJson))?;
-        map.serialize_entry("dry_run", &envelope.dry_run)?;
-        map.serialize_entry("warnings", &WarningsJson(&envelope.warnings))?;
-        // The warnings past `WARNINGS_MAX`: counted, so that none is lost unsaid.
-        map.serialize_entry("warnings_dropped", &envelope.warnings.dropped())?;
+        map.serialize_entry(DRY_RUN_KEY, &envelope.dry_run)?;
+        self.warnings(&mut map)?;
         map.serialize_entry("events_after", &envelope.events_after)?;
         if envelope.answer_follows {
             map.serialize_entry("answer_follows", &true)?;
@@ -970,6 +1361,53 @@ impl Serialize for EnvelopeJson<'_> {
             map.serialize_entry("hint_args", &AfterPendingArgs(number))?;
         }
         map.end()
+    }
+}
+
+impl EnvelopeJson<'_> {
+    /// Writes the result and the error: those of the host, or, under the option `federation`,
+    /// those a provider outside the host wrote, relayed as it wrote them, unless the host refused
+    /// or ended the call itself (its own error then).
+    fn result_and_error<M: SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
+        let envelope = self.envelope;
+        #[cfg(feature = "federation")]
+        if let Some(relayed) = envelope.relayed.as_deref() {
+            map.serialize_entry(RESULT_KEY, &relayed.result)?;
+            return match &envelope.error {
+                Some(error) => map.serialize_entry(
+                    ERROR_KEY,
+                    &ErrorJson {
+                        error,
+                        envelope,
+                        registry: self.registry,
+                    },
+                ),
+                None => map.serialize_entry(ERROR_KEY, &relayed.error),
+            };
+        }
+        map.serialize_entry(RESULT_KEY, &envelope.result.as_deref().map(ValueToSerde))?;
+        map.serialize_entry(
+            ERROR_KEY,
+            &envelope.error.as_ref().map(|error| ErrorJson {
+                error,
+                envelope,
+                registry: self.registry,
+            }),
+        )
+    }
+
+    /// Writes the warnings and the count of those past them: those of the host, or, under the
+    /// option `federation`, those a provider outside the host wrote.
+    fn warnings<M: SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
+        let envelope = self.envelope;
+        #[cfg(feature = "federation")]
+        if let Some(relayed) = envelope.relayed.as_deref() {
+            map.serialize_entry(WARNINGS_KEY, &relayed.warnings)?;
+            return map.serialize_entry(WARNINGS_DROPPED_KEY, &relayed.warnings_dropped);
+        }
+        map.serialize_entry(WARNINGS_KEY, &WarningsJson(&envelope.warnings))?;
+        // The warnings past `WARNINGS_MAX`: counted, so that none is lost unsaid.
+        map.serialize_entry(WARNINGS_DROPPED_KEY, &envelope.warnings.dropped())
     }
 }
 
@@ -1072,12 +1510,8 @@ impl Serialize for ErrorJson<'_> {
         let error = &self.error.0;
         let template = error.message.template();
         let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("code", error.code.as_str())?;
-        let mut text = String::new();
-        if error.message.write_text(&EngineNames, &mut text).is_err() {
-            text.clear();
-        }
-        map.serialize_entry("message", &text)?;
+        map.serialize_entry(CODE_KEY, error.code.as_str())?;
+        map.serialize_entry(MESSAGE_KEY, &message_text(self.error))?;
         if template.hint.is_some() {
             let mut hint = String::new();
             if error.message.write_hint(&EngineNames, &mut hint).is_ok() {
@@ -1519,6 +1953,138 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    /// An envelope done with a warning, refused by an error whose message names something, then
+    /// a dry run, written by the writer, reads back by [`WrittenEnvelope`]: the same status, dry
+    /// run, text of a field, code, message and warnings; and the envelope held says the same
+    /// message and text of a field ([`Envelope::error_text`], [`Envelope::result_text`]).
+    #[test]
+    fn a_written_envelope_reads_back_what_the_writer_wrote() -> Outcome {
+        // Fixed (structure): the name the message of the refusal names.
+        const NAMED: &str = "test.written_envelope_name";
+        let registry = crate::tests::registry()?;
+        let mut done = measured("its text", 1.5);
+        // One warning past those written in full: written counted.
+        for code in crate::codes::ALL.iter().take(WARNINGS_MAX + 1) {
+            done.warnings.push(**code);
+        }
+        let mut refused = measured("", 0.0);
+        refused.fail(CommandError::new(
+            crate::codes::NOT_FOUND,
+            t3dd_base::message!(
+                "nothing is named {name}",
+                name = t3dd_collections::intern(NAMED)?
+            ),
+        ));
+        let mut dry = measured("planned", 2.0);
+        dry.dry_run = true;
+        for envelope in [&done, &refused, &dry] {
+            let read = WrittenEnvelope::read(envelope.to_json(&registry).as_bytes())
+                .ok_or("an envelope the writer wrote reads back")?;
+            assert_eq!(read.status(), envelope.status);
+            assert_eq!(read.dry_run(), envelope.dry_run);
+            let text = envelope
+                .result_as::<Measured>()
+                .map(|result| result.text.as_str());
+            assert_eq!(read.result_text("text"), text);
+            assert_eq!(envelope.result_text("text"), text);
+            assert_eq!(read.result_text("value"), None);
+            assert_eq!(envelope.result_text("value"), None);
+            assert_eq!(envelope.result_text("absent"), None);
+            assert_eq!(
+                read.error_code(),
+                envelope.error_code().map(|code| code.as_str())
+            );
+            // The message as the writer writes it: each name by its text.
+            let mut message = None;
+            if let Some(error) = &envelope.error {
+                let mut text = String::new();
+                error.0.message.write_text(&EngineNames, &mut text)?;
+                message = Some(text);
+            }
+            assert_eq!(read.error_message(), message.as_deref());
+            assert_eq!(envelope.error_text(), message);
+            let warnings: Vec<&str> = envelope
+                .warnings
+                .codes()
+                .iter()
+                .map(|code| code.as_str())
+                .collect();
+            assert_eq!(read.warnings(), warnings.as_slice());
+            assert_eq!(read.warnings_dropped(), envelope.warnings.dropped());
+        }
+        assert_eq!(done.warnings.dropped(), 1);
+        assert_eq!(
+            refused.error_text(),
+            Some(format!("nothing is named {NAMED}"))
+        );
+        assert_eq!(done.error_text(), None);
+        Ok(())
+    }
+
+    /// The template of an error whose text is built: an empty text in the test below.
+    static BUILT_TEXT: MessageTemplate = MessageTemplate::checked("{what}", &["what"], None, None);
+
+    /// An error whose message holds no text has no text of error: the reader says what stands
+    /// for it.
+    #[test]
+    fn an_empty_message_is_no_text_of_error() {
+        let mut refused = measured("", 0.0);
+        refused.fail(CommandError::built(
+            crate::codes::INTERNAL,
+            &BUILT_TEXT,
+            String::new(),
+            Vec::new(),
+        ));
+        assert!(refused.error.is_some());
+        assert_eq!(refused.error_text(), None);
+    }
+
+    /// Every status reads back from the text the writer gives it, and no other text does.
+    #[test]
+    fn every_status_reads_back_from_its_text() {
+        for status in [
+            Status::Done,
+            Status::Unchanged,
+            Status::Failed,
+            Status::Pending,
+        ] {
+            assert_eq!(Status::of_text(status.as_str()), Some(status));
+        }
+        assert_eq!(Status::of_text("Done"), None);
+        assert_eq!(Status::of_text(""), None);
+    }
+
+    /// A text that is not an envelope reads as none, without a panic.
+    #[test]
+    fn a_text_that_is_not_an_envelope_reads_as_none() {
+        for text in [
+            "",
+            "not json",
+            "[1, 2]",
+            r#""done""#,
+            r#"{"result": {"text": "a"}}"#,
+            r#"{"format": "t3dd.result.v1", "status": "lost"}"#,
+            r#"{"format": "t3dd.result.v1", "status": 3}"#,
+            r#"{"format": "t3dd.result.v1", "status": "done"} trailing"#,
+            r#"{"status": "done"}"#,
+            r#"{"format": "t3dd.result.v2", "status": "done"}"#,
+            r#"{"format": "t3dd.result.v1", "status": "done", "warnings": [1]}"#,
+        ] {
+            assert!(WrittenEnvelope::read(text.as_bytes()).is_none(), "{text}");
+        }
+        let read = WrittenEnvelope::read(
+            br#"{"format": "t3dd.result.v1", "status": "unchanged", "warnings": ["a.b"]}"#,
+        );
+        assert_eq!(
+            read.as_ref().map(WrittenEnvelope::status),
+            Some(Status::Unchanged)
+        );
+        assert_eq!(
+            read.as_ref().map(WrittenEnvelope::warnings),
+            Some(&["a.b".to_owned()][..])
+        );
     }
 
     #[test]

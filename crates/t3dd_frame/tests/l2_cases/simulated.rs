@@ -10,7 +10,9 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{NanoDuration, Nanos, Rate};
-use t3dd_frame::conductor::{ConductorStatus, FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
+use t3dd_frame::conductor::{
+    ConductorStatus, FrameSettings, LotKind, MAIN_OUTPUT, OutputId, TrackClockSettings,
+};
 use t3dd_frame::ring::FrameRing;
 
 use crate::l2_common::scenarios::{
@@ -137,7 +139,7 @@ fn long_images_in_simulated_time(stages: Stages) {
     }
     assert!(long.images_count() >= 8, "{stages:?}: the long images left");
     let status = rig.conductor.status();
-    assert_eq!(status.slot_blocked, 0, "{stages:?}: {status:?}");
+    assert_eq!(status.holds.slot_blocked, 0, "{stages:?}: {status:?}");
     assert_eq!(
         rig.conductor.steps_skipped(master),
         Some(0),
@@ -162,15 +164,18 @@ fn a_stage_of_every_step_skips_nothing_in_simulated_time() {
     within(|| {
         let defaults = FrameSettings::default();
         let status = every_step_in_simulated_time(&defaults);
-        assert_eq!(status.pending_blocked, 0, "{status:?}");
+        assert_eq!(status.holds.pending_blocked, 0, "{status:?}");
         let settings = FrameSettings {
-            max_pending_ticks: Some(4),
+            track_clock: TrackClockSettings {
+                max_pending_ticks: Some(4),
+                ..defaults.track_clock
+            },
             pipeline_slots: 16,
             ..defaults
         };
         let status = every_step_in_simulated_time(&settings);
-        assert_eq!(status.slot_blocked, 0, "{status:?}");
-        assert!(status.pending_blocked > 0, "{status:?}");
+        assert_eq!(status.holds.slot_blocked, 0, "{status:?}");
+        assert!(status.holds.pending_blocked > 0, "{status:?}");
     });
 }
 

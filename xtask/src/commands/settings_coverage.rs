@@ -161,7 +161,7 @@ pub mod commands {
                 registry,
                 invocation,
                 &topics::COVERAGE_STEP_DONE,
-                [point, outcome],
+                [point, coverage::POINTS, outcome],
             );
         };
         let incomplete = |error: &Error| command_error(error, INCOMPLETE);
@@ -263,9 +263,10 @@ pub mod commands {
 mod tests {
     use super::CoverageArgs;
     use super::commands::{games_checked, not_whole};
-    use crate::settings::{PROJECT_FILE, Session, resolve};
+    use crate::settings::{Session, resolve};
     use crate::settings_coverage::TEST_NAME;
     use crate::test_support::TemporaryDirectory;
+    use t3dd_settings::PROJECT_FILE;
 
     /// The result holds what the report holds, so that a call that writes none loses nothing.
     #[test]

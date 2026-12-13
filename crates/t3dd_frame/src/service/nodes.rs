@@ -63,7 +63,7 @@ impl ExclusiveTask for SettingsIntake {
             entries,
             entries_spare,
             budget,
-            budget_reads,
+            counts,
             budget_step_ns,
             ..
         } = load;
@@ -80,7 +80,7 @@ impl ExclusiveTask for SettingsIntake {
         if boundary.take_budget_moved() || *budget_step_ns != step_ns {
             duration = lot_budget(world, step_ns);
             *budget_step_ns = step_ns;
-            *budget_reads = budget_reads.saturating_add(1);
+            counts.budget_reads = counts.budget_reads.saturating_add(1);
         }
         *budget = LotBudget {
             started: now,
@@ -185,8 +185,7 @@ impl ExclusiveTask for SettingsPublication {
             route,
             first_unplanned,
             budget,
-            s2_ns,
-            overran,
+            counts,
             clock_waits,
             removed,
             ..
@@ -258,9 +257,9 @@ impl ExclusiveTask for SettingsPublication {
         // A read of its own: the pass, the births and the closing of the pass took a time the
         // read of the budget cannot see.
         let ended = self.clock.now();
-        *s2_ns = ended.0.saturating_sub(budget.started.0);
+        counts.s2_ns = ended.0.saturating_sub(budget.started.0);
         if ended > budget.end() {
-            *overran = overran.saturating_add(1);
+            counts.overran = counts.overran.saturating_add(1);
         }
         let Some(mut version) = version else {
             return Ok(ExclusiveOutcome::Continue);

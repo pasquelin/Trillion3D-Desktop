@@ -24,7 +24,7 @@ mod admin_writes;
 mod answer;
 mod catalog;
 mod declared;
-mod edit;
+pub(crate) mod edit;
 mod files;
 pub mod forms;
 mod observe;
@@ -39,20 +39,42 @@ mod topics;
 mod work;
 
 pub(crate) use answer::refusal_text;
+pub use answer::settings_file_error;
 pub use catalog::{MANIFEST_ORIGIN_PREFIX, SchemaBytes, SettingsCatalog, settings_manual};
+// The answer of the schema, the defaults of the schema a new file names and the lists of the
+// codes the commands of the files declare, which a tool that serves the settings of its own
+// registry takes as the host's (`docs/design/reglages.md`, amendment 54).
+pub use catalog::schema_answer;
+pub use declared::SCHEMA_DIRECTIVE_DEFAULT;
+pub use declared::SCHEMA_PATH_DEFAULT;
 pub(crate) use declared::follow_platform_decl;
 pub use declared::{
     ALL_PROJECTS_FILE_NAME, DEV_USER_FOLDER, FileSettings, SETTING_MODULE, SETTING_SETS,
     UserSettings, all_projects_file_of, declare_sets,
 };
+// The answers of the commands that read and write the files of the author, on a registry alone:
+// what the host answers and what a tool answers on a registry it froze (`docs/design/reglages.md`,
+// amendment 52).
+#[cfg(feature = "author-files")]
+pub use edit::{
+    AuthorFile, AuthorValuesWritten, WrittenStates, write_author_values, written_states,
+};
+pub use edit::{
+    AuthorTarget, AuthorWrite, file_write_plan, project_path_fits, written_not_applied,
+};
+pub use files::push_refused_entries;
+pub use observe::{setting_provenance, settings_page};
+#[cfg(feature = "author-files")]
+pub use project::{AuthorClear, author_values_to_clear, author_values_to_set};
 // What `setting.pending.list` answers, which the test aids read (`test_support::pending_rows`).
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub(crate) use observe::pending_list;
-pub use search::{SettingsSearch, declaration_lacks};
+pub use search::{NameOrder, SettingsSearch, declaration_lacks};
 pub use service::{
     PendingCommonReload, PendingReload, SettingsService, UserSave, invocation_of, invocation_word,
 };
 pub use session::MASKED_PLAN;
+pub use set::commands::{AUTHOR_ERRORS, FILE_WRITE_ERRORS, LIST_ERRORS, READ_ERRORS};
 pub use set::{SETTING_COMMANDS, commands};
 pub use topics::{
     EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingChangedEvent, SETTING_CHANGED,

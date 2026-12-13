@@ -21,6 +21,13 @@ A module is a crate that exposes `pub static MODULE`, whose type implements
 | `trim` | at the service point | gives back what it keeps in reserve |
 | `stop` | at the service point | gives back what it took; it never waits |
 
+A module with nothing to do at `declare`, `install`, `trim` or `stop` still writes the step,
+so that none is forgotten, by one line inside its `impl` block in place of the method:
+`t3dd_module::declares_nothing!();` (it declares nothing), `t3dd_module::installs_as_is!();`
+(the prepared value runs as it is; the type implements `RunningModule` too),
+`t3dd_module::trims_nothing!();` (it keeps nothing in reserve) and
+`t3dd_module::stops_nothing!();` (it took nothing to give back).
+
 A preparation may also say it cannot run yet (`PrepareContext::blocked`): the module waits,
 blocked, and its preparation runs again when one of its threads asks its service.
 
@@ -64,7 +71,8 @@ The preparation also gives, on demand:
 - `keep_for_host` and `kept_for_host`, a value the host holds for you from one life to the next
   (see below);
 - `offer_taken(name)`, whether a module present — switched on or not — takes the offer `name`
-  you declared: skip building an offer nobody takes; a name you did not declare is refused with
+  you declared (each offer is declared once: a name declared twice is refused at the start,
+  `module.declared_twice`): skip building an offer nobody takes; a name you did not declare is refused with
   `module.offer_undeclared`;
 - `take_host_offer(name)`, a value the program of the host gave at its launch
   (`EngineBuilder::host_offer`, declared with `takes_from_host`): a lease, as for the offer of
@@ -470,7 +478,8 @@ again once `module.started` says it.
 
 **Your error codes.** Declare them with `t3dd_base::error_codes!`, each with its
 documentation, and give the list it makes (`declared.error_codes(&codes::LIST)`): `error.list`
-gives each code with that documentation as its description, under your module.
+gives each code with that documentation as its description, under your module. A code you
+declare twice, in one list or in two, is refused at the start (`module.declared_twice`).
 
 ## What is not there yet
 

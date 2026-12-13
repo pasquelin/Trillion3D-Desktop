@@ -28,6 +28,10 @@ pub const WIDE_UNSIGNED_PATTERN: &str = "^[0-9]{1,20}$";
 /// (docs/design/commandes.md §3.9.4): its writer here, its readers on the surfaces.
 pub const UNTRUSTED_MARK: &str = "x-t3dd-untrusted";
 
+/// The mark of the kind of a value a schema writes as a string (a text, a name, a key…), its
+/// label that of `t3dd_reflect::ValueKind::label`: its writer here, its readers in the tools.
+pub const VALUE_KIND_MARK: &str = "x-t3dd-kind";
+
 /// Fixed (format): the depth of the types of the arguments and results of a command, the
 /// deepest the schema and the search for a path go: a recursive type stops there, its deeper
 /// values described by the schema as any JSON value, and a game action whose arguments go
@@ -507,7 +511,7 @@ impl Writer {
             }
             other => {
                 map.insert("type".to_owned(), Value::from("string"));
-                map.insert("x-t3dd-kind".to_owned(), Value::from(other.label()));
+                map.insert(VALUE_KIND_MARK.to_owned(), Value::from(other.label()));
                 if let Some(pattern) = field.and_then(|field| field.pattern) {
                     map.insert("pattern".to_owned(), Value::from(pattern.text()));
                 }
@@ -558,29 +562,42 @@ pub fn nested_schema(mut schema: Value) -> Value {
 /// schema nests without its `$schema`; the envelope carries the dialect at its root.
 pub fn envelope_schema(result: Value) -> Value {
     let result = nested_schema(result);
-    // The argument of the command that reads an outcome again, written once.
+    // The argument of the command that reads an outcome again, written once; the keys and the
+    // statuses the writer of the envelope writes, read where they are written.
     let invocation = crate::registry::AFTER_PENDING_ARGUMENT;
+    use crate::envelope::{
+        CODE_KEY, DRY_RUN_KEY, ERROR_KEY, FORMAT_KEY, MESSAGE_KEY, RESULT_KEY, STATUS_KEY, Status,
+        WARNINGS_DROPPED_KEY, WARNINGS_KEY,
+    };
+    let statuses = Status::ALL.map(Status::as_str);
     json!({
         "$schema": SCHEMA_DIALECT,
         "type": "object",
         "properties": {
-            "format": {"const": crate::envelope::RESULT_FORMAT},
-            "status": {"enum": ["done", "unchanged", "failed", "pending"]},
-            "result": {"anyOf": [result, {"type": "null"}]},
-            "error": {"anyOf": [{
+            (FORMAT_KEY): {"const": crate::envelope::RESULT_FORMAT},
+            (STATUS_KEY): {"enum": statuses},
+            (RESULT_KEY): {"anyOf": [result, {"type": "null"}]},
+            (ERROR_KEY): {"anyOf": [{
                 "type": "object",
                 "properties": {
-                    "code": {"type": "string"},
+                    (CODE_KEY): {"type": "string"},
                     // The message and the hint may cite a value that comes from data (a line
                     // of a file, a name in a scene): never trusted (commandes.md, amendment 27).
-                    "message": {"type": "string", UNTRUSTED_MARK: true},
+                    (MESSAGE_KEY): {"type": "string", UNTRUSTED_MARK: true},
                     "hint": {"type": "string", UNTRUSTED_MARK: true},
                     "field": {"type": "string"},
                     "hint_command": {"type": "string"},
                     "retryable": {"type": "boolean"},
-                    "details": {"type": "object"}
+                    // The end of the error output of a provider outside the host: its own text,
+                    // never trusted (amendment 87 point B8).
+                    "details": {
+                        "type": "object",
+                        "properties": {
+                            (ERROR_TAIL_DETAIL): {"type": "string", UNTRUSTED_MARK: true}
+                        }
+                    }
                 },
-                "required": ["code", "message", "retryable", "details"]
+                "required": [CODE_KEY, MESSAGE_KEY, "retryable", "details"]
             }, {"type": "null"}]},
             "invocation": {"type": "object"},
             "track": {"type": "integer"},
@@ -589,9 +606,9 @@ pub fn envelope_schema(result: Value) -> Value {
             "undo": {"type": ["object", "null"]},
             "undoable": {"type": "boolean"},
             "job": {"type": ["string", "null"]},
-            "dry_run": {"type": "boolean"},
-            "warnings": {"type": "array", "items": {"type": "string"}},
-            "warnings_dropped": {"type": "integer"},
+            (DRY_RUN_KEY): {"type": "boolean"},
+            (WARNINGS_KEY): {"type": "array", "items": {"type": "string"}},
+            (WARNINGS_DROPPED_KEY): {"type": "integer"},
             "events_after": {"type": "integer"},
             "answer_follows": {"type": "boolean"},
             // The help of a `pending` whose end is an event (amendment 44 point 3): the command
@@ -606,9 +623,14 @@ pub fn envelope_schema(result: Value) -> Value {
                 "required": [invocation]
             }
         },
-        "required": ["format", "status", "result", "error", "invocation"]
+        "required": [FORMAT_KEY, STATUS_KEY, RESULT_KEY, ERROR_KEY, "invocation"]
     })
 }
+
+/// Fixed (format): the detail of an error that carries the end of the error output of a
+/// provider outside the host (`command.provider_failed`), marked not to trust in the schema of
+/// the envelope.
+pub(crate) const ERROR_TAIL_DETAIL: &str = "error_tail";
 
 #[cfg(test)]
 mod tests {
@@ -719,7 +741,7 @@ mod tests {
             "{schema}"
         );
         assert_eq!(
-            properties["key"]["anyOf"][0]["x-t3dd-kind"],
+            properties["key"]["anyOf"][0][VALUE_KIND_MARK],
             ValueKind::TextKey.label(),
             "{schema}"
         );
@@ -1024,7 +1046,7 @@ mod tests {
         let registry = crate::tests::registry()?;
         let mut checked = 0;
         for decl in registry.decls() {
-            let described: Value = serde_json::from_slice(registry.describe(decl.name)?)?;
+            let described: Value = serde_json::from_slice(&registry.describe(decl.name)?)?;
             let mut found = Vec::new();
             defaults_in(&described["input_schema"], &mut found);
             for (schema, default) in found {
@@ -1035,7 +1057,7 @@ mod tests {
         assert!(checked > 0);
         // A field a call must give has none, and is listed in `required`: the name
         // `command.call` calls.
-        let call: Value = serde_json::from_slice(registry.describe("command.call")?)?;
+        let call: Value = serde_json::from_slice(&registry.describe("command.call")?)?;
         let input = &call["input_schema"];
         let properties = &input["properties"];
         assert!(properties["name"].get("default").is_none(), "{call}");
@@ -1070,7 +1092,7 @@ mod tests {
         let registry = crate::tests::registry()?;
         let mut listed = 0;
         for decl in registry.decls() {
-            let described: Value = serde_json::from_slice(registry.describe(decl.name)?)?;
+            let described: Value = serde_json::from_slice(&registry.describe(decl.name)?)?;
             let mut found = Vec::new();
             required_in(&described["input_schema"], &mut found);
             for object in found {

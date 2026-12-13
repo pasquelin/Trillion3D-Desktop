@@ -15,8 +15,10 @@ t3dd_base::error_codes! {
     pub REQUIRES_UNKNOWN = "module.requires_unknown";
     /// The modules present require one another in a loop.
     pub REQUIRES_CYCLE = "module.requires_cycle";
-    /// Two modules declare the same name (a command, a set of settings, a journal channel,
-    /// a family): the error names both.
+    /// A name declared twice — by two modules, by a module and the foundation or the program,
+    /// by the program and the foundation, by two lists of the program, or twice by one module —,
+    /// or a module given twice in the modules present: the error names each one that declares
+    /// it.
     pub DECLARED_TWICE = "module.declared_twice";
     /// A step of a module failed: the error names the module and the code of its failure.
     pub STEP_FAILED = "module.step_failed";
@@ -54,7 +56,8 @@ t3dd_base::error_codes! {
     pub OFFER_NOT_REQUIRED = "module.offer_not_required";
     /// A module takes an offer the module it names never makes.
     pub OFFER_UNKNOWN = "module.offer_unknown";
-    /// Two modules take the same offer: the error names both.
+    /// An offer taken twice: by two modules, the error naming both; or twice by one module,
+    /// the error naming it.
     pub OFFER_TAKEN_TWICE = "module.offer_taken_twice";
     /// A preparation offers, or takes, an offer its module did not declare.
     pub OFFER_UNDECLARED = "module.offer_undeclared";

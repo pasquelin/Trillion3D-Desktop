@@ -196,18 +196,12 @@ pub(crate) enum Ring {
     Removals,
 }
 
-impl Ring {
-    /// The rings, by rank.
-    const ALL: &'static [Ring] = &[Ring::Changes, Ring::Removals];
+t3dd_base::define_choice_table!(pub(crate) Ring { Changes, Removals });
 
+impl Ring {
     /// The rings of the log: a removal is written in each, so a record cut frees at most this
     /// many.
     const COUNT: usize = Ring::ALL.len();
-
-    /// Its rank, the index of what the log keeps per ring.
-    const fn rank(self) -> usize {
-        self as usize
-    }
 
     /// The other ring.
     const fn other(self) -> Ring {
@@ -697,7 +691,7 @@ impl StructureLog {
         self.bound_promises();
         let mut lens = [0; Ring::COUNT];
         let mut room = [0; Ring::COUNT];
-        for &ring in Ring::ALL {
+        for ring in Ring::ALL {
             let records = self.ring(ring);
             lens[ring.rank()] = records.len();
             room[ring.rank()] = records.capacity();

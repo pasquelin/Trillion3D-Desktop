@@ -166,10 +166,9 @@ pub(crate) fn run_inline(
     slot: u32,
 ) {
     let state = &shared.slots[place].state;
-    let before = state.running.swap(
-        u8::try_from(band.index() + 1).unwrap_or(0),
-        Ordering::AcqRel,
-    );
+    let before = state
+        .running
+        .swap(u8::try_from(band.rank() + 1).unwrap_or(0), Ordering::AcqRel);
     let running = RunningMark {
         running: &state.running,
         after: before,
@@ -291,7 +290,7 @@ pub(crate) fn hand_over_queues(shared: &Shared, place: usize) {
         return;
     };
     for band in Band::ALL {
-        let queue = &slot.queues[band.index()];
+        let queue = &slot.queues[band.rank()];
         while let Some(task) = queue.pop() {
             if let Err(task) = shared.globals.push(Shelf::Band(band), task) {
                 // The global queue is full: the task goes back where thieves find it.
@@ -301,7 +300,7 @@ pub(crate) fn hand_over_queues(shared: &Shared, place: usize) {
             notify_shelf(shared, Shelf::Band(band), place, false);
         }
         if queue.len() == 0 {
-            shared.band_masks[band.index()].remove(place, Ordering::SeqCst);
+            shared.band_masks[band.rank()].remove(place, Ordering::SeqCst);
         }
     }
 }
@@ -353,7 +352,7 @@ pub(crate) fn run_found(
         returned: false,
     };
     slot.state.running.store(
-        u8::try_from(found.band.index() + 1).unwrap_or(0),
+        u8::try_from(found.band.rank() + 1).unwrap_or(0),
         Ordering::Release,
     );
     let running = RunningMark {
@@ -459,7 +458,7 @@ pub(crate) fn spawn_worker(
     waited: bool,
 ) -> Result<(), super::TaskError> {
     let class = class_of_worker(shared, family, waited);
-    let stack = lock(&shared.creation).stack_bytes[family.index()];
+    let stack = lock(&shared.creation).stack_bytes[family.rank()];
     let name = format!("{WORKER_THREAD_PREFIX}{}-{place}", role_of(family, waited));
     let enlisted = shared.threads.enlist(ThreadRecord {
         name: name.clone(),
@@ -501,7 +500,9 @@ pub(crate) fn spawn_worker(
                 slot.state.resting.store(true, Ordering::Release);
             }
             shared.graphs.place_taken(place);
-            slot.state.occupant.store(occupant as u8, Ordering::Release);
+            slot.state
+                .occupant
+                .store(occupant.byte(), Ordering::Release);
         },
         shared.priming.published(),
     );
@@ -521,7 +522,7 @@ pub(crate) fn spawn_worker(
         thread_place: enlisted.at,
         placed_on,
         published,
-        born_under: super::posed_class_here().filter(|posed| posed.rank() < class.rank()),
+        born_under: super::posed_class_here().filter(|posed| posed.priority() < class.priority()),
     };
     let spawned = shared
         .provider
@@ -529,7 +530,7 @@ pub(crate) fn spawn_worker(
     if let Err(error) = spawned {
         slot.state
             .occupant
-            .store(Occupant::Free as u8, Ordering::Release);
+            .store(Occupant::Free.byte(), Ordering::Release);
         shared.threads.release(enlisted.at);
         shared.live_workers.fetch_sub(1, Ordering::AcqRel);
         if waited {
@@ -550,7 +551,7 @@ fn waited_class_holds(
 ) -> bool {
     match read_back {
         t3dd_topology::ReadBack::Exact(class) | t3dd_topology::ReadBack::Differs(class) => {
-            class.rank() > service.rank()
+            class.priority() > service.priority()
         }
         t3dd_topology::ReadBack::NotReadable => !refused,
     }
@@ -594,8 +595,8 @@ fn waited_class_refused(shared: &Shared, place: usize, application: u64) {
             shared.set_waited_absence(WaitedAbsence::ClassRefused);
             if shared.tunables.wanted_waited.load(Ordering::Acquire) > 0 {
                 let _back = shared.waited_absence.compare_exchange(
-                    WaitedAbsence::ClassRefused as u8,
-                    WaitedAbsence::None as u8,
+                    WaitedAbsence::ClassRefused.byte(),
+                    WaitedAbsence::None.byte(),
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 );
@@ -1213,11 +1214,10 @@ fn run_turns(
             super::caller::outside_task(|| serve_perf_hint(shared));
             rests(shared, slot, place, &mut turns.life);
         }
-        let spin_for =
-            NanoDuration(shared.tunables.spin_ns[family.index()].load(Ordering::Relaxed));
+        let spin_for = NanoDuration(shared.tunables.spin_ns[family.rank()].load(Ordering::Relaxed));
         let may_spin = turns.marks.searching()
             || shared.sleep.searching(family)
-                < shared.tunables.max_searching[family.index()].load(Ordering::Relaxed);
+                < shared.tunables.max_searching[family.rank()].load(Ordering::Relaxed);
         if may_spin && spin_for.0 > 0 {
             if !turns.marks.searching() {
                 turns.marks.set_searching(true);
@@ -1617,7 +1617,7 @@ fn sleep(
     joined_epoch: u64,
 ) -> Rest {
     let slot = &shared.slots[place];
-    let sleepers = &shared.sleep.sleepers[family.index()];
+    let sleepers = &shared.sleep.sleepers[family.rank()];
     sleepers.insert(place, Ordering::SeqCst);
     core::sync::atomic::fence(Ordering::SeqCst);
     #[cfg(test)]
@@ -1730,7 +1730,7 @@ fn leave(shared: &Shared, place: usize, thread_place: usize, life: &mut Life<'_>
     let free = || {
         slot.state
             .occupant
-            .store(Occupant::Free as u8, Ordering::Release);
+            .store(Occupant::Free.byte(), Ordering::Release);
         slot.state.thread_place.store(0, Ordering::Release);
         shared.threads.release(thread_place);
         shared.live_workers.fetch_sub(1, Ordering::AcqRel);
@@ -1893,11 +1893,9 @@ pub(super) mod tests {
     ) -> (t3dd_topology::ReadBack, bool) {
         match shared.waited_test.read_back.load(Ordering::Acquire) {
             0 => posed,
-            given => t3dd_topology::ThreadClass::ALL
-                .get(usize::from(given - 1))
-                .map_or(posed, |class| {
-                    (t3dd_topology::ReadBack::Exact(*class), posed.1)
-                }),
+            given => t3dd_topology::ThreadClass::from_byte(given - 1).map_or(posed, |class| {
+                (t3dd_topology::ReadBack::Exact(class), posed.1)
+            }),
         }
     }
 
@@ -1984,7 +1982,7 @@ pub(super) mod tests {
         let config = SchedulerConfig::for_tests(2, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
-        let frame_sleepers = &shared.sleep.sleepers[Family::Frame.index()];
+        let frame_sleepers = &shared.sleep.sleepers[Family::Frame.rank()];
         assert!(until(|| frame_sleepers.count() == 2));
         // The task in the global queue, nobody told yet.
         let posted = shared
@@ -2062,7 +2060,7 @@ pub(super) mod tests {
             Box::new(crate::test_support::WithoutTimekeeper),
         )?;
         let shared = &scheduler.shared;
-        let service = &shared.sleep.sleepers[Family::Service.index()];
+        let service = &shared.sleep.sleepers[Family::Service.rank()];
         assert!(until(|| service.count() == 2));
         let at = shared.clock.now().saturating_add(NanoDuration(200_000_000));
         crate::sleep::Sleep::set_deadline(shared, Some((at, &FIRE_KEEPER, TaskPayload::default())));
@@ -2120,7 +2118,7 @@ pub(super) mod tests {
             Box::new(crate::test_support::WithoutTimekeeper),
         )?;
         let shared = &scheduler.shared;
-        let service = &shared.sleep.sleepers[Family::Service.index()];
+        let service = &shared.sleep.sleepers[Family::Service.rank()];
         assert!(until(|| service.count() == 3));
         let far = shared
             .clock
@@ -2135,7 +2133,7 @@ pub(super) mod tests {
         ));
         let keeper = shared.sleep.keeper_place().ok_or(TaskError::Stopping)?;
         // A long spin: woken, the keeper searches long enough for the post to find it so.
-        shared.tunables.spin_ns[Family::Service.index()].store(1_000_000_000, Ordering::Relaxed);
+        shared.tunables.spin_ns[Family::Service.rank()].store(1_000_000_000, Ordering::Relaxed);
         let woken = |shared: &crate::participant::Shared| {
             shared
                 .slots
@@ -2155,7 +2153,7 @@ pub(super) mod tests {
             Band::Service,
         )?;
         assert!(until(|| KEEPER_COUNTED_RAN.load(Ordering::Acquire)));
-        shared.tunables.spin_ns[Family::Service.index()].store(0, Ordering::Relaxed);
+        shared.tunables.spin_ns[Family::Service.rank()].store(0, Ordering::Relaxed);
         assert!(until(|| service.count() == 3));
         assert_eq!(
             woken(shared) - before,
@@ -2369,7 +2367,7 @@ pub(super) mod tests {
     /// taken up.
     fn engine_fault_ends_the_worker(scheduler: &Scheduler) -> Result<(), TaskError> {
         let shared = &scheduler.shared;
-        assert!(until(|| shared.sleep.sleepers[Family::Frame.index()]
+        assert!(until(|| shared.sleep.sleepers[Family::Frame.rank()]
             .count()
             == 1));
         ENGINE_FAULT.store(core::ptr::from_ref(&**shared).addr(), Ordering::Release);
@@ -3224,7 +3222,7 @@ pub(super) mod tests {
     fn a_waited_worker_that_left_is_not_waited_for() -> Result<(), TaskError> {
         t3dd_journal::test_support::settle();
         let after = t3dd_journal::newest_sequence();
-        let economy = crate::participant::class_index(t3dd_topology::ThreadClass::Economy) + 1;
+        let economy = t3dd_topology::ThreadClass::Economy.byte() + 1;
         let hold = std::sync::Arc::new(AtomicBool::new(false));
         let begun = Instant::now();
         let started = start_waited(LEFT_WAIT, &hold, economy, HeldThreads::new(holds_nothing));
@@ -3444,7 +3442,7 @@ pub(super) mod tests {
             Box::new(crate::test_support::WithoutTimekeeper),
         )?;
         let shared = &scheduler.shared;
-        let service = &shared.sleep.sleepers[Family::Service.index()];
+        let service = &shared.sleep.sleepers[Family::Service.rank()];
         assert!(until(|| service.count() == 2));
         scheduler.arm_timer(crate::timer::TimerSpec {
             name: "test.panicking_due",
@@ -3579,7 +3577,7 @@ pub(super) mod tests {
         );
         assert_eq!(status.live_workers, 1, "the worker was not taken up");
         assert_eq!(
-            scheduler.lane_list().first().map(|lane| lane.lost),
+            scheduler.lane_list().first().map(|lane| lane.activity.lost),
             Some(1),
             "the element that panicked was not counted lost"
         );
@@ -3779,7 +3777,7 @@ mod waited_tests {
     /// One worker of service of `scheduler` asleep — its bit posed, and parked —, the other not
     /// asleep.
     fn one_service_asleep(scheduler: &Scheduler) -> bool {
-        scheduler.shared.sleep.sleepers[Family::Service.index()].count() == 1
+        scheduler.shared.sleep.sleepers[Family::Service.rank()].count() == 1
             && parked_of(scheduler, Occupant::ServiceWorker) == 1
     }
 
@@ -3792,7 +3790,7 @@ mod waited_tests {
     /// Every worker of service of `scheduler` is asleep: its bit posed, and parked.
     fn service_asleep(scheduler: &Scheduler) -> bool {
         let shared = &scheduler.shared;
-        shared.sleep.sleepers[Family::Service.index()].count()
+        shared.sleep.sleepers[Family::Service.rank()].count()
             == shared.occupants_staying(Occupant::ServiceWorker)
             && staying_parked(scheduler, Occupant::ServiceWorker)
     }
@@ -3804,17 +3802,22 @@ mod waited_tests {
 
     /// Every worker of `scheduler`, of service and waited, comes to sleep: a worker of service
     /// still in its first search, or in the last look of its sleep, would take a waited step in
-    /// the window where no waited worker counts free (point 5 (c), test (q)). Parked is not
-    /// enough: a park may return at once (`SlotState::parked`); asleep twice, `TEST_POLL` apart, with
-    /// no sleep nor wake counted between, is.
+    /// the window where no waited worker counts free (point 5 (c), test (q)). Read by
+    /// `stays_asleep`.
     fn everyone_asleep(scheduler: &Scheduler) -> bool {
+        stays_asleep(scheduler, everyone_asleep_now)
+    }
+
+    /// The workers `asleep_now` reads come to sleep for good: asleep twice, `TEST_POLL` apart,
+    /// with no sleep nor wake counted between (a park may return at once).
+    fn stays_asleep(scheduler: &Scheduler, asleep_now: fn(&Scheduler) -> bool) -> bool {
         until(|| {
-            if !everyone_asleep_now(scheduler) {
+            if !asleep_now(scheduler) {
                 return false;
             }
             let before = rests_counted(scheduler);
             std::thread::sleep(TEST_POLL);
-            everyone_asleep_now(scheduler) && rests_counted(scheduler) == before
+            asleep_now(scheduler) && rests_counted(scheduler) == before
         })
     }
 
@@ -3974,7 +3977,7 @@ mod waited_tests {
             .held_before_last_look
             .load(Ordering::Acquire)));
         assert!(waited_asleep(&scheduler));
-        let bits_alone = shared.sleep.sleepers[Family::Service.index()].count()
+        let bits_alone = shared.sleep.sleepers[Family::Service.rank()].count()
             == shared.occupants_staying(Occupant::ServiceWorker)
             && shared.sleep.waited_sleepers.count() == scheduler.worker_counts().waited;
         assert!(bits_alone, "the bits say everyone asleep");
@@ -4365,6 +4368,24 @@ mod waited_tests {
     /// five minutes — the rule is the same for every class below the waited one. A failure
     /// says the state of the worker of service: `running` with no search is a machine that keeps
     /// it off the cores, `asleep` a wake lost.
+    ///
+    /// Once let go, the waited worker takes the first of the two tokens, the worker of service
+    /// asleep — parked, past the last look of its sleep — before the hold is let go, so that it
+    /// never searches in the instant of T1 to T3, where the rule lets it take one. The token the
+    /// waited worker plays holds it until the other ran: counted free no more, its take woke the
+    /// sleeper of service for the token left (T4, amendment 42 point 5 (h)), which plays it. So
+    /// one token runs on each, in either order — the worker of service may play its step before
+    /// the waited worker comes to its own —: the test proves T4 as well. Fault seen failing: T4
+    /// that wakes nobody — the other token never runs while the waited worker holds.
+    ///
+    /// The risk known: a park that returns with no wake. The contract of `std::thread::park`
+    /// allows it; its implementations of today loop on their state and make none in practice:
+    /// rare, not ruled out. At any time while the waited worker holds its token, it gives the
+    /// same roles as T4, so a T4 broken would pass with it. Right in the instant of T1 to T3, it
+    /// lets the worker of service take a token, as the rule allows there: one, and the waited
+    /// worker takes the other at T3 — the test passes without T4 put to the proof —; both, the
+    /// waited worker off the cores, and the test fails. The other token runs on the worker of
+    /// service, of its class of economy, as the search of `test.after` does.
     #[test]
     fn a_worker_of_service_leaves_the_waited_tokens_to_a_free_waited_worker()
     -> Result<(), TaskError> {
@@ -4387,8 +4408,15 @@ mod waited_tests {
             slot.state.held_at_rest.load(Ordering::Acquire)
                 && scheduler.shared.waited_free.load(Ordering::SeqCst) == 1
         });
+        let waited_released = Arc::new(AtomicBool::new(false));
+        // Raised as it falls: a failure before the end never holds the waited worker on.
+        let waited_let_go = Lift::releasing(&waited_released);
         for _ in 0..2 {
-            scheduler.spawn_boxed(Band::Service, waited, noting("test.waited", &log))?;
+            scheduler.spawn_boxed(
+                Band::Service,
+                waited,
+                noting_held_on_waited("test.waited", &log, &waited_released),
+            )?;
         }
         scheduler.spawn_boxed(
             Band::Deferred,
@@ -4396,18 +4424,16 @@ mod waited_tests {
             noting("test.after", &log),
         )?;
         let searched = until(|| roles(&log, "test.after") == ["service"]);
+        let service_parked = searched && stays_asleep(&scheduler, service_asleep);
+        // Read once the worker of service sleeps, before the hold is let go: nothing it took
+        // while it searched or until it slept escapes.
+        let taken_meanwhile = roles(&log, "test.waited");
         // Read only on a failure, before the hold is let go.
-        let service: Vec<(String, String)> = if searched {
+        let service = if service_parked {
             Vec::new()
         } else {
-            crate::diagnostics::workers_of(&scheduler, None)
-                .workers
-                .into_iter()
-                .filter(|worker| worker.role == "service")
-                .map(|worker| (worker.state, worker.read_back))
-                .collect()
+            service_states(&scheduler)
         };
-        let taken_meanwhile = roles(&log, "test.waited");
         drop(hold_at_rest_raised);
         assert!(
             held_free,
@@ -4421,8 +4447,62 @@ mod waited_tests {
             taken_meanwhile.is_empty(),
             "taken while the waited worker was free: {taken_meanwhile:?}"
         );
-        assert!(until(|| roles(&log, "test.waited") == ["waited"; 2]));
+        assert!(
+            service_parked,
+            "the worker of service never slept; its state and class: {service:?}"
+        );
+        let mut ran = Vec::new();
+        let both_ran = until(|| {
+            ran = roles(&log, "test.waited");
+            ran.len() == 2
+        });
+        ran.sort_unstable();
+        let one_on_each = ran == ["service", "waited"];
+        let service = if one_on_each {
+            Vec::new()
+        } else {
+            service_states(&scheduler)
+        };
+        drop(waited_let_go);
+        assert!(
+            both_ran,
+            "the other waited token never ran while the waited worker held: {ran:?}; the state \
+             and class of the worker of service: {service:?}"
+        );
+        assert!(
+            one_on_each,
+            "the waited tokens ran on {ran:?}, not one on each; the state and class of the worker \
+             of service: {service:?}"
+        );
         Ok(())
+    }
+
+    /// The state and the class read back of each worker of service of `scheduler`, said by a
+    /// failure.
+    fn service_states(scheduler: &Scheduler) -> Vec<(String, String)> {
+        crate::diagnostics::workers_of(scheduler, None)
+            .workers
+            .into_iter()
+            .filter(|worker| worker.role == "service")
+            .map(|worker| (worker.state, worker.read_back))
+            .collect()
+    }
+
+    /// A task of the reserve noted in `log` under `name` with the role of its thread; on a
+    /// waited worker, it then holds it until `released` is raised.
+    fn noting_held_on_waited(
+        name: &'static str,
+        log: &Log,
+        released: &Arc<AtomicBool>,
+    ) -> Box<dyn FnOnce(&TaskContext<'_>) + Send> {
+        let note = noting(name, log);
+        let released = Arc::clone(released);
+        Box::new(move |ctx| {
+            note(ctx);
+            if role_of_thread() == "waited" {
+                held_until(&released);
+            }
+        })
     }
 
     /// (c) A budget of 1 ms, a job of three steps of 2 ms: the first on the waited worker, the
@@ -4822,7 +4902,7 @@ mod waited_tests {
         let shared = &scheduler.shared;
         assert!(waited_place(&scheduler).is_some());
         // The class the system would read back: that of the workers of service.
-        let read = crate::participant::class_index(SERVICE_CLASS) + 1;
+        let read = SERVICE_CLASS.byte() + 1;
         shared.waited_test.read_back.store(read, Ordering::Release);
         config.waited_class = ThreadClass::Standard;
         scheduler.apply(&config, &topology)?;
@@ -5034,10 +5114,9 @@ mod waited_tests {
         let rest = &shared.slots[place].state;
         let hold_at_rest_raised = Lift::holding(&rest.hold_at_rest);
         // The class the system would read back: that of the workers of service.
-        hooks.read_back.store(
-            crate::participant::class_index(SERVICE_CLASS) + 1,
-            Ordering::Release,
-        );
+        hooks
+            .read_back
+            .store(SERVICE_CLASS.byte() + 1, Ordering::Release);
         let hold_in_apply_raised = Lift::holding(&hooks.hold_in_apply);
         config.waited_workers = 2;
         config.waited_class = ThreadClass::Standard;
@@ -5071,10 +5150,9 @@ mod waited_tests {
         let hooks = &shared.waited_test;
         assert!(until(|| waited_asleep(&scheduler)));
         // The class the system would read back: that of the workers of service.
-        hooks.read_back.store(
-            crate::participant::class_index(SERVICE_CLASS) + 1,
-            Ordering::Release,
-        );
+        hooks
+            .read_back
+            .store(SERVICE_CLASS.byte() + 1, Ordering::Release);
         let hold_before_count_raised = Lift::holding(&hooks.hold_before_count);
         config.waited_class = ThreadClass::Standard;
         let control = scheduler.control();
@@ -5113,10 +5191,9 @@ mod waited_tests {
         let hooks = &shared.waited_test;
         assert!(until(|| waited_asleep(&scheduler)));
         // The classes of the first application refused, the worker held before it names them.
-        hooks.read_back.store(
-            crate::participant::class_index(SERVICE_CLASS) + 1,
-            Ordering::Release,
-        );
+        hooks
+            .read_back
+            .store(SERVICE_CLASS.byte() + 1, Ordering::Release);
         let hold_before_refusal_raised = Lift::holding(&hooks.hold_before_refusal);
         let first = config.waited_class;
         config.waited_class = ThreadClass::Standard;
@@ -5158,10 +5235,9 @@ mod waited_tests {
         let rest = &shared.slots[place].state;
         // Woken by the change of class, it is held at its rest before it reads it.
         let hold_at_rest_raised = Lift::holding(&rest.hold_at_rest);
-        hooks.read_back.store(
-            crate::participant::class_index(SERVICE_CLASS) + 1,
-            Ordering::Release,
-        );
+        hooks
+            .read_back
+            .store(SERVICE_CLASS.byte() + 1, Ordering::Release);
         config.waited_class = ThreadClass::Standard;
         scheduler.apply(&config, &topology)?;
         assert!(until(|| rest.held_at_rest.load(Ordering::Acquire)));
@@ -5218,10 +5294,9 @@ mod waited_tests {
         let shared = &scheduler.shared;
         let hooks = &shared.waited_test;
         assert!(until(|| waited_asleep(&scheduler)));
-        hooks.read_back.store(
-            crate::participant::class_index(SERVICE_CLASS) + 1,
-            Ordering::Release,
-        );
+        hooks
+            .read_back
+            .store(SERVICE_CLASS.byte() + 1, Ordering::Release);
         let hold_before_count_raised = Lift::holding(&hooks.hold_before_count);
         // Raised above the class of the task of service that applies it.
         config.waited_class = ThreadClass::Standard;

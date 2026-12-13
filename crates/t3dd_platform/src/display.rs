@@ -14,8 +14,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, f
 
 use t3dd_base::{NanoDuration, Rate};
 use t3dd_collections::NameId;
-
-use crate::backend::PAIR;
+use t3dd_math::PAIR_PARTS;
 
 /// The identity of a display, as the system gives it: the one type of the engine, shared with the
 /// graphics card (the displays an adapter drives).
@@ -58,9 +57,9 @@ pub struct DisplayInfo {
     /// Its name, as the system gives it.
     pub name: Option<NameId>,
     /// Its position on the desktop, in pixels.
-    pub position_px: [i32; PAIR],
+    pub position_px: [i32; PAIR_PARTS],
     /// Its size, in pixels.
-    pub size_px: [u32; PAIR],
+    pub size_px: [u32; PAIR_PARTS],
     /// Its scale.
     pub scale: f64,
     /// Its nominal cadence, as a ratio: exact where the system gives a fraction; `None` when

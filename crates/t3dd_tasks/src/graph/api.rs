@@ -52,6 +52,19 @@ pub struct NodeReading {
     pub access: AccessSet,
     /// Its successors, by rank.
     pub successors: Vec<NodeId>,
+    /// What it kept of its plans and its runs, as `task.graph.get` gives it.
+    pub activity: NodeActivity,
+}
+
+/// What a node of a graph installed kept of its last plan and of its runs: read as is by
+/// `task.graph.get`, which flattens it into each of its nodes. `switched_off` is set by
+/// `Scheduler::switch_system`; `total_ns` sums only the runs started with `task.node_timing`
+/// on; `runs + skips` is the steps of the graph, but in a reading made while a run ends,
+/// whose steps may be counted before its runs.
+#[t3dd_command::command_result]
+#[reflect(name = "task.graph_node_activity", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NodeActivity {
     /// The blocks of the plan the node last kept: 0 with no plan, or for a node that is not
     /// parallel. See `task.graph.get` for when a plan is kept.
     pub plan_blocks: u32,
@@ -63,28 +76,26 @@ pub struct NodeReading {
     pub last_batches: u32,
     /// Its time in the last run ended, in nanoseconds: its batches, or its exclusive run,
     /// summed; 0 when it did not run in it (suspended, switched off, absent, its plan
-    /// empty); `None` when `task.node_timing` was off at the start of that run.
+    /// empty); none when `task.node_timing` was off at the start of that run.
     pub last_run_ns: Option<u64>,
     /// The cost learnt per row, in nanoseconds; 0: not learnt.
     pub cost_per_row_ns: f64,
-    /// The batches past their budget, and the longest, in nanoseconds.
+    /// The batches past their budget.
     pub overruns: u32,
-    /// See `overruns`.
+    /// The longest of them, in nanoseconds.
     pub longest_ns: u64,
     /// Whether it is suspended after a panic.
     pub suspended: bool,
-    /// Whether it is switched off (`Scheduler::switch_system`).
+    /// Whether it is switched off: it plans nothing until it is switched on.
     pub switched_off: bool,
     /// The steps it ran in, over the runs of the graph ended since it was compiled.
     pub runs: u64,
-    /// The steps of those runs it did not run in: held, its module absent, its plan nothing,
+    /// The steps of those runs it did not run in (held, its module absent, its plan nothing,
     /// its bound thread gone, its task refused or its input taken before it ran, its run
-    /// failed or ended before it. `runs + skips` is the steps of
-    /// the graph, but in a reading made while a run ends, whose steps may be counted before its
-    /// runs.
+    /// failed or ended before it).
     pub skips: u64,
-    /// Its time summed over the runs ended it ran in timed (`task.node_timing` on at their
-    /// start), in nanoseconds; `None` until the first of them.
+    /// Its time summed over the runs ended it ran in timed, in nanoseconds; none until the
+    /// first of them.
     pub total_ns: Option<u64>,
 }
 
@@ -329,21 +340,23 @@ impl Scheduler {
                         .iter()
                         .map(|next| NodeRank(*next))
                         .collect(),
-                    plan_blocks,
-                    plan_rows,
-                    batch_blocks,
-                    last_batches: state.last_batches.load(Ordering::Relaxed),
-                    last_run_ns: Some(state.last_ns.load(Ordering::Relaxed))
-                        .filter(|took| *took != super::body::NOT_TIMED),
-                    cost_per_row_ns: f64::from_bits(state.cost_per_row.load(Ordering::Relaxed)),
-                    overruns: state.overruns.load(Ordering::Relaxed),
-                    longest_ns: state.longest_ns.load(Ordering::Relaxed),
-                    suspended: state.is_suspended(),
-                    switched_off: state.is_switched_off(),
-                    runs,
-                    skips,
-                    total_ns: Some(state.total_ns.load(Ordering::Relaxed))
-                        .filter(|total| *total != NOT_TIMED),
+                    activity: NodeActivity {
+                        plan_blocks,
+                        plan_rows,
+                        batch_blocks,
+                        last_batches: state.last_batches.load(Ordering::Relaxed),
+                        last_run_ns: Some(state.last_ns.load(Ordering::Relaxed))
+                            .filter(|took| *took != super::body::NOT_TIMED),
+                        cost_per_row_ns: f64::from_bits(state.cost_per_row.load(Ordering::Relaxed)),
+                        overruns: state.overruns.load(Ordering::Relaxed),
+                        longest_ns: state.longest_ns.load(Ordering::Relaxed),
+                        suspended: state.is_suspended(),
+                        switched_off: state.is_switched_off(),
+                        runs,
+                        skips,
+                        total_ns: Some(state.total_ns.load(Ordering::Relaxed))
+                            .filter(|total| *total != NOT_TIMED),
+                    },
                 }
             })
             .collect())
@@ -838,7 +851,7 @@ mod tests {
             install_in(&scheduler, slot, halves(band));
             run_once(&mut me, slot, band);
             assert!(
-                scheduler.shared.band_masks[band.index()].is_empty(Ordering::Acquire),
+                scheduler.shared.band_masks[band.rank()].is_empty(Ordering::Acquire),
                 "the bit of its queue left the mask: {band:?}"
             );
             assert!(!scheduler.shared.frame_queued(), "{band:?}");
@@ -870,7 +883,7 @@ mod tests {
             );
         }
         assert!(
-            scheduler.shared.band_masks[Band::Frame.index()].is_empty(Ordering::Acquire),
+            scheduler.shared.band_masks[Band::Frame.rank()].is_empty(Ordering::Acquire),
             "the bit of its queue left the mask"
         );
     }
@@ -969,14 +982,14 @@ mod tests {
 
     /// Whether the bit of `place` is posed in the mask of `band`.
     fn posed(scheduler: &Scheduler, band: Band, place: usize) -> bool {
-        holds(&scheduler.shared.band_masks[band.index()], place)
+        holds(&scheduler.shared.band_masks[band.rank()], place)
     }
 
     /// Whether `place` sleeps among the frame family: an attached thread whose wait is
     /// registered and whose sleeper bit is posed, about to park.
     fn asleep(scheduler: &Scheduler, place: usize) -> bool {
         holds(
-            &scheduler.shared.sleep.sleepers[crate::participant::Family::Frame.index()],
+            &scheduler.shared.sleep.sleepers[crate::participant::Family::Frame.rank()],
             place,
         )
     }
@@ -989,7 +1002,7 @@ mod tests {
         let Some(place) = me.id().map(|id| id.0) else {
             panic!("a participant");
         };
-        scheduler.shared.band_masks[Band::Frame.index()].insert_owned(place);
+        scheduler.shared.band_masks[Band::Frame.rank()].insert_owned(place);
         assert!(posed(&scheduler, Band::Frame, place));
         assert!(
             !scheduler.shared.frame_queued(),

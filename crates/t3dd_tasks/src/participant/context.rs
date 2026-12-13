@@ -216,7 +216,7 @@ mod tests {
             .state
             .running
             .load(Ordering::Acquire);
-        usize::from(running) == ctx.band.index() + 1
+        usize::from(running) == ctx.band.rank() + 1
     }
 
     fn note_running(ctx: &TaskContext<'_>, _: TaskPayload) {

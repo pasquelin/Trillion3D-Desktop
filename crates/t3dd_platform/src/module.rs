@@ -27,7 +27,6 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode, MonotonicClock};
 use t3dd_ecs::{EcsError, World};
 use t3dd_module::{
@@ -429,7 +428,7 @@ struct Running {
 }
 
 impl RunningModule for Running {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_changed(
         &mut self,
@@ -475,7 +474,7 @@ mod tests {
     use t3dd_command::{HostFacts, Registry};
     use t3dd_ecs::test_support::test_world;
     use t3dd_module::test_support::{
-        self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, present_module, types_of,
+        self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, types_of,
     };
     use t3dd_module::{
         ChangeCause, EngineEnd, LeaveAsker, MainThreadDoor, MainThreadLoop, ModuleHost,
@@ -533,26 +532,26 @@ mod tests {
 
     static ON_REFERENCE_BARE: WindowModule = WindowModule::new(reference_bare);
 
-    static P_INPUT: PresentModule = present_module(
-        "input",
+    static P_INPUT: PresentModule = PresentModule::new(
+        ModuleName("input"),
         &[],
         HostSet::of(&[HostKind::Game]),
         &t3dd_input::MODULE,
     );
-    static P_WINDOW: PresentModule = present_module(
-        "window",
+    static P_WINDOW: PresentModule = PresentModule::new(
+        ModuleName("window"),
         &["input"],
         HostSet::of(&[HostKind::Game]),
         &ON_REFERENCE,
     );
-    static P_WINDOW_BARE: PresentModule = present_module(
-        "window",
+    static P_WINDOW_BARE: PresentModule = PresentModule::new(
+        ModuleName("window"),
         &["input"],
         HostSet::of(&[HostKind::Game]),
         &ON_REFERENCE_BARE,
     );
-    static P_WINDOW_NOTED: PresentModule = present_module(
-        "window",
+    static P_WINDOW_NOTED: PresentModule = PresentModule::new(
+        ModuleName("window"),
         &["input"],
         HostSet::of(&[HostKind::Game]),
         &ON_REFERENCE_NOTED,

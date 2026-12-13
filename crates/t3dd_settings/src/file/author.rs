@@ -7,6 +7,7 @@
 use core::borrow::Borrow;
 
 use t3dd_base::NameKey;
+use t3dd_command::StoragePath;
 use t3dd_reflect::{TextSpan, ValueEvent};
 use toml_edit::{
     ArrayIter, ArrayOfTables, ArrayOfTablesIter, Document, DocumentMut, InlineTableIter, Item,
@@ -1077,17 +1078,38 @@ pub enum FileSection {
     },
 }
 
+/// Whether `key` chooses a profile: its value lives in `[select]`, any other in `[values]`. The
+/// one rule of the section of a value (`docs/design/reglages.md`, amendment 52, point 6).
+fn selects(index: &DeclIndex, key: SettingKey) -> bool {
+    index.decl(key).is_some_and(|decl| decl.selects.is_some())
+}
+
 impl FileSection {
-    /// Calls `with` on the path of its table: a profile's, as `tables` found it.
+    /// The section of a file that holds the value of `key`: `[select]` for a selector, `[values]`
+    /// otherwise.
+    pub(crate) fn of_value(index: &DeclIndex, key: SettingKey) -> Self {
+        if selects(index, key) {
+            Self::Select
+        } else {
+            Self::Values
+        }
+    }
+
+    /// Calls `with` on the path of its table: a profile's, as `tables` found it. The one writing
+    /// of the path of a section, for an edit and for a value (`author_values_text`, which writes
+    /// no profile and gives no tables: a profile without them is refused).
     fn with_path<R>(
         &self,
-        (tables, index): (&ProfileTables, &DeclIndex),
+        (tables, index): (Option<&ProfileTables>, &DeclIndex),
         with: impl FnOnce(&[&str]) -> Result<R, SettingsFileError>,
     ) -> Result<R, SettingsFileError> {
         match self {
             Self::Values => with(&[VALUES]),
             Self::Select => with(&[SELECT]),
-            Self::Profile { selector, name } => with(&tables.path(index, *selector, name)),
+            Self::Profile { selector, name } => match tables {
+                Some(tables) => with(&tables.path(index, *selector, name)),
+                None => Err(value_error(index, *selector)),
+            },
         }
     }
 }
@@ -1374,6 +1396,27 @@ fn remove_entry<S: Borrow<str>>(
     Ok(())
 }
 
+/// Sets the entry of `key` in the section `path` to `value` (`Some`), or removes it under any of
+/// its names (`None`), and settles the conflicts kept on it: the one edit of a value, that of
+/// `FileEdit::Set` and `FileEdit::Remove` and of a value of a file of the author
+/// ([`author_values_text`]), applied borrowed.
+fn edit_value<S: Borrow<str>>(
+    document: &mut DocumentMut,
+    values: &mut ValueReader<'_>,
+    key: SettingKey,
+    path: &[S],
+    value: Option<&EntryValue>,
+) -> Result<(), SettingsFileError> {
+    let index = values.index();
+    match value {
+        Some(value) => {
+            let value = toml_of(values, key, value)?;
+            set_entry(document, index, key, path, value)
+        }
+        None => remove_entry(document, index, key, path),
+    }
+}
+
 /// Applies `edit` to `document`, and settles the conflicts kept on what it writes
 /// (amendment 14, point 3).
 fn apply(
@@ -1389,14 +1432,13 @@ fn apply(
             key,
             value,
         } => {
-            let value = toml_of(values, *key, value)?;
-            section.with_path((tables, index), |path| {
-                set_entry(document, index, *key, path, value)
+            section.with_path((Some(tables), index), |path| {
+                edit_value(document, values, *key, path, Some(value))
             })?;
         }
         FileEdit::Remove { section, key } => {
-            section.with_path((tables, index), |path| {
-                remove_entry(document, index, *key, path)
+            section.with_path((Some(tables), index), |path| {
+                edit_value(document, values, *key, path, None)
             })?;
         }
         FileEdit::SetLimit { key, min, max } => {
@@ -1572,6 +1614,20 @@ pub fn new_settings_file(
     edits: &[FileEdit],
     index: &DeclIndex,
 ) -> Result<String, SettingsFileError> {
+    let mut document = new_document(directive);
+    let mut sorted: Vec<&FileEdit> = edits.iter().collect();
+    sorted.sort_by(|a, b| sort_name(index, a).cmp(sort_name(index, b)));
+    let tables = ProfileTables::resolve(document.as_table(), edits, index)?;
+    let mut values = ValueReader::new(index);
+    for edit in sorted {
+        apply(&mut document, edit, &mut values, &tables)?;
+    }
+    Ok(new_file_text(&document))
+}
+
+/// The document of a new file of the author: the format, and on the first line the directive of
+/// the schema `directive` when there is one.
+fn new_document(directive: Option<&str>) -> DocumentMut {
     let mut document = DocumentMut::new();
     document.insert(FORMAT_KEY, toml_edit::value(FORMAT));
     if let Some(directive) = directive
@@ -1581,19 +1637,88 @@ pub fn new_settings_file(
             .leaf_decor_mut()
             .set_prefix(format!("{SCHEMA_DIRECTIVE}{directive}\n"));
     }
-    let mut sorted: Vec<&FileEdit> = edits.iter().collect();
-    sorted.sort_by(|a, b| sort_name(index, a).cmp(sort_name(index, b)));
-    let tables = ProfileTables::resolve(document.as_table(), edits, index)?;
-    let mut values = ValueReader::new(index);
-    for edit in sorted {
-        apply(&mut document, edit, &mut values, &tables)?;
-    }
+    document
+}
+
+/// The text of the new file `document`, which ends with a line break.
+fn new_file_text(document: &DocumentMut) -> String {
     let mut text = document.to_string();
-    // The file ends with a line break.
     if !text.ends_with('\n') {
         text.push('\n');
     }
-    Ok(text)
+    text
+}
+
+/// One value of a file of the author a call writes (`docs/design/reglages.md`, amendment 52,
+/// point 6): a setting and the value posed, or `None` for its entry removed.
+#[derive(Clone, PartialEq, Debug)]
+pub struct AuthorValue {
+    /// The setting.
+    pub key: SettingKey,
+    /// Its value; none: its entry removed, under any of its names.
+    pub value: Option<EntryValue>,
+}
+
+/// What an absent file of the author becomes when values are written to it.
+#[derive(Clone, Copy, Debug)]
+pub enum NewAuthorFile<'a> {
+    /// Refused: the file must exist (a platform file); `path` names it in the refusal.
+    Refused {
+        /// The file.
+        path: &'a StoragePath,
+    },
+    /// Made, as a command makes a file of the author: the directive of its schema on its first
+    /// line when `directive` (none for the file for all the projects), then the format.
+    Made {
+        /// The directive of the schema, a path relative to the file.
+        directive: Option<&'a str>,
+    },
+}
+
+/// The text of a file of the author once `values` are written to it, in the order of the call
+/// (`docs/design/reglages.md`, amendment 52, point 6). The file `read`: each value posed in place
+/// under the name the file holds it by (its name or a former one), its place, its spaces and the
+/// comment at the end of its line kept, a new one at the end of its section, a removal under every
+/// one of its names; the conflicts a merge kept on what is written settled. An absent file is
+/// refused or made as `new_file` says, its sections sorted by name, a removal alone giving its
+/// minimal file. `None` when the text is the one read: nothing to write. The section of each value
+/// is read in its declaration: `[select]` for a selector, `[values]` otherwise. One parse of the
+/// text, one write of it: no edit is made or copied.
+pub fn author_values_text(
+    read: Option<&str>,
+    values: &[AuthorValue],
+    new_file: NewAuthorFile<'_>,
+    index: &DeclIndex,
+) -> Result<Option<String>, SettingsFileError> {
+    let mut reader = ValueReader::new(index);
+    let edit = |document: &mut DocumentMut,
+                reader: &mut ValueReader<'_>,
+                value: &AuthorValue|
+     -> Result<(), SettingsFileError> {
+        FileSection::of_value(index, value.key).with_path((None, index), |path| {
+            edit_value(document, reader, value.key, path, value.value.as_ref())
+        })
+    };
+    match (read, new_file) {
+        (Some(read), _) => {
+            let mut document = parsed(read)?.into_mut();
+            for value in values {
+                edit(&mut document, &mut reader, value)?;
+            }
+            let text = document.to_string();
+            Ok((text != read).then_some(text))
+        }
+        (None, NewAuthorFile::Refused { path }) => Err(SettingsFileError::not_found(path)),
+        (None, NewAuthorFile::Made { directive }) => {
+            let mut document = new_document(directive);
+            let mut sorted: Vec<&AuthorValue> = values.iter().collect();
+            sorted.sort_by(|a, b| index.name(a.key).cmp(index.name(b.key)));
+            for value in sorted {
+                edit(&mut document, &mut reader, value)?;
+            }
+            Ok(Some(new_file_text(&document)))
+        }
+    }
 }
 
 /// The name an edit is sorted by in a new file.

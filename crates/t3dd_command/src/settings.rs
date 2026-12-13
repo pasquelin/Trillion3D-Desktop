@@ -123,6 +123,28 @@ pub mod defaults {
     /// later; four images in flight make at most four calls in flight; twice that lets two
     /// gestures pass at once (the camera and a slider) without a miss.
     pub const LOCAL_ENVELOPE_RESERVE: u32 = 8;
+    /// Setting default (command.local.sources_max): the editor opens three local sources (its
+    /// window, the window of the settings, the reader of the schema), and one more for a tool in
+    /// the same process; the index costs a place each, a line of cache (`CacheAligned`, 128 bytes
+    /// on the machine of measure) holding its words, the queues are made at an opening only.
+    pub const LOCAL_SOURCES_MAX: u32 = 4;
+    /// Setting default (command.local.answers_capacity): a call holds at most four places (its
+    /// answer, a confirmation, a job, an end on an event); 64 leave sixteen calls in flight at
+    /// worst, more than the reserve and than a burst of a window, which reads a page of settings
+    /// in a few tens of calls answered mostly at once; the queue and its overflow, 16 bytes a case
+    /// each (a stamp and a box), make 2 KiB per local source open.
+    pub const LOCAL_ANSWERS_CAPACITY: u32 = 64;
+    /// Setting default (command.provider.read_bytes_max): the greatest output a provider makes
+    /// read is a catalogue, read whole before its names are sorted (docs/design/commandes.md,
+    /// amendment 87 point B4); measured on 2026-12-13, the catalogue of the tooling makes 60 941
+    /// bytes with texts and that of a host of the engine 347 801; 16 MiB leave twenty-five times
+    /// the estimate of the catalogue of the tool `t3dd` (650 KiB); to measure by
+    /// `bench/editeur-reglages`.
+    pub const PROVIDER_READ_BYTES_MAX: u64 = 16 * MIB;
+    /// Setting default (command.provider.commands_max): the table of the federated names keeps
+    /// each name inscribed, about 16 bytes a place (16 KiB at the default); the tooling inscribes 19
+    /// commands, the tool `t3dd` a hundred at most: 1 024 is more than eight times both.
+    pub const PROVIDER_COMMANDS_MAX: u32 = 1_024;
     /// Setting default (confirmation.ttl_ms): the time a person reads a plan and answers.
     pub const CONFIRMATION_TTL_MS: u32 = 300_000;
     /// Setting default (confirmation.max_pending): a person decides a few requests at a time.
@@ -334,6 +356,34 @@ pub mod bounds {
     /// boxes, small beside the journal of its arguments (docs/design/commandes.md, amendment
     /// 85 point 17).
     pub const LOCAL_ENVELOPE_RESERVE_MOST: u32 = 64;
+    /// Setting bound (command.local.sources_max): no local source, `open_local_source` refused.
+    pub const LOCAL_SOURCES_MAX_LEAST: u32 = 0;
+    /// Setting bound (command.local.sources_max): the numbers of the local sources are a range of
+    /// their own, just under the reserved sources, fixed at compilation
+    /// (`crate::ids::LOCAL_SOURCE_FIRST`): it holds this many.
+    pub const LOCAL_SOURCES_MAX_MOST: u32 = 64;
+    /// Setting bound (command.local.answers_capacity): the four places one call may hold.
+    pub const LOCAL_ANSWERS_CAPACITY_LEAST: u32 = 4;
+    /// Setting bound (command.local.answers_capacity): the queue and its overflow, 16 bytes a case
+    /// each, make 128 KiB per source, 8 MiB for 64 sources, twice one ring of the journal at its
+    /// default; past it, a source would hold more answers in flight than its track reads at one
+    /// boundary (`command.inbound_capacity`).
+    pub const LOCAL_ANSWERS_CAPACITY_MOST: u32 = 4096;
+    /// Setting bound (command.provider.read_bytes_max): six times the greatest catalogue measured
+    /// (347 801 bytes, a host of the engine with texts) and three times the estimate of the tool
+    /// `t3dd`: no catalogue of the tool or of the tooling is refused within the range.
+    pub const PROVIDER_READ_BYTES_MAX_LEAST: u64 = 2 * MIB;
+    /// Setting bound (command.provider.read_bytes_max): an output of 1 GiB takes more than a second
+    /// to read and as much memory as a modest machine leaves to a tool.
+    pub const PROVIDER_READ_BYTES_MAX_MOST: u64 = GIB;
+    /// Setting bound (command.provider.commands_max): the tooling and the tool `t3dd` together,
+    /// 120 names, with the margin of four the default keeps on the commands of the engine: 480,
+    /// rounded to 512.
+    pub const PROVIDER_COMMANDS_MAX_LEAST: u32 = 512;
+    /// Setting bound (command.provider.commands_max): about 1 MiB of table (16 bytes a place),
+    /// more than two hundred times every command of the engine; past it, the table would cost
+    /// without serving.
+    pub const PROVIDER_COMMANDS_MAX_MOST: u32 = 65_536;
     /// Setting bound (job.finished_kept): no end kept.
     pub const JOB_FINISHED_KEPT_LEAST: u32 = 0;
     /// Setting bound (job.finished_kept): the most ends kept.
@@ -386,8 +436,10 @@ pub mod bounds {
     pub const SEARCH_SHORT_WORD_LETTERS_MOST: u32 = 8;
 }
 
-/// How the files of a `persist` write are made durable (`persist.sync`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+/// How the files of a `persist` write are made durable (`persist.sync`): the type the setting
+/// holds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "persist.sync_choice")]
 pub enum PersistSync {
     /// Every temporary, copy and record synced, then the folders: the default, measured.
     #[default]
@@ -396,8 +448,11 @@ pub enum PersistSync {
     None,
 }
 
-/// How the search folds a word (`command.search.stemming`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+t3dd_base::define_choice_table!(PersistSync { Full, None } read);
+
+/// How the search folds a word (`command.search.stemming`): the type the setting holds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "command.stemming_choice")]
 pub enum Stemming {
     /// The English plural brought back to the singular: the domains are singular.
     #[default]
@@ -405,6 +460,8 @@ pub enum Stemming {
     /// Words as written.
     None,
 }
+
+t3dd_base::define_choice_table!(Stemming { Plural, None } read);
 
 /// The settings of the search, read when the catalogue is frozen.
 #[derive(Clone, PartialEq, Debug)]
@@ -512,6 +569,18 @@ pub struct CommandSettingsValues {
     /// its next calls; 0 keeps none. Read by the gate at each call, taken at the next give back
     /// for a smaller reserve, at the next `CallSource::reserve_envelopes` for a greater.
     pub local_envelope_reserve: u32,
+    /// `command.local.sources_max`: the places of local sources, the index made at the freeze.
+    pub local_sources_max: u32,
+    /// `command.local.answers_capacity`: the answers a local source holds in flight, read at each
+    /// opening of a place.
+    pub local_answers_capacity: u32,
+    /// `command.provider.read_bytes_max`: the most bytes the transport of a provider reads of an
+    /// output (a catalogue, an envelope), read at each hand over to the transport. Declared by the
+    /// facade under its option `federation`; its default without it.
+    pub provider_read_bytes_max: u64,
+    /// `command.provider.commands_max`: the places of the table of the federated names, made at
+    /// the first declaration of a provider.
+    pub provider_commands_max: u32,
     /// `confirmation.ttl_ms`.
     pub confirmation_ttl_ms: u32,
     /// `confirmation.max_pending`.
@@ -580,6 +649,10 @@ impl CommandSettingsValues {
             event_read_wait_max_ms: defaults::EVENT_READ_WAIT_MAX_MS,
             event_sort_interval_us: defaults::EVENT_SORT_INTERVAL_US,
             local_envelope_reserve: defaults::LOCAL_ENVELOPE_RESERVE,
+            local_sources_max: defaults::LOCAL_SOURCES_MAX,
+            local_answers_capacity: defaults::LOCAL_ANSWERS_CAPACITY,
+            provider_read_bytes_max: defaults::PROVIDER_READ_BYTES_MAX,
+            provider_commands_max: defaults::PROVIDER_COMMANDS_MAX,
             confirmation_ttl_ms: defaults::CONFIRMATION_TTL_MS,
             confirmation_max_pending: defaults::CONFIRMATION_MAX_PENDING,
             gesture_max_duration_ms: defaults::GESTURE_MAX_DURATION_MS,
@@ -745,6 +818,30 @@ impl CommandSettingsValues {
                 wide(self.local_envelope_reserve),
                 wide(b::LOCAL_ENVELOPE_RESERVE_LEAST),
                 wide(b::LOCAL_ENVELOPE_RESERVE_MOST),
+            ),
+            (
+                "command.local.sources_max",
+                wide(self.local_sources_max),
+                wide(b::LOCAL_SOURCES_MAX_LEAST),
+                wide(b::LOCAL_SOURCES_MAX_MOST),
+            ),
+            (
+                "command.local.answers_capacity",
+                wide(self.local_answers_capacity),
+                wide(b::LOCAL_ANSWERS_CAPACITY_LEAST),
+                wide(b::LOCAL_ANSWERS_CAPACITY_MOST),
+            ),
+            (
+                "command.provider.read_bytes_max",
+                self.provider_read_bytes_max,
+                b::PROVIDER_READ_BYTES_MAX_LEAST,
+                b::PROVIDER_READ_BYTES_MAX_MOST,
+            ),
+            (
+                "command.provider.commands_max",
+                wide(self.provider_commands_max),
+                wide(b::PROVIDER_COMMANDS_MAX_LEAST),
+                wide(b::PROVIDER_COMMANDS_MAX_MOST),
             ),
             (
                 "confirmation.ttl_ms",
@@ -963,6 +1060,10 @@ impl CommandSettingsChanged {
             event_read_wait_max_ms,
             event_sort_interval_us,
             local_envelope_reserve,
+            local_sources_max,
+            local_answers_capacity,
+            provider_read_bytes_max,
+            provider_commands_max,
             confirmation_ttl_ms,
             confirmation_max_pending,
             gesture_max_duration_ms,
@@ -1051,6 +1152,22 @@ impl CommandSettingsChanged {
             (
                 *local_envelope_reserve != after.local_envelope_reserve,
                 F::LocalEnvelopeReserve,
+            ),
+            (
+                *local_sources_max != after.local_sources_max,
+                F::LocalSourcesMax,
+            ),
+            (
+                *local_answers_capacity != after.local_answers_capacity,
+                F::LocalAnswersCapacity,
+            ),
+            (
+                *provider_read_bytes_max != after.provider_read_bytes_max,
+                F::ProviderReadBytesMax,
+            ),
+            (
+                *provider_commands_max != after.provider_commands_max,
+                F::ProviderCommandsMax,
             ),
             (
                 *confirmation_ttl_ms != after.confirmation_ttl_ms,
@@ -1205,12 +1322,20 @@ pub enum SettingField {
     EventSortIntervalUs,
     /// `command.local.envelope_reserve`.
     LocalEnvelopeReserve,
+    /// `command.local.sources_max`.
+    LocalSourcesMax,
+    /// `command.local.answers_capacity`.
+    LocalAnswersCapacity,
+    /// `command.provider.read_bytes_max`.
+    ProviderReadBytesMax,
+    /// `command.provider.commands_max`.
+    ProviderCommandsMax,
 }
 
 impl SettingField {
     /// Fixed (structure): every field, in the order of its rank, one bit each in
     /// `CommandSettingsChanged`: the bits of `CommandSettingsChanged::ALL`.
-    pub const ALL: [SettingField; 39] = [
+    pub const ALL: [SettingField; 43] = [
         Self::InboundCapacity,
         Self::OutboundCapacity,
         Self::Suggestions,
@@ -1250,6 +1375,10 @@ impl SettingField {
         Self::EventMaxSourceSubscriptions,
         Self::EventSortIntervalUs,
         Self::LocalEnvelopeReserve,
+        Self::LocalSourcesMax,
+        Self::LocalAnswersCapacity,
+        Self::ProviderReadBytesMax,
+        Self::ProviderCommandsMax,
     ];
 }
 
@@ -1413,6 +1542,9 @@ pub(crate) struct LiveSettings {
     pub(crate) event_read_wait_max_ms: AtomicU32,
     pub(crate) event_sort_interval_us: AtomicU32,
     pub(crate) local_envelope_reserve: AtomicU32,
+    pub(crate) local_answers_capacity: AtomicU32,
+    pub(crate) provider_read_bytes_max: AtomicU64,
+    pub(crate) provider_commands_max: AtomicU32,
     pub(crate) confirmation_ttl_ms: AtomicU32,
     pub(crate) confirmation_max_pending: AtomicU32,
     pub(crate) gesture_max_duration_ms: AtomicU32,
@@ -1456,6 +1588,9 @@ impl LiveSettings {
             event_read_wait_max_ms: AtomicU32::new(0),
             event_sort_interval_us: AtomicU32::new(0),
             local_envelope_reserve: AtomicU32::new(0),
+            local_answers_capacity: AtomicU32::new(0),
+            provider_read_bytes_max: AtomicU64::new(0),
+            provider_commands_max: AtomicU32::new(0),
             confirmation_ttl_ms: AtomicU32::new(0),
             confirmation_max_pending: AtomicU32::new(0),
             gesture_max_duration_ms: AtomicU32::new(0),
@@ -1568,6 +1703,16 @@ impl LiveSettings {
                 values.local_envelope_reserve,
             ),
             (
+                F::LocalAnswersCapacity,
+                &self.local_answers_capacity,
+                values.local_answers_capacity,
+            ),
+            (
+                F::ProviderCommandsMax,
+                &self.provider_commands_max,
+                values.provider_commands_max,
+            ),
+            (
                 F::ConfirmationTtlMs,
                 &self.confirmation_ttl_ms,
                 values.confirmation_ttl_ms,
@@ -1643,6 +1788,11 @@ impl LiveSettings {
                 F::RequestKeysBytes,
                 &self.request_keys_bytes,
                 values.request_keys_bytes,
+            ),
+            (
+                F::ProviderReadBytesMax,
+                &self.provider_read_bytes_max,
+                values.provider_read_bytes_max,
             ),
         ];
         for (field, word, value) in wide {
@@ -1795,6 +1945,16 @@ mod tests {
         (SettingField::LocalEnvelopeReserve, |v| {
             v.local_envelope_reserve += 1
         }),
+        (SettingField::LocalSourcesMax, |v| v.local_sources_max += 1),
+        (SettingField::LocalAnswersCapacity, |v| {
+            v.local_answers_capacity += 1
+        }),
+        (SettingField::ProviderReadBytesMax, |v| {
+            v.provider_read_bytes_max += 1
+        }),
+        (SettingField::ProviderCommandsMax, |v| {
+            v.provider_commands_max += 1
+        }),
         (SettingField::ConfirmationTtlMs, |v| {
             v.confirmation_ttl_ms += 1
         }),
@@ -1883,7 +2043,11 @@ mod tests {
             F::StopWaitMaxMs => F::EventMaxSourceSubscriptions,
             F::EventMaxSourceSubscriptions => F::EventSortIntervalUs,
             F::EventSortIntervalUs => F::LocalEnvelopeReserve,
-            F::LocalEnvelopeReserve => return None,
+            F::LocalEnvelopeReserve => F::LocalSourcesMax,
+            F::LocalSourcesMax => F::LocalAnswersCapacity,
+            F::LocalAnswersCapacity => F::ProviderReadBytesMax,
+            F::ProviderReadBytesMax => F::ProviderCommandsMax,
+            F::ProviderCommandsMax => return None,
         })
     }
 

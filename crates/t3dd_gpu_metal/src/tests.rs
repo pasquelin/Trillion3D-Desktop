@@ -222,7 +222,7 @@ pub(crate) fn name() -> NameId {
 
 /// The description of a texture of [`EXTENT`] in `format` for `usage`.
 fn texture_desc(format: TextureFormat, usage: TextureUsage) -> TextureDesc {
-    t3dd_gpu::conformance::one_level_texture(EXTENT, format, usage, account(), name())
+    TextureDesc::one_level(EXTENT, format, usage, account(), name())
 }
 
 /// Fixed (structure): the cores of the machine the images of the tests run on.
@@ -621,7 +621,7 @@ fn a_row_step_past_the_largest_side_is_a_fault_before_a_blocked_path() {
     };
     let report = card.encode_alone(|pass| pass.copy_texture(&copy));
     assert!(
-        report.skipped[SkipReason::Faulty as usize] == 1
+        report.skipped[SkipReason::Faulty.rank()] == 1
             && matches!(report.first_skip, Some(GpuError::OutOfBounds { .. })),
         "{report:?}"
     );
@@ -737,7 +737,7 @@ fn a_copy_into_a_part_of_a_texture_checks_its_rows_first() {
             extent: part,
         };
         let report = card.encode_alone(|pass| pass.copy_texture(&copy));
-        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{report:?}");
+        assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1, "{report:?}");
         report.first_skip
     };
     // A range one byte short of its last row.
@@ -853,14 +853,14 @@ fn a_copy_of_rows_into_a_depth_texture_is_a_blocked_path() {
         report
     };
     let blocked = |report: &EncodeReport, named: &str| {
-        report.skipped[SkipReason::PathBlocked as usize] == 1
+        report.skipped[SkipReason::PathBlocked.rank()] == 1
             && matches!(
                 report.first_skip,
                 Some(GpuError::PathBlocked { capability, .. }) if capability == named
             )
     };
     let faulty = |report: &EncodeReport| {
-        report.skipped[SkipReason::Faulty as usize] == 1
+        report.skipped[SkipReason::Faulty.rank()] == 1
             && matches!(report.first_skip, Some(GpuError::UsageMismatch { .. }))
     };
     // Every fault checked first: a path blocked only once the copy is right.
@@ -912,7 +912,7 @@ fn a_read_of_a_texture_says_its_faults_in_the_order_of_the_reference() {
         // The slot was never written: given up, free for the next read.
         let ticket = ticket.unwrap_or_else(|| panic!("a read of a texture is recorded"));
         assert_eq!(card.ring.abandon(&card.device, ticket), Ok(()));
-        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{report:?}");
+        assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1, "{report:?}");
         report.first_skip
     };
     let past = [EXTENT[0] + 1, EXTENT[1]];
@@ -1000,11 +1000,7 @@ fn a_read_of_a_buffer_without_copy_source_is_skipped_as_on_the_reference() {
         report
     };
     let refused = read(unreadable);
-    assert_eq!(
-        refused.skipped[SkipReason::Faulty as usize],
-        1,
-        "{refused:?}"
-    );
+    assert_eq!(refused.skipped[SkipReason::Faulty.rank()], 1, "{refused:?}");
     assert_eq!(refused.first_skip, Some(COPY_WITHOUT_SOURCE_USE));
     let encoded = read(readable);
     assert_eq!(encoded.first_skip, None, "{encoded:?}");
@@ -1065,7 +1061,7 @@ fn a_copy_between_buffers_is_refused_as_on_the_reference() {
     ];
     for (at, (report, refusal)) in refusals.iter().enumerate() {
         assert_eq!(
-            report.skipped[SkipReason::Faulty as usize],
+            report.skipped[SkipReason::Faulty.rank()],
             1,
             "{at}: {report:?}"
         );
