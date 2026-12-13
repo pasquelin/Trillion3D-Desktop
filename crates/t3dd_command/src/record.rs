@@ -308,8 +308,6 @@ impl FixedRecord for JobStart {
 #[derive(Debug, Default)]
 pub(crate) struct StartLog {
     ring: Option<SequencedRing<JobStart>>,
-    /// The starts lost when the ring was made again at another size.
-    remade_lost: u64,
     /// The number the starts of `ring` count from: every start of the rings before it, so that
     /// the numbers a page gives keep growing from one ring to the next.
     base: u64,
@@ -326,10 +324,6 @@ impl StartLog {
             return;
         }
         if let Some(ring) = self.ring.take() {
-            let held = ring
-                .newest()
-                .min(u64::try_from(ring.capacity()).unwrap_or(u64::MAX));
-            self.remade_lost = self.remade_lost.saturating_add(held);
             self.base = self.base.saturating_add(ring.newest());
         }
         self.ring = core::num::NonZeroUsize::new(capacity).map(SequencedRing::new);
@@ -356,14 +350,11 @@ impl StartLog {
         after: u64,
         mut visit: impl FnMut(u64, JobStart) -> core::ops::ControlFlow<()>,
     ) -> ReadAfter {
-        let remade = if after < self.base {
-            self.remade_lost
-        } else {
-            0
-        };
+        // Every number of a ring before this one, after `after`, is lost.
+        let remade = self.base.saturating_sub(after);
         let Some(ring) = self.ring.as_ref() else {
             return ReadAfter {
-                last: after,
+                last: after.max(self.base),
                 missed: remade,
             };
         };
@@ -1051,7 +1042,11 @@ impl Registry {
             .map(TrackInbound::generation);
         let mut oldest = None;
         let read = source.starts.read_after_while(0, |number, start| {
-            oldest.get_or_insert(start.tick);
+            // The oldest start kept of this track in this life: the steps of another track or
+            // of another life say nothing of the range asked.
+            if start.track == track.to_raw() && Some(start.life) == life {
+                oldest.get_or_insert(start.tick);
+            }
             match self.start_place(source, track, (page, global), merged, (life, start)) {
                 Placed::At(place) => placed.starts.push((place, number, start)),
                 Placed::Lost => placed.lost += 1,
@@ -1061,7 +1056,8 @@ impl Registry {
             core::ops::ControlFlow::Continue(())
         });
         // The starts the ring lost, overwritten or lost when it was made again (both in
-        // `missed`), are no newer than the oldest it keeps, of any track.
+        // `missed`), are no newer than the oldest it keeps; none of this track kept, all are
+        // counted.
         placed.lost = placed
             .lost
             .saturating_add(lost_in_range(from, oldest, read.missed));
@@ -1219,11 +1215,14 @@ impl<'r> Merged<'r> {
     }
 
     /// The place just before the first record of a step after `tick`; the end when none is.
-    /// The merged order grows by step: each ring does, in one life of its track, and the merge
-    /// takes the smaller step first. A global record that outlived a reopening of the main
-    /// track starts its steps again; the search then gives a place between a record of a step
-    /// up to `tick` and one of a step after it, which is still a place by its step.
+    /// The order read here is always sorted by step: a start of another life of its track is
+    /// left aside before (`Placed::Lost`), so it is read only for a start whose track kept its
+    /// life, whose ring grows by step, the merge taking the smaller step first.
     pub(crate) fn before_step_after(&self, tick: u64) -> usize {
+        debug_assert!(
+            self.order.is_sorted_by_key(|call| call.tick),
+            "the merged order of one life grows by step"
+        );
         self.order.partition_point(|call| call.tick <= tick)
     }
 }
@@ -1439,18 +1438,6 @@ impl ScriptRun {
     /// every place of its number, and an answer of the new replay would take one off the old
     /// wait. At the simplest, a number is never taken again while the registry lives.
     pub fn new(script: Script, run: u32, grants: Grants, stop_on_error: bool) -> Self {
-        let mut ended: Vec<(usize, Option<u64>)> = script
-            .lines
-            .iter()
-            .filter_map(|line| match line {
-                ScriptLine::JobEnd(end) => {
-                    ScriptLine::call_rank(&script.lines, end.of).map(|rank| (rank, None))
-                }
-                _ => None,
-            })
-            .collect();
-        ended.sort_unstable();
-        ended.dedup();
         Self {
             source: CallSource::replay(run, REPLAYED_SOURCE, grants),
             script,
@@ -1462,7 +1449,7 @@ impl ScriptRun {
             end_wait: None,
             pause_ended: None,
             now: 0,
-            ended,
+            ended: Vec::new(),
             ends_early: 0,
             results: Vec::new(),
             results_kept: usize::MAX,
@@ -1530,6 +1517,11 @@ impl ScriptRun {
             return None;
         }
         self.now = tick.0;
+        if self.start.is_none() && !self.asap {
+            // Its first step, at its recorded steps: the lines of end it will read. As soon as
+            // possible, it reads none.
+            self.ended = ended_named(&self.script);
+        }
         let mut start = *self.start.get_or_insert(tick.0);
         if let Some(since) = self.pause_ended.take() {
             start = start.saturating_add(tick.0.saturating_sub(since));
@@ -1690,7 +1682,9 @@ impl ScriptRun {
 
     /// Takes an envelope of the outbound queue, when it is one of this script's calls. The
     /// first answer of a job, `pending`, is not the result of its line: the line waits for the
-    /// end of that job, its final answer.
+    /// end of that job, its final answer. An answer is dated by the step of the last
+    /// `submit_due`: a host that collects before its `submit_due` of a step calls `at_step`
+    /// first.
     pub fn collect(&mut self, registry: &Registry, envelope: &Envelope) -> bool {
         let Some(at) = self
             .waiting
@@ -1821,8 +1815,8 @@ impl ScriptRun {
     }
 
     /// The step the answers collected from now on came at, when the host collects them before
-    /// its `submit_due` of that step.
-    pub(crate) fn at_step(&mut self, tick: TickIndex) {
+    /// its `submit_due` of that step: what dates the end of a job for `ends_early`.
+    pub fn at_step(&mut self, tick: TickIndex) {
         self.now = tick.0;
     }
 
@@ -1928,6 +1922,24 @@ fn note_played(played_on: &mut Vec<TrackId>, track: Option<TrackId>) {
     {
         played_on.push(track);
     }
+}
+
+/// The call lines of `script` a line of end names, by rank, in that order, none of their ends
+/// come yet: what a replay at its recorded steps keeps.
+fn ended_named(script: &Script) -> Vec<(usize, Option<u64>)> {
+    let mut ended: Vec<(usize, Option<u64>)> = script
+        .lines
+        .iter()
+        .filter_map(|line| match line {
+            ScriptLine::JobEnd(end) => {
+                ScriptLine::call_rank(&script.lines, end.of).map(|rank| (rank, None))
+            }
+            _ => None,
+        })
+        .collect();
+    ended.sort_unstable();
+    ended.dedup();
+    ended
 }
 
 /// Of the `missed` records a ring lost, those in the range from the step `from`: the records

@@ -1542,6 +1542,99 @@ fn the_starts_keep_their_numbers_and_their_losses_from_one_ring_to_the_next() ->
     Ok(())
 }
 
+// --- The corrections of the full review, tour 2 ------------------------------------------------
+
+#[test]
+fn the_starts_lost_to_a_remade_ring_are_those_after_the_number_read() -> Outcome {
+    let session = Session::new()?;
+    let mut source = interface();
+    for round in 1..=5 {
+        session.start(&mut source, CallRequest::json("gi.check", &value(round)))?;
+    }
+    source.starts.follow(8);
+    // Read after the start 3: the starts 4 and 5 are lost, not five.
+    let after = session.list(&mut source, "{\"scope\":\"started\",\"from\":3}")?;
+    assert_eq!(after.missed, 2, "{after:?}");
+    // Made again twice, with two starts between: from the start 5, those two only.
+    for round in 6..=7 {
+        session.start(&mut source, CallRequest::json("gi.check", &value(round)))?;
+    }
+    source.starts.follow(8);
+    let after = session.list(&mut source, "{\"scope\":\"started\",\"from\":5}")?;
+    assert_eq!(after.missed, 2, "{after:?}");
+    Ok(())
+}
+
+#[test]
+fn a_page_of_starts_moves_past_the_starts_lost() -> Outcome {
+    let session = Session::new()?;
+    let mut source = interface();
+    for round in 1..=5 {
+        session.start(&mut source, CallRequest::json("gi.check", &value(round)))?;
+    }
+    // Made again, no start since: the page says the five lost and moves past them.
+    source.starts.follow(8);
+    let first = session.list(&mut source, "{\"scope\":\"started\"}")?;
+    assert_eq!(
+        (first.calls.len(), first.missed, first.next),
+        (0, 5, 5),
+        "{first:?}"
+    );
+    let again = session.list(
+        &mut source,
+        &format!("{{\"scope\":\"started\",\"from\":{}}}", first.next),
+    )?;
+    assert_eq!((again.missed, again.next), (0, 5), "{again:?}");
+    // Without a ring at all, the same.
+    source.starts.follow(0);
+    let none = session.list(&mut source, "{\"scope\":\"started\"}")?;
+    assert_eq!((none.missed, none.next), (5, 5), "{none:?}");
+    Ok(())
+}
+
+#[test]
+fn a_start_lost_of_the_track_exported_is_counted_whatever_another_track_keeps() -> Outcome {
+    let mut session = Session::new()?;
+    let second = TrackId::from_raw(1);
+    let mut track = Track::open(&session.registry, second)?;
+    let mut source = interface();
+    // A start of the main track, lost to a ring made again.
+    session.start(&mut source, CallRequest::json("gi.check", &value(1)))?;
+    source.starts.follow(8);
+    // A start of another track, at a late step of that track.
+    for _ in 0..8 {
+        track.step(&session.registry);
+        session.step();
+    }
+    session.start(
+        &mut source,
+        CallRequest::json("gi.check", &value(2)).on(second),
+    )?;
+    let (_, lost, _) = session.export_with(&mut source, "{\"from\":9}")?;
+    assert_eq!(lost, 1);
+    Ok(())
+}
+
+#[test]
+fn a_replay_as_soon_as_possible_keeps_no_end() -> Outcome {
+    let mut session = Session::new()?;
+    let script = script_of(&[
+        "{\"call\":\"gi.generate\",\"args\":{\"value\":5},\"track\":0}",
+        "{\"job_end\":{\"of\":2,\"at\":0}}",
+    ])?;
+    let mut run = replay_of(script).asap();
+    for _ in 0..6 {
+        if run.is_done() {
+            break;
+        }
+        replay_step(&mut session, &mut run);
+        session.jobs.finish(&session.registry);
+    }
+    assert!(run.is_done());
+    assert_eq!(run.ended_capacity(), 0);
+    Ok(())
+}
+
 // --- The lines of a provider -------------------------------------------------------------------
 
 /// The detail `name` of `error`, as a text.

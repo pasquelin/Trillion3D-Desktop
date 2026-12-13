@@ -890,12 +890,12 @@ mod declared {
         (from, limit): (u64, usize),
         page: &mut CallList,
     ) {
-        let mut next = from;
+        let mut next = None;
         let read = source.starts.read_after_while(from, |number, start| {
             if page.calls.len() >= limit {
                 return core::ops::ControlFlow::Break(());
             }
-            next = number;
+            next = Some(number);
             if track.is_none_or(|track| track.to_raw() == start.track) {
                 page.calls.push(CallEntry {
                     invocation: start.invocation(source.id()).to_string(),
@@ -914,7 +914,9 @@ mod declared {
             }
             core::ops::ControlFlow::Continue(())
         });
-        page.next = next;
+        // No start visited: past what the read passed (the starts lost included), so that the
+        // next page does not count them again.
+        page.next = next.unwrap_or_else(|| from.max(read.last));
         page.missed = read.missed;
     }
 
