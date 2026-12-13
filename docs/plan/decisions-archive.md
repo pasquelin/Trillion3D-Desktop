@@ -504,3 +504,11 @@ Après l'ordre « je veux que tu priorise le codage » et la question « je veux
 2. La mire du moteur dans l'éditeur passe par les temps 0, 1 et 2 du calibreur (`mires.md` amendement 1, validé par DEC-315) : l'image d'essai du backend de référence, puis la même rendue par Metal, dans un volet de l'éditeur.
 3. Places : un agent sur l'éditeur, les autres sur le moteur, trois au plus (ordre du 2026-12-04).
 
+## DEC-317 — la nuit du 2026-12-13 (2026-12-13)
+
+Le mainteneur : « je te laisse la nuit pour gerer tout cela en priorité si tu as des question utilise un questionnaire car tu pourra pas me demander cette nuit ». Questionnaire de l'agent qui conduit, trois questions, la recommandation prise partout :
+
+1. Design du rendu : « Oui, valide-le toi-même » — l'agent qui conduit valide `renderer.md` après trois relectures de conformité, consigne chaque choix dans `docs/plan/ETAT.md`, et le premier lot (la première image 3D) part dans la nuit. Le mainteneur relit le design à son retour et peut changer ce qui ne lui va pas.
+2. Agents : « 5 pour la nuit » — un pour l'éditeur, les autres pour le moteur et les relectures (remplace pour la nuit les trois de l'ordre du 2026-12-04).
+3. Téléchargements : « Oui, si licence permise » — seulement les licences de la liste blanche de `deny.toml`, version épinglée, la raison écrite dans le design ; la liste est montrée au mainteneur à son retour.
+
