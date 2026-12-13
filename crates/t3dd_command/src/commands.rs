@@ -488,8 +488,12 @@ mod declared {
         pub outbound: u64,
         /// Confirmations waiting.
         pub confirmations: u64,
-        /// The answers local sources never read, let go at their close.
+        /// The answers local sources never read, let go at their close, or once a source let go
+        /// without its close.
         pub local_answers_unread: u64,
+        /// The answers to a local source let go because its generation had ended: they came after
+        /// its close.
+        pub local_answers_late: u64,
         /// Each local source open, with its counts (docs/design/commandes.md, amendment 82
         /// point 7).
         pub local_sources: Vec<LocalSourceStatus>,
@@ -540,6 +544,7 @@ mod declared {
             .counters
             .local_answers_unread
             .load(Ordering::Relaxed);
+        page.local_answers_late = registry.counters.local_answers_late.load(Ordering::Relaxed);
         page.local_sources = registry.local_source_statuses();
         Ok(Applied::Done)
     }

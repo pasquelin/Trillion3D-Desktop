@@ -416,8 +416,6 @@ pub(crate) struct LocalPlace {
     /// The answers that came without a place, kept in its overflow: a path of the registry that
     /// did not reserve.
     pub(crate) unplaced: AtomicU64,
-    /// The answers let go, its overflow full.
-    pub(crate) dropped: AtomicU64,
     /// The counts of the reserve of envelopes of its source, as the source published them last
     /// (`CallSource::reserve_counts`): kept, hits, misses, dropped. Written by the source alone.
     pub(crate) reserve: [AtomicU64; RESERVE_COUNTS],
@@ -426,6 +424,9 @@ pub(crate) struct LocalPlace {
     pub(crate) files: ArcSwapOption<LocalFiles>,
     /// What wakes its source: set at an opening, taken away at its close.
     pub(crate) waker: ArcSwapOption<Box<dyn ServiceWaker>>,
+    /// Its last source was let go without its close: the next opening ends what it left, and
+    /// counts its answers never read.
+    pub(crate) abandoned: AtomicBool,
     /// For the tests: the reads of its state by `send_local`, which prove an answer finds its
     /// place without a walk.
     #[cfg(test)]
@@ -485,10 +486,10 @@ impl LocalPlace {
             reader: AtomicU64::new(0),
             origin: AtomicU8::new(0),
             unplaced: AtomicU64::new(0),
-            dropped: AtomicU64::new(0),
             reserve: Default::default(),
             files: ArcSwapOption::empty(),
             waker: ArcSwapOption::empty(),
+            abandoned: AtomicBool::new(false),
             #[cfg(test)]
             state_reads: AtomicU64::new(0),
         }
@@ -647,6 +648,8 @@ pub(crate) struct Counters {
     pub(crate) local_answers_late: AtomicU64,
     /// The answers a local source never read, let go at its close.
     pub(crate) local_answers_unread: AtomicU64,
+    /// The answers to a local source let go, the overflow of its place full.
+    pub(crate) local_answers_dropped: AtomicU64,
 }
 
 /// The registry, frozen; its catalogue built once.
@@ -2858,6 +2861,17 @@ impl Registry {
     /// the gate reads `STOP_RELEASED` and wakes node S2 itself. Until then, a lane found empty
     /// is no global work, and no pass asks for another.
     pub(crate) fn release_stop(&self) -> bool {
+        let released = self.release_stop_quietly();
+        if released {
+            self.wake_service();
+        }
+        released
+    }
+
+    /// `release_stop` without the wake of node S2: for the head of a pass of node S2 itself,
+    /// which runs the stop at its end (`release_stop_without_main_track`), no lot more asked for
+    /// it (DEC-080). The barrier against the deposit of the gate stays.
+    fn release_stop_quietly(&self) -> bool {
         self.stop_ahead.store(
             self.global_queue.len() + self.global_front.len(),
             Ordering::Relaxed,
@@ -2874,7 +2888,6 @@ impl Registry {
         if released {
             // Against the deposit of the gate (see above): one of the two sees the other.
             fence(Ordering::SeqCst);
-            self.wake_service();
         }
         released
     }
@@ -2889,7 +2902,8 @@ impl Registry {
     /// a pass, as `release_stop`: at its head, before it takes anything. The calls before the
     /// stop were all answered by the closing (`close_track_for_good`, `close_track`), and the
     /// global calls they handed on are in the global queue already, counted before the stop: the
-    /// order is kept. Whether it released one; one atomic read when no stop is held.
+    /// order is kept. The pass that releases it runs it at its end: it raises no mark and wakes
+    /// nobody (DEC-080). Whether it released one; one atomic read when no stop is held.
     pub fn release_stop_without_main_track(&self) -> bool {
         if self.stop_state.load(Ordering::Acquire) != STOP_HELD {
             return false;
@@ -2897,7 +2911,7 @@ impl Registry {
         if self.track(TrackId::MAIN).is_some() {
             return false;
         }
-        self.release_stop()
+        self.release_stop_quietly()
     }
 
     /// Whether calls wait for the boundary of `track`: its mark of wake raised, or calls in its

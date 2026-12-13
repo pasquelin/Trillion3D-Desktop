@@ -17,6 +17,7 @@ use crate::envelope::Status;
 use crate::events::EventRecord;
 use crate::gate::{CallRequest, CallTicket};
 use crate::ids::{AuthorKind, CallOrigin, InvocationId, SourceId};
+use crate::settings::CommandSettingsChanged;
 
 // --- A command whose end may be an event --------------------------------------------------------
 
@@ -460,7 +461,13 @@ fn an_unplaced_answer_is_kept_and_counted() -> Outcome {
         .collect();
     // The queue first, then its overflow.
     assert_eq!(came, [placed.seq, 99]);
-    assert_eq!(slot.dropped.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        registry
+            .counters
+            .local_answers_dropped
+            .load(Ordering::Relaxed),
+        0
+    );
     local.close(&registry);
     Ok(())
 }
@@ -936,6 +943,221 @@ fn answers_are_never_lost_while_other_places_open() -> Outcome {
         0
     );
     reader.close(&registry);
+    Ok(())
+}
+
+/// The answers of every kind the registry counted as let go: late, never read, dropped.
+fn let_go(registry: &Registry) -> u64 {
+    registry.counters.local_answers_late.load(Ordering::Relaxed)
+        + registry
+            .counters
+            .local_answers_unread
+            .load(Ordering::Relaxed)
+        + registry
+            .counters
+            .local_answers_dropped
+            .load(Ordering::Relaxed)
+}
+
+#[test]
+fn a_place_closed_and_opened_again_while_answers_come_loses_none() -> Outcome {
+    const ROUNDS: u32 = 120;
+    const READS: usize = 20;
+    let registry = local_registry(&values_with(|values| values.local_sources_max = 1))?;
+    // The generation open now, 0 between a close and an opening.
+    let current = std::sync::atomic::AtomicU64::new(0);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let sent = std::sync::atomic::AtomicU64::new(0);
+    let mut received = 0_u64;
+    std::thread::scope(|scope| -> Outcome {
+        // A sender of answers tagged with the generation it read: one of two holds a place.
+        scope.spawn(|| {
+            let mut seq = 0_u32;
+            while !stop.load(Ordering::Relaxed) {
+                let generation = current.load(Ordering::Acquire);
+                let Some(slot) = registry.local_places.first() else {
+                    return;
+                };
+                if generation == 0 {
+                    std::thread::yield_now();
+                    continue;
+                }
+                seq = seq.wrapping_add(1);
+                let mut answer = unplaced(SourceId::live(crate::ids::local_source_number(0)), seq);
+                answer.local_generation = generation;
+                if seq % 2 == 0 && slot.reserve_places(generation, 1) {
+                    answer.local_promised = 1;
+                }
+                sent.fetch_add(1, Ordering::AcqRel);
+                registry.send_out(answer);
+            }
+        });
+        for round in 0..ROUNDS {
+            // The queues made again as the capacity grows, while answers of the generation
+            // before may still come.
+            let values = values_with(|values| {
+                values.local_sources_max = 1;
+                values.local_answers_capacity = 8 + round * 8;
+            });
+            registry.apply_settings(&values, &CommandSettingsChanged::ALL);
+            let (mut local, wakes) = open_local(&registry)?;
+            let (_, generation) = local.source.local.ok_or("its place")?;
+            current.store(generation, Ordering::Release);
+            let capacity = values.local_answers_capacity;
+            let mut got = 0;
+            for _ in 0..READS {
+                while let Some(answer) = local.next_answer(&registry) {
+                    assert_eq!(answer.local_generation, generation, "never another's");
+                    got += 1;
+                }
+                let held = registry
+                    .local_place_of(local.id())
+                    .map_or(0, |slot| slot.held());
+                assert!(held <= capacity, "the count never wraps: {held}");
+                std::thread::yield_now();
+            }
+            current.store(0, Ordering::Release);
+            if got > 0 {
+                assert!(
+                    wakes.load(Ordering::SeqCst) > 0,
+                    "round {round}: its reader woken"
+                );
+            }
+            received += got;
+            local.close(&registry);
+        }
+        stop.store(true, Ordering::Relaxed);
+        Ok(())
+    })?;
+    // What came after the last close goes at the next opening.
+    let (last, _) = open_local(&registry)?;
+    last.close(&registry);
+    assert_eq!(
+        received + let_go(&registry),
+        sent.load(Ordering::Acquire),
+        "every answer read or counted"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_source_let_go_leaves_nothing_to_the_next() -> Outcome {
+    let registry = local_registry(&values_with(|values| values.local_sources_max = 1))?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let topic = registry.topic("job.finished").ok_or("the topic")?;
+    let (mut local, _) = open_local(&registry)?;
+    registry
+        .subscribe(local.id(), &[topic])
+        .ok_or("a subscription")?;
+    queued_set(&registry, &mut local, 1)?;
+    queued_set(&registry, &mut local, 2)?;
+    let CallTicket::Ready(asked) = local.call(&registry, CallRequest::json("demo.remove", "{}"))
+    else {
+        return Err("a person is asked".into());
+    };
+    assert_eq!(asked.error_code(), Some(codes::NEEDS_CONFIRMATION));
+    track.step(&registry);
+    drop(local);
+    let (next, _) = open_local(&registry)?;
+    assert_eq!(registry.subscribers(topic), 0, "no subscription inherited");
+    assert_eq!(
+        registry.confirmations.count(registry.clock.now().0),
+        0,
+        "no call waiting for a person inherited"
+    );
+    assert_eq!(
+        registry
+            .counters
+            .local_answers_unread
+            .load(Ordering::Relaxed),
+        2,
+        "its answers counted never read"
+    );
+    next.close(&registry);
+    let page = registry
+        .call(&mut interface(), CallRequest::json("command.status", "{}"))
+        .ready()
+        .ok_or("at once")?;
+    let page: serde_json::Value = serde_json::from_str(&page.to_json(&registry))?;
+    assert!(
+        page.pointer("/result/local_answers_late").is_some(),
+        "{page}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_overflow_follows_a_smaller_capacity() -> Outcome {
+    let least = crate::settings::bounds::LOCAL_ANSWERS_CAPACITY_LEAST;
+    let registry = local_registry(&values_with(|values| {
+        values.local_sources_max = 1;
+        values.local_answers_capacity = least * 2;
+    }))?;
+    let (first, _) = open_local(&registry)?;
+    first.close(&registry);
+    let smaller = values_with(|values| {
+        values.local_sources_max = 1;
+        values.local_answers_capacity = least;
+    });
+    registry.apply_settings(&smaller, &CommandSettingsChanged::ALL);
+    let (local, _) = open_local(&registry)?;
+    for seq in 0..=least {
+        registry.send_out(unplaced(local.id(), seq));
+    }
+    let slot = registry.local_place_of(local.id()).ok_or("its place")?;
+    assert_eq!(slot.unplaced.load(Ordering::Relaxed), u64::from(least));
+    assert_eq!(
+        registry
+            .counters
+            .local_answers_dropped
+            .load(Ordering::Relaxed),
+        1
+    );
+    local.close(&registry);
+    Ok(())
+}
+
+#[test]
+fn the_endpoint_is_woken_for_the_subscriptions_of_the_other_sources_only() -> Outcome {
+    let registry = local_registry(&settings())?;
+    let endpoint = Arc::new(AtomicU32::new(0));
+    assert!(registry.set_waker(Box::new(CountedWakes(Arc::clone(&endpoint)))));
+    let mut sorter = registry.event_sorter().ok_or("the sorter")?;
+    let topic = registry.topic("job.finished").ok_or("the topic")?;
+    let mut sort = |registry: &Registry| {
+        registry.emit(
+            topic,
+            TrackId::MAIN,
+            TickIndex(0),
+            InvocationId::NONE,
+            [0; 6],
+        );
+        registry.sort_events(&mut sorter);
+    };
+    let (local, _) = open_local(&registry)?;
+    let other = SourceId::live(9);
+    let theirs = registry
+        .subscribe(other, &[topic])
+        .ok_or("a subscription")?;
+    let mine = registry
+        .subscribe(local.id(), &[topic])
+        .ok_or("a subscription")?;
+    // The local subscription goes: the other still wakes the endpoint.
+    registry.unsubscribe(local.id(), mine)?;
+    sort(&registry);
+    assert_eq!(endpoint.load(Ordering::SeqCst), 1);
+    // The other goes, a local one stays: the endpoint is woken no more.
+    registry
+        .subscribe(local.id(), &[topic])
+        .ok_or("a subscription")?;
+    registry.unsubscribe(other, theirs)?;
+    sort(&registry);
+    assert_eq!(endpoint.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        registry.events.remote_subscriptions[usize::from(topic.0)].load(Ordering::SeqCst),
+        0
+    );
+    local.close(&registry);
     Ok(())
 }
 

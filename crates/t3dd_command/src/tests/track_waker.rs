@@ -382,6 +382,20 @@ fn a_stop_asked_as_the_pass_begins_is_released_by_it() -> Outcome {
 }
 
 #[test]
+fn the_pass_that_releases_the_stop_wakes_nobody() -> Outcome {
+    let (registry, track, _own, service) = fresh()?;
+    let mut lot = Service::open(&registry)?;
+    queue(&registry, &mut interface(), "gi.stop", HALTED)?;
+    registry.close_track_for_good(track.commands, None);
+    let woken = wakes_of(&service);
+    assert!(lot.lot(&registry), "the pass releases it");
+    assert_eq!(lot.lent.value, HALTED, "and runs it");
+    assert_eq!(wakes_of(&service), woken, "no lot more asked");
+    assert!(!registry.global_wake_asked.load(Ordering::Acquire));
+    Ok(())
+}
+
+#[test]
 fn global_calls_before_the_stop_keep_their_place_during_a_pass() -> Outcome {
     let (registry, track, _own, _service) = fresh()?;
     let registry = Arc::new(registry);

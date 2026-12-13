@@ -1248,31 +1248,35 @@ impl LocalSource {
         if registry.number != self.registry {
             return None;
         }
-        if registry.approved_calls_to_take() > 0 {
-            self.take_approved(registry);
-        }
-        self.publish(registry);
         let (place, generation) = self.source.local?;
         let slot = registry.local_places.get(place)?;
+        // The reader known first: an answer the approved calls give below, sent on this thread,
+        // wakes nobody.
         let thread = crate::events::thread_number();
         if slot.reader.load(Ordering::Relaxed) != thread {
             slot.reader.store(thread, Ordering::Relaxed);
         }
+        if registry.approved_calls_to_take() > 0 {
+            self.take_approved(registry);
+        }
+        self.publish(registry);
         // The wake asked is spent, and the next answer asks a new one; then the queues are read.
         crate::registry::lower_mark(&slot.wake_asked);
         let files = slot.files.load();
         let files = files.as_deref()?;
         loop {
-            let envelope = match files.answers.pop() {
-                Some(envelope) => {
-                    slot.give_places_back(generation, 1);
-                    envelope
-                }
-                None => files.overflow.pop()?,
+            let (envelope, placed) = match files.answers.pop() {
+                Some(envelope) => (envelope, true),
+                None => (files.overflow.pop()?, false),
             };
+            // Its generation read before any place is given back: a place goes back only to the
+            // generation that took it.
             if envelope.local_generation != 0 && envelope.local_generation != generation {
                 registry.local_answer_late(envelope);
                 continue;
+            }
+            if placed {
+                slot.give_places_back(generation, 1);
             }
             if let Some(envelope) = registry.taken(envelope) {
                 return Some(envelope);
@@ -1321,18 +1325,12 @@ impl LocalSource {
         let Some(slot) = registry.local_places.get(place) else {
             return;
         };
-        if !slot.close_in(generation) {
-            return;
-        }
+        // Emptied while it is still its own, then closed: what comes between goes at the next
+        // opening, never an answer of a next generation taken here.
         if let Some(files) = slot.files.load().as_deref() {
-            while let Some(left) = files.answers.pop().or_else(|| files.overflow.pop()) {
-                registry
-                    .counters
-                    .local_answers_unread
-                    .fetch_add(1, Ordering::Relaxed);
-                drop(registry.taken(left));
-            }
+            registry.let_go_answers(files, generation, true);
         }
+        slot.close_in(generation);
     }
 
     /// The calls of this source a person approved, dispatched with it, their answers given to its
@@ -1389,17 +1387,40 @@ impl LocalSource {
 impl Drop for LocalSource {
     /// A source let go without its close gives its place back, by one exchange on its state: its
     /// generation ends, its wake goes; what its queues hold is let go at the next opening of the
-    /// place. Nothing once `close` closed it.
+    /// place, counted as never read, and the next opening ends what it left in the registry
+    /// (its subscriptions, its calls waiting for a person). Nothing once `close` closed it.
     fn drop(&mut self) {
         if let Some((place, generation)) = self.source.local
             && let Some(slot) = self.places.get(place)
+            && slot.close_in(generation)
         {
-            slot.close_in(generation);
+            slot.abandoned.store(true, Ordering::Release);
         }
     }
 }
 
 impl crate::Registry {
+    /// Lets go what `files` hold, each answer through `taken` (the end of a job kept for
+    /// `job.status`): counted never read when `unread` and it is of the generation `generation`
+    /// or of none; counted late otherwise.
+    pub(crate) fn let_go_answers(
+        &self,
+        files: &crate::registry::LocalFiles,
+        generation: u64,
+        unread: bool,
+    ) {
+        while let Some(left) = files.answers.pop().or_else(|| files.overflow.pop()) {
+            if unread && (left.local_generation == generation || left.local_generation == 0) {
+                self.counters
+                    .local_answers_unread
+                    .fetch_add(1, Ordering::Relaxed);
+                drop(self.taken(left));
+            } else {
+                self.local_answer_late(left);
+            }
+        }
+    }
+
     /// Each local source open and its counts, read in its place, none kept elsewhere: what
     /// `command.status` says (amendment 82 point 7). Off every frame.
     pub(crate) fn local_source_statuses(&self) -> Vec<crate::commands::LocalSourceStatus> {
@@ -1463,43 +1484,61 @@ impl crate::Registry {
             {
                 continue;
             }
-            // The place is this opening's: no sender of an ended generation pushes in a
-            // queue it reads for the next one, each answer read is checked for its generation.
-            let generation = crate::registry::place_generation(state).saturating_add(1);
+            // The place is this opening's: each answer read is checked for its generation.
+            let before = crate::registry::place_generation(state);
+            let generation = before.saturating_add(1);
+            let number = crate::ids::local_source_number(place);
+            // What the source before left: what a source let go without its close did not end
+            // (its subscriptions, its calls waiting for a person) is ended now, and what its
+            // queues hold is counted never read; what came after a close, late.
+            let abandoned = slot.abandoned.swap(false, Ordering::AcqRel);
+            if before > 0 {
+                self.end_subscriptions(SourceId::live(number));
+                self.confirmations.drop_source(SourceId::live(number), None);
+            }
             let held = slot.files.load_full();
             if let Some(old) = held.as_deref() {
-                while let Some(left) = old.answers.pop().or_else(|| old.overflow.pop()) {
-                    self.local_answer_late(left);
-                }
+                self.let_go_answers(old, before, abandoned);
             }
-            if held.is_none_or(|old| old.answers.capacity() < places.get()) {
-                slot.files
-                    .store(Some(std::sync::Arc::new(crate::registry::LocalFiles {
-                        answers: t3dd_collections::BoundedQueue::new(places),
-                        overflow: t3dd_collections::BoundedQueue::new(places),
-                    })));
+            if held
+                .as_deref()
+                .is_none_or(|old| old.answers.capacity() < places.get())
+            {
+                let made = std::sync::Arc::new(crate::registry::LocalFiles {
+                    answers: t3dd_collections::BoundedQueue::new(places),
+                    overflow: t3dd_collections::BoundedQueue::new(places),
+                });
+                if let Some(old) = slot.files.swap(Some(made)) {
+                    drop(held);
+                    // A sender of an ended generation may hold the old queues still: once it
+                    // let them go, what it pushed goes as the rest, never lost in silence.
+                    // The swap counted every reader holding them; each holds them for one push.
+                    while std::sync::Arc::strong_count(&old) > 1 {
+                        std::thread::yield_now();
+                    }
+                    self.let_go_answers(&old, before, abandoned);
+                }
             }
             slot.capacity.store(capacity, Ordering::Relaxed);
             // One exchange, as every change of the word: a place of the ended generation given
             // back late finds the new generation, and changes nothing.
             slot.taken
                 .swap(crate::registry::taken_word(generation, 0), Ordering::AcqRel);
-            slot.wake_asked.store(false, Ordering::Relaxed);
+            // The wake first, then the mark down: a mark raised once the wake is there wakes it.
+            slot.waker.store(Some(std::sync::Arc::new(wake)));
+            slot.wake_asked.store(false, Ordering::SeqCst);
             // The thread of its first read is its reader.
             slot.reader.store(0, Ordering::Relaxed);
             slot.origin.store(origin as u8, Ordering::Relaxed);
             slot.unplaced.store(0, Ordering::Relaxed);
-            slot.dropped.store(0, Ordering::Relaxed);
             for count in &slot.reserve {
                 count.store(0, Ordering::Relaxed);
             }
-            slot.waker.store(Some(std::sync::Arc::new(wake)));
             // Published last, with all the above.
             slot.state.store(
                 crate::registry::place_state(generation, true),
                 Ordering::Release,
             );
-            let number = crate::ids::local_source_number(place);
             let mut source = CallSource::new(number, origin, grants, author, false);
             source.local = Some((place, generation));
             return Ok(LocalSource {

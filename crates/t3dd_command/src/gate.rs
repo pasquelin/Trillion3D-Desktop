@@ -1327,11 +1327,27 @@ impl Registry {
                 }
             }
         }
-        slot.unplaced.fetch_add(1, Ordering::Relaxed);
-        match files.overflow.push(envelope) {
-            Ok(()) => self.wake_local(slot),
+        // The overflow follows `command.local.answers_capacity` as its opening read it, whatever
+        // the capacity of its queue made for a larger one.
+        let room = files.overflow.len()
+            < usize::try_from(slot.capacity.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
+        match if room {
+            files.overflow.push(envelope)
+        } else {
+            Err(envelope)
+        } {
+            // Counted and woken only while the place is still the one it was pushed for: closed
+            // or opened again meanwhile, the answer is let go with what the place holds.
+            Ok(()) => {
+                if slot.state.load(Ordering::Acquire) == state {
+                    slot.unplaced.fetch_add(1, Ordering::Relaxed);
+                    self.wake_local(slot);
+                }
+            }
             Err(lost) => {
-                slot.dropped.fetch_add(1, Ordering::Relaxed);
+                self.counters
+                    .local_answers_dropped
+                    .fetch_add(1, Ordering::Relaxed);
                 // The end of a job stays readable by `job.status` and `job.wait`.
                 drop(self.taken(lost));
             }
@@ -1351,10 +1367,15 @@ impl Registry {
     /// Wakes the local source of `slot` through its mark: none on the thread that reads it, one
     /// at most between two of its reads, none once it closed (its wake taken away).
     pub(crate) fn wake_local(&self, slot: &crate::registry::LocalPlace) {
-        if slot.reader.load(Ordering::Relaxed) != crate::events::thread_number()
-            && crate::registry::raise_mark(&slot.wake_asked)
-            && let Some(waker) = slot.waker.load().as_deref()
-        {
+        if slot.reader.load(Ordering::Relaxed) == crate::events::thread_number() {
+            return;
+        }
+        // The barrier, then one read, then one exchange acquire-release: against the opening,
+        // which sets the wake then lowers the mark, a mark raised here sees the wake set.
+        fence(Ordering::SeqCst);
+        let raised = !(slot.wake_asked.load(Ordering::Acquire)
+            || slot.wake_asked.swap(true, Ordering::AcqRel));
+        if raised && let Some(waker) = slot.waker.load().as_deref() {
             waker.wake();
         }
     }
