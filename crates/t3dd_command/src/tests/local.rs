@@ -1210,3 +1210,88 @@ fn arguments_without_bounds_are_not_walked() -> Outcome {
     assert_eq!(walks(), before + 1);
     Ok(())
 }
+
+#[test]
+fn a_source_that_gives_nothing_back_never_reads_the_reserve_setting() -> Outcome {
+    let registry = local_registry(&local_settings(SMALL_RING, 8))?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    let mut answers = KeptAnswers::default();
+    let reads = || crate::endpoint::RESERVE_READS.with(core::cell::Cell::get);
+    let args = drag(1);
+    // A source that gives nothing back: one word read per call, its reserve never made.
+    let mut passing = interface();
+    let before = reads();
+    for _ in 0..4 {
+        lent_call(
+            &registry,
+            &mut track,
+            &mut passing,
+            &mut answers,
+            CallRequest::lent("gi.view.set", &args),
+        )?;
+    }
+    assert_eq!(reads(), before);
+    // Once it gives one back, the next call reads the setting and makes the reserve at it:
+    // the calls after take their envelope from it.
+    let answer = lent_call(
+        &registry,
+        &mut track,
+        &mut passing,
+        &mut answers,
+        CallRequest::lent("gi.view.set", &args),
+    )?;
+    passing.give_back(answer);
+    let before = reads();
+    for _ in 0..4 {
+        gesture_step(
+            &registry,
+            &mut track,
+            &mut passing,
+            &mut answers,
+            CallRequest::lent("gi.view.set", &args),
+        )?;
+    }
+    assert_eq!(reads(), before + 4);
+    assert_eq!(passing.reserve_counts().hits, 4);
+    Ok(())
+}
+
+#[test]
+fn a_call_answered_by_its_key_copies_nothing() -> Outcome {
+    let registry = local_registry(&local_settings(SMALL_RING, 8))?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
+    let mut source = keeping_source(&registry);
+    source.follow_request_key_settings();
+    let copies = || crate::gate::ARGS_COPIES.with(core::cell::Cell::get);
+    let mark = MarkArgs { which: 0, value: 1 };
+    let before = copies();
+    let CallTicket::Queued(first) = registry.call(
+        &mut source,
+        CallRequest::lent("gi.mark.set", &mark).key("mark-1"),
+    ) else {
+        return Err("the first call runs".into());
+    };
+    assert_eq!(copies(), before + 1);
+    // Called again under its key: joined to the first, its arguments checked, never copied.
+    let again = registry.call(
+        &mut source,
+        CallRequest::lent("gi.mark.set", &mark).key("mark-1"),
+    );
+    assert!(matches!(again, CallTicket::Queued(joined) if joined == first));
+    assert_eq!(copies(), before + 1);
+    // Its arguments are still checked first: out of their range, refused as before.
+    let wrong = MarkArgs {
+        which: 0,
+        value: 5000,
+    };
+    let refused = registry
+        .call(
+            &mut source,
+            CallRequest::lent("gi.mark.set", &wrong).key("mark-1"),
+        )
+        .ready()
+        .ok_or("refused at once")?;
+    assert_eq!(refused.error_code(), Some(codes::INVALID_ARGUMENTS));
+    assert_eq!(copies(), before + 1);
+    Ok(())
+}

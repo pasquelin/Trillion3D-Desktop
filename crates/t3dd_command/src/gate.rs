@@ -698,7 +698,11 @@ impl Registry {
         // 1. The name, looked up in the index before the envelope is born: an envelope its
         // source keeps for that command, made new, or a new one (amendment 82 point 3).
         let found = self.find(request.name);
-        source.reserve.most = self.envelope_reserve();
+        // A source that gives nothing back reads one word here, the capacity of its reserve;
+        // one that keeps envelopes reads the setting too (amendment 82, line D16).
+        if source.reserve.is_made() {
+            source.reserve.follow(self.envelope_reserve());
+        }
         let mut envelope = match source.reserve.take(found) {
             Some(mut kept) => {
                 kept.renew(invocation, track, source.origin, source.author);
@@ -767,32 +771,31 @@ impl Registry {
         }
         let mut confirm = self.admit(id, decl, source.grants, decl.gate_check.is_none())?;
         self.check_available(decl, envelope.track, envelope.invocation)?;
-        // 4. The arguments, then the stamp of a game action.
-        let args = match &request.args {
-            CallArgs::Json(text) => read_args(decl, text)?,
-            CallArgs::Value(value) => copied_args(
-                decl,
-                self.commands[id.index()].args_bounded,
-                envelope,
-                value.as_ref(),
-            )?,
-            CallArgs::Lent(value) => copied_args(
-                decl,
-                self.commands[id.index()].args_bounded,
-                envelope,
-                *value,
-            )?,
+        // 4. The arguments, then the stamp of a game action. Read from JSON, they go into the
+        // envelope; given typed, they are checked in place, and copied only once the key of
+        // request is read (`finish_check`): a call answered by its key copies nothing.
+        let bounded = self.commands[id.index()].args_bounded;
+        let typed = match &request.args {
+            CallArgs::Json(text) => {
+                // In the envelope from here: a call that stops before it runs gives its box
+                // back with the envelope; a refusal moves it to its kept boxes.
+                envelope.args = Some(read_args(decl, text)?);
+                None
+            }
+            CallArgs::Value(value) => Some(checked_args(decl, bounded, value.as_ref())?),
+            CallArgs::Lent(value) => Some(checked_args(decl, bounded, *value)?),
         };
-        // In the envelope from here: a call that stops before it runs gives its box back with
-        // the envelope, for the next call of its command; a refusal moves it to its kept boxes.
-        let args: &dyn Reflect = &**envelope.args.insert(args);
+        let args = match typed {
+            Some(value) => value,
+            None => envelope.args.as_deref().ok_or_else(internal)?,
+        };
         if let Some(check) = decl.gate_check {
             confirm = check(self, args, source.grants)?;
         }
         if let Some(field) = decl.switches_module {
             self.admit_switch(decl, field, args, source.grants)?;
         }
-        self.finish_check(source, request, envelope, decl, id, confirm)
+        self.finish_check(source, request, envelope, decl, id, typed, confirm)
     }
 
     /// The one scope that follows from an argument (§3.5.1, step 4; amendment 42 point 1): a
@@ -912,10 +915,15 @@ impl Registry {
         Ok(confirm)
     }
 
-    /// The end of the gate: the key of request, then the journal of arguments, the stamp, the
-    /// confirmation. The key is read first, a dry run aside: a call again whose first call ran
-    /// or runs still is never logged, stamped nor asked of a person again. An unknown key is
-    /// noted in flight just before the call is parked for a person or dispatched.
+    /// The end of the gate: the key of request, then the copy of typed arguments (`typed`),
+    /// the journal of arguments, the stamp, the confirmation. The key is read first, a dry run
+    /// aside: a call again whose first call ran or runs still is never copied, logged, stamped
+    /// nor asked of a person again. An unknown key is noted in flight just before the call is
+    /// parked for a person or dispatched.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parts of a call checked so far, each borrowed apart"
+    )]
     fn finish_check(
         &self,
         source: &mut CallSource,
@@ -923,6 +931,7 @@ impl Registry {
         envelope: &mut Envelope,
         decl: &'static CommandDecl,
         id: crate::decl::CommandId,
+        typed: Option<&dyn Reflect>,
         confirm: bool,
     ) -> Result<Checked, CommandError> {
         // 6. The key of request, read before the confirmation, the step 5 below
@@ -946,6 +955,11 @@ impl Registry {
                     ));
                 }
             }
+        }
+        // The typed arguments, checked already, copied now that the call runs: into the box
+        // the envelope keeps, or a new one.
+        if let Some(value) = typed {
+            envelope.args = Some(copied_args(decl, envelope, value)?);
         }
         envelope.grants = source.grants;
         // A game action of a solo world (one player, a local origin) skips the copy in JSON
@@ -1773,29 +1787,31 @@ std::thread_local! {
     /// The walks of typed arguments against their bounds on this thread, for the tests that
     /// prove a type without bounds is not walked.
     pub(crate) static ARGS_WALKS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    /// The copies of typed arguments on this thread, for the tests that prove a call answered
+    /// by its key copies nothing.
+    pub(crate) static ARGS_COPIES: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
-/// Typed arguments `value` of `decl`, copied into the box of arguments `envelope` keeps, or
-/// into a new box when it keeps none (docs/design/commandes.md, amendment 82 point 2): a copy
-/// that takes again the room of the box, a text growing only past its longest value seen.
-/// Checked first against their bounds, as arguments read from JSON are (§3.5.1, step 4): a
-/// value out of its range, or a float that is not finite, is refused with the path of its
-/// field and what the field admits, as the reader gives it for JSON. The check allocates
-/// nothing, and is skipped for a type that bears no bound (`bounded`, read at the freeze).
-fn copied_args(
+/// The refusal of typed arguments of another type than those of `decl`.
+fn not_of_its_type(decl: &'static CommandDecl) -> CommandError {
+    built(
+        codes::INVALID_ARGUMENTS,
+        format!("the arguments are not of the type of {}", decl.name),
+    )
+}
+
+/// Typed arguments `value` of `decl`, checked in place (§3.5.1, step 4): of its type, and
+/// against their bounds, as arguments read from JSON are; a value out of its range, or a float
+/// that is not finite, is refused with the path of its field and what the field admits, as
+/// the reader gives it for JSON. The check allocates nothing, and is skipped for a type that
+/// bears no bound (`bounded`, read at the freeze).
+fn checked_args<'v>(
     decl: &'static CommandDecl,
     bounded: bool,
-    envelope: &mut Envelope,
-    value: &dyn Reflect,
-) -> Result<Box<dyn Reflect>, CommandError> {
-    let not_of_its_type = || {
-        built(
-            codes::INVALID_ARGUMENTS,
-            format!("the arguments are not of the type of {}", decl.name),
-        )
-    };
+    value: &'v dyn Reflect,
+) -> Result<&'v dyn Reflect, CommandError> {
     if !decl.args.same_type(value.type_desc()) {
-        return Err(not_of_its_type());
+        return Err(not_of_its_type(decl));
     }
     // A type that bears no bound anywhere (read once, at the freeze) is not walked.
     if bounded {
@@ -1805,6 +1821,20 @@ fn copied_args(
             return Err(invalid(refused_text(decl, &read, &read), Some(read.path)));
         }
     }
+    Ok(value)
+}
+
+/// Typed arguments `value` of `decl`, checked already (`checked_args`), copied into the box of
+/// arguments `envelope` keeps, or into a new box when it keeps none (docs/design/commandes.md,
+/// amendment 82 point 2): a copy that takes again the room of the box, a text growing only
+/// past its longest value seen.
+fn copied_args(
+    decl: &'static CommandDecl,
+    envelope: &mut Envelope,
+    value: &dyn Reflect,
+) -> Result<Box<dyn Reflect>, CommandError> {
+    #[cfg(test)]
+    ARGS_COPIES.with(|copies| copies.set(copies.get() + 1));
     // A kept box that takes no copy stays kept: a new box is tried, which replaces it when the
     // envelope comes back.
     if let Some(boxes) = envelope.kept.as_deref_mut()
@@ -1817,7 +1847,7 @@ fn copied_args(
         return Ok(spare);
     }
     let mut copy = (decl.args.default_value.ok_or_else(internal)?)();
-    t3dd_reflect::copy_value(copy.as_mut(), value).map_err(|_| not_of_its_type())?;
+    t3dd_reflect::copy_value(copy.as_mut(), value).map_err(|_| not_of_its_type(decl))?;
     Ok(copy)
 }
 

@@ -335,9 +335,10 @@ pub struct ReserveCounts {
 
 /// The envelopes a source keeps for its next calls (docs/design/commandes.md, amendment 82
 /// points 3 and 4): at most `command.local.envelope_reserve`, each with the boxes of its last
-/// command. A list of a fixed capacity, made at the first give back or ahead of it, never grown
-/// by a give back; never made, and one word read per call, for a source that gives nothing
-/// back.
+/// command. A list of a fixed capacity, made ahead by [`CallSource::reserve_envelopes`], or
+/// at the first give back with one place, which the next call takes to the setting; never
+/// grown by a give back. Never made for a source that gives nothing back, whose call reads one
+/// word of it: its capacity (amendment 82, line D16).
 #[derive(Default)]
 pub(crate) struct EnvelopeReserve {
     #[expect(
@@ -345,8 +346,13 @@ pub(crate) struct EnvelopeReserve {
         reason = "the box of a call is what crosses the queues: kept whole, it goes out again without an allocation"
     )]
     kept: Vec<Box<Envelope>>,
-    /// `command.local.envelope_reserve`, as the gate last read it for a call of this source.
-    pub(crate) most: u32,
+    /// `command.local.envelope_reserve`, as the gate last read it for a call of this source:
+    /// read only once the reserve is made.
+    most: u32,
+    /// Whether the reserve has had the setting (`most`): made by `reserve_envelopes`, or taken
+    /// to the setting by the first call after a first give back. Until then, a reserve of one
+    /// place.
+    sized: bool,
     hits: u64,
     misses: u64,
     dropped: u64,
@@ -400,11 +406,17 @@ impl EnvelopeReserve {
     /// at `most` places; a smaller `most` lets the oldest past it go, a greater waits for
     /// [`CallSource::reserve_envelopes`].
     fn keep(&mut self, mut envelope: Box<Envelope>) {
-        let most = usize::try_from(self.most).unwrap_or(usize::MAX);
-        if self.kept.capacity() == 0 && most > 0 {
-            self.kept = Vec::with_capacity(most);
+        if self.kept.capacity() == 0 {
+            if self.sized {
+                // A reserve of no place (`most` at 0): the envelope goes.
+                self.dropped = self.dropped.saturating_add(1);
+                return;
+            }
+            // The first give back, the setting not read yet: one place, which the next call
+            // takes to the setting (`follow`).
+            self.kept = Vec::with_capacity(1);
         }
-        self.let_go_past(most);
+        self.let_go_past(self.places());
         if self.is_full() {
             self.dropped = self.dropped.saturating_add(1);
             if self.kept.is_empty() {
@@ -422,11 +434,37 @@ impl EnvelopeReserve {
         self.kept.push(envelope);
     }
 
-    /// Whether the reserve holds as many envelopes as `most` and its places allow: a give back
-    /// is let go, and a call of another command takes the oldest.
-    fn is_full(&self) -> bool {
+    /// The envelopes the reserve keeps at most: `most` within its places, or its places while
+    /// it has not had the setting.
+    fn places(&self) -> usize {
         let most = usize::try_from(self.most).unwrap_or(usize::MAX);
-        self.kept.len() >= most.min(self.kept.capacity())
+        if self.sized {
+            most.min(self.kept.capacity())
+        } else {
+            self.kept.capacity()
+        }
+    }
+
+    /// Whether the reserve holds as many envelopes as it may: a give back lets the oldest go,
+    /// and a call of another command takes the oldest.
+    fn is_full(&self) -> bool {
+        self.kept.len() >= self.places()
+    }
+
+    /// Whether the reserve is made: one word read, all a source that gives nothing back pays.
+    pub(crate) fn is_made(&self) -> bool {
+        self.kept.capacity() > 0
+    }
+
+    /// Follows `command.local.envelope_reserve` as the gate reads it for a call of a source
+    /// whose reserve is made: a smaller value takes effect at the next give back; the first
+    /// reading after a first give back makes the reserve at its value.
+    pub(crate) fn follow(&mut self, most: u32) {
+        if self.sized {
+            self.most = most;
+        } else {
+            self.make(most);
+        }
     }
 
     /// Lets go, and counts, the oldest envelopes kept past `most`: the most recent stay.
@@ -442,6 +480,7 @@ impl EnvelopeReserve {
     /// it held kept as far as it holds, the rest let go and counted.
     fn make(&mut self, most: u32) {
         self.most = most;
+        self.sized = true;
         let places = usize::try_from(most).unwrap_or(usize::MAX);
         if self.kept.capacity() == places {
             return;
@@ -451,6 +490,13 @@ impl EnvelopeReserve {
         made.append(&mut self.kept);
         self.kept = made;
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The readings of `command.local.envelope_reserve` on this thread, for the tests that
+    /// prove a source that gives nothing back never reads it.
+    pub(crate) static RESERVE_READS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// A key of request a source holds (docs/design/commandes.md §3.9.3): in flight while its first
@@ -1091,7 +1137,7 @@ impl CallSource {
 
     /// Whether this source keeps envelopes: its reserve is made.
     pub(crate) fn keeps_envelopes(&self) -> bool {
-        self.reserve.kept.capacity() > 0
+        self.reserve.is_made()
     }
 }
 
@@ -1132,6 +1178,8 @@ impl crate::Registry {
     /// `command.local.envelope_reserve`: the envelopes a source that gives them back keeps.
     /// One atomic read.
     pub(crate) fn envelope_reserve(&self) -> u32 {
+        #[cfg(test)]
+        RESERVE_READS.with(|reads| reads.set(reads.get() + 1));
         crate::settings::LiveSettings::get(&self.live.local_envelope_reserve)
     }
 

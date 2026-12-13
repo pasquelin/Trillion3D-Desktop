@@ -2,7 +2,7 @@
 
 use crate::error::BaseError;
 use crate::rate::{Rate, VIDEO_RATE_DENOMINATOR, VIDEO_RATE_FACTOR};
-use crate::text::{LeadingZeros, decimal_digits, read_number, write_padded};
+use crate::text::{DECIMAL_BASE, LeadingZeros, decimal_digits, read_number, write_padded};
 use crate::time::{
     HOURS_PER_DAY, MINUTES_PER_HOUR, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
 };
@@ -30,13 +30,6 @@ const DROP_FRAME_RATES: [(u32, u32, u64); 2] = [
 
 /// Fixed (format): the digits of the hours, minutes and seconds fields.
 const FIELD_DIGITS: usize = 2;
-
-/// Fixed (format): the first value of the hours, minutes and seconds fields that takes more
-/// digits than `FIELD_DIGITS`: 10², written as the base of the decimals to that power.
-const FIELD_PAST: u16 = DECIMAL_BASE.pow(FIELD_DIGITS as u32);
-
-/// Fixed (format): the base of the decimal digits of the text.
-const DECIMAL_BASE: u16 = 10;
 
 /// Fixed (format): the digits of the image field written at least: two.
 const FRAME_FIELD_MIN_DIGITS: usize = 2;
@@ -257,9 +250,13 @@ impl Timecode {
     /// count. Refused with the error `parse` gives that text. Without writing it: what a time
     /// code given typed is checked with, as its text would be read.
     pub fn check_text_form(self) -> Result<(), BaseError> {
+        // The first value that takes more digits than `FIELD_DIGITS`: the base of the
+        // decimals to that power, 10².
+        let base = u16::from(DECIMAL_BASE);
+        let past = (0..FIELD_DIGITS).fold(1, |past: u16, _| past * base);
         if [self.hours, self.minutes, self.seconds]
             .into_iter()
-            .all(|field| u16::from(field) < FIELD_PAST)
+            .all(|field| u16::from(field) < past)
         {
             Ok(())
         } else {

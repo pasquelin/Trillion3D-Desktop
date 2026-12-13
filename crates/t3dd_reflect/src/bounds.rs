@@ -524,14 +524,18 @@ fn check_list(bounds: Bounds, value: &dyn Reflect, trail: &mut Trail) -> Result<
     let one_walk = simple.is_some()
         && !(trail.as_read && past_its_length)
         && !(trail.as_read && trail.depth + last_step > FIELD_PATH_BYTES);
-    if let Some(item) = simple.filter(|_| one_walk)
-        && check_scalars(items, item.value_kind, value, trail.as_read).is_ok()
-    {
-        return if trail.as_read {
-            check_count(bounds.length, count)
-        } else {
-            Ok(())
-        };
+    // The refusal of the one walk, kept: a list that gives its items to a walk alone (no item
+    // by rank) is refused by it all the same.
+    let mut walked = Ok(());
+    if let Some(item) = simple.filter(|_| one_walk) {
+        walked = check_scalars(items, item.value_kind, value, trail.as_read);
+        if walked.is_ok() {
+            return if trail.as_read {
+                check_count(bounds.length, count)
+            } else {
+                Ok(())
+            };
+        }
     }
     for index in 0..count {
         if trail.as_read
@@ -549,6 +553,7 @@ fn check_list(bounds: Bounds, value: &dyn Reflect, trail: &mut Trail) -> Result<
             check_at(items, item, index, trail)?;
         }
     }
+    walked?;
     if trail.as_read {
         check_count(bounds.length, count)
     } else {
@@ -620,7 +625,7 @@ fn check_timecodes(
 }
 
 /// Fixed (format): the form a time code that does not fit its format is refused with.
-pub(crate) const TIMECODE_IN_FORMAT: &str =
+const TIMECODE_IN_FORMAT: &str =
     "a time code of the format of its field, `;` before the images with dropped frame numbers";
 
 /// Whether `timecode`, written with or without dropped frame numbers, names an image of
@@ -659,7 +664,7 @@ pub(crate) fn form_refusal(error: BaseError) -> Refusal {
 /// (`Timecode::check_text_form`, beside `Timecode::parse` and held equal to it by its test):
 /// two digits for the hours, the minutes and the seconds. Refused as the reader refuses that
 /// text: before any format.
-pub(crate) fn check_timecode_text(timecode: Timecode) -> Result<(), Refusal> {
+fn check_timecode_text(timecode: Timecode) -> Result<(), Refusal> {
     timecode.check_text_form().map_err(form_refusal)
 }
 
