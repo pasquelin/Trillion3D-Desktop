@@ -30,7 +30,7 @@ pub struct SettingValues {
 }
 
 /// The codes of `family`, then those of `more`: the codes of a command of the host, followed by
-/// those the tool adds. `N` is their count: a wrong one stops the build.
+/// those the tool adds. `N` is their count, given by `codes_then!`: a wrong one stops the build.
 const fn with_codes<const N: usize>(
     family: &[&'static ErrorCode],
     more: &[&'static ErrorCode],
@@ -49,6 +49,13 @@ const fn with_codes<const N: usize>(
     codes
 }
 
+/// The codes of the list `family`, then those of the list `more`, each list named once.
+macro_rules! codes_then {
+    ($family:expr, $more:expr) => {
+        &with_codes::<{ $family.len() + $more.len() }>($family, $more)
+    };
+}
+
 /// The codes the tool adds to those of a read: the file of the repository that does not read.
 const READ_MORE: &[&ErrorCode] = &[&PROJECT_FILE_INVALID];
 
@@ -57,21 +64,17 @@ const READ_MORE: &[&ErrorCode] = &[&PROJECT_FILE_INVALID];
 const WRITE_MORE: &[&ErrorCode] = &[&PROJECT_FILE_INVALID, &t3dd_command::codes::NO_DATA_DIR];
 
 /// `dev.setting.describe` and `dev.setting.source.list`: those of a name, then `READ_MORE`.
-const READ_CODES: &[&ErrorCode] =
-    &with_codes::<{ READ_ERRORS.len() + READ_MORE.len() }>(READ_ERRORS, READ_MORE);
+const READ_CODES: &[&ErrorCode] = codes_then!(READ_ERRORS, READ_MORE);
 
 /// `dev.setting.list`: those of a list, then `READ_MORE`.
-const LIST_CODES: &[&ErrorCode] =
-    &with_codes::<{ LIST_ERRORS.len() + READ_MORE.len() }>(LIST_ERRORS, READ_MORE);
+const LIST_CODES: &[&ErrorCode] = codes_then!(LIST_ERRORS, READ_MORE);
 
 /// `dev.setting.set`, `.clear` and `.save`: those of a write of a file of the author, then
 /// `WRITE_MORE`.
-const AUTHOR_CODES: &[&ErrorCode] =
-    &with_codes::<{ AUTHOR_ERRORS.len() + WRITE_MORE.len() }>(AUTHOR_ERRORS, WRITE_MORE);
+const AUTHOR_CODES: &[&ErrorCode] = codes_then!(AUTHOR_ERRORS, WRITE_MORE);
 
 /// `dev.setting.schema.generate`: those of a file written, then `WRITE_MORE`.
-const SCHEMA_CODES: &[&ErrorCode] =
-    &with_codes::<{ FILE_WRITE_ERRORS.len() + WRITE_MORE.len() }>(FILE_WRITE_ERRORS, WRITE_MORE);
+const SCHEMA_CODES: &[&ErrorCode] = codes_then!(FILE_WRITE_ERRORS, WRITE_MORE);
 
 /// The name of the detail that names the setting given twice to `dev.setting.save`.
 const NAME_DETAIL: &str = "name";
@@ -147,27 +150,25 @@ pub mod commands {
         registry: &mut SettingsRegistry,
         write: &AuthorWrite<'_>,
     ) -> Result<(Vec<AuthorValue>, Vec<SettingKey>), CommandError> {
-        match write {
+        let one;
+        let given: &[NamedValue] = match write {
             AuthorWrite::Set { name, value } => {
-                let given = [NamedValue {
+                one = [NamedValue {
                     name: (*name).to_owned(),
                     value: (*value).to_owned(),
                 }];
-                let values = author_values_to_set(registry, AuthorTarget::Project, &given)?;
-                let keys = values.iter().map(|value| value.key).collect();
-                Ok((values, keys))
+                &one
             }
-            AuthorWrite::Values(given) => {
-                let values = author_values_to_set(registry, AuthorTarget::Project, given)?;
-                let keys = values.iter().map(|value| value.key).collect();
-                Ok((values, keys))
-            }
+            AuthorWrite::Values(given) => given,
             AuthorWrite::Clear(args) => {
                 let AuthorClear { values, held } =
                     author_values_to_clear(registry, AuthorTarget::Project, args)?;
-                Ok((values, held))
+                return Ok((values, held));
             }
-        }
+        };
+        let values = author_values_to_set(registry, AuthorTarget::Project, given)?;
+        let keys = values.iter().map(|value| value.key).collect();
+        Ok((values, keys))
     }
 
     /// The entry of the file of the repository for `key`, as `registry` reads it: its value
@@ -258,6 +259,13 @@ pub mod commands {
             AuthorTarget::Project,
             write,
         ))
+    }
+
+    /// The write of `dev.setting.save`, the same for the call and its plan: refused when one
+    /// name comes twice; none when no value is given.
+    fn values_to_save(args: &SettingValues) -> Result<Option<AuthorWrite<'_>>, CommandError> {
+        once_each(&args.values)?;
+        Ok((!args.values.is_empty()).then_some(AuthorWrite::Values(&args.values)))
     }
 
     /// The values of `dev.setting.save`, refused when one name comes twice: a line of the file
@@ -402,24 +410,22 @@ pub mod commands {
         result: &mut FileWritten,
         ctx: &mut PersistCtx<'_>,
     ) -> HandlerResult {
-        once_each(&args.values)?;
-        if args.values.is_empty() {
-            return Ok(Applied::Unchanged);
+        match values_to_save(args)? {
+            Some(write) => write_file(&write, result, ctx),
+            None => Ok(Applied::Unchanged),
         }
-        write_file(&AuthorWrite::Values(&args.values), result, ctx)
     }
 
     /// The values written together in the repository.
     #[plan]
     pub fn save_plan(args: &SettingValues, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        once_each(&args.values)?;
-        if args.values.is_empty() {
-            return Ok(Plan {
+        match values_to_save(args)? {
+            Some(write) => write_plan(&write),
+            None => Ok(Plan {
                 summary: "writes nothing: no value is given".to_owned(),
                 ..Plan::default()
-            });
+            }),
         }
-        write_plan(&AuthorWrite::Values(&args.values))
     }
 
     /// Write the schema of the settings of the tooling in the repository, for the editors of

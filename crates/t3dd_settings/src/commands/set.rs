@@ -99,6 +99,7 @@ pub mod commands {
     use crate::commands::answer::{
         catalog, failure, no_service, read_service, search as published_search,
     };
+    use crate::commands::catalog::schema_answer;
     use crate::commands::edit::{AuthorTarget, AuthorWrite, author_plan};
     use crate::commands::forms::{
         CheckResult, Cleared, CoverageResult, Description, DiffArgs, DiffResult, ExportArgs,
@@ -327,10 +328,7 @@ pub mod commands {
               example(args = r#"{"format":"index"}"#),
               example(args = r#"{"format":"full","fingerprint_only":true}"#))]
     fn get_schema(args: &SchemaArgs, ctx: &ObserveCtx<'_>) -> Result<SchemaResult, CommandError> {
-        Ok(crate::commands::catalog::schema_answer(
-            catalog(ctx.registry())?,
-            args,
-        ))
+        Ok(schema_answer(catalog(ctx.registry())?, args))
     }
 
     /// Report the settings whose declaration is incomplete, and the defaults still to measure.
