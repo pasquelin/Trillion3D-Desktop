@@ -30,7 +30,10 @@ use t3dd_command::{
     ProviderTransport, ServiceWaker,
 };
 
-use crate::bounds::{LONGEST_CALL_WAIT, NOT_LAUNCHED, OUTPUT_EXTENSION, OUTPUT_FOLDER};
+use crate::bounds::{
+    LONGEST_CALL_WAIT, NOT_LAUNCHED, OUTPUT_EXTENSION, OUTPUT_FOLDER, OUTPUT_NAME_TRIES,
+    QUEUE_CAPACITY_LEAST,
+};
 use crate::locked;
 use crate::stream::{self, CallStream, ReaderControl, SharedStream};
 use crate::tree::{Launched, Leader, LeaderEnd, TreeHeld};
@@ -122,10 +125,12 @@ struct Common {
     instance: u64,
     /// The domains of the provider.
     domains: &'static [&'static str],
-    /// The calls and readings admitted and not launched yet.
-    admitted: AtomicU32,
-    /// The capacity of the queue, from the last description; 0 before the first.
+    /// The capacity of the queue, from the last description; 0 before the first, which admits as
+    /// the least capacity does.
     capacity: AtomicU32,
+    /// The calls and readings launched so far by every generation, never set back: the third word
+    /// of the names of their files.
+    calls: AtomicU64,
     /// What the threads did, for the tests.
     #[cfg(test)]
     probe: Arc<crate::tests::probe::Probe>,
@@ -148,6 +153,9 @@ struct Generation {
     stops: Sender<Stop>,
     /// The thread of the transport.
     transport: JoinHandle<LeftReader>,
+    /// The calls and readings this generation admitted and did not launch yet: its own count,
+    /// which no other generation touches.
+    admitted: Arc<AtomicU32>,
 }
 
 /// A reading thread left to end alone, under Windows: what a generation gives the next one.
@@ -208,6 +216,9 @@ pub(crate) enum Stop {
     /// The drain asked is done.
     #[cfg(unix)]
     Drained,
+    /// The reading thread ended, whatever stopped it: its drain counts as done, and the stream of
+    /// a call in flight as ended.
+    ReaderGone,
 }
 
 /// Answers `reply` that nothing was launched, for `reason`.
@@ -230,8 +241,8 @@ impl ChildTransport {
                 source,
                 instance,
                 domains,
-                admitted: AtomicU32::new(0),
                 capacity: AtomicU32::new(0),
+                calls: AtomicU64::new(0),
                 #[cfg(test)]
                 probe,
             }),
@@ -274,8 +285,13 @@ impl ChildTransport {
     /// Hands `request` to the threads alive, born first when none is.
     fn hand(&self, lanes: &mut Lanes, request: Request) -> Result<(), Refused> {
         let generation = match lanes.live.take() {
+            // A thread fallen is seen before its count, which would refuse for ever.
+            Some(generation) if generation.transport.is_finished() => {
+                lanes.live = Some(generation);
+                return Err(Refused::Dead(request));
+            }
             Some(generation) => generation,
-            None => match self.birth(lanes.ended.take()) {
+            None => match self.birth(&mut lanes.ended) {
                 Ok(generation) => generation,
                 Err(error) => {
                     return Err(Refused::Unborn(
@@ -288,7 +304,7 @@ impl ChildTransport {
             },
         };
         let generation = lanes.live.insert(generation);
-        if !self.admit() {
+        if !self.admit(&generation.admitted) {
             return Err(Refused::Busy(request));
         }
         match generation.requests.send(request) {
@@ -299,42 +315,61 @@ impl ChildTransport {
                 Ok(())
             }
             Err(mpsc::SendError(request)) => {
-                self.common.admitted.fetch_sub(1, Ordering::AcqRel);
+                generation.admitted.fetch_sub(1, Ordering::AcqRel);
                 Err(Refused::Dead(request))
             }
         }
     }
 
-    /// Admits one more request against the capacity of the queue: whether there was room.
-    fn admit(&self) -> bool {
-        let capacity = self.common.capacity.load(Ordering::Acquire);
-        self.common
-            .admitted
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |admitted| {
-                (capacity == 0 || admitted < capacity).then_some(admitted + 1)
+    /// Admits one more request in `admitted`, the count of a generation, against the capacity of
+    /// the queue (the least capacity before the first description): whether there was room.
+    fn admit(&self, admitted: &AtomicU32) -> bool {
+        let capacity = self
+            .common
+            .capacity
+            .load(Ordering::Acquire)
+            .max(QUEUE_CAPACITY_LEAST);
+        admitted
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < capacity).then_some(count + 1)
             })
             .is_ok()
     }
 
-    /// Makes the thread of the transport of a new generation, which joins `earlier` first.
-    fn birth(&self, earlier: Option<JoinHandle<LeftReader>>) -> io::Result<Generation> {
+    /// Makes the thread of the transport of a new generation, which joins the thread of the
+    /// generation before, taken from `ended` only once the new one is born: a birth refused leaves
+    /// it there, to be joined later.
+    fn birth(&self, ended: &mut Option<JoinHandle<LeftReader>>) -> io::Result<Generation> {
         let (requests, requests_in) = mpsc::channel();
         let (stops, stops_in) = mpsc::channel();
+        let (earlier_out, earlier_in) = mpsc::channel::<Option<JoinHandle<LeftReader>>>();
         let common = Arc::clone(&self.common);
+        let admitted = Arc::new(AtomicU32::new(0));
+        let counted = Arc::clone(&admitted);
         let helpers_stops = stops.clone();
         let transport = thread::Builder::new()
             .name("provider-transport".to_owned())
             .spawn(move || {
                 // The generation before ends first: never two reading threads at work.
+                let earlier = earlier_in.recv().ok().flatten();
                 let inherited = earlier.and_then(|earlier| earlier.join().ok());
-                Transporter::born(common, requests_in, stops_in, helpers_stops, inherited).serve()
+                Transporter::born(
+                    common,
+                    counted,
+                    requests_in,
+                    stops_in,
+                    helpers_stops,
+                    inherited,
+                )
+                .serve()
             })?;
-        // The requests of the generation before are answered or let go.
-        self.common.admitted.store(0, Ordering::Release);
+        // The thread born holds the receiving end until it read it.
+        let _given = earlier_out.send(ended.take());
         Ok(Generation {
             requests,
             stops,
             transport,
+            admitted,
         })
     }
 }
@@ -402,8 +437,15 @@ enum Phase {
     /// Its leader runs.
     Running,
     /// Its leader ended and was reaped; the drain of its stream is asked (Unix), or the end of its
-    /// stream is awaited until its deadline (Windows).
-    Ending(io::Result<ExitStatus>),
+    /// stream is awaited until its deadline, and at least a short while after the end of its
+    /// leader (Windows).
+    Ending {
+        /// The status of the leader, or why its end could not be awaited.
+        status: io::Result<ExitStatus>,
+        /// When the thread of the transport saw its end.
+        #[cfg(windows)]
+        at: Instant,
+    },
 }
 
 /// The call in flight.
@@ -432,12 +474,17 @@ struct Flight {
 
 impl Flight {
     /// Until when the thread of the transport waits for a stop: the deadline while the leader runs
-    /// unstopped, and, under Windows, while the end of the stream is awaited; nothing otherwise.
+    /// unstopped; under Windows, while the end of the stream is awaited, the deadline, and at least
+    /// `STREAM_END_WAIT` after the end of the leader, so that a call stopped at its deadline or
+    /// cancelled leaves no reading thread for the few instants its pipe takes to end; nothing
+    /// otherwise.
     fn waits_until(&self) -> Option<Instant> {
-        match self.phase {
+        match &self.phase {
             Phase::Running if self.stopped.is_none() => Some(self.deadline),
             #[cfg(windows)]
-            Phase::Ending(_) => Some(self.deadline),
+            Phase::Ending { at, .. } => {
+                Some(self.deadline.max(*at + crate::bounds::STREAM_END_WAIT))
+            }
             _ => None,
         }
     }
@@ -466,6 +513,8 @@ enum Words<'a> {
 struct Transporter {
     /// What it shares with the callers.
     common: Arc<Common>,
+    /// The requests this generation admitted and did not launch yet.
+    admitted: Arc<AtomicU32>,
     /// The lane of the requests.
     requests: Receiver<Request>,
     /// The lane it waits on.
@@ -484,8 +533,6 @@ struct Transporter {
     unborn: Option<String>,
     /// The folder of the files of the calls.
     folder: PathBuf,
-    /// The calls launched so far: the third word of the names of their files.
-    launched: u64,
     /// The call in flight.
     flight: Option<Flight>,
     /// Every call is stopped, then the threads end.
@@ -500,8 +547,7 @@ struct Transporter {
     /// The reading thread of an earlier generation, left, not ended yet.
     #[cfg(windows)]
     inherited: Option<JoinHandle<()>>,
-    /// The lane the reading thread born once the inherited one ended tells its ends on.
-    #[cfg(windows)]
+    /// The lane a reading thread born again tells its ends on.
     helpers_stops: Sender<Stop>,
 }
 
@@ -514,6 +560,7 @@ impl Transporter {
     /// reading and waiting threads born.
     fn born(
         common: Arc<Common>,
+        admitted: Arc<AtomicU32>,
         requests: Receiver<Request>,
         stops: Receiver<Stop>,
         helpers_stops: Sender<Stop>,
@@ -532,6 +579,7 @@ impl Transporter {
         let () = inherited.unwrap_or_default();
         let mut transporter = Self {
             common,
+            admitted,
             requests,
             stops,
             queue: VecDeque::new(),
@@ -541,7 +589,6 @@ impl Transporter {
             waiter: None,
             unborn: None,
             folder,
-            launched: 0,
             flight: None,
             closing: false,
             #[cfg(windows)]
@@ -550,7 +597,6 @@ impl Transporter {
             left_said: false,
             #[cfg(windows)]
             inherited,
-            #[cfg(windows)]
             helpers_stops: helpers_stops.clone(),
         };
         transporter.describe();
@@ -636,15 +682,34 @@ impl Transporter {
             Stop::Close => self.close(),
             Stop::LeaderEnded(end) => self.leader_ended(end),
             Stop::StreamEnded => self.stream_ended(),
+            Stop::ReaderGone => self.reader_gone(),
             #[cfg(unix)]
             Stop::Drained => {
                 if self
                     .flight
                     .as_ref()
-                    .is_some_and(|flight| matches!(flight.phase, Phase::Ending(_)))
+                    .is_some_and(|flight| matches!(flight.phase, Phase::Ending { .. }))
                 {
                     self.finish();
                 }
+            }
+        }
+    }
+
+    /// The reading thread is gone: it is joined, and another is born at the next launch; the
+    /// stream of a call in flight counts as ended, and its drain as done.
+    fn reader_gone(&mut self) {
+        if let Some((_, handle)) = self.reader.take() {
+            let _joined = handle.join();
+        }
+        #[cfg(windows)]
+        {
+            self.left = false;
+        }
+        if let Some(flight) = self.flight.as_mut() {
+            flight.stream_ended = true;
+            if matches!(flight.phase, Phase::Ending { .. }) {
+                self.finish();
             }
         }
     }
@@ -657,6 +722,15 @@ impl Transporter {
     /// Cancels `id`: skipped while it waits, its tree stopped in flight; nothing for a call it
     /// does not know.
     fn cancel(&mut self, id: ProviderCallId) {
+        #[cfg(test)]
+        if self
+            .common
+            .probe
+            .fall_at_cancel
+            .swap(false, Ordering::SeqCst)
+        {
+            panic!("the thread of the transport falls at a cancel, as a test asks");
+        }
         self.take_arrivals();
         if let Some(at) = self
             .queue
@@ -664,7 +738,7 @@ impl Transporter {
             .position(|request| request.call_id() == Some(id))
         {
             if let Some(request) = self.queue.remove(at) {
-                self.common.admitted.fetch_sub(1, Ordering::AcqRel);
+                self.admitted.fetch_sub(1, Ordering::AcqRel);
                 request
                     .into_reply()
                     .answer(ProviderOutcome::Cancelled { started: false });
@@ -684,7 +758,7 @@ impl Transporter {
         self.take_arrivals();
         self.closing = true;
         for request in self.queue.drain(..) {
-            self.common.admitted.fetch_sub(1, Ordering::AcqRel);
+            self.admitted.fetch_sub(1, Ordering::AcqRel);
             request
                 .into_reply()
                 .answer(ProviderOutcome::Cancelled { started: false });
@@ -702,7 +776,7 @@ impl Transporter {
         };
         match flight.phase {
             Phase::Running => stop_flight(flight, Stopped::TimedOut),
-            Phase::Ending(_) => {
+            Phase::Ending { .. } => {
                 #[cfg(windows)]
                 {
                     self.left = true;
@@ -719,7 +793,11 @@ impl Transporter {
             return;
         };
         flight.tree.last_signal();
-        flight.phase = Phase::Ending(flight.tree.reap(end));
+        flight.phase = Phase::Ending {
+            status: flight.tree.reap(end),
+            #[cfg(windows)]
+            at: Instant::now(),
+        };
         #[cfg(unix)]
         let finished = self
             .reader
@@ -745,7 +823,7 @@ impl Transporter {
         };
         flight.stream_ended = true;
         #[cfg(windows)]
-        if matches!(flight.phase, Phase::Ending(_)) {
+        if matches!(flight.phase, Phase::Ending { .. }) {
             self.finish();
         }
     }
@@ -756,7 +834,7 @@ impl Transporter {
             let Some(request) = self.queue.pop_front() else {
                 return;
             };
-            self.common.admitted.fetch_sub(1, Ordering::AcqRel);
+            self.admitted.fetch_sub(1, Ordering::AcqRel);
             let (launched, id, most_bytes, reply) = match request {
                 Request::Catalog { read, reply } => {
                     self.describe();
@@ -789,6 +867,7 @@ impl Transporter {
         }
         #[cfg(windows)]
         self.free_left_reader()?;
+        self.bear_reader()?;
         let description = self.description.as_ref().map_err(Clone::clone)?;
         let settings = self.common.source.call_settings();
         if settings.call_wait > LONGEST_CALL_WAIT {
@@ -817,28 +896,7 @@ impl Transporter {
             }
         }
         command.current_dir(&description.folder);
-        self.launched += 1;
-        let path = self.folder.join(format!(
-            "{}-{}-{}.{OUTPUT_EXTENSION}",
-            std::process::id(),
-            self.common.instance,
-            self.launched
-        ));
-        // The folder is made again only when missing: one call to the system per launch otherwise.
-        let file = File::create_new(&path)
-            .or_else(|error| {
-                if error.kind() == io::ErrorKind::NotFound {
-                    fs::create_dir_all(&self.folder).and_then(|()| File::create_new(&path))
-                } else {
-                    Err(error)
-                }
-            })
-            .map_err(|error| {
-                format!(
-                    "the file of the output of the call, {}, could not be made: {error}",
-                    path.display()
-                )
-            })?;
+        let (file, path) = self.new_output()?;
         let output = OutputFile(path);
         command
             .stdin(Stdio::null())
@@ -862,6 +920,45 @@ impl Transporter {
                 ))
             }
         }
+    }
+
+    /// Makes the file of the output of the next call, named by the process, the instance and the
+    /// number of the call: a name already taken (a file still held, the rest of a process fallen
+    /// under the same number) is skipped for the next number, never written over, at most
+    /// `OUTPUT_NAME_TRIES` times.
+    fn new_output(&self) -> Result<(File, PathBuf), String> {
+        let mut taken = None;
+        for _ in 0..OUTPUT_NAME_TRIES {
+            let number = self.common.calls.fetch_add(1, Ordering::Relaxed) + 1;
+            let path = self.folder.join(format!(
+                "{}-{}-{number}.{OUTPUT_EXTENSION}",
+                std::process::id(),
+                self.common.instance,
+            ));
+            // The folder is made again only when missing: one call to the system per launch
+            // otherwise.
+            let made = File::create_new(&path).or_else(|error| {
+                if error.kind() == io::ErrorKind::NotFound {
+                    fs::create_dir_all(&self.folder).and_then(|()| File::create_new(&path))
+                } else {
+                    Err(error)
+                }
+            });
+            match made {
+                Ok(file) => return Ok((file, path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => taken = Some(path),
+                Err(error) => {
+                    return Err(format!(
+                        "the file of the output of the call, {}, could not be made: {error}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        Err(format!(
+            "the file of the output of the call could not be made: {OUTPUT_NAME_TRIES} names taken, the last {}",
+            taken.map_or_else(String::new, |path| path.display().to_string())
+        ))
     }
 
     /// Takes the call `launched` in flight: its reply and its pipe in the case, the pipe given to
@@ -974,15 +1071,22 @@ impl Transporter {
             }
             self.left = false;
             self.left_said = false;
-            if self.reader.is_none() {
-                match stream::spawn_reader(Arc::clone(&self.stream), self.helpers_stops.clone()) {
-                    Ok(reader) => self.reader = Some(reader),
-                    Err(error) => return Err(error.to_string()),
-                }
-            }
         }
         if self.left {
             return Err(LEFT_REASON.to_owned());
+        }
+        Ok(())
+    }
+
+    /// Bears the reading thread again when the one before is gone (joined then): never two at
+    /// once; a call is refused, with the reason, when the system refuses it.
+    fn bear_reader(&mut self) -> Result<(), String> {
+        if self.reader.is_none() {
+            let reader = stream::spawn_reader(Arc::clone(&self.stream), self.helpers_stops.clone())
+                .map_err(|error| {
+                    format!("the reading thread of the transport could not be born: {error}")
+                })?;
+            self.reader = Some(reader);
         }
         Ok(())
     }
@@ -1046,8 +1150,12 @@ fn outcome_of(flight: &Flight, tail: impl FnOnce() -> String) -> ProviderOutcome
         None => {}
     }
     let status = match &flight.phase {
-        Phase::Ending(Ok(status)) => *status,
-        Phase::Ending(Err(error)) => {
+        Phase::Ending {
+            status: Ok(status), ..
+        } => *status,
+        Phase::Ending {
+            status: Err(error), ..
+        } => {
             return ProviderOutcome::Failed {
                 error_tail: tail(),
                 exit: format!("the end of the provider could not be awaited: {error}"),
@@ -1061,14 +1169,12 @@ fn outcome_of(flight: &Flight, tail: impl FnOnce() -> String) -> ProviderOutcome
         }
     };
     // One opening: its length read from it, then its bytes.
-    let read = File::open(&flight.output.0).and_then(|mut file| {
+    let read = File::open(&flight.output.0).and_then(|file| {
         let bytes = file.metadata()?.len();
         if bytes > flight.most_bytes || bytes == 0 {
             return Ok(Err(bytes));
         }
-        let mut written = Vec::with_capacity(usize::try_from(bytes).unwrap_or(0));
-        file.read_to_end(&mut written)?;
-        Ok(Ok(written))
+        read_at_most(file, bytes, flight.most_bytes)
     });
     match read {
         Ok(Ok(written)) => ProviderOutcome::Written(written),
@@ -1082,6 +1188,25 @@ fn outcome_of(flight: &Flight, tail: impl FnOnce() -> String) -> ProviderOutcome
             exit: format!("{status}; its output could not be read: {error}"),
         },
     }
+}
+
+/// Reads `file`, `expected` bytes long when its length was read, and never more than `most`
+/// and one byte: a holder of it outside the tree may write on after its length was read. Its
+/// bytes, or how many it holds at least when they pass `most`.
+pub(crate) fn read_at_most(
+    file: impl Read,
+    expected: u64,
+    most: u64,
+) -> io::Result<Result<Vec<u8>, u64>> {
+    let mut written = Vec::with_capacity(usize::try_from(expected.min(most)).unwrap_or(0));
+    file.take(most.saturating_add(1))
+        .read_to_end(&mut written)?;
+    let bytes = u64::try_from(written.len()).unwrap_or(u64::MAX);
+    Ok(if bytes > most {
+        Err(bytes)
+    } else {
+        Ok(written)
+    })
 }
 
 /// Removes the files of `folder` older than the longest wait of any call: no call of any program

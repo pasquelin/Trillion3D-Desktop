@@ -8,23 +8,24 @@ mod bounds;
 mod calls;
 mod lines;
 pub(crate) mod probe;
+mod review;
 mod roles;
 mod tree;
 #[cfg(unix)]
 mod wait;
 
 use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use t3dd_command::test_support::{HeldJobs, KeptAnswers, answered_now, local_person};
+use t3dd_command::test_support::{HeldJobs, KeptAnswers, answered_now};
 use t3dd_command::{
-    CORE_SET, CallRequest, CommandSettingsValues, Envelope, FEDERATION_SET, HostFacts, JobId,
-    Registry, RegistryBuilder, ServiceWaker, Status,
+    AuthorKind, CORE_SET, CallOrigin, CallRequest, CallSource, CommandSettingsValues, Envelope,
+    FEDERATION_SET, Grants, HostFacts, JobId, Registry, RegistryBuilder, ServiceWaker, Status,
 };
 
 use crate::{CallSettings, LaunchDescription, LaunchSource, locked, provider_declaration};
@@ -40,7 +41,7 @@ pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 pub(crate) const TEST_WAIT_LIMIT: Duration = Duration::from_secs(60);
 
 /// Fixed (test): the pause of a test that looks again at a state of the system.
-const STATE_LOOK: Duration = Duration::from_millis(5);
+pub(crate) const STATE_LOOK: Duration = Duration::from_millis(5);
 
 /// Fixed (test): how long a test looks whether something that must not happen happens.
 pub(crate) const QUIET_LOOK: Duration = Duration::from_millis(300);
@@ -248,15 +249,10 @@ impl Trial {
         locked(&self.launch)
     }
 
-    /// Calls `name` with `args` as a person at a terminal who has seen the catalogue of today
-    /// (a source made now): the envelope given at once, its job stepped once (a federated call is
+    /// Calls `name` with `args` as a person at a terminal ([`person`]): the envelope given at once, its job stepped once (a federated call is
     /// handed to the transport).
     pub(crate) fn ask(&mut self, name: &str, args: &str) -> Outcome<Box<Envelope>> {
-        let envelope = answered_now(
-            &self.registry,
-            &mut local_person(true),
-            CallRequest::json(name, args),
-        )?;
+        let envelope = answered_now(&self.registry, &mut person(), CallRequest::json(name, args))?;
         self.jobs.run_once(&self.registry);
         Ok(envelope)
     }
@@ -275,6 +271,15 @@ impl Trial {
         let answer = self.enable()?;
         if answer.status == Status::Failed {
             return Err(format!("the provider is not enabled: {answer:?}").into());
+        }
+        Ok(())
+    }
+
+    /// Disables the provider: its transport closed, every call it holds stopped.
+    pub(crate) fn disable(&mut self) -> Outcome {
+        let disabled = self.ask("command.provider.disable", DEV_PROVIDER)?;
+        if disabled.status == Status::Pending {
+            self.answer(&disabled)?;
         }
         Ok(())
     }
@@ -360,6 +365,22 @@ impl Trial {
             .trim()
             .parse()?)
     }
+}
+
+/// The sources of the calls made so far by this process: the number of each.
+static SOURCES: AtomicU32 = AtomicU32::new(0);
+
+/// A person at a terminal of the machine, every class and `admin` granted, who has seen the
+/// catalogue of today (a source made now), under a number of its own: the invocations of two
+/// calls never meet, and an answer is never taken for another's.
+fn person() -> CallSource {
+    CallSource::new(
+        SOURCES.fetch_add(1, Ordering::Relaxed) + 1,
+        CallOrigin::Local,
+        Grants::NONE.grant_all().grant_admin(),
+        (AuthorKind::Person, 0),
+        true,
+    )
 }
 
 /// The description of the launch of the variant `variant` in `dir`: this test binary.

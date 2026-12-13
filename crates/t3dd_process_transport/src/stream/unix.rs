@@ -10,7 +10,7 @@ use std::thread::{self, JoinHandle};
 
 use rustix::event::{PollFd, PollFlags, poll};
 
-use super::{LineReader, SharedStream, read_again_on_interrupt};
+use super::{GoneOnExit, LineReader, SharedStream, read_again_on_interrupt};
 use crate::locked;
 use crate::transport::Stop;
 
@@ -66,7 +66,10 @@ pub(crate) fn spawn_reader(
     let (ours, theirs) = UnixStream::pair()?;
     let handle = thread::Builder::new()
         .name("provider-read".to_owned())
-        .spawn(move || read_until_closed(&theirs, &stream, &stops))?;
+        .spawn(move || {
+            let _gone = GoneOnExit(stops.clone());
+            read_until_closed(&theirs, &stream, &stops);
+        })?;
     Ok((ReaderControl { pair: ours }, handle))
 }
 
@@ -168,6 +171,10 @@ impl Reading<'_> {
         for &word in words.get(..heard).unwrap_or_default() {
             match word {
                 STREAM_GIVEN => {
+                    #[cfg(test)]
+                    if super::falls(self.stream) {
+                        return false;
+                    }
                     let mut case = locked(self.stream);
                     self.lines.fit(case.line_bytes);
                     self.pipe = case.pipe.take();

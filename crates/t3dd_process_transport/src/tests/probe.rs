@@ -43,6 +43,11 @@ pub(crate) struct Probe {
     pub(crate) outputs: Mutex<Vec<PathBuf>>,
     /// The thread of the transport falls after its next launch.
     pub(crate) fall: AtomicBool,
+    /// The thread of the transport falls at the next cancel it hears.
+    pub(crate) fall_at_cancel: AtomicBool,
+    /// The reading thread ends at the next pipe it is given, as a fault of the system would end
+    /// it.
+    pub(crate) reader_falls: AtomicBool,
 }
 
 thread_local! {

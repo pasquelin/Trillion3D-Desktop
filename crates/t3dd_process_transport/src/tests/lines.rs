@@ -240,3 +240,54 @@ fn a_finished_stream_leaves_the_poll_set() -> Outcome {
     handle.join().map_err(|_| "the reading thread fell")?;
     Ok(())
 }
+
+#[test]
+#[cfg(windows)]
+fn a_left_reader_holds_the_next_calls_and_then_frees_them() -> Outcome {
+    use std::io::Write;
+    use std::os::windows::io::OwnedHandle;
+    use std::process::ChildStderr;
+    use std::sync::mpsc;
+
+    use crate::locked;
+    use crate::stream::{CallStream, spawn_reader};
+    use crate::transport::Stop;
+
+    // Written at the level of the reading thread (docs/design/core.md, amendment 74, draft note
+    // on point 16): no safe way puts the stream of a real launch outside its job.
+    let stream = CallStream::shared(&["dev"]);
+    {
+        let mut case = locked(&stream);
+        case.line_bytes = 4_096;
+        case.tail.reset(4_096);
+    }
+    let (stops, heard) = mpsc::channel();
+    let (reader, handle) = spawn_reader(std::sync::Arc::clone(&stream), stops)?;
+    // A pipe whose write end the test holds, outside any job: the reading thread stays on it.
+    let (pipe, mut held) = std::io::pipe()?;
+    locked(&stream).pipe = Some(ChildStderr::from(OwnedHandle::from(pipe)));
+    reader.give()?;
+    held.write_all(b"dev.trial.step_done step=1 steps=1\n")?;
+    assert!(
+        heard.recv_timeout(super::QUIET_LOOK).is_err(),
+        "the stream ended while it was held"
+    );
+    // The pipe of the next call waits for the reading thread left.
+    let (next, next_writer) = std::io::pipe()?;
+    locked(&stream).pipe = Some(ChildStderr::from(OwnedHandle::from(next)));
+    reader.give()?;
+    drop(held);
+    assert!(matches!(
+        heard.recv_timeout(TEST_WAIT_LIMIT)?,
+        Stop::StreamEnded
+    ));
+    // Freed, it takes the next pipe and reads it to its end.
+    drop(next_writer);
+    assert!(matches!(
+        heard.recv_timeout(TEST_WAIT_LIMIT)?,
+        Stop::StreamEnded
+    ));
+    drop(reader);
+    handle.join().map_err(|_| "the reading thread fell")?;
+    Ok(())
+}

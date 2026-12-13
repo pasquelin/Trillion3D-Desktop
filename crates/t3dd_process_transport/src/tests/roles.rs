@@ -42,6 +42,10 @@ pub(crate) const NOT_BUILT: i32 = 101;
 /// Fixed (test): the code of the role `exit7`.
 pub(crate) const SEVEN: i32 = 7;
 
+/// Fixed (test): the length of the line of the role `crlf_line` without its end, the longest event
+/// line its test sets.
+pub(crate) const CRLF_LINE_BYTES: usize = 256;
+
 /// Fixed (test): the event lines the role `measure` writes once the test opened its window.
 pub(crate) const MEASURED_LINES: u64 = 64;
 
@@ -138,6 +142,15 @@ fn play(words: &[String]) -> i32 {
             long.push(b'\n');
             say(&long);
             say(b"dev.trial.step_done step=2 steps=4\n");
+            written(&envelope())
+        }
+        "crlf_line" => {
+            // A line exactly as long as the longest event line of the test, ended by `\r\n`.
+            let mut line = b"dev.trial.step_done step=1 steps=4 ".to_vec();
+            line.resize(CRLF_LINE_BYTES, b'x');
+            line.extend_from_slice(b"\r\n");
+            say(&line);
+            say(b"dev.trial.step_done step=2 steps=4\r\n");
             written(&envelope())
         }
         "measure" => {

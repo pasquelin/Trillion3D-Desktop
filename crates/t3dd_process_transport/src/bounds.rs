@@ -56,6 +56,19 @@ pub(crate) const OUTPUT_FOLDER: &str = "t3dd-provider";
 /// Fixed (structure): the extension of the file that holds the standard output of a call.
 pub(crate) const OUTPUT_EXTENSION: &str = "out";
 
+/// Fixed (bound): the names of output files tried in a row for one call. A name is taken only by
+/// a file of this process still held (Windows) or by the rest of a process fallen under the same
+/// number: a few at most; sixty-four in a row say a folder that is not the transport's own, and
+/// the call fails with the reason rather than search further.
+pub(crate) const OUTPUT_NAME_TRIES: u32 = 64;
+
+/// Fixed (bound): under Windows, how long after the end of the leader the end of the error stream
+/// is awaited at least, whatever the deadline: after the last signal to the job, the pipe ends in
+/// a few milliseconds; five seconds leave room to a loaded machine, and bound the wait of a call
+/// whose stream a holder outside the job keeps (docs/design/core.md, amendment 74, point 8).
+#[cfg(windows)]
+pub(crate) const STREAM_END_WAIT: Duration = Duration::from_secs(5);
+
 /// Fixed (structure): the `exit` of an outcome `Failed` when nothing was launched.
 pub(crate) const NOT_LAUNCHED: &str = "not launched";
 

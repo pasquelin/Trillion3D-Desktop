@@ -9,7 +9,7 @@ use std::io;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 
-use super::{LineReader, SharedStream, read_again_on_interrupt};
+use super::{GoneOnExit, LineReader, SharedStream, read_again_on_interrupt};
 use crate::locked;
 use crate::transport::Stop;
 
@@ -40,7 +40,10 @@ pub(crate) fn spawn_reader(
     let (given, hearing) = channel();
     let handle = thread::Builder::new()
         .name("provider-read".to_owned())
-        .spawn(move || read_until_closed(&hearing, &stream, &stops))?;
+        .spawn(move || {
+            let _gone = GoneOnExit(stops.clone());
+            read_until_closed(&hearing, &stream, &stops);
+        })?;
     Ok((ReaderControl { given }, handle))
 }
 
@@ -49,6 +52,10 @@ fn read_until_closed(hearing: &Receiver<()>, stream: &SharedStream, stops: &Send
     let line_bytes = locked(stream).line_bytes;
     let mut lines = LineReader::new(line_bytes);
     while hearing.recv().is_ok() {
+        #[cfg(test)]
+        if super::falls(stream) {
+            return;
+        }
         let pipe = {
             let mut case = locked(stream);
             lines.fit(case.line_bytes);

@@ -17,11 +17,13 @@ pub(crate) use windows::{ReaderControl, spawn_reader};
 
 use std::io::{self, Read};
 use std::process::ChildStderr;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 use t3dd_command::ProviderReply;
 
 use crate::locked;
+use crate::transport::Stop;
 
 /// The case the stream and the answer share, made once per transport: the reply of the call in
 /// flight, the pipe handed to the reading thread, the end kept and the count of the lines cut.
@@ -101,6 +103,28 @@ impl CallStream {
     fn end_cut_line(&mut self) {
         self.tail.push(LINE_END);
     }
+}
+
+/// Tells the thread of the transport, when the reading thread ends, whatever stopped it (a word
+/// `CLOSE`, a fault of the system, a panic), that it is gone: a drain asked is never awaited from
+/// a thread that will not answer.
+pub(crate) struct GoneOnExit(pub(crate) Sender<Stop>);
+
+impl Drop for GoneOnExit {
+    fn drop(&mut self) {
+        // The thread of the transport gone too: no one is left to tell.
+        let _told = self.0.send(Stop::ReaderGone);
+    }
+}
+
+/// Whether the reading thread falls now, as a test asks.
+#[cfg(test)]
+pub(crate) fn falls(stream: &Mutex<CallStream>) -> bool {
+    locked(stream).probe.as_ref().is_some_and(|probe| {
+        probe
+            .reader_falls
+            .swap(false, core::sync::atomic::Ordering::SeqCst)
+    })
 }
 
 /// Reads into `into`, made again when the system interrupts the read.
@@ -197,9 +221,14 @@ impl Tail {
     }
 }
 
-/// The buffer of the reading: one line long at most, made at the birth of the reading thread and
-/// again only when the description changes the longest event line.
+/// Fixed (structure): the room of the end of a line in the buffer, `\r\n` at most.
+const LINE_END_ROOM: usize = 2;
+
+/// The buffer of the reading: one line long at most, and its end, made at the birth of the
+/// reading thread and again only when the description changes the longest event line.
 pub(crate) struct LineReader {
+    /// The longest line passed, its end of line taken off.
+    line_bytes: usize,
     /// The bytes read and not passed yet: a line incomplete at its start.
     buffer: Vec<u8>,
     /// How many bytes of `buffer` are read.
@@ -212,7 +241,8 @@ impl LineReader {
     /// A buffer for lines of `line_bytes` at most, and their end.
     pub(crate) fn new(line_bytes: usize) -> Self {
         Self {
-            buffer: vec![0; line_bytes.saturating_add(1)],
+            line_bytes,
+            buffer: vec![0; line_bytes.saturating_add(LINE_END_ROOM)],
             filled: 0,
             skipping: false,
         }
@@ -220,7 +250,7 @@ impl LineReader {
 
     /// Makes the buffer again when the longest line changed; between two calls only.
     pub(crate) fn fit(&mut self, line_bytes: usize) {
-        if self.buffer.len() != line_bytes.saturating_add(1) {
+        if self.line_bytes != line_bytes {
             *self = Self::new(line_bytes);
         }
     }
@@ -233,7 +263,7 @@ impl LineReader {
     /// Takes the `read` bytes just read in [`Self::room`]: each complete line passed, a line
     /// longer than the buffer cut, what stays incomplete kept at the start of the buffer.
     pub(crate) fn took(&mut self, read: usize, stream: &Mutex<CallStream>) {
-        let line_bytes = self.buffer.len().saturating_sub(1);
+        let line_bytes = self.line_bytes;
         let from = self.filled;
         self.filled = self.filled.saturating_add(read).min(self.buffer.len());
         let mut case = locked(stream);
@@ -249,7 +279,14 @@ impl LineReader {
                 self.skipping = false;
                 case.end_cut_line();
             } else if let Some(line) = self.buffer.get(line_start..end) {
-                case.pass_line(line);
+                // Its length counted without its end of line, `\n` or `\r\n`.
+                let text = line.strip_suffix(b"\r").unwrap_or(line);
+                if text.len() > line_bytes {
+                    case.cut_line(text, line_bytes);
+                    case.end_cut_line();
+                } else {
+                    case.pass_line(line);
+                }
             }
             line_start = end + 1;
             search = line_start;
