@@ -4381,10 +4381,13 @@ mod waited_tests {
     /// the waited worker comes to its own —: the test proves T4 as well. Fault seen failing: T4
     /// that wakes nobody — the other token never runs while the waited worker holds.
     ///
-    /// The risk known: a park that returns with no wake (an interrupted wait of the system),
-    /// right in the instant of T1 to T3, lets the worker of service take a token before the
-    /// waited worker, as the rule allows there; the waited worker then takes the other, and the
-    /// test reads the same roles, one on each, rightly: it cannot tell that wake from T4.
+    /// The risk known: a park that returns with no wake (an interrupted wait of the system; the
+    /// parkers of the standard library do not make one). At any time while the waited worker
+    /// holds its token, it gives the same roles as T4, so a T4 broken would pass with it. Right
+    /// in the instant of T1 to T3, it lets the worker of service take a token, as the rule allows
+    /// there, and maybe the other as well, the waited worker off the cores: the test then fails,
+    /// never passes wrongly. The other token runs on the worker of service, of its class of
+    /// economy, as the search of `test.after` does.
     #[test]
     fn a_worker_of_service_leaves_the_waited_tokens_to_a_free_waited_worker()
     -> Result<(), TaskError> {
@@ -4455,7 +4458,9 @@ mod waited_tests {
             ran = roles(&log, "test.waited");
             ran.len() == 2
         });
-        let service = if both_ran {
+        ran.sort_unstable();
+        let one_on_each = ran == ["service", "waited"];
+        let service = if one_on_each {
             Vec::new()
         } else {
             service_states(&scheduler)
@@ -4466,8 +4471,11 @@ mod waited_tests {
             "the other waited token never ran while the waited worker held: {ran:?}; the state \
              and class of the worker of service: {service:?}"
         );
-        ran.sort_unstable();
-        assert_eq!(ran, ["service", "waited"]);
+        assert!(
+            one_on_each,
+            "the waited tokens ran on {ran:?}, not one on each; the state and class of the worker \
+             of service: {service:?}"
+        );
         Ok(())
     }
 
@@ -4489,14 +4497,11 @@ mod waited_tests {
         log: &Log,
         released: &Arc<AtomicBool>,
     ) -> Box<dyn FnOnce(&TaskContext<'_>) + Send> {
-        let log = Arc::clone(log);
+        let note = noting(name, log);
         let released = Arc::clone(released);
-        Box::new(move |_ctx| {
-            let role = role_of_thread();
-            log.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((name, role));
-            if role == "waited" {
+        Box::new(move |ctx| {
+            note(ctx);
+            if role_of_thread() == "waited" {
                 held_until(&released);
             }
         })
