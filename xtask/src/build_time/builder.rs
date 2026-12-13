@@ -87,7 +87,7 @@ pub(crate) fn silences_cargo(argument: &str) -> bool {
 }
 
 /// The message Cargo prints for each unit it produced.
-pub(crate) const ARTIFACT_MESSAGE: &str = "compiler-artifact";
+const ARTIFACT_MESSAGE: &str = "compiler-artifact";
 
 /// Kind of Cargo target of a build script.
 pub(crate) const BUILD_SCRIPT_KIND: &str = "custom-build";
@@ -111,8 +111,46 @@ pub(crate) const PROC_MACRO_KIND: &str = "proc-macro";
 /// built at once.
 const PATH_PACKAGE_PREFIX: &str = "path+";
 
-/// Reads the messages a build prints.
-const MESSAGES: Shape<'static> = Shape::of("a message printed by `cargo build`");
+/// Reads the messages Cargo prints for a build or an analysis, one JSON document a line.
+pub(crate) const MESSAGES: Shape<'static> = Shape::of("a message printed by Cargo");
+
+/// One unit Cargo produced or took again, as its `compiler-artifact` message says: the one
+/// reading of that message, for the measures of the build and for the proof of the shipped
+/// build.
+pub(crate) struct Artifact<'m> {
+    /// The manifest of its package.
+    pub(crate) manifest: &'m str,
+    /// The identifier of its package.
+    pub(crate) package_id: &'m str,
+    /// The name of its target.
+    pub(crate) target: &'m str,
+    /// The kinds of its target.
+    pub(crate) kinds: Vec<&'m str>,
+    /// The files the build produced for it.
+    pub(crate) files: Vec<&'m str>,
+    /// Whether it is built as a test.
+    pub(crate) test: bool,
+}
+
+/// The unit `message` reports; `None` for a message of another reason. A `compiler-artifact`
+/// message that lacks a member, or holds one of another type, is an error, never skipped.
+pub(crate) fn artifact_of(message: &Value) -> Result<Option<Artifact<'_>>> {
+    if message.get("reason").and_then(Value::as_str) != Some(ARTIFACT_MESSAGE) {
+        return Ok(None);
+    }
+    let target = MESSAGES.field(message, "target")?;
+    Ok(Some(Artifact {
+        manifest: MESSAGES.string(message, "manifest_path")?,
+        package_id: MESSAGES.string(message, "package_id")?,
+        target: MESSAGES.string(target, "name")?,
+        kinds: MESSAGES.strings(target, "kind")?,
+        files: MESSAGES.strings(message, "filenames")?,
+        test: message
+            .get("profile")
+            .and_then(|profile| profile.get("test"))
+            == Some(&Value::Bool(true)),
+    }))
+}
 
 /// Name of the log of the build that lists the units of a measure.
 const PRIMING_STEP: &str = "priming";
@@ -726,23 +764,19 @@ fn units_of(messages: &str) -> Result<Vec<Unit>> {
     let mut units = Vec::new();
     for line in messages.lines().filter(|line| !line.trim().is_empty()) {
         let message = MESSAGES.parse(line)?;
-        if message.get("reason").and_then(Value::as_str) != Some(ARTIFACT_MESSAGE) {
+        let Some(Artifact {
+            manifest,
+            package_id: package,
+            target: name,
+            kinds,
+            files,
+            test,
+        }) = artifact_of(&message)?
+        else {
             continue;
-        }
-        let manifest = PathBuf::from(MESSAGES.string(&message, "manifest_path")?);
-        let package = MESSAGES.string(&message, "package_id")?;
-        let target = MESSAGES.field(&message, "target")?;
-        let name = MESSAGES.string(target, "name")?;
-        let kinds = MESSAGES.strings(target, "kind")?;
-        let files = MESSAGES
-            .strings(&message, "filenames")?
-            .into_iter()
-            .map(PathBuf::from)
-            .collect();
-        let test = message
-            .get("profile")
-            .and_then(|profile| profile.get("test"))
-            == Some(&Value::Bool(true));
+        };
+        let manifest = PathBuf::from(manifest);
+        let files = files.into_iter().map(PathBuf::from).collect();
         let build_script = kinds.contains(&BUILD_SCRIPT_KIND);
         let package_name =
             package_name(package).ok_or_else(|| MESSAGES.error("package name in `package_id`"))?;

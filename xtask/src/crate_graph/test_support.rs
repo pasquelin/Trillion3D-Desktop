@@ -18,9 +18,7 @@ use std::collections::BTreeSet;
 use crate::workspace::DependencyKind;
 
 use super::manifest::Package;
-use super::platform_features::{
-    DEPENDENCY_FEATURE_SEPARATOR, DEPENDENCY_PREFIX, WEAK_DEPENDENCY_MARK,
-};
+use super::platform_features::split_entry;
 use super::test_options::TestOptionList;
 use super::violation::Violation;
 
@@ -87,19 +85,14 @@ pub(super) fn option_turned_on<'p>(
     package: &'p Package,
     value: &'p str,
 ) -> Option<(&'p str, &'p str)> {
-    if value.starts_with(DEPENDENCY_PREFIX) {
-        return None;
-    }
-    Some(match value.split_once(DEPENDENCY_FEATURE_SEPARATOR) {
-        Some((dependency, option)) => {
-            let local = dependency.trim_end_matches(WEAK_DEPENDENCY_MARK);
-            let owner = package
-                .dependency(local)
-                .map_or(local, |dependency| dependency.name.as_str());
-            (owner, option)
-        }
-        None => (package.name.as_str(), value),
-    })
+    let (dependency, option) = split_entry(value)?;
+    let owner = match dependency {
+        Some(local) => package
+            .dependency(local)
+            .map_or(local, |dependency| dependency.name.as_str()),
+        None => package.name.as_str(),
+    };
+    Some((owner, option))
 }
 
 /// The members whose every dependency of tests on themselves turns on exactly

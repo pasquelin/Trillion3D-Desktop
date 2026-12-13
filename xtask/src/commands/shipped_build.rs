@@ -68,6 +68,7 @@ pub mod commands {
 
     use super::ShippedBuildReport;
     use crate::commands::{command_error, start_root};
+    use crate::settings::{self, PROJECT_FILE_INVALID, Session, ShippedBuildSettings};
 
     t3dd_base::error_code!(
         /// A shipped program holds an option of the tests or a file of a module of aids: the
@@ -86,15 +87,18 @@ pub mod commands {
     /// read alone, as it is shipped: the graph `cargo tree --locked --package <program> --edges
     /// normal,build --target all` holds no option of the tests the list names, but for its
     /// exceptions; then, after its own analysis `cargo check --locked --release --package
-    /// <program>`, in the build directory `target/shipped-check`, the files of dependencies
+    /// <program>`, in the build directory of `dev.shipped_build.target_dir` under the target
+    /// directory (`target/shipped-check` by default), the files of dependencies
     /// beside the metadata of each of its units name no file of a module of aids the list names:
     /// the files of its shipped build, without making code nor linking. An executable that asks
     /// features its build by default does not turn on is not read: it is named in `skipped`.
     /// Fails with `dev.shipped_build.tests_shipped` when a program holds one, each in the result;
     /// with `dev.shipped_build.check_failed` when a graph, an analysis or a file of dependencies
-    /// cannot be read, or reads empty, or when no shipped program was read.
+    /// cannot be read, or reads empty, when no shipped program was read, or when
+    /// `dev.shipped_build.target_dir` names no folder under the target directory; with
+    /// `dev.settings.project_file_invalid` when the project file does not read.
     #[command(name = "dev.shipped_build.check", effect = control, phase = immediate,
-              scope = global, idempotent, errors(TESTS_SHIPPED, CHECK_FAILED),
+              scope = global, idempotent, errors(TESTS_SHIPPED, CHECK_FAILED, PROJECT_FILE_INVALID),
               example(args = "{}"))]
     pub fn check(
         _args: &NoArgs,
@@ -102,7 +106,8 @@ pub mod commands {
         _ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let root = start_root()?;
-        let report = crate::shipped_build::check(&root)
+        let held: ShippedBuildSettings = settings::resolve(&root, &Session::new())?.set();
+        let report = crate::shipped_build::check(&root, &held.target_dir)
             .map_err(|error| command_error(&error, CHECK_FAILED))?;
         *result = ShippedBuildReport::of(report);
         if result.passed {
@@ -121,7 +126,8 @@ pub mod commands {
         Ok(Plan {
             summary: "reads the graph of each shipped program with `cargo tree`, analyses each \
                       alone in the release profile with `cargo check` and reads the files it was \
-                      read from; changes nothing but the build directory `target/shipped-check`"
+                      read from; changes nothing but the build directory of \
+                      `dev.shipped_build.target_dir` under the target directory"
                 .to_owned(),
             ..Plan::default()
         })

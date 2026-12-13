@@ -20,21 +20,15 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::BufRead;
-use std::path::{Path, PathBuf};
-
-use serde_json::Value;
+use std::path::{Component, Path, PathBuf};
 
 use crate::build_time::builder::{
-    ARTIFACT_MESSAGE, BUILD_SCRIPT_KIND, MESSAGE_FORMAT, PROC_MACRO_KIND,
+    BUILD_SCRIPT_KIND, MESSAGE_FORMAT, MESSAGES, PROC_MACRO_KIND, artifact_of,
 };
 use crate::crate_graph::test_options::TestOptionList;
 use crate::error::{Error, Result};
 use crate::process;
 use crate::workspace::{BINARY_KIND, Member, Workspace};
-
-/// The build directory of the analysis of the shipped programs, under the target directory of
-/// the workspace: apart from the build of the step `release`, which it never touches.
-const SHIPPED_CHECK_FOLDER: &str = "shipped-check";
 
 /// The extension of the metadata a unit's analysis makes, beside which its file of dependencies
 /// lies.
@@ -150,8 +144,9 @@ struct Unit {
 }
 
 /// Checks the shipped programs of the workspace at `root`: for each, its graph, then its own
-/// analysis in the release profile.
-pub fn check(root: &Path) -> Result<ShippedReport> {
+/// analysis in the release profile, in the build directory `folder` under the target directory
+/// (the setting `dev.shipped_build.target_dir`).
+pub fn check(root: &Path, folder: &str) -> Result<ShippedReport> {
     let list = TestOptionList::read(root)?;
     let workspace = Workspace::load(root)?;
     // The folders of the members, relative to the root, each with its member, and the target
@@ -184,7 +179,7 @@ pub fn check(root: &Path) -> Result<ShippedReport> {
         .iter()
         .filter(|member| !list.is_tool(&member.name) && member.programs().next().is_some())
         .collect();
-    let target_directory = workspace.target_directory.join(SHIPPED_CHECK_FOLDER);
+    let target_directory = analysis_directory(&workspace.target_directory, folder)?;
     let mut report = ShippedReport::default();
     for program in &programs {
         let name = program.name.as_str();
@@ -337,6 +332,26 @@ fn dependency_files<'u>(program: &str, units: &'u [Unit]) -> Result<Vec<&'u Path
     Ok(files)
 }
 
+/// The build directory of the analysis, `folder` under the target directory `target`: folder
+/// names only, so that it stays under the target directory, where a file a build script made is
+/// told as such ([`Places`]); `..`, an absolute path, a root or nothing at all is refused.
+fn analysis_directory(target: &Path, folder: &str) -> Result<PathBuf> {
+    let relative = Path::new(folder);
+    let mut components = relative.components().peekable();
+    let named = components.peek().is_some()
+        && components.all(|component| matches!(component, Component::Normal(_)));
+    if !named {
+        return Err(Error::Failed {
+            message: format!(
+                "the setting `dev.shipped_build.target_dir` is `{folder}`: it names a folder under \
+                 the target directory by folder names only, never `..`, an absolute path or \
+                 nothing"
+            ),
+        });
+    }
+    Ok(target.join(relative))
+}
+
 /// Analyses `program` alone in the release profile, as it is shipped, in the build directory
 /// `target_directory`, so that what is already analysed is taken again: each unit it read.
 fn check_program(root: &Path, target_directory: &Path, program: &str) -> Result<Vec<Unit>> {
@@ -367,47 +382,31 @@ fn check_program(root: &Path, target_directory: &Path, program: &str) -> Result<
 
 /// Reads the messages of Cargo, one JSON object a line: each unit analysed or taken again, with
 /// the file of dependencies beside each file of metadata it names (`lib<name>-<hash>.rmeta`,
-/// beside `<name>-<hash>.d`).
+/// beside `<name>-<hash>.d`). A line that is not a message, or a message of a unit that lacks a
+/// member, is an error: a unit skipped would leave its files unread.
 fn read_units(lines: impl BufRead) -> Result<Vec<Unit>> {
     let mut units = Vec::new();
     for line in lines.lines() {
         let line = line.map_err(Error::io("read", "the messages of Cargo"))?;
-        // A line that is not a message (none is expected) has nothing to say.
-        let Ok(message) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if message.get("reason").and_then(Value::as_str) != Some(ARTIFACT_MESSAGE) {
+        if line.trim().is_empty() {
             continue;
         }
-        let manifest = message.get("manifest_path").and_then(Value::as_str);
-        let Some(target) = message.get("target") else {
+        let message = MESSAGES.parse(&line)?;
+        let Some(artifact) = artifact_of(&message)? else {
             continue;
         };
-        let name = target.get("name").and_then(Value::as_str);
-        let (Some(manifest), Some(name)) = (manifest, name) else {
-            continue;
-        };
-        // The files the unit made lie in the message, its kinds in its target.
         units.push(Unit {
-            manifest: PathBuf::from(manifest),
-            target: name.to_owned(),
-            kinds: texts(target, "kind").map(str::to_owned).collect(),
-            dependency_files: texts(&message, "filenames")
+            manifest: PathBuf::from(artifact.manifest),
+            target: artifact.target.to_owned(),
+            kinds: artifact.kinds.into_iter().map(str::to_owned).collect(),
+            dependency_files: artifact
+                .files
+                .into_iter()
                 .filter_map(|file| dependency_file(Path::new(file)))
                 .collect(),
         });
     }
     Ok(units)
-}
-
-/// The strings of the array `key` of the object `value`; none when it has no such array.
-fn texts<'v>(value: &'v Value, key: &str) -> impl Iterator<Item = &'v str> {
-    value
-        .get(key)
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
 }
 
 /// The file of dependencies beside the file of metadata `file`; `None` for a file that is not of
@@ -723,15 +722,17 @@ mod tests {
     fn the_units_of_an_analysis_are_read() -> Result<()> {
         let messages = concat!(
             r#"{"reason":"compiler-artifact","manifest_path":"/w/crates/a/Cargo.toml","#,
+            r#""package_id":"path+file:///w/crates/a#0.1.0","#,
             r#""target":{"name":"a","kind":["lib"]},"#,
             r#""filenames":["/w/target/shipped-check/release/build/a/1/out/liba-1.rmeta"]}"#,
             "\n",
             r#"{"reason":"compiler-artifact","manifest_path":"/w/editor/Cargo.toml","#,
+            r#""package_id":"path+file:///w/editor#0.1.0","#,
             r#""target":{"name":"editor","kind":["bin"]},"#,
             r#""filenames":["/w/target/shipped-check/release/deps/libeditor-2.rmeta"]}"#,
             "\n",
             r#"{"reason":"build-finished","success":true}"#,
-            "\nnot a message\n"
+            "\n\n"
         );
         let units = read_units(messages.as_bytes())?;
         assert_eq!(
@@ -759,6 +760,65 @@ mod tests {
         let relative = "/w/target/shipped-check/release/build/a/1/out/a-1.d: \
                         crates/a/src/lib.rs crates/a/src/test_support.rs\n";
         assert_eq!(files(relative, "/w")?.len(), 1);
+        Ok(())
+    }
+
+    /// A line that is not a message, or a message of a unit that lacks a member or holds one of
+    /// another type, is an error: a unit skipped would leave its files unread.
+    #[test]
+    fn a_message_unread_is_an_error() {
+        let unit = concat!(
+            r#"{"reason":"compiler-artifact","manifest_path":"/w/a/Cargo.toml","#,
+            r#""package_id":"path+file:///w/a#0.1.0","#,
+            r#""target":{"name":"a","kind":["lib"]},"filenames":["/w/liba-1.rmeta"]}"#
+        );
+        assert!(read_units(unit.as_bytes()).is_ok());
+        assert!(matches!(
+            read_units("not a message\n".as_bytes()),
+            Err(Error::Json { .. })
+        ));
+        for (whole, broken) in [
+            (r#""manifest_path":"/w/a/Cargo.toml","#, ""),
+            (r#""name":"a","#, ""),
+            (r#""kind":["lib"]"#, r#""kind":[1]"#),
+            (
+                r#""filenames":["/w/liba-1.rmeta"]"#,
+                r#""filenames":"/w/liba-1.rmeta""#,
+            ),
+        ] {
+            let message = unit.replacen(whole, broken, 1);
+            assert!(
+                matches!(
+                    read_units(message.as_bytes()),
+                    Err(Error::UnexpectedShape { .. })
+                ),
+                "{message}"
+            );
+        }
+    }
+
+    /// The build directory of the analysis stays under the target directory: folder names
+    /// only.
+    #[test]
+    fn the_build_directory_of_the_analysis_stays_under_the_target() -> Result<()> {
+        let target = Path::new("/w/target");
+        assert_eq!(
+            analysis_directory(target, "shipped-check")?,
+            Path::new("/w/target/shipped-check")
+        );
+        assert_eq!(
+            analysis_directory(target, "checks/shipped")?,
+            Path::new("/w/target/checks/shipped")
+        );
+        for folder in ["", ".", "..", "../elsewhere", "a/../../b", "/tmp/shipped"] {
+            assert!(
+                matches!(
+                    analysis_directory(target, folder),
+                    Err(Error::Failed { .. })
+                ),
+                "{folder:?}"
+            );
+        }
         Ok(())
     }
 

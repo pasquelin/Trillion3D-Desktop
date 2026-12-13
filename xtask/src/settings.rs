@@ -148,6 +148,22 @@ pub struct SettingsCoverageSettings {
     pub write_report: bool,
 }
 
+/// The settings of `dev.shipped_build.check`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "dev.shipped_build_settings", version = 1, default)]
+#[settings(domain = "dev.shipped_build", group = none)]
+pub struct ShippedBuildSettings {
+    /// The build directory of the analysis of the shipped programs, relative to the target
+    /// directory of the workspace and under it: apart from the build of the step `release`,
+    /// which it never touches. Folder names only, never `..`, never absolute: a file a build
+    /// script made there is told by the target directory.
+    #[reflect(length(1..=PATH_MOST_BYTES), path)]
+    #[setting(default = String::from("shipped-check"), machine = none,
+              origin = "reasoning: a folder of its own under the target directory, which `cargo clean` empties and the build of the step `release` never shares (docs/design/workspace.md, amendment 46, points 5 and 12)",
+              sources = "project", writer = author)]
+    pub target_dir: String,
+}
+
 /// The settings of `dev.crate_graph.check`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "dev.crate_graph_settings", version = 1, default)]
@@ -797,6 +813,7 @@ pub struct CheckSettings {
 pub static SETS: &[&SettingSetDecl] = &[
     HardcodedSettings::DECL,
     SettingsCoverageSettings::DECL,
+    ShippedBuildSettings::DECL,
     CrateGraphSettings::DECL,
     BuildTimeSettings::DECL,
     BenchSettings::DECL,

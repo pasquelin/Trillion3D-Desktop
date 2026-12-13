@@ -321,8 +321,9 @@ jobs:
         run: tools/check.sh release
       # No test and no aid of the tests in a shipped program, the test pattern excepted: the
       # graph of each, then the files its own analysis in the release profile read, each
-      # program alone, without making code. The job has no cache, so `xtask` is built first:
-      # about 2 min on the measuring machine of the moment, cold (not a measure).
+      # program alone, without making code. The job has no cache, so both costs are paid cold:
+      # the build of `xtask` (about 2 min) and the analysis (2 min 35 s), about 4 min 30 s on
+      # the measuring machine of the moment (not a measure), likely more on a machine of the CI.
       - name: Nothing of the tests in a shipped program
         run: tools/check.sh shipped-build
       # The tests in an optimised build with the debug assertions, behind which the test aids

@@ -121,6 +121,7 @@ format = "t3dd.settings.v1"
 | `dev.hardcoded.threads` | the threads of `dev.hardcoded.check`, of the reading of the files borrowed by `dev.build_settings.check`, and of the reading of the sources by `dev.crate_graph.check`, which takes the project's value only (it reads no session value), `0` for one per core, never more than the cores | `0` | `0` to `4294967295` | project, session |
 | `dev.settings_coverage.report_dir` | the folder of the report of `dev.settings_coverage.check` | `bench/resultats/brut/settings-coverage/<date>/` | `1` to `4096` characters | project, session |
 | `dev.settings_coverage.write_report` | whether `dev.settings_coverage.check` writes its dated report; its result holds what the report holds, written or not | `true` | — | project, session |
+| `dev.shipped_build.target_dir` | the build directory of the analysis of `dev.shipped_build.check`, relative to the target directory of the workspace and under it: folder names only, never `..` nor an absolute path; apart from the build of the step `release` | `shipped-check` | `1` to `4096` characters | project |
 | `dev.crate_graph.game_workspaces` | the games whose graph `dev.crate_graph.check` reads, and the games of `dev.settings_coverage.check`; a merge never takes a value typed for one call | `["examples/p1-simulation"]` | `0` to `64` items | project |
 | `dev.build_time.cargo_color` | the color of the timed builds | `never` | — | project, session |
 | `dev.build_time.results_dir` | the folder of the files of a series | `bench/resultats/brut/temps-de-build/<date>/` | `1` to `4096` characters | project, session |
@@ -1624,7 +1625,9 @@ proofs:
   features of every crate of the program, not what one manifest writes;
 - its own analysis in the release profile reads no file of a module of aids the list names. The
   command analyses the program alone, `cargo check --locked --release --package <program>`, in a
-  build directory of its own, `target/shipped-check`, then reads the file of dependencies beside
+  build directory of its own under the target directory, the folder of the setting
+  `dev.shipped_build.target_dir` (`target/shipped-check` by default), then reads the file of
+  dependencies beside
   the metadata of each unit of the program: every source file the compiler read for it. The
   release profile sets the debug assertions, the features are those of the program alone, and
   every `cfg` is resolved before any code is made: these are the files of the shipped build,
@@ -1673,13 +1676,16 @@ of the tests or a file of a module of aids, each named in the result;
 `dev.shipped_build.check_failed` when a graph, an analysis or a file of dependencies cannot be
 read, or reads empty: a graph without its program, a unit of a program without a file of
 dependencies, a file of dependencies without its rule or without a source, shipped programs of
-which none was read. It never touches the
+which none was read; or when `dev.shipped_build.target_dir` names no folder under the target
+directory. It never touches the
 build of the step `release`; what it analysed is taken again on the next run.
 
-`target/shipped-check` keeps the analysis of each unit for each set of sources and features it has
+Its build directory (`target/shipped-check` by default, the setting
+`dev.shipped_build.target_dir`) keeps the analysis of each unit for each set of sources and features it has
 read: Cargo never removes an older one, so the folder grows as the features of the programs
 change. It goes with `target/` (`cargo clean`), or alone with
-`cargo clean --target-dir target/shipped-check`; the next run then analyses everything again, at
+`cargo clean --target-dir target/shipped-check` (the folder of the setting under `target/`); the
+next run then analyses everything again, at
 the cost of a cold run. Cargo itself never cleans a target directory: its collection of unused
 files (`-Zgc`, `cargo clean gc`, still unstable; only `cache.auto-clean-frequency` is stable,
 since Cargo 1.88) cleans only its global cache, under `CARGO_HOME`. Cleaning a target directory
