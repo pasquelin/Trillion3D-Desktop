@@ -632,6 +632,11 @@ mod test_mail {
     }
 }
 
+/// The answers the window holds for a later read in its look, each in the box it came in: the
+/// box moves from the outbound queue to the window and back to the reserve of its source, never
+/// copied.
+pub(crate) type HeldAnswers = Vec<Box<Envelope>>;
+
 /// The window's side of the host: its source of calls, its subscription to the topics, and the end
 /// of the host when the editor owns it.
 pub(crate) struct EngineHostLink {
@@ -657,11 +662,7 @@ pub(crate) struct EngineHostLink {
     /// The answers the window reads after the events read with them (the readings of the session
     /// before a save), held and read within the same look; the table keeps its room from one look
     /// to the next, emptied, never made again (docs/design/editeur-reglages.md §6).
-    #[expect(
-        clippy::vec_box,
-        reason = "the box of an answer moves from the outbound queue to the window, never copied"
-    )]
-    held: Vec<Box<Envelope>>,
+    held: HeldAnswers,
     /// Every call sent, but the dry runs, in its order, with its arguments: what a test replays.
     #[cfg(test)]
     sent: Vec<(String, String)>,
@@ -765,20 +766,12 @@ impl EngineHostLink {
 
     /// The answers held, taken out of their kept table while each is read; put back emptied
     /// ([`Self::put_held`]).
-    #[expect(
-        clippy::vec_box,
-        reason = "the box of an answer moves from the outbound queue to the window, never copied"
-    )]
-    pub(crate) fn take_held(&mut self) -> Vec<Box<Envelope>> {
+    pub(crate) fn take_held(&mut self) -> HeldAnswers {
         std::mem::take(&mut self.held)
     }
 
     /// Puts back the table of the answers held, emptied: its room kept for the next look.
-    #[expect(
-        clippy::vec_box,
-        reason = "the box of an answer moves from the outbound queue to the window, never copied"
-    )]
-    pub(crate) fn put_held(&mut self, mut held: Vec<Box<Envelope>>) {
+    pub(crate) fn put_held(&mut self, mut held: HeldAnswers) {
         held.clear();
         self.held = held;
     }

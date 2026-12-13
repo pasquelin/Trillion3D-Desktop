@@ -1846,13 +1846,7 @@ impl Running {
                 }
                 self.drag = Some(Drag::Camera(button, gesture, at));
                 let sizes = (self.scale(), self.zones.view.h as f64);
-                let moved = (at.0 - from.0, at.1 - from.1);
-                let rules = self.session.settings.followed().navigation.now();
-                let camera = &self.session.editor.camera;
-                let most = self.travel_most();
-                let action = gesture
-                    .action(moved, sizes, camera, rules)
-                    .within_travel(most);
+                let action = camera_step(gesture, (from, at), sizes, &self.session);
                 self.camera_moved = true;
                 self.call_step(action, Source::Mouse);
             }
@@ -2943,7 +2937,7 @@ impl Running {
     /// The farthest the camera goes at once, in metres (`editor.camera.travel_most_m`): a step of
     /// a gesture of the window is cut there ([`Action::within_travel`]).
     fn travel_most(&self) -> f64 {
-        self.session.settings.followed().camera.now().travel_most_m
+        travel_most(&self.session)
     }
 
     /// The text of the whole interface follows the settings of the text of the controls
@@ -7873,6 +7867,27 @@ impl Running {
         }
         result
     }
+}
+
+/// The farthest the camera goes at once in `session`, in metres (`editor.camera.travel_most_m`).
+fn travel_most(session: &Session) -> f64 {
+    session.settings.followed().camera.now().travel_most_m
+}
+
+/// The step of the camera a drag `gesture` plays as the pointer goes `from` a point `at` another,
+/// the scale of the screen and the height of the view `sizes`, for `session` as it stands: its
+/// distances cut to [`travel_most`] ([`Action::within_travel`]).
+fn camera_step(
+    gesture: CameraGesture,
+    (from, at): ((f64, f64), (f64, f64)),
+    sizes: (f64, f64),
+    session: &Session,
+) -> Action {
+    let moved = (at.0 - from.0, at.1 - from.1);
+    let rules = session.settings.followed().navigation.now();
+    gesture
+        .action(moved, sizes, &session.editor.camera, rules)
+        .within_travel(travel_most(session))
 }
 
 /// Sends the command of `action` through `host` (`paused`, as [`Action::with_args`] reads it), called by

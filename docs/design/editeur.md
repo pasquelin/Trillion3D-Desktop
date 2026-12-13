@@ -2419,7 +2419,9 @@ est sur `lot/doublons-28-petits`, le 15 sur `lot/composants-calibreur`, le 16 su
 
 **Brouillon, à valider** (DEC-233). Écrit par l'implémenteur du pas 1b (branche
 `lot/editeur-geste-sans-allocation`, partie de `develop` à `b10dba68e`) ; numéro vérifié libre sur toutes les
-branches du dépôt le 2026-12-13 (le 17 est sur `develop`, le 18 sur `lot/doublons-32-aides-de-ligne`).
+branches du dépôt, de nouveau à la conformité du 2026-12-13 : le 18 est sur `lot/doublons-32-aides-de-ligne`,
+le 20 sur `develop` (et `lot/core-reglages-projet-lies`), aucune branche ne tient le 19 ; à la reprise de
+`develop`, le 19 se range avant le 20.
 Amendement de précision : il dit comment le pas 1b tient ce que sa ligne (§14.2), le §6 et la ligne C-2 du §12
 promettent, là où le design ne le disait pas. **Aucune promesse n'est retirée** (DEC-264) ; aucun réglage neuf,
 aucune dépendance neuve, aucun `unsafe`. Il raccorde ce que `commandes.md` amendement 85, point 13, a livré sans
@@ -2433,9 +2435,10 @@ appelant : `CallRequest::lent`, `CallSource::give_back`, `CallSource::reserve_en
    à un visiteur (`Action::with_args(paused, |name, args| …)`, qui remplace `Action::request`) ; aucune place
    n'est gardée côté fenêtre pour les arguments de l'interface, tous des nombres pour un geste continu (une page
    ou un raccourci, qui portent un texte, ne sont pas des gestes continus et le font). `Action::request` (une
-   boîte neuve, bâtie sur `with_args`) et `Host::call` ne restent que pour les essais, que
-   `lot/doublons-31-aides-essai-2` réécrit en ce moment : les quelque soixante-dix appels d'essai passeront à
-   `Host::play` une fois cette branche fusionnée. L'hôte (`session::Host`) prête : `Host::play` (une action),
+   boîte neuve, bâtie sur `with_args`) et `Host::call` ne servent plus qu'aux essais, que
+   `lot/doublons-31-aides-essai-2` réécrit en ce moment ; **ils sont retirés dans ce lot** (décision de
+   l'agent qui conduit) : à la reprise de `develop` après la fusion de cette branche, les quelque
+   soixante-dix appels d'essai passent à `Host::play` et `Host::lend`, puis la cale part. L'hôte (`session::Host`) prête : `Host::play` (une action),
    `Host::lend` (des arguments que l'appelant tient, `App::send`), `Host::give_back`. À l'ouverture, la source
    appelle `reserve_envelopes` : la réserve et l'anneau du journal des arguments sont faits avant tout appel.
 2. **L'enveloppe rendue sur chaque chemin de la fenêtre** : la réponse lue à la frontière (`read_answer`), un
@@ -2455,7 +2458,10 @@ appelant : `CallRequest::lent`, `CallSource::give_back`, `CallSource::reserve_en
    l'autre, vidé, jamais refait ; le lien vit hors de la séance, que des fils partagent, et leurs appels
    restent dans les appels en vol de la fenêtre jusqu'à leur lecture. Un pas dont la ligne a quitté le schéma
    entre sa demande et son envoi n'est pas envoyé (ses arguments s'écrivent depuis sa ligne ; sa réponse était
-   déjà lâchée, `Asked::Dropped`).
+   déjà lâchée, `Asked::Dropped`). Rien de ce que voit la personne ne change : envoyé, ce pas aurait été refusé
+   par l'hôte, qui refuse un nom qu'il ne connaît pas (`t3dd_settings`, `commands/project.rs`, la ligne inconnue
+   refusée à la lecture de sa clé et à celle des noms d'un retrait), et sa réponse serait tombée sur
+   `Asked::Dropped`.
 4. **Les fichiers hors de la ligne du lot**, chacun pour ce chemin seul : `session.rs` (le `Host`, point 1),
    `engine_settings.rs` (point 3 : la ligne d'envoi de la fenêtre Réglages n'est pas dans `engine_host.rs`
    seul, elle part de `EngineSettings::send` et `flush`), et deux fichiers d'essais neufs,
@@ -2467,14 +2473,29 @@ appelant : `CallRequest::lent`, `CallSource::give_back`, `CallSource::reserve_en
    `pub(crate)`) devient public et se lit `t3dd_settings::file::json_string` ; son jumeau est `reglages.md`
    amendement 53 (brouillon), qui l'écrit au §4.
 5. **Les essais** (chacun vu rouge en remettant `drop` à la place de la remise) :
-   `a_camera_drag_allocates_nothing_per_image` (dix secondes à 120 images par seconde, les cinq gestes de la
-   caméra l'un après l'autre, chaque pas envoyé par `send_action`, la frontière jouée et la réponse lue par
-   `read_answer`, comme la boucle de la fenêtre les appelle ; les mouvements fondus en un pas,
-   `play_gesture_moves`, restent hors de l'essai : aucune allocation après la première image de chaque
-   geste) ; `a_settings_drag_allocates_nothing_per_value` (deux cents valeurs envoyées tout droit à la séance
-   par `EngineSettings::set`, une en vol par ligne, chacune envoyée et sa réponse lue : aucune allocation
-   après les quatre premières ; le curseur de la fenêtre Réglages, lui, n'envoie qu'au lâcher et à Appliquer,
-   `config.rs`, par le même chemin).
+   - `a_camera_drag_allocates_nothing_per_image` : 1 200 images (une valeur d'essai : dix secondes d'un écran
+     à 120 images par seconde), les cinq gestes de la caméra l'un après l'autre, **le journal des événements
+     ouvert** (ligne C-2 du §12 : ni par le registre ni par le journal). À chaque image, trois mouvements du
+     pointeur fondus en un (`GestureMoves`), le pas de la caméra fait de lui par la même fonction que la
+     fenêtre (`camera_step`, sortie de `play_gesture_moves` : `Gesture::action` puis `within_travel`), joué
+     comme la fenêtre le joue (`Action::now`), envoyé (`send_action`), la frontière jouée, la réponse lue
+     (`read_answer`) ; le journal relu à la fin porte les appels. Aucune allocation après la première image de
+     chaque geste. **Restent hors de l'essai**, parce qu'ils demandent une fenêtre (`Running`, que l'essai ne
+     fait pas) : la validation d'un texte tapé avant un appel qui demande le monde (`leave_typed_edits`), qu'un
+     pas de la caméra ne demande jamais (`asks_world`), et les appels tenus jusqu'à leur réponse
+     (`note_waiting`, `answered`), qui ne tiennent qu'un champ écrit ou un défilement, jamais la caméra.
+   - `a_settings_drag_allocates_nothing_per_value` : deux cents valeurs envoyées tout droit à la séance par
+     `EngineSettings::set`, une en vol par ligne, chacune envoyée et sa réponse lue : aucune allocation après
+     les quatre premières, et aucune relecture tenue. Le curseur de la fenêtre Réglages, lui, n'envoie qu'au
+     lâcher et à Appliquer (`config.rs`), par le même chemin. **Seul le fil de la fenêtre est compté** : le
+     compteur d'allocations des essais (`allocation-counter`) compte le fil qui mesure, et ne voit pas un
+     autre fil. Il y voit la porte, la copie JSON des arguments dans le journal de la séance (faite par la
+     porte, sur le fil qui appelle) et la lecture de la réponse. Le fil de l'hôte (la frontière qui applique
+     `setting.set`, son gestionnaire, l'événement `setting.changed`) n'est compté par aucun essai de
+     l'éditeur ; l'appel du registre seul, frontière et journal compris, l'est par
+     `a_local_call_allocates_nothing_once_warm` (`t3dd_command`, `src/tests/local.rs`, la frontière jouée sur le
+     fil qui mesure), et l'écriture en place dans l'anneau du journal par
+     `the_ring_turns_and_every_kept_entry_reads_back` (même fichier).
 6. **Ce qui alloue encore, dit** : la lecture des événements des sujets que suit la fenêtre Réglages, à un
    réveil, en une page à elle (`EventsRead`, `editeur-reglages.md` amendement 6, point 10) ; elle n'est pas
    sur le chemin d'un envoi, que promet `editeur-reglages.md` §6, et l'essai la laisse hors du compte. Un geste
@@ -2489,6 +2510,14 @@ appelant : `CallRequest::lent`, `CallSource::give_back`, `CallSource::reserve_en
    https://gameprogrammingpatterns.com/object-pool.html). Une arène par image (`bumpalo`, l'allocation par
    phase, https://docs.rs/bumpalo) a été écartée : l'enveloppe traverse la file de la piste et revient une
    image plus tard au moins, hors de la phase d'une image, et sa forme (`Box<Envelope>`) est celle du registre.
+8. **Ce que l'amendement touche**, sans retirer de promesse :
+   - `editeur-reglages.md` §6, « les arguments s'écrivent dans un tampon gardé par la ligne » : un seul jeu
+     d'arguments gardé pour toute la fenêtre (`KeptSteps`), réécrit à chaque envoi ; une ligne n'a qu'un appel
+     en vol, et les envois se font l'un après l'autre sur le fil de la fenêtre.
+   - Ce design, §6, « de même pour un curseur de la fenêtre Réglages » : l'essai couvre l'envoi direct d'une
+     valeur à la séance (`EngineSettings::set`), le chemin de tout envoi de la fenêtre ; le curseur lui-même
+     n'envoie qu'au lâcher et à Appliquer.
+   - Le statut et le bloc « Validation » ne changent pas.
 
 ## 16. Validation
 

@@ -25,6 +25,15 @@ const WARM: u64 = 4;
 /// settings itself sends at its release and at Apply, `config.rs`; this is the path of every such
 /// sending.) The events of the topics the window follows are read at a wake apart, with a page of
 /// their own (docs/design/editeur-reglages.md, amendment 6, point 10), outside the count.
+///
+/// What is counted is the thread of the window, the counter of allocations being a counter of
+/// the thread that measures: the gate, the copy of the arguments into the journal of the session
+/// (made by the gate, on the thread that calls) and the answer read. The thread of the host (the
+/// boundary that applies `setting.set`, its handler, the event `setting.changed`) is counted by
+/// no test of the editor: the call of the registry alone, boundary and journal comprised, by
+/// `a_local_call_allocates_nothing_once_warm` (`t3dd_command`, `src/tests/local.rs`), which plays
+/// the boundary on the thread that measures, and the writing in place in the ring of the journal by
+/// `the_ring_turns_and_every_kept_entry_reads_back` (same file).
 #[test]
 fn a_settings_drag_allocates_nothing_per_value() {
     let mut turn = host_turn();
