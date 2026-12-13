@@ -33,6 +33,8 @@ pub enum MemoryPressure {
     Critical,
 }
 
+t3dd_base::define_choice_table!(pub(crate) MemoryPressure { Normal, Warning, Critical } read);
+
 impl MemoryPressure {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
@@ -43,20 +45,17 @@ impl MemoryPressure {
         }
     }
 
-    /// Its code in the published byte: the number of its variant, `normal` 0, `warning` 1,
-    /// `critical` 2, which fits the two bits the byte gives it.
+    /// Its code in the published byte: its rank, `normal` 0, `warning` 1, `critical` 2, which
+    /// fits the two bits the byte gives it.
     const fn bits(self) -> u8 {
-        self as u8
+        self.rank() as u8
     }
 
     /// The level of a code of the published byte; any code past `warning` is `critical`.
     const fn from_bits(bits: u8) -> Self {
-        if bits == Self::Normal as u8 {
-            Self::Normal
-        } else if bits == Self::Warning as u8 {
-            Self::Warning
-        } else {
-            Self::Critical
+        match Self::from_rank(bits as usize) {
+            Some(level) => level,
+            None => Self::Critical,
         }
     }
 }

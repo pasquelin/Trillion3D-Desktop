@@ -355,8 +355,8 @@ fn attach_enlisted(
                 .state
                 .occupant
                 .compare_exchange(
-                    Occupant::Free as u8,
-                    occupant as u8,
+                    Occupant::Free.byte(),
+                    occupant.byte(),
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 )
@@ -1143,7 +1143,7 @@ impl Drop for AttachedThread {
                 super::take_priming_request_in::<crate::atomics::Hardware>(&slot.state.departure);
             slot.state
                 .occupant
-                .store(Occupant::Free as u8, Ordering::Release);
+                .store(Occupant::Free.byte(), Ordering::Release);
         }
         if self.owns_listing {
             shared.threads.release(self.thread_place);

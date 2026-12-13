@@ -191,7 +191,7 @@ pub struct OutputShared {
     /// The configurations of its surface a read of the capabilities made, for the tests.
     #[cfg(test)]
     pub(crate) configures: AtomicU64,
-    /// What goes wrong in each read of the capabilities (`ReadFault`, by its number), for the
+    /// What goes wrong in each read of the capabilities (`ReadFault`, by its rank), for the
     /// tests.
     #[cfg(test)]
     pub(crate) read_fault: AtomicU8,
@@ -218,16 +218,18 @@ pub struct OutputShared {
 
 /// What goes wrong in a read of the capabilities, for the tests.
 #[cfg(test)]
-#[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ReadFault {
     /// Nothing.
-    None = 0,
+    None,
     /// The system refuses to say what the surface carries.
-    Refused = 1,
+    Refused,
     /// The surface carries no format of the standard range any more.
-    NoStandardFormat = 2,
+    NoStandardFormat,
 }
+
+#[cfg(test)]
+t3dd_base::define_choice_table!(pub(crate) ReadFault { None, Refused, NoStandardFormat } read);
 
 /// The images out at once of the outputs that share it, and the most ever: for the tests.
 #[cfg(test)]
@@ -302,7 +304,7 @@ impl OutputShared {
             #[cfg(test)]
             configures: AtomicU64::new(0),
             #[cfg(test)]
-            read_fault: AtomicU8::new(ReadFault::None as u8),
+            read_fault: AtomicU8::new(ReadFault::None.rank() as u8),
             #[cfg(test)]
             read_attempts: AtomicU64::new(0),
             #[cfg(test)]
@@ -651,17 +653,15 @@ impl OutputShared {
     /// What goes wrong in each read of the capabilities, for the tests.
     #[cfg(test)]
     pub(crate) fn read_fault(&self) -> ReadFault {
-        match self.read_fault.load(Ordering::Relaxed) {
-            1 => ReadFault::Refused,
-            2 => ReadFault::NoStandardFormat,
-            _ => ReadFault::None,
-        }
+        ReadFault::from_rank(usize::from(self.read_fault.load(Ordering::Relaxed)))
+            .unwrap_or(ReadFault::None)
     }
 
     /// Sets what goes wrong in each read of the capabilities, for the tests.
     #[cfg(test)]
     pub(crate) fn set_read_fault(&self, fault: ReadFault) {
-        self.read_fault.store(fault as u8, Ordering::Relaxed);
+        // Every rank fits a byte (`t3dd_base::CHOICE_RANKS`).
+        self.read_fault.store(fault.rank() as u8, Ordering::Relaxed);
     }
 
     /// What the last read of the capabilities found (formats, modes), the reads asked and made,

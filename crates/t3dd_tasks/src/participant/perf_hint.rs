@@ -19,30 +19,30 @@ use super::{Occupant, Shared};
 pub struct OsThreadId(pub u64);
 
 /// Fixed (structure): what the system said of the session, by the byte the scheduler stores
-/// it in.
+/// it in: its rank.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[repr(u8)]
 pub enum PerfHintState {
     /// No session: the empty sink, or `task.perf_hint` off.
-    Absent = 0,
+    Absent,
     /// A session runs.
-    Active = 1,
+    Active,
     /// The system refused it.
-    Refused = 2,
+    Refused,
 }
 
+t3dd_base::define_choice_table!(pub(crate) PerfHintState { Absent, Active, Refused } read);
+
 impl PerfHintState {
-    /// Its stored value.
+    /// Its stored value: its rank, which a byte holds (`t3dd_base::CHOICE_RANKS`).
     pub(crate) const fn to_u8(self) -> u8 {
-        self as u8
+        self.rank() as u8
     }
 
-    /// From its stored value.
+    /// From its stored value; `Absent` for a byte no state has.
     pub(crate) const fn from_u8(value: u8) -> Self {
-        match value {
-            1 => Self::Active,
-            2 => Self::Refused,
-            _ => Self::Absent,
+        match Self::from_rank(value as usize) {
+            Some(state) => state,
+            None => Self::Absent,
         }
     }
 

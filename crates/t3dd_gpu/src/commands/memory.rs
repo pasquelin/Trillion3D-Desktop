@@ -527,7 +527,7 @@ impl MemoryGroup {
     /// keys of two groupings are never compared.
     fn key(&self) -> u64 {
         match self {
-            Self::Kind(kind, _) => u64::try_from(kind.rank()).unwrap_or(u64::MAX),
+            Self::Kind(kind, _) => kind.rank() as u64,
             Self::Account(account, _) => u64::from(account.raw()),
             Self::Heap(heap, _) => {
                 let raw = heap.raw();

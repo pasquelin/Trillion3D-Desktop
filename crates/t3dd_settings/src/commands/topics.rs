@@ -103,13 +103,13 @@ const TARGET_BITS: u64 = (1 << TARGET_SHIFT) - 1;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum TargetKind {
     /// The common value: no target.
-    Common = 0,
+    Common,
     /// A world.
-    Track = 1,
+    Track,
     /// An output stage.
-    Output = 2,
+    Output,
     /// A user profile.
-    User = 3,
+    User,
 }
 
 t3dd_base::define_choice_table!(pub(crate) TargetKind {
@@ -243,19 +243,19 @@ pub(crate) fn setting_changed_words(event: &SettingChanged, target: u64) -> Word
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ScalarTag {
     /// No value carried: none, or not one word (a rate, a vector, a text).
-    None = 0,
+    None,
     /// A boolean.
-    Bool = 1,
+    Bool,
     /// A signed integer.
-    Signed = 2,
+    Signed,
     /// An unsigned integer.
-    Unsigned = 3,
+    Unsigned,
     /// A float.
-    Float = 4,
+    Float,
     /// The rank of a choice.
-    Choice = 5,
+    Choice,
     /// An interned name.
-    Name = 6,
+    Name,
 }
 
 t3dd_base::define_choice_table!(pub(crate) ScalarTag {
@@ -306,14 +306,16 @@ fn scalar_of(tag: ScalarTag, word: u64) -> Option<SettingValue> {
 }
 
 /// Fixed (format): what a value waiting for its reload did, the number `setting.pending.changed`
-/// carries.
+/// carries: its rank.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PendingState {
     /// It began to wait for its target.
-    Waiting = 0,
+    Waiting,
     /// The wait ended: its target reloaded, or a new value brought back the one that runs.
-    Ended = 1,
+    Ended,
 }
+
+t3dd_base::define_choice_table!(pub(crate) PendingState { Waiting, Ended });
 
 /// The words of `setting.pending.changed`: the setting, the state, the moment its value waits
 /// for, and the world, output or profile that waits (`EventTarget::word`, 0 for the common
@@ -325,7 +327,7 @@ pub(crate) fn pending_words(
 ) -> Words {
     [
         u64::from(key.0),
-        state as u64,
+        state.rank() as u64,
         WaitMoment::of(target).rank() as u64,
         0,
         place,
@@ -452,6 +454,10 @@ mod tests {
             WaitMoment::Program,
         ];
         assert_eq!(moments.map(WaitMoment::rank), [0, 1, 2, 3]);
+        assert_eq!(
+            [PendingState::Waiting, PendingState::Ended].map(PendingState::rank),
+            [0, 1]
+        );
         for moment in moments {
             assert_eq!(WaitMoment::from_rank(moment.rank()), Some(moment));
         }

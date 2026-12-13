@@ -54,9 +54,8 @@ impl LoanState {
     }
 }
 
-/// What a loan asks of the main thread.
+/// What a loan asks of the main thread, by its rank in the case.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[repr(u8)]
 pub enum LoanAsk {
     /// Make the surface, the case empty.
     Create,
@@ -64,9 +63,10 @@ pub enum LoanAsk {
     Resize,
 }
 
-/// Who waits on a case for it to say `none`.
+t3dd_base::define_choice_table!(pub(crate) LoanAsk { Create, Resize } read);
+
+/// Who waits on a case for it to say `none`: one place per side, at its rank.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(usize)]
 pub enum Waiter {
     /// A new thread of presentation, before it asks a creation.
     Presenter,
@@ -74,10 +74,7 @@ pub enum Waiter {
     Closer,
 }
 
-impl Waiter {
-    /// Fixed (structure): the sides that may wait at once.
-    const SIDES: usize = 2;
-}
+t3dd_base::define_choice_table!(pub(crate) Waiter { Presenter, Closer });
 
 /// Fixed (structure): the one place of the surface in its case.
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
@@ -95,7 +92,7 @@ pub struct SurfaceLoan {
     /// The threads that wait for the case to say `none`, one place per side: a new thread of
     /// presentation (`Waiter::Presenter`), and the main thread closing the window
     /// (`Waiter::Closer`); both may wait at once.
-    waiters: [BoundedQueue<Thread>; Waiter::SIDES],
+    waiters: [BoundedQueue<Thread>; Waiter::ALL.len()],
     /// Whether the main thread wants the surface back for good: the window closes, or the system
     /// takes its surface.
     wanted_back: AtomicBool,
@@ -112,7 +109,7 @@ impl SurfaceLoan {
         Self {
             window,
             state: AtomicU8::new(LoanState::None.rank() as u8),
-            ask: AtomicU8::new(LoanAsk::Create as u8),
+            ask: AtomicU8::new(LoanAsk::Create.rank() as u8),
             extent: AtomicU64::new(0),
             surface: BoundedQueue::new(ONE),
             waiters: [BoundedQueue::new(ONE), BoundedQueue::new(ONE)],
@@ -169,7 +166,8 @@ impl SurfaceLoan {
     /// Whether it took it.
     pub fn ask_create(&self) -> bool {
         self.failed.store(false, Ordering::Relaxed);
-        self.ask.store(LoanAsk::Create as u8, Ordering::Relaxed);
+        self.ask
+            .store(LoanAsk::Create.rank() as u8, Ordering::Relaxed);
         self.exchange(LoanState::None, LoanState::Lent).is_ok()
     }
 
@@ -192,7 +190,8 @@ impl SurfaceLoan {
 
     /// Lends `surface` to the main thread for the size `extent` of its layer.
     pub fn lend_for_resize(&self, surface: GpuSurface, extent: [u32; crate::PAIR]) {
-        self.ask.store(LoanAsk::Resize as u8, Ordering::Relaxed);
+        self.ask
+            .store(LoanAsk::Resize.rank() as u8, Ordering::Relaxed);
         self.extent.store(pack(extent), Ordering::Relaxed);
         // The case holds no surface while the thread holds it: the push holds.
         let _ = self.surface.push(surface);
@@ -275,7 +274,7 @@ impl SurfaceLoan {
     /// whoever writes `none` sees the thread. The other side's place is never touched: both may
     /// wait at once. Whether the case says `none` now.
     pub fn wait_with(&self, side: Waiter, thread: Thread) -> bool {
-        let place = &self.waiters[side as usize];
+        let place = &self.waiters[side.rank()];
         let _ = place.pop();
         let _ = place.push(thread);
         if self.state.load(Ordering::SeqCst) == LoanState::None.rank() as u8 {
@@ -289,11 +288,7 @@ impl SurfaceLoan {
 
     /// What the case asks of a surface lent.
     pub(crate) fn ask(&self) -> LoanAsk {
-        if self.ask.load(Ordering::Relaxed) == LoanAsk::Resize as u8 {
-            LoanAsk::Resize
-        } else {
-            LoanAsk::Create
-        }
+        LoanAsk::from_rank(usize::from(self.ask.load(Ordering::Relaxed))).unwrap_or(LoanAsk::Create)
     }
 
     /// The size a resize asks.

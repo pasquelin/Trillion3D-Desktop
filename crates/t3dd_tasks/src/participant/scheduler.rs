@@ -2926,7 +2926,7 @@ mod tests {
         };
         slot.state
             .occupant
-            .store(Occupant::ServiceWorker as u8, Ordering::Release);
+            .store(Occupant::ServiceWorker.byte(), Ordering::Release);
         let mut left = vec![false; shared.worker_places];
         // At work: waited for.
         slot.state.resting.store(false, Ordering::Release);
@@ -2939,7 +2939,7 @@ mod tests {
         assert!(look_at_workers(shared, &mut left));
         slot.state
             .occupant
-            .store(Occupant::Free as u8, Ordering::Release);
+            .store(Occupant::Free.byte(), Ordering::Release);
     }
 
     /// On a machine past the most workers of service and blocking

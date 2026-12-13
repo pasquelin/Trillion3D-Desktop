@@ -19,7 +19,7 @@ use t3dd_tasks::DedicatedClass;
     t3dd_reflect::Reflect,
 )]
 #[reflect(name = "present.images_in_flight_choice")]
-#[setting_choice(table, read)]
+#[setting_choice(table, read, crate)]
 pub enum InFlightChoice {
     /// By the rule of the engine (§3.12); one until the rule that switches lands
     /// (`presentation-L2`).
@@ -68,7 +68,7 @@ pub enum LayerImagesChoice {
     t3dd_reflect::Reflect,
 )]
 #[reflect(name = "present.mode_choice")]
-#[setting_choice(table, read)]
+#[setting_choice(table, read, crate)]
 pub enum ModeChoice {
     /// The first the surface carries, in the order below: paced on the signal of the display
     /// where one is read, else the mailbox, else the plain synchronisation; never without

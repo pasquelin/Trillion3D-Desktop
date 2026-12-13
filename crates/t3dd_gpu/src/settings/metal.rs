@@ -9,7 +9,7 @@ use t3dd_settings::{SettingChoice, Settings};
 /// given to `create_surface`; the other realizations ignore it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
 #[reflect(name = "gpu.presented_times_choice")]
-#[setting_choice(table, read)]
+#[setting_choice(table, read, crate)]
 pub enum PresentedTimes {
     /// The presented images are kept until their time, which the API then gives.
     #[default]

@@ -93,6 +93,26 @@ pub enum Style {
     LabelStrong,
 }
 
+t3dd_base::define_choice_table!(pub(crate) Style {
+    Mini,
+    Label,
+    Section,
+    Row,
+    Button,
+    Body,
+    Title,
+    Value,
+    Readout,
+    Figures,
+    Group,
+    Caption,
+    Shortcut,
+    Gauge,
+    PageTitle,
+    Strong,
+    LabelStrong
+});
+
 /// The weights of the chart; none beyond semibold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weight {
@@ -146,7 +166,7 @@ const WEIGHT_SEMIBOLD: f32 = 600.0;
 pub const TRACKING_WIDE: f32 = 0.025;
 
 /// Fixed (structure): the styles of the chart, one per [`Style`].
-const STYLE_COUNT: usize = 17;
+const STYLE_COUNT: usize = Style::ALL.len();
 
 /// Fixed (structure): the pieces of a text cut to fit: the text kept and the ellipsis, in their
 /// order.
@@ -1800,9 +1820,10 @@ fn left_out(character: char) -> bool {
     character.is_control() || matches!(character, '\u{2028}' | '\u{2029}')
 }
 
-/// The place of `style` in [`STYLES`], which holds the styles in the order they are declared.
+/// The place of `style` in [`STYLES`], which holds the styles in the order they are declared:
+/// its rank.
 const fn place(style: Style) -> usize {
-    style as usize
+    style.rank()
 }
 
 // Each look of [`STYLES`] is at the place of its style, checked when the program is built.
@@ -1810,7 +1831,7 @@ const _: () = {
     let mut at = 0;
     while at < STYLES.len() {
         assert!(
-            STYLES[at].style as usize == at,
+            STYLES[at].style.rank() == at,
             "STYLES lists the styles in the order they are declared"
         );
         at += 1;

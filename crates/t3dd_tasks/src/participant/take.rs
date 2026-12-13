@@ -858,7 +858,7 @@ mod tests {
             let slot = &shared.slots[place];
             slot.state
                 .occupant
-                .store(Occupant::FrameWorker as u8, Ordering::Release);
+                .store(Occupant::FrameWorker.byte(), Ordering::Release);
             slot.state
                 .domain
                 .store(u32::try_from(domain).unwrap_or(0), Ordering::Release);
@@ -899,7 +899,7 @@ mod tests {
         for slot in &shared.slots[..4] {
             slot.state
                 .occupant
-                .store(Occupant::Free as u8, Ordering::Release);
+                .store(Occupant::Free.byte(), Ordering::Release);
         }
         Ok(())
     }

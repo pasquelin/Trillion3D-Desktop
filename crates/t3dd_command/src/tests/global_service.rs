@@ -4537,7 +4537,7 @@ fn a_job_end_without_its_command_ends_its_job() -> Outcome {
         .collect();
     assert_eq!(
         finished,
-        vec![(job.raw().to_word(), JobState::Failed as u64)],
+        vec![(job.raw().to_word(), JobState::Failed.rank() as u64)],
         "job.finished said, failed"
     );
     // Its place given back: under a bound of one running job, another starts.
@@ -4621,7 +4621,7 @@ fn a_late_job_end_after_two_removals_is_answered() -> Outcome {
         .collect();
     assert_eq!(
         finished,
-        vec![(job.raw().to_word(), JobState::Failed as u64)]
+        vec![(job.raw().to_word(), JobState::Failed.rank() as u64)]
     );
     // Its place given back: a third table opens, and a job of it starts under a bound of one.
     let _third = Track::open(&registry, TrackId::MAIN)?;

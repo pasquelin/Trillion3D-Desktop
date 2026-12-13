@@ -21,8 +21,8 @@ use crate::model::handles::{AccelId, BufferId, PipelineId, TextureId};
 
 /// Writes, for a closed choice a tape holds by its rank, `word`, its word, and with `read`,
 /// `of_word`, the choice a word says (`None` for a word no choice has): the one writing of the
-/// passage between the table of a choice and a word of a tape. The compiler checks that every
-/// rank fits a word.
+/// passage between the table of a choice and a word of a tape. Every rank fits a word: the table
+/// holds at most `t3dd_base::CHOICE_RANKS` choices, checked by the compiler.
 macro_rules! tape_word {
     ($vis:vis $ty:ident) => {
         impl $ty {
@@ -31,8 +31,6 @@ macro_rules! tape_word {
                 self.rank() as u32
             }
         }
-
-        const _: () = assert!($ty::ALL.len() <= u32::MAX as usize);
     };
     ($vis:vis $ty:ident, read $($read_vis:tt)*) => {
         $crate::tape::format::tape_word!($vis $ty);
@@ -143,7 +141,7 @@ pub enum Opcode {
     Accesses,
 }
 
-t3dd_base::define_choice_table!(Opcode {
+t3dd_base::define_choice_table!(pub(crate) Opcode {
     ChunkEnd,
     BeginRender,
     Cuts,

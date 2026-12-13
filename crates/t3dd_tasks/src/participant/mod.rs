@@ -113,37 +113,45 @@ impl Family {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct ParticipantIndex(pub usize);
 
-/// Fixed (structure): what occupies a place of participant, by the byte its place stores.
+/// Fixed (structure): what occupies a place of participant, by the byte its place stores: its
+/// rank (`byte`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[repr(u8)]
 pub(crate) enum Occupant {
     /// Nobody.
-    Free = 0,
+    Free,
     /// A worker of the frame family.
-    FrameWorker = 1,
+    FrameWorker,
     /// A worker of the service family.
-    ServiceWorker = 2,
+    ServiceWorker,
     /// An attached thread that participates.
-    AttachedParticipant = 3,
+    AttachedParticipant,
     /// The attached main thread: its inbox only.
-    AttachedMain = 4,
+    AttachedMain,
     /// A waited worker (amendment 42): a member of the service family, at
     /// `task.waited_class`, that takes the shelf of the waited steps alone.
-    WaitedWorker = 5,
+    WaitedWorker,
 }
 
+t3dd_base::define_choice_table!(pub(crate) Occupant {
+    Free,
+    FrameWorker,
+    ServiceWorker,
+    AttachedParticipant,
+    AttachedMain,
+    WaitedWorker
+} read);
+
 impl Occupant {
-    /// From its stored value.
+    /// Its stored value: its rank, which a byte holds (`t3dd_base::CHOICE_RANKS`).
+    #[inline]
+    pub(crate) const fn byte(self) -> u8 {
+        self.rank() as u8
+    }
+
+    /// From its stored value (`byte`); nobody for a byte no occupant has.
     #[inline]
     pub(crate) fn from_u8(value: u8) -> Self {
-        match value {
-            1 => Self::FrameWorker,
-            2 => Self::ServiceWorker,
-            3 => Self::AttachedParticipant,
-            4 => Self::AttachedMain,
-            5 => Self::WaitedWorker,
-            _ => Self::Free,
-        }
+        Self::from_rank(usize::from(value)).unwrap_or(Self::Free)
     }
 
     /// The family of a worker: a waited worker is one of the service family (amendment 42
@@ -490,7 +498,7 @@ impl ParticipantSlot {
             queues: core::array::from_fn(|_| StealQueue::new(local_slots)),
             inbox: AtomicRefCell::new(None),
             state: CacheAligned(SlotState {
-                occupant: AtomicU8::new(Occupant::Free as u8),
+                occupant: AtomicU8::new(Occupant::Free.byte()),
                 departure: AtomicU32::new(STAYING),
                 played: AtomicU64::new(0),
                 running: AtomicU8::new(0),
@@ -1476,6 +1484,25 @@ mod class_tests {
             assert_eq!(WaitedAbsence::of(absence.rank() as u8), absence);
             assert_eq!(absence.name().is_empty(), absence == WaitedAbsence::None);
         }
+    }
+
+    /// The byte of each occupant of a place, written out, and read back; a byte no occupant
+    /// has reads as nobody.
+    #[test]
+    fn every_occupant_keeps_its_byte() {
+        let occupants = [
+            (Occupant::Free, 0),
+            (Occupant::FrameWorker, 1),
+            (Occupant::ServiceWorker, 2),
+            (Occupant::AttachedParticipant, 3),
+            (Occupant::AttachedMain, 4),
+            (Occupant::WaitedWorker, 5),
+        ];
+        for (occupant, byte) in occupants {
+            assert_eq!(occupant.byte(), byte);
+            assert_eq!(Occupant::from_u8(byte), occupant);
+        }
+        assert_eq!(Occupant::from_u8(6), Occupant::Free);
     }
 
     #[test]

@@ -137,7 +137,8 @@ pub fn derive_settings(input: TokenStream) -> TokenStream {
 
 /// Derives `t3dd_settings::SettingType` for a closed choice: an enumeration of variants
 /// without fields, a value of which is the rank of its variant. `#[setting_choice(table)]`
-/// also writes its table, `ALL` and `rank`; `#[setting_choice(table, read)]`, `from_rank` too.
+/// also writes its table, `ALL` and `rank`; `#[setting_choice(table, read)]`, `from_rank` too;
+/// with the word `crate`, the table stays inside the crate of the type.
 #[proc_macro_derive(SettingChoice, attributes(setting_choice))]
 pub fn derive_setting_choice(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);

@@ -52,7 +52,7 @@ impl JournalLevel {
     /// Its number, its rank plus one, from 1 for `Trace`: what the marks of a record and the
     /// gate of a site keep, 0 standing for none.
     pub(crate) const fn number(self) -> u8 {
-        // At most five levels: the rank fits a byte.
+        // Every rank plus one fits a byte (checked below `JournalLevel`).
         self.rank() as u8 + 1
     }
 
@@ -61,6 +61,9 @@ impl JournalLevel {
         Self::from_rank(usize::try_from(number.checked_sub(1)?).ok()?)
     }
 }
+
+// Every rank plus one fits a byte: `number` never wraps.
+const _: () = assert!(JournalLevel::ALL.len() < t3dd_base::CHOICE_RANKS);
 
 impl fmt::Display for JournalLevel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

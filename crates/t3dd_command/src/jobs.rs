@@ -56,9 +56,6 @@ t3dd_base::define_choice_table!(pub(crate) JobState {
     Finishing
 } read);
 
-// Every rank fits the word of a state.
-const _: () = assert!(JobState::ALL.len() <= u8::MAX as usize);
-
 impl JobState {
     /// The state of the word `word`; `Free` for a word no state has.
     fn from_word(word: u8) -> Self {

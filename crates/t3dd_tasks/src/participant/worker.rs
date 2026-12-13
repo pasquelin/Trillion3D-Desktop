@@ -500,7 +500,9 @@ pub(crate) fn spawn_worker(
                 slot.state.resting.store(true, Ordering::Release);
             }
             shared.graphs.place_taken(place);
-            slot.state.occupant.store(occupant as u8, Ordering::Release);
+            slot.state
+                .occupant
+                .store(occupant.byte(), Ordering::Release);
         },
         shared.priming.published(),
     );
@@ -528,7 +530,7 @@ pub(crate) fn spawn_worker(
     if let Err(error) = spawned {
         slot.state
             .occupant
-            .store(Occupant::Free as u8, Ordering::Release);
+            .store(Occupant::Free.byte(), Ordering::Release);
         shared.threads.release(enlisted.at);
         shared.live_workers.fetch_sub(1, Ordering::AcqRel);
         if waited {
@@ -1728,7 +1730,7 @@ fn leave(shared: &Shared, place: usize, thread_place: usize, life: &mut Life<'_>
     let free = || {
         slot.state
             .occupant
-            .store(Occupant::Free as u8, Ordering::Release);
+            .store(Occupant::Free.byte(), Ordering::Release);
         slot.state.thread_place.store(0, Ordering::Release);
         shared.threads.release(thread_place);
         shared.live_workers.fetch_sub(1, Ordering::AcqRel);

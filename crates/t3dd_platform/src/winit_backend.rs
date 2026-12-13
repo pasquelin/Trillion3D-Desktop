@@ -57,8 +57,8 @@ const EVDEV_FIRST_UNNAMED_BUTTON: u16 = 0x117;
 /// the wheel). It takes the position past the five buttons winit names, as on the other systems.
 const X11_FIRST_UNNAMED_BUTTON: u16 = 10;
 
-/// Fixed (format): the positions of the buttons winit names, 0 the first.
-#[repr(u8)]
+/// Fixed (format): the positions of the buttons winit names, 0 the first: their ranks.
+#[derive(Clone, Copy)]
 enum NamedButton {
     Left,
     Right,
@@ -67,8 +67,17 @@ enum NamedButton {
     Forward,
 }
 
+t3dd_base::define_choice_table!(pub(crate) NamedButton { Left, Right, Middle, Back, Forward });
+
+impl NamedButton {
+    /// Its position: its rank, which a byte holds (`t3dd_base::CHOICE_RANKS`).
+    const fn position(self) -> u8 {
+        self.rank() as u8
+    }
+}
+
 /// Fixed (format): the count of the buttons winit names; the others are numbered past them.
-const NAMED_BUTTONS: u16 = NamedButton::Forward as u16 + 1;
+const NAMED_BUTTONS: u16 = NamedButton::ALL.len() as u16;
 
 /// How the system under winit numbers a button winit does not name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -598,11 +607,11 @@ fn left_target(
 /// evdev under Wayland, a number of X11 past the wheel under X11, as is elsewhere.
 fn button_of(button: MouseButton, numbers: ButtonNumbers) -> u8 {
     match button {
-        MouseButton::Left => NamedButton::Left as u8,
-        MouseButton::Right => NamedButton::Right as u8,
-        MouseButton::Middle => NamedButton::Middle as u8,
-        MouseButton::Back => NamedButton::Back as u8,
-        MouseButton::Forward => NamedButton::Forward as u8,
+        MouseButton::Left => NamedButton::Left.position(),
+        MouseButton::Right => NamedButton::Right.position(),
+        MouseButton::Middle => NamedButton::Middle.position(),
+        MouseButton::Back => NamedButton::Back.position(),
+        MouseButton::Forward => NamedButton::Forward.position(),
         MouseButton::Other(n) => {
             let position = match numbers {
                 ButtonNumbers::Position => Some(n),

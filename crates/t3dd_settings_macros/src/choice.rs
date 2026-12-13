@@ -5,8 +5,11 @@
 //! by the rank of the variant and read back by the variant of a rank, one numbering. A type that
 //! reads its table itself asks for it, as `t3dd_base::define_choice_table!` writes it:
 //! `#[setting_choice(table)]` gives `ALL` and `rank`, `#[setting_choice(table, read)]` also
-//! `from_rank`; without it, neither is public, and the two conversions stay inside the
-//! derivation.
+//! `from_rank`, public, and the word `crate` keeps them inside the crate of the type, for a type
+//! nothing outside it reads by its rank (`#[setting_choice(table, read, crate)]`, as
+//! `pub(crate)` does for the macro); without `table`, none is written, and the two conversions
+//! stay inside the derivation. A table holds at most `t3dd_base::CHOICE_RANKS` variants, checked
+//! by the compiler, so that every rank fits a byte, as the macro checks it.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -35,7 +38,7 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             "a closed choice has one variant at least: without one, no value",
         ));
     }
-    let (table, read) = options(&input.attrs)?;
+    let Options { table, read, inner } = options(&input.attrs)?;
     let mut variants = Vec::new();
     for (position, variant) in data.variants.iter().enumerate() {
         if !matches!(variant.fields, Fields::Unit) {
@@ -82,10 +85,15 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
     // Asked for, the table is the type's own; otherwise the two conversions are functions of
     // the derivation alone.
     let conversions = if table {
+        let vis = if inner {
+            quote!(pub(crate))
+        } else {
+            quote!(pub)
+        };
         let from_rank = read.then(|| {
             quote! {
                 #from_rank_doc
-                pub const fn from_rank(#rank: usize) -> ::core::option::Option<Self> {
+                #vis const fn from_rank(#rank: usize) -> ::core::option::Option<Self> {
                     #from_rank_match
                 }
             }
@@ -103,10 +111,10 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             impl #ident {
                 /// Fixed (structure): every choice, in the order its variants are written, each
                 /// at its rank.
-                pub const ALL: [Self; #count] = [#(Self::#variants),*];
+                #vis const ALL: [Self; #count] = [#(Self::#variants),*];
 
                 /// Its rank, in the order its variants are written: what a value holds.
-                pub const fn rank(self) -> usize {
+                #vis const fn rank(self) -> usize {
                     let #choice = self;
                     #rank_match
                 }
@@ -120,6 +128,12 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
 
             #local_from_rank
+
+            // Every rank fits a byte, as `t3dd_base::define_choice_table!` checks it.
+            ::core::assert!(
+                #count <= ::t3dd_base::CHOICE_RANKS,
+                "a closed choice holds at most 256 variants: every rank fits a byte"
+            );
         }
     } else {
         quote! {
@@ -163,11 +177,21 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
-/// The options of `#[setting_choice(…)]`: whether the type asks for its table (`table`: `ALL`
-/// and `rank`), and with it the variant of a rank (`read`: `from_rank`). A word unknown, a
-/// word read twice and `read` without `table`, in one attribute or in several, are refused.
-fn options(attrs: &[Attribute]) -> syn::Result<(bool, bool)> {
-    let (mut table, mut read) = (false, false);
+/// The options of `#[setting_choice(…)]`.
+struct Options {
+    /// The type asks for its table (`table`: `ALL` and `rank`).
+    table: bool,
+    /// And with it the variant of a rank (`read`: `from_rank`).
+    read: bool,
+    /// The table stays inside the crate of the type (`crate`).
+    inner: bool,
+}
+
+/// The options of `#[setting_choice(…)]`: `table`, `read` and `crate` (`Options`). A word
+/// unknown, a word read twice, and `read` or `crate` without `table`, in one attribute or in
+/// several, are refused.
+fn options(attrs: &[Attribute]) -> syn::Result<Options> {
+    let (mut table, mut read, mut inner) = (false, false, false);
     let mut read_in = None;
     for attr in attrs
         .iter()
@@ -178,9 +202,11 @@ fn options(attrs: &[Attribute]) -> syn::Result<(bool, bool)> {
                 &mut table
             } else if meta.path.is_ident(READ_WORD) {
                 &mut read
+            } else if meta.path.is_ident(CRATE_WORD) {
+                &mut inner
             } else {
                 return Err(meta.error(format!(
-                    "`{CHOICE_ATTRIBUTE}` takes `{TABLE_WORD}` and `{READ_WORD}`"
+                    "`{CHOICE_ATTRIBUTE}` takes `{TABLE_WORD}`, `{READ_WORD}` and `{CRATE_WORD}`"
                 )));
             };
             if *word {
@@ -189,17 +215,19 @@ fn options(attrs: &[Attribute]) -> syn::Result<(bool, bool)> {
             *word = true;
             Ok(())
         })?;
-        if read && read_in.is_none() {
+        if (read || inner) && read_in.is_none() {
             read_in = Some(attr);
         }
     }
     if let Some(attr) = read_in.filter(|_| !table) {
         return Err(syn::Error::new_spanned(
             attr,
-            format!("`{READ_WORD}` reads the table back: it comes with `{TABLE_WORD}`"),
+            format!(
+                "`{READ_WORD}` and `{CRATE_WORD}` speak of the table: they come with `{TABLE_WORD}`"
+            ),
         ));
     }
-    Ok((table, read))
+    Ok(Options { table, read, inner })
 }
 
 /// The attribute of the options of a closed choice.
@@ -208,3 +236,5 @@ const CHOICE_ATTRIBUTE: &str = "setting_choice";
 const TABLE_WORD: &str = "table";
 /// The word that asks for `from_rank`, with the table.
 const READ_WORD: &str = "read";
+/// The word that keeps the table inside the crate of the type.
+const CRATE_WORD: &str = "crate";

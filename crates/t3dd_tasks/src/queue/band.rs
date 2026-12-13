@@ -4,16 +4,15 @@
 /// Every participant takes the highest band that has work first: the priority before the
 /// locality.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[repr(u8)]
 pub enum Band {
     /// On the path from the input to the image: steps marked urgent.
-    Urgent = 0,
+    Urgent,
     /// The other nodes of the graphs of a frame.
-    Frame = 1,
+    Frame,
     /// Service without a world: the journal, the pressure, the topology, the timers.
-    Service = 2,
+    Service,
     /// Background work: commands, tools, loading.
-    Deferred = 3,
+    Deferred,
 }
 
 t3dd_base::define_choice_table!(Band {

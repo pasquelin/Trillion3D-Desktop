@@ -292,9 +292,9 @@ pub struct PathRow {
     pub(crate) capability: &'static str,
     /// The settings that force it; empty when nothing forces it.
     pub(crate) forced_by: &'static str,
-    /// The chain of each column, in the order of `ApiFamily::COLUMNS`, most preferred first;
+    /// The chain of each column, in the order of `ApiFamily::ALL`, most preferred first;
     /// empty where the family has no native path.
-    pub(crate) cells: [&'static [Link]; ApiFamily::COLUMNS.len()],
+    pub(crate) cells: [&'static [Link]; ApiFamily::ALL.len()],
     /// Its fallback, when no link is carried.
     pub(crate) fallback: Option<PathId>,
     /// What forces its native chain, if a setting may.
@@ -320,7 +320,7 @@ pub(crate) enum ForceBy {
 impl PathRow {
     /// The chain of the column `family`.
     pub fn cell(&self, family: ApiFamily) -> &'static [Link] {
-        self.cells[family.column()]
+        self.cells[family.rank()]
     }
 
     /// The force a value of `gpu.path.force` asks of this row (`auto` follows); `None` when
@@ -490,7 +490,7 @@ const fn metal4(path: PathId) -> Link {
 /// A row nothing forces.
 const fn unforced(
     capability: &'static str,
-    cells: [&'static [Link]; ApiFamily::COLUMNS.len()],
+    cells: [&'static [Link]; ApiFamily::ALL.len()],
     fallback: Option<PathId>,
 ) -> PathRow {
     PathRow {
@@ -963,7 +963,7 @@ const _: () = {
     let mut row = 0;
     while row < PATH_TABLE.len() {
         let mut column = 0;
-        while column < ApiFamily::COLUMNS.len() {
+        while column < ApiFamily::ALL.len() {
             assert!(PATH_TABLE[row].cells[column].len() <= u8::BITS as usize);
             column += 1;
         }
@@ -1059,7 +1059,7 @@ impl Technique {
 /// The rank of `path` in the chain of `technique` under `family`: a path outside that chain
 /// fails the build where the rank is a constant.
 pub(crate) const fn link_rank(technique: Technique, family: ApiFamily, path: PathId) -> usize {
-    let cell = PATH_TABLE[technique.rank()].cells[family.column()];
+    let cell = PATH_TABLE[technique.rank()].cells[family.rank()];
     let mut rank = 0;
     while rank < cell.len() {
         if cell[rank].path.0 == path.0 {
@@ -1486,7 +1486,7 @@ mod tests {
         for (technique, (name, cells, fallback)) in Technique::ALL.into_iter().zip(DESIGN_TABLE) {
             let row = technique.row();
             assert_eq!(row.capability, name);
-            for (family, design) in ApiFamily::COLUMNS.into_iter().zip(cells) {
+            for (family, design) in ApiFamily::ALL.into_iter().zip(cells) {
                 let written: Vec<String> = row
                     .cell(family)
                     .iter()

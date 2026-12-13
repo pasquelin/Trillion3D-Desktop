@@ -148,9 +148,6 @@ t3dd_base::define_choice_table!(pub(crate) EntityKind {
     Camera
 } read);
 
-// Every rank fits the byte of the component.
-const _: () = assert!(EntityKind::ALL.len() <= u8::MAX as usize);
-
 impl EntityKind {
     /// The kind of `kind`; a box for a number of no kind.
     pub(crate) fn of(kind: Kind) -> Self {

@@ -24,29 +24,30 @@ use crate::display::{DisplayInfo, DisplayKey, pack, split};
 use crate::line::SurfaceState;
 use crate::settings::WindowModeKind;
 
-/// Fixed (format): the life of a slot, its number in the word of the board.
-#[repr(u8)]
+/// Fixed (format): the life of a slot, its rank in the word of the board.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum SlotState {
     /// No window.
-    Free = 0,
+    Free,
     /// Reserved by a client for a window asked; the main thread creates it at its next turn.
-    Asked = 1,
+    Asked,
     /// The window of the system exists.
-    Open = 2,
+    Open,
     /// Its surface is released, then its window destroyed, on the main thread.
-    Closing = 3,
+    Closing,
 }
 
+t3dd_base::define_choice_table!(pub(crate) SlotState { Free, Asked, Open, Closing } read);
+
 impl SlotState {
-    /// The state of its number.
-    fn of(number: u8) -> Self {
-        match number {
-            1 => Self::Asked,
-            2 => Self::Open,
-            3 => Self::Closing,
-            _ => Self::Free,
-        }
+    /// Its byte in the word of the board: its rank (`t3dd_base::CHOICE_RANKS`).
+    const fn byte(self) -> u8 {
+        self.rank() as u8
+    }
+
+    /// The state of its byte; a free slot for a byte no state has.
+    fn of(byte: u8) -> Self {
+        Self::from_rank(usize::from(byte)).unwrap_or(Self::Free)
     }
 
     /// Whether it holds a window asked or open.
@@ -79,14 +80,6 @@ pub(crate) mod flag {
 
 /// Fixed (math): the generation a slot starts at, and the one after the last.
 const FIRST_GENERATION: NonZeroU32 = NonZeroU32::MIN;
-
-// The rank of every mode, cursor, icon and state of the surface fits its byte in a slot.
-const _: () = assert!(
-    WindowModeKind::ALL.len() <= u8::MAX as usize
-        && CursorMode::ALL.len() <= u8::MAX as usize
-        && CursorIcon::ALL.len() <= u8::MAX as usize
-        && SurfaceState::ALL.len() <= u8::MAX as usize
-);
 
 /// One slot of the board.
 struct BoardSlot {
@@ -130,7 +123,7 @@ impl BoardSlot {
     /// A free slot of `title_bytes` bytes of title.
     fn new(title_bytes: usize) -> Self {
         Self {
-            state: AtomicU8::new(SlotState::Free as u8),
+            state: AtomicU8::new(SlotState::Free.byte()),
             generation: AtomicU32::new(FIRST_GENERATION.get()),
             seq: AtomicU32::new(0),
             title: (0..title_bytes).map(|_| AtomicU8::new(0)).collect(),
@@ -248,8 +241,8 @@ impl WindowBoard {
             if slot
                 .state
                 .compare_exchange(
-                    SlotState::Free as u8,
-                    SlotState::Asked as u8,
+                    SlotState::Free.byte(),
+                    SlotState::Asked.byte(),
                     Ordering::AcqRel,
                     Ordering::Relaxed,
                 )
@@ -300,7 +293,7 @@ impl WindowBoard {
     /// Gives back a slot reserved whose request did not enter the queue: no handle was given out.
     pub(crate) fn unclaim(&self, id: WindowId) {
         if let Some((_, slot)) = self.slot_of(id) {
-            slot.state.store(SlotState::Free as u8, Ordering::Release);
+            slot.state.store(SlotState::Free.byte(), Ordering::Release);
         }
     }
 
@@ -314,7 +307,7 @@ impl WindowBoard {
     pub(crate) fn move_state(&self, id: WindowId, from: SlotState, to: SlotState) -> bool {
         self.slot_of(id).is_some_and(|(_, slot)| {
             slot.state
-                .compare_exchange(from as u8, to as u8, Ordering::AcqRel, Ordering::Relaxed)
+                .compare_exchange(from.byte(), to.byte(), Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
         })
     }
@@ -328,7 +321,7 @@ impl WindowBoard {
             let next = NonZeroU32::new(id.raw().generation().get().wrapping_add(1))
                 .unwrap_or(FIRST_GENERATION);
             slot.generation.store(next.get(), Ordering::Release);
-            slot.state.store(SlotState::Free as u8, Ordering::Release);
+            slot.state.store(SlotState::Free.byte(), Ordering::Release);
         }
     }
 

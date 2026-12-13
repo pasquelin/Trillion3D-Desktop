@@ -14,6 +14,7 @@ use crate::model::path::{INDIRECT_LEVELS, PATH_FORCE_SETTING, PathForce, PathFor
 /// Which realization opens the devices (`gpu.backend`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
 #[reflect(name = "gpu.backend_choice")]
+#[setting_choice(table, crate)]
 pub enum BackendChoice {
     /// The realization of the platform: Metal under Apple, Direct3D 12 under Windows, Vulkan
     /// elsewhere.
@@ -36,7 +37,7 @@ impl BackendChoice {
     /// The text form: the name the reflection publishes for the value, the one `gpu.backend`
     /// takes.
     pub const fn as_str(self) -> &'static str {
-        <Self as Reflected>::TYPE_DESC.variants[self as usize].name
+        <Self as Reflected>::TYPE_DESC.variants[self.rank()].name
     }
 }
 
@@ -121,7 +122,7 @@ pub enum AutoOffChoice {
 /// The value of `gpu.path.force` for one capability: one of the paths of its row, or `off`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
 #[reflect(name = "gpu.path_force_choice")]
-#[setting_choice(table, read)]
+#[setting_choice(table, read, crate)]
 pub enum PathForceChoice {
     /// Follow what the device carries.
     #[default]
@@ -142,7 +143,7 @@ impl PathForceChoice {
     /// The text form: the name the reflection publishes for the value, the one a row of the
     /// table of paths names its forces by.
     pub(crate) const fn as_str(self) -> &'static str {
-        <Self as Reflected>::TYPE_DESC.variants[self as usize].name
+        <Self as Reflected>::TYPE_DESC.variants[self.rank()].name
     }
 }
 

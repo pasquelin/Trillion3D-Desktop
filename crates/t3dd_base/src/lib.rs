@@ -54,6 +54,7 @@ pub use build_setting::{
     BUILD_VALUE_LEAST, BUILD_VALUE_MOST, BUILD_VARIABLE_PREFIX, BuildSetting, BuildSettingFault,
     BuildSettingMessage, BuildSettingRefusal,
 };
+pub use choice_table::CHOICE_RANKS;
 pub use error::{BaseError, CodeList, ErrorCode, HasErrorCode, codes, is_valid_error_code};
 pub use extension::{
     EXTENSION_API_RANGE_TEXT_BYTES, EXTENSION_API_VERSION_TEXT_BYTES, ExtensionApiRange,

@@ -236,8 +236,7 @@ pub(crate) fn start(
     run.remaining.store(nodes, Ordering::Relaxed);
     run.steps.store(0, Ordering::Relaxed);
     run.version_base.store(base.0, Ordering::Relaxed);
-    run.band
-        .store(u8::try_from(band.rank()).unwrap_or(0), Ordering::Relaxed);
+    run.band.store(band.rank() as u8, Ordering::Relaxed);
     run.port.store(
         port.map_or(NO_PORT, |port| u32::from(port.0)),
         Ordering::Relaxed,
@@ -330,7 +329,7 @@ pub(crate) fn start_after(
     };
     // The base of the run armed: its slot's own, carried from its last run.
     let base = VersionBase(target.run.version_base.load(Ordering::Relaxed));
-    let mark = (u64::from(slot.index) + 1) << HALF_WORD | u64::try_from(band.rank()).unwrap_or(0);
+    let mark = (u64::from(slot.index) + 1) << HALF_WORD | band.rank() as u64;
     let armed = |poster| RunStart {
         slot,
         band,

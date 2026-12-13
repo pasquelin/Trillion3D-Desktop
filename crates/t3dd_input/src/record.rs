@@ -49,47 +49,46 @@ const WORD32_BYTES: usize = core::mem::size_of::<u32>();
 /// Fixed (math): the bytes of a number of 64 bits in the payload.
 const WORD64_BYTES: usize = core::mem::size_of::<u64>();
 
-/// Fixed (format): what a record carries; its number is written in each record.
+/// Fixed (format): what a record carries; its number, its rank, is written in each record.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum InputKind {
     /// A key of a keyboard, by its physical position: pressed or released.
     #[default]
-    Key = 0,
+    Key,
     /// A button of a mouse or a gamepad: pressed or released.
-    Button = 1,
+    Button,
     /// An absolute axis (a stick, a trigger): its value.
-    Axis = 2,
+    Axis,
     /// A relative motion (a mouse): two displacements in the unit of the device.
-    Relative = 3,
+    Relative,
     /// A wheel: two displacements in the unit of the device.
-    Wheel = 4,
+    Wheel,
     /// A finger on a touch surface: its phase, its position and its pressure.
-    Touch = 5,
+    Touch,
     /// A piece of a text: at most `TEXT_PIECE_BYTES` bytes of UTF-8, cut at the bound of a
     /// character; the pieces of one text follow each other in the ring of their producer,
     /// each but the last flagged `TEXT_CONTINUES`.
-    Text = 6,
+    Text,
     /// A device attached.
-    Attach = 7,
+    Attach,
     /// A device detached: the last record of its slot before the slot is freed.
-    Detach = 8,
+    Detach,
 }
 
-impl InputKind {
-    /// Every kind, in the order of their numbers.
-    pub(crate) const ALL: &[Self] = &[
-        Self::Key,
-        Self::Button,
-        Self::Axis,
-        Self::Relative,
-        Self::Wheel,
-        Self::Touch,
-        Self::Text,
-        Self::Attach,
-        Self::Detach,
-    ];
+t3dd_base::define_choice_table!(pub(crate) InputKind {
+    Key,
+    Button,
+    Axis,
+    Relative,
+    Wheel,
+    Touch,
+    Text,
+    Attach,
+    Detach
+});
 
+impl InputKind {
     /// Whether a record of this kind presses or releases an element.
     pub const fn is_front(self) -> bool {
         matches!(self, Self::Key | Self::Button)
@@ -125,32 +124,21 @@ t3dd_base::define_flags! {
     }
 }
 
-/// Fixed (format): the phase of a finger on a touch surface, a byte of the payload of a touch.
-#[repr(u8)]
+/// Fixed (format): the phase of a finger on a touch surface, a byte of the payload of a touch:
+/// its rank.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TouchPhase {
     /// The finger touched.
-    Start = 0,
+    Start,
     /// The finger moved.
-    Move = 1,
+    Move,
     /// The finger left.
-    End = 2,
+    End,
     /// The system took the finger back (a gesture of the system).
-    Cancel = 3,
+    Cancel,
 }
 
-impl TouchPhase {
-    /// The phase of its number.
-    pub const fn from_number(number: u8) -> Option<Self> {
-        match number {
-            0 => Some(Self::Start),
-            1 => Some(Self::Move),
-            2 => Some(Self::End),
-            3 => Some(Self::Cancel),
-            _ => None,
-        }
-    }
-}
+t3dd_base::define_choice_table!(pub(crate) TouchPhase { Start, Move, End, Cancel } read);
 
 /// One input event, 64 bytes, aligned on its size.
 ///
@@ -274,7 +262,8 @@ impl InputRecord {
         write_f64(&mut record.payload, 0, position[0]);
         write_f64(&mut record.payload, SECOND, position[1]);
         write_f32(&mut record.payload, TOUCH_PRESSURE, pressure.unwrap_or(0.0));
-        record.payload[TOUCH_PHASE] = phase as u8;
+        // Every rank fits a byte (`t3dd_base::CHOICE_RANKS`).
+        record.payload[TOUCH_PHASE] = phase.rank() as u8;
         record.payload[TOUCH_PRESSURE_GIVEN] = u8::from(pressure.is_some());
         record
     }
@@ -284,7 +273,7 @@ impl InputRecord {
         if self.kind != InputKind::Touch {
             return None;
         }
-        let phase = TouchPhase::from_number(self.payload[TOUCH_PHASE])?;
+        let phase = TouchPhase::from_rank(usize::from(self.payload[TOUCH_PHASE]))?;
         let position = [read_f64(&self.payload, 0), read_f64(&self.payload, SECOND)];
         let pressure = (self.payload[TOUCH_PRESSURE_GIVEN] != 0)
             .then(|| read_f32(&self.payload, TOUCH_PRESSURE));
@@ -360,23 +349,37 @@ fn read_f64(payload: &[u8; PAYLOAD_BYTES], at: usize) -> f64 {
 mod tests {
     use super::{InputKind, InputRecord, RECORD_BYTES, RecordFlags, TouchPhase};
 
-    /// `InputKind::ALL` lists every kind of record once, in order:
-    /// the members of `InputKinds`.
+    /// The number of a kind in a record and of a phase in the payload of a touch, formats:
+    /// written out. The number of a kind is also its bit in `InputKinds`.
     #[test]
-    fn every_kind_of_record_is_listed() {
-        t3dd_base::test_support::lists_every_variant(InputKind::Key, InputKind::ALL, |kind| {
-            match kind {
-                InputKind::Key => Some(InputKind::Button),
-                InputKind::Button => Some(InputKind::Axis),
-                InputKind::Axis => Some(InputKind::Relative),
-                InputKind::Relative => Some(InputKind::Wheel),
-                InputKind::Wheel => Some(InputKind::Touch),
-                InputKind::Touch => Some(InputKind::Text),
-                InputKind::Text => Some(InputKind::Attach),
-                InputKind::Attach => Some(InputKind::Detach),
-                InputKind::Detach => None,
-            }
-        });
+    fn every_kind_and_phase_keeps_its_number() {
+        let kinds = [
+            (InputKind::Key, 0),
+            (InputKind::Button, 1),
+            (InputKind::Axis, 2),
+            (InputKind::Relative, 3),
+            (InputKind::Wheel, 4),
+            (InputKind::Touch, 5),
+            (InputKind::Text, 6),
+            (InputKind::Attach, 7),
+            (InputKind::Detach, 8),
+        ];
+        for (kind, number) in kinds {
+            assert_eq!(kind.rank(), number);
+            assert_eq!(kind as usize, number);
+        }
+        assert_eq!(InputKind::ALL.len(), kinds.len());
+        let phases = [
+            (TouchPhase::Start, 0),
+            (TouchPhase::Move, 1),
+            (TouchPhase::End, 2),
+            (TouchPhase::Cancel, 3),
+        ];
+        for (phase, number) in phases {
+            assert_eq!(phase.rank(), number);
+            assert_eq!(TouchPhase::from_rank(number), Some(phase));
+        }
+        assert_eq!(TouchPhase::from_rank(phases.len()), None);
     }
 
     #[test]

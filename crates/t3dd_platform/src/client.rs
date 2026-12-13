@@ -229,28 +229,28 @@ impl PumpCounts {
     }
 }
 
-/// Fixed (format): what the loop knows of the displays, its number on the link.
-#[repr(u8)]
+/// Fixed (format): what the loop knows of the displays, its rank on the link.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum DisplaysSeen {
     /// Not read yet.
-    Unknown = 0,
+    Unknown,
     /// The last read found none: a session without a display.
-    None = 1,
+    None,
     /// The last read found at least one.
-    Some = 2,
+    Some,
 }
 
+t3dd_base::define_choice_table!(pub(crate) DisplaysSeen { Unknown, None, Some } read);
+
 impl DisplaysSeen {
-    /// The state of its number.
-    fn of(number: u8) -> Self {
-        const NONE: u8 = DisplaysSeen::None as u8;
-        const SOME: u8 = DisplaysSeen::Some as u8;
-        match number {
-            NONE => Self::None,
-            SOME => Self::Some,
-            _ => Self::Unknown,
-        }
+    /// Its byte on the link: its rank (`t3dd_base::CHOICE_RANKS`).
+    const fn byte(self) -> u8 {
+        self.rank() as u8
+    }
+
+    /// The state of its byte; not read yet for a byte no state has.
+    fn of(byte: u8) -> Self {
+        Self::from_rank(usize::from(byte)).unwrap_or(Self::Unknown)
     }
 }
 
@@ -308,7 +308,7 @@ impl LoopLink {
             failed: AtomicBool::new(false),
             next: BoundedQueue::new(NonZeroUsize::MIN),
             gone: AtomicBool::new(false),
-            displays_seen: AtomicU8::new(DisplaysSeen::Unknown as u8),
+            displays_seen: AtomicU8::new(DisplaysSeen::Unknown.byte()),
             display_wait: Mutex::new(None),
             display_wait_number: AtomicU64::new(0),
             display_waiting: AtomicBool::new(false),
@@ -331,7 +331,7 @@ impl LoopLink {
         } else {
             DisplaysSeen::None
         };
-        self.displays_seen.store(seen as u8, Ordering::Release);
+        self.displays_seen.store(seen.byte(), Ordering::Release);
         // Called out of the lock, which `take_display_wait` gives back on its return.
         if any
             && self.display_waiting.load(Ordering::Acquire)

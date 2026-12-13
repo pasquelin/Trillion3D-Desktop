@@ -1395,6 +1395,30 @@ fn choice_values_are_ranks_of_variants() -> Result<(), String> {
     ] {
         holds(&read, part)?;
     }
+    // `table, read, crate`: the three inside the crate of the type, never public.
+    let inner = expand(parse_quote! {
+        #[setting_choice(table, read, crate)]
+        enum Policy { Clamp, Refuse, HdrPq }
+    })?;
+    for part in [
+        "pub (crate) const ALL : [Self ; 3]",
+        "pub (crate) const fn rank (self) -> usize",
+        "pub (crate) const fn from_rank (rank : usize) -> :: core :: option :: Option < Self >",
+    ] {
+        holds(&inner, part)?;
+    }
+    if inner.contains("pub const") {
+        return Err(format!("a table kept in its crate made public: {inner}"));
+    }
+    // Asked for, the table holds at most as many variants as a byte numbers ranks.
+    for asked in [&table, &read, &inner] {
+        holds(asked, "3 <= :: t3dd_base :: CHOICE_RANKS")?;
+    }
+    if bare.contains("CHOICE_RANKS") {
+        return Err(format!(
+            "the bound of a table checked without a table: {bare}"
+        ));
+    }
     // The two words in two attributes, `read` first: the same as in one.
     let apart = expand(parse_quote! {
         #[setting_choice(read)]
@@ -1408,7 +1432,7 @@ fn choice_values_are_ranks_of_variants() -> Result<(), String> {
     for (input, refusal) in [
         (
             parse_quote! { #[setting_choice(list)] enum Policy { Clamp } },
-            "`setting_choice` takes `table` and `read`",
+            "`setting_choice` takes `table`, `read` and `crate`",
         ),
         (
             parse_quote! { #[setting_choice(table, table)] enum Policy { Clamp } },
@@ -1416,7 +1440,11 @@ fn choice_values_are_ranks_of_variants() -> Result<(), String> {
         ),
         (
             parse_quote! { #[setting_choice(read)] enum Policy { Clamp } },
-            "`read` reads the table back: it comes with `table`",
+            "`read` and `crate` speak of the table: they come with `table`",
+        ),
+        (
+            parse_quote! { #[setting_choice(crate)] enum Policy { Clamp } },
+            "`read` and `crate` speak of the table: they come with `table`",
         ),
     ] {
         let input: DeriveInput = input;

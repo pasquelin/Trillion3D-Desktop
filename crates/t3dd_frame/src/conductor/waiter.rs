@@ -32,7 +32,7 @@ pub enum WakeCause {
     t3dd_reflect::Reflect,
 )]
 #[reflect(name = "frame.wait_method_choice")]
-#[setting_choice(table, read)]
+#[setting_choice(table, read, crate)]
 pub enum WaitMethod {
     /// A park of the thread until the deadline (`ParkWaiter`): what the rule of the setting
     /// gives where the system is not known.
