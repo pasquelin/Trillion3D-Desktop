@@ -42,6 +42,7 @@ use crate::crate_graph::maintainer_rules::{
 };
 use crate::crate_graph::read::ENGINE_DIRECTORY;
 use crate::error::{Error, Result};
+use crate::hardcoded::reader::test_only;
 
 /// The folder of the source of a crate, in its folder.
 pub const SOURCE_FOLDER: &str = "src";
@@ -57,9 +58,6 @@ pub fn math_source(root: &Path) -> PathBuf {
 
 /// The extension of a file of Rust source.
 pub use conformity_check::layout::RUST_EXTENSION;
-
-/// The condition of the attribute `cfg` that keeps an item for the tests only.
-const TEST_CONFIGURATION: &str = "test";
 
 /// A public signature that names a wrapped library.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,6 +246,28 @@ pub fn rust_files_except(
     folder: &Path,
     left_out: &dyn Fn(&Path, &Path) -> bool,
 ) -> Result<Vec<PathBuf>> {
+    walk_rust_files(folder, left_out, &mut |path| Err(linked(&path)))
+}
+
+/// The files of Rust under `folder`, sorted, and the links met under it, sorted, never followed:
+/// for a check that tells a link as one of its findings rather than stopping on it.
+pub fn rust_files_and_links(folder: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let mut links = Vec::new();
+    let files = walk_rust_files(folder, &|_, _| false, &mut |path| {
+        links.push(path);
+        Ok(())
+    })?;
+    links.sort();
+    Ok((files, links))
+}
+
+/// The files of Rust under `folder`, sorted, without the folders `left_out` names; each link met
+/// given to `link`, never followed, which may stop the walk.
+fn walk_rust_files(
+    folder: &Path,
+    left_out: &dyn Fn(&Path, &Path) -> bool,
+    link: &mut dyn FnMut(PathBuf) -> Result<()>,
+) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut pending = vec![folder.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -258,9 +278,8 @@ pub fn rust_files_except(
                 .file_type()
                 .map_err(Error::io("read the kind of", &path))?;
             if kind.is_symlink() {
-                return Err(linked(&path));
-            }
-            if kind.is_dir() {
+                link(path)?;
+            } else if kind.is_dir() {
                 if !left_out(&directory, &path) {
                     pending.push(path);
                 }
@@ -435,16 +454,6 @@ fn visit_bounds<'b>(
     }
 }
 
-/// Whether an item is kept for the tests only: `#[cfg(test)]`.
-pub fn for_tests(attributes: &[syn::Attribute]) -> bool {
-    attributes.iter().any(|attribute| {
-        attribute.path().is_ident("cfg")
-            && attribute
-                .parse_args::<syn::Ident>()
-                .is_ok_and(|ident| ident == TEST_CONFIGURATION)
-    })
-}
-
 /// Whether a visibility is public to every crate: `pub`, not `pub(crate)` nor `pub(super)`.
 pub fn public(visibility: &Visibility) -> bool {
     matches!(visibility, Visibility::Public(_))
@@ -549,16 +558,16 @@ impl Reader<'_> {
     fn item(&mut self, item: &Item) {
         self.line = item_line(item);
         match item {
-            Item::Fn(function) if public(&function.vis) && !for_tests(&function.attrs) => {
+            Item::Fn(function) if public(&function.vis) && !test_only(&function.attrs) => {
                 let name = format!("fn {}", function.sig.ident);
                 self.signature(&function.sig, &name);
             }
-            Item::Struct(structure) if public(&structure.vis) && !for_tests(&structure.attrs) => {
+            Item::Struct(structure) if public(&structure.vis) && !test_only(&structure.attrs) => {
                 let name = format!("struct {}", structure.ident);
                 self.generics_of(&structure.generics, &name);
                 self.fields(&structure.fields, &name, false);
             }
-            Item::Union(union) if public(&union.vis) && !for_tests(&union.attrs) => {
+            Item::Union(union) if public(&union.vis) && !test_only(&union.attrs) => {
                 let name = format!("union {}", union.ident);
                 self.generics_of(&union.generics, &name);
                 for field in &union.fields.named {
@@ -568,7 +577,7 @@ impl Reader<'_> {
                 }
             }
             Item::Enum(enumeration)
-                if public(&enumeration.vis) && !for_tests(&enumeration.attrs) =>
+                if public(&enumeration.vis) && !test_only(&enumeration.attrs) =>
             {
                 let name = format!("enum {}", enumeration.ident);
                 self.generics_of(&enumeration.generics, &name);
@@ -576,20 +585,20 @@ impl Reader<'_> {
                     self.fields(&variant.fields, &name, true);
                 }
             }
-            Item::Type(alias) if public(&alias.vis) && !for_tests(&alias.attrs) => {
+            Item::Type(alias) if public(&alias.vis) && !test_only(&alias.attrs) => {
                 let name = format!("type {}", alias.ident);
                 self.generics_of(&alias.generics, &name);
                 self.found_in(&alias.ty, &name);
             }
-            Item::Const(constant) if public(&constant.vis) && !for_tests(&constant.attrs) => {
+            Item::Const(constant) if public(&constant.vis) && !test_only(&constant.attrs) => {
                 let name = format!("const {}", constant.ident);
                 self.found_in(&constant.ty, &name);
             }
-            Item::Static(stat) if public(&stat.vis) && !for_tests(&stat.attrs) => {
+            Item::Static(stat) if public(&stat.vis) && !test_only(&stat.attrs) => {
                 let name = format!("static {}", stat.ident);
                 self.found_in(&stat.ty, &name);
             }
-            Item::Use(used) if !for_tests(&used.attrs) => {
+            Item::Use(used) if !test_only(&used.attrs) => {
                 let mut names = Vec::new();
                 uses(&used.tree, None, &mut names);
                 // A re-export of a library; and a glob import of one, public or not: what it
@@ -601,13 +610,13 @@ impl Reader<'_> {
                     self.record(Some(library), &format!("use {name}"));
                 }
             }
-            Item::Impl(implementation) if !for_tests(&implementation.attrs) => {
+            Item::Impl(implementation) if !test_only(&implementation.attrs) => {
                 self.implementation(implementation);
             }
-            Item::Trait(definition) if public(&definition.vis) && !for_tests(&definition.attrs) => {
+            Item::Trait(definition) if public(&definition.vis) && !test_only(&definition.attrs) => {
                 self.public_trait(definition);
             }
-            Item::Mod(module) if !for_tests(&module.attrs) => {
+            Item::Mod(module) if !test_only(&module.attrs) => {
                 if let Some((_, items)) = &module.content {
                     // The names the module brings join those of the modules around it.
                     let mut aliases = self.aliases.to_vec();
@@ -637,7 +646,7 @@ impl Reader<'_> {
         for inner in &definition.items {
             self.line = trait_item_line(inner);
             match inner {
-                syn::TraitItem::Fn(method) if !for_tests(&method.attrs) => {
+                syn::TraitItem::Fn(method) if !test_only(&method.attrs) => {
                     let item = format!("fn {}::{}", definition.ident, method.sig.ident);
                     self.signature(&method.sig, &item);
                 }
@@ -692,7 +701,7 @@ impl Reader<'_> {
             self.line = impl_item_line(inner);
             match inner {
                 syn::ImplItem::Fn(method)
-                    if (!inherent || public(&method.vis)) && !for_tests(&method.attrs) =>
+                    if (!inherent || public(&method.vis)) && !test_only(&method.attrs) =>
                 {
                     let name = format!("fn {}", method.sig.ident);
                     self.signature(&method.sig, &name);
@@ -705,7 +714,7 @@ impl Reader<'_> {
                     self.record(found, &name);
                 }
                 syn::ImplItem::Const(constant)
-                    if (!inherent || public(&constant.vis)) && !for_tests(&constant.attrs) =>
+                    if (!inherent || public(&constant.vis)) && !test_only(&constant.attrs) =>
                 {
                     let name = format!("const {}", constant.ident);
                     self.found_in(&constant.ty, &name);

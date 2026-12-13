@@ -561,7 +561,7 @@ pub mod commands {
             .map_err(|error| command_error(&error, STEP_FAILED))?;
         let total = events::word(steps.len());
         let mut rank = 0;
-        let tail = usize::try_from(settings.tail_lines).unwrap_or(usize::MAX);
+        let tail = crate::settings::count_of(settings.tail_lines);
         let run = run_steps(
             &root,
             &shell,
