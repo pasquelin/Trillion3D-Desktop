@@ -1202,6 +1202,8 @@ fn common_start(
     );
     let base_sets: &[&'static t3dd_command::CommandSet] = &[
         &t3dd_command::CORE_SET,
+        #[cfg(feature = "federation")]
+        &t3dd_command::FEDERATION_SET,
         &SETTING_COMMANDS,
         &TASK_SET,
         &HOST_SET,
