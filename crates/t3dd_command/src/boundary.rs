@@ -3605,7 +3605,9 @@ impl<'w> ServicePass<'w> {
             prepared.outcome = crate::jobs::JobState::Failed;
         }
         if decl.apply.is_some() {
-            // The end is applied all the same, by the one path of the ends.
+            // The call enters the record first, once, with its failure; then its end is
+            // applied all the same, by the one path of the ends, as the end of that call.
+            self.applied(&mut envelope);
             envelope.kind = CallKind::JobEnd;
             self.end_applied(envelope, decl);
             return;
