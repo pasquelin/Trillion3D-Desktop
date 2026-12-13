@@ -157,6 +157,12 @@ pub(crate) fn decimal_sign() -> char {
     })
 }
 
+/// What parts the items of a list where `decimal` parts the whole of a number from its decimals:
+/// a semicolon where it is a comma, so that « 0,01; 0,1 » reads as two numbers; else a comma.
+pub(crate) fn list_sign(decimal: char) -> &'static str {
+    if decimal == ',' { "; " } else { ", " }
+}
+
 /// The sign of the decimals the regional formats of the system give, if it is one character: the
 /// current locale of the system, with what the person changed in it.
 #[cfg(target_os = "macos")]
@@ -1066,6 +1072,8 @@ pub(crate) enum Label {
     ValueOn,
     /// A switch off, as a person reads its value.
     ValueOff,
+    /// An empty value (a text with no words, an optional value not given), as a person reads it.
+    ValueEmpty,
     MenuMoveToProject,
     MenuMoveToAllProjects,
     MenuRemoveFromPlatform,
@@ -2354,7 +2362,7 @@ impl Label {
             L::RowOrbitSelectionHelp => ["Quand vous faites pivoter la vue 3D, elle tourne autour de ce qui est sélectionné plutôt qu’autour d’un point flottant devant vous. C’est ce qui évite de perdre son objet dès qu’on s’en approche. Sans rien de sélectionné, ou si la sélection est hors de l’écran, la vue tourne autour du dernier point regardé.", "When you rotate the 3D view, it turns around whatever is selected rather than around a floating point ahead of you. That is what stops you losing your object as you close in on it. With nothing selected, or with the selection off screen, the view turns around the last point you looked at.", "Wenn Sie die 3D-Ansicht drehen, kreist sie um das, was ausgewählt ist, statt um einen schwebenden Punkt vor Ihnen. Das ist es, was verhindert, dass Sie Ihr Objekt verlieren, sobald Sie sich ihm nähern. Ist nichts ausgewählt oder liegt die Auswahl außerhalb des Bildschirms, dreht sich die Ansicht um den zuletzt betrachteten Punkt.", "Cuando haces girar la vista 3D, gira alrededor de lo que está seleccionado y no alrededor de un punto flotante delante de ti. Eso es lo que evita perder el objeto al acercarse a él. Sin nada seleccionado, o con la selección fuera de pantalla, la vista gira alrededor del último punto que miraste.", "जब आप 3D व्यू को घुमाते हैं, तो वह आपके आगे किसी तैरते बिंदु के बजाय जो चुना गया है उसके चारों ओर घूमता है। यही आपको अपना ऑब्जेक्ट पास आते ही खोने से बचाता है। कुछ भी चुना न हो, या चयन स्क्रीन से बाहर हो, तो व्यू आपके देखे गए आख़िरी बिंदु के चारों ओर घूमता है।", "Ketika Anda memutar tampilan 3D, itu berputar di sekitar apa pun yang dipilih daripada di sekitar titik mengambang di depan Anda. Itu yang mencegah Anda kehilangan objek saat Anda mendekat. Tanpa apa pun yang dipilih, atau dengan seleksi di luar layar, tampilan berputar di sekitar titik terakhir yang Anda lihat.", "Quando fai ruotare la vista 3D, gira attorno a ciò che è selezionato piuttosto che attorno a un punto fluttuante davanti a te. È questo che evita di perdere il proprio oggetto appena ci si avvicina. Senza nulla di selezionato, o con la selezione fuori dallo schermo, la vista gira attorno all’ultimo punto guardato.", "3Dビューを回転させると、あなたの前の浮いているポイントではなく、選択されたものの周りを回転します。これはあなたがそれにコシンするときあなたのオブジェクトを失うことから停止しています。何も選ばれていないか、選択が画面外の場合。ビューはあなたが最後に見た点の周りを回転させます。", "3D 뷰를 회전시킬 때, 앞쪽의 떠 있는 점이 아니라 선택된 것을 중심으로 돕니다. 가까이 다가갈 때 오브젝트를 놓치지 않게 해 주는 것이 바로 이것입니다. 선택된 것이 없거나 선택이 화면 밖에 있으면, 마지막으로 바라본 지점을 중심으로 돕니다.", "Quando você gira a vista 3D, ela gira ao redor do que está selecionado em vez de ao redor de um ponto flutuante à sua frente. É isso que evita perder seu objeto ao se aproximar dele. Sem nada selecionado, ou com a seleção fora da tela, a vista gira ao redor do último ponto que você olhou.", "При повороте 3D-вида он вращается вокруг выделенного, а не вокруг парящей впереди точки. Именно это не даёт потерять объект при приближении к нему. Если ничего не выделено или выделение вне экрана, вид вращается вокруг последней точки, на которую смотрели.", "3B görünümü döndürdüğünde, seçilen şey etrafında döner, yanında kayan nokta yerine. Yaklaşınca nesneyi kaybetmek durdurmadır. Seçilmesi olmadan, veya seçim ekran dışında, görünüm son baktığı noktada döner.", "Khi bạn xoay khung nhìn 3D, nó xoay quanh thứ đang được chọn thay vì quanh một điểm lơ lửng phía trước bạn. Đó là điều giữ cho bạn không lạc mất đối tượng khi lại gần nó. Nếu không có gì được chọn, hoặc vùng chọn nằm ngoài màn hình, khung nhìn xoay quanh điểm cuối cùng bạn đã nhìn.", "当你转动 3D 视图时，它围绕选中的东西转，而不是围绕你前方的一个悬空点。正是这一点让你在靠近对象时不会把它转丢。没有选中任何东西，或者选择内容在屏幕之外时，视图围绕你最后看的那个点转动。", "حين تدير العرض ثلاثي الأبعاد، يدور حول ما هو محدد بدل نقطة عائمة أمامك. وهذا ما يمنعك من فقد كائنك كلما اقتربت منه. وبلا تحديد، أو إذا كان التحديد خارج الشاشة، يدور العرض حول آخر نقطة نظرت إليها."],
             L::RowOrbitCursor => ["Tourner sous le curseur", "Orbit under the cursor", "Unter dem Zeiger umkreisen", "Orbitar bajo el cursor", "कर्सर के नीचे घुमाएं", "Orbit di bawah kursor", "Orbita sotto il cursore", "カーソルの下で軌道", "커서 아래를 중심으로 회전", "Orbitar sob o cursor", "Вращать под курсором", "İmlecin altında orbitla", "Xoay quanh con trỏ", "围绕光标下方旋转", "دوران تحت المؤشر"],
             L::RowFlySpeed => ["Vitesse de déplacement", "Fly speed", "Fluggeschwindigkeit", "Velocidad de vuelo", "उड़ान की गति", "Kecepatan terbang", "Velocità di volo", "飛ぶ速度", "비행 속도", "Velocidade de voo", "Скорость полёта", "Uçuş hızı", "Tốc độ bay", "飞行速度", "سرعة التحليق"],
-            L::RowFlySpeedHelp => ["À quelle vitesse la caméra avance quand vous volez dans la vue 3D, en mètres par seconde. Trop lent, on met dix secondes à traverser la scène ; trop rapide, on la dépasse sans la voir. La molette la change le temps d’un vol, sans toucher à ce réglage.", "How fast the camera moves when you fly through the 3D view, in metres per second. Too slow and crossing the scene takes ten seconds; too fast and you shoot past it without seeing it. The wheel changes it for one flight, leaving this setting alone.", "Wie schnell sich die Kamera bewegt, wenn Sie durch die 3D-Ansicht fliegen, in Metern pro Sekunde. Zu langsam, und das Durchqueren der Szene dauert zehn Sekunden; zu schnell, und Sie schießen daran vorbei, ohne sie zu sehen. Das Mausrad ändert sie für einen Flug, ohne diese Einstellung anzurühren.", "A qué velocidad se mueve la cámara cuando vuelas por la vista 3D, en metros por segundo. Demasiado lenta y cruzar la escena lleva diez segundos; demasiado rápida y la pasas de largo sin verla. La rueda la cambia durante un vuelo, sin tocar este ajuste.", "3D व्यू में उड़ते समय कैमरा कितनी तेज़ी से चलता है, मीटर प्रति सेकंड में। बहुत धीमा हो तो सीन पार करने में दस सेकंड लगते हैं; बहुत तेज़ हो तो आप उसे देखे बिना ही आगे निकल जाते हैं। व्हील इसे एक उड़ान के लिए बदलता है, इस सेटिंग को छुए बिना।", "Seberapa cepat kamera bergerak saat Anda terbang melalui tampilan 3D, dalam meter per detik. Terlalu lambat, menyeberangi adegan memakan waktu sepuluh detik; terlalu cepat, Anda melewatinya tanpa sempat melihat. Roda gulir mengubahnya selama satu penerbangan, tanpa mengubah pengaturan ini.", "Quanto velocemente si muove la camera quando voli nella vista 3D, in metri al secondo. Troppo lenta, attraversare la scena richiede dieci secondi; troppo rapida, la superi senza vederla. La rotellina la cambia per un solo volo, senza toccare questa impostazione.", "3Dビューを飛行するときのカメラの速度（メートル毎秒）。遅すぎるとシーンを横切るのに十秒かかり、速すぎると見る間もなく通り過ぎてしまいます。ホイールは一回の飛行の間だけ速度を変え、この設定はそのままです。", "카메라가 3D 뷰에서 날아다닐 때 움직이는 속도로, 초당 미터입니다. 너무 느리면 씬을 가로지르는 데 십 초가 걸리고, 너무 빠르면 보지도 못한 채 지나칩니다. 휠은 한 번의 비행 동안만 속도를 바꾸며, 이 설정은 그대로 둡니다.", "A que velocidade a câmera se move quando você voa pela vista 3D, em metros por segundo. Lento demais e atravessar a cena leva dez segundos; rápido demais e você passa direto sem vê-la. A roda a muda durante um voo, sem tocar nesta configuração.", "С какой скоростью движется камера при полёте по 3D-виду, в метрах в секунду. Слишком медленно — пересечение сцены занимает десять секунд; слишком быстро — вы проскакиваете мимо, не увидев её. Колесо меняет её на время одного полёта, не трогая эту настройку.", "3B görünümde uçarken kameranın saniyede metre cinsinden ne kadar hızlı ilerlediği. Çok yavaşsa sahneyi geçmek on saniye sürer; çok hızlıysa görmeden yanından geçip gidersiniz. Tekerlek, bu ayara dokunmadan hızı bir uçuşluğuna değiştirir.", "Camera di chuyển nhanh đến mức nào khi bạn bay trong khung nhìn 3D, tính bằng mét trên giây. Quá chậm thì băng qua cảnh mất mười giây; quá nhanh thì bạn vọt qua mà không kịp nhìn. Con lăn đổi tốc độ cho một lần bay, không đụng tới cài đặt này.", "你在 3D 视图中飞行时相机移动的快慢，以米每秒计。太慢，穿过场景要花十秒；太快，还没看清就冲过去了。滚轮可以在一次飞行中临时改变它，不会改动这个设置。", "السرعة التي تتقدم بها الكاميرا حين تحلّق في العرض 3D، بالأمتار في الثانية. البطيئة جدًا تجعل عبور المشهد يستغرق عشر ثوانٍ؛ والسريعة جدًا تجعلك تتجاوزه دون أن تراه. والعجلة تغيّرها لتحليقة واحدة، دون المساس بهذا الإعداد."],
+            L::RowFlySpeedHelp => ["À quelle vitesse la caméra avance quand vous volez dans la vue 3D, en mètres par seconde. Trop lent, on met dix secondes à traverser la scène ; trop rapide, on la dépasse sans la voir. La molette la change le temps d’un vol, sans toucher à ce réglage.", "How fast the camera moves when you fly through the 3D view, in metres per second. Too slow and crossing the scene takes ten seconds; too fast and you shoot past it without seeing it. The wheel changes it for one flight, leaving this setting alone.", "Wie schnell sich die Kamera bewegt, wenn Sie durch die 3D-Ansicht fliegen, in Metern pro Sekunde. Zu langsam, und das Durchqueren der Szene dauert zehn Sekunden; zu schnell, und Sie schießen daran vorbei, ohne sie zu sehen. Das Mausrad ändert sie für einen Flug, ohne diese Einstellung anzurühren.", "A qué velocidad se mueve la cámara cuando vuelas por la vista 3D, en metros por segundo. Demasiado lenta y cruzar la escena lleva diez segundos; demasiado rápida y la pasas de largo sin verla. La rueda la cambia durante un vuelo, sin tocar este ajuste.", "3D व्यू में उड़ते समय कैमरा कितनी तेज़ी से चलता है, मीटर प्रति सेकंड में। बहुत धीमा हो तो सीन पार करने में दस सेकंड लगते हैं; बहुत तेज़ हो तो आप उसे देखे बिना ही आगे निकल जाते हैं। व्हील इसे एक उड़ान के लिए बदलता है, इस सेटिंग को छुए बिना।", "Seberapa cepat kamera bergerak saat Anda terbang melalui tampilan 3D, dalam meter per detik. Terlalu lambat, menyeberangi adegan memakan waktu sepuluh detik; terlalu cepat, Anda melewatinya tanpa sempat melihat. Roda gulir mengubahnya selama satu penerbangan, tanpa mengubah pengaturan ini.", "Quanto velocemente si muove la camera quando voli nella vista 3D, in metri al secondo. Troppo lenta, attraversare la scena richiede dieci secondi; troppo rapida, la superi senza vederla. La rotellina la cambia per un solo volo, senza toccare questa impostazione.", "3Dビューを飛行するときのカメラの速度（メートル毎秒）。遅すぎるとシーンを横切るのに10秒かかり、速すぎると見る間もなく通り過ぎてしまいます。ホイールは一回の飛行の間だけ速度を変え、この設定はそのままです。", "카메라가 3D 뷰에서 날아다닐 때 움직이는 속도로, 초당 미터입니다. 너무 느리면 씬을 가로지르는 데 10초가 걸리고, 너무 빠르면 보지도 못한 채 지나칩니다. 휠은 한 번의 비행 동안만 속도를 바꾸며, 이 설정은 그대로 둡니다.", "A que velocidade a câmera se move quando você voa pela vista 3D, em metros por segundo. Lento demais e atravessar a cena leva dez segundos; rápido demais e você passa direto sem vê-la. A roda a muda durante um voo, sem tocar nesta configuração.", "С какой скоростью движется камера при полёте по 3D-виду, в метрах в секунду. Слишком медленно — пересечение сцены занимает десять секунд; слишком быстро — вы проскакиваете мимо, не увидев её. Колесо меняет её на время одного полёта, не трогая эту настройку.", "3B görünümde uçarken kameranın saniyede metre cinsinden ne kadar hızlı ilerlediği. Çok yavaşsa sahneyi geçmek on saniye sürer; çok hızlıysa görmeden yanından geçip gidersiniz. Tekerlek, bu ayara dokunmadan hızı bir uçuşluğuna değiştirir.", "Camera di chuyển nhanh đến mức nào khi bạn bay trong khung nhìn 3D, tính bằng mét trên giây. Quá chậm thì băng qua cảnh mất mười giây; quá nhanh thì bạn vọt qua mà không kịp nhìn. Con lăn đổi tốc độ cho một lần bay, không đụng tới cài đặt này.", "你在 3D 视图中飞行时相机移动的快慢，以米每秒计。太慢，穿过场景要花十秒；太快，还没看清就冲过去了。滚轮可以在一次飞行中临时改变它，不会改动这个设置。", "السرعة التي تتقدم بها الكاميرا حين تحلّق في العرض 3D، بالأمتار في الثانية. البطيئة جدًا تجعل عبور المشهد يستغرق عشر ثوانٍ؛ والسريعة جدًا تجعلك تتجاوزه دون أن تراه. والعجلة تغيّرها لتحليقة واحدة، دون المساس بهذا الإعداد."],
             L::RowBoost => ["Accélération", "Boost", "Beschleunigung", "Aceleración", "बूस्ट", "Boost", "Accelerazione", "ブースト", "가속", "Aceleração", "Ускорение", "Hızlan", "Tăng tốc", "加速", "تسريع"],
             L::RowBoostHelp => ["Par combien la vitesse est multipliée tant que vous maintenez la touche d’accélération (Maj) : de quoi traverser une grande scène sans changer le réglage du dessus.", "What the speed is multiplied by while you hold the boost key (Shift) — enough to cross a large scene without changing the setting above.", "Womit die Geschwindigkeit multipliziert wird, solange Sie die Beschleunigungstaste (Umschalt) halten — genug, um eine große Szene zu durchqueren, ohne die Einstellung darüber zu ändern.", "Por cuánto se multiplica la velocidad mientras mantienes la tecla de aceleración (Mayús) — suficiente para cruzar una escena grande sin cambiar el ajuste de arriba.", "बूस्ट कुंजी (Shift) दबाए रखने पर गति किससे गुणा होती है — ऊपर की सेटिंग बदले बिना बड़े सीन को पार करने के लिए काफ़ी।", "Pengali kecepatan selama Anda menahan tombol boost (Shift) — cukup untuk menyeberangi adegan besar tanpa mengubah pengaturan di atas.", "Per quanto viene moltiplicata la velocità mentre tieni premuto il tasto di accelerazione (Maiusc): abbastanza per attraversare una scena grande senza cambiare l’impostazione qui sopra.", "ブーストキー（Shift）を押している間、速度に掛ける倍率。上の設定を変えずに大きなシーンを横切るには十分です。", "가속 키(Shift)를 누르고 있는 동안 속도에 곱해지는 값입니다. 위의 설정을 바꾸지 않고도 넓은 씬을 가로지르기에 충분합니다.", "Por quanto a velocidade é multiplicada enquanto você mantém a tecla de aceleração (Shift) — o bastante para atravessar uma cena grande sem mudar a configuração acima.", "На сколько умножается скорость, пока удерживается клавиша ускорения (Shift), — этого хватает, чтобы пересечь большую сцену, не меняя настройку выше.", "Hızlanma tuşunu (Shift) basılı tuttuğunuz sürece hızın kaçla çarpıldığı — yukarıdaki ayarı değiştirmeden büyük bir sahneyi geçmeye yeter.", "Tốc độ được nhân với bao nhiêu khi bạn giữ phím tăng tốc (Shift) — đủ để băng qua một cảnh lớn mà không phải đổi cài đặt phía trên.", "按住加速键（Shift）期间速度乘以多少——足以穿过一个大场景而不用改上面那个设置。", "العدد الذي تُضرب فيه السرعة ما دمت ممسكًا بمفتاح التسريع (Shift) — وهو ما يكفي لعبور مشهد كبير دون تغيير الإعداد أعلاه."],
             L::RowHandleSize => ["Taille des poignées", "Handle size", "Griffgröße", "Tamaño de los manipuladores", "हैंडल का आकार", "Ukuran pegangan", "Dimensione delle maniglie", "ハンドルサイズ", "핸들 크기", "Tamanho das alças", "Размер манипуляторов", "İşleyici boyutu", "Kích thước gizmo", "操纵器大小", "حجم المقابض"],
@@ -2362,7 +2370,7 @@ impl Label {
             L::RowSurfaceAlign => ["Orienter selon la surface", "Align to surface", "An Oberfläche ausrichten", "Orientar según la superficie", "सतह के अनुसार संरेखित करें", "Selaraskan dengan permukaan", "Orienta secondo la superficie", "表面に配置", "표면에 정렬", "Orientar segundo a superfície", "Ориентировать по поверхности", "Yüzeye hizala", "Xoay theo bề mặt", "对齐到表面", "محاذاة إلى السطح"],
             L::RowSurfaceAlignHelp => ["Quand le magnétisme de surface est actif, ce que vous posez se couche sur la pente de ce qu’il touche. Décoché, l’objet garde son orientation et ne fait que descendre.", "While the surface snap is on, what you lay down lies along the slope it meets. Unchecked, it keeps its own orientation and only drops.", "Solange der Oberflächenfang aktiv ist, legt sich das, was Sie absetzen, an die Neigung dessen, was es berührt. Nicht angehakt, behält es seine eigene Ausrichtung und fällt nur herab.", "Mientras el magnetismo de superficie está activo, lo que colocas se tumba siguiendo la pendiente que encuentra. Desmarcado, conserva su propia orientación y solo cae.", "जब सतह स्नैप चालू हो, तो आप जो रखते हैं वह जिस ढलान से मिलता है उसी पर लेट जाता है। चेक न होने पर, वह अपनी दिशा बनाए रखता है और केवल नीचे गिरता है।", "Sementara magnet permukaan aktif, apa yang Anda letakkan terletak di sepanjang lereng yang dipenuhi. Tidak dicentang, itu mempertahankan orientasi sendiri dan hanya jatuh.", "Mentre il magnetismo di superficie è attivo, ciò che posi si adagia sulla pendenza che incontra. Deselezionato, l’oggetto mantiene il proprio orientamento e si limita a scendere.", "サーフェススナップがオンのときに、配置したものは、それが満たす傾斜に沿って横たわります。チェックなしの場合、独自の向きを保持し、低下するだけです。", "표면 스냅이 켜져 있을 때, 내려놓는 것이 닿는 면의 경사를 따라 눕습니다. 체크를 해제하면 원래 방향을 유지한 채 내려가기만 합니다.", "Enquanto o encaixe de superfície está ativo, o que você coloca se deita ao longo do declive que encontra. Desmarcado, mantém sua própria orientação e apenas desce.", "Пока включена привязка к поверхности, положенное ложится вдоль уклона того, чего оно касается. Без флажка объект сохраняет свою ориентацию и только опускается.", "Yüzey manyetizması açıkken, koyduğun şey bulduğu eğimde yatır. İşaretsiz, kendi yönünü tutar ve sadece düşer.", "Khi bắt dính bề mặt đang bật, thứ bạn đặt xuống sẽ nằm dọc theo độ dốc mà nó chạm tới. Nếu bỏ chọn, nó giữ hướng riêng và chỉ rơi xuống.", "表面吸附打开时，你放下的东西会顺着它碰到的斜面躺下。不勾选时，它保持自身的朝向，只是落下去。", "ما دام تجاذب السطح مفعّلًا، يستلقي ما تضعه على انحدار ما يلامسه. وإن أُلغي التحديد، احتفظ الكائن باتجاهه واكتفى بالنزول."],
             L::RowSurfaceOffset => ["Décalage de surface", "Surface offset", "Oberflächenversatz", "Desplazamiento de superficie", "सतह का ऑफ़सेट", "Offset permukaan", "Scostamento dalla superficie", "サーフェスオフセット", "표면 오프셋", "Deslocamento de superfície", "Смещение от поверхности", "Yüzey ofs", "Độ lệch bề mặt", "表面偏移", "إزاحة السطح"],
-            L::RowSurfaceOffsetHelp => ["De combien de mètres ce que vous posez flotte au-dessus de la surface. Zéro le pose au contact. Quelques centimètres évitent que deux faces coplanaires scintillent l’une sur l’autre.", "How many metres what you lay down floats above the surface. Zero rests it on contact; a few centimetres keep two faces from fighting over the same plane on screen.", "Um wie viele Meter das, was Sie ablegen, über der Oberfläche schwebt. Null legt es auf Kontakt ab; wenige Zentimeter verhindern, dass zwei Flächen auf dem Bildschirm um dieselbe Ebene streiten.", "A cuántos metros flota sobre la superficie lo que colocas. Cero lo apoya en el contacto; unos centímetros evitan que dos caras se peleen por el mismo plano en pantalla.", "आप जो रखते हैं वह सतह से कितने मीटर ऊपर तैरता है। शून्य उसे संपर्क पर टिका देता है; कुछ सेंटीमीटर दो सतहों को स्क्रीन पर एक ही तल के लिए लड़ने से रोकते हैं।", "Berapa meter apa yang Anda letakkan melayang di atas permukaan. Nol meletakkannya saat bersentuhan; beberapa sentimeter mencegah dua wajah saling bersaing pada bidang yang sama di layar.", "Di quanti metri ciò che posi resta sospeso sopra la superficie. Zero lo appoggia al contatto; qualche centimetro evita che due facce si contendano lo stesso piano sullo schermo.", "何メートル上に何かが浮くかを設定します。ゼロで接触部分に置きます。数センチメートルでスクリーン上で同じ平面上の二つの面が争うのを防ぎます。", "배치한 것이 표면 위로 몇 미터 떠 있는지입니다. 영으로 두면 맞닿은 채로 놓이고, 몇 센티미터를 두면 두 면이 화면에서 같은 평면을 두고 다투지 않습니다.", "De quantos metros o que você posiciona flutua acima da superfície. Zero o apoia no contato; alguns centímetros evitam que duas faces disputem o mesmo plano na tela.", "На сколько метров помещаемое приподнято над поверхностью. Ноль ставит его вплотную; несколько сантиметров не дают двум граням спорить за одну плоскость на экране.", "Koyduğunuz şeyin yüzeyinin üstünde kaç metre yüksekte durduğunu tanımlar. Sıfır onu temas noktasına koyar; birkaç santimetre aynı düzlemdeki iki yüzeyin ekranda titreşmesini engeller.", "Vật bạn đặt xuống lơ lửng bao nhiêu mét trên bề mặt. Số không đặt nó ngay tại điểm chạm; vài xăng-ti-mét giúp hai mặt không tranh nhau cùng một mặt phẳng trên màn hình.", "你放下的东西悬浮在表面之上多少米。零让它贴合接触；几厘米可以避免两个共面的面在屏幕上互相闪烁。", "كم مترًا يطفو ما تضعه فوق السطح. الصفر يجعله ملامسًا له؛ وبضعة سنتيمترات تمنع وجهين من التنازع على المستوى نفسه على الشاشة."],
+            L::RowSurfaceOffsetHelp => ["De combien de mètres ce que vous posez flotte au-dessus de la surface. Zéro le pose au contact. Quelques centimètres évitent que deux faces coplanaires scintillent l’une sur l’autre.", "How many metres what you lay down floats above the surface. Zero rests it on contact; a few centimetres keep two faces from fighting over the same plane on screen.", "Um wie viele Meter das, was Sie ablegen, über der Oberfläche schwebt. Null legt es auf Kontakt ab; wenige Zentimeter verhindern, dass zwei Flächen auf dem Bildschirm um dieselbe Ebene streiten.", "A cuántos metros flota sobre la superficie lo que colocas. Cero lo apoya en el contacto; unos centímetros evitan que dos caras se peleen por el mismo plano en pantalla.", "आप जो रखते हैं वह सतह से कितने मीटर ऊपर तैरता है। शून्य उसे संपर्क पर टिका देता है; कुछ सेंटीमीटर दो सतहों को स्क्रीन पर एक ही तल के लिए लड़ने से रोकते हैं।", "Berapa meter apa yang Anda letakkan melayang di atas permukaan. Nol meletakkannya saat bersentuhan; beberapa sentimeter mencegah dua wajah saling bersaing pada bidang yang sama di layar.", "Di quanti metri ciò che posi resta sospeso sopra la superficie. Zero lo appoggia al contatto; qualche centimetro evita che due facce si contendano lo stesso piano sullo schermo.", "何メートル上に何かが浮くかを設定します。ゼロで接触部分に置きます。数センチメートルでスクリーン上で同じ平面上の二つの面が争うのを防ぎます。", "배치한 것이 표면 위로 몇 미터 떠 있는지입니다. 0으로 두면 맞닿은 채로 놓이고, 몇 센티미터를 두면 두 면이 화면에서 같은 평면을 두고 다투지 않습니다.", "De quantos metros o que você posiciona flutua acima da superfície. Zero o apoia no contato; alguns centímetros evitam que duas faces disputem o mesmo plano na tela.", "На сколько метров помещаемое приподнято над поверхностью. Ноль ставит его вплотную; несколько сантиметров не дают двум граням спорить за одну плоскость на экране.", "Koyduğunuz şeyin yüzeyinin üstünde kaç metre yüksekte durduğunu tanımlar. Sıfır onu temas noktasına koyar; birkaç santimetre aynı düzlemdeki iki yüzeyin ekranda titreşmesini engeller.", "Vật bạn đặt xuống lơ lửng bao nhiêu mét trên bề mặt. Số không đặt nó ngay tại điểm chạm; vài xăng-ti-mét giúp hai mặt không tranh nhau cùng một mặt phẳng trên màn hình.", "你放下的东西悬浮在表面之上多少米。零让它贴合接触；几厘米可以避免两个共面的面在屏幕上互相闪烁。", "كم مترًا يطفو ما تضعه فوق السطح. الصفر يجعله ملامسًا له؛ وبضعة سنتيمترات تمنع وجهين من التنازع على المستوى نفسه على الشاشة."],
             L::DevicesDetected => ["Contrôles détectés", "Detected controls", "Erkannte Eingabegeräte", "Controles detectados", "पहचाने गए नियंत्रण", "Kontrol terdeteksi", "Controlli rilevati", "検出されたコントロール", "감지된 컨트롤", "Controles detectados", "Обнаруженные устройства управления", "Tespit edilen kontroller", "Các điều khiển đã phát hiện", "检测到的控制设备", "عناصر التحكم المكتشفة"],
             L::DeviceKeyboard => ["Clavier", "Keyboard", "Tastatur", "Teclado", "कीबोर्ड", "Keyboard", "Tastiera", "キーボード", "키보드", "Teclado", "Клавиатура", "Klavye", "Bàn phím", "键盘", "لوحة المفاتيح"],
             L::DeviceMouse => ["Souris", "Mouse", "Maus", "Ratón", "माउस", "Mouse", "Mouse", "マウス", "마우스", "Mouse", "Мышь", "Fare", "Chuột", "鼠标", "فأرة"],
@@ -2401,8 +2409,9 @@ impl Label {
             L::TipPutBack => ["Retirer la valeur : {}", "Take the value back: {}", "Wert zurücknehmen: {}", "Retirar el valor: {}", "मान वापस लें: {}", "Tarik nilai: {}", "Ritira il valore: {}", "値を取り消す：{}", "값 되돌리기: {}", "Retirar o valor: {}", "Убрать значение: {}", "Değeri geri al: {}", "Gỡ giá trị: {}", "撤回值：{}", "سحب القيمة: {}"],
             L::TipComesBack => ["Revient : {} ({})", "Comes back: {} ({})", "Kommt zurück: {} ({})", "Vuelve: {} ({})", "वापस आता है: {} ({})", "Kembali: {} ({})", "Torna: {} ({})", "戻る値：{}（{}）", "돌아오는 값: {} ({})", "Volta: {} ({})", "Вернётся: {} ({})", "Geri gelir: {} ({})", "Trở lại: {} ({})", "恢复为：{}（{}）", "يعود: {} ({})"],
             L::TipBackToDefault => ["Remettre la valeur par défaut", "Put the default back", "Standardwert wiederherstellen", "Restablecer el valor predeterminado", "डिफ़ॉल्ट मान वापस लाएं", "Kembalikan nilai bawaan", "Ripristina il valore predefinito", "既定値に戻す", "기본값으로 되돌리기", "Restaurar o valor padrão", "Вернуть значение по умолчанию", "Varsayılan değere döndür", "Khôi phục giá trị mặc định", "恢复默认值", "استعادة القيمة الافتراضية"],
-            L::ValueOn => ["Allumé", "On", "Ein", "Encendido", "चालू", "Nyala", "Acceso", "オン", "켜짐", "Ligado", "Включено", "Açık", "Bật", "开启", "مُشغَّل"],
-            L::ValueOff => ["Éteint", "Off", "Aus", "Apagado", "बंद", "Mati", "Spento", "オフ", "꺼짐", "Desligado", "Выключено", "Kapalı", "Tắt", "关闭", "مُطفأ"],
+            L::ValueOn => ["Activé", "On", "Eingeschaltet", "Activado", "चालू", "Aktif", "Attivo", "オン", "켜짐", "Ativado", "Включено", "Açık", "Bật", "开启", "مفعّل"],
+            L::ValueOff => ["Désactivé", "Off", "Ausgeschaltet", "Desactivado", "बंद", "Nonaktif", "Disattivo", "オフ", "꺼짐", "Desativado", "Выключено", "Kapalı", "Tắt", "关闭", "معطّل"],
+            L::ValueEmpty => ["Vide", "Empty", "Leer", "Vacío", "खाली", "Kosong", "Vuoto", "空", "비어 있음", "Vazio", "Пусто", "Boş", "Trống", "空白", "فارغ"],
             L::MenuMoveToProject => ["Mettre dans le projet", "Put in the project", "Ins Projekt legen", "Poner en el proyecto", "प्रोजेक्ट में रखें", "Taruh di proyek", "Metti nel progetto", "プロジェクトに入れる", "프로젝트에 넣기", "Pôr no projeto", "Поместить в проект", "Projeye koy", "Đưa vào dự án", "放入项目", "ضعه في المشروع"],
             L::MenuMoveToAllProjects => ["Mettre en global", "Put in Global", "In Global legen", "Poner en Global", "Global में रखें", "Taruh di Global", "Metti in Global", "Global に入れる", "Global에 넣기", "Pôr em Global", "Поместить в Global", "Global’e koy", "Đưa vào Global", "放入 Global", "ضعه في Global"],
             L::MenuCopyName => ["Copier le nom", "Copy the name", "Namen kopieren", "Copiar el nombre", "नाम कॉपी करें", "Salin nama", "Copia il nome", "名前をコピー", "이름 복사", "Copiar o nome", "Копировать имя", "Adı kopyala", "Sao chép tên", "复制名称", "نسخ الاسم"],
@@ -4428,21 +4437,21 @@ impl Label {
                 "حصة ضوء السماء التي تحتفظ بها السحب: الأدنى يعتّم جوانبها المظللة وأسفلها. مفيد لإضفاء بروز على سماء مسطحة أكثر من اللازم.",
             ],
             L::SkyStormHelp => [
-                "Fait passer, à mesure qu’il monte, les nuages ordinaires à des nuages d’orage, bien plus denses et sombres. Dès qu’il dépasse zéro, la section Orage et éclairs apparaît ; les éclairs demandent en plus de baisser leur seuil.",
-                "Turns ordinary clouds, as it rises, into storm clouds, far denser and darker. Once above zero, the Storm and lightning section appears; flashes also need their threshold lowered.",
-                "Lässt gewöhnliche Wolken mit steigendem Wert in Gewitterwolken übergehen, die viel dichter und dunkler sind. Sobald er über null liegt, erscheint der Abschnitt Gewitter und Blitze; für Blitze muss zusätzlich ihr Schwellenwert gesenkt werden.",
-                "Convierte, a medida que sube, las nubes normales en nubes de tormenta, mucho más densas y oscuras. En cuanto supera cero aparece la sección Tormenta y relámpagos; los relámpagos exigen además bajar su umbral.",
-                "मान बढ़ने के साथ साधारण बादलों को तूफ़ानी बादलों में बदलता है, जो कहीं ज़्यादा घने और गहरे होते हैं। शून्य से ऊपर होते ही तूफ़ान और बिजली अनुभाग दिखने लगता है; बिजली की चमक के लिए उनकी सीमा को नीचे लाना भी ज़रूरी है।",
-                "Mengubah awan biasa menjadi awan badai seiring nilainya naik, jauh lebih padat dan gelap. Begitu di atas nol, bagian Badai dan kilat muncul; kilatnya juga perlu ambangnya diturunkan.",
-                "Fa passare, man mano che sale, dalle nuvole ordinarie alle nuvole temporalesche, molto più dense e scure. Appena supera lo zero appare la sezione Temporale e fulmini; i fulmini richiedono inoltre di abbassare la loro soglia.",
-                "値を上げるほど、普通の雲をはるかに密で暗い嵐の雲へと移行させます。ゼロより上では「嵐と稲妻」セクションが現れ、稲妻を出すには、さらにそのしきい値を下げる必要があります。",
-                "값이 클수록 보통 구름을 훨씬 짙고 어두운 폭풍 구름으로 바꿉니다. 영보다 크면 폭풍과 번개 섹션이 나타나며, 번개는 임계값도 낮춰야 생깁니다.",
-                "Passa, à medida que sobe, das nuvens comuns a nuvens de tempestade, bem mais densas e escuras. Assim que passa de zero, aparece a seção Tempestade e relâmpagos; os relâmpagos também exigem baixar o limiar.",
-                "По мере роста переводит обычные облака в грозовые, гораздо более плотные и тёмные. Как только значение больше нуля, появляется раздел «Гроза и молнии»; для вспышек дополнительно нужно понизить их порог.",
-                "Değer arttıkça sıradan bulutları çok daha yoğun ve koyu fırtına bulutlarına çevirir. Sıfırın üstüne çıkınca “Fırtına ve şimşek” bölümü belirir; şimşekler ayrıca eşiklerinin düşürülmesini ister.",
-                "Chuyển dần mây thường thành mây dông, đặc và tối hơn nhiều, khi giá trị tăng. Ngay khi lớn hơn không, mục Dông và tia chớp xuất hiện; tia chớp còn cần hạ ngưỡng của chúng.",
-                "数值越高，普通云越接近风暴云，更稠密、更暗。一旦大于零，“风暴与闪电”栏出现；闪电还需要调低其阈值。",
-                "ينقل السحب العادية إلى سحب عاصفة، أكثر كثافة وعتمة بكثير، كلما ارتفعت قيمته. وما إن يتجاوز الصفر حتى يظهر قسم العاصفة والبرق؛ ويستلزم البرق أيضًا خفض عتبته.",
+                "Plus il est haut, plus les nuages ordinaires deviennent des nuages d’orage, bien plus denses et sombres. Dès qu’il dépasse zéro, la section Orage et éclairs apparaît ; les éclairs demandent en plus de baisser leur seuil.",
+                "The higher it is set, the more ordinary clouds turn into storm clouds, far denser and darker. Once above zero, the Storm and lightning section appears; flashes also need their threshold lowered.",
+                "Je höher er eingestellt ist, desto mehr werden gewöhnliche Wolken zu Gewitterwolken, die viel dichter und dunkler sind. Sobald er über null liegt, erscheint der Abschnitt Gewitter und Blitze; für Blitze muss zusätzlich ihr Schwellenwert gesenkt werden.",
+                "Cuanto más alto está, más se convierten las nubes normales en nubes de tormenta, mucho más densas y oscuras. En cuanto supera cero aparece la sección Tormenta y relámpagos; los relámpagos exigen además bajar su umbral.",
+                "इसे जितना ऊँचा रखा जाए, साधारण बादल उतने ही तूफ़ानी बादलों में बदलते हैं, जो कहीं ज़्यादा घने और गहरे होते हैं। शून्य से ऊपर होते ही तूफ़ान और बिजली अनुभाग दिखने लगता है; बिजली की चमक के लिए उनकी सीमा को नीचे लाना भी ज़रूरी है।",
+                "Makin tinggi nilainya, makin banyak awan biasa berubah menjadi awan badai, jauh lebih padat dan gelap. Begitu di atas nol, bagian Badai dan kilat muncul; kilatnya juga perlu ambangnya diturunkan.",
+                "Più è alto, più le nuvole ordinarie diventano nuvole temporalesche, molto più dense e scure. Appena supera lo zero appare la sezione Temporale e fulmini; i fulmini richiedono inoltre di abbassare la loro soglia.",
+                "高く設定するほど、普通の雲がはるかに密で暗い嵐の雲へと変わります。ゼロより上では「嵐と稲妻」セクションが現れ、稲妻を出すには、さらにそのしきい値を下げる必要があります。",
+                "높게 설정할수록 보통 구름이 훨씬 짙고 어두운 폭풍 구름으로 바뀝니다. 0보다 크면 폭풍과 번개 섹션이 나타나며, 번개는 임계값도 낮춰야 생깁니다.",
+                "Quanto mais alto, mais as nuvens comuns se tornam nuvens de tempestade, bem mais densas e escuras. Assim que passa de zero, aparece a seção Tempestade e relâmpagos; os relâmpagos também exigem baixar o limiar.",
+                "Чем выше значение, тем больше обычные облака превращаются в грозовые, гораздо более плотные и тёмные. Как только значение больше нуля, появляется раздел «Гроза и молнии»; для вспышек дополнительно нужно понизить их порог.",
+                "Ne kadar yüksek ayarlanırsa, sıradan bulutlar o kadar fırtına bulutlarına dönüşür; bunlar çok daha yoğun ve koyudur. Sıfırın üstüne çıkınca “Fırtına ve şimşek” bölümü belirir; şimşekler ayrıca eşiklerinin düşürülmesini ister.",
+                "Đặt càng cao, mây thường càng chuyển thành mây dông, đặc và tối hơn nhiều. Ngay khi lớn hơn không, mục Dông và tia chớp xuất hiện; tia chớp còn cần hạ ngưỡng của chúng.",
+                "设得越高，普通云越接近风暴云，更稠密、更暗。一旦大于零，“风暴与闪电”栏出现；闪电还需要调低其阈值。",
+                "كلما ارتفعت قيمته، تحوّلت السحب العادية أكثر إلى سحب عاصفة، أكثر كثافة وعتمة بكثير. وما إن يتجاوز الصفر حتى يظهر قسم العاصفة والبرق؛ ويستلزم البرق أيضًا خفض عتبته.",
             ],
             L::SkyGroupAir => ["Composition de l’air", "Air composition", "Zusammensetzung der Luft", "Composición del aire", "हवा की संरचना", "Komposisi udara", "Composizione dell’aria", "空気の組成", "공기 조성", "Composição do ar", "Состав воздуха", "Hava bileşimi", "Thành phần không khí", "空气成分", "تركيب الهواء"],
             L::SkyGroupPlanet => ["Planète", "Planet", "Himmelskörper", "Planeta", "ग्रह", "Planet ini", "Pianeta", "惑星", "행성", "Planeta", "Планета", "Gezegen", "Hành tinh", "星球", "الكوكب"],
@@ -5128,8 +5137,32 @@ mod tests {
     /// as Japanese and Korean write it (« a power of two » in English).
     const TRADE_TERMS: [&str; 4] = ["3D", "3B", "2の累乗", "2의 거듭제곱"];
 
-    /// Fixed (structure): the signs a number is written negative with, right before its digits.
-    const MINUS_SIGNS: [char; 2] = ['-', '\u{2212}'];
+    /// Fixed (structure): the signs a number is written negative with, right before its digits:
+    /// the hyphen, the sign of the mathematics and the dash some languages write it with.
+    const MINUS_SIGNS: [char; 3] = ['-', '\u{2212}', '\u{2013}'];
+
+    /// Fixed (structure): the spaces that part the groups of digits of one number (« 10 000 »):
+    /// the space that does not break and the thin one, with or without a break.
+    const GROUP_SPACES: [char; 3] = ['\u{a0}', '\u{2009}', '\u{202f}'];
+
+    /// Fixed (structure): the numbers English writes in letters, and their figures: a translation
+    /// may write in figures what the English writes in words (« zero », « ten seconds » are « 0 »,
+    /// « 10초 »).
+    const NUMBER_WORDS: [(&str, &str); 13] = [
+        ("zero", "0"),
+        ("one", "1"),
+        ("two", "2"),
+        ("three", "3"),
+        ("four", "4"),
+        ("five", "5"),
+        ("six", "6"),
+        ("seven", "7"),
+        ("eight", "8"),
+        ("nine", "9"),
+        ("ten", "10"),
+        ("eleven", "11"),
+        ("twelve", "12"),
+    ];
 
     /// Fixed (structure): the signs that part the whole of a number from its decimals, between two
     /// digits: « 1,5 » and « 1.5 » are one number.
@@ -5137,24 +5170,45 @@ mod tests {
 
     /// Fixed (structure): how each language says « default », in the order of [`LANGUAGES`], lower
     /// case: only the turns that say a default, never a word that also means something else —
-    /// « bawaan » alone is also « built-in », « padrão » alone also « pattern », and the Arabic
-    /// adjective « افتراضي » alone also « virtual » (a virtual texture): its turns that say a
-    /// default are read, the adjective alone is not.
+    /// « défaut » alone is also « flaw », « predefinito » alone also « predefined », « 既定 » alone
+    /// also « established », « bawaan » alone also « built-in », « padrão » alone also « pattern »,
+    /// and the Arabic adjective « افتراضي » alone also « virtual » (a virtual texture): its turns
+    /// that say a default are read, the adjective alone is not.
     const DEFAULT_WORDS: [&[&str]; LANGUAGE_COUNT] = [
-        &["défaut"],
-        &["default"],
+        &["par défaut"],
+        &[
+            "by default",
+            "default value",
+            "the default",
+            "its default",
+            "defaults to",
+        ],
         &["standardwert", "standardmäßig", "voreingestellt"],
-        &["predeterminad", "por defecto"],
+        &[
+            "por defecto",
+            "valor predeterminado",
+            "de forma predeterminada",
+        ],
         &["डिफ़ॉल्ट", "डिफॉल्ट"],
-        &["nilai bawaan", "secara bawaan", "default"],
-        &["predefinit"],
-        &["既定", "デフォルト"],
+        &[
+            "nilai bawaan",
+            "secara bawaan",
+            "nilai default",
+            "secara default",
+        ],
+        &["valore predefinito", "per impostazione predefinita"],
+        &["既定値", "既定で", "デフォルト", "初期値"],
         &["기본값", "디폴트"],
-        &["por padrão", "valor padrão", "predefinid"],
+        &[
+            "por padrão",
+            "valor padrão",
+            "valor predefinido",
+            "por predefinição",
+        ],
         &["по умолчанию"],
-        &["varsayılan"],
-        &["mặc định"],
-        &["默认", "缺省"],
+        &["varsayılan değer", "varsayılan olarak"],
+        &["giá trị mặc định", "theo mặc định", "mặc định là"],
+        &["默认值", "默认为", "默认情况", "缺省"],
         &["القيمة الافتراضية", "افتراضيًا", "افتراضياً", "بشكل افتراضي"],
     ];
 
@@ -5263,6 +5317,14 @@ mod tests {
         let mut before: [Option<char>; 2] = [None, None];
         for (at, &character) in characters.iter().enumerate() {
             let digit_next = characters.get(at + 1).is_some_and(|c| c.is_numeric());
+            // A space between two groups of digits parts no number.
+            if GROUP_SPACES.contains(&character)
+                && digit_next
+                && !number.is_empty()
+                && !number.contains('.')
+            {
+                continue;
+            }
             if character.is_numeric() {
                 if number.is_empty()
                     && before[1].is_some_and(|sign| MINUS_SIGNS.contains(&sign))
@@ -5289,6 +5351,20 @@ mod tests {
         found
     }
 
+    /// The figures of the numbers `words` (English) writes in letters, as [`NUMBER_WORDS`] reads
+    /// them, one for each time: « zero », « ten seconds » give « 0 », « 10 ».
+    fn spelled_numbers(words: &str) -> Vec<&'static str> {
+        words
+            .split(|character: char| !character.is_alphabetic())
+            .filter_map(|word| {
+                NUMBER_WORDS
+                    .iter()
+                    .find(|(spelled, _)| word.eq_ignore_ascii_case(spelled))
+                    .map(|(_, figure)| *figure)
+            })
+            .collect()
+    }
+
     /// The word of `language` that says a default, if `words` has one.
     fn default_word(words: &str, language: Language) -> Option<&'static str> {
         let words = words.to_lowercase();
@@ -5305,7 +5381,8 @@ mod tests {
     /// says the default that comes back. So the English of an explanation holds no number, but for
     /// the few whose numbers say what one value does; no language speaks of a default, in its own
     /// words; and no language writes a number the English does not, each number read whole, which
-    /// is how a default, a unit or a bound once crept into one language alone. Fault caught:
+    /// is how a default, a unit or a bound once crept into one language alone — a number the
+    /// English writes in letters may be written in figures (« zero », « 0 »). Fault caught:
     /// « 10 m/s² by default » where the line's default is 1, « from 1 to 64 », « minimum 64 MB »
     /// where the line's least is 256, « 0,02 » where the English writes « 2 ».
     #[test]
@@ -5336,14 +5413,18 @@ mod tests {
                     );
                 }
                 let mut left = figures.clone();
+                let mut spelled = spelled_numbers(said);
                 for figure in numbers(translated) {
-                    let Some(at) = left.iter().position(|kept| *kept == figure) else {
+                    if let Some(at) = left.iter().position(|kept| *kept == figure) {
+                        left.swap_remove(at);
+                    } else if let Some(at) = spelled.iter().position(|kept| *kept == figure) {
+                        spelled.swap_remove(at);
+                    } else {
                         panic!(
                             "{name} in {:?} writes {figure} the English does not: {translated}",
                             language.0
                         );
-                    };
-                    left.swap_remove(at);
+                    }
                 }
             }
         }
@@ -5355,6 +5436,21 @@ mod tests {
                 "{label:?} has no number any more"
             );
         }
+    }
+
+    /// A number of an explanation is read whole, as a person reads it: its groups of digits parted
+    /// by a space that does not break, its minus a dash, its decimals after a comma; a dash between
+    /// two figures is no minus. A number English writes in letters gives its figure.
+    #[test]
+    fn a_number_of_an_explanation_is_read_whole() {
+        assert_eq!(
+            numbers("10\u{202f}000 m, 2\u{a0}500, \u{2013}2, 0,02 et 1\u{2013}5"),
+            ["-2", "0.02", "1", "10000", "2500", "5"]
+        );
+        assert_eq!(
+            spelled_numbers("Zero rests it; ten seconds, often, one"),
+            ["0", "10", "1"]
+        );
     }
 
     /// The list at the end of the bar of the palette is named with the web editor's word, the one

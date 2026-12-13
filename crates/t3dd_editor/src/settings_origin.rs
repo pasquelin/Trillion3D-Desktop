@@ -547,14 +547,56 @@ fn limit_words(least: &str, most: &str, language: Language) -> String {
 }
 
 /// The words a person reads of `value`, a value as the host writes it (JSON), in `language`: a
-/// switch by the words of its state, an empty text by the word that says it is empty, a number as
-/// [`readable`] writes it, other words as they are.
+/// switch by the words of its state, an empty or absent value by the word that says it is empty, a
+/// number as [`readable`] writes it, a text without its quotes, a list by the words of its items
+/// ([`write_said`]), other words as they are.
 pub(crate) fn said_value(value: &str, sign: char, language: Language) -> Cow<'_, str> {
     match value {
         "true" => Cow::Borrowed(switch_words(true, language)),
         "false" => Cow::Borrowed(switch_words(false, language)),
-        "\"\"" => Cow::Borrowed(Label::TemplateEmpty.text(language)),
+        "\"\"" | "null" => Cow::Borrowed(Label::ValueEmpty.text(language)),
+        _ if value.starts_with(['"', '[']) => {
+            match serde_json::from_str::<serde_json::Value>(value) {
+                Ok(said) => {
+                    let mut words = String::new();
+                    write_said(&mut words, &said, sign, language);
+                    Cow::Owned(words)
+                }
+                Err(_) => Cow::Borrowed(value),
+            }
+        }
         _ => readable(value, sign),
+    }
+}
+
+/// Writes after `out` the words a person reads of `value`, a value the host wrote, in `language`,
+/// as [`said_value`] says it: a list by its items, parted by the sign of a list of the region
+/// ([`crate::labels::list_sign`]), so that the decimals of a number are never read as two.
+fn write_said(out: &mut String, value: &serde_json::Value, sign: char, language: Language) {
+    use serde_json::Value;
+    use std::fmt::Write as _;
+    match value {
+        Value::Null => out.push_str(Label::ValueEmpty.text(language)),
+        Value::Bool(on) => out.push_str(switch_words(*on, language)),
+        Value::Number(number) => match number.as_f64() {
+            Some(decimal) if number.is_f64() => write_readable_number(out, decimal, sign),
+            _ => {
+                let _ = write!(out, "{number}");
+            }
+        },
+        Value::String(text) if text.is_empty() => out.push_str(Label::ValueEmpty.text(language)),
+        Value::String(text) => out.push_str(text),
+        Value::Array(items) => {
+            for (rank, item) in items.iter().enumerate() {
+                if rank > 0 {
+                    out.push_str(crate::labels::list_sign(sign));
+                }
+                write_said(out, item, sign, language);
+            }
+        }
+        Value::Object(_) => {
+            let _ = write!(out, "{value}");
+        }
     }
 }
 
@@ -899,7 +941,8 @@ mod tests {
 
     /// A number of the note of a limit reads as the window writes a number: a decimal that is
     /// whole without its « .0 », its decimal sign the regional one; a whole number with all its
-    /// digits; other words as the host wrote them.
+    /// digits; other words as the host wrote them. A value said in a bubble or a note is said as a
+    /// person reads it.
     #[test]
     fn a_number_of_a_note_reads_as_the_window_writes_it() {
         // The fault: « Demandé 64.0, pris 16.0 », the canonical words of the host shown as they are.
@@ -912,12 +955,24 @@ mod tests {
         );
         assert_eq!(readable("\"fast\"", ','), "\"fast\"");
         assert_eq!(readable("true", ','), "true");
-        // A switch and an empty text are said in words, a number as above.
+        // A switch, an empty or absent value are said in words, a number as above, a text without
+        // the quotes of the host (« Défaut ("fast") » once), a list by its items, parted so that a
+        // decimal comma never reads as two numbers.
         let french = Language::French;
-        assert_eq!(said_value("false", ',', french), "Éteint");
-        assert_eq!(said_value("true", ',', french), "Allumé");
+        assert_eq!(said_value("false", ',', french), "Désactivé");
+        assert_eq!(said_value("true", ',', french), "Activé");
         assert_eq!(said_value("\"\"", ',', french), "Vide");
+        assert_eq!(said_value("null", ',', french), "Vide");
         assert_eq!(said_value("0.25", ',', french), "0,25");
+        assert_eq!(said_value("\"fast\"", ',', french), "fast");
+        assert_eq!(
+            said_value("[0.01,0.1,1,10.0]", ',', french),
+            "0,01; 0,1; 1; 10"
+        );
+        assert_eq!(
+            said_value("[0.01,true,\"\"]", '.', french),
+            "0.01, Activé, Vide"
+        );
         let mut words = String::from("x ");
         write_readable_number(&mut words, 1.5, ',');
         assert_eq!(words, "x 1,5", "written after what it holds");

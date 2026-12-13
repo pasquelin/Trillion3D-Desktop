@@ -1201,8 +1201,10 @@ const fn number_field(
 
 /// A field of a number of `spec`, `unit` written after its value: the symbol of that unit
 /// ([`unit_said`]), the same in every language, held by the field itself, so that no form reads it
-/// again at each image. Evaluated at compilation, in the tables of the fields: a unit said by a
-/// translated word has no words that hold in every language, and stops the compilation here.
+/// again at each image. A unit said by a translated word has no words that hold in every language:
+/// it stops the compilation only where the call is evaluated at compilation, in a `static` or a
+/// `const` (the tables of the fields are); called anywhere else, it would stop the program when
+/// run.
 const fn measured(
     spec: t3dd_controls::widgets::NumberSpec,
     unit: Unit,

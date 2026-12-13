@@ -918,7 +918,7 @@ fn write_default_words(out: &mut String, row: &sample_data::SampleRow, language:
             settings_origin::write_readable_number(out, number, crate::labels::decimal_sign());
         }
         (Initial::Bool(on), _) => out.push_str(settings_origin::switch_words(on, language)),
-        (Initial::Text(""), _) => out.push_str(Label::TemplateEmpty.text(language)),
+        (Initial::Text(""), _) => out.push_str(Label::ValueEmpty.text(language)),
         (Initial::Text(text), _) => out.push_str(text),
         (Initial::Color(color), _) => write_colour(out, color),
         (Initial::Choice(_) | Initial::None, _) => return false,
@@ -928,27 +928,41 @@ fn write_default_words(out: &mut String, row: &sample_data::SampleRow, language:
 
 /// Writes after `out` the words of a value of the engine the window shows without setting it, in
 /// `language`, as the other values are said ([`settings_origin::said_value`]): a switch by the
-/// words of its state, a number as the window writes it; in the room `out` already has, a list
+/// words of its state, a number as the window writes it, a choice by its name among `choices`, an
+/// empty value by the word that says it, a value as the host wrote it (JSON) by its words, a list
+/// by its items parted by the sign of a list of the region; in the room `out` already has, a list
 /// without a storage of its own.
-fn write_engine_words(out: &mut String, value: &SettingValue, language: Language) {
+fn write_engine_words(
+    out: &mut String,
+    value: &SettingValue,
+    choices: &[&str],
+    language: Language,
+) {
     use std::fmt::Write as _;
+    let sign = crate::labels::decimal_sign();
     let _ = match value {
-        SettingValue::Empty => out.write_str("—"),
+        SettingValue::Empty => out.write_str(Label::ValueEmpty.text(language)),
         SettingValue::Bool(on) => out.write_str(settings_origin::switch_words(*on, language)),
         SettingValue::Signed(number) => write!(out, "{number}"),
         SettingValue::Unsigned(number) => write!(out, "{number}"),
         SettingValue::Float(number) => {
-            settings_origin::write_readable_number(out, *number, crate::labels::decimal_sign());
+            settings_origin::write_readable_number(out, *number, sign);
             Ok(())
         }
-        SettingValue::Choice(rank) => write!(out, "{rank}"),
-        SettingValue::Text(text) => out.write_str(text),
+        SettingValue::Choice(rank) => match choices.get(usize::from(*rank)) {
+            Some(name) => out.write_str(name),
+            None => write!(out, "{rank}"),
+        },
+        // What the window only reads, the host gives as it writes it: said in words.
+        SettingValue::Text(text) => {
+            out.write_str(&settings_origin::said_value(text, sign, language))
+        }
         SettingValue::List(items) => {
             for (rank, item) in items.iter().enumerate() {
                 if rank > 0 {
-                    out.push_str(", ");
+                    out.push_str(crate::labels::list_sign(sign));
                 }
-                write_engine_words(out, item, language);
+                write_engine_words(out, item, choices, language);
             }
             Ok(())
         }
@@ -2252,9 +2266,10 @@ impl Config {
         };
         let language = self.language;
         let (name, explains) = &mut self.tip_words;
-        // The default is written first in the room of the title, read from there into the
-        // explanation, then the title takes its room back: no storage of its own.
-        name.clear();
+        // The default is written first after the title, read from there into the explanation,
+        // then the title takes its room back: no storage of its own. A line with no default to
+        // say leaves the bubble shown as it was.
+        let start = name.len();
         if !write_default_words(name, row, language) {
             return false;
         }
@@ -2262,7 +2277,7 @@ impl Config {
         crate::labels::fill(
             explains,
             Label::TipComesBack.text(language),
-            &[Label::SourceDefault.text(language), name.as_str()],
+            &[Label::SourceDefault.text(language), &name[start..]],
         );
         name.clear();
         name.push_str(Label::TipBackToDefault.text(language));
@@ -4799,7 +4814,8 @@ fn read_row(row: &mut Row, session: &Session, language: Language) {
         Source::Engine(key) => {
             row.differs = session.settings.changed(key);
             if let Some(value) = session.settings.value(key) {
-                show_engine(&mut row.control, value, language);
+                let choices = session.settings.choices(key);
+                show_engine(&mut row.control, value, choices, language);
             }
         }
         Source::Shown => {}
@@ -4823,8 +4839,9 @@ fn show_value(control: &mut Control, value: &Value) {
     }
 }
 
-/// Shows the value of the engine `value` in `control`, a value only read said in `language`.
-fn show_engine(control: &mut Control, value: &SettingValue, language: Language) {
+/// Shows the value of the engine `value` in `control`, a value only read said in `language`, a
+/// choice by its name among `choices`.
+fn show_engine(control: &mut Control, value: &SettingValue, choices: &[&str], language: Language) {
     match (control, value) {
         (Control::Toggle(_, on), SettingValue::Bool(now)) => *on = *now,
         (Control::Choice(_, _, chosen), SettingValue::Choice(rank)) => {
@@ -4842,7 +4859,7 @@ fn show_engine(control: &mut Control, value: &SettingValue, language: Language) 
         (Control::Text(field), SettingValue::Text(words)) => field.set(words),
         (Control::Readout(words), value) => {
             words.clear();
-            write_engine_words(words, value, language);
+            write_engine_words(words, value, choices, language);
         }
         _ => {}
     }
@@ -5619,7 +5636,7 @@ mod tests {
         // A switch and an empty text say their default in words, never as a command writes them
         // (« false », « »).
         for (line, page, value, said) in [
-            ("debug.stats", PageId::Debug, "true", "Éteint"),
+            ("debug.stats", PageId::Debug, "true", "Désactivé"),
             ("project.summary", PageId::Project, "a summary", "Vide"),
         ] {
             let Some(rank) = Samples::rank(line) else {
@@ -5642,6 +5659,65 @@ mod tests {
             };
             assert_eq!(tip.explains, format!("Revient : Défaut ({said})"), "{line}");
         }
+    }
+
+    /// A value of the engine the window shows read only is said as a person reads it, as the other
+    /// values are: a switch by its word, never « true »; a decimal with the sign of the region; a
+    /// list by its items, parted by « ; » where a comma parts the decimals, so that « 0,01, 0,1 »
+    /// never reads as four numbers; a choice by its name, never its rank; the same for a value as
+    /// the host writes it (JSON), the one way a line read only is given its value.
+    #[test]
+    fn a_value_of_the_engine_read_only_is_said_in_words() {
+        let french = Language::French;
+        let sign = crate::labels::decimal_sign();
+        let list = crate::labels::list_sign(sign);
+        let choices = ["slow", "fast"];
+        let decimals = |items: &[&str]| {
+            items
+                .iter()
+                .map(|item| item.replace('.', &sign.to_string()))
+                .collect::<Vec<_>>()
+                .join(list)
+        };
+        let shown = [
+            (SettingValue::Bool(true), String::from("Activé")),
+            (SettingValue::Float(0.25), decimals(&["0.25"])),
+            (
+                SettingValue::List(Box::new([
+                    SettingValue::Float(0.01),
+                    SettingValue::Float(0.1),
+                    SettingValue::Float(1.0),
+                    SettingValue::Float(10.0),
+                ])),
+                decimals(&["0.01", "0.1", "1", "10"]),
+            ),
+            (SettingValue::Choice(1), String::from("fast")),
+            (SettingValue::Empty, String::from("Vide")),
+            (
+                SettingValue::Text(Box::from("false")),
+                String::from("Désactivé"),
+            ),
+            (SettingValue::Text(Box::from("0.25")), decimals(&["0.25"])),
+            (
+                SettingValue::Text(Box::from("[0.01,0.1,1,10]")),
+                decimals(&["0.01", "0.1", "1", "10"]),
+            ),
+            (
+                SettingValue::Text(Box::from("\"fast\"")),
+                String::from("fast"),
+            ),
+        ];
+        for (value, said) in shown {
+            let mut control = Control::Readout(String::from("before"));
+            show_engine(&mut control, &value, &choices, french);
+            let Control::Readout(words) = &control else {
+                panic!("a line read only stays read only");
+            };
+            assert_eq!(*words, said, "{value:?}");
+        }
+        // Its list is parted by a semicolon exactly where a comma parts the decimals.
+        assert_eq!(crate::labels::list_sign(','), "; ");
+        assert_eq!(crate::labels::list_sign('.'), ", ");
     }
 
     /// The theme, the density, the accent and the reduced motion are set by the window: each line
