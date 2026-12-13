@@ -223,6 +223,69 @@ fn texels_refused_take_nothing_from_the_ring() {
     assert_eq!(device.texels_upload_bytes([0, 2], format), None);
 }
 
+/// `PassRecorder::upload_texels` (`docs/design/gpu.md` amendment 59 line 4): texels sent in a
+/// render pass are refused by `gpu.usage_mismatch` before anything is taken from the ring, as
+/// any copy a render pass does not hold.
+#[test]
+fn texels_in_a_render_pass_are_refused_by_usage() {
+    use crate::tape::format::{ColorAttachment, LoadAction, RenderPassDesc, StoreAction};
+
+    let device = device(&DeviceOptions::default());
+    service_point(&device);
+    let leased = device
+        .begin_background_region()
+        .unwrap_or_else(|error| panic!("a lease: {error}"));
+    let texture = device
+        .create_texture(
+            &TextureDesc {
+                width: 3,
+                height: 2,
+                usage: TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_DESTINATION),
+                ..texture_desc(1)
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let header = PassHeader::main(1, leased.pass_region());
+    let (region, _) = header.region.parts();
+    let taken = || {
+        device
+            .backend_ref()
+            .upload_taken(region)
+            .unwrap_or_else(|error| panic!("the bytes taken: {error}"))
+    };
+    let colors = [ColorAttachment {
+        target: TextureRegion::corner(texture),
+        load: LoadAction::Clear([0.0, 0.0, 0.0, 1.0]),
+        store: StoreAction::Store,
+    }];
+    let format = TextureFormat::Rgba8Unorm;
+    let texels: Vec<u8> = (1..=24).collect();
+    let before = taken();
+    let mut pass = device
+        .begin_render(
+            &RenderPassDesc {
+                colors: &colors,
+                depth: None,
+                resumes: false,
+                suspends: false,
+            },
+            &header,
+        )
+        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let refused = pass.upload_texels(&texels, texture, [3, 2], format);
+    assert!(
+        matches!(refused, Err(GpuError::UsageMismatch { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.map_err(|error| error.code().as_str()),
+        Err("gpu.usage_mismatch")
+    );
+    assert_eq!(taken(), before, "nothing taken for a refusal");
+    assert!(pass.finish().is_ok(), "the pass still closes");
+}
+
 #[test]
 fn a_read_without_copy_source_is_refused_by_name() {
     // One place of ring, held: a read that made a ring would be refused for the table instead.
