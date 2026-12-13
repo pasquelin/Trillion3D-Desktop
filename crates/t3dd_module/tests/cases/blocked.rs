@@ -87,9 +87,7 @@ struct Watcher {
 }
 
 impl ModuleDefinition for Watcher {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -314,9 +312,7 @@ static ONCE_PREPARED: AtomicUsize = AtomicUsize::new(0);
 struct BlockedOnce;
 
 impl ModuleDefinition for BlockedOnce {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,

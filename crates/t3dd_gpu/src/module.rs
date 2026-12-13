@@ -12,7 +12,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 use std::sync::mpsc::{RecvError, sync_channel};
 
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{
     EngineError, ErrorMessage, HasErrorCode, HostProfile, MessageTemplate, ModuleName,
     MonotonicClock, NameKey,
@@ -916,7 +915,7 @@ struct Running {
 }
 
 impl RunningModule for Running {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_changed(
         &mut self,

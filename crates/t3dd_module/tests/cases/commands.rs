@@ -10,7 +10,6 @@ use super::common::{
     prepare_and_attach, prepared_host, present, result, said_host, scheduler, serve, serve_until,
     switch_and_serve, values, witness, world,
 };
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::test_support::Outcome;
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId};
 use t3dd_command::test_support::{ResourceList, TestServiceLot};
@@ -23,7 +22,7 @@ use t3dd_module::commands::{ChangeList, HostStatus, ModuleDescription, ModuleLis
 use t3dd_module::{
     ChangeCause, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
     PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
-    StopContext, codes,
+    codes,
 };
 
 static LOG: Log = Log::new();
@@ -560,10 +559,10 @@ impl PreparedModule for Gated {
 }
 
 impl RunningModule for Gated {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    /// It leaves its state: the host takes it out.
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    // It leaves its state: the host takes it out.
+    t3dd_module::stops_nothing!();
 }
 
 static GATED: Gated = Gated;
