@@ -376,7 +376,7 @@ fn a_provider_s_commands_enter_after_the_freeze_in_a_new_generation() -> Outcome
     let search = crate::test_support::result_now::<crate::commands::SearchResult>(
         &registry,
         "command.search",
-        "{\"query\":\"thing of the tooling\"}",
+        "{\"query\":\"check run\"}",
     )?;
     assert!(
         search.hits.iter().any(|hit| hit.name == "dev.check.run"),
@@ -459,7 +459,19 @@ fn an_unchanged_catalogue_makes_no_new_generation() -> Outcome {
         assert_eq!(answer.status, Status::Unchanged, "{answer:?}");
         assert_eq!(registry.catalog_builds(), builds);
         assert_eq!(described["summary"], Value::Null);
+        assert_eq!(described["details"], Value::Null);
         assert!(!found, "{search:?}");
+        // The search reads no text from the first inscription on: a word of a summary alone
+        // finds no command of the provider.
+        let first = crate::test_support::result_now::<crate::commands::SearchResult>(
+            &registry,
+            "command.search",
+            "{\"query\":\"tooling\"}",
+        )?;
+        assert!(
+            first.hits.iter().all(|hit| !hit.name.starts_with("dev.")),
+            "{first:?}"
+        );
     }
     Ok(())
 }
@@ -1564,14 +1576,14 @@ fn a_cancelled_reading_gives_its_case_back() -> Outcome {
 }
 
 #[test]
-fn a_cancel_before_the_reading_is_asked_still_reaches_it() -> Outcome {
+fn a_cancel_before_the_reading_is_asked_never_lets_it_leave() -> Outcome {
     let (registry, jobs) = federated_registry(&settings())?;
     let (script, _) = declare_dev(&registry)?;
     let pending = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
     let job = job_of(&pending)?;
     // The cancel written while the job runs its first step, before its case waits (the cancel
-    // finds no reading to hand to the transport then): its first step sees it once the reading
-    // is asked, and tells the transport.
+    // finds no reading to hand to the transport then): its first step sees it under the lock of
+    // the hand over, and the reading never leaves; the next step ends the job cancelled.
     let hooked = registry
         .federation
         .get()
@@ -1582,10 +1594,11 @@ fn a_cancel_before_the_reading_is_asked_still_reaches_it() -> Outcome {
         }));
     assert!(hooked.is_ok());
     jobs.run_once(&registry);
-    assert!(
-        script.held().cancels.contains(&call_id(job)),
-        "the transport heard the cancel"
-    );
+    assert!(script.held().readings.is_empty(), "the reading left");
+    jobs.run_once(&registry);
+    let answer = final_answer(&registry, pending.invocation)?;
+    assert_eq!(answer.error_code(), Some(codes::CANCELLED), "{answer:?}");
+    assert_eq!(registry.provider_case(job), (false, false));
     Ok(())
 }
 
@@ -1678,7 +1691,14 @@ fn a_federated_entry_is_of_no_module_on_any_surface() -> Outcome {
     let (script, _) = declare_dev(&registry)?;
     let mut moduled = entry("dev.check.run", "observe", "how many steps");
     moduled["module"] = json!("tooling");
-    enable(&registry, &jobs, &script, catalogue(&[moduled]))?;
+    let mut unmoduled = entry("dev.setting.save", "persist", "how many steps");
+    if let Some(map) = unmoduled.as_object_mut() {
+        map.remove("module");
+    }
+    enable(&registry, &jobs, &script, catalogue(&[moduled, unmoduled]))?;
+    // An entry written without a module has one, `null`, as any command of a provider.
+    let described: Value = serde_json::from_slice(&registry.describe("dev.setting.save")?)?;
+    assert_eq!(described.get("module"), Some(&Value::Null));
     let index: Value = serde_json::from_slice(&registry.catalog().index)?;
     let listed = index["commands"]
         .as_array()
@@ -1854,6 +1874,12 @@ fn a_refused_catalogue_interns_none_of_its_names() -> Outcome {
         refused.error_code(),
         Some(codes::LIMIT_EXCEEDED),
         "{refused:?}"
+    );
+    // Every new name counted: two, past the one place left.
+    let said = refused.error_text().unwrap_or_default();
+    assert!(
+        said.contains("holds 2 new names, past the 1 places left"),
+        "{said}"
     );
     for name in names {
         assert!(

@@ -478,8 +478,8 @@ fn encode(full: &Value, textless: &Value, of_no_module: bool) -> Encoded {
 /// (docs/design/commandes.md, amendment 92).
 #[cfg(feature = "federation")]
 pub(crate) fn of_no_module(entry: &mut Value) {
-    if let Some(module) = entry.get_mut(MODULE_KEY) {
-        *module = Value::Null;
+    if let Some(map) = entry.as_object_mut() {
+        map.insert(MODULE_KEY.to_owned(), Value::Null);
     }
 }
 

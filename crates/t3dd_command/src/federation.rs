@@ -52,7 +52,10 @@ const MARKER: &str = "t3dd-option:t3dd_command:federation";
 /// launched and stopped, its output read (implemented outside the foundation, by the crate of
 /// the transport of processes, and by a stand-in in the tests). None of its functions waits:
 /// each hands its request to the thread of the transport and returns; the answer comes through
-/// `reply`. A reply let go without its answer answers by itself (`ProviderReply`).
+/// `reply`. None calls the registry back on the thread that called it: the registry calls
+/// `call`, `read_catalog` and `close` under the lock of the hand over of the provider, which is
+/// not reentrant (an answer given at once through `reply` is allowed: it takes another lock). A
+/// reply let go without its answer answers by itself (`ProviderReply`).
 pub trait ProviderTransport: Send + Sync {
     /// Reads the catalogue of the provider (`t3dd.catalog.v1`), at most `read.most_bytes`.
     fn read_catalog(&self, read: ProviderRead, reply: ProviderReply);
@@ -583,7 +586,26 @@ struct Kept {
     admin: bool,
     fingerprint: ContentHash,
     whole: ContentHash,
-    parts: Parts,
+    /// The entry as read, its module written `null`, and its form without texts: encoded only
+    /// on a path that publishes (`Kept::parts`).
+    entry: Value,
+    textless: Value,
+}
+
+impl Kept {
+    /// What each catalogue of today reads of the entry, for a build that holds texts when
+    /// `texts`: made only by an inscription that publishes. Without texts, the search reads the
+    /// form without texts, as the description does.
+    fn parts(&self, texts: bool) -> Parts {
+        Parts {
+            encoded: catalog::encode_federated(&self.entry, &self.textless, texts),
+            search: catalog::search_fields_of(if texts { &self.entry } else { &self.textless }),
+            phase: self.entry[catalog::PHASE_KEY]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        }
+    }
 }
 
 /// How many of the commands `after` are not among `before`, and of `before` not among `after`:
@@ -1396,7 +1418,7 @@ impl Registry {
         }
         let texts = self.catalog.texts;
         let (mut kept, skipped) =
-            kept_entries(declared.domains, read_catalog(declared.name, bytes)?, texts);
+            kept_entries(declared.domains, read_catalog(declared.name, bytes)?);
         kept.sort_by(|left, right| left.name.cmp(&right.name));
         // One inscription at a time: the book, the table and the catalogue of today move together.
         let mut book = federation.book();
@@ -1434,7 +1456,7 @@ impl Registry {
                     generation: known.generation,
                     fingerprint: known.fingerprint,
                     whole: command.whole,
-                    parts: Arc::new(command.parts),
+                    parts: Arc::new(command.parts(texts)),
                 }));
                 self.publish_today(federation, federated, None);
             }
@@ -1450,6 +1472,13 @@ impl Registry {
         // Every rank prepared and checked, nothing moved yet: a name the table holds keeps its
         // rank, a new one takes the next free place.
         let used = book.ranks.len();
+        let new = kept
+            .iter()
+            .filter(|command| !book.by_name.contains_key(command.name.as_str()))
+            .count();
+        if used.saturating_add(new) > federation.names.len() {
+            return Err(table_full(declared.name, new, federation, used));
+        }
         let mut free = used;
         let mut placed = Vec::with_capacity(kept.len());
         for command in &kept {
@@ -1464,7 +1493,7 @@ impl Registry {
                     free += 1;
                     match u32::try_from(place) {
                         Ok(rank) if place < federation.names.len() => Placed::New { rank, place },
-                        _ => return Err(table_full(declared.name, free - used, federation, used)),
+                        _ => return Err(crate::gate::internal()),
                     }
                 }
             });
@@ -1532,7 +1561,7 @@ impl Registry {
                 generation: held_generation,
                 fingerprint: command.fingerprint,
                 whole: command.whole,
-                parts: Arc::new(command.parts),
+                parts: Arc::new(command.parts(texts)),
             });
         }
         let (added, withdrawn) = added_and_withdrawn(&before, &inscribed);
@@ -1742,7 +1771,7 @@ fn table_full(provider: &str, new: usize, federation: &Federation, used: usize) 
 /// as an empty name), a name that does not follow the grammar, outside `domains`, of an unknown
 /// class, or met again (its first entry that reads kept). A command a provider inscribed belongs
 /// to no module: its member `module` is written `null` before anything reads it.
-fn kept_entries(domains: &[&str], read: Vec<Value>, texts: bool) -> (Vec<Kept>, Vec<String>) {
+fn kept_entries(domains: &[&str], read: Vec<Value>) -> (Vec<Kept>, Vec<String>) {
     let mut skipped = Vec::new();
     let mut seen: SeededSet<String> = SeededSet::default();
     let mut kept = Vec::with_capacity(read.len());
@@ -1768,21 +1797,14 @@ fn kept_entries(domains: &[&str], read: Vec<Value>, texts: bool) -> (Vec<Kept>, 
         let textless = catalog::textless_entry(&entry);
         let fingerprint = ContentHash::of(&serde_json::to_vec(&textless).unwrap_or_default());
         let whole = ContentHash::of(&serde_json::to_vec(&entry).unwrap_or_default());
-        let parts = Parts {
-            encoded: catalog::encode_federated(&entry, &textless, texts),
-            search: catalog::search_fields_of(&entry),
-            phase: entry[catalog::PHASE_KEY]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-        };
         kept.push(Kept {
             name,
             effect,
             admin,
             fingerprint,
             whole,
-            parts,
+            entry,
+            textless,
         });
     }
     (kept, skipped)
@@ -2167,6 +2189,15 @@ mod declared {
                 // from its raise of the epoch to its close.
                 core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
                 let hand = provider.hand();
+                // Cancelled meanwhile (by a disable that closed the transport while it held the
+                // lock, or by `job.cancel`): the reading never leaves, and the next step ends the
+                // job cancelled.
+                if registry.job_cancel_asked(job) {
+                    drop(hand);
+                    federation.release(job);
+                    drop(reply);
+                    return Ok(JobStep::Continue);
+                }
                 let epoch = provider.epoch();
                 *step = Reading::Asked(rank, epoch);
                 provider.transport.read_catalog(
