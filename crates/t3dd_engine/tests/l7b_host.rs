@@ -16,7 +16,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
+use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName, TrackId};
 use t3dd_command::test_support::{
     Heard, KeptAnswers, answer_json, envelope_json, interface_person,
 };
@@ -1000,16 +1001,6 @@ static RULED_SAW: AtomicBool = AtomicBool::new(false);
 /// the thread that asks its service gave up; that thread stops then.
 static RULED_DONE: AtomicBool = AtomicBool::new(false);
 
-/// Says the module that reads the rules of its world done when dropped, a test that fails
-/// included, so that the thread that asks its service ends.
-struct RuledDoneOnDrop;
-
-impl Drop for RuledDoneOnDrop {
-    fn drop(&mut self) {
-        RULED_DONE.store(true, Ordering::Relaxed);
-    }
-}
-
 /// Stops the engine of its registry when dropped, unless the module that reads the rules of its
 /// world is done: the thread that asks its service ends the run whatever ends it, a panic
 /// included.
@@ -1136,7 +1127,9 @@ fn ecs_rules_reach_every_world() {
     );
     // The service of the module asked until it is done, or the patience of the thread spent:
     // then the thread stops the engine itself, the share never seen.
-    let _done = RuledDoneOnDrop;
+    // Says the module that reads the rules of its world done as it falls, a test that fails
+    // included, so that the thread that asks its service ends.
+    let _done = Lift::releasing(&RULED_DONE);
     let commands = Arc::clone(&lent);
     let asker = std::thread::spawn(move || {
         let stopper = RuledStopOnDrop(commands);
@@ -1165,18 +1158,15 @@ fn ecs_rules_reach_every_world() {
 /// Fixed (test): how often the driver of a running engine reads its state.
 const DRIVER_LOOK: std::time::Duration = std::time::Duration::from_millis(2);
 
-/// Fixed (test): the longest the engine may rest — every worker of service asleep — while the
-/// driver of a running engine waits for a rest, an answer or an effect it owes, past which the
-/// driver fails. A wake lost leaves the engine at rest for good: any bound finds it, and this one
-/// only decides how long such a failure takes. Never what the test measures.
-const DRIVER_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
-
 /// Fixed (test): the longest a wait of the driver lasts whatever the engine does, past which it
-/// fails: a worker of service that never sleeps again, which no rest of `DRIVER_LIMIT` would
+/// fails: a worker of service that never sleeps again, which no rest of `TEST_WAIT_LIMIT` would
 /// ever end. Far past what a machine under load holds the workers of service from their cores.
 const DRIVER_HANG: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// How long a wait of the driver has lasted, counted in the time the engine rested.
+/// How long a wait of the driver has lasted, counted in the time the engine rested: past the
+/// bound of a wait of the tests (`TEST_WAIT_LIMIT`) of rest — every worker of service asleep —
+/// the driver fails. A wake lost leaves the engine at rest for good: any bound finds it, and this
+/// one only decides how long such a failure takes. Never what the test measures.
 ///
 /// The work a call waits for — the writing of a file, a preparation, the pump of the scheduler
 /// that tells its topics — runs on the workers of service, at the class `task.service_class`
@@ -1184,12 +1174,12 @@ const DRIVER_HANG: std::time::Duration = std::time::Duration::from_secs(600);
 /// machine under load, the system may keep them from a core for tens of seconds, the engine
 /// owing nothing meanwhile. The time a worker of service is awake — at work, or woken and waiting
 /// for a core — is the machine's; only the time none of them is, the engine with nothing left to
-/// do, counts against `DRIVER_LIMIT`.
+/// do, counts against `TEST_WAIT_LIMIT`.
 ///
 /// Only the workers of service are read: the conductor, the workers of the frame and the
 /// timekeeper are not. A timekeeper woken by its due keeps its bit of a sleeper until it gets a
 /// core: a dated work it holds back meanwhile counts as rest, and a wait that owes such a work
-/// alone may fail after `DRIVER_LIMIT` on a machine under load.
+/// alone may fail after `TEST_WAIT_LIMIT` on a machine under load.
 struct Patience {
     /// When the wait began.
     began: std::time::Instant,
@@ -1213,7 +1203,7 @@ impl Patience {
         }
     }
 
-    /// Whether the wait is spent: the engine of `registry` rested `DRIVER_LIMIT` since it began,
+    /// Whether the wait is spent: the engine of `registry` rested `TEST_WAIT_LIMIT` since it began,
     /// or it lasted `DRIVER_HANG`. The time since the last look counts as rest only when the
     /// engine rested at both ends of it.
     fn spent(&mut self, registry: &Registry) -> bool {
@@ -1224,7 +1214,7 @@ impl Patience {
         }
         self.rested_at_last_look = rests;
         self.looked = now;
-        self.rested > DRIVER_LIMIT || now.duration_since(self.began) > DRIVER_HANG
+        self.rested > TEST_WAIT_LIMIT || now.duration_since(self.began) > DRIVER_HANG
     }
 
     /// What a spent wait says of itself.
@@ -1530,16 +1520,6 @@ static SLOW_PREPARING: AtomicBool = AtomicBool::new(false);
 /// The engine owes nothing while the test holds them: they count as asleep (`engine_rests`).
 static HELD_BY_THE_TEST: AtomicU32 = AtomicU32::new(0);
 
-/// Lowers `SLOW_HELD` when dropped, a driver that fails included: no preparation of the slow
-/// module outlives the driver that holds it.
-struct SlowLetGoOnDrop;
-
-impl Drop for SlowLetGoOnDrop {
-    fn drop(&mut self) {
-        SLOW_HELD.store(false, Ordering::Release);
-    }
-}
-
 /// A module of the tests whose preparation, once the test holds it, ends only when the test
 /// lets it go, or past `DRIVER_HANG`.
 struct Slow;
@@ -1596,10 +1576,11 @@ fn a_preparation_ending_wakes_a_sleeping_track() {
     let project = Project::new(None);
     let (engine, lent) = started_with(builder(&project, &QUIET), &SLOW_LIST);
     SLOW_PREPARING.store(false, Ordering::Release);
-    SLOW_HELD.store(true, Ordering::Release);
-    let found = driven(engine, lent, |lent| {
-        let _let_go = SlowLetGoOnDrop;
-        switched_off_then_on(lent, "slow", |lent| {
+    // Lowered as the guard falls, a driver that fails included: no preparation of the slow
+    // module outlives the driver that holds it.
+    let slow_held = Lift::holding(&SLOW_HELD);
+    let found = driven(engine, lent, move |lent| {
+        switched_off_then_on(lent, "slow", move |lent| {
             wait_until(lent, "the preparation begins", |_| {
                 SLOW_PREPARING.load(Ordering::Acquire)
             })?;
@@ -1608,7 +1589,7 @@ fn a_preparation_ending_wakes_a_sleeping_track() {
                 "the main track falls asleep during the preparation",
                 main_track_asleep,
             )?;
-            SLOW_HELD.store(false, Ordering::Release);
+            drop(slow_held);
             Ok(())
         })
     });
@@ -2534,23 +2515,15 @@ static SERVICE_HELD: AtomicBool = AtomicBool::new(false);
 /// Whether the test lets the worker of service go.
 static SERVICE_FREED: AtomicBool = AtomicBool::new(false);
 
-/// Lets the worker of service go when dropped, a driver that fails included.
-struct ServiceLetGoOnDrop;
-
-impl Drop for ServiceLetGoOnDrop {
-    fn drop(&mut self) {
-        SERVICE_FREED.store(true, Ordering::Release);
-    }
-}
-
 /// Holds the one worker of service of the engine of `registry` with a task of its band that
 /// nobody waits for, until the guard given back drops — as the system holds a thread of the class
 /// `idle` off the cores under a load of other programs; counted as held by the test
 /// (`HELD_BY_THE_TEST`), so that the patience of a driver never counts it at work.
-fn service_held(registry: &Registry) -> Result<ServiceLetGoOnDrop, String> {
+fn service_held(registry: &Registry) -> Result<Lift<'static>, String> {
     SERVICE_HELD.store(false, Ordering::Release);
     SERVICE_FREED.store(false, Ordering::Release);
-    let guard = ServiceLetGoOnDrop;
+    // Lets the worker of service go as it falls, a driver that fails included.
+    let guard = Lift::releasing(&SERVICE_FREED);
     scheduler_of(registry)?
         .spawn_boxed(
             t3dd_tasks::Band::Service,
@@ -2980,9 +2953,10 @@ fn tight_queues() -> Project {
 /// `engine.stop` asked again until the run ends, so that the test fails rather than hangs.
 /// Whether the run was held.
 fn run_held(registry: &Registry, driven: &AtomicBool, ended: &AtomicBool) -> bool {
-    while !driven.load(Ordering::Acquire) && !ended.load(Ordering::Acquire) {
-        std::thread::sleep(DRIVER_LOOK);
-    }
+    // Bounded: a driver that never ends leaves the run to the patience below, which holds it.
+    let _driven = t3dd_base::test_support::until_within(DRIVER_HANG, DRIVER_LOOK, &mut || {
+        driven.load(Ordering::Acquire) || ended.load(Ordering::Acquire)
+    });
     let mut patience = Patience::new();
     while !ended.load(Ordering::Acquire) {
         if patience.spent(registry) {
@@ -3018,12 +2992,14 @@ fn driven_on_tight_queues(
         let (driven, ended) = (Arc::clone(&driven), Arc::clone(&ended));
         std::thread::spawn(move || run_held(&registry, &driven, &ended))
     };
+    // Raised as it falls, a run that fails included: the watch of the run ends.
+    let run_ended = Lift::releasing(&ended);
     let (found, run, engine) = run_driven(engine, lent, move |lent| {
         let found = drive(lent);
         driven.store(true, Ordering::Release);
         found
     });
-    ended.store(true, Ordering::Release);
+    drop(run_ended);
     let held = watch
         .join()
         .unwrap_or_else(|_| panic!("the watch of the run ends"));
@@ -3113,7 +3089,7 @@ fn refused_past_a_boundary(registry: &Registry, write: u32) -> Result<bool, Stri
         };
         // Before the write: read after a refusal, a boundary in flight could have lowered its
         // mark and read the whole queue, and the track would look awake.
-        let asleep = !registry.calls_waiting(t3dd_command::MAIN_TRACK);
+        let asleep = !registry.calls_waiting(TrackId::MAIN);
         if write_taken(registry, write)? {
             return Ok(false);
         }
@@ -3815,16 +3791,6 @@ fn moved_to() -> t3dd_ecs::spatial::Placement {
 /// Whether the module that places one moved its entity.
 static PLACED_MOVED: AtomicBool = AtomicBool::new(false);
 
-/// Says the module that places one done when dropped, a test that fails included, so that the
-/// thread that asks its service ends.
-struct PlacedDoneOnDrop;
-
-impl Drop for PlacedDoneOnDrop {
-    fn drop(&mut self) {
-        PLACED_DONE.store(true, Ordering::Relaxed);
-    }
-}
-
 /// Stops the engine of its registry when dropped, unless the module that places one is done:
 /// the thread that asks its service ends the run whatever ends it, a panic included.
 struct PlacedStopOnDrop(Arc<Registry>);
@@ -3969,7 +3935,9 @@ fn a_host_world_publishes_its_first_step() {
         .unwrap_or_else(|| panic!("the module was prepared"));
     // The service of the module asked until it is done, or the patience of the thread spent:
     // then the thread stops the engine itself, the entity never seen placed.
-    let _done = PlacedDoneOnDrop;
+    // Says the module that places one done as it falls, a test that fails included, so that
+    // the thread that asks its service ends.
+    let _done = Lift::releasing(&PLACED_DONE);
     let commands = Arc::clone(&lent);
     let asker = std::thread::spawn(move || {
         let stopper = PlacedStopOnDrop(commands);
@@ -4239,7 +4207,7 @@ fn emitted_out_of_a_lot(registry: &Registry, topic: &str) -> Result<(), String> 
         .ok_or_else(|| format!("{topic} is declared"))?;
     let _emitted = registry.emit(
         id,
-        t3dd_command::MAIN_TRACK,
+        TrackId::MAIN,
         t3dd_base::TickIndex(0),
         t3dd_command::InvocationId::NONE,
         [1; t3dd_command::EVENT_PAYLOAD_WORDS],

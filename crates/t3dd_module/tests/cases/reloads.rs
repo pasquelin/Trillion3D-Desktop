@@ -24,9 +24,10 @@ use t3dd_settings::{
 };
 
 use super::common::{
-    KeptOpener, TRACK, ask, closed, commands, installed, launched, present, scheduler,
-    serve_until_with, serve_with, settings_lot, settings_service, until, write_setting,
+    KeptOpener, ask, closed, commands, installed, launched, present, scheduler, serve_until_with,
+    serve_with, settings_lot, settings_service, until, write_setting,
 };
+use t3dd_base::TrackId;
 
 /// The settings of the pooled module of the tests: its lanes take effect when its pool is made
 /// again.
@@ -199,7 +200,7 @@ fn a_resource_said_reloaded_makes_its_waiting_value_run() -> Outcome {
     let mut service = pooled_service()?;
     let (mut host, mut world) = installed(&[&P_SAYING], &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -245,7 +246,7 @@ fn a_silent_module_leaves_the_value_waiting() -> Outcome {
     let mut service = pooled_service()?;
     let (mut host, mut world) = installed(&[&P_SILENT], &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -295,7 +296,7 @@ fn a_target_not_declared_or_a_past_life_says_nothing() -> Outcome {
     let mut service = pooled_service()?;
     let (mut host, mut world) = installed(&[&P_KEPT], &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -341,7 +342,7 @@ fn a_module_switched_on_learns_the_values_that_wait() -> Outcome {
     let mut service = pooled_service()?;
     let (mut host, mut world) = launched(&[&P_LATE], false, &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -387,7 +388,7 @@ fn saying_and_telling_a_reload_allocates_nothing() -> Outcome {
     let mut service = pooled_service()?;
     let (mut host, mut world) = installed(&[&P_COUNTED], &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

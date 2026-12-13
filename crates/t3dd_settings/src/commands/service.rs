@@ -12,8 +12,7 @@ use t3dd_base::{NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_reflect::value_as;
 
 use t3dd_command::{
-    CallRequest, CallSource, CallTicket, InvocationId, MAIN_TRACK, Registry, SourceId, Status,
-    TopicId,
+    CallRequest, CallSource, CallTicket, InvocationId, Registry, SourceId, Status, TopicId,
 };
 
 use crate::address::{Address, TrackName, UserProfileId, split_address};
@@ -471,7 +470,7 @@ impl SettingsService {
                 let word = place_word(&mut self.last_place, event.target);
                 let track = match event.target {
                     Some(PublishTarget::Track(track)) => track,
-                    _ => MAIN_TRACK,
+                    _ => TrackId::MAIN,
                 };
                 // The step 0: the step the version takes effect at is known only at node 1 of
                 // the track.
@@ -485,7 +484,7 @@ impl SettingsService {
             }
         }
         for (topic, words, call) in self.events.drain(..) {
-            commands.emit(topic, MAIN_TRACK, TickIndex(0), call, words);
+            commands.emit(topic, TrackId::MAIN, TickIndex(0), call, words);
         }
         version
     }

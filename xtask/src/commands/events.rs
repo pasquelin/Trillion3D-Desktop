@@ -9,10 +9,9 @@
 use std::cell::RefCell;
 use std::io::Write;
 
-use t3dd_base::TickIndex;
+use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::{
-    EVENT_PAYLOAD_WORDS, EventSorter, InvocationId, MAIN_TRACK, Registry, SourceId, SubscriptionId,
-    TopicDecl,
+    EVENT_PAYLOAD_WORDS, EventSorter, InvocationId, Registry, SourceId, SubscriptionId, TopicDecl,
 };
 
 /// The topics of the tooling, with the types of their payloads.
@@ -229,7 +228,7 @@ pub fn announce<const N: usize>(
     fields: [u64; N],
 ) {
     if let Some(id) = registry.topic(topic.name) {
-        registry.emit(id, MAIN_TRACK, TickIndex(0), invocation, words(fields));
+        registry.emit(id, TrackId::MAIN, TickIndex(0), invocation, words(fields));
     }
     render(registry);
 }

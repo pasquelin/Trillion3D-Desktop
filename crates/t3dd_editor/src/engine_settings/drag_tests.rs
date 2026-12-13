@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use t3dd_settings::SettingValue;
 
-use crate::test_kit::{PATIENCE, host_turn};
+use crate::test_kit::host_turn;
 
 /// Fixed (test): the setting the values are given, a whole number of the engine's own.
 const DRAGGED: &str = "history.max_steps";
@@ -38,7 +38,7 @@ const WARM: u64 = 4;
 fn a_settings_drag_allocates_nothing_per_value() {
     let mut turn = host_turn();
     let (mut settings, mut link) = turn.settings();
-    assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+    assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
     let Some(key) = settings.key(DRAGGED) else {
         panic!("{DRAGGED} has a line");
     };
@@ -57,7 +57,7 @@ fn a_settings_drag_allocates_nothing_per_value() {
         .count_total;
         let mut answered = false;
         let read = allocation_counter::measure(|| {
-            answered = crate::test_kit::until(PATIENCE, || {
+            answered = crate::test_kit::until(|| {
                 settings.take_answers(&mut link);
                 assert!(!link.holds(), "no reading of the session before a save");
                 !settings.waits()

@@ -7,10 +7,10 @@
 mod derive_common;
 
 use derive_common::{registry_with_file, value};
+use t3dd_base::test_support::name_key;
 use t3dd_base::{HostKind, HostProfile, ModuleName};
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::SettingsCatalog;
-use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
     DeclaredKey, FactView, FieldIndex, KeyDefault, KeyedSetting, Lookup, SettingSetValue,
     SettingValue, Settings, SettingsBuilder, SettingsError, key_default,

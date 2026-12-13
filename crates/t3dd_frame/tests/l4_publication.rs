@@ -37,6 +37,7 @@ mod trial;
 use std::sync::{Arc, Mutex};
 
 use t3dd_alloc::FrameBuffer;
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Rate, RateAnchor, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
@@ -54,7 +55,6 @@ use t3dd_frame::settings::{
 };
 use t3dd_frame::step::{STEP_RESOURCES, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
-use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
     CpuLevel, DefaultRule, FactSet, FactValue, FactView, PublishTarget, SettingSetDecl,
     SettingValue,
@@ -64,7 +64,8 @@ use t3dd_tasks::ExclusiveOutcome;
 use drift::{DRIFT, DRIFT_TYPES, Drift};
 use l2_common::settings::{TrialOutput, TrialSettings, TrialTrack};
 use l2_common::{MS, Rig, TestStage, graph_of, locked, within};
-use l4_common::{TRACK, account};
+use l4_common::account;
+use t3dd_base::TrackId;
 
 /// The length of a step of the tests of a slot alone, in nanoseconds: ten, the steps no
 /// clock reads.
@@ -73,7 +74,7 @@ const STEP_NS: u64 = 10;
 #[test]
 fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
     let account = account();
-    let mut slot = FrameSlot::new(TRACK, 4);
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
     let mut case = FrameBuffer::new(account, 0);
     let fill = |slot: &mut FrameSlot, case: &mut FrameBuffer<TransformRecord>, first: u64| {
         slot.restart(TickIndex(first));
@@ -133,7 +134,7 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
     assert_eq!(slot.publication().transforms().grown(), grown);
     // A lane made past the highest mark is made with the room of the case it takes, not with
     // the records it holds then: the case gets that room back in the exchange.
-    let mut fresh = FrameSlot::new(TRACK, 4);
+    let mut fresh = FrameSlot::new(TrackId::MAIN, 4);
     fresh.restart(TickIndex(0));
     let mut roomy = FrameBuffer::new(account, 1_000);
     for row in 0..100_u32 {
@@ -164,7 +165,7 @@ fn weight(settings: &SlotSettings, rank: usize) -> Option<SettingValue> {
 fn render_settings_are_copied_only_when_their_version_advanced() {
     let mut registry = TrialSettings::new();
     let mut world = l2_common::world();
-    let copies = registry.track_born(TRACK, "l4_world");
+    let copies = registry.track_born(TrackId::MAIN, "l4_world");
     assert!(world.install_settings(copies).is_ok());
     // The preparation reads the two sets of the world, and one the world does not read.
     let mut extraction = SettingsExtraction::new(&[
@@ -198,7 +199,7 @@ fn render_settings_are_copied_only_when_their_version_advanced() {
     };
     assert!(world.open_step(step, time).is_ok());
     let mut version = registry.written("trial.track.weight@l4_world", 7);
-    let Some(mut delta) = version.take_delta(PublishTarget::Track(TRACK)) else {
+    let Some(mut delta) = version.take_delta(PublishTarget::Track(TrackId::MAIN)) else {
         panic!("a buffer for the track");
     };
     assert!(world.apply_settings_delta(&mut delta).is_ok());
@@ -251,7 +252,7 @@ fn a_channel_reads_each_step_apart() {
     else {
         panic!("two channels");
     };
-    let mut slot = FrameSlot::new(TRACK, 4);
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
     let write = |slot: &mut FrameSlot, values: &[u32]| {
         if let Some(lane) = slot.publication_mut().channels_mut().lane_mut(lights) {
             for &value in values {
@@ -300,11 +301,11 @@ fn a_channel_reads_each_step_apart() {
 fn a_skipped_slot_still_gives_its_settings() {
     let mut registry = TrialSettings::new();
     let mut world = l2_common::world();
-    let copies = registry.track_born(TRACK, "l4_skip");
+    let copies = registry.track_born(TrackId::MAIN, "l4_skip");
     assert!(world.install_settings(copies).is_ok());
     let mut extraction = SettingsExtraction::new(&[TrialTrack::DECL]);
     // The phase master, then a stage that may skip steps.
-    let Ok(mut ring) = FrameRing::new(TRACK, 4, 4, RingOrder::new(2, 1)) else {
+    let Ok(mut ring) = FrameRing::new(TrackId::MAIN, 4, 4, RingOrder::new(2, 1)) else {
         panic!("a ring");
     };
     // Two lots: the first copies the set, the second has nothing new.
@@ -438,7 +439,7 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
     // sets of the publication gives it.
     let sets: Vec<(&'static str, &'static SettingSetDecl)> =
         PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
-    let copies = TrialSettings::of(&sets).track_born(TRACK, "l4_views");
+    let copies = TrialSettings::of(&sets).track_born(TrackId::MAIN, "l4_views");
     assert!(world.install_settings(copies).is_ok());
     for at in 0..DRIFTERS {
         let placed = Placement {

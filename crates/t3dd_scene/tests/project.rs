@@ -12,7 +12,6 @@
 mod documents;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_base::{HasErrorCode, NanoDuration, RawHandle, StableId, TrackId};
@@ -57,7 +56,7 @@ use t3dd_topology::CpuTopology;
 
 use documents::open_document;
 
-use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{Lift, Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, held_until};
 
 // ---- the types of the tests ----
 
@@ -485,7 +484,7 @@ fn settle(
         if has_work(world) {
             passages.push(apply_pending(TRACK, world, budget, service)?);
         } else if running {
-            std::thread::sleep(POLL);
+            std::thread::sleep(TEST_PAUSE);
         } else {
             return Ok(passages);
         }
@@ -1769,7 +1768,7 @@ static RELEASED: AtomicBool = AtomicBool::new(false);
 /// cancellation the test sends meanwhile comes between two stages of the same step.
 fn hold_the_reading(_: &mut BlockValue<'_>) -> Result<(), MigrationError> {
     HELD.store(true, Ordering::Release);
-    wait_until(|| RELEASED.load(Ordering::Acquire));
+    held_until(&RELEASED);
     Ok(())
 }
 
@@ -1784,17 +1783,17 @@ static HOLD: &[MigrationStep] = &[MigrationStep {
 
 /// Waits until `done` holds, at most the bound of a wait of a test.
 fn wait_until(mut done: impl FnMut() -> bool) -> bool {
-    t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, POLL, &mut done)
+    t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut done)
 }
 
 #[test]
 fn a_loading_cancelled_between_two_stages_says_it_ended() -> Outcome {
-    HELD.store(false, Ordering::Release);
-    RELEASED.store(false, Ordering::Release);
     let scheduler = Scheduler::start(
         &SchedulerConfig::for_tests(1, 1),
         &CpuTopology::given_one_level(4)?,
     )?;
+    // Raised as it falls, the test failed or not, before the scheduler: the reading goes on.
+    let release = Lift::releasing(&RELEASED);
     let spawner = scheduler.job_spawner();
     let world = world()?;
     let kept = Kept::default();
@@ -1825,7 +1824,7 @@ fn a_loading_cancelled_between_two_stages_says_it_ended() -> Outcome {
         "the reading held"
     );
     assert!(spawner.cancel_job(handle));
-    RELEASED.store(true, Ordering::Release);
+    drop(release);
     assert!(wait_until(|| !kept.running()), "its end said");
     assert!(
         matches!(lock(&kept.failed).as_slice(), [None]),
@@ -2057,9 +2056,6 @@ impl SceneService for Scheduled {
     fn removed(&self, _track: TrackId, _document: DocumentKey, _entities: u32) {}
 }
 
-/// Fixed (structure): how long the thread of a test waits between two looks at the jobs.
-const POLL: Duration = Duration::from_millis(1);
-
 /// A world once its loading ended, what failed — a refusal, or `None` for a cancellation —
 /// and the reports of the refusals.
 type Loaded = (World, Vec<Option<ProjectionError>>, Vec<LoadReport>);
@@ -2126,7 +2122,7 @@ fn load_admitted(
             drop(scheduler);
             return Ok((world, failed, reports));
         }
-        std::thread::sleep(POLL);
+        std::thread::sleep(TEST_PAUSE);
     }
     Err("the loading never ended".into())
 }

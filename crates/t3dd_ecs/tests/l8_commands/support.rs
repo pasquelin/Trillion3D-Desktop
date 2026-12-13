@@ -6,11 +6,11 @@
 
 use std::num::NonZeroU32;
 
-use t3dd_base::{Nanos, TickIndex};
+use t3dd_base::{Nanos, TickIndex, TrackId};
 use t3dd_command::test_support::{KeptAnswers, local_person, result_of};
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket, Envelope,
-    MAIN_TRACK, NoDocuments, PlayLimits, Registry, Status, TrackCommands, apply_surface_writes,
+    NoDocuments, PlayLimits, Registry, Status, TrackCommands, apply_surface_writes,
     boundary_read_count, play_boundary_reads,
 };
 use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
@@ -104,7 +104,7 @@ impl Bench {
         let rate = NonZeroU32::new(registry.host().steps_per_second).ok_or("a rate of steps")?;
         let limits = PlayLimits::with_rules(rate);
         let track = registry
-            .open_track(MAIN_TRACK, &limits)
+            .open_track(TrackId::MAIN, &limits)
             .map_err(|error| format!("the main track opens: {error:?}"))?;
         let mut world = test_world(types)?;
         world.insert_resource(BoundaryReads::new(&track))?;
@@ -134,7 +134,7 @@ impl Bench {
                 steps: &mut NoDocuments,
                 tick: TickIndex(self.tick),
                 opens_step: true,
-                track: MAIN_TRACK,
+                track: TrackId::MAIN,
                 budget: BoundaryBudget::with_defaults(step_ns),
                 play_limits: self.limits,
                 commands: &mut self.track,

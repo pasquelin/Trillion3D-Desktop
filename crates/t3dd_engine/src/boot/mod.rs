@@ -26,13 +26,13 @@ use t3dd_settings::fact_names::{
 use t3dd_alloc::rules::BUDGET_BYTES_LOWEST;
 use t3dd_alloc::{MachineMemoryFacts, MemoryRuleFacts, PressureWatcher, read_machine_memory_facts};
 use t3dd_base::{
-    HostKind, HostProfile, MonotonicClock, NanoDuration, SessionSeed, ThreadStopwatch,
+    HostKind, HostProfile, MonotonicClock, NanoDuration, SessionSeed, ThreadStopwatch, TrackId,
 };
 use t3dd_collections::{ContentHash, drawn_bits, install_hash_seed, unseeded_tables};
 use t3dd_command::{
     BoundaryReads, CallSource, Capabilities, Effect, Grants, HostFacts as CommandHostFacts,
-    MAIN_TRACK, NoDocuments, PlayerTable, RegistryBuilder, ShippedOutput, StorageBackend,
-    StoragePath, StorageRoot,
+    NoDocuments, PlayerTable, RegistryBuilder, ShippedOutput, StorageBackend, StoragePath,
+    StorageRoot,
 };
 use t3dd_journal::{IdleWakerHold, hold_idle_waker};
 use t3dd_reflect::Reflect;
@@ -1386,7 +1386,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
     } = parts;
     // The main track, without a world.
     let main = commands
-        .open_track(MAIN_TRACK, &play)
+        .open_track(TrackId::MAIN, &play)
         .map_err(|refused| error::part("the main track", &refused))?;
     let mut players = PlayerTable::new(&play)
         .map_err(|refused| error::part("the table of the players", &refused))?;

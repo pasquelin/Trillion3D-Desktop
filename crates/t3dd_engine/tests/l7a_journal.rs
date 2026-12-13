@@ -9,6 +9,7 @@ mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use t3dd_base::test_support::{Lift, held_until};
 
 use t3dd_engine::HostState;
 use t3dd_engine::settings::foundation::JournalSettings;
@@ -64,11 +65,10 @@ static HOLDS_RELEASED: AtomicBool = AtomicBool::new(false);
 /// The tasks that held a place of the reserve and ended.
 static HOLDS_ENDED: AtomicUsize = AtomicUsize::new(0);
 
-/// Holds its place in the reserve of tasks of fixed payload until the test lets every place go.
+/// Holds its place in the reserve of tasks of fixed payload until the test lets every place go,
+/// by a guard (`Lift`) whatever way it ends; at most the bound of a whole test, as a last resort.
 fn hold_a_place(_: &TaskContext<'_>, _: TaskPayload) {
-    while !HOLDS_RELEASED.load(Ordering::Acquire) {
-        std::thread::yield_now();
-    }
+    held_until(&HOLDS_RELEASED);
     HOLDS_ENDED.fetch_add(1, Ordering::AcqRel);
 }
 
@@ -77,15 +77,6 @@ static HOLD_A_PLACE: TaskKind = TaskKind {
     name: "test.hold_a_place",
     run: hold_a_place,
 };
-
-/// Lets every place of the reserve go when dropped, a test that fails included.
-struct ReleaseHolds;
-
-impl Drop for ReleaseHolds {
-    fn drop(&mut self) {
-        HOLDS_RELEASED.store(true, Ordering::Release);
-    }
-}
 
 /// Keeps the channels the journal lists no level for, those of the scheduler and of the facade
 /// among them, under the level of the errors, which they do not write: their records wake no
@@ -150,7 +141,8 @@ fn a_drain_refused_at_rest_is_posted_again() {
     });
     HOLDS_RELEASED.store(false, Ordering::Release);
     HOLDS_ENDED.store(0, Ordering::Release);
-    let release = ReleaseHolds;
+    // Every place of the reserve let go as the guard falls, a test that fails included.
+    let release = Lift::releasing(&HOLDS_RELEASED);
     let capacity = scheduler.status().pool_capacity;
     let mut held = 0;
     let refused = (0..=capacity).find_map(|_| {

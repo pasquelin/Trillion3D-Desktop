@@ -325,9 +325,19 @@ pub(crate) fn form_words(value: FormValue<'_>) -> String {
         FormValue::On(on) => on.to_string(),
         FormValue::Number(number) => number.to_string(),
         FormValue::Text(text) => text.to_owned(),
-        FormValue::Colour([blue, green, red, _]) => format!("#{red:02x}{green:02x}{blue:02x}"),
+        FormValue::Colour(colour) => {
+            let mut words = String::new();
+            write_colour(&mut words, colour);
+            words
+        }
         FormValue::Span(from, to) => format!("{from} {to}"),
     }
+}
+
+/// Writes after `out` the colour `colour` as a command carries it and a person reads it,
+/// `#rrggbb` ([`form_value`] reads it back): the one writing of a colour in words.
+pub(crate) fn write_colour(out: &mut String, [blue, green, red, _]: Pixel) {
+    let _ = write!(out, "#{red:02x}{green:02x}{blue:02x}");
 }
 
 /// The name of the list of place `place` in a field of `editor.field.set` (`list.<name>`), if it
@@ -1918,7 +1928,8 @@ pub(crate) fn form_fields(
             |(name, kind, required, default)| FormField {
                 name: name.text(language),
                 // A span says where it starts, where it ends and its unit in the language of the
-                // window.
+                // window; a number holds the symbol of its unit already, the same in every
+                // language (`sample_data::measured`).
                 kind: match *kind {
                     FormKind::Span(spec, _) => FormKind::Span(
                         spec,
@@ -5557,10 +5568,7 @@ mod tests {
         assert_eq!(
             said,
             [
-                (
-                    "Échelle (%)",
-                    t3dd_controls::widgets::FormValue::Number(100.0)
-                ),
+                ("Échelle", t3dd_controls::widgets::FormValue::Number(100.0)),
                 ("Adaptative", t3dd_controls::widgets::FormValue::On(false)),
             ]
         );
@@ -7636,6 +7644,52 @@ mod tests {
                     assert_eq!(field.tool, Some(Icon::Eye));
                 }
                 _ => assert_eq!(field.tool, None, "{}", field.name),
+            }
+        }
+    }
+
+    /// A field that writes its unit after its value (`sample_data::measured`, a span, a line of
+    /// example of a unit) has no unit in its name, in any language: the unit is said at one place,
+    /// the field (editeur.md amendment 18). A name that ends between brackets is refused, but for
+    /// the words that say what the line is about, not its unit (« Erreur à l’écran (LOD) »).
+    /// Fault caught: « Walk (m/s) » beside a field that writes « m/s », « RAM Budget (MB) »
+    /// beside one that writes « MiB ».
+    #[test]
+    fn a_field_that_writes_its_unit_has_none_in_its_name() {
+        /// Fixed (structure): the words between brackets that end a name and say what the line is
+        /// about: the level of detail.
+        const ABOUT: [&str; 1] = ["(LOD)"];
+        let measured_forms = (0..=u8::MAX)
+            .flat_map(form_rows)
+            .filter_map(|(name, kind, ..)| match kind {
+                FormKind::Number(spec) if !spec.unit.is_empty() => Some(*name),
+                FormKind::Span(..) => Some(*name),
+                _ => None,
+            });
+        let measured_rows = crate::sample_data::ROWS
+            .iter()
+            .filter_map(|row| match row.kind {
+                crate::sample_data::Kind::Number { unit, .. }
+                    if !unit.words(Language::English).is_empty() =>
+                {
+                    Some(row.title)
+                }
+                _ => None,
+            });
+        let names: Vec<Label> = measured_forms.chain(measured_rows).collect();
+        assert!(
+            names.len() > 40,
+            "the fields that write a unit: {}",
+            names.len()
+        );
+        for name in names {
+            for language in (0..crate::labels::LANGUAGE_COUNT).filter_map(Language::of_rank) {
+                let words = name.text(language);
+                assert!(
+                    ABOUT.iter().any(|about| words.ends_with(about))
+                        || (!words.ends_with(')') && !words.ends_with('）')),
+                    "{name:?} in {language:?} says its unit, which its field writes: {words}"
+                );
             }
         }
     }

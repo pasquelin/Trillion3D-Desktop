@@ -3,6 +3,7 @@
 //! editor would (a click) is taken from it (`t3dd_controls::widgets::test_kit`, opened by the
 //! option `test-support`), never written again here.
 
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_controls::settings::{LookValues, TextValues};
 use t3dd_controls::text::Text;
 use t3dd_controls::widgets::Look;
@@ -144,7 +145,7 @@ pub(crate) fn settle(
 ) {
     let quiet = |session: &mut crate::session::Session,
                  link: &mut crate::engine_host::EngineHostLink| {
-        until(PATIENCE, || {
+        until(|| {
             session.serve_settings(link);
             !session.settings.waits()
         })
@@ -155,11 +156,6 @@ pub(crate) fn settle(
     session.serve_settings(link);
 }
 
-/// Fixed (time): how long a test waits for what the host of the engine does on its own thread
-/// (an answer, a copy of a set followed) before it says a fault: far past what a loaded machine
-/// takes, never a time a test measures.
-pub(crate) const PATIENCE: core::time::Duration = core::time::Duration::from_secs(30);
-
 /// The value the file of the project of the host of the tests gives a setting, which
 /// `the_window_reads_the_value_of_the_project_file` reads.
 pub(crate) const PROJECT_VALUE: (&str, t3dd_settings::SettingValue) = (
@@ -168,8 +164,11 @@ pub(crate) const PROJECT_VALUE: (&str, t3dd_settings::SettingValue) = (
 );
 
 /// The folder of a test of the host: a project, and the folders of the person given as facts, so
-/// that no test reads or writes the person's own; removed with it.
-pub(crate) struct TestFolder {
+/// that no test reads or writes the person's own; removed with it. Not
+/// `t3dd_base::test_support::TestFolder`, which it does more than: a lock held beside it while
+/// its program lives, so that the folder of a host that lives until the end of its process is
+/// cleaned by the next program of tests once that lock is free (core.md amendment 71).
+pub(crate) struct HostTestFolder {
     root: std::path::PathBuf,
     /// The lock of the folder, held while it lives.
     held: Option<std::fs::File>,
@@ -177,7 +176,7 @@ pub(crate) struct TestFolder {
     lock: std::path::PathBuf,
 }
 
-impl TestFolder {
+impl HostTestFolder {
     /// A folder of its own, its project holding `project_toml` when given.
     pub(crate) fn new(project_toml: Option<&str>) -> Self {
         static FOLDERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -253,11 +252,11 @@ impl TestFolder {
     > {
         crate::engine_host::HostStart::begin(
             crate::engine_host::arguments(&self.project(), given, &self.facts()),
-            (PATIENCE, PATIENCE),
+            (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
             &crate::engine_settings::FOLLOWED,
             crate::engine_host::HostWake::new(),
         )
-        .join(PATIENCE)
+        .join(TEST_WAIT_LIMIT)
         .map_err(|absent| absent.why)
     }
 }
@@ -320,7 +319,7 @@ const FORMER_MAKING_PREFIX: &str = "t3dd-editor-making-";
 /// The start of the name of a folder of a test of the host.
 const FOLDER_PREFIX: &str = "t3dd-editor-tests-";
 
-impl Drop for TestFolder {
+impl Drop for HostTestFolder {
     fn drop(&mut self) {
         let _removed = std::fs::remove_dir_all(&self.root);
         // The lock let go once the folder is gone, then removed (Windows removes no open file).
@@ -335,7 +334,7 @@ impl Drop for TestFolder {
 struct SharedHost {
     link: crate::engine_host::EngineHostLink,
     served: crate::engine_host::Served,
-    _folder: TestFolder,
+    _folder: HostTestFolder,
 }
 
 /// The shared host, taken by one test at a time.
@@ -360,7 +359,7 @@ impl HostTurn {
             // A new host: no answer kept for a window of the one before.
             crate::engine_host::forget_kept_answers();
             remove_leftovers();
-            let folder = TestFolder::new(Some(&format!(
+            let folder = HostTestFolder::new(Some(&format!(
                 "format = \"t3dd.settings.v1\"\n[values]\n\"{}\" = 777\n",
                 PROJECT_VALUE.0
             )));
@@ -406,30 +405,31 @@ impl HostTurn {
 
     /// Stops the host of the program, for a test that starts its own (the facade runs one host at
     /// a time): the next turn starts it again. A folder of its own for that host.
-    pub(crate) fn alone(&mut self) -> TestFolder {
+    pub(crate) fn alone(&mut self) -> HostTestFolder {
         self.alone_on(None)
     }
 
     /// [`Self::alone`], the file of settings of its project holding `project_toml`.
-    pub(crate) fn alone_on(&mut self, project_toml: Option<&str>) -> TestFolder {
+    pub(crate) fn alone_on(&mut self, project_toml: Option<&str>) -> HostTestFolder {
         if let Some(shared) = self.0.take() {
             shared.link.stop();
         }
         crate::engine_host::forget_kept_answers();
-        TestFolder::new(project_toml)
+        HostTestFolder::new(project_toml)
     }
 }
 
 /// The rate of the steps of the world of the tests, a screen at 120 images a second.
 const TEST_RATE_HZ: u32 = 120;
 
-/// Fixed (time): how long a test that waits sleeps between two looks, so that no core turns
-/// while it waits.
-const LOOK_EVERY: core::time::Duration = core::time::Duration::from_millis(1);
-
-/// Waits for `done`, looking every [`LOOK_EVERY`], at most `patience`; whether it came.
-pub(crate) fn until(patience: core::time::Duration, mut done: impl FnMut() -> bool) -> bool {
-    t3dd_base::test_support::until_within(patience, LOOK_EVERY, &mut done)
+/// Waits for `done`, looking every `TEST_PAUSE`, so that no core turns while it waits, at most
+/// `TEST_WAIT_LIMIT`; whether it came.
+pub(crate) fn until(mut done: impl FnMut() -> bool) -> bool {
+    t3dd_base::test_support::until_within(
+        TEST_WAIT_LIMIT,
+        t3dd_base::test_support::TEST_PAUSE,
+        &mut done,
+    )
 }
 
 /// The milliseconds of a processor the calling thread works while `work` runs: its own time on a

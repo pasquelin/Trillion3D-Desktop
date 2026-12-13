@@ -241,8 +241,15 @@ impl CompletionPort for KeptRuns {
 
 /// Fixed (test): the pause between two looks of a wait of the tests of the scheduler, those of
 /// the crate (`until`, the hold of a worker) and those of its test programs (`tests/poll`): the
-/// test leaves the cores to what it waits for. Written once (ordonnanceur.md amendment 66).
+/// test leaves the cores to what it waits for. Written once (ordonnanceur.md amendment 66). The
+/// value of `t3dd_base::test_support::TEST_PAUSE`, the pause of the tests of every crate, written
+/// here: under the option `test-support` alone, which the hold of a worker serves, the aids of
+/// `t3dd_base` are not there (core.md amendment 71).
 pub const TEST_POLL: core::time::Duration = core::time::Duration::from_millis(1);
+
+// The two pauses stay one value: checked where the aids of `t3dd_base` are there.
+#[cfg(test)]
+const _: () = assert!(TEST_POLL.as_nanos() == t3dd_base::test_support::TEST_PAUSE.as_nanos());
 
 /// Fixed (test): the budget of one pump of the thread of a test that waits ([`pumped_until`]):
 /// past it, the thread looks again at what it waits for.

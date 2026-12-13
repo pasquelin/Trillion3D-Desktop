@@ -976,7 +976,9 @@ impl EngineHostLink {
         };
         let (clear, clear_user) = (names(&mut self.written), names(&mut self.written_user));
         // The copies the lot of the clear posts come after its answer: a reading asked after it is
-        // answered after that lot.
+        // answered after that lot. One deadline for the three answers: a host that no longer
+        // answers (a test that panics on it) holds the drop one bound at most, never three.
+        let deadline = std::time::Instant::now() + t3dd_base::test_support::TEST_WAIT_LIMIT;
         for (name, args) in [
             ("setting.clear", clear),
             ("setting.user.clear", clear_user),
@@ -991,8 +993,8 @@ impl EngineHostLink {
                 continue;
             };
             let came = t3dd_base::test_support::until_within(
-                crate::test_kit::PATIENCE,
-                Duration::from_millis(1),
+                deadline.saturating_duration_since(std::time::Instant::now()),
+                t3dd_base::test_support::TEST_PAUSE,
                 &mut || {
                     std::iter::from_fn(|| self.next_answer())
                         .any(|answer| answer.invocation == asked)
@@ -1022,8 +1024,9 @@ impl Drop for EngineHostLink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_kit::{PATIENCE, host_turn};
+    use crate::test_kit::host_turn;
     use std::sync::atomic::AtomicU32;
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// A wake given while the reader works, after it lowered the permit, calls the loop again: the
     /// reader lowers before it reads, never after. Fault caught: the permit lowered after the
@@ -1073,13 +1076,13 @@ mod tests {
         else {
             panic!("the write is answered by the host");
         };
-        let answered = crate::test_kit::until(PATIENCE, || {
+        let answered = crate::test_kit::until(|| {
             std::iter::from_fn(|| link.next_answer()).any(|answer| answer.invocation == asked)
         });
         assert!(answered, "the value is taken");
         // What the link wrote is cleared at its end: answered only by a host that still serves.
         assert!(
-            link.stop_within(PATIENCE),
+            link.stop_within(TEST_WAIT_LIMIT),
             "the host ended within its bound"
         );
     }
@@ -1103,7 +1106,7 @@ mod tests {
         ) else {
             panic!("the write is answered by the host");
         };
-        let answered = crate::test_kit::until(PATIENCE, || {
+        let answered = crate::test_kit::until(|| {
             std::iter::from_fn(|| link.next_answer()).any(|answer| answer.invocation == asked)
         });
         assert!(answered, "the value is taken");
@@ -1148,11 +1151,11 @@ mod tests {
         let missing = folder.project().join("no-such-folder");
         let refused = HostStart::begin(
             arguments(&missing, &[], &folder.facts()),
-            (PATIENCE, PATIENCE),
+            (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
             &crate::engine_settings::FOLLOWED,
             HostWake::new(),
         )
-        .join(PATIENCE);
+        .join(TEST_WAIT_LIMIT);
         let Err(absent) = refused else {
             panic!("a project that is no folder is refused");
         };
@@ -1170,7 +1173,7 @@ mod tests {
         let start = || {
             HostStart::begin(
                 arguments(&folder.project(), &[], &folder.facts()),
-                (PATIENCE, PATIENCE),
+                (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
                 &crate::engine_settings::FOLLOWED,
                 HostWake::new(),
             )
@@ -1184,7 +1187,7 @@ mod tests {
         };
         drop(absent.end);
         // The next host starts: none runs any more.
-        let joined = start().join(PATIENCE);
+        let joined = start().join(TEST_WAIT_LIMIT);
         assert!(
             joined.is_ok(),
             "{:?}",

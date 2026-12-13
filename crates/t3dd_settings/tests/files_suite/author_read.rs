@@ -2,9 +2,10 @@
 //! of a value, one error per wrong entry with its line and column, unknown names, platforms.
 
 use crate::common::{effective, errors_at, index, origin, own, platform, project, registry};
+use t3dd_base::test_support::name_key;
 use t3dd_base::{ColorSpace, Rate};
 use t3dd_settings::file::parse_settings_file;
-use t3dd_settings::test_support::{name_key, setting_key};
+use t3dd_settings::test_support::setting_key;
 use t3dd_settings::{
     Address, ConditionTest, EntryValue, FactValue, FileCondition, FileLayer, FileLimit,
     FilePosition, SettingValue, codes,

@@ -488,7 +488,7 @@ mod tests {
     /// A buffer that changes the field of `set`, at each of `ranks`, to `value`.
     fn delta_of(set: &'static SettingSetDecl, ranks: &[usize], value: u64) -> TrackDelta {
         let mut delta = TrackDelta::with_capacity(ranks.len());
-        delta.reset(PublishTarget::Track(t3dd_base::test_support::TEST_TRACK), 1);
+        delta.reset(PublishTarget::Track(TrackId::MAIN), 1);
         for &rank in ranks {
             delta.push(
                 rank,

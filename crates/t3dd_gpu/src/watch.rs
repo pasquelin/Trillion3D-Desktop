@@ -441,19 +441,22 @@ impl WatchShared {
     }
 }
 
-/// For the tests: while `hold` is set, says `held` and turns until a test lets it go.
+/// For the tests: while `hold` is set, says `held` and waits by the one wait of a hold of the
+/// tests (`t3dd_base::test_support::held_while`) until a test lets it go. A hold is
+/// raised by a guard that lowers it as it falls (`WatcherHold`, or the tests' `Lift`), so a
+/// test that fails, panics or returns early never leaves it raised; its bound of last resort is
+/// `TEST_RUN_LIMIT`, above every wait of the tests (`tests::BOUND`, `TEST_WAIT_LIMIT`), so it
+/// never lets go by itself before the test saw what it must (core.md amendment 71 point 2).
 #[cfg(test)]
 fn hold_while(hold: &AtomicBool, held: &AtomicBool) {
     if hold.load(Ordering::SeqCst) {
         held.store(true, Ordering::SeqCst);
-        while hold.load(Ordering::SeqCst) {
-            thread::yield_now();
-        }
+        t3dd_base::test_support::held_while(hold);
     }
 }
 
 /// For the tests: what holds the watcher of a device, as it ends, between its first look at the
-/// share of the device the stop gives and `done`.
+/// share of the device the stop gives and `done`, and lets it go as it falls.
 #[cfg(test)]
 pub(crate) struct WatcherHold(Arc<WatchShared>);
 
@@ -463,9 +466,12 @@ impl WatcherHold {
     pub(crate) fn held(&self) -> bool {
         self.0.held_before_done.load(Ordering::SeqCst)
     }
+}
 
-    /// Lets the watcher go on.
-    pub(crate) fn release(&self) {
+#[cfg(test)]
+impl Drop for WatcherHold {
+    /// Lets the watcher go on, whatever way the test ends.
+    fn drop(&mut self) {
         self.0.hold_before_done.store(false, Ordering::SeqCst);
     }
 }
@@ -866,7 +872,7 @@ impl GpuDevice {
     }
 
     /// For the tests: the watcher, as it ends, stops between its first look at the share of the
-    /// device the stop gives and `done`, until the hold given is released.
+    /// device the stop gives and `done`, until the hold given falls.
     #[cfg(test)]
     pub(crate) fn hold_watcher_before_done(&self) -> WatcherHold {
         self.watch
@@ -1671,13 +1677,20 @@ pub(crate) mod tests {
     };
     use t3dd_tasks::CoreOccupancy;
 
-    use t3dd_base::test_support::Outcome;
+    use t3dd_base::test_support::{Lift, Outcome, TEST_PAUSE};
 
-    /// Fixed (structure): the bound of time of a step of a test.
-    const BOUND: Duration = Duration::from_secs(5);
+    /// Fixed (structure): the bound of time of a step of a test, and the deadline its waits hand
+    /// to the device: under `gpu.wait.max_ms`, which refuses a longer wait, so not the bound of a
+    /// wait of the tests (`TEST_WAIT_LIMIT`, core.md amendment 71). The reads of the tests
+    /// (`commands/read/tests.rs`) hand it too.
+    pub(crate) const BOUND: Duration = Duration::from_secs(5);
 
-    /// Fixed (structure): the pause between two looks of a test.
-    const PAUSE: Duration = Duration::from_millis(1);
+    /// The deadline the tests hand to the device stays under the default of `gpu.wait.max_ms`:
+    /// above it, their waits are refused (`gpu.out_of_bounds`), never waited.
+    #[test]
+    fn the_bound_of_the_tests_stays_under_the_longest_wait() {
+        assert!(BOUND.as_millis() < u128::from(GpuWaitSettings::default().max_ms));
+    }
 
     /// Fixed (structure): a short wait, which a test lets pass.
     const SHORT: Duration = Duration::from_millis(50);
@@ -1745,25 +1758,7 @@ pub(crate) mod tests {
 
     /// Whether `done` holds within the bound of a step.
     fn until(mut done: impl FnMut() -> bool) -> bool {
-        t3dd_base::test_support::until_within(BOUND, PAUSE, &mut done)
-    }
-
-    /// A stop of a test raised, lowered when it falls: a test whose assertion fails never leaves
-    /// a thread it holds turning to the end of the run of the tests.
-    struct Holding<'a>(&'a AtomicBool);
-
-    impl<'a> Holding<'a> {
-        /// Raises `stop` until the holding falls.
-        fn raise(stop: &'a AtomicBool) -> Self {
-            stop.store(true, Ordering::SeqCst);
-            Self(stop)
-        }
-    }
-
-    impl Drop for Holding<'_> {
-        fn drop(&mut self) {
-            self.0.store(false, Ordering::SeqCst);
-        }
+        t3dd_base::test_support::until_within(BOUND, TEST_PAUSE, &mut done)
     }
 
     /// The waits for a value admitted now.
@@ -1786,8 +1781,8 @@ pub(crate) mod tests {
             value: 1,
         };
         [
-            refusal(device.wait_until(point, NanoDuration::from_duration(PAUSE))),
-            refusal(device.wait_service_point(NanoDuration::from_duration(PAUSE))),
+            refusal(device.wait_until(point, NanoDuration::from_duration(TEST_PAUSE))),
+            refusal(device.wait_service_point(NanoDuration::from_duration(TEST_PAUSE))),
         ]
     }
 
@@ -1844,7 +1839,7 @@ pub(crate) mod tests {
             // A refusal cannot come (this thread is in no task); it never ends the wait, which
             // then fails at its bound.
             if participant
-                .pump(NanoDuration::from_duration(PAUSE))
+                .pump(NanoDuration::from_duration(TEST_PAUSE))
                 .is_err()
             {
                 return false;
@@ -1891,7 +1886,7 @@ pub(crate) mod tests {
             device.begin_background_region().err(),
             device.after_queue_call(QueueRole::Main).err(),
             device
-                .wait_service_point(NanoDuration::from_duration(PAUSE))
+                .wait_service_point(NanoDuration::from_duration(TEST_PAUSE))
                 .err(),
         ]
         .map(|refused| refused.map(|error| error.code()))
@@ -1986,7 +1981,10 @@ pub(crate) mod tests {
         )?;
         let mut taken = Vec::new();
         let played = until(|| {
-            if player.pump(NanoDuration::from_duration(PAUSE)).is_err() {
+            if player
+                .pump(NanoDuration::from_duration(TEST_PAUSE))
+                .is_err()
+            {
                 return false;
             }
             if let Ok(mut held) = PLAYED_READINGS.lock() {
@@ -2124,7 +2122,7 @@ pub(crate) mod tests {
         // Its place given back: a third wait is admitted, and lapses at its deadline.
         let third = submitted(&device);
         let admitted_again = until(|| {
-            refusal(device.wait_until(third, NanoDuration::from_duration(PAUSE)))
+            refusal(device.wait_until(third, NanoDuration::from_duration(TEST_PAUSE)))
                 .map(|(code, _)| code)
                 == Some(codes::WAIT_TIMED_OUT)
         });
@@ -2154,7 +2152,7 @@ pub(crate) mod tests {
             Some(codes::WAIT_TIMED_OUT)
         );
         let given_back = until(|| {
-            refusal(device.wait_until(lapsing, NanoDuration::from_duration(PAUSE)))
+            refusal(device.wait_until(lapsing, NanoDuration::from_duration(TEST_PAUSE)))
                 .map(|(code, _)| code)
                 == Some(codes::WAIT_TIMED_OUT)
         });
@@ -2185,7 +2183,7 @@ pub(crate) mod tests {
         reach(&device, point);
         let joined = tool.join();
         let took = start.elapsed();
-        hold.release();
+        drop(hold);
         assert!(
             given_back,
             "the place of the wait is given back as the watcher ends"
@@ -2265,7 +2263,7 @@ pub(crate) mod tests {
     fn a_tool_woken_by_the_end_it_counted_waits_for_the_next() -> Outcome {
         let device = Arc::new(device(&DeviceOptions::default()));
         let tools = &device.watch.shared.tools;
-        let holding = Holding::raise(&tools.hold_before_wakes);
+        let holding = Lift::holding(&tools.hold_before_wakes);
         let first = {
             let device = Arc::clone(&device);
             thread::spawn(move || device.end_service_point())
@@ -2332,7 +2330,7 @@ pub(crate) mod tests {
     fn an_end_takes_out_only_the_threads_it_found() -> Outcome {
         let device = Arc::new(device(&DeviceOptions::default()));
         let tools = &device.watch.shared.tools;
-        let holding = Holding::raise(&tools.hold_in_wakes);
+        let holding = Lift::holding(&tools.hold_in_wakes);
         let end = {
             let device = Arc::clone(&device);
             thread::spawn(move || device.end_service_point())
@@ -2361,7 +2359,7 @@ pub(crate) mod tests {
     fn a_tool_wait_ends_at_its_deadline_during_an_emptying() -> Outcome {
         let device = Arc::new(device(&DeviceOptions::default()));
         let tools = &device.watch.shared.tools;
-        let holding = Holding::raise(&tools.hold_in_wakes);
+        let holding = Lift::holding(&tools.hold_in_wakes);
         let end = {
             let device = Arc::clone(&device);
             thread::spawn(move || device.end_service_point())
@@ -2579,7 +2577,7 @@ pub(crate) mod tests {
         let start = Instant::now();
         while start.elapsed() < hang * 3 && hangs() == 0 {
             device.backend_ref().wake_wait();
-            let _ = device.wait_until(never, NanoDuration::from_duration(PAUSE));
+            let _ = device.wait_until(never, NanoDuration::from_duration(TEST_PAUSE));
         }
         assert!(
             hangs() > 0,
@@ -2878,7 +2876,7 @@ pub(crate) mod tests {
         let scheduler = scheduler()?;
         let device = watched(&DeviceOptions::default(), &scheduler)?;
         let shared = &device.watch.shared;
-        shared.hold_before_idle.store(true, Ordering::SeqCst);
+        let holding = Lift::holding(&shared.hold_before_idle);
         // A service at once: the watcher serves it, then stops before it goes idle, nothing due.
         device
             .watch
@@ -2893,7 +2891,7 @@ pub(crate) mod tests {
             Instant::now() + Duration::from_millis(u64::from(STALL_MS)),
             device.backend_ref(),
         );
-        shared.hold_before_idle.store(false, Ordering::SeqCst);
+        drop(holding);
         assert!(
             until(|| device.watch.service_asks() > asks),
             "the deadline asked as the watcher went idle is served"
@@ -2927,7 +2925,7 @@ pub(crate) mod tests {
         );
         // A turn left by the wake of the ask passes first.
         thread::sleep(TURN);
-        shared.hold_before_publish.store(true, Ordering::SeqCst);
+        let holding = Lift::holding(&shared.hold_before_publish);
         assert!(
             until(|| shared.held_before_publish.load(Ordering::SeqCst)),
             "the watcher stops before it publishes"
@@ -2944,7 +2942,7 @@ pub(crate) mod tests {
             "the deadline published before is not later: the ask wakes nothing"
         );
         device.watch.ask_service_at(second, device.backend_ref());
-        shared.hold_before_publish.store(false, Ordering::SeqCst);
+        drop(holding);
         assert!(
             until(|| device.watch.service_asks() > asks + 1),
             "the second deadline is served"

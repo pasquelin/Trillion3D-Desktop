@@ -4,18 +4,18 @@
 
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::{ClockMode, StepMode};
 use t3dd_frame::conductor::{FrameSettings, LockstepPhase, MAIN_OUTPUT};
 use t3dd_frame::settings::FrameMailboxSettings;
 use t3dd_frame::track::TrackState;
-use t3dd_settings::test_support::name_key;
 
 use crate::l2_common::{
-    ImageProbe, Lift, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service,
-    image_graph, locked, main_service, service_lots, spec, wait_for, within,
+    ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
+    locked, main_service, service_lots, spec, wait_for, within,
 };
 
 #[test]

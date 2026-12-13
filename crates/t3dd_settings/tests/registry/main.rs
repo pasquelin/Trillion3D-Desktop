@@ -95,8 +95,9 @@ pub fn all_values(
         .collect()
 }
 
+use t3dd_base::test_support::name_key;
 pub use t3dd_settings::test_support::file_origin;
-use t3dd_settings::test_support::{file_with_values, name_key, setting_key};
+use t3dd_settings::test_support::{file_with_values, setting_key};
 
 /// A file of `layer` with `values`, each on its own line.
 pub fn file(

@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 use t3dd_base::{ArgValue, HasErrorCode, ModuleName, RawHandle, TickIndex};
 use t3dd_journal::test_support::settle;
 use t3dd_journal::{
@@ -303,8 +303,11 @@ static RANKED_SITES: [JournalSite; SITE_COUNT] = test_sites();
 fn journal_history_resolves_site_by_rank() {
     const ROUNDS: usize = 20;
     const READERS: usize = 3;
-    let writing = AtomicBool::new(true);
+    let writing = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // Lowered as it falls, a failure included: the threads that loop on it end before the
+        // scope waits for them.
+        let writing_on = Lift::holding(&writing);
         // Readers read the history while the service meets the sites for the first time.
         for _ in 0..READERS {
             scope.spawn(|| {
@@ -337,7 +340,7 @@ fn journal_history_resolves_site_by_rank() {
             // A round fits in the ring of this thread; the next waits for the drain.
             settle();
         }
-        writing.store(false, Ordering::Release);
+        drop(writing_on);
     });
     // Read again, every record by the rank of its site: none unknown.
     let mut all = Collected::default();

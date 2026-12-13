@@ -9,11 +9,13 @@
 use std::any::{Any, TypeId};
 use std::num::NonZeroU32;
 
-use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed, TickIndex};
+use t3dd_base::{
+    HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed, TickIndex, TrackId,
+};
 use t3dd_command::{
     AuthorKind, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin, CallRequest, CallSource,
-    CallTicket, Capabilities, CommandSettingsValues, Envelope, Grants, HostFacts, MAIN_TRACK,
-    NoDocuments, OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput,
+    CallTicket, Capabilities, CommandSettingsValues, Envelope, Grants, HostFacts, NoDocuments,
+    OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput,
     TrackCommands, WorldAccess, WorldRead,
 };
 use t3dd_ecs::EntityHandle;
@@ -1073,7 +1075,7 @@ impl Host {
         let limits = PlayLimits::with_rules(steps);
         let sized = track_limits(rate)?;
         let track = registry
-            .open_track(MAIN_TRACK, &sized)
+            .open_track(TrackId::MAIN, &sized)
             .map_err(|error| failed("the main track", &error))?;
         let players = PlayerTable::new(&sized).map_err(|error| failed("the players", &error))?;
         let followed = engine_settings.followed();
@@ -1241,7 +1243,7 @@ impl Host {
                 steps: &mut self.steps,
                 tick: TickIndex(self.tick),
                 opens_step: true,
-                track: MAIN_TRACK,
+                track: TrackId::MAIN,
                 budget: self.budget,
                 play_limits: self.limits,
                 commands: &mut self.track,

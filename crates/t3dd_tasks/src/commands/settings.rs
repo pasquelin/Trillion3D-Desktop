@@ -2744,10 +2744,7 @@ mod tests {
 
     fn level(name: &str, available: u32, max: u32) -> CpuLevel {
         CpuLevel {
-            name: match t3dd_base::NameKey::new(name) {
-                Ok(key) => key,
-                Err(error) => panic!("{name}: {error:?}"),
-            },
+            name: t3dd_base::test_support::name_key(name),
             available,
             max,
             l1d_bytes: 0,

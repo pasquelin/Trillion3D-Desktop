@@ -1,5 +1,5 @@
-//! What the tests of the facade share: the wait for a fact, bounded by a count of looks, never by a
-//! delay; the folder of a test, removed at its end, with its project and the three folders of the
+//! What the tests of the facade share: the wait for a fact, under the bound of a wait of the
+//! tests; the folder of a test, removed at its end, with its project and the three folders of the
 //! user (configuration, data, cache) given as facts, so that nothing of the person running the
 //! tests is read or written; one test at a time; the loop of a host served on a thread of its
 //! own; the rest of that loop, and a record of the journal written at rest.
@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use t3dd_base::test_support::TestFolder;
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, TestFolder, until_within};
 use t3dd_base::{HostKind, HostProfile, RawHandle, TickIndex};
 use t3dd_engine::test_support::{launch_arguments, user_folders};
 use t3dd_engine::{HostLaunch, HostState, LoopWaker, RunningHost, start};
@@ -21,16 +21,13 @@ pub fn started(outcome: Result<RunningHost, t3dd_engine::EngineError>) -> Runnin
     outcome.unwrap_or_else(|error| panic!("the host starts: {}", t3dd_engine::error_text(&error)))
 }
 
-/// The looks a test gives a fact before it fails: past them, the fact never comes.
-const LOOKS: usize = 1 << 26;
-
-/// Waits for `fact`, the thread yielding between two looks; fails past `LOOKS` looks.
+/// Waits for `fact`, the thread yielding between two looks; fails past `TEST_WAIT_LIMIT`.
 pub fn wait_for(what: &str, mut fact: impl FnMut() -> bool) {
     wait_for_value(what, || fact().then_some(()));
 }
 
 /// Waits for the value `look` gives, the thread yielding between two looks; fails past
-/// `LOOKS` looks.
+/// `TEST_WAIT_LIMIT`.
 pub fn wait_for_value<T>(what: &str, look: impl FnMut() -> Option<T>) -> T {
     match look_for(look) {
         Some(value) => value,
@@ -38,16 +35,15 @@ pub fn wait_for_value<T>(what: &str, look: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-/// The value `look` gives, the thread yielding between two looks; `None` past `LOOKS` looks,
-/// for a caller that says more of the fact that never came.
+/// The value `look` gives, the thread yielding between two looks; `None` past
+/// `TEST_WAIT_LIMIT`, for a caller that says more of the fact that never came.
 pub fn look_for<T>(mut look: impl FnMut() -> Option<T>) -> Option<T> {
-    for _ in 0..LOOKS {
-        if let Some(value) = look() {
-            return Some(value);
-        }
-        std::thread::yield_now();
-    }
-    None
+    let mut value = None;
+    let _came = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
+        value = look();
+        value.is_some()
+    });
+    value
 }
 
 /// Waits for `line` in the file of the journal `file`, `step` run before each look: what moves

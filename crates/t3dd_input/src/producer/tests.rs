@@ -16,7 +16,7 @@ use crate::record::{InputKind, NO_WINDOW};
 use crate::ring::{EventTime, FocusRules, InputRings, InputShared, ProducerRing, RingSizes};
 use crate::ring::{StampRules, Written};
 use crate::settings::Background;
-use crate::test_support::{LOOKS, threads_only_scheduler};
+use crate::test_support::{threads_only_scheduler, until};
 
 /// A producer of one life: without a device, it attaches a keyboard; then it presses its key;
 /// one panics once it wrote.
@@ -79,17 +79,9 @@ fn one_life(
         occupancy: CoreOccupancy::Sleeping,
     };
     let thread = scheduler.spawn_dedicated(spec, lent.body(producer))?;
-    let mut looks = 0;
-    while !(wrote.load(Ordering::Acquire) || thread.is_finished()) && looks < LOOKS {
-        std::thread::yield_now();
-        looks += 1;
-    }
+    let _ = until(|| wrote.load(Ordering::Acquire) || thread.is_finished());
     thread.request_stop();
-    while !thread.is_finished() && looks < LOOKS {
-        std::thread::yield_now();
-        looks += 1;
-    }
-    if looks >= LOOKS {
+    if !until(|| thread.is_finished()) {
         return Err("a life of the thread does not end".into());
     }
     Ok(wrote.load(Ordering::Acquire))

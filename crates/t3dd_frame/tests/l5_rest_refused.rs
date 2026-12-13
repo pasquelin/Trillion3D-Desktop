@@ -18,14 +18,14 @@ mod l5_common;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{Lift, TEST_RUN_LIMIT, TEST_WAIT_LIMIT, until_within};
 
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings};
 use t3dd_frame::idle::drains_refused;
 use t3dd_journal::{JournalEntry, JournalGap, RecordObserver, any_ring_pending, journal};
 use t3dd_tasks::{Band, Choice, Count, TaskContext, TaskKind, TaskPayload};
 
-use l2_common::{Lift, Rig, config, wait_for, within};
+use l2_common::{Rig, config, wait_for, within};
 use l5_common::{CountedWakes, drain_everything, give_waker};
 
 /// The reserve of tasks of fixed payload of the scheduler of the test: the fewest it takes,
@@ -51,19 +51,21 @@ static DRAINED: AtomicBool = AtomicBool::new(false);
 /// The count of refused drains the last thread that wakes the loop was made for.
 static HELPED_AT: AtomicU64 = AtomicU64::new(0);
 
-/// Holds its place in the reserve of tasks until a token or the release of all lets it end.
+/// Holds its place in the reserve of tasks until a token or the release of all lets it end: the
+/// release of all is raised by the guard of the test (`Lift`) as it falls, whatever way the test
+/// ends. A place is held across several waits of the test in a row (a place let go, the rings
+/// drained, the loop run until the refusal): at most the bound of a whole test, as a last resort,
+/// never by itself before the test saw what it must.
 fn hold(_: &TaskContext<'_>, _: TaskPayload) {
-    let started = Instant::now();
-    while !ALL_RELEASED.load(Ordering::Acquire)
-        && TOKENS
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
-                left.checked_sub(1)
-            })
-            .is_err()
-    {
-        assert!(started.elapsed() < TEST_WAIT_LIMIT, "never released");
-        std::thread::yield_now();
-    }
+    let released = until_within(TEST_RUN_LIMIT, core::time::Duration::ZERO, &mut || {
+        ALL_RELEASED.load(Ordering::Acquire)
+            || TOKENS
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+    });
+    assert!(released, "never released");
     ENDED.fetch_add(1, Ordering::AcqRel);
 }
 
@@ -106,7 +108,7 @@ fn a_refused_rest_drain_wakes_the_loop() {
         // stays free for the drains.
         scheduler.service_helps_frame = Choice::Off;
         let mut rig = Rig::with(&scheduler, &FrameSettings::default(), ConductorDrive::Owned);
-        let _released = Lift::new(&ALL_RELEASED, true);
+        let _released = Lift::releasing(&ALL_RELEASED);
         let wakes = CountedWakes::new(Some(rig.conductor.wake_handle().to_waker()));
         let _waker = give_waker(&wakes);
         assert!(t3dd_journal::set_record_observer(Box::new(AfterTheCut)).is_ok());

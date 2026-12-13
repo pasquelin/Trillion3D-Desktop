@@ -6,10 +6,10 @@ use std::sync::Arc;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Log, TRACK, Witness, board_registry, closed, prepare_and_attach, present, result,
+    DIRECTORY, Log, Witness, board_registry, closed, prepare_and_attach, present, result,
     scheduler, serve, values, witness, world,
 };
-use t3dd_base::MonotonicClock;
+use t3dd_base::{MonotonicClock, TrackId};
 use t3dd_module::commands::ModuleDescription;
 use t3dd_module::{ModuleHost, ModuleHostValues, PresentModule, ServiceContext};
 
@@ -35,7 +35,7 @@ fn the_last_cause_outlives_the_history() -> Outcome {
     prepare_and_attach(&mut host, true, &scheduler, &commands, clock)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

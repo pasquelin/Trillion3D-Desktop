@@ -892,7 +892,7 @@ mod with_files {
             let mut imposed = t3dd_settings::ImposedValues::new(t3dd_base::TrackId::from_raw(1));
             imposed.push(key, t3dd_settings::SettingValue::Unsigned(50));
             registry
-                .impose(t3dd_command::MAIN_TRACK, &imposed, t3dd_base::TickIndex(0))
+                .impose(t3dd_base::TrackId::MAIN, &imposed, t3dd_base::TickIndex(0))
                 .map_err(|error| format!("{error}"))?;
             host.settle();
         }

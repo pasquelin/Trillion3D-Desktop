@@ -15,11 +15,11 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, held_until};
 
 use l2_common::{one_level, quiet_config, until, within};
 use t3dd_base::{NS_PER_MS, NanoDuration};
-use t3dd_tasks::test_support::{WorkerRole, worker_role_of};
+use t3dd_tasks::test_support::{TEST_POLL, WorkerRole, worker_role_of};
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Counter, Family, NativeThreads, Scheduler,
     SchedulerConfig, SchedulerStatus, TaskContext, TaskError, TaskKind, TaskPayload,
@@ -43,11 +43,14 @@ fn probing() -> SchedulerConfig {
     config
 }
 
-/// A boxed task of a frame that runs until `release` moves: work in flight.
+/// A boxed task of a frame that runs until `release` rises: work in flight. The test lets it go
+/// by a guard (`Lift`), whatever way it ends; the bound of last resort is the bound of a
+/// whole test, above every wait of the test, so the hold never lets go by itself before the test
+/// saw what it must.
 fn hold(
     scheduler: &Scheduler,
     started: &Arc<AtomicU64>,
-    release: &Arc<AtomicU64>,
+    release: &Arc<AtomicBool>,
 ) -> Result<(), TaskError> {
     let (started, release) = (Arc::clone(started), Arc::clone(release));
     scheduler
@@ -56,9 +59,7 @@ fn hold(
             TaskTraits::default(),
             Box::new(move |_| {
                 started.store(1, Ordering::Release);
-                while release.load(Ordering::Acquire) == 0 {
-                    std::thread::yield_now();
-                }
+                held_until(&release);
             }),
         )
         .map(drop)
@@ -71,7 +72,11 @@ fn throttle_probe_never_runs_in_flight() {
         assert!(until(
             || nudge(&scheduler) && probes(&scheduler.status()) > 0
         ));
-        let (started, release) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let (started, release) = (
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let released = Lift::releasing(&release);
         hold(&scheduler, &started, &release)?;
         assert!(until(|| started.load(Ordering::Acquire) == 1));
         let before = probes(&scheduler.status());
@@ -81,7 +86,7 @@ fn throttle_probe_never_runs_in_flight() {
             before,
             "a probe ran while a lot was in flight"
         );
-        release.store(1, Ordering::Release);
+        drop(released);
         assert!(until(
             || nudge(&scheduler) && probes(&scheduler.status()) > before
         ));
@@ -145,6 +150,17 @@ fn throttle_probe_off_costs_nothing() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// Fixed (test): the least the main thread of `main_thread_class_reread_at_probe_rhythm` pumps
+/// before the test reads its rereads: many turns of its service point, each nudged, so that the
+/// rereads counted are those of several probes rather than of the first alone. Not a bound: the
+/// wait goes on past it until a reread came.
+const PUMPED_AT_LEAST: Duration = Duration::from_millis(200);
+
+/// Fixed (test): the budget of one turn of the service point of the main thread between two looks
+/// of that test: as long as the pause between them, so that the thread serves while the test
+/// waits.
+const PUMP_TURN: NanoDuration = NanoDuration::from_millis(1);
+
 #[test]
 fn main_thread_class_reread_at_probe_rhythm() {
     within(|| {
@@ -152,19 +168,19 @@ fn main_thread_class_reread_at_probe_rhythm() {
         let mut main =
             scheduler.attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)?;
         let started = Instant::now();
-        // Two hundred milliseconds at least, and until a reread came, at most `TEST_WAIT_LIMIT`: on
-        // a loaded machine the first probe may come late.
-        while started.elapsed() < Duration::from_millis(200)
-            || scheduler.throttle_reading().main_thread_rereads == 0
-        {
-            assert!(
-                started.elapsed() < TEST_WAIT_LIMIT,
-                "the main thread never reread its class"
-            );
-            nudge(&scheduler);
-            assert!(main.pump(NanoDuration(1_000_000)).is_ok());
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        // `PUMPED_AT_LEAST` at least, and until a reread came, at most `TEST_WAIT_LIMIT`: on a
+        // loaded machine the first probe may come late. A nudge and a pump between two looks,
+        // kept in the fact waited for.
+        let reread = t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, TEST_POLL, &mut || {
+            let done = started.elapsed() >= PUMPED_AT_LEAST
+                && scheduler.throttle_reading().main_thread_rereads > 0;
+            if !done {
+                nudge(&scheduler);
+                assert!(main.pump(PUMP_TURN).is_ok());
+            }
+            done
+        });
+        assert!(reread, "the main thread never reread its class");
         assert!(main.pump(NanoDuration(u64::MAX)).is_ok());
         let reading = scheduler.throttle_reading();
         let probes_run = probes(&scheduler.status());
@@ -251,9 +267,10 @@ fn rest_once(scheduler: &Scheduler) -> bool {
     })
 }
 
-/// How long `rest_once` waits for the workers to rest: shorter than the bound of a whole test
-/// (`TEST_WAIT_LIMIT`), so that a test that waits for them fails with its own message.
-const REST_LIMIT: Duration = Duration::from_secs(30);
+/// How long `rest_once` waits for the workers to rest: half the bound of the wait for a fact
+/// (`TEST_WAIT_LIMIT`) that `rested` runs inside, so that a test that waits for them fails with
+/// its own message, not the one of the wait around it.
+const REST_LIMIT: Duration = TEST_INNER_WAIT_LIMIT;
 
 /// `rest_once`, for an `until` that waits for something else: never what it waits for, and
 /// failed at once, with its own message, when the workers never came back to rest.
@@ -336,8 +353,9 @@ fn level_remeasure_waits_for_nothing_in_flight() {
 /// A provider of threads whose workers of the service family — the workers of service and the
 /// waited workers (amendment 42 point 5 (b)) — begin only once the test lets them go, as a
 /// loaded machine keeps a thread off the cores (amendment 53 point 3, amendment 26 point 17): the
-/// start waits for them its bound at most, the stop never. Kept off at most the bound of a step of
-/// a test (`TEST_WAIT_LIMIT`), so that none is left hanging.
+/// start waits for them its bound at most, the stop never. Let go by a guard of the test
+/// (`KeptOff::releasing`) as it falls, whatever way the test ends; kept off at most the bound of a
+/// whole test, as a last resort (`held_until`), so that none is left hanging.
 #[derive(Clone, Default)]
 struct KeptOff(Arc<Held>);
 
@@ -355,9 +373,9 @@ struct Held {
 }
 
 impl KeptOff {
-    /// Lets the workers of the service family begin.
-    fn release(&self) {
-        self.0.released.store(true, Ordering::Release);
+    /// The guard that lets the workers of the service family begin as it falls.
+    fn releasing(&self) -> Lift<'_> {
+        Lift::releasing(&self.0.released)
     }
 
     /// The workers of the service family kept off so far.
@@ -398,7 +416,7 @@ impl ThreadProvider for KeptOff {
             stack_bytes,
             Box::new(move || {
                 if let Some(held) = &held {
-                    let _ = until(|| held.released.load(Ordering::Acquire));
+                    held_until(&held.released);
                 }
                 body();
                 if let Some(held) = held {
@@ -441,12 +459,13 @@ fn a_start_waits_for_workers_of_service_kept_off_the_cores_its_bound_at_most() {
         let after = t3dd_journal::newest_sequence();
         // The workers of service are let go only once the start returned: a start that waited
         // for them past its bound would never return.
+        let released = kept_off.releasing();
         let scheduler = Scheduler::start_with(
             &config,
             &t3dd_topology::test_support::levels_machine(&[("Performance", 2), ("Efficiency", 2)]),
             Box::new(kept_off.clone()),
         );
-        kept_off.release();
+        drop(released);
         let scheduler = scheduler?;
         assert!(
             kept_off.kept_of_service() >= 1,
@@ -487,6 +506,7 @@ fn stop_never_waits_for_workers_of_service_kept_off_the_cores() {
             ..quiet_config()
         };
         let kept_off = KeptOff::default();
+        let released = kept_off.releasing();
         // One level: the service of the standard class, so that once let go, each leaves at
         // once even on a loaded machine.
         let scheduler = Scheduler::start_with(&config, &one_level(4), Box::new(kept_off.clone()))?;
@@ -495,7 +515,7 @@ fn stop_never_waits_for_workers_of_service_kept_off_the_cores() {
         // The workers of the service family are let go only once the stop returned: a stop
         // that waited for them would never return.
         let report = scheduler.stop();
-        kept_off.release();
+        drop(released);
         assert_eq!(kept_off.kept(), u64::from(service_family));
         assert_eq!(
             report.workers_left, service_family,

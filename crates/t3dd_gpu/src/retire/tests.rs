@@ -4604,6 +4604,8 @@ fn the_time_of_reading_a_name() {
     let (alone, alone_range) = run();
     let stop = AtomicBool::new(false);
     let (churned, churned_range) = std::thread::scope(|scope| {
+        // The churn stops as the guard falls, whatever way the test ends.
+        let churning = t3dd_base::test_support::Lift::releasing(&stop);
         scope.spawn(|| {
             while !stop.load(Ordering::Relaxed) {
                 let Ok(index) = slots.take() else {
@@ -4615,7 +4617,7 @@ fn the_time_of_reading_a_name() {
             }
         });
         let times = run();
-        stop.store(true, Ordering::Relaxed);
+        drop(churning);
         times
     });
     eprintln!(

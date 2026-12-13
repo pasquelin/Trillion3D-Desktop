@@ -6721,7 +6721,7 @@ mod tests {
     fn a_project_is_opened_by_its_command_and_a_folder_that_is_no_project_is_refused() {
         let (mut host, mut session) = opened();
         let name = "editor.project.open";
-        let test_folder = crate::test_kit::TestFolder::new(None);
+        let test_folder = crate::test_kit::HostTestFolder::new(None);
         let folder = test_folder.project();
         let json = format!(r#"{{"folder": "{}"}}"#, folder.display());
         for _ in 0..2 {
