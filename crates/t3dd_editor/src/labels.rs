@@ -1062,7 +1062,9 @@ pub(crate) enum Label {
     TipComesBack,
     /// The bubble of the button that puts back the default a line of example declares.
     TipBackToDefault,
+    /// A switch on, as a person reads its value.
     ValueOn,
+    /// A switch off, as a person reads its value.
     ValueOff,
     MenuMoveToProject,
     MenuMoveToAllProjects,

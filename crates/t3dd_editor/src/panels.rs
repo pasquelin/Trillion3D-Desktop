@@ -325,9 +325,19 @@ pub(crate) fn form_words(value: FormValue<'_>) -> String {
         FormValue::On(on) => on.to_string(),
         FormValue::Number(number) => number.to_string(),
         FormValue::Text(text) => text.to_owned(),
-        FormValue::Colour([blue, green, red, _]) => format!("#{red:02x}{green:02x}{blue:02x}"),
+        FormValue::Colour(colour) => {
+            let mut words = String::new();
+            write_colour(&mut words, colour);
+            words
+        }
         FormValue::Span(from, to) => format!("{from} {to}"),
     }
+}
+
+/// Writes after `out` the colour `colour` as a command carries it and a person reads it,
+/// `#rrggbb` ([`form_value`] reads it back): the one writing of a colour in words.
+pub(crate) fn write_colour(out: &mut String, [blue, green, red, _]: Pixel) {
+    let _ = write!(out, "#{red:02x}{green:02x}{blue:02x}");
 }
 
 /// The name of the list of place `place` in a field of `editor.field.set` (`list.<name>`), if it

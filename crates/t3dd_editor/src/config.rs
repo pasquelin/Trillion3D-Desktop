@@ -31,6 +31,7 @@ use t3dd_settings::{SettingKey, SettingValue};
 use crate::command::{self, Action, Combination, Held, KeyContext, SLOTS};
 use crate::engine_settings::{EngineSettings, Given, LineKind, LineNote};
 use crate::labels::{Label, Language, unit_words};
+use crate::panels::write_colour;
 use crate::sample_data::{self, Choice, Initial, Kind, PageId, RENDER_GROUPS, Samples, Value};
 use crate::session::Session;
 use crate::settings::WindowTarget;
@@ -899,12 +900,6 @@ fn value_words(value: &Value, whole: bool) -> Option<String> {
     })
 }
 
-/// Writes after `out` the colour `color` as a command carries it and a person reads it, `#rrggbb`.
-fn write_colour(out: &mut String, [blue, green, red, _]: Pixel) {
-    use std::fmt::Write as _;
-    let _ = write!(out, "#{red:02x}{green:02x}{blue:02x}");
-}
-
 /// Writes after `out` the default of the line of example `row` as a person reads it in
 /// `language`, from its declaration alone ([`sample_data::SampleRow::default`]), with no storage
 /// of its own: a number as the window writes it ([`settings_origin::write_readable_number`]; its
@@ -931,16 +926,21 @@ fn write_default_words(out: &mut String, row: &sample_data::SampleRow, language:
     true
 }
 
-/// Writes after `out` the words of a value of the engine the window shows without setting it: in
-/// the room `out` already has, a list without a storage of its own.
-fn write_engine_words(out: &mut String, value: &SettingValue) {
+/// Writes after `out` the words of a value of the engine the window shows without setting it, in
+/// `language`, as the other values are said ([`settings_origin::said_value`]): a switch by the
+/// words of its state, a number as the window writes it; in the room `out` already has, a list
+/// without a storage of its own.
+fn write_engine_words(out: &mut String, value: &SettingValue, language: Language) {
     use std::fmt::Write as _;
     let _ = match value {
         SettingValue::Empty => out.write_str("—"),
-        SettingValue::Bool(on) => write!(out, "{on}"),
+        SettingValue::Bool(on) => out.write_str(settings_origin::switch_words(*on, language)),
         SettingValue::Signed(number) => write!(out, "{number}"),
         SettingValue::Unsigned(number) => write!(out, "{number}"),
-        SettingValue::Float(number) => write!(out, "{number}"),
+        SettingValue::Float(number) => {
+            settings_origin::write_readable_number(out, *number, crate::labels::decimal_sign());
+            Ok(())
+        }
         SettingValue::Choice(rank) => write!(out, "{rank}"),
         SettingValue::Text(text) => out.write_str(text),
         SettingValue::List(items) => {
@@ -948,7 +948,7 @@ fn write_engine_words(out: &mut String, value: &SettingValue) {
                 if rank > 0 {
                     out.push_str(", ");
                 }
-                write_engine_words(out, item);
+                write_engine_words(out, item, language);
             }
             Ok(())
         }
@@ -1541,7 +1541,7 @@ impl Config {
                 continue;
             }
             if row.staged.is_none() {
-                read_row(row, session);
+                read_row(row, session, self.language);
             }
         }
         if shortcuts_moved {
@@ -1636,7 +1636,7 @@ impl Config {
         if let Some(row) = self.rows.get_mut(index)
             && row.staged.is_none()
         {
-            read_row(row, session);
+            read_row(row, session, self.language);
         }
     }
 
@@ -4063,7 +4063,7 @@ impl Config {
             row.staged = None;
         }
         if row.staged.is_none() {
-            read_row(row, session);
+            read_row(row, session, self.language);
             // Nothing waits on the line any more: no dry run for it.
             self.forget_dry_run(index);
         }
@@ -4771,8 +4771,9 @@ fn line_note(
     })
 }
 
-/// Shows in `row` its value in `session`, and whether that value is not its default.
-fn read_row(row: &mut Row, session: &Session) {
+/// Shows in `row` its value in `session`, and whether that value is not its default; a value only
+/// read said in `language`.
+fn read_row(row: &mut Row, session: &Session, language: Language) {
     // A shortcut shows what the session holds, unless a capture waits on it.
     if let Control::Capture(shortcut) = &mut row.control {
         if shortcut.waiting().is_none() {
@@ -4798,7 +4799,7 @@ fn read_row(row: &mut Row, session: &Session) {
         Source::Engine(key) => {
             row.differs = session.settings.changed(key);
             if let Some(value) = session.settings.value(key) {
-                show_engine(&mut row.control, value);
+                show_engine(&mut row.control, value, language);
             }
         }
         Source::Shown => {}
@@ -4822,8 +4823,8 @@ fn show_value(control: &mut Control, value: &Value) {
     }
 }
 
-/// Shows the value of the engine `value` in `control`.
-fn show_engine(control: &mut Control, value: &SettingValue) {
+/// Shows the value of the engine `value` in `control`, a value only read said in `language`.
+fn show_engine(control: &mut Control, value: &SettingValue, language: Language) {
     match (control, value) {
         (Control::Toggle(_, on), SettingValue::Bool(now)) => *on = *now,
         (Control::Choice(_, _, chosen), SettingValue::Choice(rank)) => {
@@ -4841,7 +4842,7 @@ fn show_engine(control: &mut Control, value: &SettingValue) {
         (Control::Text(field), SettingValue::Text(words)) => field.set(words),
         (Control::Readout(words), value) => {
             words.clear();
-            write_engine_words(words, value);
+            write_engine_words(words, value, language);
         }
         _ => {}
     }
