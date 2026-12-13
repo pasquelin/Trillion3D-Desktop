@@ -1214,6 +1214,21 @@ format = "t3dd.settings.v1"
     }
 
     #[test]
+    fn a_work_tree_made_under_a_store_is_a_work_tree() {
+        // A work tree under the `.git` of a repository holds its own `.git`, met first: git is
+        // asked (here it refuses the made-up link), never « outside a repository ».
+        let folder = TestFolder::new("dev-setting-tree-under-a-store");
+        let tree = folder.path().join("repository").join(".git").join("wt");
+        write_file(&tree.join(".git"), "not a link to a repository\n");
+        let tool = tool_started_in(&folder, &tree);
+        assert!(
+            tool.surroundings.repository.read().is_err(),
+            "{:?}",
+            tool.surroundings.repository.read()
+        );
+    }
+
+    #[test]
     fn a_root_that_cannot_be_read_says_why_and_is_no_absence() {
         // A `.git` git refuses: the root cannot be read, which is not « outside a repository ».
         let folder = TestFolder::new("dev-setting-broken-root");
@@ -1310,6 +1325,28 @@ format = "t3dd.settings.v1"
                 .iter()
                 .any(|entry| entry.name == "dev.conformity.header_stem_chars"),
             "{result:?}"
+        );
+        // The same entry taken as a refusal of the registry (no fault of the reading): the
+        // guard the tooling cannot reach by a file, written then refused, the call failed.
+        let by_the_registry = crate::settings::Refused {
+            read: 0,
+            errors: refused.errors.clone(),
+        };
+        let mut result = FileWritten {
+            files: vec![format!("project:{PROJECT_FILE}")],
+            ..FileWritten::default()
+        };
+        let answered = answer_read_back(
+            before,
+            (after.registry(), &by_the_registry),
+            &write,
+            &[stem],
+            &mut result,
+            &mut |_| {},
+        );
+        assert!(
+            format!("{answered:?}").contains("written_not_applied"),
+            "{answered:?}"
         );
     }
 

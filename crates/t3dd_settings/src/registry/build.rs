@@ -359,7 +359,8 @@ pub struct FreezeReport {
     /// How many of the errors of each file in `file_errors`, the first of them, are faults of its
     /// reading (the preparation of its source included), counted as a swap counts them
     /// (`SwapOutcome::read_errors`): the others are entries the registry refused. A file with no
-    /// error is not named.
+    /// error is not named. The count holds for the first block of a file's errors: cutting
+    /// `file_errors` by it is exact for one file, or for the first file in error.
     pub read_errors: Vec<(Box<str>, usize)>,
 }
 

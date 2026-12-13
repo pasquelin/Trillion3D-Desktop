@@ -633,14 +633,22 @@ impl RepositoryRoot {
             .root
             .get_or_init(|| {
                 let start = self.0.start.as_ref().map_err(Clone::clone)?;
-                let in_a_store = start
+                // The nearest folder that holds `.git` is a work tree; a folder named `.git`
+                // met before it is the store of a repository, where git gives no root (a work
+                // tree made under a store still holds its own `.git`, met first).
+                let in_a_work_tree = start
                     .ancestors()
-                    .any(|folder| folder.file_name().is_some_and(|name| name == GIT_ENTRY));
-                if in_a_store
-                    || !start
-                        .ancestors()
-                        .any(|folder| folder.join(GIT_ENTRY).exists())
-                {
+                    .find_map(|folder| {
+                        if folder.join(GIT_ENTRY).exists() {
+                            Some(true)
+                        } else if folder.file_name().is_some_and(|name| name == GIT_ENTRY) {
+                            Some(false)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(false);
+                if !in_a_work_tree {
                     return Ok(None);
                 }
                 repository_root(start)
