@@ -2,22 +2,25 @@
 
 use core::fmt;
 
-/// Fixed (format): how much a record matters, each level numbered from 1 for `Trace` to 5
-/// for `Error` (`number`, its rank plus one): the number the marks of a record of the history
-/// keep in their low bits, and the one a channel keeps its level as. A channel keeps the
-/// records of its level and above.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub enum JournalLevel {
-    /// The detail of a computation, for whoever follows it step by step.
-    Trace,
-    /// What helps a developer understand a behaviour.
-    Debug,
-    /// What happened: a module started, a file was read.
-    Info,
-    /// Something is off, the engine goes on.
-    Warning,
-    /// Something failed.
-    Error,
+t3dd_base::define_choice_table! {
+    /// Fixed (format): how much a record matters, each level numbered from 1 for `Trace` to 5
+    /// for `Error` (`number`, its rank plus one): the number the marks of a record of the history
+    /// keep in their low bits, and the one a channel keeps its level as. A channel keeps the
+    /// records of its level and above.
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+    pub enum JournalLevel {
+        /// The detail of a computation, for whoever follows it step by step.
+        Trace,
+        /// What helps a developer understand a behaviour.
+        Debug,
+        /// What happened: a module started, a file was read.
+        Info,
+        /// Something is off, the engine goes on.
+        Warning,
+        /// Something failed.
+        Error,
+    }
+    read docs
 }
 
 /// Fixed (structure): the number of levels, the variants of `JournalLevel`.
@@ -25,14 +28,6 @@ pub const LEVEL_COUNT: usize = JournalLevel::ALL.len();
 
 /// The short word of `Warning`, as `journal!` takes it.
 const WARNING_SHORT: &str = "warn";
-
-t3dd_base::define_choice_table!(JournalLevel {
-    Trace,
-    Debug,
-    Info,
-    Warning,
-    Error
-} read);
 
 impl JournalLevel {
     /// Its text: `trace`, `debug`, `info`, `warning`, `error`.

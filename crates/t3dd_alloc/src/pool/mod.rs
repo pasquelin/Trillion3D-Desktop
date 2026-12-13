@@ -29,17 +29,18 @@ use slot::Slot;
 /// Fixed (structure): the most slots a pool may hold, every 32-bit index.
 const HANDLE_SPACE: u64 = 1 << 32;
 
-/// How a pool keeps its slots (`memory.pool.layout`, per pool).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum PoolLayout {
-    /// `blocks`: fixed-size blocks; grows without moving anything.
-    Blocks,
-    /// `flat`: one array, its capacity fixed at creation (`initial_blocks ×
-    /// slots_per_block`); the overflow must be `refuse`.
-    Flat,
+t3dd_base::define_choice_table! {
+    /// How a pool keeps its slots (`memory.pool.layout`, per pool).
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub enum PoolLayout {
+        /// `blocks`: fixed-size blocks; grows without moving anything.
+        Blocks,
+        /// `flat`: one array, its capacity fixed at creation (`initial_blocks ×
+        /// slots_per_block`); the overflow must be `refuse`.
+        Flat,
+    }
+    read docs
 }
-
-t3dd_base::define_choice_table!(PoolLayout { Blocks, Flat } read);
 
 impl PoolLayout {
     /// The text form.
@@ -51,20 +52,18 @@ impl PoolLayout {
     }
 }
 
-/// What a full pool does (`memory.pool.default_overflow`, per module).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum PoolOverflow {
-    /// `refuse`: the pool never grows after its creation.
-    Refuse,
-    /// `grow_and_report`: the pool grows by one block, up to `max_blocks`; each growth is
-    /// counted, and its owner reports it.
-    GrowAndReport,
+t3dd_base::define_choice_table! {
+    /// What a full pool does (`memory.pool.default_overflow`, per module).
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub enum PoolOverflow {
+        /// `refuse`: the pool never grows after its creation.
+        Refuse,
+        /// `grow_and_report`: the pool grows by one block, up to `max_blocks`; each growth is
+        /// counted, and its owner reports it.
+        GrowAndReport,
+    }
+    read docs
 }
-
-t3dd_base::define_choice_table!(PoolOverflow {
-    Refuse,
-    GrowAndReport
-} read);
 
 impl PoolOverflow {
     /// The text form.

@@ -125,17 +125,25 @@ impl Word {
             | (self.memory.rank() as u64) << MEMORY_SHIFT
     }
 
-    /// The word `pack` wrote; a byte no variant has, which `pack` never writes, reads as the
-    /// first variant.
+    /// The word `pack` wrote. `pack` is the one writer of these words and puts the rank of a
+    /// variant in each byte: a byte no variant has is a broken invariant, which stops here
+    /// rather than read as a variant (a live case read free would be given back twice).
     fn unpack(word: u64) -> Self {
         let byte = |shift: u32| usize::try_from((word >> shift) & BYTE_MASK).unwrap_or(0);
+        let (Some(state), Some(kind), Some(memory)) = (
+            SlotState::from_rank(byte(STATE_SHIFT)),
+            NativeKind::from_rank(byte(KIND_SHIFT)),
+            MemoryKind::from_rank(byte(MEMORY_SHIFT)),
+        ) else {
+            panic!("a word of a case is written by `pack` alone, a rank in each byte: {word:#x}");
+        };
         Self {
             generation: u32::try_from(word & u64::from(u32::MAX))
                 .unwrap_or(0)
                 .wrapping_add(1),
-            state: SlotState::from_rank(byte(STATE_SHIFT)).unwrap_or(SlotState::Free),
-            kind: NativeKind::from_rank(byte(KIND_SHIFT)).unwrap_or(NativeKind::Heap),
-            memory: MemoryKind::from_rank(byte(MEMORY_SHIFT)).unwrap_or(MemoryKind::Device),
+            state,
+            kind,
+            memory,
         }
     }
 }

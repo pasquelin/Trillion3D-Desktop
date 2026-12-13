@@ -248,8 +248,8 @@ impl PlaceWord {
     }
 
     /// Whether it is the word of use `count` in `state`, whatever the bit « reader gone ».
-    pub(crate) const fn is(self, count: u64, state: PlaceState) -> bool {
-        self.count() == count & COUNT_MASK && self.state() as u8 == state as u8
+    pub(crate) fn is(self, count: u64, state: PlaceState) -> bool {
+        self.count() == count & COUNT_MASK && self.state() == state
     }
 }
 
@@ -774,6 +774,23 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use super::{Deposit, Hardware, PlaceRead, PlaceState, PlaceUse, PlaceWord, SwitchQueue};
+
+    /// The number of each state of a place is a format, kept in the low byte of its word: it
+    /// never changes.
+    #[test]
+    fn every_state_of_a_place_keeps_its_number() {
+        assert_eq!(PlaceState::ALL.map(PlaceState::rank), [0, 1, 2, 3, 4]);
+        assert_eq!(
+            PlaceState::ALL,
+            [
+                PlaceState::Free,
+                PlaceState::Deposited,
+                PlaceState::Taken,
+                PlaceState::Answered,
+                PlaceState::Refused
+            ]
+        );
+    }
 
     /// The word of a place packs its state, the bit « reader gone » and its count apart; a
     /// receipt packs the rank and the count apart.

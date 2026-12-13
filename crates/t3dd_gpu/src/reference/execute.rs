@@ -687,7 +687,7 @@ fn read_rows(words: &mut CommandWords<'_>) -> Option<Rows> {
 
 /// Reads a copy of texels and its extent.
 fn read_texel_copy(words: &mut CommandWords<'_>) -> Option<(TexelCopy, [u32; EXTENT_AXES])> {
-    let copy = match CopyKind::of(words.word())? {
+    let copy = match CopyKind::of_word(words.word())? {
         CopyKind::BufferToTexture => {
             let rows = read_rows(words);
             TexelCopy::BufferToTexture(rows?, read_place(words)?)
@@ -1045,8 +1045,7 @@ impl ReferenceExecution {
                 ] {
                     word.store(value, Ordering::Relaxed);
                 }
-                cell.format
-                    .store(desc.format.rank() as u32, Ordering::Relaxed);
+                cell.format.store(desc.format.word(), Ordering::Relaxed);
                 (Sort::Texture, desc.packed_bytes(), desc.usage.bits())
             }
             CreateRequest::Heap(_) | CreateRequest::View { .. } | CreateRequest::Sampler { .. } => {
@@ -1442,7 +1441,7 @@ fn read_shape(shapes: &[ShapeCell], rank: u32, generation: u32) -> Option<Shape>
         mips: cell.mips.load(Ordering::Relaxed),
         layers: cell.layers.load(Ordering::Relaxed),
         samples: cell.samples.load(Ordering::Relaxed),
-        format: TextureFormat::from_rank(widen(format))?,
+        format: TextureFormat::of_word(format)?,
     };
     // Acquire: a creation that cleared the generation before rewriting these words is seen
     // by the reading below.
@@ -1883,7 +1882,7 @@ impl ReferenceDevice {
                         )?;
                         copy_usages(Some(&rows_shape), Some(&shape))?;
                         sink.word(header(opcode, length));
-                        sink.word(CopyKind::BufferToTexture.rank() as u32);
+                        sink.word(CopyKind::BufferToTexture.word());
                         rows(&mut sink, source, from);
                         sink.place(target, to.place);
                     }
@@ -1898,7 +1897,7 @@ impl ReferenceDevice {
                         )?;
                         copy_usages(Some(&shape), Some(&rows_shape))?;
                         sink.word(header(opcode, length));
-                        sink.word(CopyKind::TextureToBuffer.rank() as u32);
+                        sink.word(CopyKind::TextureToBuffer.word());
                         sink.place(source, from.place);
                         rows(&mut sink, target, to);
                     }
@@ -1913,7 +1912,7 @@ impl ReferenceDevice {
                             source == target && places_overlap(from.place, to.place, extent),
                         )?;
                         sink.word(header(opcode, length));
-                        sink.word(CopyKind::TextureToTexture.rank() as u32);
+                        sink.word(CopyKind::TextureToTexture.word());
                         sink.place(source, from.place);
                         sink.place(target, to.place);
                     }
@@ -2091,7 +2090,7 @@ impl ReferenceDevice {
     ) -> Result<(), SkippedCommand> {
         let ring = ReadRingId::new(words.word(), words.word());
         let slot = words.word();
-        let kind = ReadKind::of(words.word()).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
+        let kind = ReadKind::of_word(words.word()).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
         let (source, bytes) = match kind {
             ReadKind::Buffer => {
                 let range = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
@@ -2106,7 +2105,7 @@ impl ReferenceDevice {
             ReadKind::Texture => {
                 let place = read_place(&mut words).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let extent = [words.word(), words.word()];
-                let declared = TextureFormat::from_rank(widen(words.word()));
+                let declared = TextureFormat::of_word(words.word());
                 let row_bytes = words.wide();
                 let (native, shape) = self.native_place(handles, place, extent)?;
                 copy_usages(Some(&shape), None)?;
@@ -2130,7 +2129,7 @@ impl ReferenceDevice {
                     return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
                 }
                 let bytes = u64::from(extent[1]).saturating_mul(row_bytes);
-                let format = shape.format.rank() as u32;
+                let format = shape.format.word();
                 ((native, place.place, 0, extent, format, row_bytes), bytes)
             }
         };
@@ -2148,7 +2147,7 @@ impl ReferenceDevice {
         sink.word(ring.rank());
         sink.word(ring.generation());
         sink.word(slot);
-        sink.word(kind.rank() as u32);
+        sink.word(kind.word());
         match kind {
             ReadKind::Buffer => sink.span(native, offset, bytes),
             ReadKind::Texture => {
@@ -2171,7 +2170,7 @@ impl ReferenceDevice {
         let _generation = words.word();
         let slot = words.word();
         let ring = self.readback.ring(rank)?;
-        match ReadKind::of(words.word())? {
+        match ReadKind::of_word(words.word())? {
             ReadKind::Buffer => {
                 let (from, offset, bytes) = words.range()?;
                 self.copy_out(from, &ring, slot, |_| core::iter::once((offset, 0, bytes)))

@@ -101,17 +101,18 @@ pub const DEFAULT_ALLOCATOR: AllocatorChoice = AllocatorChoice::Auto;
 /// engine is designed for, so that no rule "per GiB" overcommits.
 pub const DEFAULT_UNREAD_TOTAL_BYTES: u64 = 2 * GIB;
 
-/// What an arena keeps after its stage (`memory.arena.retention`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum ArenaRetention {
-    /// `keep`: the arena keeps its largest chunk; it shrinks only on a trim request.
-    Keep,
-    /// `high_water`: the arena also shrinks by itself, to its recent high-water mark, when
-    /// a window of `memory.arena.high_water_window_s` ends.
-    HighWater,
+t3dd_base::define_choice_table! {
+    /// What an arena keeps after its stage (`memory.arena.retention`).
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub enum ArenaRetention {
+        /// `keep`: the arena keeps its largest chunk; it shrinks only on a trim request.
+        Keep,
+        /// `high_water`: the arena also shrinks by itself, to its recent high-water mark, when
+        /// a window of `memory.arena.high_water_window_s` ends.
+        HighWater,
+    }
+    read docs
 }
-
-t3dd_base::define_choice_table!(ArenaRetention { Keep, HighWater } read);
 
 impl ArenaRetention {
     /// The text form.
@@ -123,22 +124,19 @@ impl ArenaRetention {
     }
 }
 
-/// From which pressure level the caches are trimmed (`memory.trim.on_pressure`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum TrimOnPressure {
-    /// `never`.
-    Never,
-    /// `warning`: from the warning level.
-    Warning,
-    /// `critical`: at the critical level only.
-    Critical,
+t3dd_base::define_choice_table! {
+    /// From which pressure level the caches are trimmed (`memory.trim.on_pressure`).
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub enum TrimOnPressure {
+        /// `never`.
+        Never,
+        /// `warning`: from the warning level.
+        Warning,
+        /// `critical`: at the critical level only.
+        Critical,
+    }
+    read docs
 }
-
-t3dd_base::define_choice_table!(TrimOnPressure {
-    Never,
-    Warning,
-    Critical
-} read);
 
 impl TrimOnPressure {
     /// The text form.
@@ -151,23 +149,20 @@ impl TrimOnPressure {
     }
 }
 
-/// When the global allocator is asked to give its memory back to the system
-/// (`memory.release.on`), through the release nudge.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum ReleaseOn {
-    /// `never`: nothing is forced; the scope `allocator` of a trim is refused.
-    Never,
-    /// `trim`: the scope `allocator` joins every trim, asked or set off by pressure.
-    Trim,
-    /// `trim_and_rest`: also when the loop goes to rest.
-    TrimAndRest,
+t3dd_base::define_choice_table! {
+    /// When the global allocator is asked to give its memory back to the system
+    /// (`memory.release.on`), through the release nudge.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub enum ReleaseOn {
+        /// `never`: nothing is forced; the scope `allocator` of a trim is refused.
+        Never,
+        /// `trim`: the scope `allocator` joins every trim, asked or set off by pressure.
+        Trim,
+        /// `trim_and_rest`: also when the loop goes to rest.
+        TrimAndRest,
+    }
+    read docs
 }
-
-t3dd_base::define_choice_table!(ReleaseOn {
-    Never,
-    Trim,
-    TrimAndRest
-} read);
 
 impl ReleaseOn {
     /// The text form.
@@ -185,25 +180,22 @@ impl ReleaseOn {
     }
 }
 
-/// What is written once at load by the thread that will use it (`memory.prefault`). Its
-/// `Default` is the choice of every system the rule does not turn off (`prefault_rule`): the
-/// value a set of settings holds before the rule of its system is read.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub enum Prefault {
-    /// `off`.
-    Off,
-    /// `arenas`: each worker writes its arena's first chunk.
-    Arenas,
-    /// `arenas_and_pools`: arenas, the first blocks of pools and the direct buffers.
-    #[default]
-    ArenasAndPools,
+t3dd_base::define_choice_table! {
+    /// What is written once at load by the thread that will use it (`memory.prefault`). Its
+    /// `Default` is the choice of every system the rule does not turn off (`prefault_rule`): the
+    /// value a set of settings holds before the rule of its system is read.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub enum Prefault {
+        /// `off`.
+        Off,
+        /// `arenas`: each worker writes its arena's first chunk.
+        Arenas,
+        /// `arenas_and_pools`: arenas, the first blocks of pools and the direct buffers.
+        #[default]
+        ArenasAndPools,
+    }
+    read docs
 }
-
-t3dd_base::define_choice_table!(Prefault {
-    Off,
-    Arenas,
-    ArenasAndPools
-} read);
 
 impl Prefault {
     /// The text form.
@@ -226,18 +218,19 @@ impl Prefault {
     }
 }
 
-/// Whether huge pages are asked for (`memory.huge_pages`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum HugePages {
-    /// `off`.
-    Off,
-    /// `on`: on Linux, advice on the direct buffers; on Windows, the large pages of the
-    /// allocator, set by what launches the process, for its own memory (a direct buffer is
-    /// refused with its reason); refused with its reason elsewhere.
-    On,
+t3dd_base::define_choice_table! {
+    /// Whether huge pages are asked for (`memory.huge_pages`).
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub enum HugePages {
+        /// `off`.
+        Off,
+        /// `on`: on Linux, advice on the direct buffers; on Windows, the large pages of the
+        /// allocator, set by what launches the process, for its own memory (a direct buffer is
+        /// refused with its reason); refused with its reason elsewhere.
+        On,
+    }
+    read docs
 }
-
-t3dd_base::define_choice_table!(HugePages { Off, On } read);
 
 impl HugePages {
     /// The text form.

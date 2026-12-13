@@ -9,7 +9,14 @@
 /// by `rank` and read back by `from_rank`: one numbering, never the number of a variant on one
 /// side and its place in a table on the other. `pub(crate)` before the type keeps the table
 /// inside its crate, for a type nothing outside it reads by its rank. `#[derive(SettingChoice)]`
-/// gives a choice of a crate that sees the settings the same, from its variants themselves.
+/// gives a choice of a crate that sees the settings the same table when it is asked for it, by
+/// `#[setting_choice(table)]` or `#[setting_choice(table, read)]`.
+///
+/// For a choice whose texts another crate gives (the reflection of a choice of a crate that does
+/// not see it), the enumeration itself is written inside the macro, followed by `read docs`: the
+/// macro writes it as it is, its table with `from_rank`, and `VARIANT_DOCS`, the words of the
+/// `///` of each variant at its rank. The text of a variant is so written once, where the variant
+/// is; a constant, it is in no build that does not read it.
 ///
 /// The compiler checks the list: a variant left out of it stops the compilation (`rank`
 /// matches every variant, without a wildcard), and so do a variant listed twice, a list out of
@@ -85,9 +92,52 @@
 /// let _ = Side::from_rank(0);
 /// ```
 ///
+/// With its texts:
+///
+/// ```
+/// t3dd_base::define_choice_table! {
+///     /// A side.
+///     #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+///     pub enum Side {
+///         /// The left side,
+///         /// on two lines.
+///         #[default]
+///         Left,
+///         /// The right side.
+///         Right,
+///     }
+///     read docs
+/// }
+/// assert_eq!(Side::VARIANT_DOCS, ["The left side, on two lines.", "The right side."]);
+/// assert_eq!(Side::from_rank(1), Some(Side::Right));
+/// assert_eq!(Side::default(), Side::Left);
+/// ```
+///
 /// The type is `Copy`.
 #[macro_export]
 macro_rules! define_choice_table {
+    (
+        $(#[$($attr:tt)*])*
+        pub enum $ty:ident {
+            $($(#[$($variant_attr:tt)*])* $variant:ident),+ $(,)?
+        }
+        read docs
+    ) => {
+        $(#[$($attr)*])*
+        pub enum $ty {
+            $($(#[$($variant_attr)*])* $variant),+
+        }
+
+        $crate::define_choice_table!(@table [pub] $ty [$($variant)+]);
+        $crate::define_choice_table!(@read [pub] $ty);
+
+        impl $ty {
+            /// Fixed (structure): the words of the `///` of each variant, its lines joined by a
+            /// space, at its rank in `ALL`: the one writing of the text a description gives it.
+            pub const VARIANT_DOCS: [&'static str; [$(stringify!($variant)),+].len()] =
+                [$($crate::define_choice_table!(@doc [] $(#[$($variant_attr)*])*)),+];
+        }
+    };
     (pub(crate) $ty:ident { $($variant:ident),+ $(,)? } read) => {
         $crate::define_choice_table!(@table [pub(crate)] $ty [$($variant)+]);
         $crate::define_choice_table!(@read [pub(crate)] $ty);
@@ -146,5 +196,14 @@ macro_rules! define_choice_table {
                 }
             }
         }
+    };
+    (@doc [$($line:literal)*] #[doc = $doc:literal] $($rest:tt)*) => {
+        $crate::define_choice_table!(@doc [$($line)* $doc] $($rest)*)
+    };
+    (@doc [$($line:literal)*] #[$($other:tt)*] $($rest:tt)*) => {
+        $crate::define_choice_table!(@doc [$($line)*] $($rest)*)
+    };
+    (@doc [$($line:literal)*]) => {
+        ::core::concat!($($line),*).trim_ascii()
     };
 }

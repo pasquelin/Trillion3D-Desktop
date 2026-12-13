@@ -21,28 +21,32 @@ use t3dd_journal::settings::DEFAULT_DEVELOPMENT_LEVEL;
 /// their rank given by `rank` and read back by `from_rank`; its starting value `$starting`, the
 /// one writing of the default of its crate. With the texts of the level "texts" (the option
 /// `descriptions`): `doc`, the documentation of the type, and the documentation of each variant,
-/// listed in the order of `ALL`, which the compiler checks; and the former stable names
-/// (`aliases`), read only when a name read is unknown. The text of a variant is the words of its
-/// `///` in its crate, written again here: the reflection of a type of another crate is written
-/// by hand, the derivation that would read them being for the types of the crate that derives.
+/// `$ty::VARIANT_DOCS`, the words of its `///` that its crate's table gives (`read docs`), at its
+/// rank; and the former stable names (`aliases`), read only when a name read is unknown.
 macro_rules! reflect_choice {
     ($ty:ident, $name:literal, $text:ident, $starting:expr) => {
         reflect_choice!(@impl $ty, $name, $text, $starting, &[], &TypeTexts::NONE,
-            [&VariantTexts::NONE; $ty::ALL.len()], $ty::ALL);
+            [VariantTexts::NONE; $ty::ALL.len()]);
     };
     (
         $ty:ident, $name:literal, $text:ident, $starting:expr,
         $(aliases = [$($alias:literal),+],)?
-        doc = $doc:literal,
-        { $($variant:ident => $variant_doc:literal),+ $(,)? }
+        doc = $doc:literal $(,)?
     ) => {
         reflect_choice!(@impl $ty, $name, $text, $starting, &[$($($alias),+)?],
-            &TypeTexts::documented($doc),
-            [$(&VariantTexts::documented($variant_doc)),+], [$($ty::$variant),+]);
+            &TypeTexts::documented($doc), {
+                let mut texts = [VariantTexts::NONE; $ty::ALL.len()];
+                let mut rank = 0;
+                while rank < texts.len() {
+                    texts[rank] = VariantTexts::documented($ty::VARIANT_DOCS[rank]);
+                    rank += 1;
+                }
+                texts
+            });
     };
     (
         @impl $ty:ident, $name:literal, $text:ident, $starting:expr, $aliases:expr,
-        $type_texts:expr, $variant_texts:expr, $listed:expr
+        $type_texts:expr, $variant_texts:expr
     ) => {
         const _: () = {
             use $crate::desc::{PROVIDED_TYPE_VERSION, TypeDesc, ValueKind, VariantDesc};
@@ -52,23 +56,7 @@ macro_rules! reflect_choice {
             use $crate::visit::ValueVisitor;
 
             /// Fixed (structure): the texts of the variants, at their rank in `ALL`.
-            const VARIANT_TEXTS: [&VariantTexts; $ty::ALL.len()] = $variant_texts;
-
-            /// Fixed (structure): the variants the texts are listed for, in the order of `ALL`.
-            const LISTED: [$ty; $ty::ALL.len()] = $listed;
-
-            // The texts of each variant at its rank in `ALL`: a list out of its order stops the
-            // compilation.
-            const _: () = {
-                let mut rank = 0;
-                while rank < LISTED.len() {
-                    assert!(
-                        LISTED[rank] as isize == $ty::ALL[rank] as isize,
-                        "the texts of a choice are listed in the order of its table `ALL`"
-                    );
-                    rank += 1;
-                }
-            };
+            static VARIANT_TEXTS: [VariantTexts; $ty::ALL.len()] = $variant_texts;
 
             /// Fixed (structure): the variants, each named by its text at its rank in `ALL`.
             const VARIANTS: [VariantDesc; $ty::ALL.len()] = {
@@ -76,7 +64,7 @@ macro_rules! reflect_choice {
                 let mut rank = 0;
                 while rank < variants.len() {
                     variants[rank] =
-                        VariantDesc::unit($ty::ALL[rank].$text()).with_texts(VARIANT_TEXTS[rank]);
+                        VariantDesc::unit($ty::ALL[rank].$text()).with_texts(&VARIANT_TEXTS[rank]);
                     rank += 1;
                 }
                 variants
@@ -153,107 +141,77 @@ reflect_choice!(
     PhotometricUnit::ALL[0]
 );
 reflect_choice!(
-    JournalLevel, "journal.level_choice", as_str, DEFAULT_DEVELOPMENT_LEVEL,
-    doc = "The level of a channel of the journal (`journal.level.*`).",
-    {
-        Trace => "The detail of a computation, for whoever follows it step by step.",
-        Debug => "What helps a developer understand a behaviour.",
-        Info => "What happened: a module started, a file was read.",
-        Warning => "Something is off, the engine goes on.",
-        Error => "Something failed.",
-    }
+    JournalLevel,
+    "journal.level_choice",
+    as_str,
+    DEFAULT_DEVELOPMENT_LEVEL,
+    doc = "The level of a channel of the journal (`journal.level.*`)."
 );
 reflect_choice!(
-    ArenaRetention, "memory.retention_choice", as_str, DEFAULT_ARENA_RETENTION,
-    doc = "What an arena keeps after its stage (`memory.arena.retention`).",
-    {
-        Keep => "`keep`: the arena keeps its largest chunk; it shrinks only on a trim request.",
-        HighWater => "`high_water`: the arena also shrinks by itself, to its recent high-water \
-                      mark, when a window of `memory.arena.high_water_window_s` ends.",
-    }
+    ArenaRetention,
+    "memory.retention_choice",
+    as_str,
+    DEFAULT_ARENA_RETENTION,
+    doc = "What an arena keeps after its stage (`memory.arena.retention`)."
 );
 reflect_choice!(
-    PoolOverflow, "memory.overflow_choice", as_str, DEFAULT_POOL_OVERFLOW,
-    doc = "What a pool does when it is full (`memory.pool.default_overflow`).",
-    {
-        Refuse => "`refuse`: the pool never grows after its creation.",
-        GrowAndReport => "`grow_and_report`: the pool grows by one block, up to `max_blocks`; each \
-                          growth is counted, and its owner reports it.",
-    }
+    PoolOverflow,
+    "memory.overflow_choice",
+    as_str,
+    DEFAULT_POOL_OVERFLOW,
+    doc = "What a pool does when it is full (`memory.pool.default_overflow`)."
 );
 reflect_choice!(
-    PoolLayout, "memory.layout_choice", as_str, DEFAULT_POOL_LAYOUT,
-    doc = "How a pool lays its slots out (`memory.pool.layout`).",
-    {
-        Blocks => "`blocks`: fixed-size blocks; grows without moving anything.",
-        Flat => "`flat`: one array, its capacity fixed at creation (`initial_blocks × \
-                 slots_per_block`); the overflow must be `refuse`.",
-    }
+    PoolLayout,
+    "memory.layout_choice",
+    as_str,
+    DEFAULT_POOL_LAYOUT,
+    doc = "How a pool lays its slots out (`memory.pool.layout`)."
 );
 reflect_choice!(
-    TrimOnPressure, "memory.trim_from_choice", as_str, DEFAULT_TRIM_ON_PRESSURE,
-    doc = "From which pressure the caches are trimmed (`memory.trim.on_pressure`).",
-    {
-        Never => "`never`.",
-        Warning => "`warning`: from the warning level.",
-        Critical => "`critical`: at the critical level only.",
-    }
+    TrimOnPressure,
+    "memory.trim_from_choice",
+    as_str,
+    DEFAULT_TRIM_ON_PRESSURE,
+    doc = "From which pressure the caches are trimmed (`memory.trim.on_pressure`)."
 );
 reflect_choice!(
-    ReleaseOn, "memory.release_choice", as_str, DEFAULT_RELEASE_ON,
-    doc = "When the allocator is asked to give its memory back (`memory.release.on`).",
-    {
-        Never => "`never`: nothing is forced; the scope `allocator` of a trim is refused.",
-        Trim => "`trim`: the scope `allocator` joins every trim, asked or set off by pressure.",
-        TrimAndRest => "`trim_and_rest`: also when the loop goes to rest.",
-    }
+    ReleaseOn,
+    "memory.release_choice",
+    as_str,
+    DEFAULT_RELEASE_ON,
+    doc = "When the allocator is asked to give its memory back (`memory.release.on`)."
 );
 reflect_choice!(
-    Prefault, "memory.prefault_choice", as_str, Prefault::default(),
-    doc = "What is written once at load by the thread that will use it (`memory.prefault`).",
-    {
-        Off => "`off`.",
-        Arenas => "`arenas`: each worker writes its arena's first chunk.",
-        ArenasAndPools => "`arenas_and_pools`: arenas, the first blocks of pools and the direct \
-                           buffers.",
-    }
+    Prefault,
+    "memory.prefault_choice",
+    as_str,
+    Prefault::default(),
+    doc = "What is written once at load by the thread that will use it (`memory.prefault`)."
 );
 reflect_choice!(
-    HugePages, "memory.huge_pages_choice", as_str, DEFAULT_HUGE_PAGES,
-    doc = "Whether huge pages are asked for (`memory.huge_pages`).",
-    {
-        Off => "`off`.",
-        On => "`on`: on Linux, advice on the direct buffers; on Windows, the large pages of the \
-               allocator, set by what launches the process, for its own memory (a direct buffer is \
-               refused with its reason); refused with its reason elsewhere.",
-    }
+    HugePages,
+    "memory.huge_pages_choice",
+    as_str,
+    DEFAULT_HUGE_PAGES,
+    doc = "Whether huge pages are asked for (`memory.huge_pages`)."
 );
 reflect_choice!(
-    AllocatorChoice, "memory.allocator_choice", as_str, DEFAULT_ALLOCATOR,
-    doc = "The global allocator chosen at build time (`memory.allocator`).",
-    {
-        Auto => "`auto`: the system's allocator on iOS, iPadOS and Android, whose hardware memory \
-                 tagging a replacement allocator would bypass, and in WebAssembly; mimalloc \
-                 (version 3) elsewhere.",
-        Mimalloc => "`mimalloc`: mimalloc, version 3 unless the option `mimalloc-v2` is on.",
-        MimallocV2 => "`mimalloc_v2`: mimalloc version 2, through the option `mimalloc-v2` of this \
-                       crate.",
-        System => "`system`: the allocator of the system.",
-    }
+    AllocatorChoice,
+    "memory.allocator_choice",
+    as_str,
+    DEFAULT_ALLOCATOR,
+    doc = "The global allocator chosen at build time (`memory.allocator`)."
 );
 // Named by the foundation, which declares it (`ecs.md` §3.4); its former name, from when the
 // scheduler held a copy of it, is kept as an alias.
 reflect_choice!(
-    Placement, "base.worker_placement", name, Placement::default(),
+    Placement,
+    "base.worker_placement",
+    name,
+    Placement::default(),
     aliases = ["task.pin_workers_choice"],
-    doc = "How the frame workers are placed (`task.pin_workers`).",
-    {
-        Off => "Not placed: the class alone steers them.",
-        Level => "Each frame worker's mask is the units of the fast levels.",
-        LevelSoft => "The same preference, soft: the system may move the thread under contention; \
-                      the only placement that crosses the groups of 64 processors of Windows.",
-        Core => "One core per worker, along the domains: on a measure only, never a default.",
-    }
+    doc = "How the frame workers are placed (`task.pin_workers`)."
 );
 
 #[cfg(test)]
@@ -358,6 +316,14 @@ mod tests {
                 Some("The level of a channel of the journal (`journal.level.*`).")
             );
             assert_eq!(level.variants[4].texts.doc(), Some("Something failed."));
+            // A `///` of two lines, its lines joined by a space.
+            assert_eq!(
+                ArenaRetention::TYPE_DESC.variants[1].texts.doc(),
+                Some(
+                    "`high_water`: the arena also shrinks by itself, to its recent high-water \
+                     mark, when a window of `memory.arena.high_water_window_s` ends."
+                )
+            );
         }
     }
 }

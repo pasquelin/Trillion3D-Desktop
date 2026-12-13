@@ -130,26 +130,31 @@ impl SwitchRequest {
     }
 }
 
-/// Fixed (format): what the host decided for a request, as an outcome carries it, by the number
-/// of its variant.
+/// Fixed (format): what the host decided for a request, as an outcome carries it, by its rank
+/// (`rank`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
 pub enum SwitchDecision {
     /// Applied: the modules named are switched.
-    Done = 0,
+    Done,
     /// Nothing to do: the module was as asked.
-    Unchanged = 1,
+    Unchanged,
     /// Refused, failed or cancelled, with its code.
-    Failed = 2,
+    Failed,
 }
 
+t3dd_base::define_choice_table!(pub(crate) SwitchDecision {
+    Done,
+    Unchanged,
+    Failed
+} read);
+
 impl SwitchDecision {
-    /// The decision of `byte`; a byte no decision writes reads failed.
+    /// The decision of `byte`, a byte of a record (`BYTE_MASK`), which a rank holds whole; a
+    /// byte no decision writes reads failed.
     const fn of(byte: u64) -> Self {
-        match byte {
-            0 => Self::Done,
-            1 => Self::Unchanged,
-            _ => Self::Failed,
+        match Self::from_rank(byte as usize) {
+            Some(decision) => decision,
+            None => Self::Failed,
         }
     }
 }
@@ -198,7 +203,7 @@ impl OutcomeHead {
     const fn head_word(self) -> u64 {
         HEAD_MARK
             | ((self.kind.rank() as u64) << OUTCOME_KIND_SHIFT)
-            | ((self.decision as u64) << DECISION_SHIFT)
+            | ((self.decision.rank() as u64) << DECISION_SHIFT)
             | ((self.cause as u64) << CAUSE_SHIFT)
             | (((self.module as u64) & NAMED_MODULE_MASK) << NAMED_MODULE_SHIFT)
             | if self.unchanged { UNCHANGED } else { 0 }
@@ -560,6 +565,31 @@ mod tests {
         SwitchDecision, SwitchKind, SwitchRequest, find_outcome, records_per_outcome,
         ring_capacity,
     };
+
+    /// The number of each kind and of each decision is a format, kept in the words of a place
+    /// and of an outcome: it never changes.
+    #[test]
+    fn every_kind_and_decision_keeps_its_number() {
+        assert_eq!(SwitchKind::ALL.map(SwitchKind::rank), [0, 1, 2, 3]);
+        assert_eq!(
+            SwitchKind::ALL,
+            [
+                SwitchKind::Enable,
+                SwitchKind::Disable,
+                SwitchKind::DisableCascade,
+                SwitchKind::Reopen
+            ]
+        );
+        assert_eq!(SwitchDecision::ALL.map(SwitchDecision::rank), [0, 1, 2]);
+        assert_eq!(
+            SwitchDecision::ALL,
+            [
+                SwitchDecision::Done,
+                SwitchDecision::Unchanged,
+                SwitchDecision::Failed
+            ]
+        );
+    }
 
     /// A head of an outcome, every field set; the module named on all of its sixteen bits and
     /// the cause on its whole byte, so that a field spilling onto another shows.

@@ -13,7 +13,7 @@ use crate::model::handles::{BufferId, HeapId, TextureId};
 use crate::queue::QueueRole;
 use crate::tape::format::{
     CommandWords, CopyKind, EXTENT_AXES, GROUP_AXES, LoadAction, Opcode, READ_BACK_HEAD_WORDS,
-    ReadKind, WordSink,
+    ReadKind, WordSink, tape_word,
 };
 use crate::tape::recorder::PassRecorder;
 
@@ -146,7 +146,7 @@ pub(crate) fn command_kinds(opcode: Opcode, mut words: CommandWords<'_>) -> (Pas
             touches(PassKinds::COPY, bytes != 0)
         }
         Opcode::CopyTexture => {
-            let read = match CopyKind::of(words.word()) {
+            let read = match CopyKind::of_word(words.word()) {
                 Some(CopyKind::BufferToTexture) => {
                     words.texels().is_some() && words.region().is_some()
                 }
@@ -168,7 +168,7 @@ pub(crate) fn command_kinds(opcode: Opcode, mut words: CommandWords<'_>) -> (Pas
             for _ in 0..READ_BACK_CASE_WORDS {
                 words.word();
             }
-            let reads = match ReadKind::of(words.word()) {
+            let reads = match ReadKind::of_word(words.word()) {
                 Some(ReadKind::Buffer) => words.range().is_some_and(|(_, _, bytes)| bytes != 0),
                 Some(ReadKind::Texture) => {
                     words.region().is_some() && every_word_set(&mut words, EXTENT_AXES)
@@ -245,6 +245,8 @@ t3dd_base::define_choice_table!(pub(crate) Layout {
     CopyDestination,
     Present
 } read);
+
+tape_word!(Layout, read);
 
 /// Levels and layers of a texture.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -336,18 +338,7 @@ t3dd_base::define_choice_table!(pub(crate) CutKind {
     Discard
 } read);
 
-impl CutKind {
-    /// The kind its word says.
-    fn of(word: u32) -> Option<Self> {
-        usize::try_from(word).ok().and_then(Self::from_rank)
-    }
-
-    /// Its word.
-    const fn word(self) -> u32 {
-        // Five kinds: the rank fits a word.
-        self.rank() as u32
-    }
-}
+tape_word!(CutKind, read);
 
 /// Fixed (format): where the second field of a packed word of a cut starts.
 const SECOND_SHIFT: u32 = 8;
@@ -397,6 +388,8 @@ t3dd_base::define_choice_table!(pub(crate) ObjectKind {
     Sampler
 } read);
 
+tape_word!(ObjectKind, read);
+
 /// The kind of `object` as a word, and its handle.
 pub(crate) const fn object_word(object: DeviceObject) -> (u32, RawHandle) {
     let (kind, raw) = match object {
@@ -406,12 +399,12 @@ pub(crate) const fn object_word(object: DeviceObject) -> (u32, RawHandle) {
         DeviceObject::View(id) => (ObjectKind::View, id.raw()),
         DeviceObject::Sampler(id) => (ObjectKind::Sampler, id.raw()),
     };
-    (kind.rank() as u32, raw)
+    (kind.word(), raw)
 }
 
 /// The object of kind `kind` and handle `raw`.
 pub(crate) fn object_of(kind: u32, raw: RawHandle) -> Option<DeviceObject> {
-    let kind = ObjectKind::from_rank(usize::try_from(kind).ok()?)?;
+    let kind = ObjectKind::of_word(kind)?;
     Some(match kind {
         ObjectKind::Buffer => DeviceObject::Buffer(BufferId::from_raw(raw)),
         ObjectKind::Texture => DeviceObject::Texture(TextureId::from_raw(raw)),
@@ -425,16 +418,6 @@ pub(crate) fn object_of(kind: u32, raw: RawHandle) -> Option<DeviceObject> {
 /// which no handle has.
 pub(crate) fn raw_of(index: u32, generation: u32) -> Option<RawHandle> {
     Some(RawHandle::new(index, NonZeroU32::new(generation)?))
-}
-
-/// The queue of rank `rank`.
-fn queue_of(rank: u32) -> Option<QueueRole> {
-    QueueRole::from_rank(usize::try_from(rank).ok()?)
-}
-
-/// The queue `role` as a word.
-fn queue_word(role: QueueRole) -> u32 {
-    t3dd_base::noise::saturated_u32(role.rank())
 }
 
 /// Writes the words of `cut` into `sink`.
@@ -472,7 +455,7 @@ fn write_cut(cut: &SyncCut, sink: &mut impl WordSink) {
                 range.mips,
                 range.first_layer,
                 range.layers,
-                from.rank() as u32 | (to.rank() as u32) << SECOND_SHIFT,
+                from.word() | to.word() << SECOND_SHIFT,
             ] {
                 word(value);
             }
@@ -495,7 +478,7 @@ fn write_cut(cut: &SyncCut, sink: &mut impl WordSink) {
             let (kind, raw) = object_word(object);
             for value in [
                 CutKind::Handoff.word(),
-                kind | queue_word(from) << SECOND_SHIFT | queue_word(to) << THIRD_SHIFT,
+                kind | from.word() << SECOND_SHIFT | to.word() << THIRD_SHIFT,
                 raw.index(),
                 raw.generation().get(),
             ] {
@@ -513,7 +496,7 @@ fn write_cut(cut: &SyncCut, sink: &mut impl WordSink) {
 
 /// The next cut of `words`; `None` for words no cut was written as.
 fn read_cut(words: &mut CommandWords<'_>) -> Option<SyncCut> {
-    match CutKind::of(words.word())? {
+    match CutKind::of_word(words.word())? {
         CutKind::Stages => Some(SyncCut::Stages {
             before: StageMask(words.word()),
             after: StageMask(words.word()),
@@ -529,9 +512,7 @@ fn read_cut(words: &mut CommandWords<'_>) -> Option<SyncCut> {
                 layers: words.word(),
             };
             let layouts = words.word();
-            let layout = |shift: u32| {
-                Layout::from_rank(usize::try_from(layouts >> shift & FIELD_MASK).ok()?)
-            };
+            let layout = |shift: u32| Layout::of_word(layouts >> shift & FIELD_MASK);
             Some(SyncCut::Layout {
                 texture: TextureId::from_raw(raw?),
                 range,
@@ -558,8 +539,8 @@ fn read_cut(words: &mut CommandWords<'_>) -> Option<SyncCut> {
             let raw = raw_of(words.word(), words.word());
             Some(SyncCut::Handoff {
                 object: object_of(packed & FIELD_MASK, raw?)?,
-                from: queue_of(packed >> SECOND_SHIFT & FIELD_MASK)?,
-                to: queue_of(packed >> THIRD_SHIFT & FIELD_MASK)?,
+                from: QueueRole::of_word(packed >> SECOND_SHIFT & FIELD_MASK)?,
+                to: QueueRole::of_word(packed >> THIRD_SHIFT & FIELD_MASK)?,
             })
         }
         CutKind::Discard => Some(SyncCut::Discard {

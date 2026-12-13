@@ -134,6 +134,8 @@ t3dd_base::define_choice_table!(TextureFormat {
     Depth32Float
 } read);
 
+crate::tape::format::tape_word!(pub(crate) TextureFormat, read pub);
+
 impl TextureFormat {
     /// The least common multiple of `bytes` and of the bytes of a texel of every format: an
     /// offset that is a multiple of it suits a copy of `bytes`' alignment and a copy from a

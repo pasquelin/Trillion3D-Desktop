@@ -3,29 +3,25 @@
 //! not wait for the detection of the processor to build (`docs/design/core.md` amendment 78).
 //! The topology gives it its rule (`placement_rule`) and applies it.
 
-/// How the frame workers are placed (`task.pin_workers`). Its `Default` is `off`, what the
-/// rule of the topology gives where it knows nothing: the value a set of settings holds
-/// before the rule is read.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub enum Placement {
-    /// Not placed: the class alone steers them.
-    #[default]
-    Off,
-    /// Each frame worker's mask is the units of the fast levels.
-    Level,
-    /// The same preference, soft: the system may move the thread under contention; the only
-    /// placement that crosses the groups of 64 processors of Windows.
-    LevelSoft,
-    /// One core per worker, along the domains: on a measure only, never a default.
-    Core,
+crate::define_choice_table! {
+    /// How the frame workers are placed (`task.pin_workers`). Its `Default` is `off`, what the
+    /// rule of the topology gives where it knows nothing: the value a set of settings holds
+    /// before the rule is read.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub enum Placement {
+        /// Not placed: the class alone steers them.
+        #[default]
+        Off,
+        /// Each frame worker's mask is the units of the fast levels.
+        Level,
+        /// The same preference, soft: the system may move the thread under contention; the only
+        /// placement that crosses the groups of 64 processors of Windows.
+        LevelSoft,
+        /// One core per worker, along the domains: on a measure only, never a default.
+        Core,
+    }
+    read docs
 }
-
-crate::define_choice_table!(Placement {
-    Off,
-    Level,
-    LevelSoft,
-    Core
-} read);
 
 impl Placement {
     /// The name of the choice.

@@ -19,7 +19,7 @@ const CODES_HEAD: &str = "pub(crate) const fn code(self) -> &'static str {";
 const ROW_HEAD: &str = "Self::";
 
 /// The head of the table of the languages, `define_choice_table!`, whose lines up to its closing
-/// brace each name one language: what the codes read are counted against.
+/// brace name the languages, separated by commas: what the codes read are counted against.
 const TABLE_HEAD: &str = "t3dd_base::define_choice_table!(pub(crate) Language {";
 
 /// The head of the line of the editor's fallback, the language of development:
@@ -42,12 +42,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         .filter_map(|rest| Some((rest.split(' ').next()?, rest.split('"').nth(1)?)))
         .collect();
     // An arm the reading above does not take ends it in silence: the codes read are counted
-    // against the languages of the table, and a difference stops the build.
+    // against the languages of the table, their names alone (neither an empty line nor a
+    // comment), and a difference stops the build.
     let languages = table
         .lines()
         .skip_while(|line| line.trim() != TABLE_HEAD)
         .skip(1)
         .take_while(|line| !line.trim_start().starts_with('}'))
+        .flat_map(|line| line.split("//").next().unwrap_or_default().split(','))
+        .filter(|name| !name.trim().is_empty())
         .count();
     if languages == 0 || rows.len() != languages {
         return Err(format!(

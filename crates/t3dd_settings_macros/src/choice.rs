@@ -165,9 +165,10 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
 
 /// The options of `#[setting_choice(…)]`: whether the type asks for its table (`table`: `ALL`
 /// and `rank`), and with it the variant of a rank (`read`: `from_rank`). A word unknown, a
-/// word read twice and `read` without `table` are refused.
+/// word read twice and `read` without `table`, in one attribute or in several, are refused.
 fn options(attrs: &[Attribute]) -> syn::Result<(bool, bool)> {
     let (mut table, mut read) = (false, false);
+    let mut read_in = None;
     for attr in attrs
         .iter()
         .filter(|attr| attr.path().is_ident(CHOICE_ATTRIBUTE))
@@ -188,12 +189,15 @@ fn options(attrs: &[Attribute]) -> syn::Result<(bool, bool)> {
             *word = true;
             Ok(())
         })?;
-        if read && !table {
-            return Err(syn::Error::new_spanned(
-                attr,
-                format!("`{READ_WORD}` reads the table back: it comes with `{TABLE_WORD}`"),
-            ));
+        if read && read_in.is_none() {
+            read_in = Some(attr);
         }
+    }
+    if let Some(attr) = read_in.filter(|_| !table) {
+        return Err(syn::Error::new_spanned(
+            attr,
+            format!("`{READ_WORD}` reads the table back: it comes with `{TABLE_WORD}`"),
+        ));
     }
     Ok((table, read))
 }

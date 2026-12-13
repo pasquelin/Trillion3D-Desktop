@@ -1395,6 +1395,15 @@ fn choice_values_are_ranks_of_variants() -> Result<(), String> {
     ] {
         holds(&read, part)?;
     }
+    // The two words in two attributes, `read` first: the same as in one.
+    let apart = expand(parse_quote! {
+        #[setting_choice(read)]
+        #[setting_choice(table)]
+        enum Policy { Clamp, Refuse, HdrPq }
+    })?;
+    if apart != read {
+        return Err(format!("two attributes differ from one: {apart}"));
+    }
     // A word unknown, a word twice and `read` without `table` are refused.
     for (input, refusal) in [
         (

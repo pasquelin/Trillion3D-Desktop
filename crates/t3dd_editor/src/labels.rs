@@ -5202,12 +5202,12 @@ mod tests {
     ];
 
     /// Fixed (structure): the words each language says a unit with, in the order of
-    /// [`Language::ALL`], lower case: the units the fields of the editor are measured in, by name (« metres »,
-    /// « degrees », « kilograms », « newtons », « MiB », « radians », « kelvin »…). A word that
-    /// also says something else is read only in the turn that says the unit of a value: « in
-    /// seconds », « in pixels » — a speed « per second » is what a setting does, a pixel the thing
-    /// an image is made of. A word is read whole, where no letter stands right before or after it;
-    /// in Japanese and Chinese, which part no words, as it is written.
+    /// [`Language::ALL`], lower case: the units the fields of the editor are measured in, by
+    /// name (« metres », « degrees », « kilograms », « newtons », « MiB », « radians »,
+    /// « kelvin »…). A word that also says something else is read only in the turn that says the
+    /// unit of a value: « in seconds », « in pixels » — a speed « per second » is what a setting
+    /// does, a pixel the thing an image is made of. A word is read whole, where no letter stands
+    /// right before or after it; in Japanese and Chinese, which part no words, as it is written.
     const UNIT_WORDS: [&[&str]; LANGUAGE_COUNT] = [
         &[
             "mètre",
@@ -5510,11 +5510,12 @@ mod tests {
     const DECIMAL_SIGNS: [char; 2] = ['.', ','];
 
     /// Fixed (structure): how each language says « default », in the order of
-    /// [`Language::ALL`], lower case: the stem of the word, which reads its every form (« predeterminado », « predefinita »,
-    /// « 既定値 »); only the turns that say a default where the word alone also means something
-    /// else — « défaut » alone is also « flaw », « bawaan » alone also « built-in », « padrão »
-    /// alone also « pattern », and the Arabic adjective « افتراضي » alone also « virtual » (a
-    /// virtual texture): its turns that say a default are read, the word alone is not.
+    /// [`Language::ALL`], lower case: the stem of the word, which reads its every form
+    /// (« predeterminado », « predefinita », « 既定値 »); only the turns that say a default where
+    /// the word alone also means something else — « défaut » alone is also « flaw », « bawaan »
+    /// alone also « built-in », « padrão » alone also « pattern », and the Arabic adjective
+    /// « افتراضي » alone also « virtual » (a virtual texture): its turns that say a default are
+    /// read, the word alone is not.
     const DEFAULT_WORDS: [&[&str]; LANGUAGE_COUNT] = [
         &["par défaut", "défaut :"],
         &["default"],

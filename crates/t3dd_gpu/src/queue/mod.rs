@@ -27,6 +27,8 @@ t3dd_base::define_choice_table!(pub(crate) QueueRole {
     Background
 } read);
 
+crate::tape::format::tape_word!(pub(crate) QueueRole, read pub(crate));
+
 impl QueueRole {
     /// Fixed (structure): the logical queues of the model.
     pub const COUNT: usize = QueueRole::ALL.len();

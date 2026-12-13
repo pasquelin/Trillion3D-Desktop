@@ -403,7 +403,6 @@ impl LoopLink {
         posed: t3dd_topology::ThreadClass,
         read: t3dd_topology::ReadBack,
     ) {
-        // Seven classes: the rank plus one fits a byte.
         let number = |class: t3dd_topology::ThreadClass| class.rank() as u8 + 1;
         self.main_class.store(number(posed), Ordering::Relaxed);
         self.main_class_read
@@ -474,6 +473,9 @@ pub(crate) fn class_read(read: t3dd_topology::ReadBack) -> Option<t3dd_topology:
         t3dd_topology::ReadBack::NotReadable => None,
     }
 }
+
+// Every rank plus one fits a byte.
+const _: () = assert!(t3dd_topology::ThreadClass::ALL.len() < u8::MAX as usize);
 
 /// The class of its rank plus one (`ThreadClass::rank`); none for 0.
 fn class_of_number(number: u8) -> Option<t3dd_topology::ThreadClass> {
