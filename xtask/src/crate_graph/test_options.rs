@@ -48,11 +48,11 @@ const ASKER_SEPARATOR: char = '>';
 
 /// An option of the tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TestOption {
+struct TestOption {
     /// The crate that declares it; `None` for every crate.
-    pub package: Option<String>,
+    package: Option<String>,
     /// The option.
-    pub feature: String,
+    feature: String,
 }
 
 impl TestOption {
@@ -64,26 +64,26 @@ impl TestOption {
 
 /// An exception: the crate `asker` may turn on `option` outside the tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Allowance {
+struct Allowance {
     /// The crate that asks.
-    pub asker: String,
+    asker: String,
     /// The crate whose option it asks.
-    pub package: String,
+    package: String,
     /// The option.
-    pub feature: String,
+    feature: String,
 }
 
 /// What the list holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TestOptionList {
     /// The options of the tests.
-    pub options: Vec<TestOption>,
+    options: Vec<TestOption>,
     /// The modules of aids, by name.
-    pub modules: Vec<String>,
+    modules: Vec<String>,
     /// The exceptions.
-    pub allowed: Vec<Allowance>,
+    allowed: Vec<Allowance>,
     /// The programs of the tooling, by crate.
-    pub tools: Vec<String>,
+    tools: Vec<String>,
 }
 
 impl TestOptionList {
@@ -157,8 +157,14 @@ impl TestOptionList {
 
     /// Whether `asker` may turn on `feature` of `package` outside the tests.
     pub fn allows(&self, asker: &str, package: &str, feature: &str) -> bool {
+        self.admits(package, feature, |name| name == asker)
+    }
+
+    /// Whether an exception admits `feature` of `package` for a crate that asks and that
+    /// `asks` accepts.
+    pub fn admits(&self, package: &str, feature: &str, asks: impl Fn(&str) -> bool) -> bool {
         self.allowed.iter().any(|allowance| {
-            allowance.asker == asker && allowance.package == package && allowance.feature == feature
+            allowance.package == package && allowance.feature == feature && asks(&allowance.asker)
         })
     }
 

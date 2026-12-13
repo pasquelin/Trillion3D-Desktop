@@ -3,7 +3,7 @@
 
 use t3dd_command::{command_result, command_set};
 
-use crate::shipped_build::{FileFound, OptionFound, ShippedReport};
+use crate::shipped_build::ShippedReport;
 
 /// What `dev.shipped_build.check` found.
 #[command_result]
@@ -32,24 +32,12 @@ impl ShippedBuildReport {
             options: report
                 .options
                 .iter()
-                .map(
-                    |OptionFound {
-                         program,
-                         package,
-                         feature,
-                     }| format!("{program}: {package}/{feature}"),
-                )
+                .map(|found| format!("{}: {}/{}", found.program, found.package, found.feature))
                 .collect(),
             files: report
                 .files
                 .iter()
-                .map(
-                    |FileFound {
-                         program,
-                         file,
-                         module,
-                     }| format!("{program}: {file} ({module})"),
-                )
+                .map(|found| format!("{}: {} ({})", found.program, found.file, found.module))
                 .collect(),
         }
     }

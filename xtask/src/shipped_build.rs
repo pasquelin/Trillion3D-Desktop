@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::build_time::builder::{ARTIFACT_MESSAGE, MESSAGE_FORMAT};
-use crate::crate_graph::test_options::{Allowance, TestOptionList};
+use crate::crate_graph::test_options::TestOptionList;
 use crate::error::{Error, Result};
 use crate::process;
 use crate::workspace::Workspace;
@@ -27,8 +27,8 @@ use crate::workspace::Workspace;
 /// The kind Cargo gives a target that builds a program.
 const PROGRAM_KIND: &str = "bin";
 
-/// What separates, in the format given to `cargo tree`, a package from its features, and what
-/// ends the features: Cargo writes ` (*)` after a package already shown.
+/// What separates, in the format given to `cargo tree`, a package from its features, and the
+/// features from the ` (*)` Cargo writes after a package already shown.
 const TREE_COLUMN: char = '\t';
 
 /// The format of a line of `cargo tree`: the package, then its features joined by commas.
@@ -148,8 +148,9 @@ pub fn check(root: &Path) -> Result<ShippedReport> {
         }
     }
     report.programs = programs.into_iter().map(|(program, _)| program).collect();
+    // The options of a program are each found once (`options_in_graph`); a file, once for each
+    // executable of its program.
     report.options.sort();
-    report.options.dedup();
     report.files.sort();
     report.files.dedup();
     Ok(report)
@@ -158,40 +159,26 @@ pub fn check(root: &Path) -> Result<ShippedReport> {
 /// The options of the tests on in the graph `graph` of `program`, as `cargo tree` writes it with
 /// [`TREE_FORMAT`], but those an exception of `list` admits: one whose crate that asks is in the
 /// graph too.
-pub fn options_in_graph(program: &str, graph: &str, list: &TestOptionList) -> Vec<OptionFound> {
-    let lines: Vec<(&str, Vec<&str>)> = graph
+fn options_in_graph(program: &str, graph: &str, list: &TestOptionList) -> Vec<OptionFound> {
+    let lines: Vec<(&str, &str)> = graph
         .lines()
         .filter_map(|line| {
-            let (package, rest) = line.split_once(TREE_COLUMN)?;
-            let features = rest.split(TREE_COLUMN).next().unwrap_or_default();
-            let name = package.split_whitespace().next()?;
-            let features = features
-                .split(FEATURE_SEPARATOR)
-                .filter(|feature| !feature.is_empty())
-                .collect();
-            Some((name, features))
+            let mut columns = line.split(TREE_COLUMN);
+            let name = columns.next()?.split_whitespace().next()?;
+            Some((name, columns.next()?))
         })
         .collect();
     let in_graph: BTreeSet<&str> = lines.iter().map(|(name, _)| *name).collect();
-    let admitted = |package: &str, feature: &str| {
-        list.allowed.iter().any(
-            |Allowance {
-                 asker,
-                 package: owner,
-                 feature: option,
-             }| {
-                owner == package && option == feature && in_graph.contains(asker.as_str())
-            },
-        )
-    };
     let mut found = BTreeSet::new();
     for (package, features) in &lines {
-        for feature in features {
-            if list.is_test_option(package, feature) && !admitted(package, feature) {
+        for feature in features.split(FEATURE_SEPARATOR) {
+            if list.is_test_option(package, feature)
+                && !list.admits(package, feature, |asker| in_graph.contains(asker))
+            {
                 found.insert(OptionFound {
                     program: program.to_owned(),
                     package: (*package).to_owned(),
-                    feature: (*feature).to_owned(),
+                    feature: feature.to_owned(),
                 });
             }
         }
@@ -246,12 +233,7 @@ fn read_programs(lines: impl BufRead) -> Result<Vec<(PathBuf, PathBuf)>> {
 
 /// The files of modules of aids of `list` that the file of dependencies `text` of `program`
 /// names, each relative to `root` when it lies under it.
-pub fn files_of_aids(
-    program: &str,
-    text: &str,
-    root: &Path,
-    list: &TestOptionList,
-) -> Vec<FileFound> {
+fn files_of_aids(program: &str, text: &str, root: &Path, list: &TestOptionList) -> Vec<FileFound> {
     let Some((_, sources)) = text
         .lines()
         .next()
