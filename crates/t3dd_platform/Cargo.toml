@@ -46,9 +46,9 @@ conformance = []
 # (docs/regles/07-conventions-rust.md).
 test-support = []
 
-# The base types, the queues and
-# the names (t3dd_base, t3dd_collections); the attachment of the main thread (t3dd_tasks); the contract of the modules the module `window`
-# fulfils (t3dd_module); the settings `window.*` (t3dd_settings, t3dd_reflect); its commands
+# The base types, the queues and the names (t3dd_base, t3dd_collections); the attachment of
+# the main thread (t3dd_tasks); the contract of the modules the module `window` fulfils
+# (t3dd_module); the settings `window.*` (t3dd_settings, t3dd_reflect); its commands
 # (t3dd_command) and the world their state lives in (t3dd_ecs); the ring of the window
 # (t3dd_input); the channel `window` of the journal, what the loop says of a surface slow to go
 # (t3dd_journal); the rectangle of the plane of the frames the plans of the buttons place
