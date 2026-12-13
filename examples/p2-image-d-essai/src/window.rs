@@ -39,7 +39,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowId};
 
-use crate::{Extent, Options, Outcome, Then, Told, WindowRun, run_engine};
+use crate::{Extent, MODULES, Options, Outcome, Then, Told, WindowRun, closed_within, run_engine};
 
 /// Fixed (standard): the format of the images of the layer, the one of a standard range a layer
 /// of Metal takes, and so of the test pattern copied into them.
@@ -53,9 +53,10 @@ const LINK_LATENCY_FRAMES: u8 = {
     deepest
 };
 
-/// Fixed (structure): the waits the main thread waits for the test pattern lent, each within the
-/// wait of the options: the start of the engine, then the drawing.
-const LENT_WAITS: u32 = 2;
+/// Fixed (structure): the waits of the module before it lends the test pattern beside those of
+/// its leases (one per attempt, `--lease-attempts`), each within the wait of the options: the
+/// opening of the device, then the card reaching the drawing.
+const WAITS_BESIDE_LEASES: u32 = 2;
 
 /// Fixed (format): the millihertz of a hertz.
 const MILLIHERTZ: f32 = 1_000.0;
@@ -224,7 +225,14 @@ pub(crate) fn show(
         rate_hz: run.fallback_rate_hz as f32,
         report: None,
     };
-    event_loop.run_app(&mut shown)?;
+    let ran = event_loop.run_app(&mut shown);
+    // The loop ended without the close of the window (the program quit, or the loop refused):
+    // the presentation, the surface and the engine end all the same.
+    if shown.engine.is_some() {
+        let closed = shown.close();
+        shown.report.get_or_insert(closed);
+    }
+    ran?;
     shown
         .report
         .unwrap_or_else(|| Err("the window ended before it was shown".into()))
@@ -236,22 +244,30 @@ impl Shown<'_> {
     fn start_engine(&mut self, extent: Extent) -> Outcome<(Arc<GpuDevice>, TextureId)> {
         let (told, hear) = channel();
         let (done, back) = channel();
-        let order = self
-            .options
-            .order(extent, LAYER_FORMAT, Then::Lend(back, done.clone()), told);
+        let order = self.options.order(
+            extent,
+            LAYER_FORMAT,
+            Then::Lend(back, Some(done.clone())),
+            told,
+        );
         let arguments = self.options.engine_arguments(self.launch.clone());
         let thread = std::thread::Builder::new()
             .name("p2-engine".into())
-            .spawn(move || run_engine(arguments, order))?;
+            .spawn(move || run_engine(arguments, MODULES, order))?;
         let engine = self.engine.insert(EngineAway {
             thread,
             done,
             told: hear,
         });
-        // The engine starts, then its module draws: both within the wait of each.
+        // The engine starts, then its module waits for the device, for each lease and for the
+        // card: within the wait of each.
+        let waits = self
+            .options
+            .lease_attempts
+            .saturating_add(WAITS_BESIDE_LEASES);
         match engine
             .told
-            .recv_timeout(self.options.wait().saturating_mul(LENT_WAITS))
+            .recv_timeout(self.options.wait().saturating_mul(waits))
         {
             Ok(Told::Drawn(device, image)) => {
                 let held = device
@@ -261,9 +277,11 @@ impl Shown<'_> {
                 Ok((held, image))
             }
             Ok(Told::Failed(why)) => Err(why.into()),
-            Ok(Told::Exported(..) | Told::Over(_)) | Err(_) => {
-                Err("the module of the example lent no test pattern".into())
-            }
+            // The engine ended, or is ended now: what it said, when it said why.
+            Ok(Told::Exported(..) | Told::Over(_)) | Err(_) => match self.end_engine() {
+                Err(why) => Err(why),
+                Ok(_) => Err("the module of the example lent no test pattern".into()),
+            },
         }
     }
 
@@ -406,7 +424,7 @@ impl Shown<'_> {
         if let Some(why) = failure {
             return Err(why.into());
         }
-        Ok(self.device.upgrade().is_none())
+        Ok(closed_within(&self.device, self.options.look_pause()))
     }
 
     /// The next instant the window changes, in milliseconds since it was first shown, after

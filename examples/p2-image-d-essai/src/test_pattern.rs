@@ -184,18 +184,20 @@ pub fn size_fits_device(
 ) -> Result<(), String> {
     size_fits(
         size,
-        format,
         device.capabilities().profile().limits.max_texture_2d_side,
+        device.texels_upload_bytes(size, format),
         device.upload_ring().region_bytes(),
     )
 }
 
-/// Whether a test pattern of `[width, height]` in `format` fits a texture whose sides are at
-/// most `side` and a background region of `region` bytes.
+/// Whether a test pattern of `[width, height]` fits a texture whose sides are at most `side`,
+/// and its upload, `sent` bytes in the ring with each row on the step of the rows of a copy
+/// (`GpuDevice::texels_upload_bytes`, `None` past what it counts), a background region of
+/// `region` bytes.
 fn size_fits(
     [width, height]: Extent,
-    format: TextureFormat,
     side: u32,
+    sent: Option<u64>,
     region: u64,
 ) -> Result<(), String> {
     if width > side || height > side {
@@ -203,10 +205,7 @@ fn size_fits(
             "a test pattern of {width}x{height} passes the largest side of a texture of the device, {side}"
         ));
     }
-    let bytes = u64::from(width)
-        .checked_mul(u64::from(height))
-        .and_then(|texels| texels.checked_mul(format.texel_bytes()));
-    if bytes.is_none_or(|bytes| bytes > region) {
+    if sent.is_none_or(|bytes| bytes > region) {
         return Err(format!(
             "a test pattern of {width}x{height} passes what a background region of the upload ring holds, \
              {region} bytes (gpu.upload.bytes_per_image)"
@@ -401,16 +400,18 @@ mod tests {
 
     #[test]
     fn a_size_the_device_cannot_take_is_refused_before_the_pattern() {
-        let format = TextureFormat::Rgba8Unorm;
-        // A pattern of 4 × 4 texels takes 64 bytes.
-        assert_eq!(size_fits([4, 4], format, 4, 64), Ok(()));
+        // A pattern of 4 × 4 texels whose upload takes 64 bytes.
+        assert_eq!(size_fits([4, 4], 4, Some(64), 64), Ok(()));
         assert!(
-            size_fits([5, 1], format, 4, 64).is_err(),
+            size_fits([5, 1], 4, Some(20), 64).is_err(),
             "a side past the texture"
         );
-        assert!(size_fits([4, 4], format, 4, 63).is_err(), "past the region");
-        // Past what 64 bits count: refused, never wrapped.
-        assert!(size_fits([u32::MAX, u32::MAX], format, u32::MAX, u64::MAX).is_err());
+        assert!(
+            size_fits([4, 4], 4, Some(64), 63).is_err(),
+            "past the region"
+        );
+        // Past what the upload counts: refused, never wrapped.
+        assert!(size_fits([u32::MAX, u32::MAX], u32::MAX, None, u64::MAX).is_err());
     }
 
     /// The test pattern in `bgra8_unorm` has its red and its blue in each other's place, and is the

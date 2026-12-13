@@ -42,6 +42,7 @@ use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration,
 };
 use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, Registry, Status};
+use t3dd_engine::settings::foundation::{PREPARE_WARN_MS_HIGHEST, PREPARE_WARN_MS_LOWEST};
 use t3dd_engine::{EngineBuilder, error_text};
 use t3dd_gpu::{
     BackendChoice, BackgroundSubmit, DeviceObject, GpuDevice, TextureFormat, TextureId,
@@ -107,8 +108,8 @@ default of test_pattern.wait_ms)\n  \
 (default: 8)\n  \
 --look-pause-ms <ms>     the sleep between two looks of a wait, at least 1 (default: the default \
 of test_pattern.look_pause_ms)\n  \
---prepare-warn-ms <ms>   past this, a preparation is said slow in the journal (default: the \
-default of engine.module_prepare_warn_ms)\n  \
+--prepare-warn-ms <ms>   past this, a preparation is said slow in the journal, from 1 to 60000, \
+the bounds of engine.module_prepare_warn_ms (default: the default of that setting)\n  \
 --backend <name>  reference or metal (default: reference)\n  \
 --window <ms>     under Metal, shows the test pattern in a window for that long instead of \
 writing it; the size is the window's, --size its size in pixels\n  \
@@ -135,7 +136,7 @@ struct Options {
     look_pause_ms: u64,
     /// Past this, in milliseconds, a preparation is said slow in the journal; the default of
     /// `engine.module_prepare_warn_ms` when not given.
-    prepare_warn_ms: Option<u64>,
+    prepare_warn_ms: Option<u32>,
     /// The backend the module `gpu` opens its device on.
     backend: BackendChoice,
     /// What the window shows, when one is asked.
@@ -273,6 +274,14 @@ impl Options {
         if options.lease_attempts == 0 {
             return Err("--lease-attempts takes at least 1: with none, no region is asked".into());
         }
+        if let Some(ms) = options.prepare_warn_ms
+            && !(PREPARE_WARN_MS_LOWEST..=PREPARE_WARN_MS_HIGHEST).contains(&ms)
+        {
+            return Err(format!(
+                "--prepare-warn-ms takes {PREPARE_WARN_MS_LOWEST} to {PREPARE_WARN_MS_HIGHEST}, \
+                 the bounds of engine.module_prepare_warn_ms, not {ms}"
+            ));
+        }
         if options.look_pause_ms == 0 {
             return Err(
                 "--look-pause-ms takes at least 1: with none, a wait turns a core without rest"
@@ -308,8 +317,12 @@ impl Options {
     /// preparation said slow past `--prepare-warn-ms` when it is given.
     fn engine_arguments(&self, launch: Vec<String>) -> Vec<String> {
         let backend = match self.backend {
+            BackendChoice::Auto => "auto",
             BackendChoice::Metal => "metal",
-            _ => "reference",
+            BackendChoice::Vulkan => "vulkan",
+            BackendChoice::D3d12 => "d3d12",
+            BackendChoice::Console => "console",
+            BackendChoice::Reference => "reference",
         };
         let mut arguments = launch;
         arguments.extend([
@@ -376,10 +389,11 @@ struct Order {
 enum Then {
     /// Written to the file of the project at this path by `gpu.texture.export`.
     Export(String),
-    /// Lent to the main thread, which shows it in a window, until a word comes on the receiver:
-    /// the main thread's once the window is done, or the module's as it stops, through the
-    /// sender it keeps.
-    Lend(Receiver<()>, Sender<()>),
+    /// Lent to the main thread, which shows it in a window, until a word comes on the receiver,
+    /// or every sender is gone: the main thread's once the window is done, or the module's as it
+    /// stops. The sender of the module is taken out by the module before the order goes to its
+    /// thread, which keeps none: the end of the main thread alone closes the way.
+    Lend(Receiver<()>, Option<Sender<()>>),
 }
 
 /// What the module of the example says to the program.
@@ -467,19 +481,26 @@ impl RunningModule for Drawing {
             }
             return;
         };
-        let Some(order) = self.order.take() else {
+        let Some(mut order) = self.order.take() else {
             return;
         };
-        if let Then::Lend(_, wake) = &order.then {
-            self.wake = Some(wake.clone());
+        if let Then::Lend(_, wake) = &mut order.then {
+            self.wake = wake.take();
         }
+        // Kept out of the thread: its start refused, the order is gone with its closure.
+        let told = order.told.clone();
         let commands = Arc::clone(&self.commands);
         match self.opener.spawn_dedicated(
             DedicatedSpec::sleeping_service(DRAWER_THREAD),
             Box::new(move |context| draw_and_tell(context, &order, &device, &commands)),
         ) {
             Ok(thread) => self.drawer = Some(thread),
-            Err(error) => self.give_up(&format!("the thread of drawing did not start: {error}")),
+            Err(error) => {
+                let _ = told.send(Told::Failed(format!(
+                    "the thread of drawing did not start: {error}"
+                )));
+                ask_stop(&self.commands);
+            }
         }
     }
 
@@ -529,12 +550,18 @@ fn draw_and_tell(
     commands: &Registry,
 ) {
     let outcome = draw(context, order, device).and_then(|image| match &order.then {
-        Then::Export(file) => {
-            let exported = export(order, commands, image, file);
+        Then::Export(file) => match export(order, commands, image, file) {
+            // The command may still read the texture: it is not given back, it leaves with the
+            // device.
+            Ok(Exported::Late) => {
+                Err(format!("{EXPORT} did not answer within {:?}", order.wait).into())
+            }
             // Given back whatever the answer said.
-            let given = give_back(device, image);
-            exported.and(given)
-        }
+            exported => {
+                let given = give_back(device, image);
+                exported.and(given)
+            }
+        },
         Then::Lend(back, _) => {
             let lent = order
                 .told
@@ -616,9 +643,18 @@ fn draw_step(device: &GpuDevice, pattern: &[u8], order: &Order) -> Outcome<Optio
     Ok(Some(drawn.image))
 }
 
+/// What became of a call of `gpu.texture.export`.
+#[derive(Debug, PartialEq, Eq)]
+enum Exported {
+    /// Its answer came, and was told.
+    Answered,
+    /// No answer came within the wait: the command may still read the texture.
+    Late,
+}
+
 /// Writes `image` to `file` of the project by `gpu.texture.export`, called through `commands`,
 /// its answer waited for at most the wait of `order`; the answer told.
-fn export(order: &Order, commands: &Registry, image: TextureId, file: &str) -> Outcome {
+fn export(order: &Order, commands: &Registry, image: TextureId, file: &str) -> Outcome<Exported> {
     let raw = image.raw();
     let args = format!(
         r#"{{"handle":"texture:{}v{}","path":"project:{}"}}"#,
@@ -642,7 +678,7 @@ fn export(order: &Order, commands: &Registry, image: TextureId, file: &str) -> O
                     break answer;
                 }
                 if Instant::now() >= deadline {
-                    return Err(format!("{EXPORT} did not answer within {:?}", order.wait).into());
+                    return Ok(Exported::Late);
                 }
                 std::thread::sleep(order.look_pause);
             }
@@ -652,7 +688,7 @@ fn export(order: &Order, commands: &Registry, image: TextureId, file: &str) -> O
         answer.to_json(commands),
         answer.status == Status::Done,
     ));
-    Ok(())
+    Ok(Exported::Answered)
 }
 
 /// `text` as the inside of a string of JSON: a quote, a backslash and a control character
@@ -677,11 +713,13 @@ fn json_text(text: &str) -> String {
     escaped
 }
 
-/// The module of the example, after `gpu`.
+/// The module of the example, after `gpu` in the list. It does not require `gpu`: a module
+/// `gpu` blocked, without an adapter, would leave it unserved and the engine never stopped;
+/// served, it says that no device opened within the wait and stops the engine.
 static DRAWING_ENTRY: PresentModule = PresentModule {
     name: ModuleName(MODULE_NAME),
     extra_domains: &[],
-    requires: &["gpu"],
+    requires: &[],
     hosts: HostSet::of(&[HostKind::Game]),
     switch_needs_admin: false,
     needs: &[],
@@ -701,16 +739,20 @@ static DIRECTORY: &[KnownModule] = &[];
 /// hand.
 const MARK: BuildMark = BuildMark("");
 
-/// The engine of the example on the arguments `arguments`, its module asked `order`: started,
-/// run until its module stops it, then stopped.
+/// The engine of the example on the arguments `arguments`, with `modules` (`MODULES`, or those
+/// of a test), its module asked `order`: started, run until its module stops it, then stopped.
 ///
 /// # Errors
 ///
 /// The refusal of the start or of the run, said.
-fn run_engine(arguments: Vec<String>, order: Order) -> Result<(), String> {
+fn run_engine(
+    arguments: Vec<String>,
+    modules: &'static [&'static PresentModule],
+    order: Order,
+) -> Result<(), String> {
     let mut engine = EngineBuilder::new(HostKind::Game, HostProfile::Headless)
         .arguments(arguments)
-        .modules(MODULES, DIRECTORY, MARK)
+        .modules(modules, DIRECTORY, MARK)
         .host_offer(ORDER, Box::new(Some(order)))
         .start()
         .map_err(|refused| error_text(&refused))?;
@@ -733,9 +775,13 @@ struct Report {
 }
 
 /// Runs the example with `options` on the engine started with the arguments `launch` first (the
-/// folder of the project, and the folders of the user a test gives): the test pattern written to
-/// the file of the project.
-fn run(options: &Options, launch: Vec<String>) -> Outcome<Report> {
+/// folder of the project, and the folders of the user a test gives) and `modules`: the test
+/// pattern written to the file of the project.
+fn run(
+    options: &Options,
+    launch: Vec<String>,
+    modules: &'static [&'static PresentModule],
+) -> Outcome<Report> {
     let (told, hear) = channel();
     let order = options.order(
         options.size,
@@ -743,7 +789,7 @@ fn run(options: &Options, launch: Vec<String>) -> Outcome<Report> {
         Then::Export(options.file.clone()),
         told,
     );
-    let ran = run_engine(options.engine_arguments(launch), order);
+    let ran = run_engine(options.engine_arguments(launch), modules, order);
     let mut exported = None;
     let mut device = None;
     let mut failure = None;
@@ -765,8 +811,24 @@ fn run(options: &Options, launch: Vec<String>) -> Outcome<Report> {
     }
     Ok(Report {
         exported,
-        closed_after_stop: device.is_some_and(|device| device.upgrade().is_none()),
+        closed_after_stop: device
+            .is_some_and(|device| closed_within(&device, options.look_pause())),
     })
+}
+
+/// Whether the device of `device` closed once the engine stopped: its thread of watch closes it
+/// after the stop, so it is looked at until it is gone or the bound of a closing of the device
+/// (`gpu.device.close_wait_ms`, its default, the one the engine of the example runs with) passed,
+/// `look_pause` between two looks.
+fn closed_within(device: &Weak<GpuDevice>, look_pause: Duration) -> bool {
+    let wait = WatchOptions::default()
+        .close_wait_ms()
+        .map_or(Duration::ZERO, |ms| Duration::from_millis(u64::from(ms)));
+    let deadline = Instant::now() + wait;
+    while device.strong_count() > 0 && Instant::now() < deadline {
+        std::thread::sleep(look_pause);
+    }
+    device.strong_count() == 0
 }
 
 /// The arguments of the launch of the program: its folder of the project, made if missing.
@@ -814,7 +876,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    match launch_of(&options).and_then(|launch| run(&options, launch)) {
+    match launch_of(&options).and_then(|launch| run(&options, launch, MODULES)) {
         Ok(report) => {
             println!("{}", report.exported);
             eprintln!(

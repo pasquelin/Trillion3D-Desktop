@@ -6,6 +6,16 @@ use p2_image_d_essai::{Corner, cleared_part};
 use t3dd_base::test_support::TestFolder;
 use t3dd_engine::test_support::launch_arguments;
 
+/// Held by each test that starts the engine: one host runs at a time in a process.
+static ONE_ENGINE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The turn of a test that starts the engine; a test that panicked holding it leaves it usable.
+fn engine_turn() -> std::sync::MutexGuard<'static, ()> {
+    ONE_ENGINE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Fixed (structure): a test pattern small enough to run fast, its two sides apart, and of more
 /// than one cell of the checker each.
 const SIZE: [u32; 2] = [48, 32];
@@ -52,11 +62,16 @@ fn expected(size: Extent) -> Vec<u8> {
 
 #[test]
 fn the_example_writes_its_test_pattern() -> Outcome {
+    let _turn = engine_turn();
     // Removed whatever ends the test; nothing of the person running it is read or written.
     let folder = TestFolder::new("p2-image-d-essai-project");
     let project = folder.path().join("project");
     let options = options_into(project.clone());
-    let report = run(&options, launch_arguments(folder.path(), &project, &[]));
+    let report = run(
+        &options,
+        launch_arguments(folder.path(), &project, &[]),
+        MODULES,
+    );
     let file = std::fs::read(project.join(DEFAULT_FILE));
     let report = report?;
     let mut reader = png::Decoder::new(std::io::Cursor::new(file?)).read_info()?;
@@ -69,6 +84,62 @@ fn the_example_writes_its_test_pattern() -> Outcome {
     // upgrades.
     assert!(report.closed_after_stop);
     Ok(())
+}
+
+/// The backend of the reference without its adapter: the module `gpu` over it stays blocked.
+fn lists_no_adapter(
+    _: &t3dd_gpu::BackendOptions,
+) -> Result<Box<dyn t3dd_gpu::GpuBackend>, t3dd_gpu::GpuError> {
+    Ok(Box::new(t3dd_gpu::reference::ReferenceBackend::new(
+        Vec::new(),
+    )))
+}
+
+/// The module `gpu` over a reference that lists no adapter.
+static GPU_WITHOUT_ADAPTER: t3dd_gpu::GpuModule = t3dd_gpu::GpuModule::new(
+    &[],
+    Some(t3dd_gpu::Realization {
+        backend: BackendChoice::Reference,
+        make: lists_no_adapter,
+    }),
+);
+
+/// Its entry in the list of the test.
+static GPU_WITHOUT_ADAPTER_ENTRY: PresentModule = PresentModule {
+    module: &GPU_WITHOUT_ADAPTER,
+    ..GPU
+};
+
+/// The modules of the test, the module `gpu` without an adapter.
+static WITHOUT_ADAPTER: &[&PresentModule] = &[&GPU_WITHOUT_ADAPTER_ENTRY, &DRAWING_ENTRY];
+
+/// Fixed (structure): the wait of the test without an adapter, short: the module gives up at
+/// its end.
+const BLOCKED_WAIT_MS: u64 = 200;
+
+/// A module `gpu` blocked without an adapter: the module of the example is served all the same,
+/// says that no device opened within the wait, and stops the engine; the run ends on that error.
+/// Fault posed: the module of the example requiring `gpu`, never served, nothing said and the
+/// engine left running until something else ends it (seen failing, after 85 seconds).
+#[test]
+fn a_module_gpu_without_an_adapter_stops_the_example() {
+    let _turn = engine_turn();
+    let folder = TestFolder::new("p2-image-d-essai-blocked");
+    let project = folder.path().join("project");
+    let options = Options {
+        wait_ms: BLOCKED_WAIT_MS,
+        ..options_into(project.clone())
+    };
+    let ran = run(
+        &options,
+        launch_arguments(folder.path(), &project, &[]),
+        WITHOUT_ADAPTER,
+    );
+    let said = ran.err().map(|error| error.to_string());
+    assert_eq!(
+        said.as_deref(),
+        Some("the module gpu opened no device within the wait")
+    );
 }
 
 #[test]
@@ -171,6 +242,19 @@ fn the_options_are_read_and_refused_by_name() {
     };
     assert!(refused("--lease-attempts"));
     assert!(refused("--look-pause-ms"));
+    // The bounds of `engine.module_prepare_warn_ms`, read from their declaration.
+    assert!(refused("--prepare-warn-ms"));
+    let past = (PREPARE_WARN_MS_HIGHEST + 1).to_string();
+    assert!(
+        parsed(&["--prepare-warn-ms", &past])
+            .err()
+            .is_some_and(|text| text.starts_with("--prepare-warn-ms"))
+    );
+    assert_eq!(
+        parsed(&["--prepare-warn-ms", &PREPARE_WARN_MS_HIGHEST.to_string()])
+            .map(|options| options.and_then(|o| o.prepare_warn_ms)),
+        Ok(Some(PREPARE_WARN_MS_HIGHEST))
+    );
 }
 
 /// A window is asked under Metal only, its making small and how long it stays small with a window

@@ -58,7 +58,7 @@ two people sharing the temporary folder never write into the same one. Its optio
 | `--wait-ms <ms>` | the default of `test_pattern.wait_ms`, `5000` | how long each wait for the card may last, at most the default of `gpu.wait.max_ms` (a longer one is refused before any work) |
 | `--lease-attempts <n>` | `8` | how many times the example asks again for a background region of the upload ring when every one is busy, a service point of the device between two; at least 1 |
 | `--look-pause-ms <ms>` | the default of `test_pattern.look_pause_ms`, `1` | the sleep between two looks of a wait of the example (an answer, a service point); at least 1 |
-| `--prepare-warn-ms <ms>` | the default of `engine.module_prepare_warn_ms`, `100` | past this, the preparation of a module is said slow in the journal; given to the engine as that setting |
+| `--prepare-warn-ms <ms>` | the default of `engine.module_prepare_warn_ms`, `100` | past this, the preparation of a module is said slow in the journal; given to the engine as that setting; from 1 to 60000, the bounds of that setting (a value outside them is refused by name, before the engine starts) |
 | `--backend <name>` | `reference` | the backend the module opens its device on, given to the engine as `gpu.backend`: `reference`, on the processor, or `metal`, on the graphics card, under the systems of Apple |
 | `--window <ms>` | none: the file is written | under Metal only, shows the test pattern in a window for that long instead of writing it; the image takes the size of the window, `--size` its size in pixels |
 | `--minimize-at-ms <ms>` | none: never made small | with `--window`, makes the window small at that time after it is first shown, then shows it again |
@@ -78,6 +78,9 @@ the processor and copied into a texture, the black square is cleared by a render
 copied into the middle, and the file is read back and written by `gpu.texture.export`, called
 through the registry of commands like any other call. An image that matches this description
 means the three paths work.
+
+When the module `gpu` opens no device within `--wait-ms` (no adapter it can open), the example
+says `the module gpu opened no device within the wait`, stops the engine and ends with a failure.
 
 ## Waiting for the card
 

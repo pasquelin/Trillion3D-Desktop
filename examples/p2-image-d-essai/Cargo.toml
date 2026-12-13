@@ -15,7 +15,7 @@ design = "docs/design/gpu.md"
 [lib]
 path = "src/test_pattern.rs"
 
-# A tool, without a window: the facade starts it with the module `gpu` and the module of the
+# A game without a window: the facade starts it with the module `gpu` and the module of the
 # example (docs/design/gpu.md amendment 59), which draws the test pattern and calls
 # `gpu.texture.export` through the registry. The module `gpu` takes the reference backend under its
 # option; the realization of the platform joins it with its lot.
@@ -62,7 +62,6 @@ t3dd_engine = { path = "../../crates/t3dd_engine", features = ["test-support"] }
 # (`t3dd_gpu::conformance`).
 t3dd_gpu = { path = "../../crates/t3dd_gpu", features = ["conformance", "reference-backend"] }
 png = { workspace = true }
-serde_json = { workspace = true }
 
 [lints]
 workspace = true
