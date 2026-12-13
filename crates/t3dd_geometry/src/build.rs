@@ -1,6 +1,7 @@
 //! The build of a mesh: its checks, the grid of its positions, its meshlets part after part, then
 //! for each meshlet its bounds, its header, its vertex records and its packed triangles.
 
+use t3dd_math::half::{F16_MAX, from_half, to_half};
 use t3dd_math::{Aabb, Sphere, Vec3};
 
 use crate::bounds::{self, Point64};
@@ -12,7 +13,6 @@ use crate::format::{
     VERTEX_BIT_TANGENT_NEGATIVE, VertexLayout,
 };
 use crate::grid::{Grid, power_of_two};
-use crate::half::{F16_MAX, from_half, to_half};
 use crate::input::{BuildParams, CheckedMesh, MeshData};
 use crate::octahedral;
 use crate::shaders::generated::MeshletHeader;
@@ -66,8 +66,6 @@ struct Writer<'d, 'm> {
     data: &'d MeshData<'d>,
     meshlets: &'m Meshlets,
     attributes: AttributeSet,
-    /// The origin of each meshlet, in steps.
-    origins: Vec<[i32; t3dd_math::AXES]>,
     /// The step of the grid, in metres.
     step: f64,
     /// The ranges of each set of texture coordinates over each meshlet, set after set.
@@ -84,19 +82,6 @@ impl<'d, 'm> Writer<'d, 'm> {
         u32::try_from(meshlets.meshlets.len()).map_err(|_| GeometryError::TooLarge)?;
         u32::try_from(meshlets.vertices.len()).map_err(|_| GeometryError::TooLarge)?;
         u32::try_from(meshlets.triangles.len()).map_err(|_| GeometryError::TooLarge)?;
-        let origins = meshlets
-            .meshlets
-            .iter()
-            .map(|meshlet| {
-                let mut origin = [i32::MAX; t3dd_math::AXES];
-                for &vertex in vertices_of(meshlets, meshlet) {
-                    for (axis, low) in origin.iter_mut().enumerate() {
-                        *low = (*low).min(grid.coordinates[vertex as usize][axis]);
-                    }
-                }
-                origin
-            })
-            .collect();
         let uv_ranges = data
             .uvs
             .iter()
@@ -112,7 +97,6 @@ impl<'d, 'm> Writer<'d, 'm> {
             data,
             meshlets,
             attributes,
-            origins,
             step: grid.step(),
             uv_ranges,
         })
@@ -165,28 +149,27 @@ impl<'d, 'm> Writer<'d, 'm> {
             .filter(|&set| self.attributes.ranged_uv_sets & (1 << set) != 0)
             .collect();
         let mut uv_ranges = Vec::with_capacity(meshlet_count * ranged_sets.len());
-        let mut points: Vec<Point64> = Vec::new();
-        let mut all_low = [f64::INFINITY; t3dd_math::AXES];
-        let mut all_high = [f64::NEG_INFINITY; t3dd_math::AXES];
-        let mut all_points: Vec<Point64> = Vec::with_capacity(self.meshlets.vertices.len());
+        let mut points: Vec<Point64> = Vec::with_capacity(usize::from(params.limits.max_vertices));
+        let mut normals: Vec<Point64> =
+            Vec::with_capacity(usize::from(params.limits.max_triangles));
         let mut split = 0;
         for (rank, meshlet) in self.meshlets.meshlets.iter().enumerate() {
-            let origin = self.origins[rank];
-            points.clear();
+            // The origin of the meshlet, in steps: the lowest corner of the box of its vertices.
+            let mut origin = [i32::MAX; t3dd_math::AXES];
             for &vertex in vertices_of(self.meshlets, meshlet) {
-                let coordinates = grid.coordinates[vertex as usize];
-                let point: Point64 =
-                    core::array::from_fn(|axis| f64::from(coordinates[axis]) * self.step);
-                for axis in 0..t3dd_math::AXES {
-                    all_low[axis] = all_low[axis].min(point[axis]);
-                    all_high[axis] = all_high[axis].max(point[axis]);
+                for (axis, low) in origin.iter_mut().enumerate() {
+                    *low = (*low).min(grid.coordinates[vertex as usize][axis]);
                 }
-                points.push(point);
             }
-            all_points.extend_from_slice(&points);
+            points.clear();
+            points.extend(
+                vertices_of(self.meshlets, meshlet)
+                    .iter()
+                    .map(|&vertex| self.point(grid, vertex as usize)),
+            );
             let triangles = triangles_of(self.meshlets, meshlet);
-            let sphere = bounds::sphere(&points);
-            let cone = bounds::cone(&points, triangles);
+            let sphere = bounds::sphere(&points, bounds::extent(&points));
+            let cone = bounds::cone(&points, triangles, &mut normals);
             if meshlet.flags & MESHLET_FLAG_SPLIT != 0 {
                 split += 1;
             }
@@ -229,7 +212,18 @@ impl<'d, 'm> Writer<'d, 'm> {
                 cause,
             }),
         };
-        let whole = bounds::sphere(&all_points);
+        // The bounds of the mesh, over each vertex once: a vertex two meshlets share counts once.
+        points.clear();
+        points.extend(
+            checked
+                .referenced
+                .iter()
+                .enumerate()
+                .filter(|&(_, &kept)| kept)
+                .map(|(vertex, _)| self.point(grid, vertex)),
+        );
+        let (all_low, all_high) = bounds::extent(&points);
+        let whole = bounds::sphere(&points, (all_low, all_high));
         Ok(BuiltMesh {
             attributes: self.attributes,
             grid_exponent: grid.exponent,
@@ -250,6 +244,12 @@ impl<'d, 'm> Writer<'d, 'm> {
             bounding_sphere: Sphere::new(Vec3::from_array(whole.center), whole.radius),
             report,
         })
+    }
+
+    /// The position of the vertex `vertex` as the card reads it, back from the grid, in metres.
+    fn point(&self, grid: &Grid, vertex: usize) -> Point64 {
+        let coordinates = grid.coordinates[vertex];
+        core::array::from_fn(|axis| f64::from(coordinates[axis]) * self.step)
     }
 
     /// Writes the record of the vertex `vertex` of the meshlet of rank `meshlet`, of origin

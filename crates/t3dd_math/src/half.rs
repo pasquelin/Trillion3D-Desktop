@@ -1,5 +1,6 @@
-//! Floats of 16 bits (IEEE 754 binary16): the texture coordinates and the colours of a vertex,
-//! and the bound of a displacement, are stored in them.
+//! Floats of 16 bits (IEEE 754 binary16), the one writing of their conversion: the texels of a
+//! texture of half floats, the texture coordinates and the colours of a vertex, the bound of a
+//! displacement are stored in them.
 
 /// Fixed (standard): the bits of the mantissa of a float of 32 bits.
 const F32_MANTISSA_BITS: u32 = f32::MANTISSA_DIGITS - 1;
@@ -16,12 +17,13 @@ const F16_EXPONENT_FULL: u32 = 0x1f;
 /// Fixed (standard): the value of the lowest bit of a subnormal float of 16 bits, 2^-24.
 const F16_SUBNORMAL_UNIT: f32 = 5.960_464_5e-8;
 /// Fixed (standard): the largest finite float of 16 bits.
-pub(crate) const F16_MAX: f32 = 65_504.0;
+pub const F16_MAX: f32 = 65_504.0;
 
 /// The bits of `value` as a float of 16 bits, rounded to the nearest, to even at a tie, as a
 /// graphics card converts; past the largest finite value, the infinity of its sign; a NaN stays a
 /// NaN.
-pub(crate) fn to_half(value: f32) -> u16 {
+#[must_use]
+pub fn to_half(value: f32) -> u16 {
     let bits = value.to_bits();
     let sign = (bits >> (u32::BITS - u16::BITS)) & (1 << (u16::BITS - 1));
     let exponent_field = (bits >> F32_MANTISSA_BITS) & F32_EXPONENT_FULL;
@@ -60,7 +62,8 @@ pub(crate) fn to_half(value: f32) -> u16 {
 }
 
 /// The value of the float of 16 bits `bits`, exactly.
-pub(crate) fn from_half(bits: u16) -> f32 {
+#[must_use]
+pub fn from_half(bits: u16) -> f32 {
     let bits = u32::from(bits);
     let sign = (bits >> (u16::BITS - 1)) << (u32::BITS - 1);
     let exponent = (bits >> F16_MANTISSA_BITS) & F16_EXPONENT_FULL;
@@ -111,19 +114,25 @@ mod tests {
         }
     }
 
-    /// The conversion rounds to the nearest, to even at a tie, and overflows to the infinity.
+    /// The conversion rounds to the nearest, to even at a tie, gives a subnormal below the normal
+    /// numbers, overflows to the infinity of its sign, and keeps a NaN.
     #[test]
     fn conversion_rounds_to_nearest_even() {
         // 1 + 2^-11 lies halfway between 1 and 1 + 2^-10: to even, 1.
-        assert_eq!(from_half(to_half(1.0 + 2.0_f32.powi(-11))), 1.0);
+        assert_eq!(to_half(1.0 + 2.0_f32.powi(-11)), 0x3C00);
         // 1 + 3 × 2^-11 lies halfway between 1 + 2^-10 and 1 + 2^-9: to even, the latter.
-        assert_eq!(
-            from_half(to_half(1.0 + 3.0 * 2.0_f32.powi(-11))),
-            1.0 + 2.0_f32.powi(-9)
-        );
+        assert_eq!(to_half(1.0 + 3.0 * 2.0_f32.powi(-11)), 0x3C02);
+        assert_eq!(to_half(0.7), 0x399A);
         assert_eq!(from_half(to_half(F16_MAX)), F16_MAX);
-        assert_eq!(from_half(to_half(F16_MAX * 2.0)), f32::INFINITY);
+        assert_eq!(to_half(65_519.0), 0x7BFF);
+        assert_eq!(to_half(65_520.0), 0x7C00);
+        assert_eq!(to_half(1.0e6), 0x7C00);
+        assert_eq!(to_half(-1.0e6), 0xFC00);
+        assert_eq!(to_half(2.0_f32.powi(-20)), 0x0010);
+        assert_eq!(to_half(1.5 * 2.0_f32.powi(-24)), 0x0002);
+        assert_eq!(to_half(2.0_f32.powi(-25)), 0);
         assert_eq!(from_half(to_half(-1.0e-9)), -0.0);
         assert_eq!(from_half(to_half(f32::MIN_POSITIVE)), 0.0);
+        assert_eq!(to_half(f32::NAN) & 0x7E00, 0x7E00);
     }
 }

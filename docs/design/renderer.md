@@ -2450,6 +2450,17 @@ chiffrée avec le moteur étudié.
     `shader-build-L1` (sans `LAYOUT_HASH`, que le générateur calcule) ; l'essai
     `meshlet_header_follows_its_slang_source` compare d'ici là les noms, l'ordre et les décalages des
     champs avec la source ; `shared_structs_match_their_slang_source` reste en attente.
+13. **La conversion en demi-flottant vit dans `t3dd_math`** (DEC-072 : les maths viennent du socle,
+    et de là seulement). Le lot l'écrivait une deuxième fois, après celle, privée, du moteur de
+    référence de `t3dd_gpu` (`reference/execute.rs`, l'effacement d'une texture de demi-flottants).
+    Elle devient le module public `t3dd_math::half` (`to_half`, `from_half`, `F16_MAX`), employé
+    par les deux crates ; ses essais (l'aller-retour des 65 536 valeurs, l'arrondi au plus proche
+    pair, les sous-normaux, l'infini, NaN) y vont avec elle. **Exception de fichier** de
+    `geometrie-L1`, hors de sa crate : `crates/t3dd_math/src/half.rs` (nouveau),
+    `crates/t3dd_math/src/lib.rs` (le module déclaré), `crates/t3dd_gpu/Cargo.toml` (la dépendance
+    à `t3dd_math`, absente de toute signature publique), `crates/t3dd_gpu/src/reference/execute.rs`
+    et `execute/tests.rs` (la copie privée retirée). Aucun résultat ne change : les deux écritures
+    donnaient les mêmes bits.
 
 ## 16. Validation
 

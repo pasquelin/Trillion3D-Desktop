@@ -247,23 +247,24 @@ impl<'a> Builder<'a> {
         self.slot_of.resize(count, NONE);
         self.adjacency_start.clear();
         self.adjacency_start.resize(count + 1, 0);
+        // Each vertex counts its triangles at its own place, the sum then runs to the end of its
+        // list; filled from the last triangle down, each place comes back to the start of its
+        // list, and each list keeps the order of the triangles, with no second table.
         for triangle in triangles {
             for &vertex in triangle {
-                self.adjacency_start[self.local_of[vertex as usize] as usize + 1] += 1;
+                self.adjacency_start[self.local_of[vertex as usize] as usize] += 1;
             }
         }
-        for at in 0..count {
-            self.adjacency_start[at + 1] += self.adjacency_start[at];
+        for at in 1..=count {
+            self.adjacency_start[at] += self.adjacency_start[at - 1];
         }
         self.adjacent.clear();
         self.adjacent.resize(triangles.len() * TRIANGLE_CORNERS, 0);
-        // Each list keeps the order of the triangles.
-        let mut fill = self.adjacency_start.clone();
-        for (rank, triangle) in triangles.iter().enumerate() {
+        for (rank, triangle) in triangles.iter().enumerate().rev() {
             for &vertex in triangle {
                 let local = self.local_of[vertex as usize] as usize;
-                self.adjacent[fill[local] as usize] = rank as u32;
-                fill[local] += 1;
+                self.adjacency_start[local] -= 1;
+                self.adjacent[self.adjacency_start[local] as usize] = rank as u32;
             }
         }
     }

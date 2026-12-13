@@ -8,6 +8,7 @@
 
 use core::f32::consts::{FRAC_PI_2, PI, TAU};
 
+use t3dd_math::Vec3;
 use t3dd_math::transcendental::sin_cos_f32;
 
 use crate::build::build_mesh;
@@ -303,7 +304,8 @@ fn revolve(mesh: &mut ShapeMesh, rings: &[Ring], around: u16) {
                 .push([ring.radius * sin, ring.height, ring.radius * cos]);
             let [out, up] = ring.normal;
             let normal = [out * sin, up, out * cos];
-            mesh.normals.push(unit(normal));
+            mesh.normals
+                .push(Vec3::from_array(normal).normalize().to_array());
             mesh.tangents.push([cos, 0.0, -sin, 1.0]);
             mesh.uvs.push([turn, row as f32 / last_row as f32]);
         }
@@ -412,10 +414,4 @@ fn make_plane(mesh: &mut ShapeMesh, half: [f32; t3dd_math::PAIR_PARTS], cells: u
             mesh.indices.extend_from_slice(&[a, b, c, a, c, d]);
         }
     }
-}
-
-/// `vector` of length one.
-fn unit(vector: [f32; t3dd_math::AXES]) -> [f32; t3dd_math::AXES] {
-    let length = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
-    vector.map(|value| value / length)
 }

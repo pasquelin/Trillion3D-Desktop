@@ -8,6 +8,8 @@
 
 use core::cmp::Ordering;
 
+use t3dd_math::Vec3;
+
 /// A point of space, in metres.
 pub(crate) type Point = [f32; t3dd_math::AXES];
 
@@ -138,9 +140,7 @@ impl Proximity {
 
 /// The squared distance between two points.
 pub(crate) fn squared_distance(a: Point, b: Point) -> f32 {
-    (0..t3dd_math::AXES)
-        .map(|axis| (a[axis] - b[axis]) * (a[axis] - b[axis]))
-        .sum()
+    (Vec3::from_array(a) - Vec3::from_array(b)).length_squared()
 }
 
 /// The axis on which the centres of `triangles` spread the most.

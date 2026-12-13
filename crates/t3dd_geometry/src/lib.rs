@@ -23,7 +23,6 @@ pub mod codes;
 mod error;
 mod format;
 mod grid;
-mod half;
 mod input;
 mod octahedral;
 mod proximity;

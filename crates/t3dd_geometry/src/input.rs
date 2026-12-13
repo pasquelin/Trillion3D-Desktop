@@ -170,12 +170,13 @@ impl MeshData<'_> {
                 sets: self.uvs.len(),
             });
         }
-        let mut lengths = vec![
+        let lengths = [
             (Attribute::Normal, self.normals.map(<[_]>::len)),
             (Attribute::Tangent, self.tangents.map(<[_]>::len)),
             (Attribute::Color, self.colors.map(<[_]>::len)),
-        ];
-        lengths.extend(
+        ]
+        .into_iter()
+        .chain(
             self.uvs
                 .iter()
                 .enumerate()

@@ -16,18 +16,12 @@ pub(crate) struct WrittenSphere {
     pub radius: f32,
 }
 
-/// The smaller of two spheres that hold `points`: the one centred on their box, and the one
-/// Ritter's pass grows from their two farthest points; its centre rounded to single precision,
-/// and its radius measured from that centre and rounded up, so that every point stays inside.
-pub(crate) fn sphere(points: &[Point64]) -> WrittenSphere {
-    let mut low = [f64::INFINITY; t3dd_math::AXES];
-    let mut high = [f64::NEG_INFINITY; t3dd_math::AXES];
-    for point in points {
-        for axis in 0..t3dd_math::AXES {
-            low[axis] = low[axis].min(point[axis]);
-            high[axis] = high[axis].max(point[axis]);
-        }
-    }
+/// The smaller of two spheres that hold `points`, whose box is `extent`: the one centred on that
+/// box, and the one Ritter's pass grows from their two farthest points; its centre rounded to
+/// single precision, and its radius measured from that centre and rounded up, so that every point
+/// stays inside.
+pub(crate) fn sphere(points: &[Point64], extent: (Point64, Point64)) -> WrittenSphere {
+    let (low, high) = extent;
     let boxed: Point64 =
         core::array::from_fn(|axis| (low[axis] + high[axis]) * t3dd_math::HALF_WIDE);
     let grown = grown_centre(points);
@@ -45,6 +39,19 @@ pub(crate) fn sphere(points: &[Point64]) -> WrittenSphere {
         center,
         radius: rounded_up(reach),
     }
+}
+
+/// The lowest and the highest corner of the box of `points`.
+pub(crate) fn extent(points: &[Point64]) -> (Point64, Point64) {
+    let mut low = [f64::INFINITY; t3dd_math::AXES];
+    let mut high = [f64::NEG_INFINITY; t3dd_math::AXES];
+    for point in points {
+        for axis in 0..t3dd_math::AXES {
+            low[axis] = low[axis].min(point[axis]);
+            high[axis] = high[axis].max(point[axis]);
+        }
+    }
+    (low, high)
 }
 
 /// The centre of the sphere Ritter's pass grows: from the point farthest from the first point and
@@ -134,11 +141,19 @@ pub(crate) struct WrittenCone {
 /// decodes it, and rounded up. A triangle of no area has no normal and is never seen: it does not
 /// count. Without a normal, or when the normals span a half space, the bound is one: the meshlet is
 /// never back-facing as a whole.
-pub(crate) fn cone(points: &[Point64], triangles: &[[u8; TRIANGLE_CORNERS]]) -> WrittenCone {
-    let normals: Vec<Point64> = triangles
-        .iter()
-        .filter_map(|triangle| unit_normal(triangle.map(|corner| points[corner as usize])))
-        .collect();
+///
+/// `normals` is a table the caller lends, reused from one meshlet to the next.
+pub(crate) fn cone(
+    points: &[Point64],
+    triangles: &[[u8; TRIANGLE_CORNERS]],
+    normals: &mut Vec<Point64>,
+) -> WrittenCone {
+    normals.clear();
+    normals.extend(
+        triangles
+            .iter()
+            .filter_map(|triangle| unit_normal(triangle.map(|corner| points[corner as usize]))),
+    );
     let sum: Point64 = core::array::from_fn(|axis| normals.iter().map(|normal| normal[axis]).sum());
     let never = WrittenCone {
         axis: [0, 0],

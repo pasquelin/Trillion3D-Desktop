@@ -66,11 +66,17 @@
 //!
 //! [`draw`] is the one random generator of the engine: Philox 4×32 with ten rounds, a pure
 //! function of a key and a counter, on integers only, so the same bits everywhere.
+//!
+//! # Floats of 16 bits
+//!
+//! [`half`] is the one conversion of the engine between a float of 32 bits and the bits of a float
+//! of 16 bits, rounded as a graphics card rounds: on integers only, so the same bits everywhere.
 
 mod aligned;
 pub mod color;
 pub mod draw;
 mod fixed;
+pub mod half;
 pub mod lanes;
 mod packed;
 pub mod projection;
