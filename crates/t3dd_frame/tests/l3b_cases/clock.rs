@@ -1068,25 +1068,28 @@ fn backlog_lots_file(service: &SettingsService, value: u64, made: u64) -> Settin
     )
 }
 
+/// The holds of the lots of service of the two tracks of
+/// `reload_said_while_the_main_lot_is_out`, owned by the test: the lots of service of each track
+/// wait while its hold is raised.
+#[derive(Default)]
+struct ServiceHolds {
+    main: Arc<AtomicBool>,
+    track: Arc<AtomicBool>,
+}
+
 /// A rig of two tracks served, the reload of the second said while the lot of service of the
-/// main track is out, held: what `reload_said_while_the_main_lot_is_out` leaves. The lots of
-/// service of each track wait while its hold is set; dropped, both holds are lifted first, even
+/// main track is out, held: what `reload_said_while_the_main_lot_is_out` leaves. Each hold is
+/// raised by a guard (`Lift`) the rig keeps; the guards come first, to fall before the rig, even
 /// when an assertion fails before.
-struct SaidWhileOut {
-    main_hold: Arc<AtomicBool>,
-    track_hold: Arc<AtomicBool>,
+struct SaidWhileOut<'a> {
+    main_held: Option<Lift<'a>>,
+    track_held: Option<Lift<'a>>,
+    holds: &'a ServiceHolds,
     rig: Rig,
     main: TrackId,
     track: TrackId,
     start: Nanos,
     at: Nanos,
-}
-
-impl Drop for SaidWhileOut {
-    fn drop(&mut self) {
-        self.main_hold.store(false, Ordering::Release);
-        self.track_hold.store(false, Ordering::Release);
-    }
 }
 
 /// A rig of two tracks served, whose lots of service wait while their holds are set: 4 is
@@ -1095,21 +1098,21 @@ impl Drop for SaidWhileOut {
 /// track that reads what it pushed leaves, held; the reload of 4 comes back, said reloaded while
 /// that lot is out.
 fn reload_said_while_the_main_lot_is_out(
+    holds: &ServiceHolds,
     before_out: impl FnOnce(&mut SettingsService),
-) -> SaidWhileOut {
-    let main_hold = Arc::new(AtomicBool::new(false));
-    let track_hold = Arc::new(AtomicBool::new(false));
+) -> SaidWhileOut<'_> {
     let (rig, main, track) = two_tracks_served(
         &SETS,
         (|_: &mut SettingsService| {}, None),
         &[core(&SECOND)],
-        |rig, template| service_held(rig, template, true, &main_hold),
-        |rig| service_held(rig, ServiceTemplate::track(), false, &track_hold),
+        |rig, template| service_held(rig, template, true, &holds.main),
+        |rig| service_held(rig, ServiceTemplate::track(), false, &holds.track),
     );
     let start = rig.conductor.time();
     let mut said = SaidWhileOut {
-        main_hold,
-        track_hold,
+        main_held: None,
+        track_held: None,
+        holds,
         rig,
         main,
         track,
@@ -1121,7 +1124,7 @@ fn reload_said_while_the_main_lot_is_out(
     play(rig, start, 0..2);
     write_project(rig, BACKLOG_LOTS, 4, 1);
     let track_lots = service_lots(rig, track);
-    said.track_hold.store(true, Ordering::Release);
+    said.track_held = Some(Lift::holding(&holds.track));
     serve_main(rig, main, at);
     wait_for("the reload of 4 out", || {
         rig.cycle(at);
@@ -1129,13 +1132,13 @@ fn reload_said_while_the_main_lot_is_out(
     });
     before_out(super::home_settings::home_settings(rig));
     let main_lots = service_lots(rig, main);
-    said.main_hold.store(true, Ordering::Release);
+    said.main_held = Some(Lift::holding(&holds.main));
     rig.ask_service(main);
     wait_for("the lot of the main track out", || {
         rig.cycle(at);
         service_lots(rig, main) > main_lots
     });
-    said.track_hold.store(false, Ordering::Release);
+    said.track_held = None;
     wait_for("the reload of 4 taken", || {
         rig.cycle(at);
         limits(rig, track) == Some(with_lots(4)) && !rig.conductor.in_flight_of(track)
@@ -1147,11 +1150,11 @@ fn reload_said_while_the_main_lot_is_out(
 /// the second track are held; then a lot of service of the main track pushes what was said
 /// reloaded with what `facade` gives: 6, which the clock did not reload, is not in force while
 /// it runs 4; released, the track reloads 6, which then runs.
-fn six_waits_for_its_reload(mut said: SaidWhileOut, facade: &mut EntriesFacade) {
-    let (main, track, start, at) = (said.main, said.track, said.start, said.at);
+fn six_waits_for_its_reload(mut said: SaidWhileOut<'_>, facade: &mut EntriesFacade) {
+    let (main, track, start, at, holds) = (said.main, said.track, said.start, said.at, said.holds);
     let rig = &mut said.rig;
-    said.track_hold.store(true, Ordering::Release);
-    said.main_hold.store(false, Ordering::Release);
+    said.track_held = Some(Lift::holding(&holds.track));
+    said.main_held = None;
     wait_for("the lot of the main track back", || {
         cycle_with(&mut rig.conductor, &rig.scheduler, facade, at);
         !rig.conductor.in_flight_of(main)
@@ -1167,7 +1170,7 @@ fn six_waits_for_its_reload(mut said: SaidWhileOut, facade: &mut EntriesFacade) 
     assert!(facade.entries.is_empty(), "the facade gave its entries");
     assert_eq!(limits(rig, track), Some(with_lots(4)));
     assert_ne!(running(rig, track, BACKLOG_LOTS), six);
-    said.track_hold.store(false, Ordering::Release);
+    said.track_held = None;
     served(rig, &[main, track], start, 3..8);
     assert_eq!(limits(rig, track), Some(with_lots(6)));
     assert_eq!(running(rig, track, BACKLOG_LOTS), six);
@@ -1177,7 +1180,8 @@ fn six_waits_for_its_reload(mut said: SaidWhileOut, facade: &mut EntriesFacade) 
 fn a_reload_said_before_a_change_puts_only_what_was_reloaded_in_force() {
     within(|| {
         // 6 is read by the lot of the main track out when 4 is said reloaded.
-        let said = reload_said_while_the_main_lot_is_out(|service| {
+        let holds = ServiceHolds::default();
+        let said = reload_said_while_the_main_lot_is_out(&holds, |service| {
             assert!(service.push(backlog_lots_file(service, 6, 2)).is_ok());
         });
         let mut facade = EntriesFacade {
@@ -1193,7 +1197,8 @@ fn a_reload_is_told_before_the_entries_of_the_facade() {
     within(|| {
         // 6 comes from the facade, in the lot that pushes what says 4 reloaded: behind it.
         let mut entries = Vec::new();
-        let said = reload_said_while_the_main_lot_is_out(|service| {
+        let holds = ServiceHolds::default();
+        let said = reload_said_while_the_main_lot_is_out(&holds, |service| {
             entries.push(backlog_lots_file(service, 6, 2));
         });
         let mut facade = EntriesFacade {
@@ -1210,7 +1215,8 @@ fn a_value_told_again_unchanged_keeps_its_reloaded() {
         // The lot of the main track out puts the running value back, then 4 again: it tells 4,
         // as it waited when the reload left.
         let declared = u64::from(FrameSimSettings::BACKLOG_LOTS_DEFAULT);
-        let mut said = reload_said_while_the_main_lot_is_out(|service| {
+        let holds = ServiceHolds::default();
+        let mut said = reload_said_while_the_main_lot_is_out(&holds, |service| {
             for (value, made) in [(declared, 2), (4, 3)] {
                 assert!(
                     service
@@ -1222,7 +1228,7 @@ fn a_value_told_again_unchanged_keeps_its_reloaded() {
         let (main, track, at) = (said.main, said.track, said.at);
         let rig = &mut said.rig;
         let track_lots = service_lots(rig, track);
-        said.main_hold.store(false, Ordering::Release);
+        said.main_held = None;
         wait_for("the lot of the main track back", || {
             rig.cycle(at);
             !rig.conductor.in_flight_of(main)

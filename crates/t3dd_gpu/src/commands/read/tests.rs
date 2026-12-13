@@ -302,6 +302,8 @@ fn a_read_waits_for_its_fresh_ring() {
     // The host of the module, serving on its own thread while the read waits.
     let done = core::sync::atomic::AtomicBool::new(false);
     let read = std::thread::scope(|scope| {
+        // The host stops serving as the guard falls, whatever way the test ends.
+        let served = t3dd_base::test_support::Lift::releasing(&done);
         scope.spawn(|| {
             while !done.load(Ordering::SeqCst) {
                 service_point(&device);
@@ -309,7 +311,7 @@ fn a_read_waits_for_its_fresh_ring() {
             }
         });
         let read = read_tight(&device, what, later());
-        done.store(true, Ordering::SeqCst);
+        drop(served);
         read
     })
     .unwrap_or_else(|error| panic!("a read: {error:?}"));

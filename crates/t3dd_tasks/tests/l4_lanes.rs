@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use l4_common::{one_level, until, within};
 use l4_runs::{held_run, held_run_config};
 use t3dd_base::NanoDuration;
-use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_RUN_LIMIT};
+use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, held_until};
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Counter, LaneReading, LaneSpec, NoThreads, Scheduler,
     SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits,
@@ -156,7 +156,7 @@ fn stopped_head(max: u32, test: usize) -> Result<(), TaskError> {
     let mut me = scheduler
         .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
     let release = Arc::new(AtomicBool::new(false));
-    let _released = Lift::releasing(&release);
+    let released = Lift::releasing(&release);
     let ticket = held_run(&scheduler, &mut me, &release);
     let lane = scheduler.open_lane(spec("test.stopped", max, 64, Band::Deferred))?;
     let test_word = u64::try_from(test).unwrap_or(0);
@@ -178,7 +178,7 @@ fn stopped_head(max: u32, test: usize) -> Result<(), TaskError> {
         0,
         "an element overtook a head stopped"
     );
-    release.store(true, Ordering::Release);
+    drop(released);
     assert!(until(|| me.is_done(ticket).is_some()));
     assert!(until(
         || STOPPED_DONE[test].load(Ordering::Acquire) == BEHIND + 1
@@ -223,7 +223,7 @@ fn lane_resumes_when_its_run_closes() {
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Lift::releasing(&release);
+        let released = Lift::releasing(&release);
         let ticket = held_run(&scheduler, &mut me, &release);
         let lane = scheduler.open_lane(spec("test.resumes", 1, 8, Band::Service))?;
         lane.push(&RESUMED_KIND, TaskPayload::default(), Some(ticket))?;
@@ -255,7 +255,7 @@ fn lane_resumes_when_its_run_closes() {
             before,
             "a wake, a sleep or a timer while the lane waited"
         );
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(
             until(|| RESUMED.load(Ordering::Acquire) == 1),
             "the lane never resumed"
@@ -288,7 +288,7 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Lift::releasing(&release);
+        let released = Lift::releasing(&release);
         let ticket = held_run(&scheduler, &mut me, &release);
         let lane = scheduler.open_lane(spec("test.full", 1, 4, Band::Deferred))?;
         lane.push(&NEVER_KIND, TaskPayload::default(), Some(ticket))?;
@@ -305,7 +305,7 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
         );
         let closed = lane.close();
         assert_eq!(closed.dropped, 5);
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(until(|| me.is_done(ticket).is_some()));
         assert_eq!(NEVER.load(Ordering::Acquire), 0, "a dropped element ran");
         // The only case is free again: a lane opens in it, and reads what was dropped.
@@ -402,7 +402,7 @@ fn long_element(_ctx: &TaskContext<'_>, payload: TaskPayload) {
         FIRST_IN.store(true, Ordering::Release);
         // Let go by the guard of the test (`Lift`), whatever way it ends; at most the bound
         // of a whole test, as a last resort: never by itself before the test saw what it must.
-        let _went = poll::until_within(TEST_RUN_LIMIT, || FIRST_GO.load(Ordering::Acquire));
+        held_until(&FIRST_GO);
     }
     std::thread::sleep(Duration::from_millis(4));
     YIELDED

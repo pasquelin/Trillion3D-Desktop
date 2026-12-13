@@ -1429,7 +1429,7 @@ mod tests {
                 Some(GraphError::UnknownGraph)
             );
         };
-        graphs.hold_put_back.store(true, Ordering::Release);
+        let hold_put_back_raised = t3dd_base::test_support::Lift::holding(&graphs.hold_put_back);
         std::thread::scope(|scope| {
             let runner = scope.spawn(|| {
                 let mut runner = attach("test.runner");
@@ -1444,7 +1444,7 @@ mod tests {
             );
             // The other participant rests then: every cache is clean, the body out of the list.
             rest(&mut resting);
-            graphs.hold_put_back.store(false, Ordering::Release);
+            drop(hold_put_back_raised);
             assert!(runner.join().is_ok());
         });
         assert!(
@@ -1623,13 +1623,13 @@ mod tests {
         let (scheduler, worker, dropped) = service_worker_behind();
         let shared = &scheduler.shared;
         let slot = &shared.slots[worker];
-        slot.state.hold_at_rest.store(true, Ordering::Release);
+        let hold_at_rest_raised = t3dd_base::test_support::Lift::holding(&slot.state.hold_at_rest);
         let (came, kept, stopped_first) = std::thread::scope(|scope| {
             let stop = scope.spawn(|| scheduler.stop_here());
             let came = until(|| slot.state.held_at_rest.load(Ordering::Acquire));
             let stopped_first = shared.stopping.load(Ordering::Acquire);
             let kept = slot.life_held();
-            slot.state.hold_at_rest.store(false, Ordering::Release);
+            drop(hold_at_rest_raised);
             assert!(stop.join().is_ok());
             (came, kept, stopped_first)
         });

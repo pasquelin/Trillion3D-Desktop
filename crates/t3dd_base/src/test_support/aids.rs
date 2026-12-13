@@ -248,6 +248,29 @@ impl Drop for Lift<'_> {
     }
 }
 
+/// Holds the calling thread while the hold `flag` is raised ([`Lift::holding`]). The one wait of
+/// a hold of the tests of every crate, with [`held_until`] (core.md amendment 71 point 2): the
+/// pause between two looks is [`TEST_PAUSE`], the bound of last resort [`TEST_RUN_LIMIT`], above
+/// every wait of the test, so that a hold never lets go by itself before the test saw what it
+/// must.
+pub fn held_while(flag: &AtomicBool) {
+    held_as(flag, false);
+}
+
+/// Holds the calling thread until the release `flag` is raised ([`Lift::releasing`]), under the
+/// same pause and bound as [`held_while`].
+pub fn held_until(flag: &AtomicBool) {
+    held_as(flag, true);
+}
+
+/// Holds until `flag` reads `free`, at most [`TEST_RUN_LIMIT`]: past it, the test failed already
+/// by its own bound, and the hold lets go so that its thread ends.
+fn held_as(flag: &AtomicBool, free: bool) {
+    let _let_go = until_within(TEST_RUN_LIMIT, TEST_PAUSE, &mut || {
+        flag.load(Ordering::Acquire) == free
+    });
+}
+
 /// Every Rust file under `folder`, sub-folders included, sorted: the source a test reads to check
 /// what the compiler does not (a name refused, a type kept out of a signature).
 pub fn rust_files(folder: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {

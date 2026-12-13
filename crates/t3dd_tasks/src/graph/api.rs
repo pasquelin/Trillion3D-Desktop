@@ -1018,11 +1018,7 @@ mod tests {
     /// must.
     fn hold_until(held: &AtomicU64, released: &AtomicBool) {
         held.store(1, Ordering::Release);
-        let _released = t3dd_base::test_support::until_within(
-            t3dd_base::test_support::TEST_RUN_LIMIT,
-            t3dd_base::test_support::TEST_PAUSE,
-            &mut || released.load(Ordering::Acquire),
-        );
+        t3dd_base::test_support::held_until(released);
     }
 
     static HOLD: crate::fixed::TaskKind = crate::fixed::TaskKind {
@@ -1368,11 +1364,14 @@ mod tests {
             let release = Lift::releasing(&released);
             // It stops as soon as the guard let the task go, the test failing or not.
             scope.spawn(|| {
+                // Lets the task go once the test thread sleeps, by a guard of its own, whatever
+                // way the wait ends.
+                let on_sleep = Lift::releasing(&released);
                 wait_until(
                     &|| asleep(&scheduler, place) || released.load(Ordering::Acquire),
                     "the test thread sleeps",
                 );
-                released.store(true, Ordering::Release);
+                drop(on_sleep);
             });
             let reads = frame_bits_reads();
             assert_eq!(me.wait_task(second), Ok(WaitReport::Done));

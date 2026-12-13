@@ -7,7 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 
 use t3dd_base::{NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_command::Registry;
@@ -378,8 +378,9 @@ pub(crate) fn service_held(
 ) -> ServiceGraph {
     let hold = Arc::clone(hold);
     service_with_node(rig, template, 0, main, move |_, _| {
-        // Bounded: a hold never let go lets the worker go, and the test fails on its own wait.
-        crate::l2_common::hold_while(&hold);
+        // Raised by a guard of the test (`Lift`), which lowers it as it falls; at most the bound
+        // of a whole test, as a last resort (`held_while`).
+        held_while(&hold);
         Ok(ExclusiveOutcome::Continue)
     })
 }
@@ -520,7 +521,7 @@ fn service_does_not_stop_other_tracks() {
         let start = rig.conductor.time();
         rig.settle(start);
         // A lot of service of the first track that does not end while it is held.
-        script.hold.store(true, Ordering::Release);
+        let script_held = Lift::holding(&script.hold);
         rig.ask_service(held);
         let _ = rig.cycle(start.saturating_add(NanoDuration(STEP_120)));
         assert!(rig.conductor.in_flight_of(held));
@@ -533,7 +534,7 @@ fn service_does_not_stop_other_tracks() {
             rig.conductor.track_steps(other).unwrap_or(0) > before + 2
         });
         assert!(rig.conductor.in_flight_of(held));
-        script.hold.store(false, Ordering::Release);
+        drop(script_held);
         rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         assert!(!rig.conductor.in_flight_of(held));
     });

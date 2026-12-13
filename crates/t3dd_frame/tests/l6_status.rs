@@ -31,19 +31,19 @@ use t3dd_frame::commands::{
     FRAME_SET, FrameStatus, StatusBoard, StatusReader, TrackEntry, TrackList,
 };
 use t3dd_frame::conductor::{
-    ConductorDrive, ConductorStop, ConductorWaiter, FrameSettings, LatenessReader, LatenessWindow,
-    LotKind, MAIN_OUTPUT, OutputId, ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource,
-    WaitMethod, WaitPrecision, WakeCause, WakeHandle,
+    ConductorDrive, ConductorWaiter, FrameSettings, LatenessReader, LatenessWindow, LotKind,
+    MAIN_OUTPUT, OutputId, ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource, WaitMethod,
+    WaitPrecision, WakeCause, WakeHandle,
 };
 use t3dd_frame::service::{CompiledTrackGraphs, TrackBirth};
 use t3dd_frame::track::{SimTrack, TrackGroup, TrackState, codes as track_codes};
 
 use l2_common::facts::test_rules;
 use l2_common::{
-    ImageProbe, MS, Probe, Rig, STEP_120, TestStage, config, idle_service, image_graph, spec,
-    wakes, within, within_alone,
+    ImageProbe, LetGo, MS, Probe, Rig, STEP_120, TestStage, config, idle_service, image_graph,
+    spec, wakes, within, within_alone,
 };
-use rest::{Relay, WaitsSeen, seen_rig};
+use rest::{Relay, seen_rig};
 
 /// The steps each track plays before the state is read.
 const STEPS: u64 = 12;
@@ -89,29 +89,6 @@ impl ConductorWaiter for OutsideWaiter {
 
     fn lateness(&self) -> LatenessReader {
         self.window.reader(WaitMethod::Park)
-    }
-}
-
-/// Lets the loop of the test of the rest go when the steps of the test end, done or not: its
-/// images are no longer held and its waits no longer held at the gate. Dropped with the steps: a
-/// test whose step never comes drains its loop and fails with its own message, at its own
-/// bound. A check of a step that fails stops the loop itself, as `run_until` does not then: the
-/// loop drains and the test fails at once, with the message of that check.
-struct LetGo {
-    images: Arc<ImageProbe>,
-    waits: Arc<WaitsSeen>,
-    stop: ConductorStop,
-}
-
-impl Drop for LetGo {
-    fn drop(&mut self) {
-        self.images.hold.store(false, Ordering::Release);
-        self.waits.gate.store(false, Ordering::SeqCst);
-        // Asked only on a failed check: otherwise `run_until` asked it, and a stop asked once
-        // the loop ended would be kept for a later run.
-        if std::thread::panicking() {
-            self.stop.request();
-        }
     }
 }
 
@@ -861,14 +838,19 @@ fn says_the_counts_of_the_rest() {
     // The sleeps skipped before the request, as the board said them at rest.
     let skipped_before = Arc::new(AtomicU64::new(u64::MAX));
     let before = Arc::clone(&skipped_before);
-    let let_go = LetGo {
-        images: Arc::clone(&images),
-        waits,
-        stop: rig.conductor.stop_handle(),
+    // The images held and the waits held at the gate in the steps, let go as the steps fall,
+    // done or not.
+    let let_go = {
+        let (drawings, gates) = (Arc::clone(&images), Arc::clone(&waits));
+        LetGo::new(&rig, move || {
+            drawings.hold.store(false, Ordering::Release);
+            gates.gate.store(false, Ordering::SeqCst);
+        })
     };
     images.hold.store(true, Ordering::Release);
+    let drawn = Arc::clone(&images);
     rig.run_until(TEST_WAIT_LIMIT, move || {
-        let (drawn, seen) = (&let_go.images, &let_go.waits);
+        let (_let_go, seen) = (&let_go, &waits);
         match said.load(Ordering::Acquire) {
             // At rest, and held there until the request is raised, whatever else wakes the
             // loop: the gate closed before the rest is read, so that a loop seen resting has

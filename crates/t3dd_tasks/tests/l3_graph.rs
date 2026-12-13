@@ -6,7 +6,9 @@
 //! threads, a panic caught at the frontier of a batch, and the urgent band taken first by
 //! every participant, a thread with nodes bound to it included.
 
-use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{
+    Lift, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, held_until, held_while,
+};
 use t3dd_topology::CpuTopology;
 mod bound;
 mod image_period;
@@ -102,42 +104,44 @@ fn asleep_but(scheduler: &t3dd_tasks::Scheduler, awake: u32) -> bool {
     status.searching == [0, 0] && status.asleep.iter().sum::<u32>() + awake >= status.live_workers
 }
 
-/// A gate of a run, in the place of a pause: its node says it is reached, then waits until the
-/// test opens it — once the workers the test wants asleep sleep, read in the status. Open at
-/// first, for the lots that warm a graph up.
+/// A gate of a run, in the place of a pause: its node says it is reached, then holds while the
+/// test keeps it closed — until the workers the test wants asleep sleep, read in the status. Open
+/// at first, for the lots that warm a graph up.
 struct Gate {
     reached: AtomicBool,
-    open: AtomicBool,
+    closed: AtomicBool,
 }
 
 impl Gate {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             reached: AtomicBool::new(false),
-            open: AtomicBool::new(true),
+            closed: AtomicBool::new(false),
         })
     }
 
-    /// Its node: reached, then it waits to be opened.
+    /// Its node: reached, then it holds while the gate is closed, at most the bound of a whole
+    /// test, as a last resort (`held_while`).
     fn pass(&self) {
         self.reached.store(true, Ordering::Release);
-        assert!(comes(&self.open), "the gate was never opened");
+        held_while(&self.closed);
     }
 
-    /// Closed for the next run.
-    fn close(&self) {
+    /// Closed for the next run, until the guard it gives falls, whatever way the test ends.
+    fn close(&self) -> Lift<'_> {
         self.reached.store(false, Ordering::Release);
-        self.open.store(false, Ordering::Release);
+        Lift::holding(&self.closed)
     }
 
-    /// Opened once its node is reached and every worker of `scheduler` but `awake` sleeps.
-    fn open_when_asleep(&self, scheduler: &t3dd_tasks::Scheduler, awake: u32) {
+    /// Opened, `closed` dropped, once its node is reached and every worker of `scheduler` but
+    /// `awake` sleeps.
+    fn open_when_asleep(&self, closed: Lift<'_>, scheduler: &t3dd_tasks::Scheduler, awake: u32) {
         assert!(comes(&self.reached), "the gate was never reached");
         assert!(
             until(|| asleep_but(scheduler, awake)),
             "the workers never fell asleep"
         );
-        self.open.store(true, Ordering::Release);
+        drop(closed);
     }
 }
 
@@ -2355,7 +2359,9 @@ static HOLD_RELEASED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new
 fn hold(_: &TaskContext<'_>, payload: TaskPayload) {
     let at = usize::from(payload.0[0] == 1);
     HOLD_STARTED[at].store(true, Ordering::Release);
-    let _ = comes(&HOLD_RELEASED[at]);
+    // Let go by the guard of the test (`Lift`), or by the run the test plays; at most the bound
+    // of a whole test, as a last resort.
+    held_until(&HOLD_RELEASED[at]);
 }
 
 static HOLD: TaskKind = TaskKind {
@@ -2418,7 +2424,7 @@ fn the_last_batch_of_a_node_goes_to_the_fast_family() {
         let on_slow = Arc::new(AtomicBool::new(false));
         let ran_on_slow = Arc::clone(&on_slow);
         let fell_asleep = Gate::new();
-        fell_asleep.close();
+        let closed = fell_asleep.close();
         let asleep = Arc::clone(&fell_asleep);
         let work = GraphSpec::new(
             "test",
@@ -2437,10 +2443,12 @@ fn the_last_batch_of_a_node_goes_to_the_fast_family() {
                 }),
             ],
         );
+        // Let go by the gate's node; by the guard, whatever way the test ends.
+        let _released = Lift::releasing(&HOLD_RELEASED[0]);
         held(&mut harness, 0);
         let tickets = two_runs(&mut harness, work);
         // Every worker asleep but the slow helper at the gate.
-        fell_asleep.open_when_asleep(&harness.scheduler, 1);
+        fell_asleep.open_when_asleep(closed, &harness.scheduler, 1);
         for ticket in tickets {
             assert_eq!(ended(&harness.me, ticket), Some(RunOutcome::Done));
         }
@@ -2464,11 +2472,12 @@ fn a_slow_helper_runs_the_last_batch_when_the_fast_ones_are_busy() {
             })],
         );
         // The worker of frame stays held: no one to give the last batch to.
+        let released = Lift::releasing(&HOLD_RELEASED[1]);
         held(&mut harness, 1);
         let [first, second] = two_runs(&mut harness, work);
         let ran = ended(&harness.me, first);
         // Released only now, on the order of the test.
-        HOLD_RELEASED[1].store(true, Ordering::Release);
+        drop(released);
         assert_eq!(
             ran,
             Some(RunOutcome::Done),
@@ -2520,9 +2529,9 @@ fn light_nodes_stay_on_one_worker() {
         let mut spread = 0;
         for _ in 0..LIGHT_TURNS {
             seen.store(0, Ordering::Release);
-            quiet.close();
+            let closed = quiet.close();
             let ticket = launch(&mut harness.me, slot, Band::Frame);
-            quiet.open_when_asleep(&harness.scheduler, 1);
+            quiet.open_when_asleep(closed, &harness.scheduler, 1);
             assert_eq!(ended(&harness.me, ticket), Some(RunOutcome::Done));
             if participants_of(&seen) > 1 {
                 spread += 1;
@@ -2588,9 +2597,9 @@ fn heavy_nodes_spread() {
         // of several that spreads is enough.
         let spread = (0..TRIES).any(|_| {
             seen.store(0, Ordering::Release);
-            quiet.close();
+            let closed = quiet.close();
             let ticket = launch(&mut harness.me, slot, Band::Frame);
-            quiet.open_when_asleep(&harness.scheduler, 1);
+            quiet.open_when_asleep(closed, &harness.scheduler, 1);
             assert_eq!(ended(&harness.me, ticket), Some(RunOutcome::Done));
             participants_of(&seen) >= 2
         });
@@ -2664,6 +2673,8 @@ fn service_graph_replaced_between_lots() {
         let (scheduler, me) = (&harness.scheduler, &mut harness.me);
         let mut installs = 0_u64;
         std::thread::scope(|scope| {
+            // The other track stops as the guard falls, whatever way the test ends.
+            let stopped = Lift::releasing(&stop);
             // Another track runs meanwhile.
             scope.spawn(|| {
                 let mut track = match scheduler.attach_current_thread(
@@ -2724,7 +2735,7 @@ fn service_graph_replaced_between_lots() {
             }
             drop(ask);
             let _ = compiler.join();
-            stop.store(true, Ordering::Release);
+            drop(stopped);
         });
         // Every version replaced is freed, by a task of service, never on a frame worker.
         let freed = pumped_until(&mut harness.me, TEST_WAIT_LIMIT, &mut |_| {
@@ -2791,7 +2802,7 @@ fn a_milestone_ended_on_the_spot_drops_a_late_signal() {
             "test",
             vec![
                 par("slow", 1, move |_, _| {
-                    let _ = comes(&told);
+                    held_until(&told);
                 }),
                 NodeSpec::new(
                     "failing",
@@ -2802,13 +2813,15 @@ fn a_milestone_ended_on_the_spot_drops_a_late_signal() {
             ],
         ));
         let milestone = milestone_of(&harness, slot, "loaded");
+        // `slow` let go by the guard, whatever way the test ends.
+        let released = Lift::releasing(&go);
         // The run fails at `failing`: the milestone after it ends on the spot while `slow`
         // still runs; the host signals it late, the run still in flight.
         let first = launch(&mut harness.me, slot, Band::Frame);
         std::thread::sleep(Duration::from_millis(30));
         let _late = harness.scheduler.signal_milestone(milestone);
         std::thread::sleep(Duration::from_millis(30));
-        go.store(true, Ordering::Release);
+        drop(released);
         assert_eq!(
             ended(&harness.me, first),
             Some(RunOutcome::Failed {
@@ -2847,7 +2860,7 @@ fn a_milestone_signalled_before_an_early_end_waits_again() {
                     }
                     // The first run ends here, once the milestone after the gate took its
                     // signal.
-                    let _ = comes(&told);
+                    held_until(&told);
                     ExclusiveOutcome::EndRun
                 }),
                 loaded,
@@ -2855,10 +2868,12 @@ fn a_milestone_signalled_before_an_early_end_waits_again() {
             ],
         ));
         let milestone = milestone_of(&harness, slot, "loaded");
+        // The gate let go by the guard, whatever way the test ends.
+        let released = Lift::releasing(&signalled);
         let first = launch(&mut harness.me, slot, Band::Frame);
         assert_eq!(harness.scheduler.signal_milestone(milestone), Ok(()));
         std::thread::sleep(Duration::from_millis(30));
-        signalled.store(true, Ordering::Release);
+        drop(released);
         assert_eq!(
             ended(&harness.me, first),
             Some(RunOutcome::Ended {
@@ -2890,7 +2905,7 @@ fn runs_armed_after_a_refused_start_are_never_left_busy() {
             "test",
             vec![excl("a", move |_, _| {
                 runs.store(true, Ordering::Release);
-                let _ = comes(&told);
+                held_until(&told);
                 ExclusiveOutcome::Finish
             })],
         ));
@@ -2902,6 +2917,8 @@ fn runs_armed_after_a_refused_start_are_never_left_busy() {
             "test",
             vec![excl("c", |_, _| ExclusiveOutcome::Finish)],
         ));
+        // A let go by the guard, whatever way the test ends.
+        let released = Lift::releasing(&go);
         let first = launch(&mut harness.me, a, Band::Frame);
         // The worker of frame runs A; B is armed after A, C after B.
         assert!(comes(&running));
@@ -2909,7 +2926,7 @@ fn runs_armed_after_a_refused_start_are_never_left_busy() {
         let after_b = launch_after(&mut harness.me, c, after_a);
         // Every queue full when A ends: B cannot be posted.
         let filled = fill_queues(&mut harness, 1);
-        go.store(true, Ordering::Release);
+        drop(released);
         assert_eq!(ended(&harness.me, first), Some(RunOutcome::Done));
         let b_ended = ended(&harness.me, after_a);
         assert!(
@@ -3077,7 +3094,7 @@ fn ports_registered_meanwhile_never_take_an_input() {
                 }
             });
             // The registrations stop with the runs, failed or not.
-            let _stop = Stops(&done);
+            let _stop = Lift::releasing(&done);
             for run in 0..PORT_RUNS {
                 let ticket = match me.run_graph_owned(
                     slot,
@@ -3097,15 +3114,6 @@ fn ports_registered_meanwhile_never_take_an_input() {
             }
         });
     });
-}
-
-/// Sets its flag when dropped: a thread told to stop, even by a panic.
-struct Stops<'a>(&'a AtomicBool);
-
-impl Drop for Stops<'_> {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-    }
 }
 
 #[test]
@@ -3267,7 +3275,7 @@ fn urgent_first() {
                     note_run(&WORKER_ORDER, "refused");
                 }
                 running.store(true, Ordering::Release);
-                let _ = comes(&held);
+                held_until(&held);
             }),
         );
         let Ok(holder) = holder else {

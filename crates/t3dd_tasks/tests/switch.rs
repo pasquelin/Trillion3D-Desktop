@@ -9,7 +9,7 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
 
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::{HasErrorCode, ModuleName};
@@ -527,6 +527,8 @@ fn skips_never_read_below_zero() {
         let node = rank(&scheduler, slot, "system");
         let (started, ended, done) = (AtomicU64::new(0), AtomicU64::new(0), AtomicBool::new(false));
         let readings = std::thread::scope(|scope| {
+            // The reader stops as the guard falls, whatever way the test ends.
+            let stopped = Lift::releasing(&done);
             let reader = scope.spawn(|| {
                 let mut readings = 0_u64;
                 while !done.load(Ordering::Acquire) {
@@ -555,7 +557,7 @@ fn skips_never_read_below_zero() {
                 play(&mut me, slot, 1);
                 ended.fetch_add(1, Ordering::AcqRel);
             }
-            done.store(true, Ordering::Release);
+            drop(stopped);
             reader
                 .join()
                 .unwrap_or_else(|_| panic!("the reader failed"))

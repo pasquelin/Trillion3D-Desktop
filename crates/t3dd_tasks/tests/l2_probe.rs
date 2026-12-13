@@ -15,7 +15,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
-use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_RUN_LIMIT, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, held_until};
 
 use l2_common::{one_level, quiet_config, until, within};
 use t3dd_base::{NS_PER_MS, NanoDuration};
@@ -59,11 +59,7 @@ fn hold(
             TaskTraits::default(),
             Box::new(move |_| {
                 started.store(1, Ordering::Release);
-                let _released = t3dd_base::test_support::until_within(
-                    TEST_RUN_LIMIT,
-                    Duration::ZERO,
-                    &mut || release.load(Ordering::Acquire),
-                );
+                held_until(&release);
             }),
         )
         .map(drop)
@@ -350,8 +346,9 @@ fn level_remeasure_waits_for_nothing_in_flight() {
 /// A provider of threads whose workers of the service family — the workers of service and the
 /// waited workers (amendment 42 point 5 (b)) — begin only once the test lets them go, as a
 /// loaded machine keeps a thread off the cores (amendment 53 point 3, amendment 26 point 17): the
-/// start waits for them its bound at most, the stop never. Kept off at most the bound of a step of
-/// a test (`TEST_WAIT_LIMIT`), so that none is left hanging.
+/// start waits for them its bound at most, the stop never. Let go by a guard of the test
+/// (`KeptOff::releasing`) as it falls, whatever way the test ends; kept off at most the bound of a
+/// whole test, as a last resort (`held_until`), so that none is left hanging.
 #[derive(Clone, Default)]
 struct KeptOff(Arc<Held>);
 
@@ -369,9 +366,9 @@ struct Held {
 }
 
 impl KeptOff {
-    /// Lets the workers of the service family begin.
-    fn release(&self) {
-        self.0.released.store(true, Ordering::Release);
+    /// The guard that lets the workers of the service family begin as it falls.
+    fn releasing(&self) -> Lift<'_> {
+        Lift::releasing(&self.0.released)
     }
 
     /// The workers of the service family kept off so far.
@@ -412,7 +409,7 @@ impl ThreadProvider for KeptOff {
             stack_bytes,
             Box::new(move || {
                 if let Some(held) = &held {
-                    let _ = until(|| held.released.load(Ordering::Acquire));
+                    held_until(&held.released);
                 }
                 body();
                 if let Some(held) = held {
@@ -455,12 +452,13 @@ fn a_start_waits_for_workers_of_service_kept_off_the_cores_its_bound_at_most() {
         let after = t3dd_journal::newest_sequence();
         // The workers of service are let go only once the start returned: a start that waited
         // for them past its bound would never return.
+        let released = kept_off.releasing();
         let scheduler = Scheduler::start_with(
             &config,
             &t3dd_topology::test_support::levels_machine(&[("Performance", 2), ("Efficiency", 2)]),
             Box::new(kept_off.clone()),
         );
-        kept_off.release();
+        drop(released);
         let scheduler = scheduler?;
         assert!(
             kept_off.kept_of_service() >= 1,
@@ -501,6 +499,7 @@ fn stop_never_waits_for_workers_of_service_kept_off_the_cores() {
             ..quiet_config()
         };
         let kept_off = KeptOff::default();
+        let released = kept_off.releasing();
         // One level: the service of the standard class, so that once let go, each leaves at
         // once even on a loaded machine.
         let scheduler = Scheduler::start_with(&config, &one_level(4), Box::new(kept_off.clone()))?;
@@ -509,7 +508,7 @@ fn stop_never_waits_for_workers_of_service_kept_off_the_cores() {
         // The workers of the service family are let go only once the stop returned: a stop
         // that waited for them would never return.
         let report = scheduler.stop();
-        kept_off.release();
+        drop(released);
         assert_eq!(kept_off.kept(), u64::from(service_family));
         assert_eq!(
             report.workers_left, service_family,

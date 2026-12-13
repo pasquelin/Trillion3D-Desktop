@@ -7,7 +7,7 @@
 //! (`docs/design/frame.md` amendment 46), once its lot is home, its place free for a birth.
 
 use std::sync::Arc;
-use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, PlayerId, Rate, TrackId};
@@ -832,7 +832,7 @@ fn a_track_born_after_a_removal_is_never_closed_by_it() {
             t3dd_tasks::TaskTraits::default(),
             Box::new(move |_context| {
                 mark.store(true, std::sync::atomic::Ordering::Release);
-                crate::l2_common::hold_while(&SERVICE_HELD);
+                held_while(&SERVICE_HELD);
             }),
         );
         assert!(posted.is_ok());

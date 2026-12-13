@@ -281,7 +281,7 @@ fn stop_inside_a_task_of_an_attached_thread_waits_for_no_worker() {
         let (scheduler, bodies) = counted(&SchedulerConfig::for_tests(1, 0))?;
         let began = Arc::new(AtomicBool::new(false));
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Lift::releasing(&release);
+        let released = Lift::releasing(&release);
         scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), holder(&began, &release))?;
         assert!(until(|| began.load(Ordering::Acquire)));
         let mut me = scheduler.attach_current_thread(
@@ -315,7 +315,7 @@ fn stop_inside_a_task_of_an_attached_thread_waits_for_no_worker() {
             bodies.none_ended(),
             "the worker held left before it was let go"
         );
-        release.store(true, Ordering::Release);
+        drop(released);
         drop(me);
         assert!(bodies.all_ended(), "a thread of the scheduler never ended");
         Ok::<(), TaskError>(())
@@ -1252,7 +1252,7 @@ fn a_panic_out_of_a_wait_gives_its_search_back() {
     within(|| {
         let (scheduler, _bodies) = counted(&SchedulerConfig::for_tests(2, 0))?;
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Lift::releasing(&release);
+        let released = Lift::releasing(&release);
         let (began, also_began) = (
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
@@ -1313,7 +1313,7 @@ fn a_panic_out_of_a_wait_gives_its_search_back() {
             until(|| ran.load(Ordering::Acquire)),
             "the task posted for the service was never taken"
         );
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(matches!(sleeper.join(), Ok(Ok(WaitReport::Done))));
         Ok::<(), TaskError>(())
     })
@@ -1357,7 +1357,7 @@ fn a_step_running_through_a_stop_that_does_not_wait_gives_its_outcome() {
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
         );
-        let _released = Lift::releasing(&release);
+        let released = Lift::releasing(&release);
         scheduler.job_spawner().spawn_job(
             Box::new(HeldStep {
                 began: Arc::clone(&began),
@@ -1394,7 +1394,7 @@ fn a_step_running_through_a_stop_that_does_not_wait_gives_its_outcome() {
             stopped.load(Ordering::Acquire)
         }));
         drop(me);
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(
             until(|| dropped.load(Ordering::Acquire)),
             "the job of the step was never let go"

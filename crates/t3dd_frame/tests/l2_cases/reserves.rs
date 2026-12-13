@@ -43,8 +43,7 @@ fn tracks_added_past_the_initial_room_are_reserved() {
         let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         rig.settle(start);
         // The main service lot and an image in flight while five tracks are added.
-        let _service = Lift::holding(&script.hold);
-        let _image = Lift::holding(&images.hold);
+        let held = (Lift::holding(&script.hold), Lift::holding(&images.hold));
         rig.ask_service(main);
         rig.cycle(start.saturating_add(NanoDuration(STEP_120)));
         assert!(rig.conductor.in_flight_of(main));
@@ -66,8 +65,7 @@ fn tracks_added_past_the_initial_room_are_reserved() {
             let _ = locked(&script.settings).track_born(track, name);
             tracks.push(track);
         }
-        script.hold.store(false, Ordering::Release);
-        images.hold.store(false, Ordering::Release);
+        drop(held);
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         // Every container sized for every track and stage, from the one rule.
         let owners = rig.conductor.tracks().capacity() + 1;

@@ -1327,14 +1327,14 @@ mod measure_tests {
         let throttle = &shared.throttle;
         let level = &throttle.level;
         // (a) Every wait is bounded and nothing fails inside the scope: it always ends.
-        level.hold_launch.store(true, Ordering::Release);
+        let hold_launch_raised = t3dd_base::test_support::Lift::holding(&level.hold_launch);
         let (launched, held, read_half) = std::thread::scope(|scope| {
             let launcher = scope.spawn(|| throttle.launch_measure(shared, 2));
             let held = until(|| level.held_launch.load(Ordering::Acquire));
             throttle.close_if_due(shared);
             // No measure was read yet: a reading now is the half-launched one, closed.
             let read_half = lock(&level.report).last.is_some();
-            level.hold_launch.store(false, Ordering::Release);
+            drop(hold_launch_raised);
             (launcher.join().unwrap_or(false), held, read_half)
         });
         assert!(held, "the launch never came to its point");
@@ -1348,13 +1348,13 @@ mod measure_tests {
         };
         // (b) The old measure is due; a closer finds it so, and is held before it closes.
         level.deadline.store(0, Ordering::Release);
-        level.hold_close.store(true, Ordering::Release);
+        let hold_close_raised = t3dd_base::test_support::Lift::holding(&level.hold_close);
         let (relaunched, held, closer_ended) = std::thread::scope(|scope| {
             let closer = scope.spawn(|| throttle.close_if_due(shared));
             let held = until(|| level.held_close.load(Ordering::Acquire));
             throttle.close(shared, old);
             let relaunched = throttle.launch_measure(shared, 2);
-            level.hold_close.store(false, Ordering::Release);
+            drop(hold_close_raised);
             let closer_ended = closer.join().is_ok();
             (relaunched, held, closer_ended)
         });
@@ -1555,9 +1555,9 @@ mod measure_tests {
                 name,
                 stack_bytes,
                 Box::new(move || {
-                    // Past the bound, the body runs anyway: a worker held for good would hold
-                    // the stop that ends the test.
-                    let _ = until(|| go.load(Ordering::Acquire));
+                    // Let go by a guard of the test; past the bound of a whole test, the body
+                    // runs anyway: a worker held for good would hold the stop that ends the test.
+                    t3dd_base::test_support::held_until(&go);
                     body();
                 }),
             )
@@ -1615,8 +1615,10 @@ mod measure_tests {
             panic!("the start was taken");
         };
         let second = second?;
+        // The held threads let go as the guard falls, whatever way the test ends.
+        let go_released = t3dd_base::test_support::Lift::releasing(&go);
         let report = crate::diagnostics::topology_of(&second).level_measure;
-        go.store(true, Ordering::Release);
+        drop(go_released);
         assert!(report.remeasure_pending, "{report:?}");
         assert!(
             until(|| crate::diagnostics::topology_of(&second)
@@ -1642,16 +1644,19 @@ mod measure_tests {
             caller_may_block: false,
         };
         let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        // The held threads let go as the guard falls, whatever way the test ends.
+        let go_released = t3dd_base::test_support::Lift::releasing(&go);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         let level = &throttle.level;
         assert!(throttle.remeasure_pending(), "the start asked no measure");
-        level.hold_calibration.store(true, Ordering::Release);
-        go.store(true, Ordering::Release);
+        let hold_calibration_raised =
+            t3dd_base::test_support::Lift::holding(&level.hold_calibration);
+        drop(go_released);
         let held = until(|| level.held_calibration.load(Ordering::Acquire));
         throttle.maybe_launch(shared);
         let launched_held = lock(&level.report).launched;
-        level.hold_calibration.store(false, Ordering::Release);
+        drop(hold_calibration_raised);
         assert!(held, "the pinger never came to its point");
         assert_eq!(launched_held, 0, "the measure ran with the calibration");
         assert!(
@@ -1676,16 +1681,19 @@ mod measure_tests {
             caller_may_block: false,
         };
         let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        // The held threads let go as the guard falls, whatever way the test ends.
+        let go_released = t3dd_base::test_support::Lift::releasing(&go);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         let level = &throttle.level;
         let calibrated_at_start = throttle.reference().is_some();
-        level.hold_calibration.store(true, Ordering::Release);
-        go.store(true, Ordering::Release);
+        let hold_calibration_raised =
+            t3dd_base::test_support::Lift::holding(&level.hold_calibration);
+        drop(go_released);
         let held = until(|| level.held_calibration.load(Ordering::Acquire));
         throttle.maybe_probe(shared, 0);
         let calibrated_held = throttle.reference().is_some();
-        level.hold_calibration.store(false, Ordering::Release);
+        drop(hold_calibration_raised);
         assert!(
             !calibrated_at_start,
             "the start calibrated the loop with the spinning"
@@ -1715,10 +1723,12 @@ mod measure_tests {
             caller_may_block: false,
         };
         let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        // The held threads let go as the guard falls, whatever way the test ends.
+        let go_released = t3dd_base::test_support::Lift::releasing(&go);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         shared.runs_open.fetch_add(1, Ordering::AcqRel);
-        go.store(true, Ordering::Release);
+        drop(go_released);
         let spun = until(|| shared.calibration_roles.load(Ordering::Acquire) == 0);
         throttle.maybe_probe(shared, 0);
         let calibrated_in_flight = throttle.reference().is_some();
@@ -1799,18 +1809,21 @@ mod measure_tests {
         };
         let scheduler =
             Scheduler::start_with(&probe_off(two_of_frame()), &topology, Box::new(provider))?;
+        // The held threads let go as the guard falls, whatever way the test ends.
+        let go_released = t3dd_base::test_support::Lift::releasing(&go);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         let level = &throttle.level;
         throttle.configure(shared, probe_on(throttle));
         let calibrated_at_return = throttle.reference().is_some();
         let asked = loop_is(throttle, LENGTH_ASKED);
-        level.hold_calibration.store(true, Ordering::Release);
-        go.store(true, Ordering::Release);
+        let hold_calibration_raised =
+            t3dd_base::test_support::Lift::holding(&level.hold_calibration);
+        drop(go_released);
         let held = until(|| level.held_calibration.load(Ordering::Acquire));
         throttle.maybe_probe(shared, 0);
         let calibrated_held = throttle.reference().is_some();
-        level.hold_calibration.store(false, Ordering::Release);
+        drop(hold_calibration_raised);
         assert!(
             !calibrated_at_return,
             "the settings calibrated the loop with the spinning still to do"
@@ -1849,13 +1862,15 @@ mod measure_tests {
             ..two_of_frame()
         };
         let scheduler = Scheduler::start_with(&config, &topology, Box::new(provider))?;
+        // The held threads let go as the guard falls, whatever way the test ends.
+        let go_released = t3dd_base::test_support::Lift::releasing(&go);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         let asked_at_start = loop_is(throttle, LENGTH_ASKED);
         throttle.configure(shared, throttle.settings());
         let calibrated_at_return = throttle.reference().is_some();
         let asked_at_return = loop_is(throttle, LENGTH_ASKED);
-        go.store(true, Ordering::Release);
+        drop(go_released);
         assert!(asked_at_start, "the start left the loop to no worker");
         assert!(
             !calibrated_at_return,

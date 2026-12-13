@@ -12,7 +12,7 @@ mod poll;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
-use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_RUN_LIMIT, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, held_until};
 
 use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
 use t3dd_command::test_support::{TEST_LISTENER, listen};
@@ -293,9 +293,11 @@ fn the_threadless_host_primes_on_the_caller() {
     });
 }
 
-/// The holds of the tests: released by the test, counted as they begin.
+/// The holds of the tests: released by the test, counted as they begin, and the threads still
+/// inside one.
 static RELEASE: AtomicBool = AtomicBool::new(false);
 static HOLDING: AtomicU32 = AtomicU32::new(0);
+static IN_HOLD: AtomicU32 = AtomicU32::new(0);
 
 /// A task that posts a task of check of its tag in its own queue, then holds its worker until
 /// the test lets go: the worker takes that check right after it.
@@ -308,11 +310,13 @@ fn hold_then_check(ctx: &TaskContext<'_>, payload: TaskPayload) {
 }
 
 /// Holds the calling thread until the test lets go (`RELEASE`, set by the guard (`Lift`) of
-/// `with_holds` as it falls, whatever way the test ends). A hold spans several waits of the test,
-/// so its bound of last resort is the bound of a whole test, above each of them: it never lets go
-/// by itself before the test saw what it must.
+/// `with_holds` as it falls, whatever way the test ends), counted inside while it holds. A hold
+/// spans several waits of the test, so its bound of last resort is the bound of a whole test,
+/// above each of them (`held_until`): it never lets go by itself before the test saw what it must.
 fn hold_until_released() {
-    let _ = poll::until_within(TEST_RUN_LIMIT, || RELEASE.load(Ordering::Acquire));
+    IN_HOLD.fetch_add(1, Ordering::AcqRel);
+    held_until(&RELEASE);
+    IN_HOLD.fetch_sub(1, Ordering::AcqRel);
 }
 
 static HOLD_THEN_CHECK: TaskKind = TaskKind {
@@ -324,14 +328,32 @@ static HOLD_THEN_CHECK: TaskKind = TaskKind {
 static HOLDS: Mutex<()> = Mutex::new(());
 
 /// Runs `body` with the holds of this program to itself, released and counted from zero, and lets
-/// them go as it ends. A body that starts its own scheduler raises its own guard right after
-/// it, so that the guard falls before the scheduler, whose stop waits for its workers.
+/// them go as it ends; it returns once every thread held has left its hold, so that the next
+/// test, which lowers `RELEASE` again, never holds a thread of this one. A body that starts its
+/// own scheduler raises its own guard right after it, so that the guard falls before the
+/// scheduler, whose stop waits for its workers.
 fn with_holds(body: impl FnOnce()) {
     let _holds = held(&HOLDS);
     RELEASE.store(false, Ordering::Release);
     HOLDING.store(0, Ordering::Release);
+    // Falls after the guard below, once `RELEASE` is raised, whatever way the test ends.
+    let _left = HoldsLeft;
     let _released = Lift::releasing(&RELEASE);
     body();
+}
+
+/// Waits, as it falls, until no thread is inside a hold (`IN_HOLD`), at most the bound of a wait
+/// of the test; it fails the test past it, unless the test already fails.
+struct HoldsLeft;
+
+impl Drop for HoldsLeft {
+    fn drop(&mut self) {
+        let left = until(|| IN_HOLD.load(Ordering::Acquire) == 0);
+        assert!(
+            left || std::thread::panicking(),
+            "a thread held never left its hold"
+        );
+    }
 }
 
 #[test]
@@ -340,7 +362,7 @@ fn a_frame_worker_never_plays_a_priming_inside_a_run() {
         with_holds(|| {
             // One worker of frame alone: the run is its, and nobody else takes its work.
             let scheduler = start(&SchedulerConfig::for_tests(1, 0), &one_level(4));
-            let _released = Lift::releasing(&RELEASE);
+            let released = Lift::releasing(&RELEASE);
             let at = tag();
             scheduler.open_frame_run();
             scheduler
@@ -348,7 +370,7 @@ fn a_frame_worker_never_plays_a_priming_inside_a_run() {
                 .unwrap_or_else(|error| panic!("{error}"));
             assert!(until(|| HOLDING.load(Ordering::Acquire) == 1));
             let priming = enlist(&scheduler, &RECORD, at);
-            RELEASE.store(true, Ordering::Release);
+            drop(released);
             // The task of check, right after the hold, finds its thread not primed; then the
             // worker rests, the run still open, and plays.
             assert!(played(&priming));
@@ -369,7 +391,7 @@ fn a_service_worker_helping_the_frame_never_plays_between_image_tasks() {
                 ..SchedulerConfig::for_tests(1, 1)
             };
             let scheduler = start(&config, &one_level(4));
-            let _released = Lift::releasing(&RELEASE);
+            let released = Lift::releasing(&RELEASE);
             let at = tag();
             scheduler.open_frame_run();
             for _ in 0..2 {
@@ -380,7 +402,7 @@ fn a_service_worker_helping_the_frame_never_plays_between_image_tasks() {
             // Each worker holds one: the worker of service runs a task of an image.
             assert!(until(|| HOLDING.load(Ordering::Acquire) == 2));
             let priming = enlist(&scheduler, &RECORD, at);
-            RELEASE.store(true, Ordering::Release);
+            drop(released);
             assert!(played(&priming));
             assert!(until(|| checks(at).0 == 2));
             assert_eq!(checks(at).1, 2, "played between two tasks of an image");
@@ -822,7 +844,7 @@ fn played_comes_when_a_pending_worker_leaves() {
             let topology = one_level(4);
             let mut config = SchedulerConfig::for_tests(2, 0);
             let scheduler = start(&config, &topology);
-            let _released = Lift::releasing(&RELEASE);
+            let released = Lift::releasing(&RELEASE);
             let at = tag();
             for _ in 0..2 {
                 scheduler
@@ -844,7 +866,7 @@ fn played_comes_when_a_pending_worker_leaves() {
             if let Err(error) = scheduler.apply(&config, &topology) {
                 panic!("{error}");
             }
-            RELEASE.store(true, Ordering::Release);
+            drop(released);
             assert!(played(&priming));
             assert!(until(|| live(&scheduler) == 1));
             assert_eq!(once_each(&plays(at)), 1, "the worker gone never played");
@@ -928,7 +950,8 @@ static PLAY_ENDED: AtomicBool = AtomicBool::new(false);
 fn held_play(payload: TaskPayload) -> Result<(), ErrorCode> {
     note_play(payload);
     PLAY_HOLDS.store(true, Ordering::Release);
-    let _ = until(|| PLAY_GO.load(Ordering::Acquire));
+    // Let go by the guard of the test (`Lift`), whatever way it ends.
+    held_until(&PLAY_GO);
     PLAY_ENDED.store(true, Ordering::Release);
     Ok(())
 }
@@ -946,10 +969,11 @@ fn a_withdrawal_during_a_play_lets_it_end_and_plays_it_no_more() {
         let scheduler = start(&config, &topology);
         let registry = registry(Some(&scheduler));
         let at = tag();
+        let go = Lift::releasing(&PLAY_GO);
         let priming = enlist(&scheduler, &HELD_PLAY, at);
         assert!(until(|| PLAY_HOLDS.load(Ordering::Acquire)));
         priming.withdraw();
-        PLAY_GO.store(true, Ordering::Release);
+        drop(go);
         assert!(until(|| PLAY_ENDED.load(Ordering::Acquire)));
         config.frame_workers = Count::Set(3);
         if let Err(error) = scheduler.apply(&config, &topology) {

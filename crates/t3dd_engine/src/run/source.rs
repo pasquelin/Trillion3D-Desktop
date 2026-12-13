@@ -1533,7 +1533,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use t3dd_base::test_support::{
-        Lift, TEST_PAUSE, TEST_RUN_LIMIT, TEST_WAIT_LIMIT, TestFolder, until_within,
+        Lift, TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, held_until, until_within,
     };
     use t3dd_base::{HostKind, NanoDuration, TrackId};
     use t3dd_ecs::settings::EcsAuthoritySettings;
@@ -3032,9 +3032,7 @@ mod tests {
                 // (the worker seen held, the lot back, the values applied), at most the bound of
                 // a whole test, as a last resort: never by itself before the test saw what it
                 // must.
-                let _freed = until_within(TEST_RUN_LIMIT, TEST_PAUSE, &mut || {
-                    release.load(Ordering::SeqCst)
-                });
+                held_until(&release);
             }),
         );
         assert!(posted.is_ok(), "the task that holds the service is posted");

@@ -23,7 +23,7 @@ use t3dd_command::test_support::local_person;
 use journal_lines::journal_lines;
 use l4_common::{one_level, until, within};
 use l4_holds::{family_of_thread, hold};
-use t3dd_base::test_support::{Lift, TEST_RUN_LIMIT};
+use t3dd_base::test_support::{Lift, held_until};
 use t3dd_base::{HasErrorCode, HostSet, KnownModule, ModuleName, NanoDuration};
 use t3dd_command::{
     CallRequest, CallSource, CommandSettingsValues, JobPriority, JobReport, JobStep, Registry,
@@ -212,7 +212,7 @@ fn registry_gone_drops_its_jobs() {
     within(|| {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Lift::releasing(&release);
+        let released = Lift::releasing(&release);
         // The worker of service busy: the job of the command waits on its shelf.
         let busy = hold(&scheduler, Band::Service, &release)?;
         let registry = registry(&scheduler)?;
@@ -221,7 +221,7 @@ fn registry_gone_drops_its_jobs() {
         assert_eq!(scheduler.status().jobs.in_use, 1);
         drop(source);
         drop(registry);
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(until(|| scheduler.is_finished(busy)));
         assert!(until(|| scheduler.status().jobs.registry_gone == 1));
         assert_eq!(scheduler.status().jobs.in_use, 0);
@@ -316,12 +316,12 @@ fn stepped_job_taken_by_service_while_a_run_is_open() {
         // Between two runs, the frame workers take steps too: the worker of service held,
         // they alone run this one.
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Lift::releasing(&release);
+        let released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
         let (job, ran, families) = steps(50);
         spawner.spawn_job(job, traits(JobPriority::Normal))?;
         let ended = until(|| ran.load(Ordering::Acquire) == 50);
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(until(|| scheduler.is_finished(busy)));
         let families = families
             .lock()
@@ -343,7 +343,7 @@ fn a_job_cancelled_before_its_first_step_never_runs_and_one_cancelled_later_ends
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Lift::releasing(&release);
+        let released = Lift::releasing(&release);
         // Every worker busy: the job waits for its first step. The service first: on one
         // level it helps the frame, and would take the task of frame held.
         let service = hold(&scheduler, Band::Service, &release)?;
@@ -351,7 +351,7 @@ fn a_job_cancelled_before_its_first_step_never_runs_and_one_cancelled_later_ends
         let (job, ran, _) = steps(10);
         let handle = spawner.spawn_job(job, traits(JobPriority::Normal))?;
         assert!(spawner.cancel_job(handle));
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(until(
             || scheduler.is_finished(frame) && scheduler.is_finished(service)
         ));
@@ -565,7 +565,7 @@ fn overflowed_token_comes_back() {
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Lift::releasing(&release);
+        let released = Lift::releasing(&release);
         // The one worker of service busy: the steps wait on the shelf.
         let busy = hold(&scheduler, Band::Service, &release)?;
         let mut counts = Vec::new();
@@ -578,7 +578,7 @@ fn overflowed_token_comes_back() {
             scheduler.status().jobs.overflowed >= u64::from(OVERFLOWED),
             "no token was refused"
         );
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(until(|| scheduler.is_finished(busy)));
         assert!(
             until(|| counts.iter().all(|ran| ran.load(Ordering::Acquire) == 3)),
@@ -600,7 +600,7 @@ fn the_reserve_of_the_jobs_refuses_when_full() {
         assert_eq!(scheduler.status().jobs.stepped_places, least);
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Lift::releasing(&release);
+        let released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
         for _ in 0..least {
             spawner.spawn_job(steps(1).0, traits(JobPriority::Normal))?;
@@ -611,7 +611,7 @@ fn the_reserve_of_the_jobs_refuses_when_full() {
                 .map(drop),
             Err(TaskError::JobTableFull)
         );
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(until(|| scheduler.is_finished(busy)));
         assert!(until(|| scheduler.status().jobs.in_use == 0));
         spawner.spawn_job(steps(1).0, traits(JobPriority::Normal))?;
@@ -740,11 +740,10 @@ struct GatedSteps {
 impl SteppedJob for GatedSteps {
     fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
         if !self.inside.swap(true, Ordering::AcqRel) {
-            let gate = &self.gate;
             // Opened by the guard of the test (`Lift`), whatever way it ends; at most the
             // bound of a whole test, as a last resort: never by itself before the test saw what
             // it must.
-            let _gated = poll::until_within(TEST_RUN_LIMIT, || gate.load(Ordering::Acquire));
+            held_until(&self.gate);
         }
         self.families
             .lock()
@@ -912,7 +911,7 @@ fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
         let topology = one_level(4);
         let scheduler = Scheduler::start(&config, &topology)?;
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Lift::releasing(&release);
+        let released = Lift::releasing(&release);
         // The worker of service busy: the first step of the job waits on its shelf.
         let busy = hold(&scheduler, Band::Service, &release)?;
         let (job, ran, families) = steps(5);
@@ -925,7 +924,7 @@ fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
         )?;
         config.service_workers = Count::Set(0);
         scheduler.apply(&config, &topology)?;
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(until(|| scheduler.is_finished(busy)));
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;

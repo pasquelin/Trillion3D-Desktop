@@ -450,11 +450,7 @@ impl WatchShared {
 fn hold_while(hold: &AtomicBool, held: &AtomicBool) {
     if hold.load(Ordering::SeqCst) {
         held.store(true, Ordering::SeqCst);
-        let _let_go = t3dd_base::test_support::until_within(
-            t3dd_base::test_support::TEST_RUN_LIMIT,
-            Duration::ZERO,
-            &mut || !hold.load(Ordering::SeqCst),
-        );
+        t3dd_base::test_support::held_while(hold);
     }
 }
 

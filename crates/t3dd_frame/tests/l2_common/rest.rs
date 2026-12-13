@@ -5,9 +5,8 @@
 //! them, beside `l2_common`.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use core::time::Duration;
 use std::sync::Arc;
-use t3dd_base::test_support::{TEST_RUN_LIMIT, until_within};
+use t3dd_base::test_support::held_while;
 
 use t3dd_base::{NanoDuration, Nanos, Rate};
 use t3dd_frame::conductor::{
@@ -57,17 +56,12 @@ impl ConductorWaiter for SeenWaiter {
         if cause == WakeCause::Woken {
             self.seen.woken.fetch_add(1, Ordering::AcqRel);
         }
-        // Held while the gate is closed: the test opens it by a guard or in a step of its loop;
-        // at most the bound of a whole test, as a last resort, never by itself before the test
-        // saw what it must.
-        let seen = &self.seen;
-        let _let_go = until_within(TEST_RUN_LIMIT, Duration::ZERO, &mut || {
-            let gated = seen.gate.load(Ordering::SeqCst);
-            if gated {
-                seen.held.store(true, Ordering::Release);
-            }
-            !gated
-        });
+        // Held while the gate is closed: the test closes it by a guard (`Lift::holding`), or in
+        // a step of its loop under the guard of that loop (`LetGo`), which opens it as it falls.
+        if self.seen.gate.load(Ordering::SeqCst) {
+            self.seen.held.store(true, Ordering::Release);
+            held_while(&self.seen.gate);
+        }
         self.seen.held.store(false, Ordering::Release);
         cause
     }

@@ -1820,15 +1820,6 @@ mod panic_tests {
         Ok(())
     }
 
-    /// Lets a run held open go as it falls.
-    struct Releases<'a>(&'a AtomicBool);
-
-    impl Drop for Releases<'_> {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
-        }
-    }
-
     static NEVER_KEPT_RAN: AtomicU64 = AtomicU64::new(0);
 
     fn never_kept(_: &TaskContext<'_>, _: TaskPayload) {
@@ -1859,7 +1850,7 @@ mod panic_tests {
             let release = Arc::clone(&release);
             exclusive_node("test.held_open", ModuleName("test"), move |_, _| {
                 inside.store(true, Ordering::Release);
-                let _released = until(|| release.load(Ordering::Acquire));
+                t3dd_base::test_support::held_until(&release);
                 Ok(ExclusiveOutcome::Continue)
             })
         };
@@ -1884,7 +1875,7 @@ mod panic_tests {
                 Ok(())
             });
             // The run let go whatever way the test leaves, so that the scope never waits on it.
-            let _releases = Releases(&release);
+            let released = t3dd_base::test_support::Lift::releasing(&release);
             assert!(
                 until(|| inside.load(Ordering::Acquire)),
                 "the run never began"
@@ -1910,7 +1901,7 @@ mod panic_tests {
                 drop(lane);
                 Ok(pumped.is_err())
             })();
-            release.store(true, Ordering::Release);
+            drop(released);
             assert!(
                 matches!(holder.join(), Ok(Ok(()))),
                 "the thread that held the run failed"
@@ -1982,7 +1973,8 @@ mod panic_tests {
         let lane = scheduler.open_lane(sequencer("test.closes"))?;
         let generation = lane.generation;
         let case = case_of(&scheduler, &lane);
-        case.holds_close.store(true, Ordering::Release);
+        // Lowered as the guard falls, whatever way the test ends.
+        let close_held = t3dd_base::test_support::Lift::holding(&case.holds_close);
         let pushed = AtomicBool::new(false);
         let (closed, again) = std::thread::scope(|scope| {
             let closer = scope.spawn(|| lane.close());
@@ -2004,7 +1996,7 @@ mod panic_tests {
                 &mut || pushed.load(Ordering::Acquire),
             );
             // The close let go before any check, so that a test that fails never leaves it held.
-            case.holds_close.store(false, Ordering::Release);
+            drop(close_held);
             assert!(
                 !went_on,
                 "the opening did not wait out the borrow of the close"

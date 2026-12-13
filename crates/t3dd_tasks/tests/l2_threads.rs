@@ -17,7 +17,7 @@ use core::time::Duration;
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread::ThreadId;
 use std::time::Instant;
-use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_RUN_LIMIT, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, held_until};
 
 use attach_answer::AttachAnswer;
 use l2_common::{one_level, quiet_config, until, within};
@@ -126,28 +126,30 @@ fn caller_that_may_not_block_never_waits() {
             Scheduler::start_with(&quiet_config(), &one_level(4), Box::new(CallerMayNotBlock))?;
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("page"), CoreOccupancy::Sleeping)?;
-        let release = Arc::new(AtomicU64::new(0));
+        let release = Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
         let held = Arc::clone(&release);
         // A task of service the caller never takes, held until the test lets it go.
         let handle = scheduler.spawn_boxed(
             Band::Deferred,
             TaskTraits::default(),
-            Box::new(move |_| {
-                while held.load(Ordering::Acquire) == 0 {
-                    std::thread::yield_now();
-                }
-            }),
+            Box::new(move |_| held_until(&held)),
         )?;
         for _ in 0..1_000 {
             assert_eq!(me.wait_task(handle)?, WaitReport::NotYet);
         }
-        release.store(1, Ordering::Release);
+        drop(released);
+        // Not a step of `within`, whose watch fails a test without a step within
+        // `TEST_WAIT_LIMIT`: the bound of an inner wait, shorter.
         let started = Instant::now();
         loop {
             match me.wait_task(handle)? {
                 WaitReport::Done => break,
                 WaitReport::NotYet => {
-                    assert!(started.elapsed() < TEST_WAIT_LIMIT);
+                    assert!(
+                        started.elapsed() < TEST_INNER_WAIT_LIMIT,
+                        "the task never ended"
+                    );
                     std::thread::yield_now();
                 }
             }
@@ -472,10 +474,11 @@ fn an_attached_participant_that_waits_sees_what_another_posts() {
                         }
                         let posted =
                             ctx.spawn_fixed(&MARK_STEP, TaskPayload([round, 0, 0, 0]), Band::Frame);
+                        // Not a step of `within`: the bound of an inner wait, shorter.
                         let started = Instant::now();
                         while posted.is_ok()
                             && STEP_DONE.load(Ordering::Acquire) < round
-                            && started.elapsed() < TEST_WAIT_LIMIT
+                            && started.elapsed() < TEST_INNER_WAIT_LIMIT
                         {
                             std::hint::spin_loop();
                         }
@@ -500,16 +503,13 @@ fn two_threads_that_wait_for_one_task_never_hang() {
     within(|| {
         let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
         let held = Arc::clone(&release);
         // A task of service no attached participant takes, held until the test lets it go.
         let task = scheduler.spawn_boxed(
             Band::Service,
             TaskTraits::default(),
-            Box::new(move |_| {
-                while !held.load(Ordering::Acquire) {
-                    std::thread::yield_now();
-                }
-            }),
+            Box::new(move |_| held_until(&held)),
         )?;
         let answers = std::thread::scope(|scope| {
             let waiters: Vec<_> = ["first", "second"]
@@ -530,7 +530,7 @@ fn two_threads_that_wait_for_one_task_never_hang() {
                 scheduler.status().counter(Counter::BlockingWaits) >= 1
                     && waiters.iter().any(|waiter| waiter.is_finished())
             });
-            release.store(true, Ordering::Release);
+            drop(released);
             assert!(waited, "nobody waits, or nobody was told");
             waiters
                 .into_iter()
@@ -632,15 +632,12 @@ fn a_burst_posted_while_an_attached_thread_waits_wakes_the_workers() {
         config.service_workers = Count::Set(1);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
         let held = Arc::clone(&release);
         let task = scheduler.spawn_boxed(
             Band::Service,
             TaskTraits::default(),
-            Box::new(move |_| {
-                while !held.load(Ordering::Acquire) {
-                    std::thread::yield_now();
-                }
-            }),
+            Box::new(move |_| held_until(&held)),
         )?;
         std::thread::scope(|scope| {
             let waiter = scope.spawn(|| {
@@ -661,7 +658,7 @@ fn a_burst_posted_while_an_attached_thread_waits_wakes_the_workers() {
                 }
             }
             let ran = until(|| BURST_RAN.load(Ordering::Acquire) == BURST);
-            release.store(true, Ordering::Release);
+            drop(released);
             assert!(asleep && ran, "asleep {asleep}, ran {ran}");
             assert_eq!(waiter.join().ok(), Some(Ok(WaitReport::Done)));
         });
@@ -697,7 +694,11 @@ fn an_attached_waiter_keeps_time_without_service_workers() {
             TaskTraits::default(),
             Box::new(|_| {
                 TIMER_STARTED.store(true, Ordering::Release);
-                let _ = poll::until_within(TEST_WAIT_LIMIT, || TIMER_FIRED.load(Ordering::Acquire));
+                // Not a step of `within`, whose watch fails a test without a step within
+                // `TEST_WAIT_LIMIT`: the bound of an inner wait, shorter.
+                let _ = poll::until_within(TEST_INNER_WAIT_LIMIT, || {
+                    TIMER_FIRED.load(Ordering::Acquire)
+                });
             }),
         )?;
         assert!(until(|| TIMER_STARTED.load(Ordering::Acquire)));
@@ -823,15 +824,12 @@ fn a_frame_shelf_post_while_an_attached_thread_waits_reaches_the_frame_worker() 
         config.service_workers = Count::Set(1);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
         let held = Arc::clone(&release);
         let task = scheduler.spawn_boxed(
             Band::Service,
             TaskTraits::default(),
-            Box::new(move |_| {
-                while !held.load(Ordering::Acquire) {
-                    std::thread::yield_now();
-                }
-            }),
+            Box::new(move |_| held_until(&held)),
         )?;
         let frame_family = TaskTraits {
             blocking: false,
@@ -864,7 +862,7 @@ fn a_frame_shelf_post_while_an_attached_thread_waits_reaches_the_frame_worker() 
                     break;
                 }
             }
-            release.store(true, Ordering::Release);
+            drop(released);
             assert!(asleep && all_ran, "asleep {asleep}, all ran {all_ran}");
             assert_eq!(waiter.join().ok(), Some(Ok(WaitReport::Done)));
         });
@@ -888,6 +886,7 @@ fn two_attached_waiters_never_pass_a_wake_back_and_forth() {
         config.service_helps_frame = t3dd_tasks::Choice::Off;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
         let running = Arc::new(AtomicU64::new(0));
         let held = |release: &Arc<AtomicBool>, band| {
             let (release, running) = (Arc::clone(release), Arc::clone(&running));
@@ -896,9 +895,7 @@ fn two_attached_waiters_never_pass_a_wake_back_and_forth() {
                 TaskTraits::default(),
                 Box::new(move |_| {
                     running.fetch_add(1, Ordering::AcqRel);
-                    while !release.load(Ordering::Acquire) {
-                        std::thread::yield_now();
-                    }
+                    held_until(&release);
                 }),
             )
         };
@@ -940,7 +937,7 @@ fn two_attached_waiters_never_pass_a_wake_back_and_forth() {
                 std::thread::sleep(Duration::from_millis(10));
             }
             let wakes = scheduler.status().counter(Counter::BlockingWaits) - before;
-            release.store(true, Ordering::Release);
+            drop(released);
             let answers: Vec<_> = waiters
                 .into_iter()
                 .map(|waiter| waiter.join().unwrap_or(Err(TaskError::Stopping)))
@@ -1026,9 +1023,7 @@ fn hold_with(
     traits: TaskTraits,
     release: &Arc<AtomicBool>,
 ) -> Result<TaskHandle, TaskError> {
-    held::hold_with(scheduler, band, traits, release, TEST_RUN_LIMIT, |done| {
-        until(done)
-    })
+    held::hold_with(scheduler, band, traits, release, |done| until(done))
 }
 
 /// Waits until `count` of `scheduler` rests for a whole window: nobody turns idle.
@@ -1222,7 +1217,7 @@ fn more_blocking_places_wake_the_workers_for_the_tasks_waiting() {
                     started.fetch_add(1, Ordering::AcqRel);
                     // Let go by the guard of the test; held across its waits below, at most the
                     // bound of a whole test, as a last resort.
-                    let _ = poll::until_within(TEST_RUN_LIMIT, || release.load(Ordering::Acquire));
+                    held_until(&release);
                 }),
             )?;
         }

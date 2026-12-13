@@ -1,8 +1,7 @@
 //! For the tests of the lanes of lot L4: a run of a graph held open until it is let go.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use t3dd_base::test_support::TEST_RUN_LIMIT;
 
 use t3dd_base::ModuleName;
 use t3dd_tasks::{
@@ -24,7 +23,7 @@ impl ExclusiveTask for HeldOpen {
         _ctx: &TaskContext<'_>,
         _input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        let _ = crate::poll::until_within(TEST_RUN_LIMIT, || self.0.load(Ordering::Acquire));
+        t3dd_base::test_support::held_until(&self.0);
         Ok(ExclusiveOutcome::Continue)
     }
 }

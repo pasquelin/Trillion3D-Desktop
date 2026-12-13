@@ -58,11 +58,7 @@ impl CodeSwap for Reloader {
         // spans several waits of the test in a row (the look begun, the cap passed): at most the
         // bound of a whole test, as a last resort, never by itself before the test saw what it
         // must.
-        let _let_go = t3dd_base::test_support::until_within(
-            t3dd_base::test_support::TEST_RUN_LIMIT,
-            Duration::ZERO,
-            &mut || !self.hold.load(Ordering::Acquire),
-        );
+        t3dd_base::test_support::held_while(&self.hold);
         self.pending.load(Ordering::Acquire)
     }
 

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName, TrackId};
 use t3dd_command::test_support::{
     Heard, KeptAnswers, answer_json, envelope_json, interface_person,
@@ -1001,16 +1001,6 @@ static RULED_SAW: AtomicBool = AtomicBool::new(false);
 /// the thread that asks its service gave up; that thread stops then.
 static RULED_DONE: AtomicBool = AtomicBool::new(false);
 
-/// Says the module that reads the rules of its world done when dropped, a test that fails
-/// included, so that the thread that asks its service ends.
-struct RuledDoneOnDrop;
-
-impl Drop for RuledDoneOnDrop {
-    fn drop(&mut self) {
-        RULED_DONE.store(true, Ordering::Relaxed);
-    }
-}
-
 /// Stops the engine of its registry when dropped, unless the module that reads the rules of its
 /// world is done: the thread that asks its service ends the run whatever ends it, a panic
 /// included.
@@ -1137,7 +1127,9 @@ fn ecs_rules_reach_every_world() {
     );
     // The service of the module asked until it is done, or the patience of the thread spent:
     // then the thread stops the engine itself, the share never seen.
-    let _done = RuledDoneOnDrop;
+    // Says the module that reads the rules of its world done as it falls, a test that fails
+    // included, so that the thread that asks its service ends.
+    let _done = Lift::releasing(&RULED_DONE);
     let commands = Arc::clone(&lent);
     let asker = std::thread::spawn(move || {
         let stopper = RuledStopOnDrop(commands);
@@ -1528,16 +1520,6 @@ static SLOW_PREPARING: AtomicBool = AtomicBool::new(false);
 /// The engine owes nothing while the test holds them: they count as asleep (`engine_rests`).
 static HELD_BY_THE_TEST: AtomicU32 = AtomicU32::new(0);
 
-/// Lowers `SLOW_HELD` when dropped, a driver that fails included: no preparation of the slow
-/// module outlives the driver that holds it.
-struct SlowLetGoOnDrop;
-
-impl Drop for SlowLetGoOnDrop {
-    fn drop(&mut self) {
-        SLOW_HELD.store(false, Ordering::Release);
-    }
-}
-
 /// A module of the tests whose preparation, once the test holds it, ends only when the test
 /// lets it go, or past `DRIVER_HANG`.
 struct Slow;
@@ -1594,10 +1576,11 @@ fn a_preparation_ending_wakes_a_sleeping_track() {
     let project = Project::new(None);
     let (engine, lent) = started_with(builder(&project, &QUIET), &SLOW_LIST);
     SLOW_PREPARING.store(false, Ordering::Release);
-    SLOW_HELD.store(true, Ordering::Release);
-    let found = driven(engine, lent, |lent| {
-        let _let_go = SlowLetGoOnDrop;
-        switched_off_then_on(lent, "slow", |lent| {
+    // Lowered as the guard falls, a driver that fails included: no preparation of the slow
+    // module outlives the driver that holds it.
+    let slow_held = Lift::holding(&SLOW_HELD);
+    let found = driven(engine, lent, move |lent| {
+        switched_off_then_on(lent, "slow", move |lent| {
             wait_until(lent, "the preparation begins", |_| {
                 SLOW_PREPARING.load(Ordering::Acquire)
             })?;
@@ -1606,7 +1589,7 @@ fn a_preparation_ending_wakes_a_sleeping_track() {
                 "the main track falls asleep during the preparation",
                 main_track_asleep,
             )?;
-            SLOW_HELD.store(false, Ordering::Release);
+            drop(slow_held);
             Ok(())
         })
     });
@@ -2532,23 +2515,15 @@ static SERVICE_HELD: AtomicBool = AtomicBool::new(false);
 /// Whether the test lets the worker of service go.
 static SERVICE_FREED: AtomicBool = AtomicBool::new(false);
 
-/// Lets the worker of service go when dropped, a driver that fails included.
-struct ServiceLetGoOnDrop;
-
-impl Drop for ServiceLetGoOnDrop {
-    fn drop(&mut self) {
-        SERVICE_FREED.store(true, Ordering::Release);
-    }
-}
-
 /// Holds the one worker of service of the engine of `registry` with a task of its band that
 /// nobody waits for, until the guard given back drops — as the system holds a thread of the class
 /// `idle` off the cores under a load of other programs; counted as held by the test
 /// (`HELD_BY_THE_TEST`), so that the patience of a driver never counts it at work.
-fn service_held(registry: &Registry) -> Result<ServiceLetGoOnDrop, String> {
+fn service_held(registry: &Registry) -> Result<Lift<'static>, String> {
     SERVICE_HELD.store(false, Ordering::Release);
     SERVICE_FREED.store(false, Ordering::Release);
-    let guard = ServiceLetGoOnDrop;
+    // Lets the worker of service go as it falls, a driver that fails included.
+    let guard = Lift::releasing(&SERVICE_FREED);
     scheduler_of(registry)?
         .spawn_boxed(
             t3dd_tasks::Band::Service,
@@ -3786,16 +3761,6 @@ fn moved_to() -> t3dd_ecs::spatial::Placement {
 /// Whether the module that places one moved its entity.
 static PLACED_MOVED: AtomicBool = AtomicBool::new(false);
 
-/// Says the module that places one done when dropped, a test that fails included, so that the
-/// thread that asks its service ends.
-struct PlacedDoneOnDrop;
-
-impl Drop for PlacedDoneOnDrop {
-    fn drop(&mut self) {
-        PLACED_DONE.store(true, Ordering::Relaxed);
-    }
-}
-
 /// Stops the engine of its registry when dropped, unless the module that places one is done:
 /// the thread that asks its service ends the run whatever ends it, a panic included.
 struct PlacedStopOnDrop(Arc<Registry>);
@@ -3940,7 +3905,9 @@ fn a_host_world_publishes_its_first_step() {
         .unwrap_or_else(|| panic!("the module was prepared"));
     // The service of the module asked until it is done, or the patience of the thread spent:
     // then the thread stops the engine itself, the entity never seen placed.
-    let _done = PlacedDoneOnDrop;
+    // Says the module that places one done as it falls, a test that fails included, so that
+    // the thread that asks its service ends.
+    let _done = Lift::releasing(&PLACED_DONE);
     let commands = Arc::clone(&lent);
     let asker = std::thread::spawn(move || {
         let stopper = PlacedStopOnDrop(commands);

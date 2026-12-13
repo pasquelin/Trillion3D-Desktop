@@ -18,8 +18,9 @@ mod asleep;
 mod rest;
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use core::time::Duration;
 use std::sync::{Arc, Barrier, Mutex};
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, held_while, until_within};
 
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TrackId};
@@ -30,8 +31,8 @@ use t3dd_tasks::{BoundGraph, ExclusiveOutcome, Scheduler};
 
 use asleep::put_to_sleep;
 use l2_common::{
-    Lowered, Probe, Rig, STEP_120, TestStage, graph_of, hold_while, idle_service, image, locked,
-    within, within_alone,
+    LetGo, Probe, Rig, STEP_120, TestStage, graph_of, idle_service, image, locked, within,
+    within_alone,
 };
 use rest::{Relay, seen_rig};
 
@@ -82,7 +83,7 @@ fn drawing_graph(scheduler: &Scheduler, drawings: &Arc<Drawings>) -> BoundGraph 
                 .map(|slot| slot.end().0 - 1)
                 .max(),
         });
-        hold_while(&drawings.hold);
+        held_while(&drawings.hold);
         drawings.done.fetch_add(1, Ordering::AcqRel);
         Ok(ExclusiveOutcome::Finish)
     })
@@ -226,9 +227,14 @@ fn image_requests_from_several_sources_give_one_image_per_stage() {
         let now = start.saturating_add(NanoDuration(10 * STEP_120));
         for round in 1..=ROUNDS {
             go.wait();
-            while !sent.load(Ordering::Acquire) {
-                rig.cycle(now);
-            }
+            let came = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                let came = sent.load(Ordering::Acquire);
+                if !came {
+                    rig.cycle(now);
+                }
+                came
+            });
+            assert!(came, "round {round}: the request never sent");
             go.wait();
             sent.store(false, Ordering::Release);
             rig.settle(now);
@@ -299,7 +305,7 @@ fn an_image_request_at_rest_wakes_the_conductor_once() {
         // The gate and the hold the steps raise, lowered as the steps fall, done or not.
         let lowered = {
             let (waits, drawings) = (Arc::clone(&seen), Arc::clone(&shown));
-            Lowered::new(move || {
+            LetGo::new(&rig, move || {
                 waits.gate.store(false, Ordering::Release);
                 drawings.hold.store(false, Ordering::Release);
             })
@@ -591,7 +597,7 @@ fn a_request_raised_before_the_rest_keeps_the_conductor_from_sleeping() {
         // The hold the steps raise, lowered as the steps fall, done or not.
         let lowered = {
             let drawings = Arc::clone(&shown);
-            Lowered::new(move || drawings.hold.store(false, Ordering::Release))
+            LetGo::new(&rig, move || drawings.hold.store(false, Ordering::Release))
         };
         rig.run_until(TEST_WAIT_LIMIT, move || {
             let _lowered = &lowered;

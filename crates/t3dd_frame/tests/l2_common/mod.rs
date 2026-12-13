@@ -15,7 +15,7 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::ThreadId;
 use std::time::Instant;
-use t3dd_base::test_support::{TEST_RUN_LIMIT, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, held_while};
 use t3dd_tasks::test_support::exclusive_node;
 
 use t3dd_base::{ModuleName, NameKey, Nanos, Rate, TickIndex, TrackId};
@@ -24,10 +24,10 @@ use t3dd_command::{Registry, ServiceWaker};
 use t3dd_ecs::{EcsRules, TypeRegistry, World};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
-    ConductorDrive, ConductorWaiter, CycleReport, FrameConductor, FrameSettings, ImageInput,
-    ImageReport, ImageRequest, LotChoice, LotKind, NoServices, OutputId, OutputRedraw, OutputStage,
-    ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs, TrackHook, TrackLot,
-    WakeHandle,
+    ConductorDrive, ConductorStop, ConductorWaiter, CycleReport, FrameConductor, FrameSettings,
+    ImageInput, ImageReport, ImageRequest, LotChoice, LotKind, NoServices, OutputId, OutputRedraw,
+    OutputStage, ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs, TrackHook,
+    TrackLot, WakeHandle,
 };
 use t3dd_frame::service::ServiceGraph;
 use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec};
@@ -61,36 +61,40 @@ pub fn wait_by(deadline: Instant, what: &str, mut done: impl FnMut() -> bool) {
     );
 }
 
-/// Runs `lower` when dropped: the guard of holds a test raises inside the steps of its loop
-/// (`Rig::run_until`), where a `Lift` (`t3dd_base::test_support`) cannot follow. Moved into those steps, it falls with them as
-/// the watch of the loop gives up, so that a loop held by a step that never came is let go, ends,
-/// and the test fails with its own message.
-pub struct Lowered(Option<Box<dyn FnOnce() + Send>>);
-
-impl Lowered {
-    /// The guard that runs `lower` at its drop.
-    pub fn new(lower: impl FnOnce() + Send + 'static) -> Self {
-        Self(Some(Box::new(lower)))
-    }
+/// Lets the loop of a test go when the steps of `Rig::run_until` fall, done or not: the one guard
+/// of the holds a test raises inside those steps, where a `Lift` (`t3dd_base::test_support`),
+/// which borrows its flag, cannot follow. Moved into the steps, it falls with them as the watch
+/// of the loop ends, and runs `lower`, which lowers those holds: a loop held by a step that never
+/// came is let go, drains, and the test fails with its own message, at its own bound. A check of
+/// a step that fails asks the loop to stop as well, which `run_until` does not then: the loop
+/// drains and the test fails at once, with the message of that check (core.md amendment 71
+/// point 2).
+pub struct LetGo {
+    lower: Option<Box<dyn FnOnce() + Send>>,
+    stop: ConductorStop,
 }
 
-impl Drop for Lowered {
-    fn drop(&mut self) {
-        if let Some(lower) = self.0.take() {
-            lower();
+impl LetGo {
+    /// The guard of the loop of `rig` that runs `lower` as it falls.
+    pub fn new(rig: &Rig, lower: impl FnOnce() + Send + 'static) -> Self {
+        Self {
+            lower: Some(Box::new(lower)),
+            stop: rig.conductor.stop_handle(),
         }
     }
 }
 
-/// Holds while `flag` is set. The test lowers it by a guard (`t3dd_base::test_support::Lift`) or
-/// in a step of its loop;
-/// the bound of last resort is the bound of a whole test (`TEST_RUN_LIMIT`), above every wait of
-/// the test, so that a hold never lets go by itself before the test saw what it must (core.md
-/// amendment 71 point 2).
-pub fn hold_while(flag: &AtomicBool) {
-    let _let_go = until_within(TEST_RUN_LIMIT, Duration::ZERO, &mut || {
-        !flag.load(Ordering::Acquire)
-    });
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        if let Some(lower) = self.lower.take() {
+            lower();
+        }
+        // Asked only on a failed check: otherwise `run_until` asked it, and a stop asked once
+        // the loop ended would be kept for a later run.
+        if std::thread::panicking() {
+            self.stop.request();
+        }
+    }
 }
 
 /// Nanoseconds in a millisecond.
@@ -321,7 +325,7 @@ pub fn step_graph(scheduler: &Scheduler, probe: &Arc<Probe>) -> BoundGraph {
         while start.elapsed() < Duration::from_nanos(spin) {
             core::hint::spin_loop();
         }
-        hold_while(&probe.hold);
+        held_while(&probe.hold);
         let track = lot.track();
         if let Some(slot) = lot.slot.as_mut()
             && slot
@@ -420,7 +424,7 @@ impl ServiceScript {
 pub fn main_service(scheduler: &Scheduler, script: &Arc<ServiceScript>) -> BoundGraph {
     let script = Arc::clone(script);
     graph_of(scheduler, "test.main_service", move |_, input| {
-        hold_while(&script.hold);
+        held_while(&script.hold);
         let lot = lot(input);
         locked(&script.lots).push(script.clock.now());
         let mut settings = locked(&script.settings);
@@ -571,7 +575,7 @@ pub fn image_graph(scheduler: &Scheduler, probe: &Arc<ImageProbe>) -> BoundGraph
         while started.elapsed() < spin {
             core::hint::spin_loop();
         }
-        hold_while(&probe.hold);
+        held_while(&probe.hold);
         probe.done.fetch_add(1, Ordering::AcqRel);
         if probe.fail.load(Ordering::Acquire) {
             return Err(TaskFault {
@@ -864,6 +868,8 @@ impl Rig {
         let ended = Arc::new(AtomicBool::new(false));
         let seen = Arc::clone(&ended);
         let stopper = std::thread::spawn(move || {
+            // A check of a step that fails stops the loop as it unwinds.
+            let watch = LetGo { lower: None, stop };
             // Looked at each millisecond: `done` takes the locks the workers record under.
             let _came = t3dd_base::test_support::until_within(
                 bound,
@@ -871,12 +877,15 @@ impl Rig {
                 &mut || done() || seen.load(Ordering::Acquire),
             );
             if !seen.load(Ordering::Acquire) {
-                stop.request();
+                watch.stop.request();
             }
         });
         let ran = self.conductor.run(&self.scheduler, &mut self.services);
         ended.store(true, Ordering::Release);
-        assert!(stopper.join().is_ok());
+        // A check of a step that failed fails the test with its own message.
+        if let Err(payload) = stopper.join() {
+            std::panic::resume_unwind(payload);
+        }
         if let Err(error) = ran {
             panic!("the loop failed: {error}");
         }

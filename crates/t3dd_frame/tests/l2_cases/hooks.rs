@@ -66,7 +66,7 @@ fn track_hook_not_yet_is_reasked() {
             panic!("{error}");
         }
         // The other track's lot is held: the hook is asked once, and not again while it runs.
-        let _lift = Lift::holding(&other.hold);
+        let held = Lift::holding(&other.hold);
         let start = rig.conductor.time();
         rig.cycle(start);
         assert_eq!(asked.load(Ordering::Acquire), 1);
@@ -81,7 +81,7 @@ fn track_hook_not_yet_is_reasked() {
         );
         assert_eq!(waiting.count_of(a), 0);
         // The other's lot ends: the hook is asked again, and the track plays, one step a lot.
-        other.hold.store(false, Ordering::Release);
+        drop(held);
         rig.settle(start.saturating_add(NanoDuration(3 * STEP_120)));
         assert!(asked.load(Ordering::Acquire) >= 2);
         assert!(!waiting.steps_of(a).is_empty());
