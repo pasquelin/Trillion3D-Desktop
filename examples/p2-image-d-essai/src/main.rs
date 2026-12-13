@@ -483,10 +483,6 @@ impl RunningModule for Drawing {
         }
     }
 
-    fn service_due(&self) -> Option<t3dd_base::Nanos> {
-        None
-    }
-
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
         if let Some(drawer) = &self.drawer {
             drawer.request_stop();
@@ -581,10 +577,13 @@ fn draw(context: &DedicatedContext, order: &Order, device: &Weak<GpuDevice>) -> 
     size_fits_device(&*held(device)?, order.size, order.format)?;
     let pattern = test_pattern_in(order.size, order.format);
     for _ in 0..order.lease_attempts {
-        let served = held(device)?.count_service_points();
-        if let Some(texture) = draw_step(&*held(device)?, &pattern, order)? {
+        let step = held(device)?;
+        let served = step.count_service_points();
+        if let Some(texture) = draw_step(&step, &pattern, order)? {
             return Ok(texture);
         }
+        // Not held while it waits for the conductor.
+        drop(step);
         eprintln!(
             "every background region of the upload ring is busy: a service point, then again"
         );

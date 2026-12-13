@@ -38,6 +38,7 @@ t3dd_gpu_module = { path = "../../crates/t3dd_gpu_module", features = ["referenc
 t3dd_module = { path = "../../crates/t3dd_module" }
 # The declaration of the settings of a drawing of the test pattern.
 t3dd_reflect = { path = "../../crates/t3dd_reflect" }
+# The derive of those settings.
 t3dd_settings = { path = "../../crates/t3dd_settings" }
 # The thread of the module that draws.
 t3dd_tasks = { path = "../../crates/t3dd_tasks" }

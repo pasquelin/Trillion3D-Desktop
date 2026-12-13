@@ -187,7 +187,6 @@ struct Shown<'o> {
     link: Option<(DisplayLinkControl, MainThreadToken)>,
     /// The screen the window was on when the rate of the link was set.
     screen: Option<MonitorHandle>,
-    output: Option<TextureId>,
     presenter: Option<JoinHandle<()>>,
     back: Option<Receiver<Returned>>,
     shared: Arc<Shared>,
@@ -214,7 +213,6 @@ pub(crate) fn show(
         window: None,
         link: None,
         screen: None,
-        output: None,
         presenter: None,
         back: None,
         shared: Arc::new(Shared {
@@ -288,7 +286,6 @@ impl Shown<'_> {
         self.screen = window.current_monitor();
         self.rate_hz = rate_of(self.screen.as_ref(), self.run.fallback_rate_hz);
         let (device, output) = self.start_engine(self.extent)?;
-        self.output = Some(output);
         let mut surface = device.create_surface(
             SurfaceTarget::Window(Box::new(ShownWindow(Arc::clone(&window)))),
             &SurfaceDesc::copied(
@@ -390,7 +387,6 @@ impl Shown<'_> {
     /// engine, then waits for the thread of the engine: whether the device was closed once the
     /// engine stopped.
     fn end_engine(&mut self) -> Outcome<bool> {
-        self.output = None;
         let engine = self.engine.take().ok_or("no engine")?;
         // The module gone already, nobody hears: it stopped the engine itself.
         let _ = engine.done.send(());

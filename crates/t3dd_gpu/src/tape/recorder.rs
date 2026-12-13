@@ -27,6 +27,7 @@ use crate::memory::kinds::TextureFormat;
 use crate::memory::range_buffer::RangeBuffer;
 use crate::memory::upload_bytes::UploadBytes;
 use crate::memory::upload_ring::{IMAGE_OFF_MAIN, Lease, NO_REGION, OPEN};
+use crate::model::capability::{least_common_multiple, widen_limit};
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, PipelineId, TextureId};
 use crate::queue::QueueRole;
@@ -813,12 +814,15 @@ impl<'d> PassRecorder<'d> {
     /// Sends `texels`, the rows of `extent` texels of `format` packed one after the other,
     /// through the upload ring in the region of the pass, then records their copy into the
     /// corner of `texture`: a texture filled from the processor by one upload and one copy.
+    /// In the ring, each row starts on the step of the rows of a copy of the device
+    /// (`GpuLimits::copy_row_pitch_align_bytes`, with the texel): one write of the whole when
+    /// the packed rows already fall on it, one write per row otherwise.
     ///
     /// # Errors
     ///
     /// `gpu.out_of_bounds` when `texels` is not exactly the bytes of `extent` texels of
-    /// `format`, or a row passes what 32 bits count, nothing taken from the ring; what
-    /// [`Self::upload`] refuses.
+    /// `format`, or a row in the ring passes what 32 bits count, nothing taken from the ring;
+    /// what [`Self::upload`] refuses.
     pub fn upload_texels(
         &mut self,
         texels: &[u8],
@@ -827,19 +831,48 @@ impl<'d> PassRecorder<'d> {
         format: TextureFormat,
     ) -> Result<(), GpuError> {
         let [width, height] = extent;
-        let row_bytes = u64::from(width).saturating_mul(format.texel_bytes());
-        let whole = row_bytes.saturating_mul(u64::from(height));
-        let (Ok(row_bytes), true) = (
-            u32::try_from(row_bytes),
-            u64::try_from(texels.len()).is_ok_and(|bytes| bytes == whole),
+        let texel = format.texel_bytes();
+        let step = least_common_multiple(
+            widen_limit(
+                self.device
+                    .capabilities()
+                    .profile()
+                    .limits
+                    .copy_row_pitch_align_bytes,
+            ),
+            texel.max(1),
+        );
+        let packed = u64::from(width).saturating_mul(texel);
+        let pitch = packed.checked_next_multiple_of(step);
+        // The last row is not followed by its padding: the copy reads it alone.
+        let staged = pitch.and_then(|pitch| {
+            pitch
+                .checked_mul(u64::from(height.saturating_sub(1)))?
+                .checked_add(if height == 0 { 0 } else { packed })
+        });
+        let fits = u64::try_from(texels.len())
+            .is_ok_and(|bytes| Some(bytes) == packed.checked_mul(u64::from(height)));
+        let (Some(pitch), Some(staged), true) = (pitch, staged, fits) else {
+            return Err(Self::texels_refused());
+        };
+        let (Ok(row_bytes), Ok(staged), Ok(packed), Ok(pitch)) = (
+            u32::try_from(pitch),
+            usize::try_from(staged),
+            usize::try_from(packed),
+            usize::try_from(pitch),
         ) else {
-            return Err(GpuError::OutOfBounds {
-                what: "texels of an upload, the bytes of the extent of their texture",
-            });
+            return Err(Self::texels_refused());
         };
         let mut written = Ok(());
-        let range = self.upload(texels.len(), &mut |bytes| {
-            written = bytes.write(0, texels);
+        let range = self.upload(staged, &mut |bytes| {
+            written = if pitch == packed {
+                bytes.write(0, texels)
+            } else {
+                texels
+                    .chunks_exact(packed)
+                    .enumerate()
+                    .try_for_each(|(row, line)| bytes.write(row * pitch, line))
+            };
         })?;
         written?;
         self.copy_texture(&TextureCopy::BufferToTexture {
@@ -848,6 +881,14 @@ impl<'d> PassRecorder<'d> {
             extent,
         });
         Ok(())
+    }
+
+    /// The refusal of texels that are not the bytes of the extent of their texture, or whose
+    /// rows in the ring pass what the copy counts.
+    const fn texels_refused() -> GpuError {
+        GpuError::OutOfBounds {
+            what: "texels of an upload, the bytes of the extent of their texture",
+        }
     }
 
     /// Fills `range` with `value`, repeated; its offset and its bytes are multiples of 4.

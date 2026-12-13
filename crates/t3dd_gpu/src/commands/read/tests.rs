@@ -136,6 +136,31 @@ fn a_texture_read_sizes_its_case_on_the_step_of_the_rows() {
     assert_eq!(read.len(), 3 * 2 * 4, "its rows read tight");
 }
 
+/// `PassRecorder::upload_texels` (`docs/design/gpu.md` amendment 59 line 4): under a profile
+/// whose rows of a copy step on 256 bytes (that of WebGPU, and of Direct3D 12 without
+/// unrestricted pitches), the packed rows are set apart on that step in the ring, and the texture
+/// holds them as given. Fault seen failing: the rows sent packed, the copy skipped off the pitch.
+#[test]
+fn texels_sent_follow_the_step_of_the_rows() {
+    use crate::retire::tests::{STEPPED_ROWS_TEXEL_STEPS, device_with_uploads_on_texel_steps};
+
+    let device =
+        device_with_uploads_on_texel_steps(STEPPED_ROWS_TEXEL_STEPS, &DeviceOptions::default());
+    // Rows of twelve bytes, short of the step of the rows.
+    let pattern: Vec<u8> = (1..=24).collect();
+    let texture = texture_holding(&device, [3, 2], TextureUsage::COPY_SOURCE, &pattern);
+    let what = read_of(
+        &device,
+        DeviceObject::Texture(texture),
+        ReadPart::Whole { mip: 0, layer: 0 },
+        u64::MAX,
+    )
+    .unwrap_or_else(|error| panic!("what to read: {error}"));
+    let read =
+        read_tight(&device, what, later()).unwrap_or_else(|error| panic!("a read: {error:?}"));
+    assert_eq!(read, pattern, "the rows sent apart, read back as given");
+}
+
 #[test]
 fn a_read_without_copy_source_is_refused_by_name() {
     // One place of ring, held: a read that made a ring would be refused for the table instead.
