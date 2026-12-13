@@ -15,12 +15,10 @@ use super::common::{
 };
 use super::settings::TunedSettings;
 use super::threads::LingerSettings;
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock, TrackId};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PrepareInputs,
-    PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput,
-    StopContext,
+    PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
@@ -113,17 +111,11 @@ struct Telling {
 }
 
 impl PreparedModule for Telling {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Telling {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_changed(
         &mut self,
@@ -149,7 +141,7 @@ impl RunningModule for Telling {
             .push((changed.to_vec(), facts.get(READ_FACT).clone()));
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// What the core of the tests was told: the ranks of each call, the width it read, and the
@@ -501,17 +493,11 @@ impl ModuleDefinition for QuietReader {
 }
 
 impl PreparedModule for QuietReader {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for QuietReader {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn facts_changed(
         &mut self,
@@ -522,7 +508,7 @@ impl RunningModule for QuietReader {
         self.told.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static QUIET_TOLD: AtomicUsize = AtomicUsize::new(0);

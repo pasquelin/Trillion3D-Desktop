@@ -12,11 +12,10 @@ use super::common::{
     settings_service, write_setting,
 };
 use super::settings::{TunedSettings, WRITTEN_WIDTH};
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, TrackId};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput, StopContext,
+    PresentModule, RunningModule, ServeReport, ServiceContext,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
@@ -59,17 +58,11 @@ impl ModuleDefinition for HeldWidth {
 }
 
 impl PreparedModule for HeldWidth {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for HeldWidth {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_changed(
         &mut self,
@@ -86,7 +79,7 @@ impl RunningModule for HeldWidth {
         }
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static HELD_LATCH: Latch = Latch::new();
@@ -238,17 +231,11 @@ impl ModuleDefinition for QuietTuned {
 }
 
 impl PreparedModule for QuietTuned {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for QuietTuned {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_changed(
         &mut self,
@@ -260,7 +247,7 @@ impl RunningModule for QuietTuned {
         self.told.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static QUIET_TOLD: AtomicUsize = AtomicUsize::new(0);

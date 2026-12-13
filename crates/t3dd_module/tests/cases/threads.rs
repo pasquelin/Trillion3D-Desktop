@@ -13,7 +13,7 @@ use t3dd_base::test_support::{Lift, Outcome, held_until};
 use super::common::{
     Heard, ask, behind, closed, commands, grace_service, head_of, history, long_grace_ms,
     open_thread, past, place, prepared_host_with, present, result, said_host, scheduler, serve,
-    serve_until_with, serve_with, short_grace_ms, until, values, world,
+    serve_until_with, serve_with, short_grace_ms, trim_panics_if, until, values, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, TrackId};
@@ -22,7 +22,7 @@ use t3dd_module::commands::HostStatus;
 use t3dd_module::{
     ChangeCause, LeftOver, ModuleDeclarations, ModuleDefinition, ModuleHostValues, ModuleState,
     PrepareContext, PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext,
-    StartOutput, StopContext, codes,
+    codes,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::Settings;
@@ -161,21 +161,15 @@ impl Drop for Holding {
 }
 
 impl PreparedModule for Holding {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Holding {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
-        assert!(!self.trim_panics, "the trim panics on purpose");
+        trim_panics_if(self.trim_panics);
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// The settings service of the lingering modules, the margin `grace_ms`.
@@ -626,19 +620,13 @@ impl Drop for Stalled {
 }
 
 impl PreparedModule for Stalled {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Stalled {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// A module whose preparation opens a thread, then waits for the test: the stop of the host
@@ -648,9 +636,7 @@ struct Stalling {
 }
 
 impl ModuleDefinition for Stalling {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,

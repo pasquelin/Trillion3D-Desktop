@@ -21,11 +21,10 @@
 
 use std::sync::Arc;
 
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, RunningModule,
-    ServiceContext, StartOutput, StopContext,
+    ServiceContext, StartOutput,
 };
 use t3dd_reflect::value_as;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
@@ -273,7 +272,7 @@ pub(crate) fn running_over(handle: EndpointHandle) -> Box<dyn RunningModule> {
 }
 
 impl RunningModule for Running {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     /// The set `link.*` changed, or the module was installed (every field marked): the values
     /// that take effect without a restart go to the words the loop reads, those that differ
@@ -291,7 +290,6 @@ impl RunningModule for Running {
         }
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
-        // The endpoint stops as the module drops.
-    }
+    // The endpoint stops as the module drops.
+    t3dd_module::stops_nothing!();
 }

@@ -18,6 +18,7 @@
 //! - [`offer`]: a value passed from a module required to the module that requires it.
 //! - [`settings`]: the settings of the host of the modules.
 //! - [`output`]: what its installation registers, and what its stop gives back.
+//! - [`skeleton`]: the steps a module with nothing to do there writes, each written once.
 //! - [`fingerprint`]: its load fingerprint, checked before a module is loaded in another's
 //!   place.
 //! - [`state`]: its state in a host.
@@ -44,6 +45,7 @@ pub mod output;
 pub mod prepare;
 mod service;
 pub mod settings;
+pub mod skeleton;
 pub mod state;
 // The aids the tests of other crates share, behind two barriers: the option `test-support`,
 // which only a `[dev-dependencies]` asks, and the debug assertions, which no shipped build has.
