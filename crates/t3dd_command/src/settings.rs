@@ -422,10 +422,7 @@ pub enum PersistSync {
     None,
 }
 
-impl PersistSync {
-    /// Fixed (structure): every choice, in the order of its rank as a setting.
-    pub const ALL: [Self; 2] = [Self::Full, Self::None];
-}
+t3dd_base::define_choice_table!(PersistSync { Full, None });
 
 /// How the search folds a word (`command.search.stemming`): the type the setting holds.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_reflect::Reflect)]
@@ -438,10 +435,7 @@ pub enum Stemming {
     None,
 }
 
-impl Stemming {
-    /// Fixed (structure): every choice, in the order of its rank as a setting.
-    pub const ALL: [Self; 2] = [Self::Plural, Self::None];
-}
+t3dd_base::define_choice_table!(Stemming { Plural, None });
 
 /// The settings of the search, read when the catalogue is frozen.
 #[derive(Clone, PartialEq, Debug)]

@@ -39,10 +39,9 @@ pub enum PoolLayout {
     Flat,
 }
 
-impl PoolLayout {
-    /// Fixed (structure): every choice, in the order of its rank as a setting.
-    pub const ALL: [Self; 2] = [Self::Blocks, Self::Flat];
+t3dd_base::define_choice_table!(PoolLayout { Blocks, Flat });
 
+impl PoolLayout {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -62,10 +61,12 @@ pub enum PoolOverflow {
     GrowAndReport,
 }
 
-impl PoolOverflow {
-    /// Fixed (structure): every choice, in the order of its rank as a setting.
-    pub const ALL: [Self; 2] = [Self::Refuse, Self::GrowAndReport];
+t3dd_base::define_choice_table!(PoolOverflow {
+    Refuse,
+    GrowAndReport
+});
 
+impl PoolOverflow {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {

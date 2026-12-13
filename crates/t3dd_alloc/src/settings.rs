@@ -111,10 +111,9 @@ pub enum ArenaRetention {
     HighWater,
 }
 
-impl ArenaRetention {
-    /// Fixed (structure): every choice, in the order of its rank as a setting.
-    pub const ALL: [Self; 2] = [Self::Keep, Self::HighWater];
+t3dd_base::define_choice_table!(ArenaRetention { Keep, HighWater });
 
+impl ArenaRetention {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -135,10 +134,13 @@ pub enum TrimOnPressure {
     Critical,
 }
 
-impl TrimOnPressure {
-    /// Fixed (structure): every choice, in the order of its rank as a setting.
-    pub const ALL: [Self; 3] = [Self::Never, Self::Warning, Self::Critical];
+t3dd_base::define_choice_table!(TrimOnPressure {
+    Never,
+    Warning,
+    Critical
+});
 
+impl TrimOnPressure {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -161,10 +163,13 @@ pub enum ReleaseOn {
     TrimAndRest,
 }
 
-impl ReleaseOn {
-    /// Fixed (structure): every choice, in the order of its rank as a setting.
-    pub const ALL: [Self; 3] = [Self::Never, Self::Trim, Self::TrimAndRest];
+t3dd_base::define_choice_table!(ReleaseOn {
+    Never,
+    Trim,
+    TrimAndRest
+});
 
+impl ReleaseOn {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -194,10 +199,13 @@ pub enum Prefault {
     ArenasAndPools,
 }
 
-impl Prefault {
-    /// Fixed (structure): every choice, in the order of its rank as a setting.
-    pub const ALL: [Self; 3] = [Self::Off, Self::Arenas, Self::ArenasAndPools];
+t3dd_base::define_choice_table!(Prefault {
+    Off,
+    Arenas,
+    ArenasAndPools
+});
 
+impl Prefault {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -229,10 +237,9 @@ pub enum HugePages {
     On,
 }
 
-impl HugePages {
-    /// Fixed (structure): every choice, in the order of its rank as a setting.
-    pub const ALL: [Self; 2] = [Self::Off, Self::On];
+t3dd_base::define_choice_table!(HugePages { Off, On });
 
+impl HugePages {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -506,11 +513,13 @@ mod in_force {
     /// byte under it; no block reaches either.
     const DIRECT_MIN_LARGEST_BYTES: u64 = DIRECT_MIN_NEVER - 1;
 
-    /// `memory.prefault` as `PREFAULT` holds it: its rank in `Prefault::ALL`, which lists the
-    /// choices in the order they are written, so that the rank is the number of the variant;
-    /// `PREFAULT_BY_RULE` stays apart from them.
+    // Every rank of `Prefault` fits the byte, under `PREFAULT_BY_RULE`.
+    const _: () = assert!(Prefault::ALL.len() <= PREFAULT_BY_RULE as usize);
+
+    /// `memory.prefault` as `PREFAULT` holds it: its rank (`Prefault::rank`), read back from
+    /// `Prefault::ALL`; `PREFAULT_BY_RULE` stays apart from them.
     pub(super) const fn prefault_code(prefault: Prefault) -> u8 {
-        prefault as u8
+        prefault.rank() as u8
     }
 
     /// What `PREFAULT` holds, as `memory.prefault`: the rule on this system for any other

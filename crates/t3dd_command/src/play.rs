@@ -172,10 +172,7 @@ pub enum LatePolicy {
     Drop,
 }
 
-impl LatePolicy {
-    /// Fixed (structure): every choice, in the order of its rank as a setting.
-    pub const ALL: [Self; 2] = [Self::ApplyNow, Self::Drop];
-}
+t3dd_base::define_choice_table!(LatePolicy { ApplyNow, Drop });
 
 /// The bounds of node 1 for one track: `command.play.*`, read by node 1 in the version of
 /// settings applied to its world, and handed in `BoundaryInput`.
