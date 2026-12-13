@@ -864,7 +864,7 @@ impl Registry {
                 if let Some(count) = self.events.readers_of(*topic) {
                     count.fetch_add(1, Ordering::AcqRel);
                 }
-                self.local_subscribed(source, *topic);
+                self.subscription_made(source, *topic);
                 // From now on: what came before is not this subscription's, its losses
                 // neither.
                 cursors.push(state.reader.get().map_or(0, RingReader::newest));
@@ -956,17 +956,19 @@ impl Registry {
             if let Some(state) = self.events.topics.get(rank) {
                 release_count(&state.subscriptions);
             }
-            if local.is_none()
-                && let Some(count) = self.events.remote_subscriptions.get(rank)
-            {
-                release_count(count);
-            }
-            if let Some(place) = local {
-                let still = table
-                    .iter()
-                    .any(|held| held.source == source && held.topics.contains(topic));
-                if !still && let Some(bits) = self.events.local_readers.get(rank) {
-                    bits.fetch_and(!(1 << place), Ordering::AcqRel);
+            match local {
+                Some(place) => {
+                    let still = table
+                        .iter()
+                        .any(|held| held.source == source && held.topics.contains(topic));
+                    if !still && let Some(bits) = self.events.local_readers.get(rank) {
+                        bits.fetch_and(!(1 << place), Ordering::AcqRel);
+                    }
+                }
+                None => {
+                    if let Some(count) = self.events.remote_subscriptions.get(rank) {
+                        release_count(count);
+                    }
                 }
             }
             if let Some(count) = self.events.readers_of(*topic) {
@@ -978,7 +980,7 @@ impl Registry {
     /// A subscription of `source` to `topic` is made: a local source is woken for it, apart
     /// from the endpoint (amendment 82 point 13); another source counts among those the endpoint
     /// is woken for. Under the lock of the subscriptions.
-    fn local_subscribed(&self, source: SourceId, topic: TopicId) {
+    fn subscription_made(&self, source: SourceId, topic: TopicId) {
         let rank = usize::from(topic.0);
         match source.local_place() {
             Some(place) => {

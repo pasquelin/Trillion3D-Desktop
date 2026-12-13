@@ -964,8 +964,8 @@ const MODEL_PLACES: u32 = 3;
 const MODEL_GENERATION: u64 = 1;
 
 /// The count of places a word of the model holds.
-fn model_count(taken: &loom::sync::atomic::AtomicU64) -> u64 {
-    taken.load(Ordering::Acquire) & u64::from(u32::MAX)
+fn model_count(taken: &loom::sync::atomic::AtomicU64) -> u32 {
+    crate::registry::taken_count(taken.load(Ordering::Acquire))
 }
 
 /// A caller of the model: the gate takes the places of a call of `answers` answers, then sends

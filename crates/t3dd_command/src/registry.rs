@@ -460,6 +460,11 @@ pub(crate) const fn taken_word(generation: u64, count: u32) -> u64 {
     (generation & TAKEN_COUNT) << 32 | count as u64
 }
 
+/// The count of places a word of `LocalPlace::taken` holds, whatever its generation.
+pub(crate) const fn taken_count(word: u64) -> u32 {
+    (word & TAKEN_COUNT) as u32
+}
+
 /// The queues of a place of a local source.
 pub(crate) struct LocalFiles {
     /// Its answers, each in a place taken for it: never full at a push of an answer that holds
@@ -496,7 +501,7 @@ impl LocalPlace {
 
     /// The places of answers taken now, whatever their generation.
     pub(crate) fn held(&self) -> u32 {
-        u32::try_from(self.taken.load(Ordering::Acquire) & TAKEN_COUNT).unwrap_or(u32::MAX)
+        taken_count(self.taken.load(Ordering::Acquire))
     }
 
     /// Takes `count` places of answers in the generation `generation`, when they hold under its
@@ -581,8 +586,7 @@ fn update_places<C: PlaceCount>(
         if word & !TAKEN_COUNT != taken_word(generation, 0) {
             return false;
         }
-        let count = u32::try_from(word & TAKEN_COUNT).unwrap_or(u32::MAX);
-        let Some(next) = change(count) else {
+        let Some(next) = change(taken_count(word)) else {
             return false;
         };
         match taken.compare_exchange_weak(
