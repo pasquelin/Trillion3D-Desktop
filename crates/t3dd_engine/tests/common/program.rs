@@ -41,8 +41,8 @@ pub struct AddArgs {
 #[t3dd_command::command_set(module = "test")]
 pub mod counter_commands {
     use t3dd_command::{
-        Applied, CommandError, ControlCtx, HandlerResult, NoResult, ObserveCtx, Plan,
-        with_resource_mut,
+        Applied, CommandError, ControlCtx, EditCtx, HandlerResult, NoArgs, NoResult, ObserveCtx,
+        Plan, PlayCtx, with_resource_mut,
     };
 
     use super::{AddArgs, Counter};
@@ -60,6 +60,53 @@ pub mod counter_commands {
     /// What `test.counter.add` would change.
     #[plan]
     pub fn add_plan(_args: &AddArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
+
+    /// Add to the counter of the window one at a time.
+    ///
+    /// One boundary each: a call run again until it has added all.
+    #[command(name = "test.counter.add_in_slices", effect = edit, example(args = r#"{"by": 2}"#))]
+    pub fn fill(args: AddArgs, _result: &mut NoResult, ctx: &mut EditCtx<'_>) -> HandlerResult {
+        let mut again = false;
+        with_resource_mut::<Counter, _>(ctx.world(), |counter| {
+            counter.total += 1;
+            counter.slice += 1;
+            again = counter.slice < args.by;
+            if !again {
+                counter.slice = 0;
+            }
+        })?;
+        if again {
+            ctx.again();
+        }
+        Ok(Applied::Done)
+    }
+
+    /// What `test.counter.add_in_slices` would change.
+    #[plan]
+    pub fn fill_plan(_args: &AddArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
+
+    /// Read the counter of the window, at node 2.
+    #[command(name = "test.counter.get", effect = observe, example(args = "{}"))]
+    pub fn get(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+        Ok(NoResult::default())
+    }
+
+    /// Add to the counter of the window, as a game action of the player of its stamp.
+    #[command(name = "test.counter.run", play = input, alloc_free, example(args = r#"{"by": 1}"#))]
+    pub fn run(args: &AddArgs, ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
+        with_resource_mut::<Counter, _>(ctx.world(), |counter| {
+            counter.total += u64::from(args.by);
+        })?;
+        Ok(NoResult::default())
+    }
+
+    /// What `test.counter.run` would change.
+    #[plan]
+    pub fn run_plan(_args: &AddArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         Ok(Plan::default())
     }
 }
@@ -95,6 +142,8 @@ pub struct Counter {
     pub total: u64,
     /// The thread that applied the last call.
     pub applied_on: Option<ThreadId>,
+    /// What the call run again in slices has added so far (`test.counter.add_in_slices`).
+    pub slice: u32,
 }
 
 /// The world of the window of the program: its counter and its table of players.

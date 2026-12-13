@@ -5,8 +5,9 @@
 //! files read through the storage, then the command line; the registry frozen; its catalogue
 //! and its search; the values of layer 0 (memory, journal, names), so that the arenas of the
 //! scheduler are made with their policy; the scheduler; the registry of commands built (the sets
-//! of the foundation, of the program and of the modules, in this order; the handle of the scheduler, the place of the file of the player and the state of the host
-//! published) and frozen; the settings service; the values of the commands and the energy. A
+//! of the foundation, of the program and of the modules, in this order; the handle of the
+//! scheduler, the place of the file of the player and the state of the host published) and frozen;
+//! the settings service; the values of the commands and the energy. A
 //! start refused says its error, its code and its hint; nothing is served.
 
 pub mod arguments;

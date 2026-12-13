@@ -710,3 +710,129 @@ impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
 const _: fn() = || {
     <t3dd_engine::ProgramTrack as AmbiguousIfSend<_>>::asked();
 };
+
+/// Calls as a person what `request` asks, queued: its invocation.
+fn deposited(
+    registry: &Registry,
+    request: CallRequest<'_>,
+) -> Result<t3dd_command::InvocationId, String> {
+    let name = request.name;
+    match registry.call(&mut interface_person(), request) {
+        CallTicket::Queued(invocation) => Ok(invocation),
+        CallTicket::Ready(answer) => Err(format!("{name} is not queued: {answer:?}")),
+    }
+}
+
+/// Fixed (test): the boundaries a call run again in slices takes, one unit each.
+const SLICES: u32 = 3;
+
+/// A call run again at the next boundary (`EditCtx::again`) is answered by the boundaries the
+/// holder plays while their report says it goes on, without any wake from elsewhere: the holder
+/// never wakes itself. Fault posed: `goes_on` blind to the calls run again → the holder stops
+/// after the first slice, the call never answered.
+#[test]
+fn a_call_run_again_is_answered_by_the_holder_alone() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = program_host(&project, &[]);
+    let boundary = host.service_loop().boundary();
+    let (code, _report) = serve_program(host, move |served| {
+        let window = open_window(&served, boundary, Plays::WhenTold)?;
+        let registry = served.commands();
+        let args = format!(r#"{{"by": {SLICES}}}"#);
+        let invocation = deposited(
+            &registry,
+            CallRequest::json("test.counter.add_in_slices", &args),
+        )?;
+        let mut plays = 1;
+        while window.play()?.goes_on {
+            plays += 1;
+            if plays > SLICES {
+                return Err(format!("{plays} boundaries for {SLICES} slices"));
+            }
+        }
+        if plays != SLICES {
+            return Err(format!("{plays} boundaries played for {SLICES} slices"));
+        }
+        let answer = answer_of(&registry, &mut KeptAnswers::default(), invocation)?;
+        if answer.status != Status::Done {
+            return Err(format!("the call run again answers {answer:?}"));
+        }
+        window.end(WindowEnd::Close).map(drop)
+    });
+    assert_eq!(code, ExitCode::SUCCESS);
+}
+
+/// Fixed (test): the wait of the stop behind stuck calls, far past every wait of the test: a stop
+/// answered in time passes by the boundaries alone, never by its due.
+const STOP_WAIT_NEVER_REACHED: &str = "--set=command.stop_wait_max_ms=600000";
+
+/// A stop that waits for a read before it, which node 2 plays in the same boundary, is released by
+/// the next boundary, which the report asks for: it passes without its due. Fault posed:
+/// `goes_on` blind to the stop that waits for reads → the holder stops, the stop waits its due.
+#[test]
+fn a_stop_that_waits_for_reads_passes_without_its_due() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = program_host(&project, &[STOP_WAIT_NEVER_REACHED]);
+    let boundary = host.service_loop().boundary();
+    let (code, _report) = serve_program(host, move |served| {
+        let window = open_window(&served, boundary, Plays::WhenTold)?;
+        let registry = served.commands();
+        let read = deposited(&registry, CallRequest::json("test.counter.get", "{}"))?;
+        let stop = deposited(&registry, CallRequest::json("engine.stop", "{}"))?;
+        if !window.play()?.goes_on {
+            return Err(String::from(
+                "the boundary that holds the stop behind a read does not ask for the next",
+            ));
+        }
+        window.play()?;
+        let mut answers = KeptAnswers::default();
+        answer_of(&registry, &mut answers, read)?;
+        let stopped = answer_of(&registry, &mut answers, stop)?;
+        if stopped.status != Status::Done {
+            return Err(format!("the stop answers {stopped:?}"));
+        }
+        Ok(())
+    });
+    assert_eq!(code, ExitCode::SUCCESS);
+}
+
+/// Fixed (test): the step a dated game action aims at: past the one boundary the test plays, within
+/// the lead a game action may have.
+const LATER_STEP: u64 = 3;
+
+/// A game action dated for a later step, held in the tables of the track, is answered that no
+/// track is open when the program closes its track. Fault posed: the dated calls left out of the
+/// closing → no answer.
+#[test]
+fn a_dated_call_held_is_answered_at_the_closing() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = program_host(&project, &[]);
+    let boundary = host.service_loop().boundary();
+    let (code, _report) = serve_program(host, move |served| {
+        let window = open_window(&served, boundary, Plays::WhenTold)?;
+        let registry = served.commands();
+        let dated = deposited(
+            &registry,
+            CallRequest::json("test.counter.run", r#"{"by": 1}"#).at(
+                t3dd_command::DateTarget::Tick(t3dd_base::TickIndex(LATER_STEP)),
+            ),
+        )?;
+        window.play()?;
+        let mut answers = KeptAnswers::default();
+        if let Some(early) = answers.take(&registry, dated) {
+            return Err(format!(
+                "the dated call answered before its step: {early:?}"
+            ));
+        }
+        window.end(WindowEnd::Close)?;
+        let answer = answer_of(&registry, &mut answers, dated)?;
+        if answer.error_code() != Some(t3dd_command::codes::NOT_FOUND) {
+            return Err(format!("the dated call answers {answer:?}"));
+        }
+        Ok(())
+    });
+    assert_eq!(code, ExitCode::SUCCESS);
+}

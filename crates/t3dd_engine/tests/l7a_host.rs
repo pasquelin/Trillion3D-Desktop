@@ -1148,7 +1148,8 @@ const FILL_ROUNDS_MOST: u32 = 8;
 const SLEEPS_PAST_THE_DUE_MOST: u64 = 2;
 
 /// A host whose program holds the main track, its queues at their least capacities (which the
-/// project gives) and `command.stop_wait_max_ms` at `wait_ms`, on a project of its own, kept with it.
+/// project gives) and `command.stop_wait_max_ms` at `wait_ms`, on a project of its own, kept with
+/// it.
 fn host_whose_stop_waits(wait_ms: u64) -> (Project, RunningHost) {
     let queues = format!(
         "format = \"t3dd.settings.v1\"\n[values]\n\"command.inbound_capacity\" = {}\n\"command.outbound_capacity\" = {}\n",

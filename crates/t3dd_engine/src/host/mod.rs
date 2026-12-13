@@ -433,8 +433,9 @@ pub struct ProgramTrack {
     not_sent: PhantomData<std::sync::MutexGuard<'static, ()>>,
 }
 
-/// One boundary of the track of a program: the history its documents write in, the step it opens,
-/// the budget of its boundary and its bounds of play.
+/// One boundary of the main track: the history its documents write in, the step it opens, the
+/// budget of its boundary and its bounds of play; whoever holds the track, the program on its own
+/// thread (`ProgramTrack::play`) or the facade at each lot of its loop.
 pub struct ProgramStep<'a> {
     /// The history of the documents of the program.
     pub steps: &'a mut dyn StepSink,
@@ -453,9 +454,11 @@ pub struct ProgramBoundaryReport {
     pub applied: u32,
     /// The global calls it handed to node S2, whose service it woke.
     pub global: u32,
-    /// Whether it left work for the next turn of the program: calls the budget cut or ends
-    /// applied in slices, reads not begun at the end of the budget. The holder never wakes itself
-    /// (`docs/design/commandes.md` amendment 82 point 14): it plays again at its next turn.
+    /// Whether it left work for the next turn of the program: what the boundary would wake its
+    /// track for (`BoundaryReport::goes_on`: calls cut by the budget or run again, ends applied
+    /// in slices, the stop that waits for reads, a read of the queue bounded by the tables, room
+    /// come for its answers), or reads not begun at the end of the budget. The holder never wakes
+    /// itself (`docs/design/commandes.md` amendment 82 point 14): it plays again at its next turn.
     pub goes_on: bool,
 }
 
@@ -501,7 +504,7 @@ impl ProgramTrack {
         ProgramBoundaryReport {
             applied: boundary.applied,
             global: boundary.global,
-            goes_on: boundary.deferred_by_budget > 0 || boundary.slices > 0 || reads.left > 0,
+            goes_on: boundary.goes_on || reads.left > 0,
         }
     }
 

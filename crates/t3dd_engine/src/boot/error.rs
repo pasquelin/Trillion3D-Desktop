@@ -43,8 +43,8 @@ error_codes! {
     /// The main track of the host is held already: by its conductor, by the facade, or by the
     /// opener given before (`docs/design/core.md` amendment 68 point 11).
     pub MAIN_TRACK_HELD = "engine.main_track_held";
-    /// The program holds the main track and has not opened it with its waker yet: no server
-    /// starts before (amendment 68 point 6 (i)).
+    /// The program holds the main track and has not opened it with its waker yet, or has closed
+    /// it since (the message says which): no server starts then (amendment 68 point 6 (i)).
     pub MAIN_TRACK_NOT_OPEN = "engine.main_track_not_open";
 }
 

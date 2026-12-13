@@ -166,7 +166,9 @@ a person, never from the engine itself.
 
 `engine.host.status` answers what the host's loop and its server did: the lots run, those that
 changed a set, the times the loop slept (each counted once it woke to work) and the times the
-registry called its wake, the times the journal woke it (`journal_wakes`) and the drains of
+registry called its wake, the times the journal woke it (`journal_wakes`), the times the boundary
+of a program that holds the main track woke it to read a new due of a held stop, without a lot
+(`due_wakes`, always 0 for this program, which leaves that track to the host), and the drains of
 the journal the loop posted (`drains_posted`), the times an emitter of events on another
 thread woke it (`event_wakes`) and the numberings it made at rest, without a lot (`event_sorts`), whether it serves, and the counters of the
 server's gate (envelopes no call waited for, rounds and sleeps of its router, calls waiting for

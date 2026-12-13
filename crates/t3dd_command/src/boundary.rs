@@ -778,6 +778,11 @@ pub struct BoundaryReport {
     /// of the reads it ranged for node 2; `Nanos(u64::MAX)` for a budget without limit. Zero
     /// for a pass of node S2, which ranges no read.
     pub reads_deadline: Nanos,
+    /// Whether the boundary left work its track takes up at once (calls cut by the budget or run
+    /// again, the stop that waits for reads, a read of the queue bounded by the tables, room
+    /// come for the answers that wait): what it asks a lot of its track for, which a holder of a
+    /// track with its own wake, never woken by its own boundary, reads here (amendment 88).
+    pub goes_on: bool,
 }
 
 /// What node 2 did.
@@ -1573,7 +1578,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         .unwrap_or(usize::MAX)
         .saturating_add(commands.again.len());
     let table_full = answers_wait && !commands.has_room(in_flight.saturating_add(held_too));
-    registry.boundary_ended(
+    report.goes_on = registry.boundary_ended(
         inbound,
         crate::registry::BoundaryLeft {
             answers_wait,

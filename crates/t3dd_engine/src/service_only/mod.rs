@@ -9,8 +9,9 @@
 //! A lot: S1 (`begin_lot`, `apply_waiting`, `start_due_saves`); the boundary « commands only »
 //! of the main track (`apply_surface_writes` on `TrackId::MAIN`, no simulation) and the reads of
 //! node 2, when the facade holds that track (a program that holds it plays them on its own
-//! thread, `docs/design/core.md` amendment 68); S2 (`apply_global_writes`, the lent state presenting `SettingsService` and
-//! `SchedulerHandle`); `close_pass`, `give_back_version`, the changed sets put in force;
+//! thread, `docs/design/core.md` amendment 68); S2 (`apply_global_writes`, the lent state
+//! presenting `SettingsService` and `SchedulerHandle`); `close_pass`, `give_back_version`, the
+//! changed sets put in force;
 //! `free_released`, `service_storage`; then the scheduler's side: its topics and the facts it
 //! gives back; then the events of the lot sorted, after its last emitter, by the one sorter of
 //! the host, which the loop takes at its birth (`docs/design/core.md`, amendments 64 and 65): an
