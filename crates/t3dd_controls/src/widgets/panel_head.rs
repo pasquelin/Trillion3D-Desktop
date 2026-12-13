@@ -146,7 +146,7 @@ impl PanelHead {
         let (places, rule, close) = Self::places(look, rect, tools.len());
         for (index, (place, tool)) in places.zip(tools).enumerate() {
             let mut state = state(index, place);
-            state.disabled = tool.disabled;
+            state.set_disabled(tool.disabled);
             ToolButton::draw_kept(
                 canvas,
                 (text, look),

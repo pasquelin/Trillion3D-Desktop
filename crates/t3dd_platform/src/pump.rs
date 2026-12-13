@@ -320,6 +320,9 @@ pub(crate) struct PumpCore {
     /// back: the loop's own word, which no state a line writes ever clears. One place per slot,
     /// reserved with the table.
     taken_back: Vec<bool>,
+    /// Whether the system holds the surfaces back (`Suspended` without `Resumed` since): a window
+    /// created meanwhile has its surface taken back from its creation, as those open then.
+    suspended: bool,
     /// Since when the window of each slot is « closing »: its surface asked back and not gone yet;
     /// destroyed at the batch where every line says no surface holds it; `None` while it does not
     /// close so. One place per slot, reserved with the table.
@@ -359,6 +362,7 @@ impl PumpCore {
             fault: None,
             lines: Vec::with_capacity(LINES_HELD),
             taken_back: vec![false; settings.max.get()],
+            suspended: false,
             closing: vec![None; settings.max.get()],
             closings: 0,
             #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
@@ -450,11 +454,34 @@ impl PumpCore {
     }
 
     /// Takes the lines registered since the last batch, within the places reserved; a line past
-    /// them waits in the link for the next batch.
+    /// them waits in the link for the next batch. Each line taken is first told the state of the
+    /// windows open, as a line there from the start was: `Created` for each, then
+    /// `SurfaceRevoked` for one whose surface the system holds back; never a window « closing ».
+    /// Its module may have read a window still asked just before the loop opened it and told the
+    /// lines it had, which this one was not yet among. A window told twice is one the line knows
+    /// already. Off the steady state: once per line, one look per slot.
     fn take_lines(&mut self) {
         while self.lines.len() < self.lines.capacity()
-            && let Some(line) = self.shared.link.lines.pop()
+            && let Some(mut line) = self.shared.link.lines.pop()
         {
+            let mut view = LineView {
+                table: &mut self.table,
+                shared: &self.shared,
+                outlets: &self.outlets,
+                out: None,
+            };
+            for slot in 0..view.table.len() {
+                let Some((_, id)) = view.table.open_at(slot) else {
+                    continue;
+                };
+                if self.closing.get(slot).copied().flatten().is_some() {
+                    continue;
+                }
+                line.notice(WindowNotice::Created { id }, &mut view);
+                if self.taken_back.get(slot).copied().unwrap_or(false) {
+                    line.notice(WindowNotice::SurfaceRevoked { id }, &mut view);
+                }
+            }
             self.lines.push(line);
         }
     }
@@ -677,6 +704,7 @@ impl PumpCore {
     /// said for them alone, once: read from the loop's own word, never from the state a line
     /// wrote (a line that ends a surface writes `none` over `revoked`).
     fn revoke_surfaces(&mut self, revoked: bool) {
+        self.suspended = revoked;
         for slot in 0..self.table.len() {
             let Some((_, id)) = self.table.open_at(slot) else {
                 continue;
@@ -976,6 +1004,17 @@ impl PumpCore {
                 }
                 self.tell(facts::Topic::Created, id, 0);
                 self.notify_lines(WindowNotice::Created { id });
+                // Created while the system holds the surfaces back: its surface is held back
+                // too, as those of the windows open at `Suspended`, and given back at `Resumed`.
+                if self.suspended
+                    && let Some(taken) = self.taken_back.get_mut(slot)
+                {
+                    *taken = true;
+                    self.with_lines(None, |line, view| {
+                        line.notice(WindowNotice::SurfaceRevoked { id }, view);
+                        view.set_surface(id, SurfaceState::Revoked);
+                    });
+                }
             }
             Ok(created) => out.destroy(created.id),
             Err(()) => {

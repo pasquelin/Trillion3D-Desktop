@@ -46,8 +46,8 @@ use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, Predicted, StableIdentity};
 use crate::registry::archetype::{Archetype, ArchetypeGraph, EMPTY_ARCHETYPE};
 use crate::registry::decl::{
-    BundleValue, COMPANION_IN_ARCHETYPE, Component, ComponentDecl, OnTargetDestroyed, Storage,
-    refuse_write_in_place,
+    BundleValue, COMPANION_IN_ARCHETYPE, Component, ComponentDecl, GroupOf, OnTargetDestroyed,
+    Storage, refuse_write_in_place,
 };
 use crate::registry::error::{BorrowNow, EcsError, RekeyRefusal, codes};
 use crate::registry::frozen::FrozenTypes;
@@ -2694,9 +2694,6 @@ fn place_dense(
     }
     added.map(|()| Placed::Added { companion })
 }
-
-/// What reads the group value of a value of a group key behind `Any`.
-type GroupOf = fn(&dyn Any) -> Option<u128>;
 
 /// The function that reads the group value of the group key `key`, its declaration read.
 fn group_of_key(cells: &WorldCells, key: ComponentKey) -> Result<GroupOf, EcsError> {

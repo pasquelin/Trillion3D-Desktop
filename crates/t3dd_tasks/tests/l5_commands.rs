@@ -36,8 +36,9 @@ use t3dd_topology::{
 use l5_calls::result;
 use l5_common::bound::within;
 use l5_common::{one_level, registry, start};
-use l5_events::{name_head, payloads};
+use l5_events::payloads;
 use l5_graphs::{install, participant, run_once, run_to_end, slot};
+use t3dd_collections::name_head;
 use t3dd_tasks::test_support::test_config;
 use wait::until;
 

@@ -3,6 +3,10 @@ use std::sync::Arc;
 use super::*;
 use crate::backend::DeviceOptions;
 use crate::backend::objects::{NativePlacement, ObjectBackend};
+use crate::backend::submit::{
+    COPY_OFF_THE_PITCH, COPY_OFF_THE_STEP_FROM_TEXTURE, COPY_OFF_THE_STEP_TO_TEXTURE,
+    COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, FILL_WITHOUT_DESTINATION_USE,
+};
 use crate::binding::{ViewDesc, ViewResource};
 use crate::conformance::{every_word_is, whole};
 use crate::device::GpuDevice;
@@ -1970,19 +1974,20 @@ fn usage_mismatch_is_refused() {
     // Each use, on a resource made without it: skipped, at fault, by `gpu.usage_mismatch`.
     let (unattachable, cleared_in_vain) = attached(TextureUsage::SHADER_READ);
     let refused = [
-        ("a fill without copy_destination", fill(readable)),
-        ("a copy without copy_source", copy(writable, either)),
-        ("a copy without copy_destination", copy(either, readable)),
-        ("an attachment without render_target", cleared_in_vain),
+        (FILL_WITHOUT_DESTINATION_USE, fill(readable)),
+        (COPY_WITHOUT_SOURCE_USE, copy(writable, either)),
+        (COPY_WITHOUT_DESTINATION_USE, copy(either, readable)),
+        (ATTACHMENT_WITHOUT_TARGET_USE, cleared_in_vain),
     ];
-    for (what, tape) in &refused {
+    for (refusal, tape) in &refused {
         let report = run(&device, &[tape]);
-        assert_eq!(report.commands, 0, "{what}: {report:?}");
-        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{what}");
-        assert!(
-            matches!(report.first_skip, Some(GpuError::UsageMismatch { .. })),
-            "{what}: {report:?}"
+        assert_eq!(report.commands, 0, "{refusal:?}: {report:?}");
+        assert_eq!(
+            report.skipped[SkipReason::Faulty as usize],
+            1,
+            "{refusal:?}"
         );
+        assert_eq!(report.first_skip, Some(*refusal), "{report:?}");
     }
     for buffer in [readable, writable, either] {
         assert!(content(&device, buffer).iter().all(|byte| *byte == 0));
@@ -2069,14 +2074,9 @@ const STEPPED_ROWS_BYTES: u64 = 2048;
 
 /// What the encoding of a copy of texels said: `None` when it encoded, the description of its
 /// fault otherwise.
-fn texel_copy_fault(device: &GpuDevice, copy: TextureCopy) -> Option<&'static str> {
+fn texel_copy_fault(device: &GpuDevice, copy: TextureCopy) -> Option<GpuError> {
     let copied = tape(device, |pass| pass.copy_texture(&copy));
-    let report = run(device, &[&copied]);
-    match report.first_skip {
-        None => None,
-        Some(GpuError::OutOfBounds { what }) => Some(what),
-        Some(other) => panic!("a fault of bounds: {other:?}"),
-    }
+    run(device, &[&copied]).first_skip
 }
 
 /// `the_reference_refuses_what_its_profile_refuses` (`docs/design/gpu.md` amendment 29 line 2):
@@ -2090,9 +2090,9 @@ fn texel_copy_fault(device: &GpuDevice, copy: TextureCopy) -> Option<&'static st
 fn the_reference_refuses_what_its_profile_refuses() {
     use crate::retire::tests::{STRICT_TEXEL_STEPS, device_with_texel_steps};
 
-    const FROM: &str = "an offset of rows off the step of a copy from a texture";
-    const TO: &str = "an offset of rows off the step of a copy to a texture";
-    const PITCH: &str = "a step of rows off the pitch of a copy";
+    const FROM: GpuError = COPY_OFF_THE_STEP_FROM_TEXTURE;
+    const TO: GpuError = COPY_OFF_THE_STEP_TO_TEXTURE;
+    const PITCH: GpuError = COPY_OFF_THE_PITCH;
     for (steps, expected) in [
         (METAL_TEXEL_STEPS, [Some(FROM), None, None, Some(FROM)]),
         (

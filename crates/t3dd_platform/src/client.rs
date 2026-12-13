@@ -781,7 +781,11 @@ impl WindowClient {
     }
 
     /// Registers `line` with the loop: called on the main thread from the next batch of requests
-    /// on, until it says it ended. Off the image.
+    /// on, until it says it ended. Off the image. As the loop takes it, the line is first told the
+    /// state of the windows open, as a line there from the start: `Created` for each, then
+    /// `SurfaceRevoked` for one whose surface the system holds back; a window « closing » is not
+    /// told. A window created between this call and that batch may so be told `Created` twice,
+    /// which changes nothing for a line that knows it.
     ///
     /// # Errors
     ///

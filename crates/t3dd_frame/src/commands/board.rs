@@ -25,7 +25,7 @@ use crate::clock::{ClockMode, Due, StepMode, tick_start};
 use crate::clock_source::{ClockSourceKind, ClockSourceState};
 use crate::conductor::{
     ConductorStatus, FrameConductor, ImageReason, LatenessReader, LotKind, MainServiceLoad,
-    OutputId, ViewRunState, WaitMethod, WaitPrecision,
+    OutputId, ViewRunState, WaitMethod, WaitPrecision, rank_in,
 };
 use crate::track::{SimTrack, TrackRole, TrackState, TrackTable};
 
@@ -188,13 +188,6 @@ fn variant<T: Copy, const N: usize>(all: [T; N], word: u64, absent: T) -> T {
         .ok()
         .and_then(|rank| all.get(rank).copied())
         .unwrap_or(absent)
-}
-
-/// The word of the variant `value` of `all`.
-fn rank_of<T: Copy + PartialEq, const N: usize>(all: [T; N], value: T) -> u64 {
-    all.iter()
-        .position(|&each| each == value)
-        .map_or(ABSENT, |rank| rank as u64)
 }
 
 /// Fixed (structure): every clock mode, in the order of their words.
@@ -384,18 +377,18 @@ impl FixedRecord for TrackRecord {
         out.put(u64::from(self.live));
         out.put(u64::from(self.track));
         out.put(u64::from(self.name));
-        out.put(rank_of(RoleWord::ALL, self.role));
+        out.put(rank_in(&RoleWord::ALL, self.role));
         out.put(opt(self.authority.map(u64::from)));
         out.put(opt(self.group.map(u64::from)));
-        out.put(rank_of(StateWord::ALL, self.state));
+        out.put(rank_in(&StateWord::ALL, self.state));
         out.put(opt(self.state_tick));
         out.put(opt(self.wakes_at));
         out.put(self.next_tick);
         out.put(self.sim_ns);
         out.put(u64::from(self.rate_num));
         out.put(u64::from(self.rate_den));
-        out.put(rank_of(STEP_MODES, self.step_mode));
-        out.put(rank_of(CLOCK_MODES, self.clock_mode));
+        out.put(rank_in(&STEP_MODES, self.step_mode));
+        out.put(rank_in(&CLOCK_MODES, self.clock_mode));
         out.put(self.speed_bits);
         out.put(u64::from(self.max_ticks_per_job));
         out.put(u64::from(self.max_backlog_ticks));
@@ -416,7 +409,7 @@ impl FixedRecord for TrackRecord {
         out.put(self.step_lots_refused);
         out.put(self.service_lots_refused);
         out.put(u64::from(self.dated));
-        out.put(rank_of(DueWord::ALL, self.due));
+        out.put(rank_in(&DueWord::ALL, self.due));
         out.put(opt(self.due_at));
     }
 
@@ -589,7 +582,7 @@ impl FixedRecord for ViewRecord {
         let mut out = WordsOut { out, at: 0 };
         out.put(u64::from(self.track));
         out.put(u64::from(self.output));
-        out.put(rank_of(ViewRunState::ALL, self.state));
+        out.put(rank_in(&ViewRunState::ALL, self.state));
         out.put(self.completes);
     }
 
@@ -715,11 +708,11 @@ impl FixedRecord for ConductorRecord {
         out.put(opt(self.main_track.map(u64::from)));
         out.put(opt(self.phase_master.map(u64::from)));
         out.put(u64::from(self.master_fell_back));
-        out.put(rank_of(WAIT_METHODS, self.wait_method));
+        out.put(rank_in(&WAIT_METHODS, self.wait_method));
         out.put(opt(self.frame_period_ns));
         out.put(
             self.source
-                .map_or(ABSENT, |kind| rank_of(SOURCE_KINDS, kind)),
+                .map_or(ABSENT, |kind| rank_in(&SOURCE_KINDS, kind)),
         );
         out.put(u64::from(self.source_num));
         out.put(u64::from(self.source_den));

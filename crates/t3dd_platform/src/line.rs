@@ -205,7 +205,9 @@ pub enum ReleaseWait {
 pub trait SurfaceLine: Send {
     /// At each batch of requests, before they are applied: the loans of the surfaces.
     fn serve(&mut self, windows: &mut dyn LineWindows);
-    /// A notice of a window, as the loop writes it.
+    /// A notice of a window, as the loop writes it. At its taking by the loop, a line is first
+    /// told the state of the windows open (`Created`, then `SurfaceRevoked` for a surface the
+    /// system holds back); a `Created` may so come twice for one window, without effect.
     fn notice(&mut self, notice: WindowNotice, windows: &mut dyn LineWindows);
     /// The list of the displays changed: a display added or removed, or one whose place, size,
     /// scale, cadence, range or high range changed (a cadence the person changed, a display that

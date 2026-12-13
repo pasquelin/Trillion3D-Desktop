@@ -599,8 +599,8 @@ impl BrowserBar {
     /// the least, larger at the greatest.
     fn bound_sizes(&mut self, look: &Look, view: &BarView<'_>) {
         let (_, least, greatest) = look.tile;
-        self.sizes[0].disabled = view.tile <= least;
-        self.sizes[1].disabled = view.tile >= greatest;
+        self.sizes[0].set_disabled(view.tile <= least);
+        self.sizes[1].set_disabled(view.tile >= greatest);
     }
 
     /// What is seen of the bar: two equal faces draw the same.

@@ -100,6 +100,64 @@ impl fmt::Display for HostProfile {
     }
 }
 
+/// Whether a module is on at launch, by profile, as its manifest says (`initial-state`, which
+/// every module gives: it has no default): what the catalogue of the modules reads, what the
+/// generated list writes, and what gives each key of `module.*.initial_state` its default.
+/// True: on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct InitialState {
+    /// In a host of development, and in a host without window.
+    pub development: bool,
+    /// In a game built for players.
+    pub shipped: bool,
+}
+
+impl InitialState {
+    /// Whether the module is on at the launch of a host of `profile`: a host without window
+    /// takes the state of development.
+    pub const fn for_profile(self, profile: HostProfile) -> bool {
+        match profile {
+            HostProfile::Development | HostProfile::Headless => self.development,
+            HostProfile::ShippedGame => self.shipped,
+        }
+    }
+}
+
+/// Fixed (format): the bytes of each part of a load fingerprint, as the generated list writes
+/// them.
+pub const FINGERPRINT_PART_BYTES: usize = 16;
+
+/// The load fingerprint of a module (`docs/design/core.md` §3.16 point 5): three parts,
+/// compared one by one, which the generated list of the modules computes for each, so that a
+/// module rebuilt with another compiler, other options or another catalogue entry is refused
+/// with a readable reason before it is loaded in its place.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct LoadFingerprint {
+    /// From the whole version text of the compiler.
+    pub toolchain: [u8; FINGERPRINT_PART_BYTES],
+    /// From the target and the features the module's crate is built with.
+    pub build_options: [u8; FINGERPRINT_PART_BYTES],
+    /// From the entry of the module in the catalogue of the modules: its name, crate, version,
+    /// hosts, platforms, domains, requirements, provided types, needed facts, and whether it
+    /// reloads.
+    pub api_catalog: [u8; FINGERPRINT_PART_BYTES],
+}
+
+impl LoadFingerprint {
+    /// The name of the first part that differs between `self` and `other`, in the order of
+    /// the fields; `None` when they are equal.
+    pub fn first_difference(&self, other: &Self) -> Option<&'static str> {
+        [
+            ("toolchain", self.toolchain == other.toolchain),
+            ("build_options", self.build_options == other.build_options),
+            ("api_catalog", self.api_catalog == other.api_catalog),
+        ]
+        .into_iter()
+        .find(|(_, same)| !same)
+        .map(|(name, _)| name)
+    }
+}
+
 /// Which output of the preparation of a game a build is (DEC-113), given by the two features
 /// it is built with: what the build mark of a game writes and what a host says of itself.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
@@ -171,6 +229,26 @@ mod tests {
     use crate::HasErrorCode;
     use crate::error::codes;
     use crate::test_support::{Outcome, check_keyword_list};
+
+    /// A host of development and a host without window read the state of development; a game
+    /// built for players reads the shipped one.
+    #[test]
+    fn initial_state_reads_by_profile() {
+        let link = InitialState {
+            development: true,
+            shipped: false,
+        };
+        assert!(link.for_profile(HostProfile::Development));
+        assert!(link.for_profile(HostProfile::Headless));
+        assert!(!link.for_profile(HostProfile::ShippedGame));
+        let shipped_only = InitialState {
+            development: false,
+            shipped: true,
+        };
+        assert!(!shipped_only.for_profile(HostProfile::Development));
+        assert!(!shipped_only.for_profile(HostProfile::Headless));
+        assert!(shipped_only.for_profile(HostProfile::ShippedGame));
+    }
 
     #[test]
     fn host_set_holds_its_hosts() {
