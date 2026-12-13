@@ -24,7 +24,7 @@ mod admin_writes;
 mod answer;
 mod catalog;
 mod declared;
-mod edit;
+pub(crate) mod edit;
 mod files;
 pub mod forms;
 mod observe;
@@ -37,8 +37,6 @@ mod session;
 mod set;
 mod topics;
 mod work;
-
-pub use edit::{AUTHOR_EXTENSION, PLATFORMS_FOLDER, PROFILES_FOLDER, PROJECT_FILE};
 
 pub(crate) use answer::refusal_text;
 pub use catalog::{MANIFEST_ORIGIN_PREFIX, SchemaBytes, SettingsCatalog, settings_manual};

@@ -312,6 +312,7 @@ mod set {
     use t3dd_journal::{
         JournalEntry, JournalFilter, JournalGap, JournalLevel, JournalSink, SubjectFilter,
     };
+    use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES, MEMORY_TOTAL_BYTES};
 
     use super::codes::CodeTable;
     use super::forms::{
@@ -651,7 +652,7 @@ mod set {
             untagged_bytes: status.untagged_bytes,
             facts: vec![
                 fact(
-                    "memory.page_bytes",
+                    MEMORY_PAGE_BYTES,
                     Some(u64::from(machine.page_bytes)),
                     machine.how_read.page,
                 ),
@@ -661,12 +662,12 @@ mod set {
                     machine.how_read.cache_line,
                 ),
                 fact(
-                    "memory.total_bytes",
+                    MEMORY_TOTAL_BYTES,
                     machine.total_bytes,
                     machine.how_read.total,
                 ),
                 fact(
-                    "memory.allowed_bytes",
+                    MEMORY_ALLOWED_BYTES,
                     Some(machine.allowed_bytes),
                     machine.how_read.allowed,
                 ),

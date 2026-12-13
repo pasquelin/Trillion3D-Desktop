@@ -12,9 +12,10 @@
 //! this section does not read. What is refused wrongly is let through by the list of admitted
 //! words, which only the maintainer extends.
 
+use bench_runner::BENCH_FOLDER;
+
 use super::{DOCS, Found, MANIFEST, in_bench_results, is_manifest};
 use crate::crate_map::{CRATE_TABLE, table_rows};
-use crate::layout::BENCH_FOLDER;
 use crate::maintainer_rules::{ADMITTED_WORDS, OTHER_LANGUAGE_EXTENSIONS};
 use crate::repository::File;
 use crate::text::numbered_lines;

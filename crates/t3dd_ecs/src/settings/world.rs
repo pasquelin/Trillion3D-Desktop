@@ -692,11 +692,11 @@ mod tests {
     use t3dd_base::{GIB, HostKind, KIB, MIB, NameKey, TrackId};
     use t3dd_collections::ContentHash;
     use t3dd_settings::test_support::{
-        PROJECT_FILE_PATH, common_value as value, file_origin, file_with_values, registry_of_sets,
+        common_value as value, file_origin, file_with_values, registry_of_sets,
     };
     use t3dd_settings::{
-        CpuLevel, DefaultRule, FactSet, FactValue, FileLayer, FileOrigin, PublishTarget,
-        SettingRef, SettingsBatch, SettingsEntry, SettingsError, SettingsPublisher,
+        CpuLevel, DefaultRule, FactSet, FactValue, FileLayer, FileOrigin, PROJECT_FILE,
+        PublishTarget, SettingRef, SettingsBatch, SettingsEntry, SettingsError, SettingsPublisher,
         SettingsRegistry, SourceSnapshot, TrackDelta, VersionOut, prepare_source,
     };
 
@@ -883,14 +883,14 @@ mod tests {
     fn the_rules_of_the_machine_follow_the_facts() -> Outcome {
         let facts = FactSet::new()
             .with(
-                "cpu.levels",
+                CPU_LEVELS,
                 FactValue::Levels(Box::new([
                     level("performance", 8, 128 * KIB)?,
                     level("efficiency", 4, 64 * KIB)?,
                 ])),
             )
-            .with("memory.page_bytes", FactValue::Unsigned(16 * KIB))
-            .with("memory.allowed_bytes", FactValue::Unsigned(16 * GIB));
+            .with(MEMORY_PAGE_BYTES, FactValue::Unsigned(16 * KIB))
+            .with(MEMORY_ALLOWED_BYTES, FactValue::Unsigned(16 * GIB));
         let machine = registry(facts)?;
         // One half of the cache of the fastest level; 1/1 024 of 16 GiB.
         assert_eq!(
@@ -903,7 +903,7 @@ mod tests {
         );
         // The fastest level has no unit in use: the frame workers are on the next one.
         let facts = FactSet::new().with(
-            "cpu.levels",
+            CPU_LEVELS,
             FactValue::Levels(Box::new([
                 level("performance", 0, 128 * KIB)?,
                 level("efficiency", 4, 64 * KIB)?,
@@ -920,10 +920,10 @@ mod tests {
     fn machine_facts() -> Outcome<FactSet> {
         Ok(FactSet::new()
             .with(
-                "cpu.levels",
+                CPU_LEVELS,
                 FactValue::Levels(Box::new([level("performance", 8, 128 * KIB)?])),
             )
-            .with("memory.page_bytes", FactValue::Unsigned(16 * KIB)))
+            .with(MEMORY_PAGE_BYTES, FactValue::Unsigned(16 * KIB)))
     }
 
     /// A set resolved where an author wrote `ecs.chunk.target_bytes` gives that value to the
@@ -2053,7 +2053,7 @@ mod tests {
     ) -> Outcome<TrackDelta> {
         let origin = FileOrigin {
             content: ContentHash::of(format!("{values:?}").as_bytes()),
-            ..file_origin(FileLayer::Project, PROJECT_FILE_PATH)
+            ..file_origin(FileLayer::Project, PROJECT_FILE)
         };
         let parsed = file_with_values(registry.decl_index(), origin, values);
         let prepared = prepare_source(held, parsed);

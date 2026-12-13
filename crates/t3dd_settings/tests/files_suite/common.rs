@@ -10,9 +10,9 @@ use t3dd_base::{ColorSpace, HostKind, HostProfile, HostSet, KnownModule, ModuleN
 use t3dd_collections::{ContentHash, NameId};
 use t3dd_math::Vec3;
 use t3dd_reflect::Reflect;
-use t3dd_settings::file::{FileLimits, KeptEntries, parse_player_file, write_player_file};
 #[cfg(feature = "author-files")]
-use t3dd_settings::test_support::PROJECT_FILE_PATH;
+use t3dd_settings::PROJECT_FILE;
+use t3dd_settings::file::{FileLimits, KeptEntries, parse_player_file, write_player_file};
 use t3dd_settings::test_support::{atlas_edge_rule, interned, setting_key};
 use t3dd_settings::{
     Address, DeclIndex, EntryValue, FileError, FileLayer, FileOrigin, KeyedSetting,
@@ -291,7 +291,7 @@ fn author(layer: FileLayer, path: &str, text: &str, index: &DeclIndex) -> Parsed
 /// The file of the author `text`, read as the file of the project.
 #[cfg(feature = "author-files")]
 pub fn project(text: &str, index: &DeclIndex) -> ParsedSettingsFile {
-    author(FileLayer::Project, PROJECT_FILE_PATH, text, index)
+    author(FileLayer::Project, PROJECT_FILE, text, index)
 }
 
 /// The file of the author `text`, read as the file of the platform `small`.

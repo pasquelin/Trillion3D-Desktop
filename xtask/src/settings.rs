@@ -23,16 +23,12 @@ use t3dd_command::{CommandError, codes};
 use t3dd_reflect::{Reflect, Reflected, value_as};
 use t3dd_settings::file::{FileLimits, parse_settings_file};
 use t3dd_settings::{
-    Address, CommandLineSetting, EntryValue, FactView, FileLayer, FileOrigin, Lookup, Position,
-    RegistrySettings, SettingList, SettingRef, SettingSetDecl, SettingSetValue, SettingType,
-    SettingValue, Settings, SettingsBuilder, SettingsRegistry,
+    Address, CommandLineSetting, EntryValue, FactView, FileLayer, FileOrigin, Lookup, PROJECT_FILE,
+    Position, RegistrySettings, SettingList, SettingRef, SettingSetDecl, SettingSetValue,
+    SettingType, SettingValue, Settings, SettingsBuilder, SettingsRegistry,
 };
 
 use crate::commands::build_time::ColorChoice;
-
-/// The project file of the repository, relative to its root: the project of the tool
-/// (docs/design/reglages.md §9), the one file of every project.
-pub use t3dd_settings::PROJECT_FILE;
 
 /// The module that declares the settings of the tooling, by its domain.
 const MODULE: ModuleName = ModuleName("dev");

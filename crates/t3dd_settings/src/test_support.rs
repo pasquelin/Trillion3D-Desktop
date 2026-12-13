@@ -22,9 +22,6 @@ use crate::{
 };
 use crate::{CombinationError, SettingSetValue, Settings};
 
-/// The path of the project file of the tests: the file of every project.
-pub const PROJECT_FILE_PATH: &str = crate::PROJECT_FILE;
-
 /// The origin of the file `path` of `layer`, its content named by its path.
 pub fn file_origin(layer: FileLayer, path: &str) -> FileOrigin {
     FileOrigin {
@@ -71,7 +68,7 @@ pub(crate) fn file_with_owned_values<'a>(
 pub fn project_file(index: &DeclIndex, values: &[(&str, SettingValue)]) -> ParsedSettingsFile {
     file_with_values(
         index,
-        file_origin(FileLayer::Project, PROJECT_FILE_PATH),
+        file_origin(FileLayer::Project, crate::PROJECT_FILE),
         values,
     )
 }
@@ -87,7 +84,7 @@ pub fn project_swap(
 ) -> SettingsEntry {
     let origin = FileOrigin {
         layer: FileLayer::Project,
-        path: Box::from(PROJECT_FILE_PATH),
+        path: Box::from(crate::PROJECT_FILE),
         content: ContentHash::of(&made.to_le_bytes()),
     };
     let file = file_with_values(index, origin, values);

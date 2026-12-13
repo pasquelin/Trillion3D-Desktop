@@ -1256,10 +1256,7 @@ mod tests {
     /// The ceiling of the cache on `facts`, the average tape of the worst image large enough
     /// never to be the smaller.
     fn chunk_on(facts: &FactSet) -> u32 {
-        let ceiling = cache_ceiling(&FactView::of_facts(
-            facts,
-            &["cpu.levels", "memory.page_bytes"],
-        ));
+        let ceiling = cache_ceiling(&FactView::of_facts(facts, &[CPU_LEVELS, MEMORY_PAGE_BYTES]));
         chunk_bytes_of(ceiling, COMMANDS_HIGHEST, TAPES_LOWEST)
     }
 
@@ -1301,7 +1298,7 @@ mod tests {
         // The machine of measure: 16 MiB of second level shared by four cores, a ceiling of
         // 1 MiB; the average tape of the worst image is under it.
         let machine = facts(16 << 20, 4, 128 << 10);
-        let chunk = chunk_bytes_rule(&FactView::of_facts(&machine, &["cpu.levels"]));
+        let chunk = chunk_bytes_rule(&FactView::of_facts(&machine, &[CPU_LEVELS]));
         assert_eq!(chunk, 4 << 10);
         let worst = WorstImage {
             commands: GpuTapeSettings::COMMANDS_PER_IMAGE_DEFAULT,

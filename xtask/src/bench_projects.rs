@@ -21,7 +21,8 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use conformity_check::layout::{BENCH_FOLDER, RUST_EXTENSION};
+use bench_runner::BENCH_FOLDER;
+use conformity_check::layout::RUST_EXTENSION;
 use conformity_check::toml_document::{Document, Value};
 use syn::visit::{self, Visit};
 
