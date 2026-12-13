@@ -655,8 +655,8 @@ pub(crate) struct EngineHostLink {
     #[cfg(test)]
     written_user: Vec<String>,
     /// The answers the window reads after the events read with them (the readings of the session
-    /// before a save), held from one look to the next in a table kept, emptied, never made again
-    /// (docs/design/editeur-reglages.md §6).
+    /// before a save), held and read within the same look; the table keeps its room from one look
+    /// to the next, emptied, never made again (docs/design/editeur-reglages.md §6).
     #[expect(
         clippy::vec_box,
         reason = "the box of an answer moves from the outbound queue to the window, never copied"
@@ -781,6 +781,12 @@ impl EngineHostLink {
     pub(crate) fn put_held(&mut self, mut held: Vec<Box<Envelope>>) {
         held.clear();
         self.held = held;
+    }
+
+    /// Whether the link holds an answer for a later read in its look ([`Self::hold`]).
+    #[cfg(test)]
+    pub(crate) fn holds(&self) -> bool {
+        !self.held.is_empty()
     }
 
     /// Notes the call of `name` with the JSON `args`: what a test replays, and the settings it

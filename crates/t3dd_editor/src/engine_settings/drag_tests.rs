@@ -50,6 +50,7 @@ fn a_settings_drag_allocates_nothing_per_value() {
         let read = allocation_counter::measure(|| {
             answered = crate::test_kit::until(PATIENCE, || {
                 settings.take_answers(&mut link);
+                assert!(!link.holds(), "no reading of the session before a save");
                 !settings.waits()
             });
         })

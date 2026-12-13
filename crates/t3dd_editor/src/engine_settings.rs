@@ -1907,11 +1907,7 @@ impl EngineSettings {
         // The readings before a save, held by the link, each answered for what it was asked.
         let mut held = link.take_held();
         for envelope in held.drain(..) {
-            if let Some(at) = self
-                .asked
-                .iter()
-                .position(|(invocation, _)| *invocation == envelope.invocation)
-            {
+            if let Some(at) = self.asked_at(envelope.invocation) {
                 let (_, asked) = self.asked.swap_remove(at);
                 self.answer(asked, &envelope);
             }
@@ -1931,10 +1927,7 @@ impl EngineSettings {
     /// hold is seen before the keeping is judged. Allocates nothing for a scalar answered.
     fn take_answers(&mut self, link: &mut EngineHostLink) {
         while let Some(envelope) = link.next_answer() {
-            let at = self
-                .asked
-                .iter()
-                .position(|(invocation, _)| *invocation == envelope.invocation);
+            let at = self.asked_at(envelope.invocation);
             // A job started: the call waits for the answer of its end.
             if let Some(at) = at
                 && envelope.status != Status::Pending
@@ -1952,6 +1945,11 @@ impl EngineSettings {
             }
             link.give_back(envelope);
         }
+    }
+
+    /// The rank of the call of `invocation` among the calls in flight, if it is one.
+    fn asked_at(&self, invocation: InvocationId) -> Option<usize> {
+        self.asked.iter().position(|(id, _)| *id == invocation)
     }
 
     /// Takes the copies of the sets the editor follows posted since the last look: nothing when
