@@ -151,6 +151,12 @@ hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"
 clap = { version = "4.6.8", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions"] }
 # Tests only. Default features off: they pull in HTTP resolution and `rustls`.
 jsonschema = { version = "0.61.2", default-features = false }
+# The transport of a command provider by a child process (docs/design/core.md, amendment 74,
+# point 15): the job object that stops a whole tree of processes under Windows, its stop and its
+# shared handle through safe functions. Pinned exactly; default features off. Windows only:
+# inherited under `[target.'cfg(windows)'.dependencies]` of `t3dd_process_transport`, behind its
+# option `provider`, with the options `std`, `job-object` and `kill-on-drop`.
+process-wrap = { version = "=11.1.0", default-features = false }
 # Scheduler (P1): the keys of docs/design/ordonnanceur.md, §10, with its versions and
 # options, written by the lot L0b of core.md. `loom`, `crossbeam-queue`, `sysctl` and
 # `allocation-counter` are declared once, under Foundation.
