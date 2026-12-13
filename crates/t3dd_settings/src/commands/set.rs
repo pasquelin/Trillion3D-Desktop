@@ -99,6 +99,7 @@ pub mod commands {
     use crate::commands::answer::{
         catalog, failure, no_service, read_service, search as published_search,
     };
+    use crate::commands::edit::{AuthorTarget, AuthorWrite, author_plan};
     use crate::commands::forms::{
         CheckResult, Cleared, CoverageResult, Description, DiffArgs, DiffResult, ExportArgs,
         ExportResult, FactClearArgs, FactList, FactSimulateArgs, FactsResult, FileList,
@@ -113,7 +114,7 @@ pub mod commands {
         UserList, UserSaved, Written,
     };
     use crate::commands::service::SettingsService;
-    use crate::commands::session::{GivenValues, MarkedChange};
+    use crate::commands::session::{MarkedChange, many_writes, names_text, one_write};
     use crate::commands::{files, observe, player, session};
     use crate::decl::Source;
 
@@ -430,8 +431,15 @@ pub mod commands {
               example(args = "{}"), example(args = r#"{"prefix":"setting.","limit":20}"#),
               errors = LIST)]
     fn list(args: &ListArgs, ctx: &ObserveCtx<'_>) -> Result<ListResult, CommandError> {
-        let by_name = published_search(ctx.registry())?.by_name();
-        read_service(ctx, |service| observe::list(service, by_name, args))
+        let order = published_search(ctx.registry())?.name_order();
+        read_service(ctx, |service| {
+            observe::settings_page(
+                service.registry(),
+                order,
+                args,
+                service.file_settings().list_page_size,
+            )
+        })
     }
 
     /// Describe a setting: its declaration, its default and why, its limits on this device.
@@ -481,7 +489,9 @@ pub mod commands {
         args: &NameArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ProvenanceResult, CommandError> {
-        read_service(ctx, |service| observe::source_list(service, args))
+        read_service(ctx, |service| {
+            observe::setting_provenance(service.registry(), args)
+        })
     }
 
     /// List the values that wait for their target to reload, and what runs meanwhile.
@@ -966,19 +976,14 @@ pub mod commands {
     /// The value written in the project.
     #[plan]
     fn project_set_plan(args: &ProjectSetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let mut plan = file_plan(format!(
-            "settings/project.toml: {} = {}",
-            args.name, args.value
-        ))?;
-        // What the value written would leave: masked, outweighed or outweighing (amendment 45).
-        if let Ok(lines) = ctx.with_module_state::<SettingsService, _>(|service| {
-            session::file_write_lines(service.registry(), &args.name, &args.value, Source::Project)
-        }) {
-            plan.changes.extend(lines);
-        }
-        let (targets, change) = one_write(&args.name, &args.value, Source::Project);
-        session::mark_plan(&mut plan, ctx, targets, change);
-        Ok(plan)
+        Ok(author_plan(
+            ctx,
+            AuthorTarget::Project,
+            &AuthorWrite::Set {
+                name: &args.name,
+                value: &args.value,
+            },
+        ))
     }
 
     fn project_set_prepare(
@@ -1015,17 +1020,11 @@ pub mod commands {
     /// The values removed from the project.
     #[plan]
     fn project_clear_plan(args: &NamesArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let mut plan = file_plan(format!(
-            "settings/project.toml: {} removed",
-            names_text(args)
-        ))?;
-        session::mark_plan(
-            &mut plan,
+        Ok(author_plan(
             ctx,
-            names(args),
-            MarkedChange::Clear(Source::Project),
-        );
-        Ok(plan)
+            AuthorTarget::Project,
+            &AuthorWrite::Clear(args),
+        ))
     }
 
     fn project_clear_prepare(
@@ -1070,24 +1069,14 @@ pub mod commands {
         args: &ProjectSetArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        let mut plan = file_plan(format!(
-            "the all-projects file: {} = {}",
-            args.name, args.value
-        ))?;
-        // A value the project, or a stronger source, masks is said before it is written.
-        if let Ok(lines) = ctx.with_module_state::<SettingsService, _>(|service| {
-            session::file_write_lines(
-                service.registry(),
-                &args.name,
-                &args.value,
-                Source::AllProjects,
-            )
-        }) {
-            plan.changes.extend(lines);
-        }
-        let (targets, change) = one_write(&args.name, &args.value, Source::AllProjects);
-        session::mark_plan(&mut plan, ctx, targets, change);
-        Ok(plan)
+        Ok(author_plan(
+            ctx,
+            AuthorTarget::AllProjects,
+            &AuthorWrite::Set {
+                name: &args.name,
+                value: &args.value,
+            },
+        ))
     }
 
     fn all_projects_set_prepare(
@@ -1120,17 +1109,11 @@ pub mod commands {
         args: &NamesArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        let mut plan = file_plan(format!(
-            "the all-projects file: {} removed",
-            names_text(args)
-        ))?;
-        session::mark_plan(
-            &mut plan,
+        Ok(author_plan(
             ctx,
-            names(args),
-            MarkedChange::Clear(Source::AllProjects),
-        );
-        Ok(plan)
+            AuthorTarget::AllProjects,
+            &AuthorWrite::Clear(args),
+        ))
     }
 
     fn all_projects_clear_prepare(
@@ -1139,32 +1122,6 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<Prepared, CommandError> {
         author_work!(ctx, args, crate::commands::project::all_projects_clear)
-    }
-
-    /// The setting a write of `value` to `name` in `source` names, and what it does to it, for a
-    /// plan.
-    fn one_write<'a>(
-        name: &'a str,
-        value: &'a str,
-        source: Source,
-    ) -> (MarkedTargets<'a>, MarkedChange<'a>) {
-        let values = GivenValues::One { name, value };
-        (
-            MarkedTargets::Name(name),
-            MarkedChange::Write { source, values },
-        )
-    }
-
-    /// What a clear names, for a plan.
-    fn names_text(args: &NamesArgs) -> String {
-        if args.all {
-            return String::from("every value");
-        }
-        let mut parts = args.names.clone();
-        if let Some(prefix) = &args.prefix {
-            parts.push(format!("{prefix}*"));
-        }
-        parts.join(", ")
     }
 
     /// Set a value, or a limit of the device, in a platform file, keeping its form.
@@ -1867,15 +1824,8 @@ pub mod commands {
             },
             ..Plan::default()
         };
-        session::mark_plan(
-            &mut plan,
-            ctx,
-            MarkedTargets::Values(&args.values),
-            MarkedChange::Write {
-                source: Source::Session,
-                values: GivenValues::Many(&args.values),
-            },
-        );
+        let (targets, change) = many_writes(&args.values, Source::Session);
+        session::mark_plan(&mut plan, ctx, targets, change);
         Ok(plan)
     }
 
