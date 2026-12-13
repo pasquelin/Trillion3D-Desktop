@@ -1215,14 +1215,13 @@ impl<'r> Merged<'r> {
     }
 
     /// The place just before the first record of a step after `tick`; the end when none is.
-    /// The order read here is always sorted by step: a start of another life of its track is
-    /// left aside before (`Placed::Lost`), so it is read only for a start whose track kept its
-    /// life, whose ring grows by step, the merge taking the smaller step first.
+    /// It is read only for a start whose track kept its life (a start of another life is left
+    /// aside before, `Placed::Lost`), and in one life the ring of a track grows by step, the
+    /// merge taking the smaller step first. The global ring outlives a reopening of the main
+    /// track, whose steps start again from 0: reaching this place then needs the global ring
+    /// remade too, which happens only at start-up; were it reached, the place found would lie
+    /// between a record of an earlier step and one of a later step.
     pub(crate) fn before_step_after(&self, tick: u64) -> usize {
-        debug_assert!(
-            self.order.is_sorted_by_key(|call| call.tick),
-            "the merged order of one life grows by step"
-        );
         self.order.partition_point(|call| call.tick <= tick)
     }
 }

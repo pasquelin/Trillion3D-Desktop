@@ -194,14 +194,11 @@ impl Registry {
                 return Some(envelope);
             };
             let Some(inbox) = inboxes.iter_mut().find(|inbox| inbox.run == run) else {
-                // Under the lock of the inboxes: the end of its replay handed its marks over
-                // already, each with the calls it awaits, this one among them if it is one.
-                if plays {
-                    self.answered_after_end(run, envelope.track, envelope.invocation);
-                }
+                // None under the lock of the inboxes: the end of its replay handed its marks
+                // over already, each with the calls it awaits, this one among them if it is one.
                 // The job its call started stops out of that lock.
                 drop(inboxes);
-                return self.replay_gone(run, false, envelope);
+                return self.replay_gone(run, plays, envelope);
             };
             inbox.answers.push(envelope);
             inbox.job
@@ -255,17 +252,12 @@ impl Registry {
         if plays {
             self.answered_after_end(run, envelope.track, envelope.invocation);
         }
-        self.stop_job_of(&envelope);
-        Some(envelope)
-    }
-
-    /// Stops the job `envelope` says its call of a replay started, its first answer `pending`
-    /// come after the replay read its last: nothing runs for a replay ended. A job ended
-    /// meanwhile has nothing to stop.
-    fn stop_job_of(&self, envelope: &Envelope) {
-        if let Some(job) = crate::record::started_job(envelope) {
+        // Its first answer `pending`, come after the replay read its last: nothing runs for a
+        // replay ended. A job ended meanwhile has nothing to stop.
+        if let Some(job) = crate::record::started_job(&envelope) {
             let _stopped = self.cancel_job(job);
         }
+        Some(envelope)
     }
 
     /// The track `track` owes the mark of the end of the replay `run`, once its game actions

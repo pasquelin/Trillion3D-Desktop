@@ -914,9 +914,9 @@ mod declared {
             }
             core::ops::ControlFlow::Continue(())
         });
-        // No start visited: past what the read passed (the starts lost included), so that the
-        // next page does not count them again.
-        page.next = next.unwrap_or_else(|| from.max(read.last));
+        // No start visited: past what the read passed (never before `from`, the starts lost
+        // included), so that the next page does not count them again.
+        page.next = next.unwrap_or(read.last);
         page.missed = read.missed;
     }
 

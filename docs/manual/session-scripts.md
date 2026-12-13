@@ -80,4 +80,7 @@ replay makes its next line fail with `command.unknown_command`.
 | `session.starts_capacity` | 256 | the job starts each session keeps; 0 keeps none |
 
 `lost_calls`, in the answer of `session.export_script`, counts what the record lost before the
-export could read it, job starts included.
+export could read it, job starts included. A start overwritten before the export read it no
+longer says its track: when the exported track kept none of its own starts, every start lost
+counts, those of other tracks too, so the number may be higher than what that track lost, never
+lower.
