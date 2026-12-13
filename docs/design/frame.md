@@ -4253,6 +4253,7 @@ Ce que cet amendement demande aux autres lots (à écrire par leurs designs) :
 2. **`t3dd_frame::settings::SIM_RATE_SETTING`** (neuf, `"frame.sim.rate_hz"`) : le nom du réglage que lisent les règles de réglages d'autres modules ; la façade (`engine/settings/foundation.rs`) et la couche GPU (`gpu/settings/tape.rs`) le prennent au lieu de leurs deux `RATE_SETTING`.
 3. **`COPY_SATURATION_FACT`** (promis au §4 et à l'amendement 21, point 47 (f)) reste public, à la même valeur : il vaut désormais `t3dd_settings::fact_names::MEMORY_COPY_SATURATION_THREADS`, le nom que déclarent les faits, et non plus une copie du texte. Le nom du fait `cpu.levels` que lit la règle de `frame.publish.threads` vient aussi de `fact_names`.
 4. **Coût** : aucun.
+5. **État de l'art (DEC-313)** : sans objet, aucun algorithme ni méthode neufs.
 
 
 ## 16. Validation

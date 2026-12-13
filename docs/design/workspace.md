@@ -3212,6 +3212,7 @@ pub fn restore_kept_copy(ctx: &mut PersistCtx<'_>, path: &StoragePath, copy: u32
 2. **Le contrôle de conformité** (`tools/conformity`) prend `bench_runner::{EXIT_FAILED, EXIT_USAGE, EXIT_REFUSED}` (comme `xtask`), `bench_runner::BYTE_ORDER_MARK` et `bench_runner::BENCH_FOLDER`, sans le réexporter : `conformity_check::layout::BENCH_FOLDER` est retiré (sa copie du texte comprise), et `xtask`, qui dépend de `bench_runner`, le prend de là (`bench_run.rs`, `bench_projects.rs`) ; `xtask` prend `conformity_check::layout::RUST_EXTENSION` dans `bench_projects.rs`.
 3. **Ce qui reste** : `LINE_COMMENT` du contrôle (`//` d'un shader) et de `xtask` (`//` du Rust) disent deux langages, gardés ; les noms de fichiers de Cargo et de `t3dd_project` (`Cargo.toml`, `target`…) attendent le lot qui tient `t3dd_project`.
 4. **Coût** : aucun.
+5. **État de l'art (DEC-313)** : sans objet, aucun algorithme ni méthode neufs.
 
 
 ## 16. Validation
