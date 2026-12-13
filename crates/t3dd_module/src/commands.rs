@@ -545,18 +545,15 @@ pub(crate) fn say_left_over(registry: &Registry, place: usize, name: ModuleName,
     }
 }
 
-/// Fixed (format): the hexadecimal digits that write one byte of a load fingerprint.
-const HEX_DIGITS_PER_BYTE: usize = 2;
-
 #[t3dd_command::command_set]
 mod set {
     use core::fmt::Write as _;
 
-    use t3dd_base::ModuleName;
+    use t3dd_base::{HEX_DIGITS_PER_BYTE, ModuleName};
     use t3dd_command::codes::PERMISSION_DENIED;
     use t3dd_command::{CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan};
 
-    use super::{HEX_DIGITS_PER_BYTE, SWITCH_ANSWER, board_of, invocation_of};
+    use super::{SWITCH_ANSWER, board_of, invocation_of};
     use crate::codes::BLOCKED as MODULE_BLOCKED;
     use crate::codes::{ABSENT, HOST_STOPPED, REQUIRED, SWITCHES_BUSY, UNKNOWN};
     use crate::host::{Switch, SwitchSense};

@@ -21,12 +21,13 @@ use core::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
 use t3dd_base::Nanos;
+use t3dd_math::PAIR_PARTS;
 use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, Scheduler};
 
 use crate::board::{AxisSnapshot, BoardShape, MotionSum};
 use crate::devices::DeviceState;
 use crate::producer::{InputProducer, LentRing, ProducerKind};
-use crate::record::{InputKind, InputRecord, PAIR, RecordFlags};
+use crate::record::{InputKind, InputRecord, RecordFlags};
 use crate::ring::{
     FocusRules, InputRings, InputShared, ProducerRing, RingSizes, StampRules, as_count,
 };
@@ -44,7 +45,7 @@ pub enum HarnessStep {
     /// An absolute axis of the device takes a value.
     Axis(u16, f32),
     /// The device moves, relatively.
-    Motion([f64; PAIR]),
+    Motion([f64; PAIR_PARTS]),
     /// The device leaves: the producer detaches it.
     Detach,
 }

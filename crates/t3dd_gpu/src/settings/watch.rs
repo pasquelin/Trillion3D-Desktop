@@ -13,7 +13,7 @@ use t3dd_topology::ThreadClass;
 
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
-use crate::settings::memory::{GpuFlightSettings, within};
+use crate::settings::memory::{GpuFlightSettings, IMAGES_IN_FLIGHT_SETTING, within};
 use crate::settings::tape::{count_within, setting_or};
 
 /// Setting bound (gpu.watch.hang_ms): `reasoning:` a tenth of a second, under which a sound
@@ -245,14 +245,11 @@ fn snapshots_of(images: u32) -> u32 {
 fn snapshots_rule(view: &FactView<'_>) -> SettingValue {
     let images = setting_or(
         view,
-        IMAGES_SETTING,
+        IMAGES_IN_FLIGHT_SETTING,
         GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
     );
     SettingValue::Unsigned(u64::from(snapshots_of(images)))
 }
-
-/// Fixed (format): the key of the images in flight, which the rule of the snapshots reads.
-const IMAGES_SETTING: &str = "gpu.images_in_flight_capacity";
 
 /// `gpu.device.close_wait_ms`: the value of `gpu.watch.hang_ms`, its default while the view
 /// does not read it.

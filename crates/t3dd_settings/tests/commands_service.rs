@@ -9,12 +9,12 @@ use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, Nanos, TrackId};
 use t3dd_command::test_support::{HeldJobs, listen, test_registry};
 use t3dd_command::{CallSource, CommandSet, Registry};
 use t3dd_reflect::Reflect;
+use t3dd_settings::PROJECT_FILE;
 use t3dd_settings::SettingSetValue as _;
 use t3dd_settings::commands::{
     EventTarget, PENDING_CHANGED, PendingChangedEvent, SETTING_CHANGED, SettingChangedEvent,
     SettingsService, TOPICS, WaitMoment, declare_sets, invocation_of, invocation_word,
 };
-use t3dd_settings::test_support::PROJECT_FILE_PATH;
 use t3dd_settings::test_support::{
     project_path, put_text, session_write, setting_key, test_settings_service, user_profile,
 };
@@ -1403,7 +1403,7 @@ fn file_topic_says_what_was_read() {
     let content = t3dd_collections::ContentHash::of(b"project");
     let mut parsed = ParsedSettingsFile::new(FileOrigin {
         layer: FileLayer::Project,
-        path: Box::from(PROJECT_FILE_PATH),
+        path: Box::from(PROJECT_FILE),
         content,
     });
     parsed.push_value(
@@ -1688,7 +1688,7 @@ fn follow_off_poses_an_auto_of_the_project() {
     let index = registry.decl_index().clone();
     let mut parsed = ParsedSettingsFile::new(FileOrigin {
         layer: FileLayer::Project,
-        path: Box::from(PROJECT_FILE_PATH),
+        path: Box::from(PROJECT_FILE),
         content: t3dd_collections::ContentHash::of(b"auto"),
     });
     parsed.push_value(
@@ -2295,7 +2295,7 @@ fn file_entry_of_the_build_says_build_time() {
     let index = registry.decl_index().clone();
     let mut parsed = ParsedSettingsFile::new(FileOrigin {
         layer: FileLayer::Project,
-        path: Box::from(PROJECT_FILE_PATH),
+        path: Box::from(PROJECT_FILE),
         content: t3dd_collections::ContentHash::of(b"build"),
     });
     parsed.push_value(

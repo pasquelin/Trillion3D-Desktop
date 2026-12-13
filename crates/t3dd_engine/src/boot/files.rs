@@ -17,21 +17,12 @@ use t3dd_settings::file::{
     stamp_of_today, unread_file,
 };
 use t3dd_settings::{
-    DeclIndex, FileError, FileLayer, Lookup, ParsedSettingsFile, RegistrySettings, SettingKey,
-    codes,
+    AUTHOR_EXTENSION, DeclIndex, FileError, FileLayer, Lookup, PLATFORMS_FOLDER, PROFILES_FOLDER,
+    PROJECT_FILE, ParsedSettingsFile, RegistrySettings, SettingKey, codes,
 };
 
 use super::arguments::PROJECT_SETTING;
 use super::error::{self, EngineError};
-
-/// The file of the project.
-const PROJECT_FILE: &str = "settings/project.toml";
-/// The folder of the files of the platforms.
-const PLATFORMS: &str = "settings/platforms";
-/// The folder of the files of the profiles of the project.
-const PROFILES: &str = "settings/profiles";
-/// The extension of a file of the author.
-const AUTHOR_EXTENSION: &str = ".toml";
 
 /// The storage of a host: the one choice of the backend of its files, made here. The same
 /// choice serves the files read before the freeze and the registry of commands after it, each
@@ -254,13 +245,13 @@ impl Reader<'_> {
             self.read(FileLayer::Project, &path, SettingsFileFormat::Toml, out);
         }
         self.author_files(
-            PLATFORMS,
+            PLATFORMS_FOLDER,
             &|name| t3dd_base::NameKey::new(name).ok().map(FileLayer::Platform),
             "the name of the file is not the name of a platform",
             out,
         );
         self.author_files(
-            PROFILES,
+            PROFILES_FOLDER,
             &|_| Some(FileLayer::ProjectProfiles),
             "the name of the file is not a name the storage reads",
             out,

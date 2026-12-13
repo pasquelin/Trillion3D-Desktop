@@ -32,7 +32,7 @@ use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
-use conformity_check::layout::BENCH_FOLDER;
+use bench_runner::BENCH_FOLDER;
 use conformity_check::toml_document::Document;
 
 use crate::error::{EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE, Error, Result};
@@ -945,10 +945,11 @@ mod shell_tests {
     use super::tests::{BENCH, base, repository};
     use super::*;
     use crate::error::Answer;
-    use crate::settings::{MachineGiven, PROJECT_FILE, Session, machine_values, resolve};
+    use crate::settings::{MachineGiven, Session, machine_values, resolve};
     use crate::test_support::{
         StopsWhenDropped, TemporaryDirectory, executable_script, process_exists, within,
     };
+    use t3dd_settings::PROJECT_FILE;
 
     /// Where the fake Cargo writes what it receives.
     const RECORD: &str = "received.txt";
