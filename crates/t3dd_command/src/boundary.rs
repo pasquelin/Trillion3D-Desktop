@@ -311,6 +311,10 @@ pub struct TrackCommands {
     rank: u32,
     /// The step whose run of ranks `rank` goes on (`ranks_of_step`).
     ranked_step: Option<TickIndex>,
+    /// The number of the last pass of node S2 begun when the boundary began, read once per
+    /// boundary (`ranks_of_step`): what its records keep, so that a boundary ranks after the
+    /// passes begun before it (docs/design/commandes.md, amendment 94 point 15).
+    pass_seen: u64,
     /// The budget whose delay of `busy` the track published last: published again only when
     /// it changes.
     published_retry: Option<BoundaryBudget>,
@@ -634,7 +638,7 @@ impl TrackCommands {
         track: TrackId,
         steps: &'a mut dyn StepSink,
     ) -> SentCalls<'a> {
-        self.ranks_of_step(tick);
+        self.ranks_of_step(registry, tick);
         SentCalls {
             commands: self,
             registry,
@@ -648,8 +652,10 @@ impl TrackCommands {
 
     /// Starts the ranks again only when the step changes: the commands of the systems and
     /// every boundary of a step (a lot without a step, then the lot that opens it) share one
-    /// run, so that (track, step, rank) stays one order, without a gap or a double.
-    fn ranks_of_step(&mut self, tick: TickIndex) {
+    /// run, so that (track, step, rank) stays one order, without a gap or a double. Reads the
+    /// number of the last pass of node S2 begun, once for the boundary: one relaxed read.
+    fn ranks_of_step(&mut self, registry: &Registry, tick: TickIndex) {
+        self.pass_seen = registry.service_passes.load(Ordering::Relaxed);
         if self.ranked_step != Some(tick) {
             self.rank = 0;
             self.ranked_step = Some(tick);
@@ -873,9 +879,7 @@ impl Registry {
         // `session.calls_capacity` 0, no record: no ring, nothing to read.
         let record =
             capacity(LiveSettings::get(&self.live.session_calls_capacity)).map(SequencedRing::new);
-        if let Ok(mut reader) = inbound.record.lock() {
-            *reader = record.as_ref().map(SequencedRing::reader);
-        }
+        self.publish_record(&inbound.record, record.as_ref());
         // Its heap of sleepers made from the places of jobs, after the place of the track is
         // published (`open_inbound`), before its first boundary: a track opened again finds
         // its sleepers, which the heap of its life before took away; a track born finds those
@@ -902,6 +906,7 @@ impl Registry {
             gestures: GestureTable::new(crate::settings::bounds::GESTURE_MAX_OPEN_MOST),
             rank: 0,
             ranked_step: None,
+            pass_seen: 0,
             published_retry: None,
             // The first boundary looks once: a world kept from a track opened before may
             // still hold its reads.
@@ -1205,7 +1210,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     let mut woke = false;
     // Its calls rank after those of the step already ranked (the commands of the systems, a
     // boundary of a lot without a step); otherwise the ranks of the step start here.
-    commands.ranks_of_step(tick);
+    commands.ranks_of_step(registry, tick);
     // `history.max_steps` and `history.max_bytes` changed: in force from this boundary.
     if let Some(store) = steps.store() {
         let bounds = registry.history_bounds();
@@ -2292,7 +2297,11 @@ fn record_call(
     let rank = commands.take_rank();
     // Without a record (`session.calls_capacity` 0), nothing written.
     if let Some(record) = commands.record.as_mut() {
-        record.push(CallRecordEntry::of(registry, envelope, tick, rank));
+        record.push(CallRecordEntry::of(
+            registry,
+            envelope,
+            (tick, rank, commands.pass_seen),
+        ));
     }
     // `command.applied`, on explicit subscription: one atomic read when nobody listens.
     registry.emit_core(
@@ -3187,19 +3196,20 @@ impl<'w> ServicePass<'w> {
     /// A call applied at this pass, once per call (`Envelope::recorded`): its rank at S2,
     /// its entry in the record with the number of the pass, `command.applied`, counted. A
     /// prepared command whose job started is applied at its preparation, not again at its
-    /// end.
+    /// end: its end, a continuation of that call, enters the record alone, never counted nor
+    /// said as a call (docs/design/commandes.md, amendment 94 point 6 (f)).
     fn applied(&mut self, envelope: &mut Envelope) {
         if core::mem::replace(&mut envelope.recorded, true) {
+            if envelope.kind == CallKind::JobEnd {
+                let rank = self.rank;
+                self.rank += 1;
+                self.record_entry(envelope, rank);
+            }
             return;
         }
         let rank = self.rank;
         self.rank += 1;
-        // Without a record (`session.calls_capacity` 0), nothing written.
-        if let Some(record) = self.record.as_deref_mut() {
-            let mut entry = CallRecordEntry::of(self.registry, envelope, self.tick, rank);
-            entry.pass = self.number;
-            record.push(entry);
-        }
+        self.record_entry(envelope, rank);
         self.registry.emit_core(
             CoreTopic::Applied,
             TrackId::MAIN,
@@ -3213,6 +3223,18 @@ impl<'w> ServicePass<'w> {
             ],
         );
         self.report.applied += 1;
+    }
+
+    /// Writes the entry of `envelope` in the record, at `rank` in this pass, with the number of
+    /// the pass. Without a record (`session.calls_capacity` 0), nothing written.
+    fn record_entry(&mut self, envelope: &Envelope, rank: u32) {
+        if let Some(record) = self.record.as_deref_mut() {
+            record.push(CallRecordEntry::of(
+                self.registry,
+                envelope,
+                (self.tick, rank, self.number),
+            ));
+        }
     }
 
     /// An envelope whose command this registry does not know: answered, never dropped.
@@ -3768,7 +3790,11 @@ impl SentCommandSink for SentCalls<'_> {
         };
         if let Some(record) = self.commands.record.as_mut() {
             record.push(CallRecordEntry::sent(
-                self.track, self.tick, command, status, rank, stamped,
+                (self.track, self.tick, self.commands.pass_seen),
+                command,
+                status,
+                rank,
+                stamped,
             ));
         }
         self.registry.emit_core(

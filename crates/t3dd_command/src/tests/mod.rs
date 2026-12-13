@@ -26,6 +26,7 @@ mod lot;
 mod play;
 mod replay_confirmation;
 mod replay_ends;
+mod started_record;
 mod track_waker;
 
 use core::any::{Any, TypeId};

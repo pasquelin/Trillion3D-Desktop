@@ -1155,6 +1155,15 @@ impl Registry {
         Some((carrier_of(held.effect, held.admin), name))
     }
 
+    /// The name of the provider that inscribes `name` today, whatever its domain
+    /// (docs/design/commandes.md, amendment 94 point 9 (b)): what a line recorded from another
+    /// provider is refused for.
+    pub(crate) fn federated_holder(&self, name: &str) -> Option<&'static str> {
+        let (today, rank) = self.find_federated(name)?;
+        let provider = today.commands.get(rank)?.provider;
+        Some(self.federation.get()?.provider(provider)?.name)
+    }
+
     /// The federated names of this registry, with their generations and their entries: what the
     /// registry that replaces it keeps (`RegistryBuilder::after`).
     pub(crate) fn federated_names(&self) -> Vec<NameBefore> {
@@ -1326,8 +1335,10 @@ impl Registry {
         }
     }
 
-    /// The name of the provider of the federated command `id`.
-    fn provider_of(&self, id: CommandId) -> Option<&'static str> {
+    /// The name of the provider of the federated command `id`, whatever its generation: what
+    /// a line of an export names in `provider` (docs/design/commandes.md, amendment 94 point 6
+    /// (e)).
+    pub(crate) fn provider_of(&self, id: CommandId) -> Option<&'static str> {
         let rank = self.federated_rank(id)?;
         let federation = self.federation.get()?;
         let provider = federation.held(rank)?.provider;
