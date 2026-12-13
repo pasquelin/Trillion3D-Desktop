@@ -3053,6 +3053,12 @@ Ce que la décision « avant d'arrêter un programme, l'outil vérifie aussi son
    - `xtask/Cargo.toml` : `bench-runner` avec `test-support` dans les `[dev-dependencies]`, `rustix` avec `process` sous Unix ; `Cargo.toml` : le commentaire de la clé `rustix` ; `Cargo.lock` ;
    - `docs/manual/workspace-tools.md` : le paragraphe de l'arrêt d'un essai et les lignes des réglages.
 
+### Amendement 44 (2026-12-13 ; **brouillon, à valider (DEC-233)** ; écrit par l'architecte sur la branche `design/commandes-demande-p`, jumeau de `commandes.md` amendement 87, partie A (demande P (2) d'`editeur-reglages.md`) ; numéro vérifié libre le 2026-12-13 sur `develop` et sur toutes les branches `lot/*`, `design/*` et `docs/*` ; aucune promesse retirée (DEC-264), aucun réglage nouveau, aucune dépendance nouvelle, aucun `unsafe`)
+
+1. **La ligne de commande de l'outillage gagne l'essai à blanc** : `cargo xtask call <nom> [--args '<json>' | --arg <argument> <valeur>…] [--dry-run] [--result-text <champ>]`. `--dry-run` est un drapeau sans valeur, une fois au plus ; la requête porte l'essai à blanc et la commande répond comme dans un hôte (`commandes.md` §3.6) ; `--dry-run` avec `--result-text` est refusé (statut 2). La forme de l'amendement 14, point 3 (`cargo xtask catalog | call <nom> --args <json> [--result-text <champ>] | help`), se lit avec cette option.
+2. **Les mots du point d'entrée** (`xtask`, `catalog`, `call`, `--args`, `--arg`, `--dry-run`) sont désormais des constantes de `t3dd_command::grammar`, que `xtask` lit sans les réexporter ; `help`, `--result-text` et les options d'aide restent dans `xtask`. `xtask` lit le message d'erreur et le champ de `--result-text` dans l'enveloppe qu'il tient en mémoire, sans relire le texte qu'il vient d'écrire.
+3. **Le manuel de l'outillage** (`docs/manual/workspace-tools.md`) dira l'option par le lot `outils-reglages-dev` (demande Q d'`editeur-reglages.md`), qui prend déjà sa table ; le lot `commandes-outillage-appel` ne touche pas ce fichier, que tient `lot/P1-audit-macros`.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
