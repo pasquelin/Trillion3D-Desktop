@@ -42,7 +42,7 @@ pub(crate) struct CadenceRules {
     pub(crate) most_idle_wakes: usize,
 }
 
-/// The help the editor prints for `--help`.
+/// The help the editor prints for `--help`, up to the options of a build of the self-test.
 const USAGE: &str = "\
 t3dd-editor: a window that shows the world of the engine in 3D, drawn on the processor (the engine
 has no renderer yet) and presented through Metal.
@@ -92,13 +92,13 @@ Options:
                      the images handed to the GPU at once, at most, for the session (the
                      setting editor.present.images_in_flight; 1 to 4, default 4)
   --least-presented <share>
-                     the share, between 0 and 1, of the images the self-test or --spin asks
+                     the share, between 0 and 1, of the images a measured run (--spin) asks
                      that must be presented at least (of those composed on the screen; with
                      --spin, of those the rate of the screen allows); fewer, and the run fails
                      (default 0.5)
   --most-idle-wakes <n>
                      the most turns of the loop in a row woken by its time without an image in
-                     the self-test or with --spin; more, and the run fails (default 1000)
+                     a measured run (--spin); more, and the run fails (default 1000)
   --settings <page>  open the window of settings at the opening, on the page: general,
                      appearance, keys, project, quality, rendering, world, physics, audio,
                      debug, compiler, view, devices, shortcuts or mcp
@@ -122,10 +122,20 @@ Options:
   --panel <name>     open a panel at the opening (again for another): palette, scene_tree,
                      properties, files, log, generation, library, quality, game_setup, problems
                      or history
+";
+
+/// The help of the self-test, in a build of the self-test alone (the feature `self-test`): the
+/// editor shipped neither knows nor names it.
+#[cfg(feature = "self-test")]
+const USAGE_SELF_TEST: &str = "\
   --self-test        resize, minimize, hide the window by itself, click the buttons, choose an
                      entity by the list and by the view, check every image, then close (exit
                      code 0 if every check passed); the mouse and keys of a person are ignored
                      meanwhile
+";
+
+/// The rest of the help the editor prints for `--help`.
+const USAGE_END: &str = "\
   --host-restart-factor <n>
                      how many times the stop of the host of the engine the editor waits for it to
                      end before it starts another on another project (the setting
@@ -200,7 +210,8 @@ pub(crate) struct Options {
     size_on_the_line: bool,
     /// Whether the window opens in the full screen of the system.
     pub(crate) full_screen: bool,
-    /// Whether to run the self-test.
+    /// Whether to run the self-test (a build of the self-test alone).
+    #[cfg(feature = "self-test")]
     pub(crate) self_test: bool,
     /// The boxes of the swarm at the opening.
     pub(crate) swarm: u64,
@@ -256,9 +267,13 @@ pub(crate) enum Parsed {
     Bundle(PathBuf),
 }
 
-/// The help text.
-pub(crate) fn usage() -> &'static str {
-    USAGE
+/// The help text: the options of the self-test only in a build of it.
+pub(crate) fn usage() -> String {
+    let mut text = String::from(USAGE);
+    #[cfg(feature = "self-test")]
+    text.push_str(USAGE_SELF_TEST);
+    text.push_str(USAGE_END);
+    text
 }
 
 impl Options {
@@ -363,7 +378,19 @@ impl Options {
     /// Whether the run closes by itself (the self-test, a snapshot, a run of seconds): it then
     /// never takes the hand from the application the person works in.
     pub(crate) fn unattended(&self) -> bool {
-        self.self_test || self.snapshot.is_some() || self.seconds.is_some()
+        self.self_testing() || self.snapshot.is_some() || self.seconds.is_some()
+    }
+
+    /// Whether the self-test runs.
+    #[cfg(feature = "self-test")]
+    pub(crate) fn self_testing(&self) -> bool {
+        self.self_test
+    }
+
+    /// Whether the self-test runs: never, in a build without it.
+    #[cfg(not(feature = "self-test"))]
+    pub(crate) fn self_testing(&self) -> bool {
+        false
     }
 }
 
@@ -377,6 +404,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         size_given: false,
         size_on_the_line: false,
         full_screen: false,
+        #[cfg(feature = "self-test")]
         self_test: false,
         swarm: crate::settings::EditorSettings::SWARM_DEFAULT,
         font: None,
@@ -401,6 +429,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         let name = argument.to_string_lossy().into_owned();
         match name.as_str() {
             "--help" | "-h" => return Ok(Parsed::Help),
+            #[cfg(feature = "self-test")]
             "--self-test" => options.self_test = true,
             "--full-screen" => options.full_screen = true,
             "--swarm" => {
@@ -959,8 +988,6 @@ mod tests {
             parse(words("--pattern card")).is_err(),
             "no pattern but the 3D view"
         );
-        let options = opened("--self-test");
-        assert!(options.self_test);
         assert_eq!(
             options.swarm,
             crate::settings::EditorSettings::SWARM_DEFAULT
@@ -981,6 +1008,27 @@ mod tests {
         assert!(parse(words("--seconds nan")).is_err());
         assert!(parse(words("--frobnicate")).is_err());
         assert!(matches!(parse(words("--help")), Ok(Parsed::Help)));
+    }
+
+    /// The self-test is known, and named by the help, in a build of it alone. Fault caught: its
+    /// option read, or its help printed, by the editor shipped.
+    #[test]
+    fn the_self_test_is_known_only_in_a_build_of_it() {
+        let named = usage().contains("--self-test");
+        let parsed = parse(words("--self-test"));
+        #[cfg(feature = "self-test")]
+        {
+            assert!(named, "the help of a build of the self-test names it");
+            assert!(matches!(&parsed, Ok(Parsed::Run(options)) if options.self_test));
+        }
+        #[cfg(not(feature = "self-test"))]
+        {
+            assert!(
+                !named,
+                "the help of the editor shipped never names the self-test"
+            );
+            assert!(parsed.is_err(), "the editor shipped refuses --self-test");
+        }
     }
 
     /// Without a host of the engine (its project is no folder), what the command line gives holds

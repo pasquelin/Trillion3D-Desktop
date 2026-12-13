@@ -2049,6 +2049,7 @@ pub(crate) fn form_to_keep(
 
 /// The control of the field at `index` of the form of place `place` noted at `rect`, its fields
 /// named in `language`: where a press plays it.
+#[cfg(any(test, feature = "self-test"))]
 pub(crate) fn form_control(
     inputs: &crate::ui::Inputs,
     text: &t3dd_controls::text::Text,

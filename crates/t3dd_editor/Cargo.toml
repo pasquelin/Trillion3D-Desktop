@@ -28,10 +28,11 @@ requires = []
 active-by-default = true
 initial-state = { development = "on", shipped = "on" }
 
-# The essay of the calls log of the self-test (docs/design/editeur.md, amendment 16, point 2): what
-# it compares at each image (a copy of what is kept, the calls and the gestures put back since)
-# lives only in a build that turns it on, never in the editor shipped. The rest of the self-test
-# leaves the editor shipped with the lot `editeur-auto-essai-hors-livre` (§14.2).
+# The self-test (`--self-test`, docs/design/editeur.md, step 4b and amendment 16, point 10): its
+# script, its orders, what it reads at each image (the essay of the calls log among them) and the
+# option of the command line that starts it live only in a build that turns it on
+# (`cargo run --release -p t3dd_editor --features self-test -- --self-test`), never in the editor
+# shipped; no dependency, no `default`, turns it on.
 [features]
 self-test = []
 

@@ -366,6 +366,7 @@ impl EntityValues {
 const NEWBORN_HEIGHT: f32 = 2.0;
 
 /// The number of an entity: its index in the table of the entities.
+#[cfg(feature = "self-test")]
 pub(crate) fn number(entity: EntityHandle) -> u32 {
     entity.raw().index()
 }
@@ -612,6 +613,7 @@ impl Swarm {
     }
 
     /// The steps the world played.
+    #[cfg(any(test, feature = "self-test"))]
     pub(crate) fn steps(&self) -> u64 {
         self.steps
     }

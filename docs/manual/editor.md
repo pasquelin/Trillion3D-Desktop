@@ -370,7 +370,9 @@ The sliders of the lines of example have a readout only, with no field. The line
 `editor.sample.set` and `editor.sample.clear`. When the editor closes, the host stops in its
 order: what the file of the player waits for is written before the editor ends.
 
-`--self-test` (built with `--features self-test`, which holds the check of the calls log at each image; built without it, the self-test says so in its log and on the error stream) plays by itself what a person would do: sizes, minimized, hidden; the swarm, the pause;
+`--self-test` exists only in a build with `--features self-test` (the command above): the editor
+built without it, the one shipped, holds nothing of the self-test, neither its script, nor its checks,
+nor its option, which it refuses as an unknown argument, and its `--help` does not name it. It plays by itself what a person would do: sizes, minimized, hidden; the swarm, the pause;
 a button of a rail pointed at, held, released, released off it; a box made, undone, removed; an entity
 chosen by the tree and by the view; the camera; a move along an axis and a colour, undone; the tools;
 Cmd+Q. Every image is checked. Its mouse and keys are the ones it plays: those of a person at the

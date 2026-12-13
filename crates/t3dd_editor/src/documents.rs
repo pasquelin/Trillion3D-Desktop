@@ -224,6 +224,7 @@ impl Documents {
     }
 
     /// The count of the documents open.
+    #[cfg(any(test, feature = "self-test"))]
     pub(crate) fn count(&self) -> usize {
         self.kept.count()
     }

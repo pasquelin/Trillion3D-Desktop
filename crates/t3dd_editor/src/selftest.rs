@@ -30,7 +30,10 @@
 //! composes each image itself and does not present it; the test checks it all the same. Only a
 //! window minimized or hidden composes nothing.
 //!
-//! This module decides, from values; the loop of events applies its orders and reports to it.
+//! This module decides, from values; the loop of events applies its orders and reports to it
+//! (`app/selftest.rs`). Both live only in a build that turns on the feature `self-test`
+//! (`cargo run --release -p t3dd_editor --features self-test -- --self-test`): the editor shipped
+//! holds none of the self-test, neither its script, nor its orders, nor what it reads.
 
 use std::time::{Duration, Instant};
 
@@ -339,9 +342,7 @@ pub(crate) enum Target {
 /// What the loop of events saw as it presented an image.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Seen {
-    /// What the essay of the calls log reads at this image ([`kept_without_command`]): only in a
-    /// build of the self-test (the feature `self-test`).
-    #[cfg(feature = "self-test")]
+    /// What the essay of the calls log reads at this image ([`kept_without_command`]).
     pub(crate) kept: KeptSeen,
     pub(crate) composed: PhysicalSize<u32>,
     /// The size the layer of the surface took, behind the one composed while it is lent for it.
@@ -546,7 +547,6 @@ enum Expect {
 /// holds; whether a gesture given up at the start of the making of a world was put back; and
 /// whether a world asked by a command came from its thread (the end of that command: its
 /// entities carried over, the entity chosen following its new handle).
-#[cfg(feature = "self-test")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct KeptSeen {
     pub(crate) moved: bool,
@@ -559,7 +559,6 @@ pub(crate) struct KeptSeen {
 /// changed with no call applied since the image before. **The one exception**: a gesture given
 /// up at the start of the making of a world, put back on the world without a command (amendment
 /// 1, point 1 (a); lifted at the step 6).
-#[cfg(feature = "self-test")]
 pub(crate) fn kept_without_command(seen: KeptSeen) -> Option<&'static str> {
     (seen.moved && seen.calls == 0 && !seen.given_back && !seen.world_made)
         .then_some("what the editor keeps changed with no command in the calls log")
@@ -1750,7 +1749,6 @@ impl SelfTest {
     /// the loop of events saw as it was made.
     pub(crate) fn composed(&mut self, seen: &Seen) {
         // Every gesture of the script is a command: what is kept changes in the calls log alone.
-        #[cfg(feature = "self-test")]
         if let Some(why) = kept_without_command(seen.kept) {
             self.fail(format!("{why}, at the step {:?}", self.progress()));
             return;
@@ -1969,7 +1967,6 @@ mod tests {
     /// exception (a gesture given up at the start of the making of a world, put back without a
     /// command, amendment 1 point 1 (a)) pass. The self-test in its window reads it at each
     /// image of its script.
-    #[cfg(feature = "self-test")]
     #[test]
     fn every_gesture_of_the_self_test_is_a_command_in_the_calls_log() {
         let still = KeptSeen::default();
@@ -2012,7 +2009,6 @@ mod tests {
 
     fn seen_at(window: PhysicalSize<u32>) -> Seen {
         Seen {
-            #[cfg(feature = "self-test")]
             kept: KeptSeen::default(),
             composed: START,
             surface: START,

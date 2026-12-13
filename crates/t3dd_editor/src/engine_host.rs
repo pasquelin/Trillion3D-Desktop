@@ -369,6 +369,7 @@ impl Drop for HostEnd {
 
 /// Fixed (structure): the facts that name the folders of the person (configuration, data, cache):
 /// what the self-test and the tests give their host, so that it never reads nor writes the person's.
+#[cfg(any(test, feature = "self-test"))]
 pub(crate) const PERSON_FOLDER_FACTS: [&str; 3] = [
     "os.user_config_dir",
     "os.user_data_dir",
@@ -377,6 +378,7 @@ pub(crate) const PERSON_FOLDER_FACTS: [&str; 3] = [
 
 /// The facts of the launch that give the folders of the person as `folders` (in the order of
 /// [`PERSON_FOLDER_FACTS`]).
+#[cfg(any(test, feature = "self-test"))]
 pub(crate) fn person_facts(
     folders: [std::path::PathBuf; PERSON_FOLDER_FACTS.len()],
 ) -> Vec<String> {

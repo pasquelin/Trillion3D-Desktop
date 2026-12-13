@@ -277,6 +277,7 @@ fn warning<'a>(words: &'a str, holder: Holder, language: Language, look: &Look) 
 }
 
 /// What a capture of a shortcut shows, for the self-test.
+#[cfg(any(test, feature = "self-test"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CaptureSeen {
     /// It waits for a combination.
@@ -2728,6 +2729,7 @@ impl Config {
     }
 
     /// What the capture of the shortcut of `action` shows, if a line has one.
+    #[cfg(any(test, feature = "self-test"))]
     pub(crate) fn capture_seen(&self, action: Action) -> Option<CaptureSeen> {
         let (rank, shortcut) =
             self.rows
@@ -3123,6 +3125,7 @@ impl Config {
 
     /// Stages `words` as the value of the line named `name`, waiting for Apply, as typed in its
     /// control; whether there is such a line (the self-test plays it).
+    #[cfg(any(test, feature = "self-test"))]
     pub(crate) fn stage(&mut self, name: &str, words: &str) -> bool {
         let Some(row) = self.rows.iter_mut().find(|row| row.name == name) else {
             return false;
@@ -4205,6 +4208,7 @@ impl Config {
 
     /// Presses the button that puts the defaults back of the shortcut of `action`, as the mouse
     /// would; whether its line is shown whole.
+    #[cfg(any(test, feature = "self-test"))]
     pub(crate) fn press_shortcut_reset(
         &mut self,
         action: Action,

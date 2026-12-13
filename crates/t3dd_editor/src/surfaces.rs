@@ -342,6 +342,7 @@ impl SurfaceHost {
     }
 
     /// Whether the surface shown passes an edge of the window that opened it.
+    #[cfg(feature = "self-test")]
     pub(crate) fn passes(&self) -> bool {
         self.shown.is_some_and(|shown| {
             let (placed, within) = (shown.placed, shown.within);
