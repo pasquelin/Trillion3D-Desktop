@@ -49,7 +49,7 @@ use t3dd_tasks::TaskFault;
 use asleep::put_to_sleep;
 use l2_common::facts::test_rules;
 use l2_common::journal::journal_holds;
-use l2_common::source::{TestSource, cycle_until, external};
+use l2_common::source::{TestSource, cycle_until, external, lockstep};
 use l2_common::{
     ImageProbe, Probe, Rig, STEP_120, TestStage, graph_of, idle_service, image_graph, locked,
     main_graph, spec, wait_for, within, world_of,
@@ -669,12 +669,7 @@ fn no_sleep_in_a_mode_without_the_jump() {
         };
         held_awake(&mut rig, track, start, "external", beat);
         // In lockstep, two steps per image of the output.
-        let lockstep = FrameSettings {
-            clock_mode: ClockMode::Lockstep,
-            lockstep_substeps: Some(2),
-            ..FrameSettings::default()
-        };
-        let mut rig = Rig::new(2, &lockstep);
+        let mut rig = Rig::new(2, &lockstep(2));
         let track = add_track(&mut rig, "l5.lockstep", &[core(&LEVEL_READER)]);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());

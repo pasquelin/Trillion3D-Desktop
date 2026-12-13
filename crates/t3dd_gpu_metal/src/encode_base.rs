@@ -594,7 +594,7 @@ impl MetalDevice {
         mut words: t3dd_gpu::CommandWords<'_>,
         batch: &mut bridge::NativeBatch,
     ) -> Result<(), SkippedCommand> {
-        let from = match ReadKind::of(words.word()).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)? {
+        let from = match ReadKind::of_word(words.word()).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)? {
             ReadKind::Buffer => {
                 let (buffer, offset, bytes) = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let (buffer, shape) = self.buffer(handles, buffer)?;
@@ -611,7 +611,7 @@ impl MetalDevice {
             ReadKind::Texture => {
                 let (texture, place) = words.region().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let extent = [words.word(), words.word()];
-                let declared = TextureFormat::ALL.get(widen(words.word())).copied();
+                let declared = TextureFormat::of_word(words.word());
                 let row_bytes = words.wide();
                 let named = self.texture(handles, texture)?;
                 // Every fault before a path blocked, in the order of the reference: the region
@@ -895,7 +895,7 @@ impl MetalDevice {
                 batch.copy_buffer(self.bridge(), &copy).map_err(skip)
             }
             Opcode::CopyTexture => {
-                match CopyKind::of(words.word()).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)? {
+                match CopyKind::of_word(words.word()).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)? {
                     CopyKind::BufferToTexture => self.copy_rows_in(handles, words, batch),
                     CopyKind::TextureToBuffer => self.copy_rows_out(handles, words, batch),
                     CopyKind::TextureToTexture => self.copy_between_textures(handles, words, batch),

@@ -247,12 +247,7 @@ static COUNTED: TaskKind = TaskKind {
 /// class, the default on two levels, a loaded machine may keep them awake off the cores long
 /// after a wake: they are not waited for.
 fn rest_once(scheduler: &Scheduler) -> bool {
-    let Some(frame) = Family::ALL
-        .iter()
-        .position(|family| *family == Family::Frame)
-    else {
-        panic!("no family of frame");
-    };
+    let frame = Family::Frame.rank();
     let (ran, launched) = (
         RESTED.load(Ordering::Acquire),
         scheduler.status().calibration.level.launched,

@@ -6,7 +6,9 @@
 //! browser fix no thread to a unit: the call says so, never silently, and the scheduler
 //! keeps the refusal for `task.worker.list`. No `unsafe` here.
 
-use crate::rule::{Placement, WorkerPlan};
+use t3dd_base::Placement;
+
+use crate::rule::WorkerPlan;
 use crate::topology::CpuTopology;
 use crate::units::UnitSet;
 

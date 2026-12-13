@@ -69,10 +69,13 @@ pub(crate) enum TargetSort {
     Offscreen,
 }
 
-impl TargetSort {
-    /// Fixed (structure): every sort, in the order of the variants.
-    pub(crate) const ALL: [Self; 3] = [Self::Window, Self::Runtime, Self::Offscreen];
+t3dd_base::define_choice_table!(pub(crate) TargetSort {
+    Window,
+    Runtime,
+    Offscreen
+} read byte);
 
+impl TargetSort {
     /// Its name, as `gpu.surface.list` writes it.
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
@@ -111,10 +114,13 @@ pub enum FinalPath {
     Direct,
 }
 
-impl FinalPath {
-    /// Fixed (structure): every path, in the order of the variants.
-    pub const ALL: [Self; 3] = [Self::Compose, Self::Copy, Self::Direct];
+t3dd_base::define_choice_table!(pub(crate) FinalPath {
+    Compose,
+    Copy,
+    Direct
+} read byte);
 
+impl FinalPath {
     /// Its name, as `gpu.surface.final_copy` and `gpu.surface.list` write it.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -173,20 +179,19 @@ pub enum WindowKind {
     Other,
 }
 
-impl WindowKind {
-    /// Fixed (structure): every kind, in the order of the variants.
-    pub const ALL: [Self; 9] = [
-        Self::NoWindow,
-        Self::AppKit,
-        Self::UiKit,
-        Self::Win32,
-        Self::Xlib,
-        Self::Xcb,
-        Self::Wayland,
-        Self::AndroidNdk,
-        Self::Other,
-    ];
+t3dd_base::define_choice_table!(pub(crate) WindowKind {
+    NoWindow,
+    AppKit,
+    UiKit,
+    Win32,
+    Xlib,
+    Xcb,
+    Wayland,
+    AndroidNdk,
+    Other
+} read byte);
 
+impl WindowKind {
     /// Its name in lower case, as `gpu.surface.list` writes it.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -221,17 +226,16 @@ pub enum SurfaceColorSpace {
     Hlg,
 }
 
-impl SurfaceColorSpace {
-    /// Fixed (structure): every space, in the order of the variants.
-    pub const ALL: [Self; 6] = [
-        Self::Srgb,
-        Self::DisplayP3,
-        Self::ExtendedSrgb,
-        Self::ExtendedLinearSrgb,
-        Self::Pq,
-        Self::Hlg,
-    ];
+t3dd_base::define_choice_table!(pub(crate) SurfaceColorSpace {
+    Srgb,
+    DisplayP3,
+    ExtendedSrgb,
+    ExtendedLinearSrgb,
+    Pq,
+    Hlg
+} read byte);
 
+impl SurfaceColorSpace {
     /// Its name, as `gpu.surface.list` writes it.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -268,16 +272,14 @@ pub enum PresentMode {
     Immediate,
 }
 
-impl PresentMode {
-    /// Fixed (structure): every mode, in the order of the variants; its rank is its bit in a
-    /// set of modes (`PresentModes`).
-    pub const ALL: [Self; 4] = [
-        Self::Fifo,
-        Self::FifoLatestReady,
-        Self::Mailbox,
-        Self::Immediate,
-    ];
+t3dd_base::define_choice_table!(PresentMode {
+    Fifo,
+    FifoLatestReady,
+    Mailbox,
+    Immediate
+} read byte);
 
+impl PresentMode {
     /// Its name, as `gpu.surface.list` writes it.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -839,25 +841,9 @@ mod tests {
     use t3dd_base::{FrameIndex, Nanos};
 
     use super::{
-        HISTORY_SPAN, PresentMode, PresentedKind, PresentedTime, presented_history,
-        presented_window, push_presented_time,
+        HISTORY_SPAN, PresentedKind, PresentedTime, presented_history, presented_window,
+        push_presented_time,
     };
-
-    /// `PresentMode::ALL` lists every mode of presentation once, in order:
-    /// the members of `PresentModes`.
-    #[test]
-    fn every_mode_of_presentation_is_listed() {
-        t3dd_base::test_support::lists_every_variant(
-            PresentMode::Fifo,
-            &PresentMode::ALL,
-            |mode| match mode {
-                PresentMode::Fifo => Some(PresentMode::FifoLatestReady),
-                PresentMode::FifoLatestReady => Some(PresentMode::Mailbox),
-                PresentMode::Mailbox => Some(PresentMode::Immediate),
-                PresentMode::Immediate => None,
-            },
-        );
-    }
 
     /// The history keeps its window of the last times, slid back in place once its room is full,
     /// without growing, and says when it held a whole window already, the push that slides it

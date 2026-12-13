@@ -1235,10 +1235,11 @@ static PANIC_DUE: TaskKind = TaskKind {
 
 /// The sleepers of the family of service.
 fn service_asleep(scheduler: &Scheduler) -> u32 {
-    let at = Family::ALL
-        .iter()
-        .position(|family| *family == Family::Service);
-    at.and_then(|at| scheduler.status().asleep.get(at).copied())
+    scheduler
+        .status()
+        .asleep
+        .get(Family::Service.rank())
+        .copied()
         .unwrap_or(0)
 }
 

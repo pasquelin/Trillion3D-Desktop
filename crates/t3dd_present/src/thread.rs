@@ -340,8 +340,8 @@ pub fn run(
                 {
                     let _ = emitter.emit(crate::module::event_words(
                         shared.window(),
-                        u64::from(resolved.mode as u8),
-                        u64::from(resolved.reason as u8),
+                        resolved.mode.rank() as u64,
+                        resolved.reason.rank() as u64,
                     ));
                 }
             }

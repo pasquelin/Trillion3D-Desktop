@@ -169,20 +169,21 @@ fn every_line() -> [(SettingRef, Outside, bool); 19] {
         ),
         (
             FrameTimeSettings::TIME_SCALE,
-            |s, above| s.time_scale = outside_speed(above),
+            |s, above| s.track_clock.time_scale = outside_speed(above),
             true,
         ),
         (
             FrameSimSettings::CATCHUP_SPAN_MS,
             |s, above| {
-                s.catchup_span_ms = outside_u32(&FrameSimSettings::CATCHUP_SPAN_MS_RANGE, above)
+                s.track_clock.catchup_span_ms =
+                    outside_u32(&FrameSimSettings::CATCHUP_SPAN_MS_RANGE, above)
             },
             true,
         ),
         (
             FrameSimSettings::MAX_TICKS_PER_JOB,
             |s, above| {
-                s.max_ticks_per_job = Some(outside_u32(
+                s.track_clock.max_ticks_per_job = Some(outside_u32(
                     &FrameSimSettings::MAX_TICKS_PER_JOB_RANGE,
                     above,
                 ))
@@ -192,7 +193,7 @@ fn every_line() -> [(SettingRef, Outside, bool); 19] {
         (
             FrameSimSettings::MAX_BACKLOG_TICKS,
             |s, above| {
-                s.max_backlog_ticks = Some(outside_u32(
+                s.track_clock.max_backlog_ticks = Some(outside_u32(
                     &FrameSimSettings::MAX_BACKLOG_TICKS_RANGE,
                     above,
                 ))
@@ -201,13 +202,16 @@ fn every_line() -> [(SettingRef, Outside, bool); 19] {
         ),
         (
             FrameSimSettings::BACKLOG_LOTS,
-            |s, above| s.backlog_lots = outside_u32(&FrameSimSettings::BACKLOG_LOTS_RANGE, above),
+            |s, above| {
+                s.track_clock.backlog_lots =
+                    outside_u32(&FrameSimSettings::BACKLOG_LOTS_RANGE, above)
+            },
             true,
         ),
         (
             FramePipelineSettings::MAX_PENDING_TICKS,
             |s, above| {
-                s.max_pending_ticks = Some(outside_u32(
+                s.track_clock.max_pending_ticks = Some(outside_u32(
                     &FramePipelineSettings::MAX_PENDING_TICKS_RANGE,
                     above,
                 ))
@@ -222,7 +226,7 @@ fn every_line() -> [(SettingRef, Outside, bool); 19] {
                 let Some(fraction) = NonZeroU32::new(outside) else {
                     panic!("a divisor outside its bounds is written only when not zero");
                 };
-                s.min_step_fraction = fraction;
+                s.track_clock.min_step_fraction = fraction;
             },
             NonZeroU32::new(outside_u32(
                 &FrameVariableStepSettings::MIN_STEP_FRACTION_RANGE,
@@ -233,7 +237,7 @@ fn every_line() -> [(SettingRef, Outside, bool); 19] {
         (
             FrameVariableStepSettings::MAX_STEP_TICKS,
             |s, above| {
-                s.max_step_ticks = Some(outside_u32(
+                s.track_clock.max_step_ticks = Some(outside_u32(
                     &FrameVariableStepSettings::MAX_STEP_TICKS_RANGE,
                     above,
                 ))
@@ -243,7 +247,7 @@ fn every_line() -> [(SettingRef, Outside, bool); 19] {
         (
             FrameLockstepSettings::SUBSTEPS,
             |s, above| {
-                s.lockstep_substeps =
+                s.track_clock.lockstep_substeps =
                     Some(outside_u32(&FrameLockstepSettings::SUBSTEPS_RANGE, above))
             },
             true,

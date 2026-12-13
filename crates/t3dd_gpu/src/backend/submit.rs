@@ -451,16 +451,16 @@ pub enum SkipReason {
     PathBlocked,
 }
 
-impl SkipReason {
-    /// Fixed (structure): every reason, in the order of the counts of `EncodeReport::skipped`.
-    pub const ALL: [Self; 5] = [
-        Self::StaleHandle,
-        Self::UseAfterDestroy,
-        Self::NotResidentYet,
-        Self::Faulty,
-        Self::PathBlocked,
-    ];
+// Every reason, in the order of the counts of `EncodeReport::skipped`, each at its rank.
+t3dd_base::define_choice_table!(SkipReason {
+    StaleHandle,
+    UseAfterDestroy,
+    NotResidentYet,
+    Faulty,
+    PathBlocked
+});
 
+impl SkipReason {
     /// Fixed (structure): the number of reasons.
     pub const COUNT: usize = Self::ALL.len();
 
@@ -483,7 +483,7 @@ impl SkipReason {
 pub struct EncodeReport {
     /// The commands encoded.
     pub commands: u32,
-    /// The commands skipped, by reason (`SkipReason as usize`).
+    /// The commands skipped, by reason (`SkipReason::rank`).
     pub skipped: [u32; SkipReason::COUNT],
     /// The refusal of the first command skipped: what the layer says in the journal, channel
     /// `gpu`, one line per image at most, with the count of the image.
@@ -505,7 +505,7 @@ impl EncodeReport {
     /// kept when none was before.
     #[inline]
     pub fn count_skips(&mut self, reason: SkipReason, commands: u32, error: GpuError) {
-        if let Some(count) = self.skipped.get_mut(reason as usize) {
+        if let Some(count) = self.skipped.get_mut(reason.rank()) {
             *count = count.saturating_add(commands);
         }
         self.first_skip.get_or_insert(error);

@@ -113,47 +113,6 @@ const LOT_BUDGET_SETTING: &str = "engine.service_only.lot_budget_us";
 
 // ----- the closed choices -----------------------------------------------------------------
 
-/// The level of a channel of the journal (`journal.level.*`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "journal.level_choice")]
-pub enum LevelChoice {
-    /// Every record.
-    Trace,
-    /// From debug.
-    Debug,
-    /// From information.
-    #[default]
-    Info,
-    /// The problems.
-    Warning,
-    /// The errors only.
-    Error,
-}
-
-impl LevelChoice {
-    /// The choice of `t3dd_journal`.
-    const fn of(level: JournalLevel) -> Self {
-        match level {
-            JournalLevel::Trace => Self::Trace,
-            JournalLevel::Debug => Self::Debug,
-            JournalLevel::Info => Self::Info,
-            JournalLevel::Warning => Self::Warning,
-            JournalLevel::Error => Self::Error,
-        }
-    }
-
-    /// As `t3dd_journal` takes it.
-    pub const fn level(self) -> JournalLevel {
-        match self {
-            Self::Trace => JournalLevel::Trace,
-            Self::Debug => JournalLevel::Debug,
-            Self::Info => JournalLevel::Info,
-            Self::Warning => JournalLevel::Warning,
-            Self::Error => JournalLevel::Error,
-        }
-    }
-}
-
 /// The role a program of the engine plays (`engine.role`, DEC-136): read when the tracks are
 /// made, by the facade that makes them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
@@ -316,12 +275,12 @@ pub struct JournalSettings {
     pub file: String,
 
     /// The level of each channel.
-    #[setting(default = by_host(development = LevelChoice::of(journal::level_for_host(HostProfile::Development)),
-                                shipped = LevelChoice::of(journal::level_for_host(HostProfile::ShippedGame))),
+    #[setting(default = by_host(development = journal::level_for_host(HostProfile::Development),
+                                shipped = journal::level_for_host(HostProfile::ShippedGame)),
               machine = none,
               origin = "reasoning: everything a developer needs in development, the problems only in a shipped game",
               sources = "project, user, session", writer = author, keys = "journal_channels")]
-    pub level: KeyedSetting<LevelChoice>,
+    pub level: KeyedSetting<JournalLevel>,
 }
 
 /// The cap of the rule of the rings is at least its floor; the least ring is at most the ring
@@ -363,7 +322,7 @@ impl JournalSettings {
             min_ring_records: self.min_ring_records,
             rings_max_bytes: self.rings_max_bytes,
             history_records: self.history_records,
-            unlisted_level: self.level.default_value().level(),
+            unlisted_level: *self.level.default_value(),
         }
     }
 }
@@ -638,7 +597,7 @@ pub fn journal_level_keys(
                 DeclaredKey::with_default(
                     key,
                     KeyDefault {
-                        value: SettingType::to_value(&LevelChoice::of(level)),
+                        value: SettingType::to_value(&level),
                         module: channel.module,
                         text,
                     },
@@ -655,7 +614,7 @@ pub fn apply_channel_levels(journal: &JournalSettings) {
         .zip(journal.level.as_slice())
     {
         // A channel the table does not hold is not one of the keys: nothing to set.
-        let _known = t3dd_journal::set_channel_level(channel.name(), level.level());
+        let _known = t3dd_journal::set_channel_level(channel.name(), *level);
     }
 }
 
@@ -707,7 +666,7 @@ mod tests {
     /// foundation, at the default of the host. Each key names the constant that gives it.
     #[test]
     fn the_level_a_module_declares_for_its_channel_is_the_default_of_its_key_by_profile() {
-        let of = |level: JournalLevel| Some(SettingType::to_value(&LevelChoice::of(level)));
+        let of = |level: JournalLevel| Some(SettingType::to_value(&level));
         let modules = [
             module_channel("talkative", JournalLevel::Info, "TALKATIVE_LEVEL"),
             module_channel("quiet", JournalLevel::Error, "QUIET_LEVEL"),
@@ -895,7 +854,7 @@ mod tests {
         let Some(at) = at else {
             panic!("the channel frame is frozen");
         };
-        assert_eq!(*journal.level.get(at), LevelChoice::Warning);
+        assert_eq!(*journal.level.get(at), JournalLevel::Warning);
         assert!(
             t3dd_journal::channels()
                 .iter()

@@ -123,7 +123,7 @@ pub(super) fn indirect_count(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseF
     let value = stage.submit(QueueRole::Main, batch, &[])?;
     stage.reach(QueueRole::Main, value)?;
     holds(
-        report.skipped[SkipReason::Faulty as usize] == 1,
+        report.skipped[SkipReason::Faulty.rank()] == 1,
         "a batch past its records is skipped and counted",
     )?;
     holds(draws_of(stage) == executed, "a batch skipped draws nothing")?;

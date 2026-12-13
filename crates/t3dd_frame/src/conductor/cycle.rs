@@ -501,16 +501,11 @@ enum StageEnd {
     ConductorClosed,
 }
 
-impl StageEnd {
-    /// Fixed (format): the causes in the order of their words in the event: 0 `lease_dropped`,
-    /// 1 `conductor_closed`.
-    const ALL: [Self; 2] = [Self::LeaseDropped, Self::ConductorClosed];
-
-    /// The word of the cause in the event: its rank in `ALL`.
-    fn word(self) -> u64 {
-        super::rank_in(&Self::ALL, self)
-    }
-}
+// The causes in the order of their words in the event: 0 `lease_dropped`, 1 `conductor_closed`.
+t3dd_base::define_choice_table!(pub(crate) StageEnd {
+    LeaseDropped,
+    ConductorClosed
+});
 
 /// The word of the name `name` in an event: its number of name, interned off the frame; the
 /// largest word when it cannot be kept.
@@ -551,10 +546,14 @@ pub enum ViewRunState {
     Closed,
 }
 
-impl ViewRunState {
-    /// Fixed (structure): every state, in the order of their ranks.
-    pub const ALL: [Self; 4] = [Self::Open, Self::Owing, Self::Awaiting, Self::Closed];
+t3dd_base::define_choice_table!(pub(crate) ViewRunState {
+    Open,
+    Owing,
+    Awaiting,
+    Closed
+} read);
 
+impl ViewRunState {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -2029,7 +2028,7 @@ impl FrameConductor {
         world: World,
         graphs: TrackGraphs,
     ) -> Result<TrackId, FrameError> {
-        let boundary = TrackBoundary::new(self.settings.track_clock());
+        let boundary = TrackBoundary::new(self.settings.track_clock);
         self.insert_track(scheduler, None, spec, world, graphs, boundary)
     }
 
@@ -2829,7 +2828,7 @@ impl FrameConductor {
             [
                 u64::try_from(place).unwrap_or(u64::MAX),
                 u64::from(generation),
-                end.word(),
+                crate::commands::word_of(end.rank()),
                 0,
                 0,
                 0,
@@ -5374,7 +5373,7 @@ impl FrameConductor {
                 match self.tracks.reserve() {
                     Ok(place) => {
                         birth.place = Some(place);
-                        birth.clock = Some(self.settings.track_clock());
+                        birth.clock = Some(self.settings.track_clock);
                     }
                     Err(error) => {
                         birth.refused = Some(error);

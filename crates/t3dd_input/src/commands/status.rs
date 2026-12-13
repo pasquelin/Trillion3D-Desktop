@@ -190,14 +190,6 @@ pub(crate) struct StateList {
 /// the acceptance of the call, or the `at_ns` it gives.
 const COMMAND_TIME: &str = "command";
 
-/// Fixed (format): the sums of a slot, in the order `input.device.get` writes them.
-const SUMS: [MotionSum; MotionSum::COUNT] = [
-    MotionSum::RelativeX,
-    MotionSum::RelativeY,
-    MotionSum::WheelX,
-    MotionSum::WheelY,
-];
-
 /// Fixed (format): the name of each producer, as the commands write it: `platform-<n>` for
 /// the producer `n` of the kit of a console.
 fn producer_name(kind: ProducerKind) -> String {
@@ -367,7 +359,7 @@ impl InputState {
             id: id_text(view.id),
             held,
             axes: axes.values().to_vec(),
-            sums: SUMS
+            sums: MotionSum::ALL
                 .iter()
                 .map(|&sum| from_sum_steps(board.motion_sum(slot, sum)))
                 .collect(),

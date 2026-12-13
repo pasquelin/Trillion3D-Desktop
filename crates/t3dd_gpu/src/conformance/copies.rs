@@ -271,7 +271,7 @@ pub(super) fn buffer_fill(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
     // A fill of a word whose bytes differ, skipped by its path where the API fills by bytes
     // until the kernel that writes it: said, and nothing else skipped.
     if let Some(skipped) = report.first_skip {
-        let blocked = report.skipped[SkipReason::PathBlocked as usize];
+        let blocked = report.skipped[SkipReason::PathBlocked.rank()];
         return if matches!(skipped, GpuError::PathBlocked { .. })
             && blocked > 0
             && report.skipped.iter().sum::<u32>() == blocked
@@ -591,7 +591,7 @@ fn read_rows_step(stage: &Stage<'_>, row: u64) -> u64 {
 
 /// Whether the commands skipped by `report` are `faults` faults of bounds and nothing else.
 fn faults_alone(report: &EncodeReport, faults: u32) -> bool {
-    let faulty = report.skipped[SkipReason::Faulty as usize];
+    let faulty = report.skipped[SkipReason::Faulty.rank()];
     let skipped: u32 = report.skipped.iter().sum();
     faulty == faults
         && skipped == faults

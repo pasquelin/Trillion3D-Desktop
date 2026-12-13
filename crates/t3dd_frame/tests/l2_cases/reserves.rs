@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use t3dd_base::{NanoDuration, Rate};
 use t3dd_frame::clock::{ClockMode, StepMode};
-use t3dd_frame::conductor::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackGraphs, codes};
+use t3dd_frame::conductor::{
+    ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackClockSettings, TrackGraphs, codes,
+};
 
 use crate::l2_common::{
     ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, config, idle_service, image_graph,
@@ -160,8 +162,11 @@ fn failed_add_track_gives_back_its_slots() {
 fn lockstep_track_added_before_its_stage_follows_it() {
     within(|| {
         let settings = FrameSettings {
+            track_clock: TrackClockSettings {
+                max_pending_ticks: Some(1),
+                ..FrameSettings::default().track_clock
+            },
             clock_mode: ClockMode::Lockstep,
-            max_pending_ticks: Some(1),
             ..FrameSettings::default()
         };
         let mut rig = Rig::new(2, &settings);

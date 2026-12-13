@@ -11,8 +11,16 @@ use std::{env, error::Error, fs, path::PathBuf};
 /// The table of the languages of the editor, the one source of the list.
 const LABELS: &str = "src/labels.rs";
 
-/// The head of each line of that table: `(Language::French, "fr"),`.
-const ROW_HEAD: &str = "(Language::";
+/// The line that opens the code of each language, `Language::code`, in the order of the
+/// languages.
+const CODES_HEAD: &str = "pub(crate) const fn code(self) -> &'static str {";
+
+/// The head of each arm of it: `Self::French => "fr",`.
+const ROW_HEAD: &str = "Self::";
+
+/// The head of the table of the languages, `define_choice_table!`, whose lines up to its closing
+/// brace name the languages, separated by commas: what the codes read are counted against.
+const TABLE_HEAD: &str = "t3dd_base::define_choice_table!(pub(crate) Language {";
 
 /// The head of the line of the editor's fallback, the language of development:
 /// `const FALLBACK: Language = Language::English;`.
@@ -28,9 +36,29 @@ fn main() -> Result<(), Box<dyn Error>> {
     // Each row: its language's name and its code.
     let rows: Vec<(&str, &str)> = table
         .lines()
-        .filter_map(|line| line.trim().strip_prefix(ROW_HEAD))
-        .filter_map(|rest| Some((rest.split(',').next()?, rest.split('"').nth(1)?)))
+        .skip_while(|line| line.trim() != CODES_HEAD)
+        .skip_while(|line| !line.trim().starts_with(ROW_HEAD))
+        .map_while(|line| line.trim().strip_prefix(ROW_HEAD))
+        .filter_map(|rest| Some((rest.split(' ').next()?, rest.split('"').nth(1)?)))
         .collect();
+    // An arm the reading above does not take ends it in silence: the codes read are counted
+    // against the languages of the table, their names alone (neither an empty line nor a
+    // comment), and a difference stops the build.
+    let languages = table
+        .lines()
+        .skip_while(|line| line.trim() != TABLE_HEAD)
+        .skip(1)
+        .take_while(|line| !line.trim_start().starts_with('}'))
+        .flat_map(|line| line.split("//").next().unwrap_or_default().split(','))
+        .filter(|name| !name.trim().is_empty())
+        .count();
+    if languages == 0 || rows.len() != languages {
+        return Err(format!(
+            "{LABELS}: {} codes read in `Language::code` for {languages} languages in its table",
+            rows.len()
+        )
+        .into());
+    }
     let fallback = table
         .lines()
         .find_map(|line| line.trim().strip_prefix(FALLBACK_HEAD))

@@ -174,10 +174,7 @@ fn a_full_global_queue_refuses_outside_and_runs_inline_for_a_participant() {
             me.spawn_fixed(&COUNT, TaskPayload([6, 0, 0, 0]), Band::Frame)?;
         }
         assert_eq!(COUNTS[6].load(Ordering::Acquire), 1);
-        let inline = scheduler.status().counters[t3dd_tasks::Counter::ALL
-            .iter()
-            .position(|counter| *counter == t3dd_tasks::Counter::OverflowInline)
-            .unwrap_or(0)];
+        let inline = scheduler.status().counters[t3dd_tasks::Counter::OverflowInline.rank()];
         assert_eq!(inline, 1);
         // The caller is the only participant: it runs everything left.
         let report = me.pump(NanoDuration(u64::MAX));

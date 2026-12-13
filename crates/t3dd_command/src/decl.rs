@@ -36,17 +36,16 @@ pub enum Effect {
     External,
 }
 
-impl Effect {
-    /// Fixed (structure): every class, from the weakest to the strongest.
-    pub const ALL: [Effect; 6] = [
-        Self::Observe,
-        Self::Control,
-        Self::Edit,
-        Self::Persist,
-        Self::Destroy,
-        Self::External,
-    ];
+t3dd_base::define_choice_table!(Effect {
+    Observe,
+    Control,
+    Edit,
+    Persist,
+    Destroy,
+    External
+} read);
 
+impl Effect {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -64,24 +63,15 @@ impl Effect {
         Self::ALL.into_iter().find(|effect| effect.as_str() == text)
     }
 
-    /// The bit of the class in a set of scopes.
+    /// The bit of the class in a set of scopes: the bit of its rank.
     pub const fn bit(self) -> u16 {
-        1 << (self as u16)
-    }
-
-    /// The class of rank `rank` in [`Effect::ALL`]; `None` past the last.
-    pub const fn of_rank(rank: usize) -> Option<Self> {
-        if rank < Self::ALL.len() {
-            Some(Self::ALL[rank])
-        } else {
-            None
-        }
+        1 << self.rank()
     }
 
     /// Whether `variants` are the classes, rank by rank, each named by its text form, then the
     /// choices named `then`, in order, and no more. The one list of the classes is
     /// [`Effect::ALL`]: a choice of a setting that names the classes asserts this at compile
-    /// time, and reads the class of its choice of rank `r` as `Effect::of_rank(r)`.
+    /// time, and reads the class of its choice of rank `r` as `Effect::from_rank(r)`.
     pub const fn choices_are(variants: &[VariantDesc], then: &[&str]) -> bool {
         if variants.len() != Self::ALL.len() + then.len() {
             return false;
@@ -102,15 +92,8 @@ impl Effect {
     }
 }
 
-// The rank of a class in `Effect::ALL` is its discriminant: what `bit`, and each choice read by
-// rank (`effect as usize`), rely on.
-const _: () = {
-    let mut rank = 0;
-    while rank < Effect::ALL.len() {
-        assert!(Effect::ALL[rank] as usize == rank);
-        rank += 1;
-    }
-};
+// The bit of each class fits a set of scopes.
+const _: () = assert!(Effect::ALL.len() <= u16::BITS as usize);
 
 /// When a command is applied.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]

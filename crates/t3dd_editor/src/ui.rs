@@ -171,27 +171,16 @@ pub(crate) enum Edge {
     LowEndSplit,
 }
 
-impl Edge {
-    /// Fixed (structure): every edge, in the order of their ranks.
-    pub(crate) const ALL: [Self; 8] = [
-        Self::Left,
-        Self::Right,
-        Self::Low,
-        Self::Split,
-        Self::LowSplit,
-        Self::LeftSplit,
-        Self::LowStartSplit,
-        Self::LowEndSplit,
-    ];
-
-    /// Its rank among [`Self::ALL`].
-    pub(crate) fn rank(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|one| *one == self)
-            .unwrap_or_default()
-    }
-}
+t3dd_base::define_choice_table!(pub(crate) Edge {
+    Left,
+    Right,
+    Low,
+    Split,
+    LowSplit,
+    LeftSplit,
+    LowStartSplit,
+    LowEndSplit
+} read);
 
 /// How a button looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

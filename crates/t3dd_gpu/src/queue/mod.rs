@@ -20,22 +20,18 @@ pub enum QueueRole {
     Background,
 }
 
+t3dd_base::define_choice_table!(pub(crate) QueueRole {
+    Main,
+    Compute,
+    Copy,
+    Background
+} read);
+
+crate::tape::format::tape_word!(pub(crate) QueueRole, read pub(crate));
+
 impl QueueRole {
     /// Fixed (structure): the logical queues of the model.
-    pub const COUNT: usize = 4;
-
-    /// Every logical queue, in the order of its rank.
-    pub const ALL: [QueueRole; QueueRole::COUNT] = [
-        QueueRole::Main,
-        QueueRole::Compute,
-        QueueRole::Copy,
-        QueueRole::Background,
-    ];
-
-    /// Its rank in `ALL`.
-    pub const fn rank(self) -> usize {
-        self as usize
-    }
+    pub const COUNT: usize = QueueRole::ALL.len();
 
     /// The text form, for the commands.
     pub const fn as_str(self) -> &'static str {

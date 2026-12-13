@@ -32,7 +32,7 @@ fn track(name: &str, now: Nanos) -> SimTrack {
     };
     let defaults = FrameSettings::default();
     let clock = defaults
-        .track_clock()
+        .track_clock
         .clock_settings(defaults.clock_mode, rate, None);
     SimTrack::new(spec, clock, now)
 }

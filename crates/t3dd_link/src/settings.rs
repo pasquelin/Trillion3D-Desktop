@@ -123,7 +123,7 @@ pub enum LinkClass {
 /// The choice of rank `rank` of `link.grants` or `link.terminal_grants` added to `grants`: the
 /// class of effect of that rank, then `admin`, then `approve` (the terminal's alone).
 const fn add_rank(grants: Grants, rank: usize) -> Grants {
-    match Effect::of_rank(rank) {
+    match Effect::from_rank(rank) {
         Some(effect) => grants.grant(effect),
         None if rank == Effect::ALL.len() => grants.grant_admin(),
         None => grants.grant_approve(),
@@ -202,7 +202,7 @@ impl ScopeWord {
         // The choices of `link.confirm_classes` are the classes of effect, rank by rank.
         for effect in self
             .ranks(CONFIRM_CLASSES_AT, LINK_CLASS_CHOICES)
-            .filter_map(Effect::of_rank)
+            .filter_map(Effect::from_rank)
         {
             grants = grants.under_confirmation(effect);
         }
