@@ -3197,6 +3197,7 @@ name = "t3dd_command"
 version = "0.0.0"
 dependencies = [
  "allocation-counter",
+ "arc-swap",
  "jsonschema",
  "loom",
  "serde",
