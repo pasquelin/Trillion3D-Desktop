@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P3 |
-| **Statut** | BROUILLON |
+| **Statut** | **VALIDÉ** le 2026-12-14 par délégation du mainteneur (DEC-317), après trois relectures de conformité ; à relire par lui à son retour, avec les questions 8, 10 et 12 du §13.4 |
 | **Date** | 2026-12-11 (reprise le même jour après sa conformité, G1 à G3, M1 à M13, faibles 1 à 13, et l'état de l'art) ; **reprise le 2026-12-13 pour DEC-316** (« je veux voir le moteur 3D moi dans l'editeur ») : premier lot court qui donne une image 3D, le reste en lots qui l'amènent au niveau visé (§14), le chemin de la première image 3D (§14.1), état de l'art revérifié (§8) ; **reprise le même jour après sa conformité** (G1 à G4, M1 à M8, faibles 1 à 10) : la passe finale et son lot (§3.20), l'état réel de chaque prérequis et la porte (§14.1, DEC-317), les choix tranchés par l'agent qui conduit (§13.4) ; **reprise le 2026-12-14 après sa seconde conformité** (A, B, moyens 1 à 8, faibles 1 à 8) : la passe finale jouée dans l'image et copiée sous Metal, en SDR d'abord (§3.20), la question 10 rendue au mainteneur et le chemin classé par porte (§14.1), la règle unique de la liste visible (§3.14) |
 | **Specs d'entrée** | `docs/specs/renderer-scene-et-culling.md` (relue en entier le 2026-12-11, §17 compris) ; pour ce que le renderer porte du shading : `docs/specs/renderer-shading-et-eclairage.md` (§1 à §4.3, §11 à §14, §17.3 et §17.4) ; à connaître : `docs/specs/geometrie-virtualisee.md` (par l'étude du rendu, §2.2) |
 | **Études d'entrée** | `docs/references/etude-rendu.md` (§2.0, §2.2, §4.3) ; `etude-matieres-eclairage.md` (§2.2, §2.3, §3.3, §4) ; `etude-gpu-shaders.md` (B-GPU-6, T-GPU-8, T-GPU-10 à 12) ; `etude-image-temporelle.md` (R3) ; `etude-ombres.md` (§10, question 8) ; `etude-usages-hors-jeu.md` (T-FILM-9, T-FILM-12, T-XR-3, T-XR-4, T-PV-1) ; `etude-monde-ouvert.md` (T-MON-2) ; `etude-animation.md` (T-ANI-11) ; `etude-interface-jeu.md` (T-UI-5) ; `etude-export-web.md` (T-WEB-14) ; `trillion3d-geometrie-et-lod.md` (§3, §8, §12) ; `trillion3d-lumiere-et-reflets.md` (§12.1, propositions du renderer). **Études verrouillées de DEC-150** (brief de P3, « Études d'entrée obligatoires ») et ce qu'elles imposent ici : `etude-gpu-shaders.md` (T-GPU-8, T-GPU-10 à 12 : §3.13, §8) ; `etude-affichage-latence.md` (T-LAT-12 : linéaire et flottant jusqu'à la passe de sortie, §3.20) ; `etude-matieres-eclairage.md` (T-RND-1, T-RND-3 : §3.10, §3.14) ; `etude-ombres.md` (T-RND-29 : §3.21) ; `etude-image-temporelle.md` (T-RND-43, T-RND-50 : §3.15, §3.17) ; `etude-brevets-rendu.md` (T-NON-2, T-NON-5 : §8) ; `etude-animation.md` (T-ANI-11 : §3.21) ; `etude-usages-hors-jeu.md` (T-FILM-9, T-FILM-12, T-XR-3, T-XR-4, T-PV-1 : §3.8, §3.19) |
@@ -2398,6 +2398,6 @@ Aucun.
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-12-14
+- Décision et remarques : validé par délégation du mainteneur (DEC-317, questionnaire du 2026-12-13 au soir : « Oui, valide-le toi-même »), après trois relectures de conformité et la relecture par l'agent qui conduit des retouches de la troisième (`9c2d06d1b`). Les choix 1 à 7, 9 et 11 du §13.4 sont tranchés par la recommandation (DEC-090) ; **restent au mainteneur** : la question 10 (le chemin de la première image avant la porte de P1, recommandé : oui, comme DEC-258), la question 12 (la tonalité par défaut, P-R3), et la question 8 à revoir (perte prévue sur CMP-2 avant P10, écart à DEC-069). Le code des lots de ce design attend leurs dépendances, dont `shaders-et-pipelines.md`, que DEC-317 ne délègue pas. Lignes écrites par l'agent qui conduit, comme pour `render-graph.md` (DEC-314).
