@@ -47,14 +47,12 @@ pub(crate) enum Level {
     Trial,
 }
 
-/// Fixed (structure): the levels the window writes at, from the weakest, in the order of the
-/// sources of the registry (`reglages.md` §3.4, amendment 26): what « the nearest level » walks.
-const LEVELS: [Level; 4] = [
-    Level::AllProjects,
-    Level::Project,
-    Level::Player,
-    Level::Trial,
-];
+// The levels the window writes at (`Level::ALL`), from the weakest, in the order of the sources
+// of the registry (`reglages.md` §3.4, amendment 26): what « the nearest level » walks.
+t3dd_base::define_choice_table!(pub(crate) Level { AllProjects, Project, Player, Trial });
+
+// Every level is a bit of the byte of `Admits`.
+const _: () = assert!(Level::ALL.len() <= u8::BITS as usize);
 
 impl Level {
     /// The name of its source in the registry, as `x-t3dd-sources` and a position say it.
@@ -75,12 +73,14 @@ impl Level {
 
     /// The level of the source named `source`, if the window writes at it.
     fn of_source(source: &str) -> Option<Self> {
-        LEVELS.into_iter().find(|level| level.source() == source)
+        Level::ALL
+            .into_iter()
+            .find(|level| level.source() == source)
     }
 
     /// Its bit in [`Admits`].
     const fn bit(self) -> u8 {
-        1 << self as u8
+        1 << self.rank()
     }
 
     /// The command that writes a value straight at this level.
@@ -175,9 +175,9 @@ pub(crate) fn place(chosen: WindowTarget, admits: Admits) -> Option<Placed> {
         WindowTarget::Project => Level::Project,
         WindowTarget::Trial => Level::Trial,
     };
-    let rank = LEVELS.iter().position(|level| *level == meant)?;
-    let stronger = LEVELS.get(rank..).unwrap_or_default().iter();
-    let weaker = LEVELS.get(..rank).unwrap_or_default().iter().rev();
+    let rank = meant.rank();
+    let stronger = Level::ALL.get(rank..).unwrap_or_default().iter();
+    let weaker = Level::ALL.get(..rank).unwrap_or_default().iter().rev();
     let level = stronger
         .chain(weaker)
         .copied()

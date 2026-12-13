@@ -1532,7 +1532,7 @@ impl crate::Registry {
                     .map(|count| count.load(Ordering::Relaxed));
                 crate::commands::LocalSourceStatus {
                     source: crate::ids::local_source_number(place),
-                    origin: CallOrigin::from_rank(slot.origin.load(Ordering::Relaxed))
+                    origin: CallOrigin::from_byte(slot.origin.load(Ordering::Relaxed))
                         .map_or("", CallOrigin::as_str)
                         .to_owned(),
                     reserve_kept: kept,
@@ -1632,7 +1632,7 @@ impl crate::Registry {
                 slot.wake_asked.store(false, Ordering::SeqCst);
                 // The thread of its first read is its reader.
                 slot.reader.store(0, Ordering::Relaxed);
-                slot.origin.store(origin as u8, Ordering::Relaxed);
+                slot.origin.store(origin.byte(), Ordering::Relaxed);
                 slot.unplaced.store(0, Ordering::Relaxed);
                 for count in &slot.reserve {
                     count.store(0, Ordering::Relaxed);

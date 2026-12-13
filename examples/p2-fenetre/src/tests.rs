@@ -16,7 +16,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use p2_image_d_essai::{PATTERN_ACCOUNT, TestPatternSettings};
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::test_support::TestFolder;
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, ModuleName, Nanos};
 use t3dd_command::{
@@ -27,8 +26,8 @@ use t3dd_engine::test_support::launch_arguments;
 use t3dd_engine::{EngineBuilder, ExitCause, error_text};
 use t3dd_gpu::{MemoryGroup, MemoryGrouping};
 use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule, PresentModule, RunningModule,
+    ServiceContext,
 };
 use t3dd_platform::conformance::{NativeLog, ReferenceBackend, one_display};
 use t3dd_platform::{WindowBackend, WindowError, WindowModule};
@@ -123,9 +122,7 @@ struct Driver;
 static DRIVER: Driver = Driver;
 
 impl ModuleDefinition for Driver {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -301,17 +298,11 @@ fn pattern_bytes(world: &World) -> u64 {
 }
 
 impl PreparedModule for Driving {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Driving {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         if self.done {
@@ -340,7 +331,7 @@ impl RunningModule for Driving {
         (!self.done).then_some(PASSED)
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// The entry of the module of the test.

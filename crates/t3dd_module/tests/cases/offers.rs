@@ -15,11 +15,10 @@ use super::common::{
     scheduler, serve, serve_until, serve_until_with, serve_with, short_grace_ms, switch_and_serve,
     switch_and_serve_with, switch_of, until, values, world,
 };
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock, TrackId};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, OfferLease, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, codes,
+    PreparedModule, PresentModule, RunningModule, ServiceContext, codes,
 };
 use t3dd_tasks::DedicatedThread;
 
@@ -111,19 +110,13 @@ struct Leasing {
 }
 
 impl PreparedModule for Leasing {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Leasing {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// Where a taker keeps its lease.
@@ -204,19 +197,13 @@ struct Holder {
 }
 
 impl PreparedModule for Holder {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Holder {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static REACH_SEEN: Seen = Seen::new();
@@ -887,9 +874,7 @@ struct Silent {
 }
 
 impl ModuleDefinition for Silent {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,

@@ -15,7 +15,6 @@ mod service;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName, TrackId};
 use t3dd_command::test_support::{
@@ -178,9 +177,9 @@ impl PreparedModule for Watcher {
 }
 
 impl RunningModule for Watcher {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// The module of the tests, written by hand (`PresentModule::new`).
@@ -1031,9 +1030,7 @@ struct RuledRunning {
 }
 
 impl ModuleDefinition for Ruled {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -1047,17 +1044,11 @@ impl ModuleDefinition for Ruled {
 }
 
 impl PreparedModule for RuledRunning {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for RuledRunning {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         if RULED_DONE.load(Ordering::Relaxed) {
@@ -1074,7 +1065,7 @@ impl RunningModule for RuledRunning {
         }
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// The module that reads the rules of its world, written by hand (`PresentModule::new`).
@@ -1512,9 +1503,7 @@ static HELD_BY_THE_TEST: AtomicU32 = AtomicU32::new(0);
 struct Slow;
 
 impl ModuleDefinition for Slow {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -1937,9 +1926,7 @@ struct TickingRunning {
 }
 
 impl ModuleDefinition for Ticking {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -1954,17 +1941,11 @@ impl ModuleDefinition for Ticking {
 }
 
 impl PreparedModule for TickingRunning {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for TickingRunning {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
         let now = self.clock.now();
@@ -1984,7 +1965,7 @@ impl RunningModule for TickingRunning {
         self.due
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// The module that ticks, written by hand (`PresentModule::new`).
@@ -2470,9 +2451,7 @@ static NOTED_ON: Mutex<Vec<std::thread::Thread>> = Mutex::new(Vec::new());
 struct Noting;
 
 impl ModuleDefinition for Noting {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -3508,9 +3487,7 @@ struct PanicsAtStop;
 struct PanicsAtStopRunning(Arc<Registry>);
 
 impl ModuleDefinition for PanicsAtStop {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -3523,17 +3500,11 @@ impl ModuleDefinition for PanicsAtStop {
 }
 
 impl PreparedModule for PanicsAtStopRunning {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for PanicsAtStopRunning {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     /// A task of the frame panics, once counted; what came of it kept for the test.
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
@@ -3804,9 +3775,7 @@ struct PlacerRunning {
 }
 
 impl ModuleDefinition for Placer {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -3842,7 +3811,7 @@ impl PreparedModule for PlacerRunning {
 }
 
 impl RunningModule for PlacerRunning {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         if PLACED_DONE.load(Ordering::Relaxed) {
@@ -3882,7 +3851,7 @@ impl RunningModule for PlacerRunning {
         }
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// The module that places one, written by hand (`PresentModule::new`).

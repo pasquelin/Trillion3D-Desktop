@@ -3173,7 +3173,7 @@ fn a_resumed_job_keeps_the_number_of_its_call() -> Outcome {
     assert!(!registry.job_report(job).result.is_empty());
     assert_eq!(
         finished_of(&registry, &mut heard, job),
-        [(invocation_word(finals[0]), JobState::Finished as u64)]
+        [(invocation_word(finals[0]), JobState::Finished.rank() as u64)]
     );
     Ok(())
 }
@@ -3334,7 +3334,10 @@ fn a_resume_cancelled_while_its_point_goes_erases_it() -> Outcome {
     assert_eq!(storage.unanswered(), 0);
     assert_eq!(
         finished_of(&heir, &mut heard, job),
-        [(invocation_word(finals[0]), JobState::Cancelled as u64)]
+        [(
+            invocation_word(finals[0]),
+            JobState::Cancelled.rank() as u64
+        )]
     );
     // Its mark gone: the same path is not found, never held.
     storage.answer_later(false);
@@ -3526,7 +3529,7 @@ fn a_resumed_command_applied_at_a_boundary_ends_once() -> Outcome {
     );
     assert_eq!(
         finished_of(&registry, &mut heard, job),
-        [(invocation_word(finals[0]), JobState::Finished as u64)]
+        [(invocation_word(finals[0]), JobState::Finished.rank() as u64)]
     );
     // The point erased, its mark given back: the same path is not found, never held.
     assert_eq!(checkpoint_files(&storage), Vec::new());

@@ -136,8 +136,10 @@ pub(crate) enum Way {
     Down,
 }
 
-/// How many ways the keys fly: the last one and those before it.
-const WAY_COUNT: usize = Way::Down as usize + 1;
+t3dd_base::define_choice_table!(pub(crate) Way { Forward, Back, Left, Right, Up, Down });
+
+/// How many ways the keys fly.
+const WAY_COUNT: usize = Way::ALL.len();
 
 /// The flight of the camera on the keys: the button of the mouse that holds it (one gesture of
 /// the camera at a time: a press of another button starts none); the keys held for each way, one
@@ -179,11 +181,8 @@ impl Flight {
         if !self.held() {
             return None;
         }
-        let held = |way: Way| {
-            f32::from(u8::from(
-                self.keys[way as usize].iter().any(Option::is_some),
-            ))
-        };
+        let held =
+            |way: Way| f32::from(u8::from(self.keys[way.rank()].iter().any(Option::is_some)));
         let ways = (
             held(Way::Forward) - held(Way::Back),
             held(Way::Right) - held(Way::Left),
@@ -206,7 +205,7 @@ impl Flight {
             return false;
         }
         let was = self.flies();
-        let keys = &mut self.keys[way as usize];
+        let keys = &mut self.keys[way.rank()];
         if !keys.contains(&Some(code))
             && let Some(free) = keys.iter_mut().find(|key| key.is_none())
         {

@@ -436,8 +436,10 @@ pub mod bounds {
     pub const SEARCH_SHORT_WORD_LETTERS_MOST: u32 = 8;
 }
 
-/// How the files of a `persist` write are made durable (`persist.sync`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+/// How the files of a `persist` write are made durable (`persist.sync`): the type the setting
+/// holds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "persist.sync_choice")]
 pub enum PersistSync {
     /// Every temporary, copy and record synced, then the folders: the default, measured.
     #[default]
@@ -446,8 +448,11 @@ pub enum PersistSync {
     None,
 }
 
-/// How the search folds a word (`command.search.stemming`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+t3dd_base::define_choice_table!(PersistSync { Full, None } read);
+
+/// How the search folds a word (`command.search.stemming`): the type the setting holds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "command.stemming_choice")]
 pub enum Stemming {
     /// The English plural brought back to the singular: the domains are singular.
     #[default]
@@ -455,6 +460,8 @@ pub enum Stemming {
     /// Words as written.
     None,
 }
+
+t3dd_base::define_choice_table!(Stemming { Plural, None } read);
 
 /// The settings of the search, read when the catalogue is frozen.
 #[derive(Clone, PartialEq, Debug)]

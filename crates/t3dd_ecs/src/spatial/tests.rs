@@ -16,7 +16,7 @@ use crate::query::SameBits;
 use crate::registry::decl::{Component, ComponentSet};
 use crate::registry::error::EcsError;
 use crate::registry::frozen::TypeRegistry;
-use crate::settings::SpatialRules;
+use crate::settings::EcsSpatialSettings;
 use crate::spatial::calibrate::{Calibration, calibrate, calibrate_on_machine};
 use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{GlobalPlacement, HierarchyDepth, Placement};
@@ -177,13 +177,13 @@ fn depth_rows_share_no_chunk() -> Result<(), EcsError> {
 
 /// The rules of a calibration of `nodes` nodes, `children` children per parent, `rounds`
 /// rounds and runs that cover `ticks` ticks of the clock.
-fn shape(nodes: u32, children: u32, rounds: u32, ticks: u32) -> SpatialRules {
-    SpatialRules {
+fn shape(nodes: u32, children: u32, rounds: u32, ticks: u32) -> EcsSpatialSettings {
+    EcsSpatialSettings {
         calibration_nodes: nodes,
         calibration_children: children,
         calibration_rounds: rounds,
         calibration_min_ticks: ticks,
-        ..SpatialRules::default()
+        ..EcsSpatialSettings::default()
     }
 }
 
@@ -191,7 +191,7 @@ fn shape(nodes: u32, children: u32, rounds: u32, ticks: u32) -> SpatialRules {
 /// scheduler `scheduler` (workers, wake).
 fn calibrated(
     world: &World,
-    rules: &SpatialRules,
+    rules: &EcsSpatialSettings,
     scheduler: (u32, f64),
 ) -> Result<Calibration, EcsError> {
     calibrate_on_machine(world.types(), world.rules(), rules, scheduler)

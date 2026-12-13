@@ -150,7 +150,7 @@ pub(crate) fn step_lot(world: World) -> TrackLot {
     let mut lot = TrackLot::new(
         track,
         world,
-        crate::step::TrackBoundary::new(crate::conductor::FrameSettings::default().track_clock()),
+        crate::step::TrackBoundary::new(crate::conductor::FrameSettings::default().track_clock),
         RateAnchor::at_birth(rate),
         SimStep::of_rate(rate),
         8,

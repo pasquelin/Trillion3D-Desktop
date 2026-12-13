@@ -22,30 +22,27 @@ use crate::client::{WindowId, WindowMode, WindowView};
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayInfo, DisplayKey, pack, split};
 use crate::line::SurfaceState;
+use crate::settings::WindowModeKind;
 
-/// Fixed (format): the life of a slot, its number in the word of the board.
-#[repr(u8)]
+/// Fixed (format): the life of a slot, its rank in the word of the board.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum SlotState {
     /// No window.
-    Free = 0,
+    Free,
     /// Reserved by a client for a window asked; the main thread creates it at its next turn.
-    Asked = 1,
+    Asked,
     /// The window of the system exists.
-    Open = 2,
+    Open,
     /// Its surface is released, then its window destroyed, on the main thread.
-    Closing = 3,
+    Closing,
 }
 
+t3dd_base::define_choice_table!(pub(crate) SlotState { Free, Asked, Open, Closing } read byte);
+
 impl SlotState {
-    /// The state of its number.
-    fn of(number: u8) -> Self {
-        match number {
-            1 => Self::Asked,
-            2 => Self::Open,
-            3 => Self::Closing,
-            _ => Self::Free,
-        }
+    /// The state of its byte; a free slot for a byte no state has.
+    fn of(byte: u8) -> Self {
+        Self::from_byte(byte).unwrap_or(Self::Free)
     }
 
     /// Whether it holds a window asked or open.
@@ -76,41 +73,6 @@ pub(crate) mod flag {
     pub(crate) const ON_DISPLAY: u32 = 1 << 8;
 }
 
-/// Fixed (format): the number of a mode of a window on the board.
-#[repr(u8)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) enum ModeNumber {
-    /// A window of the desktop.
-    #[default]
-    Windowed = 0,
-    /// The whole display, its mode kept.
-    Borderless = 1,
-    /// The whole display, in a video mode of its own.
-    Exclusive = 2,
-}
-
-impl ModeNumber {
-    /// The number of `mode`.
-    pub(crate) fn of_mode(mode: WindowMode) -> Self {
-        match mode {
-            WindowMode::Windowed => Self::Windowed,
-            WindowMode::Borderless { .. } => Self::Borderless,
-            WindowMode::Exclusive { .. } => Self::Exclusive,
-        }
-    }
-
-    /// The mode of its number, on `display`.
-    fn mode(number: u8, display: Option<DisplayKey>) -> WindowMode {
-        const BORDERLESS: u8 = ModeNumber::Borderless as u8;
-        const EXCLUSIVE: u8 = ModeNumber::Exclusive as u8;
-        match number {
-            BORDERLESS => WindowMode::Borderless { display },
-            EXCLUSIVE => WindowMode::Exclusive { display },
-            _ => WindowMode::Windowed,
-        }
-    }
-}
-
 /// Fixed (math): the generation a slot starts at, and the one after the last.
 const FIRST_GENERATION: NonZeroU32 = NonZeroU32::MIN;
 
@@ -133,7 +95,7 @@ struct BoardSlot {
     scale: AtomicU64,
     /// Its flags (`flag`).
     flags: AtomicU32,
-    /// The number of its mode (`ModeNumber`).
+    /// The rank of its mode (`WindowModeKind::rank`).
     mode: AtomicU8,
     /// The display its mode names, when `flag::NAMES_DISPLAY` says one.
     display: AtomicU64,
@@ -156,7 +118,7 @@ impl BoardSlot {
     /// A free slot of `title_bytes` bytes of title.
     fn new(title_bytes: usize) -> Self {
         Self {
-            state: AtomicU8::new(SlotState::Free as u8),
+            state: AtomicU8::new(SlotState::Free.byte()),
             generation: AtomicU32::new(FIRST_GENERATION.get()),
             seq: AtomicU32::new(0),
             title: (0..title_bytes).map(|_| AtomicU8::new(0)).collect(),
@@ -184,7 +146,7 @@ pub(crate) struct Described {
     pub(crate) position_px: [i32; PAIR_PARTS],
     pub(crate) scale: f64,
     pub(crate) flags: u32,
-    pub(crate) mode: ModeNumber,
+    pub(crate) mode: WindowModeKind,
     pub(crate) display: Option<DisplayKey>,
     pub(crate) on_display: Option<DisplayKey>,
     pub(crate) cursor: CursorMode,
@@ -196,7 +158,7 @@ pub(crate) struct Described {
 impl Described {
     /// Notes `mode`: its number and the display it names.
     pub(crate) fn set_mode(&mut self, mode: WindowMode) {
-        self.mode = ModeNumber::of_mode(mode);
+        self.mode = WindowModeKind::of_mode(mode);
         self.display = mode.display();
     }
 }
@@ -274,8 +236,8 @@ impl WindowBoard {
             if slot
                 .state
                 .compare_exchange(
-                    SlotState::Free as u8,
-                    SlotState::Asked as u8,
+                    SlotState::Free.byte(),
+                    SlotState::Asked.byte(),
                     Ordering::AcqRel,
                     Ordering::Relaxed,
                 )
@@ -326,7 +288,7 @@ impl WindowBoard {
     /// Gives back a slot reserved whose request did not enter the queue: no handle was given out.
     pub(crate) fn unclaim(&self, id: WindowId) {
         if let Some((_, slot)) = self.slot_of(id) {
-            slot.state.store(SlotState::Free as u8, Ordering::Release);
+            slot.state.store(SlotState::Free.byte(), Ordering::Release);
         }
     }
 
@@ -340,7 +302,7 @@ impl WindowBoard {
     pub(crate) fn move_state(&self, id: WindowId, from: SlotState, to: SlotState) -> bool {
         self.slot_of(id).is_some_and(|(_, slot)| {
             slot.state
-                .compare_exchange(from as u8, to as u8, Ordering::AcqRel, Ordering::Relaxed)
+                .compare_exchange(from.byte(), to.byte(), Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
         })
     }
@@ -354,7 +316,7 @@ impl WindowBoard {
             let next = NonZeroU32::new(id.raw().generation().get().wrapping_add(1))
                 .unwrap_or(FIRST_GENERATION);
             slot.generation.store(next.get(), Ordering::Release);
-            slot.state.store(SlotState::Free as u8, Ordering::Release);
+            slot.state.store(SlotState::Free.byte(), Ordering::Release);
         }
     }
 
@@ -396,7 +358,7 @@ impl WindowBoard {
             flags |= flag::ON_DISPLAY;
         }
         cell.flags.store(flags, Ordering::Relaxed);
-        cell.mode.store(described.mode as u8, Ordering::Relaxed);
+        cell.mode.store(described.mode.byte(), Ordering::Relaxed);
         cell.display
             .store(described.display.map_or(0, |key| key.0), Ordering::Relaxed);
         cell.on_display.store(
@@ -404,12 +366,12 @@ impl WindowBoard {
             Ordering::Relaxed,
         );
         cell.cursor
-            .store(described.cursor.number(), Ordering::Relaxed);
+            .store(described.cursor.byte(), Ordering::Relaxed);
         cell.cursor_icon
-            .store(described.cursor_icon.number(), Ordering::Relaxed);
+            .store(described.cursor_icon.byte(), Ordering::Relaxed);
         cell.holders.store(described.holders, Ordering::Relaxed);
         cell.surface
-            .store(described.surface.number(), Ordering::Relaxed);
+            .store(described.surface.byte(), Ordering::Relaxed);
         cell.seq
             .store(seq.wrapping_add(1).wrapping_add(1), Ordering::Release);
     }
@@ -540,14 +502,16 @@ impl WindowBoard {
             minimized: flags & flag::MINIMIZED != 0,
             maximized: flags & flag::MAXIMIZED != 0,
             visible: flags & flag::VISIBLE != 0,
-            cursor: CursorMode::of_number(raw.cursor),
-            cursor_icon: CursorIcon::of_number(raw.cursor_icon),
+            cursor: CursorMode::from_byte(raw.cursor).unwrap_or_default(),
+            cursor_icon: CursorIcon::from_byte(raw.cursor_icon).unwrap_or_default(),
             on_display,
             ime: flags & flag::IME != 0,
-            mode: ModeNumber::mode(raw.mode, display),
+            mode: WindowModeKind::from_byte(raw.mode)
+                .unwrap_or_default()
+                .on(display),
             decorations: flags & flag::DECORATED != 0,
             holders: raw.holders,
-            surface: SurfaceState::of(raw.surface),
+            surface: SurfaceState::from_byte(raw.surface).unwrap_or_default(),
         })
     }
 
@@ -911,6 +875,7 @@ mod tests {
         BoardRead, Described, SlotState, WindowBoard, WindowTable, bounded_title, compact, flag,
     };
     use crate::backend::NativeWindowId;
+    use crate::client::WindowMode;
     use crate::display::DisplayKey;
 
     fn sized(count: usize) -> NonZeroUsize {
@@ -979,6 +944,30 @@ mod tests {
         assert_eq!(view.title, "");
         assert_eq!(view.size_px, [0, 0]);
         assert!(!view.visible && !view.focused);
+    }
+
+    /// The mode of a window is written by its rank and read back by it: `borderless` is read
+    /// `borderless`, on the display it names, and so is each other mode.
+    #[test]
+    fn each_mode_of_a_window_is_read_back_as_written() {
+        let board = board();
+        let Some(id) = board.claim() else {
+            panic!("a free slot is claimed");
+        };
+        let display = Some(DisplayKey(7));
+        for mode in [
+            WindowMode::Borderless { display },
+            WindowMode::Exclusive { display },
+            WindowMode::Windowed,
+        ] {
+            let mut described = Described::default();
+            described.set_mode(mode);
+            board.describe(0, &described, None);
+            let BoardRead::Read(view) = board.view(id, 1) else {
+                panic!("the window is read");
+            };
+            assert_eq!(view.mode, mode);
+        }
     }
 
     #[test]

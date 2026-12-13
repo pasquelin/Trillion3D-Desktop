@@ -1,8 +1,9 @@
 //! The settings `memory.*` (docs/design/core.md §9): declared here for
 //! `t3dd_alloc`, which cannot see the registry, each default and each bound named by the
 //! constant of the crate that reads it, a bound the crate neither reads nor checks written
-//! once here. One set per domain; the closed choices are ours,
-//! turned into the types of `t3dd_alloc` when the values are handed over.
+//! once here. One set per domain; a closed choice is the type of `t3dd_alloc` itself, whose
+//! setting form `t3dd_settings` and `t3dd_reflect` write, save the scope of a trim set off by
+//! pressure, which offers fewer scopes than a trim asked.
 
 use core::time::Duration;
 use t3dd_settings::fact_names::{DEVICE_CLASS, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES, OS};
@@ -90,126 +91,6 @@ pub const DIRECT_FLOOR_LOWEST: u64 = 4 * KIB;
 
 // ----- the closed choices -----------------------------------------------------------------
 
-/// What an arena keeps after its stage (`memory.arena.retention`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "memory.retention_choice")]
-pub enum RetentionChoice {
-    /// The arena keeps its largest chunk; it shrinks only on a trim request.
-    #[default]
-    Keep,
-    /// It also shrinks by itself to its recent high-water mark at the end of a window.
-    HighWater,
-}
-
-impl RetentionChoice {
-    /// The choice of `t3dd_alloc`.
-    const fn of(retention: ArenaRetention) -> Self {
-        match retention {
-            ArenaRetention::Keep => Self::Keep,
-            ArenaRetention::HighWater => Self::HighWater,
-        }
-    }
-
-    /// As `t3dd_alloc` takes it.
-    const fn retention(self) -> ArenaRetention {
-        match self {
-            Self::Keep => ArenaRetention::Keep,
-            Self::HighWater => ArenaRetention::HighWater,
-        }
-    }
-}
-
-/// What a pool does when it is full (`memory.pool.default_overflow`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "memory.overflow_choice")]
-pub enum OverflowChoice {
-    /// The insertion is refused.
-    Refuse,
-    /// The pool grows and the overflow is counted.
-    #[default]
-    GrowAndReport,
-}
-
-impl OverflowChoice {
-    /// The choice of `t3dd_alloc`.
-    const fn of(overflow: PoolOverflow) -> Self {
-        match overflow {
-            PoolOverflow::Refuse => Self::Refuse,
-            PoolOverflow::GrowAndReport => Self::GrowAndReport,
-        }
-    }
-
-    /// As `t3dd_alloc` takes it.
-    const fn overflow(self) -> PoolOverflow {
-        match self {
-            Self::Refuse => PoolOverflow::Refuse,
-            Self::GrowAndReport => PoolOverflow::GrowAndReport,
-        }
-    }
-}
-
-/// How a pool lays its slots out (`memory.pool.layout`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "memory.layout_choice")]
-pub enum LayoutChoice {
-    /// Blocks that grow without moving an object.
-    #[default]
-    Blocks,
-    /// One flat run, its capacity fixed at load.
-    Flat,
-}
-
-impl LayoutChoice {
-    /// The choice of `t3dd_alloc`.
-    const fn of(layout: PoolLayout) -> Self {
-        match layout {
-            PoolLayout::Blocks => Self::Blocks,
-            PoolLayout::Flat => Self::Flat,
-        }
-    }
-
-    /// As `t3dd_alloc` takes it.
-    const fn layout(self) -> PoolLayout {
-        match self {
-            Self::Blocks => PoolLayout::Blocks,
-            Self::Flat => PoolLayout::Flat,
-        }
-    }
-}
-
-/// From which pressure the caches are trimmed (`memory.trim.on_pressure`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "memory.trim_from_choice")]
-pub enum TrimFromChoice {
-    /// Never.
-    Never,
-    /// From the warning level.
-    #[default]
-    Warning,
-    /// At the critical level only.
-    Critical,
-}
-
-impl TrimFromChoice {
-    /// The choice of `t3dd_alloc`.
-    const fn of(from: TrimOnPressure) -> Self {
-        match from {
-            TrimOnPressure::Never => Self::Never,
-            TrimOnPressure::Warning => Self::Warning,
-            TrimOnPressure::Critical => Self::Critical,
-        }
-    }
-
-    /// As `t3dd_alloc` takes it.
-    const fn on_pressure(self) -> TrimOnPressure {
-        match self {
-            Self::Never => TrimOnPressure::Never,
-            Self::Warning => TrimOnPressure::Warning,
-            Self::Critical => TrimOnPressure::Critical,
-        }
-    }
-}
-
 /// What a trim set off by pressure gives back (`memory.trim.scope_on_pressure`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
 #[reflect(name = "memory.trim_scope_choice")]
@@ -243,138 +124,6 @@ impl TrimScopeChoice {
             Self::Pools => TrimScope::Pools,
             Self::Buffers => TrimScope::Buffers,
             Self::All => TrimScope::All,
-        }
-    }
-}
-
-/// When the allocator is asked to give its memory back (`memory.release.on`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "memory.release_choice")]
-pub enum ReleaseChoice {
-    /// Nothing is forced.
-    #[default]
-    Never,
-    /// With every trim.
-    Trim,
-    /// With every trim, and when the loop goes to rest.
-    TrimAndRest,
-}
-
-impl ReleaseChoice {
-    /// The choice of `t3dd_alloc`.
-    const fn of(release: ReleaseOn) -> Self {
-        match release {
-            ReleaseOn::Never => Self::Never,
-            ReleaseOn::Trim => Self::Trim,
-            ReleaseOn::TrimAndRest => Self::TrimAndRest,
-        }
-    }
-
-    /// As `t3dd_alloc` takes it.
-    const fn release(self) -> ReleaseOn {
-        match self {
-            Self::Never => ReleaseOn::Never,
-            Self::Trim => ReleaseOn::Trim,
-            Self::TrimAndRest => ReleaseOn::TrimAndRest,
-        }
-    }
-}
-
-/// What is written once at load by the thread that will use it (`memory.prefault`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "memory.prefault_choice")]
-pub enum PrefaultChoice {
-    /// Nothing.
-    Off,
-    /// The first chunk of each arena.
-    Arenas,
-    /// The arenas, the first blocks of the pools and the direct buffers.
-    #[default]
-    ArenasAndPools,
-}
-
-impl PrefaultChoice {
-    /// The choice of `t3dd_alloc`.
-    const fn of(prefault: Prefault) -> Self {
-        match prefault {
-            Prefault::Off => Self::Off,
-            Prefault::Arenas => Self::Arenas,
-            Prefault::ArenasAndPools => Self::ArenasAndPools,
-        }
-    }
-
-    /// As `t3dd_alloc` takes it.
-    const fn prefault(self) -> Prefault {
-        match self {
-            Self::Off => Prefault::Off,
-            Self::Arenas => Prefault::Arenas,
-            Self::ArenasAndPools => Prefault::ArenasAndPools,
-        }
-    }
-}
-
-/// Whether huge pages are asked for (`memory.huge_pages`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "memory.huge_pages_choice")]
-pub enum HugePagesChoice {
-    /// No.
-    #[default]
-    Off,
-    /// Yes, where the system has them.
-    On,
-}
-
-impl HugePagesChoice {
-    /// The choice of `t3dd_alloc`.
-    const fn of(huge: HugePages) -> Self {
-        match huge {
-            HugePages::Off => Self::Off,
-            HugePages::On => Self::On,
-        }
-    }
-
-    /// As `t3dd_alloc` takes it.
-    const fn huge_pages(self) -> HugePages {
-        match self {
-            Self::Off => HugePages::Off,
-            Self::On => HugePages::On,
-        }
-    }
-}
-
-/// The global allocator chosen at build time (`memory.allocator`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "memory.allocator_choice")]
-pub enum AllocatorSetting {
-    /// The system's on phones and tablets, mimalloc 3 elsewhere.
-    #[default]
-    Auto,
-    /// Mimalloc 3.
-    Mimalloc,
-    /// Mimalloc 2.
-    MimallocV2,
-    /// The system's allocator.
-    System,
-}
-
-impl AllocatorSetting {
-    /// The choice of `t3dd_alloc`.
-    const fn of(choice: AllocatorChoice) -> Self {
-        match choice {
-            AllocatorChoice::Auto => Self::Auto,
-            AllocatorChoice::Mimalloc => Self::Mimalloc,
-            AllocatorChoice::MimallocV2 => Self::MimallocV2,
-            AllocatorChoice::System => Self::System,
-        }
-    }
-
-    /// As `t3dd_alloc` takes it.
-    const fn choice(self) -> AllocatorChoice {
-        match self {
-            Self::Auto => AllocatorChoice::Auto,
-            Self::Mimalloc => AllocatorChoice::Mimalloc,
-            Self::MimallocV2 => AllocatorChoice::MimallocV2,
-            Self::System => AllocatorChoice::System,
         }
     }
 }
@@ -498,7 +247,7 @@ fn direct_min_bytes(view: &FactView<'_>) -> SettingValue {
 /// absent names no system.
 fn prefault(view: &FactView<'_>) -> SettingValue {
     let os = view.text(OS).unwrap_or_default();
-    PrefaultChoice::of(rules::prefault_rule(os)).to_value()
+    rules::prefault_rule(os).to_value()
 }
 
 /// The class of the device the facts give; `None` where they give none.
@@ -566,10 +315,10 @@ pub struct MemoryArenaSettings {
     pub initial_pages: u32,
 
     /// What an arena keeps after its stage.
-    #[setting(default = RetentionChoice::of(alloc::DEFAULT_ARENA_RETENTION), machine = none,
+    #[setting(default = alloc::DEFAULT_ARENA_RETENTION, machine = none,
               origin = "reasoning: nothing shrinks unless asked",
               sources = "project, session", writer = author)]
-    pub retention: RetentionChoice,
+    pub retention: ArenaRetention,
 
     /// The window of the high-water mark an arena shrinks to.
     #[reflect(range(HIGH_WATER_WINDOW_S_LOWEST..=HIGH_WATER_WINDOW_S_HIGHEST), unit = "s")]
@@ -586,19 +335,19 @@ pub struct MemoryArenaSettings {
 #[settings(domain = "memory.pool", group = none, check = pool_valid)]
 pub struct MemoryPoolSettings {
     /// What a full pool does.
-    #[setting(default = OverflowChoice::of(alloc::DEFAULT_POOL_OVERFLOW), machine = none,
+    #[setting(default = alloc::DEFAULT_POOL_OVERFLOW, machine = none,
               origin = "reasoning: an overflow shows in the counts and the journal without breaking the game, and moves nothing",
               sources = "project, session", writer = author)]
-    pub default_overflow: OverflowChoice,
+    pub default_overflow: PoolOverflow,
 
     /// How a pool lays its slots out; `flat` asks `default_overflow = refuse`. One value for
     /// every pool for now: the pools come with the modules, which give this setting
     /// its key, one value per pool.
-    #[setting(default = LayoutChoice::of(alloc::DEFAULT_POOL_LAYOUT), machine = none,
+    #[setting(default = alloc::DEFAULT_POOL_LAYOUT, machine = none,
               origin = "measure: bench/resultats/P1/prep-memoire.json (Q-C2: blocks grow without a peak)",
               sources = "project", writer = author,
               takes_effect = reload(resource("pools"), reason = "a pool is laid out when it is made"))]
-    pub layout: LayoutChoice,
+    pub layout: PoolLayout,
 
     /// The block of a pool: `default_block_pages` pages read.
     #[reflect(range(FALLBACK_PAGE_BYTES..=POOL_BLOCK_BYTES_HIGHEST), unit = "bytes")]
@@ -639,7 +388,7 @@ pub struct MemoryPoolSettings {
 fn pool_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     let layout = set.read(MemoryPoolSettings::LAYOUT.field);
     let overflow = set.read(MemoryPoolSettings::DEFAULT_OVERFLOW.field);
-    if layout == LayoutChoice::Flat.to_value() && overflow != OverflowChoice::Refuse.to_value() {
+    if layout == PoolLayout::Flat.to_value() && overflow != PoolOverflow::Refuse.to_value() {
         return Err(CombinationError {
             settings: &["memory.pool.layout", "memory.pool.default_overflow"],
             reason: "a flat pool cannot grow: set memory.pool.default_overflow to refuse",
@@ -666,10 +415,10 @@ fn pool_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 #[settings(domain = "memory.trim", group = none)]
 pub struct MemoryTrimSettings {
     /// From which pressure the caches are trimmed.
-    #[setting(default = TrimFromChoice::of(alloc::DEFAULT_TRIM_ON_PRESSURE), machine = none,
+    #[setting(default = alloc::DEFAULT_TRIM_ON_PRESSURE, machine = none,
               origin = "reasoning: give back before the system's critical alert",
               sources = "project, user, session", writer = author)]
-    pub on_pressure: TrimFromChoice,
+    pub on_pressure: TrimOnPressure,
 
     /// What a trim set off by pressure gives back.
     #[setting(default = TrimScopeChoice::of(alloc::DEFAULT_TRIM_SCOPE_ON_PRESSURE),
@@ -685,10 +434,10 @@ pub struct MemoryTrimSettings {
 #[settings(domain = "memory.release", group = none)]
 pub struct MemoryReleaseSettings {
     /// When the allocator is asked to give its memory back.
-    #[setting(default = ReleaseChoice::of(alloc::DEFAULT_RELEASE_ON), machine = none,
+    #[setting(default = alloc::DEFAULT_RELEASE_ON, machine = none,
               origin = "reasoning: nothing is forced until a way of giving the memory back is chosen by its measure",
               sources = "project, session", writer = author)]
-    pub on: ReleaseChoice,
+    pub on: ReleaseOn,
 
     /// The block the nudge takes and gives back.
     #[reflect(range(NUDGE_BYTES_LOWEST..=BLOCK_BYTES_HIGHEST), unit = "bytes")]
@@ -941,15 +690,15 @@ pub struct MemorySettings {
               origin = "to_measure: B2 of core.md §6.7, platform by platform",
               sources = "project, platform, session", writer = author,
               takes_effect = reload(resource("arenas"), reason = "an arena and a pool are written when they are made"))]
-    pub prefault: PrefaultChoice,
+    pub prefault: Prefault,
 
     /// Whether huge pages are asked for. A change takes effect when the host starts again, on
     /// every system.
-    #[setting(default = HugePagesChoice::of(alloc::DEFAULT_HUGE_PAGES), machine = none,
+    #[setting(default = alloc::DEFAULT_HUGE_PAGES, machine = none,
               origin = "reasoning: off by decision of the maintainer (DEC-154)",
               sources = "project, platform", writer = author,
               takes_effect = reload(host, reason = "the large pages are posed before the launch"))]
-    pub huge_pages: HugePagesChoice,
+    pub huge_pages: HugePages,
 
     /// The memory budget: the smaller of the allowed memory and the cap of the class. A value
     /// past the allowed memory is taken as written, neither brought back nor refused: the
@@ -970,11 +719,11 @@ pub struct MemorySettings {
     pub unread_total_bytes: u64,
 
     /// The global allocator of the build.
-    #[setting(default = AllocatorSetting::of(alloc::DEFAULT_ALLOCATOR), machine = none,
+    #[setting(default = alloc::DEFAULT_ALLOCATOR, machine = none,
               origin = "reasoning: the memory protections of the phones (DEC-153)",
               writer = author,
               takes_effect = build(reason = "the global allocator is chosen when the program is built"))]
-    pub allocator: AllocatorSetting,
+    pub allocator: AllocatorChoice,
 }
 
 /// Every set `memory.*`, in the order the facade inscribes them.
@@ -1021,14 +770,14 @@ impl MemorySets {
             arena_initial_bytes: self.arena.initial_bytes,
             arena_retention: self.arena_retention(),
             arena_high_water_window: self.arena_window(),
-            pool_default_overflow: self.pool.default_overflow.overflow(),
-            pool_layout: self.pool.layout.layout(),
+            pool_default_overflow: self.pool.default_overflow,
+            pool_layout: self.pool.layout,
             pool_default_block_bytes: self.pool.default_block_bytes,
             pool_min_slots_per_block: self.pool.min_slots_per_block,
             pool_max_bytes: self.pool.max_bytes,
-            trim_on_pressure: self.trim.on_pressure.on_pressure(),
+            trim_on_pressure: self.trim.on_pressure,
             trim_scope_on_pressure: self.trim.scope_on_pressure.scope(),
-            release_on: self.release.on.release(),
+            release_on: self.release.on,
             allocator_purge_delay_ms: self.allocator.purge_delay_ms,
             release_nudge_bytes: self.release.nudge_bytes,
             release_nudge_delay_ms: self.release.nudge_delay_ms,
@@ -1043,11 +792,11 @@ impl MemorySets {
                 .block
                 .direct_min_bytes
                 .map_or(DirectMinBytes::Never, DirectMinBytes::Bytes),
-            prefault: self.memory.prefault.prefault(),
-            huge_pages: self.memory.huge_pages.huge_pages(),
+            prefault: self.memory.prefault,
+            huge_pages: self.memory.huge_pages,
             budget_class_cap_bytes: self.budget.class_cap_bytes,
             budget_bytes: self.memory.budget_bytes,
-            allocator: self.memory.allocator.choice(),
+            allocator: self.memory.allocator,
             unread_total_bytes: self.memory.unread_total_bytes,
         }
     }
@@ -1059,7 +808,7 @@ impl MemorySets {
 
     /// The retention of the arenas, for the scheduler.
     pub fn arena_retention(&self) -> ArenaRetention {
-        self.arena.retention.retention()
+        self.arena.retention
     }
 }
 
@@ -1094,7 +843,7 @@ mod tests {
             DirectMinBytes::Never => None,
         };
         sets.memory.budget_bytes = defaults.budget_bytes;
-        sets.memory.prefault = PrefaultChoice::of(defaults.prefault);
+        sets.memory.prefault = defaults.prefault;
         sets.budget.class_cap_bytes = defaults.budget_class_cap_bytes;
         assert_eq!(sets.values(&facts()), defaults);
         let window = Duration::from_nanos(sets.arena_window().0).as_secs_f64();
@@ -1104,11 +853,11 @@ mod tests {
     #[test]
     fn a_flat_pool_needs_refuse() {
         let mut pool = MemoryPoolSettings {
-            layout: LayoutChoice::Flat,
+            layout: PoolLayout::Flat,
             ..MemoryPoolSettings::default()
         };
         assert!(pool_valid(&pool).is_err());
-        pool.default_overflow = OverflowChoice::Refuse;
+        pool.default_overflow = PoolOverflow::Refuse;
         assert!(pool_valid(&pool).is_ok());
         pool.max_bytes = pool.default_block_bytes - 1;
         assert!(pool_valid(&pool).is_err());

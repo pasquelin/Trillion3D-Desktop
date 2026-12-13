@@ -376,10 +376,7 @@ mod tests {
     fn each_pattern_lets_through_the_names_the_commands_read() {
         let kinds: Vec<&str> = InputKind::ALL.iter().map(|kind| kind_name(*kind)).collect();
         assert_eq!(names_of::<SimulatedEvent>("kind"), kinds);
-        let phases: Vec<Option<TouchPhase>> = (0..=u8::MAX)
-            .map_while(TouchPhase::from_number)
-            .map(Some)
-            .collect();
+        let phases: Vec<Option<TouchPhase>> = TouchPhase::ALL.into_iter().map(Some).collect();
         let named: Vec<Option<TouchPhase>> = names_of::<SimulatedEvent>("phase")
             .into_iter()
             .map(phase_of)

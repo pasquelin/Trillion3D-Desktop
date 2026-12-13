@@ -1588,7 +1588,7 @@ fn boundary_reader_reads_the_declared_sets() {
         max_per_second: 31,
         max_per_tick: Some(9),
         max_lead_ms: 375,
-        late_policy: t3dd_engine::settings::command::LateChoice::Drop,
+        late_policy: t3dd_command::LatePolicy::Drop,
         max_players: 3,
         pending_capacity: Some(100),
         seq_sources_per_player: 2,

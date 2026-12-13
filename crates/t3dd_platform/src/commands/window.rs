@@ -16,7 +16,7 @@ use crate::client::{
 };
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::DisplayKey;
-use crate::settings::{InitialMode, WindowBaseSettings};
+use crate::settings::{WindowBaseSettings, WindowModeKind};
 
 /// The name of the state of the module, as its installation registers it: its stable name.
 pub(crate) const STATE_RESOURCE: &str = <WindowState as Resource>::DECL.desc.stable_name;
@@ -30,7 +30,7 @@ pub(crate) struct WindowState {
     pub(crate) client: WindowClient,
     /// `window.initial_mode`.
     #[reflect(skip)]
-    pub(crate) initial_mode: InitialMode,
+    pub(crate) initial_mode: WindowModeKind,
     /// `window.ime_default`.
     pub(crate) ime_default: bool,
     /// `window.decorations_default`.
@@ -593,11 +593,7 @@ impl WindowState {
 
     /// The mode a new window takes when none is given.
     pub(crate) fn initial_mode(&self) -> WindowMode {
-        match self.initial_mode {
-            InitialMode::Windowed => WindowMode::Windowed,
-            InitialMode::Borderless => WindowMode::Borderless { display: None },
-            InitialMode::Exclusive => WindowMode::Exclusive { display: None },
-        }
+        self.initial_mode.on(None)
     }
 
     /// A title checked against `window.title_max_bytes`, nothing interned.

@@ -12,16 +12,16 @@ pub use declared::{
     SET as TASK_SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED, UNTHROTTLED,
 };
 pub use settings::{
-    AudioFallback, AutoOff, AutoOnOff, DedicatedClass, EditorClass, FrameClass, FrameHelps,
-    GraphTableSettings, KEPT_PLACES, OnPanic, PauseAtThermal, PinWorkers, ServiceClass,
-    ServiceHelps, TASK_MODULE, TASK_SETS, TaskBackgroundSettings, TaskDedicatedClassSettings,
-    TaskDedicatedStackSettings, TaskEditorSettings, TaskFixedTaskSlotsSettings,
-    TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings, TaskNoiseSettings, TaskPanicSettings,
-    TaskPerfHintSettings, TaskPortsSettings, TaskPrimingSettings, TaskRuleSettings,
-    TaskServiceSettings, TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings,
-    TaskSpinRatioSettings, TaskSpinSettings, TaskStackSettings, TaskStealSettings,
-    TaskTestSettings, TaskThreadsSettings, TaskThrottleSettings, TaskTimerSettings,
-    TaskTopologySettings, WakeChoice, declare_sets, service_class_rule,
+    AudioFallback, AutoOff, DedicatedClass, EditorClass, FrameClass, GraphTableSettings,
+    KEPT_PLACES, OnPanic, PauseAtThermal, ServiceClass, ServiceHelps, TASK_MODULE, TASK_SETS,
+    TaskBackgroundSettings, TaskDedicatedClassSettings, TaskDedicatedStackSettings,
+    TaskEditorSettings, TaskFixedTaskSlotsSettings, TaskGlobalQueueSlotsSettings,
+    TaskJobSlotsSettings, TaskNoiseSettings, TaskPanicSettings, TaskPerfHintSettings,
+    TaskPortsSettings, TaskPrimingSettings, TaskRuleSettings, TaskServiceSettings, TaskSettingSets,
+    TaskSettings, TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskSpinSettings,
+    TaskStackSettings, TaskStealSettings, TaskTestSettings, TaskThreadsSettings,
+    TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, declare_sets,
+    service_class_rule,
 };
 pub(crate) use settings::{CONDUCTOR_PLAYER_PLACES, TIMEKEEPER_PLACES};
 pub(crate) use settings::{

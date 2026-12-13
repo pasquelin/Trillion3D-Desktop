@@ -9,8 +9,8 @@
 mod board;
 mod declared;
 
-pub(crate) use board::TouchedMarks;
 pub use board::{ConductorRecord, StatusBoard, StatusReader};
+pub(crate) use board::{TouchedMarks, word_of};
 pub use declared::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
     ActivityPlaceEntry, ActivityStageEntry, ConductorEntry, FrameEventWords, FrameStatus,

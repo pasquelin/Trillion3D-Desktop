@@ -14,13 +14,13 @@ use t3dd_command::settings::{
     history_total_bytes_rule, source_subscriptions_rule,
 };
 use t3dd_command::{
-    CommandSettingsValues, FIELDS, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST, SHIPPED_SYNONYMS,
-    parse_synonyms,
+    CommandSettingsValues, FIELDS, LatePolicy, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST,
+    SHIPPED_SYNONYMS, parse_synonyms,
 };
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{
-    CombinationError, FactView, SettingChoice, SettingList, SettingSetDecl, SettingSetValue,
-    SettingValue, Settings,
+    CombinationError, FactView, SettingList, SettingSetDecl, SettingSetValue, SettingValue,
+    Settings,
 };
 
 use crate::settings::memory::{MEMORY_BYTES_HIGHEST, allowed_of, whole, whole_32};
@@ -43,71 +43,6 @@ pub const SEARCH_FIELDS: u32 = {
     assert!(FIELDS <= u32::MAX as usize);
     FIELDS as u32
 };
-
-// ----- the closed choices -----------------------------------------------------------------
-
-/// How the files of a `persist` write are made durable (`persist.sync`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "persist.sync_choice")]
-pub enum SyncChoice {
-    /// Every temporary, copy and record synced, then the folders.
-    #[default]
-    Full,
-    /// Nothing synced: trials and benches only.
-    None,
-}
-
-impl SyncChoice {
-    /// As `t3dd_command` takes it.
-    const fn sync(self) -> PersistSync {
-        match self {
-            Self::Full => PersistSync::Full,
-            Self::None => PersistSync::None,
-        }
-    }
-}
-
-/// How the search folds a word (`command.search.stemming`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "command.stemming_choice")]
-pub enum StemmingChoice {
-    /// The English plural brought back to the singular.
-    #[default]
-    Plural,
-    /// Words as written.
-    None,
-}
-
-impl StemmingChoice {
-    /// As `t3dd_command` takes it.
-    const fn stemming(self) -> Stemming {
-        match self {
-            Self::Plural => Stemming::Plural,
-            Self::None => Stemming::None,
-        }
-    }
-}
-
-/// What node 1 does with a game action that comes late (`command.play.late_policy`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "command.late_policy_choice")]
-pub enum LateChoice {
-    /// Applied at the current step.
-    #[default]
-    ApplyNow,
-    /// Dropped.
-    Drop,
-}
-
-impl LateChoice {
-    /// The policy of `t3dd_command` the choice names.
-    pub const fn policy(self) -> t3dd_command::LatePolicy {
-        match self {
-            Self::ApplyNow => t3dd_command::LatePolicy::ApplyNow,
-            Self::Drop => t3dd_command::LatePolicy::Drop,
-        }
-    }
-}
 
 // ----- the rules ---------------------------------------------------------------------------
 
@@ -300,11 +235,11 @@ pub struct CommandSearchSettings {
     pub synonyms: String,
 
     /// How the search folds a word.
-    #[setting(default = StemmingChoice::Plural, machine = none,
+    #[setting(default = Stemming::Plural, machine = none,
               origin = "to_measure: prep-commandes-recherche; the domains are singular, the queries plural",
               sources = "project", writer = author,
               takes_effect = reload(host, reason = "the index of the search is made when the registry freezes"))]
-    pub stemming: StemmingChoice,
+    pub stemming: Stemming,
 
     /// Words that part nothing, left out of a query.
     #[reflect(length(EMPTY_TEXT_BYTES..=b::SEARCH_STOP_WORDS_MOST))]
@@ -405,10 +340,10 @@ pub struct CommandPlaySettings {
     pub max_lead_ms: u32,
 
     /// What a late action becomes.
-    #[setting(default = LateChoice::ApplyNow, machine = none,
+    #[setting(default = LatePolicy::ApplyNow, machine = none,
               origin = "reasoning: nothing comes late in the world that decides in P1; losing nothing is the safe rule",
               scope = track, simulation, sources = "project, session", writer = author)]
-    pub late_policy: LateChoice,
+    pub late_policy: LatePolicy,
 
     /// The players of a world.
     #[reflect(range(b::PLAY_MAX_PLAYERS_LEAST..=b::PLAY_MAX_PLAYERS_MOST), unit = "count(players)")]
@@ -793,10 +728,10 @@ pub struct PersistSettings {
     pub backups_kept: u32,
 
     /// How the files are made durable.
-    #[setting(default = SyncChoice::Full, machine = none,
+    #[setting(default = PersistSync::Full, machine = none,
               origin = "measure: bench/resultats/P1/prep-scene-formats.json (Q-SC6: 16 files of 1 MiB in 77.2 ms)",
               sources = "project, platform, session", writer = author)]
-    pub sync: SyncChoice,
+    pub sync: PersistSync,
 
     /// The folder of the kept copies.
     #[reflect(length(EMPTY_TEXT_BYTES..=PATH_BYTES_MOST))]
@@ -947,14 +882,14 @@ impl CommandCoreSettings {
             session_calls_file: path_of(&self.session.calls_file),
             session_args_log_bytes: self.session.args_log_bytes,
             persist_backups_kept: self.persist.backups_kept,
-            persist_sync: self.persist.sync.sync(),
+            persist_sync: self.persist.sync,
             persist_lock_attempts: self.persist.lock_attempts,
             persist_backup_dir: path_of(&self.persist.backup_dir),
             job_checkpoint_dir: path_of(&self.job.checkpoint_dir),
             script_stop_on_error: self.script.stop_on_error,
             search: SearchSettings {
                 synonyms: parse_synonyms(&search.synonyms).unwrap_or_default(),
-                stemming: search.stemming.stemming(),
+                stemming: search.stemming,
                 stop_words: search.stop_words.iter().collect(),
                 field_weights: weights,
                 bm25_k1: search.bm25_k1,

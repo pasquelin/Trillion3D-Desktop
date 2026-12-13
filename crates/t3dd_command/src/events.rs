@@ -453,22 +453,22 @@ pub(crate) enum CoreTopic {
     JobResumed,
 }
 
-impl CoreTopic {
-    /// Fixed (structure): every one, by rank, the length of the table of their topics.
-    pub(crate) const ALL: [CoreTopic; 11] = [
-        Self::CatalogChanged,
-        Self::Applied,
-        Self::ConfirmationRequested,
-        Self::ConfirmationResolved,
-        Self::GestureClosed,
-        Self::WriteResumed,
-        Self::PlayerAdded,
-        Self::PlayerRemoved,
-        Self::Gap,
-        Self::JobPaused,
-        Self::JobResumed,
-    ];
+// Every one, by rank, the length of the table of their topics.
+t3dd_base::define_choice_table!(pub(crate) CoreTopic {
+    CatalogChanged,
+    Applied,
+    ConfirmationRequested,
+    ConfirmationResolved,
+    GestureClosed,
+    WriteResumed,
+    PlayerAdded,
+    PlayerRemoved,
+    Gap,
+    JobPaused,
+    JobResumed
+});
 
+impl CoreTopic {
     /// The name of the topic.
     pub(crate) const fn name(self) -> &'static str {
         match self {
@@ -506,7 +506,7 @@ impl Registry {
         words: [u64; WORDS],
     ) {
         const { assert!(WORDS <= EVENT_PAYLOAD_WORDS) };
-        if let Some(topic) = self.events.core.by_rank[topic as usize] {
+        if let Some(topic) = self.events.core.by_rank[topic.rank()] {
             let mut payload = [0; EVENT_PAYLOAD_WORDS];
             for (place, word) in payload.iter_mut().zip(words) {
                 *place = word;
@@ -1251,7 +1251,7 @@ impl Registry {
     /// queue, so that it raises no mark of « something waits » and costs no second pass, at the
     /// stop too. Nothing when no one reads `event.gap`, as `emit` does.
     fn gap_numbered_now(&self, sorter: &mut EventSorter, rank: usize, lost: u64) {
-        let Some(gap) = self.events.core.by_rank[CoreTopic::Gap as usize] else {
+        let Some(gap) = self.events.core.by_rank[CoreTopic::Gap.rank()] else {
             return;
         };
         let at = usize::from(gap.0);

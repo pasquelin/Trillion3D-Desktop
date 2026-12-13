@@ -437,9 +437,7 @@ impl ImageOrder {
     fn of(tapes: &ImageTapes, queues: &QueueMap, natives: u32) -> Result<Self, WaitCycle> {
         let present = tapes.waits.present;
         let native_of = |rank: usize| {
-            QueueRole::ALL
-                .get(rank)
-                .map_or(usize::MAX, |role| widen(queues.native(*role).0))
+            QueueRole::from_rank(rank).map_or(usize::MAX, |role| widen(queues.native(role).0))
         };
         // Per logical queue, the place of its first tape among those of the others: read once,
         // the sorts below compare them many times.
@@ -1417,11 +1415,8 @@ impl ImageWork {
         }
         // Each block's tapes written into its case, by logical queue, and each form chosen its
         // blocks before it, in the order of its native queue.
-        let native_of = |role: usize| {
-            QueueRole::ALL
-                .get(role)
-                .map_or(0, |role| widen(queues.native(*role).0))
-        };
+        let native_of =
+            |role: usize| QueueRole::from_rank(role).map_or(0, |role| widen(queues.native(role).0));
         let block_of = |role: usize, local: u32| {
             let start = starts.get(native_of(role)).copied().unwrap_or(u32::MAX);
             let base = bases.get(role).copied().unwrap_or(u32::MAX);
@@ -2853,7 +2848,7 @@ pub(crate) mod tests {
         images.run();
         drop(held);
         // Given to the encoding again: refused by the layer, counted; its case stays its ticket's.
-        let faulty = || device.image.skipped()[SkipReason::Faulty as usize];
+        let faulty = || device.image.skipped()[SkipReason::Faulty.rank()];
         let before = faulty();
         lend(&device, taken_back(&device));
         images.run();
@@ -3649,7 +3644,7 @@ pub(crate) mod tests {
         let read = taken_back(&device)
             .pop()
             .unwrap_or_else(|| panic!("the read given back"));
-        let faulty = || device.image.skipped()[SkipReason::Faulty as usize];
+        let faulty = || device.image.skipped()[SkipReason::Faulty.rank()];
         let before = faulty();
         passes
             .lock()

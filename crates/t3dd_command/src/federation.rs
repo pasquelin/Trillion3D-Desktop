@@ -482,7 +482,7 @@ impl HeldWord {
         let effect = usize::try_from((word >> HELD_EFFECT_SHIFT) & HELD_EFFECT_MASK).ok()?;
         Some(Self {
             provider: usize::try_from(word & HELD_PROVIDER_MASK).ok()?,
-            effect: Effect::of_rank(effect)?,
+            effect: Effect::from_rank(effect)?,
             admin: word & HELD_ADMIN != 0,
         })
     }

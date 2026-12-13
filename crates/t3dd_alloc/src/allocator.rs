@@ -14,19 +14,22 @@ use t3dd_base::{ErrorCode, HasErrorCode};
 use crate::codes;
 use crate::direct::HugePageAdvice;
 
-/// The allocator a project chooses for a target (`memory.allocator`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum AllocatorChoice {
-    /// `auto`: the system's allocator on iOS, iPadOS and Android, whose hardware memory
-    /// tagging a replacement allocator would bypass, and in WebAssembly; mimalloc
-    /// (version 3) elsewhere.
-    Auto,
-    /// `mimalloc`: mimalloc, version 3 unless the option `mimalloc-v2` is on.
-    Mimalloc,
-    /// `mimalloc_v2`: mimalloc version 2, through the option `mimalloc-v2` of this crate.
-    MimallocV2,
-    /// `system`: the allocator of the system.
-    System,
+t3dd_base::define_choice_table! {
+    /// The allocator a project chooses for a target (`memory.allocator`).
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub enum AllocatorChoice {
+        /// `auto`: the system's allocator on iOS, iPadOS and Android, whose hardware memory
+        /// tagging a replacement allocator would bypass, and in WebAssembly; mimalloc
+        /// (version 3) elsewhere.
+        Auto,
+        /// `mimalloc`: mimalloc, version 3 unless the option `mimalloc-v2` is on.
+        Mimalloc,
+        /// `mimalloc_v2`: mimalloc version 2, through the option `mimalloc-v2` of this crate.
+        MimallocV2,
+        /// `system`: the allocator of the system.
+        System,
+    }
+    read docs
 }
 
 impl AllocatorChoice {

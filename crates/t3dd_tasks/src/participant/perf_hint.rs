@@ -19,30 +19,25 @@ use super::{Occupant, Shared};
 pub struct OsThreadId(pub u64);
 
 /// Fixed (structure): what the system said of the session, by the byte the scheduler stores
-/// it in.
+/// it in: its rank.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[repr(u8)]
 pub enum PerfHintState {
     /// No session: the empty sink, or `task.perf_hint` off.
-    Absent = 0,
+    Absent,
     /// A session runs.
-    Active = 1,
+    Active,
     /// The system refused it.
-    Refused = 2,
+    Refused,
 }
 
-impl PerfHintState {
-    /// Its stored value.
-    pub(crate) const fn to_u8(self) -> u8 {
-        self as u8
-    }
+t3dd_base::define_choice_table!(pub(crate) PerfHintState { Absent, Active, Refused } read byte);
 
-    /// From its stored value.
+impl PerfHintState {
+    /// From its stored value; `Absent` for a byte no state has.
     pub(crate) const fn from_u8(value: u8) -> Self {
-        match value {
-            1 => Self::Active,
-            2 => Self::Refused,
-            _ => Self::Absent,
+        match Self::from_byte(value) {
+            Some(state) => state,
+            None => Self::Absent,
         }
     }
 
@@ -179,7 +174,7 @@ fn serve_session(shared: &Shared, session: &mut PerfHintSession) {
             let mut old = core::mem::replace(&mut session.sink, sink);
             shared
                 .perf_hint_state
-                .store(PerfHintState::Absent.to_u8(), Ordering::Release);
+                .store(PerfHintState::Absent.byte(), Ordering::Release);
             // Raised while the old sink closes and falls: should either panic, the next rest
             // follows the setting and opens the new one. Gone, this rest does it, and lowers it.
             shared.perf_hint_switch.store(true, Ordering::Release);
@@ -209,11 +204,11 @@ fn serve_session(shared: &Shared, session: &mut PerfHintSession) {
             state = PerfHintState::Absent;
             shared
                 .perf_hint_state
-                .store(state.to_u8(), Ordering::Release);
+                .store(state.byte(), Ordering::Release);
             session.sink.close();
         }
         shared
             .perf_hint_state
-            .store(state.to_u8(), Ordering::Release);
+            .store(state.byte(), Ordering::Release);
     }
 }

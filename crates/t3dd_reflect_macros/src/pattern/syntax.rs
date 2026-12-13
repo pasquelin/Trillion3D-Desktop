@@ -33,17 +33,15 @@ pub(crate) enum Shorthand {
     Space,
 }
 
-impl Shorthand {
-    /// Fixed (structure): every shorthand, one per variant.
-    pub(crate) const ALL: [Shorthand; 3] = [Self::Digit, Self::Word, Self::Space];
+t3dd_base::define_choice_table!(pub(crate) Shorthand { Digit, Word, Space });
 
-    /// Its bit in the sets of shorthands of a class.
+// Every shorthand is a bit of the byte of a set.
+const _: () = assert!(Shorthand::ALL.len() <= u8::BITS as usize);
+
+impl Shorthand {
+    /// Its bit in the sets of shorthands of a class: the bit of its rank.
     pub(crate) fn bit(self) -> u8 {
-        match self {
-            Self::Digit => 1,
-            Self::Word => 1 << 1,
-            Self::Space => 1 << 2,
-        }
+        1 << self.rank()
     }
 }
 

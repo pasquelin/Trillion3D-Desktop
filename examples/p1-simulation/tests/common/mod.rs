@@ -7,15 +7,14 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::test_support::TestFolder;
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, Nanos};
 use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, Registry};
 use t3dd_engine::test_support::launch_arguments;
 use t3dd_engine::{Engine, EngineBuilder, error_text};
 use t3dd_module::{
-    BuildMark, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
-    RunningModule, ServiceContext, StartOutput, StopContext,
+    BuildMark, ModuleDefinition, PrepareContext, PreparedModule, PresentModule, RunningModule,
+    ServiceContext, StopContext,
 };
 
 /// Fixed (structure): the instant of a due of service already passed, which makes the host serve
@@ -40,9 +39,7 @@ pub fn nothing_at_stop() {}
 static LENT: Mutex<Option<Arc<Registry>>> = Mutex::new(None);
 
 impl ModuleDefinition for Served {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -67,17 +64,11 @@ struct Running {
 }
 
 impl PreparedModule for Running {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Running {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
         (self.on_service)(&self.commands);

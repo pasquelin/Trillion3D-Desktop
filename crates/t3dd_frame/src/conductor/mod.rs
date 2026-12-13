@@ -66,17 +66,6 @@ pub use waiter::{
 };
 pub use waiter_choice::WaitChange;
 
-/// The rank of `value` in `all`, every variant of its kind in the order of their words: the word
-/// that names the variant in an event, on the board of the state or in a window of lateness; the
-/// largest word when it is not in the list (`ABSENT` of the board of the state).
-#[inline]
-pub(crate) fn rank_in<T: Copy + PartialEq>(all: &[T], value: T) -> u64 {
-    all.iter()
-        .position(|&each| each == value)
-        .and_then(|rank| u64::try_from(rank).ok())
-        .unwrap_or(u64::MAX)
-}
-
 /// The codes of the domain `frame` that the conductor gives.
 pub mod codes {
     t3dd_base::error_codes! {

@@ -28,19 +28,18 @@ pub enum DeviceClass {
 const DEVICE_CLASS_TEXT_FORM: &str =
     "one of `desktop`, `laptop`, `console`, `handheld`, `tablet`, `phone`, `browser`";
 
-impl DeviceClass {
-    /// Fixed (structure): every class, in the order of the text form list and of the
-    /// variants.
-    pub const ALL: [DeviceClass; 7] = [
-        Self::Desktop,
-        Self::Laptop,
-        Self::Console,
-        Self::Handheld,
-        Self::Tablet,
-        Self::Phone,
-        Self::Browser,
-    ];
+// Every class, in the order of the text form list and of the variants.
+t3dd_base::define_choice_table!(pub(crate) DeviceClass {
+    Desktop,
+    Laptop,
+    Console,
+    Handheld,
+    Tablet,
+    Phone,
+    Browser
+});
 
+impl DeviceClass {
     /// The text form, stable from one version to the next.
     pub const fn as_str(self) -> &'static str {
         match self {

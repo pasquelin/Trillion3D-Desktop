@@ -79,24 +79,9 @@ pub struct FrameSettings {
     pub pipeline_slots: usize,
     /// `frame.clock_mode`.
     pub clock_mode: ClockMode,
-    /// `frame.time_scale`.
-    pub time_scale: SimSpeed,
-    /// `frame.sim.catchup_span_ms`.
-    pub catchup_span_ms: u32,
-    /// `frame.sim.max_ticks_per_job`; `None`: `auto`.
-    pub max_ticks_per_job: Option<u32>,
-    /// `frame.sim.max_backlog_ticks`; `None`: `auto`.
-    pub max_backlog_ticks: Option<u32>,
-    /// `frame.sim.backlog_lots`: the factor of the `auto` rule of `max_backlog_ticks`.
-    pub backlog_lots: u32,
-    /// `frame.pipeline.max_pending_ticks`; `None`: `auto`.
-    pub max_pending_ticks: Option<u32>,
-    /// `frame.sim.variable.min_step_fraction`, a divisor: never zero.
-    pub min_step_fraction: NonZeroU32,
-    /// `frame.sim.variable.max_step_ticks`; `None`: `auto`.
-    pub max_step_ticks: Option<u32>,
-    /// `frame.lockstep.substeps`; `None`: `auto`.
-    pub lockstep_substeps: Option<u32>,
+    /// The nine settings of the clock of scope `track` the conductor holds: those every track
+    /// reads where its world holds no copy of them.
+    pub track_clock: TrackClockSettings,
     /// `frame.settings.mailbox_slots`.
     pub settings_mailbox_slots: usize,
     /// `frame.clock.external_timeout_periods`.
@@ -350,15 +335,17 @@ impl FrameSettings {
             tracks_limit: count(sets.tracks.limit),
             pipeline_slots: count(sets.pipeline.slots),
             clock_mode: sets.time.clock_mode,
-            time_scale: speed,
-            catchup_span_ms: sets.sim.catchup_span_ms,
-            max_ticks_per_job: sets.sim.max_ticks_per_job,
-            max_backlog_ticks: sets.sim.max_backlog_ticks,
-            backlog_lots: sets.sim.backlog_lots,
-            max_pending_ticks: sets.pipeline.max_pending_ticks,
-            min_step_fraction: fraction,
-            max_step_ticks: sets.variable.max_step_ticks,
-            lockstep_substeps: sets.lockstep.substeps,
+            track_clock: TrackClockSettings {
+                time_scale: speed,
+                catchup_span_ms: sets.sim.catchup_span_ms,
+                max_ticks_per_job: sets.sim.max_ticks_per_job,
+                max_backlog_ticks: sets.sim.max_backlog_ticks,
+                backlog_lots: sets.sim.backlog_lots,
+                max_pending_ticks: sets.pipeline.max_pending_ticks,
+                min_step_fraction: fraction,
+                max_step_ticks: sets.variable.max_step_ticks,
+                lockstep_substeps: sets.lockstep.substeps,
+            },
             settings_mailbox_slots: count(sets.mailbox.mailbox_slots),
             external_timeout_periods: sets.clock_source.external_timeout_periods,
             phase_master: sets.output.phase_master,
@@ -389,7 +376,7 @@ impl FrameSettings {
     fn check_converted(&self) -> Result<(), FrameError> {
         // A speed against the speeds of the bounds: exact, as a value of `SimSpeed` is.
         let (slowest, fastest) = TIME_SCALE_SPEEDS;
-        let scale = self.time_scale.as_f64();
+        let scale = self.track_clock.time_scale.as_f64();
         if !(slowest.as_f64()..=fastest.as_f64()).contains(&scale) {
             return Err(out_of_range(
                 FrameTimeSettings::TIME_SCALE,
@@ -399,7 +386,7 @@ impl FrameSettings {
         }
         within(
             FrameVariableStepSettings::MIN_STEP_FRACTION,
-            self.min_step_fraction.get(),
+            self.track_clock.min_step_fraction.get(),
             &FrameVariableStepSettings::MIN_STEP_FRACTION_RANGE,
         )
     }
@@ -424,37 +411,37 @@ impl FrameSettings {
         )?;
         within(
             FrameSimSettings::CATCHUP_SPAN_MS,
-            self.catchup_span_ms,
+            self.track_clock.catchup_span_ms,
             &FrameSimSettings::CATCHUP_SPAN_MS_RANGE,
         )?;
         optional_within(
             FrameSimSettings::MAX_TICKS_PER_JOB,
-            self.max_ticks_per_job,
+            self.track_clock.max_ticks_per_job,
             &FrameSimSettings::MAX_TICKS_PER_JOB_RANGE,
         )?;
         optional_within(
             FrameSimSettings::MAX_BACKLOG_TICKS,
-            self.max_backlog_ticks,
+            self.track_clock.max_backlog_ticks,
             &FrameSimSettings::MAX_BACKLOG_TICKS_RANGE,
         )?;
         within(
             FrameSimSettings::BACKLOG_LOTS,
-            self.backlog_lots,
+            self.track_clock.backlog_lots,
             &FrameSimSettings::BACKLOG_LOTS_RANGE,
         )?;
         optional_within(
             FramePipelineSettings::MAX_PENDING_TICKS,
-            self.max_pending_ticks,
+            self.track_clock.max_pending_ticks,
             &FramePipelineSettings::MAX_PENDING_TICKS_RANGE,
         )?;
         optional_within(
             FrameVariableStepSettings::MAX_STEP_TICKS,
-            self.max_step_ticks,
+            self.track_clock.max_step_ticks,
             &FrameVariableStepSettings::MAX_STEP_TICKS_RANGE,
         )?;
         optional_within(
             FrameLockstepSettings::SUBSTEPS,
-            self.lockstep_substeps,
+            self.track_clock.lockstep_substeps,
             &FrameLockstepSettings::SUBSTEPS_RANGE,
         )?;
         count_within(
@@ -508,27 +495,11 @@ impl FrameSettings {
     pub fn helper_slice(&self) -> t3dd_base::NanoDuration {
         t3dd_base::NanoDuration(u64::from(self.wait_helper_slice_ms) * NS_PER_MS)
     }
-
-    /// The settings of the clock every track reads when its own copies say nothing: the nine
-    /// values of `frame.*` of scope `track` the conductor holds.
-    pub fn track_clock(&self) -> TrackClockSettings {
-        TrackClockSettings {
-            time_scale: self.time_scale,
-            catchup_span_ms: self.catchup_span_ms,
-            max_ticks_per_job: self.max_ticks_per_job,
-            max_backlog_ticks: self.max_backlog_ticks,
-            backlog_lots: self.backlog_lots,
-            max_pending_ticks: self.max_pending_ticks,
-            min_step_fraction: self.min_step_fraction,
-            max_step_ticks: self.max_step_ticks,
-            lockstep_substeps: self.lockstep_substeps,
-        }
-    }
 }
 
 /// The nine settings of the clock of one track, of scope `track`: read
 /// in the copies of its world when a version changes one of their five sets, the values every
-/// track reads (`FrameSettings::track_clock`) where its world holds no copy.
+/// track reads (`FrameSettings::track_clock`, held there) where its world holds no copy.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct TrackClockSettings {
     /// `frame.time_scale`.
@@ -641,10 +612,13 @@ mod tests {
             read.tracks_initial,
             usize::from(FrameTracksSettings::INITIAL_DEFAULT)
         );
-        assert_eq!(read.backlog_lots, FrameSimSettings::BACKLOG_LOTS_DEFAULT);
-        assert_eq!(read.time_scale, SimSpeed::NORMAL);
+        assert_eq!(
+            read.track_clock.backlog_lots,
+            FrameSimSettings::BACKLOG_LOTS_DEFAULT
+        );
+        assert_eq!(read.track_clock.time_scale, SimSpeed::NORMAL);
         assert_eq!(read.phase_master, MAIN_OUTPUT);
-        assert_eq!(read.max_ticks_per_job, None);
+        assert_eq!(read.track_clock.max_ticks_per_job, None);
         assert!(read.check().is_ok());
     }
 
@@ -668,10 +642,13 @@ mod tests {
     #[test]
     fn backlog_lots_sets_the_lag_tolerated() {
         let settings = FrameSettings {
-            backlog_lots: 3,
+            track_clock: TrackClockSettings {
+                backlog_lots: 3,
+                ..FrameSettings::default().track_clock
+            },
             ..FrameSettings::default()
         };
-        let limits = settings.track_clock().catchup_limits(Rate::whole(120));
+        let limits = settings.track_clock.catchup_limits(Rate::whole(120));
         let job =
             ticks_per_job_for_span(Rate::whole(120), FrameSimSettings::CATCHUP_SPAN_MS_DEFAULT);
         assert_eq!(limits.max_ticks_per_job, job);
@@ -679,7 +656,7 @@ mod tests {
         assert_eq!(limits.max_pending_ticks, 3 * job);
         assert_eq!(
             FrameSettings::default()
-                .track_clock()
+                .track_clock
                 .catchup_limits(Rate::whole(120))
                 .max_backlog_ticks,
             FrameSimSettings::BACKLOG_LOTS_DEFAULT * job

@@ -203,7 +203,7 @@ fn running(rig: &mut Rig, track: TrackId, name: &str) -> Option<SettingValue> {
 
 /// The clock every track reads by default, `change` made to it.
 fn clock_with(change: impl FnOnce(&mut TrackClockSettings)) -> TrackClockSettings {
-    let mut clock = FrameSettings::default().track_clock();
+    let mut clock = FrameSettings::default().track_clock;
     change(&mut clock);
     clock
 }

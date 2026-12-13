@@ -27,7 +27,7 @@ fn lot_cycle_allocates_nothing() {
     let settings = ClockSettings {
         lockstep_substeps: LOCKSTEP_SUBSTEPS,
         ..defaults
-            .track_clock()
+            .track_clock
             .clock_settings(defaults.clock_mode, rate, None)
     };
     let mut track = SimTrack::new(spec, settings, Nanos(0));
@@ -99,7 +99,7 @@ fn variable_step_and_external_beats_allocate_nothing() {
     };
     let defaults = FrameSettings::default();
     let settings = defaults
-        .track_clock()
+        .track_clock
         .clock_settings(ClockMode::Realtime, rate, None);
     let mut track = SimTrack::new(spec, settings, Nanos(0));
     let mut now = 0;

@@ -738,14 +738,14 @@ impl GraphRuntime {
                 .and_then(|inbox| {
                     inbox
                         .as_ref()
-                        .and_then(|queues| queues.get(band.index()).map(BoundedQueue::capacity))
+                        .and_then(|queues| queues.get(band.rank()).map(BoundedQueue::capacity))
                 });
             let Some(capacity) = capacity else {
                 return false;
             };
             let kept = self
                 .kept_inbox
-                .get(place * Band::COUNT + band.index())
+                .get(place * Band::COUNT + band.rank())
                 .map_or(0, |kept| kept.load(Ordering::Acquire));
             let wanted = kept.saturating_sub(held(place, band)).saturating_add(count);
             if wanted as usize > capacity {
@@ -753,7 +753,7 @@ impl GraphRuntime {
             }
         }
         for &(place, band, count) in new.bound.iter() {
-            if let Some(kept) = self.kept_inbox.get(place * Band::COUNT + band.index()) {
+            if let Some(kept) = self.kept_inbox.get(place * Band::COUNT + band.rank()) {
                 kept.fetch_add(count, Ordering::AcqRel);
             }
         }
@@ -763,7 +763,7 @@ impl GraphRuntime {
     /// Gives back the places the bound nodes of `old` kept.
     fn unkeep_inbox(&self, old: &GraphBody) {
         for &(place, band, count) in old.bound.iter() {
-            if let Some(kept) = self.kept_inbox.get(place * Band::COUNT + band.index()) {
+            if let Some(kept) = self.kept_inbox.get(place * Band::COUNT + band.rank()) {
                 let _ = kept.try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
                     Some(held.saturating_sub(count))
                 });
@@ -1578,7 +1578,7 @@ mod tests {
         let Some(worker) = worker else {
             panic!("a worker of service");
         };
-        let service = &scheduler.shared.sleep.sleepers[crate::participant::Family::Service.index()];
+        let service = &scheduler.shared.sleep.sleepers[crate::participant::Family::Service.rank()];
         assert!(
             until(|| scheduler.shared.slots[worker]
                 .state
