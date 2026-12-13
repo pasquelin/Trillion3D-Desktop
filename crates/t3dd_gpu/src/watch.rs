@@ -533,10 +533,10 @@ impl ServiceTrace {
     }
 
     /// Writes a step, by the watcher alone; past the steps kept, only counts it.
-    fn write(&self, kind: u64, now: u64, due: u64) {
+    fn write(&self, kind: u64, now: u64, at: u64) {
         let taken = self.taken.load(Ordering::SeqCst);
         if let Some(step) = self.steps.get(taken) {
-            for (word, value) in step.iter().zip([kind, now, due]) {
+            for (word, value) in step.iter().zip([kind, now, at]) {
                 word.store(value, Ordering::SeqCst);
             }
         }
@@ -554,8 +554,8 @@ impl ServiceTrace {
         if index >= self.taken() {
             return None;
         }
-        let [kind, now, due] = self.steps.get(index)?;
-        Some([kind, now, due].map(|word| word.load(Ordering::SeqCst)))
+        let [kind, now, at] = self.steps.get(index)?;
+        Some([kind, now, at].map(|word| word.load(Ordering::SeqCst)))
     }
 }
 
@@ -1591,10 +1591,10 @@ fn serve_due(
             #[cfg(test)]
             shared.service_trace.write(SERVICE_SET, now_ns, next);
         }
-    }
-    #[cfg(test)]
-    if reached && due == u64::MAX {
-        shared.service_trace.write(SERVICE_MISSED, now_ns, due);
+        #[cfg(test)]
+        if due == u64::MAX {
+            shared.service_trace.write(SERVICE_MISSED, now_ns, due);
+        }
     }
     due_instant(shared, due)
 }
@@ -3121,11 +3121,11 @@ pub(crate) mod tests {
         // Then the watcher serves what is due and stays quiet for `REST`: its last service point
         // after the last image, then asleep without a deadline, nothing armed nor due.
         let rest = NanoDuration::from_duration(REST).0;
-        let last_of = |kind: u64| {
+        let last_service = || {
             (0..trace.taken())
                 .rev()
                 .filter_map(|index| trace.step(index))
-                .find(|step| step[0] == kind)
+                .find(|[kind, ..]| *kind == SERVICE_SERVED)
         };
         assert!(
             until(|| {
@@ -3133,7 +3133,7 @@ pub(crate) mod tests {
                 let last = taken.checked_sub(1).and_then(|index| trace.step(index));
                 shared.idle.load(Ordering::SeqCst)
                     && !device.watch.service_due_set()
-                    && last_of(SERVICE_SERVED).is_some_and(|[_, now, _]| now > last_reach)
+                    && last_service().is_some_and(|[_, now, _]| now > last_reach)
                     && last.is_some_and(|[kind, now, at]| {
                         kind == SERVICE_WAIT
                             && at == u64::MAX
