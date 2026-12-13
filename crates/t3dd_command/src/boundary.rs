@@ -814,6 +814,9 @@ impl Registry {
         limits: &PlayLimits,
     ) -> Result<TrackCommands, CommandError> {
         limits.checked()?;
+        // A track with its own wake opens again on its holder's thread only (amendment 82
+        // point 14).
+        self.check_holder(track)?;
         // The live value, converted and judged at each opening: 0 is refused with its range,
         // never raised to one place. It makes the inbound queue at the first opening of the
         // place of the track; a track opened again keeps its queue, and its tables follow the
@@ -913,6 +916,7 @@ impl Registry {
         // The calls still in its queue answer that it closed (`commandes.md` amendment 43 point
         // 41 (b)).
         self.answer_left(inbound, &crate::gate::track_closed(track));
+        self.closed_main_wakes_the_service(track);
         true
     }
 
@@ -1005,7 +1009,7 @@ impl Registry {
                 self.answer_gone(read, &gone);
             }
             while let Some(read) = reads.finished.pop() {
-                self.deliver(read);
+                self.send_out(read);
             }
         }
         let held = deferred
@@ -1017,7 +1021,17 @@ impl Registry {
             self.answer_gone(envelope, &gone);
         }
         for envelope in waiting {
-            self.deliver(envelope);
+            self.send_out(envelope);
+        }
+        self.closed_main_wakes_the_service(track);
+    }
+
+    /// The main track of a host whose program holds it closed: the service is woken, whose next
+    /// lot releases a stop held in its place (`release_stop_without_main_track`, amendment 82
+    /// point 15b), after every call of the track answered. Nothing for any other track or host.
+    fn closed_main_wakes_the_service(&self, track: TrackId) {
+        if track == TrackId::MAIN && self.main_held_by_program().is_some() {
+            self.wake_service();
         }
     }
 
@@ -1049,7 +1063,7 @@ impl Registry {
     /// Answers `envelope` with `gone`: the track it was sent to is no more.
     fn answer_gone(&self, mut envelope: Box<Envelope>, gone: &CommandError) {
         self.fail_and_finish(&mut envelope, gone.clone());
-        self.deliver(envelope);
+        self.send_out(envelope);
     }
 
     /// Fails `envelope` with `error` and finishes it, before its caller delivers it: the end of a
@@ -1112,14 +1126,18 @@ pub(crate) enum Deposit {
     Gone(Box<Envelope>),
 }
 
-/// Puts an envelope out: the outbound queue, or the waiting table of the track when it is
-/// full. Nothing is lost, nothing waits.
+/// Puts an envelope out: the queue of its local source (`Registry::send_local`); any other, the
+/// outbound queue, or the waiting table of the track when it is full. Nothing is lost, nothing
+/// waits.
 fn put_out(
     registry: &Registry,
     waiting: &mut VecDeque<Box<Envelope>>,
     envelope: Box<Envelope>,
     woke: &mut bool,
 ) {
+    let Err(envelope) = registry.send_local(envelope) else {
+        return;
+    };
     match registry.outbound.push(envelope) {
         Ok(()) => *woke = true,
         Err(envelope) => waiting.push_back(envelope),
@@ -1567,6 +1585,12 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 .then_some(table_full),
         },
     );
+    // A track with its own wake hands its global calls to node S2, which its thread does not
+    // run: it wakes the service, through the mark of the global work, never lost (amendment 82
+    // point 15). A track without one: its thread runs node S2 itself.
+    if report.global > 0 && inbound.own_waker.get().is_some() {
+        registry.wake_service();
+    }
     registry.wake_ends_waiting_room(inbound);
     // The gestures changed: published for `gesture.list`, read at once.
     if core::mem::take(&mut commands.gestures.changed) {
@@ -2294,6 +2318,9 @@ pub fn play_boundary_reads(
 ) -> ReadReport {
     let mut report = ReadReport::default();
     let wanted = range.end.saturating_sub(range.start);
+    // An answer went to the outbound queue, or to the table that waits for it: the endpoint is
+    // woken; the answers of local sources wake their sources.
+    let mut common = false;
     crate::context::with_resource::<BoundaryReads, _>(world, |reads| {
         // The first read of the lot begins whatever the deadline: the clock is read after it.
         let first = u32::from(range.start == 0);
@@ -2309,6 +2336,10 @@ pub fn play_boundary_reads(
             };
             play_read(registry, &mut envelope, world);
             report.played += 1;
+            let Err(envelope) = registry.send_local(envelope) else {
+                continue;
+            };
+            common = true;
             if let Err(envelope) = registry.outbound.push(envelope)
                 && let Err(envelope) = reads.finished.push(envelope)
             {
@@ -2322,7 +2353,7 @@ pub fn play_boundary_reads(
         );
     })
     .ok();
-    if report.played > 0 {
+    if common {
         registry.wake();
     }
     report
@@ -2522,9 +2553,16 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         record,
         budget,
     } = input;
+    // For the tests: a call between the wake that brought this lot and the head of the pass.
+    #[cfg(test)]
+    test_pause(&BEFORE_GLOBAL_PASS);
     // The wake asked for the global work is spent, before any of its sources is read; then room
     // made for what waited for it is taken: this pass serves it.
     registry.global_pass_begins();
+    // The stop of the host held when the main track is closed, released here, once the mark of
+    // the global work is down: a gate that deposits it after this read finds the mark down and
+    // wakes the service again (amendment 82 point 15b, amendment 88).
+    registry.release_stop_without_main_track();
     // The waits of an end gone without the registry at hand: their modules told first.
     registry.end_owed_endings();
     // The jobs whose operation of storage ended go on: a service of the lot, never a frame.
@@ -2599,6 +2637,8 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             break;
         };
         pass.global_taken += 1;
+        #[cfg(test)]
+        test_pause(&IN_GLOBAL_PASS);
         let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
             pass.lost(envelope);
             continue;
@@ -3324,6 +3364,14 @@ impl<'w> ServicePass<'w> {
     /// Whether it was held again, its mark kept.
     fn announce(&mut self, held: HeldStart) -> bool {
         let HeldStart { pending, ready } = held;
+        let pending = match self.registry.send_local(pending) {
+            Ok(()) => {
+                self.report.passed_on = self.report.passed_on.saturating_add(1);
+                self.launch(ready);
+                return false;
+            }
+            Err(pending) => pending,
+        };
         match self.registry.outbound.push(pending) {
             Ok(()) => {
                 self.woke = true;
@@ -3505,8 +3553,10 @@ impl<'w> ServicePass<'w> {
             pending: envelope,
             ready,
         };
-        // A read of the room first: no room, nothing tried.
-        if registry.outbound.is_full() || !registry.held_starts.is_empty() {
+        // A read of the room first: no room, nothing tried. A `pending` to a local source goes
+        // to its queue, where its place waits: the outbound queue is not its room.
+        let local = held.pending.invocation.source.local_place().is_some();
+        if !local && (registry.outbound.is_full() || !registry.held_starts.is_empty()) {
             self.hold(held);
         } else {
             self.announce(held);
@@ -3752,11 +3802,26 @@ thread_local! {
     /// A pause of the tests, on the thread that deposits a call, between its admission and its
     /// push (`deposit`).
     pub(crate) static BEFORE_PUSH: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread of the gate, between its read of the state of the
+    /// main track and the exchange of the place of the stop (`stop_in_its_place`).
+    pub(crate) static BEFORE_STOP_PLACE: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread that sends an answer to a local source, between its
+    /// read of the state of the place and its read of its queues (`send_local`).
+    pub(crate) static BEFORE_LOCAL_FILES: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread that closes a local source, between the close of its
+    /// place and the keeping of its queues for the next opening (`LocalSource::close`).
+    pub(crate) static AFTER_LOCAL_CLOSE: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread of node S2, at the head of `apply_global_writes`,
+    /// before the mark of the global work comes down.
+    pub(crate) static BEFORE_GLOBAL_PASS: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread of node S2, each time its pass took an envelope of
+    /// the global queue, before it runs it (`apply_global_writes`).
+    pub(crate) static IN_GLOBAL_PASS: TestPause = const { core::cell::RefCell::new(None) };
 }
 
 /// Calls the pause `at` of this thread, if a test set one.
 #[cfg(test)]
-fn test_pause(at: &'static std::thread::LocalKey<TestPause>) {
+pub(crate) fn test_pause(at: &'static std::thread::LocalKey<TestPause>) {
     at.with(|pause| {
         if let Some(pause) = pause.borrow_mut().as_mut() {
             pause();

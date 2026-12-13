@@ -59,6 +59,9 @@ t3dd_reflect = { path = "../t3dd_reflect", features = ["serde"] }
 t3dd_math = { path = "../t3dd_math" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# The queues and the wake of a place of a local source, read by one load without a lock and
+# made again at an opening only (docs/design/commandes.md, amendment 88).
+arc-swap = { workspace = true }
 
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
 # for the tests that prove the boundary and node 1 allocate nothing.
