@@ -504,10 +504,16 @@ fn dry_run_given_twice_is_refused() {
 /// Each topic of the tool that counts its progress carries its rank, counted from 1, with its
 /// number, under a pair of `PROGRESS_PAIRS`: the federation reads its ratio from them. A pair
 /// is a field and the field of the same name in the plural; one the table does not hold fails,
-/// and so does a pair of the table no topic carries.
+/// and so does a pair of the table no topic carries. A topic that says a piece of work ended
+/// (its name ends with `_done`) counts: it carries a pair of the table, unless it is written
+/// among the exceptions below.
 #[test]
 fn every_counted_event_of_the_tool_names_a_progress_pair() {
     use t3dd_command::grammar::PROGRESS_PAIRS;
+    // Fixed (structure): the end of the name of a topic that says a piece of work ended.
+    const DONE_ENDING: &str = "_done";
+    // The topics ending so that do not count, each with its reason: none today.
+    const UNCOUNTED: &[&str] = &[];
     let mut carried = Vec::new();
     for topic in events::topics::SET.topics {
         let names: Vec<&str> = topic
@@ -516,6 +522,7 @@ fn every_counted_event_of_the_tool_names_a_progress_pair() {
             .iter()
             .map(|field| field.name)
             .collect();
+        let pairs_carried = carried.len();
         for rank in &names {
             let number = format!("{rank}s");
             if !names.contains(&number.as_str()) {
@@ -530,6 +537,13 @@ fn every_counted_event_of_the_tool_names_a_progress_pair() {
                 topic.name
             );
             carried.extend(pair);
+        }
+        if topic.name.ends_with(DONE_ENDING) && !UNCOUNTED.contains(&topic.name) {
+            assert!(
+                carried.len() > pairs_carried,
+                "{}: says a piece of work ended and carries no pair of the federation",
+                topic.name
+            );
         }
     }
     for pair in PROGRESS_PAIRS {

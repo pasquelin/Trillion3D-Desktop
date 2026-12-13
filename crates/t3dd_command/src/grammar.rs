@@ -147,6 +147,7 @@ pub const PROGRESS_PAIRS: &[(&str, &str)] = &[
     ("step", "steps"),
     ("trial", "trials"),
     ("project", "projects"),
+    ("point", "points"),
 ];
 
 /// The reserved domains and the module each belongs to, word for word and in the order of

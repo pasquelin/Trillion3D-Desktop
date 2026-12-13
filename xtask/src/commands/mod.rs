@@ -540,23 +540,18 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
                 }
             };
             let status = exit_status(&envelope);
-            // The error and the field are read in the envelope held here, built as a value only
-            // when one of them is needed: never a text written then read again.
-            let held =
-                (status != 0 || result_text.is_some()).then(|| envelope.json_value(&tool.registry));
+            // The error and the field are read in the envelope held here: never a text written
+            // then read again, nothing built for them.
             if status != 0 {
-                let message = held
-                    .as_ref()
-                    .and_then(|held| held["error"]["message"].as_str())
+                let message = envelope.error_text();
+                let message = message
+                    .as_deref()
                     .unwrap_or("it did not end well; its envelope says how");
                 let _written = writeln!(errors, "error: {name}: {message}").is_ok();
             }
             match result_text {
                 // The text alone, for a script that passes it on.
-                Some(field) if status == 0 => match held
-                    .as_ref()
-                    .and_then(|held| held["result"][field.as_str()].as_str())
-                {
+                Some(field) if status == 0 => match envelope.result_text(&field) {
                     Some(text) => writeln!(out, "{text}").map(|()| status),
                     None => {
                         let _written = writeln!(
