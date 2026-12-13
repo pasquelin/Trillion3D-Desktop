@@ -138,10 +138,6 @@ t3dd_controls = { path = "../t3dd_controls", features = ["test-support"] }
 # thread (`test_kit::thread_work_ms`), through the safe interface of `rustix`, a key of the workspace.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 rustix = { workspace = true }
-# For the tests only: the facade with the federation of the providers, so that the public names
-# the tests pin (`engine_settings/declared_names_tests.rs`) are the same whatever the options of
-# the build, `command.provider.*` included.
-t3dd_engine = { path = "../t3dd_engine", features = ["federation"] }
 
 [lints]
 workspace = true
