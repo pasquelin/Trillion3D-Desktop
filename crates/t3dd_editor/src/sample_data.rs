@@ -4,9 +4,10 @@
 //! value of example itself: it reads this table, and the commands `editor.sample.*` change the
 //! values here as they change the engine's settings in its registry.
 
-use crate::labels::{Label, Language};
+use crate::labels::{Label, Language, unit_words};
 use t3dd_controls::canvas::{Pixel, rgb};
 use t3dd_controls::settings::TextValues;
+use t3dd_reflect::Unit;
 use t3dd_settings::SettingValue;
 
 use crate::command::Rgb;
@@ -69,12 +70,13 @@ pub(crate) enum Kind {
     Toggle,
     /// One of these.
     Choice(&'static [Choice]),
-    /// A number within bounds, of a step and decimals.
+    /// A number within bounds, of a step and decimals, and the unit its field writes after it.
     Number {
         min: f64,
         max: f64,
         step: f64,
         decimals: usize,
+        unit: SampleUnit,
     },
     /// A number on a slider.
     Slider { min: f64, max: f64, step: f64 },
@@ -84,6 +86,27 @@ pub(crate) enum Kind {
     Color,
     /// A button that acts (it has no value): its words.
     Action(Label),
+}
+
+/// The unit a number of example is written in, declared with its line, never in the words that
+/// explain it: a unit of the closed list of the schemas, written in the words the engine's settings
+/// get ([`unit_words`]), or the mebibytes a pool of memory is set in, which that list does not hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SampleUnit {
+    /// A unit of the schemas (`Unit::None`: none written).
+    Declared(Unit),
+    /// Mebibytes.
+    Mebibytes,
+}
+
+impl SampleUnit {
+    /// Its words in `language`, as the field writes them after its value.
+    pub(crate) fn words(self, language: Language) -> &'static str {
+        match self {
+            Self::Declared(unit) => unit_words(unit.as_str(), language),
+            Self::Mebibytes => Label::UnitMebibyte.text(language),
+        }
+    }
 }
 
 /// A value of example.
@@ -256,13 +279,24 @@ const fn row(
     }
 }
 
-const fn number(min: f64, max: f64, step: f64, decimals: usize) -> Kind {
+const fn number(
+    (min, max): (f64, f64),
+    step: f64,
+    decimals: usize,
+    unit: SampleUnit,
+) -> Kind {
     Kind::Number {
         min,
         max,
         step,
         decimals,
+        unit,
     }
+}
+
+/// A unit of the schemas, for a line of example.
+const fn declared(unit: Unit) -> SampleUnit {
+    SampleUnit::Declared(unit)
 }
 
 /// Fixed (format): the hexadecimal digits of a colour written `#RRGGBB`.
@@ -331,14 +365,14 @@ pub(crate) static ROWS: &[SampleRow] = &[
     row(PageId::Quality, "quality.effects", (Label::QualityEffects, Some(Label::QualityEffectsHelp)), Kind::Choice(LEVELS), Initial::Choice(0)),
     row(PageId::Quality, "quality.foliage", (Label::QualityFoliage, Some(Label::QualityFoliageHelp)), Kind::Choice(LEVELS), Initial::Choice(0)),
     row(PageId::Quality, "quality.indirect_light", (Label::QualityIndirectLight, Some(Label::QualityIndirectLightHelp)), Kind::Choice(LEVELS), Initial::Choice(0)),
-    row(PageId::World, "world.geometry_pool", (Label::RowGeometryPool, Some(Label::RowGeometryPoolHelp)), number(0.0, 4096.0, 16.0, 0), Initial::Number(512.0)),
-    row(PageId::World, "world.texture_pool", (Label::RowTexturePool, Some(Label::RowTexturePoolHelp)), number(0.0, 4096.0, 16.0, 0), Initial::Number(256.0)),
+    row(PageId::World, "world.geometry_pool", (Label::RowGeometryPool, Some(Label::RowGeometryPoolHelp)), number((0.0, 4096.0), 16.0, 0, SampleUnit::Mebibytes), Initial::Number(512.0)),
+    row(PageId::World, "world.texture_pool", (Label::RowTexturePool, Some(Label::RowTexturePoolHelp)), number((0.0, 4096.0), 16.0, 0, SampleUnit::Mebibytes), Initial::Number(256.0)),
     row(PageId::World, "world.temporal_antialiasing", (Label::RowTemporalAa, Some(Label::RowTemporalAaHelp)), Kind::Toggle, Initial::Bool(true)),
-    row(PageId::World, "world.pixel_error", (Label::RowPixelError, Some(Label::RowPixelErrorHelp)), number(0.1, 8.0, 0.1, 1), Initial::Number(1.0)),
-    row(PageId::Physics, "physics.simulation_range", (Label::RowSimulationRange, Some(Label::RowSimulationRangeHelp)), number(0.0, 10_000.0, 1.0, 0), Initial::Number(500.0)),
-    row(PageId::Physics, "physics.step", (Label::RowPhysicsStep, Some(Label::RowPhysicsStepHelp)), number(0.001, 0.1, 0.001, 4), Initial::Number(0.0167)),
-    row(PageId::Physics, "physics.restitution_threshold", (Label::RowRestitution, Some(Label::RowRestitutionHelp)), number(0.0, 10.0, 0.1, 2), Initial::Number(1.0)),
-    row(PageId::Physics, "physics.penetration_slop", (Label::RowPenetration, Some(Label::RowPenetrationHelp)), number(0.0, 0.1, 0.001, 3), Initial::Number(0.005)),
+    row(PageId::World, "world.pixel_error", (Label::RowPixelError, Some(Label::RowPixelErrorHelp)), number((0.1, 8.0), 0.1, 1, declared(Unit::Pixel)), Initial::Number(1.0)),
+    row(PageId::Physics, "physics.simulation_range", (Label::RowSimulationRange, Some(Label::RowSimulationRangeHelp)), number((0.0, 10_000.0), 1.0, 0, declared(Unit::Meter)), Initial::Number(500.0)),
+    row(PageId::Physics, "physics.step", (Label::RowPhysicsStep, Some(Label::RowPhysicsStepHelp)), number((0.001, 0.1), 0.001, 4, declared(Unit::Second)), Initial::Number(0.0167)),
+    row(PageId::Physics, "physics.restitution_threshold", (Label::RowRestitution, Some(Label::RowRestitutionHelp)), number((0.0, 10.0), 0.1, 2, declared(Unit::MeterPerSecondSquared)), Initial::Number(1.0)),
+    row(PageId::Physics, "physics.penetration_slop", (Label::RowPenetration, Some(Label::RowPenetrationHelp)), number((0.0, 0.1), 0.001, 3, declared(Unit::Meter)), Initial::Number(0.005)),
     row(PageId::Audio, "audio.master.volume", (Label::SoundMasterVolume, Some(Label::SoundMasterVolumeHelp)), Kind::Slider { min: 0.0, max: 1.0, step: 0.01 }, Initial::Number(1.0)),
     row(PageId::Audio, "audio.master.count", (Label::SoundMasterCount, Some(Label::SoundMasterCountHelp)), Kind::Choice(COUNTS), Initial::Choice(3)),
     row(PageId::Audio, "audio.master.rule", (Label::SoundMasterRule, Some(Label::SoundRuleHelp)), Kind::Choice(RULES), Initial::Choice(1)),
@@ -354,9 +388,9 @@ pub(crate) static ROWS: &[SampleRow] = &[
     row(PageId::Debug, "debug.stats", (Label::RowStats, Some(Label::RowStatsHelp)), Kind::Toggle, Initial::Bool(false)),
     row(PageId::Debug, "debug.profiling", (Label::RowProfiling, Some(Label::RowProfilingHelp)), Kind::Toggle, Initial::Bool(false)),
     row(PageId::Debug, "debug.view", (Label::RowDiagnostic, Some(Label::RowDiagnosticHelp)), Kind::Choice(VIEWS), Initial::Choice(0)),
-    row(PageId::Compiler, "compiler.triangle_budget", (Label::RowTriangleBudget, Some(Label::RowTriangleBudgetHelp)), number(0.0, 10_000_000.0, 1000.0, 0), Initial::Number(1_000_000.0)),
-    row(PageId::Compiler, "compiler.threads", (Label::RowCompilerThreads, Some(Label::RowCompilerThreadsHelp)), number(1.0, 64.0, 1.0, 0), Initial::Number(8.0)),
-    row(PageId::Compiler, "compiler.memory", (Label::RowRamBudget, Some(Label::RowRamBudgetHelp)), number(256.0, 65_536.0, 256.0, 0), Initial::Number(4096.0)),
+    row(PageId::Compiler, "compiler.triangle_budget", (Label::RowTriangleBudget, Some(Label::RowTriangleBudgetHelp)), number((0.0, 10_000_000.0), 1000.0, 0, declared(Unit::None)), Initial::Number(1_000_000.0)),
+    row(PageId::Compiler, "compiler.threads", (Label::RowCompilerThreads, Some(Label::RowCompilerThreadsHelp)), number((1.0, 64.0), 1.0, 0, declared(Unit::None)), Initial::Number(8.0)),
+    row(PageId::Compiler, "compiler.memory", (Label::RowRamBudget, Some(Label::RowRamBudgetHelp)), number((256.0, 65_536.0), 256.0, 0, SampleUnit::Mebibytes), Initial::Number(4096.0)),
     row(PageId::Compiler, "compiler.simplification", (Label::RowSimplification, Some(Label::RowSimplificationHelp)), Kind::Toggle, Initial::Bool(true)),
     row(PageId::Three, "view.scheme", (Label::RowNavPreset, Some(Label::RowNavPresetHelp)), Kind::Choice(SCHEMES), Initial::Choice(0)),
     row(PageId::Three, "view.orbit_with", (Label::RowOrbitWith, Some(Label::RowOrbitWithHelp)), Kind::Choice(ORBITS), Initial::Choice(0)),
@@ -1157,6 +1191,21 @@ const fn number_field(
     )
 }
 
+/// The same field of a number, `unit` written after its value: its text as the schemas write it,
+/// which the form turns into the words of the language of the window
+/// ([`crate::panels::form_fields`]), the one place a field of example says its unit.
+const fn measured(
+    kind: t3dd_controls::widgets::FormKind,
+    unit: Unit,
+) -> t3dd_controls::widgets::FormKind {
+    match kind {
+        t3dd_controls::widgets::FormKind::Number(spec) => {
+            t3dd_controls::widgets::FormKind::Number(spec.unit(unit.as_str()))
+        }
+        other => other,
+    }
+}
+
 /// A number of the character that is never under zero, of `step` and `decimals`: a speed, a
 /// braking, a height, a length of time, a count.
 const fn positive(step: f64, decimals: usize) -> t3dd_controls::widgets::FormKind {
@@ -1178,15 +1227,15 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
         Label::SetupWalkingHelp,
         true,
         &[
-            number_field(Label::SetupWalkSpeed, positive(0.1, 2), 6.0),
-            number_field(Label::SetupAcceleration, positive(0.1, 2), 20.48),
+            number_field(Label::SetupWalkSpeed, measured(positive(0.1, 2), Unit::MeterPerSecond), 6.0),
+            number_field(Label::SetupAcceleration, measured(positive(0.1, 2), Unit::MeterPerSecondSquared), 20.48),
             number_field(Label::SetupFootFriction, positive(0.1, 2), 8.0),
-            number_field(Label::SetupGroundBraking, positive(0.1, 2), 20.48),
+            number_field(Label::SetupGroundBraking, measured(positive(0.1, 2), Unit::MeterPerSecondSquared), 20.48),
             number_field(Label::SetupBrakeMultiplier, positive(0.1, 2), 2.0),
-            number_field(Label::SetupStickLeastSpeed, positive(0.1, 2), 0.0),
-            number_field(Label::SetupStepHeight, positive(0.01, 2), 0.45),
-            number_field(Label::SetupMaxSlope, positive(1.0, 3), 44.765),
-            number_field(Label::SetupTurnSpeed, positive(30.0, 0), 0.0),
+            number_field(Label::SetupStickLeastSpeed, measured(positive(0.1, 2), Unit::MeterPerSecond), 0.0),
+            number_field(Label::SetupStepHeight, measured(positive(0.01, 2), Unit::Meter), 0.45),
+            number_field(Label::SetupMaxSlope, measured(positive(1.0, 3), Unit::Degree), 44.765),
+            number_field(Label::SetupTurnSpeed, measured(positive(30.0, 0), Unit::DegreePerSecond), 0.0),
         ],
     ),
     (
@@ -1194,33 +1243,33 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
         Label::SetupJumpingHelp,
         true,
         &[
-            number_field(Label::SetupJumpSpeed, positive(0.1, 2), 4.2),
+            number_field(Label::SetupJumpSpeed, measured(positive(0.1, 2), Unit::MeterPerSecond), 4.2),
             number_field(Label::SetupJumps, from_least(1.0, 0, 1.0), 1.0),
-            number_field(Label::SetupJumpHoldTime, positive(0.01, 2), 0.0),
+            number_field(Label::SetupJumpHoldTime, measured(positive(0.01, 2), Unit::Second), 0.0),
             switch_field(Label::SetupHeldJumpGravity, true),
             switch_field(Label::SetupKeepJumpSpeed, true),
             number_field(Label::SetupSteerInAir, SHARE, 0.05),
             number_field(Label::SetupAirBoost, positive(0.1, 2), 2.0),
-            number_field(Label::SetupAirBoostBelow, positive(0.01, 2), 0.25),
+            number_field(Label::SetupAirBoostBelow, measured(positive(0.01, 2), Unit::MeterPerSecond), 0.25),
             number_field(Label::SetupGravityShare, positive(0.1, 2), 1.0),
-            number_field(Label::SetupAirBraking, positive(0.1, 2), 0.0),
+            number_field(Label::SetupAirBraking, measured(positive(0.1, 2), Unit::MeterPerSecondSquared), 0.0),
             number_field(Label::SetupAirSideFriction, positive(0.1, 2), 0.0),
-            number_field(Label::SetupFallSpeedMost, positive(1.0, 0), 40.0),
+            number_field(Label::SetupFallSpeedMost, measured(positive(1.0, 0), Unit::MeterPerSecond), 40.0),
         ],
     ),
     (
         Label::SetupBody,
         Label::SetupBodyHelp,
         false,
-        &[number_field(Label::SetupEyeHeight, positive(0.01, 2), 1.52)],
+        &[number_field(Label::SetupEyeHeight, measured(positive(0.01, 2), Unit::Meter), 1.52)],
     ),
     (
         Label::SetupWeight,
         Label::SetupWeightHelp,
         false,
         &[
-            number_field(Label::SetupMass, positive(1.0, 0), 100.0),
-            number_field(Label::SetupPushStrength, positive(1.0, 0), 250.0),
+            number_field(Label::SetupMass, measured(positive(1.0, 0), Unit::Kilogram), 100.0),
+            number_field(Label::SetupPushStrength, measured(positive(1.0, 0), Unit::Newton), 250.0),
         ],
     ),
     (
@@ -1234,10 +1283,10 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
                 false,
                 t3dd_controls::widgets::FormValue::Text(""),
             ),
-            number_field(Label::SetupLookDown, free(1.0, 0), -89.0),
-            number_field(Label::SetupLookUp, free(1.0, 0), 89.0),
-            number_field(Label::SetupHeadBob, positive(0.001, 3), 0.035),
-            number_field(Label::SetupLandingDip, positive(0.01, 2), 0.06),
+            number_field(Label::SetupLookDown, measured(free(1.0, 0), Unit::Degree), -89.0),
+            number_field(Label::SetupLookUp, measured(free(1.0, 0), Unit::Degree), 89.0),
+            number_field(Label::SetupHeadBob, measured(positive(0.001, 3), Unit::Meter), 0.035),
+            number_field(Label::SetupLandingDip, measured(positive(0.01, 2), Unit::Second), 0.06),
         ],
     ),
     (
@@ -1246,8 +1295,8 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
         false,
         &[
             switch_field(Label::SetupCanCrouch, false),
-            number_field(Label::SetupCrouchHeight, positive(0.01, 2), 0.8),
-            number_field(Label::SetupCrouchSpeed, positive(0.1, 2), 3.0),
+            number_field(Label::SetupCrouchHeight, measured(positive(0.01, 2), Unit::Meter), 0.8),
+            number_field(Label::SetupCrouchSpeed, measured(positive(0.1, 2), Unit::MeterPerSecond), 3.0),
             switch_field(Label::SetupCrouchFromFeet, false),
         ],
     ),
@@ -1257,13 +1306,13 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
         false,
         &[
             switch_field(Label::SetupCanSwim, true),
-            number_field(Label::SetupSwimSpeed, positive(0.1, 2), 3.0),
-            number_field(Label::SetupSwimBraking, positive(0.1, 2), 0.0),
+            number_field(Label::SetupSwimSpeed, measured(positive(0.1, 2), Unit::MeterPerSecond), 3.0),
+            number_field(Label::SetupSwimBraking, measured(positive(0.1, 2), Unit::MeterPerSecondSquared), 0.0),
             number_field(Label::SetupBuoyancy, positive(0.1, 2), 1.0),
             number_field(Label::SetupFluidFriction, positive(0.1, 2), 0.3),
             switch_field(Label::SetupFlying, false),
-            number_field(Label::SetupFlySpeed, positive(0.1, 2), 6.0),
-            number_field(Label::SetupFlyBraking, positive(0.1, 2), 0.0),
+            number_field(Label::SetupFlySpeed, measured(positive(0.1, 2), Unit::MeterPerSecond), 6.0),
+            number_field(Label::SetupFlyBraking, measured(positive(0.1, 2), Unit::MeterPerSecondSquared), 0.0),
         ],
     ),
     (
@@ -1271,8 +1320,8 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
         Label::SetupSimulationHelp,
         false,
         &[
-            number_field(Label::SetupBrakingStep, positive(0.001, 4), 1.0 / 33.0),
-            number_field(Label::SetupLongestStep, positive(0.01, 2), 0.05),
+            number_field(Label::SetupBrakingStep, measured(positive(0.001, 4), Unit::Second), 1.0 / 33.0),
+            number_field(Label::SetupLongestStep, measured(positive(0.01, 2), Unit::Second), 0.05),
             number_field(Label::SetupSubsteps, from_least(1.0, 0, 1.0), 8.0),
             number_field(Label::SetupApexTries, positive(1.0, 0), 2.0),
         ],

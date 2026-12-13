@@ -895,6 +895,25 @@ fn value_words(value: &Value, whole: bool) -> Option<String> {
     })
 }
 
+/// The default of the line of example `row` as a person reads it in `language`, from its declaration
+/// alone ([`sample_data::SampleRow::default`]): a number in its shortest form with the decimal sign
+/// of the window (its unit stands in its field), a choice by its words, a switch, a text and a colour
+/// as the window writes them; none for a button that acts.
+fn default_words(row: &sample_data::SampleRow, language: Language) -> Option<String> {
+    let default = row.default.value();
+    Some(match (&default, row.kind) {
+        (Value::Choice(rank), Kind::Choice(choices)) => choices
+            .get(usize::from(*rank))?
+            .text(language)
+            .to_owned(),
+        (Value::Number(number), _) => {
+            settings_origin::readable(&number.to_string(), crate::labels::decimal_sign())
+                .into_owned()
+        }
+        _ => value_words(&default, false)?,
+    })
+}
+
 /// Writes after `out` the words of a value of the engine the window shows without setting it: in
 /// the room `out` already has, a list without a storage of its own.
 fn write_engine_words(out: &mut String, value: &SettingValue) {
@@ -1099,12 +1118,14 @@ impl Config {
                     max,
                     step,
                     decimals,
+                    unit,
                 } => Control::Number(
                     NumberField::new(0.0),
                     NumberSpec {
                         min,
                         max,
-                        ..NumberSpec::new(step, decimals)
+                        // Its unit, declared with its line, written by its field.
+                        ..NumberSpec::new(step, decimals).unit(unit.words(language))
                     },
                 ),
                 Kind::Slider { min, max, step } => Control::Slider(
@@ -2147,6 +2168,14 @@ impl Config {
         let Some(row) = self.rows.get(index) else {
             return false;
         };
+        // A line of example puts back the default its line declares, which its bubble says; one
+        // that writes a setting of the editor shows what that setting holds, not a default of its
+        // own.
+        if let Source::Sample(rank) = row.source {
+            return row.reset_differs() == Some(true)
+                && Samples::setting_of(rank).is_none()
+                && self.sample_back_tip(rank, index);
+        }
         let (Source::Engine(key), Some(level)) = (row.source, row.kept.back) else {
             return false;
         };
@@ -2185,6 +2214,33 @@ impl Config {
                 None => {}
             }
         }
+        true
+    }
+
+    /// The words of the bubble of the button of the line of example `index`, of rank `rank` in
+    /// [`sample_data::ROWS`], that puts its default back: what comes back, the default its line
+    /// declares, in the words a person reads. Composed when the pointer comes onto the button, not
+    /// at each move over it. Whether the button has a bubble: not a button that acts.
+    fn sample_back_tip(&mut self, rank: usize, index: usize) -> bool {
+        if self.tip.map(|(id, _)| id) == Some(TIP_BACK + index as u64) {
+            return true;
+        }
+        let language = self.language;
+        let Some(value) = sample_data::ROWS
+            .get(rank)
+            .and_then(|row| default_words(row, language))
+        else {
+            return false;
+        };
+        let (name, explains) = &mut self.tip_words;
+        name.clear();
+        name.push_str(Label::TipBackToDefault.text(language));
+        explains.clear();
+        crate::labels::fill(
+            explains,
+            Label::TipComesBack.text(language),
+            &[Label::SourceDefault.text(language), value.as_str()],
+        );
         true
     }
 
@@ -5467,6 +5523,56 @@ mod tests {
             panic!("its button has a tooltip");
         };
         assert_eq!(tip.explains, "Revient : Défaut (100)");
+    }
+
+    /// A line of example writes its unit in its field, and its button that puts the default back
+    /// says the default its line declares (editeur.md amendment 18): its explanation writes
+    /// neither. Fault caught: a default or a unit written by hand in the words of a line (« 0,02 m
+    /// by default » where the line's default is 0,005), false as soon as its declaration moves.
+    #[test]
+    fn a_line_of_example_takes_its_unit_and_its_default_from_its_declaration() {
+        let (_host, mut session, _on) = opened();
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let setup = (&text, &look);
+        let name = "physics.penetration_slop";
+        let Some(rank) = Samples::rank(name) else {
+            panic!("{name} is a line of example");
+        };
+        assert_eq!(session.samples.set(rank, "0.02"), Ok(()));
+        let mut config = window(&session, setup, PageId::Physics);
+        let (index, _) = shown_line(&mut config, PageId::Physics, &|row| row.name == name, setup);
+        let Control::Number(_, spec) = &config.rows[index].control else {
+            panic!("{name} is a number");
+        };
+        assert_eq!(spec.unit, "m", "its field writes its unit");
+        let words = config.rows[index].said.help().to_owned();
+        assert!(
+            !words.chars().any(char::is_numeric),
+            "its explanation writes no number: {words}"
+        );
+        let Some(rect) = config
+            .visible
+            .iter()
+            .find_map(|(item, rect)| (*item == Item::Row(index)).then_some(*rect))
+        else {
+            panic!("{name} is seen");
+        };
+        let line = config.line_at(index, rect);
+        let reset = Rect::middle(line.reset);
+        let _ = config.event(Event::Move(reset, Mods::default()), setup, &session);
+        let Some((_, tip)) = config.tip() else {
+            panic!("its button says what comes back");
+        };
+        assert_eq!(tip.name, "Remettre la valeur par défaut");
+        let sign = crate::labels::decimal_sign();
+        assert_eq!(tip.explains, format!("Revient : Défaut (0{sign}005)"));
+        // Put back to its default, its button has nothing to say.
+        assert_eq!(session.samples.set(rank, "0.005"), Ok(()));
+        let mut config = window(&session, setup, PageId::Physics);
+        let (index, _) = shown_line(&mut config, PageId::Physics, &|row| row.name == name, setup);
+        assert_eq!(config.rows[index].reset_differs(), Some(false));
+        assert!(!config.back_tip(index, &session, false));
     }
 
     /// The theme, the density, the accent and the reduced motion are set by the window: each line

@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use t3dd_ecs::EntityHandle;
 
 use crate::command::{Action, Log, LogLevel, LogTopic};
-use crate::labels::{self, Label, Language};
+use crate::labels::{self, Label, Language, unit_words};
 use crate::sample_data::{
     CHARACTER_GROUPS, DOCUMENT_COUNT, GENERATION_DONE, GENERATION_FIELDS, MODELS, NEW_KIND_COUNT,
     NEW_KINDS, NEW_TILES_MOST, SampleField,
@@ -1918,8 +1918,11 @@ pub(crate) fn form_fields(
             |(name, kind, required, default)| FormField {
                 name: name.text(language),
                 // A span says where it starts, where it ends and its unit in the language of the
-                // window.
+                // window; a number its unit, declared with its field as the schemas write it.
                 kind: match *kind {
+                    FormKind::Number(spec) => {
+                        FormKind::Number(spec.unit(unit_words(spec.unit, language)))
+                    }
                     FormKind::Span(spec, _) => FormKind::Span(
                         spec,
                         [
