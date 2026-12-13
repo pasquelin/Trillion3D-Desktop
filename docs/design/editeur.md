@@ -2440,7 +2440,7 @@ est sur `lot/doublons-28-petits`, le 15 sur `lot/composants-calibreur`, le 16 su
 
 ### Amendement 19 — ce que le pas 1b a fixé : les arguments prêtés, l'enveloppe rendue, les fichiers du chemin d'un appel (2026-12-13)
 
-**Brouillon, à valider** (DEC-233). Écrit par l'implémenteur du pas 1b (branche
+**Validé par l'agent qui conduit le 2026-12-13 (DEC-233), après trois tours de la relecture complète et deux lectures de conformité.** Écrit par l'implémenteur du pas 1b (branche
 `lot/editeur-geste-sans-allocation`, partie de `develop` à `b10dba68e`) ; numéro vérifié libre sur toutes les
 branches du dépôt, de nouveau à la conformité du 2026-12-13 : le 18 est sur `lot/doublons-32-aides-de-ligne`,
 le 20 sur `develop` (et `lot/core-reglages-projet-lies`), aucune branche ne tient le 19 ; à la reprise de
