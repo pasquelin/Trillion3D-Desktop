@@ -5,8 +5,9 @@
 //! of a module (amendment 50 point 2 (a) and (d), amendment 51), the source of a person at a
 //! terminal and of one at the interface, a call answered at once and one that waits (`call_now`,
 //! `queued`), an answer read as JSON, the form of a type and its comparison with the form kept
-//! of it (`form_of`, `written_as_kept`, amendment 93), a registry of the tests, the topics a test hears with
-//! their sorter and what it hears of them (`Heard`), the result an answer carries and the runner
+//! of it (`form_of`, `written_as_kept`, amendment 93), a value written as JSON and read back
+//! (`read_back`), a registry of the tests, the topics a test hears with their sorter and what it
+//! hears of them (`Heard`), the result an answer carries and the runner
 //! that holds the background jobs for the test to step (amendment 50 point 2 (c)), each written
 //! once;
 //! and the three modules the tests of the surfaces declare with the macros (`surface_modules`,
@@ -259,13 +260,23 @@ pub fn answer_json(
     }
 }
 
-/// The form `values`, all of one type, are written in: the stable name of their type, the
-/// fingerprint of its shape, its schema without the texts and, when the build holds them (the
-/// level "texts" of the reflection, `descriptions`), with them, and the JSON each value is written
-/// as in an answer (`ValueToSerde`, as the envelope). What [`written_as_kept`] compares, and what
-/// a test keeps of a type to prove later that its form did not change.
+/// The form `values`, all of one type (refused otherwise), are written in: the stable name of
+/// their type, the fingerprint of its shape, its schema without the texts and, when the build
+/// holds them (the level "texts" of the reflection, `descriptions`), with them, and the JSON each
+/// value is written as in an answer (`ValueToSerde`, as the envelope). What [`written_as_kept`]
+/// compares, and what a test keeps of a type to prove later that its form did not change.
 fn form_of(values: &[&dyn Reflect]) -> Result<serde_json::Value, String> {
     let desc = values.first().ok_or("no value to write")?.type_desc();
+    if let Some(other) = values
+        .iter()
+        .find(|value| !value.type_desc().same_type(desc))
+    {
+        return Err(format!(
+            "the values are of one type: `{}` beside `{}`",
+            other.type_desc().stable_name,
+            desc.stable_name
+        ));
+    }
     let mut form = serde_json::Map::new();
     form.insert("name".to_owned(), desc.stable_name.into());
     form.insert("fingerprint".to_owned(), desc.shape_hash.into());
@@ -294,7 +305,8 @@ fn form_of(values: &[&dyn Reflect]) -> Result<serde_json::Value, String> {
 /// the same values before a change that should leave it as it was: the name, the fingerprint,
 /// the schema and each value, compared as written, the order of their fields included; and, when
 /// the build holds the texts, the schema with them, but for the fields of `texts_changed`, whose
-/// documentation must differ from the one kept, said each time. What a type that flattens part
+/// documentation must differ from the one kept, said each time, and still be written (each of
+/// them a field of the type, checked with or without the texts). What a type that flattens part
 /// of its fields (docs/design/ecs.md, amendment 66) proves against the form it had when it wrote
 /// each field itself; the failure says what differs, both forms written out.
 pub fn written_as_kept(
@@ -305,19 +317,29 @@ pub fn written_as_kept(
     let mut kept: serde_json::Value =
         serde_json::from_str(kept).map_err(|error| error.to_string())?;
     let now = form_of(values)?;
+    // Each field said changed is a field of the type, whether the build holds the texts or not.
+    if let Some(field) = texts_changed.iter().find(|field| {
+        now.pointer(&format!("/schema/properties/{field}"))
+            .is_none()
+    }) {
+        return Err(format!("`{field}` is not a field of {}", now["name"]));
+    }
     let mut parts = vec!["name", "fingerprint", "schema", "values"];
     if t3dd_reflect::DESCRIPTIONS_BUILT {
         parts.push("schema_with_texts");
         for field in texts_changed {
-            let path = format!("/schema_with_texts/properties/{field}/description");
-            let text = now.pointer(&path).cloned();
+            let path = format!("/schema_with_texts/properties/{field}");
+            let text = now
+                .pointer(&format!("{path}/description"))
+                .cloned()
+                .ok_or_else(|| format!("the field `{field}` is no longer documented"))?;
             let slot = kept
-                .pointer_mut(&path)
+                .pointer_mut(&format!("{path}/description"))
                 .ok_or_else(|| format!("the kept form documents no field `{field}`"))?;
-            if text.as_ref() == Some(&*slot) {
+            if text == *slot {
                 return Err(format!("the documentation of `{field}` did not change"));
             }
-            *slot = text.unwrap_or_default();
+            *slot = text;
         }
     }
     for part in parts {
@@ -332,6 +354,28 @@ pub fn written_as_kept(
         }
     }
     Ok(())
+}
+
+/// `value` written as JSON as an answer writes it (`ValueToSerde`), then read back as the
+/// arguments of a command are read (`ReflectSeed`, an unknown field refused, the names looked up
+/// only), into the starting value of its type: the way a value of arguments goes to a caller and
+/// comes back. A test compares what comes back with `value`.
+pub fn read_back<T: t3dd_reflect::Reflected>(value: &T) -> Result<T, String> {
+    use serde::de::DeserializeSeed;
+    let text = serde_json::to_string(&t3dd_reflect::ValueToSerde(value))
+        .map_err(|error| error.to_string())?;
+    let mut target = T::starting().ok_or("the type has no starting value to read into")?;
+    let mut deserializer = serde_json::Deserializer::from_str(&text);
+    let mut seed = t3dd_reflect::ReflectSeed::new(
+        &mut target,
+        t3dd_reflect::UnknownFields::Refuse,
+        t3dd_reflect::NameRule::LookupOnly,
+    );
+    (&mut seed)
+        .deserialize(&mut deserializer)
+        .and_then(|()| deserializer.end())
+        .map_err(|error| format!("{text} is not read back: {error}"))?;
+    Ok(target)
 }
 
 /// The invocation of a call that waits: an answer at once fails the test, with its envelope.
