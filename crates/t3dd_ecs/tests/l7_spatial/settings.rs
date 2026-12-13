@@ -42,7 +42,7 @@ fn the_margin_of_the_levels_changes_the_form() -> Outcome {
         world.set_propagation_costs(CHEAPER_BY_LEVELS)?;
         set(
             &mut world,
-            t3dd_ecs::settings::EcsSpatialSettings::LEVEL_PASS_MARGIN_NAME,
+            EcsSpatialSettings::LEVEL_PASS_MARGIN_NAME,
             margin,
         )?;
         assert_eq!(world.spatial_rules()?.level_pass_margin, margin);
@@ -91,7 +91,7 @@ fn the_shear_tolerance_changes_what_is_sheared() -> Outcome {
         if let Some(tolerance) = tolerance {
             set(
                 &mut world,
-                t3dd_ecs::settings::EcsSpatialSettings::SHEAR_TOLERANCE_NAME,
+                EcsSpatialSettings::SHEAR_TOLERANCE_NAME,
                 tolerance,
             )?;
         }
@@ -111,7 +111,7 @@ fn the_passes_by_depths_follow_their_setting() -> Outcome {
         world.set_propagation_costs(LEVELS)?;
         set_value(
             &mut world,
-            t3dd_ecs::settings::EcsSpatialSettings::DEPTH_PASSES_NAME,
+            EcsSpatialSettings::DEPTH_PASSES_NAME,
             SettingValue::Unsigned(u64::from(passes)),
         )?;
         assert_eq!(world.spatial_rules()?.depth_passes, passes);
@@ -143,11 +143,11 @@ fn the_coverage_lists_the_spatial_settings_to_measure() -> Outcome {
     )?;
     let coverage = SettingsSearch::coverage_of(&registry);
     for name in [
-        t3dd_ecs::settings::EcsSpatialSettings::SHEAR_TOLERANCE_NAME,
-        t3dd_ecs::settings::EcsSpatialSettings::CALIBRATION_NODES_NAME,
-        t3dd_ecs::settings::EcsSpatialSettings::DEPTH_PASSES_NAME,
-        t3dd_ecs::settings::EcsSpatialSettings::CALIBRATION_MIN_TICKS_NAME,
-        t3dd_ecs::settings::EcsSpatialSettings::PAGE_MERGE_FILL_NAME,
+        EcsSpatialSettings::SHEAR_TOLERANCE_NAME,
+        EcsSpatialSettings::CALIBRATION_NODES_NAME,
+        EcsSpatialSettings::DEPTH_PASSES_NAME,
+        EcsSpatialSettings::CALIBRATION_MIN_TICKS_NAME,
+        EcsSpatialSettings::PAGE_MERGE_FILL_NAME,
     ] {
         let prefix = format!("{name}: ");
         assert!(

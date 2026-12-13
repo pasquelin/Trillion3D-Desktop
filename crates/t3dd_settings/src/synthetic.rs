@@ -195,6 +195,7 @@ fn is_fact_name(name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::fact::FactValue;
+    use crate::fact_names;
 
     #[test]
     fn a_table_that_does_not_read_is_said_with_its_line() {
@@ -224,42 +225,24 @@ mod tests {
         };
         let facts = &low_power.facts;
         for (fact, value) in [
-            (crate::fact_names::OS, FactValue::Text("macos".into())),
-            (crate::fact_names::ARCH, FactValue::Text("aarch64".into())),
+            (fact_names::OS, FactValue::Text("macos".into())),
+            (fact_names::ARCH, FactValue::Text("aarch64".into())),
+            (fact_names::CPU_CACHE_LINE_BYTES, FactValue::Unsigned(128)),
+            (fact_names::MEMORY_PAGE_BYTES, FactValue::Unsigned(16_384)),
+            (fact_names::CPU_ALLOWED_UNITS, FactValue::Unsigned(12)),
+            (fact_names::CPU_AVAILABLE_TOTAL, FactValue::Unsigned(6)),
             (
-                crate::fact_names::CPU_CACHE_LINE_BYTES,
-                FactValue::Unsigned(128),
-            ),
-            (
-                crate::fact_names::MEMORY_PAGE_BYTES,
-                FactValue::Unsigned(16_384),
-            ),
-            (
-                crate::fact_names::CPU_ALLOWED_UNITS,
-                FactValue::Unsigned(12),
-            ),
-            (
-                crate::fact_names::CPU_AVAILABLE_TOTAL,
-                FactValue::Unsigned(6),
-            ),
-            (
-                crate::fact_names::MEMORY_TOTAL_BYTES,
+                fact_names::MEMORY_TOTAL_BYTES,
                 FactValue::Unsigned(103_079_215_104),
             ),
-            (
-                crate::fact_names::DEVICE_CLASS,
-                FactValue::Text("laptop".into()),
-            ),
-            (
-                crate::fact_names::POWER_LOW_POWER_MODE,
-                FactValue::Bool(true),
-            ),
-            (crate::fact_names::CPU_THROTTLED, FactValue::Bool(true)),
-            (crate::fact_names::CPU_QUOTA, FactValue::Float(1.0)),
+            (fact_names::DEVICE_CLASS, FactValue::Text("laptop".into())),
+            (fact_names::POWER_LOW_POWER_MODE, FactValue::Bool(true)),
+            (fact_names::CPU_THROTTLED, FactValue::Bool(true)),
+            (fact_names::CPU_QUOTA, FactValue::Float(1.0)),
         ] {
             assert_eq!(facts.get(fact), &value, "low power: {fact}");
         }
-        let FactValue::Levels(levels) = facts.get(crate::fact_names::CPU_LEVELS) else {
+        let FactValue::Levels(levels) = facts.get(fact_names::CPU_LEVELS) else {
             panic!("low power: its levels");
         };
         let levels: Vec<(&str, u32, u32, u64, u64, u32)> = levels
@@ -286,14 +269,14 @@ mod tests {
         // its levels give, never more than it allows: the rule the table in code computed.
         for machine in &machines {
             let (FactValue::Levels(levels), FactValue::Unsigned(allowed)) = (
-                machine.facts.get(crate::fact_names::CPU_LEVELS),
-                machine.facts.get(crate::fact_names::CPU_ALLOWED_UNITS),
+                machine.facts.get(fact_names::CPU_LEVELS),
+                machine.facts.get(fact_names::CPU_ALLOWED_UNITS),
             ) else {
                 continue;
             };
             let given: u64 = levels.iter().map(|level| u64::from(level.available)).sum();
             assert_eq!(
-                machine.facts.get(crate::fact_names::CPU_AVAILABLE_TOTAL),
+                machine.facts.get(fact_names::CPU_AVAILABLE_TOTAL),
                 &FactValue::Unsigned(given.min(*allowed)),
                 "{}",
                 machine.name
@@ -305,10 +288,10 @@ mod tests {
                 .any(|machine| value(machine.facts.get(name)))
         };
         for fact in [
-            crate::fact_names::MEMORY_COPY_SATURATION_THREADS,
-            crate::fact_names::CPU_THROTTLED,
-            crate::fact_names::CPU_LEVEL_RATIO,
-            crate::fact_names::DEVICE_CLASS,
+            fact_names::MEMORY_COPY_SATURATION_THREADS,
+            fact_names::CPU_THROTTLED,
+            fact_names::CPU_LEVEL_RATIO,
+            fact_names::DEVICE_CLASS,
         ] {
             assert!(
                 has(fact, &FactValue::is_present),
@@ -326,7 +309,7 @@ mod tests {
         let arm = ("aarch64", 64, 4_096);
         let arm_wide = ("aarch64", 128, 16_384);
         for machine in &machines {
-            let FactValue::Text(os) = machine.facts.get(crate::fact_names::OS) else {
+            let FactValue::Text(os) = machine.facts.get(fact_names::OS) else {
                 panic!("{}: a system", machine.name);
             };
             let (arch, line, page) = match &**os {
@@ -336,9 +319,9 @@ mod tests {
                 _ => continue,
             };
             let triplet = (
-                machine.facts.get(crate::fact_names::ARCH),
-                machine.facts.get(crate::fact_names::CPU_CACHE_LINE_BYTES),
-                machine.facts.get(crate::fact_names::MEMORY_PAGE_BYTES),
+                machine.facts.get(fact_names::ARCH),
+                machine.facts.get(fact_names::CPU_CACHE_LINE_BYTES),
+                machine.facts.get(fact_names::MEMORY_PAGE_BYTES),
             );
             assert_eq!(
                 triplet,
@@ -352,38 +335,32 @@ mod tests {
             );
         }
         for (arch, line, page) in [arm_wide, arm, x86_64] {
-            assert!(has(crate::fact_names::ARCH, &|value| *value
+            assert!(has(fact_names::ARCH, &|value| *value
                 == FactValue::Text(arch.into())));
-            assert!(has(
-                crate::fact_names::CPU_CACHE_LINE_BYTES,
-                &|value| *value == FactValue::Unsigned(line)
-            ));
-            assert!(has(crate::fact_names::MEMORY_PAGE_BYTES, &|value| *value
+            assert!(has(fact_names::CPU_CACHE_LINE_BYTES, &|value| *value
+                == FactValue::Unsigned(line)));
+            assert!(has(fact_names::MEMORY_PAGE_BYTES, &|value| *value
                 == FactValue::Unsigned(page)));
         }
-        assert!(has(crate::fact_names::CPU_THROTTLED, &|value| *value
+        assert!(has(fact_names::CPU_THROTTLED, &|value| *value
             == FactValue::Bool(true)));
-        assert!(has(crate::fact_names::CPU_THROTTLED, &|value| *value
+        assert!(has(fact_names::CPU_THROTTLED, &|value| *value
             == FactValue::Bool(false)));
         for clock in [1, 100_000] {
-            assert!(has(crate::fact_names::CLOCK_RESOLUTION_NS, &|value| *value
+            assert!(has(fact_names::CLOCK_RESOLUTION_NS, &|value| *value
                 == FactValue::Unsigned(clock)));
         }
-        assert!(has(
-            crate::fact_names::HOST_CALLER_MAY_WAIT,
-            &|value| *value == FactValue::Bool(false)
-        ));
-        assert!(has(
-            crate::fact_names::MEMORY_RETURNS_TO_SYSTEM,
-            &|value| *value == FactValue::Bool(false)
-        ));
+        assert!(has(fact_names::HOST_CALLER_MAY_WAIT, &|value| *value
+            == FactValue::Bool(false)));
+        assert!(has(fact_names::MEMORY_RETURNS_TO_SYSTEM, &|value| *value
+            == FactValue::Bool(false)));
         for period in [32, 128, 480] {
             assert!(has("audio.device.min_period_frames", &|value| *value
                 == FactValue::Unsigned(period)));
         }
         // Each level says the cores that share a cache of level 2, never more than it has.
         for machine in &machines {
-            let FactValue::Levels(levels) = machine.facts.get(crate::fact_names::CPU_LEVELS) else {
+            let FactValue::Levels(levels) = machine.facts.get(fact_names::CPU_LEVELS) else {
                 panic!("{}: levels of cores", machine.name);
             };
             for level in levels {
@@ -434,18 +411,21 @@ mod tests {
         };
         assert_eq!(machines.len(), 2);
         assert_eq!(
-            machines[0].facts.get(crate::fact_names::OS),
+            machines[0].facts.get(fact_names::OS),
             &FactValue::Text("linux".into())
         );
-        assert!(machines[0].facts.iter().any(
-            |(name, value)| name == crate::fact_names::CPU_QUOTA && *value == FactValue::Absent
-        ));
+        assert!(
+            machines[0]
+                .facts
+                .iter()
+                .any(|(name, value)| name == fact_names::CPU_QUOTA && *value == FactValue::Absent)
+        );
         assert_eq!(
-            machines[1].facts.get(crate::fact_names::OS),
+            machines[1].facts.get(fact_names::OS),
             &FactValue::Text("web".into())
         );
         assert_eq!(
-            machines[1].facts.get(crate::fact_names::CPU_QUOTA),
+            machines[1].facts.get(fact_names::CPU_QUOTA),
             &FactValue::Float(1.0)
         );
     }

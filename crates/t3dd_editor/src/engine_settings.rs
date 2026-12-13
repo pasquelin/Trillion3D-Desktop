@@ -31,6 +31,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use arc_swap::ArcSwapOption;
 use t3dd_command::{CallTicket, Envelope, InvocationId, Plan, Status};
 use t3dd_controls::settings::{LookValues, TextValues};
+use t3dd_engine::settings::foundation::StopSettings;
 use t3dd_reflect::{Reflect, Reflected, TypeDesc, value_as};
 // The start of the line of the plan of a dry run that says a stronger position masks the value
 // written: the registry's own, never written again here (demand K of editeur-reglages.md).
@@ -788,9 +789,7 @@ impl EngineSettings {
                 self.took_schema(read);
             }
             // Its line known, its value asked with the first page: the answer waited for.
-            while self
-                .key(t3dd_engine::settings::foundation::StopSettings::USER_FILES_BUDGET_MS_NAME)
-                .is_some()
+            while self.key(StopSettings::USER_FILES_BUDGET_MS_NAME).is_some()
                 && self.stop_budget().is_none()
             {
                 if std::time::Instant::now() >= until {
@@ -807,9 +806,7 @@ impl EngineSettings {
 
     /// The budget of the stop of the host for the files of the person, as the window read it.
     fn stop_budget(&self) -> Option<u32> {
-        match self.value(
-            self.key(t3dd_engine::settings::foundation::StopSettings::USER_FILES_BUDGET_MS_NAME)?,
-        )? {
+        match self.value(self.key(StopSettings::USER_FILES_BUDGET_MS_NAME)?)? {
             SettingValue::Unsigned(budget) => u32::try_from(*budget).ok(),
             _ => None,
         }
@@ -3226,6 +3223,7 @@ mod tests {
     use crate::test_kit::host_turn;
     use std::time::Duration;
     use t3dd_base::test_support::TEST_WAIT_LIMIT;
+    use t3dd_engine::settings::command::HistorySettings;
 
     /// The words of the setting `name` written by the window are read back, once the host answers.
     fn holds(
@@ -3291,13 +3289,8 @@ mod tests {
         let mut turn = host_turn();
         let (mut settings, mut link) = turn.settings();
         assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
-        let Some(key) =
-            settings.key(t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME)
-        else {
-            panic!(
-                "{} has a line",
-                t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME
-            );
+        let Some(key) = settings.key(HistorySettings::MAX_STEPS_NAME) else {
+            panic!("{} has a line", HistorySettings::MAX_STEPS_NAME);
         };
         (turn, settings, link, key)
     }
@@ -3309,16 +3302,13 @@ mod tests {
         let (_turn, mut settings, _link, key) = versioned_line();
         settings.take_answered(
             key,
-            &state_of(
-                t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
-                "611",
-            ),
+            &state_of(HistorySettings::MAX_STEPS_NAME, "611"),
             (Some(11), WINDOW_CALL),
             false,
         );
         let older = event_of(
             &settings,
-            t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
+            HistorySettings::MAX_STEPS_NAME,
             (10, WINDOW_CALL),
             610,
         );
@@ -3333,16 +3323,13 @@ mod tests {
         let (_turn, mut settings, _link, key) = versioned_line();
         settings.take_answered(
             key,
-            &state_of(
-                t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
-                "611",
-            ),
+            &state_of(HistorySettings::MAX_STEPS_NAME, "611"),
             (Some(11), WINDOW_CALL),
             false,
         );
         let older = event_of(
             &settings,
-            t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
+            HistorySettings::MAX_STEPS_NAME,
             (10, OTHER_CALL),
             610,
         );
@@ -3357,17 +3344,14 @@ mod tests {
         let (_turn, mut settings, _link, key) = versioned_line();
         let newer = event_of(
             &settings,
-            t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
+            HistorySettings::MAX_STEPS_NAME,
             (12, OTHER_CALL),
             612,
         );
         settings.changed_by(&newer, false);
         settings.take_answered(
             key,
-            &state_of(
-                t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
-                "611",
-            ),
+            &state_of(HistorySettings::MAX_STEPS_NAME, "611"),
             (Some(11), WINDOW_CALL),
             false,
         );
@@ -3382,10 +3366,7 @@ mod tests {
         let (_turn, mut settings, _link, key) = versioned_line();
         settings.take_answered(
             key,
-            &state_of(
-                t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
-                "611",
-            ),
+            &state_of(HistorySettings::MAX_STEPS_NAME, "611"),
             (Some(11), WINDOW_CALL),
             false,
         );
@@ -3406,16 +3387,13 @@ mod tests {
         let (_turn, mut settings, _link, key) = versioned_line();
         settings.take_answered(
             key,
-            &state_of(
-                t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
-                "611",
-            ),
+            &state_of(HistorySettings::MAX_STEPS_NAME, "611"),
             (Some(11), WINDOW_CALL),
             false,
         );
         let own = event_of(
             &settings,
-            t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
+            HistorySettings::MAX_STEPS_NAME,
             (11, WINDOW_CALL),
             611,
         );
@@ -3423,7 +3401,7 @@ mod tests {
         assert!(!settings.reread.contains(&key), "its own change: left");
         let other = event_of(
             &settings,
-            t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
+            HistorySettings::MAX_STEPS_NAME,
             (11, OTHER_CALL),
             620,
         );
@@ -3436,7 +3414,7 @@ mod tests {
     }
 
     /// The window on a host of its own (its project), its lines read, and the key of
-    /// [`t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME`]: what the tests of the keeping send nothing to.
+    /// [`HistorySettings::MAX_STEPS_NAME`]: what the tests of the keeping send nothing to.
     fn keeping_line() -> (
         crate::test_kit::HostTurn,
         crate::test_kit::HostTestFolder,
@@ -3454,13 +3432,8 @@ mod tests {
         assert!(settings.serve_until(&mut link, |settings| {
             !settings.schema_pending() && !settings.waits()
         }));
-        let Some(key) =
-            settings.key(t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME)
-        else {
-            panic!(
-                "{} has a line",
-                t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME
-            );
+        let Some(key) = settings.key(HistorySettings::MAX_STEPS_NAME) else {
+            panic!("{} has a line", HistorySettings::MAX_STEPS_NAME);
         };
         // Dropped in the reverse order: the link (its host) before the folder, then the turn.
         (turn, folder, settings, link, key)
@@ -3509,7 +3482,7 @@ mod tests {
     #[test]
     fn a_value_the_host_brought_within_a_limit_is_kept_as_written() {
         let (_turn, _folder, mut settings, mut link, key) = keeping_line();
-        let names = serde_json::json!({ "names": [t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME] }).to_string();
+        let names = serde_json::json!({ "names": [HistorySettings::MAX_STEPS_NAME] }).to_string();
         let read = answered(&mut link, "setting.get", &names);
         in_the_save(&mut settings, key, (5, 3));
         settings.rechecked(Level::Project, &read);
@@ -3529,7 +3502,7 @@ mod tests {
     #[test]
     fn a_line_applied_again_before_its_save_leaves_it() {
         let (_turn, _folder, mut settings, mut link, key) = keeping_line();
-        let names = serde_json::json!({ "names": [t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME] }).to_string();
+        let names = serde_json::json!({ "names": [HistorySettings::MAX_STEPS_NAME] }).to_string();
         let read = answered(&mut link, "setting.get", &names);
         in_the_save(&mut settings, key, (5, 3));
         settings.gesture(key, |line| line.gesture.end(Level::Project));
@@ -3581,12 +3554,12 @@ mod tests {
         Answer(Option<u64>),
     }
 
-    /// The window's write of the trial of [`t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME`] sent, then `arrivals` in their order, then
-    /// the session read again before the save: what the line says. The order is forced: nothing
-    /// is read from the host but the reading.
+    /// The window's write of the trial of [`HistorySettings::MAX_STEPS_NAME`] sent, then
+    /// `arrivals` in their order, then the session read again before the save: what the line
+    /// says. The order is forced: nothing is read from the host but the reading.
     fn judged(arrivals: &[Arrival]) -> Option<LineNote> {
         let (_turn, _folder, mut settings, mut link, key) = keeping_line();
-        let names = serde_json::json!({ "names": [t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME] }).to_string();
+        let names = serde_json::json!({ "names": [HistorySettings::MAX_STEPS_NAME] }).to_string();
         let read = answered_read(&mut link, &names);
         let base = settings.line(key).map_or(0, |line| line.version);
         settings.gesture(key, |line| {
@@ -3600,7 +3573,7 @@ mod tests {
                 Arrival::Teammate(offset) => {
                     let teammate = event_of(
                         &settings,
-                        t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
+                        HistorySettings::MAX_STEPS_NAME,
                         (base + offset, OTHER_CALL),
                         65,
                     );
@@ -3608,10 +3581,7 @@ mod tests {
                 }
                 Arrival::Answer(offset) => {
                     let answer = offset.map(|offset| base + offset);
-                    let state = state_of(
-                        t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
-                        "60",
-                    );
+                    let state = state_of(HistorySettings::MAX_STEPS_NAME, "60");
                     settings.take_answered(key, &state, (answer, WINDOW_CALL), true);
                 }
             }
@@ -3756,7 +3726,7 @@ mod tests {
             .filter(|name| !name.starts_with("setting."))
             .filter(|name| !LEFT_OUT.iter().any(|(left, _)| left == *name))
             // A setting the window reads by its name, not a command.
-            .filter(|name| **name != t3dd_engine::settings::foundation::StopSettings::USER_FILES_BUDGET_MS_NAME && **name != SAVE_TARGET)
+            .filter(|name| **name != StopSettings::USER_FILES_BUDGET_MS_NAME && **name != SAVE_TARGET)
             // The switches of the module of a line, which docs/design/editeur-reglages.md §9 lists
             // with the commands of the window (« Turn on », « Reload the module », lot L3).
             .filter(|name| !["module.enable", "module.disable", "module.describe"].contains(*name))
@@ -3789,7 +3759,7 @@ mod tests {
         let (mut settings, mut link) = turn.settings();
         assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
         // A text past the length the host takes: the window does not bound it, the host does.
-        let name = t3dd_controls::settings::TextValues::MONO_FAMILY_NAME;
+        let name = TextValues::MONO_FAMILY_NAME;
         let long = "x".repeat(TOO_LONG);
         assert_eq!(settings.set(name, &long), Ok(()));
         assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
@@ -4020,7 +3990,7 @@ mod tests {
             Ok(link) => link,
             Err(why) => panic!("a source of calls: {why}"),
         };
-        let marker = t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME;
+        let marker = HistorySettings::MAX_STEPS_NAME;
         let Some(marker_key) = window.key(marker) else {
             panic!("{marker} has a line");
         };
@@ -4201,7 +4171,7 @@ mod tests {
         let mut turn = host_turn();
         let (mut settings, mut link) = turn.settings();
         assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
-        let name = t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME;
+        let name = HistorySettings::MAX_STEPS_NAME;
         let Some(key) = settings.key(name) else {
             panic!("{name} has a line");
         };
@@ -4243,7 +4213,7 @@ mod tests {
                 String::from("5123"),
             ),
             (
-                t3dd_engine::settings::foundation::StopSettings::USER_FILES_BUDGET_MS_NAME,
+                StopSettings::USER_FILES_BUDGET_MS_NAME,
                 String::from("7321"),
             ),
         ]);
@@ -4270,10 +4240,7 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            settings.set(
-                t3dd_engine::settings::foundation::StopSettings::USER_FILES_BUDGET_MS_NAME,
-                "2345"
-            ),
+            settings.set(StopSettings::USER_FILES_BUDGET_MS_NAME, "2345"),
             Ok(())
         );
         let wanted = std::time::Duration::from_millis(1_234 + 2_345);
@@ -4363,7 +4330,7 @@ mod tests {
         let mut turn = host_turn();
         let (mut settings, mut link) = turn.settings();
         assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
-        let name = t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME;
+        let name = HistorySettings::MAX_STEPS_NAME;
         assert_eq!(settings.set(name, "321"), Ok(()));
         assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
         let version = settings.version();
@@ -4385,7 +4352,7 @@ mod tests {
         let mut turn = host_turn();
         let (mut settings, mut link) = turn.settings();
         assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
-        let name = t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME;
+        let name = HistorySettings::MAX_STEPS_NAME;
         let Some(key) = settings.key(name) else {
             panic!("{name} has a line");
         };
@@ -4418,7 +4385,7 @@ mod tests {
             Ok(())
         );
         let answered = agent.serve_until(&mut agent_link, |settings| !settings.waits());
-        let name = t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME;
+        let name = HistorySettings::MAX_STEPS_NAME;
         assert_eq!(window.set(name, "321"), Ok(()));
         let started = std::time::Instant::now();
         window.serve(&mut window_link);
@@ -4466,7 +4433,7 @@ mod tests {
         let fixed = settings.line_name(fixed.0).to_owned();
         assert_eq!(settings.reset(&fixed), Err(Refusal::Fixed));
         assert_eq!(settings.set(&fixed, "words"), Err(Refusal::Fixed));
-        let name = t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME;
+        let name = HistorySettings::MAX_STEPS_NAME;
         assert_eq!(settings.set(name, "many"), Err(Refusal::Unfit));
         assert_eq!(
             settings.set(name, &u64::MAX.to_string()),
@@ -4524,24 +4491,12 @@ mod tests {
         );
         assert!(settings.serve_until(&mut link, |settings| settings.editor().log_lines == 16));
         assert_eq!(settings.text_version(), version, "another setting written");
-        assert_eq!(
-            settings.set(t3dd_controls::settings::TextValues::SIZE_BODY_NAME, "20"),
-            Ok(())
-        );
+        assert_eq!(settings.set(TextValues::SIZE_BODY_NAME, "20"), Ok(()));
         assert!(settings.serve_until(&mut link, |settings| settings.text().size_body == 20.0));
         assert_eq!(settings.text_version(), version + 1);
-        assert_eq!(
-            settings.set(
-                t3dd_controls::settings::TextValues::MONO_FAMILY_NAME,
-                "Menlo"
-            ),
-            Ok(())
-        );
+        assert_eq!(settings.set(TextValues::MONO_FAMILY_NAME, "Menlo"), Ok(()));
         assert!(settings.serve_until(&mut link, |settings| settings.text().mono_family == "Menlo"));
-        assert_eq!(
-            settings.reset(t3dd_controls::settings::TextValues::SIZE_BODY_NAME),
-            Ok(())
-        );
+        assert_eq!(settings.reset(TextValues::SIZE_BODY_NAME), Ok(()));
         assert!(settings.serve_until(&mut link, |settings| {
             settings.text().size_body == TextValues::default().size_body
         }));
@@ -4584,10 +4539,7 @@ mod tests {
         assert!(!text.apply(settings.text()), "nothing changed yet");
         let size = TextValues::default().size_body * 1.5;
         assert_eq!(
-            settings.set(
-                t3dd_controls::settings::TextValues::SIZE_BODY_NAME,
-                &size.to_string()
-            ),
+            settings.set(TextValues::SIZE_BODY_NAME, &size.to_string()),
             Ok(())
         );
         assert!(settings.serve_until(&mut link, |settings| settings.text().size_body == size));
@@ -4615,10 +4567,7 @@ mod tests {
         );
         assert!(settings.serve_until(&mut link, |settings| settings.editor().log_lines == 16));
         assert_eq!(settings.followed().look.version(), version, "another set");
-        assert_eq!(
-            settings.set(t3dd_controls::settings::LookValues::ACCENT_NAME, "16711680"),
-            Ok(())
-        );
+        assert_eq!(settings.set(LookValues::ACCENT_NAME, "16711680"), Ok(()));
         assert!(settings.serve_until(&mut link, |settings| {
             settings.followed().look.now().accent == 16_711_680
         }));
@@ -4843,10 +4792,7 @@ mod tests {
         settings.send(key, Step::Write(Level::Trial, SettingValue::Unsigned(64)));
         settings.take_answered(
             key,
-            &clamped_state(
-                t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
-                "16",
-            ),
+            &clamped_state(HistorySettings::MAX_STEPS_NAME, "16"),
             (Some(11), WINDOW_CALL),
             true,
         );
@@ -4857,7 +4803,7 @@ mod tests {
         // An event of the window's own call: what it asked is still what the limit brought.
         let own = event_of(
             &settings,
-            t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
+            HistorySettings::MAX_STEPS_NAME,
             (12, WINDOW_CALL),
             16,
         );
@@ -4866,7 +4812,7 @@ mod tests {
         // Another writer gives the value: what the window asked is no longer said.
         let teammate = event_of(
             &settings,
-            t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
+            HistorySettings::MAX_STEPS_NAME,
             (13, OTHER_CALL),
             16,
         );
@@ -4896,18 +4842,12 @@ mod tests {
             .unwrap_or_default();
         let named = serde_json::json!({ "name": module }).to_string();
         assert_eq!(
-            settings.switch_module(
-                t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
-                StateAct::TurnOn
-            ),
+            settings.switch_module(HistorySettings::MAX_STEPS_NAME, StateAct::TurnOn),
             Ok(())
         );
         assert_eq!(last(&settings), Some(("module.enable", named.clone())));
         assert_eq!(
-            settings.switch_module(
-                t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
-                StateAct::ReloadModule
-            ),
+            settings.switch_module(HistorySettings::MAX_STEPS_NAME, StateAct::ReloadModule),
             Ok(())
         );
         assert_eq!(last(&settings), Some(("module.disable", named.clone())));
@@ -4919,8 +4859,9 @@ mod tests {
         settings.switched(key, StateAct::TurnOn, &refused);
         assert!(matches!(settings.note(key), Some(LineNote::Refused(_))));
         assert!(
-            settings.take_refused().any(|(name, _)| *name
-                == *t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME)
+            settings
+                .take_refused()
+                .any(|(name, _)| *name == *HistorySettings::MAX_STEPS_NAME)
         );
     }
 
@@ -4965,19 +4906,13 @@ mod tests {
     /// 4 running and 8 waiting, its module on: the name of that module.
     fn waiting_for_its_module(settings: &mut EngineSettings, key: SettingKey) -> Box<str> {
         let Some(line) = settings.lines.get_mut(key.index()) else {
-            panic!(
-                "{} has a line",
-                t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME
-            );
+            panic!("{} has a line", HistorySettings::MAX_STEPS_NAME);
         };
         line.declared.effect = Effect::Reload(crate::settings_origin::Reload::Module);
         let waits = SettingState {
             running: Some(String::from("4")),
             module_on: true,
-            ..state_of(
-                t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
-                "8",
-            )
+            ..state_of(HistorySettings::MAX_STEPS_NAME, "8")
         };
         assert!(line.live.take_state(&waits, &line.declared));
         line.declared.module.clone()
@@ -5000,7 +4935,7 @@ mod tests {
         assert_eq!(action(&settings), Some("Reload the module"));
         // The module stops, then starts again: the rows read again say it.
         let row = |module_on| t3dd_settings::commands::forms::SettingRow {
-            name: String::from(t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME),
+            name: String::from(HistorySettings::MAX_STEPS_NAME),
             value: String::from("8"),
             source: String::from("session"),
             module_on,
@@ -5033,14 +4968,8 @@ mod tests {
                 .filter(|(name, ..)| *name == "setting.source.list")
                 .count()
         };
-        assert_eq!(
-            settings.ask_origin(t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME),
-            Ok(())
-        );
-        assert_eq!(
-            settings.ask_origin(t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME),
-            Ok(())
-        );
+        assert_eq!(settings.ask_origin(HistorySettings::MAX_STEPS_NAME), Ok(()));
+        assert_eq!(settings.ask_origin(HistorySettings::MAX_STEPS_NAME), Ok(()));
         assert_eq!(asked(&settings), 1, "one question in flight");
         // Answered, then the value moves: asked again.
         if let Some(line) = settings.lines.get_mut(key.index()) {
@@ -5048,15 +4977,12 @@ mod tests {
         }
         let moved = event_of(
             &settings,
-            t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
+            HistorySettings::MAX_STEPS_NAME,
             (40, OTHER_CALL),
             640,
         );
         settings.changed_by(&moved, false);
-        assert_eq!(
-            settings.ask_origin(t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME),
-            Ok(())
-        );
+        assert_eq!(settings.ask_origin(HistorySettings::MAX_STEPS_NAME), Ok(()));
         assert_eq!(asked(&settings), 2);
     }
 
@@ -5071,17 +4997,14 @@ mod tests {
         settings.send(key, Step::Write(Level::Trial, SettingValue::Unsigned(64)));
         settings.take_answered(
             key,
-            &clamped_state(
-                t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
-                "16",
-            ),
+            &clamped_state(HistorySettings::MAX_STEPS_NAME, "16"),
             (Some(21), WINDOW_CALL),
             true,
         );
         assert_eq!(asked(&settings), Some(SettingValue::Unsigned(64)));
         let same_pass = event_of(
             &settings,
-            t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
+            HistorySettings::MAX_STEPS_NAME,
             (21, OTHER_CALL),
             16,
         );
@@ -5100,7 +5023,7 @@ mod tests {
     fn a_reading_of_the_values_that_wait_marks_those_it_names_only() {
         let (_turn, mut settings, _link, key) = versioned_line();
         let row = t3dd_settings::commands::forms::PendingRow {
-            name: String::from(t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME),
+            name: String::from(HistorySettings::MAX_STEPS_NAME),
             waits_for: String::from("host"),
             running: String::from("4"),
             waiting: String::from("8"),
@@ -5130,27 +5053,16 @@ mod tests {
             "type": "integer",
             "x-t3dd-takes-effect": {"reload": "host", "reason": "read at the start"},
         });
-        let mut old = line_of(
-            t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
-            &reloads,
-            table,
-        );
+        let mut old = line_of(HistorySettings::MAX_STEPS_NAME, &reloads, table);
         let waits = SettingState {
             running: Some(String::from("4")),
             module_on: true,
-            ..state_of(
-                t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
-                "8",
-            )
+            ..state_of(HistorySettings::MAX_STEPS_NAME, "8")
         };
         assert!(old.live.take_state(&waits, &old.declared));
         assert!(matches!(old.live.note, Some(StateNote::Waiting { .. })));
         let now = serde_json::json!({"type": "integer", "x-t3dd-takes-effect": "next_boundary"});
-        let mut new = line_of(
-            t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
-            &now,
-            table,
-        );
+        let mut new = line_of(HistorySettings::MAX_STEPS_NAME, &now, table);
         new.carry_from(old);
         assert_eq!(new.live.note, None);
     }

@@ -215,17 +215,17 @@ fn clock_settings_take_effect_as_declared() {
         // At the next boundary of each track: the speed, the bounds of a variable step.
         let cases: [(&str, SettingValue, bool); 3] = [
             (
-                t3dd_frame::settings::FrameTimeSettings::TIME_SCALE_NAME,
+                FrameTimeSettings::TIME_SCALE_NAME,
                 SettingValue::Float(2.0),
                 false,
             ),
             (
-                t3dd_frame::settings::FrameVariableStepSettings::MIN_STEP_FRACTION_NAME,
+                FrameVariableStepSettings::MIN_STEP_FRACTION_NAME,
                 SettingValue::Unsigned(8),
                 true,
             ),
             (
-                t3dd_frame::settings::FrameVariableStepSettings::MAX_STEP_TICKS_NAME,
+                FrameVariableStepSettings::MAX_STEP_TICKS_NAME,
                 SettingValue::Unsigned(3),
                 true,
             ),
@@ -236,10 +236,8 @@ fn clock_settings_take_effect_as_declared() {
             served(&mut rig, &[main], start, 0..4);
             let clock = rig.home_lot(other).boundary.clock_settings();
             let taken = match name {
-                t3dd_frame::settings::FrameTimeSettings::TIME_SCALE_NAME => {
-                    speed(&rig, other) == value.as_float()
-                }
-                t3dd_frame::settings::FrameVariableStepSettings::MIN_STEP_FRACTION_NAME => {
+                FrameTimeSettings::TIME_SCALE_NAME => speed(&rig, other) == value.as_float(),
+                FrameVariableStepSettings::MIN_STEP_FRACTION_NAME => {
                     Some(u64::from(clock.min_step_fraction.get())) == value.as_unsigned()
                 }
                 _ => clock.max_step_ticks.map(u64::from) == value.as_unsigned(),
@@ -251,32 +249,32 @@ fn clock_settings_take_effect_as_declared() {
         // catching up, the steps pending, the steps per image.
         let reloaded: [(&str, u64, TrackClockSettings); 6] = [
             (
-                t3dd_frame::settings::FrameSimSettings::CATCHUP_SPAN_MS_NAME,
+                FrameSimSettings::CATCHUP_SPAN_MS_NAME,
                 200,
                 clock_with(|clock| clock.catchup_span_ms = 200),
             ),
             (
-                t3dd_frame::settings::FrameSimSettings::MAX_TICKS_PER_JOB_NAME,
+                FrameSimSettings::MAX_TICKS_PER_JOB_NAME,
                 4,
                 clock_with(|clock| clock.max_ticks_per_job = Some(4)),
             ),
             (
-                t3dd_frame::settings::FrameSimSettings::MAX_BACKLOG_TICKS_NAME,
+                FrameSimSettings::MAX_BACKLOG_TICKS_NAME,
                 30,
                 clock_with(|clock| clock.max_backlog_ticks = Some(30)),
             ),
             (
-                t3dd_frame::settings::FrameSimSettings::BACKLOG_LOTS_NAME,
+                FrameSimSettings::BACKLOG_LOTS_NAME,
                 4,
                 clock_with(|clock| clock.backlog_lots = 4),
             ),
             (
-                t3dd_frame::settings::FramePipelineSettings::MAX_PENDING_TICKS_NAME,
+                FramePipelineSettings::MAX_PENDING_TICKS_NAME,
                 5,
                 clock_with(|clock| clock.max_pending_ticks = Some(5)),
             ),
             (
-                t3dd_frame::settings::FrameLockstepSettings::SUBSTEPS_NAME,
+                FrameLockstepSettings::SUBSTEPS_NAME,
                 3,
                 clock_with(|clock| clock.lockstep_substeps = Some(3)),
             ),
@@ -293,7 +291,7 @@ fn clock_settings_take_effect_as_declared() {
                 Some(wanted_limits),
                 "{name}"
             );
-            if name == t3dd_frame::settings::FrameLockstepSettings::SUBSTEPS_NAME {
+            if name == FrameLockstepSettings::SUBSTEPS_NAME {
                 assert_eq!(sim.map(|sim| sim.clock.lockstep_substeps()), Some(3));
             }
             // Its own lot of service reloaded it, and the value runs.
@@ -313,7 +311,7 @@ fn a_track_keeps_its_own_substeps_when_a_stage_is_added() {
     within(|| {
         // The steps per image of the second track set to 3 for it, where every track reads
         // `auto` (2 steps of 1/120 s per image of 1/60 s).
-        let name = t3dd_frame::settings::FrameLockstepSettings::SUBSTEPS_NAME;
+        let name = FrameLockstepSettings::SUBSTEPS_NAME;
         let (mut rig, main, other) = written(name, SettingValue::Unsigned(3), true);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
@@ -373,7 +371,7 @@ fn master_moved_with_a_reload_waiting() {
                 let index = service.registry().decl_index();
                 let entry = project_write(
                     index,
-                    t3dd_frame::settings::FrameSimSettings::MAX_BACKLOG_TICKS_NAME,
+                    FrameSimSettings::MAX_BACKLOG_TICKS_NAME,
                     SettingValue::Unsigned(30),
                     1,
                 );
@@ -454,7 +452,7 @@ fn master_moved_with_steps_out() {
 fn slot_settings_wait_for_the_ring_reload() {
     within(|| {
         let (mut rig, main, other) = written(
-            t3dd_frame::settings::FramePipelineSettings::MAX_PENDING_TICKS_NAME,
+            FramePipelineSettings::MAX_PENDING_TICKS_NAME,
             SettingValue::Unsigned(5),
             true,
         );
@@ -508,11 +506,11 @@ fn reloads_allocate_nothing(
             service.registry().decl_index(),
             &[
                 (
-                    t3dd_frame::settings::FramePipelineSettings::MAX_PENDING_TICKS_NAME,
+                    FramePipelineSettings::MAX_PENDING_TICKS_NAME,
                     SettingValue::Unsigned(pending),
                 ),
                 (
-                    t3dd_frame::settings::FrameLockstepSettings::SUBSTEPS_NAME,
+                    FrameLockstepSettings::SUBSTEPS_NAME,
                     SettingValue::Unsigned(substeps),
                 ),
             ],
@@ -532,11 +530,7 @@ fn reloads_allocate_nothing(
             let held = limits(rig, track).map(|limits| u64::from(limits.max_pending_ticks));
             assert_eq!(held, Some(pending), "reload {round}");
             assert_eq!(
-                running(
-                    rig,
-                    track,
-                    t3dd_frame::settings::FrameLockstepSettings::SUBSTEPS_NAME
-                ),
+                running(rig, track, FrameLockstepSettings::SUBSTEPS_NAME),
                 Some(SettingValue::Unsigned(substeps)),
                 "reload {round}"
             );
@@ -612,7 +606,7 @@ fn reloads_after_tracks_added_while_the_main_lot_is_out_allocate_nothing() {
 #[test]
 fn a_reload_said_leaves_with_the_first_main_lot_launched_after_a_refusal() {
     within(|| {
-        let name = t3dd_frame::settings::FramePipelineSettings::MAX_PENDING_TICKS_NAME;
+        let name = FramePipelineSettings::MAX_PENDING_TICKS_NAME;
         let hold = Arc::new(AtomicBool::new(false));
         let (mut rig, main, other) = two_tracks_with(
             &SETS,
@@ -688,7 +682,7 @@ fn a_reload_said_leaves_with_the_first_main_lot_launched_after_a_refusal() {
 #[test]
 fn a_reload_is_running_once_the_ring_is_in_place() {
     within(|| {
-        let name = t3dd_frame::settings::FramePipelineSettings::MAX_PENDING_TICKS_NAME;
+        let name = FramePipelineSettings::MAX_PENDING_TICKS_NAME;
         let (mut rig, main, other) = written(name, SettingValue::Unsigned(5), true);
         let start = rig.conductor.time();
         let five = Some(SettingValue::Unsigned(5));
@@ -783,11 +777,11 @@ fn stage_added_while_a_ring_reload_waits() {
         |service| {
             let values = [
                 (
-                    t3dd_frame::settings::FrameSimSettings::MAX_BACKLOG_TICKS_NAME,
+                    FrameSimSettings::MAX_BACKLOG_TICKS_NAME,
                     SettingValue::Unsigned(30),
                 ),
                 (
-                    t3dd_frame::settings::FramePipelineSettings::MAX_PENDING_TICKS_NAME,
+                    FramePipelineSettings::MAX_PENDING_TICKS_NAME,
                     SettingValue::Unsigned(5),
                 ),
             ];
@@ -842,7 +836,7 @@ fn stage_added_while_a_ring_reload_is_out() {
         let _held = Lift::holding(&hold);
         write_project(
             &mut rig,
-            t3dd_frame::settings::FramePipelineSettings::MAX_PENDING_TICKS_NAME,
+            FramePipelineSettings::MAX_PENDING_TICKS_NAME,
             5,
             1,
         );
@@ -990,13 +984,9 @@ fn written_while_out(values: [u32; 2]) -> Written {
     let reloads = service_lots(&rig, other) - home;
     let first = limits(&rig, other);
     served(&mut rig, &[main, other], start, 3..8);
-    let running = running(
-        &mut rig,
-        other,
-        t3dd_frame::settings::FrameSimSettings::BACKLOG_LOTS_NAME,
-    )
-    .and_then(|value| value.as_unsigned())
-    .unwrap_or(0);
+    let running = running(&mut rig, other, FrameSimSettings::BACKLOG_LOTS_NAME)
+        .and_then(|value| value.as_unsigned())
+        .unwrap_or(0);
     Written {
         before,
         first,
@@ -1054,7 +1044,7 @@ fn with_lots(lots: u32) -> CatchupLimits {
 }
 
 /// The setting the tests of a reload said while the main lot is out write, for the second track.
-const BACKLOG_LOTS: &str = t3dd_frame::settings::FrameSimSettings::BACKLOG_LOTS_NAME;
+const BACKLOG_LOTS: &str = FrameSimSettings::BACKLOG_LOTS_NAME;
 
 /// A facade whose entries of the settings service go with the next lot of service of the main
 /// track, behind what the conductor says reloaded; a facade with nothing to serve otherwise.
@@ -1274,7 +1264,7 @@ fn a_value_told_again_unchanged_keeps_its_reloaded() {
 fn a_refused_reload_waits_for_the_next_lot_of_service() {
     // Alone: the refusal it counts in the journal is written by other tests of a waiting reload.
     within_alone(|| {
-        let name = t3dd_frame::settings::FrameSimSettings::MAX_BACKLOG_TICKS_NAME;
+        let name = FrameSimSettings::MAX_BACKLOG_TICKS_NAME;
         let wanted: u32 = 30;
         let open = Arc::new(AtomicBool::new(false));
         let (mut rig, main, track) = two_tracks_with(
@@ -1331,7 +1321,7 @@ fn a_clock_setting_change_wakes_the_track_first() {
                 let index = service.registry().decl_index();
                 let entry = project_write(
                     index,
-                    t3dd_frame::settings::FrameSimSettings::BACKLOG_LOTS_NAME,
+                    FrameSimSettings::BACKLOG_LOTS_NAME,
                     SettingValue::Unsigned(4),
                     1,
                 );

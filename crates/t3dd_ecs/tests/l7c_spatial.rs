@@ -406,7 +406,7 @@ fn spatial_rules_follow_a_settings_version() -> Outcome {
         project_swap(
             registry.decl_index(),
             &[(
-                t3dd_ecs::settings::EcsSpatialSettings::LEVEL_PASS_MARGIN_NAME,
+                EcsSpatialSettings::LEVEL_PASS_MARGIN_NAME,
                 SettingValue::Float(2.0),
             )],
             1,

@@ -267,10 +267,7 @@ fn key_declared_twice_names_both_sets() {
         Err(error) => t3dd_engine::error_text(&error),
     };
     assert!(refused.contains("engine.key_declared_twice"), "{refused}");
-    assert!(
-        refused.contains(t3dd_engine::settings::foundation::JournalSettings::FILE_NAME),
-        "{refused}"
-    );
+    assert!(refused.contains(JournalSettings::FILE_NAME), "{refused}");
     assert!(
         refused.contains(JournalSettings::DECL.type_name),
         "{refused}"
@@ -459,12 +456,7 @@ fn foundation_settings_take_effect_at_the_next_lot() {
     // Journal: its file, at once.
     let file = project.root().join("journal.log");
     assert_eq!(
-        set(
-            &mut host,
-            t3dd_engine::settings::foundation::JournalSettings::FILE_NAME,
-            &text(&file)
-        )
-        .status,
+        set(&mut host, JournalSettings::FILE_NAME, &text(&file)).status,
         Status::Done
     );
     t3dd_journal::journal!(warn, "engine", "a record of the test");
@@ -473,20 +465,11 @@ fn foundation_settings_take_effect_at_the_next_lot() {
         host.service_loop().lot();
     });
     assert_eq!(
-        set(
-            &mut host,
-            t3dd_engine::settings::foundation::JournalSettings::FILE_NAME,
-            "\"\""
-        )
-        .status,
+        set(&mut host, JournalSettings::FILE_NAME, "\"\"").status,
         Status::Done
     );
     // Commands: the page of a list.
-    let written = set(
-        &mut host,
-        t3dd_engine::settings::command::CommandSettings::LIST_LIMIT_NAME,
-        "1",
-    );
+    let written = set(&mut host, CommandSettings::LIST_LIMIT_NAME, "1");
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
     let listed = call(&mut host, "command.list", "{}");
     let answer = json(&host, &listed);
@@ -516,7 +499,7 @@ fn reload_host_setting_waits_for_the_next_launch() {
     let pending = call(&mut host, "setting.pending.list", "{}");
     let listed = json(&host, &pending).to_string();
     assert!(
-        listed.contains(t3dd_engine::settings::foundation::JournalSettings::HISTORY_RECORDS_NAME),
+        listed.contains(JournalSettings::HISTORY_RECORDS_NAME),
         "{listed}"
     );
     let running = current::<JournalSettings>(&host, JournalSettings::DECL).history_records;
@@ -1096,8 +1079,8 @@ fn service_only_lot_allocates_nothing_when_nothing_changes() {
     let shortest = t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_LOWEST.to_string();
     // The interval first: the ceiling at rest is never under it.
     for name in [
-        t3dd_engine::settings::memory::MemoryPressureSettings::POLL_INTERVAL_MS_NAME,
-        t3dd_engine::settings::memory::MemoryPressureSettings::IDLE_POLL_MAX_MS_NAME,
+        MemoryPressureSettings::POLL_INTERVAL_MS_NAME,
+        MemoryPressureSettings::IDLE_POLL_MAX_MS_NAME,
     ] {
         assert_eq!(set(&mut host, name, &shortest).status, Status::Done);
     }
@@ -1641,7 +1624,7 @@ fn service_only_settings_follow_a_write() {
     // The reading of the pressure, turned on in a run, is due again.
     let written = set(
         &mut host,
-        t3dd_engine::settings::memory::MemoryPressureSettings::POLL_INTERVAL_MS_NAME,
+        MemoryPressureSettings::POLL_INTERVAL_MS_NAME,
         "100",
     );
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
@@ -2050,7 +2033,7 @@ fn pending_user_files_written_at_stop() {
     let file = player_file(&project, DEV_USER_FOLDER);
     let text = std::fs::read_to_string(&file).unwrap_or_default();
     assert!(
-        text.contains(t3dd_settings::commands::FileSettings::LIST_PAGE_SIZE_NAME),
+        text.contains(FileSettings::LIST_PAGE_SIZE_NAME),
         "{}: {text}",
         file.display()
     );
@@ -2131,12 +2114,8 @@ fn thresholds(host: &RunningHost) -> (u64, u64) {
 fn refused_inverted(host: &RunningHost, envelope: &Envelope) -> bool {
     let answer = json(host, envelope).to_string();
     envelope.status != Status::Done
-        && answer.contains(
-            t3dd_engine::settings::memory::MemoryPressureSettings::AVAILABLE_CRITICAL_BYTES_NAME,
-        )
-        && answer.contains(
-            t3dd_engine::settings::memory::MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME,
-        )
+        && answer.contains(MemoryPressureSettings::AVAILABLE_CRITICAL_BYTES_NAME)
+        && answer.contains(MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME)
 }
 
 #[test]
@@ -2162,21 +2141,21 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
     // Written above the warning resolved by its rule.
     let written = set(
         &mut host,
-        t3dd_engine::settings::memory::MemoryPressureSettings::AVAILABLE_CRITICAL_BYTES_NAME,
+        MemoryPressureSettings::AVAILABLE_CRITICAL_BYTES_NAME,
         &(warning + 1).to_string(),
     );
     assert!(refused_inverted(&host, &written), "{:?}", written.error);
     // Written under the critical resolved by its rule.
     let written = set(
         &mut host,
-        t3dd_engine::settings::memory::MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME,
+        MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME,
         &(critical - 1).to_string(),
     );
     assert!(refused_inverted(&host, &written), "{:?}", written.error);
     // One written, then a factor that moves the rule of the other past it.
     let written = set(
         &mut host,
-        t3dd_engine::settings::memory::MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME,
+        MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME,
         &(critical + 1).to_string(),
     );
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
@@ -2211,7 +2190,7 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
     let (_, critical) = thresholds(&host);
     let written = set(
         &mut host,
-        t3dd_engine::settings::memory::MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME,
+        MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME,
         &(critical + 1).to_string(),
     );
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
@@ -2260,8 +2239,8 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
     };
     assert!(refused.contains("engine.file_refused"), "{refused}");
     for threshold in [
-        t3dd_engine::settings::memory::MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME,
-        t3dd_engine::settings::memory::MemoryPressureSettings::AVAILABLE_CRITICAL_BYTES_NAME,
+        MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME,
+        MemoryPressureSettings::AVAILABLE_CRITICAL_BYTES_NAME,
     ] {
         assert!(refused.contains(threshold), "{threshold}: {refused}");
     }
@@ -2547,10 +2526,8 @@ fn the_places_of_a_topic_lowered_alone_are_written() {
     assert_ne!(above.status, Status::Done, "{said}");
     assert!(
         said.contains("setting.invalid_combination")
-            && said.contains(
-                t3dd_engine::settings::command::EventSettings::MAX_SOURCE_SUBSCRIPTIONS_NAME
-            )
-            && said.contains(t3dd_engine::settings::command::EventSettings::MAX_SUBSCRIPTIONS_NAME),
+            && said.contains(EventSettings::MAX_SOURCE_SUBSCRIPTIONS_NAME)
+            && said.contains(EventSettings::MAX_SUBSCRIPTIONS_NAME),
         "{said}"
     );
     // The next launch reads the file: 8 places, 2 per connection.

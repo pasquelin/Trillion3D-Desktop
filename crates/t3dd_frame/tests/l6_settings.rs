@@ -139,11 +139,11 @@ fn frame_settings_declared() {
             Scope::Track,
         ),
         (
-            t3dd_frame::settings::FrameInterpolationBlendSettings::BLEND_SPAN_MS_NAME,
+            FrameInterpolationBlendSettings::BLEND_SPAN_MS_NAME,
             Scope::Output,
         ),
         (
-            t3dd_frame::settings::FrameInterpolationBlendSettings::BLEND_TICKS_NAME,
+            FrameInterpolationBlendSettings::BLEND_TICKS_NAME,
             Scope::Output,
         ),
     ] {
@@ -167,7 +167,7 @@ fn frame_settings_declared() {
     let value = |name: &str| registry.effective(key(name), Address::Common).cloned();
     let interpolation = FrameInterpolationBlendSettings::default();
     assert_eq!(
-        value(t3dd_frame::settings::FrameInterpolationBlendSettings::BLEND_SPAN_MS_NAME),
+        value(FrameInterpolationBlendSettings::BLEND_SPAN_MS_NAME),
         Some(SettingValue::Unsigned(u64::from(
             interpolation.blend_span_ms
         )))

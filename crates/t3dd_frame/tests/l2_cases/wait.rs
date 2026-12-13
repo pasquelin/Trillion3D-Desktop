@@ -79,7 +79,7 @@ fn helper_sleep_waiter_refuses_a_slice_outside_its_bounds() {
         assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
         let text = error.to_string();
         assert!(
-            text.contains(t3dd_frame::settings::FrameWaitSettings::HELPER_SLICE_MS_NAME),
+            text.contains(FrameWaitSettings::HELPER_SLICE_MS_NAME),
             "{text}"
         );
         assert!(

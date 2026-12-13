@@ -830,7 +830,7 @@ mod tests {
         assert!(matches!(
             rules.check(),
             Err(EcsError::RulesOutOfRange {
-                setting: crate::settings::EcsEntitySettings::MAX_NAME,
+                setting: EcsEntitySettings::MAX_NAME,
                 ..
             })
         ));
@@ -934,7 +934,7 @@ mod tests {
             (
                 |r| r.chunk_target_bytes = Some(1),
                 (
-                    crate::settings::EcsChunkSettings::TARGET_BYTES_NAME,
+                    EcsChunkSettings::TARGET_BYTES_NAME,
                     1.0,
                     page,
                     f64::from(1024 * KIB),
@@ -942,35 +942,20 @@ mod tests {
             ),
             (
                 |r| r.entity_max = 3,
-                (
-                    crate::settings::EcsEntitySettings::MAX_NAME,
-                    3.0,
-                    1024.0,
-                    4_294_901_759.0,
-                ),
+                (EcsEntitySettings::MAX_NAME, 3.0, 1024.0, 4_294_901_759.0),
             ),
             (
                 |r| r.chunk_min_rows = 0,
-                (
-                    crate::settings::EcsChunkSettings::MIN_ROWS_NAME,
-                    0.0,
-                    1.0,
-                    65_536.0,
-                ),
+                (EcsChunkSettings::MIN_ROWS_NAME, 0.0, 1.0, 65_536.0),
             ),
             (
                 |r| r.chunk_l1_fraction = 100.0,
-                (
-                    crate::settings::EcsChunkSettings::L1_FRACTION_NAME,
-                    100.0,
-                    0.125,
-                    4.0,
-                ),
+                (EcsChunkSettings::L1_FRACTION_NAME, 100.0, 0.125, 4.0),
             ),
             (
                 |r| r.apply_batch_budget_fraction = f64::NAN,
                 (
-                    crate::settings::EcsApplySettings::BATCH_BUDGET_FRACTION_NAME,
+                    EcsApplySettings::BATCH_BUDGET_FRACTION_NAME,
                     f64::NAN,
                     0.01,
                     1.0,
@@ -979,7 +964,7 @@ mod tests {
             (
                 |r| r.world_batch_rows_per_step = 0,
                 (
-                    crate::settings::EcsApplySettings::WORLD_BATCH_ROWS_PER_STEP_NAME,
+                    EcsApplySettings::WORLD_BATCH_ROWS_PER_STEP_NAME,
                     0.0,
                     1.0,
                     1_048_576.0,
@@ -988,7 +973,7 @@ mod tests {
             (
                 |r| r.world_batch_bytes_per_step = u64::MAX,
                 (
-                    crate::settings::EcsApplySettings::WORLD_BATCH_BYTES_PER_STEP_NAME,
+                    EcsApplySettings::WORLD_BATCH_BYTES_PER_STEP_NAME,
                     t3dd_base::noise::real(u64::MAX),
                     4096.0,
                     1_073_741_824.0,
@@ -997,7 +982,7 @@ mod tests {
             (
                 |r| r.log_max_bytes = 0,
                 (
-                    crate::settings::EcsLogSettings::MAX_BYTES_NAME,
+                    EcsLogSettings::MAX_BYTES_NAME,
                     0.0,
                     1_048_576.0,
                     4_294_967_296.0,
@@ -1005,17 +990,12 @@ mod tests {
             ),
             (
                 |r| r.log_retained_ticks = Some(1),
-                (
-                    crate::settings::EcsLogSettings::RETAINED_TICKS_NAME,
-                    1.0,
-                    2.0,
-                    65_536.0,
-                ),
+                (EcsLogSettings::RETAINED_TICKS_NAME, 1.0, 2.0, 65_536.0),
             ),
             (
                 |r| r.archetype_warn_tail_fraction = 0.0,
                 (
-                    crate::settings::EcsArchetypeSettings::WARN_TAIL_FRACTION_NAME,
+                    EcsArchetypeSettings::WARN_TAIL_FRACTION_NAME,
                     0.0,
                     0.05,
                     1.0,
@@ -1023,12 +1003,7 @@ mod tests {
             ),
             (
                 |r| r.events_retention_steps = 99,
-                (
-                    crate::settings::EcsEventsSettings::RETENTION_STEPS_NAME,
-                    99.0,
-                    1.0,
-                    16.0,
-                ),
+                (EcsEventsSettings::RETENTION_STEPS_NAME, 99.0, 1.0, 16.0),
             ),
             // The fewest rows above the most: refused with the range the most leaves them.
             (
@@ -1036,18 +1011,13 @@ mod tests {
                     r.chunk_min_rows = 4096;
                     r.chunk_max_rows = 1024;
                 },
-                (
-                    crate::settings::EcsChunkSettings::MIN_ROWS_NAME,
-                    4096.0,
-                    1.0,
-                    1024.0,
-                ),
+                (EcsChunkSettings::MIN_ROWS_NAME, 4096.0, 1.0, 1024.0),
             ),
             // The six fields left, each past its range: a line taken out of `check` fails here.
             (
                 |r| r.chunk_max_rows = u32::MAX,
                 (
-                    crate::settings::EcsChunkSettings::MAX_ROWS_NAME,
+                    EcsChunkSettings::MAX_ROWS_NAME,
                     f64::from(u32::MAX),
                     f64::from(*EcsChunkSettings::MAX_ROWS_RANGE.start()),
                     f64::from(*EcsChunkSettings::MAX_ROWS_RANGE.end()),
@@ -1056,7 +1026,7 @@ mod tests {
             (
                 |r| r.chunk_spare_per_column = u32::MAX,
                 (
-                    crate::settings::EcsChunkSettings::SPARE_PER_COLUMN_NAME,
+                    EcsChunkSettings::SPARE_PER_COLUMN_NAME,
                     f64::from(u32::MAX),
                     f64::from(*EcsChunkSettings::SPARE_PER_COLUMN_RANGE.start()),
                     f64::from(*EcsChunkSettings::SPARE_PER_COLUMN_RANGE.end()),
@@ -1065,7 +1035,7 @@ mod tests {
             (
                 |r| r.chunk_unread_l1d_bytes = u32::MIN,
                 (
-                    crate::settings::EcsChunkSettings::UNREAD_L1D_BYTES_NAME,
+                    EcsChunkSettings::UNREAD_L1D_BYTES_NAME,
                     f64::from(u32::MIN),
                     f64::from(*EcsChunkSettings::UNREAD_L1D_BYTES_RANGE.start()),
                     f64::from(*EcsChunkSettings::UNREAD_L1D_BYTES_RANGE.end()),
@@ -1074,7 +1044,7 @@ mod tests {
             (
                 |r| r.entity_block_entries = u32::MIN,
                 (
-                    crate::settings::EcsEntitySettings::BLOCK_ENTRIES_NAME,
+                    EcsEntitySettings::BLOCK_ENTRIES_NAME,
                     f64::from(u32::MIN),
                     f64::from(*EcsEntitySettings::BLOCK_ENTRIES_RANGE.start()),
                     f64::from(*EcsEntitySettings::BLOCK_ENTRIES_RANGE.end()),
@@ -1083,7 +1053,7 @@ mod tests {
             (
                 |r| r.log_retained_backlog_factor = u32::MAX,
                 (
-                    crate::settings::EcsLogSettings::RETAINED_BACKLOG_FACTOR_NAME,
+                    EcsLogSettings::RETAINED_BACKLOG_FACTOR_NAME,
                     f64::from(u32::MAX),
                     f64::from(*EcsLogSettings::RETAINED_BACKLOG_FACTOR_RANGE.start()),
                     f64::from(*EcsLogSettings::RETAINED_BACKLOG_FACTOR_RANGE.end()),
@@ -1097,7 +1067,7 @@ mod tests {
                             .saturating_add(1);
                 },
                 (
-                    crate::settings::EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_NAME,
+                    EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_NAME,
                     t3dd_base::noise::real(
                         EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_RANGE
                             .end()

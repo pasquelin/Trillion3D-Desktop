@@ -10,6 +10,7 @@ use t3dd_settings::commands::forms::{
 use t3dd_settings::commands::forms::{FactList, FactsResult, FileList, FileWritten};
 #[cfg(feature = "author-files")]
 use t3dd_settings::commands::forms::{MachineCheck, SettingState};
+use t3dd_settings::fact_names;
 #[cfg(feature = "author-files")]
 use t3dd_settings::synthetic_machines;
 use t3dd_settings::{FactSet, FactValue, SettingsEntry};
@@ -144,15 +145,12 @@ fn get_with_facts_previews_what_machine_check_gives() -> Outcome {
     // here reads them.
     let machine = synthetic_machines()
         .into_iter()
-        .max_by_key(|machine| {
-            match machine
-                .facts
-                .get(t3dd_settings::fact_names::CPU_ALLOWED_UNITS)
-            {
+        .max_by_key(
+            |machine| match machine.facts.get(fact_names::CPU_ALLOWED_UNITS) {
                 FactValue::Unsigned(units) => *units,
                 _ => 0,
-            }
-        })
+            },
+        )
         .ok_or("a machine")?;
     let facts: Vec<_> = machine
         .facts
@@ -198,7 +196,7 @@ fn get_with_facts_previews_what_machine_check_gives() -> Outcome {
             .0
             .registry()
             .facts()
-            .get(t3dd_settings::fact_names::CPU_ALLOWED_UNITS),
+            .get(fact_names::CPU_ALLOWED_UNITS),
         FactValue::Absent
     ));
     Ok(())
@@ -273,7 +271,7 @@ fn a_simulated_topology_gives_its_levels() -> Outcome {
         r#"{"facts":[{"name":"cpu.levels","value":"[{\"name\": \"big\", \"available\": 3, \"max\": 4, \"l1d_bytes\": 65536, \"l2_bytes\": 4194304, \"cores_per_l2\": 2}]"}]}"#,
     );
     assert_eq!(simulate.status, Status::Done, "{simulate:?}");
-    let FactValue::Levels(levels) = fact(&mut host, t3dd_settings::fact_names::CPU_LEVELS) else {
+    let FactValue::Levels(levels) = fact(&mut host, fact_names::CPU_LEVELS) else {
         return Err("the levels are simulated".into());
     };
     // Every field read, each of its own value: two fields taken one for the other show.
@@ -303,16 +301,13 @@ fn a_simulated_fact_stays_until_cleared() -> Outcome {
     );
     assert_eq!(simulate.status, Status::Done, "{simulate:?}");
     // Meanwhile the provider pushes the value of the machine: the simulation stays.
-    let pushed = FactSet::new().with(
-        t3dd_settings::fact_names::CPU_ALLOWED_UNITS,
-        FactValue::Unsigned(12),
-    );
+    let pushed = FactSet::new().with(fact_names::CPU_ALLOWED_UNITS, FactValue::Unsigned(12));
     if host.lent.0.push(SettingsEntry::Facts(pushed)).is_err() {
         return Err("the facts are taken".into());
     }
     host.settle();
     assert_eq!(
-        fact(&mut host, t3dd_settings::fact_names::CPU_ALLOWED_UNITS),
+        fact(&mut host, fact_names::CPU_ALLOWED_UNITS),
         FactValue::Unsigned(2)
     );
     let list = host.run("setting.fact.list", "{}");
@@ -320,7 +315,7 @@ fn a_simulated_fact_stays_until_cleared() -> Outcome {
     assert!(
         list.facts
             .iter()
-            .any(|row| row.name == t3dd_settings::fact_names::CPU_ALLOWED_UNITS && row.simulated),
+            .any(|row| row.name == fact_names::CPU_ALLOWED_UNITS && row.simulated),
         "{list:?}"
     );
     // Given back: the value the provider pushed, not the one before the simulation.
@@ -333,7 +328,7 @@ fn a_simulated_fact_stays_until_cleared() -> Outcome {
     ));
     host.settle();
     assert_eq!(
-        fact(&mut host, t3dd_settings::fact_names::CPU_ALLOWED_UNITS),
+        fact(&mut host, fact_names::CPU_ALLOWED_UNITS),
         FactValue::Unsigned(12)
     );
     // Nothing simulated: giving back changes nothing.
@@ -857,11 +852,11 @@ fn a_listed_fact_reads_back() -> Outcome {
     assert!(read.errors.is_empty(), "{:?}", read.errors);
     let held: Vec<(&str, &FactValue)> = registry.facts().iter().collect();
     for name in [
-        t3dd_settings::fact_names::CPU_LEVELS,
-        t3dd_settings::fact_names::OS,
-        t3dd_settings::fact_names::CPU_QUOTA,
-        t3dd_settings::fact_names::POWER_LOW_POWER_MODE,
-        t3dd_settings::fact_names::CPU_ALLOWED_UNITS,
+        fact_names::CPU_LEVELS,
+        fact_names::OS,
+        fact_names::CPU_QUOTA,
+        fact_names::POWER_LOW_POWER_MODE,
+        fact_names::CPU_ALLOWED_UNITS,
     ] {
         assert!(
             held.iter().any(|(held, _)| *held == name),

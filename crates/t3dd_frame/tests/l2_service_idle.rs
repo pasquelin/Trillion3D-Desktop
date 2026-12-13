@@ -744,7 +744,7 @@ fn paused() -> Bench {
 /// An entry that sets the page of the lists of the settings service, `value`.
 fn page_write(value: u64) -> SettingsEntry {
     named_session_write(
-        t3dd_settings::commands::FileSettings::LIST_PAGE_SIZE_NAME,
+        FileSettings::LIST_PAGE_SIZE_NAME,
         SettingValue::Unsigned(value),
     )
 }

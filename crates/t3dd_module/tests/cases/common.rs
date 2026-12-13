@@ -1170,7 +1170,7 @@ pub fn grace_service(
     let mut all = sets.to_vec();
     all.push(("module", ModuleStateSettings::DECL));
     let grace = CommandLineSetting {
-        target: Box::from(t3dd_module::ModuleStateSettings::THREAD_STOP_GRACE_MS_NAME),
+        target: Box::from(ModuleStateSettings::THREAD_STOP_GRACE_MS_NAME),
         value: EntryValue::Value(SettingValue::Unsigned(grace_ms)),
         argument: 0,
     };

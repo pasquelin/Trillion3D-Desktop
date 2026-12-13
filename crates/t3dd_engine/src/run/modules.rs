@@ -53,7 +53,7 @@ fn host_values(
         max_dedicated_threads: usize::try_from(max_dedicated_threads).unwrap_or(usize::MAX),
         switch_requests_per_module: state.switch_requests_per_module,
         switch_outcomes_kept: count(
-            t3dd_module::ModuleStateSettings::SWITCH_OUTCOMES_KEPT_NAME,
+            ModuleStateSettings::SWITCH_OUTCOMES_KEPT_NAME,
             state.switch_outcomes_kept,
         )?,
         blocked_reasons_kept: usize::try_from(state.blocked_reasons_kept).unwrap_or(usize::MAX),

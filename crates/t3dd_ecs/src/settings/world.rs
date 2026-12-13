@@ -1035,46 +1035,23 @@ mod tests {
         Ok(())
     }
 
-    /// The names the two rules read are those their declarations give, and each is in the list
-    /// the derived setting says it reads: a name written wrong in one of the two would bring
-    /// the rule back to its default without a sound.
+    /// Each name the two rules read is in the list the derived setting says it reads: a name
+    /// left out of the list would bring the rule back to its default without a sound.
     #[test]
     fn the_rules_read_what_their_declarations_list() {
-        let name = |setting: SettingRef| setting.decl().map(|decl| decl.name);
         let reads = |setting: SettingRef| match setting.decl().map(|decl| &decl.default) {
             Some(DefaultRule::Derived { reads, .. }) => *reads,
             _ => &[],
         };
         let target = reads(EcsChunkSettings::TARGET_BYTES);
         let log = reads(EcsLogSettings::MAX_BYTES);
-        for (read, setting, list) in [
-            (
-                EcsChunkSettings::L1_FRACTION_NAME,
-                EcsChunkSettings::L1_FRACTION,
-                target,
-            ),
-            (
-                EcsChunkSettings::UNREAD_L1D_BYTES_NAME,
-                EcsChunkSettings::UNREAD_L1D_BYTES,
-                target,
-            ),
-            (
-                EcsLogSettings::MEMORY_FRACTION_NAME,
-                EcsLogSettings::MEMORY_FRACTION,
-                log,
-            ),
-            (
-                EcsLogSettings::DERIVED_FLOOR_BYTES_NAME,
-                EcsLogSettings::DERIVED_FLOOR_BYTES,
-                log,
-            ),
-            (
-                EcsLogSettings::DERIVED_CAP_BYTES_NAME,
-                EcsLogSettings::DERIVED_CAP_BYTES,
-                log,
-            ),
+        for (read, list) in [
+            (EcsChunkSettings::L1_FRACTION_NAME, target),
+            (EcsChunkSettings::UNREAD_L1D_BYTES_NAME, target),
+            (EcsLogSettings::MEMORY_FRACTION_NAME, log),
+            (EcsLogSettings::DERIVED_FLOOR_BYTES_NAME, log),
+            (EcsLogSettings::DERIVED_CAP_BYTES_NAME, log),
         ] {
-            assert_eq!(name(setting), Some(read));
             assert!(list.contains(&read), "{read}");
         }
         assert!(target.contains(&CPU_LEVELS) && target.contains(&MEMORY_PAGE_BYTES));
@@ -1099,15 +1076,6 @@ mod tests {
                 EcsChunkSettings::MAX_ROWS_NAME,
                 EcsChunkSettings::MIN_ROWS_NAME
             ][..])
-        );
-        let name = |setting: SettingRef| setting.decl().map(|decl| decl.name);
-        assert_eq!(
-            name(EcsChunkSettings::MAX_ROWS),
-            Some(EcsChunkSettings::MAX_ROWS_NAME)
-        );
-        assert_eq!(
-            name(EcsChunkSettings::MIN_ROWS),
-            Some(EcsChunkSettings::MIN_ROWS_NAME)
         );
         // The rows the registry keeps when the two lines are written.
         let rows = |most: u64, fewest: u64| -> Result<(Option<u64>, Option<u64>), SettingsError> {

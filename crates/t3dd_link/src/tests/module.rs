@@ -550,7 +550,7 @@ fn a_hot_link_setting_takes_effect_without_a_restart() -> Outcome {
     // One place written by the session while it serves: the next connection is refused at the
     // new bound, the open one is still served.
     hosted.write(
-        crate::LinkSettings::MAX_CONNECTIONS_NAME,
+        LinkSettings::MAX_CONNECTIONS_NAME,
         SettingValue::Unsigned(1),
     )?;
     let mut next = raw(&hosted.announcement()?)?;

@@ -949,7 +949,7 @@ fn a_pool_bound_under_its_reservoirs_refuses_the_preparation() -> Outcome {
     assert!(matches!(
         values.device_options(),
         Err(GpuError::SettingOutOfRange {
-            key: crate::GpuPoolSettings::MAX_PER_QUEUE_NAME,
+            key: GpuPoolSettings::MAX_PER_QUEUE_NAME,
             value: 1,
             lowest,
             ..
@@ -3583,7 +3583,7 @@ mod objects_served {
         // memory says the pressure it classes now.
         let lowest = *GpuMemorySettings::WARNING_PERMILLE_RANGE.start();
         running.change(
-            crate::GpuMemorySettings::WARNING_PERMILLE_NAME,
+            GpuMemorySettings::WARNING_PERMILLE_NAME,
             SettingValue::Unsigned(u64::from(lowest)),
         )?;
         running.requester.request();
@@ -4054,7 +4054,7 @@ mod objects_served {
         }
         // The page set by the registry, the module running.
         running.change(
-            crate::GpuMemorySettings::LIST_LIMIT_NAME,
+            GpuMemorySettings::LIST_LIMIT_NAME,
             SettingValue::Unsigned(PAGE_SET),
         )?;
         let account = desc.account.stats().name;

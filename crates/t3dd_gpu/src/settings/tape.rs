@@ -14,6 +14,7 @@ use t3dd_journal::journal;
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::fact_names::{CPU_LEVELS, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES};
 use t3dd_settings::{FactSet, FactView, SettingRef, SettingSetValue, SettingValue, Settings};
+use t3dd_tasks::TaskSettings;
 
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
@@ -697,8 +698,8 @@ pub(crate) fn image_case_bound_of(max_per_queue: u32, family: FamilyReserves) ->
 /// frame, within its own bounds.
 fn pool_image_cases_rule(view: &FactView<'_>) -> u32 {
     let participants = participants_of(
-        setting_u32(view, t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME),
-        setting_u32(view, t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME),
+        setting_u32(view, TaskSettings::FRAME_WORKERS_NAME),
+        setting_u32(view, TaskSettings::SERVICE_WORKERS_NAME),
     );
     count_within(participants, IMAGE_CASES_LOWEST..=IMAGE_CASES_HIGHEST)
 }
@@ -711,8 +712,8 @@ fn pool_image_cases_setting_rule(view: &FactView<'_>) -> SettingValue {
 /// `gpu.pools.spare` on the settings the view reads.
 fn pool_spare_rule(view: &FactView<'_>) -> u32 {
     pool_spare_of(
-        setting_u32(view, t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME),
-        setting_u32(view, t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME),
+        setting_u32(view, TaskSettings::FRAME_WORKERS_NAME),
+        setting_u32(view, TaskSettings::SERVICE_WORKERS_NAME),
     )
 }
 
@@ -720,7 +721,7 @@ fn pool_spare_rule(view: &FactView<'_>) -> u32 {
 /// declared default.
 fn pool_background_rule(view: &FactView<'_>) -> u32 {
     pool_background_of(
-        setting_u32(view, t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME),
+        setting_u32(view, TaskSettings::SERVICE_WORKERS_NAME),
         setting_or(
             view,
             GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
@@ -736,8 +737,8 @@ fn pool_max_per_queue_rule(view: &FactView<'_>) -> u32 {
     pool_max_per_queue_of(
         setting_or(
             view,
-            t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME,
-            *t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.start(),
+            TaskSettings::MAX_PARTICIPANTS_NAME,
+            *TaskSettings::MAX_PARTICIPANTS_RANGE.start(),
         ),
         FamilyReserves {
             spare: setting_u32(view, GpuPoolSettings::SPARE_NAME)
@@ -786,7 +787,7 @@ pub struct GpuPoolSettings {
     /// reserve serves only its family, so each family has its reservoir, of this size.
     #[reflect(range(POOL_BACKGROUND_LOWEST..=POOL_BACKGROUND_HIGHEST), unit = "count(reserves)")]
     #[setting(default = derived(pool_background_setting_rule,
-                                reads = [t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME, GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME]),
+                                reads = [TaskSettings::SERVICE_WORKERS_NAME, GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME]),
               machine = none,
               origin = "reasoning: one background batch per service worker and per image of delay",
               sources = "project, platform, user, session", writer = author,
@@ -798,7 +799,7 @@ pub struct GpuPoolSettings {
     /// play parts of the encoding too); at least 1, the caller alone.
     #[reflect(range(POOL_SPARE_LOWEST..=POOL_SPARE_HIGHEST), unit = "count(reserves)")]
     #[setting(default = derived(pool_spare_setting_rule,
-                                reads = [t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME, t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME]),
+                                reads = [TaskSettings::FRAME_WORKERS_NAME, TaskSettings::SERVICE_WORKERS_NAME]),
               machine = none,
               origin = "reasoning: one spare reserve per worker whose reserve is still busy",
               sources = "project, platform, user, session", writer = author,
@@ -828,9 +829,9 @@ pub struct GpuPoolSettings {
     /// whose reserves of image have their places, which `gpu.status` names (`case_bound`).
     #[reflect(range(PER_QUEUE_LOWEST..=PER_QUEUE_HIGHEST), unit = "count(reserves)")]
     #[setting(default = derived(pool_max_per_queue_setting_rule,
-                                reads = [t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME, GpuPoolSettings::SPARE_NAME, GpuPoolSettings::BACKGROUND_NAME,
-                                         GpuPoolSettings::MAX_GROWTH_FACTOR_NAME, t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME,
-                                         t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME, GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
+                                reads = [TaskSettings::MAX_PARTICIPANTS_NAME, GpuPoolSettings::SPARE_NAME, GpuPoolSettings::BACKGROUND_NAME,
+                                         GpuPoolSettings::MAX_GROWTH_FACTOR_NAME, TaskSettings::FRAME_WORKERS_NAME,
+                                         TaskSettings::SERVICE_WORKERS_NAME, GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
                                          GpuSurfaceSettings::MAX_NAME, WINDOW_MAX]),
               machine = none,
               origin = "reasoning: one reserve per participant and per image in flight, the reserve of a part for the image i taken back at the image i + gpu.images_in_flight_capacity, plus the bounds of the two reservoirs of the family, plus the reserves of presentation each surface brings",
@@ -846,7 +847,7 @@ pub struct GpuPoolSettings {
     /// encoded more in series.
     #[reflect(range(IMAGE_CASES_LOWEST..=IMAGE_CASES_HIGHEST), unit = "count(cases)")]
     #[setting(default = derived(pool_image_cases_setting_rule,
-                                reads = [t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME, t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME]),
+                                reads = [TaskSettings::FRAME_WORKERS_NAME, TaskSettings::SERVICE_WORKERS_NAME]),
               machine = none,
               origin = "reasoning: one case per participant that encodes, at the opening; the bound of the life of the process would make reserves for workers that never encode, and the cases a growth asks are made at the next service point",
               sources = "project, platform, user, session", writer = author,
@@ -1475,12 +1476,9 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{error}"));
         }
         let given = [
-            (t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME, frame),
-            (t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME, service),
-            (
-                t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME,
-                participants,
-            ),
+            (TaskSettings::FRAME_WORKERS_NAME, frame),
+            (TaskSettings::SERVICE_WORKERS_NAME, service),
+            (TaskSettings::MAX_PARTICIPANTS_NAME, participants),
         ];
         let lines: Vec<CommandLineSetting> = given
             .iter()
@@ -1550,22 +1548,22 @@ mod tests {
         let facts = FactSet::new();
         let view = |reads: &'static [&'static str]| FactView::of_facts(&facts, reads);
         let spare = view(&[
-            t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME,
-            t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME,
+            TaskSettings::FRAME_WORKERS_NAME,
+            TaskSettings::SERVICE_WORKERS_NAME,
         ]);
         assert_eq!(pool_spare_rule(&spare), 1);
         let background = view(&[
-            t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME,
+            TaskSettings::SERVICE_WORKERS_NAME,
             GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
         ]);
         assert_eq!(pool_background_rule(&background), 1);
         let per_queue = view(&[
-            t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME,
+            TaskSettings::MAX_PARTICIPANTS_NAME,
             GpuPoolSettings::SPARE_NAME,
             GpuPoolSettings::BACKGROUND_NAME,
             GpuPoolSettings::MAX_GROWTH_FACTOR_NAME,
-            t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME,
-            t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME,
+            TaskSettings::FRAME_WORKERS_NAME,
+            TaskSettings::SERVICE_WORKERS_NAME,
             GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
         ]);
         // 3 × 2 + (1 + 1) × 4: the lowest participants of the scheduler, never zero, per image
@@ -1573,8 +1571,8 @@ mod tests {
         // × 3 images.
         assert_eq!(pool_max_per_queue_rule(&per_queue), 110);
         let cases = view(&[
-            t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME,
-            t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME,
+            TaskSettings::FRAME_WORKERS_NAME,
+            TaskSettings::SERVICE_WORKERS_NAME,
         ]);
         assert_eq!(pool_image_cases_rule(&cases), IMAGE_CASES_LOWEST);
         // The default of the set is each rule on a view that reads nothing.

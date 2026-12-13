@@ -1358,7 +1358,7 @@ mod tests {
         assert_eq!(
             log.require_window(reader, past, FEWEST_STEPS, u64::MAX),
             Err(EcsError::WindowOutOfRange {
-                setting: crate::settings::EcsLogSettings::RETAINED_TICKS_NAME,
+                setting: EcsLogSettings::RETAINED_TICKS_NAME,
                 value: BoundValue(f64::from(past)),
                 // The range admitted: 0 withdraws a request, 1 is taken.
                 min: BoundValue(f64::from(u32::MIN)),

@@ -1298,9 +1298,7 @@ impl ReferenceExecution {
                 capacity: free.count,
                 setting: match kind {
                     BatchKind::Background => crate::GpuPoolSettings::MAX_PER_QUEUE_NAME,
-                    BatchKind::Image => {
-                        crate::settings::memory::GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME
-                    }
+                    BatchKind::Image => crate::GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
                 },
             })?;
             let mut held = self.case(case).ok_or(GpuError::OutOfBounds {

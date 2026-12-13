@@ -5,6 +5,7 @@
 
 use std::fmt::Write as _;
 
+use t3dd_engine::settings::command::HistorySettings;
 use t3dd_settings::SettingValue;
 
 use crate::test_kit::host_turn;
@@ -36,12 +37,8 @@ fn a_settings_drag_allocates_nothing_per_value() {
     let mut turn = host_turn();
     let (mut settings, mut link) = turn.settings();
     assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
-    let Some(key) = settings.key(t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME)
-    else {
-        panic!(
-            "{} has a line",
-            t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME
-        );
+    let Some(key) = settings.key(HistorySettings::MAX_STEPS_NAME) else {
+        panic!("{} has a line", HistorySettings::MAX_STEPS_NAME);
     };
     let mut words = String::with_capacity(8);
     for value in VALUES {
@@ -53,10 +50,7 @@ fn a_settings_drag_allocates_nothing_per_value() {
         let _ = write!(words, "{value}");
         let sent = allocation_counter::measure(|| {
             assert_eq!(
-                settings.set(
-                    t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
-                    &words
-                ),
+                settings.set(HistorySettings::MAX_STEPS_NAME, &words),
                 Ok(())
             );
             settings.send_calls(&mut link);

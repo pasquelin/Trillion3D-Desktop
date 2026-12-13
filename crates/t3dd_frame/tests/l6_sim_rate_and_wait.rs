@@ -82,7 +82,7 @@ fn waiter_made_from_its_settings() {
                 assert!(
                     error
                         .to_string()
-                        .contains(t3dd_frame::settings::FrameWaitSettings::SPIN_MARGIN_US_NAME)
+                        .contains(FrameWaitSettings::SPIN_MARGIN_US_NAME)
                 );
             }
         }
@@ -98,7 +98,7 @@ fn waiter_made_from_its_settings() {
                 assert!(
                     error
                         .to_string()
-                        .contains(t3dd_frame::settings::FrameWaitSettings::PRECISION_WINDOW_NAME)
+                        .contains(FrameWaitSettings::PRECISION_WINDOW_NAME)
                 );
             }
         }
@@ -156,7 +156,7 @@ fn registry_on(os: &str, rate: Option<Rate>) -> Result<SettingsRegistry, String>
     ));
     if let Some(rate) = rate {
         builder.add_command_line(&[CommandLineSetting {
-            target: Box::from(t3dd_frame::settings::FrameSimSettings::RATE_HZ_NAME),
+            target: Box::from(FrameSimSettings::RATE_HZ_NAME),
             value: EntryValue::Value(SettingValue::Rate(rate)),
             argument: 0,
         }]);
@@ -181,33 +181,21 @@ fn the_rule_of_the_wait_follows_the_system() {
             Err(error) => panic!("{error}"),
         };
         assert_eq!(
-            value(
-                &registry,
-                t3dd_frame::settings::FrameWaitSettings::METHOD_NAME
-            ),
+            value(&registry, FrameWaitSettings::METHOD_NAME),
             Some(method.to_value()),
             "{os}"
         );
         assert_eq!(
-            value(
-                &registry,
-                t3dd_frame::settings::FrameWaitSettings::SPIN_MARGIN_US_NAME
-            ),
+            value(&registry, FrameWaitSettings::SPIN_MARGIN_US_NAME),
             Some(SettingValue::Unsigned(0)),
             "{os}"
         );
         assert_eq!(
-            value(
-                &registry,
-                t3dd_frame::settings::FrameSimSettings::RATE_HZ_NAME
-            ),
+            value(&registry, FrameSimSettings::RATE_HZ_NAME),
             Some(SettingValue::Rate(FrameSimSettings::default().rate_hz))
         );
         assert_eq!(
-            value(
-                &registry,
-                t3dd_frame::settings::FrameSimSettings::STEP_MODE_NAME
-            ),
+            value(&registry, FrameSimSettings::STEP_MODE_NAME),
             Some(StepMode::Fixed.to_value())
         );
     }
@@ -226,10 +214,7 @@ fn the_rate_is_held_within_its_bounds() {
             Err(error) => panic!("{rate} is within the bounds: {error}"),
         };
         assert_eq!(
-            value(
-                &registry,
-                t3dd_frame::settings::FrameSimSettings::RATE_HZ_NAME
-            ),
+            value(&registry, FrameSimSettings::RATE_HZ_NAME),
             Some(SettingValue::Rate(rate))
         );
     }
@@ -237,9 +222,6 @@ fn the_rate_is_held_within_its_bounds() {
         let Err(error) = registry_on("macos", Some(rate)) else {
             panic!("{rate} is outside the bounds, and refused");
         };
-        assert!(
-            error.contains(t3dd_frame::settings::FrameSimSettings::RATE_HZ_NAME),
-            "{error}"
-        );
+        assert!(error.contains(FrameSimSettings::RATE_HZ_NAME), "{error}");
     }
 }

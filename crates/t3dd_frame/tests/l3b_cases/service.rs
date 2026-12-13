@@ -266,7 +266,7 @@ fn setting_due_opens_the_pass_on_time() {
             |service| {
                 for name in [
                     t3dd_settings::RegistrySettings::FACT_SETTLE_MS_NAME,
-                    t3dd_settings::commands::FileSettings::USER_SAVE_DELAY_MS_NAME,
+                    FileSettings::USER_SAVE_DELAY_MS_NAME,
                 ] {
                     let entry = named_session_write(name, SettingValue::Unsigned(1));
                     assert!(service.push(entry).is_ok());
@@ -439,12 +439,7 @@ fn service_respects_budget() {
             // Written in the file of the project, its only source.
             let index = service.registry().decl_index();
             let value = SettingValue::Unsigned(8);
-            let entry = project_write(
-                index,
-                t3dd_frame::settings::FrameServiceSettings::BUDGET_FRACTION_NAME,
-                value,
-                1,
-            );
+            let entry = project_write(index, FrameServiceSettings::BUDGET_FRACTION_NAME, value, 1);
             assert!(service.push(entry).is_ok());
         };
         serve_settings(&mut rig, &registry, &[(main, "main")], &sets, prepare, None);
@@ -482,7 +477,7 @@ fn the_lot_budget_is_read_again_on_a_change_only() {
             let index = service.registry().decl_index();
             let entry = project_write(
                 index,
-                t3dd_frame::settings::FrameServiceSettings::BUDGET_FRACTION_NAME,
+                FrameServiceSettings::BUDGET_FRACTION_NAME,
                 SettingValue::Unsigned(value),
                 made,
             );

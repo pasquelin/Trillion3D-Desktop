@@ -171,7 +171,7 @@ fn applied_settings_go_back_without_allocation() -> Outcome {
             .and_then(|load| load.settings.as_deref_mut())
             .ok_or("the settings service")?;
         let entry = named_session_write(
-            crate::settings::FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
+            FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(u64::from(round % 2 + 1)),
         );
         if service.push(entry).is_err() {
@@ -216,7 +216,7 @@ fn user_settings_given_back_in_p1() -> Outcome {
     let profile = user_profile("player");
     let _copies = registry.user_born(profile, None);
     let service = test_settings_service(registry);
-    let setting = t3dd_settings::commands::UserSettings::FOLLOW_PLATFORM_NAME;
+    let setting = UserSettings::FOLLOW_PLATFORM_NAME;
     let address = format!("{setting}@user:{profile}");
     // Before each lot: a write of the profile waits, the value of the round before turned.
     let mut before = |lot: &mut TrackLot, round: u32| -> Outcome {
@@ -317,7 +317,7 @@ fn the_waits_of_a_ring_reload_take_the_room_reserved() -> Outcome {
         let service = load.settings.as_deref_mut().ok_or("the settings service")?;
         let entry = project_write(
             service.registry().decl_index(),
-            crate::settings::FramePipelineSettings::MAX_PENDING_TICKS_NAME,
+            FramePipelineSettings::MAX_PENDING_TICKS_NAME,
             SettingValue::Unsigned(5),
             1,
         );
@@ -446,7 +446,7 @@ fn a_trim_keeps_the_last_need() -> Outcome {
             let service = load.settings.as_deref_mut().ok_or("the settings service")?;
             let entry = project_write(
                 service.registry().decl_index(),
-                crate::settings::FramePipelineSettings::TRIM_KEEP_PERMILLE_NAME,
+                FramePipelineSettings::TRIM_KEEP_PERMILLE_NAME,
                 SettingValue::Unsigned(0),
                 1,
             );
