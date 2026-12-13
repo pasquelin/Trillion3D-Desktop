@@ -469,8 +469,8 @@ pub struct CommandLocalSettings {
 
     /// The local sources the host may hold open at once: the calls of a window of the program
     /// whose answers come to it apart, never through the queue the link reads. The index of
-    /// their places costs a word each; the queue of a place is made at its opening only. At 0,
-    /// no local source opens.
+    /// their places costs a line of cache each, a place holding its words alone on it; the queue
+    /// of a place is made at its opening only. At 0, no local source opens.
     #[reflect(range(b::LOCAL_SOURCES_MAX_LEAST..=b::LOCAL_SOURCES_MAX_MOST), unit = "count(sources)")]
     #[setting(default = d::LOCAL_SOURCES_MAX, machine = none,
               origin = "reasoning: the editor opens three local sources (its window, the window of the settings, the reader of the schema), and one more for a tool in the same process",

@@ -658,8 +658,9 @@ fn a_replay_answer_goes_to_its_script_not_to_a_local_place() -> Outcome {
         })
         .ok_or("a script")?;
     track.world.value = 0;
-    // A replay by `script.run`: its calls keep the number of the local source, in a run of
-    // their own; their answers go to the box of the script, never to the local place.
+    // A replay by `script.run`: its calls come from the source of its run (`REPLAYED_SOURCE`),
+    // never the number of the local source; their answers go to the box of the script, never to
+    // the local place.
     let replay = serde_json::json!({"script": script, "timing": "asap"}).to_string();
     let pending = registry
         .call(&mut interface(), CallRequest::json("script.run", &replay))
@@ -699,6 +700,33 @@ fn a_replay_answer_goes_to_its_script_not_to_a_local_place() -> Outcome {
             .any(|envelope| envelope.invocation.source == replayed),
         "through the queue scripts are fed from"
     );
+    local.close(&registry)?;
+    Ok(())
+}
+
+#[test]
+fn an_opening_waits_for_a_place_held_a_moment() -> Outcome {
+    let registry = local_registry(&values_with(|values| values.local_sources_max = 1))?;
+    let slot = registry.local_places.get(0).ok_or("its place")?;
+    let free = slot.state.load(Ordering::Acquire);
+    let asked = std::sync::atomic::AtomicBool::new(false);
+    let opened = std::thread::scope(|scope| {
+        // The sorting holds the place a moment, as it ends what a source let go left.
+        slot.state
+            .store(free | crate::registry::PLACE_OPENING, Ordering::Release);
+        scope.spawn(|| {
+            while !asked.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            for _ in 0..1000 {
+                std::thread::yield_now();
+            }
+            slot.state.store(free, Ordering::Release);
+        });
+        asked.store(true, Ordering::Release);
+        open_local(&registry)
+    });
+    let (local, _) = opened.map_err(|error| format!("refused while held a moment: {error}"))?;
     local.close(&registry)?;
     Ok(())
 }
@@ -813,8 +841,8 @@ fn a_local_source_of_another_registry_is_refused() -> Outcome {
         .ready()
         .ok_or("refused at once")?;
     assert_eq!(refused.error_code(), Some(codes::INVALID_STATE));
-    let read = local.next_answer(&other).ok_or("refused")?;
-    assert_eq!(read.error_code(), Some(codes::INVALID_STATE));
+    // A loop that empties it with the other registry ends at once.
+    assert!(local.next_answer(&other).is_none());
     let made = local
         .reserve_envelopes(&other)
         .err()

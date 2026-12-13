@@ -1243,11 +1243,12 @@ impl LocalSource {
     /// The next answer of this source: its queue, then its overflow, each through
     /// `Registry::taken` (the end of a job kept for `job.status`); an answer of another
     /// generation of its place, pushed late, is let go and counted. The calls a person approved
-    /// are taken again first, their answers given to its queue. `None` when none waits. A
-    /// registry that is not the one it opened in gives the refusal `command.invalid_state`.
+    /// are taken again first, their answers given to its queue. `None` when none waits, and with
+    /// a registry that is not the one it opened in (a loop that empties it ends; `call`, `close`
+    /// and `reserve_envelopes` say the refusal).
     pub fn next_answer(&mut self, registry: &Registry) -> Option<Box<Envelope>> {
         if registry.number != self.registry {
-            return Some(self.foreign());
+            return None;
         }
         let (place, generation) = self.source.local?;
         let slot = registry.local_places.get(place)?;
@@ -1561,10 +1562,18 @@ impl crate::Registry {
         let places = core::num::NonZeroUsize::new(usize::try_from(capacity).unwrap_or(usize::MAX))
             .ok_or_else(crate::gate::internal)?;
         let free = crate::registry::PLACE_OPEN | crate::registry::PLACE_OPENING;
-        for (place, slot) in self.local_places.iter().enumerate() {
-            let state = slot.state.load(Ordering::Acquire);
-            if state & free != 0
-                || slot
+        // A place held a moment by another opening, or by the sorting that ends what a source
+        // let go left (`end_local_sources_let_go`), is looked at again once every other is
+        // taken: the hold ends after a bounded work, open or free again.
+        loop {
+            let mut held_a_moment = false;
+            for (place, slot) in self.local_places.iter().enumerate() {
+                let state = slot.state.load(Ordering::Acquire);
+                if state & free != 0 {
+                    held_a_moment |= state & free == crate::registry::PLACE_OPENING;
+                    continue;
+                }
+                if slot
                     .state
                     .compare_exchange(
                         state,
@@ -1573,67 +1582,73 @@ impl crate::Registry {
                         Ordering::Relaxed,
                     )
                     .is_err()
-            {
-                continue;
-            }
-            // The place is this opening's: each answer read is checked for its generation.
-            let before = crate::registry::place_generation(state);
-            let generation = before.saturating_add(1);
-            let number = crate::ids::local_source_number(place);
-            // What the source before left: what a source let go without its close did not end
-            // (its subscriptions, its calls waiting for a person) is ended now, and what its
-            // queues hold is counted never read; what came after a close, late.
-            let abandoned = slot.abandoned.swap(false, Ordering::AcqRel);
-            self.end_left_by(place);
-            // The queues a source let go without its close left in the place, and those a close
-            // kept: no sender holds them once this opening waited for the last one; what is in
-            // them goes, counted. The first whose capacity is the setting is kept, the other let
-            // go; none of it, queues are made again, larger or smaller.
-            let mut kept = None;
-            for old in [slot.files.swap(None), slot.spare.swap(None)]
-                .into_iter()
-                .flatten()
-            {
-                wait_for_the_last_holder(&old);
-                self.let_go_answers(&old, before, abandoned);
-                if kept.is_none() && old.answers.capacity() == places.get() {
-                    kept = Some(old);
+                {
+                    held_a_moment = true;
+                    continue;
                 }
+                // The place is this opening's: each answer read is checked for its generation.
+                let before = crate::registry::place_generation(state);
+                let generation = before.saturating_add(1);
+                let number = crate::ids::local_source_number(place);
+                // What the source before left: what a source let go without its close did not end
+                // (its subscriptions, its calls waiting for a person) is ended now, and what its
+                // queues hold is counted never read; what came after a close, late.
+                let abandoned = slot.abandoned.swap(false, Ordering::AcqRel);
+                self.end_left_by(place);
+                // The queues a source let go without its close left in the place, and those a close
+                // kept: no sender holds them once this opening waited for the last one; what is in
+                // them goes, counted. The first whose capacity is the setting is kept, the other let
+                // go; none of it, queues are made again, larger or smaller.
+                let mut kept = None;
+                for old in [slot.files.swap(None), slot.spare.swap(None)]
+                    .into_iter()
+                    .flatten()
+                {
+                    wait_for_the_last_holder(&old);
+                    self.let_go_answers(&old, before, abandoned);
+                    if kept.is_none() && old.answers.capacity() == places.get() {
+                        kept = Some(old);
+                    }
+                }
+                let files = kept.unwrap_or_else(|| {
+                    std::sync::Arc::new(crate::registry::LocalFiles {
+                        answers: t3dd_collections::BoundedQueue::new(places),
+                        overflow: t3dd_collections::BoundedQueue::new(places),
+                    })
+                });
+                slot.files.store(Some(files));
+                slot.capacity.store(capacity, Ordering::Relaxed);
+                // One exchange, as every change of the word: a place of the ended generation given
+                // back late finds the new generation, and changes nothing.
+                slot.taken
+                    .swap(crate::registry::taken_word(generation, 0), Ordering::AcqRel);
+                // The wake first, then the mark down: a mark raised once the wake is there wakes it.
+                slot.waker.store(Some(std::sync::Arc::new(wake)));
+                slot.wake_asked.store(false, Ordering::SeqCst);
+                // The thread of its first read is its reader.
+                slot.reader.store(0, Ordering::Relaxed);
+                slot.origin.store(origin as u8, Ordering::Relaxed);
+                slot.unplaced.store(0, Ordering::Relaxed);
+                for count in &slot.reserve {
+                    count.store(0, Ordering::Relaxed);
+                }
+                // Published last, with all the above.
+                slot.state.store(
+                    crate::registry::place_state(generation, true),
+                    Ordering::Release,
+                );
+                let mut source = CallSource::new(number, origin, grants, author, false);
+                source.local = Some((place, generation));
+                return Ok(LocalSource {
+                    source,
+                    registry: self.number,
+                    places: std::sync::Arc::clone(&self.local_places),
+                });
             }
-            let files = kept.unwrap_or_else(|| {
-                std::sync::Arc::new(crate::registry::LocalFiles {
-                    answers: t3dd_collections::BoundedQueue::new(places),
-                    overflow: t3dd_collections::BoundedQueue::new(places),
-                })
-            });
-            slot.files.store(Some(files));
-            slot.capacity.store(capacity, Ordering::Relaxed);
-            // One exchange, as every change of the word: a place of the ended generation given
-            // back late finds the new generation, and changes nothing.
-            slot.taken
-                .swap(crate::registry::taken_word(generation, 0), Ordering::AcqRel);
-            // The wake first, then the mark down: a mark raised once the wake is there wakes it.
-            slot.waker.store(Some(std::sync::Arc::new(wake)));
-            slot.wake_asked.store(false, Ordering::SeqCst);
-            // The thread of its first read is its reader.
-            slot.reader.store(0, Ordering::Relaxed);
-            slot.origin.store(origin as u8, Ordering::Relaxed);
-            slot.unplaced.store(0, Ordering::Relaxed);
-            for count in &slot.reserve {
-                count.store(0, Ordering::Relaxed);
+            if !held_a_moment {
+                break;
             }
-            // Published last, with all the above.
-            slot.state.store(
-                crate::registry::place_state(generation, true),
-                Ordering::Release,
-            );
-            let mut source = CallSource::new(number, origin, grants, author, false);
-            source.local = Some((place, generation));
-            return Ok(LocalSource {
-                source,
-                registry: self.number,
-                places: std::sync::Arc::clone(&self.local_places),
-            });
+            std::thread::yield_now();
         }
         let most = u64::try_from(self.local_places.len()).unwrap_or(u64::MAX);
         let setting = "command.local.sources_max";
