@@ -330,7 +330,7 @@ fn status_board_sees_a_clock_read_again() -> Outcome {
             .map(|record| f64::from_bits(record.speed_bits))
     };
     assert_eq!(speed(&rig), Some(1.0));
-    let mut clock = FrameSettings::default().track_clock();
+    let mut clock = FrameSettings::default().track_clock;
     clock.time_scale = SimSpeed::new(2.0).ok_or("a speed of two")?;
     let lots = rig.conductor.track_lots(paused);
     assert!(rig.conductor.read_clock_again(paused, clock), "at home");

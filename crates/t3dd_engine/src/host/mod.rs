@@ -1,21 +1,34 @@
 //! What a server of a host without a track receives, and the state of the host. The facade does not
 //! link a server of MCP (a crate of a tool never enters a game): it gives the program of the host
 //! what it serves with ([`ServedBy`]), and counts what its loop and its server do ([`HostState`],
-//! read by the command `engine.host.status`).
+//! read by the command `engine.host.status`). A program that holds the main track
+//! (`docs/design/core.md` amendment 68) takes from it the opener of that track
+//! ([`ProgramTrackOpener`]), and holds the track by its guard ([`ProgramTrack`]) on a thread of its
+//! own, where it plays the boundary.
 
 mod serve;
 mod status;
 
+use core::any::{Any, TypeId};
+use core::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use t3dd_command::{AuthorKind, CallOrigin, CallSource, Effect, Grants, Registry};
+use t3dd_base::{EngineError, TickIndex, TrackId};
+use t3dd_command::{
+    AuthorKind, BoundaryBudget, BoundaryReads, CallOrigin, CallSource, Effect, Grants, PlayLimits,
+    Registry, ServiceWaker, StepSink, TrackCommands, WorldAccess, WorldRead,
+};
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetDecl;
 use t3dd_tasks::{DedicatedSpec, DedicatedThread, Scheduler};
 
 pub use serve::Serve;
 pub use status::{HOST_SET, HostStatus};
+
+use crate::boot::MainTrackHolder;
+use crate::boot::error;
+use crate::service_only::{LoopWaker, play_main_boundary};
 
 /// The counters a server of the host reads of itself: its gate and its router.
 pub trait ServerCounters: Send + Sync {
@@ -50,6 +63,10 @@ pub struct HostState {
     /// decides to sleep. Shared with the waker of the journal, which holds nothing else of this
     /// state.
     pub(crate) journal_wakes: Arc<AtomicU64>,
+    /// The wakes given by the boundary of a program that holds the main track, for a due of the
+    /// stop the loop asleep could not know (`LoopWaker::look_again`): none of them runs a lot.
+    /// Shared with the waker of the loop, which holds nothing else of this state.
+    pub(crate) due_wakes: Arc<AtomicU64>,
     /// The drains of the journal the loop posted.
     pub(crate) drains_posted: AtomicU64,
     /// The wakes given by an emitter of events on another thread than the loop's, the first
@@ -81,6 +98,7 @@ impl HostState {
             changed_lots: AtomicU64::new(0),
             sleeps: AtomicU64::new(0),
             journal_wakes: Arc::new(AtomicU64::new(0)),
+            due_wakes: Arc::new(AtomicU64::new(0)),
             drains_posted: AtomicU64::new(0),
             event_wakes: Arc::new(AtomicU64::new(0)),
             event_sorts: AtomicU64::new(0),
@@ -100,6 +118,13 @@ impl HostState {
     /// The times the loop slept so far, each counted once it woke to work.
     pub fn sleeps(&self) -> u64 {
         self.sleeps.load(Ordering::Acquire)
+    }
+
+    /// The wakes given for a due of the stop armed on the thread of a program so far: none of
+    /// them ran a lot.
+    pub fn due_wakes(&self) -> u64 {
+        // Relaxed: a count, ordering nothing.
+        self.due_wakes.load(Ordering::Relaxed)
     }
 
     /// The wakes given by the journal so far: none of them ran a lot.
@@ -190,6 +215,16 @@ const ADMIN_SCOPE: &str = "admin";
 /// the sets the program passed.
 pub struct ServedBy {
     pub(crate) commands: Arc<Registry>,
+    /// Who holds the main track of the host (`docs/design/core.md` amendment 68).
+    pub(crate) main_track: MainTrackHolder,
+    /// Whether the opener of the main track can no longer be given: given once already, or the
+    /// facade holds the track (set from the start).
+    pub(crate) opener_closed: AtomicBool,
+    /// Whether the program opened its main track once: a track not ready since is closed.
+    pub(crate) track_opened: Arc<AtomicBool>,
+    /// What wakes the service loop of the host, which the track of a program wakes to read the
+    /// due of a stop its boundary armed.
+    pub(crate) loop_waker: Arc<LoopWaker>,
     /// The number of the source of calls of the agent, taken from the registry after its freeze.
     pub(crate) agent: u32,
     pub(crate) scheduler: Weak<Scheduler>,
@@ -219,27 +254,60 @@ impl ServedBy {
         )
     }
 
-    /// Runs `body` on a dedicated thread of the scheduler, of the role `Service`: its class is
-    /// `task.dedicated_class.link`, its stack `task.stack_bytes.dedicated.link`. Returns once it
-    /// started.
+    /// What opens the main track for the program, given once, to send to the thread that will
+    /// hold it (amendment 68 point 6 (i)).
     ///
     /// # Errors
     ///
-    /// The thread did not start, or the scheduler stops.
+    /// `engine.main_track_held`: the facade holds the main track (`MainTrackHolder::Facade`), or
+    /// the opener was given already; nothing is opened.
+    pub fn program_track_opener(&self) -> Result<ProgramTrackOpener, EngineError> {
+        if self.opener_closed.swap(true, Ordering::AcqRel) {
+            return Err(error::main_track_held());
+        }
+        Ok(ProgramTrackOpener {
+            commands: Arc::clone(&self.commands),
+            service: Arc::clone(&self.loop_waker),
+            opened: Arc::clone(&self.track_opened),
+        })
+    }
+
+    /// Runs `body` on a dedicated thread of the scheduler, of the role `Service`: its class is
+    /// `task.dedicated_class.link`, its stack `task.stack_bytes.dedicated.link`. Returns once it
+    /// started. In a host whose program holds the main track, no server starts before that track
+    /// is open with its waker (`Registry::track_ready`): its first call finds it open.
+    ///
+    /// # Errors
+    ///
+    /// `engine.main_track_not_open`: the program holds the main track and has not opened it with
+    /// its waker yet, or has closed it since — the message says which. `engine.part_refused`: the
+    /// thread did not start, or the scheduler stops, the cause in the message.
     pub fn spawn_dedicated(
         &self,
         name: &'static str,
         body: Box<dyn FnOnce() + Send>,
-    ) -> std::io::Result<()> {
-        let scheduler = self.scheduler.upgrade().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the scheduler stopped")
-        })?;
+    ) -> Result<(), EngineError> {
+        // Whether it was opened, read before whether it is ready: a track opened between the two
+        // reads is never told closed.
+        let opened = self.track_opened.load(Ordering::Acquire);
+        if self.main_track == MainTrackHolder::Program && !self.commands.track_ready(TrackId::MAIN)
+        {
+            return Err(if opened {
+                error::main_track_closed()
+            } else {
+                error::main_track_not_open()
+            });
+        }
+        let scheduler = self
+            .scheduler
+            .upgrade()
+            .ok_or_else(|| error::part(DEDICATED_THREAD, &"the scheduler stopped"))?;
         let thread = scheduler
             .spawn_dedicated(
                 DedicatedSpec::sleeping_service(name),
                 Box::new(move |_context| body()),
             )
-            .map_err(|refused| std::io::Error::other(refused.to_string()))?;
+            .map_err(|refused| error::part(DEDICATED_THREAD, &refused))?;
         self.threads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -268,6 +336,231 @@ impl ServedBy {
     /// server holds them: the host keeps a weak reference, never the counters themselves. Once.
     pub fn count_server(&self, counters: &Arc<dyn ServerCounters>) -> bool {
         self.state.server.set(Arc::downgrade(counters)).is_ok()
+    }
+}
+
+/// What a refusal of a dedicated thread names.
+const DEDICATED_THREAD: &str = "a dedicated thread of the server";
+
+/// Opens the main track for the program that holds it, its waker set, the calling thread becoming
+/// its holder (`docs/design/core.md` amendment 68 point 6 (i); `docs/design/commandes.md`
+/// amendment 82 point 14). Given once by [`ServedBy::program_track_opener`], sent to the thread
+/// that will hold the track, consumed by [`ProgramTrackOpener::open`].
+pub struct ProgramTrackOpener {
+    commands: Arc<Registry>,
+    /// What wakes the service loop of the host.
+    service: Arc<LoopWaker>,
+    /// Raised once the track is open: what `ServedBy::spawn_dedicated` reads to tell a track
+    /// closed from a track never opened.
+    opened: Arc<AtomicBool>,
+}
+
+/// An opening of the main track refused: why, and the opener given back, to open again (with
+/// other bounds, a new wake).
+pub struct ProgramTrackRefused {
+    /// Why the opening is refused.
+    pub error: EngineError,
+    /// The opener, given back.
+    pub opener: ProgramTrackOpener,
+}
+
+impl ProgramTrackOpener {
+    /// Opens the main track with the bounds of play of the program, `limits`, and sets `waker`, its
+    /// own wake, from the calling thread, which becomes its holder: what reaches the track from
+    /// another thread wakes it, nothing of its own does. Done before any server starts.
+    ///
+    /// # Errors
+    ///
+    /// The refusal gives the opener back ([`ProgramTrackRefused`], boxed: off the way of an opening
+    /// that holds), `waker` let go:
+    /// `engine.part_refused`, the registry refuses the opening (bounds out of their range, no
+    /// identifier left), its cause in the message; `engine.main_track_held`, the track has an own
+    /// wake already, and the track this call opened is closed again, every call answered: the
+    /// opener given back then opens nothing more, the own wake being set once for the life of the
+    /// registry.
+    pub fn open(
+        self,
+        limits: &PlayLimits,
+        waker: Box<dyn ServiceWaker>,
+    ) -> Result<ProgramTrack, Box<ProgramTrackRefused>> {
+        let commands = match self.commands.open_track(TrackId::MAIN, limits) {
+            Ok(commands) => commands,
+            Err(refused) => {
+                return Err(Box::new(ProgramTrackRefused {
+                    error: error::part("the main track of the program", &refused),
+                    opener: self,
+                }));
+            }
+        };
+        let reads = BoundaryReads::new(&commands);
+        if !self.commands.set_track_waker(TrackId::MAIN, waker) {
+            self.commands.close_track_for_good(commands, Some(&reads));
+            return Err(Box::new(ProgramTrackRefused {
+                error: error::main_track_held(),
+                opener: self,
+            }));
+        }
+        self.opened.store(true, Ordering::Release);
+        Ok(ProgramTrack {
+            commands: Some(commands),
+            reads,
+            registry: self.commands,
+            service: self.service,
+            not_sent: PhantomData,
+        })
+    }
+}
+
+/// The guard of the main track a program holds (amendment 68 point 6 (ii) and (iv)): what its
+/// boundary holds and its table of reads, which the world of the program reads through it. Closed
+/// for good by [`ProgramTrack::close`], or by its `Drop` — the end of its thread, a panic that
+/// unwinds —: every call it holds is answered, those of the queue `command.unavailable`, those of
+/// its tables and the reads waiting `command.not_found`; then the service is woken, which releases
+/// a stop held.
+///
+/// It stays on the thread that opened the track, its holder (it is not `Send`, as a guard of a
+/// lock): the registry knows the holder by its thread, which alone wakes nothing by its own
+/// deposits and alone opens the track again.
+pub struct ProgramTrack {
+    /// What the boundary holds; taken once, by the closing.
+    commands: Option<TrackCommands>,
+    /// The reads of node 2, owned here and lent to the world of the program at each boundary.
+    reads: BoundaryReads,
+    registry: Arc<Registry>,
+    /// What wakes the service loop of the host: to read the due of a stop the boundary armed.
+    service: Arc<LoopWaker>,
+    /// Kept on the thread of its holder.
+    not_sent: PhantomData<std::sync::MutexGuard<'static, ()>>,
+}
+
+/// One boundary of the main track: the history its documents write in, the step it opens, the
+/// budget of its boundary and its bounds of play; whoever holds the track, the program on its own
+/// thread (`ProgramTrack::play`) or the facade at each lot of its loop.
+pub struct ProgramStep<'a> {
+    /// The history of the documents of the program.
+    pub steps: &'a mut dyn StepSink,
+    /// The step this boundary opens.
+    pub tick: TickIndex,
+    /// The budget of the boundary.
+    pub budget: BoundaryBudget,
+    /// The bounds of node 1.
+    pub limits: PlayLimits,
+}
+
+/// What a boundary of the track of a program did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProgramBoundaryReport {
+    /// The calls the boundary applied.
+    pub applied: u32,
+    /// The global calls it handed to node S2, whose service it woke.
+    pub global: u32,
+    /// Whether it left work for the next turn of the program: what the boundary would wake its
+    /// track for (`BoundaryReport::goes_on`: calls cut by the budget or run again, ends applied
+    /// in slices, the stop that waits for reads, a read of the queue bounded by the tables, room
+    /// come for its answers), or what node 2 would wake it for (`ReadReport::goes_on`: reads not
+    /// begun at the end of the budget, room come for the answers it set aside). The holder never
+    /// wakes itself (`docs/design/commandes.md` amendment 82 point 14): it plays again at its next
+    /// turn.
+    pub goes_on: bool,
+}
+
+impl ProgramTrack {
+    /// The boundary and node 2 of the track: lends `world` a view that answers the table of
+    /// reads itself and passes every other resource to `world` (its table of players among them),
+    /// applies the calls of the surfaces, then plays the reads within what the budget of the
+    /// boundary leaves. A boundary that finds the stop of the host held behind stuck calls arms
+    /// its due on this thread, or a new one when they moved: the service loop, asleep without it,
+    /// is woken to read it — no lot, no sleep counted —, so that the due wakes this track when it
+    /// comes. Nothing allocates when nothing comes.
+    pub fn play(
+        &mut self,
+        world: &mut dyn WorldAccess,
+        step: ProgramStep<'_>,
+    ) -> ProgramBoundaryReport {
+        // Taken only by the closing, which consumes the guard: always here.
+        let Some(commands) = self.commands.as_mut() else {
+            return ProgramBoundaryReport::default();
+        };
+        // One atomic read: the due of the stop followed before this boundary, if any.
+        let due_before = self.registry.stop_due();
+        let mut view = ProgramWorld {
+            reads: &mut self.reads,
+            world,
+        };
+        let (boundary, reads) = play_main_boundary(&self.registry, &mut view, commands, step, None);
+        // A due this boundary armed, or armed again because the calls before the stop moved,
+        // that the loop asleep cannot know: there was none before, or the one before has passed —
+        // the loop, woken by it, woke this track and sleeps without a due —, or the new one comes
+        // before it (`command.stop_wait_max_ms` lowered meanwhile). A due still ahead before and
+        // not later than the new needs nothing: the loop wakes at it and reads the new one; so a
+        // slow reader that moves the calls before a held stop at each image wakes the loop once
+        // per due, never once per image (DEC-080). The clock is read only when the due changed.
+        let due_after = self.registry.stop_due();
+        if due_after.is_some()
+            && due_after != due_before
+            && (due_before.is_none_or(|before| before <= self.registry.clock().now())
+                || due_after < due_before)
+        {
+            self.service.look_again();
+        }
+        ProgramBoundaryReport {
+            applied: boundary.applied,
+            global: boundary.global,
+            goes_on: boundary.goes_on || reads.goes_on,
+        }
+    }
+
+    /// Closes the track for good: every call it holds answered, then the service woken, which
+    /// releases a stop held at its next lot.
+    pub fn close(mut self) {
+        self.close_for_good();
+    }
+
+    /// The closing, once: `close` or the `Drop`.
+    fn close_for_good(&mut self) {
+        if let Some(commands) = self.commands.take() {
+            self.registry
+                .close_track_for_good(commands, Some(&self.reads));
+        }
+    }
+}
+
+impl Drop for ProgramTrack {
+    fn drop(&mut self) {
+        self.close_for_good();
+    }
+}
+
+/// The world of a program as its boundary sees it: the table of reads the guard owns, then every
+/// other resource of the world of the program.
+struct ProgramWorld<'a> {
+    reads: &'a mut BoundaryReads,
+    world: &'a mut dyn WorldAccess,
+}
+
+impl WorldRead for ProgramWorld<'_> {
+    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
+        if id == TypeId::of::<BoundaryReads>() {
+            f(&*self.reads);
+            return true;
+        }
+        self.world.with_resource(id, f)
+    }
+    fn as_any(&self) -> &dyn Any {
+        self.world.as_any()
+    }
+}
+
+impl WorldAccess for ProgramWorld<'_> {
+    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
+        if id == TypeId::of::<BoundaryReads>() {
+            f(&mut *self.reads);
+            return true;
+        }
+        self.world.with_resource_mut(id, f)
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self.world.as_any_mut()
     }
 }
 

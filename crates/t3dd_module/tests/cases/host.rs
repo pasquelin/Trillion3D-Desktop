@@ -21,7 +21,7 @@ use t3dd_ecs::World;
 use t3dd_module::{
     ChangeCause, LeftOver, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
     PrepareContext, PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext,
-    StartOutput, StopContext, codes,
+    StartOutput, codes,
 };
 use t3dd_tasks::{Band, JobTraits, LaneSpec, SteppedJob, TaskContext, TaskError, TaskOpener};
 
@@ -655,9 +655,9 @@ impl PreparedModule for Capable {
 }
 
 impl RunningModule for Capable {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// The capabilities the capable modules of the tests give.

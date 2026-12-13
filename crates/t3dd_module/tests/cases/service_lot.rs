@@ -18,9 +18,8 @@ use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos, TrackId};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
-    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleDemand, ModuleHost, ModuleState,
-    PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
-    StopContext,
+    ChangeCause, ModuleDefinition, ModuleDemand, ModuleHost, ModuleState, PrepareContext,
+    PreparedModule, PresentModule, RunningModule, ServiceContext,
 };
 
 /// Asks every module of `names` off, for the invocation `invocation`.
@@ -147,9 +146,7 @@ static OVERLONG_OPENER: KeptOpener = KeptOpener::new();
 struct Overlong;
 
 impl ModuleDefinition for Overlong {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -161,17 +158,11 @@ impl ModuleDefinition for Overlong {
 }
 
 impl PreparedModule for Overlong {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Overlong {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
         let began = Instant::now();
@@ -180,7 +171,7 @@ impl RunningModule for Overlong {
         }
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static OVERLONG: Overlong = Overlong;

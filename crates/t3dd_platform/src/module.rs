@@ -27,7 +27,6 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode, MonotonicClock};
 use t3dd_ecs::{EcsError, World};
 use t3dd_module::{
@@ -429,7 +428,7 @@ struct Running {
 }
 
 impl RunningModule for Running {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_changed(
         &mut self,

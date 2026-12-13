@@ -14,14 +14,12 @@ use super::common::{
     commands, install_launch, journal_lines_after, prepare_on, prepared_host, present, result,
     said_host, scheduler, serve, serve_only, serve_until, until, values, witness, world,
 };
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock, TrackId};
 use t3dd_command::Registry;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServiceContext, ServiceRequester, StartOutput, StopContext,
-    codes,
+    PresentModule, RunningModule, ServiceContext, ServiceRequester, StartOutput, codes,
 };
 
 /// A value of a module whose drop counts itself, then panics.
@@ -50,9 +48,9 @@ impl PreparedModule for Bomb {
 }
 
 impl RunningModule for Bomb {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// What the host says of the drops that panicked: the count `module.status` gives, and the
@@ -74,9 +72,7 @@ struct Fused {
 }
 
 impl ModuleDefinition for Fused {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -282,9 +278,7 @@ struct RunsBomb {
 }
 
 impl ModuleDefinition for RunsBomb {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -356,9 +350,7 @@ struct KeepsBomb {
 }
 
 impl ModuleDefinition for KeepsBomb {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -482,9 +474,7 @@ impl Drop for Noted {
 }
 
 impl ModuleDefinition for Noted {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -498,19 +488,13 @@ impl ModuleDefinition for Noted {
 }
 
 impl PreparedModule for Noted {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Noted {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static DROP_ORDER: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());

@@ -31,7 +31,7 @@ use crate::entity::world::World;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::rules::EcsRules;
-use crate::settings::SpatialRules;
+use crate::settings::EcsSpatialSettings;
 use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{GlobalPlacement, ParentLink, Placement};
 use crate::spatial::propagate::{PropagationForm, Ran, Run, plan_trees, run_blocks};
@@ -72,7 +72,7 @@ pub(crate) struct Calibration {
 pub fn calibrate_propagation(
     types: &FrozenTypes,
     rules: &EcsRules,
-    spatial: &SpatialRules,
+    spatial: &EcsSpatialSettings,
     workers: u32,
     wake_ns: f64,
 ) -> Result<PropagationCosts, EcsError> {
@@ -83,7 +83,7 @@ pub fn calibrate_propagation(
 pub(crate) fn calibrate_on_machine(
     types: &FrozenTypes,
     rules: &EcsRules,
-    spatial: &SpatialRules,
+    spatial: &EcsSpatialSettings,
     scheduler: (u32, f64),
 ) -> Result<Calibration, EcsError> {
     let clock = MonotonicClock::start();
@@ -106,7 +106,7 @@ struct Tally {
 pub(crate) fn calibrate(
     types: &FrozenTypes,
     rules: &EcsRules,
-    spatial: &SpatialRules,
+    spatial: &EcsSpatialSettings,
     scheduler: (u32, f64),
     clock: &dyn Fn() -> u64,
 ) -> Result<Calibration, EcsError> {

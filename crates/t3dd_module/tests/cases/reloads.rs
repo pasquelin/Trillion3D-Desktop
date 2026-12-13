@@ -8,13 +8,11 @@
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use t3dd_base::test_support::Outcome;
 
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
 use t3dd_command::Registry;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleOpener, ModuleState, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput,
-    StopContext,
+    PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::SettingsService;
@@ -116,17 +114,11 @@ struct PooledRunning {
 }
 
 impl PreparedModule for PooledRunning {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for PooledRunning {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_waiting(
         &mut self,
@@ -148,7 +140,7 @@ impl RunningModule for PooledRunning {
         }
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// The settings service of a host of the pooled module.

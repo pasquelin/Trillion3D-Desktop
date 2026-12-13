@@ -6,7 +6,6 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use t3dd_base::test_support::Outcome;
 
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId,
 };
@@ -20,7 +19,6 @@ use t3dd_module::test_support::{
 use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, OfferLease,
     PrepareContext, PreparedModule, PresentModule, RunningModule, ServeLent, ServiceContext,
-    StartOutput, StopContext,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::test_support::{TEST_SAVES_SOURCE, test_settings_service};
@@ -185,19 +183,13 @@ struct Holding {
 }
 
 impl PreparedModule for Holding {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Holding {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static WITNESS: WindowWitness = WindowWitness;
@@ -586,19 +578,13 @@ impl ModuleDefinition for WindowLender {
 struct Lent;
 
 impl PreparedModule for Lent {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Lent {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static LENT_TO_RULES: LentWindow = Mutex::new(None);
@@ -977,9 +963,7 @@ static P_WINDOW_ALONE: PresentModule = present("window", &[], &ALONE);
 struct Alone;
 
 impl ModuleDefinition for Alone {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,

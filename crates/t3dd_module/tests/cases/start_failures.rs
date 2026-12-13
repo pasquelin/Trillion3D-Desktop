@@ -8,12 +8,11 @@ use super::common::{
 };
 use super::facts::{GIVEN, P_SILENT};
 use super::settings::TunedSettings;
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::test_support::{Lift, Outcome};
 use t3dd_base::{EngineError, TrackId};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    PresentModule, RunningModule, ServiceContext,
 };
 use t3dd_settings::{FactSet, FactValue, FieldBits, SettingSetDecl, SettingSetValue};
 
@@ -36,17 +35,11 @@ impl ModuleDefinition for Touchy {
 }
 
 impl PreparedModule for Touchy {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Touchy {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_changed(
         &mut self,
@@ -58,7 +51,7 @@ impl RunningModule for Touchy {
         panic!("the notice of the settings panics on purpose");
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static TOUCHY: Touchy = Touchy;

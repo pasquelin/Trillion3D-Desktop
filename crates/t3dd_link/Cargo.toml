@@ -42,7 +42,6 @@ switch-scope = "admin"
 # of the author, which the host that inscribes the set chooses. The module follows the
 # contract of `t3dd_module`, and starts its thread through the scheduler (`t3dd_tasks`).
 [dependencies]
-t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
 t3dd_command = { path = "../t3dd_command" }

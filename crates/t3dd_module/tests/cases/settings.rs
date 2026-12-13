@@ -10,13 +10,11 @@ use super::common::{
     DIRECTORY, ask, behind, closed, commands, install_launch, installed, launched, prepared_host,
     present, scheduler, serve_with, settings_service, values, world, write_setting,
 };
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, ModuleName, MonotonicClock, NameKey, TrackId};
 use t3dd_frame::family::{FamilyCadence, SystemFamily};
 use t3dd_module::{
     InitialChoice, ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput,
-    StopContext,
+    PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::SettingsService;
@@ -84,17 +82,11 @@ impl ModuleDefinition for Tuned {
 }
 
 impl PreparedModule for Tuned {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Tuned {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_changed(
         &mut self,
@@ -110,7 +102,7 @@ impl RunningModule for Tuned {
         ));
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static TUNED: Tuned = Tuned;
@@ -199,17 +191,11 @@ impl ModuleDefinition for Counted {
 }
 
 impl PreparedModule for Counted {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Counted {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_changed(
         &mut self,
@@ -224,7 +210,7 @@ impl RunningModule for Counted {
         }
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// The settings service of the counted module, the world that reads its set, and its host

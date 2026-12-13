@@ -11,12 +11,11 @@ use super::common::{
     Inert, Latch, ask, closed, commands, journal_lines_after, open_thread, prepared_host, present,
     scheduler, serve, serve_until, switch_and_serve, until, world,
 };
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, TrackId};
 use t3dd_command::Registry;
 use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, codes,
+    ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule, PresentModule,
+    RunningModule, ServiceContext, codes,
 };
 
 /// A value a module hands the host: the number of the preparation that gave it.
@@ -97,9 +96,7 @@ struct Keeper {
 }
 
 impl ModuleDefinition for Keeper {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -272,9 +269,7 @@ static REPLACED: Mutex<Option<Replaced>> = Mutex::new(None);
 struct Replacer;
 
 impl ModuleDefinition for Replacer {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -332,9 +327,7 @@ impl Drop for Bomb {
 struct BombKeeper;
 
 impl ModuleDefinition for BombKeeper {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -402,19 +395,13 @@ impl Drop for NotedLife {
 }
 
 impl PreparedModule for NotedLife {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for NotedLife {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// A module whose life and whose value handed to the host both note their drop.
@@ -423,9 +410,7 @@ struct OrderedKeeper {
 }
 
 impl ModuleDefinition for OrderedKeeper {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -487,9 +472,7 @@ static WENT_ON: AtomicBool = AtomicBool::new(false);
 struct BombReplacer;
 
 impl ModuleDefinition for BombReplacer {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -540,9 +523,7 @@ static LATE_KEPT: AtomicBool = AtomicBool::new(false);
 struct LateKeeper;
 
 impl ModuleDefinition for LateKeeper {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -613,9 +594,7 @@ static HOLDER_LATCH: Latch = Latch::new();
 struct RegistryHolder;
 
 impl ModuleDefinition for RegistryHolder {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
