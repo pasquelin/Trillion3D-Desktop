@@ -191,9 +191,9 @@ fn in_play_copy(
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::{EngineError, HostKind, HostSet, MonotonicClock};
+    use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, MonotonicClock};
     use t3dd_ecs::{Component, ComponentDecl, ComponentSet};
-    use t3dd_module::test_support::{host_values, present_module};
+    use t3dd_module::test_support::host_values;
     use t3dd_module::{
         ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
         PresentModule,
@@ -237,8 +237,8 @@ mod tests {
         }
     }
 
-    static P_PIECES: PresentModule = present_module(
-        "pieces",
+    static P_PIECES: PresentModule = PresentModule::new(
+        ModuleName("pieces"),
         &[],
         HostSet::of(&[HostKind::Game]),
         &Pieces(&PIECES),
@@ -261,8 +261,8 @@ mod tests {
         components: &[Stray::DECL],
     };
 
-    static P_STRAYS: PresentModule = present_module(
-        "pieces",
+    static P_STRAYS: PresentModule = PresentModule::new(
+        ModuleName("pieces"),
         &[],
         HostSet::of(&[HostKind::Game]),
         &Pieces(&STRAYS),
@@ -288,8 +288,8 @@ mod tests {
         components: &[&PIECE_AS_OTHER],
     };
 
-    static P_MISDESCRIBED: PresentModule = present_module(
-        "pieces",
+    static P_MISDESCRIBED: PresentModule = PresentModule::new(
+        ModuleName("pieces"),
         &[],
         HostSet::of(&[HostKind::Game]),
         &Pieces(&MISDESCRIBED),

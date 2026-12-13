@@ -635,7 +635,6 @@ pub(crate) mod tests {
     use crate::retire::tests::{SurfaceProbe, device, device_probing_surfaces, reference};
     use crate::settings::metal::PresentedTimes;
     use crate::submit::tests::service_point;
-    use crate::tape::cut::{AccessMask, Layout, StageMask};
     use crate::watch::tests::scheduler;
     use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
@@ -645,22 +644,17 @@ pub(crate) mod tests {
     pub(crate) const NO_WAIT: NanoDuration = NanoDuration(0);
     /// Fixed (test): the steps of the sequence of a record at one write: odd, then even again.
     const ONE_WRITE: u32 = 2;
-    /// Fixed (test): the last write of the outputs of the tests, a colour attachment written.
-    pub(crate) const COLOR_WRITTEN: OutputLastWrite = OutputLastWrite {
-        layout: Layout::ColorTarget,
-        stages: StageMask::COLOR_OUTPUT,
-        accesses: AccessMask::COLOR_WRITE,
-    };
-    /// Fixed (test): the final step of the presents of the tests, on `copy`.
+    /// Fixed (test): the final step of the presents of the tests, on `copy`, from an output
+    /// written as a colour attachment.
     pub(crate) const COPIED: FinalStep<'static> = FinalStep::Copy {
-        last_write: COLOR_WRITTEN,
+        last_write: OutputLastWrite::COLOR_WRITE,
     };
 
     /// The description of a surface of the tests: `rgba8_unorm` in sRGB, on `copy`.
     pub(crate) fn desc() -> SurfaceDesc {
-        crate::conformance::surface::square_desc(
+        SurfaceDesc::copied(
             intern("test surface").unwrap_or_else(|error| panic!("{error}")),
-            SIDE,
+            [SIDE, SIDE],
             TextureFormat::Rgba8Unorm,
         )
     }

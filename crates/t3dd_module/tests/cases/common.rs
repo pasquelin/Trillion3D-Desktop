@@ -26,7 +26,7 @@ use t3dd_ecs::{SystemDecl, TypeRegistry, World};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_journal::test_support::{count_after, settle_within};
-use t3dd_module::test_support::{TEST_DEDICATED_THREADS, host_values, present_module};
+use t3dd_module::test_support::{TEST_DEDICATED_THREADS, host_values};
 use t3dd_module::{
     ChangeCause, HeldResource, LeftOver, ModuleBoard, ModuleDeclarations, ModuleDefinition,
     ModuleHost, ModuleHostValues, ModuleOpener, ModuleState, ModuleStateSettings, PrepareContext,
@@ -526,7 +526,12 @@ pub const fn present(
     requires: &'static [&'static str],
     module: &'static dyn ModuleDefinition,
 ) -> PresentModule {
-    present_module(name, requires, HostSet::of(&[HostKind::Game]), module)
+    PresentModule::new(
+        ModuleName(name),
+        requires,
+        HostSet::of(&[HostKind::Game]),
+        module,
+    )
 }
 
 /// The directory of the tests: no module beyond those present.

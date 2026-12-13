@@ -23,8 +23,8 @@ use raw_window_handle::{
 use t3dd_collections::NameId;
 use t3dd_frame::conductor::{ImageRequestHandle, OutputId};
 use t3dd_gpu::{
-    FinalPath, GpuDevice, GpuError, GpuSurface, ImageAccess, MainThreadToken, SurfaceDesc,
-    SurfaceFormat, SurfaceTarget, SurfaceWindow,
+    GpuDevice, GpuError, GpuSurface, ImageAccess, MainThreadToken, SurfaceDesc, SurfaceFormat,
+    SurfaceTarget, SurfaceWindow,
 };
 use t3dd_module::ServiceRequester;
 use t3dd_platform::{
@@ -608,15 +608,9 @@ impl Handoff {
     /// of its layer `present.layer_images` gives, its mode left to the realization, set after.
     pub fn surface_desc(&self, extent: [u32; crate::PAIR], format: SurfaceFormat) -> SurfaceDesc {
         SurfaceDesc {
-            name: self.name,
-            extent,
-            format: format.format,
             color_space: format.color_space,
-            extended_range: false,
-            opaque: true,
-            wants: FinalPath::Copy,
             images: core::num::NonZeroU32::new(self.layer_images.load(Ordering::Relaxed)),
-            present_mode: None,
+            ..SurfaceDesc::copied(self.name, extent, format.format)
         }
     }
 

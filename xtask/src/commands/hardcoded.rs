@@ -85,7 +85,7 @@ pub fn options(resolved: &Resolved) -> Options {
         excluded_paths: settings::texts(&held.excluded_paths),
         allowed_literals: held.allowed_literals.iter().collect(),
         bounds: false,
-        threads: usize::try_from(held.threads).unwrap_or(usize::MAX),
+        threads: held.thread_count(),
     }
 }
 

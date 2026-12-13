@@ -15,7 +15,7 @@ use t3dd_command::{CallRequest, HostFacts, Registry, Status};
 use t3dd_ecs::World;
 use t3dd_ecs::test_support::test_world;
 use t3dd_module::test_support::{
-    self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, present_module, types_of,
+    self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, types_of,
 };
 use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, OfferLease,
@@ -57,8 +57,8 @@ const fn present(
     requires: &'static [&'static str],
     module: &'static dyn ModuleDefinition,
 ) -> PresentModule {
-    present_module(
-        name,
+    PresentModule::new(
+        ModuleName(name),
         requires,
         HostSet::of(&[HostKind::Game, HostKind::Tool]),
         module,

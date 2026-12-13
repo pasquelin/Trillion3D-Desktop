@@ -1,23 +1,20 @@
 //! What the tests of this crate and of the crates whose module runs on a host of the tests share,
 //! and nothing the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids
-//! shared between crates): the values of a host of the tests, the entry of the generated list of
-//! a module, the types the modules of a host declare, and the preparation of its modules, each
-//! written once; and the threads of their own of the modules of a host of the tests (core.md amendment
-//! 69).
+//! shared between crates): the values of a host of the tests, the types the modules of a host
+//! declare, and the preparation of its modules, each written once; and the threads of their own
+//! of the modules of a host of the tests (core.md amendment 69). The entry of a module in a list
+//! of the tests is `PresentModule::new`, which the crate ships (core.md amendment 77).
 
 use core::num::NonZeroUsize;
 use std::sync::Arc;
 
-use t3dd_base::{EngineError, HostSet, ModuleName, MonotonicClock, NanoDuration};
+use t3dd_base::{EngineError, ModuleName, MonotonicClock, NanoDuration};
 use t3dd_command::Registry;
 use t3dd_ecs::TypeRegistry;
 use t3dd_settings::{FactSet, SettingSetValue};
 use t3dd_tasks::Scheduler;
 
-use crate::{
-    FINGERPRINT_PART_BYTES, InitialState, LoadFingerprint, ModuleDefinition, ModuleHost,
-    ModuleHostValues, ModuleStateSettings, PrepareInputs, PresentModule,
-};
+use crate::{ModuleHost, ModuleHostValues, ModuleStateSettings, PrepareInputs};
 
 /// Fixed (structure): the records of the history of a host of the tests.
 const HISTORY_RECORDS: usize = 256;
@@ -44,36 +41,6 @@ pub fn host_values(max_dedicated_threads: usize) -> ModuleHostValues {
         switch_requests_per_module: declared.switch_requests_per_module,
         switch_outcomes_kept: NonZeroUsize::new(outcomes).unwrap_or(NonZeroUsize::MIN),
         blocked_reasons_kept: usize::try_from(declared.blocked_reasons_kept).unwrap_or(usize::MAX),
-    }
-}
-
-/// The entry of the generated list for `module`, named `name`, requiring `requires`, on the
-/// hosts `hosts`: on from the start, in development and shipped, never reloaded, its fingerprint
-/// empty.
-pub const fn present_module(
-    name: &'static str,
-    requires: &'static [&'static str],
-    hosts: HostSet,
-    module: &'static dyn ModuleDefinition,
-) -> PresentModule {
-    PresentModule {
-        name: ModuleName(name),
-        extra_domains: &[],
-        requires,
-        hosts,
-        switch_needs_admin: false,
-        needs: &[],
-        initial_state: InitialState {
-            development: true,
-            shipped: true,
-        },
-        module,
-        reloadable: false,
-        fingerprint: LoadFingerprint {
-            toolchain: [0; FINGERPRINT_PART_BYTES],
-            build_options: [0; FINGERPRINT_PART_BYTES],
-            api_catalog: [0; FINGERPRINT_PART_BYTES],
-        },
     }
 }
 

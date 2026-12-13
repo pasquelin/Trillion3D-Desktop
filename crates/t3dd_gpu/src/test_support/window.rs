@@ -16,8 +16,7 @@ use t3dd_topology::CpuTopology;
 
 use crate::tape::format::EXTENT_AXES;
 use crate::{
-    FinalPath, GpuDevice, GpuError, GpuSurface, SurfaceColorSpace, SurfaceDesc, SurfaceTarget,
-    SurfaceWindow, TextureFormat,
+    GpuDevice, GpuError, GpuSurface, SurfaceDesc, SurfaceTarget, SurfaceWindow, TextureFormat,
 };
 
 /// A window a test may lend to a surface: it gives the handles of a window and of its display,
@@ -59,17 +58,7 @@ pub fn window_surface(
 ) -> Result<GpuSurface, GpuError> {
     device.create_surface(
         SurfaceTarget::Window(Box::new(LentWindow(window))),
-        &SurfaceDesc {
-            name,
-            extent,
-            format,
-            color_space: SurfaceColorSpace::Srgb,
-            extended_range: false,
-            opaque: true,
-            wants: FinalPath::Copy,
-            images: None,
-            present_mode: None,
-        },
+        &SurfaceDesc::copied(name, extent, format),
     )
 }
 

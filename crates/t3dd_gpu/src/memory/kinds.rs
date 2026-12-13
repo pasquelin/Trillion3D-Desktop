@@ -8,6 +8,7 @@ use t3dd_collections::NameId;
 use crate::binding::{SamplerId, ViewId};
 use crate::model::capability::least_common_multiple;
 use crate::model::handles::{BufferId, HeapId, TextureId};
+use crate::tape::format::EXTENT_AXES;
 
 /// The kind of memory of a resource.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -213,6 +214,29 @@ pub struct TextureDesc {
 }
 
 impl TextureDesc {
+    /// The texture of `width` × `height` texels of `format` and `usage`, one level, one layer
+    /// and one sample, in the memory of the device, under `account` and `name`.
+    pub const fn one_level(
+        [width, height]: [u32; EXTENT_AXES],
+        format: TextureFormat,
+        usage: TextureUsage,
+        account: MemoryAccount,
+        name: NameId,
+    ) -> Self {
+        Self {
+            width,
+            height,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+            format,
+            usage,
+            kind: MemoryKind::Device,
+            account,
+            name,
+        }
+    }
+
     /// The bytes of its texels packed without padding, every level, layer and sample: what it
     /// holds, not what an API lays it out in.
     pub fn packed_bytes(&self) -> u64 {

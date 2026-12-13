@@ -223,18 +223,13 @@ pub(crate) fn test_texture_desc_in(
     size: [u32; crate::PAIR],
     format: t3dd_gpu::TextureFormat,
 ) -> t3dd_gpu::TextureDesc {
-    t3dd_gpu::TextureDesc {
-        width: size[0],
-        height: size[1],
-        mips: 1,
-        layers: 1,
-        samples: 1,
+    t3dd_gpu::TextureDesc::one_level(
+        size,
         format,
-        usage: t3dd_gpu::TextureUsage::COPY_SOURCE,
-        kind: t3dd_gpu::MemoryKind::Device,
-        account: test_account(),
-        name: test_name(),
-    }
+        t3dd_gpu::TextureUsage::COPY_SOURCE,
+        test_account(),
+        test_name(),
+    )
 }
 
 /// The images of `counters` presented, and lost for any reason.
@@ -1057,7 +1052,7 @@ fn present_loop_allocates_nothing() {
                         output,
                         acquired,
                         t3dd_gpu::FinalStep::Copy {
-                            last_write: crate::thread::COPY_WRITE,
+                            last_write: t3dd_gpu::OutputLastWrite::COPY_WRITE,
                         },
                         None,
                     )
