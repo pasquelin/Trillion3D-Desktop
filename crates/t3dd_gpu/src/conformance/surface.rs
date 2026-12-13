@@ -8,8 +8,7 @@ use std::time::Instant;
 use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration};
 
 use crate::backend::surface::{
-    FinalPath, FinalStep, OutputLastWrite, PresentMode, PresentedTime, SurfaceColorSpace,
-    SurfaceDesc, SurfaceTarget,
+    FinalStep, OutputLastWrite, PresentMode, PresentedTime, SurfaceDesc, SurfaceTarget,
 };
 use crate::conformance::cuts::layout;
 use crate::conformance::{CaseFailure, CaseOutcome, Stage, footprint};
@@ -19,7 +18,7 @@ use crate::model::handles::TextureId;
 use crate::queue::QueueRole;
 use crate::retire::widen;
 use crate::surface::{GpuSurface, SurfaceImage};
-use crate::tape::cut::{AccessMask, Layout, StageMask};
+use crate::tape::cut::Layout;
 use crate::tape::format::{
     ColorAttachment, EXTENT_AXES, LoadAction, RenderPassDesc, StoreAction, TextureRegion,
 };
@@ -39,28 +38,7 @@ const PRESENTS: u64 = 4;
 
 /// The description of a surface of the cases.
 fn desc(stage: &Stage<'_>) -> SurfaceDesc {
-    square_desc(stage.name, SIDE, FORMAT)
-}
-
-/// A square surface named `name`, `side` pixels a side, of `format` in sRGB, opaque, presented
-/// by a copy, with the counts and the mode of the device: the surface of the cases and of the
-/// tests.
-pub(crate) fn square_desc(
-    name: t3dd_collections::NameId,
-    side: u32,
-    format: TextureFormat,
-) -> SurfaceDesc {
-    SurfaceDesc {
-        name,
-        extent: [side, side],
-        format,
-        color_space: SurfaceColorSpace::Srgb,
-        extended_range: false,
-        opaque: true,
-        wants: FinalPath::Copy,
-        images: None,
-        present_mode: None,
-    }
+    SurfaceDesc::copied(stage.name, [SIDE, SIDE], FORMAT)
 }
 
 /// A surface off screen of the stage.
@@ -75,11 +53,7 @@ fn surface(stage: &Stage<'_>, desc: &SurfaceDesc) -> Result<GpuSurface, CaseFail
 /// written as a colour attachment by its clear, left in that layout; the present orders its copy
 /// after it.
 const COPIED: FinalStep<'static> = FinalStep::Copy {
-    last_write: OutputLastWrite {
-        layout: Layout::ColorTarget,
-        stages: StageMask::COLOR_OUTPUT,
-        accesses: AccessMask::COLOR_WRITE,
-    },
+    last_write: OutputLastWrite::COLOR_WRITE,
 };
 
 /// An output of `extent`, `format` and `usage` cleared as a colour attachment, left in that

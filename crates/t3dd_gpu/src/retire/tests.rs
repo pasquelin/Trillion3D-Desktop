@@ -30,7 +30,6 @@ use crate::binding::{SamplerDesc, ViewDesc, ViewId, ViewResource};
 use crate::commands::memory::{
     ENTRIES_BUILT, MemoryGroup, MemoryGrouping, ResourceEntry, ResourceSort,
 };
-use crate::conformance::one_level_texture;
 use crate::device::GpuDevice;
 use crate::handle_table::HandleTable;
 use crate::memory::budget::MemoryPressure;
@@ -1384,7 +1383,7 @@ pub(crate) fn buffer_with(device: &GpuDevice, bytes: u64, usage: BufferUsage) ->
 
 /// A texture of `side` × `side` texels.
 pub(crate) fn texture_desc(side: u32) -> TextureDesc {
-    one_level_texture(
+    TextureDesc::one_level(
         [side, side],
         TextureFormat::Rgba8Unorm,
         TextureUsage::SHADER_READ,

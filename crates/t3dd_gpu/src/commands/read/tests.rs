@@ -11,7 +11,6 @@ use crate::memory::upload_ring::BackgroundRegion;
 use crate::retire::tests::{buffer_with, device, reference, texture_desc};
 use crate::settings::watch::{GpuReadbackSettings, WatchOptions};
 use crate::submit::tests::service_point;
-use crate::tape::format::{BufferTexels, TextureCopy};
 
 /// A texture of `width` × `height` texels of `rgba8_unorm` made with `usage`, holding `texels`,
 /// sent through a background region of `device` and copied off the image.
@@ -50,19 +49,8 @@ pub(crate) fn texture_sent(
         .unwrap_or_else(|error| panic!("a texture: {error}"));
     let header = PassHeader::main(1, leased.pass_region());
     let tape = copy_tape(device, &header, |pass| {
-        let range = pass
-            .upload(texels.len(), &mut |bytes| {
-                assert!(bytes.write(0, texels).is_ok());
-            })
+        pass.upload_texels(texels, texture, [width, height], TextureFormat::Rgba8Unorm)
             .unwrap_or_else(|error| panic!("an upload: {error}"));
-        pass.copy_texture(&TextureCopy::BufferToTexture {
-            from: BufferTexels {
-                range,
-                row_bytes: width * 4,
-            },
-            to: TextureRegion::corner(texture),
-            extent: [width, height],
-        });
     });
     let sent = device.submit_background(QueueRole::Main, &[&tape], &[], Some(leased));
     assert!(

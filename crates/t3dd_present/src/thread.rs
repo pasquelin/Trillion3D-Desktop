@@ -16,9 +16,9 @@ use std::time::{Duration, Instant};
 use t3dd_alloc::MemoryAccount;
 use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration};
 use t3dd_gpu::{
-    AccessMask, DeviceObject, FinalStep, GpuDevice, GpuError, GpuSurface, ImageAccess, Layout,
-    MemoryKind, OutputLastWrite, PresentMode, StageMask, SurfaceColorSpace, SurfaceDesc,
-    SurfaceFormat, TextureDesc, TextureFormat, TextureId, TextureUsage,
+    DeviceObject, FinalStep, GpuDevice, GpuError, GpuSurface, ImageAccess, OutputLastWrite,
+    PresentMode, SurfaceColorSpace, SurfaceDesc, SurfaceFormat, TextureDesc, TextureFormat,
+    TextureId, TextureUsage,
 };
 use t3dd_module::{ServiceRequester, TopicEmitter};
 use t3dd_platform::{DisplayInfo, HdrCaps, WindowClient, WindowNotice};
@@ -96,14 +96,6 @@ pub(crate) fn apply_mode(
         }
     }
 }
-
-/// Fixed (structure): what the copy into the output leaves it in, which the copy of the surface
-/// waits for.
-pub(crate) const COPY_WRITE: OutputLastWrite = OutputLastWrite {
-    layout: Layout::CopyDestination,
-    stages: StageMask::COPY,
-    accesses: AccessMask::COPY_WRITE,
-};
 
 /// What a thread of presentation is given as it starts.
 pub struct PresentThreadParts {
@@ -1016,18 +1008,13 @@ fn make_output(
         device.destroy(DeviceObject::Texture(before))?;
     }
     let output: TextureId = device.create_texture(
-        &TextureDesc {
-            width: extent[0],
-            height: extent[1],
-            mips: 1,
-            layers: 1,
-            samples: 1,
+        &TextureDesc::one_level(
+            extent,
             format,
-            usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
-            kind: MemoryKind::Device,
-            account: parts.account,
-            name: parts.name,
-        },
+            TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+            parts.account,
+            parts.name,
+        ),
         None,
     )?;
     parts.shared.set_output(Some((output, extent, format)));
@@ -1114,7 +1101,7 @@ pub fn present_output(
             output,
             image,
             FinalStep::Copy {
-                last_write: COPY_WRITE,
+                last_write: OutputLastWrite::COPY_WRITE,
             },
             None,
         ) {

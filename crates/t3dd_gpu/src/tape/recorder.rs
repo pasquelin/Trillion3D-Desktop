@@ -23,11 +23,12 @@ use std::sync::Arc;
 
 use crate::device::GpuDevice;
 use crate::memory::kinds::DeviceObject;
+use crate::memory::kinds::TextureFormat;
 use crate::memory::range_buffer::RangeBuffer;
 use crate::memory::upload_bytes::UploadBytes;
 use crate::memory::upload_ring::{IMAGE_OFF_MAIN, Lease, NO_REGION, OPEN};
 use crate::model::error::GpuError;
-use crate::model::handles::{BufferId, PipelineId};
+use crate::model::handles::{BufferId, PipelineId, TextureId};
 use crate::queue::QueueRole;
 use crate::readback::{ReadSource, ReadTicket, ReadbackRing};
 use crate::retire::widen;
@@ -37,11 +38,11 @@ use crate::tape::cut::{
     AccessMask, PassKinds, StageMask, command_kinds, object_of, object_word, raw_of,
 };
 use crate::tape::format::{
-    ATTACHMENT_WORDS, AccelBuild, BufferCopy, BufferRange, BufferRef, CommandWords, DrawArgs,
-    EXTENT_AXES, GROUP_AXES, HandleWord, INDIRECT_WORDS, IndirectBatch, MAX_COMMAND_WORDS, Opcode,
-    RANGE_WORDS, READ_BACK_HEAD_WORDS, READ_TEXTURE_WORDS, REGION_WORDS, ReadKind, RenderPassDesc,
-    TEXELS_WORDS, TextureCopy, TimingLabel, WIDE_WORDS, WordSink, accel_word, header,
-    pipeline_word, read_header,
+    ATTACHMENT_WORDS, AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CommandWords,
+    DrawArgs, EXTENT_AXES, GROUP_AXES, HandleWord, INDIRECT_WORDS, IndirectBatch,
+    MAX_COMMAND_WORDS, Opcode, RANGE_WORDS, READ_BACK_HEAD_WORDS, READ_TEXTURE_WORDS, REGION_WORDS,
+    ReadKind, RenderPassDesc, TEXELS_WORDS, TextureCopy, TextureRegion, TimingLabel, WIDE_WORDS,
+    WordSink, accel_word, header, pipeline_word, read_header,
 };
 
 /// The kinds of pass a tape records.
@@ -807,6 +808,46 @@ impl<'d> PassRecorder<'d> {
                 sink.word(*axis);
             }
         });
+    }
+
+    /// Sends `texels`, the rows of `extent` texels of `format` packed one after the other,
+    /// through the upload ring in the region of the pass, then records their copy into the
+    /// corner of `texture`: a texture filled from the processor by one upload and one copy.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.out_of_bounds` when `texels` is not exactly the bytes of `extent` texels of
+    /// `format`, or a row passes what 32 bits count, nothing taken from the ring; what
+    /// [`Self::upload`] refuses.
+    pub fn upload_texels(
+        &mut self,
+        texels: &[u8],
+        texture: TextureId,
+        extent: [u32; EXTENT_AXES],
+        format: TextureFormat,
+    ) -> Result<(), GpuError> {
+        let [width, height] = extent;
+        let row_bytes = u64::from(width).saturating_mul(format.texel_bytes());
+        let whole = row_bytes.saturating_mul(u64::from(height));
+        let (Ok(row_bytes), true) = (
+            u32::try_from(row_bytes),
+            u64::try_from(texels.len()).is_ok_and(|bytes| bytes == whole),
+        ) else {
+            return Err(GpuError::OutOfBounds {
+                what: "texels of an upload, the bytes of the extent of their texture",
+            });
+        };
+        let mut written = Ok(());
+        let range = self.upload(texels.len(), &mut |bytes| {
+            written = bytes.write(0, texels);
+        })?;
+        written?;
+        self.copy_texture(&TextureCopy::BufferToTexture {
+            from: BufferTexels { range, row_bytes },
+            to: TextureRegion::corner(texture),
+            extent,
+        });
+        Ok(())
     }
 
     /// Fills `range` with `value`, repeated; its offset and its bytes are multiples of 4.

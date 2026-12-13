@@ -32,8 +32,8 @@ mod apple {
     use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device};
     use t3dd_gpu::test_support::{watched_device, window_surface};
     use t3dd_gpu::{
-        DeviceOptions, GpuDevice, GpuSurface, MainThreadToken, MemoryKind, TextureDesc,
-        TextureFormat, TextureId, TextureUsage,
+        DeviceOptions, GpuDevice, GpuSurface, MainThreadToken, TextureDesc, TextureFormat,
+        TextureId, TextureUsage,
     };
     use t3dd_platform::test_support::outcome::Ran;
     use t3dd_platform::test_support::run_once_on_main;
@@ -63,20 +63,15 @@ mod apple {
     fn output(device: &GpuDevice, extent: [u32; 2]) -> Result<TextureId, String> {
         device
             .create_texture(
-                &TextureDesc {
-                    width: extent[0],
-                    height: extent[1],
-                    mips: 1,
-                    layers: 1,
-                    samples: 1,
-                    format: FORMAT,
-                    usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
-                    kind: MemoryKind::Device,
-                    account: t3dd_alloc::declare_account("present.test")
+                &TextureDesc::one_level(
+                    extent,
+                    FORMAT,
+                    TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+                    t3dd_alloc::declare_account("present.test")
                         .map_err(|error| format!("{error}"))?,
-                    name: t3dd_collections::intern("present.test")
+                    t3dd_collections::intern("present.test")
                         .map_err(|error| format!("{error:?}"))?,
-                },
+                ),
                 None,
             )
             .map_err(|error| format!("an output: {error:?}"))

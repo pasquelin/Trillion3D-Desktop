@@ -705,7 +705,7 @@ mod tests {
     use crate::handle_table::Resolved;
     use crate::queue::QueueRole;
     use crate::retire::tests::{device, reference};
-    use crate::surface::tests::{COLOR_WRITTEN, SIDE, desc, output};
+    use crate::surface::tests::{SIDE, desc, output};
     use crate::tape::format::{HandleKind, HandleWord};
 
     #[test]
@@ -744,7 +744,7 @@ mod tests {
             image,
             Some(CopiedOutput {
                 slot,
-                last_write: COLOR_WRITTEN,
+                last_write: OutputLastWrite::COLOR_WRITE,
             }),
             None,
         );
