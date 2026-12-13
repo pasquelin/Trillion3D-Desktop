@@ -125,13 +125,14 @@ pub mod defaults {
     pub const LOCAL_ENVELOPE_RESERVE: u32 = 8;
     /// Setting default (command.local.sources_max): the editor opens three local sources (its
     /// window, the window of the settings, the reader of the schema), and one more for a tool in
-    /// the same process; the index costs a word per place, the queue is made at an opening only.
+    /// the same process; the index costs a place each, a line of cache (`CacheAligned`, 128 bytes
+    /// on the machine of measure) holding its words, the queues are made at an opening only.
     pub const LOCAL_SOURCES_MAX: u32 = 4;
     /// Setting default (command.local.answers_capacity): a call holds at most four places (its
     /// answer, a confirmation, a job, an end on an event); 64 leave sixteen calls in flight at
     /// worst, more than the reserve and than a burst of a window, which reads a page of settings
-    /// in a few tens of calls answered mostly at once; the queue and its overflow make 1 KiB per
-    /// local source open.
+    /// in a few tens of calls answered mostly at once; the queue and its overflow, 16 bytes a case
+    /// each (a stamp and a box), make 2 KiB per local source open.
     pub const LOCAL_ANSWERS_CAPACITY: u32 = 64;
     /// Setting default (confirmation.ttl_ms): the time a person reads a plan and answers.
     pub const CONFIRMATION_TTL_MS: u32 = 300_000;
@@ -352,9 +353,10 @@ pub mod bounds {
     pub const LOCAL_SOURCES_MAX_MOST: u32 = 64;
     /// Setting bound (command.local.answers_capacity): the four places one call may hold.
     pub const LOCAL_ANSWERS_CAPACITY_LEAST: u32 = 4;
-    /// Setting bound (command.local.answers_capacity): 64 KiB per source, 4 MiB for 64 sources,
-    /// as much as one ring of the journal at its default; past it, a source would hold more
-    /// answers in flight than its track reads at one boundary (`command.inbound_capacity`).
+    /// Setting bound (command.local.answers_capacity): the queue and its overflow, 16 bytes a case
+    /// each, make 128 KiB per source, 8 MiB for 64 sources, twice one ring of the journal at its
+    /// default; past it, a source would hold more answers in flight than its track reads at one
+    /// boundary (`command.inbound_capacity`).
     pub const LOCAL_ANSWERS_CAPACITY_MOST: u32 = 4096;
     /// Setting bound (job.finished_kept): no end kept.
     pub const JOB_FINISHED_KEPT_LEAST: u32 = 0;

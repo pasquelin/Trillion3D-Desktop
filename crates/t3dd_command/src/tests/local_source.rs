@@ -685,6 +685,20 @@ fn a_replay_answer_goes_to_its_script_not_to_a_local_place() -> Outcome {
         registry.counters.local_answers_late.load(Ordering::Relaxed),
         0
     );
+    // A replay names its calls by the source of its run; a game action keeps the number of the
+    // source it recorded in its stamp. An answer of a run that bore the number of the local
+    // source would still go to the outbound queue, which hands it to its script: `run` is read
+    // before the range of the number.
+    let replayed = SourceId::replay(pending.invocation.source.run.max(1), local.id());
+    registry.send_out(unplaced(replayed, 9));
+    assert!(local.next_answer(&registry).is_none());
+    let shared = drain(&registry);
+    assert!(
+        shared
+            .iter()
+            .any(|envelope| envelope.invocation.source == replayed),
+        "through the queue scripts are fed from"
+    );
     local.close(&registry)?;
     Ok(())
 }

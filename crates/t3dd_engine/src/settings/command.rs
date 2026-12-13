@@ -479,10 +479,11 @@ pub struct CommandLocalSettings {
     pub sources_max: u32,
 
     /// The answers a local source holds in flight: a call that would pass them is refused
-    /// `command.busy`, nothing lost. Its queue and its overflow take two words a place.
+    /// `command.busy`, nothing lost. Its queue and its overflow take 16 bytes a case each: 2 KiB
+    /// per local source open at the default.
     #[reflect(range(b::LOCAL_ANSWERS_CAPACITY_LEAST..=b::LOCAL_ANSWERS_CAPACITY_MOST), unit = "count(envelopes)")]
     #[setting(default = d::LOCAL_ANSWERS_CAPACITY, machine = none,
-              origin = "reasoning: a call holds at most four places; 64 leave sixteen calls in flight at worst, more than the reserve of envelopes and a burst of a window",
+              origin = "reasoning: a call holds at most four places; 64 leave sixteen calls in flight at worst, more than the reserve of envelopes and a burst of a window; the queue and its overflow, 16 bytes a case each, make 2 KiB per source",
               sources = "project", writer = author,
               takes_effect = reload(resource("local_source_queue"), reason = "the queue of a place is made again at its next opening when its capacity differs"))]
     pub answers_capacity: u32,
