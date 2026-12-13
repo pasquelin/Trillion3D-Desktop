@@ -148,6 +148,22 @@ pub struct SettingsCoverageSettings {
     pub write_report: bool,
 }
 
+/// The settings of `dev.shipped_build.check`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "dev.shipped_build_settings", version = 1, default)]
+#[settings(domain = "dev.shipped_build", group = none)]
+pub struct ShippedBuildSettings {
+    /// The build directory of the analysis of the shipped programs, relative to the target
+    /// directory of the workspace and under it: apart from the build of the step `release`,
+    /// which it never touches. Folder names only, never `..`, never absolute: a file a build
+    /// script made there is told by the target directory.
+    #[reflect(length(1..=PATH_MOST_BYTES), path)]
+    #[setting(default = String::from("shipped-check"), machine = none,
+              origin = "reasoning: a folder of its own under the target directory, which `cargo clean` empties and the build of the step `release` never shares (docs/design/workspace.md, amendment 46, points 5 and 12)",
+              sources = "project", writer = author)]
+    pub target_dir: String,
+}
+
 /// The settings of `dev.crate_graph.check`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "dev.crate_graph_settings", version = 1, default)]
@@ -174,7 +190,7 @@ impl BuildTimeSettings {
 
     /// The lines of its log the error of a failed build shows, as a count.
     pub fn shown_log_lines(&self) -> usize {
-        usize::try_from(self.failed_log_lines).unwrap_or(usize::MAX)
+        count_of(self.failed_log_lines)
     }
 
     /// How many times the stop of a timed build tries each reading of the processes, never none.
@@ -710,6 +726,20 @@ pub const STOP_ROUNDS_LEAST: u32 = 1;
 /// stop of a timed build, one: no try would read nothing.
 pub const STOP_READS_LEAST: u32 = 1;
 
+impl HardcodedSettings {
+    /// How many threads read the files, one per core of the machine when 0: the setting, as a
+    /// count of threads, a value past `usize` taken as the most.
+    pub fn thread_count(&self) -> usize {
+        count_of(self.threads)
+    }
+}
+
+/// The count a setting of `u32` gives, a value past `usize` taken as the most: the one
+/// conversion of a count of the settings of the tooling.
+pub(crate) fn count_of(value: u32) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
+}
+
 /// The settings of `dev.conformity.check`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "dev.conformity_settings", version = 1, default)]
@@ -746,14 +776,13 @@ pub struct ConformitySettings {
 impl ConformitySettings {
     /// The settings of the conformity check these values give.
     pub fn check_settings(&self) -> crate::error::Result<conformity_check::Settings> {
-        let count = |value: u32| usize::try_from(value).unwrap_or(usize::MAX);
         Ok(conformity_check::Settings {
-            threads: count(self.threads),
+            threads: count_of(self.threads),
             // The range of the setting refuses 0 when it is resolved; the type of the check
             // holds the same bound, and a value of none that came by another way is said here.
-            files_per_batch: std::num::NonZeroUsize::new(count(self.files_per_batch))
+            files_per_batch: std::num::NonZeroUsize::new(count_of(self.files_per_batch))
                 .ok_or_else(|| out_of_bounds(Self::FILES_PER_BATCH))?,
-            header_stem_chars: count(self.header_stem_chars),
+            header_stem_chars: count_of(self.header_stem_chars),
         })
     }
 }
@@ -784,6 +813,7 @@ pub struct CheckSettings {
 pub static SETS: &[&SettingSetDecl] = &[
     HardcodedSettings::DECL,
     SettingsCoverageSettings::DECL,
+    ShippedBuildSettings::DECL,
     CrateGraphSettings::DECL,
     BuildTimeSettings::DECL,
     BenchSettings::DECL,
@@ -968,7 +998,7 @@ pub fn resolve(root: &Path, session: &Session) -> Result<Resolved, CommandError>
         let named = match &error {
             t3dd_settings::SettingsError::CommandLine { argument, .. } => session
                 .values
-                .get(usize::try_from(*argument).unwrap_or(usize::MAX))
+                .get(count_of(*argument))
                 .map(|value| format!("`{}`: ", value.target)),
             _ => None,
         };

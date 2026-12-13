@@ -6,8 +6,10 @@
 //! - the features tied to some platforms (`platform_features`);
 //! - the dependencies refused or reserved, and the citation of each entry of
 //!   `[workspace.dependencies]` by a design (`dependencies`);
-//! - the option `test-support`, asked only by `[dev-dependencies]` and turning on nothing
-//!   (`test_support`);
+//! - the options of the tests, `test-support` and those of the list `tools/hors-livre.tsv`
+//!   (`test_options`), asked only by `[dev-dependencies]`, `test-support` turning on nothing
+//!   (`test_support`), and every module the sources place behind one named in the list
+//!   (`test_modules`);
 //! - what the graph of each game may hold (`games`);
 //! - the `paths` key of the configuration of Cargo (`cargo_paths`);
 //! - the stable compiler for the whole workspace (`toolchain`).
@@ -26,6 +28,8 @@ pub mod manifest;
 mod modules;
 pub mod platform_features;
 pub mod read;
+mod test_modules;
+pub mod test_options;
 pub mod test_support;
 mod toolchain;
 mod violation;
@@ -47,16 +51,25 @@ pub use self::violation::Violation;
 pub struct Settings {
     /// The games whose graph is checked, relative to the workspace root.
     pub game_workspaces: Vec<PathBuf>,
+    /// How many threads read the sources of the members, one per core of the machine when 0: the
+    /// threads of the walk of the modules of `dev.hardcoded.check`, whose setting it takes
+    /// (`dev.hardcoded.threads`).
+    pub threads: usize,
 }
 
 impl Settings {
-    /// The settings of the check, from the values `held` of its settings.
-    pub fn of(held: &crate::settings::CrateGraphSettings) -> Self {
+    /// The settings of the check, from the values `held` of its settings and `reading` of the
+    /// settings of the walk of the modules it shares.
+    pub fn of(
+        held: &crate::settings::CrateGraphSettings,
+        reading: &crate::settings::HardcodedSettings,
+    ) -> Self {
         Self {
             game_workspaces: crate::settings::texts(&held.game_workspaces)
                 .into_iter()
                 .map(PathBuf::from)
                 .collect(),
+            threads: reading.thread_count(),
         }
     }
 }
@@ -65,7 +78,10 @@ impl Default for Settings {
     /// The defaults of the settings, read from their declaration
     /// (`crate::settings::CrateGraphSettings`).
     fn default() -> Self {
-        Self::of(&crate::settings::CrateGraphSettings::default())
+        Self::of(
+            &crate::settings::CrateGraphSettings::default(),
+            &crate::settings::HardcodedSettings::default(),
+        )
     }
 }
 
@@ -97,6 +113,7 @@ pub fn verify_at(directory: &Path, settings: &Settings) -> Result<Report> {
 fn verify(workspace: &Workspace, packages: &[Package], settings: &Settings) -> Result<Report> {
     let root = workspace.root.as_path();
     let declarations = Declarations::read(root)?;
+    let test_options = test_options::TestOptionList::read(root)?;
     let mut violations = Vec::new();
     let self_tests = test_support::self_test_dependencies(packages);
     let counts = layers::check(workspace, &declarations, &self_tests, &mut violations);
@@ -104,7 +121,15 @@ fn verify(workspace: &Workspace, packages: &[Package], settings: &Settings) -> R
     modules::check(workspace, packages, &mut sections, &mut violations);
     platform_features::check(packages, &mut sections, &mut violations);
     dependencies::check_refused_and_reserved(packages, &mut violations);
-    test_support::check(packages, &mut violations);
+    test_support::check(packages, &test_options, &mut violations);
+    test_options::check(&test_options, packages, &mut violations);
+    test_modules::check(
+        root,
+        &test_options,
+        packages,
+        settings.threads,
+        &mut violations,
+    )?;
     dependencies::check_citations(root, &mut violations)?;
     cargo_paths::check(root, &mut violations)?;
     toolchain::check(root, packages, &mut violations)?;
@@ -146,6 +171,10 @@ mod tests {
         directory.write(conformity_check::crate_map::CRATE_TABLE, table);
         directory.write(read::LAYER_MAP, map);
         directory.write(
+            test_options::TEST_OPTION_LIST,
+            "option\t*/test-support\tthe aids\n",
+        );
+        directory.write(
             "docs/design/core.md",
             "# Core\n\n| **Statut** | VALIDÉ |\n| **Chantier** | P1 |\n\n\
              ## 10. Stack et dépendances\n\n### 3.6 Modules\n",
@@ -157,6 +186,7 @@ mod tests {
     fn no_games() -> Settings {
         Settings {
             game_workspaces: Vec::new(),
+            ..Settings::default()
         }
     }
 

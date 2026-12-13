@@ -2,7 +2,7 @@
 //! lot L3, second pass): the comments and the order of the author kept, one line per change,
 //! TOML 1.0 written, three versions merged by name of setting.
 
-use crate::common::{SCHEMA, index, platform, project};
+use crate::common::{SCHEMA, changed_lines, index, platform, project};
 use t3dd_base::Rate;
 use t3dd_base::test_support::name_key;
 use t3dd_settings::file::{
@@ -26,17 +26,6 @@ format = "t3dd.settings.v1"
 "shadow.cascades" = 2
 "#;
 
-/// The lines of `after` that differ from those of `before`, when both have the same count.
-fn changed_lines(before: &str, after: &str) -> Vec<String> {
-    assert_eq!(before.lines().count(), after.lines().count(), "{after}");
-    before
-        .lines()
-        .zip(after.lines())
-        .filter(|(a, b)| a != b)
-        .map(|(_, b)| String::from(b))
-        .collect()
-}
-
 #[test]
 fn edit_keeps_comments_and_order() {
     let index = index();
@@ -57,7 +46,10 @@ fn edit_keeps_comments_and_order() {
     // One line changed, at its place; every comment kept.
     assert_eq!(
         changed_lines(AUTHOR, &edited),
-        ["\"shadow.distance\" = 80.5"]
+        (
+            vec![String::from("\"shadow.distance\" = 120.0")],
+            vec![String::from("\"shadow.distance\" = 80.5")]
+        )
     );
     // A value of each kind, each on its own line.
     for (name, value, line) in [
@@ -524,7 +516,14 @@ fn settings_merge3_keeps_comments() {
                 .join("\n")
                 .as_str()
         ),
-        ["\"shadow.cascades\" = 5   # tuned on the demo"]
+        (
+            vec![String::from(
+                "\"shadow.cascades\" = 3   # tuned on the demo"
+            )],
+            vec![String::from(
+                "\"shadow.cascades\" = 5   # tuned on the demo"
+            )]
+        )
     );
     assert!(merged.text.starts_with("# The settings of the demo.\n"));
     assert!(
