@@ -21,7 +21,7 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use conformity_check::layout::BENCH_FOLDER;
+use conformity_check::layout::{BENCH_FOLDER, RUST_EXTENSION};
 use conformity_check::toml_document::{Document, Value};
 use syn::visit::{self, Visit};
 
@@ -557,9 +557,6 @@ const FORMAT_MACRO: &str = "format";
 
 /// The folder of the sources of a project, under its folder.
 const SOURCES: &str = "src";
-
-/// The extension of a source of Rust.
-const RUST_EXTENSION: &str = "rs";
 
 /// The kind of the refusal of a bench whose record of how it is launched is not built on the
 /// tool's.
