@@ -14,9 +14,9 @@ use t3dd_base::{FrameIndex, NanoDuration};
 use t3dd_collections::intern;
 use t3dd_gpu::reference::ReferenceBackend;
 use t3dd_gpu::{
-    AccessMask, AdapterId, DeviceOptions, FinalPath, FinalStep, GpuDevice, GpuSurface, GpuSystem,
-    Layout, MemoryKind, OutputLastWrite, StageMask, SurfaceColorSpace, SurfaceDesc, SurfaceTarget,
-    TextureDesc, TextureFormat, TextureId, TextureUsage,
+    AccessMask, AdapterId, DeviceOptions, FinalStep, GpuDevice, GpuSurface, GpuSystem, Layout,
+    OutputLastWrite, StageMask, SurfaceDesc, SurfaceTarget, TextureDesc, TextureFormat, TextureId,
+    TextureUsage,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -41,8 +41,8 @@ const NO_WAIT: NanoDuration = NanoDuration(0);
 const COPIED: FinalStep<'static> = FinalStep::Copy {
     last_write: OutputLastWrite {
         layout: Layout::Undefined,
-        stages: StageMask(0),
-        accesses: AccessMask(0),
+        stages: StageMask::NONE,
+        accesses: AccessMask::NONE,
     },
 };
 
@@ -81,32 +81,17 @@ fn a_present_turn_allocates_nothing() {
     let name = intern("test").unwrap_or_else(|_| panic!("a name"));
     let output = device
         .create_texture(
-            &TextureDesc {
-                width: SIDE,
-                height: SIDE,
-                mips: 1,
-                layers: 1,
-                samples: 1,
-                format: TextureFormat::Rgba8Unorm,
-                usage: TextureUsage::COPY_SOURCE,
-                kind: MemoryKind::Device,
+            &TextureDesc::one_level(
+                [SIDE, SIDE],
+                TextureFormat::Rgba8Unorm,
+                TextureUsage::COPY_SOURCE,
                 account,
                 name,
-            },
+            ),
             None,
         )
         .unwrap_or_else(|error| panic!("an output: {error}"));
-    let desc = SurfaceDesc {
-        name,
-        extent: [SIDE, SIDE],
-        format: TextureFormat::Rgba8Unorm,
-        color_space: SurfaceColorSpace::Srgb,
-        extended_range: false,
-        opaque: true,
-        wants: FinalPath::Copy,
-        images: None,
-        present_mode: None,
-    };
+    let desc = SurfaceDesc::copied(name, [SIDE, SIDE], TextureFormat::Rgba8Unorm);
     let mut surface = device
         .create_surface(SurfaceTarget::Offscreen, &desc)
         .unwrap_or_else(|error| panic!("a surface: {error}"));

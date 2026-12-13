@@ -1,7 +1,10 @@
 //! The files of settings read at the start (docs/design/reglages.md §3.11 and §3.20):
-//! `settings/project.toml`, `settings/platforms/*.toml` and `settings/profiles/*.toml` of the
-//! folder of the project, the file of the player, the files of `--settings-file` and the file of
-//! `setting.facts_override`. Every file goes through the storage of the host, by a logical path,
+//! `settings/project.toml`,
+//! `settings/platforms/*.toml` and `settings/profiles/*.toml` of the folder of the project, the
+//! file of the player, the files of `--settings-file`, the file for all the projects of the
+//! person on a host of development (shown « Global », `setting.all_projects_file`, read after the
+//! files of the session, ranked by its layer at the freeze, docs/design/reglages.md amendments
+//! 26 and 49) and the file of `setting.facts_override`. Every file goes through the storage of the host, by a logical path,
 //! with the limits of the files; nothing of the facade touches the file system itself. What cannot
 //! be read is said after the freeze, which knows `setting.strict_files`.
 
@@ -11,24 +14,15 @@ use t3dd_command::{NativeFiles, StorageBackend, StorageCalls, StoragePath, Stora
 use t3dd_settings::file::{
     FileLimits, SettingsFileArgument, SettingsFileError, SettingsFileFormat, UserFilePlace,
     origin_of, parse_player_file, parse_settings_file, read_settings_text, set_aside_unreadable,
-    stamp_of_today,
+    stamp_of_today, unread_file,
 };
 use t3dd_settings::{
-    DeclIndex, FileError, FileLayer, Lookup, ParsedSettingsFile, RegistrySettings, SettingKey,
-    codes,
+    AUTHOR_EXTENSION, DeclIndex, FileError, FileLayer, Lookup, PLATFORMS_FOLDER, PROFILES_FOLDER,
+    PROJECT_FILE, ParsedSettingsFile, RegistrySettings, SettingKey, codes,
 };
 
 use super::arguments::PROJECT_SETTING;
 use super::error::{self, EngineError};
-
-/// The file of the project.
-const PROJECT_FILE: &str = "settings/project.toml";
-/// The folder of the files of the platforms.
-const PLATFORMS: &str = "settings/platforms";
-/// The folder of the files of the profiles of the project.
-const PROFILES: &str = "settings/profiles";
-/// The extension of a file of the author.
-const AUTHOR_EXTENSION: &str = ".toml";
 
 /// The storage of a host: the one choice of the backend of its files, made here. The same
 /// choice serves the files read before the freeze and the registry of commands after it, each
@@ -121,8 +115,9 @@ pub fn set_aside_player_file(storage: &dyn StorageBackend, place: &UserFilePlace
 pub struct FilesRead {
     /// The files parsed, in the order read.
     pub parsed: Vec<ParsedSettingsFile>,
-    /// The files not read: their path and why.
-    pub unreadable: Vec<(String, String)>,
+    /// The files not read: the source each feeds when it is known (none for a folder that
+    /// cannot be listed, a name that is no file of a source), their path and why.
+    pub unreadable: Vec<(Option<FileLayer>, String, String)>,
     /// Whether the file of the player is no file of settings (too big, not UTF-8): it is set
     /// aside once the registry is frozen, which knows the suffix of its new name.
     pub player_unreadable: bool,
@@ -168,10 +163,17 @@ impl Reader<'_> {
                 };
                 out.parsed.push(parsed);
             }
+            // The file for all the projects, not read at all, is handed to the registry all the
+            // same: its row says it cannot be read, and why (docs/design/reglages.md,
+            // amendment 49).
+            Err(refused) if layer == FileLayer::AllProjects => {
+                out.parsed.push(unread_file(layer, path, refused));
+            }
             Err(refused) => {
                 out.player_unreadable |=
                     layer == FileLayer::User && matches!(refused, SettingsFileError::Invalid(_));
-                out.unreadable.push((path.to_text(), refused.to_string()));
+                out.unreadable
+                    .push((Some(layer), path.to_text(), refused.to_string()));
             }
         }
     }
@@ -219,7 +221,7 @@ impl Reader<'_> {
         let mut names = match StorageCalls::immediate(self.storage).list(&path) {
             Ok(names) => names,
             Err(refused) => {
-                out.unreadable.push((path.to_text(), refused.cause));
+                out.unreadable.push((None, path.to_text(), refused.cause));
                 return;
             }
         };
@@ -230,7 +232,7 @@ impl Reader<'_> {
             };
             let (Some(layer), Some(file)) = (layer_of(stem), path.join(&name)) else {
                 out.unreadable
-                    .push((format!("{folder}/{name}"), refused.to_owned()));
+                    .push((None, format!("{folder}/{name}"), refused.to_owned()));
                 continue;
             };
             self.read(layer, &file, SettingsFileFormat::Toml, out);
@@ -243,17 +245,25 @@ impl Reader<'_> {
             self.read(FileLayer::Project, &path, SettingsFileFormat::Toml, out);
         }
         self.author_files(
-            PLATFORMS,
+            PLATFORMS_FOLDER,
             &|name| t3dd_base::NameKey::new(name).ok().map(FileLayer::Platform),
             "the name of the file is not the name of a platform",
             out,
         );
         self.author_files(
-            PROFILES,
+            PROFILES_FOLDER,
             &|_| Some(FileLayer::ProjectProfiles),
             "the name of the file is not a name the storage reads",
             out,
         );
+    }
+
+    /// The file for all the projects of the person, at `path` under the root `user`, read on a
+    /// host that has that source, after the files of the session: the freeze ranks it by its
+    /// layer. A file that is not there gives nothing; one that cannot be read at all is handed to
+    /// the registry refused whole; its faults are said, never a stop.
+    pub fn all_projects_file(&self, path: &StoragePath, out: &mut FilesRead) {
+        self.read(FileLayer::AllProjects, path, SettingsFileFormat::Toml, out);
     }
 
     /// The file of the player, at `place`, under the root `user`.
@@ -270,9 +280,11 @@ impl Reader<'_> {
         for file in files {
             match session_path(&file.path, self.working) {
                 Some(path) => self.read(FileLayer::Session, &path, file.format, out),
-                None => out
-                    .unreadable
-                    .push((file.path.to_string(), out_of_the_session(self.working))),
+                None => out.unreadable.push((
+                    Some(FileLayer::Session),
+                    file.path.to_string(),
+                    out_of_the_session(self.working),
+                )),
             }
         }
         if let Lookup::Found { key, .. } = self.index.lookup(PROJECT_SETTING) {
@@ -290,14 +302,12 @@ fn refuse_lines_of(parsed: &mut ParsedSettingsFile, key: SettingKey, name: &str)
     parsed.values.retain(|entry| {
         let admitted = entry.key != key;
         if !admitted {
-            errors.push(FileError {
-                code: codes::SOURCE_NOT_ALLOWED,
-                at: entry.at,
-                message: Box::from(name),
-                key: Some(key),
-                element: None,
-                further: Vec::new(),
-            });
+            errors.push(FileError::of_entry(
+                codes::SOURCE_NOT_ALLOWED,
+                entry.at,
+                Box::from(name),
+                Some(key),
+            ));
         }
         admitted
     });

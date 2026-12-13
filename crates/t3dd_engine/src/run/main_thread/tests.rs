@@ -7,18 +7,18 @@ use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::thread::ThreadId;
 
-use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule};
+use t3dd_base::test_support::{Lift, TestFolder};
+use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName};
 use t3dd_command::Registry;
 use t3dd_module::{
     BuildMark, EngineEnd, InitialState, LoopLeave, MainThreadDoor, MainThreadLoop,
-    ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
-    RunningModule, ServiceContext, StartOutput, StopContext,
+    ModuleDefinition, PrepareContext, PreparedModule, PresentModule, RunningModule,
 };
 use t3dd_tasks::{AttachedRole, DedicatedRole, SchedulerHandle, ThreadKind};
 
 use super::{CONDUCTOR_THREAD, ExitCause, ExitReport};
 use crate::engine_commands::StopAsk;
-use crate::run::tests::{RemovedFolder, launch_in};
+use crate::run::tests::launch_in;
 use crate::run::{Engine, EngineBuilder, EngineSide};
 use crate::service_only::test_host::ONE_AT_A_TIME;
 
@@ -51,24 +51,6 @@ pub(super) fn end_awaited() {
 /// Counts a last word sent by a thread of the conductor.
 pub(super) fn last_word_sent() {
     LAST_WORDS.fetch_add(1, Ordering::SeqCst);
-}
-
-/// Arms the panic of the thread of the conductor for one test: lowered at its drop, the test
-/// failed or not, so that no later test inherits it.
-struct PanicArmed;
-
-impl PanicArmed {
-    /// The panic armed.
-    fn arm() -> Self {
-        PANIC_ON_RUN.store(true, Ordering::SeqCst);
-        Self
-    }
-}
-
-impl Drop for PanicArmed {
-    fn drop(&mut self) {
-        PANIC_ON_RUN.store(false, Ordering::SeqCst);
-    }
 }
 
 /// Panics when a test asked it: a panic of the thread of the conductor, which no module can make
@@ -267,9 +249,7 @@ impl MainThreadLoop for ProbeLoop {
 struct Window;
 
 impl ModuleDefinition for Window {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -293,24 +273,18 @@ impl ModuleDefinition for Window {
 }
 
 impl PreparedModule for Window {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Window {
-    fn trim(&mut self, _scope: t3dd_alloc::TrimScope, _report: &mut t3dd_alloc::TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// The module `window` of the tests, on at the start.
-static WINDOW: PresentModule = t3dd_module::test_support::present_module(
-    "window",
+static WINDOW: PresentModule = PresentModule::new(
+    ModuleName("window"),
     &[],
     HostSet::of(&[HostKind::Game]),
     &Window,
@@ -322,8 +296,8 @@ static WINDOW_OFF: PresentModule = PresentModule {
         development: false,
         shipped: false,
     },
-    ..t3dd_module::test_support::present_module(
-        "window",
+    ..PresentModule::new(
+        ModuleName("window"),
         &[],
         HostSet::of(&[HostKind::Game]),
         &Window,
@@ -331,8 +305,8 @@ static WINDOW_OFF: PresentModule = PresentModule {
 };
 
 /// A module of the tests that is not the window.
-static OTHER: PresentModule = t3dd_module::test_support::present_module(
-    "watcher",
+static OTHER: PresentModule = PresentModule::new(
+    ModuleName("watcher"),
     &[],
     HostSet::of(&[HostKind::Game]),
     &Window,
@@ -351,7 +325,7 @@ fn started(
     name: &str,
     profile: HostProfile,
     present: &'static [&'static PresentModule],
-) -> (Engine, RemovedFolder) {
+) -> (Engine, TestFolder) {
     started_with(name, profile, present, &[])
 }
 
@@ -361,10 +335,9 @@ fn started_with(
     profile: HostProfile,
     present: &'static [&'static PresentModule],
     more: &[&str],
-) -> (Engine, RemovedFolder) {
-    let folder = std::env::temp_dir().join(format!("t3dd-main-{name}-{}", std::process::id()));
-    let removed = RemovedFolder(folder.clone());
-    let mut launch = launch_in(&folder, None);
+) -> (Engine, TestFolder) {
+    let folder = TestFolder::new(&format!("t3dd-main-{name}"));
+    let mut launch = launch_in(folder.path(), None);
     launch
         .arguments
         .extend(more.iter().map(|argument| (*argument).to_owned()));
@@ -373,7 +346,7 @@ fn started_with(
         .modules(present, &DIRECTORY, BuildMark(""))
         .start()
         .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));
-    (started, removed)
+    (started, folder)
 }
 
 /// Whether the body of the thread of the conductor of `engine`, which runs away from the main
@@ -387,7 +360,7 @@ fn body_ended(engine: &Engine) -> bool {
 
 /// Starts an engine with the module `window` whose loop leaves as `leaving` says, and runs it:
 /// the engine, its run, and the folder of the test.
-fn ran(name: &str, leaving: Leaving) -> (Engine, Result<ExitReport, EngineError>, RemovedFolder) {
+fn ran(name: &str, leaving: Leaving) -> (Engine, Result<ExitReport, EngineError>, TestFolder) {
     PROBE.ready(leaving);
     let (mut engine, folder) = started(name, HostProfile::Development, &WITH_WINDOW);
     assert!(!body_ended(&engine), "{name}: the conductor runs");
@@ -524,7 +497,9 @@ fn a_panic_of_the_loop_gives_the_hand_back() {
 #[test]
 fn a_panic_of_the_conductor_makes_the_loop_leave() {
     let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-    let armed = PanicArmed::arm();
+    // The panic armed for this test alone: lowered as the guard falls, the test failed or not,
+    // so that no later test inherits it.
+    let armed = Lift::holding(&PANIC_ON_RUN);
     let (engine, run, _folder) = ran("panic", Leaving::WhenAsked);
     drop(armed);
     let refused = run

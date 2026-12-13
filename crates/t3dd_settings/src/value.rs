@@ -6,8 +6,13 @@
 
 use core::fmt;
 
-use t3dd_base::{ColorSpace, NameKey, Rate};
+use t3dd_alloc::settings::{ArenaRetention, HugePages, Prefault, ReleaseOn, TrimOnPressure};
+use t3dd_alloc::{AllocatorChoice, PoolLayout, PoolOverflow};
+use t3dd_base::{ColorSpace, NameKey, Placement, Rate};
 use t3dd_collections::{NameId, name_text};
+use t3dd_command::LatePolicy;
+use t3dd_command::settings::{PersistSync, Stemming};
+use t3dd_journal::JournalLevel;
 use t3dd_math::{Vec3, Vec4};
 
 /// A value of a setting. A scalar (every variant but `Text` and `List`) is copied without
@@ -397,24 +402,73 @@ impl SettingType for ColorSpace {
     fn to_value(&self) -> SettingValue {
         match self {
             Self::Named(key) => SettingValue::Key(PackedKey::pack(*key)),
-            known => ColorSpace::KNOWN
-                .iter()
-                .position(|space| space == known)
-                .and_then(|rank| u16::try_from(rank).ok())
-                .map_or(SettingValue::Empty, SettingValue::Choice),
+            known => rank_value(&ColorSpace::KNOWN, known),
         }
     }
     fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
         match value {
-            SettingValue::Choice(rank) => ColorSpace::KNOWN
-                .get(usize::from(*rank))
-                .copied()
-                .ok_or(KindMismatch),
+            SettingValue::Choice(rank) => of_rank(&ColorSpace::KNOWN, *rank),
             SettingValue::Key(key) => key.unpack().map(ColorSpace::Named).ok_or(KindMismatch),
             _ => Err(KindMismatch),
         }
     }
 }
+
+/// A closed choice as the rank of its variant in `table`, the table that lists its variants
+/// (`SettingValue::Choice`); `Empty` for a choice the table does not hold.
+fn rank_value<T: PartialEq>(table: &[T], choice: &T) -> SettingValue {
+    table
+        .iter()
+        .position(|listed| listed == choice)
+        .map_or(SettingValue::Empty, choice_value)
+}
+
+/// The choice of `table` at `rank`; a rank past the table is refused.
+fn of_rank<T: Copy>(table: &[T], rank: u16) -> Result<T, KindMismatch> {
+    table.get(usize::from(rank)).copied().ok_or(KindMismatch)
+}
+
+/// Implements `SettingType` for the closed choices of the crates under the settings: the level
+/// of the journal, the choices of the memory, the placement of the frame workers, the choices
+/// of the commands. Each is its rank (`rank`, by `t3dd_base::define_choice_table!`,
+/// `SettingValue::Choice`), read back by `from_rank`, as `#[derive(SettingChoice)]` writes for a
+/// choice of a crate above; a rank past the table is refused. A setting holds the type of its
+/// crate itself: none is copied variant by variant.
+macro_rules! closed_choice_setting {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl SettingType for $ty {
+                fn to_value(&self) -> SettingValue {
+                    choice_value(self.rank())
+                }
+                fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+                    match value {
+                        SettingValue::Choice(rank) => {
+                            <$ty>::from_rank(usize::from(*rank)).ok_or(KindMismatch)
+                        }
+                        _ => Err(KindMismatch),
+                    }
+                }
+            }
+        )*
+    };
+}
+
+closed_choice_setting!(
+    JournalLevel,
+    ArenaRetention,
+    PoolOverflow,
+    PoolLayout,
+    TrimOnPressure,
+    ReleaseOn,
+    Prefault,
+    HugePages,
+    AllocatorChoice,
+    Placement,
+    PersistSync,
+    Stemming,
+    LatePolicy,
+);
 
 /// A `NameKey` packed in 22 bytes, so that a value stays within `SETTING_VALUE_BYTES`: its
 /// length, then its letters as one number in base 37 (`a`–`z`, `0`–`9`, `_`), 31 of them at
@@ -783,15 +837,42 @@ mod tests {
         assert_eq!(field, Some(rate));
     }
 
+    /// Each choice of `all` is the rank of its variant, and comes back from it; a rank past
+    /// the table and a value of another kind are refused.
+    fn ranks_round_trip<T: SettingType + Copy + PartialEq + fmt::Debug>(all: &[T]) {
+        for (rank, choice) in all.iter().enumerate() {
+            let value = choice.to_value();
+            assert_eq!(value, choice_value(rank), "{choice:?}");
+            assert_eq!(T::from_value(&value), Ok(*choice));
+        }
+        assert!(T::from_value(&choice_value(all.len())).is_err());
+        assert!(T::from_value(&SettingValue::Unsigned(0)).is_err());
+    }
+
+    #[test]
+    fn the_choices_of_the_crates_under_the_settings_are_their_ranks() {
+        ranks_round_trip(&JournalLevel::ALL);
+        ranks_round_trip(&ArenaRetention::ALL);
+        ranks_round_trip(&PoolOverflow::ALL);
+        ranks_round_trip(&PoolLayout::ALL);
+        ranks_round_trip(&TrimOnPressure::ALL);
+        ranks_round_trip(&ReleaseOn::ALL);
+        ranks_round_trip(&Prefault::ALL);
+        ranks_round_trip(&HugePages::ALL);
+        ranks_round_trip(&AllocatorChoice::ALL);
+        ranks_round_trip(&Placement::ALL);
+        ranks_round_trip(&PersistSync::ALL);
+        ranks_round_trip(&Stemming::ALL);
+        ranks_round_trip(&LatePolicy::ALL);
+    }
+
     #[test]
     fn color_spaces_are_choices_or_named_keys() {
         for (rank, space) in ColorSpace::KNOWN.iter().enumerate() {
             assert_eq!(space.to_value(), choice_value(rank));
             assert_eq!(ColorSpace::from_value(&choice_value(rank)), Ok(*space));
         }
-        let Ok(key) = NameKey::new("studio_log") else {
-            panic!("a valid key");
-        };
+        let key = t3dd_base::test_support::name_key("studio_log");
         // A name key is kept in place, its own kind: never taken for a named space.
         assert_eq!(NameKey::from_value(&key.to_value()), Ok(key));
         assert_eq!(key.to_value().to_string(), "studio_log");
@@ -812,9 +893,7 @@ mod tests {
             "abcdefghijklmnopqrstuvwxyz01234",
             "a_________________________9999z",
         ] {
-            let Ok(key) = NameKey::new(text) else {
-                panic!("{text} is a key");
-            };
+            let key = t3dd_base::test_support::name_key(text);
             assert_eq!(PackedKey::pack(key).unpack(), Some(key), "{text}");
         }
         assert_eq!(

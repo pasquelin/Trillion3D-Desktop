@@ -57,10 +57,12 @@ pub(crate) enum CapabilityState {
     Blocked,
 }
 
+t3dd_base::define_choice_table!(pub(crate) CapabilityState { Taken, Forced, Blocked });
+
 impl CapabilityState {
-    /// Its name, as `gpu.capability.*` write it.
+    /// Its name, as `gpu.capability.*` write it: the name of its rank in the reflection.
     pub(crate) fn name(self) -> &'static str {
-        <Self as Reflected>::TYPE_DESC.variants[self as usize].name
+        <Self as Reflected>::TYPE_DESC.variants[self.rank()].name
     }
 }
 

@@ -14,7 +14,7 @@ pub(super) const AFTER_COPY: SyncCut = SyncCut::Stages {
     before: StageMask::COPY,
     after: StageMask::COPY,
     before_access: AccessMask::COPY_WRITE,
-    after_access: AccessMask(AccessMask::COPY_READ.0 | AccessMask::COPY_WRITE.0),
+    after_access: AccessMask::COPY_READ.with(AccessMask::COPY_WRITE),
 };
 
 /// The writes of colour attachments made visible to the copies that follow.
@@ -25,19 +25,11 @@ pub(super) const AFTER_COLOUR: SyncCut = SyncCut::Stages {
     after_access: AccessMask::COPY_READ,
 };
 
-/// The first level and layer, the only ones the textures of the suite have.
-const FIRST_LEVEL: SubresourceRange = SubresourceRange {
-    first_mip: 0,
-    mips: 1,
-    first_layer: 0,
-    layers: 1,
-};
-
 /// The change of the layout of `texture` from `from` to `to`.
 pub(super) const fn layout(texture: TextureId, from: Layout, to: Layout) -> SyncCut {
     SyncCut::Layout {
         texture,
-        range: FIRST_LEVEL,
+        range: SubresourceRange::FIRST_LEVEL,
         from,
         to,
     }

@@ -11,13 +11,12 @@
 //! placement.
 
 use core::num::NonZeroUsize;
-use core::time::Duration;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use t3dd_base::test_support::{Outcome, TEST_RUN_LIMIT};
 
-use t3dd_base::{HasErrorCode, ModuleName, NanoDuration};
-use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_base::{HasErrorCode, ModuleName};
+use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::{
     ApplyPoint, AuthorityCheck, EcsError, GraphSlot, GraphSystems, SystemDecl, SystemSetup, World,
     apply_nodes,
@@ -27,12 +26,6 @@ use t3dd_tasks::{
     ExclusiveOutcome, GraphSpec, NodeRank, NodeSpec, OrderConstraint, PortId, RunInput, RunOutcome,
     Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
 };
-
-/// The bound of time of a lot.
-const LIMIT: Duration = Duration::from_secs(120);
-
-/// The pause of the test thread when it finds nothing to run while a lot goes on.
-const IDLE_PAUSE: Duration = Duration::from_micros(50);
 
 /// The module of the nodes of the tests.
 pub const MODULE: ModuleName = ModuleName("test");
@@ -66,34 +59,8 @@ pub fn world_back(input: &mut dyn RunInput) -> Result<&mut World, &'static str> 
     world_of(input).map_err(|_| "the world")
 }
 
-/// Takes part in the work of the scheduler from `me`, `budget` at a time, until `ready` gives
-/// a value; `late` once the bound of time from `started` is passed.
-pub fn wait_for<T>(
-    me: &mut AttachedThread,
-    started: Instant,
-    budget: NanoDuration,
-    late: &'static str,
-    mut ready: impl FnMut(&AttachedThread) -> Result<Option<T>, Box<dyn std::error::Error>>,
-) -> Result<T, Box<dyn std::error::Error>> {
-    loop {
-        if let Some(value) = ready(&*me)? {
-            return Ok(value);
-        }
-        let pumped = me.pump(budget)?;
-        if started.elapsed() > LIMIT {
-            return Err(late.into());
-        }
-        if pumped.idle {
-            std::thread::sleep(IDLE_PAUSE);
-        }
-    }
-}
-
 /// `graph` bound to the storage of `world`, the binding given back once bound.
-pub fn bound_to(
-    world: &World,
-    graph: CompiledGraph,
-) -> Result<BoundGraph, Box<dyn std::error::Error>> {
+pub fn bound_to(world: &World, graph: CompiledGraph) -> Outcome<BoundGraph> {
     let mut binding = world.storage_binding()?;
     Ok(graph
         .bind(&mut binding)
@@ -102,11 +69,7 @@ pub fn bound_to(
 
 /// The refusal of `graph` by the storage of `world`, the binding given back once refused;
 /// `why` if the graph binds.
-pub fn refused_by(
-    world: &World,
-    graph: CompiledGraph,
-    why: &'static str,
-) -> Result<BindRefused, Box<dyn std::error::Error>> {
+pub fn refused_by(world: &World, graph: CompiledGraph, why: &'static str) -> Outcome<BindRefused> {
     let mut binding = world.storage_binding()?;
     Ok(graph.bind(&mut binding).err().ok_or(why)?)
 }
@@ -135,12 +98,12 @@ pub struct Runner {
 
 impl Runner {
     /// A scheduler of `workers` workers of frame.
-    pub fn start(workers: u32) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn start(workers: u32) -> Outcome<Self> {
         Self::mixed(workers, None)
     }
 
     /// A scheduler of `workers` workers of frame, the order of its tasks mixed by `seed`.
-    pub fn mixed(workers: u32, seed: Option<u64>) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn mixed(workers: u32, seed: Option<u64>) -> Outcome<Self> {
         let scheduler = Scheduler::start(
             &config(workers, seed),
             &t3dd_topology::test_support::one_level_machine(8),
@@ -165,7 +128,7 @@ impl Runner {
     }
 
     /// The places of participants: the lanes a world needs.
-    pub fn lanes(&self) -> Result<u32, Box<dyn std::error::Error>> {
+    pub fn lanes(&self) -> Outcome<u32> {
         Ok(u32::try_from(self.scheduler.participant_slots())?)
     }
 
@@ -176,7 +139,7 @@ impl Runner {
         slot: t3dd_tasks::GraphSlot,
         spec: GraphSpec,
         world: &World,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Outcome {
         let bound = bound_to(world, self.scheduler.compile_graph(spec)?)?;
         self.scheduler
             .install_graph(slot, bound)
@@ -185,7 +148,7 @@ impl Runner {
     }
 
     /// Gives back the slot of a graph whose lots are over: the runner serves another world.
-    pub fn release(&self, slot: t3dd_tasks::GraphSlot) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn release(&self, slot: t3dd_tasks::GraphSlot) -> Outcome {
         Ok(self.scheduler.release_graph_slot(slot)?)
     }
 
@@ -196,33 +159,16 @@ impl Runner {
         slot: t3dd_tasks::GraphSlot,
         base: u64,
         input: Box<dyn RunInput>,
-    ) -> Result<Back, Box<dyn std::error::Error>> {
-        let ticket = self
-            .me
-            .run_graph_owned(slot, Band::Frame, VersionBase(base), input, self.port)
-            .map_err(|refused| {
-                let (workers, seed) = self.machine();
-                format!(
-                    "the lot was refused on {workers} workers, mix {seed:?}: {}",
-                    refused.error
-                )
-            })?;
-        let started = Instant::now();
-        wait_for(
+    ) -> Outcome<Back> {
+        let played = t3dd_tasks::test_support::played_lot(
             &mut self.me,
-            started,
-            NanoDuration(1_000_000),
-            "the lot never ended",
-            |me| Ok(me.is_done(ticket)),
-        )?;
-        let keep = &self.keep;
-        wait_for(
-            &mut self.me,
-            started,
-            NanoDuration(10_000),
-            "the port never received the lot",
-            |_| Ok(keep.take()),
-        )
+            (self.port, &self.keep),
+            (slot, Band::Frame, VersionBase(base)),
+            input,
+            TEST_RUN_LIMIT,
+        );
+        let (workers, seed) = self.machine();
+        Ok(played.map_err(|said| format!("{said}, on {workers} workers, mix {seed:?}"))?)
     }
 }
 
@@ -234,10 +180,7 @@ pub fn open_node(last: u32, opened: impl Fn() + Send + Sync + 'static) -> NodeSp
         let time = crate::track::next(world);
         world
             .open_step(
-                VersionRange {
-                    start: WorldVersion(ctx.version()),
-                    end: WorldVersion(ctx.version() + u64::from(last)),
-                },
+                t3dd_ecs::test_support::step_versions(ctx.version(), u64::from(last)),
                 time,
             )
             .map_err(fault)?;
@@ -258,10 +201,7 @@ pub fn close_node(last: u32, played: Arc<AtomicU64>, until: Arc<AtomicU64>) -> N
         let world = world_of(input)?;
         let start = ctx.version() - u64::from(last);
         world.written_in(
-            VersionRange {
-                start: WorldVersion(start),
-                end: WorldVersion(ctx.version()),
-            },
+            t3dd_ecs::test_support::step_versions(start, u64::from(last)),
             &ran,
         );
         let played = played.fetch_add(1, Ordering::AcqRel) + 1;
@@ -397,7 +337,7 @@ pub fn install(
     slot: t3dd_tasks::GraphSlot,
     world: &mut World,
     shape: Shape<'_>,
-) -> Result<(Arc<AtomicU64>, Arc<AtomicU64>), Box<dyn std::error::Error>> {
+) -> Outcome<(Arc<AtomicU64>, Arc<AtomicU64>)> {
     let types = world.types().clone();
     let compiled = compile_shape(world.id(), &types, world.authority_check(), shape)?;
     world.prepare_systems(GraphSlot(0), &compiled.systems)?;
@@ -421,17 +361,13 @@ impl<'r> Machine<'r> {
         runner: &'r mut Runner,
         world: World,
         decls: &[&'static SystemDecl],
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Outcome<Self> {
         Self::with_shape(runner, world, Shape::of(decls))
     }
 
     /// The world `world` and the graph of `shape`, compiled for the mode of authority of the
     /// world, the world prepared, then bound and installed in `runner`.
-    pub fn with_shape(
-        runner: &'r mut Runner,
-        mut world: World,
-        shape: Shape<'_>,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn with_shape(runner: &'r mut Runner, mut world: World, shape: Shape<'_>) -> Outcome<Self> {
         world.set_lanes(runner.lanes()?)?;
         let slot = runner.scheduler.reserve_graph_slot()?;
         let (played, until) = install(runner, slot, &mut world, shape)?;
@@ -449,7 +385,7 @@ impl<'r> Machine<'r> {
         until: Arc<AtomicU64>,
     ) -> Self {
         // The base of the first step after the boundary of the world.
-        let base = world.version().0 + 1;
+        let base = world.version().next().0;
         Self {
             runner,
             slot,
@@ -461,7 +397,7 @@ impl<'r> Machine<'r> {
     }
 
     /// Plays `steps` steps in one lot.
-    pub fn play(&mut self, steps: u64) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn play(&mut self, steps: u64) -> Outcome {
         match self.play_to_end(steps)? {
             RunOutcome::Done => Ok(()),
             other => Err(format!("the lot did not end well: {other:?}").into()),
@@ -469,7 +405,7 @@ impl<'r> Machine<'r> {
     }
 
     /// Plays `steps` steps in one lot; how it ended.
-    pub fn play_to_end(&mut self, steps: u64) -> Result<RunOutcome, Box<dyn std::error::Error>> {
+    pub fn play_to_end(&mut self, steps: u64) -> Outcome<RunOutcome> {
         if steps == 0 {
             return Ok(RunOutcome::Done);
         }
@@ -490,13 +426,13 @@ impl<'r> Machine<'r> {
     }
 
     /// The world, between two lots.
-    pub fn world(&mut self) -> Result<&mut World, Box<dyn std::error::Error>> {
+    pub fn world(&mut self) -> Outcome<&mut World> {
         let input = self.world.as_mut().ok_or("the world is in a lot")?;
         Ok(world_back(&mut **input)?)
     }
 
     /// Gives back the slot of the graph: the runner serves another world.
-    pub fn release(self) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn release(self) -> Outcome {
         self.runner.release(self.slot)
     }
 }

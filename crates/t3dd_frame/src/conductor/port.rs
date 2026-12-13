@@ -22,54 +22,31 @@ pub enum LotKind {
     Image,
 }
 
-impl LotKind {
-    /// Fixed (structure): every kind, in the order of their slots, which is the order of
-    /// their declaration: the steps, the service and the image.
-    pub const ALL: [LotKind; 3] = [LotKind::Step, LotKind::Service, LotKind::Image];
+// Every kind at its rank, the order of their slots: the steps, the service and the image.
+t3dd_base::define_choice_table!(LotKind {
+    Step,
+    Service,
+    Image
+});
 
+impl LotKind {
     /// The kinds of lots a track runs, the steps and the service: those ranked before the
     /// image, the kind of a stage. A track's counts of lots are kept by them.
     pub const TRACK_KINDS: usize = LotKind::Image.rank();
-
-    /// The rank of the kind among `ALL`: its place in the declaration.
-    #[inline]
-    pub const fn rank(self) -> usize {
-        self as usize
-    }
 }
 
-/// A set of kinds of lots, one bit a kind: those whose return would wake a sleep of the
-/// conductor (`FrameConductor::wakes_awaited`), which each port of end is given before the
-/// conductor sleeps, and filters the returns by (amendment 9, point 17).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct LotKinds(pub(crate) u8);
+t3dd_base::define_flags! {
+    /// A set of kinds of lots, one bit a kind: those whose return would wake a sleep of the
+    /// conductor (`FrameConductor::wakes_awaited`), which each port of end is given before the
+    /// conductor sleeps, and filters the returns by (amendment 9, point 17).
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct LotKinds(pub(crate) u8) of LotKind;
+}
 
 impl core::fmt::Debug for LotKinds {
     /// The kinds it holds, by name.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_set()
-            .entries(LotKind::ALL.into_iter().filter(|&kind| self.has(kind)))
-            .finish()
-    }
-}
-
-impl LotKinds {
-    /// No kind.
-    pub(crate) const NONE: LotKinds = LotKinds(0);
-    /// Every kind: one bit for each of `LotKind::ALL` (from an eighth kind, the shift would
-    /// overflow a byte and stop the compilation).
-    pub(crate) const ALL: LotKinds = LotKinds((1 << LotKind::ALL.len()) - 1);
-
-    /// The set with `kind` too.
-    #[inline]
-    pub(crate) const fn with(self, kind: LotKind) -> LotKinds {
-        LotKinds(self.0 | (1 << kind.rank()))
-    }
-
-    /// Whether `kind` is in the set.
-    #[inline]
-    pub const fn has(self, kind: LotKind) -> bool {
-        self.0 & (1 << kind.rank()) != 0
+        f.debug_set().entries(self.members()).finish()
     }
 }
 
@@ -220,7 +197,7 @@ impl CompletionPort for FrameCompletionPort {
 /// known always does.
 #[inline]
 fn wakes(kind: Option<LotKind>, notify: bool, kinds: LotKinds) -> bool {
-    notify || kind.is_none_or(|kind| kinds.has(kind))
+    notify || kind.is_none_or(|kind| kinds.contains(kind))
 }
 
 #[cfg(test)]
@@ -249,15 +226,6 @@ mod tests {
         }
         assert_eq!(format!("{images:?}"), "{Image}");
         assert_eq!(format!("{:?}", LotKinds::ALL), "{Step, Service, Image}");
-    }
-
-    /// The rank of each kind is its place in `LotKind::ALL`, the slot of its hook and of its
-    /// counts.
-    #[test]
-    fn each_kind_ranks_at_its_place() {
-        for (place, kind) in LotKind::ALL.into_iter().enumerate() {
-            assert_eq!(kind.rank(), place);
-        }
     }
 
     /// The port wakes the conductor by the kinds it was last given: an image that did not ask

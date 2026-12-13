@@ -4,15 +4,17 @@
 //! production.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use t3dd_settings::PROJECT_FILE;
 
 use serde_json::{Value, json};
+use t3dd_base::test_support::name_key;
 use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName, NameKey, Rate};
 use t3dd_collections::ContentHash;
 use t3dd_math::Vec3;
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{SettingsCatalog, declare_sets};
 use t3dd_settings::file::{FORMAT, FileLimits, parse_player_file};
-use t3dd_settings::test_support::{name_key, setting_key};
+use t3dd_settings::test_support::setting_key;
 use t3dd_settings::{
     FactView, FileLayer, FileOrigin, KeyedSetting, Lookup, SettingChoice, SettingKey, SettingList,
     SettingTarget, SettingValue, Settings, SettingsBuilder, SettingsRegistry, Source,
@@ -165,7 +167,7 @@ fn registry(profile: HostProfile, probe: bool) -> SettingsRegistry {
 static ABSENT_FRAME: &[t3dd_base::KnownModule] = &[t3dd_base::KnownModule {
     name: ModuleName("frame"),
     extra_domains: &[],
-    hosts: t3dd_base::HostSet::of(&HostKind::ALL),
+    hosts: t3dd_base::HostSet::ALL,
 }];
 
 /// The same registry, knowing the modules of `directory`, present or not.
@@ -250,6 +252,15 @@ fn toml_text(value: &Value) -> Option<String> {
     })
 }
 
+/// The origin of a file of the tests of `layer`, named `probe`, of no content.
+fn probe_origin(layer: FileLayer) -> FileOrigin {
+    FileOrigin {
+        layer,
+        path: Box::from("probe"),
+        content: ContentHash::of(b""),
+    }
+}
+
 /// What the validation of the registry says of `value` for `name` at `place`. In `values`:
 /// read as a file of a source the setting admits (the session or the user, in JSON; the
 /// project, in TOML), then, for the session and the user, tried as a write (`try_write`): the
@@ -267,11 +278,6 @@ fn validation_accepts(
     };
     let decl = index.decl(key)?;
     let selector = decl.selects.is_some();
-    let origin = |layer| FileOrigin {
-        layer,
-        path: Box::from("probe"),
-        content: ContentHash::of(b""),
-    };
     let quoted = Value::from(name);
     match place {
         Place::Profile => {
@@ -281,7 +287,7 @@ fn validation_accepts(
                 "format = \"{FORMAT}\"\n\n[profiles.probe_extra.probe_extra]\n{quoted} = {}\n",
                 toml_text(value)?
             );
-            let parsed = project_file(&text, origin(FileLayer::Project), registry)?;
+            let parsed = project_file(&text, probe_origin(FileLayer::Project), registry)?;
             if !parsed.errors.is_empty()
                 || parsed
                     .profiles
@@ -314,7 +320,7 @@ fn validation_accepts(
             if selector { "select" } else { "values" },
             toml_text(value)?
         );
-        project_file(&text, origin(FileLayer::Project), registry)?
+        project_file(&text, probe_origin(FileLayer::Project), registry)?
     } else {
         let layer = if source == Source::User {
             FileLayer::User
@@ -324,7 +330,7 @@ fn validation_accepts(
         let text = file_of(name, value, selector, Place::Values).to_string();
         parse_player_file(
             &text,
-            origin(layer),
+            probe_origin(layer),
             index,
             registry.registry_settings(),
             &FileLimits::default(),
@@ -1047,7 +1053,17 @@ fn schema_file_writes_the_catalogue() {
         panic!("a path of the project is taken");
     };
     assert_eq!(elsewhere.path.relative, "tools/settings.schema.json");
-    assert!(schema_file(&catalog, "../outside.json").is_err());
+    // A path out of the project is an argument refused, as by every command that takes one.
+    let Err(outside) = schema_file(&catalog, "../outside.json") else {
+        panic!("a path out of the project is refused");
+    };
+    assert_eq!(
+        (outside.code().to_string(), outside.to_string()),
+        (
+            t3dd_command::codes::INVALID_ARGUMENTS.to_string(),
+            String::from("../outside.json: not a path in the project")
+        )
+    );
 }
 
 #[test]
@@ -1233,17 +1249,12 @@ fn a_name_key_goes_round_and_refuses_what_is_no_key() {
     assert_eq!(ProbeSettings::STAGE_DEFAULT, LEAD_STAGE);
     let registry = registry(HostProfile::Development, true);
     let index = registry.decl_index();
-    let origin = |layer| FileOrigin {
-        layer,
-        path: Box::from("probe"),
-        content: ContentHash::of(b""),
-    };
     let side = name_key("side_b");
     // By a file of the player, in JSON: a text, read back as the key, kept in place.
     let text = file_of("probe.stage", &json!("side_b"), false, Place::Values).to_string();
     let (parsed, _) = parse_player_file(
         &text,
-        origin(FileLayer::User),
+        probe_origin(FileLayer::User),
         index,
         registry.registry_settings(),
         &FileLimits::default(),
@@ -1258,7 +1269,7 @@ fn a_name_key_goes_round_and_refuses_what_is_no_key() {
     );
     // By a file of the author, in TOML, the same.
     let text = format!("format = \"{FORMAT}\"\n\n[values]\n\"probe.stage\" = \"side_b\"\n");
-    if let Some(parsed) = project_file(&text, origin(FileLayer::Project), &registry) {
+    if let Some(parsed) = project_file(&text, probe_origin(FileLayer::Project), &registry) {
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         assert_eq!(parsed.values.len(), 1);
         assert_eq!(parsed.values[0].value, entry.value);
@@ -1270,7 +1281,7 @@ fn a_name_key_goes_round_and_refuses_what_is_no_key() {
         let text = file_of("probe.stage", &json!(wrong), false, Place::Values).to_string();
         let (parsed, _) = parse_player_file(
             &text,
-            origin(FileLayer::User),
+            probe_origin(FileLayer::User),
             index,
             registry.registry_settings(),
             &FileLimits::default(),
@@ -1310,11 +1321,7 @@ fn auto_refused_for_an_optional_text_is_a_text_refused() {
     let text = file_of("probe.motto", &json!("auto"), false, Place::Values).to_string();
     let (parsed, _) = parse_player_file(
         &text,
-        FileOrigin {
-            layer: FileLayer::Session,
-            path: Box::from("probe"),
-            content: ContentHash::of(b""),
-        },
+        probe_origin(FileLayer::Session),
         registry.decl_index(),
         registry.registry_settings(),
         &FileLimits::default(),
@@ -1392,16 +1399,11 @@ fn auto_refused_for_an_optional_setting_says_the_empty_value() {
     // `probe.rate` is optional, its default no rule: `auto` is refused, and the refusal says
     // how its empty value is written, in a file of the author and in JSON.
     let registry = registry(HostProfile::Development, true);
-    let origin = |layer| FileOrigin {
-        layer,
-        path: Box::from("probe"),
-        content: ContentHash::of(b""),
-    };
     let hint = "its empty value is written `{}` in a file of the author, `null` in JSON";
     let text = file_of("probe.rate", &json!("auto"), false, Place::Values).to_string();
     let (parsed, _) = parse_player_file(
         &text,
-        origin(FileLayer::Session),
+        probe_origin(FileLayer::Session),
         registry.decl_index(),
         registry.registry_settings(),
         &FileLimits::default(),
@@ -1411,7 +1413,7 @@ fn auto_refused_for_an_optional_setting_says_the_empty_value() {
     };
     assert!(error.message.contains(hint), "{}", error.message);
     let text = format!("format = \"{FORMAT}\"\n\n[values]\n\"probe.rate\" = \"auto\"\n");
-    if let Some(parsed) = project_file(&text, origin(FileLayer::Project), &registry) {
+    if let Some(parsed) = project_file(&text, probe_origin(FileLayer::Project), &registry) {
         let [error] = parsed.errors.as_slice() else {
             panic!("one refusal: {:?}", parsed.errors);
         };
@@ -1466,7 +1468,7 @@ fn shipped_file_is_checked_on_the_names_of_this_registry() {
         "values": {"frame.output.rate_hz": 60, "probe.count": 12},
         "profiles": {"probe_extra": {"probe_extra": {"frame.output.rate_hz": 30, "extends": "base"}}}
     });
-    let kept = known_names_only(document, registry.decl_index(), "settings/project.toml");
+    let kept = known_names_only(document, registry.decl_index(), PROJECT_FILE);
     assert_eq!(
         kept,
         json!({
@@ -1484,5 +1486,5 @@ fn shipped_file_is_checked_on_the_names_of_this_registry() {
 fn shipped_file_with_a_typo_fails() {
     let registry = registry_knowing(ABSENT_FRAME, HostProfile::Development, true);
     let document = json!({"format": FORMAT, "values": {"setting.strict_file": true}});
-    let _ = known_names_only(document, registry.decl_index(), "settings/project.toml");
+    let _ = known_names_only(document, registry.decl_index(), PROJECT_FILE);
 }

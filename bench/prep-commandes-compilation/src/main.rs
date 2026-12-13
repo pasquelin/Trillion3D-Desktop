@@ -6,7 +6,7 @@
 //! From the root of the repository:
 //!
 //! ```text
-//! cargo run --manifest-path bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side is `bench-runner`'s. Each trial, each leaf of `leaves/` (in an order
@@ -92,6 +92,8 @@ struct Levels {
     dev_cpu: Option<String>,
     /// The release level as the result writes it (`Level::written`).
     written: Value,
+    /// The toolchain of the builds, as the release level read it (`CpuLevel::toolchain`).
+    toolchain: Value,
 }
 
 impl Levels {
@@ -195,7 +197,6 @@ struct Params {
 #[derive(Default)]
 struct PrepCommandesCompilation {
     params: Option<Params>,
-    toolchain: Value,
     versions: Value,
 }
 
@@ -259,6 +260,7 @@ fn read_levels(root: &Path) -> Result<Levels, Stop> {
     Ok(Levels {
         dev_cpu: floor_cpu(&config, &release.cpu.host).map(str::to_owned),
         written: release.written(),
+        toolchain: release.cpu.toolchain()?,
         release_gap: release.cpu.target_feature_flag(),
         target: release.cpu.host,
         release_cpu: release.cpu.level,
@@ -290,7 +292,7 @@ fn default_release_leaves(leaves: &[String]) -> String {
 
 impl PrepCommandesCompilation {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params)
+        bench_runner::read_before(&self.params, "the settings")
     }
 }
 
@@ -592,10 +594,6 @@ impl Bench for PrepCommandesCompilation {
         "bench/resultats/P1/prep-commandes-compilation.json"
     }
 
-    fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation --"
-    }
-
     fn manifest_dir(&self) -> &'static str {
         env!("CARGO_MANIFEST_DIR")
     }
@@ -636,7 +634,6 @@ impl Bench for PrepCommandesCompilation {
             &["fetch", "--locked", "--manifest-path", &manifest],
         )
         .map_err(Stop::Failed)?;
-        self.toolchain = common::toolchain(&context.root)?;
         self.versions = common::resolved_versions(
             &context.root,
             &manifest,
@@ -673,7 +670,7 @@ impl Bench for PrepCommandesCompilation {
         )?;
         drop(scratch);
         Ok(json!({
-            "toolchain": self.toolchain,
+            "toolchain": p.levels.toolchain,
             "resolved_versions": self.versions,
             "noise_rule": common::noise_rule(),
             "seed": p.seed,
@@ -1135,6 +1132,7 @@ mod tests {
             release_gap: None,
             dev_cpu: dev_cpu.map(str::to_owned),
             written: Value::Null,
+            toolchain: Value::Null,
         }
     }
 

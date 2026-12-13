@@ -1,24 +1,63 @@
 //! The journal of the events (`--events-log <path>`): one line a fact, the milliseconds since the
 //! opening first: each event a window of the editor gets from the system, each row of the bar of
 //! menus the system gives back, each turn of the loop and what woke it, each command called and
-//! its answer, each image drawn (why, how long), each window over the content opened or closed.
-//! It says what a person did and what the editor did of it, when that cannot be seen.
+//! its answer, each image drawn (why, how long, what it sent to the GPU), each window over the
+//! content opened or closed, and at the end the times the screen showed the images (the journal of
+//! the images). It says what a person did and what the editor did of it, when that cannot be seen.
 //!
-//! The lines go to a thread of their own, which writes and flushes each one: the thread of the
-//! window never waits for the disk. The moves of the pointer are told in runs: the first and the
-//! last of a run, and their count. Without the option, it is off: each call returns at once, with
-//! no line written and nothing allocated.
+//! The lines are written into a ring of rooms reserved at its opening (`LINES` rooms of
+//! `LINE_BYTES` bytes each): a room is taken, the line written into it, and handed to a thread of
+//! its own, which writes and flushes it, then gives the room back. Neither the thread of the window
+//! nor the thread of the journal allocates for a line, and the thread of the window never waits for
+//! the disk: when every room is out (the disk slower than the facts), a line is counted lost, and
+//! the next one written says how many were. A line longer than a room is cut. The moves of the
+//! pointer are told in runs: the first and the last of a run, and their count. Without the option,
+//! it is off: each call returns at once, with no line written and nothing allocated.
 
 use std::fmt::{self, Write as _};
 use std::fs::File;
 use std::io::Write as _;
 use std::path::Path;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-/// The end of the journal, sent to its thread: a fact is never an empty line.
-const END: String = String::new();
+use t3dd_base::StackText;
+
+/// Fixed (structure): the rooms of the ring of the journal, each a line handed to its thread and
+/// not yet written: a whole second of images at 120 a second with a few facts each, before a line
+/// is lost to a slow disk. Not a setting: the journal is a tool of the measures and of the
+/// diagnosis, read by no person at work, and its room is reserved only while it is open.
+const LINES: usize = 1024;
+
+/// Fixed (structure): the bytes of a room: the longest fact the editor writes (an image, its cause,
+/// its time and what it sent; a command and its answer) with room to spare; a longer one is cut.
+const LINE_BYTES: usize = 512;
+
+/// Fixed (structure): the rows of the bar of menus given back and not yet written, at most, beside
+/// the lines: as many; past them, one is lost (a person clicks far slower).
+const ROWS_WAITING: usize = LINES;
+
+/// Fixed (structure): the bytes of the name of a row of the bar of menus, kept: their names are a
+/// few numbers apart by points.
+const ROW_BYTES: usize = 32;
+
+/// A room of the ring: one line.
+type Room = Box<StackText<LINE_BYTES>>;
+
+/// What goes to the thread of the journal.
+#[derive(Debug)]
+enum Message {
+    /// A line written in its room, given back once written.
+    Line(Room),
+    /// The system gave back a row of its bar of menus, at that many milliseconds since the
+    /// opening: written by the thread of the journal, from the callback of the bar.
+    Row(f64, StackText<ROW_BYTES>),
+    /// The journal ends.
+    End,
+}
 
 /// A run of moves of the pointer over one window, not yet written.
 #[derive(Debug, Clone, Copy)]
@@ -29,13 +68,21 @@ struct Moves {
     count: u32,
 }
 
-/// The journal open: where its lines go, and the clock they read.
+/// The journal open: where its lines go, the rooms free, and the clock they read.
 #[derive(Debug)]
 struct Open {
     started: Instant,
-    out: Sender<String>,
+    out: SyncSender<Message>,
+    free: Receiver<Room>,
     writer: Option<JoinHandle<()>>,
     moves: Option<Moves>,
+    /// The lines lost since the last one written, every room out.
+    lost: u64,
+    /// A room a line could not be handed in, kept for the next line: the ring never shrinks.
+    spare: Option<Room>,
+    /// The rows of the bar of menus lost since the last line written, their way full; counted by
+    /// the callback of the bar ([`MenuTap`]).
+    rows_lost: Arc<AtomicU64>,
 }
 
 /// The journal of the events, open or off.
@@ -48,28 +95,25 @@ pub(crate) struct EventsLog {
 /// and where the lines go, or nothing when the journal is off.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MenuTap {
-    open: Option<(Instant, Sender<String>)>,
+    open: Option<(Instant, SyncSender<Message>, Arc<AtomicU64>)>,
 }
 
-/// One line: the milliseconds since `started`, then the fact.
-fn line(started: Instant, fact: fmt::Arguments<'_>) -> String {
-    let mut text = String::new();
-    let _ = writeln!(
-        text,
-        "{:>10.1} {fact}",
-        started.elapsed().as_secs_f64() * crate::readout::MILLI
-    );
-    text
+/// The milliseconds since `started`.
+fn since(started: Instant) -> f64 {
+    started.elapsed().as_secs_f64() * crate::readout::MILLI
 }
 
 impl MenuTap {
-    /// Writes that the system gave back the row `id` of its bar of menus.
+    /// Writes that the system gave back the row `id` of its bar of menus. No allocation: the name
+    /// of the row goes on the stack, cut past its room.
     pub(crate) fn row_given(&self, id: &str) {
-        if let Some((started, out)) = &self.open {
-            let _ = out.send(line(
-                *started,
-                format_args!("system menu: row {id} given by the system"),
-            ));
+        if let Some((started, out, lost)) = &self.open
+            && out
+                .try_send(Message::Row(since(*started), StackText::of(&id)))
+                .is_err()
+        {
+            // Said by the next line the journal writes.
+            lost.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -80,31 +124,35 @@ impl EventsLog {
         Self::default()
     }
 
-    /// Opens the journal at `path`, emptied, its clock started at `started`; off without a path.
+    /// Opens the journal at `path`, emptied, its clock started at `started`, its ring of rooms
+    /// reserved; off without a path.
     pub(crate) fn open(path: Option<&Path>, started: Instant) -> Result<Self, String> {
         let Some(path) = path else {
             return Ok(Self::off());
         };
         let mut file = File::create(path)
             .map_err(|error| format!("the journal of the events {}: {error}", path.display()))?;
-        let (out, lines) = channel::<String>();
+        // Room for every line and for the rows of the menus, the end besides: a line handed over
+        // never waits for a place.
+        let (out, lines) = sync_channel::<Message>(LINES + ROWS_WAITING + 1);
+        let (given_back, free) = sync_channel::<Room>(LINES);
+        for _ in 0..LINES {
+            let _ = given_back.try_send(Box::new(StackText::new()));
+        }
         let writer = std::thread::Builder::new()
             .name("events-log".to_owned())
-            .spawn(move || {
-                while let Ok(text) = lines.recv() {
-                    if text.is_empty() || file.write_all(text.as_bytes()).is_err() {
-                        break;
-                    }
-                    let _ = file.flush();
-                }
-            })
+            .spawn(move || write_lines(&lines, &given_back, &mut file))
             .map_err(|error| format!("the thread of the journal of the events: {error}"))?;
         Ok(Self {
             open: Some(Open {
                 started,
                 out,
+                free,
                 writer: Some(writer),
                 moves: None,
+                lost: 0,
+                spare: None,
+                rows_lost: Arc::new(AtomicU64::new(0)),
             }),
         })
     }
@@ -120,7 +168,7 @@ impl EventsLog {
             open: self
                 .open
                 .as_ref()
-                .map(|open| (open.started, open.out.clone())),
+                .map(|open| (open.started, open.out.clone(), Arc::clone(&open.rows_lost))),
         }
     }
 
@@ -130,9 +178,21 @@ impl EventsLog {
             return;
         };
         if let Some(moves) = open.moves.take() {
-            send_run(open, moves);
+            send(open, format_args!("{}", RunOf(moves)));
         }
-        let _ = open.out.send(line(open.started, fact));
+        send(open, fact);
+    }
+
+    /// Writes `fact` at the closing, waiting for a room if every one is out: for the journal of the
+    /// images, written whole at the end, never during an image.
+    pub(crate) fn fact_at_closing(&mut self, fact: fmt::Arguments<'_>) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if let Some(moves) = open.moves.take() {
+            send_waiting(open, format_args!("{}", RunOf(moves)));
+        }
+        send_waiting(open, fact);
     }
 
     /// The pointer moved to `at` over `window`: it joins the run of moves over that window, or
@@ -148,7 +208,7 @@ impl EventsLog {
             }
             _ => {
                 if let Some(moves) = open.moves.take() {
-                    send_run(open, moves);
+                    send(open, format_args!("{}", RunOf(moves)));
                 }
                 open.moves = Some(Moves {
                     window,
@@ -167,23 +227,128 @@ impl EventsLog {
             return;
         };
         if let Some(moves) = open.moves.take() {
-            send_run(&open, moves);
+            send_waiting(&mut open, format_args!("{}", RunOf(moves)));
         }
-        let _ = open
-            .out
-            .send(line(open.started, format_args!("journal closed")));
-        let _ = open.out.send(END);
+        send_waiting(&mut open, format_args!("journal closed"));
+        // At the closing, the end waits for a place if it must: every line is written before it.
+        let _ = open.out.send(Message::End);
         if let Some(writer) = open.writer.take() {
             let _ = writer.join();
         }
     }
 }
 
-/// Writes the run of moves `moves` into the journal `open`.
-fn send_run(open: &Open, moves: Moves) {
-    let _ = open
-        .out
-        .send(line(open.started, format_args!("{}", RunOf(moves))));
+/// Writes `fact` into a free room of the ring of `open`, the milliseconds since the opening first,
+/// and hands it to the thread of the journal; every room out, the line is counted lost, and the
+/// next line written says how many were.
+///
+/// Cost: one receive, the line written into its room, one send. No allocation, no wait.
+fn send(open: &mut Open, fact: fmt::Arguments<'_>) {
+    match open.spare.take().or_else(|| open.free.try_recv().ok()) {
+        Some(room) => write_into(open, room, fact),
+        None => open.lost += 1,
+    }
+}
+
+/// [`send`], waiting for a room if every one is out: at the closing only. Its thread gone (its
+/// disk failed), the line is lost with it.
+fn send_waiting(open: &mut Open, fact: fmt::Arguments<'_>) {
+    match open.spare.take().or_else(|| open.free.recv().ok()) {
+        Some(room) => write_into(open, room, fact),
+        None => open.lost += 1,
+    }
+}
+
+/// Writes `fact` into `room`, after the count of the lines lost if some were, and hands it to the
+/// thread of the journal.
+///
+/// Cost: the line written into its room, one send. No allocation, no wait.
+fn write_into(open: &mut Open, mut room: Room, fact: fmt::Arguments<'_>) {
+    *room = StackText::new();
+    let ms = since(open.started);
+    if open.lost > 0 {
+        // Cut past its room, the line keeps its start: an error only says so.
+        let _ = writeln!(
+            room,
+            "{ms:>10.1} journal: {} lines lost, the disk behind",
+            open.lost
+        );
+    }
+    let rows = open.rows_lost.swap(0, Ordering::Relaxed);
+    if rows > 0 {
+        let _ = writeln!(
+            room,
+            "{ms:>10.1} journal: {rows} rows of the menu lost, their way full"
+        );
+    }
+    // A fact longer than the room is cut, its end of line kept: room is left for it.
+    let left = (LINE_BYTES - 1).saturating_sub(room.as_str().len());
+    let _ = write!(Within(&mut room, left), "{ms:>10.1} {fact}");
+    let _ = room.write_str("\n");
+    if let Err(
+        TrySendError::Full(Message::Line(room)) | TrySendError::Disconnected(Message::Line(room)),
+    ) = open.out.try_send(Message::Line(room))
+    {
+        // The way of the lines full, or its thread ended (its disk failed): the line is lost, its
+        // room kept, and what it said was lost is counted again for the next line.
+        open.spare = Some(room);
+        open.lost += 1;
+        open.rows_lost.fetch_add(rows, Ordering::Relaxed);
+    } else {
+        // Handed over: what it says was lost is told.
+        open.lost = 0;
+    }
+}
+
+/// The thread of the journal: writes and flushes each line it is handed, then gives its room back;
+/// ends at the end, or when its file fails.
+fn write_lines(lines: &Receiver<Message>, given_back: &SyncSender<Room>, file: &mut File) {
+    while let Ok(message) = lines.recv() {
+        let written = match message {
+            Message::Line(room) => {
+                let written = file.write_all(room.as_str().as_bytes());
+                let _ = given_back.try_send(room);
+                written
+            }
+            Message::Row(ms, id) => {
+                let mut line = StackText::<LINE_BYTES>::new();
+                let _ = writeln!(
+                    line,
+                    "{ms:>10.1} system menu: row {} given by the system",
+                    id.as_str()
+                );
+                file.write_all(line.as_str().as_bytes())
+            }
+            Message::End => break,
+        };
+        if written.is_err() {
+            break;
+        }
+        let _ = file.flush();
+    }
+}
+
+/// A room written within `.1` bytes more: past them, the text is cut between two characters.
+struct Within<'a>(&'a mut StackText<LINE_BYTES>, usize);
+
+impl fmt::Write for Within<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let fits = if text.len() <= self.1 {
+            text.len()
+        } else {
+            (0..=self.1)
+                .rev()
+                .find(|&at| text.is_char_boundary(at))
+                .unwrap_or(0)
+        };
+        self.1 -= fits;
+        self.0.write_str(text.get(..fits).unwrap_or_default())?;
+        if fits == text.len() {
+            Ok(())
+        } else {
+            Err(fmt::Error)
+        }
+    }
 }
 
 /// A run of moves, written.
@@ -222,9 +387,8 @@ mod tests {
 
     #[test]
     fn each_fact_is_a_line_and_the_moves_are_told_in_runs() -> Result<(), String> {
-        let folder = std::env::temp_dir().join(format!("events-log-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-        let path = folder.join("events.txt");
+        let folder = t3dd_base::test_support::TestFolder::new("events-log");
+        let path = folder.path().join("events.txt");
         let mut log = EventsLog::open(Some(&path), Instant::now())?;
         assert!(log.on());
         let tap = log.tap();
@@ -236,7 +400,6 @@ mod tests {
         tap.row_given("0.4");
         log.close();
         let written = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
-        std::fs::remove_dir_all(&folder).map_err(|error| error.to_string())?;
         // Each line: the milliseconds since the opening, then the fact.
         let split: Vec<(&str, &str)> = written
             .lines()
@@ -258,5 +421,122 @@ mod tests {
             ]
         );
         Ok(())
+    }
+    /// The fault: each line was a text allocated, sent through a channel that allocates. A fact
+    /// written into the ring, once its rooms are reserved, allocates nothing, a long one cut.
+    #[test]
+    fn a_fact_written_into_the_ring_allocates_nothing() -> Result<(), String> {
+        let folder = t3dd_base::test_support::TestFolder::new("events-ring");
+        let path = folder.path().join("events.txt");
+        let mut log = EventsLog::open(Some(&path), Instant::now())?;
+        let tap = log.tap();
+        let long = "x".repeat(2 * LINE_BYTES);
+        let counted = allocation_counter::measure(|| {
+            for step in 0..100 {
+                log.moved("main", (f64::from(step), 2.0));
+                log.fact(format_args!(
+                    "main: image by asked, {step} ms, {}",
+                    long.as_str()
+                ));
+                tap.row_given("0.4");
+            }
+        });
+        log.close();
+        let written = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        // Each line cut to its room, its end of line kept.
+        assert!(
+            written.lines().all(|line| line.len() < LINE_BYTES),
+            "{written}"
+        );
+        assert_eq!(
+            written
+                .lines()
+                .filter(|line| line.contains("main: image"))
+                .count(),
+            100
+        );
+        Ok(())
+    }
+
+    /// Every room out, a line is lost, never waited for; the next one written says how many were.
+    #[test]
+    fn lines_lost_with_every_room_out_are_said_by_the_next() {
+        let (out, lines) = sync_channel::<Message>(4);
+        let (given_back, free) = sync_channel::<Room>(1);
+        let mut open = Open {
+            started: Instant::now(),
+            out,
+            free,
+            writer: None,
+            moves: None,
+            lost: 0,
+            spare: None,
+            rows_lost: Arc::new(AtomicU64::new(0)),
+        };
+        send(&mut open, format_args!("lost one"));
+        send(&mut open, format_args!("lost two"));
+        assert_eq!(open.lost, 2);
+        assert!(given_back.try_send(Box::new(StackText::new())).is_ok());
+        send(&mut open, format_args!("written"));
+        let Ok(Message::Line(room)) = lines.try_recv() else {
+            panic!("a line was written");
+        };
+        let text = room.as_str();
+        assert!(
+            text.contains("journal: 2 lines lost") && text.contains("written"),
+            "{text}"
+        );
+        assert_eq!(open.lost, 0);
+    }
+
+    /// The fault: a line its thread could not take threw its room away, and the ring shrank. The
+    /// room is kept for the next line; the rows of the menu lost are said by the next line.
+    #[test]
+    fn a_room_a_line_could_not_be_handed_in_is_kept_and_the_rows_lost_are_said() {
+        let (out, lines) = sync_channel::<Message>(1);
+        let (given_back, free) = sync_channel::<Room>(1);
+        let mut open = Open {
+            started: Instant::now(),
+            out,
+            free,
+            writer: None,
+            moves: None,
+            lost: 0,
+            spare: None,
+            rows_lost: Arc::new(AtomicU64::new(0)),
+        };
+        let tap = MenuTap {
+            open: Some((open.started, open.out.clone(), Arc::clone(&open.rows_lost))),
+        };
+        assert!(given_back.try_send(Box::new(StackText::new())).is_ok());
+        // The way of the lines full: the line is lost, its room kept.
+        tap.row_given("1.2");
+        send(&mut open, format_args!("refused"));
+        assert!(open.spare.is_some() && open.lost == 1, "{open:?}");
+        // The rows of the menu, their way full, counted.
+        tap.row_given("1.3");
+        assert_eq!(open.rows_lost.load(Ordering::Relaxed), 1);
+        // A line refused again gives back what it said was lost: nothing is forgotten.
+        send(&mut open, format_args!("refused again"));
+        assert_eq!(open.lost, 2, "the line before and this one");
+        assert_eq!(
+            open.rows_lost.load(Ordering::Relaxed),
+            1,
+            "the row said, given back"
+        );
+        // The way free again: the room kept writes the next line, which says what was lost.
+        assert!(matches!(lines.try_recv(), Ok(Message::Row(..))));
+        send(&mut open, format_args!("written"));
+        let Ok(Message::Line(room)) = lines.try_recv() else {
+            panic!("a line was written");
+        };
+        let text = room.as_str();
+        assert!(
+            text.contains("journal: 2 lines lost")
+                && text.contains("journal: 1 rows of the menu lost")
+                && text.contains("written"),
+            "{text}"
+        );
     }
 }

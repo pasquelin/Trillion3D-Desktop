@@ -3,19 +3,21 @@
 //! that changes at each step; the copies of the settings and their version; the draws of the
 //! world; the rings of queues of events, read by cursor, their losses counted.
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, TickIndex, TrackId};
+use t3dd_base::test_support::Outcome;
+use t3dd_base::{HostKind, TickIndex, TrackId};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::test_support::step_versions;
 use t3dd_ecs::{EcsError, EventOutbox, SystemId, World, WorldSeed};
 use t3dd_reflect::Reflect;
+use t3dd_settings::test_support::{registry_of_sets, session_write};
 use t3dd_settings::{
-    Address, EntryValue, FieldIndex, PublishTarget, SettingRef, SettingTarget, SettingValue,
-    Settings, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsPublisher, Source, TrackName,
-    VersionOut, WriteRequest,
+    Address, FactSet, FieldIndex, PublishTarget, SettingRef, SettingValue, Settings, SettingsBatch,
+    SettingsPublisher, TrackName, VersionOut,
 };
 use t3dd_tasks::NodeRank;
 
-use crate::support::{Clock, Outcome, Ping, Score, world};
+use crate::support::{Clock, Ping, Score, world};
+use crate::view_settings::ViewSettings;
 
 /// The versions of the step of base `base`: four nodes.
 fn step(base: u64) -> VersionRange {
@@ -349,25 +351,15 @@ pub struct GameSettings {
     pub banner: String,
 }
 
-/// Other settings of the module `game`, not changed by the test.
-#[derive(Clone, Debug, PartialEq, Settings, t3dd_reflect::Reflect)]
-#[reflect(name = "game.view_settings", version = 1, default)]
-#[settings(domain = "game", group = none)]
-pub struct ViewSettings {
-    /// A width.
-    #[reflect(range(1..=8), unit = "count(columns)")]
-    #[setting(default = 2, machine = none, origin = "reasoning: a value of a test",
-              scope = track, sources = "project, session", writer = player)]
-    pub width: u8,
-}
-
 #[test]
 fn settings_copies_are_applied_at_their_version() -> Outcome {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.add_set(ModuleName("game"), GameSettings::DECL)?;
-    builder.add_set(ModuleName("game"), ViewSettings::DECL)?;
-    let (mut registry, _) = builder.freeze()?;
-    let track = TrackId::from_raw(0);
+    let mut registry = registry_of_sets(
+        HostKind::Game,
+        &[("game", GameSettings::DECL), ("game", ViewSettings::DECL)],
+        FactSet::new(),
+        None,
+    )?;
+    let track = TrackId::MAIN;
     let mut world = world(4096)?;
     world.install_settings(registry.track_born(track, None, None))?;
     let read = |world: &World| -> Result<(SettingValue, bool), EcsError> {
@@ -382,18 +374,14 @@ fn settings_copies_are_applied_at_their_version() -> Outcome {
     let mut out = VersionOut::new();
     batch.push(
         1,
-        SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Ref(
-                SettingRef {
-                    set: GameSettings::DECL,
-                    field: FieldIndex(0),
-                },
-                Address::Track(TrackName::Id(track)),
-            ),
-            value: EntryValue::Value(SettingValue::Unsigned(6)),
-            source: Source::Session,
-            dry_run: false,
-        }),
+        session_write(
+            SettingRef {
+                set: GameSettings::DECL,
+                field: FieldIndex(0),
+            },
+            Address::Track(TrackName::Id(track)),
+            SettingValue::Unsigned(6),
+        ),
     );
     let mut version = registry
         .apply_batch(&mut batch, &mut out)
@@ -565,16 +553,18 @@ fn events_allocate_nothing() -> Outcome {
 
 #[test]
 fn settings_copies_allocate_nothing() -> Outcome {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.add_set(ModuleName("game"), GameSettings::DECL)?;
-    builder.add_set(ModuleName("game"), ViewSettings::DECL)?;
-    let (mut registry, _) = builder.freeze()?;
-    let track = TrackId::from_raw(0);
+    let mut registry = registry_of_sets(
+        HostKind::Game,
+        &[("game", GameSettings::DECL), ("game", ViewSettings::DECL)],
+        FactSet::new(),
+        None,
+    )?;
+    let track = TrackId::MAIN;
     let mut world = world(4096)?;
     world.install_settings(registry.track_born(track, None, None))?;
     // A version of the settings for the track, a count and a text: made by the registry, off
     // the world.
-    let mut delta_of = |lanes: u64, banner: &str| -> Result<_, Box<dyn std::error::Error>> {
+    let mut delta_of = |lanes: u64, banner: &str| -> Outcome<_> {
         let mut batch = SettingsBatch::new();
         let mut out = VersionOut::new();
         let values = [
@@ -584,18 +574,14 @@ fn settings_copies_allocate_nothing() -> Outcome {
         for (field, value) in values {
             batch.push(
                 1,
-                SettingsEntry::Write(WriteRequest {
-                    target: SettingTarget::Ref(
-                        SettingRef {
-                            set: GameSettings::DECL,
-                            field,
-                        },
-                        Address::Track(TrackName::Id(track)),
-                    ),
-                    value: EntryValue::Value(value),
-                    source: Source::Session,
-                    dry_run: false,
-                }),
+                session_write(
+                    SettingRef {
+                        set: GameSettings::DECL,
+                        field,
+                    },
+                    Address::Track(TrackName::Id(track)),
+                    value,
+                ),
             );
         }
         let mut version = registry

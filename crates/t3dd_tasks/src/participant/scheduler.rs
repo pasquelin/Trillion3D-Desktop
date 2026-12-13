@@ -29,7 +29,7 @@ use super::worker::spawn_worker;
 use super::{
     AttachedId, Choice, Count, CreationRules, Family, FrameHelpsBackground, Occupant,
     ParticipantSlot, ReserveRule, SchedulerConfig, Shared, StartRules, TaskError, Tunables,
-    WaitedAbsence, WakePolicy, class_index, fraction_of, lock, placement_code, real_of,
+    WaitedAbsence, WakePolicy, fraction_of, lock, real_of,
 };
 use crate::atomics::Hardware;
 use crate::counters::Counter;
@@ -157,7 +157,7 @@ pub struct SchedulerStatus {
 impl SchedulerStatus {
     /// The count of `which`, summed over the participants.
     pub fn counter(&self, which: Counter) -> u64 {
-        self.counters.get(which.index()).copied().unwrap_or(0)
+        self.counters.get(which.rank()).copied().unwrap_or(0)
     }
 }
 
@@ -213,8 +213,8 @@ impl core::fmt::Debug for SchedulerControl {
 fn counts_of(shared: &Shared) -> WorkerCounts {
     let tunables = &shared.tunables;
     WorkerCounts {
-        frame: tunables.wanted[Family::Frame.index()].load(Ordering::Relaxed),
-        service: tunables.wanted[Family::Service.index()].load(Ordering::Relaxed),
+        frame: tunables.wanted[Family::Frame.rank()].load(Ordering::Relaxed),
+        service: tunables.wanted[Family::Service.rank()].load(Ordering::Relaxed),
         blocking_allowed: tunables.max_blocking.load(Ordering::Relaxed),
         waited: tunables.wanted_waited.load(Ordering::Relaxed),
     }
@@ -667,7 +667,7 @@ impl SchedulerControl {
         self.apply_waited(&resolved, application);
         for family in Family::ALL {
             let now = sleeper_work(shared, family);
-            if now != work_before[family.index()] && now != SleeperWork::Nothing {
+            if now != work_before[family.rank()] && now != SleeperWork::Nothing {
                 notify(shared, family, 0);
             }
         }
@@ -799,11 +799,13 @@ fn resolve_all(
     let rule = placement_rule(SystemKind::current(), topology);
     let placement = config.pin_workers.unwrap_or(rule);
     let service_class = config.service_class.unwrap_or_else(|| {
-        // No class resolved: the rule the setting derives, on the kind of this host.
-        crate::commands::service_class_of_host(
-            SystemKind::current(),
-            topology.levels_in_use(),
-            crate::commands::host_plays_images(config.host_kind),
+        // No class resolved: the rules the settings derive — the class, on the kind of this host,
+        // lifted to the floor of the system (amendment 64).
+        let system = SystemKind::current();
+        let plays_images = crate::commands::host_plays_images(config.host_kind);
+        crate::commands::lifted_to_floor(
+            crate::commands::service_class_of_host(system, topology.levels_in_use(), plays_images),
+            crate::commands::service_class_floor_of_system(system),
         )
     });
     let (waited, waited_absence) = waited_of(config, service, service_class);
@@ -846,7 +848,7 @@ fn waited_of(
         (0, WaitedAbsence::NoServiceWorker)
     } else if config.waited_workers == 0 {
         (0, WaitedAbsence::NoneAsked)
-    } else if service_class.rank() >= config.waited_class.rank() {
+    } else if service_class.priority() >= config.waited_class.priority() {
         (0, WaitedAbsence::ServiceNotBelow)
     } else {
         (config.waited_workers, WaitedAbsence::None)
@@ -915,9 +917,9 @@ fn waited_places_held(shared: &Shared) -> usize {
 /// waited workers (amendment 58).
 fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved, application: u64) {
     let counts = resolved.counts;
-    tunables.spin_ratio[Family::Frame.index()]
+    tunables.spin_ratio[Family::Frame.rank()]
         .store(config.spin_ratio_frame.to_bits(), Ordering::Relaxed);
-    tunables.spin_ratio[Family::Service.index()]
+    tunables.spin_ratio[Family::Service.rank()]
         .store(resolved.spin_ratio_service.to_bits(), Ordering::Relaxed);
     tunables
         .spin_max_fraction
@@ -971,8 +973,8 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved, appl
     let classes = [config.frame_class, resolved.service_class];
     let mut changed = false;
     for family in Family::ALL {
-        let class = class_index(classes[family.index()]);
-        changed |= tunables.class[family.index()].swap(class, Ordering::Relaxed) != class;
+        let class = classes[family.rank()].byte();
+        changed |= tunables.class[family.rank()].swap(class, Ordering::Relaxed) != class;
     }
     // The class of the waited workers: each poses it again at its next wake, as the workers of
     // the two families at their rest (amendment 42 point 10). Written whole with the class of
@@ -1010,15 +1012,16 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved, appl
     // the workers are not asked to pose theirs again.
     tunables
         .attached_class
-        .store(class_index(config.conductor_class), Ordering::Relaxed);
+        .store(config.conductor_class.byte(), Ordering::Relaxed);
     // The class of the thread of the timekeeper: it compares it with its own at each wake.
     tunables
         .timekeeper_class
-        .store(class_index(config.timekeeper_class), Ordering::Relaxed);
+        .store(config.timekeeper_class.byte(), Ordering::Relaxed);
     if changed {
         tunables.class_epoch.fetch_add(1, Ordering::AcqRel);
     }
-    let placement = placement_code(resolved.placement);
+    // Four placements: the rank fits a byte.
+    let placement = resolved.placement.byte();
     if tunables.placement.swap(placement, Ordering::Relaxed) != placement {
         tunables.placement_epoch.fetch_add(1, Ordering::AcqRel);
     }
@@ -1027,8 +1030,8 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved, appl
 /// The workers of `family` applied, and the searchers they allow: written only once they
 /// run.
 fn set_wanted(tunables: &Tunables, family: Family, size: u32, config: &SchedulerConfig) {
-    tunables.wanted[family.index()].store(size, Ordering::Relaxed);
-    tunables.max_searching[family.index()].store(
+    tunables.wanted[family.rank()].store(size, Ordering::Relaxed);
+    tunables.max_searching[family.rank()].store(
         searchers_of(size, config.max_searching_ratio),
         Ordering::Relaxed,
     );
@@ -1207,12 +1210,26 @@ std::thread_local! {
     pub(crate) static WAITED_HELD_AT_BIRTH: core::cell::RefCell<Option<Arc<AtomicBool>>> =
         const { core::cell::RefCell::new(None) };
 
+    /// Tests only: the hold a test gives the thread that starts its scheduler, which that
+    /// scheduler's waited workers wait on in each of their takes, between their count given back
+    /// (T1) and their take (T3) — this start's, never another's (test (z)).
+    pub(crate) static WAITED_HELD_IN_TAKE_AT_BIRTH: core::cell::RefCell<Option<Arc<AtomicBool>>> =
+        const { core::cell::RefCell::new(None) };
+
     /// Tests only: the class a test gives the thread that starts its scheduler, which that
     /// scheduler's waited workers read back in place of the system's (`WaitedTestHooks::read_back`,
-    /// by its place in `ThreadClass::ALL` plus one; 0: the system's) — so that one born at it
+    /// by its rank (`ThreadClass::rank`) plus one; 0: the system's) — so that one born at it
     /// leaves before its turns, this start's, never another's.
     pub(crate) static WAITED_READ_BACK_AT_BIRTH: core::cell::Cell<u8> =
         const { core::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+std::thread_local! {
+    /// Tests only: the hold a test gives the thread that starts its scheduler
+    /// (`Shared::service_held_before_class`) — this start's, never another's.
+    pub(crate) static SERVICE_HELD_BEFORE_CLASS_AT_BIRTH: core::cell::RefCell<Option<Arc<AtomicBool>>> =
+        const { core::cell::RefCell::new(None) };
 }
 
 /// A worker of service, waited or not, made what it keeps, before it poses its class: the
@@ -1318,7 +1335,7 @@ pub(crate) fn calibrate(shared: &Shared, ponger: usize) {
 /// Whether a session of the performance hint is active: one read.
 #[inline]
 fn perf_hint_live(shared: &Shared) -> bool {
-    shared.perf_hint_state.load(Ordering::Acquire) == PerfHintState::Active.to_u8()
+    shared.perf_hint_state.load(Ordering::Acquire) == PerfHintState::Active.byte()
 }
 
 #[cfg(test)]
@@ -1508,7 +1525,7 @@ impl Scheduler {
             ),
             perf_hint_sink: BoundedQueue::new(NonZeroUsize::MIN),
             perf_hint_switch: AtomicBool::new(false),
-            perf_hint_state: AtomicU8::new(PerfHintState::Absent.to_u8()),
+            perf_hint_state: AtomicU8::new(PerfHintState::Absent.byte()),
             stage_epoch: CacheAligned(AtomicU64::new(0)),
             runs_open: CacheAligned(AtomicU32::new(0)),
             running_blocking: CacheAligned(AtomicU32::new(0)),
@@ -1518,7 +1535,7 @@ impl Scheduler {
             waited_blocking_first: CacheAligned(AtomicBool::new(false)),
             waited_live: AtomicU32::new(0),
             waited_entered: AtomicU32::new(0),
-            waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked as u8),
+            waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked.byte()),
             applications: AtomicU64::new(0),
             waited_refused_in: AtomicU64::new(0),
             waited_growth_waits: AtomicBool::new(false),
@@ -1526,11 +1543,14 @@ impl Scheduler {
             #[cfg(test)]
             waited_test: super::WaitedTestHooks {
                 hold_before_turns: WAITED_HELD_AT_BIRTH.with_borrow(Clone::clone),
+                hold_in_take_given: WAITED_HELD_IN_TAKE_AT_BIRTH.with_borrow(Clone::clone),
                 read_back: AtomicU8::new(WAITED_READ_BACK_AT_BIRTH.get()),
                 ..super::WaitedTestHooks::default()
             },
             #[cfg(test)]
             class_test: super::ClassTestHooks::default(),
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+            service_held_before_class: SERVICE_HELD_BEFORE_CLASS_AT_BIRTH.with_borrow(Clone::clone),
             stopping: AtomicBool::new(false),
             live_workers: AtomicU32::new(0),
             gate_open: AtomicBool::new(false),
@@ -1778,7 +1798,7 @@ impl Scheduler {
 
     /// The spinning of each family before sleep now.
     pub fn spin_before_sleep(&self, family: Family) -> NanoDuration {
-        NanoDuration(self.shared.tunables.spin_ns[family.index()].load(Ordering::Relaxed))
+        NanoDuration(self.shared.tunables.spin_ns[family.rank()].load(Ordering::Relaxed))
     }
 
     /// The numbers of workers applied.
@@ -2109,7 +2129,7 @@ impl Scheduler {
         SchedulerStatus {
             counts: self.worker_counts(),
             live_workers: shared.live_workers.load(Ordering::Acquire),
-            asleep: Family::ALL.map(|family| shared.sleep.sleepers[family.index()].count()),
+            asleep: Family::ALL.map(|family| shared.sleep.sleepers[family.rank()].count()),
             searching: Family::ALL.map(|family| shared.sleep.searching(family)),
             counters,
             pool_in_use: shared.pool.in_use(),
@@ -2368,17 +2388,19 @@ mod tests {
     use t3dd_topology::CpuTopology;
 
     use t3dd_alloc::settings::ArenaRetention;
+    use t3dd_base::test_support::{Lift, held_until};
     use t3dd_base::{ModuleName, NanoDuration};
     use t3dd_topology::ThreadClass;
 
     use super::{Scheduler, look_at_workers, perf_hint_wake_at, searchers_of};
     use crate::fixed::{TaskKind, TaskPayload, TaskTraits};
-    use crate::participant::worker::tests::{POLL, until};
+    use crate::participant::test_waits::until;
     use crate::participant::{
         Count, Family, Occupant, OsThreadId, PerfHintSink, PerfHintState, SchedulerConfig,
         TaskContext, TaskError, lock,
     };
     use crate::queue::Band;
+    use crate::test_support::TEST_POLL;
     use crate::threads::{DedicatedRole, NativeThreads, NoThreads, ThreadProvider};
     use crate::timer::TimerSpec;
 
@@ -2447,7 +2469,7 @@ mod tests {
         assert_eq!(tunables.frame_period_ns.load(Ordering::Relaxed), 0);
         assert_eq!(tunables.batch_budget_ns.load(Ordering::Relaxed), 0);
         assert_eq!(tunables.step_budget_ns.load(Ordering::Relaxed), 0);
-        let spin = |family: Family| tunables.spin_ns[family.index()].load(Ordering::Relaxed);
+        let spin = |family: Family| tunables.spin_ns[family.rank()].load(Ordering::Relaxed);
         for family in Family::ALL {
             assert_eq!(spin(family), 0);
         }
@@ -2904,7 +2926,7 @@ mod tests {
         };
         slot.state
             .occupant
-            .store(Occupant::ServiceWorker as u8, Ordering::Release);
+            .store(Occupant::ServiceWorker.byte(), Ordering::Release);
         let mut left = vec![false; shared.worker_places];
         // At work: waited for.
         slot.state.resting.store(false, Ordering::Release);
@@ -2917,7 +2939,7 @@ mod tests {
         assert!(look_at_workers(shared, &mut left));
         slot.state
             .occupant
-            .store(Occupant::Free as u8, Ordering::Release);
+            .store(Occupant::Free.byte(), Ordering::Release);
     }
 
     /// On a machine past the most workers of service and blocking
@@ -3162,7 +3184,7 @@ mod tests {
         let (scheduler, place) = one_worker_of_service(config);
         let shared = Arc::clone(&scheduler.shared);
         let slot = &shared.slots[place];
-        slot.state.hold_at_rest.store(true, Ordering::Release);
+        let hold_at_rest_raised = Lift::holding(&slot.state.hold_at_rest);
         assert!(
             scheduler
                 .spawn_boxed(Band::Service, TaskTraits::default(), Box::new(|_| {}))
@@ -3174,7 +3196,7 @@ mod tests {
         );
         meanwhile(&scheduler);
         let report = scheduler.stop();
-        slot.state.hold_at_rest.store(false, Ordering::Release);
+        drop(hold_at_rest_raised);
         assert_eq!(
             report.workers_left, 1,
             "the worker of service at rest is counted"
@@ -3276,7 +3298,7 @@ mod tests {
         };
         let shared = &scheduler.shared;
         assert!(
-            until(|| shared.sleep.sleepers[Family::Frame.index()].count() == 1),
+            until(|| shared.sleep.sleepers[Family::Frame.rank()].count() == 1),
             "the worker of frame never slept"
         );
         scheduler.stopped.store(true, Ordering::Release);
@@ -3335,7 +3357,7 @@ mod tests {
         );
         let shared = Arc::clone(&scheduler.shared);
         let slot = &shared.slots[place];
-        slot.state.hold_after_sleep.store(true, Ordering::Release);
+        let hold_after_sleep_raised = Lift::holding(&slot.state.hold_after_sleep);
         // Due now, without tolerance: the worker, the keeper of time, sleeps to it at once,
         // wherever it was, and is held as it wakes, before it takes what is due.
         let armed = scheduler.arm_timer(TimerSpec {
@@ -3353,7 +3375,7 @@ mod tests {
             "the keeper of time never woke for the timer due"
         );
         let report = scheduler.stop();
-        slot.state.hold_after_sleep.store(false, Ordering::Release);
+        drop(hold_after_sleep_raised);
         assert_eq!(
             report.workers_left, 1,
             "the keeper of time asleep is counted"
@@ -3398,22 +3420,24 @@ mod tests {
             "the timekeeper runs"
         );
         let slot = &shared.slots[shared.timekeeper_slot()];
-        slot.state.hold_after_sleep.store(true, Ordering::Release);
-        let armed = scheduler.arm_timer(TimerSpec {
-            name: "test.due_at_the_stop_kept",
-            module: ModuleName("test"),
-            kind: &COUNT_FIRED_ON_THE_TIMEKEEPER,
-            payload: TaskPayload::default(),
-            first_due: shared.clock.now(),
-            period: None,
-            tolerance_ns: Some(0),
-        });
-        assert!(armed.is_ok());
-        assert!(
-            until(|| slot.state.held_after_sleep.load(Ordering::Acquire)),
-            "the timekeeper never found the timer due"
-        );
         std::thread::scope(|scope| {
+            // Inside the scope, so that a failure lets the timekeeper go before the scope joins
+            // the stop.
+            let hold_after_sleep_raised = Lift::holding(&slot.state.hold_after_sleep);
+            let armed = scheduler.arm_timer(TimerSpec {
+                name: "test.due_at_the_stop_kept",
+                module: ModuleName("test"),
+                kind: &COUNT_FIRED_ON_THE_TIMEKEEPER,
+                payload: TaskPayload::default(),
+                first_due: shared.clock.now(),
+                period: None,
+                tolerance_ns: Some(0),
+            });
+            assert!(armed.is_ok());
+            assert!(
+                until(|| slot.state.held_after_sleep.load(Ordering::Acquire)),
+                "the timekeeper never found the timer due"
+            );
             let stop = scope.spawn(|| scheduler.stop_here());
             assert!(until(|| shared.stopping.load(Ordering::Acquire)));
             std::thread::sleep(STOP_STILL_WAITS);
@@ -3421,7 +3445,7 @@ mod tests {
                 !stop.is_finished(),
                 "the stop returned while the timekeeper may still fire"
             );
-            slot.state.hold_after_sleep.store(false, Ordering::Release);
+            drop(hold_after_sleep_raised);
             assert!(stop.join().is_ok());
         });
         assert_eq!(
@@ -3454,24 +3478,27 @@ mod tests {
         let began = Arc::new(AtomicBool::new(false));
         let go = Arc::new(AtomicBool::new(false));
         let (begun, let_go) = (Arc::clone(&began), Arc::clone(&go));
-        assert!(
-            scheduler
-                .spawn_boxed(
-                    Band::Service,
-                    TaskTraits::default(),
-                    Box::new(move |_| {
-                        begun.store(true, Ordering::Release);
-                        let _ = until(|| let_go.load(Ordering::Acquire));
-                    }),
-                )
-                .is_ok()
-        );
-        assert!(
-            until(|| began.load(Ordering::Acquire)),
-            "the worker of service never took the task"
-        );
-        slot.state.hold_at_rest.store(true, Ordering::Release);
         std::thread::scope(|scope| {
+            // The task let go as the guard falls, whatever way the test ends; the guards inside
+            // the scope, so that a failure lets the worker go before the scope joins the stop.
+            let released = Lift::releasing(&go);
+            assert!(
+                scheduler
+                    .spawn_boxed(
+                        Band::Service,
+                        TaskTraits::default(),
+                        Box::new(move |_| {
+                            begun.store(true, Ordering::Release);
+                            held_until(&let_go);
+                        }),
+                    )
+                    .is_ok()
+            );
+            assert!(
+                until(|| began.load(Ordering::Acquire)),
+                "the worker of service never took the task"
+            );
+            let hold_at_rest_raised = Lift::holding(&slot.state.hold_at_rest);
             let stop = scope.spawn(|| scheduler.stop_here());
             assert!(until(|| shared.stopping.load(Ordering::Acquire)));
             std::thread::sleep(STOP_STILL_WAITS);
@@ -3479,17 +3506,17 @@ mod tests {
                 !stop.is_finished(),
                 "the stop returned while the worker of service was at work"
             );
-            go.store(true, Ordering::Release);
+            drop(released);
             assert!(
                 until(|| slot.state.held_at_rest.load(Ordering::Acquire)),
                 "the worker of service never came to its rest"
             );
             let returned =
-                t3dd_base::test_support::until_within(STOP_RETURNS_WITHIN, POLL, &mut || {
+                t3dd_base::test_support::until_within(STOP_RETURNS_WITHIN, TEST_POLL, &mut || {
                     stop.is_finished()
                 });
             let still_held = slot.state.held_at_rest.load(Ordering::Acquire);
-            slot.state.hold_at_rest.store(false, Ordering::Release);
+            drop(hold_at_rest_raised);
             assert!(stop.join().is_ok());
             assert!(still_held, "the worker of service was let go too early");
             assert!(
@@ -3680,25 +3707,20 @@ mod tests {
     }
 
     /// A configuration no registry resolved (a test, a bench) has no class of service: the
-    /// scheduler takes the rule the setting derives, on the kind of its host — `standard` on
-    /// one level; with slower levels, `economy` for a host that plays no image, and for a
-    /// host that plays images (or of a kind unknown) `idle` under macOS, `economy` elsewhere.
+    /// scheduler takes the rules the settings derive, on the kind of its host — `standard` on
+    /// one level; with slower levels, `economy` for every kind: a host that plays no image takes
+    /// it on every system, and a host that plays images (or of a kind unknown) takes `idle` under
+    /// macOS, lifted to its floor, `economy` (amendment 64), and `economy` elsewhere.
     #[test]
     fn the_default_config_takes_the_rule_of_its_host() {
         use t3dd_base::HostKind;
-        use t3dd_topology::SystemKind;
 
-        let images_on_slower_levels = if SystemKind::current() == SystemKind::MacOs {
-            ThreadClass::Idle
-        } else {
-            ThreadClass::Economy
-        };
         let kinds = [
-            (None, images_on_slower_levels),
-            (Some(HostKind::Game), images_on_slower_levels),
-            (Some(HostKind::Editor), images_on_slower_levels),
-            (Some(HostKind::Tool), ThreadClass::Economy),
-            (Some(HostKind::Server), ThreadClass::Economy),
+            None,
+            Some(HostKind::Game),
+            Some(HostKind::Editor),
+            Some(HostKind::Tool),
+            Some(HostKind::Server),
         ];
         let Ok(one) = CpuTopology::given_one_level(4) else {
             panic!("no topology");
@@ -3707,12 +3729,14 @@ mod tests {
             panic!("no topology");
         };
         assert_eq!(SchedulerConfig::default().service_class, None);
-        for (host_kind, slower) in kinds {
+        for host_kind in kinds {
             let config = SchedulerConfig {
                 host_kind,
                 ..SchedulerConfig::default()
             };
-            for (topology, expected) in [(&one, ThreadClass::Standard), (&two, slower)] {
+            for (topology, expected) in
+                [(&one, ThreadClass::Standard), (&two, ThreadClass::Economy)]
+            {
                 let resolved =
                     super::resolve_all(&config, &config.worker_rules, topology, 0, u32::MAX);
                 assert_eq!(

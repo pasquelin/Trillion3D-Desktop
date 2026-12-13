@@ -3,6 +3,7 @@
 //! without a column, references without a link, batches cancelled or made for other types,
 //! links given up, the budget of a service, and a passage that moves.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{ModuleName, StableId};
 use t3dd_ecs::{
     AppliedFrom, BatchOrigin, BatchProgress, CreationBatch, EcsError, EcsRules, EntityHandle,
@@ -12,8 +13,8 @@ use t3dd_ecs::{
 use crate::batch::apply_all;
 use crate::script::Census;
 use crate::support::{
-    Aims, Bundle, CHUNK_SIZES, Mood, Outcome, PartOf, Position, Remembers, Velocity, read,
-    type_key, types,
+    Aims, Bundle, CHUNK_SIZES, Mood, PartOf, Position, Remembers, Velocity, reflected, type_key,
+    types,
 };
 
 /// Rules of chunks of a page, a batch of the game cut at `rows` rows.
@@ -71,7 +72,7 @@ fn local_references_keep_their_rows_whatever_the_order_of_the_sections() -> Outc
     world.for_each_source(part_of, whole_entity, &mut |source, _| sources.push(source))?;
     assert_eq!(sources.len(), 3);
     for source in sources {
-        assert_eq!(read::<Aims>(&world, source)?.target, whole_entity);
+        assert_eq!(reflected::<Aims>(&world, source)?.target, whole_entity);
     }
     Ok(())
 }
@@ -139,8 +140,8 @@ fn extract_keeps_references_without_a_link() -> Outcome {
         to.find_stable(StableId::from_parts(4, 1)).ok_or("a")?,
         to.find_stable(StableId::from_parts(4, 2)).ok_or("b")?,
     );
-    assert_eq!(read::<Aims>(&to, arrived_a)?.target, arrived_b);
-    assert_eq!(read::<Aims>(&to, arrived_b)?.target, arrived_a);
+    assert_eq!(reflected::<Aims>(&to, arrived_a)?.target, arrived_b);
+    assert_eq!(reflected::<Aims>(&to, arrived_b)?.target, arrived_a);
     Ok(())
 }
 
@@ -318,8 +319,8 @@ fn extract_moves_closes_by_destroy_source_and_counts_what_it_leaves() -> Outcome
     apply_all(&mut to, &mut batch, BatchOrigin::World)?;
     // The values travel, the column ones and the keyed ones.
     let arrived = to.find_stable(StableId::from_parts(8, 0)).ok_or("whole")?;
-    assert_eq!(read::<Velocity>(&to, arrived)?, Velocity { x: 4.0 });
-    assert_eq!(read::<Mood>(&to, arrived)?, Mood { level: 2.0 });
+    assert_eq!(reflected::<Velocity>(&to, arrived)?, Velocity { x: 4.0 });
+    assert_eq!(reflected::<Mood>(&to, arrived)?, Mood { level: 2.0 });
     assert!(to.find_stable(StableId::from_parts(8, 1)).is_some());
     assert_eq!(to.status()?.links, 1);
     Ok(())
@@ -426,7 +427,7 @@ fn extract_moves_a_value_the_reflection_cannot_make() -> Outcome {
     assert!(!from.contains(entity));
     apply_all(&mut to, &mut batch, BatchOrigin::World)?;
     let arrived = *census.live().first().ok_or("arrived")?;
-    assert_eq!(read::<Sealed>(&to, arrived)?.owner, arrived);
+    assert_eq!(reflected::<Sealed>(&to, arrived)?.owner, arrived);
     assert!(to.has(arrived, type_key::<crate::support::Frozen>(&to)?)?);
     Ok(())
 }
@@ -454,6 +455,6 @@ fn a_row_whose_handle_is_no_longer_reserved_is_refused_and_counted() -> Outcome 
     assert!(progress.done());
     assert_eq!((progress.rows_applied, progress.handles_refused), (3, 1));
     assert_eq!(census.live(), [handles[0], handles[2]]);
-    assert_eq!(read::<Position>(&world, handles[2])?.x, 2.0);
+    assert_eq!(reflected::<Position>(&world, handles[2])?.x, 2.0);
     Ok(())
 }

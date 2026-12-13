@@ -290,6 +290,7 @@ mod tests {
     use crate::arena::WorkerArena;
     use crate::settings::{ArenaPolicy, ArenaRetention};
     use crate::test_support::desktop_values;
+    use t3dd_base::test_support::Outcome;
     use t3dd_base::{GIB, MIB, NanoDuration};
 
     fn values() -> MemorySettingsValues {
@@ -297,8 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn allocator_trim_refused_where_memory_never_shrinks() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn allocator_trim_refused_where_memory_never_shrinks() -> Outcome {
         let account = crate::account::declare_account("test.trim.never_shrinks")?;
         let policy = ArenaPolicy {
             retention: ArenaRetention::Keep,

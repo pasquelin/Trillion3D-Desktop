@@ -19,7 +19,7 @@ use crate::fixed::{TaskKind, TaskPayload};
 use crate::graph::RunTicket;
 use crate::job::post_background;
 use crate::participant::{
-    NodeRank, Shared, TaskContext, TaskError, copy_cell, notify_shelf, put_cell,
+    NodeRank, Shared, TaskContext, TaskError, copy_cell, notify_shelf, put_cell, read_cell,
 };
 use crate::queue::{Band, ParticipantMask, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token, Within};
 
@@ -49,7 +49,7 @@ pub struct LaneSpec {
 }
 
 /// What closing a lane dropped. A head a drain held stopped as the lane closed is dropped by
-/// that drain, a moment after: it is counted in `LaneReading::dropped` of the case, not here.
+/// that drain, a moment after: it is counted in `LaneActivity::dropped` of the case, not here.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct LaneClosed {
     /// The elements that waited, dropped.
@@ -63,19 +63,29 @@ pub struct LaneReading {
     pub name: &'static str,
     /// Its band.
     pub band: Band,
+    /// Its places and its elements, as `task.lane.list` gives them.
+    pub activity: LaneActivity,
+}
+
+/// The places and the elements of a lane: read as is by `task.lane.list`, which flattens it
+/// into each of its lanes. `dropped` and `lost` count since start, never reset when the case
+/// of the table opens again (amendments 24 point 7 and 48 point 5).
+#[t3dd_command::command_result]
+#[reflect(name = "task.lane_activity", default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct LaneActivity {
     /// The most of its elements that run together.
     pub max_concurrent: u32,
     /// The places taken now.
     pub active: u32,
     /// The elements that wait, the head stopped included.
-    pub waiting: usize,
+    pub waiting: u64,
     /// Whether its head waits for a prerequisite.
     pub stopped: bool,
-    /// The elements dropped at the closes of the lanes this case of the table held, since
-    /// start: never reset when the case opens again (amendment 24 point 7).
+    /// The elements dropped at the closes of the lanes of its case, since start.
     pub dropped: u64,
     /// The elements lost to a panic since start: the element whose call panicked, or a head a
-    /// drain could not keep. Never reset when the case opens again (amendment 48 point 5).
+    /// drain could not keep.
     pub lost: u64,
 }
 
@@ -218,10 +228,7 @@ impl LaneCase {
 
     #[inline]
     fn band(&self) -> Band {
-        Band::ALL
-            .get(usize::from(self.band.load(Ordering::Relaxed)))
-            .copied()
-            .unwrap_or(Band::Deferred)
+        Band::from_byte(self.band.load(Ordering::Relaxed)).unwrap_or(Band::Deferred)
     }
 
     #[inline]
@@ -1037,10 +1044,7 @@ pub(crate) fn open_lane(shared: &Arc<Shared>, spec: LaneSpec) -> Result<Lane, Ta
         put_cell(&case.name, Some(spec.name));
         while case.head.pop().is_some() {}
         case.max.store(spec.max_concurrent.get(), Ordering::Relaxed);
-        case.band.store(
-            u8::try_from(spec.band.index()).unwrap_or(0),
-            Ordering::Relaxed,
-        );
+        case.band.store(spec.band.byte(), Ordering::Relaxed);
         // A head left stopped leaves the lanes that wait by the same way (amendment 24 point 4).
         let lane = EngineLane {
             shared,
@@ -1073,28 +1077,45 @@ pub(crate) fn open_lane(shared: &Arc<Shared>, spec: LaneSpec) -> Result<Lane, Ta
     Err(TaskError::LaneTableFull)
 }
 
-/// The lanes open (`Scheduler::lane_list`). Off the frame: it allocates.
+/// The lanes open (`Scheduler::lane_list`). Off the frame: it allocates. Each line read
+/// describes one generation of its lane: the word of phase and generation is read before the
+/// values and again after them, and a case whose word moved meanwhile — its lane closed, and
+/// perhaps opened again — is left out, the lane listed no longer being the one open. A word
+/// grows with each close, so an unchanged word means no close began in between.
 pub(crate) fn lane_list(shared: &Shared) -> Vec<LaneReading> {
     shared
         .lanes
         .cases
         .iter()
-        .filter(|case| case.phase() == OPEN)
-        .map(|case| LaneReading {
-            name: copy_cell(&case.name).unwrap_or(""),
-            band: case.band(),
-            max_concurrent: case.max.load(Ordering::Relaxed),
-            active: u32::try_from(places_of(case.active.load(Ordering::Acquire))).unwrap_or(0),
-            waiting: case.head.len()
-                + case
-                    .queue
-                    .try_borrow()
-                    .ok()
-                    .and_then(|queue| queue.as_ref().map(BoundedQueue::len))
-                    .unwrap_or(0),
-            stopped: places_of(case.stopped.load(Ordering::Acquire)) == STOPPED_HEAD,
-            dropped: case.dropped.load(Ordering::Relaxed),
-            lost: case.lost.load(Ordering::Relaxed),
+        .filter_map(|case| {
+            let seen = case.word.load(Ordering::Acquire);
+            if seen & PHASE_MASK != OPEN {
+                return None;
+            }
+            let reading = LaneReading {
+                name: copy_cell(&case.name).unwrap_or(""),
+                band: case.band(),
+                activity: LaneActivity {
+                    max_concurrent: case.max.load(Ordering::Relaxed),
+                    active: u32::try_from(places_of(case.active.load(Ordering::Acquire)))
+                        .unwrap_or(0),
+                    // The queue read under a borrow that waits out an opening, which holds it
+                    // for one write: the count is never a zero taken for a queue being replaced.
+                    waiting: crate::diagnostics::wide(
+                        case.head.len()
+                            + read_cell(&case.queue, |queue| {
+                                queue.as_ref().map_or(0, BoundedQueue::len)
+                            }),
+                    ),
+                    stopped: places_of(case.stopped.load(Ordering::Acquire)) == STOPPED_HEAD,
+                    dropped: case.dropped.load(Ordering::Relaxed),
+                    lost: case.lost.load(Ordering::Relaxed),
+                },
+            };
+            // The reads above kept before the word is read again: a value written by a close
+            // or an opening that followed is seen with the word it moved.
+            core::sync::atomic::fence(Ordering::Acquire);
+            (case.word.load(Ordering::Relaxed) == seen).then_some(reading)
         })
         .collect()
 }
@@ -1771,7 +1792,7 @@ mod panic_tests {
 
     /// The elements lost of the one lane open on `scheduler`.
     fn lost(scheduler: &Scheduler) -> Option<u64> {
-        scheduler.lane_list().first().map(|lane| lane.lost)
+        scheduler.lane_list().first().map(|lane| lane.activity.lost)
     }
 
     static AFTER_FAULT_RAN: AtomicU64 = AtomicU64::new(0);
@@ -1820,15 +1841,6 @@ mod panic_tests {
         Ok(())
     }
 
-    /// Lets a run held open go as it falls.
-    struct Releases<'a>(&'a AtomicBool);
-
-    impl Drop for Releases<'_> {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
-        }
-    }
-
     static NEVER_KEPT_RAN: AtomicU64 = AtomicU64::new(0);
 
     fn never_kept(_: &TaskContext<'_>, _: TaskPayload) {
@@ -1859,7 +1871,7 @@ mod panic_tests {
             let release = Arc::clone(&release);
             exclusive_node("test.held_open", ModuleName("test"), move |_, _| {
                 inside.store(true, Ordering::Release);
-                let _released = until(|| release.load(Ordering::Acquire));
+                t3dd_base::test_support::held_until(&release);
                 Ok(ExclusiveOutcome::Continue)
             })
         };
@@ -1884,7 +1896,7 @@ mod panic_tests {
                 Ok(())
             });
             // The run let go whatever way the test leaves, so that the scope never waits on it.
-            let _releases = Releases(&release);
+            let released = t3dd_base::test_support::Lift::releasing(&release);
             assert!(
                 until(|| inside.load(Ordering::Acquire)),
                 "the run never began"
@@ -1910,7 +1922,7 @@ mod panic_tests {
                 drop(lane);
                 Ok(pumped.is_err())
             })();
-            release.store(true, Ordering::Release);
+            drop(released);
             assert!(
                 matches!(holder.join(), Ok(Ok(()))),
                 "the thread that held the run failed"
@@ -1963,8 +1975,6 @@ mod panic_tests {
     /// How long the opening of the case is left to go on while the close is held: a bound, not
     /// a wait for a fact, since what it shows is that nothing happens — the opening waits.
     const SETTLE: core::time::Duration = core::time::Duration::from_millis(100);
-    /// The pause between two looks within `SETTLE`.
-    const SETTLE_LOOK: core::time::Duration = core::time::Duration::from_millis(1);
 
     static OPENED_AGAIN: TaskKind = TaskKind {
         name: "test.opened_again",
@@ -1984,9 +1994,11 @@ mod panic_tests {
         let lane = scheduler.open_lane(sequencer("test.closes"))?;
         let generation = lane.generation;
         let case = case_of(&scheduler, &lane);
-        case.holds_close.store(true, Ordering::Release);
         let pushed = AtomicBool::new(false);
         let (closed, again) = std::thread::scope(|scope| {
+            // Lowered as the guard falls, whatever way the test ends: inside the scope, so that a
+            // failure lets the close go before the scope joins it.
+            let close_held = t3dd_base::test_support::Lift::holding(&case.holds_close);
             let closer = scope.spawn(|| lane.close());
             assert!(
                 until(|| case.close_held.load(Ordering::Acquire)),
@@ -2000,11 +2012,13 @@ mod panic_tests {
                 pushed.store(true, Ordering::Release);
                 Ok(again)
             });
-            let went_on = t3dd_base::test_support::until_within(SETTLE, SETTLE_LOOK, &mut || {
-                pushed.load(Ordering::Acquire)
-            });
+            let went_on = t3dd_base::test_support::until_within(
+                SETTLE,
+                t3dd_base::test_support::TEST_PAUSE,
+                &mut || pushed.load(Ordering::Acquire),
+            );
             // The close let go before any check, so that a test that fails never leaves it held.
-            case.holds_close.store(false, Ordering::Release);
+            drop(close_held);
             assert!(
                 !went_on,
                 "the opening did not wait out the borrow of the close"
@@ -2018,7 +2032,10 @@ mod panic_tests {
             "the close dropped an element of the lane opened again"
         );
         assert_eq!(
-            scheduler.lane_list().first().map(|lane| lane.waiting),
+            scheduler
+                .lane_list()
+                .first()
+                .map(|lane| lane.activity.waiting),
             Some(1),
             "the element of the lane opened again was lost"
         );

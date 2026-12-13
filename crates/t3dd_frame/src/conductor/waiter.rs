@@ -32,6 +32,7 @@ pub enum WakeCause {
     t3dd_reflect::Reflect,
 )]
 #[reflect(name = "frame.wait_method_choice")]
+#[setting_choice(table, read, byte, crate)]
 pub enum WaitMethod {
     /// A park of the thread until the deadline (`ParkWaiter`): what the rule of the setting
     /// gives where the system is not known.
@@ -45,35 +46,6 @@ pub enum WaitMethod {
     /// A futex wait with an absolute deadline on the monotonic clock of the system
     /// (`FutexDeadlineWaiter`): Linux and Android.
     FutexDeadline,
-}
-
-impl WaitMethod {
-    /// Every method, in the order of their ranks.
-    const ALL: &[Self] = &[
-        Self::Park,
-        Self::ParkThenSpin,
-        Self::HelperSleep,
-        Self::FutexDeadline,
-    ];
-
-    /// The rank of the method in `ALL`, as a window of lateness keeps it.
-    #[inline]
-    fn rank(self) -> u8 {
-        Self::ALL
-            .iter()
-            .position(|&method| method == self)
-            .and_then(|rank| u8::try_from(rank).ok())
-            .unwrap_or_default()
-    }
-
-    /// The method of `rank`; the default past the last.
-    #[inline]
-    fn of_rank(rank: u8) -> Self {
-        Self::ALL
-            .get(usize::from(rank))
-            .copied()
-            .unwrap_or_default()
-    }
 }
 
 /// What the conductor's waits are worth: the lateness of its wakes past their deadline, at
@@ -322,7 +294,7 @@ impl LatenessCounts {
         Self {
             filled: AtomicUsize::new(0),
             classes: [const { AtomicU32::new(0) }; CLASSES],
-            method: AtomicU8::new(WaitMethod::Park.rank()),
+            method: AtomicU8::new(WaitMethod::Park.byte()),
         }
     }
 
@@ -454,7 +426,7 @@ impl LatenessWindow {
     /// of the window says from now on.
     #[inline]
     pub fn reader(&self, method: WaitMethod) -> LatenessReader {
-        self.counts.method.store(method.rank(), Ordering::Relaxed);
+        self.counts.method.store(method.byte(), Ordering::Relaxed);
         LatenessReader {
             counts: Arc::clone(&self.counts),
         }
@@ -471,7 +443,7 @@ pub struct LatenessReader {
 impl LatenessReader {
     /// How the waiter that writes the window waits.
     pub(crate) fn method(&self) -> WaitMethod {
-        WaitMethod::of_rank(self.counts.method.load(Ordering::Relaxed))
+        WaitMethod::from_byte(self.counts.method.load(Ordering::Relaxed)).unwrap_or_default()
     }
 
     /// The precision of the wakes now: the centiles computed on the calling thread.
@@ -534,6 +506,18 @@ impl ParkWaiter {
             spin_margin_ns: spin_margin.0,
             window: LatenessWindow::new(window),
         }
+    }
+
+    /// The waiter of the conductor, for the programs of tests: a waiter woken by `handle`, which
+    /// the conductors a test makes one after the other on one board share.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn woken_by(
+        handle: WakeHandle,
+        clock: MonotonicClock,
+        spin_margin: NanoDuration,
+        window: NonZeroUsize,
+    ) -> Self {
+        Self::over(handle, clock, spin_margin, window)
     }
 
     fn method(&self) -> WaitMethod {

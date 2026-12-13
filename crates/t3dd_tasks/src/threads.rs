@@ -219,7 +219,7 @@ fn maker_class() -> ThreadClass {
             ReadBack::NotReadable => None,
         })
         .unwrap_or(UNREAD_CLASS);
-    core::cmp::min_by_key(class, ThreadClass::Critical, |class| class.rank())
+    core::cmp::min_by_key(class, ThreadClass::Critical, |class| class.priority())
 }
 
 /// The class of a dedicated thread of `spec` made now by the calling thread, its role giving
@@ -235,7 +235,7 @@ fn dedicated_class(
         return spec.class.unwrap_or(role_class);
     }
     let higher = |one: ThreadClass, other: ThreadClass| {
-        core::cmp::max_by_key(one, other, |class| class.rank())
+        core::cmp::max_by_key(one, other, |class| class.priority())
     };
     higher(
         higher(waited_class, spec.class.unwrap_or(waited_class)),
@@ -359,7 +359,7 @@ pub(crate) struct Opened {
 struct Listed {
     record: ThreadRecord,
     opened: Opened,
-    /// The classes whose refusal was said for this thread, one bit per place in
+    /// The classes whose refusal was said for this thread, one bit per rank in
     /// `ThreadClass::ALL` (amendment 55 of the scheduler): said once per thread and per class.
     said_refused: u8,
     waits_for_end: Option<Thread>,
@@ -642,6 +642,13 @@ impl ThreadRegistry {
 /// }
 /// ```
 ///
+/// Nor can a reference to it reach another thread, the context not being `Sync`:
+///
+/// ```compile_fail,E0277
+/// fn shared<T: Sync>() {}
+/// shared::<t3dd_tasks::DedicatedContext>();
+/// ```
+///
 /// Used inside its body, the same context compiles:
 ///
 /// ```no_run
@@ -671,6 +678,10 @@ pub struct DedicatedContext {
     index: Option<u32>,
     /// The module that opened the thread; `NO_MODULE` when none did.
     module: ModuleName,
+    /// Not `Sync`, at no cost: a reference to the context never reaches another thread, so that
+    /// `pose_class` always poses on the context's own thread. `Send` still: the context goes
+    /// with its body to the thread it opens.
+    not_shared: core::marker::PhantomData<core::cell::Cell<()>>,
 }
 
 /// Fixed (structure): the module of a priming a thread opened by no module enlists — none. It
@@ -692,6 +703,17 @@ impl DedicatedContext {
     /// (`TaskOpener::spawn_dedicated_indexed_for`): the list shows it as `<name>-<index>`.
     pub fn index(&self) -> Option<u32> {
         self.index
+    }
+
+    /// Poses `class` on the calling thread, then reads it back, as the thread posed its first
+    /// class at its opening, and writes both in the line of this context's thread in
+    /// `task.thread.list`; a class refused is said once and counted (amendment 55). The calling
+    /// thread is always the context's own: the context never leaves its body, and is neither
+    /// `Clone` nor `Sync`, so no other thread holds it while the body runs. What a setting of the
+    /// class of a thread changed while it runs asks, at a point of the body where no work waits
+    /// (amendment 61). A call to the system and the lock of the list: never on a frame.
+    pub fn pose_class(&self, class: ThreadClass) {
+        crate::participant::take_class(&self.shared, self.place.at, class);
     }
 
     /// Enlists a priming task from this thread (§3.11), under the module that opened it — none
@@ -909,13 +931,13 @@ pub(crate) fn spawn_dedicated_for(
         },
         shared.tunables.max_dedicated(),
     )?;
-    let place = enlisted.at;
     let context = ReleaseOnEnd(DedicatedContext {
         shared: Arc::clone(shared),
         place: enlisted,
         name: spec.name,
         index,
         module: owner.map_or(NO_MODULE, |owner| owner.module),
+        not_shared: core::marker::PhantomData,
     });
     // The place is given back as the closure drops (`ReleaseOnEnd`): after the body, returned
     // or unwound by a panic, which is not caught — the thread dies, its place and its count
@@ -924,7 +946,7 @@ pub(crate) fn spawn_dedicated_for(
         spec.name,
         stack_bytes,
         Box::new(move || {
-            crate::participant::take_class(&context.0.shared, place, class);
+            context.0.pose_class(class);
             body(&context.0);
         }),
     )?;
@@ -1011,6 +1033,46 @@ mod stop_tests {
     use super::thread_bodies::{ended, until_asked, until_released};
     use crate::{Scheduler, SchedulerConfig, TaskError};
     use t3dd_topology::{CpuTopology, ThreadClass};
+
+    /// A dedicated thread poses another class on itself in its body (amendment 61): its line of
+    /// `task.thread.list` says the class asked then, never the class of its opening. Fault seen
+    /// failing: a body that cannot pose its class (the list saying `standard` still).
+    #[test]
+    fn a_dedicated_thread_poses_another_class_in_its_body() -> Result<(), TaskError> {
+        let config = SchedulerConfig::for_tests(1, 1);
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
+        let checked = (|| {
+            let opener = scheduler.task_opener();
+            let posed = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+            let seen = std::sync::Arc::clone(&posed);
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let spec = DedicatedSpec {
+                class: Some(ThreadClass::Standard),
+                ..DedicatedSpec::sleeping_service("test-reposed")
+            };
+            let thread = opener.spawn_dedicated(
+                spec,
+                Box::new(move |context| {
+                    context.pose_class(ThreadClass::Economy);
+                    posed.store(true, core::sync::atomic::Ordering::Release);
+                    let _ = released.recv();
+                }),
+            )?;
+            let was_posed = super::until(|| seen.load(core::sync::atomic::Ordering::Acquire));
+            let asked = scheduler
+                .thread_list()
+                .into_iter()
+                .find(|record| record.name == "test-reposed")
+                .map(|record| record.requested);
+            drop(release);
+            assert!(ended(&thread), "the thread ends");
+            assert!(was_posed, "the body posed its class");
+            assert_eq!(asked, Some(ThreadClass::Economy));
+            Ok(())
+        })();
+        let _ = scheduler.stop();
+        checked
+    }
 
     /// The word of the stop of a place only rises, and each thread reads it against its own
     /// generation, in every order of the race: the first thread of a place is born not asked; a

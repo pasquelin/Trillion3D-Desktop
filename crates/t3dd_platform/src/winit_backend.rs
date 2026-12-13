@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use t3dd_base::Nanos;
 use t3dd_collections::intern;
+use t3dd_reflect::shape::Fnv;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{
@@ -56,8 +57,8 @@ const EVDEV_FIRST_UNNAMED_BUTTON: u16 = 0x117;
 /// the wheel). It takes the position past the five buttons winit names, as on the other systems.
 const X11_FIRST_UNNAMED_BUTTON: u16 = 10;
 
-/// Fixed (format): the positions of the buttons winit names, 0 the first.
-#[repr(u8)]
+/// Fixed (format): the positions of the buttons winit names, 0 the first: their ranks.
+#[derive(Clone, Copy)]
 enum NamedButton {
     Left,
     Right,
@@ -66,8 +67,10 @@ enum NamedButton {
     Forward,
 }
 
+t3dd_base::define_choice_table!(pub(crate) NamedButton { Left, Right, Middle, Back, Forward } byte);
+
 /// Fixed (format): the count of the buttons winit names; the others are numbered past them.
-const NAMED_BUTTONS: u16 = NamedButton::Forward as u16 + 1;
+const NAMED_BUTTONS: u16 = NamedButton::ALL.len() as u16;
 
 /// How the system under winit numbers a button winit does not name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -597,11 +600,11 @@ fn left_target(
 /// evdev under Wayland, a number of X11 past the wheel under X11, as is elsewhere.
 fn button_of(button: MouseButton, numbers: ButtonNumbers) -> u8 {
     match button {
-        MouseButton::Left => NamedButton::Left as u8,
-        MouseButton::Right => NamedButton::Right as u8,
-        MouseButton::Middle => NamedButton::Middle as u8,
-        MouseButton::Back => NamedButton::Back as u8,
-        MouseButton::Forward => NamedButton::Forward as u8,
+        MouseButton::Left => NamedButton::Left.byte(),
+        MouseButton::Right => NamedButton::Right.byte(),
+        MouseButton::Middle => NamedButton::Middle.byte(),
+        MouseButton::Back => NamedButton::Back.byte(),
+        MouseButton::Forward => NamedButton::Forward.byte(),
         MouseButton::Other(n) => {
             let position = match numbers {
                 ButtonNumbers::Position => Some(n),
@@ -923,24 +926,15 @@ fn key_of(monitor: &MonitorHandle) -> DisplayKey {
 }
 
 /// The key of a display of identity `system` given by the system; without one, of its name,
-/// read by `name` only then.
+/// read by `name` only then, hashed by the one FNV-1a of the engine: a published algorithm, the
+/// same from one version of the engine and of Rust to the next, so that a key made of a name
+/// lasts (a display a setting names).
 fn key_from(system: Option<u64>, name: impl FnOnce() -> Option<String>) -> DisplayKey {
-    DisplayKey(system.unwrap_or_else(|| stable_hash(name().unwrap_or_default().as_bytes())))
-}
-
-/// Fixed (format): the offset of the 64-bit hash FNV-1a.
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-
-/// Fixed (format): the prime of the 64-bit hash FNV-1a.
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
-/// The 64-bit hash FNV-1a of `bytes`: a published algorithm, the same from one version of the
-/// engine and of Rust to the next, so that a key made of a name lasts (a display a setting
-/// names).
-fn stable_hash(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(FNV_OFFSET, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(FNV_PRIME)
-    })
+    DisplayKey(system.unwrap_or_else(|| {
+        Fnv::start()
+            .bytes(name().unwrap_or_default().as_bytes())
+            .value()
+    }))
 }
 
 /// What is read of `monitor` through winit: its cadence from its millihertz, as a fraction;
@@ -1308,7 +1302,7 @@ mod tests {
 
     use super::{
         ButtonNumbers, Held, USAGES, button_of, cursor_steps, held_of, held_target, key_from,
-        left_target, minimized_after_resize, stable_hash, usage_of,
+        left_target, minimized_after_resize, usage_of,
     };
     use crate::cursor::{CursorGrab, CursorMode, cursor_plan};
     use crate::display::DisplayKey;
@@ -1409,10 +1403,15 @@ mod tests {
     }
 
     #[test]
-    fn the_hash_of_a_name_is_the_published_one() {
-        // The values the authors of FNV-1a publish for the empty text and for « a ».
-        assert_eq!(stable_hash(b""), 0xcbf2_9ce4_8422_2325);
-        assert_eq!(stable_hash(b"a"), 0xaf63_dc4c_8601_ec8c);
+    fn the_key_of_a_name_is_its_published_hash() {
+        // The values the authors of FNV-1a publish for the empty text and for « a »: a key made
+        // of a name stays the same from one version to the next.
+        let no_name = || -> Option<String> { None };
+        assert_eq!(key_from(None, no_name), DisplayKey(0xcbf2_9ce4_8422_2325));
+        assert_eq!(
+            key_from(None, || Some("a".to_owned())),
+            DisplayKey(0xaf63_dc4c_8601_ec8c)
+        );
     }
 
     #[test]

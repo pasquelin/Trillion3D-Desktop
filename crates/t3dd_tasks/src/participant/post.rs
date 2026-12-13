@@ -174,9 +174,9 @@ pub(crate) fn route(
             // Its own queue from inside a task only: a launcher may never come back to it
             // (amendment 25 point 16).
             if matches!(poster, Poster::Participant(_))
-                && slot.queues[band.index()].push(task).is_ok()
+                && slot.queues[band.rank()].push(task).is_ok()
             {
-                shared.band_masks[band.index()].insert_owned(place);
+                shared.band_masks[band.rank()].insert_owned(place);
                 if wake
                     || !matches!(
                         slot.occupant(),
@@ -290,7 +290,7 @@ pub(crate) fn push_to_inbox(shared: &Shared, place: usize, bits: u64, band: Band
     else {
         return Inboxed::Gone;
     };
-    let Some(queue) = inbox.as_ref().and_then(|queues| queues.get(band.index())) else {
+    let Some(queue) = inbox.as_ref().and_then(|queues| queues.get(band.rank())) else {
         return Inboxed::Gone;
     };
     if queue.push(bits).is_ok() {

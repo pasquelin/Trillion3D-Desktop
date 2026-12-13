@@ -35,7 +35,7 @@ use t3dd_reflect::{Reflect, Reflected};
 
 use crate::entity::EntityHandle;
 use crate::registry::archetype::ArchetypeGraph;
-use crate::registry::decl::{BundleValue, Tracking};
+use crate::registry::decl::{BundleValue, GroupOf, Tracking};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey, KeyMap};
@@ -808,7 +808,7 @@ impl Change<'_> {
     pub(crate) fn staged_group(
         &mut self,
         key: ComponentKey,
-        group_of: fn(&dyn Any) -> Option<u128>,
+        group_of: GroupOf,
     ) -> Result<u128, EcsError> {
         self.store(key)?.staged_group(group_of)
     }
@@ -819,7 +819,7 @@ impl Change<'_> {
         key: ComponentKey,
         archetype: ArchetypeId,
         row: Row,
-        group_of: fn(&dyn Any) -> Option<u128>,
+        group_of: GroupOf,
     ) -> Result<u128, EcsError> {
         self.store(key)?.group_of_row(archetype, row, group_of)
     }

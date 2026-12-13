@@ -27,6 +27,9 @@ pub struct FilePosition {
 /// Which source of the registry a file feeds.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum FileLayer {
+    /// The file of the person for all the projects on this computer, outside every project
+    /// (`setting.all_projects_file`): values and choices of profiles only.
+    AllProjects,
     /// `settings/project.toml`.
     Project,
     /// `settings/platforms/<name>.toml`.
@@ -79,6 +82,16 @@ pub enum ValueOrigin {
     Argument(u32),
 }
 
+impl ValueOrigin {
+    /// Its place in its file; no place (line 0, column 0) for a value given otherwise.
+    pub fn place(self) -> FilePosition {
+        match self {
+            ValueOrigin::File(place) => place,
+            _ => FilePosition::default(),
+        }
+    }
+}
+
 /// An entry of a source.
 #[derive(Clone, PartialEq, Debug)]
 pub struct SourceEntry {
@@ -114,6 +127,18 @@ pub struct ProfileDef {
     pub values: Vec<FileEntry>,
     /// Where it is written.
     pub at: FilePosition,
+    /// Where it is written inline, when it is: it reads, but an edit refuses it, and the dry run
+    /// of an edit refuses it alike (`docs/design/reglages.md`, amendment 48).
+    pub inline: Option<InlineWriting>,
+}
+
+/// The first table on the way to a profile that a file writes inline (`<part> = { … }`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct InlineWriting {
+    /// The section, its keys joined by `.`, up to the table written inline.
+    pub section: Box<str>,
+    /// The key of the table written inline.
+    pub part: Box<str>,
 }
 
 /// A test of a condition of a platform file on a fact.
@@ -188,6 +213,44 @@ pub struct ElementFault {
 }
 
 impl FileError {
+    /// An error of the whole file, at its start (line 1, column 1): no entry, no item, no
+    /// further fault.
+    pub(crate) fn at_start(code: ErrorCode, message: impl Into<Box<str>>) -> Self {
+        Self::of_entry(
+            code,
+            FilePosition { line: 1, column: 1 },
+            message.into(),
+            None,
+        )
+    }
+
+    /// An error at no place of a text: line 0, column 0 ([`FilePosition::default`]), which no text
+    /// has, its places counting from 1. What is refused is not written in a file: a copy refused
+    /// for its name, a combination of values, a shape not compiled. No entry, no item, no further
+    /// fault.
+    pub(crate) fn unplaced(code: ErrorCode, message: impl Into<Box<str>>) -> Self {
+        Self::of_entry(code, FilePosition::default(), message.into(), None)
+    }
+
+    /// An error at a place of a file, of `code` at `at`: of the entry of `key` when it is one's;
+    /// `None` for a fault of the text, or a name the registry does not know. No item, no further
+    /// fault.
+    pub fn of_entry(
+        code: ErrorCode,
+        at: FilePosition,
+        message: Box<str>,
+        key: Option<SettingKey>,
+    ) -> Self {
+        Self {
+            code,
+            at,
+            message,
+            key,
+            element: None,
+            further: Vec::new(),
+        }
+    }
+
     /// Writes the text of each further fault, in order, with its place: the text of this fault,
     /// said of its own item. The one writing of these texts, which each report of the errors of a
     /// file calls, so that each fault has its line there; nothing is written while a file is read.
@@ -238,6 +301,9 @@ pub struct ParsedSettingsFile {
     pub kept: Vec<KeptEntry>,
     /// The errors.
     pub errors: Vec<FileError>,
+    /// Whether the file could not be read as settings at all (its text not read, not of the
+    /// format, of a newer engine): nothing of it applies, its one error says why.
+    pub whole_refused: bool,
 }
 
 impl ParsedSettingsFile {
@@ -252,7 +318,17 @@ impl ParsedSettingsFile {
             limits: Vec::new(),
             kept: Vec::new(),
             errors: Vec::new(),
+            whole_refused: false,
         }
+    }
+
+    /// A file of `origin` that could not be read as settings at all: its one error, of `code` at
+    /// its start, says why.
+    pub fn refused_whole(origin: FileOrigin, error: FileError) -> Self {
+        let mut parsed = Self::new(origin);
+        parsed.errors.push(error);
+        parsed.whole_refused = true;
+        parsed
     }
 
     /// Adds the entry `name = value`, named through `index`: a name of an absent module is
@@ -270,14 +346,12 @@ impl ParsedSettingsFile {
                 name: Box::from(name),
                 at,
             }),
-            Lookup::Unknown => self.errors.push(FileError {
-                code: codes::UNKNOWN,
+            Lookup::Unknown => self.errors.push(FileError::of_entry(
+                codes::UNKNOWN,
                 at,
-                message: Box::from(name),
-                key: None,
-                element: None,
-                further: Vec::new(),
-            }),
+                Box::from(name),
+                None,
+            )),
         }
     }
 }
@@ -391,6 +465,8 @@ pub struct PreparedSource {
     pub errors: Vec<FileError>,
     /// The entries of absent modules, kept.
     pub kept: Vec<KeptEntry>,
+    /// Whether the file could not be read as settings at all: nothing of it applies.
+    pub whole_refused: bool,
     /// For a file of the session, each setting it gives a list, sorted, with the path of the
     /// file, made off the frame: the swap moves the path of each list it poses into the table
     /// of the files of the lists of the session, without a copy. Empty for any other source.
@@ -409,6 +485,7 @@ impl PreparedSource {
             shape: None,
             errors: Vec::new(),
             kept: Vec::new(),
+            whole_refused: false,
             session_lists: Vec::new(),
         }
     }
@@ -427,6 +504,7 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
         mut limits,
         kept,
         mut errors,
+        whole_refused,
     } = new;
     let layer = origin.layer;
     let mut sorted: Vec<(SettingKey, SourceEntry)> = Vec::with_capacity(values.len());
@@ -434,14 +512,12 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
     written.sort_by_key(|entry| (entry.key, entry.at));
     for entry in written {
         if sorted.last().is_some_and(|(key, _)| *key == entry.key) {
-            errors.push(FileError {
-                code: codes::FILE_INVALID,
-                at: entry.at,
-                message: Box::from("the setting is given twice"),
-                key: Some(entry.key),
-                element: None,
-                further: Vec::new(),
-            });
+            errors.push(FileError::of_entry(
+                codes::FILE_INVALID,
+                entry.at,
+                Box::from("the setting is given twice"),
+                Some(entry.key),
+            ));
             continue;
         }
         sorted.push((
@@ -484,6 +560,7 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
         shape: None,
         errors,
         kept,
+        whole_refused,
         session_lists,
     }
 }
@@ -529,6 +606,7 @@ fn changed_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PROJECT_FILE;
 
     fn entry(key: u32, value: u64) -> (SettingKey, SourceEntry) {
         (
@@ -555,7 +633,7 @@ mod tests {
     fn a_key_given_twice_keeps_the_first() {
         let origin = FileOrigin {
             layer: FileLayer::Project,
-            path: Box::from("settings/project.toml"),
+            path: Box::from(PROJECT_FILE),
             content: ContentHash::of(b""),
         };
         let mut file = ParsedSettingsFile::new(origin);
@@ -583,10 +661,7 @@ mod tests {
     #[test]
     fn lines_moved_are_no_change_of_shape() {
         let origin = FileOrigin {
-            layer: FileLayer::Platform(match NameKey::new("small") {
-                Ok(key) => key,
-                Err(error) => panic!("a key: {error:?}"),
-            }),
+            layer: FileLayer::Platform(t3dd_base::test_support::name_key("small")),
             path: Box::from("small.toml"),
             content: ContentHash::of(b""),
         };

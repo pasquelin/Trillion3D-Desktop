@@ -2,13 +2,14 @@
 //! lot L3, second pass): the comments and the order of the author kept, one line per change,
 //! TOML 1.0 written, three versions merged by name of setting.
 
-use crate::common::{SCHEMA, index, platform, project};
+use crate::common::{SCHEMA, changed_lines, index, platform, project};
 use t3dd_base::Rate;
+use t3dd_base::test_support::name_key;
 use t3dd_settings::file::{
     FileEdit, FileSection, edit_settings_file, merge_conflicts, merge3, new_settings_file,
     schema_directive,
 };
-use t3dd_settings::test_support::{interned, name_key, setting_key};
+use t3dd_settings::test_support::{interned, setting_key};
 use t3dd_settings::{ConditionTest, EntryValue, FactValue, SettingValue};
 
 /// A file of the project as an author writes it.
@@ -24,17 +25,6 @@ format = "t3dd.settings.v1"
 [profiles.shadow_budget.small]   # the weakest machines
 "shadow.cascades" = 2
 "#;
-
-/// The lines of `after` that differ from those of `before`, when both have the same count.
-fn changed_lines(before: &str, after: &str) -> Vec<String> {
-    assert_eq!(before.lines().count(), after.lines().count(), "{after}");
-    before
-        .lines()
-        .zip(after.lines())
-        .filter(|(a, b)| a != b)
-        .map(|(_, b)| String::from(b))
-        .collect()
-}
 
 #[test]
 fn edit_keeps_comments_and_order() {
@@ -56,7 +46,10 @@ fn edit_keeps_comments_and_order() {
     // One line changed, at its place; every comment kept.
     assert_eq!(
         changed_lines(AUTHOR, &edited),
-        ["\"shadow.distance\" = 80.5"]
+        (
+            vec![String::from("\"shadow.distance\" = 120.0")],
+            vec![String::from("\"shadow.distance\" = 80.5")]
+        )
     );
     // A value of each kind, each on its own line.
     for (name, value, line) in [
@@ -153,14 +146,14 @@ format = "t3dd.settings.v1"
         &[
             FileEdit::Set {
                 section: FileSection::Profile {
-                    selector: Box::from("shadow_budget"),
+                    selector: setting_key(&index, "render.shadow_level"),
                     name: name_key("tiny"),
                 },
                 key: cascades,
                 value: EntryValue::Value(SettingValue::Unsigned(1)),
             },
             FileEdit::SetProfileLinks {
-                selector: Box::from("shadow_budget"),
+                selector: setting_key(&index, "render.shadow_level"),
                 name: name_key("tiny"),
                 extends: Some(small),
                 after: Vec::new(),
@@ -523,7 +516,14 @@ fn settings_merge3_keeps_comments() {
                 .join("\n")
                 .as_str()
         ),
-        ["\"shadow.cascades\" = 5   # tuned on the demo"]
+        (
+            vec![String::from(
+                "\"shadow.cascades\" = 3   # tuned on the demo"
+            )],
+            vec![String::from(
+                "\"shadow.cascades\" = 5   # tuned on the demo"
+            )]
+        )
     );
     assert!(merged.text.starts_with("# The settings of the demo.\n"));
     assert!(
@@ -570,7 +570,6 @@ fn every_edit_settles_its_conflicts() {
         )
     };
     let base = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 4\n\n[profiles.shadow_budget.small]\n\"shadow.cascades\" = 2\n";
-    let budget = || Box::from("shadow_budget");
     let cases = [
         // `setting.project.clear` is a removal.
         (
@@ -603,7 +602,7 @@ fn every_edit_settles_its_conflicts() {
             "shadow.cascades",
             FileEdit::Set {
                 section: FileSection::Profile {
-                    selector: budget(),
+                    selector: level,
                     name: name_key("small"),
                 },
                 key: cascades,
@@ -650,7 +649,7 @@ fn every_edit_settles_its_conflicts() {
             "profiles.shadow_budget.small",
             "extends",
             FileEdit::SetProfileLinks {
-                selector: budget(),
+                selector: level,
                 name: name_key("small"),
                 extends: Some(name_key("medium")),
                 after: Vec::new(),
@@ -660,7 +659,7 @@ fn every_edit_settles_its_conflicts() {
             "profiles.shadow_budget.small",
             "shadow.cascades",
             FileEdit::RemoveProfile {
-                selector: budget(),
+                selector: level,
                 name: name_key("small"),
             },
         ),
@@ -670,7 +669,7 @@ fn every_edit_settles_its_conflicts() {
             "profiles.shadow_budget",
             "small",
             FileEdit::RemoveProfile {
-                selector: budget(),
+                selector: level,
                 name: name_key("small"),
             },
         ),
@@ -766,7 +765,7 @@ theirs = "{}"
     let edited = edit_settings_file(
         text,
         &[FileEdit::RemoveProfile {
-            selector: Box::from("shadow_budget"),
+            selector: setting_key(&index, "render.shadow_level"),
             name: name_key("high"),
         }],
         &index,
@@ -776,4 +775,99 @@ theirs = "{}"
     };
     assert!(!edited.contains("merge_conflict"), "{edited}");
     assert!(!edited.contains("high"), "{edited}");
+}
+
+/// A profile no table holds any more: its removal settles the conflicts a merge kept on it
+/// under every name of its selector, the name of the setting and a former one included
+/// (`docs/design/reglages.md`, amendment 48, review round 1). Fault seen failing: only the
+/// conflicts under the name of the group settled.
+#[test]
+fn removing_a_profile_no_table_holds_settles_its_conflicts_under_every_name() {
+    let index = index();
+    let text = r#"format = "t3dd.settings.v1"
+
+[[merge_conflict]]
+section = "profiles.render.shadow_level"
+name = "high"
+ours = "{}"
+theirs = "{}"
+
+[[merge_conflict]]
+section = "profiles.render.shadow_tier.high"
+name = "shadow.cascades"
+ours = "1"
+theirs = "2"
+"#;
+    let edited = edit_settings_file(
+        text,
+        &[FileEdit::RemoveProfile {
+            selector: setting_key(&index, "render.shadow_level"),
+            name: name_key("high"),
+        }],
+        &index,
+    );
+    let Ok(edited) = edited else {
+        panic!("the file is edited: {edited:?}");
+    };
+    assert!(!edited.contains("merge_conflict"), "{edited}");
+}
+
+/// A profile a table holds under the name of its group: its removal settles the conflicts kept
+/// on it under the other names of its selector too (`docs/design/reglages.md`, amendment 48,
+/// review round 2). Fault seen failing: only the conflicts under the table held settled.
+#[test]
+fn removing_a_held_profile_settles_its_conflicts_under_every_name() {
+    let index = index();
+    let text = r#"format = "t3dd.settings.v1"
+
+[profiles.shadow_budget.high]
+"shadow.cascades" = 8
+
+[[merge_conflict]]
+section = "profiles.render.shadow_level.high"
+name = "shadow.cascades"
+ours = "1"
+theirs = "2"
+"#;
+    let edited = edit_settings_file(
+        text,
+        &[FileEdit::RemoveProfile {
+            selector: setting_key(&index, "render.shadow_level"),
+            name: name_key("high"),
+        }],
+        &index,
+    );
+    let Ok(edited) = edited else {
+        panic!("the file is edited: {edited:?}");
+    };
+    assert!(!edited.contains("merge_conflict"), "{edited}");
+    assert!(!edited.contains("high"), "{edited}");
+}
+
+/// A profile written as an array of tables is refused by an edit, and the refusal says an array
+/// of tables, not a table inline (`docs/design/reglages.md`, amendment 48, conformity). Fault
+/// seen failing: the message of an inline table.
+#[test]
+fn an_array_of_tables_is_named_in_the_refusal() {
+    let index = index();
+    let text = "format = \"t3dd.settings.v1\"\n\n[[profiles.shadow_budget.small]]\n\"shadow.cascades\" = 2\n";
+    let refused = edit_settings_file(
+        text,
+        &[FileEdit::Set {
+            section: FileSection::Profile {
+                selector: setting_key(&index, "render.shadow_level"),
+                name: name_key("small"),
+            },
+            key: setting_key(&index, "shadow.cascades"),
+            value: EntryValue::Value(SettingValue::Unsigned(3)),
+        }],
+        &index,
+    )
+    .map_err(|error| error.to_string());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|message| message.contains("written as an array of tables")),
+        "{refused:?}"
+    );
 }

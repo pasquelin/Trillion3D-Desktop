@@ -6,14 +6,13 @@
 //! shows it.
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use t3dd_base::test_support::Outcome;
 
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
 use t3dd_command::Registry;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleOpener, ModuleState, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput,
-    StopContext,
+    PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::SettingsService;
@@ -23,9 +22,10 @@ use t3dd_settings::{
 };
 
 use super::common::{
-    KeptOpener, Outcome, TRACK, ask, closed, commands, installed, launched, present, scheduler,
-    serve_until_with, serve_with, settings_lot, settings_service, until, write_setting,
+    KeptOpener, ask, closed, commands, installed, launched, present, scheduler, serve_until_with,
+    serve_with, settings_lot, settings_service, until, write_setting,
 };
+use t3dd_base::TrackId;
 
 /// The settings of the pooled module of the tests: its lanes take effect when its pool is made
 /// again.
@@ -114,17 +114,11 @@ struct PooledRunning {
 }
 
 impl PreparedModule for PooledRunning {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for PooledRunning {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_waiting(
         &mut self,
@@ -146,7 +140,7 @@ impl RunningModule for PooledRunning {
         }
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// The settings service of a host of the pooled module.
@@ -198,7 +192,7 @@ fn a_resource_said_reloaded_makes_its_waiting_value_run() -> Outcome {
     let mut service = pooled_service()?;
     let (mut host, mut world) = installed(&[&P_SAYING], &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -244,7 +238,7 @@ fn a_silent_module_leaves_the_value_waiting() -> Outcome {
     let mut service = pooled_service()?;
     let (mut host, mut world) = installed(&[&P_SILENT], &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -294,7 +288,7 @@ fn a_target_not_declared_or_a_past_life_says_nothing() -> Outcome {
     let mut service = pooled_service()?;
     let (mut host, mut world) = installed(&[&P_KEPT], &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -340,7 +334,7 @@ fn a_module_switched_on_learns_the_values_that_wait() -> Outcome {
     let mut service = pooled_service()?;
     let (mut host, mut world) = launched(&[&P_LATE], false, &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -386,7 +380,7 @@ fn saying_and_telling_a_reload_allocates_nothing() -> Outcome {
     let mut service = pooled_service()?;
     let (mut host, mut world) = installed(&[&P_COUNTED], &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

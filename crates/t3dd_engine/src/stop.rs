@@ -18,6 +18,7 @@ use t3dd_tasks::{DedicatedThread, Scheduler};
 
 use crate::ExitCause;
 use crate::engine_commands::StopAsk;
+use crate::events::HostSorter;
 use crate::service_only::ServiceOnlyLoop;
 use crate::settings::foundation::StopSettings;
 use crate::settings::resolved;
@@ -125,7 +126,9 @@ pub(crate) fn write_pending_user_files(
 /// The end common to both stops, what holds the settings service let go before it (it holds the
 /// registry of settings, nothing of the scheduler); in this order: `Scheduler::stop_here`, from
 /// this thread whatever other handles of it live; the last look at the panics of the workers
-/// (`panics`, the watch of the host) and the stop on a panic taken; the registry of commands, or
+/// (`panics`, the watch of the host) and the stop on a panic taken; what that look told sorted,
+/// when the host holds its sorter (`sorter`: the last emitter of the host, after its last lot,
+/// `docs/design/core.md` amendment 65); the registry of commands, or
 /// this hold of it, let go here, on the thread of the facade; then, when the host opened the file
 /// of the journal (`journal_file`), its last records written and the file closed. Gives whether
 /// a stop on a panic was asked during the stop: the exit fails for it.
@@ -133,6 +136,7 @@ pub(crate) fn finish(
     scheduler: Arc<Scheduler>,
     commands: Arc<Registry>,
     panics: &WorkerPanicWatch,
+    sorter: Option<&mut HostSorter>,
     journal_file: bool,
     report: &mut StopReport,
 ) -> bool {
@@ -143,6 +147,9 @@ pub(crate) fn finish(
     // the server, of the modules, of the conductor, or while the scheduler waited for its
     // workers —, under `task.panic.on_system = stop`, asks the stop on it now, the workers gone.
     panics.look(&commands, &scheduler);
+    if let Some(sorter) = sorter {
+        sorter.sort(&commands);
+    }
     let stopped_on_panic = stop_on_panic_taken(&commands);
     drop(scheduler);
     report.registry_ended_here = Arc::try_unwrap(commands).is_ok();
@@ -204,6 +211,7 @@ pub fn stop(
         panics,
         stopped_by,
         signals,
+        mut sorter,
         ..
     } = service_loop;
     // The settings service goes first.
@@ -213,6 +221,7 @@ pub fn stop(
         scheduler,
         commands,
         &panics,
+        Some(&mut sorter),
         socle.holds_journal_file(),
         &mut report,
     )
@@ -255,10 +264,14 @@ mod tests {
     use crate::service_only::test_host::host;
 
     /// Fixed (test): the longest a test waits for what another thread does.
-    const BOUND: Duration = Duration::from_secs(10);
-    /// Fixed (test): the budget of the writes of the stop, in milliseconds, above `BOUND`: the
+    const BOUND: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
+    /// Fixed (test): the budget of the writes of the stop, in milliseconds, twice `BOUND`: the
     /// stop never gives up a write the test holds less than `BOUND`.
-    const STOP_BUDGET: &str = "--set=engine.stop.user_files_budget_ms=60000";
+    const STOP_BUDGET_MS: u128 = BOUND.as_millis() * 2;
+    // The budget of the writes of the stop stays within its setting.
+    const _: () = assert!(
+        STOP_BUDGET_MS <= crate::settings::foundation::STOP_USER_FILES_BUDGET_MS_HIGHEST as u128
+    );
 
     /// A panic of a worker under `task.panic.on_system = stop` that comes during the stop of a
     /// host without a track — while the stop waits for a file of the player being written — is
@@ -266,16 +279,17 @@ mod tests {
     /// posed: the code of the exit decided by the loop alone, before the stop → a success.
     #[test]
     fn a_panic_during_the_stop_of_a_host_without_a_track_fails_the_exit() {
+        let stop_budget = format!("--set=engine.stop.user_files_budget_ms={STOP_BUDGET_MS}");
         let mut test = host(&[
             "--set=task.panic.on_system=stop",
             "--set=setting.user_save_delay_ms=60000",
-            STOP_BUDGET,
+            &stop_budget,
         ]);
         test.host.service_loop().lot();
         test.host.settings_service().mark_user_changed(None);
         test.files.answer_later(true);
         let commands = Arc::clone(test.host.commands());
-        let mut heard = Heard::of(&commands, &["engine.stopped_on_panic"])
+        let mut heard = Heard::sorted_by_the_host(&commands, &["engine.stopped_on_panic"])
             .unwrap_or_else(|said| panic!("{said}"));
         let scheduler = Arc::clone(&test.host.service_loop().scheduler);
         let files = Arc::clone(&test.files);
@@ -314,7 +328,7 @@ mod tests {
         let mut test = host(&["--set=task.panic.on_system=stop"]);
         test.host.service_loop().lot();
         let commands = Arc::clone(test.host.commands());
-        let mut heard = Heard::of(&commands, &["engine.stopped_on_panic"])
+        let mut heard = Heard::sorted_by_the_host(&commands, &["engine.stopped_on_panic"])
             .unwrap_or_else(|said| panic!("{said}"));
         a_worker_panics(&test.host.service_loop().scheduler, BOUND);
         let crate::boot::RunningHost {
@@ -346,7 +360,7 @@ mod tests {
         let mut test = host(&["--set=task.panic.on_system=stop"]);
         test.host.service_loop().lot();
         let commands = Arc::clone(test.host.commands());
-        let mut heard = Heard::of(&commands, &["engine.stopped_on_panic"])
+        let mut heard = Heard::sorted_by_the_host(&commands, &["engine.stopped_on_panic"])
             .unwrap_or_else(|said| panic!("{said}"));
         let scheduler = &test.host.service_loop().scheduler;
         // Held weakly: the task never keeps the scheduler past its stop.

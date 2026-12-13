@@ -250,7 +250,7 @@ mod tests {
     use crate::model::identity::{AdapterKind, FloorVerdict};
     use crate::reference::{ALL_LINKS, simulated_profile};
     use crate::settings::base::{
-        BackgroundQueueChoice, GpuPathSettings, GpuQueueSettings, OnOffChoice, PathForceChoice,
+        BackgroundQueueChoice, GpuPathSettings, GpuQueueSettings, PathForceChoice,
         PathSettingValues, QueueChoice, force_key,
     };
     use crate::test_support::adapter_of;
@@ -544,13 +544,13 @@ mod tests {
     fn forces_with(
         change: impl FnOnce(
             &mut GpuQueueSettings,
-            &mut OnOffChoice,
+            &mut t3dd_tasks::Choice,
             &mut Option<u8>,
             &mut KeyedSetting<PathForceChoice>,
         ),
     ) -> DeviceOptions {
         let mut queue = GpuQueueSettings::default();
-        let mut tile = OnOffChoice::Auto;
+        let mut tile = t3dd_tasks::Choice::Auto;
         let mut max_level = None;
         let mut force = GpuPathSettings::default().force;
         change(&mut queue, &mut tile, &mut max_level, &mut force);
@@ -601,7 +601,7 @@ mod tests {
             &forces_with(|queue, tile, _, force| {
                 queue.copy = QueueChoice::Fold;
                 queue.compute = QueueChoice::Native;
-                *tile = OnOffChoice::On;
+                *tile = t3dd_tasks::Choice::On;
                 force_key(force, Technique::Alias, PathForceChoice::Off);
                 force_key(force, Technique::Timing, PathForceChoice::CommandBuffer);
                 force_key(force, Technique::Sparse, PathForceChoice::Native);

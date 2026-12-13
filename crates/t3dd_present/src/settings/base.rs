@@ -19,6 +19,7 @@ use t3dd_tasks::DedicatedClass;
     t3dd_reflect::Reflect,
 )]
 #[reflect(name = "present.images_in_flight_choice")]
+#[setting_choice(table, read, byte, crate)]
 pub enum InFlightChoice {
     /// By the rule of the engine (§3.12); one until the rule that switches lands
     /// (`presentation-L2`).
@@ -67,6 +68,7 @@ pub enum LayerImagesChoice {
     t3dd_reflect::Reflect,
 )]
 #[reflect(name = "present.mode_choice")]
+#[setting_choice(table, read, byte, crate)]
 pub enum ModeChoice {
     /// The first the surface carries, in the order below: paced on the signal of the display
     /// where one is read, else the mailbox, else the plain synchronisation; never without
@@ -160,7 +162,7 @@ pub struct PresentBaseSettings {
     #[setting(default = DedicatedClass::Critical, machine = none,
               origin = "reasoning: its wake is on the path of the image",
               sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(resource("present_thread"), reason = "the class is posed when the thread starts"))]
+              takes_effect = reload(resource("present_thread"), reason = "each thread of presentation poses the class on itself at a turn without an image waiting; the value runs once every thread holds it"))]
     pub thread_class: DedicatedClass,
 
     /// The periods of the display an acquisition waits at most (Metal ignores it: its layer bounds
@@ -183,15 +185,17 @@ pub struct PresentBaseSettings {
     #[setting(default = 60, machine = none,
               origin = "reasoning: the cadence every display of a desktop, a laptop or a television takes; a faster display only loses the images it alone would show, a slower one sees the extra images held by the bound of the images in flight, never queued",
               sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(module, reason = "the period of a stage is posed when the stage is added"))]
+              takes_effect = reload(module, reason = "the module poses the period of each output again at its next point of service; the value runs once every period is posed"))]
     pub fallback_refresh_hz: u32,
 
     /// The longest a thread of presentation sleeps: every cause of work wakes it (an image
     /// submitted, a notice of its window, a surface given back, a stop); this bound only catches a
-    /// wake missed.
+    /// wake missed. Also the least time between two tries of a read of the capabilities of its
+    /// surface that a change of the displays caused and that the system refused, or that found
+    /// the device out of reach: tried again sooner only at the next change of the displays.
     #[reflect(range(10..=60_000), unit = "ms")]
     #[setting(default = 1_000, machine = none,
-              origin = "reasoning: a net under the wakes, never on the path of an image: one turn a second at rest costs nothing measurable, and a wake missed is caught within a second",
+              origin = "reasoning: a net under the wakes, never on the path of an image: one turn a second at rest costs nothing measurable, and a wake missed is caught within a second; the same second spaces the tries of a refused read of the displays, never one try per image",
               sources = "project, platform, user, session", writer = author)]
     pub rest_wake_ms: u32,
 }

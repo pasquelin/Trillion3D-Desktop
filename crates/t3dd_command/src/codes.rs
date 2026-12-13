@@ -156,15 +156,37 @@ t3dd_base::error_codes! {
     pub SCRIPT_LINE_INVALID = "script.line_invalid";
     /// A checkpoint of a job whose fingerprints do not match any more.
     pub CHECKPOINT_STALE = "job.checkpoint_stale";
+    /// The call of a provider outside the host passed its deadline: the tree of its processes is
+    /// stopped; the setting of the deadline is named (docs/design/commandes.md, amendment 87
+    /// point B8).
+    pub PROVIDER_TIMED_OUT = "command.provider_timed_out";
+    /// A provider outside the host gave no output that reads (its program missing or not built,
+    /// an output that is no envelope nor catalogue), or a thread of its transport fell: the end of
+    /// its error output, bounded, comes with it, not to trust.
+    pub PROVIDER_FAILED = "command.provider_failed";
 }
 
 t3dd_base::error_codes! {
     list LINK_CODES;
     /// Fixed (format): the code of a call whose link to the host broke
-    /// (docs/design/commandes.md §3.5.3), owned by the module `link`, not by this crate
-    /// (outside `ALL` and `LIST`): written here, where the envelope of that refusal is made,
-    /// the module living above this crate.
+    /// (docs/design/commandes.md §3.5.3), written here, where the envelope of that refusal is
+    /// made (outside `ALL` and `LIST`). Any host may give it, the module `link` present or not:
+    /// the table of the codes of every host holds it, under the one owner `link`; the module
+    /// `link` does not declare it again.
     pub LINK_INTERRUPTED = "link.interrupted";
+}
+
+t3dd_base::error_codes! {
+    list MODULE_CODES;
+    /// A module present misses what it needs to run — a fact, a device: it waits, blocked,
+    /// until it can be prepared again; the error says what it misses. Written here, where the
+    /// gate refuses a command of a module blocked (outside `ALL` and `LIST`); the domain
+    /// `module` names it (`t3dd_module::codes::BLOCKED`).
+    pub MODULE_BLOCKED = "module.blocked";
+    /// A module asked on starts — it is prepared, then installed —: its state is not in the
+    /// world yet. Called again once `module.started` said it, the command goes. Written here,
+    /// where the gate refuses a command of a module that starts (outside `ALL` and `LIST`).
+    pub MODULE_STARTING = "module.starting";
 }
 
 /// The general codes (docs/design/commandes.md §3.5.3): any command may answer them, besides
@@ -173,6 +195,8 @@ pub static GENERAL: &[&ErrorCode] = &[
     &UNKNOWN_COMMAND,
     &MODULE_ABSENT,
     &MODULE_OFF,
+    &MODULE_BLOCKED,
+    &MODULE_STARTING,
     &INVALID_ARGUMENTS,
     &UNAVAILABLE,
     &UNSUPPORTED_IN_MODE,
@@ -188,6 +212,8 @@ pub static GENERAL: &[&ErrorCode] = &[
     &CANCELLED,
     &LIMIT_EXCEEDED,
     &IO_FAILED,
+    &PROVIDER_TIMED_OUT,
+    &PROVIDER_FAILED,
     &NOT_SENDABLE_FROM_SYSTEM,
     &INTERNAL,
 ];

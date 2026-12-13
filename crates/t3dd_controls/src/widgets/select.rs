@@ -9,7 +9,7 @@ use super::surface::Surface;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
-use crate::numbers::{HALVES, TWICE};
+use crate::numbers::TWICE;
 use crate::text::{Cut, Text};
 
 /// The state of a select, kept by the caller with the index chosen.
@@ -233,7 +233,7 @@ impl Select {
             canvas,
             Icon::ChevronDown,
             chevron_x,
-            rect.y + (rect.h - side) / HALVES,
+            rect.centred_y(side),
             side,
             look.faded(look.muted, disabled),
         );

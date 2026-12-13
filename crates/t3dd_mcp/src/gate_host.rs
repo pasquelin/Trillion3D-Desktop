@@ -49,9 +49,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockE
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
+use t3dd_base::TrackId;
 use t3dd_command::{
-    CallRequest, CallSource, CallTicket, Envelope, InvocationId, KeyTaking, MAIN_TRACK,
-    NearestWait, OutboundWaker, Registry,
+    CallRequest, CallSource, CallTicket, Envelope, InvocationId, KeyTaking, NearestWait,
+    OutboundWaker, Registry,
 };
 
 use crate::host::{HostCall, McpHost};
@@ -894,8 +895,14 @@ struct Gate {
 }
 
 impl Drop for Gate {
+    /// The end of the connection: every call that waits hears it and the router ends, then the
+    /// source ends with the registry (`Registry::end_source`): its subscriptions, its calls
+    /// waiting for a person and its waits go with it. No call holds the source any more: the
+    /// last handle is gone, and the router ended before `close` returned.
     fn drop(&mut self) {
         self.answers.close();
+        let mut source = self.source.lock().unwrap_or_else(PoisonError::into_inner);
+        self.commands.end_source(&mut source);
     }
 }
 
@@ -1082,7 +1089,7 @@ impl GateHost {
         // Read before the gate, off every lock: the wait a call again would ask (parsed only for
         // a call by name with a key), and the delay a refusal advises (one atomic read).
         let wait = commands.joined_wait(asked_wait_ms(call));
-        let retry_after_ms = commands.retry_after_ms(MAIN_TRACK);
+        let retry_after_ms = commands.retry_after_ms(TrackId::MAIN);
         let mut source = self
             .gate
             .source
@@ -1230,6 +1237,7 @@ impl McpHost for GateHost {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::test_support::Outcome;
     use t3dd_command::{AuthorKind, CallOrigin, Grants};
 
     use super::*;
@@ -1298,8 +1306,7 @@ mod tests {
     /// A table that keeps no key measures nothing: an answer is given unmeasured, at 0 bytes,
     /// never serialized for nothing, even one without JSON; with a bound, it is measured.
     #[test]
-    fn an_answer_to_a_table_that_keeps_no_key_is_not_measured()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn an_answer_to_a_table_that_keeps_no_key_is_not_measured() -> Outcome {
         let gate = foundation_gate()?;
         let registry = gate.gate.commands.as_ref();
         let mut envelope = Envelope::link_interrupted(InvocationId::NONE);
@@ -1356,7 +1363,7 @@ mod tests {
     }
 
     /// A gate over a registry of the foundation alone, for an agent granted every class.
-    fn foundation_gate() -> Result<GateHost, Box<dyn std::error::Error>> {
+    fn foundation_gate() -> Outcome<GateHost> {
         let facts = t3dd_command::HostFacts {
             kind: t3dd_base::HostKind::Tool,
             profile: t3dd_base::HostProfile::Headless,
@@ -1380,7 +1387,7 @@ mod tests {
     }
 
     #[test]
-    fn a_call_in_the_process_writes_no_text() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_call_in_the_process_writes_no_text() -> Outcome {
         let gate = foundation_gate()?;
         let calls = [
             HostCall::new(t3dd_command::COMMAND_LIST, "{}"),

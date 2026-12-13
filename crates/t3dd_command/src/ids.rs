@@ -41,6 +41,17 @@ impl SourceId {
         number: u32::MAX - 1,
     };
 
+    /// The place of a local source this number names, when it is the number of a live source
+    /// in the range of the local sources (docs/design/commandes.md, amendment 82 point 9): one
+    /// comparison and one subtraction, never a walk.
+    pub(crate) const fn local_place(self) -> Option<usize> {
+        if self.run == 0 && self.number >= LOCAL_SOURCE_FIRST && self.number < Self::ENGINE.number {
+            Some((self.number - LOCAL_SOURCE_FIRST) as usize)
+        } else {
+            None
+        }
+    }
+
     /// A live source.
     pub const fn live(number: u32) -> Self {
         Self { run: 0, number }
@@ -94,6 +105,19 @@ impl fmt::Display for SourceId {
     }
 }
 
+/// Fixed (structure): the first number of the range of the local sources, just under the
+/// reserved sources (`SourceId::ENGINE`, `SourceId::SYSTEM`): the number of a local source is
+/// this plus its place (docs/design/commandes.md, amendment 82 point 9). The range holds the
+/// upper bound of `command.local.sources_max`, so that it never moves with the setting; the
+/// numbers `Registry::take_source_number` gives stop below it.
+pub(crate) const LOCAL_SOURCE_FIRST: u32 =
+    SourceId::ENGINE.number - crate::settings::bounds::LOCAL_SOURCES_MAX_MOST;
+
+/// The number of the local source of the place `place`, the inverse of `SourceId::local_place`.
+pub(crate) fn local_source_number(place: usize) -> u32 {
+    LOCAL_SOURCE_FIRST.saturating_add(u32::try_from(place).unwrap_or(u32::MAX))
+}
+
 /// The number of a call: its source and its rank in that source.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct InvocationId {
@@ -144,18 +168,17 @@ pub enum CallOrigin {
     Peer,
 }
 
-impl CallOrigin {
-    /// Fixed (structure): every origin.
-    pub const ALL: [CallOrigin; 7] = [
-        Self::Local,
-        Self::Link,
-        Self::Script,
-        Self::System,
-        Self::PairCopy,
-        Self::Network,
-        Self::Peer,
-    ];
+t3dd_base::define_choice_table!(CallOrigin {
+    Local,
+    Link,
+    Script,
+    System,
+    PairCopy,
+    Network,
+    Peer
+} read byte);
 
+impl CallOrigin {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -172,11 +195,6 @@ impl CallOrigin {
     /// Whether this origin may send an action again, so that duplicates are looked for.
     pub const fn may_resend(self) -> bool {
         matches!(self, Self::Network | Self::Script)
-    }
-
-    /// The origin of its rank.
-    pub fn from_rank(rank: u8) -> Option<Self> {
-        Self::ALL.get(usize::from(rank)).copied()
     }
 }
 
@@ -289,7 +307,7 @@ mod tests {
         assert!(live < replayed && replayed < SourceId::replay(4, SourceId::live(1)));
         assert!(CallOrigin::Script.may_resend() && !CallOrigin::Local.may_resend());
         for origin in CallOrigin::ALL {
-            assert_eq!(CallOrigin::from_rank(origin as u8), Some(origin));
+            assert_eq!(CallOrigin::from_rank(origin.rank()), Some(origin));
         }
     }
 }

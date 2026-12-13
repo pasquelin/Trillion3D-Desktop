@@ -84,7 +84,8 @@ fn accepted_declaration_writes_its_parts() -> Result<(), String> {
         "path : & [0u32]",
         "machine : :: t3dd_settings :: MachineRule :: None",
         "origin : :: t3dd_settings :: DefaultOrigin :: Reasoning (\"a visual choice, not a capacity\")",
-        "sources : :: t3dd_settings :: SourceSet :: of (& [:: t3dd_settings :: Source :: Project , \
+        "sources : :: t3dd_settings :: SourceSet :: of (& [:: t3dd_settings :: Source :: \
+         AllProjects , :: t3dd_settings :: Source :: Project , \
          :: t3dd_settings :: Source :: Platform , :: t3dd_settings :: Source :: Scene , \
          :: t3dd_settings :: Source :: User , :: t3dd_settings :: Source :: Session])",
         "writer : :: t3dd_settings :: Writer :: Player",
@@ -659,6 +660,119 @@ fn editor_settings_refuse_project_source() -> Result<(), String> {
     .map(drop)
 }
 
+/// The file for all the projects written on a setting of the simulation, of the registry or of
+/// the tooling: refused, each with its reason (`docs/design/reglages.md`, amendment 26,
+/// point 7). Elsewhere, written by hand: accepted.
+#[test]
+fn all_projects_refused_on_simulation_registry_and_tooling() -> Result<(), String> {
+    let simulation = refused(&in_domain(
+        "world",
+        quote::quote! {
+            default = false, machine = none, origin = "reasoning: off by default",
+            scope = track, sources = "all_projects, session", writer = author, simulation
+        },
+    ))?;
+    holds(
+        &simulation,
+        "the setting `world.enabled` takes the source `all_projects`: a simulation setting \
+         never comes from the all-projects file: two people in one game would see two worlds",
+    )?;
+    let registry = refused(&in_domain(
+        "setting",
+        quote::quote! {
+            default = false, machine = none, origin = "reasoning: off by default",
+            sources = "all_projects, project", writer = author
+        },
+    ))?;
+    holds(
+        &registry,
+        "the setting `setting.enabled` takes the source `all_projects`: a setting of the \
+         registry itself never comes from the all-projects file: it says how the files are read",
+    )?;
+    let tooling = refused(&in_domain(
+        "dev",
+        quote::quote! {
+            default = false, machine = none, origin = "reasoning: off by default",
+            sources = "all_projects, project", writer = author
+        },
+    ))?;
+    holds(
+        &tooling,
+        "the setting `dev.enabled` takes the source `all_projects`: a setting of the tooling \
+         never comes from the all-projects file: the hosts of the tooling never read it",
+    )?;
+    // The file for all the projects alone: a shipped game, the CI and a server would never read
+    // a value of it.
+    let alone = refused(&in_domain(
+        "world",
+        quote::quote! {
+            default = false, machine = none, origin = "reasoning: off by default",
+            sources = "all_projects", writer = author
+        },
+    ))?;
+    holds(
+        &alone,
+        "the setting `world.enabled` takes the source `all_projects` alone",
+    )?;
+    written(&in_domain(
+        "world",
+        quote::quote! {
+            default = false, machine = none, origin = "reasoning: off by default",
+            sources = "all_projects, session", writer = author
+        },
+    ))
+    .map(drop)
+}
+
+/// The rule of the derivation, by the whole name: the file for all the projects is added to a
+/// setting that admits `project`, and to the preferences of the editor (`editor.*`,
+/// `controls.look.*`) without it; never to a setting of the simulation, of the registry or of
+/// the tooling, nor to one that admits neither (`docs/design/reglages.md`, amendment 26,
+/// point 7).
+#[test]
+fn the_rule_adds_all_projects_by_the_whole_name() -> Result<(), String> {
+    const ADDED: &str = ":: t3dd_settings :: Source :: AllProjects";
+    let declared = |domain: &str, setting: proc_macro2::TokenStream| {
+        written(&in_domain(domain, setting)).map(|code| count(&code, ADDED))
+    };
+    let plain = quote::quote! {
+        default = false, machine = none, origin = "reasoning: off by default",
+        sources = "project, session", writer = author
+    };
+    let user_only = quote::quote! {
+        default = false, machine = none, origin = "reasoning: off by default",
+        sources = "user, session", writer = player
+    };
+    assert_eq!(declared("world", plain.clone())?, 1, "admits project");
+    assert_eq!(declared("editor", user_only.clone())?, 1, "editor.*");
+    for looks in [
+        "controls.look",
+        "controls.look_light",
+        "controls.look_compact",
+    ] {
+        assert_eq!(declared(looks, user_only.clone())?, 1, "{looks}.*");
+    }
+    assert_eq!(declared("world", user_only.clone())?, 0, "neither");
+    assert_eq!(
+        declared("controls", user_only)?,
+        0,
+        "controls.* outside look"
+    );
+    assert_eq!(declared("setting", plain.clone())?, 0, "setting.*");
+    assert_eq!(declared("dev", plain)?, 0, "dev.*");
+    let simulation = quote::quote! {
+        default = false, machine = none, origin = "reasoning: off by default",
+        scope = track, sources = "project, session", writer = author, simulation
+    };
+    assert_eq!(declared("world", simulation)?, 0, "simulation");
+    let built = quote::quote! {
+        default = false, machine = none, origin = "reasoning: a build", writer = author,
+        takes_effect = build(reason = "compiled in")
+    };
+    assert_eq!(declared("world", built)?, 0, "fixed by the build");
+    Ok(())
+}
+
 #[test]
 fn development_settings_absent_from_production() -> Result<(), String> {
     // The macro's part: the mark reaches the declaration, which the registry reads to leave
@@ -1087,7 +1201,14 @@ fn set_shapes_refused() -> Result<(), String> {
                 #[settings(domain = "kit", group = none, owner = "me")]
                 struct KitSettings {}
             },
-            "a set takes `domain`, `group` and `check`",
+            "a set takes `domain`, `group`, `check` and `outweighs`",
+        ),
+        (
+            parse_quote! {
+                #[settings(domain = "kit", group = none, outweighs = kit_floor, outweighs = kit_floor)]
+                struct KitSettings {}
+            },
+            "this key is given twice",
         ),
         (
             parse_quote! {
@@ -1171,6 +1292,7 @@ fn a_set_checks_its_combinations_and_selects() -> Result<(), String> {
     let code = written(&input)?;
     for part in [
         "check : :: core :: option :: Option :: Some (levels_valid as :: t3dd_settings :: SetCheck)",
+        "outweighs : :: core :: option :: Option :: None",
         "group : :: t3dd_settings :: GroupName :: Named (\"render_level\")",
         "selects : :: core :: option :: Option :: Some (:: t3dd_settings :: Selects :: Group \
          (\"render_level\"))",
@@ -1183,23 +1305,183 @@ fn a_set_checks_its_combinations_and_selects() -> Result<(), String> {
     Ok(())
 }
 
+/// A set that says which of its settings outweighs another gives the rule to its declaration
+/// (`docs/design/reglages.md`, amendment 45).
+#[test]
+fn a_set_gives_its_rule_of_outweighing() -> Result<(), String> {
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none, outweighs = kit_floor)]
+        struct KitSettings {
+            /// The value asked.
+            #[setting(default = 4, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            wanted: u32,
+        }
+    };
+    holds(
+        &written(&input)?,
+        "outweighs : :: core :: option :: Option :: Some (kit_floor as :: t3dd_settings :: \
+         SetOutweighs)",
+    )
+}
+
 #[test]
 fn choice_values_are_ranks_of_variants() -> Result<(), String> {
-    let input: DeriveInput = parse_quote! {
-        enum Policy { Clamp, Refuse = 7, HdrPq }
+    let expand = |input: DeriveInput| -> Result<String, String> {
+        let code = choice::derive(&input)
+            .map(|code| code.to_string())
+            .map_err(|error| error.to_string())?;
+        syn::parse_str::<syn::File>(&code).map_err(|error| format!("{error}: {code}"))?;
+        Ok(code)
     };
-    let code = choice::derive(&input)
-        .map(|code| code.to_string())
-        .map_err(|error| error.to_string())?;
-    syn::parse_str::<syn::File>(&code).map_err(|error| format!("{error}: {code}"))?;
+    let rank_match = "match choice { Policy :: Clamp => 0 , Policy :: Refuse => 1 , Policy :: \
+                      HdrPq => 2 , }";
+    let from_rank_match = "match rank { 0 => :: core :: option :: Option :: Some (Policy :: \
+                           Clamp) , 1 => :: core :: option :: Option :: Some (Policy :: Refuse) \
+                           , 2 => :: core :: option :: Option :: Some (Policy :: HdrPq) , _ => \
+                           :: core :: option :: Option :: None , }";
+    // Without the option, the value is written by the rank and read back by the variant of a
+    // rank, two functions of the derivation alone: nothing public on the type.
+    let bare = expand(parse_quote! {
+        enum Policy { Clamp, Refuse = 7, HdrPq }
+    })?;
     for part in [
         "impl :: t3dd_settings :: SettingType for Policy",
-        "Self :: Clamp => 0u16 , Self :: Refuse => 1u16 , Self :: HdrPq => 2u16 ,",
-        "0u16 => :: core :: result :: Result :: Ok (Self :: Clamp)",
-        "2u16 => :: core :: result :: Result :: Ok (Self :: HdrPq)",
+        "const fn rank (choice : & Policy) -> usize",
+        rank_match,
+        "const fn from_rank (rank : usize) -> :: core :: option :: Option < Policy >",
+        from_rank_match,
+        ":: t3dd_settings :: SettingValue :: Choice (rank (self) as u16)",
+        "from_rank (usize :: from (* rank)) . ok_or (:: t3dd_settings :: KindMismatch)",
         "_ => :: core :: result :: Result :: Err (:: t3dd_settings :: KindMismatch)",
     ] {
-        holds(&code, part)?;
+        holds(&bare, part)?;
+    }
+    for absent in [
+        "pub const ALL",
+        "pub const fn rank",
+        "pub const fn from_rank",
+    ] {
+        if bare.contains(absent) {
+            return Err(format!("`{absent}` written without the option: {bare}"));
+        }
+    }
+    // `table`: `ALL` and `rank` on the type, the variant of a rank still the derivation's.
+    let table = expand(parse_quote! {
+        #[setting_choice(table)]
+        enum Policy { Clamp, Refuse, HdrPq }
+    })?;
+    for part in [
+        "pub const ALL : [Self ; 3] = [Self :: Clamp , Self :: Refuse , Self :: HdrPq] ;",
+        "pub const fn rank (self) -> usize { let choice = self ;",
+        "const fn rank (choice : & Policy) -> usize { Policy :: rank (* choice) }",
+        "const fn from_rank (rank : usize) -> :: core :: option :: Option < Policy >",
+    ] {
+        holds(&table, part)?;
+    }
+    for absent in ["pub const fn from_rank", "fn byte", "fn from_byte"] {
+        if table.contains(absent) {
+            return Err(format!("`{absent}` written without its word: {table}"));
+        }
+    }
+    // `table, read`: the three on the type, the value read back by `from_rank` of the type.
+    let read = expand(parse_quote! {
+        #[setting_choice(table, read)]
+        enum Policy { Clamp, Refuse, HdrPq }
+    })?;
+    for part in [
+        "pub const ALL : [Self ; 3]",
+        "pub const fn rank (self) -> usize",
+        "pub const fn from_rank (rank : usize) -> :: core :: option :: Option < Self >",
+        "Policy :: from_rank (usize :: from (* rank)) . ok_or (:: t3dd_settings :: KindMismatch)",
+    ] {
+        holds(&read, part)?;
+    }
+    // `table, byte`: the rank as a byte, never read back without `read`.
+    let byte = expand(parse_quote! {
+        #[setting_choice(table, byte)]
+        enum Policy { Clamp, Refuse, HdrPq }
+    })?;
+    holds(
+        &byte,
+        "pub const fn byte (self) -> u8 { self . rank () as u8 }",
+    )?;
+    if byte.contains("from_byte") {
+        return Err(format!("`from_byte` written without `read`: {byte}"));
+    }
+    // `table, read, byte`: and the variant of a byte, read by `from_rank`.
+    let read_byte = expand(parse_quote! {
+        #[setting_choice(table, read, byte)]
+        enum Policy { Clamp, Refuse, HdrPq }
+    })?;
+    for part in [
+        "pub const fn byte (self) -> u8",
+        "pub const fn from_byte (byte : u8) -> :: core :: option :: Option < Self > { Self :: \
+         from_rank (byte as usize) }",
+    ] {
+        holds(&read_byte, part)?;
+    }
+    // `table, read, crate`: the three inside the crate of the type, never public.
+    let inner = expand(parse_quote! {
+        #[setting_choice(table, read, crate)]
+        enum Policy { Clamp, Refuse, HdrPq }
+    })?;
+    for part in [
+        "pub (crate) const ALL : [Self ; 3]",
+        "pub (crate) const fn rank (self) -> usize",
+        "pub (crate) const fn from_rank (rank : usize) -> :: core :: option :: Option < Self >",
+    ] {
+        holds(&inner, part)?;
+    }
+    if inner.contains("pub const") {
+        return Err(format!("a table kept in its crate made public: {inner}"));
+    }
+    // Asked for, the table holds at most as many variants as a byte numbers ranks.
+    for asked in [&table, &read, &byte, &read_byte, &inner] {
+        holds(asked, "3 <= :: t3dd_settings :: CHOICE_RANKS")?;
+    }
+    if bare.contains("CHOICE_RANKS") {
+        return Err(format!(
+            "the bound of a table checked without a table: {bare}"
+        ));
+    }
+    // The two words in two attributes, `read` first: the same as in one.
+    let apart = expand(parse_quote! {
+        #[setting_choice(read)]
+        #[setting_choice(table)]
+        enum Policy { Clamp, Refuse, HdrPq }
+    })?;
+    if apart != read {
+        return Err(format!("two attributes differ from one: {apart}"));
+    }
+    // A word unknown, a word twice, and `read`, `byte` or `crate` without `table` are refused.
+    for (input, refusal) in [
+        (
+            parse_quote! { #[setting_choice(list)] enum Policy { Clamp } },
+            "`setting_choice` takes `table`, `read`, `byte` and `crate`",
+        ),
+        (
+            parse_quote! { #[setting_choice(table, table)] enum Policy { Clamp } },
+            "a word of `setting_choice` read twice",
+        ),
+        (
+            parse_quote! { #[setting_choice(read)] enum Policy { Clamp } },
+            "`read`, `byte` and `crate` speak of the table: they come with `table`",
+        ),
+        (
+            parse_quote! { #[setting_choice(byte)] enum Policy { Clamp } },
+            "`read`, `byte` and `crate` speak of the table: they come with `table`",
+        ),
+        (
+            parse_quote! { #[setting_choice(crate)] enum Policy { Clamp } },
+            "`read`, `byte` and `crate` speak of the table: they come with `table`",
+        ),
+    ] {
+        let input: DeriveInput = input;
+        match choice::derive(&input) {
+            Ok(_) => return Err(format!("`{}` was accepted", input.ident)),
+            Err(error) => holds(&error.to_string(), refusal)?,
+        }
     }
     Ok(())
 }

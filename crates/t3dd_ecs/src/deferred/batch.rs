@@ -36,7 +36,7 @@ use crate::entity::world::{
 use crate::held::room_of;
 use crate::identity::StableIdentity;
 use crate::registry::archetype::EMPTY_ARCHETYPE;
-use crate::registry::decl::{BundleValue, ComponentDecl, Storage};
+use crate::registry::decl::{BundleValue, ComponentDecl, GroupOf, Storage};
 use crate::registry::detached::DetachedColumn;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
@@ -1230,9 +1230,6 @@ struct Span<'g> {
     /// The column of the section holding the group key, and what reads the group from it.
     grouping: Option<(usize, GroupOf)>,
 }
-
-/// What reads the group of a row from the value of its group key.
-type GroupOf = fn(&dyn Any) -> Option<u128>;
 
 /// What became of a row of a span.
 enum RowDone {

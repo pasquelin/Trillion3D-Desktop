@@ -13,7 +13,7 @@
 use super::pointer::Pointer;
 use super::{Event, Intent, Look, Rect, paint};
 use crate::canvas::Canvas;
-use crate::numbers::{HALVES, HALVES_F32, TWICE};
+use crate::numbers::{HALF, HALVES};
 
 /// When the bars of scrolling show: the setting of the computer, read by the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,12 +81,9 @@ impl ScrollBar {
     fn thumb(look: &Look, view: Rect, content: f64, offset: f64) -> Option<Thumb> {
         let shown = view.h as f64;
         let (_, width, least) = look.scroll_thumb;
-        let track = Rect::new(
-            view.right() - look.scroll_inset - width,
-            view.y + look.scroll_inset,
-            width,
-            view.h - TWICE * look.scroll_inset,
-        );
+        let track = view
+            .inset_y(look.scroll_inset)
+            .span_x(view.right() - look.scroll_inset - width, width);
         // A view lower than the spaces at the ends of its track has no room for a thumb.
         if content <= shown || track.h <= 0 {
             return None;
@@ -183,10 +180,10 @@ impl ScrollBar {
                     scrolled(offset + toward)
                 } else {
                     // The thumb comes under the pointer, centered on it, and is dragged from there.
-                    self.grab = Some(thumb.length / HALVES_F32);
+                    self.grab = Some(thumb.length * HALF);
                     scrolled(Self::offset_at(
                         &thumb,
-                        point.1 - thumb.length / HALVES_F32,
+                        point.1 - thumb.length * HALF,
                         content,
                         view,
                     ))
@@ -308,6 +305,11 @@ impl Rows {
     /// The height of all the lines.
     pub fn content(&self) -> i64 {
         self.top(self.count)
+    }
+
+    /// The most pixels the view scrolls down ([`most`]).
+    pub fn most(&self) -> i64 {
+        most(self.content(), self.view.h)
     }
 
     /// The offset brought within the content.
@@ -539,9 +541,16 @@ mod tests {
     }
 }
 
+/// The most pixels `content` pixels shown in a view `height` high scroll down: the end of the
+/// content at the foot of the view, naught when it fits. **The one writing** of the end of what
+/// scrolls.
+pub fn most(content: i64, height: i64) -> i64 {
+    content.saturating_sub(height).max(0)
+}
+
 /// `offset` brought within `content` pixels shown in a view `height` high.
 pub fn bounded(offset: i64, content: i64, height: i64) -> i64 {
-    offset.clamp(0, content.saturating_sub(height).max(0))
+    offset.clamp(0, most(content, height))
 }
 
 /// A view that keeps its own place: the pixels it is scrolled down and its bar, written once for

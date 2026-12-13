@@ -13,6 +13,7 @@
 mod opening;
 
 use opening::{Series, child_opening, fresh_series, spread_of};
+use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
 
 t3dd_alloc::install_engine_allocator!(system);
 
@@ -31,7 +32,7 @@ fn opening_cost_under_the_system_allocator() {
         );
     }
     let Some(first) = fresh_series(TEST, Series::Defaults) else {
-        eprintln!("skipped: no adapter of this machine meets the floor");
+        eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
         return;
     };
     let (median, range) = spread_of(&first, |opening| opening.whole);

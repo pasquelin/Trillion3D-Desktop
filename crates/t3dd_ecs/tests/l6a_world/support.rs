@@ -3,8 +3,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use t3dd_ecs::change::{VersionRange, WorldVersion};
-use t3dd_ecs::query::QueryState;
+use t3dd_ecs::change::VersionRange;
 use t3dd_ecs::{
     Component, ComponentSet, DeferredWriter, EcsError, Event, EventInbox, EventKey, EventOutbox,
     FingerprintForm, Query, ReflectedValues, Resource, ResourceSet, ResourceWrite, RowsAdded,
@@ -14,8 +13,7 @@ use t3dd_reflect::Reflect;
 
 pub use crate::page_rules::page_rules;
 
-/// The result of a test that may fail on an error of the world.
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// A place.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]
@@ -528,15 +526,7 @@ pub fn open_step(world: &mut World) -> Result<VersionRange, EcsError> {
 
 pub use t3dd_ecs::test_support::close_step;
 
-/// The entities that have a health.
-pub fn healths(world: &mut World) -> Result<u32, EcsError> {
-    let mut all = QueryState::<&Health>::new(world.types())?;
-    let mut count = 0_u32;
-    world
-        .query(&mut all, WorldVersion(0))?
-        .for_each(|_| count += 1)?;
-    Ok(count)
-}
+pub use crate::rows_of::rows_of;
 
 /// Leaves the reader of `system` behind one event, then makes the run that finds it lost fail
 /// (`fails` raised): its first run makes its reader, an event is sent, then as many steps of

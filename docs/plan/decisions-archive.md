@@ -483,3 +483,24 @@ Mots du mainteneur, le 2026-12-11 : « tu verifie bien sur internet qu'on utilis
 
 Questionnaire du conducteur au mainteneur, le 2026-12-11 vers 2 h, après la conformité du design et la vérification de l'état de l'art sur le web (DEC-313), corrigées par l'architecte (`c29b9faa1`) : (1) « Oui, avec des ancres (Recommandé) » ; (2) « Commune, puis mesurée (Recommandé) » ; (3) « Table mesurée par carte (Recommandé) » ; (4) « Validé (Recommandé) » : le code attend la porte de P1 (il n'a pas mis `graphe-L1` sur le chemin de la vue 3D). Ensuite : `shaders-et-pipelines.md`, puis `renderer.md` (DEC-312).
 
+## DEC-315 — questionnaire du 2026-12-12
+
+Posé par l'agent qui conduit au retour du mainteneur (« fais un questionnaire »), huit questions, chacune avec la recommandation en premier ; le mainteneur a pris la recommandation partout.
+
+1. Calibreur : « Oui, valider » — `mires.md` amendement 1 validé ; `lot/composants-calibreur` (trois composants de `t3dd_controls`) fusionné après reprise de `develop` et contrôle complet.
+2. Reprise d'un travail : « Oui, accepter » — `commandes.md` amendement 75 validé (DEC-264 : changement de promesse décidé par le mainteneur) ; `lot/commandes-reprise-une-place` fusionné après contrôle.
+3. Rangement des événements : « Oui, accepter » — B1 : ranger au retour de chaque lot plutôt qu'à intervalle (environ 820 réveils par seconde évités) ; `core.md` 66, `frame.md` 48, `reglages.md` 44, `commandes.md` 78 validés ; `lot/conducteur-rangeur` fusionné après contrôle.
+4. Mesure C-1 de `P1-audit-macros` : « Créneau calme » — le mainteneur arrête Docker et le moteur web au moment qu'il choisit ; l'agent qui conduit met ses agents en pause, mesure, puis fusionne si la mesure est bonne.
+5. Numéro de programme réemployé : « Vérifier l'heure » — un petit lot d'outillage : avant d'arrêter un programme, l'outil vérifie son heure de départ.
+6. Réglages que l'éditeur n'applique pas : « Grisés, visibles », avec la phrase qui dit pourquoi.
+7. Réglages `dev.*` : « Page Développement » — une page à part de la fenêtre Réglages, sous les autres (règle : tout réglage du moteur apparaît dans l'éditeur).
+8. Nom de la commande de copie : « Ajouter copy » — le verbe `copy` entre dans la grammaire des commandes par amendement ; la commande devient `editor.setting.copy_name`.
+
+## DEC-316 — le moteur 3D dans l'éditeur au plus vite (2026-12-13)
+
+Après l'ordre « je veux que tu priorise le codage » et la question « je veux voir le moteur 3D moi dans l'editeur », l'agent qui conduit a expliqué que le rendu 3D (P3) n'a pas de design et que la vue de l'éditeur est dessinée par l'éditeur lui-même, puis a posé un questionnaire : (1) ouvrir P3 tout de suite (recommandé) ; (2) d'abord la mire du moteur dans l'éditeur ; (3) garder l'ordre du plan. Réponse du mainteneur : « fais les 1 et le 2 il doit y avoir un agent pour l'editor et un pour le moteur ».
+
+1. P3 s'ouvre pendant la fin de P1, sur le modèle de DEC-240 : l'architecte écrit `renderer.md` d'après `P3-renderer.md`, ses specs et ses études verrouillées (DEC-150), et le découpe pour qu'un premier lot rende tôt une image 3D sur Metal. Son code attend la porte STOP-design (validation du mainteneur), pas la porte de P1.
+2. La mire du moteur dans l'éditeur passe par les temps 0, 1 et 2 du calibreur (`mires.md` amendement 1, validé par DEC-315) : l'image d'essai du backend de référence, puis la même rendue par Metal, dans un volet de l'éditeur.
+3. Places : un agent sur l'éditeur, les autres sur le moteur, trois au plus (ordre du 2026-12-04).
+

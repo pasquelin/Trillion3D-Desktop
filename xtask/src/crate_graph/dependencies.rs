@@ -402,17 +402,17 @@ mod tests {
 
     #[test]
     fn cites_by_designs_and_by_the_stack_of_open_work_packages() -> Result<()> {
-        let directory = TemporaryDirectory::create("citations")?;
-        directory.write("docs/design/core.md", &design("VALIDÉ", "P1", "serde"))?;
-        directory.write("docs/design/gpu.md", &design("SOUMIS", "P2", "ash"))?;
-        directory.write("docs/design/notes.txt", "| `ignored` |\n")?;
-        directory.write(STACK_RULE, STACK)?;
+        let directory = TemporaryDirectory::create("citations");
+        directory.write("docs/design/core.md", &design("VALIDÉ", "P1", "serde"));
+        directory.write("docs/design/gpu.md", &design("SOUMIS", "P2", "ash"));
+        directory.write("docs/design/notes.txt", "| `ignored` |\n");
+        directory.write(STACK_RULE, STACK);
         directory.write(
             ROOT_MANIFEST,
             "[workspace.dependencies]\nserde = \"1\"\nash = \"1\"\nthree = \"1\"\n\
              glam = \"1\"\nwinit = \"1\"\nrkyv = \"1\"\nmimalloc = \"1\"\nquanta = \"1\"\n\
              kira = \"1\"\nignored = \"1\"\n",
-        )?;
+        );
         let mut violations = Vec::new();
         check_citations(directory.path(), &mut violations)?;
         let uncited: Vec<&str> = violations
@@ -430,10 +430,10 @@ mod tests {
 
     #[test]
     fn fails_loudly_when_no_design_has_the_section() -> Result<()> {
-        let directory = TemporaryDirectory::create("citations-none")?;
-        directory.write("docs/design/core.md", "# Design\n\n## 10. Stack\n")?;
-        directory.write(STACK_RULE, STACK)?;
-        directory.write(ROOT_MANIFEST, "[workspace.dependencies]\nserde = \"1\"\n")?;
+        let directory = TemporaryDirectory::create("citations-none");
+        directory.write("docs/design/core.md", "# Design\n\n## 10. Stack\n");
+        directory.write(STACK_RULE, STACK);
+        directory.write(ROOT_MANIFEST, "[workspace.dependencies]\nserde = \"1\"\n");
         let mut violations = Vec::new();
         assert!(matches!(
             check_citations(directory.path(), &mut violations),

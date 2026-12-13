@@ -21,12 +21,13 @@ use core::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
 use t3dd_base::Nanos;
+use t3dd_math::PAIR_PARTS;
 use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, Scheduler};
 
 use crate::board::{AxisSnapshot, BoardShape, MotionSum};
 use crate::devices::DeviceState;
 use crate::producer::{InputProducer, LentRing, ProducerKind};
-use crate::record::{InputKind, InputRecord, PAIR, RecordFlags};
+use crate::record::{InputKind, InputRecord, RecordFlags};
 use crate::ring::{
     FocusRules, InputRings, InputShared, ProducerRing, RingSizes, StampRules, as_count,
 };
@@ -44,7 +45,7 @@ pub enum HarnessStep {
     /// An absolute axis of the device takes a value.
     Axis(u16, f32),
     /// The device moves, relatively.
-    Motion([f64; PAIR]),
+    Motion([f64; PAIR_PARTS]),
     /// The device leaves: the producer detaches it.
     Detach,
 }
@@ -478,6 +479,7 @@ mod tests {
     use core::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
     use core::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
+    use t3dd_base::test_support::Outcome;
 
     use t3dd_base::Nanos;
     use t3dd_collections::{BoundedQueue, intern};
@@ -489,7 +491,7 @@ mod tests {
     use crate::producer::{InputProducer, ProducerKind};
     use crate::record::{InputKind, NO_WINDOW};
     use crate::ring::{EventTime, ProducerRing};
-    use crate::test_support::{Outcome, threads_only_scheduler};
+    use crate::test_support::threads_only_scheduler;
 
     /// A fault a producer of trial is made with.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]

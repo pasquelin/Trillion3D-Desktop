@@ -6,23 +6,22 @@
 
 use std::num::NonZeroU32;
 
-use t3dd_base::{Nanos, TickIndex};
-use t3dd_command::test_support::{local_person, result_of};
+use t3dd_base::{Nanos, TickIndex, TrackId};
+use t3dd_command::test_support::{KeptAnswers, local_person, result_of};
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket, Envelope,
-    MAIN_TRACK, NoDocuments, PlayLimits, Registry, Status, TrackCommands, apply_surface_writes,
+    NoDocuments, PlayLimits, Registry, Status, TrackCommands, apply_surface_writes,
     boundary_read_count, play_boundary_reads,
 };
 use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
-use t3dd_ecs::test_support::test_rules;
+use t3dd_ecs::test_support::{reflected, test_world};
 use t3dd_ecs::{
     Component, EntityHandle, ReflectedValues, RelationOrder, StorageShare, TypeRegistry, World,
     component_set,
 };
 use t3dd_reflect::Reflect;
 
-/// The result of a test that may fail on an error.
-pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// A count of life, its changes marked row by row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
@@ -83,6 +82,8 @@ pub struct Bench {
     source: CallSource,
     limits: PlayLimits,
     tick: u64,
+    /// The answers to other calls met while looking for one.
+    answers: KeptAnswers,
 }
 
 impl Bench {
@@ -103,9 +104,9 @@ impl Bench {
         let rate = NonZeroU32::new(registry.host().steps_per_second).ok_or("a rate of steps")?;
         let limits = PlayLimits::with_rules(rate);
         let track = registry
-            .open_track(MAIN_TRACK, &limits)
+            .open_track(TrackId::MAIN, &limits)
             .map_err(|error| format!("the main track opens: {error:?}"))?;
-        let mut world = World::new(&types.freeze()?, &test_rules())?;
+        let mut world = test_world(types)?;
         world.insert_resource(BoundaryReads::new(&track))?;
         Ok(Self {
             registry,
@@ -114,6 +115,7 @@ impl Bench {
             source: local_person(true),
             limits,
             tick: 0,
+            answers: KeptAnswers::default(),
         })
     }
 
@@ -132,7 +134,7 @@ impl Bench {
                 steps: &mut NoDocuments,
                 tick: TickIndex(self.tick),
                 opens_step: true,
-                track: MAIN_TRACK,
+                track: TrackId::MAIN,
                 budget: BoundaryBudget::with_defaults(step_ns),
                 play_limits: self.limits,
                 commands: &mut self.track,
@@ -147,12 +149,9 @@ impl Bench {
         } else {
             play_boundary_reads(&self.registry, &self.world, 0..reads, Nanos(u64::MAX));
         }
-        while let Some(envelope) = self.registry.take_outbound() {
-            if envelope.invocation == invocation {
-                return Ok(envelope);
-            }
-        }
-        Err(format!("{name} gave no answer").into())
+        self.answers
+            .take(&self.registry, invocation)
+            .ok_or_else(|| format!("{name} gave no answer").into())
     }
 
     /// The result of `name` called with `args`, read as `T`, its reads on the world.
@@ -204,7 +203,7 @@ impl Bench {
         parent: Option<EntityHandle>,
     ) -> Outcome<EntityHandle> {
         let global = match parent {
-            Some(parent) => global_of(&self.world, parent)?.then_local(&local),
+            Some(parent) => reflected::<GlobalPlacement>(&self.world, parent)?.then_local(&local),
             None => GlobalPlacement::of_root(&local),
         };
         let entity = match parent {
@@ -220,23 +219,6 @@ impl Bench {
         };
         Ok(entity)
     }
-}
-
-/// The global placement of `entity`.
-pub fn global_of(world: &World, entity: EntityHandle) -> Outcome<GlobalPlacement> {
-    let key = world
-        .types()
-        .key_of::<GlobalPlacement>()
-        .ok_or("declared")?;
-    let value = world.read_reflected(entity, key)?;
-    Ok(*t3dd_reflect::value_as::<GlobalPlacement>(&*value).ok_or("a global placement")?)
-}
-
-/// The placement of `entity`.
-pub fn placement_of(world: &World, entity: EntityHandle) -> Outcome<Placement> {
-    let key = world.types().key_of::<Placement>().ok_or("declared")?;
-    let value = world.read_reflected(entity, key)?;
-    Ok(*t3dd_reflect::value_as::<Placement>(&*value).ok_or("a placement")?)
 }
 
 /// The text of `entity`, as the commands write it.

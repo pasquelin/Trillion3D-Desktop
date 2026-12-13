@@ -7,12 +7,13 @@
 
 pub(crate) mod codes;
 mod forms;
+pub(crate) mod tracks;
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::{InstalledAllocator, MachineMemoryFacts};
-use t3dd_base::TickIndex;
+use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::{InvocationId, Registry};
 use t3dd_frame::conductor::ConductorStop;
 
@@ -237,14 +238,15 @@ pub(crate) const PANICS_READ_AT_MOST: usize = 8;
 /// Waits, bounded, until `done`, looking again after a short pause; past `within`, the test
 /// fails, `what` naming what never came.
 #[cfg(test)]
-pub(crate) fn wait_until(done: impl Fn() -> bool, what: &str, within: std::time::Duration) {
-    /// Fixed (test): the pause between two looks of a test that waits.
-    const LOOK: std::time::Duration = std::time::Duration::from_millis(1);
-    let began = std::time::Instant::now();
-    while !done() {
-        assert!(began.elapsed() < within, "{what} within {within:?}");
-        std::thread::sleep(LOOK);
-    }
+pub(crate) fn wait_until(mut done: impl FnMut() -> bool, what: &str, within: std::time::Duration) {
+    assert!(
+        t3dd_base::test_support::until_within(
+            within,
+            t3dd_base::test_support::TEST_PAUSE,
+            &mut done
+        ),
+        "{what} within {within:?}"
+    );
 }
 
 /// A worker of `scheduler` panics, a task posted that panics; returns once the panic is counted
@@ -290,7 +292,7 @@ pub(crate) fn stop_on_panic(commands: &Registry, source: PanicSource, words: [u6
     if let Some(topic) = commands.topic(set::STOPPED_ON_PANIC.name) {
         let _told = commands.emit(
             topic,
-            t3dd_command::MAIN_TRACK,
+            TrackId::MAIN,
             TickIndex(0),
             InvocationId::NONE,
             [word, words[0], words[1], words[2], words[3], 0],
@@ -310,6 +312,7 @@ mod set {
     use t3dd_journal::{
         JournalEntry, JournalFilter, JournalGap, JournalLevel, JournalSink, SubjectFilter,
     };
+    use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES, MEMORY_TOTAL_BYTES};
 
     use super::codes::CodeTable;
     use super::forms::{
@@ -649,7 +652,7 @@ mod set {
             untagged_bytes: status.untagged_bytes,
             facts: vec![
                 fact(
-                    "memory.page_bytes",
+                    MEMORY_PAGE_BYTES,
                     Some(u64::from(machine.page_bytes)),
                     machine.how_read.page,
                 ),
@@ -659,12 +662,12 @@ mod set {
                     machine.how_read.cache_line,
                 ),
                 fact(
-                    "memory.total_bytes",
+                    MEMORY_TOTAL_BYTES,
                     machine.total_bytes,
                     machine.how_read.total,
                 ),
                 fact(
-                    "memory.allowed_bytes",
+                    MEMORY_ALLOWED_BYTES,
                     Some(machine.allowed_bytes),
                     machine.how_read.allowed,
                 ),
@@ -789,7 +792,7 @@ mod set {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             host: host.kind.as_str().to_owned(),
             profile: host.profile.as_str().to_owned(),
-            capabilities: host.capabilities.names().map(str::to_owned).collect(),
+            capabilities: registry.capabilities().words().map(str::to_owned).collect(),
             platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
             instrumented: t3dd_profiling::INSTRUMENTED,
             allocator: facts

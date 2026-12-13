@@ -176,32 +176,36 @@ const RANK_MASK: u64 = (1 << RANK_BITS) - 1;
 /// The most places a reserve holds.
 pub(crate) const MOST_PLACES: usize = 1 << RANK_BITS;
 
-/// Fixed (format): the state of a place, in the low byte of its word, by the number of its
-/// variant.
+/// Fixed (format): the state of a place, in the low byte of its word, by its rank (`rank`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
 pub(crate) enum PlaceState {
     /// In the list of the free places, or taken by a command that writes its request.
-    Free = 0,
+    Free,
     /// Its request is deposited, in the queue.
-    Deposited = 1,
+    Deposited,
     /// The host took its request.
-    Taken = 2,
+    Taken,
     /// The host answered it: its outcome is in the place.
-    Answered = 3,
+    Answered,
     /// Its command refused it, the host being closed.
-    Refused = 4,
+    Refused,
 }
 
+t3dd_base::define_choice_table!(pub(crate) PlaceState {
+    Free,
+    Deposited,
+    Taken,
+    Answered,
+    Refused
+} read);
+
 impl PlaceState {
-    /// The state of `byte`; a byte no state writes reads free.
+    /// The state of `byte`, the low byte of a word (`STATE_MASK`), which a rank holds whole; a
+    /// byte no state writes reads free.
     const fn of(byte: u64) -> Self {
-        match byte {
-            1 => Self::Deposited,
-            2 => Self::Taken,
-            3 => Self::Answered,
-            4 => Self::Refused,
-            _ => Self::Free,
+        match Self::from_rank(byte as usize) {
+            Some(state) => state,
+            None => Self::Free,
         }
     }
 }
@@ -213,7 +217,7 @@ pub(crate) struct PlaceWord(u64);
 impl PlaceWord {
     /// The word of use `count` in `state`, the reader not gone.
     pub(crate) const fn new(count: u64, state: PlaceState) -> Self {
-        Self(((count & COUNT_MASK) << COUNT_SHIFT) | state as u64)
+        Self(((count & COUNT_MASK) << COUNT_SHIFT) | state.rank() as u64)
     }
 
     /// The use count.
@@ -234,7 +238,7 @@ impl PlaceWord {
     /// The same word in `state`, the bit « reader gone » kept.
     #[must_use]
     pub(crate) const fn with_state(self, state: PlaceState) -> Self {
-        Self((self.0 & !STATE_MASK) | state as u64)
+        Self((self.0 & !STATE_MASK) | state.rank() as u64)
     }
 
     /// The same word with the bit « reader gone » set.
@@ -244,8 +248,8 @@ impl PlaceWord {
     }
 
     /// Whether it is the word of use `count` in `state`, whatever the bit « reader gone ».
-    pub(crate) const fn is(self, count: u64, state: PlaceState) -> bool {
-        self.count() == count & COUNT_MASK && self.state() as u8 == state as u8
+    pub(crate) fn is(self, count: u64, state: PlaceState) -> bool {
+        self.count() == count & COUNT_MASK && self.state() == state
     }
 }
 
@@ -290,6 +294,9 @@ pub(crate) struct SwitchPlace<A: QueueAtomics> {
     word: A::Word,
     /// The invocation that asked, written by the command.
     invocation: A::Word,
+    /// The source of that invocation, as one word (`SourceId::to_word`), its turn of replay
+    /// included: what the event of its answer carries, so that its wait ends on it.
+    source: A::Word,
     /// The module, the kind and the bit « `admin` granted », written by the command.
     request: A::Word,
     /// The outcome, written by the host alone at the answer.
@@ -304,6 +311,7 @@ impl<A: QueueAtomics> SwitchPlace<A> {
         Self {
             word: A::Word::new(PlaceWord::new(0, PlaceState::Free).0),
             invocation: A::Word::new(0),
+            source: A::Word::new(0),
             request: A::Word::new(0),
             outcome: core::array::from_fn(|_| A::Word::new(0)),
             named: (0..named_words).map(|_| A::Word::new(0)).collect(),
@@ -333,6 +341,8 @@ pub(crate) struct Taken {
     pub(crate) place: PlaceUse,
     /// The invocation that asked.
     pub(crate) invocation: u64,
+    /// The word of its source.
+    pub(crate) source: u64,
     /// The word of the request.
     pub(crate) request: u64,
 }
@@ -434,14 +444,21 @@ impl<A: QueueAtomics> SwitchQueue<A> {
         Some(PlaceUse { rank, count })
     }
 
-    /// Writes the request in the place taken (`taken`): the invocation and the word of the
-    /// request, then the word (count, deposited), released. The two fields are released as
-    /// well: a reader that sees one of them sees the place taken, and reads its word again.
-    pub(crate) fn write_request(&self, taken: PlaceUse, invocation: u64, request: u64) {
+    /// Writes the request in the place taken (`taken`): the invocation and the word of its
+    /// source, the word of the request, then the word (count, deposited), released. The fields
+    /// are released as well: a reader that sees one of them sees the place taken, and reads its
+    /// word again.
+    pub(crate) fn write_request(
+        &self,
+        taken: PlaceUse,
+        (invocation, source): (u64, u64),
+        request: u64,
+    ) {
         let Some(place) = self.place(taken.rank) else {
             return;
         };
         place.invocation.store(invocation, Ordering::Release);
+        place.source.store(source, Ordering::Release);
         place.request.store(request, Ordering::Release);
         place.word.store(
             PlaceWord::new(taken.count, PlaceState::Deposited).0,
@@ -481,7 +498,7 @@ impl<A: QueueAtomics> SwitchQueue<A> {
 
     /// Deposits the request of `invocation` in the place taken: written, queued, then the close
     /// read after the fence; a close seen refuses the request by its command's exchange.
-    pub(crate) fn deposit(&self, taken: PlaceUse, invocation: u64, request: u64) -> Deposit {
+    pub(crate) fn deposit(&self, taken: PlaceUse, invocation: (u64, u64), request: u64) -> Deposit {
         self.write_request(taken, invocation, request);
         self.enqueue(taken.rank);
         if self.closed_after_deposit() && self.refuse_own(taken) {
@@ -560,6 +577,7 @@ impl<A: QueueAtomics> SwitchQueue<A> {
                                     count: word.count(),
                                 },
                                 invocation: place.invocation.load(Ordering::Relaxed),
+                                source: place.source.load(Ordering::Relaxed),
                                 request: place.request.load(Ordering::Relaxed),
                             });
                         }
@@ -668,7 +686,6 @@ impl<A: QueueAtomics> SwitchQueue<A> {
 
     /// The word of the place of `used`, read sequentially consistent: what the final answer
     /// reads after its own fence.
-    #[cfg(test)]
     pub(crate) fn word_of(&self, used: PlaceUse) -> Option<PlaceWord> {
         Some(self.place(used.rank)?.word(Ordering::SeqCst))
     }
@@ -758,6 +775,23 @@ mod tests {
 
     use super::{Deposit, Hardware, PlaceRead, PlaceState, PlaceUse, PlaceWord, SwitchQueue};
 
+    /// The number of each state of a place is a format, kept in the low byte of its word: it
+    /// never changes.
+    #[test]
+    fn every_state_of_a_place_keeps_its_number() {
+        assert_eq!(PlaceState::ALL.map(PlaceState::rank), [0, 1, 2, 3, 4]);
+        assert_eq!(
+            PlaceState::ALL,
+            [
+                PlaceState::Free,
+                PlaceState::Deposited,
+                PlaceState::Taken,
+                PlaceState::Answered,
+                PlaceState::Refused
+            ]
+        );
+    }
+
     /// The word of a place packs its state, the bit « reader gone » and its count apart; a
     /// receipt packs the rank and the count apart.
     #[test]
@@ -785,7 +819,7 @@ mod tests {
             panic!("the one place is free");
         };
         assert!(queue.take_place().is_none(), "the reserve holds one place");
-        assert_eq!(queue.deposit(taken, 41, 9), Deposit::Queued);
+        assert_eq!(queue.deposit(taken, (41, 0), 9), Deposit::Queued);
         let mut named = [0];
         assert_eq!(
             queue.read_by_invocation(taken.rank, 41, &mut named),
@@ -822,7 +856,7 @@ mod tests {
         let Some(taken) = queue.take_place() else {
             panic!("the one place is free");
         };
-        assert_eq!(queue.deposit(taken, 3, 0), Deposit::RefusedClosed);
+        assert_eq!(queue.deposit(taken, (3, 0), 0), Deposit::RefusedClosed);
         assert!(
             queue.take_request().is_none(),
             "a refused place is not taken"

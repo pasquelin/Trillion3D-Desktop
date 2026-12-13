@@ -4,6 +4,7 @@
 //! its end takes what the table of confirmations keeps of it out (`ScriptRun::end`).
 
 use serde_json::Value;
+use t3dd_base::test_support::Outcome;
 
 use super::*;
 use crate::decl::Effect;
@@ -29,7 +30,7 @@ fn paused_replay(run: u32, lines: &[&str]) -> Result<ScriptRun, CommandError> {
 }
 
 /// A registry whose jobs a runner takes, and the source of the person.
-fn person_and_registry() -> Result<(Registry, CallSource), Box<dyn std::error::Error>> {
+fn person_and_registry() -> Outcome<(Registry, CallSource)> {
     let registry = registry()?;
     held_jobs(&registry);
     Ok((registry, interface()))
@@ -41,7 +42,7 @@ fn asked_by(
     person: &mut CallSource,
     name: &str,
     args: &str,
-) -> Result<Value, Box<dyn std::error::Error>> {
+) -> Outcome<Value> {
     let envelope = registry
         .call(person, CallRequest::json(name, args))
         .ready()
@@ -50,10 +51,7 @@ fn asked_by(
 }
 
 /// The tokens `confirmation.list` gives.
-fn listed(
-    registry: &Registry,
-    person: &mut CallSource,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+fn listed(registry: &Registry, person: &mut CallSource) -> Outcome<Vec<String>> {
     let list = asked_by(registry, person, "confirmation.list", "{}")?;
     Ok(list["result"]["confirmations"]
         .as_array()
@@ -64,11 +62,7 @@ fn listed(
 }
 
 /// The person approves the request `token`.
-fn approve(
-    registry: &Registry,
-    person: &mut CallSource,
-    token: u64,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn approve(registry: &Registry, person: &mut CallSource, token: u64) -> Outcome {
     let approved = asked_by(
         registry,
         person,

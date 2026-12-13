@@ -47,8 +47,9 @@ use crate::track::FrameError;
 /// the low-level declarations' own.
 pub const STEP_GRAPH: t3dd_ecs::GraphSlot = t3dd_ecs::GraphSlot(1);
 
-/// Fixed (format): the module of the template's own nodes, of the step and of the service.
-pub(crate) const FRAME_MODULE: ModuleName = ModuleName("frame");
+/// Fixed (format): the module `frame`: the module of the template's own nodes, of the step and
+/// of the service, and the one its sets of settings are declared for. Written once.
+pub const FRAME_MODULE: ModuleName = ModuleName("frame");
 
 /// Fixed (format): the name of the graph of a step, as `task.graph.list` shows it.
 const STEP_GRAPH_NAME: &str = "frame.step";
@@ -1355,14 +1356,17 @@ fn place_commands(world: &mut World, commands: Option<BoundaryCommands>) {
 #[cfg(test)]
 mod tests {
     use core::num::NonZeroU32;
+    use t3dd_base::test_support::Outcome;
 
-    use t3dd_base::NameKey;
+    use t3dd_base::ModuleName;
+    use t3dd_base::test_support::name_key;
     use t3dd_ecs::{AuthorityCheck, DeferredWriter, system};
     use t3dd_tasks::OrderConstraint;
 
     use super::{StepSystem, StepTarget, StepTemplate};
-    use crate::family::{Families, FamilyCadence, StepQuota, SystemFamily};
-    use crate::step::tests::{Outcome, scheduler, world};
+    use crate::family::{Families, FamilyCadence, StepQuota};
+    use crate::step::tests::{scheduler, world};
+    use crate::test_support::declare_test_family;
 
     /// A member of the family of several passes of the test.
     #[system(module = "frame_test", family = "frame_test_passes")]
@@ -1399,20 +1403,6 @@ mod tests {
         quota.served(quota.units());
     }
 
-    /// The family `name` of `cadence`, declared in `families`.
-    fn declare(families: &mut Families, name: &str, cadence: FamilyCadence) -> Outcome {
-        families.declare(SystemFamily {
-            name: NameKey::new(name)?,
-            cadence,
-            default_budget: t3dd_settings::key_default!(
-                t3dd_base::ModuleName("frame_test"),
-                crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
-            ),
-            passes: None,
-        })?;
-        Ok(())
-    }
-
     /// Each node of a family takes the rank of the members of its pass placed before it: from
     /// 0 at each pass of a family of several passes, a member left out taking none, and the
     /// members of a family of one pass placed as units of their own, a system apart between
@@ -1422,12 +1412,20 @@ mod tests {
         let mut families = Families::new();
         // Four passes: the lists of a pass, exchanged, serve again from the third pass on.
         let passes = NonZeroU32::new(4).ok_or("four passes")?;
-        declare(
+        declare_test_family(
             &mut families,
-            "frame_test_passes",
+            ModuleName("frame_test"),
+            name_key("frame_test_passes"),
             FamilyCadence::SubSteps(passes),
+            None,
         )?;
-        declare(&mut families, "frame_test_once", FamilyCadence::EveryStep)?;
+        declare_test_family(
+            &mut families,
+            ModuleName("frame_test"),
+            name_key("frame_test_once"),
+            FamilyCadence::EveryStep,
+            None,
+        )?;
         let systems = [
             &PASSES_A,
             &PASSES_KEPT_OUT,

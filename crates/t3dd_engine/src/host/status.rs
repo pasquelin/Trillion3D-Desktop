@@ -15,8 +15,15 @@ pub struct HostStatus {
     pub sleeps: u64,
     /// The wakes given by the journal: none of them runs a lot.
     pub journal_wakes: u64,
+    /// The wakes given by the boundary of a program that holds the main track, for a due of the
+    /// stop the loop asleep could not know: none of them runs a lot.
+    pub due_wakes: u64,
     /// The drains of the journal the loop posted.
     pub drains_posted: u64,
+    /// The wakes given by emitters of events on other threads: none of them runs a lot.
+    pub event_wakes: u64,
+    /// The passes of the sorter of events the loop made at rest, without a lot.
+    pub event_sorts: u64,
     /// The times the registry called its wake, those that found it awake already included.
     pub wakes: u64,
     /// Whether the server of the host serves.
@@ -45,7 +52,8 @@ mod set {
     /// State of the host without a track: its loop and the counters of its server.
     ///
     /// Answers the service lots run, those that applied a change of settings, the times the
-    /// loop slept and was woken, the times the journal woke it and the drains it posted,
+    /// loop slept and was woken, the times the journal woke it and the drains it posted, the
+    /// times an emitter of events woke it and the passes of the sorter it made at rest,
     /// whether the server serves, and its counters: the envelopes
     /// no call waited for, the rounds and the sleeps of its router, the calls that wait for a
     /// place.
@@ -86,7 +94,10 @@ mod set {
             changed_lots: state.changed_lots.load(Ordering::Acquire),
             sleeps: state.sleeps.load(Ordering::Acquire),
             journal_wakes: state.journal_wakes(),
+            due_wakes: state.due_wakes(),
             drains_posted: state.drains_posted(),
+            event_wakes: state.event_wakes(),
+            event_sorts: state.event_sorts(),
             wakes: state.wakes.load(Ordering::Acquire),
             serving: state.serving.load(Ordering::Acquire),
             unclaimed_envelopes,

@@ -8,6 +8,7 @@ pub mod demands;
 pub mod describe;
 pub mod drop_panics;
 pub mod emitter;
+pub mod endings;
 pub mod fact_room;
 pub mod facts;
 pub mod generations;

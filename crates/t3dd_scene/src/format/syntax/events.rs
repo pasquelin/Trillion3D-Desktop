@@ -340,10 +340,12 @@ impl Receiver<'_, '_> {
             EventKind::StdTableOpen => self.table_open(span, false),
             EventKind::StdTableClose | EventKind::ArrayTableClose => self.close_header(span),
             EventKind::ArrayTableOpen => self.table_open(span, true),
-            EventKind::InlineTableOpen => self.inline_table_open(span),
-            EventKind::InlineTableClose => self.inline_table_close(span),
-            EventKind::ArrayOpen => self.array_open(span),
-            EventKind::ArrayClose => self.array_close(span),
+            EventKind::InlineTableOpen => {
+                self.open_nested(span, Frame::Inline { implicit: 0 }, SyntaxEvent::TableStart);
+            }
+            EventKind::InlineTableClose => self.close_nested(span, SyntaxEvent::TableEnd),
+            EventKind::ArrayOpen => self.open_nested(span, Frame::List, SyntaxEvent::ListStart),
+            EventKind::ArrayClose => self.close_nested(span, SyntaxEvent::ListEnd),
             EventKind::SimpleKey => self.simple_key(&event),
             EventKind::KeySep | EventKind::ValueSep => self.line_has_content = true,
             EventKind::KeyValSep => self.key_val_sep(span),
@@ -363,38 +365,24 @@ impl Receiver<'_, '_> {
         self.parts.clear();
     }
 
-    /// An inline table opens. The frames of the values are followed in both modes: a key
-    /// inside a value is no key of an entry.
-    fn inline_table_open(&mut self, span: Span) {
+    /// A nested value opens (an inline table, `frame` `Inline`, or a list, `frame` `List`),
+    /// giving `event`. The frames of the values are followed in both modes: a key inside a
+    /// value is no key of an entry.
+    fn open_nested(&mut self, span: Span, frame: Frame, event: SyntaxEvent) {
         self.line_has_content = true;
-        self.frames.push(Frame::Inline { implicit: 0 });
+        self.frames.push(frame);
         if self.full() {
-            self.give(SyntaxEvent::TableStart, span);
+            self.give(event, span);
         }
     }
 
-    fn inline_table_close(&mut self, span: Span) {
+    /// A nested value closes (an inline table or a list), giving `event`: the value it was
+    /// is done.
+    fn close_nested(&mut self, span: Span, event: SyntaxEvent) {
         self.line_has_content = true;
         self.frames.pop();
         if self.full() {
-            self.give(SyntaxEvent::TableEnd, span);
-            self.value_done(span.end());
-        }
-    }
-
-    fn array_open(&mut self, span: Span) {
-        self.line_has_content = true;
-        self.frames.push(Frame::List);
-        if self.full() {
-            self.give(SyntaxEvent::ListStart, span);
-        }
-    }
-
-    fn array_close(&mut self, span: Span) {
-        self.line_has_content = true;
-        self.frames.pop();
-        if self.full() {
-            self.give(SyntaxEvent::ListEnd, span);
+            self.give(event, span);
             self.value_done(span.end());
         }
     }

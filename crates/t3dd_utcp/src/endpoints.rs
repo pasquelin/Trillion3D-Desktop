@@ -46,40 +46,12 @@ impl Template {
             .into_iter()
             .find(|template| template.as_str() == name)
     }
-
-    /// The bit of the template in a [`TemplateSet`].
-    const fn bit(self) -> u8 {
-        match self {
-            Self::Cli => 1,
-            Self::Http => 1 << 1,
-            Self::Sse => 1 << 2,
-        }
-    }
 }
 
-/// A set of templates: those asked for, or those a manual uses.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct TemplateSet(u8);
-
-impl TemplateSet {
-    /// No template.
-    pub const EMPTY: Self = Self(0);
-
-    /// The set with `template` added.
-    #[must_use]
-    pub const fn with(self, template: Template) -> Self {
-        Self(self.0 | template.bit())
-    }
-
-    /// Whether the set holds `template`.
-    pub const fn contains(self, template: Template) -> bool {
-        self.0 & template.bit() != 0
-    }
-
-    /// Whether the set holds no template.
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
+t3dd_base::define_flags! {
+    /// A set of templates: those asked for, or those a manual uses.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct TemplateSet(u8) of Template;
 }
 
 /// The HTTP server of the tool: a port of `127.0.0.1`, written literally in each template,
@@ -117,27 +89,13 @@ static VARIABLE_NOT_A_NAME: MessageTemplate = MessageTemplate::checked(
     None,
 );
 
-/// The variables of the environment the engine reads under Unix to find the folders of the
-/// user, written once here (the facade reads them, `core.md` §3.7; no crate publishes them):
-/// the configuration, the data, the cache (`reglages.md` §3.6, `os.user_*_dir`: under Linux
-/// `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_CACHE_HOME`, else under `$HOME`; under macOS
-/// under `$HOME`), the private folder where the tool finds its hosts (`commandes.md` §3.9.1:
-/// `$XDG_RUNTIME_DIR` under Linux, `$TMPDIR` under macOS). The `cli` template passes on each:
-/// without them, `t3dd call` run by a client of UTCP would read other folders than the
-/// terminal does.
-pub const UNIX_FOLDER_VARIABLES: &[&str] = &[
-    "HOME",
-    "TMPDIR",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_CACHE_HOME",
-    "XDG_RUNTIME_DIR",
-];
-
-/// The variables the engine reads under Windows to find the folders of the user
-/// (`reglages.md` §3.6: `%APPDATA%` for the configuration, `%LOCALAPPDATA%` for the data, the
-/// cache and the private folder of `commandes.md` §3.9.1).
-pub const WINDOWS_FOLDER_VARIABLES: &[&str] = &["APPDATA", "LOCALAPPDATA"];
+/// The variables of the environment the engine reads to find the folders of the person, under
+/// Unix (`UNIX_FOLDER_VARIABLES`) and under Windows (`WINDOWS_FOLDER_VARIABLES`), published by the
+/// crate that reads them (`core.md` amendment 79): the configuration, the data, the cache
+/// (`reglages.md` §3.6, `os.user_*_dir`), and the private folder where the tool finds its hosts
+/// (`commandes.md` §3.9.1). The `cli` template passes on each: without them, `t3dd call` run by
+/// a client of UTCP would read other folders than the terminal does.
+pub use t3dd_user_folders::{UNIX_FOLDER_VARIABLES, WINDOWS_FOLDER_VARIABLES};
 
 /// The variables of the environment the reference client of UTCP passes to a `cli` command
 /// under Unix when the template names none (`python-utcp`,
@@ -394,6 +352,19 @@ mod tests {
 
     use super::*;
 
+    /// `Template::ALL` lists every template once, in order:
+    /// the members of `TemplateSet`.
+    #[test]
+    fn every_template_is_listed() {
+        t3dd_base::test_support::lists_every_variant(Template::Cli, &Template::ALL, |template| {
+            match template {
+                Template::Cli => Some(Template::Http),
+                Template::Http => Some(Template::Sse),
+                Template::Sse => None,
+            }
+        });
+    }
+
     #[test]
     fn template_names_round_trip() {
         for template in Template::ALL {
@@ -404,11 +375,11 @@ mod tests {
 
     #[test]
     fn template_set_holds_what_it_was_given() {
-        let set = TemplateSet::EMPTY.with(Template::Cli).with(Template::Sse);
+        let set = TemplateSet::NONE.with(Template::Cli).with(Template::Sse);
         assert!(set.contains(Template::Cli) && set.contains(Template::Sse));
         assert!(!set.contains(Template::Http));
-        assert!(TemplateSet::EMPTY.is_empty() && !set.is_empty());
-        assert_eq!(TemplateSet::default(), TemplateSet::EMPTY);
+        assert!(TemplateSet::NONE.is_empty() && !set.is_empty());
+        assert_eq!(TemplateSet::default(), TemplateSet::NONE);
     }
 
     #[test]
@@ -447,7 +418,7 @@ mod tests {
 
     #[test]
     fn program_is_one_plain_word() -> Result<(), CommandError> {
-        let endpoints = UtcpEndpoints::new(TemplateSet::EMPTY.with(Template::Cli));
+        let endpoints = UtcpEndpoints::new(TemplateSet::NONE.with(Template::Cli));
         assert_eq!(endpoints.program(), PROGRAM);
         let built = endpoints.clone().with_program("../target/debug/t3dd")?;
         assert_eq!(built.program(), "../target/debug/t3dd");
@@ -507,7 +478,7 @@ mod tests {
 
     #[test]
     fn the_client_system_chooses_the_variables() -> Result<(), CommandError> {
-        let endpoints = UtcpEndpoints::new(TemplateSet::EMPTY.with(Template::Cli));
+        let endpoints = UtcpEndpoints::new(TemplateSet::NONE.with(Template::Cli));
         assert_eq!(endpoints.system(), ClientSystem::of_this_build());
         assert_eq!(
             endpoints.inherited_variables(),

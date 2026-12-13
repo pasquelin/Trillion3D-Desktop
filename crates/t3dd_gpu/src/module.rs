@@ -12,7 +12,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 use std::sync::mpsc::{RecvError, sync_channel};
 
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{
     EngineError, ErrorMessage, HasErrorCode, HostProfile, MessageTemplate, ModuleName,
     MonotonicClock, NameKey,
@@ -718,7 +717,7 @@ impl ModuleDefinition for GpuModule {
             })
             .collect::<Result<Vec<_>, _>>()?;
         declared.setting_keys(PATH_FORCE_KEYS, keys);
-        declared.error_codes(codes::ALL);
+        declared.error_codes(&codes::LIST);
         declared.journal_channel(GPU_CHANNEL, t3dd_module::channel_level!(GPU_CHANNEL_LEVEL));
         declared.capability(HOST_CAPABILITY);
         declared.fact(facts::GPU_FACTS);
@@ -916,7 +915,7 @@ struct Running {
 }
 
 impl RunningModule for Running {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_changed(
         &mut self,

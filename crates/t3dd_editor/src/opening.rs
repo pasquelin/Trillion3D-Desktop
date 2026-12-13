@@ -26,7 +26,7 @@ const OPENING_THREAD: &str = "opening";
 
 /// What is known before the window is made: the font asked (the sans-serif of the system without
 /// one) and the settings of the text.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Fonts {
     pub(crate) font: Option<PathBuf>,
     pub(crate) values: TextValues,

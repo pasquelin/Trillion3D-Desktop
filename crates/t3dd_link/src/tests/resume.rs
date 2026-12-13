@@ -5,8 +5,9 @@
 //! count of jobs given is the count of calls applied.
 
 use std::net::Shutdown;
+use t3dd_base::test_support::Outcome;
 
-use t3dd_command::MAIN_TRACK;
+use t3dd_base::TrackId;
 
 use super::*;
 
@@ -41,7 +42,7 @@ fn left_while_waiting(
     stepped: &mut Stepped,
     start: Instant,
     sent: &[u8],
-) -> Result<(UnixStream, u32), Box<dyn Error>> {
+) -> Outcome<(UnixStream, u32)> {
     let mut first = stepped.raw()?;
     send_raw(&mut first, sent)?;
     first.shutdown(Shutdown::Write)?;
@@ -57,7 +58,7 @@ fn taken_back(
     start: Instant,
     source: u32,
     then: &[u8],
-) -> Result<UnixStream, Box<dyn Error>> {
+) -> Outcome<UnixStream> {
     let mut back = stepped.raw()?;
     let mut sent = hello_with(&stepped.token, Some(source));
     sent.extend_from_slice(then);
@@ -71,7 +72,7 @@ fn taken_back(
 
 /// The next message of `stream`: the call it answers, and its envelope, or the code and the
 /// text of its refusal.
-fn answered(stream: &mut UnixStream) -> Result<(Option<u64>, String), Box<dyn Error>> {
+fn answered(stream: &mut UnixStream) -> Outcome<(Option<u64>, String)> {
     answer_of(&read_raw(stream)?)
 }
 
@@ -367,7 +368,7 @@ fn a_call_again_with_both_keys_equal_is_busy() -> Outcome {
 
 #[test]
 fn a_boundary_call_again_after_a_resume_is_applied_once() -> Outcome {
-    let main = MAIN_TRACK.to_raw();
+    let main = TrackId::MAIN.to_raw();
     let (registry, _main, _other) = two_tracks(main + 1)?;
     let mut stepped = Stepped::open_on(registry, LinkSettings::default())?;
     let start = Instant::now();
@@ -583,7 +584,7 @@ fn advised_under(most: u64) -> String {
 
 /// A registry whose keys of request keep the least bytes (`command.request_keys_bytes`): an
 /// answer past them is kept as a refusal.
-fn least_kept_registry() -> Result<(Arc<Registry>, Arc<probe::HeldJobs>), Box<dyn Error>> {
+fn least_kept_registry() -> Outcome<(Arc<Registry>, Arc<probe::HeldJobs>)> {
     probe::registry_with(&t3dd_command::CommandSettingsValues {
         request_keys_bytes: t3dd_command::settings::bounds::REQUEST_KEYS_BYTES_LEAST,
         ..command_settings()
@@ -673,7 +674,7 @@ fn an_answer_that_cannot_be_written_after_a_cut_is_kept_as_a_short_refusal() -> 
 }
 
 /// Whether `envelope` is an answer `pending` without error, that names `job` to follow.
-fn pending_with(envelope: &str, job: t3dd_command::JobId) -> Result<bool, Box<dyn Error>> {
+fn pending_with(envelope: &str, job: t3dd_command::JobId) -> Outcome<bool> {
     let mut text = [0_u8; t3dd_base::RAW_HANDLE_TEXT_BYTES];
     let bytes = job.write_text(&mut text);
     let job = std::str::from_utf8(&text[..bytes])?;
@@ -858,8 +859,8 @@ fn a_joined_call_waits_its_own_bound_then_hears_its_first_runs_still() -> Outcom
     );
     // Called again with a wait of its own, which nobody answers: it waits it, then hears that its
     // first call runs still, worth retrying after the delay `busy` advises.
-    let advised = format!(" in {} ms ", registry.retry_after_ms(MAIN_TRACK));
-    let runs_still = |answer: &[u8]| -> Result<bool, Box<dyn Error>> {
+    let advised = format!(" in {} ms ", registry.retry_after_ms(TrackId::MAIN));
+    let runs_still = |answer: &[u8]| -> Outcome<bool> {
         let answer = text(answer)?;
         Ok(answer.contains(r#""code":"command.timeout""#)
             && answer.contains(r#""retryable":true"#)
@@ -994,7 +995,7 @@ fn the_sources_kept_follow_the_places_set_while_serving() -> Outcome {
             send_raw(&mut stream, &hello(&stepped.token))?;
             Ok(stream)
         })
-        .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+        .collect::<Outcome<Vec<_>>>()?;
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 3)?;
     drop(clients);
     stepped.turn_until(start, |endpoint| endpoint.handle().status().open == 0)?;

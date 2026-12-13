@@ -12,24 +12,25 @@ pub use declared::{
     SET as TASK_SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED, UNTHROTTLED,
 };
 pub use settings::{
-    AudioFallback, AutoOff, AutoOnOff, DedicatedClass, EditorClass, FrameClass, FrameHelps,
-    GraphTableSettings, KEPT_PLACES, OnPanic, PauseAtThermal, PinWorkers, ServiceClass,
-    ServiceHelps, TASK_MODULE, TASK_SETS, TaskBackgroundSettings, TaskDedicatedClassSettings,
-    TaskDedicatedStackSettings, TaskEditorSettings, TaskFixedTaskSlotsSettings,
-    TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings, TaskNoiseSettings, TaskPanicSettings,
-    TaskPerfHintSettings, TaskPortsSettings, TaskPrimingSettings, TaskRuleSettings,
-    TaskServiceSettings, TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings,
-    TaskSpinRatioSettings, TaskSpinSettings, TaskStackSettings, TaskStealSettings,
-    TaskTestSettings, TaskThreadsSettings, TaskThrottleSettings, TaskTimerSettings,
-    TaskTopologySettings, WakeChoice, declare_sets, service_class_rule,
+    AudioFallback, AutoOff, DedicatedClass, EditorClass, FrameClass, GraphTableSettings,
+    KEPT_PLACES, OnPanic, PauseAtThermal, ServiceClass, ServiceHelps, TASK_MODULE, TASK_SETS,
+    TaskBackgroundSettings, TaskDedicatedClassSettings, TaskDedicatedStackSettings,
+    TaskEditorSettings, TaskFixedTaskSlotsSettings, TaskGlobalQueueSlotsSettings,
+    TaskJobSlotsSettings, TaskNoiseSettings, TaskPanicSettings, TaskPerfHintSettings,
+    TaskPortsSettings, TaskPrimingSettings, TaskRuleSettings, TaskServiceSettings, TaskSettingSets,
+    TaskSettings, TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskSpinSettings,
+    TaskStackSettings, TaskStealSettings, TaskTestSettings, TaskThreadsSettings,
+    TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, declare_sets,
+    service_class_rule,
 };
 pub(crate) use settings::{CONDUCTOR_PLAYER_PLACES, TIMEKEEPER_PLACES};
 pub(crate) use settings::{
     JOB_SLOTS_MOST, MOST_PARTICIPANT_PLACES, REREAD_INTERVAL_LEAST_MS, blocking_within,
     calibration_runs_valid, factors_valid, frame_workers_valid, frame_workers_within,
-    host_plays_images, interrupt_valid, iterations_valid, local_queue_valid, participants_within,
-    reread_interval_valid, reserve_participants, rules_in, service_class_of_host, service_helps_on,
-    service_spin_ratio, service_workers_within, wake_fill_valid, workers_valid,
+    host_plays_images, interrupt_valid, iterations_valid, lifted_to_floor, local_queue_valid,
+    participants_within, reread_interval_valid, reserve_participants, rules_in,
+    service_class_floor_of_system, service_class_of_host, service_helps_on, service_spin_ratio,
+    service_workers_within, wake_fill_valid, workers_valid,
 };
 pub use topics::{
     TaskEventWords, TaskEvents, ThrottleEvents, WORKER_PANIC_FAMILY, WORKER_PANIC_HEAD,

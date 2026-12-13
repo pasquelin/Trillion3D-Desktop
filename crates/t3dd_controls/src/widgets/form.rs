@@ -203,7 +203,8 @@ fn span_halves(
     control: Rect,
     words: [&str; SPAN_WORDS],
 ) -> [(i64, Rect, i64); SPAN_ENDS] {
-    let half = ((control.w - look.gap) / HALVES).max(0);
+    let [first, second] = control.halves_apart(look.gap);
+    let half = first.w;
     let unit = text.width(look.field_style, words[2]);
     let lay = |x: i64, word: &str| {
         let start = x + text.width(look.field_style, word) + look.gap;
@@ -211,17 +212,14 @@ fn span_halves(
         let number = Rect::new(start, control.y, (end - start).max(0), control.h);
         (x, number, number.right() + look.gap / HALVES)
     };
-    [
-        lay(control.x, words[0]),
-        lay(control.right() - half, words[1]),
-    ]
+    [lay(first.x, words[0]), lay(second.x, words[1])]
 }
 
 impl<'a> FormField<'a> {
     /// Its default as its control holds it: the default of the schema when it is of the kind of
     /// the field, else the empty value of that kind (a schema that gives a text for a number
     /// shows nothing it did not mean); a number within its bounds.
-    fn default_value(&self) -> FormValue<'a> {
+    pub fn default_value(&self) -> FormValue<'a> {
         let value = if fits(self.kind, self.default) {
             self.default
         } else {
@@ -354,6 +352,23 @@ impl Form {
             Control::Colour(field) => FormValue::Colour(field.color()),
             Control::Span([from, to]) => FormValue::Span(from.value(), to.value()),
         })
+    }
+
+    /// The field whose value is still being given, if one: a text or a number being typed or
+    /// dragged, a colour whose picker is open or whose value is being typed. What every other
+    /// field holds is final, whatever ended its edit (Tab, Enter, a press on another control, the
+    /// end of a drag): the one way the caller reads what a form holds to keep.
+    pub fn editing(&self) -> Option<usize> {
+        let focus = self.focus?;
+        let given = |field: &NumberField| field.is_editing() || field.is_pressed();
+        let editing = match self.controls.get(focus)? {
+            Control::Switch(..) => false,
+            Control::Number(field, _) => given(field),
+            Control::Text(field) => field.is_editing(),
+            Control::Colour(field) => field.is_open() || field.is_typing(),
+            Control::Span(ends) => ends.iter().any(given),
+        };
+        editing.then_some(focus)
     }
 
     /// Puts `value` back in the field at `index` (an undo, a default).

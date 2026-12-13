@@ -53,8 +53,9 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 
-use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, NanoDuration, Nanos, TrackId};
+use t3dd_base::{HostSet, KnownModule, ModuleName, NanoDuration, Nanos, TrackId};
 use t3dd_command::test_support::HeldJobs;
 use t3dd_command::{
     CallRequest, CallSource, InvocationId, JobPoll, Registry, Status, command_args, command_result,
@@ -77,17 +78,15 @@ use t3dd_settings::{
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use crate::commands::{commands_on, test_settings_service};
-use crate::l2_common::facts::{registry_of, session_write, test_rules};
+use crate::l2_common::facts::{named_session_write, registry_of, test_rules};
 use crate::l2_common::journal::journal_lines_after;
-use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
-use crate::l2_common::{
-    INNER_LIMIT, Rig, config, locked, wait_for, wakes, within, within_alone, world_of,
-};
+use crate::l2_common::settings::{TrialTrack, as_u32, world_value};
+use crate::l2_common::{Rig, config, locked, wait_for, wakes, within, within_alone, world_of};
 use crate::tally::{
     SPENT_PERMILLE, TALLY_READER, Tally, TallyBoundarySettings, TallyPlaySettings, read_spent,
     tally_registry,
 };
-use crate::trial::{add_track_in, install_copies, main_settings, service_graph};
+use crate::trial::{add_track_in, install_born, main_settings, service_graph};
 
 /// The arguments of the global job of the tests: the digit its end appends to the tally, and in
 /// how many slices its end is applied.
@@ -172,12 +171,12 @@ static DIRECTORY: &[KnownModule] = &[
     KnownModule {
         name: ModuleName("tally"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("idle"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
 ];
 
@@ -223,9 +222,6 @@ impl ConductorWaiter for CountingWaiter {
 /// flight is never taken for the rest.
 const QUIET: Duration = Duration::from_millis(150);
 
-/// How often a driver looks at the waits.
-const LOOK: Duration = Duration::from_millis(1);
-
 /// What a driver reaches from its own thread while the conductor's loop runs on the test's.
 #[derive(Clone)]
 struct Outside {
@@ -239,23 +235,23 @@ struct Outside {
 
 impl Outside {
     /// The waits begun once the conductor is at rest: inside one wait without a deadline for
-    /// `QUIET`, past `after` waits begun, and `until` holds. Fails past `INNER_LIMIT` with
+    /// `QUIET`, past `after` waits begun, and `until` holds. Fails past `TEST_WAIT_LIMIT` with
     /// `what`.
     fn settled(&self, what: &str, after: u64, until: &dyn Fn(&Self) -> bool) -> u64 {
-        let started = Instant::now();
         let mut seen = self.waits.begun.load(Ordering::SeqCst);
         let mut since = Instant::now();
-        loop {
-            std::thread::sleep(LOOK);
+        let came = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             let begun = self.waits.begun.load(Ordering::SeqCst);
             if begun != seen || !self.waits.open.load(Ordering::SeqCst) || begun <= after {
                 seen = begun;
                 since = Instant::now();
-            } else if since.elapsed() >= QUIET && until(self) {
-                return seen;
+                false
+            } else {
+                since.elapsed() >= QUIET && until(self)
             }
-            assert!(started.elapsed() < INNER_LIMIT, "never came: {what}");
-        }
+        });
+        assert!(came, "never came: {what}");
+        seen
     }
 
     /// The waits the conductor took for `act` and what follows it, up to its rest once `until`
@@ -362,7 +358,7 @@ fn units_of(view: &FactView<'_>) -> SettingValue {
 const SETS: [(&str, &SettingSetDecl); 5] = [
     ("tally", TallyBoundarySettings::DECL),
     ("tally", TallyPlaySettings::DECL),
-    ("trial", &TRIAL_TRACK_SET),
+    ("trial", TrialTrack::DECL),
     (SETTING_MODULE.0, FileSettings::DECL),
     ("idle", RipeSettings::DECL),
 ];
@@ -470,10 +466,7 @@ impl Bench {
             panic!("the boundary opens: {error}");
         }
         let mut service = Box::new(test_settings_service(registry_of(&SETS)));
-        let copies = service
-            .registry_mut()
-            .track_born(main, Some(key("main")), None);
-        install_copies(&mut rig, main, copies);
+        install_born(&mut rig, &mut service, main, "main");
         prepare(&mut service);
         rig.conductor
             .set_settings_service(main_settings(&registry, service));
@@ -523,16 +516,17 @@ impl Bench {
 
     /// Lets the main track play until it falls asleep, the loop at rest.
     fn asleep(&mut self) {
-        let started = Instant::now();
-        while !self.state_is(|state| matches!(state, TrackState::Asleep { .. })) {
-            self.drive(&mut Lent::default(), |outside| {
-                outside.settled("the rest", 0, &|_| true);
-            });
-            assert!(
-                started.elapsed() < INNER_LIMIT,
-                "the main track never slept"
-            );
-        }
+        // A drive to the rest between two looks, kept in the fact waited for.
+        let slept = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            let asleep = self.state_is(|state| matches!(state, TrackState::Asleep { .. }));
+            if !asleep {
+                self.drive(&mut Lent::default(), |outside| {
+                    outside.settled("the rest", 0, &|_| true);
+                });
+            }
+            asleep
+        });
+        assert!(slept, "the main track never slept");
     }
 
     /// Whether the state of the main track passes `test`.
@@ -584,7 +578,7 @@ impl Bench {
 
     /// The lots of service of the main track that came back having done nothing.
     fn idle_lots(&self) -> u64 {
-        self.rig.conductor.status().service_lots_idle
+        self.rig.conductor.status().events.service_lots_idle
     }
 }
 
@@ -746,7 +740,7 @@ fn paused() -> Bench {
 
 /// An entry that sets the page of the lists of the settings service, `value`.
 fn page_write(value: u64) -> SettingsEntry {
-    session_write("setting.list_page_size", SettingValue::Unsigned(value))
+    named_session_write("setting.list_page_size", SettingValue::Unsigned(value))
 }
 
 /// The clock of the engine, now.
@@ -916,7 +910,7 @@ fn a_paused_track_cut_by_its_budget_gets_its_next_lot() {
             ..TALLY_READER
         };
         let mut bench = Bench::new(true, reader, |service| {
-            let entry = session_write(
+            let entry = named_session_write(
                 "tally.boundary.budget_permille@main",
                 SettingValue::Unsigned(SPENT_PERMILLE.into()),
             );
@@ -974,7 +968,7 @@ fn a_fact_that_matured_is_not_idle() {
     within(|| {
         // The facts that give means back settle a short time, which the test waits for.
         let mut bench = Bench::new(true, TALLY_READER, |service| {
-            let entry = session_write("setting.fact_settle_ms", SettingValue::Unsigned(1));
+            let entry = named_session_write("setting.fact_settle_ms", SettingValue::Unsigned(1));
             assert!(service.push(entry).is_ok());
             let cores = FactSet::new().with("cpu.available_total", FactValue::Unsigned(4));
             assert!(service.push(SettingsEntry::Facts(cores)).is_ok());
@@ -993,12 +987,11 @@ fn a_fact_that_matured_is_not_idle() {
         };
         let generation = bench.service().registry().facts_generation();
         let idle = bench.idle_lots();
-        let started = Instant::now();
         // The lot of the deadline, once the clock of the service reached it.
-        while now(&bench) < due {
-            assert!(started.elapsed() < INNER_LIMIT, "the deadline never came");
-            std::thread::yield_now();
-        }
+        assert!(
+            until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || now(&bench) >= due),
+            "the deadline never came"
+        );
         let at = now(&bench);
         bench.rig.settle_with(&mut lent, at);
         assert!(bench.service().registry().facts_generation() > generation);
@@ -1131,5 +1124,131 @@ fn an_idle_lot_says_each_of_its_reasons() {
         bench.rig.settle_with(&mut lent, at);
         assert_eq!(bench.idle_lots(), idle + 1);
         assert_eq!(journal_lines_after(0, "frame", ASKED_LINE) - said, 1);
+    });
+}
+
+/// Fixed (test): how far after the instant of the cycle the facade of a test wants the next one.
+const FACADE_DUE_AFTER: NanoDuration = NanoDuration::from_millis(1);
+
+/// The facade of a test that wants the next cycle by a due of its own: it counts the ends of
+/// cycle it is told of.
+struct DueAtCycleEnd {
+    /// The instant it wants the next cycle by.
+    due: Nanos,
+    /// The ends of cycle it was told of.
+    told: u32,
+}
+
+impl ServiceSource for DueAtCycleEnd {
+    fn pending(&self, _track: TrackId) -> ServiceDemand {
+        ServiceDemand::NONE
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        ServiceBundle::new(track, demand)
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
+
+    fn at_cycle_end(&mut self, _now: Nanos) -> Option<Nanos> {
+        self.told += 1;
+        Some(self.due)
+    }
+}
+
+/// The end of each cycle is told to the facade, on the conductor's thread, and the deadline of
+/// the cycle takes the instant the facade gives back when it is nearer (`core.md` amendment 66):
+/// what sorts the events of a host with a conductor at rest. Fault posed: the end of the cycle
+/// not told → a paused track gives the cycle no deadline.
+#[test]
+fn the_end_of_a_cycle_takes_the_due_of_the_facade() {
+    within_alone(|| {
+        let mut bench = paused();
+        let at = now(&bench);
+        let due = at.saturating_add(FACADE_DUE_AFTER);
+        let mut facade = DueAtCycleEnd { due, told: 0 };
+        let report = bench
+            .rig
+            .conductor
+            .cycle(&bench.rig.scheduler, &mut facade, at)
+            .unwrap_or_else(|error| panic!("the cycle: {error}"));
+        assert_eq!(facade.told, 1, "the end of the cycle told once");
+        assert!(
+            report.deadline.is_some_and(|deadline| deadline <= due),
+            "the deadline of the cycle {:?} past the due of the facade {due:?}",
+            report.deadline
+        );
+    });
+}
+
+/// Fixed (test): the looks before the wait at which the facade of a test says its work due.
+const DUE_LOOKS: u32 = 2;
+
+/// The facade of a test whose work is due at its first `DUE_LOOKS` looks before the wait, then
+/// never: it counts the looks and the ends of the waits it is told of.
+struct DueBeforeWait {
+    /// The looks before the wait.
+    looks: Arc<AtomicU32>,
+    /// The waits said ended.
+    ended: Arc<AtomicU32>,
+}
+
+impl ServiceSource for DueBeforeWait {
+    fn pending(&self, _track: TrackId) -> ServiceDemand {
+        ServiceDemand::NONE
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        ServiceBundle::new(track, demand)
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
+
+    fn before_wait(&mut self, _until: Option<Nanos>, _a_return_wakes: bool) -> Option<Nanos> {
+        let looked = self.looks.fetch_add(1, Ordering::AcqRel);
+        // The origin of the clock: an instant always past.
+        (looked < DUE_LOOKS).then(Nanos::default)
+    }
+
+    fn after_wait(&mut self) {
+        self.ended.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// The facade is told each wait last, after every other look of the conductor, and work it
+/// says due then skips the wait, counted as a sleep skipped; every look is followed by the end
+/// of its wait (`core.md` amendment 66): what keeps an event a task played by the conductor on
+/// its thread emitted from waiting for a wake that never comes. Fault posed: the wait not told
+/// to the facade → no look, the script's wait for them fails.
+#[test]
+fn a_due_of_the_facade_before_the_wait_skips_it() {
+    within_alone(|| {
+        let mut bench = paused();
+        let skipped = bench.rig.conductor.status().tally.sleeps_skipped;
+        let looks = Arc::new(AtomicU32::new(0));
+        let ended = Arc::new(AtomicU32::new(0));
+        let mut facade = DueBeforeWait {
+            looks: Arc::clone(&looks),
+            ended: Arc::clone(&ended),
+        };
+        let seen = Arc::clone(&looks);
+        bench.drive(&mut facade, move |_outside| {
+            assert!(
+                until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                    seen.load(Ordering::Acquire) > DUE_LOOKS
+                }),
+                "the conductor never told the facade its waits"
+            );
+        });
+        let status = bench.rig.conductor.status();
+        assert!(
+            status.tally.sleeps_skipped >= skipped + u64::from(DUE_LOOKS),
+            "the waits the facade's work skipped are counted"
+        );
+        assert_eq!(
+            ended.load(Ordering::Acquire),
+            looks.load(Ordering::Acquire),
+            "every look followed by the end of its wait"
+        );
     });
 }

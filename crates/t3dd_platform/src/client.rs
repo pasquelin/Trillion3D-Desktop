@@ -15,8 +15,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use t3dd_base::define_handle;
 use t3dd_collections::BoundedQueue;
+use t3dd_math::PAIR_PARTS;
 
-use crate::backend::{LoopWaker, PAIR, WindowError};
+use crate::backend::{LoopWaker, WindowError};
 use crate::codes;
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayBoard, DisplayKey, DisplayListView};
@@ -93,7 +94,7 @@ pub struct WindowSpec {
     pub title: Box<str>,
     /// The size of its inner area, in pixels; the system's choice when absent, a part of the
     /// display (`window.initial_size_permille`).
-    pub size_px: Option<[u32; PAIR]>,
+    pub size_px: Option<[u32; PAIR_PARTS]>,
     /// How it takes the screen.
     pub mode: WindowMode,
     /// Whether the system draws its frame.
@@ -109,9 +110,9 @@ pub enum WindowChange {
     /// Its title, at most `window.title_max_bytes` bytes.
     Title(Box<str>),
     /// The size of its inner area, in pixels.
-    Size([u32; PAIR]),
+    Size([u32; PAIR_PARTS]),
     /// The position of its outer frame, in pixels.
-    Position([i32; PAIR]),
+    Position([i32; PAIR_PARTS]),
     /// How it takes the screen.
     Mode(WindowMode),
     /// The cursor over it.
@@ -228,28 +229,23 @@ impl PumpCounts {
     }
 }
 
-/// Fixed (format): what the loop knows of the displays, its number on the link.
-#[repr(u8)]
+/// Fixed (format): what the loop knows of the displays, its rank on the link.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum DisplaysSeen {
     /// Not read yet.
-    Unknown = 0,
+    Unknown,
     /// The last read found none: a session without a display.
-    None = 1,
+    None,
     /// The last read found at least one.
-    Some = 2,
+    Some,
 }
 
+t3dd_base::define_choice_table!(pub(crate) DisplaysSeen { Unknown, None, Some } read byte);
+
 impl DisplaysSeen {
-    /// The state of its number.
-    fn of(number: u8) -> Self {
-        const NONE: u8 = DisplaysSeen::None as u8;
-        const SOME: u8 = DisplaysSeen::Some as u8;
-        match number {
-            NONE => Self::None,
-            SOME => Self::Some,
-            _ => Self::Unknown,
-        }
+    /// The state of its byte; not read yet for a byte no state has.
+    fn of(byte: u8) -> Self {
+        Self::from_byte(byte).unwrap_or(Self::Unknown)
     }
 }
 
@@ -282,10 +278,10 @@ pub(crate) struct LoopLink {
     /// Whether a start waits for a display: what the loop reads at each passage, without the
     /// lock.
     display_waiting: AtomicBool,
-    /// The class the loop posed on the main thread, its place in `ThreadClass::ALL` plus one; 0
+    /// The class the loop posed on the main thread, its rank (`ThreadClass::rank`) plus one; 0
     /// before it attached it.
     main_class: AtomicU8,
-    /// The class of the main thread read back from the system, its place plus one; 0 where
+    /// The class of the main thread read back from the system, its rank plus one; 0 where
     /// nothing reads it.
     main_class_read: AtomicU8,
     /// The lines of the main thread registered and not taken by the loop yet
@@ -307,7 +303,7 @@ impl LoopLink {
             failed: AtomicBool::new(false),
             next: BoundedQueue::new(NonZeroUsize::MIN),
             gone: AtomicBool::new(false),
-            displays_seen: AtomicU8::new(DisplaysSeen::Unknown as u8),
+            displays_seen: AtomicU8::new(DisplaysSeen::Unknown.byte()),
             display_wait: Mutex::new(None),
             display_wait_number: AtomicU64::new(0),
             display_waiting: AtomicBool::new(false),
@@ -330,7 +326,7 @@ impl LoopLink {
         } else {
             DisplaysSeen::None
         };
-        self.displays_seen.store(seen as u8, Ordering::Release);
+        self.displays_seen.store(seen.byte(), Ordering::Release);
         // Called out of the lock, which `take_display_wait` gives back on its return.
         if any
             && self.display_waiting.load(Ordering::Acquire)
@@ -402,13 +398,7 @@ impl LoopLink {
         posed: t3dd_topology::ThreadClass,
         read: t3dd_topology::ReadBack,
     ) {
-        let number = |class: t3dd_topology::ThreadClass| {
-            t3dd_topology::ThreadClass::ALL
-                .iter()
-                .position(|known| *known == class)
-                .and_then(|at| u8::try_from(at + 1).ok())
-                .unwrap_or(0)
-        };
+        let number = |class: t3dd_topology::ThreadClass| class.byte() + 1;
         self.main_class.store(number(posed), Ordering::Relaxed);
         self.main_class_read
             .store(class_read(read).map_or(0, number), Ordering::Relaxed);
@@ -479,11 +469,14 @@ pub(crate) fn class_read(read: t3dd_topology::ReadBack) -> Option<t3dd_topology:
     }
 }
 
-/// The class of its place plus one in `ThreadClass::ALL`; none for 0.
+// Every rank plus one fits a byte.
+const _: () = assert!(t3dd_topology::ThreadClass::ALL.len() < u8::MAX as usize);
+
+/// The class of its rank plus one (`ThreadClass::rank`); none for 0.
 fn class_of_number(number: u8) -> Option<t3dd_topology::ThreadClass> {
     usize::from(number)
         .checked_sub(1)
-        .and_then(|at| t3dd_topology::ThreadClass::ALL.get(at).copied())
+        .and_then(t3dd_topology::ThreadClass::from_rank)
 }
 
 /// What the loop and every client of one life share: the table, the displays, the queue of the
@@ -712,9 +705,9 @@ pub struct WindowView {
     /// Its title.
     pub title: String,
     /// The size of its inner area, in pixels.
-    pub size_px: [u32; PAIR],
+    pub size_px: [u32; PAIR_PARTS],
     /// The position of its outer frame, in pixels.
-    pub position_px: [i32; PAIR],
+    pub position_px: [i32; PAIR_PARTS],
     /// Its scale.
     pub scale: f64,
     /// Whether it has the focus.
@@ -781,7 +774,11 @@ impl WindowClient {
     }
 
     /// Registers `line` with the loop: called on the main thread from the next batch of requests
-    /// on, until it says it ended. Off the image.
+    /// on, until it says it ended. Off the image. As the loop takes it, the line is first told the
+    /// state of the windows open, as a line there from the start: `Created` for each, then
+    /// `SurfaceRevoked` for one whose surface the system holds back; a window « closing » is not
+    /// told. A window created between this call and that batch may so be told `Created` twice,
+    /// which changes nothing for a line that knows it.
     ///
     /// # Errors
     ///
@@ -879,40 +876,88 @@ impl WindowClient {
         }
     }
 
+    /// The display the system gives the window `id`, read without a lock and without its title:
+    /// nothing allocated. `None` when it is on no display of the list.
+    ///
+    /// # Errors
+    ///
+    /// `window.stale_handle`; `window.busy` (`retryable`): the read crossed the writes of the
+    /// loop `window.display.read_retries` times.
+    pub fn window_display(&self, id: WindowId) -> Result<Option<DisplayKey>, WindowError> {
+        match self
+            .shared
+            .board
+            .display_of(id, self.shared.displays.read_retries())
+        {
+            BoardRead::Read(display) => Ok(display),
+            BoardRead::Stale => Err(stale()),
+            BoardRead::Busy => Err(busy()),
+        }
+    }
+
     /// Every window of the table that could be read, in the order of the slots: written into
-    /// `out`, which is cleared first.
-    pub fn windows(&self, out: &mut Vec<WindowView>) {
-        self.windows_from(0, usize::MAX, out);
+    /// `out`, which is cleared first. Returns the windows left out because the loop was writing
+    /// them as they were read (`window.busy`, `window.display.read_retries` reads each): each was
+    /// asked or open as its slot was last looked at, a window that goes never counted; a reader
+    /// that must see every window reads again later (the loop's write is short and never waits).
+    #[must_use = "a window the loop was writing is left out of the list: the count says so"]
+    pub fn windows(&self, out: &mut Vec<WindowView>) -> usize {
+        self.read_windows(0, usize::MAX, out, false).1
     }
 
     /// The windows asked or open from the slot `from`, at most `most` of them, into `out`: when
     /// `most` stopped the reading, the next slot that held a window, its state only read (the
-    /// window may be gone when that slot is read, and a next page be empty); none when no slot
-    /// held one.
+    /// window may be gone when that slot is read, and a next page be empty); when a window could
+    /// not be read because the loop was writing it (`window.busy`), the page ends before it and
+    /// its slot is the next, so that a window is never left out of the pages; none when no slot
+    /// is left to read.
     pub fn windows_from(
         &self,
         from: usize,
         most: usize,
         out: &mut Vec<WindowView>,
     ) -> Option<usize> {
+        self.read_windows(from, most, out, true).0
+    }
+
+    /// The windows asked or open from the slot `from`, at most `most` of them, into `out`,
+    /// cleared first: the slot to go on from, when `most`, or a window the loop was writing and
+    /// `stop_at_busy`, stopped the reading; and the windows skipped because the loop was writing
+    /// them (none when `stop_at_busy`).
+    fn read_windows(
+        &self,
+        from: usize,
+        most: usize,
+        out: &mut Vec<WindowView>,
+        stop_at_busy: bool,
+    ) -> (Option<usize>, usize) {
         out.clear();
+        let tries = self.shared.displays.read_retries();
+        let mut skipped = 0;
         for slot in from..self.shared.board.len() {
             // Full: the next slot that holds a window is where to go on, its state only read.
             if out.len() == most {
                 if self.shared.board.holds_window(slot) {
-                    return Some(slot);
+                    return (Some(slot), skipped);
                 }
                 continue;
             }
-            if let BoardRead::Read(view) = self
-                .shared
-                .board
-                .view_slot(slot, self.shared.displays.read_retries())
-            {
-                out.push(view);
+            match self.shared.board.view_slot(slot, tries) {
+                BoardRead::Read(view) => out.push(view),
+                // Read again from here by the next page.
+                BoardRead::Busy if stop_at_busy => return (Some(slot), skipped),
+                BoardRead::Busy => skipped += 1,
+                BoardRead::Stale => {}
             }
         }
-        None
+        (None, skipped)
+    }
+
+    /// Leaves the slot of `id` as if the loop were in the middle of writing it, or ends that
+    /// write when one is left so: for the tests of a reader that crosses it.
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+    pub fn hold_window_write_for_tests(&self, id: WindowId) {
+        self.shared.board.hold_write_for_tests(id);
     }
 
     /// Whether the loop serves (`window.loop_failed` first, whatever `id`), then whether `id`

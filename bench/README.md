@@ -29,6 +29,8 @@ préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a v
 | `ordonnanceur` (partie « tir » ; banc du moteur, pas préparatoire : `ordonnanceur.md` amendement 34 point 30) | `ordonnanceur.md` | écrit, pas encore mesuré (`resultats/P1/ordonnanceur-tir.json` à venir) |
 | `gpu-plan` (banc du moteur, pas préparatoire : le plan d'une image de `t3dd_gpu`, `gpu.md` amendement 34 lignes 7 et 8) | `gpu.md` | écrit, pas encore mesuré (`resultats/P2/gpu-plan-control.json`, le chiffre d'avant, puis `resultats/P2/gpu-plan.json`, à venir) |
 | `gpu-encodage-copies` (banc du moteur, pas préparatoire : l'encodage des copies sous Metal et le tour d'une surface sur une fenêtre, `t3dd_gpu`, `t3dd_gpu_metal` et `t3dd_metal_bridge` remises ensemble, `gpu.md` amendement 34 lignes 1 et 2 (c), amendement 44 point (5) ; sur la carte, la forme `surface` sur un écran) | `gpu.md` | écrit, pas encore mesuré (`resultats/P2/gpu-encodage-copies-ligne-2.json`, la ligne 2 (c) et le « avant » de la ligne 1, puis `resultats/P2/gpu-encodage-copies.json`, à venir) |
+| `editeur-au-repos` (banc de l'éditeur : C-5, l'éditeur au repos en plein écran, lot `editeur-vitesse`) | `editeur.md` | écrit, pas encore mesuré (`resultats/P3b/editeur-au-repos.json` à venir) |
+| `editeur-interface-locale` (banc de l'éditeur : le coût d'un changement local, C-6 et T-LAT-2 en plein écran, lot `editeur-vitesse`) | `editeur.md` | écrit, pas encore mesuré (`resultats/P3b/editeur-interface-locale.json` à venir) |
 
 Quatre bibliothèques les servent, sans rien mesurer : `shared/`, la partie « machine » de tout
 banc et le cadre des bancs à deux bâtis ; `timed-tasks/`, ce que les programmes mesurés de
@@ -98,6 +100,7 @@ Les noms sont ceux des briefs de chantier. Chaque design confirme ou ajuste.
 | `interface-au-repos` | P3b, P6b | C-5 |
 | `interface-charge` | P3b, P6b | coût d'un changement local |
 | `editeur-au-repos` | P3b, P8 | C-5 |
+| `editeur-interface-locale` | P3b | coût d'un changement local, C-6, T-LAT-2 |
 | `editeur-vue-3d` | P3b, P8 | coût de l'éditeur sur la vue 3D |
 | `image-complete` | P3c | coût GPU par passe |
 | `chargement-niveau` | P4 | C-S2 |

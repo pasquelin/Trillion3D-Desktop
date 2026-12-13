@@ -1,18 +1,24 @@
-//! The codes of the domain `module`: a closed list, and `ALL` holds it.
+//! The codes of the domain `module`: a closed list, and `ALL` holds it — but `module.blocked`
+//! (`BLOCKED`) and `module.starting`, written by the commands, whose gate answers them
+//! (`t3dd_command::codes::MODULE_CODES`), which lives outside `ALL` and `LIST`.
+
+/// A module present misses what it needs to run — a fact, a device: it waits, blocked, until it
+/// can be prepared again; the error says why. Written by the commands, whose gate refuses a
+/// command of a module blocked with it (`t3dd_command::codes::MODULE_CODES`).
+pub use t3dd_command::codes::MODULE_BLOCKED as BLOCKED;
 
 t3dd_base::error_codes! {
     /// A module's load fingerprint differs from the one the host expects: the error names
     /// the field that differs.
     pub FINGERPRINT_MISMATCH = "module.fingerprint_mismatch";
-    /// A module present misses what it needs to run — a fact, a device: it waits, blocked,
-    /// until it can be prepared again; the error says why.
-    pub BLOCKED = "module.blocked";
     /// A module requires a module that is not present.
     pub REQUIRES_UNKNOWN = "module.requires_unknown";
     /// The modules present require one another in a loop.
     pub REQUIRES_CYCLE = "module.requires_cycle";
-    /// Two modules declare the same name (a command, a set of settings, a journal channel,
-    /// a family): the error names both.
+    /// A name declared twice — by two modules, by a module and the foundation or the program,
+    /// by the program and the foundation, by two lists of the program, or twice by one module —,
+    /// or a module given twice in the modules present: the error names each one that declares
+    /// it.
     pub DECLARED_TWICE = "module.declared_twice";
     /// A step of a module failed: the error names the module and the code of its failure.
     pub STEP_FAILED = "module.step_failed";
@@ -24,6 +30,9 @@ t3dd_base::error_codes! {
     pub ABSENT = "module.absent";
     /// No module of the engine has this name.
     pub UNKNOWN = "module.unknown";
+    /// A module present has an empty name: the empty name means no module. The host is not
+    /// born.
+    pub NAME_EMPTY = "module.name_empty";
     /// A preparation ended without giving its outcome — it panicked, was dropped, or its
     /// scheduler stopped: the module stays off, and what it opened is closed.
     pub PREPARE_INTERRUPTED = "module.prepare_interrupted";
@@ -40,14 +49,15 @@ t3dd_base::error_codes! {
     /// A module names, as the time its threads may take to end, a setting that none of its
     /// sets declares.
     pub STOP_WAIT_UNKNOWN = "module.stop_wait_unknown";
-    /// A module declares it gives a capability that no host has (`Capabilities::NAMES`), or
+    /// A module declares it gives a capability that no host has (`Capabilities::WORDS`), or
     /// an installation withholds a capability its module did not declare it gives.
     pub CAPABILITY_UNKNOWN = "module.capability_unknown";
     /// A module takes an offer of a module it does not require.
     pub OFFER_NOT_REQUIRED = "module.offer_not_required";
     /// A module takes an offer the module it names never makes.
     pub OFFER_UNKNOWN = "module.offer_unknown";
-    /// Two modules take the same offer: the error names both.
+    /// An offer taken twice: by two modules, the error naming both; or twice by one module,
+    /// the error naming it.
     pub OFFER_TAKEN_TWICE = "module.offer_taken_twice";
     /// A preparation offers, or takes, an offer its module did not declare.
     pub OFFER_UNDECLARED = "module.offer_undeclared";

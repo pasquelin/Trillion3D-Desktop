@@ -355,8 +355,8 @@ fn attach_enlisted(
                 .state
                 .occupant
                 .compare_exchange(
-                    Occupant::Free as u8,
-                    occupant as u8,
+                    Occupant::Free.byte(),
+                    occupant.byte(),
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 )
@@ -993,9 +993,8 @@ impl AttachedThread {
                 break Ok(WaitReport::NotYet);
             }
             let occupant = seeker.occupant;
-            let spin_for = NanoDuration(
-                shared.tunables.spin_ns[Family::Frame.index()].load(Ordering::Relaxed),
-            );
+            let spin_for =
+                NanoDuration(shared.tunables.spin_ns[Family::Frame.rank()].load(Ordering::Relaxed));
             let (found, _) = spin(shared, spin_for, || {
                 awaited.finished(shared) || has_work(shared, occupant, place)
             });
@@ -1020,7 +1019,7 @@ impl AttachedThread {
             // too: never a wait on a task while the work that leads to it sits unseen.
             let families = served_families(shared, occupant);
             for family in families.iter().flatten() {
-                shared.sleep.sleepers[family.index()].insert(place, Ordering::SeqCst);
+                shared.sleep.sleepers[family.rank()].insert(place, Ordering::SeqCst);
             }
             core::sync::atomic::fence(Ordering::SeqCst);
             let mut kept_time = false;
@@ -1037,7 +1036,7 @@ impl AttachedThread {
                 parked = true;
             }
             for family in families.iter().flatten() {
-                if !shared.sleep.sleepers[family.index()].remove(place, Ordering::SeqCst) {
+                if !shared.sleep.sleepers[family.rank()].remove(place, Ordering::SeqCst) {
                     // A poster took its bit and counted it as searching.
                     searching.woken(*family);
                 } else if !parked {
@@ -1144,7 +1143,7 @@ impl Drop for AttachedThread {
                 super::take_priming_request_in::<crate::atomics::Hardware>(&slot.state.departure);
             slot.state
                 .occupant
-                .store(Occupant::Free as u8, Ordering::Release);
+                .store(Occupant::Free.byte(), Ordering::Release);
         }
         if self.owns_listing {
             shared.threads.release(self.thread_place);
@@ -1190,7 +1189,7 @@ struct Searching<'a> {
 impl Searching<'_> {
     /// Woken in `family`.
     fn woken(&mut self, family: Family) {
-        self.families[family.index()] = true;
+        self.families[family.rank()] = true;
     }
 
     /// It stops counting as searching in every family it was counted in, by the one rule
@@ -1200,7 +1199,7 @@ impl Searching<'_> {
             return;
         };
         for family in Family::ALL {
-            if core::mem::take(&mut self.families[family.index()]) {
+            if core::mem::take(&mut self.families[family.rank()]) {
                 stop_searching(self.shared, family, place, why);
             }
         }

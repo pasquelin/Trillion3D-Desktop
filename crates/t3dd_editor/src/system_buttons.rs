@@ -12,9 +12,9 @@
 //! the detached bar is not hidden yet (at most twice, 16.6).
 //!
 //! The editor computes no place of a button: in and out of full screen, it hands the bridge the
-//! plan of `t3dd_platform` (16.16 (a), (c)), wrapped in an adapter that only copies the fields of
-//! the bridge's types to the plan's and back; the group of the three is the plan's `button_group`
-//! of the frames the bridge answers.
+//! plan of `t3dd_platform` (16.16 (a), (c)) itself, the two reading and writing the same types of
+//! `t3dd_window_buttons_plan`; the group of the three is the plan's `button_group` of the frames
+//! the bridge answers.
 //!
 //! The exit from the full screen (16.17 (d), (n)): while winit says the window in full screen and
 //! its style does not (a transition), nothing is called; at the « out » of winit, the head is
@@ -25,18 +25,15 @@
 use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasWindowHandle, WindowHandle};
+use t3dd_math::Rect;
 use t3dd_metal_bridge::{
-    BarRead, BarState, BarValues, ButtonsPlacement, ContentIn, FullScreenHead, GiveBackOrder,
-    GiveBackPlan, GiveBackRead, HeadAnswer, HeadBack, HeadGivenBack, HeadPlan, HeadRead, HeadStep,
-    HeadWrite, HeldBarRead, MainThreadMarker, MenuBand, PlaceNumbers, TitleBarPlan, TitleBarRead,
-    TitleBarStep, TitleBarWrite, UnheldWhy, hold_full_screen_head, leave_full_screen, main_thread,
+    BarState, ButtonsPlacement, FullScreenHead, HeadAnswer, HeadGivenBack, MainThreadMarker,
+    MenuBand, UnheldWhy, hold_full_screen_head, leave_full_screen, main_thread,
     place_system_buttons, read_menu_band, release_full_screen_head, show_full_screen_signs,
 };
 use t3dd_platform::{
-    BarWindowReading, ButtonsOnRow, ContentPlace, DetachedBarReading, DetachedBarValues,
-    GiveBackReading, HeadDecision, HeadOnRow, HeadReadBack, HeadReading, HeldBarReading,
-    MenuBandReading, ReservedBand, SystemButtonsRow, TitleBarDecision, TitleBarReading,
-    TitleBarWriting, bar_window_to_put_away, button_group, reserved_menu_band,
+    ButtonsOnRow, GiveBackOnExit, HeadOnRow, MenuBandReading, ReservedBand, SystemButtonsRow,
+    button_group, reserved_menu_band,
 };
 use winit::event::WindowEvent;
 use winit::platform::macos::MonitorHandleExtMacOS;
@@ -59,153 +56,12 @@ pub(crate) fn row(scale: f64, left: Option<f64>) -> SystemButtonsRow {
     }
 }
 
-/// Fixed (format): the four numbers of a frame, `[left, top, width, height]`.
-const FRAME_SIDES: usize = 4;
-
-/// A frame in points, `[left, top, width, height]`.
-type Frame = [f64; FRAME_SIDES];
-
 /// The margin the first button wants from the window's starting side once the buttons are at
-/// `group_pt` (`[left, top, width, height]`, points), asked `row`: as much as the room over them,
-/// so that the corner is even; `None` when it is so already, within `tolerance_pt`.
-pub(crate) fn even_left(group_pt: Frame, row: &SystemButtonsRow, tolerance_pt: f64) -> Option<f64> {
-    let over = group_pt[1];
+/// `group_pt` (points), asked `row`: as much as the room over them, so that the corner is even;
+/// `None` when it is so already, within `tolerance_pt`.
+pub(crate) fn even_left(group_pt: Rect, row: &SystemButtonsRow, tolerance_pt: f64) -> Option<f64> {
+    let over = group_pt.top;
     ((row.left_pt - over).abs() > tolerance_pt).then_some(over)
-}
-
-/// The plan of the buttons placed on a row out of full screen (F35), handed to the bridge: the
-/// plan of `t3dd_platform`, its fields copied from the bridge's types to the plan's and back,
-/// nothing computed (`docs/design/presentation.md` 16.16 (c)). Made on the stack before each call:
-/// it allocates nothing.
-struct RowPlan(ButtonsOnRow);
-
-/// The bridge's reading of a title bar, copied for the plan.
-fn title_bar_reading(read: &TitleBarRead) -> TitleBarReading {
-    TitleBarReading {
-        window_pt: read.window_pt,
-        container_pt: read.container_pt,
-        container_in_frame_pt: read.container_in_frame_pt,
-        buttons_pt: read.buttons_pt,
-    }
-}
-
-/// The plan's writing of a title bar, copied for the bridge.
-fn title_bar_write(write: TitleBarWriting) -> TitleBarWrite {
-    TitleBarWrite {
-        container_pt: write.container_pt,
-        origins_pt: write.origins_pt,
-    }
-}
-
-impl TitleBarPlan for RowPlan {
-    fn judge_alone(&mut self) -> bool {
-        self.0.judge_alone()
-    }
-
-    /// A placement on a row puts back no place kept: `kept` is given to a putting back alone, and
-    /// the editor never asks one.
-    fn first(&mut self, read: &TitleBarRead, _kept: Option<&PlaceNumbers>) -> TitleBarStep {
-        match self.0.first(&title_bar_reading(read)) {
-            TitleBarDecision::Refused => TitleBarStep::Refused,
-            TitleBarDecision::OtherForm => TitleBarStep::OtherForm,
-            TitleBarDecision::Keep => TitleBarStep::Keep,
-            TitleBarDecision::Write { write, before } => TitleBarStep::Write {
-                write: title_bar_write(write),
-                before: PlaceNumbers {
-                    height_pt: before.height_pt,
-                    from_right: before.from_right,
-                    offsets_pt: before.offsets_pt,
-                },
-            },
-        }
-    }
-
-    fn holds(&mut self, back: &TitleBarRead) -> bool {
-        self.0.holds(&title_bar_reading(back))
-    }
-
-    fn put_back(&mut self, now: &TitleBarRead) -> TitleBarWrite {
-        title_bar_write(self.0.put_back(&title_bar_reading(now)))
-    }
-
-    fn as_before(&mut self, back: &TitleBarRead) -> bool {
-        self.0.as_before(&title_bar_reading(back))
-    }
-}
-
-/// The plan of the head held in full screen (F36), handed to the bridge: the plan of
-/// `t3dd_platform`, its fields copied from the bridge's types to the plan's and back, nothing
-/// computed (16.16 (c)). Made on the stack before each call: it allocates nothing.
-struct HeadRowPlan(HeadOnRow);
-
-/// The bridge's values of the detached bar, copied for the plan.
-fn bar_values(values: BarValues) -> DetachedBarValues {
-    DetachedBarValues {
-        hidden: values.hidden,
-        ignores_mouse: values.ignores_mouse,
-    }
-}
-
-/// The plan's values of the detached bar, copied for the bridge.
-fn bar_values_back(values: DetachedBarValues) -> BarValues {
-    BarValues {
-        hidden: values.hidden,
-        ignores_mouse: values.ignores_mouse,
-    }
-}
-
-impl HeadPlan for HeadRowPlan {
-    fn judge_alone(&mut self) -> bool {
-        self.0.judge_alone()
-    }
-
-    fn first(&mut self, read: &HeadRead) -> HeadStep {
-        let reading = HeadReading {
-            window_pt: read.window_pt,
-            system_buttons_pt: read.system_buttons_pt,
-            buttons_pt: read.buttons_pt,
-            made: read.made,
-            minimise_enabled: read.minimise_enabled,
-            covered: read.covered,
-            bar: match read.bar {
-                BarRead::Guarded(values) => DetachedBarReading::Guarded(bar_values(values)),
-                BarRead::NotFound => DetachedBarReading::NotFound,
-                BarRead::InWindow => DetachedBarReading::InWindow,
-            },
-            held_bar: match read.held_bar {
-                HeldBarRead::None => HeldBarReading::None,
-                HeldBarRead::Held {
-                    same_window,
-                    same_content,
-                    kept,
-                } => HeldBarReading::Held {
-                    same_window,
-                    same_content,
-                    kept: bar_values(kept),
-                },
-            },
-        };
-        match self.0.first(&reading) {
-            HeadDecision::Refused => HeadStep::Refused,
-            HeadDecision::NoSystemGap => HeadStep::Unheld(UnheldWhy::NoSystemGap),
-            HeadDecision::Keep => HeadStep::Keep,
-            HeadDecision::Write(write) => HeadStep::Write(HeadWrite {
-                origins_pt: write.origins_pt,
-                raise: write.raise,
-                grey_minimise: write.grey_minimise,
-                hide_bar: write.hide_bar,
-                keep_bar: write.keep_bar.map(bar_values_back),
-                give_back_held: write.give_back_held,
-            }),
-        }
-    }
-
-    fn holds(&mut self, back: &HeadBack) -> bool {
-        self.0.holds(&HeadReadBack {
-            buttons_pt: back.buttons_pt,
-            covered: back.covered,
-        })
-    }
 }
 
 /// Whether `event` of the main window may have put the buttons back at the system's place: a new
@@ -414,7 +270,7 @@ enum ExitState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Answer {
     /// At the row: the rectangle of the three, and whether the call moved them.
-    Placed(Frame, bool),
+    Placed(Rect, bool),
     /// Where the system put them (full screen, the head not held).
     System,
     /// No buttons to place.
@@ -423,7 +279,7 @@ enum Answer {
     Unplaced(bool),
     /// In full screen, the head held: the rectangle of the three, the detached bar, the band kept
     /// (none, the setting off).
-    Held(Frame, BarState, Option<ReservedBand>),
+    Held(Rect, BarState, Option<ReservedBand>),
     /// In full screen, the head not held, and why (the window's own buttons let go by the system
     /// among the reasons): whatever the call wrote is undone.
     Unheld(UnheldWhy),
@@ -448,7 +304,7 @@ pub(crate) struct Follow {
     /// Whether a head is held, the rectangle of its buttons, and whether the pointer is over it
     /// (its signs shown).
     held: bool,
-    group_pt: Frame,
+    group_pt: Rect,
     inside: bool,
     /// The scale of the row the head was refused or not held at: nothing is asked again at it
     /// before the full screen is left or a new row comes.
@@ -491,7 +347,7 @@ impl Follow {
             left_pt: None,
             full_screen: false,
             held: false,
-            group_pt: [0.0; FRAME_SIDES],
+            group_pt: Rect::ZERO,
             inside: false,
             held_out: None,
             seen: Vec::new(),
@@ -868,11 +724,8 @@ impl Follow {
         (scale, events): (f64, &mut EventsLog),
     ) {
         if self.held {
-            let [left, top, width, height] = self.group_pt;
             let over = self.settings.hover_signs
-                && at.is_some_and(|(x, y)| {
-                    x >= left && x < left + width && y >= top && y < top + height
-                });
+                && at.is_some_and(|(x, y)| self.group_pt.contains([x, y]));
             if over != self.inside {
                 bridge.signs(over);
                 self.inside = over;
@@ -1015,7 +868,7 @@ impl Bridge for WindowBridge<'_> {
         row: &SystemButtonsRow,
         tolerance_pt: f64,
     ) -> Result<ButtonsPlacement, &'static str> {
-        let mut plan = RowPlan(ButtonsOnRow::new(*row, tolerance_pt));
+        let mut plan = ButtonsOnRow::new(*row, tolerance_pt);
         place_system_buttons(&self.handle, self.main, &mut plan).map_err(|error| error.code())
     }
 
@@ -1024,7 +877,7 @@ impl Bridge for WindowBridge<'_> {
         row: &SystemButtonsRow,
         tolerance_pt: f64,
     ) -> Result<HeadAnswer, &'static str> {
-        let mut plan = HeadRowPlan(HeadOnRow::new(*row, tolerance_pt));
+        let mut plan = HeadOnRow::new(*row, tolerance_pt);
         hold_full_screen_head(&self.handle, self.main, &mut plan, self.head)
             .map_err(|error| error.code())
     }
@@ -1035,7 +888,7 @@ impl Bridge for WindowBridge<'_> {
         Some(release_full_screen_head(
             self.main,
             head,
-            &mut ExitPlan { exit_finished },
+            &mut GiveBackOnExit { exit_finished },
         ))
     }
 
@@ -1047,43 +900,6 @@ impl Bridge for WindowBridge<'_> {
 
     fn leave(&mut self) -> Result<bool, &'static str> {
         leave_full_screen(&self.handle, self.main).map_err(|error| error.code())
-    }
-}
-
-/// The plan of the giving back of the head (16.17 (d)): the engine's [`bar_window_to_put_away`],
-/// the bridge's reading copied field for field, nothing computed.
-struct ExitPlan {
-    /// Whether the exit from the full screen is finished: the « out » of winit.
-    exit_finished: bool,
-}
-
-/// The bridge's reading at the giving back, copied for the engine's choice: nothing decided.
-fn give_back_reading(read: &GiveBackRead) -> GiveBackReading {
-    GiveBackReading {
-        our_window: read.our_window,
-        full_screen: read.full_screen,
-        bar_window: BarWindowReading {
-            exists: read.bar_window.exists,
-            ours: read.bar_window.ours,
-            on_screen: read.bar_window.on_screen,
-        },
-        content_in: match read.content_in {
-            ContentIn::Gone => ContentPlace::Gone,
-            ContentIn::OurWindow => ContentPlace::OurWindow,
-            ContentIn::BarWindow => ContentPlace::BarWindow,
-            ContentIn::Another { on_screen } => ContentPlace::Another { on_screen },
-        },
-    }
-}
-
-impl GiveBackPlan for ExitPlan {
-    fn order(&mut self, read: &GiveBackRead) -> GiveBackOrder {
-        GiveBackOrder {
-            put_away_bar_window: bar_window_to_put_away(
-                &give_back_reading(read),
-                self.exit_finished,
-            ),
-        }
     }
 }
 
@@ -1270,9 +1086,13 @@ mod tests {
         let tolerance = theme::SYSTEM_BUTTONS_TOLERANCE;
         for scale in [1.0, 2.0] {
             let first = row(scale, None);
-            // The box of the buttons, 14 high, centred in the line of 28 laid at 6.
-            let top = first.top_pt + (first.height_pt - 14.0) / 2.0;
-            let group = [first.left_pt, top, 60.0, 14.0];
+            // The box of the buttons centred in the line of 28 laid at 6.
+            let top = first.top_pt + (first.height_pt - GROUP.height) * t3dd_math::HALF_WIDE;
+            let group = Rect {
+                left: first.left_pt,
+                top,
+                ..GROUP
+            };
             let Some(left) = even_left(group, &first, tolerance) else {
                 panic!("the corner is not even at {scale}: asked again");
             };
@@ -1283,7 +1103,15 @@ mod tests {
                 (first.top_pt, first.height_pt)
             );
             assert_eq!(
-                even_left([top, top, 60.0, 14.0], &next, tolerance),
+                even_left(
+                    Rect {
+                        left: top,
+                        top,
+                        ..GROUP
+                    },
+                    &next,
+                    tolerance
+                ),
                 None,
                 "at {scale}"
             );
@@ -1402,167 +1230,6 @@ mod tests {
         );
     }
 
-    /// The row of the tests of the plans: 40 points under a gutter of 6, the first button 6 points
-    /// from the side.
-    const PLAN_ROW: SystemButtonsRow = SystemButtonsRow {
-        top_pt: 6.0,
-        height_pt: 40.0,
-        left_pt: 6.0,
-    };
-
-    /// The window of the tests of the plans, its width and height in points.
-    const PLAN_WINDOW: [f64; 2] = [800.0, 500.0];
-
-    /// The window's own three buttons as the system lays them out from the left: 14 by 16, 6
-    /// points down, at gaps of 20 then 22 points.
-    const SYSTEM_BUTTONS: [Frame; 3] = [
-        [7.0, 6.0, 14.0, 16.0],
-        [27.0, 6.0, 14.0, 16.0],
-        [49.0, 6.0, 14.0, 16.0],
-    ];
-
-    /// `buttons`, each at the origin `origins` gives it, if one.
-    fn moved_to(mut buttons: [Frame; 3], origins: [Option<[f64; 2]>; 3]) -> [Frame; 3] {
-        for (button, origin) in buttons.iter_mut().zip(origins) {
-            if let Some([left, top]) = origin {
-                (button[0], button[1]) = (left, top);
-            }
-        }
-        buttons
-    }
-
-    /// The plan of F35 the bridge is handed decides as the plan of `t3dd_platform`, every field
-    /// copied: a title bar as the system lays it out gives a write; read back where it was written,
-    /// it holds, and a new call there writes nothing; a button off it does not hold; rule R puts
-    /// back the frames read first, which are then as before, and the place written is not. Red if
-    /// a field of a copy is dropped or crossed.
-    #[test]
-    fn the_plan_of_the_title_bar_reaches_the_bridge_field_for_field() {
-        let tolerance = theme::SYSTEM_BUTTONS_TOLERANCE;
-        let bar = [0.0, 0.0, PLAN_WINDOW[0], 28.0];
-        let read = TitleBarRead {
-            window_pt: PLAN_WINDOW,
-            container_pt: bar,
-            container_in_frame_pt: bar,
-            buttons_pt: SYSTEM_BUTTONS,
-        };
-        let mut plan = RowPlan(ButtonsOnRow::new(PLAN_ROW, tolerance));
-        assert!(plan.judge_alone());
-        let TitleBarStep::Write { write, before } = plan.first(&read, None) else {
-            panic!("a write was due on the system's place");
-        };
-        assert!(!before.from_right);
-        assert_eq!(before.height_pt, bar[3]);
-        assert_eq!(before.offsets_pt[1], [6.0, 27.0]);
-        let back = TitleBarRead {
-            container_pt: write.container_pt,
-            container_in_frame_pt: write.container_pt,
-            buttons_pt: moved_to(SYSTEM_BUTTONS, write.origins_pt.map(Some)),
-            ..read
-        };
-        assert!(plan.holds(&back), "read back where it was written");
-        let mut again = RowPlan(ButtonsOnRow::new(PLAN_ROW, tolerance));
-        assert_eq!(again.first(&back, None), TitleBarStep::Keep);
-        let mut off = back;
-        off.buttons_pt[1][0] += 2.0;
-        assert!(!plan.holds(&off), "a button off the place written");
-        let put = plan.put_back(&back);
-        assert_eq!(put.container_pt, bar);
-        assert_eq!(put.origins_pt, SYSTEM_BUTTONS.map(|b| [b[0], b[1]]));
-        assert!(plan.as_before(&read));
-        assert!(!plan.as_before(&back));
-    }
-
-    /// The plan of F36 the bridge is handed decides as the plan of `t3dd_platform`, every field
-    /// copied: buttons just made are written on the row, minimize greyed, the bar found hidden and
-    /// its values kept as read; read back where they were written they hold, covered they do not;
-    /// the same bar held, hidden, asks nothing more; a bar replaced in its window gives back the
-    /// part not shared; no gap of the system is « not held », not a refusal. Red if a field of a
-    /// copy is dropped or crossed, or the gap is answered otherwise.
-    #[test]
-    fn the_plan_of_the_head_reaches_the_bridge_field_for_field() {
-        let tolerance = theme::SYSTEM_BUTTONS_TOLERANCE;
-        // Two values that differ, so that a crossing shows.
-        let shown = BarValues {
-            hidden: false,
-            ignores_mouse: true,
-        };
-        let hidden = BarValues {
-            hidden: true,
-            ignores_mouse: true,
-        };
-        let made = HeadRead {
-            window_pt: PLAN_WINDOW,
-            system_buttons_pt: SYSTEM_BUTTONS,
-            buttons_pt: [[0.0, 0.0, 14.0, 16.0]; 3],
-            made: true,
-            minimise_enabled: true,
-            covered: [false; 3],
-            bar: BarRead::Guarded(shown),
-            held_bar: HeldBarRead::None,
-        };
-        let mut plan = HeadRowPlan(HeadOnRow::new(PLAN_ROW, tolerance));
-        assert!(plan.judge_alone());
-        let HeadStep::Write(write) = plan.first(&made) else {
-            panic!("a write was due on buttons just made");
-        };
-        assert!(write.origins_pt.iter().all(Option::is_some));
-        assert!(write.grey_minimise && write.hide_bar);
-        assert_eq!(write.keep_bar, Some(shown));
-        assert_eq!(write.give_back_held, [false, false]);
-        let buttons_pt = moved_to(made.buttons_pt, write.origins_pt);
-        assert_eq!(buttons_pt[0][0], PLAN_ROW.left_pt);
-        assert!(plan.holds(&HeadBack {
-            buttons_pt,
-            covered: [false; 3],
-        }));
-        assert!(!plan.holds(&HeadBack {
-            buttons_pt,
-            covered: [false, true, false],
-        }));
-        // Held: the same bar, hidden, asks nothing.
-        let held = HeadRead {
-            buttons_pt,
-            made: false,
-            minimise_enabled: false,
-            bar: BarRead::Guarded(hidden),
-            held_bar: HeldBarRead::Held {
-                same_window: true,
-                same_content: true,
-                kept: shown,
-            },
-            ..made
-        };
-        let mut again = HeadRowPlan(HeadOnRow::new(PLAN_ROW, tolerance));
-        assert_eq!(again.first(&held), HeadStep::Keep);
-        // The bar rebuilt in its window alone: that part given back, the content's kept.
-        let rebuilt = HeadRead {
-            bar: BarRead::Guarded(shown),
-            held_bar: HeldBarRead::Held {
-                same_window: false,
-                same_content: true,
-                kept: hidden,
-            },
-            ..held
-        };
-        let mut rebuilt_plan = HeadRowPlan(HeadOnRow::new(PLAN_ROW, tolerance));
-        let HeadStep::Write(write) = rebuilt_plan.first(&rebuilt) else {
-            panic!("a write was due on a bar rebuilt");
-        };
-        assert_eq!(write.give_back_held, [false, true]);
-        assert_eq!(write.keep_bar, Some(hidden));
-        // No gap between the window's own buttons: not held, nothing written.
-        let no_gap = HeadRead {
-            system_buttons_pt: [SYSTEM_BUTTONS[0]; 3],
-            ..made
-        };
-        let mut gapless = HeadRowPlan(HeadOnRow::new(PLAN_ROW, tolerance));
-        assert_eq!(
-            gapless.first(&no_gap),
-            HeadStep::Unheld(UnheldWhy::NoSystemGap)
-        );
-    }
-
     /// The calls a double of the bridge gets.
     #[derive(Debug, Default)]
     struct Double {
@@ -1592,17 +1259,17 @@ mod tests {
 
     /// The frames of three buttons 14 points wide and high, 23 points apart, the first with its
     /// top-left corner at `left`, `top`: their group is 60 by 14.
-    const fn three_at(left: f64, top: f64) -> [Frame; 3] {
+    const fn three_at(left: f64, top: f64) -> [Rect; 3] {
         [
-            [left, top, 14.0, 14.0],
-            [left + 23.0, top, 14.0, 14.0],
-            [left + 46.0, top, 14.0, 14.0],
+            Rect::of([left, top, 14.0, 14.0]),
+            Rect::of([left + 23.0, top, 14.0, 14.0]),
+            Rect::of([left + 46.0, top, 14.0, 14.0]),
         ]
     }
 
     /// The frames of the three buttons of the head the double answers, and their group, in points.
-    const HELD: [Frame; 3] = three_at(12.0, 30.0);
-    const GROUP: Frame = [12.0, 30.0, 60.0, 14.0];
+    const HELD: [Rect; 3] = three_at(12.0, 30.0);
+    const GROUP: Rect = Rect::of([12.0, 30.0, 60.0, 14.0]);
 
     impl Bridge for Double {
         fn band(&mut self) -> Option<MenuBand> {
@@ -1848,7 +1515,7 @@ mod tests {
             ..Double::default()
         };
         follow.moment_as_style(&mut bridge, 2.0, &mut events);
-        let inside = (GROUP[0] + 5.0, GROUP[1] + 5.0);
+        let inside = (GROUP.left + 5.0, GROUP.top + 5.0);
         for at in [
             Some((300.0, 300.0)),
             Some(inside),
@@ -1969,7 +1636,7 @@ mod tests {
             ..Double::default()
         };
         follow.moment_as_style(&mut bridge, 2.0, &mut events);
-        let inside = (GROUP[0] + 5.0, GROUP[1] + 5.0);
+        let inside = (GROUP.left + 5.0, GROUP.top + 5.0);
         let counted = allocation_counter::measure(|| {
             for index in 0..400 {
                 let at = if index % 2 == 0 {
@@ -2303,73 +1970,5 @@ mod tests {
         assert_eq!(of(500, 0), 0);
         assert_eq!(of(500, 1999), 3);
         assert_eq!(of(100, 10_000), 100);
-    }
-
-    /// The plan of the giving back copies the bridge's reading field for field and asks the
-    /// engine: the window of the bar left on the screen taken off only once the exit is finished.
-    /// Red on a field of the copy dropped or the exit not passed.
-    #[test]
-    fn the_plan_of_the_giving_back_reaches_the_engine_field_for_field() {
-        use t3dd_metal_bridge::BarWindowSeen;
-        let left = GiveBackRead {
-            our_window: true,
-            full_screen: false,
-            bar_window: BarWindowSeen {
-                exists: true,
-                ours: false,
-                on_screen: true,
-            },
-            content_in: ContentIn::BarWindow,
-        };
-        let order = |read: &GiveBackRead, exit_finished: bool| {
-            ExitPlan { exit_finished }.order(read).put_away_bar_window
-        };
-        assert!(order(&left, true));
-        assert!(!order(&left, false));
-        for read in [
-            GiveBackRead {
-                our_window: false,
-                ..left
-            },
-            GiveBackRead {
-                full_screen: true,
-                ..left
-            },
-            GiveBackRead {
-                bar_window: BarWindowSeen {
-                    exists: false,
-                    ..left.bar_window
-                },
-                ..left
-            },
-            GiveBackRead {
-                bar_window: BarWindowSeen {
-                    ours: true,
-                    ..left.bar_window
-                },
-                ..left
-            },
-            GiveBackRead {
-                bar_window: BarWindowSeen {
-                    on_screen: false,
-                    ..left.bar_window
-                },
-                ..left
-            },
-        ] {
-            assert!(!order(&read, true), "{read:?}");
-        }
-        for (content_in, place) in [
-            (ContentIn::Gone, ContentPlace::Gone),
-            (ContentIn::OurWindow, ContentPlace::OurWindow),
-            (ContentIn::BarWindow, ContentPlace::BarWindow),
-            (
-                ContentIn::Another { on_screen: true },
-                ContentPlace::Another { on_screen: true },
-            ),
-        ] {
-            let read = GiveBackRead { content_in, ..left };
-            assert_eq!(give_back_reading(&read).content_in, place);
-        }
     }
 }

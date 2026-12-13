@@ -3,13 +3,14 @@
 //! of the launch stays prepared or running; the switch-on refused fails with the code of the
 //! refusal itself.
 
+use core::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use t3dd_base::test_support::{Lift, Outcome, TEST_WAIT_LIMIT};
 
 use super::common::{
-    DIRECTORY, Heard, Log, Outcome, Step, Witness, board_registry, closed, commands, head_of,
-    hold_job_places, prepare_on, present, scheduler, scheduler_refusing_preparations,
-    scheduler_with_low_service, scheduler_with_one_blocking_place, service_asleep, until, values,
-    witness,
+    DIRECTORY, Heard, HeldPlaces, Log, Step, Witness, board_registry, closed, commands, head_of,
+    prepare_on, present, scheduler, scheduler_refusing_preparations, scheduler_with_low_service,
+    scheduler_with_one_blocking_place, until, values, witness,
 };
 use t3dd_base::{EngineError, MonotonicClock, NanoDuration};
 use t3dd_command::Registry;
@@ -43,7 +44,9 @@ fn a_launch_refusal_waits_for_the_preparations_already_posted() -> Outcome {
     // Every place of the table of the jobs but one is held: the first preparation takes the
     // last, behind the holders on the one worker of service; the second is refused.
     let places = scheduler.status().jobs.stepped_places;
-    let held = hold_job_places(&scheduler, places.saturating_sub(1))?;
+    let holders = HeldPlaces::default();
+    let held = Lift::releasing(holders.let_go());
+    holders.hold(&scheduler, places.saturating_sub(1))?;
     let (launched, refusal_recorded) = std::thread::scope(|scope| {
         // Lets the holders go once the refusal of the second is in the history: its outcome
         // « interrupted » is then the first of the queue, whatever the speed of the machine.
@@ -134,10 +137,6 @@ static P_HELPED: PresentModule = present("helped", &[], &HELPED);
 /// preparation of the tests takes on a loaded machine.
 const HELP_BUDGET: NanoDuration = NanoDuration(1_000_000_000);
 
-/// Fixed (test): the longest the launch may take, far above what one preparation takes on a
-/// loaded machine; past it, the launch is held and the test fails.
-const LAUNCH_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
-
 /// The launch waits cooperatively (`core.md` §3.7): the one worker of service held on the one
 /// place of the blocking tasks — as the system holds one at `idle` off the cores under a load
 /// of other programs —, the thread that launches plays the preparation itself by its help,
@@ -151,8 +150,10 @@ fn a_launch_plays_its_preparations_while_the_service_is_held() -> Outcome {
     let commands = commands()?;
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[&P_HELPED], DIRECTORY, values(), clock)?;
-    let held = hold_job_places(&scheduler, 1)?;
-    if !until(|| held.started() == 1) {
+    let places = HeldPlaces::default();
+    let held = Lift::releasing(places.let_go());
+    places.hold(&scheduler, 1)?;
+    if !until(|| places.started() == 1) {
         return Err("the worker of service never took the holder".into());
     }
     let (ended, launched) = std::sync::mpsc::channel();
@@ -183,7 +184,7 @@ fn a_launch_plays_its_preparations_while_the_service_is_held() -> Outcome {
         });
         // Ended while the worker is held, or past the bound: the worker let go either way, so
         // that a launch held ends and the scope joins.
-        let in_time = launched.recv_timeout(LAUNCH_BOUND).is_ok();
+        let in_time = launched.recv_timeout(TEST_WAIT_LIMIT).is_ok();
         drop(held);
         (in_time, runner.join())
     });
@@ -235,48 +236,49 @@ static NOTES_WHERE: NotesWhere = NotesWhere(witness("notes_where", &NOTES_WHERE_
 static P_NOTES_WHERE: PresentModule = present("notes_where", &[], &NOTES_WHERE);
 
 /// A person waits for the launch (`core.md` amendment 58, `ordonnanceur.md` amendment 56): with
-/// the one worker of service posed `economy`, then `idle` — the class a loaded system keeps off
-/// the cores — and no help of the thread of the launch, the preparation is played by the waited
-/// worker, at its class (`standard`, where the class reads back): the start of the scheduler
-/// returns once the waited worker is in its turns, and a worker of service never takes a waited
-/// token while a waited worker is free (`ordonnanceur.md` amendment 56 point 3) — outside the
-/// brief instant a take of the waited worker that finds nothing reads it busy, which the test
-/// keeps the worker of service out of by posting once it sleeps. Fault seen
-/// failing: the preparations of the launch posted `normal` — played by `t3dd-service-<n>`, read
-/// back `economy`, then `idle`.
+/// one worker of service and no help of the thread of the launch, the preparation is played by
+/// the waited worker, at its class (`standard`, where the class reads back): the start of the scheduler
+/// returns once the first take of the waited worker ended, that worker counted free
+/// (`ordonnanceur.md` amendment 62), and a worker of service never takes a waited token while a
+/// waited worker is free (amendment 56 point 3). The worker of service is held before it poses
+/// its class until the preparation ran (amendment 62): it never searches while the waited worker
+/// takes the token, the instant that worker reads busy (T1 to T3), when a worker of service that
+/// searched could take it. The test no longer waits for it to sleep, which a machine under load
+/// never gave the worker posed `idle`, kept runnable in its pose of class from its birth (seen
+/// under a load of 266: « the worker of service never slept »). Fault seen failing: the
+/// preparations of the launch posted `normal` — played by `t3dd-service-<n>` once its hold passed
+/// its bound (60 s), read back `economy`. One round: the worker of service never poses its class
+/// while it is held, so its class, `economy`, below `task.waited_class`, serves only to make the
+/// waited worker born (amendment 42 point 5 (f)); which class it is changes nothing the test reads.
 #[test]
 fn a_launch_is_prepared_by_the_waited_worker_at_its_class() -> Outcome {
     let commands = commands()?;
     let clock = MonotonicClock::start();
-    for low in [ThreadClass::Economy, ThreadClass::Idle] {
-        let scheduler = scheduler_with_low_service(low)?;
-        let prepared = prepared_where(&scheduler, &commands, clock);
-        scheduler.stop();
-        match prepared?.as_slice() {
-            [
-                (
-                    Some(WorkerRole::Waited),
-                    ReadBack::NotReadable | ReadBack::Exact(ThreadClass::Standard),
-                ),
-            ] => {}
-            prepared => {
-                return Err(format!("{low:?}: the preparation ran on {prepared:?}").into());
-            }
-        }
+    let hold = Arc::new(AtomicBool::new(false));
+    let held = Lift::holding(&hold);
+    let scheduler = scheduler_with_low_service(ThreadClass::Economy, &hold)?;
+    // Bound again after the scheduler, so that it falls before it.
+    let held = held;
+    let prepared = prepared_where(&scheduler, &commands, clock);
+    drop(held);
+    scheduler.stop();
+    match prepared?.as_slice() {
+        [
+            (
+                Some(WorkerRole::Waited),
+                ReadBack::NotReadable | ReadBack::Exact(ThreadClass::Standard),
+            ),
+        ] => Ok(()),
+        prepared => Err(format!("the preparation ran on {prepared:?}").into()),
     }
-    Ok(())
 }
 
-/// The launch of `P_NOTES_WHERE` on `scheduler` once its worker of service sleeps, without help:
-/// where its preparation ran.
+/// The launch of `P_NOTES_WHERE` on `scheduler`, without help: where its preparation ran.
 fn prepared_where(
     scheduler: &Scheduler,
     commands: &Arc<Registry>,
     clock: MonotonicClock,
 ) -> Outcome<Vec<(Option<WorkerRole>, ReadBack)>> {
-    if !until(|| service_asleep(scheduler)) {
-        return Err("the worker of service never slept".into());
-    }
     let mut host = ModuleHost::declare(&[&P_NOTES_WHERE], DIRECTORY, values(), clock)?;
     prepare_on(&mut host, true, scheduler, commands, clock)?;
     Ok(PREPARED_ON

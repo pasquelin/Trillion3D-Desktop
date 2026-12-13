@@ -229,12 +229,10 @@ impl ModelChoice {
     /// search (its lines start a gap under the search, within the margin of the frame).
     fn inside(look: &Look, frame: Rect) -> (Rect, Rect, Rect) {
         let pad = look.menu_padding;
-        let search = Rect::new(
-            frame.x + pad,
-            frame.y + pad,
-            (frame.w - TWICE * pad).max(0),
-            look.control,
-        );
+        let search = Rect {
+            h: look.control,
+            ..frame.inset(pad)
+        };
         // The list lays its lines a margin within its frame: its frame starts a margin above them.
         let list_y = search.bottom() + look.gap - pad;
         let list = Rect::new(
@@ -431,7 +429,7 @@ impl ModelChoice {
         (models, chosen): (&dyn Models, Option<usize>),
         none: &str,
     ) {
-        paint::field_frame(canvas, look, rect, self.button.disabled, None);
+        paint::field_frame(canvas, look, rect, self.button.disabled(), None);
         let spec = chosen.filter(|index| *index < models.count()).map_or(
             TileSpec {
                 kind: (Icon::Bot, look.muted),

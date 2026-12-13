@@ -731,9 +731,9 @@ mod tests {
     use crate::test_kit::until;
     use std::sync::atomic::AtomicUsize;
     use std::thread::ThreadId;
-
-    /// Fixed (time): how long a test waits for the thread, at most, on a machine under load.
-    const PATIENCE: Duration = Duration::from_secs(20);
+    use t3dd_base::test_support::{
+        TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, half_below, until_within,
+    };
 
     /// Fixed (time): how long the screen of a test takes to give an image, as a covered window
     /// whose layer waits for one.
@@ -752,6 +752,12 @@ mod tests {
     /// Fixed (time): the bound of one wait for the token in a test whose queue is refused with no
     /// holder to give it back: short, the test waits it out at each refusal.
     const WAIT_MOST: Duration = Duration::from_millis(1);
+
+    /// Fixed (time): the time under which a thread that waits for the token was woken, and not
+    /// left to sleep to the bound of its wait (`TEST_WAIT_LIMIT`, given to its `TokenWait`): half
+    /// of that bound, far above what a wake takes on a loaded machine, and far below the bound,
+    /// which a lost wake reaches. A threshold of what the test measures, not a bound of a wait.
+    const WOKEN_WITHIN: Duration = half_below(TEST_WAIT_LIMIT);
 
     /// What a test screen presented: the image handed over, the thread that took the image of the
     /// screen, and the update whose image it was presented into.
@@ -826,7 +832,7 @@ mod tests {
                 slow: false,
                 panics: false,
                 fails: false,
-                display_in: PATIENCE,
+                display_in: TEST_WAIT_LIMIT,
                 link: None,
                 held: None,
                 kept: None,
@@ -873,13 +879,11 @@ mod tests {
                 }
                 if self.holds {
                     let refused = queue.refused.load(Ordering::SeqCst);
-                    let began = Instant::now();
-                    while queue.refused.load(Ordering::SeqCst) - refused
-                        < queue.refusals_held.max(1)
-                        && began.elapsed() < PATIENCE
-                    {
-                        std::thread::yield_now();
-                    }
+                    // Half the bound of the wait of the test around it: a refusal never come lets
+                    // the queue go first, and the message read is the test's own.
+                    let _refused = until_within(TEST_INNER_WAIT_LIMIT, Duration::ZERO, &mut || {
+                        queue.refused.load(Ordering::SeqCst) - refused >= queue.refusals_held.max(1)
+                    });
                     std::thread::sleep(queue.hold_after_refusal);
                 }
                 std::thread::sleep(queue.hold_each);
@@ -1053,7 +1057,7 @@ mod tests {
 
         /// The next image presented, and the thread that took the image of the screen for it.
         fn presented(&self) -> Presented {
-            let Ok(presented) = self.seen.recv_timeout(PATIENCE) else {
+            let Ok(presented) = self.seen.recv_timeout(TEST_WAIT_LIMIT) else {
                 panic!("nothing presented");
             };
             presented
@@ -1087,9 +1091,9 @@ mod tests {
             std::thread::current().id(),
             "the image of the screen was taken on the thread that hands images over"
         );
-        assert!(until(PATIENCE, || !bench.handoff.waiting()), "taken");
+        assert!(until(|| !bench.handoff.waiting()), "taken");
         assert!(
-            until(PATIENCE, || bench.handoff.given_back() == Some(1)),
+            until(|| bench.handoff.given_back() == Some(1)),
             "given back"
         );
         let times = bench.handoff.times();
@@ -1108,18 +1112,15 @@ mod tests {
         let mut bench = Bench::new(SMALL, false);
         assert_eq!(bench.handoff.post(1, SMALL), Ok(()));
         assert_eq!(bench.handoff.post(2, SMALL), Ok(()));
+        assert!(until(|| bench.handoff.times().replaced == 1), "replaced");
         assert!(
-            until(PATIENCE, || bench.handoff.times().replaced == 1),
-            "replaced"
-        );
-        assert!(
-            until(PATIENCE, || bench.handoff.given_back() == Some(1)),
+            until(|| bench.handoff.given_back() == Some(1)),
             "given back"
         );
         assert!(bench.handoff.waiting(), "the newest waits for the screen");
         bench.update();
         assert_eq!(bench.presented().0, 2, "the newest");
-        assert!(until(PATIENCE, || !bench.handoff.waiting()), "taken");
+        assert!(until(|| !bench.handoff.waiting()), "taken");
         assert_eq!(bench.handoff.times().presented, 1);
     }
 
@@ -1133,17 +1134,11 @@ mod tests {
         let before = bench.wakes();
         bench.update();
         bench.presented();
-        assert!(
-            until(PATIENCE, || bench.wakes() > before),
-            "woken when taken"
-        );
+        assert!(until(|| bench.wakes() > before), "woken when taken");
         let before = bench.wakes();
         bench.handoff.ask_wake();
         bench.update();
-        assert!(
-            until(PATIENCE, || bench.wakes() > before),
-            "woken at the update"
-        );
+        assert!(until(|| bench.wakes() > before), "woken at the update");
     }
 
     /// The surface lent for a new size: an image of that size handed over meanwhile waits for it,
@@ -1154,14 +1149,14 @@ mod tests {
         bench.handoff.ask_lend();
         assert_eq!(bench.handoff.post(4, LARGE), Ok(()));
         bench.update();
-        assert!(until(PATIENCE, || bench.wakes() > 0), "woken for the lend");
+        assert!(until(|| bench.wakes() > 0), "woken for the lend");
         // Read before the surface goes back: after, the thread may present at once.
         assert!(
             bench.seen.try_recv().is_err(),
             "nothing presented while lent"
         );
         let mut changed = false;
-        assert!(until(PATIENCE, || {
+        assert!(until(|| {
             bench
                 .handoff
                 .follow(|lent| {
@@ -1185,16 +1180,16 @@ mod tests {
         assert!(!bench.handoff.at_rest(1), "no update yet");
         bench.update();
         assert!(
-            until(PATIENCE, || bench.handoff.at_rest(1)),
+            until(|| bench.handoff.at_rest(1)),
             "one update with nothing"
         );
         bench.update();
-        assert!(until(PATIENCE, || bench.handoff.at_rest(2)), "two");
+        assert!(until(|| bench.handoff.at_rest(2)), "two");
         assert_eq!(bench.handoff.post(6, SMALL), Ok(()));
         assert!(!bench.handoff.at_rest(1), "an image waits");
         bench.update();
         assert_eq!(bench.presented().0, 6);
-        assert!(until(PATIENCE, || !bench.handoff.waiting()), "taken");
+        assert!(until(|| !bench.handoff.waiting()), "taken");
         assert!(
             !bench.handoff.at_rest(1),
             "counted again from the presentation"
@@ -1206,12 +1201,9 @@ mod tests {
     fn an_image_of_a_size_the_surface_has_not_is_let_go() {
         let mut bench = Bench::new(SMALL, false);
         assert_eq!(bench.handoff.post(5, LARGE), Ok(()));
+        assert!(until(|| bench.handoff.times().unfit == 1), "let go");
         assert!(
-            until(PATIENCE, || bench.handoff.times().unfit == 1),
-            "let go"
-        );
-        assert!(
-            until(PATIENCE, || bench.handoff.given_back() == Some(5)),
+            until(|| bench.handoff.given_back() == Some(5)),
             "given back"
         );
         assert!(!bench.handoff.waiting());
@@ -1224,18 +1216,15 @@ mod tests {
         let bench = Bench::new(SMALL, false);
         bench.update();
         assert!(
-            until(PATIENCE, || bench.handoff.at_rest(1)),
+            until(|| bench.handoff.at_rest(1)),
             "one update with nothing"
         );
         bench.update();
-        assert!(until(PATIENCE, || bench.handoff.at_rest(2)), "at rest");
+        assert!(until(|| bench.handoff.at_rest(2)), "at rest");
         bench.handoff.leave_rest();
         assert!(!bench.handoff.at_rest(1), "counted again from none");
         bench.update();
-        assert!(
-            until(PATIENCE, || bench.handoff.at_rest(1)),
-            "an update with nothing"
-        );
+        assert!(until(|| bench.handoff.at_rest(1)), "an update with nothing");
     }
 
     /// The main thread's ends of the ways of a thread of presentation turned by the test itself,
@@ -1360,7 +1349,7 @@ mod tests {
             ways.seen.try_recv().is_err(),
             "presented into the image of an update past"
         );
-        screen.display_in = PATIENCE;
+        screen.display_in = TEST_WAIT_LIMIT;
         ways.update();
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         assert_eq!(ways.seen.try_recv().map(|(image, ..)| image), Ok(7));
@@ -1523,7 +1512,7 @@ mod tests {
         assert_eq!(ends.shared.busy_put_off.load(Ordering::Relaxed), 1);
         assert_eq!(ends.shared.busy_let_go.load(Ordering::Relaxed), 1);
         screen.busy = 0;
-        screen.display_in = PATIENCE;
+        screen.display_in = TEST_WAIT_LIMIT;
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         assert_eq!(
             ways.seen
@@ -1550,7 +1539,7 @@ mod tests {
         let began = Instant::now();
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()), "no fault");
         assert!(
-            began.elapsed() < PATIENCE,
+            began.elapsed() < TEST_WAIT_LIMIT,
             "held until the time of the image"
         );
         assert!(ways.seen.try_recv().is_err());
@@ -1589,7 +1578,7 @@ mod tests {
         let began = Instant::now();
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()), "no fault");
         assert!(
-            began.elapsed() < PATIENCE,
+            began.elapsed() < TEST_WAIT_LIMIT,
             "held until the time of the image"
         );
         assert!(ways.seen.try_recv().is_err());
@@ -1613,13 +1602,13 @@ mod tests {
             }
             first.update();
             assert!(
-                until(PATIENCE, || queue.held.load(Ordering::Acquire)),
+                until(|| queue.held.load(Ordering::Acquire)),
                 "the first holds the queue"
             );
             second.update();
             for window in [&mut first, &mut second] {
                 assert_eq!(window.presented().0, round, "presented in its round");
-                assert!(until(PATIENCE, || !window.handoff.waiting()), "taken");
+                assert!(until(|| !window.handoff.waiting()), "taken");
                 assert_eq!(window.handoff.follow(|_| Ok(())), Ok(()), "a thread ended");
                 while window.handoff.given_back().is_some() {}
             }
@@ -1647,7 +1636,7 @@ mod tests {
             ..TestQueue::default()
         });
         // No bound but the deadline: only a token given back ends a wait.
-        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
         let mut first = Bench::sharing(SMALL, (Arc::clone(&queue), true), &wait);
         let mut second = Bench::sharing(SMALL, (Arc::clone(&queue), false), &wait);
         for round in 0..ROUNDS {
@@ -1656,13 +1645,13 @@ mod tests {
             }
             first.update();
             assert!(
-                until(PATIENCE, || queue.held.load(Ordering::Acquire)),
+                until(|| queue.held.load(Ordering::Acquire)),
                 "the first holds the queue"
             );
             second.update();
             for window in [&mut first, &mut second] {
                 assert_eq!(window.presented().0, round, "presented in its round");
-                assert!(until(PATIENCE, || !window.handoff.waiting()), "taken");
+                assert!(until(|| !window.handoff.waiting()), "taken");
                 while window.handoff.given_back().is_some() {}
             }
         }
@@ -1692,7 +1681,7 @@ mod tests {
             hold_each: Duration::from_millis(5),
             ..TestQueue::default()
         });
-        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
         let mut first = Bench::sharing(SMALL, (Arc::clone(&queue), true), &wait);
         let mut others: Vec<Bench> = (0..WAITING)
             .map(|_| Bench::sharing(SMALL, (Arc::clone(&queue), false), &wait))
@@ -1704,7 +1693,7 @@ mod tests {
             }
             first.update();
             assert!(
-                until(PATIENCE, || queue.held.load(Ordering::Acquire)),
+                until(|| queue.held.load(Ordering::Acquire)),
                 "the first holds the queue"
             );
             for window in &others {
@@ -1712,7 +1701,7 @@ mod tests {
             }
             for window in std::iter::once(&mut first).chain(others.iter_mut()) {
                 assert_eq!(window.presented().0, round, "presented in its round");
-                assert!(until(PATIENCE, || !window.handoff.waiting()), "taken");
+                assert!(until(|| !window.handoff.waiting()), "taken");
                 while window.handoff.given_back().is_some() {}
             }
         }
@@ -1735,13 +1724,10 @@ mod tests {
         let mut bench = Bench::made(SMALL, Arc::clone(&wait), |screen| {
             screen.panics = true;
         });
-        assert!(until(PATIENCE, || wait.threads_count() == 1), "joined");
+        assert!(until(|| wait.threads_count() == 1), "joined");
         assert_eq!(bench.handoff.post(1, SMALL), Ok(()));
         bench.update();
-        assert!(
-            until(PATIENCE, || wait.threads_count() == 0),
-            "left on the panic"
-        );
+        assert!(until(|| wait.threads_count() == 0), "left on the panic");
         assert!(bench.handoff.finish().is_err(), "ended on a panic");
     }
 
@@ -1753,7 +1739,7 @@ mod tests {
         });
         assert_eq!(bench.handoff.post(7, SMALL), Ok(()));
         bench.update();
-        assert!(until(PATIENCE, || wait.waiting() == 1), "the thread waits");
+        assert!(until(|| wait.waiting() == 1), "the thread waits");
         bench
     }
 
@@ -1765,7 +1751,7 @@ mod tests {
             let joined = wait.join();
             let seen = wait.word();
             let began = Instant::now();
-            let waited = wait.wait(joined.waiter(), seen, began + PATIENCE, || false);
+            let waited = wait.wait(joined.waiter(), seen, began + TEST_WAIT_LIMIT, || false);
             let took = began.elapsed();
             // Its place kept until the wait is read: leaving passes a wake on.
             drop(joined);
@@ -1778,24 +1764,15 @@ mod tests {
     /// reserved that gives way passes the wake on.
     #[test]
     fn a_thread_reserved_that_gives_way_passes_the_wake_on() {
-        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
         let bench = waiting_for_ever(&wait);
-        assert!(
-            until(PATIENCE, || wait.raised() == [true]),
-            "the first waits"
-        );
+        assert!(until(|| wait.raised() == [true]), "the first waits");
         let aside = waiting_aside(&wait);
-        assert!(
-            until(PATIENCE, || wait.raised() == [true, true]),
-            "the second waits"
-        );
+        assert!(until(|| wait.raised() == [true, true]), "the second waits");
         // A lend asked without a wake: the first, asleep, reads it once the wake reserves it.
         bench.handoff.shared.lend.store(true, Ordering::Release);
         wait.pass_on();
-        assert!(
-            until(PATIENCE, || wait.woken() == 2),
-            "the wake was not passed on"
-        );
+        assert!(until(|| wait.woken() == 2), "the wake was not passed on");
         wait.give_back();
         assert!(matches!(aside.join(), Ok((Waited::GivenBack, _))));
     }
@@ -1804,12 +1781,9 @@ mod tests {
     /// thread that waited slept to its bound. The failure raises the word, and wakes it.
     #[test]
     fn a_sending_that_fails_wakes_a_thread_that_waits() {
-        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
         let aside = waiting_aside(&wait);
-        assert!(
-            until(PATIENCE, || wait.raised() == [true]),
-            "a thread waits"
-        );
+        assert!(until(|| wait.raised() == [true]), "a thread waits");
         let mut bench = Bench::made(SMALL, Arc::clone(&wait), |screen| {
             screen.fails = true;
         });
@@ -1819,18 +1793,18 @@ mod tests {
             panic!("the thread that waits stopped");
         };
         assert_eq!(waited, Waited::GivenBack);
-        assert!(took < PATIENCE / 2, "it waited {took:?}");
+        assert!(took < WOKEN_WITHIN, "it waited {took:?}");
     }
 
     /// A thread told to end while it waits for the token is woken, and ends at once.
     #[test]
     fn the_end_of_the_thread_wakes_its_wait_for_the_token() {
-        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
         let bench = waiting_for_ever(&wait);
         let began = Instant::now();
         assert!(bench.handoff.finish().is_ok());
         let took = began.elapsed();
-        assert!(took < PATIENCE / 2, "the end waited {took:?}");
+        assert!(took < WOKEN_WITHIN, "the end waited {took:?}");
         assert_eq!(wait.waiting(), 0);
     }
 
@@ -1838,12 +1812,12 @@ mod tests {
     /// lends it.
     #[test]
     fn a_lend_wakes_the_wait_for_the_token() {
-        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
         let mut bench = waiting_for_ever(&wait);
         let began = Instant::now();
         bench.handoff.ask_lend();
         let mut lent = false;
-        assert!(until(PATIENCE, || {
+        assert!(until(|| {
             bench
                 .handoff
                 .follow(|_| {
@@ -1853,7 +1827,7 @@ mod tests {
                 .is_ok()
                 && lent
         }));
-        assert!(began.elapsed() < PATIENCE / 2, "the lend waited");
+        assert!(began.elapsed() < WOKEN_WITHIN, "the lend waited");
         assert_eq!(bench.handoff.times().busy.put_off, 1);
     }
 
@@ -1902,7 +1876,7 @@ mod tests {
         bench.update();
         assert_eq!(bench.presented().0, 1);
         assert!(
-            until(PATIENCE, || bench.handoff.given_back() == Some(1)),
+            until(|| bench.handoff.given_back() == Some(1)),
             "given back"
         );
         let mut posted = None;

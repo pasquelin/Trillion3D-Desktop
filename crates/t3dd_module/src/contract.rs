@@ -25,20 +25,20 @@
 //! `ModuleDefinition`; the generated list of the game names it `&<crate>::MODULE`.
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, HostProfile, HostSet, ModuleName, Nanos};
+use t3dd_base::{EngineError, HostSet, InitialState, LoadFingerprint, ModuleName, Nanos};
 use t3dd_settings::{
     FactSet, FieldBits, FieldIndex, SettingSetDecl, SettingSetValue, SettingValue,
 };
 
 use crate::declarations::ModuleDeclarations;
-use crate::fingerprint::LoadFingerprint;
 use crate::output::{StartOutput, StopContext};
 use crate::prepare::PrepareContext;
 
 pub use t3dd_frame::service::ServiceContext;
 
 /// A module linked into this game: one entry of the list the game generates
-/// (`project.module.generate`), in the order of the sort.
+/// (`project.module.generate`), in the order of the sort. An entry may also be written by hand
+/// (`PresentModule::new`), its load fingerprint then empty.
 pub struct PresentModule {
     /// Its name, which is also its domain of commands.
     pub name: ModuleName,
@@ -62,6 +62,49 @@ pub struct PresentModule {
     pub fingerprint: LoadFingerprint,
 }
 
+/// Fixed (structure): the load fingerprint of an entry written by hand rather than generated
+/// (`PresentModule::new`): empty, until a generated list computes it for the module.
+const NO_FINGERPRINT: LoadFingerprint = LoadFingerprint {
+    toolchain: [0; t3dd_base::FINGERPRINT_PART_BYTES],
+    build_options: [0; t3dd_base::FINGERPRINT_PART_BYTES],
+    api_catalog: [0; t3dd_base::FINGERPRINT_PART_BYTES],
+};
+
+/// Fixed (structure): the initial state of an entry written by hand (`PresentModule::new`): on at
+/// the launch, in development and shipped alike.
+const ALWAYS_ON: InitialState = InitialState {
+    development: true,
+    shipped: true,
+};
+
+impl PresentModule {
+    /// The entry of `module`, named `name`, requiring `requires`, on the hosts `hosts`, as a list
+    /// written by hand gives it (the examples, the editor, the tests): no other domain of
+    /// commands, no fact needed, switched without the scope `admin`, on at the launch in
+    /// development and shipped alike, never reloaded, its load fingerprint empty. An entry that
+    /// differs on another field starts from it (`PresentModule { field, ..PresentModule::new(…) }`).
+    #[must_use]
+    pub const fn new(
+        name: ModuleName,
+        requires: &'static [&'static str],
+        hosts: HostSet,
+        module: &'static dyn ModuleDefinition,
+    ) -> Self {
+        Self {
+            name,
+            extra_domains: &[],
+            requires,
+            hosts,
+            switch_needs_admin: false,
+            needs: &[],
+            initial_state: ALWAYS_ON,
+            module,
+            reloadable: false,
+            fingerprint: NO_FINGERPRINT,
+        }
+    }
+}
+
 impl core::fmt::Debug for PresentModule {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("PresentModule")
@@ -75,27 +118,6 @@ impl core::fmt::Debug for PresentModule {
             .field("reloadable", &self.reloadable)
             .field("fingerprint", &self.fingerprint)
             .finish_non_exhaustive()
-    }
-}
-
-/// Whether a module is on at launch, by profile, as its manifest says (`initial-state`): what
-/// gives each key of `module.*.initial_state` its default. True: on.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct InitialState {
-    /// In a host of development, and in a host without window.
-    pub development: bool,
-    /// In a game built for players.
-    pub shipped: bool,
-}
-
-impl InitialState {
-    /// Whether the module is on at the launch of a host of `profile`: a host without window
-    /// takes the state of development.
-    pub const fn for_profile(self, profile: HostProfile) -> bool {
-        match profile {
-            HostProfile::Development | HostProfile::Headless => self.development,
-            HostProfile::ShippedGame => self.shipped,
-        }
     }
 }
 
@@ -233,29 +255,4 @@ pub trait RunningModule: Send {
     /// still running past the time the module gives its threads (`stop_wait`) plus
     /// `module.thread_stop_grace_ms` is said once. The host never waits for a thread.
     fn stop(self: Box<Self>, context: &mut StopContext<'_>);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A host of development and a host without window read the state of development; a game
-    /// built for players reads the shipped one.
-    #[test]
-    fn initial_state_reads_by_profile() {
-        let link = InitialState {
-            development: true,
-            shipped: false,
-        };
-        assert!(link.for_profile(HostProfile::Development));
-        assert!(link.for_profile(HostProfile::Headless));
-        assert!(!link.for_profile(HostProfile::ShippedGame));
-        let shipped_only = InitialState {
-            development: false,
-            shipped: true,
-        };
-        assert!(!shipped_only.for_profile(HostProfile::Development));
-        assert!(!shipped_only.for_profile(HostProfile::Headless));
-        assert!(shipped_only.for_profile(HostProfile::ShippedGame));
-    }
 }

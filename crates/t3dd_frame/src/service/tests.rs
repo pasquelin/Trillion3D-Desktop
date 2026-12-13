@@ -3,13 +3,15 @@
 
 use core::num::NonZeroUsize;
 use std::sync::Arc;
+use t3dd_base::test_support::Outcome;
 
 use t3dd_alloc::{FrameBuffer, TrimScope};
-use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TickIndex, TrackId};
+use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::CallSource;
 use t3dd_ecs::{TypeRegistry, World};
 use t3dd_settings::commands::{SETTING_MODULE, SettingsService, UserSettings};
-use t3dd_settings::{Address, Lookup, SettingValue, SettingsPublisher, TrackDelta, UserProfileId};
+use t3dd_settings::test_support::user_profile;
+use t3dd_settings::{Address, Lookup, SettingValue, SettingsPublisher, TrackDelta};
 use t3dd_tasks::RunInput;
 
 use super::{MainSettings, ServiceTemplate};
@@ -24,9 +26,10 @@ use crate::settings::{FramePipelineSettings, FrameReloadSettings};
 use crate::step::tests::commands::{
     SAVES_SOURCE, project_write, test_commands, test_settings_service,
 };
-use crate::step::tests::facts::{registry_of, session_write};
+use crate::step::tests::facts::{named_session_write, registry_of};
+use crate::step::tests::settings::{born, world_value};
 use crate::step::tests::trim::{TRIM_TYPES, Weight, lanes_account, leave_room, still_given_back};
-use crate::step::tests::{AroundLot, Outcome, counted_rounds, lot_in, nothing, scheduler, world};
+use crate::step::tests::{AroundLot, counted_rounds, lot_in, nothing, scheduler, world};
 use crate::step::{FRAME_MODULE, StepTarget};
 
 /// A settings service of no set.
@@ -98,9 +101,9 @@ fn counted_service_of(
     let bound = template.bound(&test.0, &mut world)?;
     let rate = Rate::whole(120);
     let mut lot = TrackLot::new(
-        TrackId::from_raw(0),
+        TrackId::MAIN,
         world,
-        crate::step::TrackBoundary::new(crate::conductor::FrameSettings::default().track_clock()),
+        crate::step::TrackBoundary::new(crate::conductor::FrameSettings::default().track_clock),
         RateAnchor::at_birth(rate),
         SimStep::of_rate(rate),
         8,
@@ -139,7 +142,11 @@ fn service_at_rest_allocates_nothing() -> Outcome {
     assert!(load.route.is_empty());
     assert_eq!(load.due.0, None);
     assert_eq!(
-        (load.swaps, load.swaps_failed, load.swaps_overran),
+        (
+            load.counts.swaps,
+            load.counts.swaps_failed,
+            load.counts.swaps_overran
+        ),
         (0, 0, 0)
     );
     assert_eq!(lot.plan.first, TickIndex(0));
@@ -153,9 +160,9 @@ const VERSIONS: u32 = 1_000;
 fn applied_settings_go_back_without_allocation() -> Outcome {
     // A settings service of `frame.reload.*`, the world of the main track born in it.
     let mut registry = registry_of(&[(FRAME_MODULE.0, FrameReloadSettings::DECL)]);
-    let track = TrackId::from_raw(0);
+    let track = TrackId::MAIN;
     let mut world = world(0)?;
-    world.install_settings(registry.track_born(track, Some(NameKey::new("main")?), None))?;
+    world.install_settings(born(&mut registry, track, "main"))?;
     let service = test_settings_service(registry);
     // Before each lot: a write waits; the buffer of the version before, applied by a step,
     // waits in the list of returns.
@@ -167,7 +174,7 @@ fn applied_settings_go_back_without_allocation() -> Outcome {
             .as_deref_mut()
             .and_then(|load| load.settings.as_deref_mut())
             .ok_or("the settings service")?;
-        let entry = session_write(
+        let entry = named_session_write(
             "frame.reload.max_pause_steps",
             SettingValue::Unsigned(u64::from(round % 2 + 1)),
         );
@@ -198,18 +205,11 @@ fn applied_settings_go_back_without_allocation() -> Outcome {
     };
     let mut input = counted_service(VERSIONS, world, service, &mut before, &mut after)?;
     let lot = lot_in(&mut *input)?;
-    let mut pause = 0;
-    let _ = lot
-        .world
-        .with_settings(FrameReloadSettings::DECL, &mut |copy, _| {
-            if let SettingValue::Unsigned(steps) =
-                copy.read(FrameReloadSettings::MAX_PAUSE_STEPS.field)
-            {
-                pause = steps;
-            }
-        });
     // The last version applied: written at the last round, 999 % 2 + 1.
-    assert_eq!(pause, u64::from((VERSIONS - 1) % 2 + 1));
+    assert_eq!(
+        world_value(&lot.world, FrameReloadSettings::MAX_PAUSE_STEPS),
+        Some(SettingValue::Unsigned(u64::from((VERSIONS - 1) % 2 + 1)))
+    );
     Ok(())
 }
 
@@ -217,7 +217,7 @@ fn applied_settings_go_back_without_allocation() -> Outcome {
 fn user_settings_given_back_in_p1() -> Outcome {
     // A settings service of the settings of a user profile, a profile born in it.
     let mut registry = registry_of(&[(SETTING_MODULE.0, UserSettings::DECL)]);
-    let profile = UserProfileId(NameKey::new("player")?);
+    let profile = user_profile("player");
     let _copies = registry.user_born(profile, None);
     let service = test_settings_service(registry);
     let setting = "setting.user.follow_platform";
@@ -230,7 +230,7 @@ fn user_settings_given_back_in_p1() -> Outcome {
             .as_deref_mut()
             .and_then(|load| load.settings.as_deref_mut())
             .ok_or("the settings service")?;
-        let entry = session_write(&address, SettingValue::Bool(round.is_multiple_of(2)));
+        let entry = named_session_write(&address, SettingValue::Bool(round.is_multiple_of(2)));
         if service.push(entry).is_err() {
             return Err("the service took the write".into());
         }
@@ -308,9 +308,9 @@ fn the_service_due_is_the_nearer_of_settings_and_modules() -> Outcome {
 fn the_waits_of_a_ring_reload_take_the_room_reserved() -> Outcome {
     // A settings service of `frame.pipeline.*`, the world of the main track born in it.
     let mut registry = registry_of(&[(FRAME_MODULE.0, FramePipelineSettings::DECL)]);
-    let track = TrackId::from_raw(0);
+    let track = TrackId::MAIN;
     let mut world = world(0)?;
-    world.install_settings(registry.track_born(track, Some(NameKey::new("main")?), None))?;
+    world.install_settings(born(&mut registry, track, "main"))?;
     let service = test_settings_service(registry);
     // Before the lot: a value that waits for the reload of the ring of the track, and the room
     // the conductor reserved in the list node S2 tells the waits in.
@@ -419,7 +419,7 @@ const PEAK: usize = 8_192;
 /// A free slot whose first lane held `NEED` records at its last lot, with the room of a peak of
 /// `PEAK`, and the case of the step that filled it.
 fn swollen_slot() -> Outcome<(FrameSlot, FrameBuffer<TransformRecord>)> {
-    let mut slot = FrameSlot::new(TrackId::from_raw(0), 8);
+    let mut slot = FrameSlot::new(TrackId::MAIN, 8);
     let mut case = FrameBuffer::new(lanes_account(), PEAK);
     publish_into(&mut slot, &mut case, NEED);
     Ok((slot, case))
@@ -433,9 +433,9 @@ fn swollen_slot() -> Outcome<(FrameSlot, FrameBuffer<TransformRecord>)> {
 fn a_trim_keeps_the_last_need() -> Outcome {
     // A settings service of `frame.pipeline.*`, the world of the main track born in it.
     let mut registry = registry_of(&[(FRAME_MODULE.0, FramePipelineSettings::DECL)]);
-    let track = TrackId::from_raw(0);
+    let track = TrackId::MAIN;
     let mut world = world(0)?;
-    world.install_settings(registry.track_born(track, Some(NameKey::new("main")?), None))?;
+    world.install_settings(born(&mut registry, track, "main"))?;
     let service = test_settings_service(registry);
     let cases = core::cell::RefCell::new(Vec::new());
     // Before each lot: the lot trims and carries a swollen free slot; at the first, the share

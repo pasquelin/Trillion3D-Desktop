@@ -18,7 +18,8 @@ use t3dd_command::{
 use crate::address::Address;
 use crate::codes;
 use crate::commands::answer::{
-    ValueTexts, catalog, failure, no_service, position_text, read_value, settings_file_error,
+    ValueTexts, argument_failure, catalog, failure, no_service, position_text, read_value,
+    settings_file_error,
 };
 use crate::commands::edit::{AuthorWork, FileChange, FileWork, project_path_fits, storage_path};
 use crate::commands::forms::{
@@ -28,6 +29,7 @@ use crate::commands::forms::{
     MigratedEntry, PLATFORM_SOURCE, PathArgs, RefusedEntry, SchemaGenerateArgs, SchemaWritten,
 };
 use crate::commands::observe::{self, ProfileCheckWork, differences};
+use crate::commands::search::NameOrder;
 use crate::commands::service::SettingsService;
 use crate::commands::session::{facts_of, internal};
 use crate::commands::work::{merge_files, schema_file};
@@ -77,8 +79,7 @@ pub(crate) fn parse_file(
         path: path.to_text().into_boxed_str(),
         content,
     };
-    let format = file_format(&path.relative, layer)
-        .map_err(|error| failure(error.code, String::from(error.message)))?;
+    let format = file_format(&path.relative, layer).map_err(argument_failure)?;
     Ok(match format {
         SettingsFileFormat::Json => parse_player_file(text, origin, index, own, limits).0,
         #[cfg(feature = "author-files")]
@@ -135,6 +136,20 @@ impl FileRead {
     }
 }
 
+/// Refuses a call that names, by `path`, the file for all the projects on a host without that
+/// source (`setting.all_projects_absent`, after `setting.author_files_absent` in a build without
+/// the files of the author): nothing is read nor swapped (`docs/design/reglages.md`,
+/// amendment 26, points 5 and 8). Any other path passes.
+pub(crate) fn all_projects_path_admitted(
+    registry: &SettingsRegistry,
+    path: &StoragePath,
+) -> Result<(), CommandError> {
+    if crate::commands::edit::is_all_projects_path(registry, path) {
+        crate::commands::edit::all_projects_place(registry)?;
+    }
+    Ok(())
+}
+
 /// The source the file `path` feeds: the one the registry gives it when it reads it (a file of
 /// the author, of the player, of a user profile), otherwise the one of its folder
 /// (`settings/project.toml`, the project; `settings/platforms/<name>.toml`, a platform;
@@ -154,6 +169,12 @@ pub(crate) fn layer_of(
     });
     if let Some((layer, _)) = held {
         return layer;
+    }
+    // The file for all the projects, by the path its setting names, whatever the profile of
+    // the host: a call that names it on a host without that source is refused, never read as
+    // another file (`docs/design/reglages.md`, amendment 26, point 5).
+    if crate::commands::edit::is_all_projects_path(registry, path) {
+        return FileLayer::AllProjects;
     }
     if place.is_some_and(|place| place.file() == path) {
         return FileLayer::User;
@@ -175,13 +196,13 @@ pub(crate) fn layer_of(
     }
     let relative = path.relative.as_str();
     if path.root == t3dd_command::StorageRoot::Project {
-        if relative == crate::commands::edit::PROJECT_FILE {
+        if relative == crate::PROJECT_FILE {
             return FileLayer::Project;
         }
         if let Some(name) = relative
-            .strip_prefix(crate::commands::edit::PLATFORMS_FOLDER)
+            .strip_prefix(crate::PLATFORMS_FOLDER)
             .and_then(|rest| rest.strip_prefix('/'))
-            .and_then(|rest| rest.strip_suffix(crate::commands::edit::AUTHOR_EXTENSION))
+            .and_then(|rest| rest.strip_suffix(crate::AUTHOR_EXTENSION))
             .and_then(|name| NameKey::new(name).ok())
         {
             return FileLayer::Platform(name);
@@ -229,20 +250,15 @@ pub(crate) fn path_of(snapshot: &SourceSnapshot) -> Option<StoragePath> {
         .and_then(|origin| StoragePath::parse(&origin.path))
 }
 
-/// The file `path` read whole, which must exist.
-fn read_existing(
+/// The file `path` read whole, which must exist ([`crate::commands::work::read_existing`]), its
+/// refusal answered as a command's.
+fn read_answered(
     ctx: &mut JobCtx<'_>,
     path: &StoragePath,
     limits: &FileLimits,
 ) -> Result<crate::file::SettingsText, CommandError> {
-    read_settings_text(&mut ctx.files(), path, limits)
-        .map_err(|error| settings_file_error(&error))?
-        .ok_or_else(|| {
-            failure(
-                t3dd_command::codes::NOT_FOUND,
-                format!("{}: no such file", path.to_text()),
-            )
-        })
+    crate::commands::work::read_existing(&mut ctx.files(), path, limits)
+        .map_err(|error| settings_file_error(&error))
 }
 
 // ----- setting.export ----------------------------------------------------------------------
@@ -251,14 +267,14 @@ fn read_existing(
 /// as rows answered, or as the source a file is written from (`to_file`), never both.
 fn exported(
     registry: &SettingsRegistry,
-    by_name: &[SettingKey],
+    order: &NameOrder,
     args: &ExportArgs,
     to_file: bool,
 ) -> (Vec<Exported>, SourceSnapshot) {
     let mut texts = ValueTexts::new(registry.decl_index());
     let mut values = Vec::new();
     let mut snapshot = SourceSnapshot::default();
-    for &key in by_name {
+    for &key in order.keys() {
         let Some(resolved) = registry.resolved_at(key, Ctx::Common) else {
             continue;
         };
@@ -331,7 +347,12 @@ pub(crate) fn export_prepare(
     let search = crate::commands::answer::search(ctx.registry())?;
     let (values, snapshot) = ctx
         .with_module_state::<SettingsService, _>(|service| {
-            exported(service.registry(), search.by_name(), args, path.is_some())
+            exported(
+                service.registry(),
+                search.name_order(),
+                args,
+                path.is_some(),
+            )
         })
         .map_err(|_| no_service())?;
     Ok(match path {
@@ -420,9 +441,15 @@ pub(crate) fn import_prepare(
         // An import poses in the session whatever the file is: it is read as the session.
         let read = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                FileRead::of(service, vec![path], None, Some(FileLayer::Session))
+                all_projects_path_admitted(service.registry(), &path)?;
+                Ok::<_, CommandError>(FileRead::of(
+                    service,
+                    vec![path],
+                    None,
+                    Some(FileLayer::Session),
+                ))
             })
-            .map_err(|_| no_service())?;
+            .map_err(|_| no_service())??;
         return Ok(Prepared::Job(Box::new(ImportRead {
             read,
             prepared: None,
@@ -482,12 +509,11 @@ pub(crate) fn import_run(
         .and_then(|handed| handed.downcast_ref::<ImportRead>())
         .and_then(|import| Some((import.read.paths.first()?.1.clone(), import.read.limits)))
         .ok_or_else(internal)?;
-    let text = read_existing(ctx, &path, &limits)?;
+    let text = read_answered(ctx, &path, &limits)?;
     // A dry run answers its plan: the file read (an unreadable one, or one of no known
     // format, refuses the call), nothing prepared, nothing counted.
     if ctx.dry_run() {
-        file_format(&path.relative, FileLayer::Session)
-            .map_err(|error| failure(error.code, String::from(error.message)))?;
+        file_format(&path.relative, FileLayer::Session).map_err(argument_failure)?;
         return Ok(JobStep::Done);
     }
     let import = ctx
@@ -510,11 +536,7 @@ pub(crate) fn import_run(
 /// The entries refused from the error of a file, into `out`: the setting it names (an entry the
 /// registry refused names its setting; another error names none), its code, its place; then one
 /// per further fault of the same sort, at its own place.
-pub(crate) fn push_refused_entries(
-    index: &DeclIndex,
-    error: &FileError,
-    out: &mut Vec<RefusedEntry>,
-) {
+pub fn push_refused_entries(index: &DeclIndex, error: &FileError, out: &mut Vec<RefusedEntry>) {
     let name = error
         .key
         .map_or_else(String::new, |key| String::from(index.name(key)));
@@ -534,7 +556,7 @@ pub(crate) fn push_refused_entries(
 /// its code, its file and its place (`docs/design/reglages.md`, amendment 19, point 47 (c)).
 pub(crate) fn refused_line(
     index: &DeclIndex,
-    (path, error): &(Box<str>, FileError),
+    (path, _, error): &(Box<str>, FileLayer, FileError),
 ) -> RefusedEntry {
     RefusedEntry {
         name: error
@@ -645,6 +667,11 @@ fn source_values(
                 .collect()
         }
         "project" => entries(&registry.project, &mut texts),
+        // Where this host has no such source, refused: never read as empty in silence.
+        "all_projects" => {
+            crate::commands::edit::all_projects_place(registry)?;
+            entries(&registry.all_projects, &mut texts)
+        }
         "user" => dense(&registry.user, &mut texts),
         "session" => dense(&registry.session, &mut texts),
         other => {
@@ -656,7 +683,7 @@ fn source_values(
                     failure(
                         t3dd_command::codes::INVALID_ARGUMENTS,
                         format!(
-                            "{other}: a source is `effective`, `default`, `project`, `user`, `session` or `{PLATFORM_SOURCE}<name>`"
+                            "{other}: a source is `effective`, `default`, `all_projects`, `project`, `user`, `session` or `{PLATFORM_SOURCE}<name>`"
                         ),
                     )
                 })?;
@@ -673,6 +700,7 @@ fn side_of(
 ) -> Result<Side, CommandError> {
     if let Some(file) = &side.file {
         let path = storage_path(file)?;
+        all_projects_path_admitted(registry, &path)?;
         return Ok(Side::File(layer_of(registry, &path, place), path));
     }
     if let Some(source) = &side.source {
@@ -772,15 +800,12 @@ fn judge_list_caps(
     let mut kept = |entry: &FileEntry| {
         let past = entry_past_cap(&entry.value, cap);
         if past {
-            errors.push(FileError {
-                code: codes::LIST_TOO_LONG,
-                at: entry.at,
-                message: format!("{}: {}", index.name(entry.key), ListCapText { max: cap })
-                    .into_boxed_str(),
-                key: Some(entry.key),
-                element: None,
-                further: Vec::new(),
-            });
+            errors.push(FileError::of_entry(
+                codes::LIST_TOO_LONG,
+                entry.at,
+                format!("{}: {}", index.name(entry.key), ListCapText { max: cap }).into_boxed_str(),
+                Some(entry.key),
+            ));
         }
         !past
     };
@@ -845,7 +870,7 @@ pub(crate) fn diff_run(
     let mut texts: [ReadText; DIFF_SIDES] = [None, None];
     for (text, path) in texts.iter_mut().zip(&paths) {
         if let Some(path) = path {
-            *text = Some(read_existing(ctx, path, &limits)?);
+            *text = Some(read_answered(ctx, path, &limits)?);
         }
     }
     let DiffWork { a, b, read } = ctx
@@ -887,9 +912,10 @@ pub(crate) fn check_prepare(
         let place = published_place(ctx);
         let read = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                FileRead::of(service, vec![path], place.as_ref(), None)
+                all_projects_path_admitted(service.registry(), &path)?;
+                Ok::<_, CommandError>(FileRead::of(service, vec![path], place.as_ref(), None))
             })
-            .map_err(|_| no_service())?;
+            .map_err(|_| no_service())??;
         return Ok(Prepared::Job(Box::new(read)));
     }
     result.findings = ctx
@@ -907,10 +933,7 @@ fn masked(registry: &SettingsRegistry) -> Vec<Finding> {
         };
         for (key, entry) in &registry.project.values {
             if platform.snapshot.get(*key).is_some() {
-                let place = match entry.origin {
-                    ValueOrigin::File(place) => place,
-                    _ => Default::default(),
-                };
+                let place = entry.origin.place();
                 findings.push(Finding {
                     code: codes::warnings::MASKED.to_string(),
                     file: registry
@@ -947,17 +970,24 @@ pub(crate) fn check_run(
         .and_then(|read| Some((read.paths.first()?.clone(), read.limits)))
         .ok_or_else(internal)?;
     let file = path.to_text();
+    // Read here, not by `read_answered`: a text that cannot be read is a finding of the check,
+    // not a refusal of the call; only a file that is not there, or a storage that answers later,
+    // refuses it.
     let text = match read_settings_text(&mut ctx.files(), &path, &limits) {
         Ok(Some(text)) => text,
         Ok(None) => {
-            return Err(failure(
-                t3dd_command::codes::NOT_FOUND,
-                format!("{file}: no such file"),
-            ));
+            return Err(settings_file_error(&SettingsFileError::not_found(&path)));
         }
         // The storage answers later: the step runs again once it has.
-        Err(SettingsFileError::Storage(error)) if error.waiting => {
-            return Err(settings_file_error(&SettingsFileError::Storage(error)));
+        Err(error) if error.is_waiting() => {
+            return Err(settings_file_error(&error));
+        }
+        // A text refused at its place: the finding at that place, its message alone, as a fault
+        // of a text read is said (the code in its field, not in the message).
+        Err(SettingsFileError::Invalid(error)) => {
+            result.findings.clear();
+            push_findings(&file, &error, &mut result.findings);
+            return Ok(JobStep::Done);
         }
         Err(error) => {
             result.findings = vec![Finding {
@@ -1153,6 +1183,13 @@ fn known_files(
             add(FileLayer::UserProfile(id), &context.own);
         }
     }
+    // The file for all the projects, where this host has that source: read even when the
+    // registry holds no text of it yet, as the file of the player is.
+    if let Ok(path) = crate::commands::edit::all_projects_place(registry)
+        && only.is_none_or(|only| *only == path)
+    {
+        files.push(FileWork::all_projects(registry, path, FileChange::Reload));
+    }
     if let Some(place) = place.filter(|place| only.is_none_or(|only| only == place.file())) {
         let mut user = FileWork::of(
             FileLayer::User,
@@ -1202,6 +1239,9 @@ pub(crate) fn reload_work(
     // A user profile that never had a file is not read: its starting values stay, and the
     // write due makes its file (`docs/design/reglages.md`, amendment 18, point 13).
     let wanted = args.path.as_deref().map(storage_path).transpose()?;
+    if let Some(wanted) = &wanted {
+        all_projects_path_admitted(service.registry(), wanted)?;
+    }
     let files = known_files(service, place, wanted.as_ref());
     if let Some(path) = &args.path
         && files.is_empty()
@@ -1222,6 +1262,7 @@ pub(crate) fn migrate_work(
     place: Option<&UserFilePlace>,
 ) -> Result<AuthorWork, CommandError> {
     let path = storage_path(args.path.as_deref().unwrap_or_default())?;
+    all_projects_path_admitted(service.registry(), &path)?;
     let known = known_files(service, place, Some(&path)).into_iter().next();
     let file = match known {
         Some(mut file) => {
@@ -1536,7 +1577,7 @@ pub(crate) fn machine_run(
                         row.clamped.push(String::from(registry.name(key)));
                     }
                 }
-                for (file, error) in &report.file_errors {
+                for (file, _, error) in &report.file_errors {
                     push_findings(file, error, &mut row.errors);
                 }
                 row.errors.extend(report.notes.iter().map(|note| Finding {
@@ -1589,9 +1630,9 @@ pub(crate) fn get_prepare(
     ctx: &mut ControlCtx<'_>,
 ) -> Result<Prepared, CommandError> {
     if args.facts.is_empty() {
-        let by_name = crate::commands::answer::search(ctx.registry())?.by_name();
+        let order = crate::commands::answer::search(ctx.registry())?.name_order();
         *result = ctx
-            .with_module_state::<SettingsService, _>(|service| observe::get(service, by_name, args))
+            .with_module_state::<SettingsService, _>(|service| observe::get(service, order, args))
             .map_err(|_| no_service())??;
         return Ok(Prepared::Answered(Applied::Unchanged));
     }
@@ -1657,11 +1698,8 @@ pub(crate) fn get_run(
         )
     })?;
     // The order of the names of the registry frozen here, made in the job.
-    let mut by_name: Vec<SettingKey> = (0..registry.len())
-        .filter_map(crate::registry::key_at)
-        .collect();
-    by_name.sort_unstable_by(|a, b| registry.name(*a).cmp(registry.name(*b)));
-    *result = observe::get_in(&registry, &by_name, &work.args, work.page_size)?;
+    let order = NameOrder::of(registry.decl_index());
+    *result = observe::get_in(&registry, &order, &work.args, work.page_size)?;
     Ok(JobStep::Done)
 }
 

@@ -24,7 +24,6 @@ use t3dd_math::{AXES, Quat, Vec3, WorldPosition};
 use t3dd_tasks::NodeRank;
 
 use crate::change::NodeSet;
-use crate::change::step::one_version;
 use crate::deferred::CreationBatch;
 use crate::entity::EntityHandle;
 use crate::entity::observer::BatchOrigin;
@@ -32,7 +31,7 @@ use crate::entity::world::World;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::rules::EcsRules;
-use crate::settings::SpatialRules;
+use crate::settings::EcsSpatialSettings;
 use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{GlobalPlacement, ParentLink, Placement};
 use crate::spatial::propagate::{PropagationForm, Ran, Run, plan_trees, run_blocks};
@@ -73,7 +72,7 @@ pub(crate) struct Calibration {
 pub fn calibrate_propagation(
     types: &FrozenTypes,
     rules: &EcsRules,
-    spatial: &SpatialRules,
+    spatial: &EcsSpatialSettings,
     workers: u32,
     wake_ns: f64,
 ) -> Result<PropagationCosts, EcsError> {
@@ -84,7 +83,7 @@ pub fn calibrate_propagation(
 pub(crate) fn calibrate_on_machine(
     types: &FrozenTypes,
     rules: &EcsRules,
-    spatial: &SpatialRules,
+    spatial: &EcsSpatialSettings,
     scheduler: (u32, f64),
 ) -> Result<Calibration, EcsError> {
     let clock = MonotonicClock::start();
@@ -107,7 +106,7 @@ struct Tally {
 pub(crate) fn calibrate(
     types: &FrozenTypes,
     rules: &EcsRules,
-    spatial: &SpatialRules,
+    spatial: &EcsSpatialSettings,
     scheduler: (u32, f64),
     clock: &dyn Fn() -> u64,
 ) -> Result<Calibration, EcsError> {
@@ -272,7 +271,7 @@ fn time(
         .ok_or(EcsError::NoSuchRow)?;
     for _ in 0..rounds {
         tally.rounds = tally.rounds.saturating_add(1);
-        let step = one_version(world.version().0.saturating_add(1));
+        let step = crate::change::VersionRange::after(world.version(), 1);
         world.open_step_untimed(step)?;
         let outcome = (|| {
             let table = world.resource::<HierarchyTable>()?;

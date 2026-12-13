@@ -1,6 +1,8 @@
 //! Foundation types: handles, ids, time, errors, module names and hosts, the units every
-//! crate counts in, the one reading of a numeric build setting, and the one reading of the
-//! text of a caught panic.
+//! crate counts in, the one reading of a numeric build setting, the one reading of the
+//! text of a caught panic, the one writing of a set of flags (`define_flags!`) and of the
+//! table of a closed choice (`define_choice_table!`), and the placement of the frame workers
+//! (`Placement`), a choice the reflection and the settings name.
 //!
 //! Work package P1. Design: `docs/design/core.md` (§3.3, §3.12, §3.13, §3.16, §4;
 //! amendments 2 and 3, §15).
@@ -19,9 +21,11 @@
 mod anchor;
 mod args;
 mod build_setting;
+mod choice_table;
 mod error;
 mod extension;
 mod field_path;
+mod flags;
 mod handle;
 mod id;
 mod label;
@@ -29,9 +33,11 @@ mod message;
 mod module;
 pub mod noise;
 mod panic_text;
+mod placement;
 mod rate;
-// The aids the tests share.
-#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+// The aids the tests share: the bound of a wait with the option alone, the others behind the
+// debug assertions too (core.md amendment 69 point 7).
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 mod text;
 mod time;
@@ -48,6 +54,7 @@ pub use build_setting::{
     BUILD_VALUE_LEAST, BUILD_VALUE_MOST, BUILD_VARIABLE_PREFIX, BuildSetting, BuildSettingFault,
     BuildSettingMessage, BuildSettingRefusal,
 };
+pub use choice_table::CHOICE_RANKS;
 pub use error::{BaseError, CodeList, ErrorCode, HasErrorCode, codes, is_valid_error_code};
 pub use extension::{
     EXTENSION_API_RANGE_TEXT_BYTES, EXTENSION_API_VERSION_TEXT_BYTES, ExtensionApiRange,
@@ -65,8 +72,12 @@ pub use label::{
     is_name_segment, name_distance, same_text,
 };
 pub use message::{BuiltDetail, BuiltMessage, EngineError, ErrorMessage, MessageTemplate};
-pub use module::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, ShippedOutput};
+pub use module::{
+    FINGERPRINT_PART_BYTES, HostKind, HostProfile, HostSet, InitialState, KnownModule,
+    LoadFingerprint, ModuleName, ShippedOutput,
+};
 pub use panic_text::panic_text;
+pub use placement::Placement;
 pub use rate::{AtomicRate, RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
 pub use text::{
     DECIMAL_64_BYTES, DECIMAL_BASE, HEX_DIGITS_PER_BYTE, StackText, hex_digit_value, put_text,

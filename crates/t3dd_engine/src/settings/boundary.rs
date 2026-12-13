@@ -5,10 +5,10 @@
 //! when they change, never at a step where nothing changed.
 
 use t3dd_base::Rate;
-use t3dd_command::{BoundaryBudget, PlayLimits, PlayValues};
+use t3dd_command::{BoundaryBudget, LatePolicy, PlayLimits, PlayValues};
 use t3dd_settings::{SettingSetDecl, SettingSetValue, SettingType};
 
-use crate::settings::command::{CommandPlaySettings, CommandSettings, LateChoice};
+use crate::settings::command::{CommandPlaySettings, CommandSettings};
 
 /// What node 1 reads: two declarations of sets and the function that reads them. `Copy`: the
 /// template of a step holds it.
@@ -53,17 +53,17 @@ pub fn read_boundary(
         step_ns: u64::try_from(rate.instant_ns(1)).unwrap_or(u64::MAX),
     };
     let declared = CommandPlaySettings::default();
-    let late_policy = match LateChoice::from_value(
+    let late_policy = match LatePolicy::from_value(
         &play.read(CommandPlaySettings::LATE_POLICY.field),
     ) {
-        Ok(choice) => choice.policy(),
+        Ok(policy) => policy,
         Err(_) => {
             t3dd_journal::journal!(
                 warn,
                 "engine",
                 "command.play.late_policy is not a choice of its own: the main track keeps its declared default"
             );
-            declared.late_policy.policy()
+            declared.late_policy
         }
     };
     let values = PlayValues {

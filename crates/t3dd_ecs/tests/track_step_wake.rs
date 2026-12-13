@@ -28,8 +28,7 @@ use t3dd_ecs::{EcsError, GraphSlot, GraphSystems, StepTime, TestWorld, WakeAt, W
 
 use crate::track::{RATE, at, on, open_only, track_step};
 
-/// The result of a test that may fail on an error of the world.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// A world of no type of its own, its systems kept from one run to the next.
 fn test_world() -> Result<TestWorld, EcsError> {

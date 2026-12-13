@@ -12,8 +12,7 @@ use t3dd_command::{Effect, Grants};
 use t3dd_reflect::{Reflect, Reflected as _, value_as};
 use t3dd_settings::fact_names::USER_RUNTIME_DIR;
 use t3dd_settings::{
-    CombinationError, FactView, SettingChoice, SettingList, SettingSetValue, SettingType,
-    SettingValue, Settings, choice_value,
+    CombinationError, FactView, SettingChoice, SettingList, SettingSetValue, SettingValue, Settings,
 };
 
 /// Fixed (format): the folder of the engine under the folder of run of the user (§3.9.1).
@@ -121,50 +120,23 @@ pub enum LinkClass {
     External,
 }
 
-impl LinkClass {
-    /// The class of effect.
-    pub const fn effect(self) -> Effect {
-        match self {
-            Self::Observe => Effect::Observe,
-            Self::Control => Effect::Control,
-            Self::Edit => Effect::Edit,
-            Self::Persist => Effect::Persist,
-            Self::Destroy => Effect::Destroy,
-            Self::External => Effect::External,
-        }
+/// The choice of rank `rank` of `link.grants` or `link.terminal_grants` added to `grants`: the
+/// class of effect of that rank, then `admin`, then `approve` (the terminal's alone).
+const fn add_rank(grants: Grants, rank: usize) -> Grants {
+    match Effect::from_rank(rank) {
+        Some(effect) => grants.grant(effect),
+        None if rank == Effect::ALL.len() => grants.grant_admin(),
+        None => grants.grant_approve(),
     }
 }
 
-impl LinkScope {
-    /// The scope as a terminal holds it: the same, `approve` never among them.
-    const fn as_terminal(self) -> TerminalScope {
-        match self {
-            Self::Observe => TerminalScope::Observe,
-            Self::Control => TerminalScope::Control,
-            Self::Edit => TerminalScope::Edit,
-            Self::Persist => TerminalScope::Persist,
-            Self::Destroy => TerminalScope::Destroy,
-            Self::External => TerminalScope::External,
-            Self::Admin => TerminalScope::Admin,
-        }
-    }
-}
-
-impl TerminalScope {
-    /// The scope added to `grants`.
-    const fn add_to(self, grants: Grants) -> Grants {
-        match self {
-            Self::Observe => grants.grant(Effect::Observe),
-            Self::Control => grants.grant(Effect::Control),
-            Self::Edit => grants.grant(Effect::Edit),
-            Self::Persist => grants.grant(Effect::Persist),
-            Self::Destroy => grants.grant(Effect::Destroy),
-            Self::External => grants.grant(Effect::External),
-            Self::Admin => grants.grant_admin(),
-            Self::Approve => grants.grant_approve(),
-        }
-    }
-}
+// The choices of the three lists are the classes of effect, rank by rank, then `admin`, then
+// `approve`: the class of a choice is read by its rank in `Effect::ALL`, the one list of them.
+const _: () = assert!(
+    Effect::choices_are(LinkClass::TYPE_DESC.variants, &[])
+        && Effect::choices_are(LinkScope::TYPE_DESC.variants, &["admin"])
+        && Effect::choices_are(TerminalScope::TYPE_DESC.variants, &["admin", "approve"])
+);
 
 /// The count of the choices of a list, in 32 bits, from the list of its choices.
 const fn choices(count: usize) -> u32 {
@@ -227,26 +199,29 @@ impl ScopeWord {
     /// a terminal.
     pub(crate) fn grants(self, terminal: bool) -> Grants {
         let mut grants = Grants::NONE;
-        for class in self.choices::<LinkClass>(CONFIRM_CLASSES_AT) {
-            grants = grants.under_confirmation(class.effect());
+        // The choices of `link.confirm_classes` are the classes of effect, rank by rank.
+        for effect in self
+            .ranks(CONFIRM_CLASSES_AT, LINK_CLASS_CHOICES)
+            .filter_map(Effect::from_rank)
+        {
+            grants = grants.under_confirmation(effect);
         }
-        if terminal {
-            for scope in self.choices::<TerminalScope>(TERMINAL_GRANTS_AT) {
-                grants = scope.add_to(grants);
-            }
+        let (first, count) = if terminal {
+            (TERMINAL_GRANTS_AT, TERMINAL_SCOPE_CHOICES)
         } else {
-            for scope in self.choices::<LinkScope>(GRANTS_AT) {
-                grants = scope.as_terminal().add_to(grants);
-            }
+            (GRANTS_AT, LINK_SCOPE_CHOICES)
+        };
+        for rank in self.ranks(first, count) {
+            grants = add_rank(grants, rank);
         }
         grants
     }
 
-    /// The choices of the list whose first bit is `first`.
-    fn choices<T: SettingType>(self, first: u32) -> impl Iterator<Item = T> {
-        (0..LIST_BITS)
+    /// The ranks set among the first `count` bits of the list whose first bit is `first`.
+    fn ranks(self, first: u32, count: u32) -> impl Iterator<Item = usize> {
+        (0..count)
             .filter(move |rank| (self.0 >> (first + rank)) & 1 == 1)
-            .filter_map(|rank| T::from_value(&choice_value(usize::try_from(rank).ok()?)).ok())
+            .filter_map(|rank| usize::try_from(rank).ok())
     }
 }
 

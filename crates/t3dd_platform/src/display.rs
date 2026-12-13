@@ -14,8 +14,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, f
 
 use t3dd_base::{NanoDuration, Rate};
 use t3dd_collections::NameId;
-
-use crate::backend::PAIR;
+use t3dd_math::PAIR_PARTS;
 
 /// The identity of a display, as the system gives it: the one type of the engine, shared with the
 /// graphics card (the displays an adapter drives).
@@ -39,6 +38,15 @@ impl HdrCaps {
             .is_some_and(|headroom| headroom > 1.0)
             || self.current_headroom.is_some_and(|headroom| headroom > 1.0)
     }
+
+    /// Whether `other` says the same range, each value compared by its bits as the board writes
+    /// it (`bits_of`): a value the system gives as not a number is the same value from one read to
+    /// the next, never a change at each read.
+    pub fn same_as(&self, other: &Self) -> bool {
+        let bits =
+            |hdr: &Self| [hdr.current_headroom, hdr.potential_headroom, hdr.peak_nits].map(bits_of);
+        bits(self) == bits(other)
+    }
 }
 
 /// What is read of one display.
@@ -49,9 +57,9 @@ pub struct DisplayInfo {
     /// Its name, as the system gives it.
     pub name: Option<NameId>,
     /// Its position on the desktop, in pixels.
-    pub position_px: [i32; PAIR],
+    pub position_px: [i32; PAIR_PARTS],
     /// Its size, in pixels.
-    pub size_px: [u32; PAIR],
+    pub size_px: [u32; PAIR_PARTS],
     /// Its scale.
     pub scale: f64,
     /// Its nominal cadence, as a ratio: exact where the system gives a fraction; `None` when
@@ -169,6 +177,11 @@ pub(crate) struct DisplayChanges {
     pub(crate) added: u32,
     pub(crate) removed: u32,
     pub(crate) changed: u32,
+    /// Whether a display was added or removed, or one changed past the headroom of its high range
+    /// now: what tells the lines. The version of the list moves at every change, the headroom now
+    /// alone comprised, and the threads that present follow it; the lines (the module served)
+    /// are told only when something else than the brightness changed.
+    pub(crate) tells_lines: bool,
 }
 
 impl DisplayChanges {
@@ -184,7 +197,10 @@ pub(crate) fn changes(before: &[DisplayInfo], after: &[DisplayInfo]) -> DisplayC
     for display in after {
         match before.iter().find(|kept| kept.key == display.key) {
             None => out.added += 1,
-            Some(kept) if kept != display => out.changed += 1,
+            Some(kept) if !same_display(kept, display) => {
+                out.changed += 1;
+                out.tells_lines = out.tells_lines || !same_past_headroom(kept, display);
+            }
             Some(_) => {}
         }
     }
@@ -195,7 +211,29 @@ pub(crate) fn changes(before: &[DisplayInfo], after: &[DisplayInfo]) -> DisplayC
             .count(),
     )
     .unwrap_or(u32::MAX);
+    out.tells_lines = out.tells_lines || out.added > 0 || out.removed > 0;
     out
+}
+
+/// Whether `kept` and `read` say the same of one display but for the headroom of its high range
+/// now.
+fn same_past_headroom(kept: &DisplayInfo, read: &DisplayInfo) -> bool {
+    let mut with_read_headroom = *kept;
+    with_read_headroom.hdr.current_headroom = read.hdr.current_headroom;
+    same_display(&with_read_headroom, read)
+}
+
+/// Whether `kept` and `read` say the same of one display, the values of the high range compared
+/// by their bits (`HdrCaps::same_as`).
+fn same_display(kept: &DisplayInfo, read: &DisplayInfo) -> bool {
+    if kept == read {
+        return true;
+    }
+    let without_range = |display: &DisplayInfo| DisplayInfo {
+        hdr: HdrCaps::default(),
+        ..*display
+    };
+    kept.hdr.same_as(&read.hdr) && without_range(kept) == without_range(read)
 }
 
 /// One display in a copy of the board: each field an atomic word, written by the main thread
@@ -264,6 +302,9 @@ pub(crate) struct DisplayBoard {
     notified: AtomicBool,
     /// The displays the system gave past `window.display.max` at the last read.
     past_capacity: AtomicU32,
+    /// The writes of the list: raised once the readers are sent to a list that changed, so that a
+    /// reader that keeps the last it saw reads the list again only when it changed.
+    version: AtomicU64,
 }
 
 impl DisplayBoard {
@@ -279,6 +320,7 @@ impl DisplayBoard {
             stale_reads: AtomicU64::new(0),
             notified: AtomicBool::new(false),
             past_capacity: AtomicU32::new(0),
+            version: AtomicU64::new(0),
         }
     }
 
@@ -290,6 +332,18 @@ impl DisplayBoard {
     /// Sets `window.display.read_retries`.
     pub(crate) fn set_read_retries(&self, retries: u32) {
         self.read_retries.store(retries.max(1), Ordering::Relaxed);
+    }
+
+    /// Makes every read cross a write of the main thread (`held`), both copies said written,
+    /// or ends it: a read gives then the previous list, or none. For the tests of a reader.
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+    pub(crate) fn hold_writes_for_tests(&self, held: bool) {
+        for copy in &self.copies {
+            let odd = copy.seq.load(Ordering::Acquire) & 1 == 1;
+            if odd != held {
+                copy.seq.fetch_add(1, Ordering::AcqRel);
+            }
+        }
     }
 
     /// `window.display.read_retries`.
@@ -312,8 +366,8 @@ impl DisplayBoard {
         self.notified.load(Ordering::Relaxed)
     }
 
-    /// Writes `displays` into the copy no reader is sent to, then sends the readers to it: on the
-    /// main thread, its one writer.
+    /// Writes `displays` into the copy no reader is sent to, then sends the readers to it, and
+    /// raises the version: on the main thread, its one writer, only for a list that changed.
     pub(crate) fn write(&self, displays: &[DisplayInfo]) {
         let next = 1 - usize::from(self.current.load(Ordering::Relaxed) & 1);
         let copy = &self.copies[next];
@@ -366,6 +420,9 @@ impl DisplayBoard {
             .store(seq.wrapping_add(1).wrapping_add(1), Ordering::Release);
         // The cast is exact: `next` is 0 or 1.
         self.current.store(next as u8, Ordering::Release);
+        // After the readers are sent to the new list: a reader that sees this version reads it,
+        // or a later one.
+        self.version.fetch_add(1, Ordering::Release);
     }
 
     /// Reads the copy `at` into `out`: whether it was read whole.
@@ -453,6 +510,16 @@ impl DisplayListView<'_> {
     /// Whether the system notifies a change of the displays.
     pub fn notified(&self) -> bool {
         self.board.notified()
+    }
+
+    /// The version of the list: raised each time the loop writes a list that changed (a display
+    /// added or removed, or one whose place, size, scale, cadence, range or high range changed),
+    /// the headroom of the high range now alone comprised, which the threads that present follow
+    /// (§3.13); never when a read finds the same. One load, no lock: a reader keeps the version it
+    /// last read the list at, and reads the list again only when this one differs. Read before the
+    /// list, so that a change written between the two is seen at the next look.
+    pub fn version(&self) -> u64 {
+        self.board.version.load(Ordering::Acquire)
     }
 }
 

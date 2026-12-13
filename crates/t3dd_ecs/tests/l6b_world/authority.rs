@@ -4,13 +4,14 @@
 //! predicted, run only where the authority is. And the rules of the classes over the resources
 //! of a graph, checked before a world is prepared for it (point 27).
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{AuthorityCheck, Component, EcsError, GraphSlot, GraphSystems, SystemSetup};
 use t3dd_tasks::{GraphSpec, NodeRank};
 
 use crate::runner::{Machine, Runner, Shape, bound_to, compile, compile_shape, refused_by};
 use crate::support::{
-    BREED, BREED_SAID, GLOW, GUST, Glow, HEAL, HERD, HOLD, Health, LEAN, LISTEN, Outcome, PACE,
-    SCATTER, SPARKLE, SWAY, SWING, create, duel, values,
+    BREED, BREED_SAID, GLOW, GUST, Glow, HEAL, HERD, HOLD, Health, LEAN, LISTEN, PACE, SCATTER,
+    SPARKLE, SWAY, SWING, create, duel, values,
 };
 
 /// What `system` did in a world of the authority `mode`: the blocks of its run, the healths and
@@ -18,7 +19,7 @@ use crate::support::{
 fn ran_in(
     mode: AuthorityCheck,
     system: &'static t3dd_ecs::SystemDecl,
-) -> Result<(u32, usize, usize), Box<dyn std::error::Error>> {
+) -> Outcome<(u32, usize, usize)> {
     let mut world = duel()?;
     world.set_authority_check(mode)?;
     let blocks = world.run_alone_at(system, NodeRank(0))?.blocks;

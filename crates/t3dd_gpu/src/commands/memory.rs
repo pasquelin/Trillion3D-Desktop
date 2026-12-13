@@ -76,10 +76,11 @@ pub enum ResourceSort {
     Heap,
 }
 
-impl ResourceSort {
-    /// Fixed (structure): every sort, in the order the list walks them.
-    const ALL: [ResourceSort; 3] = [Self::Buffer, Self::Texture, Self::Heap];
+// Every sort, in the order the list walks them, a cursor holding the rank of the one it
+// stopped in.
+t3dd_base::define_choice_table!(pub(crate) ResourceSort { Buffer, Texture, Heap });
 
+impl ResourceSort {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -255,7 +256,7 @@ impl GpuDevice {
         }
         let first = usize::try_from(cursor >> CURSOR_SORT_SHIFT).unwrap_or(usize::MAX);
         let mut index = u32::try_from(cursor & u64::from(u32::MAX)).unwrap_or(0);
-        for (rank, walked) in ResourceSort::ALL.into_iter().enumerate().skip(first) {
+        for walked in ResourceSort::ALL.into_iter().skip(first) {
             if sort.is_some_and(|sort| sort != walked) {
                 index = 0;
                 continue;
@@ -271,8 +272,7 @@ impl GpuDevice {
             if out.len() == limit
                 && let Some(at) = self.slot_from(walked, index, account)
             {
-                let rank = u64::try_from(rank).unwrap_or(u64::MAX);
-                return Some(rank << CURSOR_SORT_SHIFT | u64::from(at));
+                return Some((walked.rank() as u64) << CURSOR_SORT_SHIFT | u64::from(at));
             }
             index = 0;
         }
@@ -527,7 +527,7 @@ impl MemoryGroup {
     /// keys of two groupings are never compared.
     fn key(&self) -> u64 {
         match self {
-            Self::Kind(kind, _) => u64::try_from(kind.rank()).unwrap_or(u64::MAX),
+            Self::Kind(kind, _) => kind.rank() as u64,
             Self::Account(account, _) => u64::from(account.raw()),
             Self::Heap(heap, _) => {
                 let raw = heap.raw();
@@ -1058,11 +1058,11 @@ fn description_of(described: Described) -> DescriptionResult {
     }
     match described {
         Described::Buffer(usage) => DescriptionResult {
-            usage: owned(usage.names()),
+            usage: owned(usage.words()),
             ..DescriptionResult::default()
         },
         Described::Texture(shape) => DescriptionResult {
-            usage: owned(shape.usage.names()),
+            usage: owned(shape.usage.words()),
             format: Some(shape.format.as_str().to_owned()),
             width: Some(shape.width),
             height: Some(shape.height),
@@ -1103,8 +1103,10 @@ impl MemoryGroup {
     }
 }
 
-// The commands that read or act on the device of the module. They refuse while the module is
-// off (`when_module_off = refuse`, the default), and need a device (`requires(gpu)`).
+// The commands that read or act on the device of the module. They are refused while the module
+// is off, and answer the block themselves while it waits blocked (`when_module_off =
+// answers_blocked`): where the verdict of each adapter is read. They need a device
+// (`requires(gpu)`).
 #[t3dd_command::command_set(module = "gpu")]
 mod set {
     use t3dd_command::{
@@ -1131,6 +1133,7 @@ mod set {
     /// memory, by account or by heap. Read at the call, off the frame.
     #[command(
         name = "gpu.memory.status",
+        when_module_off = answers_blocked,
         effect = observe,
         scope = global,
         idempotent,
@@ -1152,6 +1155,7 @@ mod set {
     /// GPU reached on it, and the highest value submitted on its native queue.
     #[command(
         name = "gpu.queue.list",
+        when_module_off = answers_blocked,
         effect = observe,
         scope = global,
         idempotent,
@@ -1175,6 +1179,7 @@ mod set {
     /// between two pages, may be missing or appear; no entry is said twice in a page.
     #[command(
         name = "gpu.resource.list",
+        when_module_off = answers_blocked,
         effect = observe,
         scope = global,
         idempotent,
@@ -1200,6 +1205,7 @@ mod set {
     /// samples and the uses of a texture.
     #[command(
         name = "gpu.resource.get",
+        when_module_off = answers_blocked,
         effect = observe,
         scope = global,
         idempotent,
@@ -1298,6 +1304,7 @@ mod set {
     /// changing nothing; a refusal is known only at the call.
     #[command(
         name = "gpu.memory.trim",
+        when_module_off = answers_blocked,
         effect = control,
         scope = global,
         requires(gpu),

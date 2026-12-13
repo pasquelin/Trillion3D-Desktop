@@ -6,10 +6,11 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock};
+use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_command::{Capabilities, HostFacts};
+use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
 use t3dd_gpu::{BackendChoice, GpuSettings};
-use t3dd_module::test_support::{PrepareGiven, host_values, prepare, present_module};
+use t3dd_module::test_support::{PrepareGiven, TEST_DEDICATED_THREADS, host_values, prepare};
 use t3dd_module::{ModuleHost, ModuleState, PresentModule};
 use t3dd_settings::fact_names::GPU_API;
 use t3dd_settings::{FactSet, FactValue, SettingSetValue};
@@ -19,9 +20,9 @@ use t3dd_topology::test_support::one_level_machine;
 /// The directory of the test: no module beyond the one present.
 static DIRECTORY: &[KnownModule] = &[];
 
-/// The module `gpu` of the platform, as the generated list of a game names it.
-static PRESENT: PresentModule = present_module(
-    "gpu",
+/// The module `gpu` of the platform, written by hand (`PresentModule::new`).
+static PRESENT: PresentModule = PresentModule::new(
+    ModuleName("gpu"),
     &[],
     HostSet::of(&[HostKind::Game]),
     &t3dd_gpu_module::MODULE,
@@ -29,8 +30,6 @@ static PRESENT: PresentModule = present_module(
 
 /// Fixed (test): the cores of the machine given to the scheduler.
 const CORES: u16 = 4;
-/// Fixed (test): the dedicated threads the modules may open.
-const MAX_DEDICATED_THREADS: usize = 8;
 
 /// What the preparation of the module under `backend` published as `gpu.api`; `None` when it
 /// blocked the module on the capability of the card, no adapter of the machine at the floor.
@@ -41,7 +40,7 @@ fn prepared_api(backend: BackendChoice) -> Option<FactValue> {
     let mut host = ModuleHost::declare(
         &[&PRESENT],
         DIRECTORY,
-        host_values(MAX_DEDICATED_THREADS),
+        host_values(TEST_DEDICATED_THREADS),
         clock,
     )
     .unwrap_or_else(|error| panic!("the module is declared: {error}"));
@@ -103,7 +102,7 @@ fn prepared_api(backend: BackendChoice) -> Option<FactValue> {
 fn auto_takes_metal_on_a_mac_at_the_floor() {
     for backend in [BackendChoice::Auto, BackendChoice::Metal] {
         let Some(api) = prepared_api(backend) else {
-            eprintln!("skipped: no adapter of this machine meets the floor");
+            eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
             return;
         };
         // The fact names the generation of the API: `metal4`, or `metal3` where Metal 4 is not.

@@ -29,9 +29,30 @@ Each topic of events is the resource `t3dd://events/<topic>`, for example
   gaps of what the topic no longer keeps.
 - `resources/templates/list` answers an empty list: every topic is a resource of its own.
 
-A topic keeps its events while something in the engine reads it (the interface, a tool, or a
-subscription made with the command `event.subscribe`). A topic nobody reads keeps nothing:
-its resource stays empty, and never changes.
+A topic keeps its events while something in the engine reads it (the interface, a tool, a
+subscription made with the command `event.subscribe`, or a subscription to its resource, see
+below). A read alone (`resources/read`) subscribes to nothing: the resource of a topic nobody
+reads stays empty. Once you subscribe to its resource, the topic keeps its events, with no
+person to confirm anything: the server takes for it one subscription in the engine, by
+`event.subscribe` on its own connection, at the first subscription that names the topic,
+whatever the number of subscriptions that name it after. It gives it back, by
+`event.unsubscribe`, as soon as no subscription names the topic any more (`resources/unsubscribe`,
+or the end of a stream), and when the server ends, its connection broken or not. Over HTTP, which
+subscribes to nothing, the server takes none.
+
+That subscription in the engine counts as any other: it takes a place of
+`event.max_subscriptions` in its topic, and one of `event.max_source_subscriptions` of the
+connection of the server (16 at the defaults: one per topic followed, beside the subscriptions
+you make with `event.subscribe`). When the engine has no place left, your subscription is
+refused with `-32602`, whose `data` names the code `command.limit_exceeded`, the setting of the
+engine that refused it and its value, as for a bound of the server (see "Settings" below); a
+subscription refused takes nothing. When the engine refuses for a while (it is busy), your
+subscription is accepted, and the server asks the engine again at its next read that watches.
+When the catalogue of the host changes (a module reloaded), the engine has a new registry,
+without the subscriptions of the one before: the server takes the topics still followed again,
+at its next read that watches. The subscriptions the server holds for your resources are not
+yours to end with the tool `event.unsubscribe`: their numbers answer `command.not_found`, as
+any number your connection did not open.
 
 A resource that is not a topic is refused with `-32602` at `2026-07-28` and `-32002` at
 `2025-11-25`; the server never answers it with empty contents.
@@ -92,11 +113,52 @@ alone, with the same rule: one waits per resource until you read it.
 All the `resources/subscribe` of a connection make **one** subscription together: they count
 for one in `mcp.open_subscriptions`, and their resources share `mcp.subscription_uris`.
 
+## Following a topic with the tools
+
+The resources tell you when a topic changes. You can also follow a topic with the tools, as
+with any command, and read it when you choose, without notifications. Call `event.subscribe`
+(directly, or through `command.call` in the mode `search`), keep the number it gives, and read
+from where you stopped with `event.read` and that number; or read the topics after the last
+number you saw, and wait for the next event with `wait_ms`:
+
+```json
+{"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+ "params": {"name": "event.subscribe", "arguments": {"topics": ["job.finished"]}}}
+{"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+ "params": {"name": "event.read", "arguments": {"subscription": 1}}}
+{"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+ "params": {"name": "event.read", "arguments": {"topics": ["job.finished"], "after": 0, "wait_ms": 10000}}}
+```
+
+`event.subscribe` and `event.unsubscribe` are commands of observation: the default grants of MCP
+are enough, and no person confirms them. A subscription changes nothing in what you make with
+the engine, but it is not a plain read: the tools say so to your client (`readOnlyHint` false;
+each `event.subscribe` opens one more subscription; `event.unsubscribe` ends only what your
+connection opened, and is not destructive).
+A subscription belongs to the connection of the server to the engine. It lasts until
+`event.unsubscribe`, or until that connection ends, which is when the server ends. Over HTTP,
+the clients of one server share its connection, and so its subscriptions. A read by the number of
+a subscription answers at once; a read of topics with `wait_ms` is answered as soon as an event
+comes, at the latest after `wait_ms` (at most `event.read_wait_max_ms`). The number of a
+subscription that ended, or of another connection, answers `command.not_found`.
+
+A subscription names one topic at least (`topics: []` is refused `command.invalid_arguments`); a
+topic named twice counts once. Each subscription takes a place of `event.max_subscriptions` in
+each of its topics, and one connection holds `event.max_source_subscriptions` subscriptions at
+most: by default `event.max_subscriptions` divided by `event.source_subscriptions_divisor` (4,
+a quarter), at least one (16 at the defaults), so a project that lowers
+`event.max_subscriptions` alone lowers it too. One more is refused `command.limit_exceeded`,
+which says how many the connection holds and the most allowed. It is at
+most `event.max_subscriptions`, checked by `event.*`: a value written above is refused; at
+equality, one connection alone may take every place of a topic. Call `event.unsubscribe` when
+you are done.
+
 ## How the server watches
 
 The server reads the events through the host with `event.read`, a command of observation, on
 a thread of its own: an event published by the engine never waits for the server nor for your
-client, and a topic nobody subscribed to costs nothing. One read watches every open
+client, and a topic nobody subscribed to costs nothing; one you subscribed to costs the engine
+what any subscription costs, a record of fixed size kept at each event. One read watches every open
 subscription; it waits in the host up to `mcp.event_watch_ms`. After a read that brought
 nothing, the next one starts `mcp.event_watch_ms` after the start of that one at the
 earliest, whatever the host does: a host that answers at once (it cannot keep a read waiting)
@@ -130,7 +192,8 @@ reached the host never reaches it.
 
 If the connection breaks on an error of its input, the answers already queued are still
 written, each line whole; if its output fails, they are dropped. Either way, the calls still in
-flight are cancelled; a job is cancelled only for a call you had cancelled yourself.
+flight are cancelled; a job is cancelled only for a call you had cancelled yourself; and the
+subscriptions the server held in the engine for your resources are given back.
 
 ## Calling again with a key of request
 
@@ -198,7 +261,8 @@ Set by the user.
 | `mcp.subscription_uris` | 64 | 1 to 4096 | the resources one subscription names; more are refused |
 
 A refusal past a bound is the error `-32602`, whose `data` names the code
-`command.limit_exceeded`, the setting and its value. These settings, like `mcp.exposure`,
+`command.limit_exceeded`, the setting and its value; the same for a bound of the engine
+(`event.max_subscriptions`, `event.max_source_subscriptions`). These settings, like `mcp.exposure`,
 `mcp.pinned`, `mcp.domains`, `mcp.list_page_size`, `mcp.list_ttl_ms` and `mcp.text_mirror`,
 take effect while the session stays open. A new value of `mcp.exposure`, `mcp.pinned`,
 `mcp.domains` or `mcp.list_page_size` makes a new list of tools: it is told changed

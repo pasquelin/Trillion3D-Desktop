@@ -155,7 +155,7 @@ pub(crate) fn refusal_text(refusal: &Refusal, close: &[&str]) -> String {
         Refusal::InvalidCombination { error } => error.to_string(),
         Refusal::Judged { refused } => refused
             .iter()
-            .map(|(path, error)| line_refusal_text(path, error))
+            .map(|(path, _, error)| line_refusal_text(path, error))
             .collect::<Vec<_>>()
             .join("; "),
         Refusal::TextTooLong { max } => {
@@ -192,19 +192,28 @@ fn admitted_text(admitted: Admitted) -> String {
     }
 }
 
+/// The refusal of an argument of the command line: its code and its message.
+pub(crate) fn argument_failure(error: crate::file::ArgumentError) -> CommandError {
+    failure(error.code, String::from(error.message))
+}
+
 /// The error of a file of settings that cannot be read, edited or written.
-pub(crate) fn settings_file_error(error: &crate::file::SettingsFileError) -> CommandError {
+pub fn settings_file_error(error: &crate::file::SettingsFileError) -> CommandError {
     failure(error.code(), error.to_string())
 }
 
-/// What a build without the files of the author says of them.
-pub(crate) const AUTHOR_FILES_ABSENT_TEXT: &str = "this build reads no author file (setting.author_files = false); the player file is the only settings file";
-
-/// The refusal of a build without the files of the author (`setting.author_files = false`).
+/// The refusal of a build without the files of the author (`setting.author_files = false`), as
+/// a command answers it: [`crate::file::SettingsFileError::author_files_absent`].
 pub(crate) fn author_files_absent() -> CommandError {
+    settings_file_error(&crate::file::SettingsFileError::author_files_absent())
+}
+
+/// The refusal of a command aimed at the source for all the projects where this host has none
+/// (`docs/design/reglages.md`, amendment 26, point 8): its profile named.
+pub(crate) fn all_projects_absent(registry: &SettingsRegistry) -> CommandError {
     failure(
-        codes::AUTHOR_FILES_ABSENT,
-        String::from(AUTHOR_FILES_ABSENT_TEXT),
+        codes::ALL_PROJECTS_ABSENT,
+        codes::all_projects_absent_text(registry.profile),
     )
 }
 
@@ -221,7 +230,7 @@ pub(crate) fn read_value(
     let argument = format!("--set={target}={text}");
     let read = read_command_line(&[argument.as_str()], index, own);
     if let Some(error) = read.errors.into_iter().next() {
-        return Err(failure(error.code, String::from(error.message)));
+        return Err(argument_failure(error));
     }
     read.settings
         .into_iter()
@@ -290,6 +299,12 @@ pub(crate) fn position_text(registry: &SettingsRegistry, position: Position) -> 
                         || String::from("platform"),
                         |state| format!("platform {}", state.name),
                     ),
+                // The file for all the projects lies outside the project: its path is said, so
+                // that a person finds the file of a value that is not the project's.
+                Source::AllProjects => registry.all_projects.origin.as_ref().map_or_else(
+                    || String::from(source.as_str()),
+                    |origin| format!("{}, {}", source.as_str(), origin.path),
+                ),
                 other => String::from(other.as_str()),
             };
             if addressed {

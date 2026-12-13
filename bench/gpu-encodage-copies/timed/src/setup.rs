@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn the_shapes_are_read_by_their_names_in_their_order() {
-        let setup = Setup::read(&ParamsReader(&params())).unwrap_or_else(|e| panic!("{e}"));
+        let setup = Setup::read(&ParamsReader::new(&params())).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(setup.shapes, vec![Shape::Buffer, Shape::Surface]);
         assert_eq!(setup.commands_per_image(), 512);
         for shape in Shape::ALL {
@@ -170,7 +170,7 @@ mod tests {
         }
         let mut unknown = params();
         unknown["shapes"] = json!(["plain"]);
-        assert!(Setup::read(&ParamsReader(&unknown)).is_err());
+        assert!(Setup::read(&ParamsReader::new(&unknown)).is_err());
     }
 
     #[test]
@@ -186,13 +186,13 @@ mod tests {
         ] {
             let mut none = params();
             none[key] = json!(0);
-            assert!(Setup::read(&ParamsReader(&none)).is_err(), "{key}");
+            assert!(Setup::read(&ParamsReader::new(&none)).is_err(), "{key}");
         }
         let mut uneven = params();
         uneven["parts"] = json!(3);
-        assert!(Setup::read(&ParamsReader(&uneven)).is_err());
+        assert!(Setup::read(&ParamsReader::new(&uneven)).is_err());
         let mut past = params();
         past["link_latency"] = json!(256);
-        assert!(Setup::read(&ParamsReader(&past)).is_err());
+        assert!(Setup::read(&ParamsReader::new(&past)).is_err());
     }
 }

@@ -3,6 +3,7 @@
 //! ranks, what node S2 holds of its own.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
 
 use t3dd_base::{NanoDuration, StableId};
 
@@ -75,13 +76,15 @@ impl BoundaryHook for RecordingHook {
 /// author is `linked_agent`'s, which none of these tests reads.
 fn agent(number: u32, player: u32) -> CallSource {
     let mut source = linked_agent(number);
-    source.bindings.set(MAIN, PlayerId::from_raw(player));
+    source
+        .bindings
+        .set(TrackId::MAIN, PlayerId::from_raw(player));
     source
 }
 
 /// A track of `players` players, its first boundary passed (what a first call makes is made).
-fn track_of(registry: &Registry, players: u32) -> Result<Track, Box<dyn std::error::Error>> {
-    let mut track = Track::open(registry, MAIN)?;
+fn track_of(registry: &Registry, players: u32) -> Outcome<Track> {
+    let mut track = Track::open(registry, TrackId::MAIN)?;
     {
         let table = track.world.resource::<PlayerTable>().ok_or("players")?;
         for _ in 1..players {
@@ -173,7 +176,7 @@ fn boundary_hook_refusal_fails_the_call() -> Outcome {
 }
 
 /// The players of the world of `track`, removed ones included.
-fn players(track: &mut Track) -> Result<Vec<(u32, bool)>, Box<dyn std::error::Error>> {
+fn players(track: &mut Track) -> Outcome<Vec<(u32, bool)>> {
     Ok(track
         .world
         .resource::<PlayerTable>()
@@ -190,15 +193,14 @@ fn change_players(
     track: &mut Track,
     request: CallRequest<'_>,
     hook: &mut RecordingHook,
-) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+) -> Outcome<Box<Envelope>> {
     let mut source = interface();
     let CallTicket::Queued(invocation) = registry.call(&mut source, request) else {
         return Err("a change of players waits for a boundary".into());
     };
     track.step_with(registry, Some(hook));
-    drain(registry)
-        .into_iter()
-        .find(|envelope| envelope.invocation == invocation)
+    KeptAnswers::default()
+        .take(registry, invocation)
         .ok_or_else(|| "no envelope".into())
 }
 
@@ -280,16 +282,15 @@ fn player_removal_unread_fails_the_call() -> Outcome {
     envelope.args = Some(Box::new(MoveArgs { dx: 1 }));
     envelope.result = Some(Box::new(crate::commands::PlayerList::default()));
     registry
-        .track(MAIN)
+        .track(TrackId::MAIN)
         .ok_or("the track")?
         .inbound
         .push(envelope)
         .map_err(|_| "a place in the queue")?;
     let mut group = RecordingHook::new(ChangeRoute::DatedForGroup);
     let report = track.step_with(&registry, Some(&mut group));
-    let answered = drain(&registry)
-        .into_iter()
-        .find(|envelope| envelope.invocation == invocation)
+    let answered = KeptAnswers::default()
+        .take(&registry, invocation)
         .ok_or("answered")?;
     // Refused: applied nowhere, never past the hook.
     assert_eq!(answered.status, Status::Failed, "{answered:?}");
@@ -410,7 +411,7 @@ type RankedCall = (u32, SourceId, bool, u32);
 /// The records of `tick` on the main track, by rank.
 fn ranks_at(registry: &Registry, tick: u64) -> Vec<RankedCall> {
     let mut ranks: Vec<RankedCall> = registry
-        .calls_page(MAIN, 0, usize::MAX)
+        .calls_page(TrackId::MAIN, 0, usize::MAX)
         .calls
         .iter()
         .filter(|call| call.tick == tick)
@@ -441,7 +442,7 @@ struct PlayedStep {
 }
 
 impl PlayedStep {
-    fn play() -> Result<Self, Box<dyn std::error::Error>> {
+    fn play() -> Outcome<Self> {
         let registry = registry()?;
         let mut track = track_of(&registry, 1)?;
         let mut ui = interface();
@@ -584,10 +585,11 @@ fn a_lot_without_step_plays_no_dated_action() -> Outcome {
     assert_eq!(report.play_applied, 1);
     assert_eq!(track.world.moves, [(0, 7)]);
     assert_eq!(track.commands.dated(), 0);
-    let answered = drain(&registry);
+    let answered = KeptAnswers::default().take(&registry, action);
     assert!(
-        answered.iter().any(|envelope| envelope.invocation == action
-            && envelope.applied_at_tick == Some(TickIndex(tick))),
+        answered
+            .as_ref()
+            .is_some_and(|envelope| envelope.applied_at_tick == Some(TickIndex(tick))),
         "{answered:?}"
     );
     assert_eq!(ranks_at(&registry, tick), [(0, player.id(), true, 0)]);
@@ -607,10 +609,11 @@ fn an_undated_action_in_a_pause_plays_at_the_first_step_opened() -> Outcome {
     let report = track.step(&registry);
     assert_eq!(report.play_applied, 1);
     assert_eq!(track.world.moves, [(0, 7)]);
-    let answered = drain(&registry);
+    let answered = KeptAnswers::default().take(&registry, action);
     assert!(
-        answered.iter().any(|envelope| envelope.invocation == action
-            && envelope.applied_at_tick == Some(TickIndex(tick))),
+        answered
+            .as_ref()
+            .is_some_and(|envelope| envelope.applied_at_tick == Some(TickIndex(tick))),
         "{answered:?}"
     );
     Ok(())
@@ -654,14 +657,15 @@ fn sent_calls_allocate_nothing() -> Outcome {
 
 /// Four identities of a fresh track: the first three drawn by its systems through the sink
 /// (or, `through_sink` false, by its boundary), the last by its boundary.
-fn drawn_on_a_fresh_track(through_sink: bool) -> Result<Vec<StableId>, Box<dyn std::error::Error>> {
+fn drawn_on_a_fresh_track(through_sink: bool) -> Outcome<Vec<StableId>> {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let tick = TickIndex(track.tick);
     let mut drawn: Vec<StableId> = if through_sink {
-        let mut sink = track
-            .commands
-            .sent_calls(&registry, tick, MAIN, &mut track.history);
+        let mut sink =
+            track
+                .commands
+                .sent_calls(&registry, tick, TrackId::MAIN, &mut track.history);
         (0..3).map(|_| sink.ids().next()).collect()
     } else {
         (0..3).map(|_| track.commands.ids.next()).collect()
@@ -734,7 +738,7 @@ fn reported_pass(
 
 /// What the page `command.status` counts as left for want of a place for answers: the
 /// field published.
-fn room_on_the_page(registry: &Registry) -> Result<u64, Box<dyn std::error::Error>> {
+fn room_on_the_page(registry: &Registry) -> Outcome<u64> {
     let mut source = interface();
     let page = registry
         .call(&mut source, CallRequest::json("command.status", "{}"))
@@ -763,13 +767,13 @@ impl BoundedService {
     /// track, what the lot lends, and what node S2 holds, opened once and warmed (what the
     /// storage of test makes at its first service is made); a stop passes the calls stuck
     /// before it after `STOP_WAIT_OF_TESTS_MS`.
-    fn open() -> Result<Self, Box<dyn std::error::Error>> {
+    fn open() -> Outcome<Self> {
         Self::open_with_wait(STOP_WAIT_OF_TESTS_MS)
     }
 
     /// `open`, a stop passing the calls stuck before it after `wait_ms`
     /// (`command.stop_wait_max_ms`).
-    fn open_with_wait(wait_ms: u32) -> Result<Self, Box<dyn std::error::Error>> {
+    fn open_with_wait(wait_ms: u32) -> Outcome<Self> {
         let mut values = settings();
         least_queues(&mut values);
         values.stop_wait_max_ms = wait_ms;
@@ -778,7 +782,7 @@ impl BoundedService {
             builder.stop_command(&GI_STOP);
             Ok(())
         })?;
-        let mut main = Track::open(&registry, MAIN)?;
+        let mut main = Track::open(&registry, TrackId::MAIN)?;
         let mut lent = TestWorld::lent(&main.limits);
         let mut global = registry.open_global().ok_or("a range of identities")?;
         counted_pass(&registry, &mut global, &mut main, &mut lent, TickIndex(0));
@@ -1163,11 +1167,9 @@ fn a_stop_passes_every_queue_filled_by_a_caller_that_never_reads() -> Outcome {
     assert!(service.registry.stop_lane.is_empty());
     // Its answer goes out in the order of the table, once room is made.
     let mut answered = None;
+    let mut answers = KeptAnswers::default();
     for _ in 0..4 {
-        if let Some(envelope) = drain(&service.registry)
-            .into_iter()
-            .find(|envelope| envelope.invocation == stop)
-        {
+        if let Some(envelope) = answers.take(&service.registry, stop) {
             answered = Some(envelope.status);
             break;
         }
@@ -1546,7 +1548,7 @@ fn a_stop_without_the_place_of_its_answer_follows_no_due() -> Outcome {
 #[test]
 fn a_stop_held_behind_a_full_table_wakes_the_main_track_at_its_due() -> Outcome {
     let mut service = BoundedService::open()?;
-    let wakes = super::global_service::count_service_wakes(&service.registry);
+    let wakes = super::count_service_wakes(&service.registry);
     service.fill_every_queue()?;
     let CallTicket::Queued(_) = service.call("gi.stop", HALTED) else {
         return Err("the stop is refused while the queues are full".into());
@@ -1557,16 +1559,16 @@ fn a_stop_held_behind_a_full_table_wakes_the_main_track_at_its_due() -> Outcome 
     assert!(service.registry.stop_waits_for_the_read());
     let table_full = service
         .registry
-        .track(MAIN)
+        .track(TrackId::MAIN)
         .is_some_and(|main| main.table_full.load(Ordering::Relaxed));
     assert!(table_full, "the table of the main track is full");
-    assert!(!service.registry.calls_waiting(MAIN));
+    assert!(!service.registry.calls_waiting(TrackId::MAIN));
     service.until_the_stop_is_due();
     // The due past: the main track is woken by its mark as it is, its table full or not, once.
     let before = super::global_service::wakes_of(&wakes);
     assert_eq!(service.registry.stop_due_or_wake(), None);
     assert!(
-        service.registry.calls_waiting(MAIN),
+        service.registry.calls_waiting(TrackId::MAIN),
         "the lot that judges the stop is asked for"
     );
     assert_eq!(super::global_service::wakes_of(&wakes), before + 1);
@@ -1639,7 +1641,7 @@ fn a_stop_released_before_its_deposit_is_no_work() -> Outcome {
 #[test]
 fn a_stop_waits_for_the_reads_before_it() -> Outcome {
     let mut service = BoundedService::open()?;
-    let _wakes = super::global_service::count_service_wakes(&service.registry);
+    let _wakes = super::count_service_wakes(&service.registry);
     let read = |service: &BoundedService| {
         service
             .registry
@@ -1664,7 +1666,7 @@ fn a_stop_waits_for_the_reads_before_it() -> Outcome {
         "the stop waits for the reads before it"
     );
     assert!(
-        service.registry.calls_waiting(MAIN),
+        service.registry.calls_waiting(TrackId::MAIN),
         "the next lot is asked for"
     );
     service.pass();
@@ -1682,7 +1684,7 @@ fn a_stop_waits_for_the_reads_before_it() -> Outcome {
 #[test]
 fn a_stop_passes_reads_before_it_that_node_2_never_plays() -> Outcome {
     let mut service = BoundedService::open()?;
-    let _wakes = super::global_service::count_service_wakes(&service.registry);
+    let _wakes = super::count_service_wakes(&service.registry);
     let CallTicket::Queued(_) = service
         .registry
         .call(&mut interface(), CallRequest::json("demo.get", "{}"))
@@ -1712,7 +1714,7 @@ fn a_stop_passes_reads_before_it_that_node_2_never_plays() -> Outcome {
             return Ok(());
         }
         assert!(
-            service.registry.calls_waiting(MAIN),
+            service.registry.calls_waiting(TrackId::MAIN),
             "the next lot is asked for"
         );
         service.until_the_stop_is_due();
@@ -1782,13 +1784,18 @@ fn stops_asked_at_once_are_each_answered() -> Outcome {
                 })
             })
             .collect();
-        // The service turns while they ask.
-        while asked_done.load(Ordering::Acquire) < callers.len() {
+        // The service turns while they ask, at most the bound of a wait: a caller that failed is
+        // said by its join.
+        let _asked = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
+            if asked_done.load(Ordering::Acquire) >= callers.len() {
+                return true;
+            }
             main.step(&registry);
             let played = TickIndex(main.tick);
             reported_pass(&registry, &mut global, &mut main, &mut lent, played);
             answered.extend(drain(&registry).iter().map(|envelope| envelope.invocation));
-        }
+            false
+        });
         callers
             .into_iter()
             .flat_map(|caller| caller.join().unwrap_or_else(|_| panic!("a caller ends")))

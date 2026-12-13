@@ -19,13 +19,13 @@ use std::sync::Arc;
 
 use t3dd_base::{EngineError, HasErrorCode, MonotonicClock, Nanos, PERMILLE};
 use t3dd_input::{InputKind, ProducerRing};
+use t3dd_math::PAIR_PARTS;
 use t3dd_module::{EngineEnd, FactOutbox, ModuleOpener, OfferLease, TopicEmitter};
 use t3dd_settings::FactValue;
 use t3dd_tasks::{AttachedThread, DedicatedClass, TaskError};
 
 use crate::backend::{
-    NativeWindowId, NativeWindows, PAIR, PlatformEvent, PumpHost, WheelUnit, WindowBackend,
-    WindowError,
+    NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WheelUnit, WindowBackend, WindowError,
 };
 use crate::client::{
     LINES_AT_ONCE, PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowSpec,
@@ -320,6 +320,9 @@ pub(crate) struct PumpCore {
     /// back: the loop's own word, which no state a line writes ever clears. One place per slot,
     /// reserved with the table.
     taken_back: Vec<bool>,
+    /// Whether the system holds the surfaces back (`Suspended` without `Resumed` since): a window
+    /// created meanwhile has its surface taken back from its creation, as those open then.
+    suspended: bool,
     /// Since when the window of each slot is « closing »: its surface asked back and not gone yet;
     /// destroyed at the batch where every line says no surface holds it; `None` while it does not
     /// close so. One place per slot, reserved with the table.
@@ -359,6 +362,7 @@ impl PumpCore {
             fault: None,
             lines: Vec::with_capacity(LINES_HELD),
             taken_back: vec![false; settings.max.get()],
+            suspended: false,
             closing: vec![None; settings.max.get()],
             closings: 0,
             #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
@@ -450,11 +454,34 @@ impl PumpCore {
     }
 
     /// Takes the lines registered since the last batch, within the places reserved; a line past
-    /// them waits in the link for the next batch.
+    /// them waits in the link for the next batch. Each line taken is first told the state of the
+    /// windows open, as a line there from the start was: `Created` for each, then
+    /// `SurfaceRevoked` for one whose surface the system holds back; never a window « closing ».
+    /// Its module may have read a window still asked just before the loop opened it and told the
+    /// lines it had, which this one was not yet among. A window told twice is one the line knows
+    /// already. Off the steady state: once per line, one look per slot.
     fn take_lines(&mut self) {
         while self.lines.len() < self.lines.capacity()
-            && let Some(line) = self.shared.link.lines.pop()
+            && let Some(mut line) = self.shared.link.lines.pop()
         {
+            let mut view = LineView {
+                table: &mut self.table,
+                shared: &self.shared,
+                outlets: &self.outlets,
+                out: None,
+            };
+            for slot in 0..view.table.len() {
+                let Some((_, id)) = view.table.open_at(slot) else {
+                    continue;
+                };
+                if self.closing.get(slot).copied().flatten().is_some() {
+                    continue;
+                }
+                line.notice(WindowNotice::Created { id }, &mut view);
+                if self.taken_back.get(slot).copied().unwrap_or(false) {
+                    line.notice(WindowNotice::SurfaceRevoked { id }, &mut view);
+                }
+            }
             self.lines.push(line);
         }
     }
@@ -677,6 +704,7 @@ impl PumpCore {
     /// said for them alone, once: read from the loop's own word, never from the state a line
     /// wrote (a line that ends a surface writes `none` over `revoked`).
     fn revoke_surfaces(&mut self, revoked: bool) {
+        self.suspended = revoked;
         for slot in 0..self.table.len() {
             let Some((_, id)) = self.table.open_at(slot) else {
                 continue;
@@ -843,6 +871,11 @@ impl PumpCore {
                 self.note_display_of(slot, out);
             }
         }
+        // The lines told once the windows are: a line that reads the list then reads each window
+        // on the display the system gives it now.
+        if changes.tells_lines {
+            self.with_lines(None, |line, view| line.displays_changed(view));
+        }
         self.shared.link.note_displays(any_display);
     }
 
@@ -910,7 +943,7 @@ impl PumpCore {
 
     /// The size a window is created with when none is given: `window.initial_size_permille` of
     /// the first display; the system's choice when no display is read.
-    fn initial_size(&self) -> Option<[u32; PAIR]> {
+    fn initial_size(&self) -> Option<[u32; PAIR_PARTS]> {
         let display = self.displays.kept().first()?;
         let permille = u64::from(self.shared.size_permille.load(Ordering::Relaxed));
         let share =
@@ -971,6 +1004,17 @@ impl PumpCore {
                 }
                 self.tell(facts::Topic::Created, id, 0);
                 self.notify_lines(WindowNotice::Created { id });
+                // Created while the system holds the surfaces back: its surface is held back
+                // too, as those of the windows open at `Suspended`, and given back at `Resumed`.
+                if self.suspended
+                    && let Some(taken) = self.taken_back.get_mut(slot)
+                {
+                    *taken = true;
+                    self.with_lines(None, |line, view| {
+                        line.notice(WindowNotice::SurfaceRevoked { id }, view);
+                        view.set_surface(id, SurfaceState::Revoked);
+                    });
+                }
             }
             Ok(created) => out.destroy(created.id),
             Err(()) => {
@@ -1237,7 +1281,7 @@ impl LineWindows for LineView<'_, '_> {
         self.out.as_mut()?.keep_alive(native)
     }
 
-    fn size_of(&self, window: WindowId) -> Option<([u32; PAIR], f64)> {
+    fn size_of(&self, window: WindowId) -> Option<([u32; PAIR_PARTS], f64)> {
         let (slot, _) = self.table.native_of(window)?;
         self.table
             .described(slot)
@@ -1359,6 +1403,10 @@ impl PumpHost for RunningHost<'_> {
 
     fn take_requests(&mut self, out: &mut dyn NativeWindows) {
         self.core.requests(out);
+    }
+
+    fn displays_notified(&mut self) {
+        self.core.displays_dirty = true;
     }
 
     fn next_turn_due(&self) -> Option<Nanos> {

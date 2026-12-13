@@ -4,6 +4,7 @@
 //! the same whatever the size of the chunks. The quota is a double of `StepQuota`, which is
 //! `t3dd_frame`'s, above this crate.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{Component, EcsError, GraphSystems, ReflectedValues, SystemSetup};
@@ -11,8 +12,8 @@ use t3dd_tasks::NodeRank;
 
 use crate::machine;
 use crate::support::{
-    Body, BornIn, Cadence, Outcome, SERVE, SWING, Served, TALLY, TIDY, create, duel, duel_with,
-    set_cadence, values,
+    Body, BornIn, Cadence, SERVE, SWING, Served, TALLY, TIDY, create, duel, duel_with, set_cadence,
+    values,
 };
 
 /// How many rows of `world` a family served.

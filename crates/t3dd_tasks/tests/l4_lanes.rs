@@ -10,7 +10,6 @@ mod image_period;
 mod l4_common;
 mod l4_runs;
 mod poll;
-mod released;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -19,10 +18,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use l4_common::{one_level, until, within};
 use l4_runs::{held_run, held_run_config};
-use released::Released;
 use t3dd_base::NanoDuration;
+use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, held_until};
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Counter, LaneReading, LaneSpec, NoThreads, Scheduler,
+    AttachedRole, Band, CoreOccupancy, Counter, LaneActivity, LaneSpec, NoThreads, Scheduler,
     SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits,
 };
 
@@ -80,7 +79,7 @@ fn a_sequencer_never_runs_two_at_once_and_keeps_the_order() {
         let listed = scheduler.lane_list();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].name, "test.sequencer");
-        assert_eq!(listed[0].waiting, 0);
+        assert_eq!(listed[0].activity.waiting, 0);
         assert_eq!(lane.close().dropped, 0);
         assert!(until(|| scheduler.lane_list().is_empty()));
         Ok::<(), TaskError>(())
@@ -157,7 +156,7 @@ fn stopped_head(max: u32, test: usize) -> Result<(), TaskError> {
     let mut me = scheduler
         .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
     let release = Arc::new(AtomicBool::new(false));
-    let _released = Released(Arc::clone(&release));
+    let released = Lift::releasing(&release);
     let ticket = held_run(&scheduler, &mut me, &release);
     let lane = scheduler.open_lane(spec("test.stopped", max, 64, Band::Deferred))?;
     let test_word = u64::try_from(test).unwrap_or(0);
@@ -172,14 +171,14 @@ fn stopped_head(max: u32, test: usize) -> Result<(), TaskError> {
     assert!(until(|| scheduler
         .lane_list()
         .iter()
-        .any(|lane| lane.stopped)));
+        .any(|lane| lane.activity.stopped)));
     // Nothing started, the head included: an element that overtook it and still runs counts.
     assert_eq!(
         STARTS[test].load(Ordering::Acquire),
         0,
         "an element overtook a head stopped"
     );
-    release.store(true, Ordering::Release);
+    drop(released);
     assert!(until(|| me.is_done(ticket).is_some()));
     assert!(until(
         || STOPPED_DONE[test].load(Ordering::Acquire) == BEHIND + 1
@@ -224,7 +223,7 @@ fn lane_resumes_when_its_run_closes() {
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let released = Lift::releasing(&release);
         let ticket = held_run(&scheduler, &mut me, &release);
         let lane = scheduler.open_lane(spec("test.resumes", 1, 8, Band::Service))?;
         lane.push(&RESUMED_KIND, TaskPayload::default(), Some(ticket))?;
@@ -233,7 +232,7 @@ fn lane_resumes_when_its_run_closes() {
         assert!(until(|| scheduler
             .lane_list()
             .iter()
-            .any(|lane| lane.stopped)));
+            .any(|lane| lane.activity.stopped)));
         let read = || {
             let status = scheduler.status();
             (
@@ -256,12 +255,17 @@ fn lane_resumes_when_its_run_closes() {
             before,
             "a wake, a sleep or a timer while the lane waited"
         );
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(
             until(|| RESUMED.load(Ordering::Acquire) == 1),
             "the lane never resumed"
         );
-        assert!(scheduler.lane_list().iter().all(|lane| !lane.stopped));
+        assert!(
+            scheduler
+                .lane_list()
+                .iter()
+                .all(|lane| !lane.activity.stopped)
+        );
         drop(lane);
         Ok::<(), TaskError>(())
     })
@@ -289,14 +293,14 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let released = Lift::releasing(&release);
         let ticket = held_run(&scheduler, &mut me, &release);
         let lane = scheduler.open_lane(spec("test.full", 1, 4, Band::Deferred))?;
         lane.push(&NEVER_KIND, TaskPayload::default(), Some(ticket))?;
         assert!(until(|| scheduler
             .lane_list()
             .iter()
-            .any(|lane| lane.stopped)));
+            .any(|lane| lane.activity.stopped)));
         for _ in 0..4 {
             lane.push(&NEVER_KIND, TaskPayload::default(), None)?;
         }
@@ -306,7 +310,7 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
         );
         let closed = lane.close();
         assert_eq!(closed.dropped, 5);
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(until(|| me.is_done(ticket).is_some()));
         assert_eq!(NEVER.load(Ordering::Acquire), 0, "a dropped element ran");
         // The only case is free again: a lane opens in it, and reads what was dropped.
@@ -318,7 +322,10 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
             again.is_some()
         }));
         assert_eq!(
-            scheduler.lane_list().first().map(|lane| lane.dropped),
+            scheduler
+                .lane_list()
+                .first()
+                .map(|lane| lane.activity.dropped),
             Some(5)
         );
         drop(again);
@@ -401,11 +408,9 @@ fn long_element(_ctx: &TaskContext<'_>, payload: TaskPayload) {
     // The first holds until the other task is posted: the test never races the lane.
     if payload.0[0] == 0 {
         FIRST_IN.store(true, Ordering::Release);
-        let _went = t3dd_base::test_support::until_within(
-            Duration::from_secs(10),
-            Duration::from_millis(1),
-            &mut || FIRST_GO.load(Ordering::Acquire),
-        );
+        // Let go by the guard of the test (`Lift`), whatever way it ends; at most the bound
+        // of a whole test, as a last resort: never by itself before the test saw what it must.
+        held_until(&FIRST_GO);
     }
     std::thread::sleep(Duration::from_millis(4));
     YIELDED
@@ -433,6 +438,7 @@ fn a_drain_gives_the_hand_back_and_keeps_its_place() {
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         const LONG: u64 = 20;
         let lane = scheduler.open_lane(spec("test.yields", 1, 64, Band::Service))?;
+        let first_goes = Lift::releasing(&FIRST_GO);
         for at in 0..LONG {
             lane.push(&LONG_ELEMENT, TaskPayload([at, 0, 0, 0]), None)?;
         }
@@ -445,7 +451,7 @@ fn a_drain_gives_the_hand_back_and_keeps_its_place() {
                 OTHER_SAW.store(u64::try_from(seen).unwrap_or(0), Ordering::Release);
             }),
         )?;
-        FIRST_GO.store(true, Ordering::Release);
+        drop(first_goes);
         assert!(until(|| scheduler.is_finished(other)));
         let order = || {
             YIELDED
@@ -524,9 +530,9 @@ fn run_after_panic(test: usize) -> Vec<u64> {
         .clone()
 }
 
-/// The one lane open on `scheduler`, as `task.lane.list` reads it.
-fn the_lane(scheduler: &Scheduler) -> Option<LaneReading> {
-    scheduler.lane_list().first().copied()
+/// What the one lane open on `scheduler` kept, as `task.lane.list` reads it.
+fn the_lane(scheduler: &Scheduler) -> Option<LaneActivity> {
+    scheduler.lane_list().first().map(|lane| lane.activity)
 }
 
 /// A sequencer of the band `Service` with one worker of service: its first element panics —
@@ -588,9 +594,9 @@ fn a_lane_element_that_panics_is_taken_up_as_the_application() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// The bound of the wait of an element of the limiter for the other: shorter than the wait of
-/// the test, so that two that never meet fail with its message.
-const MEETING: Duration = Duration::from_secs(10);
+/// The bound of the wait of an element of the limiter for the other: half the wait of the test
+/// (`TEST_WAIT_LIMIT`), so that two that never meet fail with its message.
+const MEETING: Duration = TEST_INNER_WAIT_LIMIT;
 /// The elements of the limiter that began, those that saw the other one begun, those that ended.
 static MET_BEGUN: AtomicU32 = AtomicU32::new(0);
 static MET: AtomicU32 = AtomicU32::new(0);
@@ -641,7 +647,7 @@ static CLOSED: AtomicBool = AtomicBool::new(false);
 
 fn panics_once_closed(ctx: &TaskContext<'_>, payload: TaskPayload) {
     CLOSE_BEGUN.store(true, Ordering::Release);
-    let _closed = until(|| CLOSED.load(Ordering::Acquire));
+    held_until(&CLOSED);
     panics(ctx, payload);
 }
 
@@ -659,10 +665,12 @@ fn a_closed_lane_whose_element_panicked_frees_its_case() {
         config.lanes.max_lanes = 1;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let lane = scheduler.open_lane(spec("test.closed_panics", 1, 4, Band::Service))?;
+        // The element let go as the guard falls, whatever way the test ends.
+        let closed = Lift::releasing(&CLOSED);
         lane.push(&PANICS_ONCE_CLOSED, element(V4, 0), None)?;
         assert!(until(|| CLOSE_BEGUN.load(Ordering::Acquire)));
         assert_eq!(lane.close().dropped, 0);
-        CLOSED.store(true, Ordering::Release);
+        drop(closed);
         let mut again = None;
         assert!(
             until(|| {

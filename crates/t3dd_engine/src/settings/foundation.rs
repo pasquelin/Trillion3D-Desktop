@@ -7,6 +7,7 @@ use t3dd_base::{HostProfile, KIB, MIB, NS_PER_US, NameKey, SessionSeed, US_PER_S
 use t3dd_collections::rules::{INTERN_SHARDS_MAX, INTERN_SHARDS_MIN, intern_shards_rule};
 use t3dd_collections::settings::{NAME_MAX_BYTES_HIGHEST, NAME_MAX_BYTES_LOWEST};
 use t3dd_collections::{DEFAULT_NAME_MAX_BYTES, NameSettingsValues};
+use t3dd_frame::settings::SIM_RATE_SETTING;
 use t3dd_journal::rules::{
     DEFAULT_RINGS_DERIVED_CAP_BYTES, DEFAULT_RINGS_DERIVED_FLOOR_BYTES,
     DEFAULT_RINGS_MEMORY_FRACTION, RINGS_MEMORY_FRACTION_HIGHEST, RINGS_MEMORY_FRACTION_LOWEST,
@@ -107,53 +108,10 @@ pub const STOP_LAST_DRAIN_MS_LOWEST: u32 = 0;
 /// Setting bound (engine.stop.last_drain_ms): ten seconds, past what a forced exit may wait.
 pub const STOP_LAST_DRAIN_MS_HIGHEST: u32 = 10_000;
 
-/// The setting of the rate of the steps the budget of the lot follows.
-const RATE_SETTING: &str = "frame.sim.rate_hz";
 /// The setting of the budget of a lot, which the delay of a drain tried again follows.
 const LOT_BUDGET_SETTING: &str = "engine.service_only.lot_budget_us";
 
 // ----- the closed choices -----------------------------------------------------------------
-
-/// The level of a channel of the journal (`journal.level.*`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "journal.level_choice")]
-pub enum LevelChoice {
-    /// Every record.
-    Trace,
-    /// From debug.
-    Debug,
-    /// From information.
-    #[default]
-    Info,
-    /// The problems.
-    Warning,
-    /// The errors only.
-    Error,
-}
-
-impl LevelChoice {
-    /// The choice of `t3dd_journal`.
-    const fn of(level: JournalLevel) -> Self {
-        match level {
-            JournalLevel::Trace => Self::Trace,
-            JournalLevel::Debug => Self::Debug,
-            JournalLevel::Info => Self::Info,
-            JournalLevel::Warning => Self::Warning,
-            JournalLevel::Error => Self::Error,
-        }
-    }
-
-    /// As `t3dd_journal` takes it.
-    pub const fn level(self) -> JournalLevel {
-        match self {
-            Self::Trace => JournalLevel::Trace,
-            Self::Debug => JournalLevel::Debug,
-            Self::Info => JournalLevel::Info,
-            Self::Warning => JournalLevel::Warning,
-            Self::Error => JournalLevel::Error,
-        }
-    }
-}
 
 /// The role a program of the engine plays (`engine.role`, DEC-136): read when the tracks are
 /// made, by the facade that makes them.
@@ -200,7 +158,7 @@ fn intern_shards(view: &FactView<'_>) -> SettingValue {
 /// `engine.service_only.lot_budget_us`: the period of one step of `frame.sim.rate_hz`, in
 /// microseconds, rounded down; the step of a new game while no set declares the rate.
 fn lot_budget_us(view: &FactView<'_>) -> SettingValue {
-    let budget = match view.setting(RATE_SETTING) {
+    let budget = match view.setting(SIM_RATE_SETTING) {
         Some(SettingValue::Rate(rate)) => u64::try_from(rate.instant_ns(1) / u128::from(NS_PER_US))
             .unwrap_or(LOT_BUDGET_US_HIGHEST),
         _ => LOT_BUDGET_US_UNTIL_RATE,
@@ -317,12 +275,12 @@ pub struct JournalSettings {
     pub file: String,
 
     /// The level of each channel.
-    #[setting(default = by_host(development = LevelChoice::of(journal::level_for_host(HostProfile::Development)),
-                                shipped = LevelChoice::of(journal::level_for_host(HostProfile::ShippedGame))),
+    #[setting(default = by_host(development = journal::level_for_host(HostProfile::Development),
+                                shipped = journal::level_for_host(HostProfile::ShippedGame)),
               machine = none,
               origin = "reasoning: everything a developer needs in development, the problems only in a shipped game",
               sources = "project, user, session", writer = author, keys = "journal_channels")]
-    pub level: KeyedSetting<LevelChoice>,
+    pub level: KeyedSetting<JournalLevel>,
 }
 
 /// The cap of the rule of the rings is at least its floor; the least ring is at most the ring
@@ -364,7 +322,7 @@ impl JournalSettings {
             min_ring_records: self.min_ring_records,
             rings_max_bytes: self.rings_max_bytes,
             history_records: self.history_records,
-            unlisted_level: self.level.default_value().level(),
+            unlisted_level: *self.level.default_value(),
         }
     }
 }
@@ -639,7 +597,7 @@ pub fn journal_level_keys(
                 DeclaredKey::with_default(
                     key,
                     KeyDefault {
-                        value: SettingType::to_value(&LevelChoice::of(level)),
+                        value: SettingType::to_value(&level),
                         module: channel.module,
                         text,
                     },
@@ -656,7 +614,7 @@ pub fn apply_channel_levels(journal: &JournalSettings) {
         .zip(journal.level.as_slice())
     {
         // A channel the table does not hold is not one of the keys: nothing to set.
-        let _known = t3dd_journal::set_channel_level(channel.name(), level.level());
+        let _known = t3dd_journal::set_channel_level(channel.name(), *level);
     }
 }
 
@@ -708,7 +666,7 @@ mod tests {
     /// foundation, at the default of the host. Each key names the constant that gives it.
     #[test]
     fn the_level_a_module_declares_for_its_channel_is_the_default_of_its_key_by_profile() {
-        let of = |level: JournalLevel| Some(SettingType::to_value(&LevelChoice::of(level)));
+        let of = |level: JournalLevel| Some(SettingType::to_value(&level));
         let modules = [
             module_channel("talkative", JournalLevel::Info, "TALKATIVE_LEVEL"),
             module_channel("quiet", JournalLevel::Error, "QUIET_LEVEL"),
@@ -896,7 +854,7 @@ mod tests {
         let Some(at) = at else {
             panic!("the channel frame is frozen");
         };
-        assert_eq!(*journal.level.get(at), LevelChoice::Warning);
+        assert_eq!(*journal.level.get(at), JournalLevel::Warning);
         assert!(
             t3dd_journal::channels()
                 .iter()

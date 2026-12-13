@@ -19,9 +19,10 @@ use std::thread::Thread;
 use std::time::Duration;
 
 use t3dd_base::{NanoDuration, Nanos};
+use t3dd_math::PAIR_PARTS;
 
 use crate::backend::{
-    LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PAIR, PlatformEvent, PumpHost,
+    LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost,
     WindowBackend, WindowError,
 };
 use crate::client::{LoopLink, PumpShared, Sizes, WindowChange, WindowClient, WindowSpec};
@@ -45,6 +46,12 @@ pub fn test_client(
     WindowClient {
         shared: Arc::new(PumpShared::new(sizes, Arc::new(LoopLink::new()))),
     }
+}
+
+/// Makes every read of the displays of `client` cross a write of the main thread (`held`), or ends
+/// it: a reader is given the previous list, or none, and told the read is stale.
+pub fn hold_display_writes(client: &WindowClient, held: bool) {
+    client.shared.displays.hold_writes_for_tests(held);
 }
 
 /// Asks the loop of `client` to leave, as the facade does once the engine stopped.
@@ -157,8 +164,8 @@ pub struct ReferenceNatives {
 struct Place {
     id: NativeWindowId,
     hold: WindowKeepAlive,
-    position_px: [i32; PAIR],
-    size_px: [u32; PAIR],
+    position_px: [i32; PAIR_PARTS],
+    size_px: [u32; PAIR_PARTS],
 }
 
 impl ReferenceNatives {
@@ -178,7 +185,7 @@ impl ReferenceNatives {
 
     /// Notes that the system moved the window `id` to `position_px`, as an event of the system
     /// says it: the display it gives it follows.
-    pub fn moved(&mut self, id: NativeWindowId, position_px: [i32; PAIR]) {
+    pub fn moved(&mut self, id: NativeWindowId, position_px: [i32; PAIR_PARTS]) {
         if let Some(place) = self.places.iter_mut().find(|place| place.id == id) {
             place.position_px = position_px;
         }
@@ -284,7 +291,7 @@ impl DisplaySource for ReferenceNatives {
 }
 
 /// Fixed (format): the size of the display of the tests, a common display, in pixels.
-const ONE_DISPLAY_SIZE_PX: [u32; PAIR] = [1920, 1080];
+const ONE_DISPLAY_SIZE_PX: [u32; PAIR_PARTS] = [1920, 1080];
 
 /// A display of `ONE_DISPLAY_SIZE_PX` at the origin of the desktop, its key 1: the display of the
 /// tests.
@@ -341,12 +348,22 @@ pub enum OwnedEvent {
         /// The window.
         window: NativeWindowId,
         /// Its inner size, in pixels.
-        size_px: [u32; PAIR],
+        size_px: [u32; PAIR_PARTS],
     },
     /// The system takes the surfaces back.
     Suspended,
     /// The system gives the surfaces back.
     Resumed,
+    /// The displays the system gives from now on, notified as the system notifies them: read again
+    /// in the same passage.
+    Displays(Vec<DisplayInfo>),
+    /// The system moved a window, as its event says it: the display it gives the window follows.
+    Moved {
+        /// The window.
+        window: NativeWindowId,
+        /// Its position on the desktop, in pixels.
+        position_px: [i32; PAIR_PARTS],
+    },
 }
 
 /// The reference realisation of the loop: on the thread that made it.
@@ -413,6 +430,23 @@ impl ReferenceBackend {
                 ),
                 OwnedEvent::Suspended => host.on_event(&PlatformEvent::Suspended, now),
                 OwnedEvent::Resumed => host.on_event(&PlatformEvent::Resumed, now),
+                OwnedEvent::Displays(displays) => {
+                    self.natives.set_displays(displays);
+                    host.displays_notified();
+                }
+                OwnedEvent::Moved {
+                    window,
+                    position_px,
+                } => {
+                    self.natives.moved(window, position_px);
+                    host.on_event(
+                        &PlatformEvent::Moved {
+                            window,
+                            position_px,
+                        },
+                        now,
+                    );
+                }
             }
         }
         // The order of a passage: the requests, then the turn read again.
@@ -492,9 +526,9 @@ mod tests {
     use core::num::{NonZeroU16, NonZeroUsize};
     use core::time::Duration;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::{Arc, PoisonError};
+    use std::sync::{Arc, Mutex, PoisonError};
 
-    use t3dd_base::test_support::until_within;
+    use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
     use t3dd_base::{MonotonicClock, Nanos};
     use t3dd_input::settings::Background;
     use t3dd_input::{
@@ -520,14 +554,10 @@ mod tests {
         apply_settings,
     };
     use crate::settings::ClosePolicy;
-    use crate::window::compact;
+    use crate::window::{SlotState, compact};
 
     /// The pause between two looks of a wait of a test.
     const LOOK_PAUSE: Duration = Duration::from_millis(1);
-
-    /// The bound of a wait for a state: long beside any load of the machine, a failure only when
-    /// the state never comes.
-    const STATE_WAIT: Duration = Duration::from_secs(30);
 
     /// The pixels of a line of the wheel in the tests.
     const PIXELS_PER_LINE: f32 = 16.0;
@@ -750,7 +780,7 @@ mod tests {
                 (
                     record.code,
                     record.pressed().unwrap_or(false),
-                    record.flags.0 & RecordFlags::SYNTHETIC.0 != 0,
+                    record.flags.contains(RecordFlags::SYNTHETIC),
                     record.window,
                 )
             })
@@ -838,6 +868,7 @@ mod tests {
                 self.restored.fetch_add(1, Ordering::Relaxed);
             }
         }
+        fn displays_changed(&mut self, _windows: &mut dyn LineWindows) {}
         fn release(
             &mut self,
             _window: WindowId,
@@ -868,6 +899,158 @@ mod tests {
         driven.event(&PlatformEvent::Resumed);
         driven.event(&PlatformEvent::Resumed);
         assert_eq!(restored.load(Ordering::Relaxed), 1, "given back once");
+    }
+
+    /// A line that keeps the notices of creation and of a surface taken back or given back it is
+    /// told, and,
+    /// when `holds`, says a surface of its own still holds each window it is asked to release.
+    struct HearsWindows {
+        heard: Arc<Mutex<Vec<WindowNotice>>>,
+        holds: bool,
+    }
+
+    impl HearsWindows {
+        /// A line that holds nothing, and what it hears.
+        fn new() -> (Self, Arc<Mutex<Vec<WindowNotice>>>) {
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let line = Self {
+                heard: Arc::clone(&heard),
+                holds: false,
+            };
+            (line, heard)
+        }
+    }
+
+    impl SurfaceLine for HearsWindows {
+        fn serve(&mut self, _windows: &mut dyn LineWindows) {}
+        fn notice(&mut self, notice: WindowNotice, _windows: &mut dyn LineWindows) {
+            if matches!(
+                notice,
+                WindowNotice::Created { .. }
+                    | WindowNotice::SurfaceRevoked { .. }
+                    | WindowNotice::SurfaceRestored { .. }
+            ) {
+                self.heard
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(notice);
+            }
+        }
+        fn displays_changed(&mut self, _windows: &mut dyn LineWindows) {}
+        fn release(
+            &mut self,
+            _window: WindowId,
+            _windows: &mut dyn LineWindows,
+            _wait: crate::line::ReleaseWait,
+        ) -> bool {
+            !self.holds
+        }
+        fn ended(&self) -> bool {
+            false
+        }
+    }
+
+    /// What `heard` holds, taken.
+    fn heard_of(heard: &Mutex<Vec<WindowNotice>>) -> Vec<WindowNotice> {
+        core::mem::take(&mut *heard.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// `line` registered with the loop of `driven`, then taken by its next batch.
+    fn registered(driven: &mut Driven, line: HearsWindows) {
+        assert!(
+            driven.client.register_line(Box::new(line)).is_ok(),
+            "the line is registered"
+        );
+        driven.turn();
+    }
+
+    /// A line registered once its window is open — its module read the window still asked just
+    /// before the loop opened it and told the lines it had — is told that window created as the
+    /// loop takes it, then a window created after, once. Fault seen failing, the module `present`
+    /// switched on as the example opens its window under load: a line taken after the notice
+    /// never hears of the window, and its module never makes its output.
+    #[test]
+    fn a_line_registered_late_is_told_the_windows_open() {
+        let mut driven = Driven::new(1);
+        let (line, heard) = HearsWindows::new();
+        registered(&mut driven, line);
+        let Ok(second) = driven.client.request_create(&spec()) else {
+            panic!("a second window is asked");
+        };
+        driven.turn();
+        assert_eq!(
+            heard_of(&heard),
+            vec![
+                WindowNotice::Created { id: driven.ids[0] },
+                WindowNotice::Created { id: second },
+            ]
+        );
+    }
+
+    /// A line registered while a window is « closing » (another line still holds its surface) is
+    /// never told it created: only the windows open. Fault seen failing: every window of the
+    /// table told, the one that closes comprised.
+    #[test]
+    fn a_line_registered_late_is_not_told_a_window_closing() {
+        let mut driven = Driven::new(2);
+        let (mut holder, _) = HearsWindows::new();
+        holder.holds = true;
+        registered(&mut driven, holder);
+        assert!(driven.client.request_destroy(driven.ids[0]).is_ok());
+        driven.turn();
+        let (line, heard) = HearsWindows::new();
+        registered(&mut driven, line);
+        assert_eq!(
+            heard_of(&heard),
+            vec![WindowNotice::Created { id: driven.ids[1] }]
+        );
+    }
+
+    /// A line registered while the system holds the surfaces back is told each window created,
+    /// then its surface taken back: the state of a line there from the start. Fault seen failing:
+    /// `Created` alone, the line believes the surface given.
+    #[test]
+    fn a_line_registered_late_is_told_a_surface_taken_back() {
+        let mut driven = Driven::new(1);
+        driven.event(&PlatformEvent::Suspended);
+        let (line, heard) = HearsWindows::new();
+        registered(&mut driven, line);
+        let id = driven.ids[0];
+        assert_eq!(
+            heard_of(&heard),
+            vec![
+                WindowNotice::Created { id },
+                WindowNotice::SurfaceRevoked { id },
+            ]
+        );
+    }
+
+    /// A window created while the system holds the surfaces back has its surface taken back too,
+    /// told after its creation, and given back at `Resumed` as the others. Fault seen failing: the
+    /// window created told without its surface taken back, and never given back.
+    #[test]
+    fn a_window_created_while_suspended_has_its_surface_taken_back() {
+        let mut driven = Driven::new(0);
+        let (line, heard) = HearsWindows::new();
+        registered(&mut driven, line);
+        driven.event(&PlatformEvent::Suspended);
+        let Ok(id) = driven.client.request_create(&spec()) else {
+            panic!("a window is asked");
+        };
+        driven.turn();
+        assert_eq!(
+            heard_of(&heard),
+            vec![
+                WindowNotice::Created { id },
+                WindowNotice::SurfaceRevoked { id },
+            ]
+        );
+        driven.event(&PlatformEvent::Resumed);
+        assert_eq!(
+            heard_of(&heard),
+            vec![WindowNotice::SurfaceRestored { id }],
+            "given back at Resumed"
+        );
     }
 
     #[test]
@@ -1123,7 +1306,7 @@ mod tests {
         assert!(driven.client.request_destroy(driven.ids[0]).is_ok());
         driven.turn();
         let mut views = Vec::new();
-        driven.client.windows(&mut views);
+        assert_eq!(driven.client.windows(&mut views), 0);
         assert!(views.is_empty());
         // The focus released: no window holds it, and the key held is released, for the window.
         assert!(!driven.core.table.any_focused());
@@ -1367,6 +1550,233 @@ mod tests {
         assert!(link.awaits_display());
         link.forget_display_waiter(newer);
         assert!(!link.awaits_display());
+    }
+
+    /// A window the loop writes as the list is read is said, never left out in silence: the
+    /// whole list counts it skipped, and a page ends before it, its slot the next cursor; the
+    /// write over, it is read whole. Fault seen failing: the window skipped in silence (no count,
+    /// the page going on past it, without a next cursor).
+    #[test]
+    fn a_window_the_loop_writes_as_the_list_is_read_is_said_not_left_out() {
+        let driven = Driven::new(3);
+        let ids = driven.ids.clone();
+        driven.client.shared.board.hold_write_for_tests(ids[1]);
+        let mut views = Vec::new();
+        assert_eq!(driven.client.windows(&mut views), 1, "one window skipped");
+        let read: Vec<WindowId> = views.iter().map(|view| view.id).collect();
+        assert_eq!(read, vec![ids[0], ids[2]]);
+        assert_eq!(driven.client.windows_from(0, 3, &mut views), Some(1));
+        assert_eq!(views.len(), 1, "the page ends before the window written");
+        assert_eq!(driven.client.windows_from(1, 3, &mut views), Some(1));
+        assert!(views.is_empty(), "a page from it waits for it");
+        // The write over (the sequence number even again): every window read.
+        driven.client.shared.board.hold_write_for_tests(ids[1]);
+        assert_eq!(driven.client.windows(&mut views), 0);
+        assert_eq!(views.len(), 3);
+        assert_eq!(driven.client.windows_from(1, 3, &mut views), None);
+        assert_eq!(views.len(), 2);
+    }
+
+    /// `window.status` counts a window the loop is writing as it reads the list: three windows,
+    /// one of them held in writing, are three. Fault seen failing: the window skipped left out of
+    /// the count (two).
+    #[test]
+    fn the_status_counts_a_window_the_loop_is_writing() {
+        let driven = Driven::new(3);
+        let state = crate::commands::window::WindowState::new(
+            driven.client.clone(),
+            &crate::settings::WindowBaseSettings::default(),
+        );
+        driven
+            .client
+            .shared
+            .board
+            .hold_write_for_tests(driven.ids[1]);
+        let windows = state.status().windows;
+        driven
+            .client
+            .shared
+            .board
+            .hold_write_for_tests(driven.ids[1]);
+        assert_eq!(windows, 3);
+    }
+
+    /// A window the loop destroys as the list is read is never counted skipped: its slot written
+    /// while it closes, then while it is emptied, reads as no window, the count and the pages
+    /// untouched. Fault seen failing: every read that crossed a write said busy, whatever the
+    /// state of the slot (a window gone counted, a page stopped before it).
+    #[test]
+    fn a_window_the_loop_destroys_as_the_list_is_read_is_not_counted_skipped() {
+        let driven = Driven::new(3);
+        let ids = driven.ids.clone();
+        let board = &driven.client.shared.board;
+        assert!(board.move_state(ids[1], SlotState::Open, SlotState::Closing));
+        board.hold_write_for_tests(ids[1]);
+        let mut views = Vec::new();
+        assert_eq!(driven.client.windows(&mut views), 0, "closing: no window");
+        assert_eq!(views.len(), 2);
+        assert_eq!(driven.client.windows_from(0, 3, &mut views), None);
+        assert_eq!(views.len(), 2);
+        // Its slot emptied while the write is still under way.
+        board.free(ids[1]);
+        assert_eq!(driven.client.windows(&mut views), 0, "freed: no window");
+        assert_eq!(views.len(), 2);
+    }
+
+    /// A line that counts the changes of the displays it is told.
+    struct CountsDisplays(Arc<AtomicU32>);
+
+    impl SurfaceLine for CountsDisplays {
+        fn serve(&mut self, _windows: &mut dyn LineWindows) {}
+        fn notice(&mut self, _notice: WindowNotice, _windows: &mut dyn LineWindows) {}
+        fn displays_changed(&mut self, _windows: &mut dyn LineWindows) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+        fn release(
+            &mut self,
+            _window: WindowId,
+            _windows: &mut dyn LineWindows,
+            _wait: crate::line::ReleaseWait,
+        ) -> bool {
+            true
+        }
+        fn ended(&self) -> bool {
+            false
+        }
+    }
+
+    /// A display whose cadence changes, its window staying on it, raises the version of the list
+    /// and is told to each line, once; a read that finds the same list raises nothing and tells
+    /// nothing; a display plugged in is told the same way. Faults seen failing: no version raised
+    /// (a reader that keeps the version never reads the new cadence); no line told (the module
+    /// that presents is not served for it).
+    #[test]
+    fn a_display_that_changes_its_cadence_raises_the_version_and_tells_the_lines() {
+        let mut driven = Driven::new(1);
+        let told = Arc::new(AtomicU32::new(0));
+        assert!(
+            driven
+                .client
+                .register_line(Box::new(CountsDisplays(Arc::clone(&told))))
+                .is_ok()
+        );
+        driven.turn();
+        let before = driven.client.displays().version();
+        // The same list read again: nothing raised, nothing told.
+        assert!(driven.client.request_display_reread().is_ok());
+        driven.turn();
+        assert_eq!(driven.client.displays().version(), before);
+        assert_eq!(told.load(Ordering::Relaxed), 0);
+        // The same display, at 120 Hz now (a cadence the person changed).
+        let faster = DisplayInfo {
+            nominal: Some(t3dd_base::Rate::whole(120)),
+            ..display()
+        };
+        driven.natives.set_displays(vec![faster]);
+        assert!(driven.client.request_display_reread().is_ok());
+        driven.turn();
+        let after = driven.client.displays().version();
+        assert_ne!(after, before, "the version raised");
+        assert_eq!(told.load(Ordering::Relaxed), 1, "the line told once");
+        let mut displays = Vec::new();
+        driven.client.displays().read(&mut displays);
+        assert_eq!(displays[0].nominal, Some(t3dd_base::Rate::whole(120)));
+        let Ok(view) = driven.client.window(driven.ids[0]) else {
+            panic!("the window is read");
+        };
+        assert_eq!(
+            view.on_display,
+            Some(display().key),
+            "the window stays on its display"
+        );
+        // A second display plugged in.
+        let second = DisplayInfo {
+            key: DisplayKey(2),
+            ..display()
+        };
+        driven.natives.set_displays(vec![faster, second]);
+        assert!(driven.client.request_display_reread().is_ok());
+        driven.turn();
+        assert_ne!(driven.client.displays().version(), after);
+        assert_eq!(told.load(Ordering::Relaxed), 2);
+    }
+
+    /// The headroom of the high range now, alone changed (the brightness set by the person or the
+    /// system), raises the version, which the threads that present follow (the profile read again
+    /// at each change of display or of headroom), and tells no line: the module is served only
+    /// for a change past the brightness. A headroom the system gives as not a number, read again
+    /// the same, changes nothing. Faults seen failing: a change of the headroom alone left out (no
+    /// version); a line told for the brightness alone; the values compared as numbers (a headroom
+    /// not a number a change at each read).
+    #[test]
+    fn the_headroom_now_alone_raises_the_version_and_one_not_a_number_does_not() {
+        let mut driven = Driven::new(1);
+        let told = Arc::new(AtomicU32::new(0));
+        assert!(
+            driven
+                .client
+                .register_line(Box::new(CountsDisplays(Arc::clone(&told))))
+                .is_ok()
+        );
+        driven.turn();
+        let before = driven.client.displays().version();
+        let brighter = DisplayInfo {
+            hdr: crate::display::HdrCaps {
+                current_headroom: Some(2.0),
+                ..display().hdr
+            },
+            ..display()
+        };
+        driven.natives.set_displays(vec![brighter]);
+        assert!(driven.client.request_display_reread().is_ok());
+        driven.turn();
+        let after = driven.client.displays().version();
+        assert_ne!(after, before, "the version raised");
+        assert_eq!(
+            told.load(Ordering::Relaxed),
+            0,
+            "no line told for the brightness"
+        );
+        let mut displays = Vec::new();
+        driven.client.displays().read(&mut displays);
+        assert_eq!(displays[0].hdr.current_headroom, Some(2.0), "written");
+        // A headroom not a number, read twice: one change, then none.
+        let unknown = DisplayInfo {
+            hdr: crate::display::HdrCaps {
+                current_headroom: Some(f32::NAN),
+                ..brighter.hdr
+            },
+            ..brighter
+        };
+        driven.natives.set_displays(vec![unknown]);
+        assert!(driven.client.request_display_reread().is_ok());
+        driven.turn();
+        let unknown_at = driven.client.displays().version();
+        assert_ne!(unknown_at, after);
+        assert!(driven.client.request_display_reread().is_ok());
+        driven.turn();
+        assert_eq!(
+            driven.client.displays().version(),
+            unknown_at,
+            "the same value"
+        );
+        assert_eq!(told.load(Ordering::Relaxed), 0);
+        // The peak read: a change past the brightness, told.
+        let peaked = DisplayInfo {
+            hdr: crate::display::HdrCaps {
+                peak_nits: Some(1_000.0),
+                ..unknown.hdr
+            },
+            ..unknown
+        };
+        driven.natives.set_displays(vec![peaked]);
+        assert!(driven.client.request_display_reread().is_ok());
+        driven.turn();
+        assert_eq!(
+            told.load(Ordering::Relaxed),
+            1,
+            "the line told for the peak"
+        );
     }
 
     #[test]
@@ -1661,11 +2071,11 @@ mod tests {
         let Ok(id) = client.request_create(&spec()) else {
             panic!("a window is asked");
         };
-        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+        assert!(until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
             client.window(id).is_ok_and(|view| view.created)
         }));
         assert!(client.request_destroy(id).is_ok());
-        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || client
+        assert!(until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || client
             .window(id)
             .is_err()));
         super::ask_leave(&client);
@@ -1718,7 +2128,7 @@ mod tests {
     const POSTED_TASKS: u32 = 64;
 
     #[test]
-    fn pump_runs_no_engine_task() -> Result<(), Box<dyn std::error::Error>> {
+    fn pump_runs_no_engine_task() -> Outcome {
         // The loop attaches its thread in the role `Main`, at its class, listed while it runs and
         // gone when it leaves; tasks posted while it runs all run, none on its thread.
         let scheduler = t3dd_tasks::test_support::test_scheduler(
@@ -1780,7 +2190,7 @@ mod tests {
                 t3dd_tasks::Band::Frame,
             )?;
         }
-        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+        assert!(until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
             TASKS_RAN.load(Ordering::SeqCst) == POSTED_TASKS
         }));
         assert_eq!(
@@ -1829,7 +2239,7 @@ mod tests {
         let first = clock.now().saturating_add(TURN_GAP);
         assert!(client.ask_turn_for_tests(id, first).is_ok());
         assert!(
-            until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+            until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
                 came.lock().unwrap_or_else(PoisonError::into_inner).len() >= 4
             }),
             "four passages due"

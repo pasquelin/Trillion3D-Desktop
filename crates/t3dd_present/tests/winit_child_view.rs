@@ -13,10 +13,19 @@
 //! corners of the window show what lies behind it; opaque corners stop the lot.
 //!
 //! It opens a window: it runs only when asked, by `T3DD_WINDOW_LOOP_TESTS=1`, on a machine with a
-//! screen and an adapter of Metal at the floor; otherwise it says « skipped » and passes. Off the
-//! systems of Apple, the binary does nothing.
+//! screen and an adapter of Metal at the floor; otherwise it is said ignored, with the reason,
+//! and passes. Off the systems of Apple, or without the debug assertions (the barrier of the aids
+//! of the tests it runs on), the binary says the test ignored, and passes.
 
-#[cfg(target_os = "macos")]
+/// The `main` of a program of one test of a window, shared by such programs.
+#[macro_use]
+#[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
+mod one_test_on_main;
+
+/// The name of the one test of the binary.
+const NAME: &str = "metal_child_view_hosts_the_layer_on_winit_view";
+
+#[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
     use core::time::Duration;
     use std::sync::Arc;
@@ -24,35 +33,29 @@ mod apple {
     use std::thread::JoinHandle;
     use std::time::Instant;
 
-    use raw_window_handle::{
-        DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
-    };
     use t3dd_base::{FrameIndex, NanoDuration};
+    use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device};
+    use t3dd_gpu::test_support::{watched_device, window_surface};
     use t3dd_gpu::{
-        AccessMask, AdapterChoice, BackendOptions, BackgroundSubmit, BufferTexels, DeviceOptions,
-        FinalPath, FinalStep, GpuDevice, GpuError, GpuSurface, GpuSystem, Layout, MemoryKind,
-        OutputLastWrite, PassHeader, QueueRole, StageMask, SurfaceColorSpace, SurfaceDesc,
-        SurfaceTarget, SurfaceWindow, TextureCopy, TextureDesc, TextureFormat, TextureId,
-        TextureRegion, TextureUsage,
+        BackgroundSubmit, DeviceOptions, FinalStep, GpuDevice, GpuError, GpuSurface,
+        OutputLastWrite, PassHeader, QueueRole, SurfaceDesc, TextureDesc, TextureFormat, TextureId,
+        TextureUsage,
     };
-    use t3dd_tasks::{NativeThreads, Scheduler, SchedulerConfig};
+    use t3dd_platform::test_support::outcome::Ran;
+    use t3dd_platform::test_support::{WindowTest, WithoutLoop, run_window_test};
+    use t3dd_tasks::{Scheduler, SchedulerConfig};
     use t3dd_topology::test_support::one_level_machine;
     use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
     use winit::event::WindowEvent;
-    use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+    use winit::event_loop::{ActiveEventLoop, ControlFlow};
     use winit::window::{Window, WindowId};
 
-    /// The name of the one test of the binary.
-    const NAME: &str = "metal_child_view_hosts_the_layer_on_winit_view";
-    /// The variable that asks the tests that open a window.
-    const ASKED_BY: &str = "T3DD_WINDOW_LOOP_TESTS";
+    use super::NAME;
     /// The side of the window, in pixels.
     const SIDE: u32 = 320;
     /// The format of the images of the layer.
     const FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
-    /// The bytes of a texel.
-    const TEXEL: u32 = 4;
     /// The colour of the middle of the image, blue green red alpha: opaque.
     const MIDDLE: [u8; 4] = [0x30, 0x90, 0xF0, 0xFF];
     /// The colour of its corners: transparent.
@@ -67,35 +70,6 @@ mod apple {
     const WAIT: NanoDuration = NanoDuration(2_000_000_000);
     /// The cores of the machine of the scheduler of the watcher.
     const CORES: u16 = 4;
-    /// What the copy into the output leaves it in.
-    const COPIED: OutputLastWrite = OutputLastWrite {
-        layout: Layout::CopyDestination,
-        stages: StageMask::COPY,
-        accesses: AccessMask::COPY_WRITE,
-    };
-
-    /// The window of the surface, lent to the layer.
-    struct ShownWindow(Arc<Window>);
-
-    impl HasWindowHandle for ShownWindow {
-        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-            self.0.window_handle()
-        }
-    }
-
-    impl HasDisplayHandle for ShownWindow {
-        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
-            self.0.display_handle()
-        }
-    }
-
-    impl SurfaceWindow for ShownWindow {}
-
-    /// What the test gives.
-    enum Outcome {
-        Passed(u32),
-        Skipped(&'static str),
-    }
 
     /// The test on the main thread.
     struct OnMain {
@@ -104,30 +78,16 @@ mod apple {
         /// Where the thread of presentation gives its surface back.
         surface_back: Option<Receiver<GpuSurface>>,
         scheduler: Option<Scheduler>,
-        ran: Option<Result<Outcome, String>>,
-    }
-
-    /// A device of Metal; `None` without an adapter at the floor.
-    fn device() -> Result<Option<GpuDevice>, String> {
-        let mut system = (t3dd_gpu_metal::REALIZATION.make)(&BackendOptions::default())
-            .and_then(|backend| GpuSystem::new(backend, None))
-            .map_err(|error| format!("the adapters of Metal: {error:?}"))?;
-        let adapter = match system.choose(AdapterChoice::Auto, false, None) {
-            Ok(adapter) => adapter,
-            Err(GpuError::NoUsableAdapter { .. }) => return Ok(None),
-            Err(error) => return Err(format!("an adapter: {error:?}")),
-        };
-        system
-            .open(adapter, &DeviceOptions::default())
-            .map(Some)
-            .map_err(|error| format!("a device: {error:?}"))
+        ran: Option<Ran>,
     }
 
     /// The image whose corners are transparent, of `side`, its rows tight.
     fn image(side: u32) -> Vec<u8> {
         let corner = side / CORNER_PART;
         let far = side - corner;
-        let mut bytes = Vec::with_capacity((side * side * TEXEL) as usize);
+        let mut bytes = Vec::with_capacity(
+            usize::try_from(u64::from(side * side) * FORMAT.texel_bytes()).unwrap_or(0),
+        );
         for y in 0..side {
             for x in 0..side {
                 let in_corner = (x < corner || x >= far) && (y < corner || y >= far);
@@ -141,20 +101,15 @@ mod apple {
     fn output(device: &GpuDevice, extent: [u32; 2]) -> Result<TextureId, String> {
         let texture = device
             .create_texture(
-                &TextureDesc {
-                    width: extent[0],
-                    height: extent[1],
-                    mips: 1,
-                    layers: 1,
-                    samples: 1,
-                    format: FORMAT,
-                    usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
-                    kind: MemoryKind::Device,
-                    account: t3dd_alloc::declare_account("present.test")
+                &TextureDesc::one_level(
+                    extent,
+                    FORMAT,
+                    TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+                    t3dd_alloc::declare_account("present.test")
                         .map_err(|error| format!("{error}"))?,
-                    name: t3dd_collections::intern("present.test")
+                    t3dd_collections::intern("present.test")
                         .map_err(|error| format!("{error:?}"))?,
-                },
+                ),
                 None,
             )
             .map_err(|error| format!("the output: {error:?}"))?;
@@ -176,19 +131,8 @@ mod apple {
         let mut pass = device
             .begin_copy(&PassHeader::main(1, leased.pass_region()))
             .map_err(|error| format!("a pass: {error:?}"))?;
-        let mut written = Ok(());
-        let range = pass
-            .upload(bytes.len(), &mut |out| written = out.write(0, &bytes))
-            .map_err(|error| format!("an upload: {error:?}"))?;
-        written.map_err(|error| format!("the image written: {error:?}"))?;
-        pass.copy_texture(&TextureCopy::BufferToTexture {
-            from: BufferTexels {
-                range,
-                row_bytes: side * TEXEL,
-            },
-            to: TextureRegion::corner(texture),
-            extent: [side, side],
-        });
+        pass.upload_texels(&bytes, texture, [side, side], FORMAT)
+            .map_err(|error| format!("the image sent: {error:?}"))?;
         let tape = pass.finish().map_err(|error| format!("{error:?}"))?;
         let point = match device
             .submit_background(QueueRole::Main, &[&tape], &[], Some(&mut leased))
@@ -243,15 +187,12 @@ mod apple {
     fn present_on(device: &Arc<GpuDevice>, surface: &mut GpuSurface) -> Result<u32, String> {
         let extent = surface.extent();
         let desc = SurfaceDesc {
-            name: t3dd_collections::intern("present.test").map_err(|error| format!("{error:?}"))?,
-            extent,
-            format: FORMAT,
-            color_space: SurfaceColorSpace::Srgb,
-            extended_range: false,
             opaque: false,
-            wants: FinalPath::Copy,
-            images: None,
-            present_mode: None,
+            ..SurfaceDesc::copied(
+                t3dd_collections::intern("present.test").map_err(|error| format!("{error:?}"))?,
+                extent,
+                FORMAT,
+            )
         };
         surface
             .configure(device, &desc)
@@ -274,7 +215,9 @@ mod apple {
                     FrameIndex(frame),
                     output,
                     image,
-                    FinalStep::Copy { last_write: COPIED },
+                    FinalStep::Copy {
+                        last_write: OutputLastWrite::COPY_WRITE,
+                    },
                     None,
                 )
                 .map_err(|error| format!("a presentation: {error:?}"))?;
@@ -288,23 +231,17 @@ mod apple {
 
     impl OnMain {
         /// Opens the window and the surface on the main thread, then starts the thread of
-        /// presentation.
-        fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<Option<Outcome>, String> {
-            // The scheduler first, the device after: on any early return the device, whose
-            // watcher runs on the scheduler, goes before it.
-            let scheduler = Scheduler::start_with(
+        /// presentation; the reason the test is skipped instead, if it is.
+        fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<Option<&'static str>, String> {
+            let Some((scheduler, device)) = watched_device(
                 &SchedulerConfig::for_tests(1, 1),
                 &one_level_machine(CORES),
-                Box::new(NativeThreads),
+                &|| open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default()),
             )
-            .map_err(|error| format!("a scheduler: {error}"))?;
-            let Some(device) = device()? else {
-                return Ok(Some(Outcome::Skipped("no adapter of Metal at the floor")));
+            .map_err(|error| error.to_string())?
+            else {
+                return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
             };
-            let device = Arc::new(device);
-            device
-                .start_watch_on(&scheduler)
-                .map_err(|error| format!("the watcher: {error:?}"))?;
             let window = Arc::new(
                 event_loop
                     .create_window(
@@ -316,23 +253,14 @@ mod apple {
                     .map_err(|error| format!("a window: {error}"))?,
             );
             let size = window.inner_size();
-            let surface = device
-                .create_surface(
-                    SurfaceTarget::Window(Box::new(ShownWindow(Arc::clone(&window)))),
-                    &SurfaceDesc {
-                        name: t3dd_collections::intern("present.test")
-                            .map_err(|error| format!("{error:?}"))?,
-                        extent: [size.width, size.height],
-                        format: FORMAT,
-                        color_space: SurfaceColorSpace::Srgb,
-                        extended_range: false,
-                        opaque: true,
-                        wants: FinalPath::Copy,
-                        images: None,
-                        present_mode: None,
-                    },
-                )
-                .map_err(|error| format!("the surface on the view of winit: {error:?}"))?;
+            let surface = window_surface(
+                &device,
+                Arc::<Window>::clone(&window),
+                t3dd_collections::intern("present.test").map_err(|error| format!("{error:?}"))?,
+                [size.width, size.height],
+                FORMAT,
+            )
+            .map_err(|error| format!("the surface on the view of winit: {error:?}"))?;
             let shared = Arc::clone(&device);
             let (back, surface_back) = channel();
             self.presenter = Some(std::thread::spawn(move || present(&shared, surface, back)));
@@ -348,16 +276,10 @@ mod apple {
             if self.presenter.is_some() || self.ran.is_some() {
                 return;
             }
-            match self.open(event_loop) {
-                Ok(None) => {}
-                Ok(Some(outcome)) => {
-                    self.ran = Some(Ok(outcome));
-                    event_loop.exit();
-                }
-                Err(error) => {
-                    self.ran = Some(Err(error));
-                    event_loop.exit();
-                }
+            let opened = self.open(event_loop);
+            if opened != Ok(None) {
+                self.ran = Some(opened);
+                event_loop.exit();
             }
         }
 
@@ -378,7 +300,10 @@ mod apple {
                         .and_then(|back| back.try_recv().ok()),
                 );
                 self.ran = Some(match ended {
-                    Ok(presented) if presented > 0 => Ok(Outcome::Passed(presented)),
+                    Ok(presented) if presented > 0 => {
+                        eprintln!("{presented} images presented");
+                        Ok(None)
+                    }
                     Ok(_) => Err("no image was presented".to_owned()),
                     Err(error) => Err(error),
                 });
@@ -391,60 +316,27 @@ mod apple {
         }
     }
 
-    /// Runs the test; the code of the process.
-    pub(crate) fn run() -> i32 {
-        if std::env::args().any(|argument| argument == "--list") {
-            println!("{NAME}: test");
-            return 0;
+    impl WindowTest for OnMain {
+        fn ran(&mut self) -> Option<Ran> {
+            drop(self.scheduler.take());
+            self.ran.take()
         }
-        if std::env::var(ASKED_BY).as_deref() != Ok("1") {
-            println!("test {NAME} ... skipped: it opens a window; {ASKED_BY}=1 asks it");
-            println!("test result: ok. 0 passed; 1 skipped");
-            return 0;
-        }
-        let event_loop = match EventLoop::new() {
-            Ok(event_loop) => event_loop,
-            Err(error) => {
-                println!("test {NAME} ... skipped: no loop of windows here ({error})");
-                return 0;
-            }
-        };
-        let mut on_main = OnMain {
-            window: None,
-            presenter: None,
-            surface_back: None,
-            scheduler: None,
-            ran: None,
-        };
-        if let Err(error) = event_loop.run_app(&mut on_main) {
-            eprintln!("test {NAME} ... FAILED: the event loop: {error}");
-            return 1;
-        }
-        drop(on_main.scheduler.take());
-        match on_main.ran {
-            Some(Ok(Outcome::Passed(presented))) => {
-                println!("test {NAME} ... ok ({presented} images presented)");
-                println!("test result: ok. 1 passed; 0 skipped");
-                0
-            }
-            Some(Ok(Outcome::Skipped(reason))) => {
-                println!("test {NAME} ... skipped: {reason}");
-                println!("test result: ok. 0 passed; 1 skipped");
-                0
-            }
-            Some(Err(error)) => {
-                eprintln!("test {NAME} ... FAILED: {error}");
-                1
-            }
-            None => {
-                eprintln!("test {NAME} ... FAILED: the loop ended before the test");
-                1
-            }
-        }
+    }
+
+    /// Runs the test.
+    pub(crate) fn run() -> Ran {
+        run_window_test(
+            true,
+            WithoutLoop::Skips,
+            &mut OnMain {
+                window: None,
+                presenter: None,
+                surface_back: None,
+                scheduler: None,
+                ran: None,
+            },
+        )
     }
 }
 
-fn main() {
-    #[cfg(target_os = "macos")]
-    std::process::exit(apple::run());
-}
+one_test_on_main!(NAME, all(debug_assertions, target_os = "macos"), apple::run);

@@ -87,11 +87,11 @@ impl TreePaths {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::syntax::read_source_tree;
+    use crate::test_support::tree_of;
+    use t3dd_base::test_support::Outcome;
 
-    fn path_of(text: &str, rank: usize) -> Result<String, Box<dyn std::error::Error>> {
-        let mut tree = SourceTree::new();
-        read_source_tree(text, &mut tree)?;
+    fn path_of(text: &str, rank: usize) -> Outcome<String> {
+        let tree = tree_of(text)?;
         let object = *tree.objects().get(rank).ok_or("the object")?;
         let mut out = String::new();
         TreePaths::default().write(&tree, &object, &mut out);
@@ -99,8 +99,7 @@ mod tests {
     }
 
     #[test]
-    fn a_loop_of_parents_stops_before_the_object_met_twice()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn a_loop_of_parents_stops_before_the_object_met_twice() -> Outcome {
         let text = "format = \"t3dd.scene.v1\"\n\n\
             [[object]]\nid = \"0000000000000001-0000000000000001\"\nname = \"A\"\n\
             parent = \"0000000000000001-0000000000000002\"\n\n\
@@ -112,7 +111,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_is_escaped_and_no_name_is_the_identity() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_name_is_escaped_and_no_name_is_the_identity() -> Outcome {
         let text = "format = \"t3dd.scene.v1\"\n\n\
             [[object]]\nid = \"0000000000000001-0000000000000001\"\nname = \"\"\n\n\
             [[object]]\nid = \"0000000000000001-0000000000000002\"\nname = \"a/b\"\n\

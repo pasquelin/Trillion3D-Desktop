@@ -1,23 +1,27 @@
 //! The first image of the engine, written to a PNG file without a window, or shown in a window.
 //!
-//! The module `gpu` opens its device on the reference backend (`gpu.backend = reference`,
-//! `gpu.headless = offscreen`), or on Metal (`--backend metal`). A test pattern is sent through a
-//! background region of the upload ring and copied into a texture; a part of it is cleared in a
-//! render pass and copied in; the texture is then written to a file by the command
-//! `gpu.texture.export`, called through the registry as any client calls it.
+//! The facade starts a game without a window, with the module `gpu` and the module of the
+//! example, `test_pattern` (`docs/design/gpu.md` amendment 59): `gpu` opens its device on the
+//! reference backend (`gpu.backend = reference`, `gpu.headless = offscreen`), or on Metal
+//! (`--backend metal`).
+//! Once the device is open, a thread of the module of the example, `t3dd-drawing`, draws the test
+//! pattern: sent through a background region of the upload ring and copied into a texture, a part
+//! of it cleared in a render pass and copied in. The texture is then written to a file by the
+//! command `gpu.texture.export`, called through the registry as any client calls it, and the
+//! engine is stopped by `engine.stop`. The thread reaches the device through
+//! `t3dd_gpu::module_device`, a weak reference it upgrades for one step of its work, and for as
+//! long as the test pattern is lent.
 //!
-//! The example is a tool, and no thread of an image exists: its main thread serves the host of
-//! the modules itself, on a scheduler it starts, and plays node S2 of the registry. It reaches
-//! the device through `t3dd_gpu::module_device`, a weak reference it upgrades for one step of its
-//! work and lets go before every service point it serves and before the stop of the host.
-//!
-//! With `--window <ms>`, on Metal only, the test pattern is drawn at the size of a window and
-//! shown in it for that long, by the path `copy`, from a thread of presentation that follows the
-//! display link of the screen, never the main thread (`window.rs`); nothing is written then.
+//! With `--window <ms>`, on Metal only, the conductor of the engine runs on a thread of its own,
+//! the test pattern is drawn at the size of a window and shown in it for that long, by the path
+//! `copy`, from a thread of presentation that follows the display link of the screen, never the
+//! main thread (`window.rs`); nothing is written then.
 //!
 //! ```text
 //! cargo run -p p2-image-d-essai -- [--project <dir>] [--file <path>] [--size <w>x<h>]
-//!                                  [--wait-ms <ms>] [--backend reference|metal]
+//!                                  [--wait-ms <ms>] [--lease-attempts <n>]
+//!                                  [--look-pause-ms <ms>] [--prepare-warn-ms <ms>]
+//!                                  [--backend reference|metal]
 //!                                  [--window <ms> [--minimize-at-ms <ms>] [--minimized-ms <ms>]
 //!                                                 [--fallback-rate-hz <hz>]]
 //! ```
@@ -25,43 +29,37 @@
 //! The answer of `gpu.texture.export` is written on the standard output; what the example says
 //! otherwise goes to the standard error.
 
-use core::any::{Any, TypeId};
-use core::num::{NonZeroU32, NonZeroUsize};
 use core::time::Duration;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
-use p2_image_d_essai::{Extent, Outcome, size_fits, submit_test_pattern, test_pattern_in};
-use t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES;
-use t3dd_alloc::{CACHE_ALIGNMENT_BYTES, MachineMemoryFacts, read_machine_memory_facts};
+use p2_image_d_essai::{
+    Extent, GPU, Outcome, TestPatternSettings, size_fits_device, submit_test_pattern,
+    test_pattern_in,
+};
 use t3dd_base::{
-    HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration, SessionSeed, TickIndex,
+    EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration,
 };
-use t3dd_command::{
-    BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
-    Capabilities, CommandSettingsValues, Envelope, GlobalCommands, Grants, HistoryBounds,
-    HistoryStore, HostFacts, MAIN_TRACK, NativeFiles, PlayLimits, Registry, RegistryBuilder,
-    ShippedOutput, Status, StorageRoot, TrackCommands, WorldAccess, WorldRead,
+use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, Registry, Status};
+use t3dd_engine::settings::foundation::{
+    DEFAULT_PREPARE_WARN_MS, PREPARE_WARN_MS_HIGHEST, PREPARE_WARN_MS_LOWEST,
 };
-use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
+use t3dd_engine::{EngineBuilder, error_text};
 use t3dd_gpu::{
-    BackendChoice, BackgroundSubmit, DeviceObject, GpuDevice, GpuSettings, HeadlessChoice,
-    TextureFormat, TextureId, WatchOptions, module_device,
+    BackendChoice, BackgroundSubmit, DeviceObject, GpuDevice, TextureFormat, TextureId,
+    WatchOptions, module_device,
 };
 use t3dd_module::{
-    ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleHostValues, ModuleStateSettings,
-    PrepareInputs, PresentModule, ServeLent, ServiceContext,
+    BuildMark, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule,
+    PresentModule, RunningModule, ServiceContext, StopContext,
 };
-use t3dd_settings::fact_names::HOST_PROFILE;
-use t3dd_settings::{FactSet, FactValue};
-use t3dd_tasks::{NativeThreads, Scheduler, SchedulerConfig, TaskSettings};
-use t3dd_topology::read_topology;
+use t3dd_tasks::{DedicatedContext, DedicatedSpec, DedicatedThread};
 
-/// Setting default (p2_image_d_essai.size): the default of `--size`, the width and the height of
-/// the test pattern, in texels.
-pub const DEFAULT_SIZE: Extent = [256, 256];
+t3dd_alloc::install_engine_allocator!(auto);
+
 /// Setting default (p2_image_d_essai.file): the default of `--file`, the path of the file, in
 /// the project.
 pub const DEFAULT_FILE: &str = "captures/test-pattern.png";
@@ -75,64 +73,74 @@ pub const DEFAULT_PROJECT: &str = "p2-image-d-essai-capture";
 /// example, read in this order: the one of the systems of the Unix family, then the one of
 /// Windows.
 const PERSON_VARIABLES: [&str; 2] = ["USER", "USERNAME"];
-/// Setting default (p2_image_d_essai.wait_ms): the default of `--wait-ms`, the bound of each
-/// wait, in milliseconds, under the default of `gpu.wait.max_ms`.
-pub const DEFAULT_WAIT_MS: u64 = 5_000;
 /// Setting default (p2_image_d_essai.lease_attempts): the default of `--lease-attempts`, how
 /// many times a lease refused because every background region is busy is asked again, a service
-/// point served between two.
+/// point of the device between two.
 pub const DEFAULT_LEASE_ATTEMPTS: u32 = 8;
-/// Setting default (p2_image_d_essai.look_pause_ms): the default of `--look-pause-ms`, the
-/// sleep between two looks of a wait of the example, a tool that nothing wakes on an answer or
-/// on the end of a closing: a millisecond, never a spin of a core.
-pub const DEFAULT_LOOK_PAUSE_MS: u64 = 1;
-/// Setting default (p2_image_d_essai.prepare_warn_ms): the default of `--prepare-warn-ms`, past
-/// which a preparation is said slow in the journal, a tenth of a second, as the tests of the
-/// module say it.
-pub const DEFAULT_PREPARE_WARN_MS: u64 = 100;
+/// Setting default (p2_image_d_essai.minimized_ms): how long a window made small stays small,
+/// in milliseconds.
+pub const DEFAULT_MINIMIZED_MS: u64 = 1_000;
+/// Setting default (p2_image_d_essai.fallback_rate_hz): the rate asked of the display link when
+/// the screen of the window gives none, in hertz: the rate of most screens.
+pub const DEFAULT_FALLBACK_RATE_HZ: u32 = 60;
 
-/// The directory of the example: no module beyond the one present.
-static DIRECTORY: &[KnownModule] = &[];
-/// Fixed (structure): the steps a second the registry and the world are told; the example plays
-/// none.
-const STEPS_PER_SECOND: u32 = 60;
-/// Fixed (structure): the backlog of steps the world is told; the example plays none.
-const MAX_BACKLOG_TICKS: u32 = 1;
-/// Fixed (structure): the seed of the identities of the session; the example records nothing to
-/// replay.
-const SESSION_SEED: u64 = 0x7e57;
-/// Fixed (structure): the person who calls the commands of the example: the interface, number
-/// one.
-const CALLER: u32 = 1;
-/// Fixed (math): the nanoseconds of a second.
-const NANOS_PER_SECOND: u64 = 1_000_000_000;
-/// Fixed (structure): the changes of state of the module the host of the example keeps: its one
-/// module starts once and stops once.
-const HISTORY_RECORDS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(15);
-/// Fixed (structure): the share of a service lot the installation and the stop take; the
-/// example has no image, so the whole lot.
-const INSTALL_BUDGET_FRACTION: f64 = 1.0;
+/// Fixed (format): the name of the module of the example, as its list names it. It requires
+/// nothing, and the start goes by the rank of the requirements, then by name: this name, after
+/// `gpu`'s, starts it after `gpu` and stops it before. Its stop never waits for its thread,
+/// which holds the device until the texture lent is given back: the device closes with that
+/// reference, never under it.
+const MODULE_NAME: &str = "test_pattern";
+/// Fixed (format): the name of the order the program offers its module at the launch.
+const ORDER: &str = "p2_image_d_essai.order";
+/// Fixed (format): the name of the thread of the module that draws the test pattern.
+const DRAWER_THREAD: &str = "t3dd-drawing";
+/// Fixed (format): the command that writes the texture to a file.
+const EXPORT: &str = "gpu.texture.export";
+/// Fixed (format): the command that stops the engine.
+const STOP: &str = "engine.stop";
+/// Fixed (format): the format of the test pattern written to a file, the one a PNG file holds.
+const FILE_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 
-/// Fixed (structure): the module `gpu`, as the generated list of a tool names it, never reloaded.
-static GPU: PresentModule = PresentModule {
-    name: ModuleName("gpu"),
-    extra_domains: &[],
-    requires: &[],
-    hosts: HostSet::of(&[HostKind::Tool]),
-    switch_needs_admin: false,
-    needs: &[],
-    initial_state: InitialState {
-        development: true,
-        shipped: true,
-    },
-    module: &t3dd_gpu_module::MODULE,
-    reloadable: false,
-    fingerprint: LoadFingerprint {
-        toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-    },
-};
+/// Fixed (structure): the backends `--backend` takes, the default first.
+const BACKENDS: [BackendChoice; 2] = [BackendChoice::Reference, BackendChoice::Metal];
+
+/// What `--help` says, each default read from its one writing.
+fn usage() -> String {
+    let [reference, metal] = BACKENDS.map(BackendChoice::as_str);
+    let TestPatternSettings {
+        headless_width,
+        headless_height,
+        wait_ms,
+        look_pause_ms,
+    } = TestPatternSettings::default();
+    format!(
+        "p2-image-d-essai: writes the test pattern of the engine to a PNG file, without a window, \
+on the {reference} backend or on Metal; or, under Metal, shows it in a window.\n\
+options:\n  --project <dir>   the folder of the project (default: {DEFAULT_PROJECT}-<your name on \
+the system> in the temporary folder of the system, {DEFAULT_PROJECT} without a name it can use; \
+each launch writes over it)\n  \
+--file <path>     the path of the file in the project (default: {DEFAULT_FILE})\n  \
+--size <w>x<h>    the size of the test pattern, in texels (default: \
+{headless_width}x{headless_height})\n  \
+--wait-ms <ms>    the bound of each wait, at most the default of gpu.wait.max_ms (default: \
+{wait_ms})\n  \
+--lease-attempts <n>     how many times a background region all busy is asked again, at least 1 \
+(default: {DEFAULT_LEASE_ATTEMPTS})\n  \
+--look-pause-ms <ms>     the sleep between two looks of a wait, at least 1 (default: \
+{look_pause_ms})\n  \
+--prepare-warn-ms <ms>   past this, a preparation is said slow in the journal (default: \
+{DEFAULT_PREPARE_WARN_MS})\n  \
+--backend <name>  {reference} or {metal} (default: {reference})\n  \
+--window <ms>     under Metal, shows the test pattern in a window for that long instead of \
+writing it; the size is the window's, --size its size in pixels\n  \
+--minimize-at-ms <ms>    with --window, makes the window small at that time, then shows it \
+again\n  \
+--minimized-ms <ms>      with --minimize-at-ms, how long it stays small (default: \
+{DEFAULT_MINIMIZED_MS})\n  \
+--fallback-rate-hz <hz>  with --window, the rate asked of the display link when the screen \
+gives none, at least 1 (default: {DEFAULT_FALLBACK_RATE_HZ})"
+    )
+}
 
 /// What the command line asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,8 +157,9 @@ struct Options {
     lease_attempts: u32,
     /// The sleep between two looks of a wait, in milliseconds.
     look_pause_ms: u64,
-    /// Past this, in milliseconds, a preparation is said slow in the journal.
-    prepare_warn_ms: u64,
+    /// Past this, in milliseconds, a preparation is said slow in the journal; the default of
+    /// `engine.module_prepare_warn_ms` when not given.
+    prepare_warn_ms: Option<u32>,
     /// The backend the module `gpu` opens its device on.
     backend: BackendChoice,
     /// What the window shows, when one is asked.
@@ -170,36 +179,6 @@ struct WindowRun {
     /// The rate asked of the display link when the screen of the window gives none, in hertz.
     fallback_rate_hz: u32,
 }
-
-/// Setting default (p2_image_d_essai.minimized_ms): how long a window made small stays small,
-/// in milliseconds.
-pub const DEFAULT_MINIMIZED_MS: u64 = 1_000;
-
-/// Setting default (p2_image_d_essai.fallback_rate_hz): the rate asked of the display link when
-/// the screen of the window gives none, in hertz: the rate of most screens.
-pub const DEFAULT_FALLBACK_RATE_HZ: u32 = 60;
-
-/// Fixed (format): what `--help` says.
-const USAGE: &str = "p2-image-d-essai: writes the test pattern of the engine to a PNG file, \
-without a window, on the reference backend or on Metal; or, under Metal, shows it in a window.\n\
-options:\n  --project <dir>   the folder of the project (default: p2-image-d-essai-capture-<your \
-name on the system> in the temporary folder of the system, p2-image-d-essai-capture without a \
-name it can use; each launch writes over it)\n  \
---file <path>     the path of the file in the project (default: captures/test-pattern.png)\n  \
---size <w>x<h>    the size of the test pattern, in texels (default: 256x256)\n  \
---wait-ms <ms>    the bound of each wait, at most the default of gpu.wait.max_ms (default: 5000)\n  \
---lease-attempts <n>     how many times a background region all busy is asked again, at least 1 \
-(default: 8)\n  \
---look-pause-ms <ms>     the sleep between two looks of a wait, at least 1 (default: 1)\n  \
---prepare-warn-ms <ms>   past this, a preparation is said slow in the journal (default: 100)\n  \
---backend <name>  reference or metal (default: reference)\n  \
---window <ms>     under Metal, shows the test pattern in a window for that long instead of \
-writing it; the size is the window's, --size its size in pixels\n  \
---minimize-at-ms <ms>    with --window, makes the window small at that time, then shows it \
-again\n  \
---minimized-ms <ms>      with --minimize-at-ms, how long it stays small (default: 1000)\n  \
---fallback-rate-hz <hz>  with --window, the rate asked of the display link when the screen \
-gives none, at least 1 (default: 60)";
 
 /// The folder of the project when `--project` is not given: the one of the person who launches
 /// the example, as the system names them.
@@ -236,17 +215,20 @@ fn number_of<T: core::str::FromStr>(option: &str, value: &str) -> Result<T, Stri
 }
 
 impl Options {
-    /// The options `arguments` give; `None` for `--help`.
+    /// The options `arguments` give; `None` for `--help`. The size, the wait and the pause take
+    /// the defaults of the settings of a drawing of the test pattern, read from their
+    /// declaration.
     fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Self>, String> {
+        let drawing = TestPatternSettings::default();
         let mut options = Self {
             project: default_project(),
             file: DEFAULT_FILE.to_owned(),
-            size: DEFAULT_SIZE,
-            wait_ms: DEFAULT_WAIT_MS,
+            size: [drawing.headless_width, drawing.headless_height],
+            wait_ms: u64::from(drawing.wait_ms),
             lease_attempts: DEFAULT_LEASE_ATTEMPTS,
-            look_pause_ms: DEFAULT_LOOK_PAUSE_MS,
-            prepare_warn_ms: DEFAULT_PREPARE_WARN_MS,
-            backend: BackendChoice::Reference,
+            look_pause_ms: u64::from(drawing.look_pause_ms),
+            prepare_warn_ms: None,
+            backend: BACKENDS[0],
             window: None,
         };
         let mut shown_ms = None;
@@ -268,15 +250,15 @@ impl Options {
                 "--wait-ms" => options.wait_ms = number_of(&option, &value)?,
                 "--lease-attempts" => options.lease_attempts = number_of(&option, &value)?,
                 "--look-pause-ms" => options.look_pause_ms = number_of(&option, &value)?,
-                "--prepare-warn-ms" => options.prepare_warn_ms = number_of(&option, &value)?,
+                "--prepare-warn-ms" => options.prepare_warn_ms = Some(number_of(&option, &value)?),
                 "--backend" => {
-                    options.backend = match value.as_str() {
-                        "reference" => BackendChoice::Reference,
-                        "metal" => BackendChoice::Metal,
-                        _ => {
-                            return Err(format!("--backend takes reference or metal, not {value}"));
-                        }
-                    }
+                    options.backend = BACKENDS
+                        .into_iter()
+                        .find(|backend| backend.as_str() == value)
+                        .ok_or_else(|| {
+                            let [reference, metal] = BACKENDS.map(BackendChoice::as_str);
+                            format!("--backend takes {reference} or {metal}, not {value}")
+                        })?;
                 }
                 "--window" => shown_ms = Some(number_of(&option, &value)?),
                 "--minimize-at-ms" => minimize_at_ms = Some(number_of(&option, &value)?),
@@ -315,6 +297,14 @@ impl Options {
         if options.lease_attempts == 0 {
             return Err("--lease-attempts takes at least 1: with none, no region is asked".into());
         }
+        if let Some(ms) = options.prepare_warn_ms
+            && !(PREPARE_WARN_MS_LOWEST..=PREPARE_WARN_MS_HIGHEST).contains(&ms)
+        {
+            return Err(format!(
+                "--prepare-warn-ms takes {PREPARE_WARN_MS_LOWEST} to {PREPARE_WARN_MS_HIGHEST}, \
+                 the bounds of engine.module_prepare_warn_ms, not {ms}"
+            ));
+        }
         if options.look_pause_ms == 0 {
             return Err(
                 "--look-pause-ms takes at least 1: with none, a wait turns a core without rest"
@@ -344,6 +334,40 @@ impl Options {
     fn look_pause(&self) -> Duration {
         Duration::from_millis(self.look_pause_ms)
     }
+
+    /// The arguments of the engine, after `launch` (the folder of the project, and the folders of
+    /// the user a test gives): the backend of the module `gpu`, a device off screen, and the
+    /// preparation said slow past `--prepare-warn-ms` when it is given.
+    fn engine_arguments(&self, launch: Vec<String>) -> Vec<String> {
+        let mut arguments = launch;
+        arguments.extend([
+            "--set".to_owned(),
+            format!("gpu.backend={}", self.backend.as_str()),
+            "--set".to_owned(),
+            "gpu.headless=offscreen".to_owned(),
+        ]);
+        if let Some(ms) = self.prepare_warn_ms {
+            arguments.extend([
+                "--set".to_owned(),
+                format!("engine.module_prepare_warn_ms={ms}"),
+            ]);
+        }
+        arguments
+    }
+
+    /// What the module of the example is asked: the test pattern of `size` in `format`, then
+    /// `then`; what it says goes to `told`.
+    fn order(&self, size: Extent, format: TextureFormat, then: Then, told: Sender<Told>) -> Order {
+        Order {
+            size,
+            format,
+            wait: self.wait(),
+            look_pause: self.look_pause(),
+            lease_attempts: self.lease_attempts,
+            then,
+            told,
+        }
+    }
 }
 
 /// The size `text` writes, `<width>x<height>`, each at least one texel.
@@ -358,401 +382,298 @@ fn size_of(text: &str) -> Result<Extent, String> {
     Ok([width, height])
 }
 
-/// What the example ran: the answer of `gpu.texture.export`, written in JSON; the most strong
-/// references to the device at a service point the example served on its own; whether the device
-/// was closed once the host stopped.
-#[derive(Debug)]
-struct Report {
-    exported: String,
-    most_owners_at_service: usize,
-    closed_after_stop: bool,
-}
-
-/// What the boundary of the main track reads: its table of reads, the world of the example
-/// holding nothing else a boundary reads.
-struct BoundaryWorld {
-    reads: BoundaryReads,
-}
-
-impl WorldRead for BoundaryWorld {
-    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        if id != TypeId::of::<BoundaryReads>() {
-            return false;
-        }
-        f(&self.reads);
-        true
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-impl WorldAccess for BoundaryWorld {
-    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
-        if id != TypeId::of::<BoundaryReads>() {
-            return false;
-        }
-        f(&mut self.reads);
-        true
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
-
-/// The host of the modules, its world and the registry of its commands, served by the main
-/// thread of the example.
-struct Session {
-    host: ModuleHost,
-    registry: Arc<Registry>,
-    world: World,
-    /// The main track and what its boundary reads, open for the life of the session: every call
-    /// enters by a track, the world of the example playing no step on it.
-    track: TrackCommands,
-    boundary: BoundaryWorld,
-    limits: PlayLimits,
-    step_nanos: u64,
-    global: GlobalCommands,
-    history: HistoryStore,
-    source: CallSource,
-    tick: u64,
-    /// The device of the module, as a tool reaches it: never held across a service point.
-    device: Weak<GpuDevice>,
-    /// The most strong references to the device at a service point the example served while no
-    /// job of a command of its ran: one, the module's, when the example lets its own go first.
-    most_owners: usize,
-    scheduler: Scheduler,
-    /// The sleep between two looks of a wait of the example (`--look-pause-ms`).
+/// What the program asks of the module of the example, offered at the launch.
+struct Order {
+    /// The size of the test pattern, in texels.
+    size: Extent,
+    /// Its format.
+    format: TextureFormat,
+    /// The bound of each wait.
+    wait: Duration,
+    /// The sleep between two looks of a wait.
     look_pause: Duration,
-    /// How many times a lease refused because every background region is busy is asked again
-    /// (`--lease-attempts`).
+    /// How many times a lease refused because every background region is busy is asked again.
     lease_attempts: u32,
+    /// What is done with the test pattern drawn.
+    then: Then,
+    /// Where the module says what it did.
+    told: Sender<Told>,
 }
 
-/// The scheduler of the example on the topology of this machine, `memory` read of it, told that
-/// its host is a tool: a host of an unknown kind is read as one that plays images, whose service
-/// workers take the idle class on a processor of more than one level under macOS, and every job
-/// the example waits for (the preparation of the module, `gpu.texture.export`) would then wait
-/// behind every other program of a loaded machine.
-fn start_scheduler(memory: &MachineMemoryFacts) -> Outcome<Scheduler> {
-    let config = SchedulerConfig {
-        host_kind: Some(HostKind::Tool),
-        ..SchedulerConfig::default()
-    };
-    let line = memory.cache_line_bytes.unwrap_or(CACHE_ALIGNMENT_BYTES);
-    let topology = read_topology(line, memory.page_bytes, config.same_level_ratio)?;
-    // On the clock the journal keeps: the scheduler, the host of the modules and the registry
-    // read one origin.
-    Ok(Scheduler::start_on(
-        &config,
-        &topology,
-        Box::new(NativeThreads),
-        t3dd_journal::shared_clock(),
-    )?)
+/// What is done with the test pattern once drawn.
+enum Then {
+    /// Written to the file of the project at this path by `gpu.texture.export`.
+    Export(String),
+    /// Lent to the main thread, which shows it in a window, until a word comes on the receiver,
+    /// or every sender is gone: the main thread's once the window is done, or the module's as it
+    /// stops. The sender of the module is taken out by the module before the order goes to its
+    /// thread, which keeps none: the end of the main thread alone closes the way.
+    Lend(Receiver<()>, Option<Sender<()>>),
 }
 
-impl Session {
-    /// The scheduler on the topology of this machine, the module `gpu` declared, prepared on the
-    /// reference backend and installed in a world, the registry of its commands storing its files
-    /// in `project`, a file being written made aside in `backup`, and the background regions of
-    /// the upload ring opened.
-    fn start(options: &Options, backup: PathBuf) -> Outcome<Self> {
-        let project = options.project.clone();
-        let memory = read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES);
-        let scheduler = start_scheduler(&memory)?;
-        let clock = t3dd_journal::shared_clock();
-        let declared = ModuleStateSettings::default();
-        let values = ModuleHostValues {
-            history_records: HISTORY_RECORDS,
-            install_budget_fraction: INSTALL_BUDGET_FRACTION,
-            prepare_warn: NanoDuration::from_millis(options.prepare_warn_ms),
-            // The default of `task.max_dedicated_threads`, which the scheduler of the example
-            // runs with.
-            max_dedicated_threads: usize::try_from(TaskSettings::MAX_DEDICATED_THREADS_DEFAULT)
-                .unwrap_or(usize::MAX),
-            switch_requests_per_module: declared.switch_requests_per_module,
-            switch_outcomes_kept: NonZeroUsize::new(
-                usize::try_from(declared.switch_outcomes_kept).unwrap_or(usize::MAX),
-            )
-            .unwrap_or(NonZeroUsize::MIN),
-            blocked_reasons_kept: usize::try_from(declared.blocked_reasons_kept)
-                .unwrap_or(usize::MAX),
-        };
-        let mut host = ModuleHost::declare(&[&GPU], DIRECTORY, values, clock)?;
-        let settings = CommandSettingsValues::with_rules(None, memory.allowed_bytes);
-        let facts = HostFacts {
-            kind: HostKind::Tool,
-            profile: HostProfile::Headless,
-            output: ShippedOutput::Development,
-            capabilities: Capabilities::GPU,
-            caller_may_wait: true,
-            session_seed: SessionSeed(SESSION_SEED),
-            steps_per_second: STEPS_PER_SECOND,
-            project_fingerprint: 0,
-        };
-        let mut builder = RegistryBuilder::new(DIRECTORY, &settings, facts);
-        builder.with_clock(clock);
-        let mut types = TypeRegistry::new();
-        for (_, declared) in host.declarations() {
-            for set in declared.command_sets() {
-                builder.add_set(set)?;
-            }
-            for set in declared.resource_sets() {
-                types.declare_resources(set);
-            }
+/// What the module of the example says to the program.
+enum Told {
+    /// The test pattern drawn and lent: the device it is on, and its texture.
+    Drawn(Weak<GpuDevice>, TextureId),
+    /// The answer of `gpu.texture.export`, written in JSON, and whether it is done.
+    Exported(String, bool),
+    /// Why the test pattern was not drawn or written.
+    Failed(String),
+    /// The device of the module, once the work is over: the program reads whether it closed.
+    Over(Weak<GpuDevice>),
+    /// The registry of the engine, given once the module is prepared when it is to lend the
+    /// test pattern: the main thread asks the stop through it when nothing is lent in time.
+    Commands(Arc<Registry>),
+}
+
+/// The module of the example: it draws the test pattern the program asks, once the device is
+/// open, on a thread of its own.
+#[derive(Debug)]
+struct DrawingModule;
+
+/// The module of the example, as its list names it.
+static DRAWING: DrawingModule = DrawingModule;
+
+impl ModuleDefinition for DrawingModule {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.takes_from_host(ORDER);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        context.opener().request_service();
+        let order = context
+            .take_host_offer(ORDER)?
+            .value_mut()
+            .downcast_mut::<Option<Order>>()
+            .and_then(Option::take);
+        if let Some(order) = &order
+            && matches!(order.then, Then::Lend(..))
+        {
+            let _ = order.told.send(Told::Commands(context.shared_commands()));
         }
-        builder.with_storage(Box::new(NativeFiles::new(vec![
-            (StorageRoot::Project, project),
-            (StorageRoot::Backup, backup),
-        ])));
-        builder.publish(Box::new(host.board()))?;
-        let registry = Arc::new(builder.freeze()?);
-        let runner = scheduler.job_runner(Arc::downgrade(&registry));
-        if !registry.set_runner(Box::new(runner)) {
-            return Err("the runner of the jobs is set once".into());
-        }
-        let opened = Box::new(GpuSettings {
-            backend: options.backend,
-            headless: HeadlessChoice::Offscreen,
-        });
-        let host_facts = FactSet::new().with(
-            HOST_PROFILE,
-            FactValue::Text(HostProfile::Headless.as_str().into()),
-        );
-        host.prepare_all(
-            &scheduler.job_spawner(),
-            &scheduler.task_opener(),
-            &|_| true,
-            &mut |_| {
-                PrepareInputs::new(Arc::clone(&registry), host_facts.clone(), clock)
-                    .with_settings(opened.clone())
-            },
-            &mut |_| {},
-            // No attachment of its own to play the work on: it sleeps until each outcome.
-            &mut || false,
-        )?;
-        host.attach_commands(Arc::clone(&registry));
-        let step_nanos = NANOS_PER_SECOND / u64::from(STEPS_PER_SECOND);
-        let ecs = EcsRules::with_rules(EcsFacts {
-            l1d_bytes: None,
-            page_bytes: memory.page_bytes,
-            allowed_bytes: memory.allowed_bytes,
-            returns_to_system: true,
-            memory_budget_bytes: memory.allowed_bytes,
-            max_backlog_ticks: MAX_BACKLOG_TICKS,
-            step_nanos,
-        });
-        let world = World::new(&types.freeze()?, &ecs)?;
-        let mut source = CallSource::interface(CALLER);
-        source.set_grants(Grants::interface().grant_all());
-        let steps = NonZeroU32::new(STEPS_PER_SECOND).ok_or("a rate of steps")?;
-        let limits = PlayLimits::with_rules(steps);
-        let track = registry.open_track(MAIN_TRACK, &limits)?;
-        let boundary = BoundaryWorld {
-            reads: BoundaryReads::new(&track),
-        };
-        let global = registry.open_global().ok_or("the state of node S2 opens")?;
-        let history = HistoryStore::new(HistoryBounds {
-            max_steps: settings.history_max_steps,
-            max_bytes: settings.history_max_bytes,
-        });
-        let mut session = Self {
-            host,
-            registry,
-            world,
-            track,
-            boundary,
-            limits,
-            step_nanos,
-            global,
-            history,
-            source,
-            tick: 0,
-            device: Weak::new(),
-            most_owners: 0,
-            scheduler,
-            look_pause: options.look_pause(),
-            lease_attempts: options.lease_attempts,
-        };
-        // The first service point installs the module; the next opens the background regions.
-        session.serve();
-        session.device = module_device(&session.world).ok_or("the module gpu opened a device")?;
-        session.serve();
-        Ok(session)
+        Ok(Box::new(Drawing {
+            order,
+            asked: Instant::now(),
+            commands: context.shared_commands(),
+            opener: context.opener().clone(),
+            drawer: None,
+            wake: None,
+        }))
     }
+}
 
-    /// Serves one point of the host, as the facade does once the graphs of the generation the
-    /// modules want are in force; notes the strong references to the device first.
-    fn serve(&mut self) {
-        self.most_owners = self.most_owners.max(self.device.strong_count());
-        self.serve_beside_a_job();
-    }
+/// The module of the example running: the order not taken yet, when it was prepared, the thread
+/// that draws, and what wakes it when the module stops while its test pattern is lent.
+struct Drawing {
+    order: Option<Order>,
+    asked: Instant,
+    wake: Option<Sender<()>>,
+    commands: Arc<Registry>,
+    opener: ModuleOpener,
+    drawer: Option<DedicatedThread>,
+}
 
-    /// Serves one point while a job of a command of the example may hold the device for its
-    /// step, as the jobs do.
-    fn serve_beside_a_job(&mut self) {
-        let wanted = self.host.board().wanted_generation();
-        self.host.graphs_in_force(wanted);
-        let mut ctx = ServiceContext {
-            track: MAIN_TRACK,
-            world: &mut self.world,
-            output: None,
-        };
-        self.host.serve(
-            &mut ctx,
-            ServeLent {
-                settings: None,
-                budget: None,
-            },
-        );
-    }
+impl PreparedModule for Drawing {
+    t3dd_module::installs_as_is!();
+}
 
-    /// The device, for one step: `None` once it is closed.
-    fn device(&self) -> Outcome<Arc<GpuDevice>> {
-        Ok(self
-            .device
-            .upgrade()
-            .ok_or("the device of the module gpu is closed")?)
-    }
+impl RunningModule for Drawing {
+    t3dd_module::trims_nothing!();
 
-    /// Draws the test pattern of `size` into a texture: a lease of a background region taken,
-    /// a service point served between two refusals, the device let go before each; then the
-    /// device let go, and a point served, which gives back what was retired and opens the region
-    /// again. The texture drawn.
-    fn draw(&mut self, size: Extent, format: TextureFormat, wait: Duration) -> Outcome<TextureId> {
-        // Refused before the test pattern is made: a side past what a texture of the device
-        // takes, or a pattern past what a background region of the upload ring holds, would
-        // allocate the pattern, then be refused.
-        let (side, region) = {
-            let device = self.device()?;
-            let side = device.capabilities().profile().limits.max_texture_2d_side;
-            (side, device.upload_ring().region_bytes())
-        };
-        size_fits(size, side, region)?;
-        let pattern = test_pattern_in(size, format);
-        for _ in 0..self.lease_attempts {
-            // The device held for the step alone, let go before the point.
-            let drawn = draw_step(&*self.device()?, &pattern, (size, format), wait)?;
-            self.serve();
-            if let Some(texture) = drawn {
-                return Ok(texture);
-            }
-        }
-        Err("every background region stayed busy".into())
-    }
-
-    /// One pass of node S2 of the registry on the world: the commands of the global scope run or
-    /// their jobs launched, and the ends of the jobs put out.
-    fn pass(&mut self) {
-        t3dd_command::apply_surface_writes(
-            &self.registry,
-            BoundaryInput {
-                world: &mut self.boundary,
-                steps: &mut self.history,
-                tick: TickIndex(self.tick),
-                opens_step: true,
-                track: MAIN_TRACK,
-                budget: BoundaryBudget::with_defaults(self.step_nanos),
-                play_limits: self.limits,
-                commands: &mut self.track,
-                hook: None,
-            },
-        );
-        t3dd_command::apply_global_writes(
-            &self.registry,
-            self.global.input(
-                &mut self.world,
-                &mut self.history,
-                TickIndex(self.tick),
-                None,
-                None,
-            ),
-        );
-        self.tick += 1;
-    }
-
-    /// Calls `name` with `args` through the registry, then plays node S2 and serves points until
-    /// its answer is no longer pending, at most `wait`: its answer.
-    fn call(&mut self, name: &str, args: &str, wait: Duration) -> Outcome<Envelope> {
-        let ticket = self
-            .registry
-            .call(&mut self.source, CallRequest::json(name, args));
-        let invocation = match ticket {
-            CallTicket::Ready(envelope) => return Ok(*envelope),
-            CallTicket::Queued(invocation) => invocation,
-        };
-        let deadline = Instant::now() + wait;
-        loop {
-            self.pass();
-            let mut answer = None;
-            while let Some(envelope) = self.registry.take_outbound() {
-                if envelope.invocation == invocation && envelope.status != Status::Pending {
-                    answer = Some(*envelope);
+    fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
+        let Some(device) = module_device(ctx.world) else {
+            if let Some(order) = &self.order {
+                // The device opens at a later service point of `gpu`: looked at again at the next
+                // lot, within the wait.
+                if self.asked.elapsed() < order.wait {
+                    self.opener.request_service();
+                } else {
+                    self.give_up("the module gpu opened no device within the wait");
                 }
             }
-            if let Some(answer) = answer {
-                return Ok(answer);
-            }
-            if Instant::now() >= deadline {
-                return Err(format!("{name} did not answer within {wait:?}").into());
-            }
-            self.serve_beside_a_job();
-            std::thread::sleep(self.look_pause);
-        }
-    }
-
-    /// Gives `texture` back, the device let go after, and serves a point.
-    fn destroy(&mut self, texture: TextureId) -> Outcome {
-        self.device()?.destroy(DeviceObject::Texture(texture))?;
-        self.serve();
-        Ok(())
-    }
-
-    /// Stops the host, the device let go before, then the scheduler: whether the device was
-    /// closed within the closing wait of a device of the default settings.
-    fn stop(self) -> bool {
-        let Self {
-            mut host,
-            mut world,
-            device,
-            scheduler,
-            look_pause,
-            ..
-        } = self;
-        let mut ctx = ServiceContext {
-            track: MAIN_TRACK,
-            world: &mut world,
-            output: None,
+            return;
         };
-        host.stop_all(&mut ctx, ChangeCause::HostStop);
-        let wait = WatchOptions::default()
-            .close_wait_ms()
-            .map_or(Duration::ZERO, |ms| Duration::from_millis(u64::from(ms)));
-        let deadline = Instant::now() + wait;
-        while device.strong_count() > 0 && Instant::now() < deadline {
-            std::thread::sleep(look_pause);
+        let Some(mut order) = self.order.take() else {
+            return;
+        };
+        if let Then::Lend(_, wake) = &mut order.then {
+            self.wake = wake.take();
         }
-        let closed = device.upgrade().is_none();
-        scheduler.stop();
-        closed
+        // Kept out of the thread: its start refused, the order is gone with its closure.
+        let told = order.told.clone();
+        let commands = Arc::clone(&self.commands);
+        match self.opener.spawn_dedicated(
+            DedicatedSpec::sleeping_service(DRAWER_THREAD),
+            Box::new(move |context| draw_and_tell(context, &order, &device, &commands)),
+        ) {
+            Ok(thread) => self.drawer = Some(thread),
+            Err(error) => {
+                let _ = told.send(Told::Failed(format!(
+                    "the thread of drawing did not start: {error}"
+                )));
+                ask_stop(&self.commands);
+            }
+        }
+    }
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
+        if let Some(drawer) = &self.drawer {
+            drawer.request_stop();
+        }
+        // A test pattern lent comes back now: the thread that waits for it is woken, not waited
+        // for (a stop never waits); it holds the device until the texture is given back.
+        if let Some(wake) = &self.wake {
+            let _ = wake.send(());
+        }
     }
 }
 
-/// One step on `device`: the test pattern `pattern` of `size` in `format` drawn
-/// (`submit_test_pattern`), then waited for at most `wait`, and its cleared part given back. The
-/// image; `None` when every background region is busy, nothing made.
-fn draw_step(
-    device: &GpuDevice,
-    pattern: &[u8],
-    (size, format): (Extent, TextureFormat),
-    wait: Duration,
-) -> Outcome<Option<TextureId>> {
-    let Some(drawn) = submit_test_pattern(device, pattern, (size, format))? else {
+impl Drawing {
+    /// Says `why` to the program, then stops the engine: nothing more will be drawn.
+    fn give_up(&mut self, why: &str) {
+        if let Some(order) = self.order.take() {
+            let _ = order.told.send(Told::Failed(why.to_owned()));
+        }
+        ask_stop(&self.commands);
+    }
+}
+
+/// A source of the calls of the module of the example, granted every class: the code of the game
+/// of the person who launched it. `None` when no number of source is left.
+fn caller(commands: &Registry) -> Option<CallSource> {
+    let mut source = CallSource::interface(commands.take_source_number()?);
+    source.set_grants(Grants::interface().grant_all());
+    Some(source)
+}
+
+/// Asks the stop of the engine: the conductor returns from its run at its next boundary.
+fn ask_stop(commands: &Registry) {
+    if let Some(mut source) = caller(commands) {
+        let _ = commands.call(&mut source, CallRequest::json(STOP, "{}"));
+    }
+}
+
+/// The work of the thread of drawing: the test pattern of `order` drawn on the device of
+/// `device`, then written or lent as `order` says; what it did told, the engine stopped at its
+/// end whatever happened.
+fn draw_and_tell(
+    context: &DedicatedContext,
+    order: &Order,
+    device: &Weak<GpuDevice>,
+    commands: &Registry,
+) {
+    // The device held from the last step of the drawing until the texture is given back, or
+    // left with the device: a stop asked from outside stops `gpu` right after this module, whose
+    // stop wakes this thread but never waits for it; still held, the device closes with this
+    // reference, once the texture is given back. Each way is bounded by the wait of `order`.
+    let outcome = draw(context, order, device).and_then(|(holding, image)| match &order.then {
+        Then::Export(file) => match export(order, commands, image, file) {
+            // The command may still read the texture: it is not given back, it leaves with the
+            // device.
+            Ok(Exported::Late) => {
+                Err(format!("{EXPORT} did not answer within {:?}", order.wait).into())
+            }
+            // Given back whatever the answer said.
+            exported => {
+                let given = give_back(&holding, image);
+                exported.and(given)
+            }
+        },
+        Then::Lend(back, _) => {
+            let lent = order
+                .told
+                .send(Told::Drawn(device.clone(), image))
+                .map_err(|_| "the program no longer waits for the test pattern".into());
+            if lent.is_err() {
+                return lent.and(give_back(&holding, image));
+            }
+            // Asleep until the window is done or the module stops; both gone, nobody shows it.
+            let _ = back.recv();
+            // Woken by the stop of the module: the window may still copy the texture, which
+            // goes back once the main thread says it no longer shows it, or leaves with the
+            // device past the wait.
+            if context.should_stop()
+                && matches!(
+                    back.recv_timeout(order.wait),
+                    Err(RecvTimeoutError::Timeout)
+                )
+            {
+                return Err(format!(
+                    "the window still showed the test pattern {:?} after the stop",
+                    order.wait
+                )
+                .into());
+            }
+            give_back(&holding, image)
+        }
+    });
+    if let Err(error) = outcome {
+        let _ = order.told.send(Told::Failed(error.to_string()));
+    }
+    let _ = order.told.send(Told::Over(device.clone()));
+    ask_stop(commands);
+}
+
+/// The device of `device`, held for one step of the drawing; that of its last step is held on
+/// until the texture drawn is given back: through the whole loan when the test pattern is lent.
+/// An error once the device is closed.
+fn held(device: &Weak<GpuDevice>) -> Outcome<Arc<GpuDevice>> {
+    Ok(device
+        .upgrade()
+        .ok_or("the device of the module gpu is closed")?)
+}
+
+/// Gives `texture` back to `device`.
+fn give_back(device: &GpuDevice, texture: TextureId) -> Outcome {
+    device.destroy(DeviceObject::Texture(texture))?;
+    Ok(())
+}
+
+/// Draws the test pattern of `order` into a texture: a lease of a background region taken, a
+/// service point of the device let pass between two refusals, the device held for each step
+/// alone. The texture drawn, and the device still held by the step that drew it.
+fn draw(
+    context: &DedicatedContext,
+    order: &Order,
+    device: &Weak<GpuDevice>,
+) -> Outcome<(Arc<GpuDevice>, TextureId)> {
+    // Refused before the test pattern is made: a pattern past what the device takes would
+    // allocate the pattern, then be refused.
+    size_fits_device(&*held(device)?, order.size, order.format)?;
+    let pattern = test_pattern_in(order.size, order.format);
+    for _ in 0..order.lease_attempts {
+        let step = held(device)?;
+        let served = step.count_service_points();
+        if let Some(texture) = draw_step(&step, &pattern, order)? {
+            return Ok((step, texture));
+        }
+        // Not held while it waits for the conductor.
+        drop(step);
         eprintln!(
             "every background region of the upload ring is busy: a service point, then again"
         );
+        // The regions come back at a service point of the device, which the conductor serves.
+        let deadline = Instant::now() + order.wait;
+        while held(device)?.count_service_points() == served {
+            if context.should_stop() || Instant::now() >= deadline {
+                return Err("no service point of the device came within the wait".into());
+            }
+            std::thread::sleep(order.look_pause);
+        }
+    }
+    Err("every background region stayed busy".into())
+}
+
+/// One step on `device`: the test pattern `pattern` of `order` drawn (`submit_test_pattern`),
+/// then waited for at most the wait of `order`, and its cleared part given back. The image;
+/// `None` when every background region is busy, nothing made.
+fn draw_step(device: &GpuDevice, pattern: &[u8], order: &Order) -> Outcome<Option<TextureId>> {
+    let Some(drawn) = submit_test_pattern(device, pattern, (order.size, order.format))? else {
         return Ok(None);
     };
     let point = match drawn.submitted {
@@ -760,43 +681,57 @@ fn draw_step(
         // No other thread submits here: no token is ever held.
         BackgroundSubmit::Queued(_) => return Err("a background submission queued".into()),
     };
-    device.wait_until(point, NanoDuration::from_duration(wait))?;
+    device.wait_until(point, NanoDuration::from_duration(order.wait))?;
     device.destroy(DeviceObject::Texture(drawn.cleared))?;
     Ok(Some(drawn.image))
 }
 
-/// Runs the example with `options`, a file being written made aside in a folder of the
-/// temporary folder of the system, removed at the end.
-fn run(options: &Options) -> Outcome<Report> {
-    in_backup(|backup| run_in(options, backup))
+/// What became of a call of `gpu.texture.export`.
+#[derive(Debug, PartialEq, Eq)]
+enum Exported {
+    /// Its answer came, and was told.
+    Answered,
+    /// No answer came within the wait: the command may still read the texture.
+    Late,
 }
 
-/// What `work` gives, a file being written made aside in a folder of this process in the
-/// temporary folder of the system, removed once `work` is done.
-fn in_backup<T>(work: impl FnOnce(PathBuf) -> T) -> T {
-    let backup = std::env::temp_dir().join(format!("p2-image-d-essai-{}", std::process::id()));
-    let done = work(backup.clone());
-    // Nothing is left on the machine, whatever the outcome; a folder never made is no failure.
-    let _ = std::fs::remove_dir_all(&backup);
-    done
-}
-
-/// The time between two service points the loop of a window serves: one step of the host.
-#[cfg(target_os = "macos")]
-fn service_period() -> Duration {
-    Duration::from_nanos(NANOS_PER_SECOND / u64::from(STEPS_PER_SECOND))
-}
-
-/// Shows the test pattern in a window as `run` says, under Metal: the report of its images.
-#[cfg(target_os = "macos")]
-fn show_window(options: &Options, run: WindowRun) -> Outcome<String> {
-    Ok(in_backup(|backup| window::show(options, run, backup))?.lines())
-}
-
-/// A window is shown under Metal only, on the systems of Apple where this example opens one.
-#[cfg(not(target_os = "macos"))]
-fn show_window(_options: &Options, _run: WindowRun) -> Outcome<String> {
-    Err("--window shows Metal's, under macOS".into())
+/// Writes `image` to `file` of the project by `gpu.texture.export`, called through `commands`,
+/// its answer waited for at most the wait of `order`; the answer told.
+fn export(order: &Order, commands: &Registry, image: TextureId, file: &str) -> Outcome<Exported> {
+    let raw = image.raw();
+    let args = format!(
+        r#"{{"handle":"texture:{}v{}","path":"project:{}"}}"#,
+        raw.index(),
+        raw.generation(),
+        json_text(file)
+    );
+    let mut source = caller(commands).ok_or("no number of source is left for the module")?;
+    let answer = match commands.call(&mut source, CallRequest::json(EXPORT, &args)) {
+        CallTicket::Ready(envelope) => *envelope,
+        CallTicket::Queued(invocation) => {
+            let deadline = Instant::now() + order.wait;
+            loop {
+                let mut answer = None;
+                while let Some(envelope) = commands.take_outbound() {
+                    if envelope.invocation == invocation && envelope.status != Status::Pending {
+                        answer = Some(*envelope);
+                    }
+                }
+                if let Some(answer) = answer {
+                    break answer;
+                }
+                if Instant::now() >= deadline {
+                    return Ok(Exported::Late);
+                }
+                std::thread::sleep(order.look_pause);
+            }
+        }
+    };
+    let _ = order.told.send(Told::Exported(
+        answer.to_json(commands),
+        answer.status == Status::Done,
+    ));
+    Ok(Exported::Answered)
 }
 
 /// `text` as the inside of a string of JSON: a quote, a backslash and a control character
@@ -821,42 +756,168 @@ fn json_text(text: &str) -> String {
     escaped
 }
 
-/// Runs the example with `options`, a file being written made aside in `backup`.
-fn run_in(options: &Options, backup: PathBuf) -> Outcome<Report> {
-    let mut session = Session::start(options, backup)?;
-    let image = session.draw(options.size, TextureFormat::Rgba8Unorm, options.wait())?;
-    let raw = image.raw();
-    let args = format!(
-        r#"{{"handle":"texture:{}v{}","path":"project:{}"}}"#,
-        raw.index(),
-        raw.generation(),
-        json_text(&options.file)
-    );
-    let answer = session.call("gpu.texture.export", &args, options.wait())?;
-    let exported = answer.to_json(&session.registry);
-    session.destroy(image)?;
-    let most_owners_at_service = session.most_owners;
-    if answer.status != Status::Done {
-        session.stop();
-        return Err(format!("gpu.texture.export: {exported}").into());
+/// The module of the example. It does not require `gpu`: a module `gpu` blocked, without an
+/// adapter, would leave it unserved and the engine never stopped; served, it says that no device
+/// opened within the wait and stops the engine. Both of rank 0, its name orders it after `gpu`
+/// (`MODULE_NAME`): started after it, stopped before it, whoever asks the stop; its thread
+/// holds the device until the texture lent is given back, past that stop if it must.
+static DRAWING_ENTRY: PresentModule = PresentModule::new(
+    ModuleName(MODULE_NAME),
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &DRAWING,
+);
+
+/// The modules of the example, in start order.
+static MODULES: &[&PresentModule] = &[&GPU, &DRAWING_ENTRY];
+
+/// The directory of the example: no module beyond those present.
+static DIRECTORY: &[KnownModule] = &[];
+
+/// Fixed (format): the build mark of the example, which names no build: its list is written by
+/// hand.
+const MARK: BuildMark = BuildMark("");
+
+/// The engine of the example on the arguments `arguments`, with `modules` (`MODULES`, or those
+/// of a test), its module asked `order`: started, run until its module stops it, then stopped.
+///
+/// # Errors
+///
+/// The refusal of the start or of the run, said.
+fn run_engine(
+    arguments: Vec<String>,
+    modules: &'static [&'static PresentModule],
+    order: Order,
+) -> Result<(), String> {
+    let mut engine = EngineBuilder::new(HostKind::Game, HostProfile::Headless)
+        .arguments(arguments)
+        .modules(modules, DIRECTORY, MARK)
+        .host_offer(ORDER, Box::new(Some(order)))
+        .start()
+        .map_err(|refused| error_text(&refused))?;
+    let ran = engine.run().map_err(|failed| error_text(&failed));
+    let stopped = engine.stop();
+    ran?;
+    if stopped.exit_code() == ExitCode::SUCCESS {
+        Ok(())
+    } else {
+        Err(format!("the engine stopped on {:?}", stopped.cause))
     }
-    let closed_after_stop = session.stop();
+}
+
+/// What the example ran: the answer of `gpu.texture.export`, written in JSON; whether the device
+/// was closed once the engine stopped.
+#[derive(Debug)]
+struct Report {
+    exported: String,
+    closed_after_stop: bool,
+}
+
+/// Runs the example with `options` on the engine started with the arguments `launch` first (the
+/// folder of the project, and the folders of the user a test gives) and `modules`: the test
+/// pattern written to the file of the project.
+fn run(
+    options: &Options,
+    launch: Vec<String>,
+    modules: &'static [&'static PresentModule],
+) -> Outcome<Report> {
+    let (told, hear) = channel();
+    let order = options.order(
+        options.size,
+        FILE_FORMAT,
+        Then::Export(options.file.clone()),
+        told,
+    );
+    let ran = run_engine(options.engine_arguments(launch), modules, order);
+    let mut exported = None;
+    let mut device = None;
+    let mut failure = None;
+    hear_until_over(&hear, options.wait(), |word| match word {
+        Told::Exported(answer, done) => exported = Some((answer, done)),
+        Told::Failed(why) => {
+            failure.get_or_insert(why);
+        }
+        Told::Over(on) => device = Some(on),
+        Told::Drawn(..) | Told::Commands(_) => {}
+    });
+    ran?;
+    if let Some(why) = failure {
+        return Err(why.into());
+    }
+    let (exported, done) = exported.ok_or("the module of the example wrote nothing")?;
+    if !done {
+        return Err(format!("{EXPORT}: {exported}").into());
+    }
     Ok(Report {
         exported,
-        most_owners_at_service,
-        closed_after_stop,
+        closed_after_stop: device
+            .is_some_and(|device| closed_within(&device, options.wait(), options.look_pause())),
     })
+}
+
+/// Gives each word `hear` brings to `each`, up to `Told::Over`, the last word of the thread of
+/// drawing, which may end after the engine: its stop never waits for that thread. At most `wait`
+/// from now, or until every sender is gone.
+fn hear_until_over(hear: &Receiver<Told>, wait: Duration, mut each: impl FnMut(Told)) {
+    let deadline = Instant::now() + wait;
+    while let Ok(word) = hear.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        let over = matches!(word, Told::Over(_));
+        each(word);
+        if over {
+            break;
+        }
+    }
+}
+
+/// Whether the device of `device` closed once the engine stopped: its thread of watch closes it
+/// after the stop, having waited for the work in flight at most `gpu.device.close_wait_ms`. The
+/// value the engine runs with cannot be read by the program: the device keeps it to itself, and
+/// the files of the project or of the person may set it, or `gpu.watch.hang_ms` it follows. So
+/// the device is looked at until it is gone, or until the default of that setting passed plus
+/// `margin`, the bound of each wait of the example, for the thread of watch to run and close it
+/// once its wait ends; `look_pause` between two looks. A closing waited for longer, by a setting
+/// above its default, is said open.
+fn closed_within(device: &Weak<GpuDevice>, margin: Duration, look_pause: Duration) -> bool {
+    let wait = WatchOptions::default()
+        .close_wait_ms()
+        .map_or(Duration::ZERO, |ms| Duration::from_millis(u64::from(ms)));
+    let deadline = Instant::now() + wait.saturating_add(margin);
+    while device.strong_count() > 0 && Instant::now() < deadline {
+        std::thread::sleep(look_pause);
+    }
+    device.strong_count() == 0
+}
+
+/// The arguments of the launch of the program: its folder of the project, made if missing.
+fn launch_of(options: &Options) -> Outcome<Vec<String>> {
+    std::fs::create_dir_all(&options.project)?;
+    Ok(vec![
+        "--project".to_owned(),
+        options.project.display().to_string(),
+    ])
+}
+
+/// Shows the test pattern in a window as `run` says, under Metal: the report of its images.
+#[cfg(target_os = "macos")]
+fn show_window(options: &Options, run: WindowRun) -> Outcome<String> {
+    Ok(window::show(options, run, launch_of(options)?)?.lines())
+}
+
+/// A window is shown under Metal only, on the systems of Apple where this example opens one.
+#[cfg(not(target_os = "macos"))]
+fn show_window(_options: &Options, _run: WindowRun) -> Outcome<String> {
+    Err("--window shows Metal's, under macOS".into())
 }
 
 fn main() -> ExitCode {
     let options = match Options::parse(std::env::args().skip(1)) {
         Ok(Some(options)) => options,
         Ok(None) => {
-            eprintln!("{USAGE}");
+            eprintln!("{}", usage());
             return ExitCode::SUCCESS;
         }
         Err(refused) => {
-            eprintln!("{refused}\n{USAGE}");
+            eprintln!("{refused}\n{}", usage());
             return ExitCode::FAILURE;
         }
     };
@@ -872,14 +933,12 @@ fn main() -> ExitCode {
             }
         };
     }
-    match run(&options) {
+    match launch_of(&options).and_then(|launch| run(&options, launch, MODULES)) {
         Ok(report) => {
             println!("{}", report.exported);
             eprintln!(
-                "written: {}; the most owners of the device at a service point of the example: \
-                 {}; the device closed after the stop: {}",
+                "written: {}; the device closed after the stop: {}",
                 options.project.join(&options.file).display(),
-                report.most_owners_at_service,
                 report.closed_after_stop
             );
             ExitCode::SUCCESS

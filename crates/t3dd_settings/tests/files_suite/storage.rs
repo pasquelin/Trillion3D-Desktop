@@ -85,6 +85,7 @@ fn player_text(index: &DeclIndex, values: &[(&str, SettingValue)]) -> String {
 fn settings_round_trip_on_memory_storage() {
     use t3dd_collections::ContentHash;
     use t3dd_command::persist::copies_of;
+    use t3dd_settings::PROJECT_FILE;
     use t3dd_settings::file::{
         FileEdit, FileSection, check_unchanged, edit_settings_file, new_settings_file,
         parse_settings_file, schema_directive,
@@ -94,7 +95,7 @@ fn settings_round_trip_on_memory_storage() {
     let storage = MemoryStorage::new();
     let index = index();
     // The file of the project, created by the engine.
-    let project = t3dd_settings::test_support::project_path("settings/project.toml");
+    let project = t3dd_settings::test_support::project_path(PROJECT_FILE);
     let directive = schema_directive(&project.relative, crate::common::SCHEMA);
     let created = new_settings_file(
         Some(&directive),

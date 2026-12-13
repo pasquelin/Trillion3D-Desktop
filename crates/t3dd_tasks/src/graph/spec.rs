@@ -294,7 +294,9 @@ pub struct NodeSpec {
     pub order: Vec<OrderConstraint>,
     /// What it is.
     pub kind: NodeKind,
-    /// The flag of presence of its module; `None`: a node of the core of the engine.
+    /// The flag of presence of its module; `None`: a node of the core of the engine. A
+    /// milestone leaves it `None`: it ends by its signal, and the compilation refuses one with a
+    /// flag (`task.milestone_with_presence`).
     pub presence: Option<ModulePresence>,
     /// Where it comes from.
     pub origin: NodeOrigin,

@@ -19,7 +19,7 @@ use super::{
 };
 use crate::canvas::Canvas;
 use crate::icons::Icon;
-use crate::numbers::{HALVES, TWICE};
+use crate::numbers::TWICE;
 use crate::text::Text;
 
 /// Where a bar lies.
@@ -451,12 +451,7 @@ impl BrowserBar {
             // Not even « ⋯ » holds: the search alone, in what there is, never a tool past the
             // start of the bar on its neighbour.
             return Parts {
-                search: Rect::new(
-                    rect.x,
-                    rect.y + (rect.h - side) / HALVES,
-                    rect.w.max(0),
-                    side,
-                ),
+                search: Rect::new(rect.x, rect.centred_y(side), rect.w.max(0), side),
                 tools: None,
                 order: None,
                 views: None,
@@ -470,12 +465,7 @@ impl BrowserBar {
             BarLay::Header => (rect.w - starts - ends).min(wide),
         }
         .max(0);
-        let search = Rect::new(
-            rect.x + starts,
-            rect.y + (rect.h - side) / HALVES,
-            width,
-            side,
-        );
+        let search = Rect::new(rect.x + starts, rect.centred_y(side), width, side);
         let y = search.y;
         let mut x = rect.right() - ends + gap;
         let mut place = |width: i64, after: i64| {
@@ -609,8 +599,8 @@ impl BrowserBar {
     /// the least, larger at the greatest.
     fn bound_sizes(&mut self, look: &Look, view: &BarView<'_>) {
         let (_, least, greatest) = look.tile;
-        self.sizes[0].disabled = view.tile <= least;
-        self.sizes[1].disabled = view.tile >= greatest;
+        self.sizes[0].set_disabled(view.tile <= least);
+        self.sizes[1].set_disabled(view.tile >= greatest);
     }
 
     /// What is seen of the bar: two equal faces draw the same.

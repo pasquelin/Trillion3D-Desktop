@@ -5,6 +5,7 @@
 use core::sync::atomic::Ordering;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use t3dd_base::test_support::Outcome;
 
 use crate::clock::SimInstant;
 use t3dd_base::{TickIndex, TrackId};
@@ -22,33 +23,21 @@ use t3dd_tasks::{GraphSlot, PlanInput, RunInput, RunOutcome, VersionBase};
 use super::{Publication, PublishCursor, PublishFeed, PublishNode};
 use crate::conductor::TrackLot;
 use crate::publish::{CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, TransformRecord, flags};
+use crate::ring::FrameSlot;
 use crate::settings::FramePublishSettings;
+use crate::step::tests::settings::TrialSettings;
 use crate::step::tests::{
-    Outcome, TestScheduler, arm, commands, counted_rounds, facts, lot_in, one_step, play,
-    scheduler, step_lot,
+    TestScheduler, arm, commands, counted_rounds, lot_in, one_step, play, scheduler, step_lot,
 };
 use crate::step::{
     PublishPolicy, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate, StepVariant,
 };
-
-/// The settings of the tests and their registry, shared with the tests of integration.
-#[expect(
-    dead_code,
-    reason = "the settings of the tests of the conductor, shared whole: these tests use their registry only"
-)]
-#[path = "../../../tests/l2_common/settings.rs"]
-mod settings;
-
-use settings::TrialSettings;
 
 /// The motion of the tests, shared with the tests of integration.
 #[path = "drift.rs"]
 mod drift;
 
 use drift::{DRIFT, DRIFT_TYPES, Drift};
-
-/// The track of the lot of the tests (`step_lot`).
-const TRACK: TrackId = TrackId::from_raw(0);
 
 /// A cache of first level small enough that a few hundred entities fill several blocks.
 const SMALL_L1D: u32 = 4 * 1024;
@@ -199,6 +188,13 @@ impl Seen {
     }
 }
 
+/// The records of the transforms `slot` holds, step after step, lane after lane.
+fn transforms_in(slot: &FrameSlot) -> Vec<TransformRecord> {
+    slot.steps()
+        .flat_map(|step| step.transforms.iter().flat_map(|lane| lane.iter().copied()))
+        .collect()
+}
+
 /// A graph of steps on the test's thread, and the lot it plays.
 struct Bench {
     test: TestScheduler,
@@ -218,7 +214,8 @@ impl Bench {
         systems: &[StepSystem],
         copies: Option<PublishedCopies>,
     ) -> Outcome<Self> {
-        let copies = copies.unwrap_or_else(|| registry().track_born(TRACK, "publish_world"));
+        let copies =
+            copies.unwrap_or_else(|| registry().track_born(TrackId::MAIN, "publish_world"));
         Self::with_copies(world, template, systems, Some(copies))
     }
 
@@ -323,7 +320,7 @@ impl Bench {
     /// Puts the version `version` makes for the track in its mailbox, due at its next step.
     fn deliver(&mut self, mut version: SettingsVersion) -> Outcome {
         let delta = version
-            .take_delta(PublishTarget::Track(TRACK))
+            .take_delta(PublishTarget::Track(TrackId::MAIN))
             .ok_or("a buffer for the track")?;
         let at = TickIndex(self.next);
         if self.lot()?.mailbox.push(delta, at).is_err() {
@@ -345,7 +342,7 @@ fn registry() -> TrialSettings {
 fn write_threads(registry: &mut TrialSettings, threads: u64) -> Outcome<SettingsVersion> {
     registry
         .write("frame.publish.threads", threads)
-        .ok_or_else(|| "a version of the threads".into())
+        .map_err(|replies| format!("a version of the threads: {replies}").into())
 }
 
 /// Writes the tolerance of the shear, in the file of the project.
@@ -367,7 +364,7 @@ fn born_with_threads(threads: u64) -> Outcome<PublishedCopies> {
     let mut registry = registry();
     // No version when the value is already the default.
     let _ = registry.write("frame.publish.threads", threads);
-    Ok(registry.track_born(TRACK, "publish_world"))
+    Ok(registry.track_born(TrackId::MAIN, "publish_world"))
 }
 
 /// The ordinary template, its publication of `cases` cases: as many as the threads a test sets,
@@ -457,7 +454,7 @@ fn a_row_born_before_the_first_step_is_published() -> Outcome {
 fn a_complete_step_replaces_the_state() -> Outcome {
     use crate::interp::{CpuInterpolation, DisplayInstant, InterpolationMode};
     let account = t3dd_alloc::declare_account("test.frame.publish.consumer")?;
-    let mut consumer = CpuInterpolation::new(TRACK, account, 4, 8);
+    let mut consumer = CpuInterpolation::new(TrackId::MAIN, account, 4, 8);
     let mut out = t3dd_alloc::FrameBuffer::new(account, 4);
     // A first world of two entities followed, the first step of its graph.
     let mut world = world(SMALL_L1D)?;
@@ -608,7 +605,7 @@ fn publish_runs_on_at_most_its_threads() -> Outcome {
         feed.generation.fetch_add(1, Ordering::Release);
         let plan = node.plan_at(WorldVersion(world.version().0 + 1));
         assert_eq!(plan.blocks, threads.min(blocks), "{threads} threads");
-        let _ = feed.output.begin(0);
+        feed.close_round();
     }
     Ok(())
 }
@@ -797,7 +794,6 @@ fn publish_refused_plan_fails_its_one_task_once() -> Outcome {
 
 #[test]
 fn a_failed_step_hands_over_nothing() -> Outcome {
-    use crate::ring::FrameSlot;
     use t3dd_ecs::change::VersionRange;
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
@@ -815,7 +811,7 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
         (GlobalPlacement::DECL, &sheared),
     ]))?;
     let (node, feed) = bound_node(&world, 1)?;
-    let mut slot = FrameSlot::new(TRACK, 4);
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
     // Node 9 plays in the step `tick` of the world; the node 10 that runs next is that of the
     // step `later` versions on: its own when `later` is 0. What it planned at, and the rows
     // node 10 handed over sheared.
@@ -832,10 +828,7 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
                 };
             })?;
             let version = written?;
-            let step = VersionRange {
-                start: WorldVersion(version + later),
-                end: WorldVersion(version + later + 2),
-            };
+            let step = VersionRange::starting(WorldVersion(version + later), 2);
             let sheared = feed.hand_over(Some(slot), Some(step))?;
             Ok((version, sheared))
         };
@@ -853,7 +846,7 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
         let case = case.value().ok_or("a case read")?;
         assert!(case.transforms.is_empty() && case.sets.is_empty());
     }
-    feed.output.begin(0)?;
+    feed.close_round();
     // The next publication gives those rows again, in its own step, still complete: the run
     // of publications was never opened.
     let (next, sheared) = publish(&mut world, &mut slot, 2, 0)?;
@@ -864,12 +857,35 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
     slot.close_tick(crate::clock::SimClock::default())
         .map_err(|_| "the index of the slot")?;
     assert!(slot.steps().all(|step| step.complete));
+    // A row destroyed and one born, whose step fails after node 9: its notices are thrown with
+    // the cases, the cursor stays, and the next publication says the disappearance again,
+    // once.
+    let gone = row_of(&mut world, 1)?;
+    let _ = publish(&mut world, &mut slot, 3, 0)?;
+    world.destroy_now(gone[0])?;
+    let _ = row_of(&mut world, 1)?;
+    let cursor = feed.cursor();
+    let mut fresh = FrameSlot::new(TrackId::MAIN, 4);
+    let _ = publish(&mut world, &mut fresh, 4, 10)?;
+    assert_eq!(fresh.publication().transforms().used(), 0, "nothing given");
+    assert_eq!(fresh.publication().sets().used(), 0, "nothing given");
+    assert_eq!(feed.cursor(), cursor, "the cursor stays");
+    let _ = row_of(&mut world, 1)?;
+    let _ = publish(&mut world, &mut fresh, 5, 0)?;
+    fresh
+        .close_tick(crate::clock::SimClock::default())
+        .map_err(|_| "the index of the slot")?;
+    let said: Vec<u32> = transforms_in(&fresh)
+        .iter()
+        .filter(|record| record.has(flags::VANISHED))
+        .map(|record| record.instance)
+        .collect();
+    assert_eq!(said, [gone[0].raw().index()]);
     Ok(())
 }
 
 #[test]
 fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
-    use crate::ring::FrameSlot;
     use t3dd_ecs::change::VersionRange;
     let mut world = world(SMALL_L1D)?;
     let rows = row_of(&mut world, ENTITIES)?;
@@ -895,24 +911,16 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
             let Some(later) = handed else {
                 return Ok(None);
             };
-            let mut slot = FrameSlot::new(TRACK, 4);
-            let step = VersionRange {
-                start: WorldVersion(version + later),
-                end: WorldVersion(version + later + 2),
-            };
+            let mut slot = FrameSlot::new(TrackId::MAIN, 4);
+            let step = VersionRange::starting(WorldVersion(version + later), 2);
             let _ = feed.hand_over(Some(&mut slot), Some(step))?;
             slot.close_tick(crate::clock::SimClock::default())
                 .map_err(|_| "the index of the slot")?;
+            // The record of the row at its index, never the disappearance of the one before.
             let index = jumper.raw().index();
-            Ok(slot
-                .steps()
-                .flat_map(|step| {
-                    step.transforms
-                        .iter()
-                        .flat_map(|lane| lane.iter().copied())
-                        .collect::<Vec<_>>()
-                })
-                .find(|record| record.instance == index))
+            Ok(transforms_in(&slot)
+                .into_iter()
+                .find(|record| record.instance == index && !record.has(flags::VANISHED)))
         };
     let jump = |world: &mut World| -> Outcome {
         world.mark_jump_now(jumper)?;
@@ -947,8 +955,9 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
     shift_in::<GlobalPlacement>(&mut world, &jumpers, 1.0, |global| &mut global.position)?;
     assert_eq!(publish(&mut world, 10, None)?, None);
     assert!(!teleports(publish(&mut world, 11, Some(0))?)?);
-    // A jump whose step fails, then every row gone: the next plan throws the round and closes
-    // it, so that no node 10 walks its cases again, and moves the cursor itself.
+    // A jump whose step fails, then every row gone: the next plan throws the round and opens
+    // one for the disappearances alone, without a part; its step fails too, and the cursor
+    // stays.
     jump(&mut world)?;
     assert_eq!(publish(&mut world, 12, None)?, None);
     for row in rows {
@@ -957,14 +966,111 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
     world.destroy_now(jumper)?;
     let cursor = feed.cursor();
     assert_eq!(publish(&mut world, 13, None)?, None);
-    assert_eq!(feed.output.cases(), 0, "the round thrown is closed");
-    assert_ne!(feed.cursor(), cursor, "the cursor moved without work");
+    assert_eq!(
+        feed.output.cases(),
+        1,
+        "a round of the disappearances alone"
+    );
+    assert_eq!(feed.cursor(), cursor, "a failed step moves no cursor");
+    // Without a row walked, the plan forgot the jump carried: no record of its round could
+    // take it (amendment 21 point 33).
+    assert!(
+        feed.carried_mut()?.is_empty(),
+        "the jump carried is forgotten"
+    );
     // The jump of the row gone is forgotten with it: another entity, born at its index, whose
-    // step fails without a jump, is published after without one.
+    // step fails without a jump, is published after its disappearance without one.
     let other = spawn(&mut world, placed(400.0, [1.0; 3], 0.0), None, false, false)?;
     assert_eq!(other.raw().index(), jumper.raw().index());
     assert_eq!(publish(&mut world, 14, None)?, None);
     assert!(!teleports(publish(&mut world, 15, Some(0))?)?);
+    // A jump whose step fails, then a fault of construction when the next plan throws that
+    // round: the round stays, and the plan after throws it and carries the jump.
+    let others = BTreeSet::from([other]);
+    world.mark_jump_now(other)?;
+    shift_in::<GlobalPlacement>(&mut world, &others, 50.0, |global| &mut global.position)?;
+    assert_eq!(publish(&mut world, 16, None)?, None);
+    let held = feed.carried_mut()?;
+    assert!(publish(&mut world, 17, None).is_err(), "the throw refused");
+    drop(held);
+    assert!(teleports(publish(&mut world, 18, Some(0))?)?);
+    Ok(())
+}
+
+#[test]
+fn a_publication_refused_its_room_moves_its_cursor_without_work() -> Outcome {
+    let mut world = world(SMALL_L1D)?;
+    let (mut node, feed) = bound_node(&world, 1)?;
+    drop(feed);
+    // The cases refused their room: a publication of no case.
+    let feed = Arc::get_mut(&mut node.feed).ok_or("the feed alone")?;
+    feed.account.block_given_back(feed.output.room());
+    let account = feed.account;
+    feed.output = t3dd_tasks::BlockOutput::with_capacity(0, || super::PartCase::new(account));
+    assert_eq!(feed.output.capacity(), 0);
+    feed.move_cursor(PublishCursor::at(world.version()));
+    // An entity of a display set born without a placement, in a world without a placed row: a
+    // type watched moves, nothing to publish. The step never fails: the cursor moves as with
+    // room.
+    one_step(&mut world, 0, |_, _| {})?;
+    let unplaced = world.create_now(&mut ReflectedValues(&[(
+        LatePresented::DECL,
+        &LatePresented,
+    )]))?;
+    let next = WorldVersion(world.version().0 + 1);
+    assert_eq!(node.plan_at(next).blocks, 0);
+    assert_eq!(node.feed.output.cases(), 0);
+    assert_eq!(node.feed.cursor(), PublishCursor::at(next));
+    // A placed row born, nothing removed: rows to publish without room fail the step, the
+    // cursor kept, never moved past the birth.
+    one_step(&mut world, 1, |_, _| {})?;
+    let row = spawn(&mut world, placed(1.0, [1.0; 3], 0.0), None, false, false)?;
+    let moved = WorldVersion(world.version().0 + 1);
+    assert_eq!(node.plan_at(moved).blocks, 1);
+    assert!(node.run_parts(0..1).is_err());
+    assert_eq!(node.feed.cursor(), PublishCursor::at(next));
+    // Something to tell as well: the step fails at its round, the cursor where it was.
+    one_step(&mut world, 2, |_, _| {})?;
+    world.destroy_now(unplaced)?;
+    let later = WorldVersion(world.version().0 + 1);
+    assert_eq!(node.plan_at(later).blocks, 1);
+    assert!(node.run_parts(0..1).is_err());
+    assert_eq!(node.feed.cursor(), PublishCursor::at(next));
+    // The room back: the row is published, and the disappearance.
+    let feed = Arc::get_mut(&mut node.feed).ok_or("the feed alone")?;
+    feed.output = t3dd_tasks::BlockOutput::with_capacity(1, || super::PartCase::new(account));
+    feed.account.block_taken(feed.output.room());
+    let mut handed: Outcome<WorldVersion> = Err("the step was not played".into());
+    one_step(&mut world, 3, |_, boundary| {
+        let version = WorldVersion(boundary.0 + 1);
+        let parts = node.plan_at(version).blocks;
+        handed = match node.run_parts(0..parts) {
+            Ok(()) => Ok(version),
+            Err(fault) => Err(format!("{:?}", fault.code).into()),
+        };
+    })?;
+    let version = handed?;
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
+    let step = t3dd_ecs::change::VersionRange {
+        start: version,
+        end: WorldVersion(version.0 + 2),
+    };
+    let _ = node.feed.hand_over(Some(&mut slot), Some(step))?;
+    slot.close_tick(crate::clock::SimClock::default())
+        .map_err(|_| "the index of the slot")?;
+    let index = row.raw().index();
+    let published = transforms_in(&slot);
+    assert!(
+        published.iter().any(|record| record.instance == index),
+        "the row born"
+    );
+    let gone = unplaced.raw().index();
+    assert!(
+        published
+            .iter()
+            .any(|record| record.instance == gone && record.has(flags::VANISHED))
+    );
+    assert_eq!(node.feed.cursor(), PublishCursor::at(version));
     Ok(())
 }
 
@@ -1058,7 +1164,7 @@ fn publish_reads_its_settings_at_the_first_step() -> Outcome {
     let _ = write_threads(&mut registry, 2)?;
     let _ = write_tolerance(&mut registry, 0.005)?;
     let mut world = world(SMALL_L1D)?;
-    world.install_settings(registry.track_born(TRACK, "publish_world"))?;
+    world.install_settings(registry.track_born(TrackId::MAIN, "publish_world"))?;
     let _ = row_of(&mut world, ENTITIES)?;
     let child = sheared_pair(&mut world, 1.001)?;
     let blocks = blocks_of(&world)?;
@@ -1073,7 +1179,7 @@ fn publish_reads_its_settings_at_the_first_step() -> Outcome {
     let mut world = self::world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
     let child = sheared_pair(&mut world, 1.001)?;
-    let copies = self::registry().track_born(TRACK, "publish_world");
+    let copies = self::registry().track_born(TrackId::MAIN, "publish_world");
     let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], Some(copies))?;
     let first = bench.step(|_| Ok(()))?;
     assert!(first.of(child).ok_or("the child")?.has(flags::SHEARED));
@@ -1086,7 +1192,8 @@ fn a_world_without_publish_settings_fails_its_first_step() -> Outcome {
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
     // The copies of the tolerance of the shear alone: none of `frame.publish`.
-    let copies = TrialSettings::of(&[("ecs", EcsSpatialSettings::DECL)]).track_born(TRACK, "bare");
+    let copies =
+        TrialSettings::of(&[("ecs", EcsSpatialSettings::DECL)]).track_born(TrackId::MAIN, "bare");
     let mut bench = Bench::with_copies(world, StepTemplate::ordinary(), &[], Some(copies))?;
     // A lot without a step, a pause, publishes nothing: it does not fail for the copy.
     let paused = bench.launch(0, |_| Ok(()))?;
@@ -1130,7 +1237,7 @@ fn a_full_index_hands_nothing_over() -> Outcome {
     // A slot whose index has no room left: node 10 refuses the step before it hands the
     // publication over, so the cursor stays and the next publication gives those rows again.
     let outcome = bench.launch(1, |lot| {
-        let mut full = crate::ring::FrameSlot::new(TRACK, 1);
+        let mut full = crate::ring::FrameSlot::new(TrackId::MAIN, 1);
         full.restart(TickIndex(0));
         full.close_tick(crate::clock::SimClock::default())
             .map_err(|_| "a slot of one step")?;
@@ -1209,7 +1316,7 @@ fn publish_settings_read_once_per_change() -> Outcome {
     let mut world = world(SMALL_L1D)?;
     let entities = row_of(&mut world, ENTITIES)?;
     let mut registry = registry();
-    let copies = registry.track_born(TRACK, "publish_world");
+    let copies = registry.track_born(TrackId::MAIN, "publish_world");
     let mut bench = Bench::new(world, cased(3), &drifting(), Some(copies))?;
     let _ = bench.step(|_| Ok(()))?;
     assert_eq!(bench.feed.generation(), 1, "read at the first step");
@@ -1386,3 +1493,6 @@ fn display_sets_follow_toggles() -> Outcome {
     }
     Ok(())
 }
+
+/// What is gone is said: the disappearances and the exits by removal, read in the structure log.
+mod disappearances;

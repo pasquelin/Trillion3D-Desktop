@@ -18,7 +18,7 @@ use crate::trace::trace;
 use crate::types::{FILM, Kinds, Link, MIDNIGHT, TRACK_FIELDS};
 
 /// A value of every kind.
-pub fn kinds_sample() -> Result<Kinds, Box<dyn std::error::Error>> {
+pub fn kinds_sample() -> Outcome<Kinds> {
     Ok(Kinds {
         target: RawHandle::new(17, NonZeroU32::new(3).ok_or("a generation above zero")?),
         mesh: AssetId::from_bits(0x0123_4567_89ab_cdef_0011_2233_4455_6677),
@@ -299,7 +299,7 @@ fn the_descriptors_say_each_kind() {
     assert!(
         focus
             .flags
-            .contains(FieldFlags::ENTITY_REF.union(FieldFlags::REPLICATED))
+            .contains(FieldFlags::ENTITY_REF.with(FieldFlags::REPLICATED))
     );
     assert!(focus.flags.contains(FieldFlags::SAVED));
     let unsaved = FieldDesc::of::<RawHandle>("transient").without_flags(FieldFlags::SAVED);

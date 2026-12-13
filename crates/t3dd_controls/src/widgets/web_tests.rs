@@ -459,14 +459,18 @@ fn a_held_axis_does_not_follow_the_proportions_nor_the_reset_of_its_line() {
 fn a_line_of_setting_puts_its_words_under_its_head_its_name_in_place_and_its_reset_hidden_at_rest()
 {
     let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let height = SettingLine::height(&text, &look, true);
+    let words = SettingWords {
+        name: "Densité",
+        help: "L'espace",
+        ..SettingWords::default()
+    };
+    let line = SettingLine::lay(&text, &look, 700, &words);
+    let (row, height) = (line.row, line.row.h);
     assert_eq!(
         height,
         2 * look.setting_padding + look.control + look.gap + text.line_height(look.caption.1),
         "12 above and under, the head of a control, a gap, the words"
     );
-    let row = Rect::new(0, 0, 700, height);
-    let line = SettingLine::at(&text, &look, row);
     assert_eq!(line.help.y, look.setting_padding + look.control + look.gap);
     assert_eq!(
         line.help.w, look.legend_width,
@@ -481,7 +485,7 @@ fn a_line_of_setting_puts_its_words_under_its_head_its_name_in_place_and_its_res
     let draw = |modified: bool| {
         let mut canvas = canvas(700, height as u32);
         canvas.fill(0, 0, 700, height, look.chassis);
-        line.draw(&mut canvas, &text, &look, ("Densité", "L'espace"), modified);
+        line.draw(&mut canvas, (&text, &look), &words, modified);
         canvas
     };
     let (plain, marked) = (draw(false), draw(true));

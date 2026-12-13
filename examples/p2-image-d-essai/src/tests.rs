@@ -2,17 +2,42 @@
 //! back.
 
 use super::*;
-use p2_image_d_essai::{Corner, TEXEL_BYTES, cleared_part};
-use t3dd_tasks::{Family, ThreadKind};
-use t3dd_topology::ThreadClass;
+use p2_image_d_essai::{Corner, cleared_part};
+use t3dd_base::test_support::TestFolder;
+use t3dd_engine::test_support::launch_arguments;
+
+/// Held by each test that starts the engine: one host runs at a time in a process.
+static ONE_ENGINE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The turn of a test that starts the engine; a test that panicked holding it leaves it usable.
+fn engine_turn() -> std::sync::MutexGuard<'static, ()> {
+    ONE_ENGINE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Fixed (structure): a test pattern small enough to run fast, its two sides apart, and of more
 /// than one cell of the checker each.
 const SIZE: [u32; 2] = [48, 32];
 
-/// Fixed (structure): the bound of each wait of the test, the default of `gpu.wait.max_ms`: only
-/// a hang reaches it.
-const TEST_WAIT_MS: u64 = 10_000;
+/// The options of a run of the test into `project`: the test pattern of `SIZE`, each other value
+/// at its default, but the bound of each wait, the default of `gpu.wait.max_ms`: only a hang
+/// reaches it.
+fn options_into(project: PathBuf) -> Outcome<Options> {
+    let drawing = TestPatternSettings::default();
+    let most = WatchOptions::default().wait_max_ms()?;
+    Ok(Options {
+        project,
+        file: DEFAULT_FILE.to_owned(),
+        size: SIZE,
+        wait_ms: u64::from(most),
+        lease_attempts: DEFAULT_LEASE_ATTEMPTS,
+        look_pause_ms: u64::from(drawing.look_pause_ms),
+        prepare_warn_ms: None,
+        backend: BackendChoice::Reference,
+        window: None,
+    })
+}
 
 /// Fixed (format): `CLEAR_COLOUR` as `rgba8_unorm` writes it.
 const CLEARED_TEXEL: [u8; 4] = [0, 0, 0, u8::MAX];
@@ -23,7 +48,8 @@ fn expected(size: Extent) -> Vec<u8> {
     let (Corner { x: left, y: top }, [width, height]) = cleared_part(size);
     for y in top..top + height {
         for x in left..left + width {
-            let at = usize::try_from((y * size[0] + x) * TEXEL_BYTES).unwrap_or(usize::MAX);
+            let at = usize::try_from(u64::from(y * size[0] + x) * FILE_FORMAT.texel_bytes())
+                .unwrap_or(usize::MAX);
             if let Some(texel) = texels.get_mut(at..at + CLEARED_TEXEL.len()) {
                 texel.copy_from_slice(&CLEARED_TEXEL);
             }
@@ -34,23 +60,17 @@ fn expected(size: Extent) -> Vec<u8> {
 
 #[test]
 fn the_example_writes_its_test_pattern() -> Outcome {
-    let project =
-        std::env::temp_dir().join(format!("p2-image-d-essai-project-{}", std::process::id()));
-    let options = Options {
-        project: project.clone(),
-        file: DEFAULT_FILE.to_owned(),
-        size: SIZE,
-        wait_ms: TEST_WAIT_MS,
-        lease_attempts: DEFAULT_LEASE_ATTEMPTS,
-        look_pause_ms: DEFAULT_LOOK_PAUSE_MS,
-        prepare_warn_ms: DEFAULT_PREPARE_WARN_MS,
-        backend: BackendChoice::Reference,
-        window: None,
-    };
-    let report = run(&options);
+    let _turn = engine_turn();
+    // Removed whatever ends the test; nothing of the person running it is read or written.
+    let folder = TestFolder::new("p2-image-d-essai-project");
+    let project = folder.path().join("project");
+    let options = options_into(project.clone())?;
+    let report = run(
+        &options,
+        launch_arguments(folder.path(), &project, &[]),
+        MODULES,
+    );
     let file = std::fs::read(project.join(DEFAULT_FILE));
-    // Nothing is left on the machine, whatever the outcome.
-    let _ = std::fs::remove_dir_all(&project);
     let report = report?;
     let mut reader = png::Decoder::new(std::io::Cursor::new(file?)).read_info()?;
     let mut image = vec![0; reader.output_buffer_size().unwrap_or(0)];
@@ -58,10 +78,185 @@ fn the_example_writes_its_test_pattern() -> Outcome {
     image.truncate(frame.buffer_size());
     assert_eq!((frame.width, frame.height), (SIZE[0], SIZE[1]));
     assert!(image == expected(SIZE), "the file holds the test pattern");
-    // The example let the device go before each service point it served, and after the stop of
-    // the host the reference it took no longer upgrades.
-    assert_eq!(report.most_owners_at_service, 1);
+    // After the stop of the engine, the reference to the device the module held no longer
+    // upgrades.
     assert!(report.closed_after_stop);
+    Ok(())
+}
+
+/// The backend of the reference without its adapter: the module `gpu` over it stays blocked.
+fn lists_no_adapter(
+    _: &t3dd_gpu::BackendOptions,
+) -> Result<Box<dyn t3dd_gpu::GpuBackend>, t3dd_gpu::GpuError> {
+    Ok(Box::new(t3dd_gpu::reference::ReferenceBackend::new(
+        Vec::new(),
+    )))
+}
+
+/// The module `gpu` over a reference that lists no adapter.
+static GPU_WITHOUT_ADAPTER: t3dd_gpu::GpuModule = t3dd_gpu::GpuModule::new(
+    &[],
+    Some(t3dd_gpu::Realization {
+        backend: BackendChoice::Reference,
+        make: lists_no_adapter,
+    }),
+);
+
+/// Its entry in the list of the test.
+static GPU_WITHOUT_ADAPTER_ENTRY: PresentModule = PresentModule {
+    module: &GPU_WITHOUT_ADAPTER,
+    ..GPU
+};
+
+/// The modules of the test, the module `gpu` without an adapter.
+static WITHOUT_ADAPTER: &[&PresentModule] = &[&GPU_WITHOUT_ADAPTER_ENTRY, &DRAWING_ENTRY];
+
+/// Fixed (structure): the wait of the test without an adapter, short: the module gives up at
+/// its end.
+const BLOCKED_WAIT_MS: u64 = 200;
+
+/// A module `gpu` blocked without an adapter: the module of the example is served all the same,
+/// says that no device opened within the wait, and stops the engine; the run ends on that error.
+/// Fault posed: the module of the example requiring `gpu`, never served, nothing said and the
+/// engine left running until something else ends it (seen failing, after 85 seconds).
+#[test]
+fn a_module_gpu_without_an_adapter_stops_the_example() -> Outcome {
+    let _turn = engine_turn();
+    let folder = TestFolder::new("p2-image-d-essai-blocked");
+    let project = folder.path().join("project");
+    let options = Options {
+        wait_ms: BLOCKED_WAIT_MS,
+        ..options_into(project.clone())?
+    };
+    let ran = run(
+        &options,
+        launch_arguments(folder.path(), &project, &[]),
+        WITHOUT_ADAPTER,
+    );
+    let said = ran.err().map(|error| error.to_string());
+    assert_eq!(
+        said.as_deref(),
+        Some("the module gpu opened no device within the wait")
+    );
+    Ok(())
+}
+
+/// The modules of the example as `module.list` gives them, in the order of the start, its answer
+/// written in JSON.
+fn module_list(registry: &Registry) -> Outcome<String> {
+    let mut source = caller(registry).ok_or("no number of source is left for the test")?;
+    match registry.call(&mut source, CallRequest::json("module.list", "{}")) {
+        CallTicket::Ready(envelope) => Ok(envelope.to_json(registry)),
+        CallTicket::Queued(_) => Err("module.list answers at once".into()),
+    }
+}
+
+/// The module of the example starts after `gpu`, so it stops before it, whoever asks the stop:
+/// it may hold the device until its stop. Both requiring nothing, the order goes by name.
+/// Fault posed: the module named `drawing`, before `gpu` by its name, stopped after it, the
+/// device closed under the texture it held.
+#[test]
+fn the_module_of_the_example_stops_before_gpu() -> Outcome {
+    let _turn = engine_turn();
+    let folder = TestFolder::new("p2-image-d-essai-order");
+    let project = folder.path().join("project");
+    let options = options_into(project.clone())?;
+    let (told, hear) = channel();
+    let (done, back) = channel();
+    let order = options.order(
+        SIZE,
+        FILE_FORMAT,
+        Then::Lend(back, Some(done.clone())),
+        told,
+    );
+    let arguments = options.engine_arguments(launch_arguments(folder.path(), &project, &[]));
+    let engine = std::thread::spawn(move || run_engine(arguments, MODULES, order));
+    let listed = match hear.recv_timeout(options.wait()) {
+        Ok(Told::Commands(registry)) => module_list(&registry),
+        _ => Err("the module of the example gave no registry".into()),
+    };
+    // Whatever was listed, the test pattern is given back and the engine stopped.
+    let _ = done.send(());
+    let ran = engine
+        .join()
+        .map_err(|_| "the thread of the engine stopped on a panic")?;
+    let listed = listed?;
+    ran?;
+    let at = |name: &str| listed.find(&format!("\"{name}\""));
+    let (gpu, example) = (at(t3dd_gpu::MODULE_NAME.0), at(MODULE_NAME));
+    assert!(
+        gpu.is_some() && example.is_some() && gpu < example,
+        "gpu listed before the module of the example: {listed}"
+    );
+    Ok(())
+}
+
+/// A stop asked from outside (`engine.stop` from a terminal or from MCP) while the test pattern
+/// is lent: the module stops and wakes its thread, never waiting for it (a stop never waits),
+/// then `gpu` stops at once. The texture is given back all the same, nothing failed, and the
+/// device closes once the thread let it go. Fault posed: the device reached again by its weak
+/// reference to give the texture back, closed by then, the end said in error (seen failing 13
+/// times in 15).
+#[test]
+fn a_stop_from_outside_while_lent_gives_the_texture_back() -> Outcome {
+    let _turn = engine_turn();
+    let folder = TestFolder::new("p2-image-d-essai-outside-stop");
+    let project = folder.path().join("project");
+    let options = options_into(project.clone())?;
+    let (told, hear) = channel();
+    // Kept until the engine ended: only the stop of the module wakes the thread that lends.
+    let (done, back) = channel::<()>();
+    let order = options.order(
+        SIZE,
+        FILE_FORMAT,
+        Then::Lend(back, Some(done.clone())),
+        told,
+    );
+    let arguments = options.engine_arguments(launch_arguments(folder.path(), &project, &[]));
+    let engine = std::thread::spawn(move || run_engine(arguments, MODULES, order));
+    let mut registry = None;
+    let mut lent = false;
+    let mut failure = None;
+    while !lent {
+        match hear.recv_timeout(options.wait()) {
+            Ok(Told::Commands(commands)) => registry = Some(commands),
+            Ok(Told::Drawn(..)) => lent = true,
+            Ok(Told::Failed(why)) => {
+                failure = Some(why);
+                break;
+            }
+            Ok(Told::Exported(..) | Told::Over(_)) | Err(_) => break,
+        }
+    }
+    // The registry, the first word of the module, waited for one wait more when it did not come:
+    // without it the engine cannot be stopped, and the test fails rather than wait for it.
+    if registry.is_none()
+        && let Ok(Told::Commands(commands)) = hear.recv_timeout(options.wait())
+    {
+        registry = Some(commands);
+    }
+    let commands = registry.ok_or("the module gave no registry: the engine cannot be stopped")?;
+    // Asked from outside, as a terminal would: whatever was heard, the engine stops.
+    ask_stop(&commands);
+    drop(commands);
+    let ran = engine
+        .join()
+        .map_err(|_| "the thread of the engine stopped on a panic")?;
+    drop(done);
+    let mut over = None;
+    hear_until_over(&hear, options.wait(), |word| match word {
+        Told::Failed(why) => {
+            failure.get_or_insert(why);
+        }
+        Told::Over(device) => over = Some(device),
+        Told::Drawn(..) | Told::Exported(..) | Told::Commands(_) => {}
+    });
+    ran?;
+    assert!(lent, "the test pattern was lent");
+    assert_eq!(failure, None, "nothing failed");
+    let device = over.ok_or("the thread of drawing did not end")?;
+    // Held by the thread a while longer, the device still closed once it let go.
+    assert!(closed_within(&device, options.wait(), options.look_pause()));
     Ok(())
 }
 
@@ -73,25 +268,6 @@ fn a_path_is_one_string_of_the_arguments() {
         "a\\\\b\\\"c\\u000ad",
         "a backslash, a quote and a line break escaped"
     );
-}
-
-#[test]
-fn the_service_of_the_example_is_never_left_idle() -> Outcome {
-    let scheduler = start_scheduler(&read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES))?;
-    let service: Vec<ThreadClass> = scheduler
-        .thread_list()
-        .iter()
-        .filter(|record| record.kind == ThreadKind::Worker(Family::Service))
-        .map(|record| record.requested)
-        .collect();
-    scheduler.stop();
-    // The jobs the example waits for run there: the class of a tool, never the idle one.
-    assert!(!service.is_empty(), "the scheduler has service workers");
-    assert!(
-        !service.contains(&ThreadClass::Idle),
-        "the service workers of the example ask {service:?}"
-    );
-    Ok(())
 }
 
 #[test]
@@ -126,19 +302,25 @@ fn the_options_are_read_and_refused_by_name() {
     );
     assert_eq!(parsed(&["--help"]), Ok(None));
     // By default, the folder of the person in the temporary folder of the system, never the
-    // repository; each value of the behaviour of the example at its default.
+    // repository; each value of the behaviour of the example at its default, the size, the wait
+    // and the pause those the declaration of the settings of a drawing gives.
+    let drawing = TestPatternSettings::default();
     assert_eq!(
         parsed(&[]).map(|options| options.map(|o| (
             o.project,
+            o.size,
+            o.wait_ms,
             o.lease_attempts,
             o.look_pause_ms,
             o.prepare_warn_ms
         ))),
         Ok(Some((
             default_project(),
+            [drawing.headless_width, drawing.headless_height],
+            u64::from(drawing.wait_ms),
             DEFAULT_LEASE_ATTEMPTS,
-            DEFAULT_LOOK_PAUSE_MS,
-            DEFAULT_PREPARE_WARN_MS
+            u64::from(drawing.look_pause_ms),
+            None
         )))
     );
     assert!(parsed(&["--size", "0x2"]).is_err());
@@ -167,7 +349,7 @@ fn the_options_are_read_and_refused_by_name() {
             o.look_pause_ms,
             o.prepare_warn_ms
         ))),
-        Ok(Some((3, 2, 250)))
+        Ok(Some((3, 2, Some(250))))
     );
     assert!(parsed(&["--lease-attempts", "many"]).is_err());
     // Zero is refused by name: no region asked, or a core turned during the waits.
@@ -178,6 +360,19 @@ fn the_options_are_read_and_refused_by_name() {
     };
     assert!(refused("--lease-attempts"));
     assert!(refused("--look-pause-ms"));
+    // The bounds of `engine.module_prepare_warn_ms`, read from their declaration.
+    assert!(refused("--prepare-warn-ms"));
+    let past = (PREPARE_WARN_MS_HIGHEST + 1).to_string();
+    assert!(
+        parsed(&["--prepare-warn-ms", &past])
+            .err()
+            .is_some_and(|text| text.starts_with("--prepare-warn-ms"))
+    );
+    assert_eq!(
+        parsed(&["--prepare-warn-ms", &PREPARE_WARN_MS_HIGHEST.to_string()])
+            .map(|options| options.and_then(|o| o.prepare_warn_ms)),
+        Ok(Some(PREPARE_WARN_MS_HIGHEST))
+    );
 }
 
 /// A window is asked under Metal only, its making small and how long it stays small with a window
@@ -261,58 +456,47 @@ fn a_window_is_asked_under_metal() {
     assert!(parsed(&["--backend", "vulkan"]).is_err());
 }
 
-/// The textures the device holds, as `gpu.memory.status` says them.
-fn textures_held(session: &mut Session) -> Outcome<u64> {
-    let answer = session.call(
-        "gpu.memory.status",
-        "{}",
-        Duration::from_millis(TEST_WAIT_MS),
-    )?;
-    let status: serde_json::Value = serde_json::from_str(&answer.to_json(&session.registry))?;
-    status["result"]["textures"]
-        .as_u64()
-        .ok_or_else(|| format!("gpu.memory.status says its textures: {status}").into())
-}
-
-/// A drawing whose pass is refused after its textures are made gives them back: none is left
-/// held. The refusal posed: a pattern longer than what a background region holds, which its
-/// upload refuses once both textures are made. Fault posed: the textures not given back on a
-/// refusal, seen failing (two textures more held).
+/// What the command line asks of the engine is given it as its settings: the backend of `gpu`, a
+/// device off screen, and the preparation said slow past `--prepare-warn-ms` when it is given,
+/// after the arguments of the launch. Fault posed: the backend left out, seen failing.
 #[test]
-fn a_refused_drawing_gives_its_textures_back() -> Outcome {
-    let project =
-        std::env::temp_dir().join(format!("p2-image-d-essai-refused-{}", std::process::id()));
-    let options = Options {
-        project: project.clone(),
-        file: DEFAULT_FILE.to_owned(),
-        size: SIZE,
-        wait_ms: TEST_WAIT_MS,
-        lease_attempts: DEFAULT_LEASE_ATTEMPTS,
-        look_pause_ms: DEFAULT_LOOK_PAUSE_MS,
-        prepare_warn_ms: DEFAULT_PREPARE_WARN_MS,
-        backend: BackendChoice::Reference,
-        window: None,
+fn the_engine_is_given_what_it_reads() {
+    let parsed = |line: &[&str]| {
+        Options::parse(line.iter().map(|word| (*word).to_owned()))
+            .ok()
+            .flatten()
+            .map(|options| options.engine_arguments(vec!["--project".to_owned(), "p".to_owned()]))
     };
-    let outcome = in_backup(|backup| -> Outcome<(u64, u64, bool)> {
-        let mut session = Session::start(&options, backup)?;
-        let before = textures_held(&mut session)?;
-        let refused = {
-            let device = session.device()?;
-            let past_a_region = usize::try_from(device.upload_ring().region_bytes())?
-                .saturating_add(usize::try_from(TEXEL_BYTES)?);
-            let pattern = vec![0_u8; past_a_region];
-            submit_test_pattern(&device, &pattern, (SIZE, TextureFormat::Rgba8Unorm)).is_err()
-        };
-        // The textures given back are freed at a service point.
-        session.serve();
-        session.serve();
-        let after = textures_held(&mut session)?;
-        session.stop();
-        Ok((before, after, refused))
-    });
-    let _ = std::fs::remove_dir_all(&project);
-    let (before, after, refused) = outcome?;
-    assert!(refused, "a pattern past a region is refused");
-    assert_eq!(after, before, "no texture of the refused drawing left held");
-    Ok(())
+    assert_eq!(
+        parsed(&["--backend", "metal", "--prepare-warn-ms", "250"]),
+        Some(
+            [
+                "--project",
+                "p",
+                "--set",
+                "gpu.backend=metal",
+                "--set",
+                "gpu.headless=offscreen",
+                "--set",
+                "engine.module_prepare_warn_ms=250"
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        )
+    );
+    assert_eq!(
+        parsed(&[]),
+        Some(
+            [
+                "--project",
+                "p",
+                "--set",
+                "gpu.backend=reference",
+                "--set",
+                "gpu.headless=offscreen"
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        )
+    );
 }

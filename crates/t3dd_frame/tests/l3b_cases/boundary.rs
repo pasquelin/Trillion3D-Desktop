@@ -11,6 +11,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
+use t3dd_command::test_support::KeptAnswers;
 use t3dd_command::{
     BoundaryBudget, BoundaryHook, CallOrigin, CallRequest, CallSource, CallTicket, ChangeRoute,
     CommandError, CommandId, DateTarget, Envelope, InvocationId, PlayArgs, PlayLimits, PlayStamp,
@@ -34,8 +35,8 @@ use super::tally::{
 };
 use super::trial::node_names;
 use super::trial::{TestSettings, add_track_in, core, idle};
-use crate::l2_common::facts::session_write;
-use crate::l2_common::settings::TRIAL_TRACK_SET;
+use crate::l2_common::facts::named_session_write;
+use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{Rig, STEP_120, within, world_of};
 
 /// A system of no work that runs at each step: it keeps the track of a test awake, so that its
@@ -73,7 +74,7 @@ fn tally_world_of(rows: u32) -> World {
 const SETS: [(&str, &SettingSetDecl); 3] = [
     ("tally", TallyBoundarySettings::DECL),
     ("tally", TallyPlaySettings::DECL),
-    ("trial", &TRIAL_TRACK_SET),
+    ("trial", TrialTrack::DECL),
 ];
 
 /// The lots `Bench::step_until_answer` plays at most for an answer: each gives a read left the
@@ -86,6 +87,9 @@ struct Bench {
     registry: Arc<Registry>,
     source: CallSource,
     now: u64,
+    /// The answers taken from the outbound queue while looking for another one: node 2 plays
+    /// its reads in parallel, so their answers come out in any order, and none is lost.
+    answers: KeptAnswers,
 }
 
 impl Bench {
@@ -107,6 +111,7 @@ impl Bench {
             registry,
             source: calls_source(),
             now,
+            answers: KeptAnswers::default(),
         }
     }
 
@@ -192,7 +197,7 @@ impl Bench {
         let steps = self.rig.conductor.track_steps(track);
         for _ in 0..LOTS_TO_ANSWER {
             self.step();
-            if let Some(answer) = self.answer_if_any(invocation) {
+            if let Some(answer) = self.answers.take(&self.registry, invocation) {
                 return answer;
             }
             assert!(
@@ -206,20 +211,17 @@ impl Bench {
         panic!("no answer to {invocation} in {LOTS_TO_ANSWER} lots");
     }
 
-    /// The answer to `invocation`, among those the boundary gave back.
-    fn answer(&self, invocation: InvocationId) -> Box<Envelope> {
-        self.answer_if_any(invocation)
+    /// The answer to `invocation`, among those the boundary gave back, whatever order they came
+    /// out in.
+    fn answer(&mut self, invocation: InvocationId) -> Box<Envelope> {
+        self.answers
+            .take(&self.registry, invocation)
             .unwrap_or_else(|| panic!("no answer to {invocation}"))
     }
 
-    /// The answer to `invocation`, among those the boundary gave back, if it gave one.
-    fn answer_if_any(&self, invocation: InvocationId) -> Option<Box<Envelope>> {
-        while let Some(envelope) = self.registry.take_outbound() {
-            if envelope.invocation == invocation {
-                return Some(envelope);
-            }
-        }
-        None
+    /// Whether the boundary gave back no answer to `invocation` yet; one that came is taken.
+    fn unanswered(&mut self, invocation: InvocationId) -> bool {
+        self.answers.take(&self.registry, invocation).is_none()
     }
 
     /// The deadline of the reads in the world of `track`, at home.
@@ -303,8 +305,8 @@ fn system_commands_order_is_total() {
     // same values, each block's its own, folded in the same order.
     assert_eq!(one, four);
     let (_, played) = one;
-    let system = CallOrigin::System as u8;
-    let local = CallOrigin::Local as u8;
+    let system = CallOrigin::System.byte();
+    let local = CallOrigin::Local.byte();
     for tick in [1, 2] {
         let of_tick: Vec<(u32, u8)> = played
             .iter()
@@ -724,12 +726,12 @@ fn reads_over_budget_wait_next_step() {
         // wait, in the table, in their order.
         bench.step();
         assert_eq!(bench.answer(reads[0]).status, Status::Done);
-        assert!(bench.answer_if_any(reads[1]).is_none());
+        assert!(bench.unanswered(reads[1]));
         // Step 2 ranges nothing new, and its deadline is spent too: the read at the head plays,
         // though that boundary ranged nothing, and only it.
         bench.step();
         assert_eq!(bench.answer(reads[1]).status, Status::Done);
-        assert!(bench.answer_if_any(reads[2]).is_none());
+        assert!(bench.unanswered(reads[2]));
         // A budget without limit, applied at step 3, read at the boundary of step 4: step 3,
         // still spent, plays the head; step 4 every read left.
         settings.write(
@@ -740,8 +742,9 @@ fn reads_over_budget_wait_next_step() {
         );
         bench.step();
         assert_eq!(bench.answer(reads[2]).status, Status::Done);
-        assert!(bench.answer_if_any(reads[3]).is_none());
+        assert!(bench.unanswered(reads[3]));
         bench.step();
+        // The workers of node 2 play them at once: their answers come out in any order.
         for read in &reads[3..] {
             assert_eq!(bench.answer(*read).status, Status::Done);
         }
@@ -857,7 +860,7 @@ fn a_read_left_keeps_the_track_awake() {
         let read = bench.call(track, "tally.total.get", "{}");
         for _ in 0..STEPS_TO_SLEEP {
             bench.step();
-            assert!(bench.answer_if_any(read).is_none());
+            assert!(bench.unanswered(read));
             assert!(!asleep(&bench, track), "asleep with a read left");
         }
     });
@@ -904,8 +907,8 @@ fn a_track_sleeps_while_its_answers_wait_for_room() {
         // A place freed wakes it: one step, the steps it slept through skipped without a burst,
         // and the answer that waited goes out.
         let mut answered: Vec<InvocationId> = bench
-            .registry
-            .take_outbound()
+            .answers
+            .take_next(&bench.registry)
             .map(|answer| answer.invocation)
             .into_iter()
             .collect();
@@ -914,7 +917,7 @@ fn a_track_sleeps_while_its_answers_wait_for_room() {
             bench.rig.conductor.track_steps(track),
             steps.map(|steps| steps + 1)
         );
-        while let Some(answer) = bench.registry.take_outbound() {
+        for answer in bench.answers.take_all(&bench.registry) {
             assert_eq!(answer.status, Status::Done);
             answered.push(answer.invocation);
         }
@@ -983,8 +986,8 @@ fn calls_behind_a_full_table(paused: bool) {
         );
         // A take wakes it: one lot.
         let mut answered: Vec<InvocationId> = bench
-            .registry
-            .take_outbound()
+            .answers
+            .take_next(&bench.registry)
             .map(|answer| answer.invocation)
             .into_iter()
             .collect();
@@ -999,7 +1002,7 @@ fn calls_behind_a_full_table(paused: bool) {
             if answered.len() == calls.len() {
                 break;
             }
-            while let Some(answer) = bench.registry.take_outbound() {
+            for answer in bench.answers.take_all(&bench.registry) {
                 assert_eq!(answer.status, Status::Done);
                 answered.push(answer.invocation);
             }
@@ -1034,7 +1037,7 @@ fn a_dated_action_waits_for_the_lot_that_opens_its_step() {
         bench.step();
         assert_eq!(bench.rig.conductor.track_steps(track), Some(0));
         assert_eq!(bench.tally(track), 6);
-        assert!(bench.answer_if_any(action).is_none());
+        assert!(bench.unanswered(action));
         // Running again: the lot that opens step 0 plays it there.
         bench.rig.sim_mut(track).resume(Nanos(bench.now));
         bench.step();
@@ -1131,7 +1134,7 @@ fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> HookedRun {
         ));
         // A value the round before did not hold: a version each round.
         let value = SettingValue::Unsigned(u64::from(round) + 1);
-        let write = session_write("trial.track.weight@main", value);
+        let write = named_session_write("trial.track.weight@main", value);
         assert!(
             super::home_settings::home_settings(&mut rig)
                 .push(write)

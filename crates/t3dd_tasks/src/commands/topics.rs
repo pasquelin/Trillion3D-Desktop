@@ -17,7 +17,7 @@
 use core::sync::atomic::Ordering;
 use std::backtrace::Backtrace;
 
-use t3dd_base::{Nanos, TickIndex};
+use t3dd_base::{Nanos, TickIndex, TrackId};
 use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, Registry, TopicDecl, TopicId};
 
 use super::declared::{
@@ -25,10 +25,9 @@ use super::declared::{
     RUN_FAILED, STEP_OVERRAN, SYSTEM_RESUMED, SYSTEM_SUSPENDED, THROTTLED, TOPOLOGY_CHANGED,
     UNTHROTTLED, WORKER_PANICKED, WORKERS_CHANGED,
 };
+use t3dd_collections::name_head;
 
-use crate::diagnostics::{
-    Signal, name_head, panic_kind_parts, version_bits, wide, word_node, word_pair,
-};
+use crate::diagnostics::{Signal, panic_kind_parts, version_bits, wide, word_node, word_pair};
 use crate::graph::SuspendedSystem;
 use crate::participant::{Scheduler, ThrottleReading, put_cell};
 use crate::priming::PrimingEnd;
@@ -66,7 +65,7 @@ pub(crate) fn system_resumed(registry: &Registry, system: &SuspendedSystem) {
     if let Some(topic) = registry.topic(SYSTEM_RESUMED.name) {
         registry.emit(
             topic,
-            t3dd_command::MAIN_TRACK,
+            TrackId::MAIN,
             TickIndex(0),
             InvocationId::NONE,
             system_words(system),
@@ -146,7 +145,7 @@ impl ThrottleEvents {
         topic.is_some_and(|topic| {
             registry.emit(
                 topic,
-                t3dd_command::MAIN_TRACK,
+                TrackId::MAIN,
                 TickIndex(0),
                 InvocationId::NONE,
                 throttle_words(reading),
@@ -277,13 +276,7 @@ impl TaskEvents {
                 continue;
             }
             let words = state_words(scheduler, *topic, count, word);
-            if registry.emit(
-                id,
-                t3dd_command::MAIN_TRACK,
-                TickIndex(0),
-                InvocationId::NONE,
-                words,
-            ) {
+            if registry.emit(id, TrackId::MAIN, TickIndex(0), InvocationId::NONE, words) {
                 emitted += 1;
             }
         }
@@ -291,13 +284,7 @@ impl TaskEvents {
             let (topic, words) = priming_words(self.primed, self.priming_failed, &end);
             if let Some(id) = topic
                 && registry.subscribers(id) > 0
-                && registry.emit(
-                    id,
-                    t3dd_command::MAIN_TRACK,
-                    TickIndex(0),
-                    InvocationId::NONE,
-                    words,
-                )
+                && registry.emit(id, TrackId::MAIN, TickIndex(0), InvocationId::NONE, words)
             {
                 emitted += 1;
             }
@@ -604,10 +591,11 @@ mod tests {
         StateTopic, WORKER_PANIC_COUNT, WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE,
         state_words,
     };
-    use crate::diagnostics::{HostWake, PanicSource, Signal, name_head, pair_word, word_pair};
+    use crate::diagnostics::{HostWake, PanicSource, Signal, pair_word, word_pair};
     use crate::participant::{Family, TaskError};
     use crate::test_support::start_without_workers;
     use crate::threads::NativeThreads;
+    use t3dd_collections::name_head;
     use t3dd_topology::CpuTopology;
 
     /// Two panics caught on two places cross: the event of the first, its words read after the
@@ -861,7 +849,7 @@ mod tests {
         assert_eq!(
             words[WORKER_PANIC_ORIGIN],
             u64::from(t3dd_base::noise::saturated_u32(
-                PanicSource::Application.index()
+                PanicSource::Application.rank()
             )),
             "the origin of the panic that stops the engine"
         );

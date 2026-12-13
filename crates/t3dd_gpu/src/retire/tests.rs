@@ -30,7 +30,6 @@ use crate::binding::{SamplerDesc, ViewDesc, ViewId, ViewResource};
 use crate::commands::memory::{
     ENTRIES_BUILT, MemoryGroup, MemoryGrouping, ResourceEntry, ResourceSort,
 };
-use crate::conformance::one_level_texture;
 use crate::device::GpuDevice;
 use crate::handle_table::HandleTable;
 use crate::memory::budget::MemoryPressure;
@@ -1384,7 +1383,7 @@ pub(crate) fn buffer_with(device: &GpuDevice, bytes: u64, usage: BufferUsage) ->
 
 /// A texture of `side` × `side` texels.
 pub(crate) fn texture_desc(side: u32) -> TextureDesc {
-    one_level_texture(
+    TextureDesc::one_level(
         [side, side],
         TextureFormat::Rgba8Unorm,
         TextureUsage::SHADER_READ,
@@ -4604,6 +4603,8 @@ fn the_time_of_reading_a_name() {
     let (alone, alone_range) = run();
     let stop = AtomicBool::new(false);
     let (churned, churned_range) = std::thread::scope(|scope| {
+        // The churn stops as the guard falls, whatever way the test ends.
+        let churning = t3dd_base::test_support::Lift::releasing(&stop);
         scope.spawn(|| {
             while !stop.load(Ordering::Relaxed) {
                 let Ok(index) = slots.take() else {
@@ -4615,7 +4616,7 @@ fn the_time_of_reading_a_name() {
             }
         });
         let times = run();
-        stop.store(true, Ordering::Relaxed);
+        drop(churning);
         times
     });
     eprintln!(

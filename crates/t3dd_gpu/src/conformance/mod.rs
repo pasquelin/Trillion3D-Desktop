@@ -28,6 +28,8 @@
 mod copies;
 mod cuts;
 mod indirect;
+mod no_adapter;
+mod opening;
 mod readback;
 mod residency;
 mod retire;
@@ -35,6 +37,8 @@ mod service;
 pub(crate) mod surface;
 mod timelines;
 
+pub use no_adapter::NO_ADAPTER_AT_THE_FLOOR;
+pub use opening::{auto_adapter, open_auto_device};
 pub use service::service_point;
 
 use core::cell::Cell;
@@ -368,7 +372,11 @@ pub fn play_against_reference(
 
 /// A device of the reference backend, on the one adapter of its realization, with the default
 /// options.
-fn open_reference() -> Result<GpuDevice, GpuError> {
+///
+/// # Errors
+///
+/// The refusal of the backend, of the system or of the opening.
+pub fn open_reference() -> Result<GpuDevice, GpuError> {
     let backend = (REFERENCE_REALIZATION.make)(&BackendOptions::default())?;
     GpuSystem::new(backend, None)?.open(REFERENCE_ADAPTER, &DeviceOptions::default())
 }
@@ -493,7 +501,7 @@ impl<'d> Stage<'d> {
         format: TextureFormat,
         usage: TextureUsage,
     ) -> Result<TextureId, CaseFailure> {
-        let desc = one_level_texture([width, height], format, usage, self.account, self.name);
+        let desc = TextureDesc::one_level([width, height], format, usage, self.account, self.name);
         let texture = self
             .device
             .create_texture(&desc, None)
@@ -783,30 +791,6 @@ impl Drop for Stage<'_> {
         // gives it back once the copy ends. The ring is of this device and given back once,
         // here: no other refusal comes.
         let _ = self.device.release_readback_ring(&self.ring);
-    }
-}
-
-/// The description of a texture of `width` × `height` texels of `format` and `usage`, one level,
-/// one layer and one sample, in the memory of the device, under `account` and `name`: the
-/// textures of the suite, and those the tests of the layer and of its realizations make.
-pub const fn one_level_texture(
-    [width, height]: [u32; EXTENT_AXES],
-    format: TextureFormat,
-    usage: TextureUsage,
-    account: MemoryAccount,
-    name: NameId,
-) -> TextureDesc {
-    TextureDesc {
-        width,
-        height,
-        mips: 1,
-        layers: 1,
-        samples: 1,
-        format,
-        usage,
-        kind: MemoryKind::Device,
-        account,
-        name,
     }
 }
 

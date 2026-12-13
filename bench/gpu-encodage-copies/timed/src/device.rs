@@ -19,14 +19,12 @@ use t3dd_gpu::{
 
 /// The account of the objects the shapes make.
 const ACCOUNT: &str = "bench.gpu_copies";
-/// Fixed (math): the nanoseconds of a millisecond.
-const NS_PER_MS: u64 = 1_000_000;
 /// Fixed (structure): the number of the pass of a preparation or a reading, outside an image.
 const OUTSIDE_PASS: u32 = 0;
 
 /// A duration of `ms` milliseconds.
 pub fn millis(ms: u64) -> NanoDuration {
-    NanoDuration(ms.saturating_mul(NS_PER_MS))
+    NanoDuration(bench_runner::millis_to_nanos(ms))
 }
 
 /// A device of Metal on the adapter `auto` chooses, opened with `options`; refused, with the

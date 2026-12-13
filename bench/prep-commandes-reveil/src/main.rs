@@ -6,7 +6,7 @@
 //! connus »):
 //!
 //! ```text
-//! cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side is `bench-runner`'s. This command builds the measured program twice (timed;
@@ -402,7 +402,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
 
 impl PrepCommandesReveil {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params)
+        bench_runner::read_before(&self.params, "the settings")
     }
 }
 
@@ -487,10 +487,6 @@ impl Bench for PrepCommandesReveil {
         OUTPUT.get()
     }
 
-    fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil --"
-    }
-
     fn manifest_dir(&self) -> &'static str {
         env!("CARGO_MANIFEST_DIR")
     }
@@ -542,7 +538,8 @@ impl Bench for PrepCommandesReveil {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        self.toolchain = common::toolchain(&context.root)?;
+        let level = bench_runner::read_before(&self.level, "the CPU level")?;
+        self.toolchain = level.cpu.toolchain()?;
         self.versions = common::resolved_versions(
             &context.root,
             COUNTING.manifest,
@@ -556,7 +553,6 @@ impl Bench for PrepCommandesReveil {
                 "serde_json",
             ],
         )?;
-        let level = bench_runner::read_before(&self.level)?;
         self.builds = vec![TIMED.run(context, level)?];
         if self.params()?.runs(COUNTING_SERIES) {
             self.builds.push(COUNTING.run(context, level)?);

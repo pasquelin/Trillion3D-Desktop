@@ -38,7 +38,7 @@ impl ChangeCause {
     /// The number of the kind of the cause: its place in the order `host_start`, `command`,
     /// `failure`, `host_stop`, as a record and the events of the changes carry it.
     pub(crate) const fn kind_number(self) -> u64 {
-        self.kind() as u64
+        self.kind().rank() as u64
     }
 
     /// The kind of the cause, as a record holds it.
@@ -56,7 +56,7 @@ impl ChangeCause {
     pub(crate) fn of_number(number: u64, invocation: u64) -> Self {
         let kind = usize::try_from(number)
             .ok()
-            .and_then(|at| CauseKind::ALL.get(at).copied())
+            .and_then(CauseKind::from_rank)
             .unwrap_or(CauseKind::HostStart);
         match kind {
             CauseKind::HostStart => Self::HostStart,
@@ -77,15 +77,12 @@ enum CauseKind {
     HostStop,
 }
 
-impl CauseKind {
-    /// Fixed (format): every kind, at the place of its number.
-    const ALL: [Self; 4] = [
-        Self::HostStart,
-        Self::Command,
-        Self::Failure,
-        Self::HostStop,
-    ];
-}
+t3dd_base::define_choice_table!(pub(crate) CauseKind {
+    HostStart,
+    Command,
+    Failure,
+    HostStop
+} read);
 
 /// The states a record holds: a transition or a resting state, never a module absent.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -146,7 +143,7 @@ impl FixedRecord for ModuleChange {
         let words = [
             u64::from(self.place)
                 | (state << STATE_SHIFT)
-                | (u64::from(self.cause.kind() as u8) << CAUSE_SHIFT),
+                | ((self.cause.kind().rank() as u64) << CAUSE_SHIFT),
             invocation,
             self.at.0,
         ];

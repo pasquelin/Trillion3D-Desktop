@@ -74,6 +74,23 @@ pub const DEPENDENCY_FEATURE_SEPARATOR: char = '/';
 /// is.
 const WEAK_DEPENDENCY_MARK: char = '?';
 
+/// What an entry of the list of a feature turns on: the feature `option` of the package itself
+/// (`option`, the dependency `None`) or of the dependency named locally `dependency`
+/// (`dependency/option`, `dependency?/option`); `None` for a dependency turned on alone
+/// (`dep:name`). The one reading of an entry: each caller then tells what the names stand for.
+pub(super) fn split_entry(entry: &str) -> Option<(Option<&str>, &str)> {
+    if entry.starts_with(DEPENDENCY_PREFIX) {
+        return None;
+    }
+    Some(match entry.split_once(DEPENDENCY_FEATURE_SEPARATOR) {
+        Some((dependency, option)) => (
+            Some(dependency.trim_end_matches(WEAK_DEPENDENCY_MARK)),
+            option,
+        ),
+        None => (None, entry),
+    })
+}
+
 /// A feature of a member: the crate, then the feature.
 type FeatureId<'p> = (&'p str, &'p str);
 
@@ -189,22 +206,16 @@ fn target_of<'p>(
     by_name: &BTreeMap<&str, &'p Package>,
     entry: &'p str,
 ) -> Option<FeatureId<'p>> {
-    if entry.starts_with(DEPENDENCY_PREFIX) {
-        return None;
-    }
-    match entry.split_once(DEPENDENCY_FEATURE_SEPARATOR) {
-        Some((dependency, feature)) => {
-            let dependency =
-                package.dependency(dependency.trim_end_matches(WEAK_DEPENDENCY_MARK))?;
-            let member: &'p Package = by_name.get(dependency.name.as_str()).copied()?;
-            member
-                .feature(feature)
-                .map(|_| (member.name.as_str(), feature))
-        }
-        None => package
-            .feature(entry)
-            .map(|_| (package.name.as_str(), entry)),
-    }
+    let (dependency, feature) = split_entry(entry)?;
+    let member: &'p Package = match dependency {
+        Some(local) => by_name
+            .get(package.dependency(local)?.name.as_str())
+            .copied()?,
+        None => package,
+    };
+    member
+        .feature(feature)
+        .map(|_| (member.name.as_str(), feature))
 }
 
 /// Adds what the marks of features tied to platforms break to `violations`.
@@ -455,8 +466,8 @@ mod tests {
 
     #[test]
     fn refuses_a_feature_that_leaks_a_feature_of_fewer_platforms() -> Result<()> {
-        let directory = TemporaryDirectory::create("platform-features")?;
-        directory.write("docs/design/gpu.md", "# GPU\n\n### 4.2 Metal\n")?;
+        let directory = TemporaryDirectory::create("platform-features");
+        directory.write("docs/design/gpu.md", "# GPU\n\n### 4.2 Metal\n");
         let mut sections = Sections::new(directory.path());
         let mut violations = Vec::new();
         check(&packages(), &mut sections, &mut violations);
@@ -494,8 +505,8 @@ mod tests {
 
     #[test]
     fn refuses_a_mark_that_names_what_does_not_exist() -> Result<()> {
-        let directory = TemporaryDirectory::create("platform-marks")?;
-        directory.write("docs/design/gpu.md", "### 4.2 Metal\n")?;
+        let directory = TemporaryDirectory::create("platform-marks");
+        directory.write("docs/design/gpu.md", "### 4.2 Metal\n");
         let mut gpu = package("gpu", &[("metal", &[])]);
         gpu.platform_features = vec![
             mark("metal", &["macos", "beos"], Some(DESIGN)),

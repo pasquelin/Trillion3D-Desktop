@@ -26,41 +26,46 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
 
-use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock, NameKey, NanoDuration, Nanos};
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::{
+    HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration, TrackId,
+};
 use t3dd_command::test_support::test_registry_builder;
 use t3dd_command::{Capabilities, HostFacts};
 use t3dd_ecs::World;
 use t3dd_ecs::test_support::test_world;
 use t3dd_frame::conductor::{
-    ConductorDrive, FrameConductor, FrameSettings, ImageReport, ImageRequest, NoServices,
-    OutputBoard, OutputStage, ParkWaiter,
+    ConductorDrive, FrameConductor, FrameSettings, NoServices, OutputBoard, ParkWaiter,
 };
+use t3dd_frame::test_support::OnDemandStage;
+use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
 use t3dd_gpu::{
-    GpuDevice, GpuHeapSettings, GpuModule, ImageAccess, MemoryKind, ResourceState, TextureDesc,
-    TextureFormat, TextureId, TextureUsage, module_device,
+    GpuDevice, GpuHeapSettings, GpuModule, ImageAccess, ResourceState, TextureDesc, TextureFormat,
+    TextureId, TextureUsage, module_device,
 };
-use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
+use t3dd_module::test_support::{
+    self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, types_of,
+};
 use t3dd_module::{
     ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
 };
-use t3dd_settings::{FactSet, PublishedCopies, SettingSetValue};
+use t3dd_settings::{FactSet, SettingSetValue};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, ExclusiveOutcome, GraphSpec, Scheduler};
 use t3dd_topology::test_support::one_level_machine;
 
 /// The module `gpu` on the realization of Metal alone.
 static MODULE: GpuModule = GpuModule::new(&[t3dd_gpu_metal::REALIZATION], None);
-static PRESENT: PresentModule =
-    present_module("gpu", &[], HostSet::of(&[HostKind::Editor]), &MODULE);
+static PRESENT: PresentModule = PresentModule::new(
+    ModuleName("gpu"),
+    &[],
+    HostSet::of(&[HostKind::Editor]),
+    &MODULE,
+);
 
 /// The directory of the test: no module beyond the one present.
 static DIRECTORY: &[KnownModule] = &[];
 
-/// Fixed (test): the bound of a wait for what must come; only a fault reaches it.
-const WAIT_LIMIT: Duration = Duration::from_secs(10);
-/// Fixed (test): the threads of their own the host gives its modules.
-const MAX_DEDICATED_THREADS: usize = 8;
 /// Fixed (test): the cores of the machine of the scheduler.
 const CORES: u16 = 8;
 /// Fixed (test): the side of a texture past the threshold of an allocation of its own.
@@ -77,36 +82,6 @@ const CYCLES_PER_REST_POINT: u32 = 4;
 const WAIT_SERVICE: NanoDuration = NanoDuration(5_000_000_000);
 /// Fixed (test): one image period at rest between two cycles.
 const PERIOD: NanoDuration = NanoDuration(8_333_333);
-/// Fixed (test): the track of the test.
-const TRACK: t3dd_base::TrackId = t3dd_base::TrackId::from_raw(0);
-
-/// A stage drawn only when the system asks it: an editor at rest.
-struct OnDemand {
-    pending: bool,
-}
-
-impl OutputStage for OnDemand {
-    fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
-        core::mem::take(&mut self.pending).then_some(ImageRequest {
-            redraw: true,
-            ..ImageRequest::at(now)
-        })
-    }
-
-    fn next_due(&self) -> Option<Nanos> {
-        self.pending.then_some(Nanos(0))
-    }
-
-    fn rate(&self) -> Option<t3dd_base::Rate> {
-        None
-    }
-
-    fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
-
-    fn system_image_requested(&mut self) {
-        self.pending = true;
-    }
-}
 
 /// What the images saw: their count, and the state of the texture in the last.
 #[derive(Default)]
@@ -119,7 +94,7 @@ struct Seen {
 /// The context of a service of the module on `world`, lending `board`.
 fn context<'w>(world: &'w mut World, board: &'w OutputBoard) -> ServiceContext<'w> {
     ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world,
         output: Some(board),
     }
@@ -152,11 +127,14 @@ fn service_point(
             .upgrade()
             .is_some_and(|device| device.wait_service_point(WAIT_SERVICE) == Ok(true))
     });
-    let start = Instant::now();
-    while !served.is_finished() && start.elapsed() < WAIT_LIMIT {
-        serve(host, world, board);
-        std::thread::yield_now();
-    }
+    let _finished =
+        t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            if served.is_finished() {
+                return true;
+            }
+            serve(host, world, board);
+            false
+        });
     assert!(
         served.join().unwrap_or(false),
         "a service point of the module"
@@ -199,7 +177,7 @@ fn readiness_requests_the_next_image() {
     let mut host = ModuleHost::declare(
         &[&PRESENT],
         DIRECTORY,
-        host_values(MAX_DEDICATED_THREADS),
+        host_values(TEST_DEDICATED_THREADS),
         clock,
     )
     .unwrap_or_else(|error| panic!("the host: {error}"));
@@ -236,7 +214,7 @@ fn readiness_requests_the_next_image() {
             capability: "gpu.adapter",
         })
     {
-        eprintln!("skipped: no adapter of this machine meets the floor");
+        eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
         return;
     }
     let weak = module_device(&world)
@@ -271,14 +249,9 @@ fn readiness_requests_the_next_image() {
             )],
         ),
     );
-    let name = NameKey::new("readiness").unwrap_or_else(|error| panic!("a name: {error}"));
+    let name = t3dd_base::test_support::name_key("readiness");
     conductor
-        .add_output_stage(
-            &scheduler,
-            name,
-            Box::new(OnDemand { pending: false }),
-            graph,
-        )
+        .add_output_stage(&scheduler, name, Box::new(OnDemandStage::new()), graph)
         .unwrap_or_else(|error| panic!("the stage: {error}"));
     let mut now = conductor.time();
     let mut cycle = |conductor: &mut FrameConductor| {
@@ -299,19 +272,13 @@ fn readiness_requests_the_next_image() {
     let maker = weak.clone();
     let texture = std::thread::spawn(move || {
         let device = maker.upgrade().unwrap_or_else(|| panic!("the device"));
-        let desc = TextureDesc {
-            width: SIDE,
-            height: SIDE,
-            mips: 1,
-            layers: 1,
-            samples: 1,
-            format: TextureFormat::Rgba8Unorm,
-            usage: TextureUsage::COPY_DESTINATION,
-            kind: MemoryKind::Device,
-            account: t3dd_alloc::declare_account("test.readiness")
-                .unwrap_or_else(|_| panic!("an account")),
-            name: t3dd_collections::intern("readiness").unwrap_or_else(|_| panic!("a name")),
-        };
+        let desc = TextureDesc::one_level(
+            [SIDE, SIDE],
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::COPY_DESTINATION,
+            t3dd_alloc::declare_account("test.readiness").unwrap_or_else(|_| panic!("an account")),
+            t3dd_collections::intern("readiness").unwrap_or_else(|_| panic!("a name")),
+        );
         device
             .create_texture(&desc, None)
             .unwrap_or_else(|error| panic!("a texture: {error:?}"))
@@ -333,10 +300,14 @@ fn readiness_requests_the_next_image() {
     *seen.texture.lock().unwrap_or_else(PoisonError::into_inner) = Some((access, texture));
     // One service point of the module, then the conductor: one image, the texture in it ready.
     service_point(&weak, &mut host, &mut world, &board);
-    let start = Instant::now();
-    while seen.images.load(Ordering::Acquire) == 0 && start.elapsed() < WAIT_LIMIT {
-        cycle(&mut conductor);
-    }
+    let _drawn =
+        t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            if seen.images.load(Ordering::Acquire) > 0 {
+                return true;
+            }
+            cycle(&mut conductor);
+            false
+        });
     assert_eq!(seen.images.load(Ordering::Acquire), 1, "one image asked");
     assert_eq!(
         *seen.state.lock().unwrap_or_else(PoisonError::into_inner),

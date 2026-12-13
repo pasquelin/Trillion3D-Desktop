@@ -3,16 +3,21 @@
 //! player 0, its two graphs bound there and installed by the conductor on the return of the lot,
 //! before its step 0, at the place reserved when the lot left; a refusal given back with the
 //! bundle, its place free again; the graphs a facade compiled for a track that plays, bound by
-//! S6 and installed between two of its lots.
+//! S6 and installed between two of its lots; a track removed while the conductor runs
+//! (`docs/design/frame.md` amendment 46), once its lot is home, its place free for a birth.
 
 use std::sync::Arc;
-use std::time::Instant;
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, PlayerId, Rate, TrackId};
 use t3dd_command::{PlayerTable, Registry};
 use t3dd_ecs::{AuthorityCheck, WorldId};
 use t3dd_frame::clock::StepMode;
-use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, ServiceSource};
+use t3dd_frame::conductor::{
+    FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackRemoval,
+    codes as conductor_codes,
+};
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate, TrackBirth, codes};
 use t3dd_frame::step::{StepGraph, StepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
@@ -24,11 +29,14 @@ use super::tally::{
     TALLY_READER, TallyBoundarySettings, TallyPlaySettings, tally_commands_on, tally_registry,
 };
 use super::trial::{
-    SECOND, add_served_track, add_track, core, install_copies, main_settings, ran, service_graph,
+    ENTERED, HOLD, HOLDER, SECOND, add_served_track, add_track, core, install_born, main_settings,
+    ran, service_graph,
 };
-use crate::l2_common::facts::{registry_of, session_write, test_rules};
-use crate::l2_common::settings::key;
-use crate::l2_common::{INNER_LIMIT, Rig, STEP_120, service_lots, spec, within};
+use super::world_value;
+use crate::l2_common::facts::{named_session_write, registry_of, test_rules};
+use crate::l2_common::{
+    Rig, STEP_120, cycle_with, service_lots, spec, wait_for, within, within_alone,
+};
 
 /// The sets of the settings the tracks of these tests read.
 const SETS: [(&str, &SettingSetDecl); 2] = [
@@ -36,11 +44,14 @@ const SETS: [(&str, &SettingSetDecl); 2] = [
     ("tally", TallyPlaySettings::DECL),
 ];
 
-/// A facade that hands its births to the next lot of service of the main track, and its
-/// graphs to the next lot of their track; it keeps what comes back.
+/// A facade that hands its births and its removals to the next lot of service of the main track,
+/// and its graphs to the next lot of their track; it keeps what comes back.
 struct Facade {
     main: TrackId,
     births: Vec<TrackBirth>,
+    removals: Vec<TrackRemoval>,
+    /// The tracks the conductor said removed, in the order it said.
+    removed: Vec<TrackId>,
     graphs: Option<(TrackId, CompiledTrackGraphs)>,
     back: Vec<ServiceBundle>,
     /// The tracks whose graph of steps the conductor said installed, in the order it said.
@@ -52,6 +63,8 @@ impl ServiceSource for Facade {
         let graphs = self.graphs.as_ref().is_some_and(|(of, _)| *of == track);
         if graphs || (track == self.main && !self.births.is_empty()) {
             ServiceDemand::GRAPHS
+        } else if track == self.main && !self.removals.is_empty() {
+            ServiceDemand::TRACKS
         } else {
             ServiceDemand::NONE
         }
@@ -61,6 +74,7 @@ impl ServiceSource for Facade {
         let mut bundle = ServiceBundle::new(track, demand);
         if track == self.main {
             bundle.births = core::mem::take(&mut self.births);
+            bundle.removals = core::mem::take(&mut self.removals);
         }
         if self.graphs.as_ref().is_some_and(|(of, _)| *of == track) {
             bundle.graphs = self.graphs.take().map(|(_, graphs)| Box::new(graphs));
@@ -74,6 +88,17 @@ impl ServiceSource for Facade {
 
     fn step_graph_installed(&mut self, track: TrackId) {
         self.installed.push(track);
+    }
+
+    fn track_removed(&mut self, track: TrackId) {
+        self.removed.push(track);
+    }
+}
+
+impl Facade {
+    /// The removals that came back, in the order they came.
+    fn removals_back(&self) -> impl Iterator<Item = &TrackRemoval> {
+        self.back.iter().flat_map(|bundle| &bundle.removals)
     }
 }
 
@@ -90,21 +115,20 @@ fn main_rig() -> (Rig, Facade, Arc<Registry>) {
     // A value every track reads, which a track born later takes in its copies.
     assert!(
         settings
-            .push(session_write(
+            .push(named_session_write(
                 "tally.play.max_per_tick",
                 SettingValue::Unsigned(9)
             ))
             .is_ok()
     );
-    let copies = settings
-        .registry_mut()
-        .track_born(main, Some(key("main")), None);
-    install_copies(&mut rig, main, copies);
+    install_born(&mut rig, &mut settings, main, "main");
     rig.conductor
         .set_settings_service(main_settings(&registry, settings));
     let mut facade = Facade {
         main,
         births: Vec::new(),
+        removals: Vec::new(),
+        removed: Vec::new(),
         graphs: None,
         back: Vec::new(),
         installed: Vec::new(),
@@ -142,13 +166,20 @@ fn birth(rig: &Rig, registry: &Arc<Registry>, compiled_for: Option<WorldId>) -> 
     let graphs = track_graphs(rig, step, None);
     let spec = spec("l3b.born", Rate::whole(120), StepMode::Fixed, false);
     let mut birth = TrackBirth::new(reserved, types, rules, spec, graphs);
-    birth.name = Some(key("born"));
+    birth.name = Some(name_key("born"));
     birth
 }
 
 /// A conductor where one track was born, at home, before its step 0: the rig, the facade and
 /// the track born.
 fn born() -> (Rig, Facade, TrackId) {
+    let (rig, facade, track, _) = born_of();
+    (rig, facade, track)
+}
+
+/// A conductor where one track was born, as `born` makes it, and the registry of the commands
+/// its graphs play.
+fn born_of() -> (Rig, Facade, TrackId, Arc<Registry>) {
     let (mut rig, mut facade, registry) = main_rig();
     let start = rig.conductor.time();
     facade.births.push(birth(&rig, &registry, None));
@@ -164,7 +195,7 @@ fn born() -> (Rig, Facade, TrackId) {
     let Some(place) = place else {
         panic!("the birth came back with its place");
     };
-    (rig, facade, place)
+    (rig, facade, place, registry)
 }
 
 #[test]
@@ -174,7 +205,7 @@ fn born_track_has_its_graphs_before_step_0() {
         assert_eq!(rig.conductor.tracks().len(), 2);
         assert!(rig.conductor.track_slots(track).is_some());
         assert_eq!(rig.conductor.track_steps(track), Some(0));
-        assert_eq!(rig.conductor.status().births, 1);
+        assert_eq!(rig.conductor.status().events.births, 1);
         // Born paused: it waits for its first step until it is resumed, then plays on the
         // graphs installed when it was added.
         let start = rig.conductor.time();
@@ -200,13 +231,10 @@ fn born_track_settings_inserted_before_step_0() {
         let (mut rig, _, track) = born();
         let lot = rig.home_lot(track);
         // The value every track reads, in the copies of the world born, before any step.
-        let mut read = None;
-        let _ = lot
-            .world
-            .with_settings(TallyPlaySettings::DECL, &mut |copy, _| {
-                read = Some(copy.read(TallyPlaySettings::MAX_PER_TICK.field));
-            });
-        assert_eq!(read, Some(SettingValue::Unsigned(9)));
+        assert_eq!(
+            world_value(&lot.world, TallyPlaySettings::MAX_PER_TICK),
+            Some(SettingValue::Unsigned(9))
+        );
         // The bounds the boundary read come from those copies.
         assert_eq!(
             lot.boundary.play_limits().map(|limits| limits.max_per_tick),
@@ -258,7 +286,7 @@ fn birth_refusals_go_back_with_the_bundle() {
         assert!(births.iter().all(|birth| birth.graphs.step.is_some()));
         assert!(births.iter().all(|birth| birth.graphs.service.is_some()));
         assert_eq!(rig.conductor.tracks().len(), 1);
-        assert_eq!(rig.conductor.status().births_refused, 1);
+        assert_eq!(rig.conductor.status().events.births_refused, 1);
         let (track, _) = add_track(&mut rig, "l3b.after_refusal", &[], true);
         assert_eq!(track.to_raw(), 1, "the place reserved is free again");
     });
@@ -318,7 +346,7 @@ fn service_graph_installed_between_lots() {
         // the system the new graph holds.
         assert_eq!(rig.conductor.track_slots(track).cloned(), slots);
         assert!(!ran(world, "trial.second").is_empty());
-        assert_eq!(rig.conductor.status().service_graphs_refused, 0);
+        assert_eq!(rig.conductor.status().holds.service_graphs_refused, 0);
         assert!(
             facade
                 .back
@@ -484,9 +512,12 @@ fn authority_switch_never_loses_the_track() {
         // then the mode is refused again, and the graphs that come back are brought again.
         drop(held);
         facade.graphs = Some((track, *back));
-        let started = Instant::now();
         let mut step = 6;
-        while rig.conductor.track_steps(track) == before {
+        // A settle between two looks, kept in the fact waited for.
+        let played = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
+            if rig.conductor.track_steps(track) != before {
+                return true;
+            }
             rig.settle_with(
                 &mut facade,
                 start.saturating_add(NanoDuration(step * STEP_120)),
@@ -502,22 +533,354 @@ fn authority_switch_never_loses_the_track() {
             {
                 facade.graphs = Some((track, *again));
             }
-            assert!(
-                started.elapsed() < INNER_LIMIT,
-                "the track never played again"
-            );
-        }
+            false
+        });
+        assert!(played, "the track never played again");
         assert_eq!(rig.conductor.track_slots(track).cloned(), slots);
         assert_eq!(
             rig.home_lot(track).world.authority_check(),
             AuthorityCheck::Remote
         );
-        assert_eq!(rig.conductor.status().step_graphs_refused, 0);
+        assert_eq!(rig.conductor.status().events.step_graphs_refused, 0);
         assert!(
             facade
                 .back
                 .iter()
                 .all(|bundle| bundle.step_graph_refused.is_none())
+        );
+    });
+}
+
+/// A track removed while the conductor runs (`frame.md` amendment 46): the removal is accepted
+/// by the lot of service of the main track, the track leaves the table once home, its slots of
+/// graph go back to the scheduler, the facade is told once, and the board of the state sees it
+/// gone.
+#[test]
+fn a_track_removed_at_node_s2_leaves_the_table() {
+    within(|| {
+        let (mut rig, mut facade, track) = born();
+        assert_eq!(rig.conductor.tracks().len(), 2);
+        assert!(
+            holds_values_of(&mut rig, track),
+            "values of its own while it lives"
+        );
+        let start = rig.conductor.time();
+        let idle = rig.conductor.status().events.service_lots_idle;
+        facade.removals.push(TrackRemoval::new(track));
+        rig.settle_with(&mut facade, start);
+        // The lot launched to accept it did something: never counted idle.
+        assert_eq!(rig.conductor.status().events.service_lots_idle, idle);
+        let removals: Vec<&TrackRemoval> = facade.removals_back().collect();
+        assert_eq!(removals.len(), 1);
+        assert!(removals[0].accepted && removals[0].refused.is_none());
+        assert_eq!(facade.removed, vec![track], "told once");
+        assert_eq!(rig.conductor.tracks().len(), 1);
+        assert!(rig.conductor.tracks().get(track).is_none());
+        assert!(rig.conductor.track_slots(track).is_none());
+        // The next lot of the main track takes its values out of the registry; nothing is told
+        // again.
+        rig.settle_with(&mut facade, start.saturating_add(NanoDuration(STEP_120)));
+        assert_eq!(facade.removed, vec![track]);
+        assert!(
+            !holds_values_of(&mut rig, track),
+            "the registry holds no value of the track removed"
+        );
+    });
+}
+
+/// Whether the registry of the settings of the main track holds values for `track`: the value
+/// every track reads, `tally.play.max_per_tick`, has a running value at its address.
+fn holds_values_of(rig: &mut Rig, track: TrackId) -> bool {
+    let Some(service) = rig
+        .conductor
+        .main_service_load()
+        .and_then(|load| load.settings.as_deref())
+    else {
+        panic!("the settings service is home");
+    };
+    let registry = service.registry();
+    let t3dd_settings::Lookup::Found { key, .. } =
+        registry.decl_index().lookup("tally.play.max_per_tick")
+    else {
+        panic!("the setting is declared");
+    };
+    registry
+        .running(
+            key,
+            t3dd_settings::Address::Track(t3dd_settings::TrackName::Id(track)),
+        )
+        .is_some()
+}
+
+/// A track whose lot of steps is out when its removal is accepted plays no lot more, and is
+/// removed once that lot is home (`frame.md` amendment 46).
+#[test]
+fn a_track_in_flight_is_removed_once_home() {
+    within_alone(|| {
+        let (mut rig, mut facade, registry) = main_rig();
+        let service = service_graph(&rig, ServiceTemplate::track());
+        let (track, _) = add_served_track(
+            &mut rig,
+            "l3b.removed_out",
+            &[core(&HOLDER)],
+            false,
+            service,
+        );
+        let start = rig.conductor.time();
+        let mut step = 0;
+        let steps_out;
+        {
+            let _held = Lift::holding(&HOLD);
+            ENTERED.store(false, std::sync::atomic::Ordering::Release);
+            wait_for("a lot of steps of the track held out", || {
+                step += 1;
+                cycle_with(
+                    &mut rig.conductor,
+                    &rig.scheduler,
+                    &mut facade,
+                    start.saturating_add(NanoDuration(step * STEP_120)),
+                );
+                rig.conductor.in_flight_of(track)
+                    && ENTERED.load(std::sync::atomic::Ordering::Acquire)
+            });
+            steps_out = rig.conductor.track_steps(track);
+            facade.removals.push(TrackRemoval::new(track));
+            // The lot of the main track leaves and accepts it, the lot of the track still out.
+            wait_for("the removal accepted", || {
+                cycle_with(
+                    &mut rig.conductor,
+                    &rig.scheduler,
+                    &mut facade,
+                    start.saturating_add(NanoDuration(step * STEP_120)),
+                );
+                facade.removals_back().any(|removal| removal.accepted)
+            });
+            assert!(rig.conductor.in_flight_of(track), "its lot still out");
+            assert!(facade.removed.is_empty(), "not removed while out");
+            assert_eq!(rig.conductor.tracks().len(), 2);
+        }
+        // Its lot comes home: removed, without a lot more.
+        for later in 1..4 {
+            rig.settle_with(
+                &mut facade,
+                start.saturating_add(NanoDuration((step + later) * STEP_120)),
+            );
+        }
+        assert_eq!(facade.removed, vec![track]);
+        assert!(rig.conductor.tracks().get(track).is_none());
+        assert!(steps_out.is_some());
+        // A track that plays, at home when its removal is accepted: no lot of steps leaves for it
+        // from then on, even at the cycle of the acceptance, where its steps are due; nor does
+        // it become the main track, its graph of service the main one.
+        let service = service_graph(&rig, ServiceTemplate::main(Arc::clone(&registry)));
+        let (playing, _) = add_served_track(
+            &mut rig,
+            "l3b.removed_home",
+            &[core(&SECOND)],
+            false,
+            service,
+        );
+        let next = step + 8;
+        rig.settle_with(
+            &mut facade,
+            start.saturating_add(NanoDuration(next * STEP_120)),
+        );
+        assert!(!rig.conductor.in_flight_of(playing));
+        facade.removals.push(TrackRemoval::new(playing));
+        cycle_with(
+            &mut rig.conductor,
+            &rig.scheduler,
+            &mut facade,
+            start.saturating_add(NanoDuration((next + 1) * STEP_120)),
+        );
+        assert!(
+            facade
+                .removals_back()
+                .any(|removal| removal.track == playing && removal.accepted),
+            "accepted at this cycle"
+        );
+        assert!(
+            !rig.conductor.in_flight_of(playing),
+            "no lot of steps left once its removal was accepted"
+        );
+        assert!(
+            rig.conductor.set_main_track(playing).is_err(),
+            "a track being removed never becomes the main track"
+        );
+        rig.settle_with(
+            &mut facade,
+            start.saturating_add(NanoDuration((next + 2) * STEP_120)),
+        );
+        assert_eq!(facade.removed, vec![track, playing]);
+    });
+}
+
+/// The main track is never removed, nor a track the table does not hold: both refused by their
+/// code, the table as it was (`frame.md` amendment 46).
+#[test]
+fn the_main_track_is_never_removed() {
+    within(|| {
+        let (mut rig, mut facade, _) = main_rig();
+        let start = rig.conductor.time();
+        let main = facade.main;
+        let nowhere = TrackId::from_raw(40);
+        facade.removals.push(TrackRemoval::new(main));
+        facade.removals.push(TrackRemoval::new(nowhere));
+        rig.settle_with(&mut facade, start);
+        let codes: Vec<_> = facade
+            .removals_back()
+            .map(|removal| {
+                assert!(!removal.accepted);
+                removal.refused.as_ref().map(|error| error.code)
+            })
+            .collect();
+        assert_eq!(
+            codes,
+            vec![
+                Some(conductor_codes::MAIN_TRACK_REMOVED),
+                Some(t3dd_frame::track::codes::UNKNOWN_TRACK)
+            ]
+        );
+        assert!(facade.removed.is_empty());
+        assert_eq!(rig.conductor.tracks().len(), 1);
+        assert!(rig.conductor.tracks().get(main).is_some());
+    });
+}
+
+/// The place of a track removed is free: a birth takes it again, with graphs and values of its
+/// own (`frame.md` amendment 46).
+#[test]
+fn a_place_removed_is_born_again() {
+    within(|| {
+        let (mut rig, mut facade, track, registry) = born_of();
+        let start = rig.conductor.time();
+        facade.removals.push(TrackRemoval::new(track));
+        rig.settle_with(&mut facade, start);
+        assert_eq!(facade.removed, vec![track]);
+        facade.back.clear();
+        facade.births.push(birth(&rig, &registry, None));
+        rig.settle_with(&mut facade, start.saturating_add(NanoDuration(STEP_120)));
+        let place = facade
+            .back
+            .iter()
+            .flat_map(|bundle| &bundle.births)
+            .find_map(|birth| {
+                assert!(birth.refused.is_none(), "{:?}", birth.refused);
+                birth.place
+            });
+        assert_eq!(place, Some(track), "the place removed is born again");
+        assert_eq!(rig.conductor.tracks().len(), 2);
+        assert_eq!(rig.conductor.track_steps(track), Some(0));
+        assert_eq!(rig.conductor.status().events.births, 2);
+    });
+}
+
+/// A call sent to a track whose removal is accepted, waiting in its queue when the track goes,
+/// is answered that its track closed, `command.unavailable` (`frame.md` amendment 46,
+/// `commandes.md` amendment 43 point 41 (b)): never left without an answer.
+#[test]
+fn a_call_to_a_track_being_removed_is_answered() {
+    within(|| {
+        let (mut rig, mut facade, track, registry) = born_of();
+        let start = rig.conductor.time();
+        facade.removals.push(TrackRemoval::new(track));
+        // The lot of the main track leaves and accepts the removal; the track is still there.
+        cycle_with(&mut rig.conductor, &rig.scheduler, &mut facade, start);
+        assert!(facade.removed.is_empty(), "not removed yet");
+        let mut source = super::global::calls_source();
+        let invocation = t3dd_command::test_support::queued(registry.call(
+            &mut source,
+            t3dd_command::CallRequest::json("tally.digit.add", r#"{"digit": 1}"#).on(track),
+        ));
+        rig.settle_with(&mut facade, start.saturating_add(NanoDuration(STEP_120)));
+        assert_eq!(facade.removed, vec![track]);
+        // Answered with its world, by a worker of the background, off the cycle of the conductor.
+        let mut answer = None;
+        let mut answers = t3dd_command::test_support::KeptAnswers::default();
+        wait_for("the answer of the call", || {
+            answer = answers.take(&registry, invocation);
+            answer.is_some()
+        });
+        assert!(
+            answer.as_ref().is_some_and(|answer| answer
+                .error
+                .as_ref()
+                .is_some_and(|error| error.code() == t3dd_command::codes::UNAVAILABLE)),
+            "{answer:?}"
+        );
+    });
+}
+
+/// While set, the one worker of service of the test is held: the leavings of a track removed
+/// wait behind it.
+static SERVICE_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A track born at the place of a track just removed never has its table of commands closed by
+/// the leavings of the track removed, let go late: they close the table only in its own
+/// generation, and the track born opened another (`frame.md` amendment 46).
+#[test]
+fn a_track_born_after_a_removal_is_never_closed_by_it() {
+    within_alone(|| {
+        let (mut rig, mut facade, track, registry) = born_of();
+        let start = rig.conductor.time();
+        // The one worker of service held: the leavings of the track removed wait.
+        let held = Lift::holding(&SERVICE_HELD);
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mark = Arc::clone(&entered);
+        let posted = rig.scheduler.spawn_boxed(
+            t3dd_tasks::Band::Service,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(move |_context| {
+                mark.store(true, std::sync::atomic::Ordering::Release);
+                held_while(&SERVICE_HELD);
+            }),
+        );
+        assert!(posted.is_ok());
+        wait_for("the worker of service held", || {
+            entered.load(std::sync::atomic::Ordering::Acquire)
+        });
+        facade.removals.push(TrackRemoval::new(track));
+        rig.settle_with(&mut facade, start);
+        assert_eq!(facade.removed, vec![track]);
+        // A birth at the next lot of the main track.
+        facade.back.clear();
+        facade.births.push(birth(&rig, &registry, None));
+        rig.settle_with(&mut facade, start.saturating_add(NanoDuration(STEP_120)));
+        let born = facade
+            .back
+            .iter()
+            .flat_map(|bundle| &bundle.births)
+            .find_map(|birth| birth.place);
+        let Some(born) = born else {
+            panic!("the birth came back with its place");
+        };
+        // The leavings let go now, behind the hold; a probe posted after them says when.
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let probe = Arc::clone(&done);
+        assert!(
+            rig.scheduler
+                .spawn_boxed(
+                    t3dd_tasks::Band::Service,
+                    t3dd_tasks::TaskTraits::default(),
+                    Box::new(
+                        move |_context| probe.store(true, std::sync::atomic::Ordering::Release)
+                    ),
+                )
+                .is_ok()
+        );
+        drop(held);
+        wait_for("the leavings let go", || {
+            done.load(std::sync::atomic::Ordering::Acquire)
+        });
+        // The track born keeps its table: a call to it waits for its boundary.
+        let ticket = registry.call(
+            &mut super::global::calls_source(),
+            t3dd_command::CallRequest::json("tally.digit.add", r#"{"digit": 1}"#).on(born),
+        );
+        assert_eq!(born, track, "born at the place of the track removed");
+        assert!(
+            matches!(ticket, t3dd_command::CallTicket::Queued(_)),
+            "the table of the track born {born} is open"
         );
     });
 }

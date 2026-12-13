@@ -2,16 +2,16 @@
 //! in its prepared value, then in its running state, it falls with the module.
 
 use core::sync::atomic::{AtomicU32, Ordering};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    Outcome, TRACK, closed, commands, install_launch, prepared_host, present, scheduler,
-    switch_and_serve, until, world,
+    closed, commands, install_launch, prepared_host, present, scheduler, switch_and_serve, until,
+    world,
 };
-use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, ErrorCode, ModuleName};
+use t3dd_base::{EngineError, ErrorCode, ModuleName, TrackId};
 use t3dd_module::{
-    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    ChangeCause, ModuleDefinition, ModuleState, PrepareContext, PreparedModule, PresentModule,
+    RunningModule, ServiceContext,
 };
 use t3dd_tasks::{
     Priming, PrimingKind, PrimingSpec, Scheduler, SchedulerConfig, TaskError, TaskPayload,
@@ -48,9 +48,7 @@ struct Keeping {
 }
 
 impl ModuleDefinition for Primer {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -69,20 +67,14 @@ impl ModuleDefinition for Primer {
 }
 
 impl PreparedModule for Keeping {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Keeping {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    /// Nothing to give back by hand: the enlistment drops with the running state.
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    // Nothing to give back by hand: the enlistment drops with the running state.
+    t3dd_module::stops_nothing!();
 }
 
 static PRIMER: Primer = Primer;
@@ -114,7 +106,7 @@ fn a_priming_enlisted_by_the_preparation_falls_with_its_module() -> Outcome {
     let mut host = prepared_host(&[&P_PRIMER], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

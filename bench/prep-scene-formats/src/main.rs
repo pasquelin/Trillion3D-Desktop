@@ -5,7 +5,7 @@
 //! From the root of the repository:
 //!
 //! ```text
-//! cargo run --manifest-path bench/prep-scene-formats/Cargo.toml --target-dir target/bench/prep-scene-formats -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/prep-scene-formats/Cargo.toml --target-dir target/bench/prep-scene-formats -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
@@ -60,8 +60,9 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, PINNED_RELEASE, Resolved, RunFolder, Stop, bench_folder, given_folder,
-    mode_setting, noise_rule_text, output_of, recorded_versions, setting_text, text_in,
+    Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, Resolved, RunFolder, Stop,
+    TimedProgram, bench_folder, given_folder, known_names_in, mode_setting, named_level,
+    noise_rule_text, recorded_versions, setting_text, sorted_wholes_setting, text_in,
     whole_setting,
 };
 use serde_json::{Map, Value, json};
@@ -193,6 +194,8 @@ impl Params {
 #[derive(Default)]
 struct PrepSceneFormats {
     params: Option<Params>,
+    /// The level of the builds, read by the compiler on this machine at the build.
+    cpu: Option<CpuLevel>,
     versions: Value,
     toolchain: Value,
     builds: Vec<Value>,
@@ -202,49 +205,11 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepSceneFormats::default())
 }
 
-/// A list of whole numbers of at least `least`, sorted, without repeats.
-fn list_setting(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
-    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
-    let mut list: Vec<u64> = text
-        .split(',')
-        .map(|s| s.trim().parse())
-        .collect::<Result<_, _>>()
-        .map_err(|_| Stop::Usage(format!("{name}: cannot read '{text}'")))?;
-    list.sort_unstable();
-    list.dedup();
-    if list.is_empty() || list.iter().any(|&n| n < least) {
-        return Err(Stop::Usage(format!(
-            "{name}: whole numbers of at least {least}, not '{text}'"
-        )));
-    }
-    Ok(list)
-}
-
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let pick =
         |measure: &'static str, in_trial: &'static str| if trial { in_trial } else { measure };
-    let parts_text = setting_text("T3DD_PREP_SCENE_FORMATS_PARTS")?;
-    let parts: Vec<&'static str> = match &parts_text {
-        None => PARTS.to_vec(),
-        Some(text) => {
-            let mut chosen = Vec::new();
-            for name in text.split(',').map(str::trim) {
-                let part = PARTS.iter().find(|p| **p == name).ok_or_else(|| {
-                    Stop::Usage(format!(
-                        "T3DD_PREP_SCENE_FORMATS_PARTS: unknown part '{name}'; known: {}",
-                        PARTS.join(", ")
-                    ))
-                })?;
-                chosen.push(*part);
-            }
-            // Always in the order of PARTS, each once: the peak part sets what the reading skips.
-            PARTS
-                .iter()
-                .copied()
-                .filter(|p| chosen.contains(p))
-                .collect()
-        }
-    };
+    // Always in the order of PARTS, each once: the peak part sets what the reading skips.
+    let parts = known_names_in(&setting_text, "T3DD_PREP_SCENE_FORMATS_PARTS", &PARTS)?;
     let least_samples = if trial {
         LEAST_TRIAL_SAMPLES
     } else {
@@ -289,7 +254,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         };
     Ok(Params {
         parts,
-        sizes: list_setting(
+        sizes: sorted_wholes_setting(
             "T3DD_PREP_SCENE_FORMATS_SIZES",
             pick("10000,100000,1000000", "1000,5000"),
             // At least two objects: the parallel reading needs a block after the first.
@@ -300,12 +265,12 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         sample_ms: mode_setting("T3DD_PREP_SCENE_FORMATS_SAMPLE_MS", trial, 200, 1, 1)?,
         warmup_ms: mode_setting("T3DD_PREP_SCENE_FORMATS_WARMUP_MS", trial, 500, 1, 1)?,
         seed: whole_setting("T3DD_PREP_SCENE_FORMATS_SEED", 20_261_117, 0)?,
-        chunks: list_setting(
+        chunks: sorted_wholes_setting(
             "T3DD_PREP_SCENE_FORMATS_CHUNKS",
             pick("65536,262144,1048576,4194304", "65536,1048576"),
             1,
         )?,
-        threads: list_setting(
+        threads: sorted_wholes_setting(
             "T3DD_PREP_SCENE_FORMATS_THREADS",
             pick("1,2,4,6,8", "1,2"),
             1,
@@ -334,12 +299,16 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         merge_changed,
         merge_threads,
         merge_threads_from,
-        durable_counts: list_setting(
+        durable_counts: sorted_wholes_setting(
             "T3DD_PREP_SCENE_FORMATS_DURABLE_COUNTS",
             pick("1,16,256", "1,16"),
             1,
         )?,
-        durable_bytes: list_setting("T3DD_PREP_SCENE_FORMATS_DURABLE_BYTES", "65536,1048576", 1)?,
+        durable_bytes: sorted_wholes_setting(
+            "T3DD_PREP_SCENE_FORMATS_DURABLE_BYTES",
+            "65536,1048576",
+            1,
+        )?,
         durable_samples: mode_setting(
             "T3DD_PREP_SCENE_FORMATS_DURABLE_SAMPLES",
             trial,
@@ -361,32 +330,31 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     })
 }
 
-/// The arguments of the build of `variant`, run in the folder of the measured program.
-fn build_args(variant: &Variant) -> Vec<String> {
-    bench_runner::release_build_args_with(
-        &bench_runner::back_to_root(WORK, &format!("{BUILD_FOLDER}/{}", variant.name)),
-        bench_runner::named_level_config(CPU),
-        &PINNED_RELEASE,
-        variant.features,
-    )
-}
+/// The arguments of the build of `variant` at `cpu`, for the host read, run in the folder of the
+/// measured program.
+/// The measured program, each variant built into a folder of its own.
+const WORK_PROGRAM: TimedProgram = TimedProgram {
+    bench: "prep-scene-formats",
+    folder: WORK,
+    build_folder: BUILD_FOLDER,
+    // Its versions are read with the variants, not by `TimedBuild::build_at_machine_level`.
+    recorded_packages: &[],
+    program: PROGRAM,
+};
 
-/// The build of `variant`, as a line that runs again from the root of the repository.
-fn replay_build(variant: &Variant) -> String {
-    bench_runner::replay_in(WORK, build_args(variant))
+fn build_args(variant: &Variant, cpu: &CpuLevel) -> Vec<String> {
+    WORK_PROGRAM.variant_build_args(cpu, variant.name, &PINNED_RELEASE, variant.features)
 }
 
 fn program(root: &Path, variant: &Variant) -> PathBuf {
-    bench_runner::released_program(&root.join(BUILD_FOLDER).join(variant.name), PROGRAM)
+    WORK_PROGRAM.variant_path(root, variant.name)
 }
 
-/// Whether the build of `variant` is the one asked for, from what it says it was compiled for.
-fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
-    let features = &compiled["target_features"];
-    compiled["simd"] == json!(variant.simd)
-        && compiled["debug_assertions"] == json!(false)
-        && features["bf16"] == json!(true)
-        && features["i8mm"] == json!(true)
+/// Whether the build of `variant` is the one asked for, from what it says it was compiled for,
+/// or why not: at the level `cpu`, its extensions on exactly as the compiler sets them there, no
+/// debug assertions (`CpuLevel::check_release_with`, DEC-148); its `simd` option as asked.
+fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> Result<(), String> {
+    cpu.check_release_with(compiled, &json!({ "simd": variant.simd }))
 }
 
 /// Whether `cargo tree` shows winnow's `simd` feature on.
@@ -431,13 +399,15 @@ fn peak_of(report: &str) -> Option<(u64, u64)> {
 
 impl PrepSceneFormats {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params)
+        bench_runner::read_before(&self.params, "the settings")
     }
 }
 
 /// What a part needs to run the measured program.
 struct Runner<'a> {
     context: &'a Context,
+    /// The level the builds were made at.
+    cpu: &'a CpuLevel,
     run_folder: PathBuf,
     sample_ms: u64,
     warmup_ms: u64,
@@ -467,13 +437,10 @@ impl Runner<'_> {
                 variant.name
             )));
         }
-        let text = std::fs::read_to_string(&output)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
-        let mut value: Value =
-            serde_json::from_str(&text).map_err(|e| Stop::Failed(e.to_string()))?;
-        if !built_as_asked(variant, &value["compiled"]) {
+        let mut value = bench_runner::read_json(&output).map_err(Stop::Failed)?;
+        if let Err(why) = built_as_asked(self.cpu, variant, &value["compiled"]) {
             return Err(Stop::Failed(format!(
-                "the part {part} ran a build other than {}",
+                "the part {part} ran a build other than {}: {why}",
                 variant.name
             )));
         }
@@ -507,10 +474,6 @@ impl Bench for PrepSceneFormats {
 
     fn default_output(&self) -> &'static str {
         "bench/resultats/P1/prep-scene-formats.json"
-    }
-
-    fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/prep-scene-formats/Cargo.toml --target-dir target/bench/prep-scene-formats --"
     }
 
     fn manifest_dir(&self) -> &'static str {
@@ -577,33 +540,26 @@ impl Bench for PrepSceneFormats {
             "libc",
         ];
         self.versions = json!(recorded_versions(&work, &wanted)?);
-        self.toolchain = json!({
-            "rustc": text_in(&work, "rustc", &["-vV"]).map_err(Stop::Failed)?,
-            "cargo": text_in(&work, "cargo", &["-V"]).map_err(Stop::Failed)?,
-        });
+        // The level of the builds, read by the compiler on this machine, never assumed; the
+        // toolchain, as that read printed it (`rustc -vV`).
+        let cpu = named_level(&work, CPU)?;
+        self.toolchain = cpu.toolchain()?;
         let variants: Vec<&Variant> = self.params()?.variants().collect();
         for variant in variants {
             eprintln!("prep-scene-formats: building {}", variant.name);
-            let _seconds = bench_runner::logged_cargo(
-                &work,
-                &build_args(variant),
-                &context.raw.join(format!("build-{}.log", variant.name)),
-                &format!("the build of {}", variant.name),
-            )?;
-            let described = output_of(
-                PROGRAM,
-                Command::new(program(&context.root, variant)).arg("describe"),
-            )
-            .map_err(Stop::Failed)?;
-            let compiled: Value =
-                serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-            if !built_as_asked(variant, &compiled) {
-                return Err(Stop::Failed(format!(
-                    "the build of {} is not the one asked for (simd {}, level {CPU}, no debug \
-                     assertions): it was compiled for {compiled}",
+            let built = CheckedBuild {
+                folder: &work,
+                from_root: Some(WORK),
+                args: &build_args(variant, &cpu),
+                log: &context.raw.join(format!("build-{}.log", variant.name)),
+                what: &cpu.build_named(&format!(
+                    "the build of {} (simd {})",
                     variant.name, variant.simd
-                )));
+                )),
+                program: &program(&context.root, variant),
+                describe: &["describe"],
             }
+            .run(&|compiled| built_as_asked(&cpu, variant, compiled))?;
             let mut tree_args = vec!["tree", "--locked", "-e", "features", "-i", PARSER_WINNOW];
             if !variant.features.is_empty() {
                 tree_args.extend(["--features", variant.features]);
@@ -622,11 +578,12 @@ impl Bench for PrepSceneFormats {
                 "name": variant.name,
                 "features": variant.features,
                 "cpu": CPU,
-                "build": replay_build(variant),
-                "compiled": compiled,
+                "build": built.replay,
+                "compiled": built.compiled,
                 "parser_winnow_simd": parser_winnow_simd,
             }));
         }
+        self.cpu = Some(cpu);
         Ok(())
     }
 
@@ -729,6 +686,7 @@ impl PrepSceneFormats {
             };
         let runner = Runner {
             context,
+            cpu: bench_runner::read_before(&self.cpu, "the CPU level")?,
             run_folder: scratch_run.path().to_path_buf(),
             sample_ms: p.sample_ms,
             warmup_ms: p.warmup_ms,
@@ -1060,11 +1018,13 @@ fn peak_runs(runner: &Runner, p: &Params, n: u64, case: &str) -> Result<Value, S
             .ok_or_else(|| Stop::Failed(format!("{}: no peak in its report: {report}", p.time)))?;
         footprints.push(footprint as f64);
         resident.push(rss as f64);
-        let mut printed: Value =
-            serde_json::from_slice(&output.stdout).map_err(|e| Stop::Failed(e.to_string()))?;
-        if !built_as_asked(base, &printed["compiled"]) {
+        let mut printed = bench_runner::json_of(
+            &format!("the peak of {case} at {n}"),
+            &String::from_utf8_lossy(&output.stdout),
+        )?;
+        if let Err(why) = built_as_asked(runner.cpu, base, &printed["compiled"]) {
             return Err(Stop::Failed(format!(
-                "the peak of {case} at {n} ran a build other than {}",
+                "the peak of {case} at {n} ran a build other than {}: {why}",
                 base.name
             )));
         }
@@ -1089,7 +1049,7 @@ fn peak_runs(runner: &Runner, p: &Params, n: u64, case: &str) -> Result<Value, S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::pinned_profile_mismatch;
+    use bench_runner::test_support::{self, pinned_profile_mismatch};
 
     #[test]
     fn the_read_cases_are_those_of_the_measured_program() {
@@ -1163,7 +1123,16 @@ mod tests {
 
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
-        let compiled = |simd: bool, m2: bool, debug: bool| json!({ "simd": simd, "debug_assertions": debug, "target_features": { "bf16": m2, "i8mm": m2 } });
+        let at_m2 = test_support::M2_FEATURES;
+        let cpu = test_support::aarch64_level(CPU, &at_m2);
+        let compiled = |simd: bool, m2: bool, debug: bool| {
+            let on: &[&str] = if m2 { &at_m2 } else { &["neon"] };
+            let mut described = test_support::described("aarch64", &at_m2, on, debug);
+            described["simd"] = json!(simd);
+            described
+        };
+        let built_as_asked =
+            |variant, compiled: &Value| built_as_asked(&cpu, variant, compiled).is_ok();
         assert!(built_as_asked(&VARIANTS[0], &compiled(false, true, false)));
         assert!(built_as_asked(&VARIANTS[1], &compiled(true, true, false)));
         assert!(!built_as_asked(&VARIANTS[0], &compiled(true, true, false)));
@@ -1216,9 +1185,11 @@ mod tests {
 
     #[test]
     fn a_level_is_given_by_config_and_replays() {
-        let line = replay_build(&VARIANTS[1]);
+        // Built for the host read, never for a host written here.
+        let cpu = test_support::x86_64_level("x86-64-v3", &[]);
+        let line = bench_runner::replay_in(WORK, build_args(&VARIANTS[1], &cpu));
         assert!(line.contains(
-            "--config 'target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
+            "--config 'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=x86-64-v3\"]'"
         ));
         assert!(line.starts_with("(cd bench/prep-scene-formats/work && cargo build"));
         assert!(line.ends_with("--features simd)"));

@@ -14,7 +14,7 @@ mod l2_common;
 
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
-use std::time::Instant;
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 
 use t3dd_alloc::{FrameBuffer, TrimScope};
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
@@ -34,8 +34,8 @@ use l2_common::facts::test_rules;
 use l2_common::journal::journal_lines_after;
 use l2_common::trim::{TRIM_TYPES, Weight, lanes_account, leave_room, still_given_back};
 use l2_common::{
-    INNER_LIMIT, MODULE, Probe, Rig, STEP_120, TrimOnce, locked, lot, spec, step_graph, within,
-    within_alone, world_of,
+    MODULE, Probe, Rig, STEP_120, TrimOnce, locked, lot, spec, step_graph, within, within_alone,
+    world_of,
 };
 
 /// The entities made then destroyed, so that the world keeps emptied chunks well past its spare
@@ -179,18 +179,12 @@ fn add_trimmed_track(
 /// Plays one lot of service of `track` that trims, at `now`, until it came back.
 fn trim_once(rig: &mut Rig, track: TrackId, now: Nanos) {
     let mut facade = TrimOnce { track: Some(track) };
-    let started = Instant::now();
-    loop {
+    // A cycle at each look, kept in the fact waited for.
+    let back = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
         l2_common::cycle_with(&mut rig.conductor, &rig.scheduler, &mut facade, now);
-        if facade.track.is_none() && rig.conductor.in_flight() == 0 {
-            return;
-        }
-        std::thread::yield_now();
-        assert!(
-            started.elapsed() < INNER_LIMIT,
-            "the lot of the trim never came back"
-        );
-    }
+        facade.track.is_none() && rig.conductor.in_flight() == 0
+    });
+    assert!(back, "the lot of the trim never came back");
 }
 
 /// Plays one lot of service of `track` without the trim, at `now`, until it came back.
@@ -238,7 +232,7 @@ fn store_batches(rig: &Rig, track: TrackId) -> Vec<u32> {
     nodes
         .iter()
         .filter(|node| node.name == STORE_NODE)
-        .map(|node| node.last_batches)
+        .map(|node| node.activity.last_batches)
         .collect()
 }
 
@@ -438,7 +432,7 @@ fn an_authority_switch_passes_with_the_service_graph_bound() {
             rig.home_lot(track).world.authority_check(),
             AuthorityCheck::Remote
         );
-        assert_eq!(rig.conductor.status().step_graphs_refused, 0);
+        assert_eq!(rig.conductor.status().events.step_graphs_refused, 0);
         // The track plays its steps in the new mode.
         let before = rig.conductor.track_steps(track);
         for step in 1..4 {

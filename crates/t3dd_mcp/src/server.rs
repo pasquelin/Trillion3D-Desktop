@@ -12,7 +12,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use t3dd_base::PERMILLE;
 use t3dd_command::{
-    CALL_BY_NAME, CONFIRMATION_LIST, EVENT_LIST_TOPICS, EVENT_READ, JOB_CANCEL, RUN_BATCH, codes,
+    CALL_BY_NAME, CONFIRMATION_LIST, EVENT_LIST_TOPICS, EVENT_READ, EVENT_UNSUBSCRIBE, JOB_CANCEL,
+    RUN_BATCH, codes,
 };
 
 use crate::host::{HostCall, McpHost, TraceContext};
@@ -22,8 +23,8 @@ use crate::result::{Bounded, ToolAnswer, mirror};
 use crate::settings::{McpSettings, PagesInSession, TextMirror};
 use crate::settings_inbox::{Posted, SettingsInbox};
 use crate::subscriptions::{
-    EVENTS_MIME_TYPE, OPENED_NOW, Opening, Stream, Subscriptions, WatchPace, WatchRead, beyond,
-    number_of, past_bound, read_args, topic_of,
+    EVENTS_MIME_TYPE, Give, OPENED_NOW, Opening, Stream, Subscriptions, WatchPace, WatchRead,
+    beyond, number_of, past_bound, read_args, topic_of,
 };
 
 /// The revision of MCP this server aims at: sessionless, `server/discover`, metadata in each
@@ -268,6 +269,13 @@ const NEEDS_CONFIRMATION: &str = "command.needs_confirmation";
 /// arguments the catalogue knows (`args` of `command.call`, `steps[].args` of
 /// `command.run_batch`), never in data (amendment 30, point 6).
 const WAIT_ARGUMENT: &str = "wait_ms";
+/// Fixed (format): where the arguments of `event.unsubscribe` name the subscription to end,
+/// called directly, and through `command.call` (its `args`).
+const UNSUBSCRIBED_AT: &str = "/subscription";
+const UNSUBSCRIBED_UNDER_CALL_AT: &str = "/args/subscription";
+/// Fixed (format): a number the engine never gives a subscription (it numbers them from one in
+/// each registry): what an agent's end of a subscription this server holds asks instead.
+const NO_SUBSCRIPTION: u64 = 0;
 
 /// What this server keeps of a `requestState` a client echoes after an elicitation: the token
 /// of the confirmation, once its name was checked against the tool called. The host says what
@@ -439,12 +447,38 @@ pub(crate) fn served<P>(host: &dyn McpHost, call: &PreparedCall, place: P) -> Op
 /// Makes the read that watches the events, `read`, through `host`, out of the reading loop, once
 /// `pace` lets it start: what the host answered, or `None` when its call panicked, or was not
 /// made (the server stops).
-pub(crate) fn watch(host: &dyn McpHost, pace: &WatchPace, read: &WatchRead) -> Option<Value> {
+pub(crate) fn watch(host: &dyn McpHost, pace: &WatchPace, read: &mut WatchRead) -> Option<Value> {
     if !pace.start(read) {
         return None;
     }
     let _zone = t3dd_profiling::cpu_zone!("mcp.events_watch");
-    catch_unwind(AssertUnwindSafe(|| read.make(host))).ok()
+    // The topics followed whose subscription of the engine a new generation took away, first:
+    // the read then finds them kept.
+    catch_unwind(AssertUnwindSafe(|| {
+        read.take(host);
+        read.make(host)
+    }))
+    .ok()
+}
+
+/// Gives back to the engine the subscriptions `gives` (`event.unsubscribe`), through `host`, out
+/// of the reading loop and of any lock of the server: each one of the registry of the generation
+/// of the host now (one of another generation went with its registry, and its number may be
+/// another's in the new one); their answers go nowhere, and a panic of the host stops nothing but
+/// these.
+pub(crate) fn give_back(host: &dyn McpHost, gives: &[Give]) {
+    if gives.is_empty() {
+        return;
+    }
+    let Ok(now) = catch_unwind(AssertUnwindSafe(|| host.generation())) else {
+        return;
+    };
+    for give in gives.iter().filter(|give| give.generation == now) {
+        let _given = catch_unwind(AssertUnwindSafe(|| {
+            let args = json!({"subscription": give.number}).to_string();
+            let _unheard = host.call(&HostCall::new(EVENT_UNSUBSCRIBE, &args));
+        }));
+    }
 }
 
 /// The error of a call the host never answered: its call panicked, or its thread failed.
@@ -746,6 +780,7 @@ impl McpServer {
                 if generation.is_some_and(|generation| generation != catalogue.generation) {
                     self.subscriptions.generation_changed();
                 }
+                self.subscriptions.seen(catalogue.generation);
                 self.catalogue = Some(catalogue);
                 self.unreadable = None;
                 self.pages_stale = false;
@@ -920,6 +955,8 @@ impl McpServer {
             uris,
             resources_list_changed: asks("resourcesListChanged"),
             tools_list_changed: asks("toolsListChanged"),
+            key: 0,
+            takes: Vec::new(),
         };
         self.opening(id, opening, true)
     }
@@ -944,6 +981,8 @@ impl McpServer {
             uris: vec![(uri.to_owned(), Box::from(topic))],
             resources_list_changed: false,
             tools_list_changed: false,
+            key: 0,
+            takes: Vec::new(),
         };
         let opened = self.opening(id, opening, false)?;
         if let Opened::Read(_) = opened {
@@ -952,16 +991,23 @@ impl McpServer {
         Ok(opened)
     }
 
-    /// The opening `opening` of the request `id`: the first read of its topics, or, when it
-    /// names none, opened now, its acknowledgment among the answers of that request
-    /// ([`McpServer::handed_now`]).
-    fn opening(&mut self, id: &Value, opening: Opening, latest: bool) -> Result<Opened, RpcError> {
+    /// The opening `opening` of the request `id`: the first read of its topics, which takes
+    /// first the subscriptions of the engine of those the server holds none for (its topics
+    /// held for it until it ends, [`McpServer::complete`]); or, when it names none, opened now,
+    /// its acknowledgment among the answers of that request ([`McpServer::handed_now`]).
+    fn opening(
+        &mut self,
+        id: &Value,
+        mut opening: Opening,
+        latest: bool,
+    ) -> Result<Opened, RpcError> {
         if opening.uris.is_empty() {
             let notice = self
                 .subscriptions
                 .open(&opening, OPENED_NOW, &[], &self.settings)?;
             return Ok(Opened::Now(opened_outcome(notice)));
         }
+        (opening.key, opening.takes) = self.subscriptions.opening(&opening.uris);
         Ok(Opened::Read(Box::new(PreparedCall::of_resources(
             id,
             EVENT_READ,
@@ -1004,9 +1050,32 @@ impl McpServer {
         self.subscriptions.has_notices()
     }
 
-    /// The server closes: each stream is answered `complete`, nothing kept of any subscription.
+    /// The server closes: each stream is answered `complete`, nothing kept of any subscription;
+    /// every subscription of the engine it held is to give back ([`McpServer::take_gives`]).
     pub(crate) fn close_subscriptions(&mut self, out: &mut Vec<Vec<u8>>) {
         self.subscriptions.close(out);
+    }
+
+    /// The subscriptions of the engine to give back now ([`give_back`], out of the loop and of
+    /// any lock): those no subscription of a client names any more.
+    pub(crate) fn take_gives(&mut self) -> Vec<Give> {
+        self.subscriptions.take_gives()
+    }
+
+    /// The subscriptions of the engine to give back now ([`McpServer::take_gives`]), with the
+    /// host to give them to, out of the lock: `None` when there is none.
+    #[cfg(feature = "rmcp")]
+    pub(crate) fn due_gives(&mut self) -> Option<(Vec<Give>, Arc<dyn McpHost>)> {
+        let gives = self.take_gives();
+        (!gives.is_empty()).then(|| (gives, self.host()))
+    }
+
+    /// Keeps what the takes of the read that watches, `read`, brought, as soon as its call of
+    /// the host ended, on the thread that made it: kept even when the task that waits for the
+    /// read is gone with its connection.
+    #[cfg(feature = "rmcp")]
+    pub(crate) fn settle(&mut self, read: &mut WatchRead) {
+        self.subscriptions.settle(read);
     }
 
     /// The read that watches the events of the open subscriptions, when there is one to make
@@ -1025,7 +1094,7 @@ impl McpServer {
     /// `out`.
     pub(crate) fn watched(
         &mut self,
-        read: &WatchRead,
+        read: &mut WatchRead,
         answered: Option<&Value>,
         out: &mut Vec<Vec<u8>>,
     ) {
@@ -1069,6 +1138,7 @@ impl McpServer {
         let inner = (name == CALL_BY_NAME)
             .then(|| params["arguments"]["name"].as_str().map(str::to_owned))
             .flatten();
+        let args = self.not_from_under(name, inner.as_deref(), &params["arguments"], args);
         Ok(PreparedCall {
             id: id.clone(),
             name: name.to_owned(),
@@ -1091,6 +1161,45 @@ impl McpServer {
             reply: Reply::Tool,
             epoch: 0,
         })
+    }
+
+    /// The arguments `args` (written of `arguments`) of the tool `name`, which calls `inner`
+    /// through `command.call`: the same, unless they end a subscription of the engine this
+    /// server holds for its clients (amendment 81 point 11). The agent and the server share
+    /// one connection to the engine, whose numbers the engine cannot tell apart: such a call
+    /// asks the end of [`NO_SUBSCRIPTION`] instead, which the engine answers as it answers any
+    /// number unknown to the connection (`command.not_found`), never giving back the
+    /// subscription the resources of a client rely on (amendment 36 point 1). One look among
+    /// the subscriptions held, in the registry of the generation of the host now, for
+    /// `event.unsubscribe` alone.
+    fn not_from_under(
+        &self,
+        name: &str,
+        inner: Option<&str>,
+        arguments: &Value,
+        args: String,
+    ) -> String {
+        let at = match (name, inner) {
+            (EVENT_UNSUBSCRIBE, _) => UNSUBSCRIBED_AT,
+            (CALL_BY_NAME, Some(EVENT_UNSUBSCRIBE)) => UNSUBSCRIBED_UNDER_CALL_AT,
+            _ => return args,
+        };
+        let held = arguments
+            .pointer(at)
+            .and_then(Value::as_u64)
+            .is_some_and(|number| {
+                // The generation of the host now: the one the server knows may lag behind it.
+                self.subscriptions
+                    .holds_number(number, self.host.generation())
+            });
+        if !held {
+            return args;
+        }
+        let mut masked = arguments.clone();
+        if let Some(number) = masked.pointer_mut(at) {
+            *number = Value::from(NO_SUBSCRIPTION);
+        }
+        masked.to_string()
     }
 
     /// The places of the calls served at once (`mcp.concurrent_calls`).
@@ -1187,28 +1296,45 @@ impl McpServer {
     /// launched alone, to cancel (none for a call its connection lost:
     /// [`Self::cancel_every_call`]).
     pub(crate) fn complete(&mut self, call: &PreparedCall, answered: Option<Value>) -> Completion {
-        // A `resources/subscribe` withdrawn while its first read was out opens nothing.
-        let withdrawn = match &call.reply {
-            Reply::Opening(opening) if opening.stream == Stream::Subscribed => opening
-                .uris
-                .first()
-                .is_some_and(|(uri, _)| self.subscriptions.withdrawn(uri)),
-            _ => false,
+        let opening = match &call.reply {
+            Reply::Opening(opening) => Some(opening),
+            _ => None,
         };
+        // A `resources/subscribe` withdrawn while its first read was out opens nothing.
+        let withdrawn = opening.is_some_and(|opening| {
+            opening.stream == Stream::Subscribed
+                && opening
+                    .uris
+                    .first()
+                    .is_some_and(|(uri, _)| self.subscriptions.withdrawn(uri))
+        });
+        // What an opening took in the engine is kept, however it ends: given back once it ended
+        // when nothing names its topic; the refusal of the engine at a bound refuses it.
+        let refused = opening.and(answered.as_ref()).and_then(|answered| {
+            self.subscriptions
+                .adopt(answered["taken"].as_array().map_or(&[], Vec::as_slice))
+        });
         let (cancelled, lost) = self.end(call);
-        if cancelled {
-            return Completion::Cancelled(
+        let completion = if cancelled {
+            Completion::Cancelled(
                 answered
                     .as_ref()
                     .filter(|_| !lost)
                     .and_then(pending_job)
                     .map(str::to_owned),
-            );
+            )
+        } else if let Some(refused) = refused {
+            Completion::Answer(Err(refused))
+        } else {
+            Completion::Answer(match answered {
+                Some(answered) => self.finish(call, answered, withdrawn),
+                None => Err(call_failed()),
+            })
+        };
+        if let Some(opening) = opening {
+            self.subscriptions.opened(opening.key);
         }
-        Completion::Answer(match answered {
-            Some(answered) => self.finish(call, answered, withdrawn),
-            None => Err(call_failed()),
-        })
+        completion
     }
 
     /// The outcome of `call` from what the host `answered`: for a tool, the job it launched
@@ -1226,7 +1352,7 @@ impl McpServer {
     ) -> Result<Outcome, RpcError> {
         match &call.reply {
             Reply::Opening(opening) => {
-                let envelopes = answered.as_array().ok_or_else(no_envelope)?;
+                let envelopes = answered["levels"].as_array().ok_or_else(no_envelope)?;
                 self.finish_opening(call, opening, envelopes, withdrawn)
             }
             _ if !answered.is_object() => Err(no_envelope()),
@@ -1694,7 +1820,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_call_its_client_cancelled_keeps_its_cancellation_when_its_connection_is_lost()
-    -> Result<(), Box<dyn std::error::Error>> {
+    -> t3dd_base::test_support::Outcome {
         let mut server = McpServer::new(Box::new(One), McpSettings::default());
         let params = json!({"name": "garden.water.run", "arguments": {}});
         let mut begun = |id: u64| -> Result<PreparedCall, String> {
@@ -1726,7 +1852,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn trace_context_reaches_profiler_zone() -> Result<(), Box<dyn std::error::Error>> {
+    fn trace_context_reaches_profiler_zone() -> t3dd_base::test_support::Outcome {
         const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
         let server = McpServer::new(Box::new(One), McpSettings::default());
         let params = json!({"name": "session.info", "arguments": {},
@@ -2069,18 +2195,22 @@ pub(crate) mod tests {
         let (finished, progress) = ("job.finished", "job.progress");
         // A stream on two topics, opened at the start of the numbering.
         let first = listening(&mut server, 1, &[finished, progress])?;
-        ended_with(&mut server, &first, &json!([events_page(&[], 0)]))?;
+        ended_with(
+            &mut server,
+            &first,
+            &json!({"taken": [], "levels": [events_page(&[], 0)]}),
+        )?;
         // A refusal read before a reload marks nothing: the next read reads both topics,
         // together, from the start.
-        let refused = server.next_watch().ok_or("a read that watches")?;
+        let mut refused = server.next_watch().ok_or("a read that watches")?;
         generation.store(2, Ordering::Release);
         server.refresh().map_err(|error| error.message)?;
         let not_found = json!({"status": "failed", "error": {"code": codes::NOT_FOUND.as_str()}});
         let mut told = Vec::new();
-        server.watched(&refused, Some(&not_found), &mut told);
+        server.watched(&mut refused, Some(&not_found), &mut told);
         // Out before the next reload: that read, a read of a resource, and the first read of
         // another stream.
-        let watching = server.next_watch().ok_or("a read that watches")?;
+        let mut watching = server.next_watch().ok_or("a read that watches")?;
         assert_eq!((watching.after(), watching.is_apart()), (0, false));
         let mut reading = server
             .prepare_read(&Value::from(2), &json!({"uri": uri_of(finished)}))
@@ -2093,7 +2223,7 @@ pub(crate) mod tests {
         // What they read under the numbering before comes after: nothing moves.
         let old = 4100;
         server.watched(
-            &watching,
+            &mut watching,
             Some(&events_page(&[(progress, old)], old)),
             &mut told,
         );
@@ -2102,13 +2232,13 @@ pub(crate) mod tests {
         ended_with(
             &mut server,
             &second,
-            &json!([events_page(&[(finished, old)], old)]),
+            &json!({"taken": [], "levels": [events_page(&[(finished, old)], old)]}),
         )?;
         // The first event of the new numbering is told to every watch.
-        let next = server.next_watch().ok_or("a read that watches")?;
+        let mut next = server.next_watch().ok_or("a read that watches")?;
         assert_eq!(next.after(), 0);
         let page = events_page(&[(finished, 1), (progress, 2)], 2);
-        server.watched(&next, Some(&page), &mut told);
+        server.watched(&mut next, Some(&page), &mut told);
         assert_eq!(told.len(), 3, "both streams told: {told:?}");
         Ok(())
     }
@@ -2123,10 +2253,10 @@ pub(crate) mod tests {
         let opened = server.prepare_listen(&id, &params);
         opened_through(&mut server, &EmptyTopics, opened)?;
         assert_eq!(server.open_subscriptions(), 1);
-        let read = server.next_watch().ok_or("a read that watches")?;
+        let mut read = server.next_watch().ok_or("a read that watches")?;
         let mut told = Vec::new();
         server.watched(
-            &read,
+            &mut read,
             Some(&EmptyTopics.call_value(&HostCall::new("", ""))),
             &mut told,
         );
@@ -2174,7 +2304,9 @@ pub(crate) mod tests {
         server
             .unsubscribe(&subscribe)
             .map_err(|error| error.message)?;
-        let refused = json!([{"status": "failed", "error": {"code": codes::NOT_FOUND.as_str()}}]);
+        let refused = json!({"taken": [],
+                             "levels": [{"status": "failed",
+                                         "error": {"code": codes::NOT_FOUND.as_str()}}]});
         match server.complete(&call, Some(refused)) {
             Completion::Answer(Err(error)) => assert_eq!(error.code, RESOURCE_NOT_FOUND),
             _ => return Err("the refusal answered".to_owned()),

@@ -8,7 +8,8 @@ use crate::curves::{Forms, IN, Kind, OUT, Rate, Shape, TickForm};
 use crate::eval::{
     self, Common, Reading, Seconds, bezier_parameter, bezier_residual, seconds_place, ticks_place,
 };
-use crate::params::Params;
+use crate::params::TrackParams;
+use bench_runner::ParamsReader;
 use bench_runner::SplitMix64;
 use bench_runner::timing::{self, Call, Timed};
 use serde_json::{Value, json};
@@ -249,7 +250,7 @@ fn agreement(
     })
 }
 
-pub fn run(p: &Params) -> Result<Value, String> {
+pub fn run(p: &ParamsReader) -> Result<Value, String> {
     let curves = p.count("curves")?;
     let keys = p.count("keys")?;
     let kinds = p.kinds("kinds")?;
@@ -257,8 +258,7 @@ pub fn run(p: &Params) -> Result<Value, String> {
     let curve_rates = p.rates("curve_rates")?;
     let frame_rate = p.rate("frame_rate")?;
     let seconds = p.whole("seconds")?;
-    let bezier_steps = u32::try_from(p.whole("bezier_steps")?)
-        .map_err(|_| "the parameter bezier_steps is too large".to_owned())?;
+    let bezier_steps = p.whole_u32("bezier_steps")?;
     let check_frames = p.whole("check_frames")?;
     let seed = p.whole("seed")?;
     let protocol = p.protocol()?;

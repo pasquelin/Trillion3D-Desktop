@@ -4,17 +4,18 @@
 //! of the user of the test's own, which goes with the test.
 
 use std::path::{Path, PathBuf};
+use t3dd_base::test_support::Outcome;
 
 use t3dd_base::{HostSet, KnownModule, ModuleName, MonotonicClock};
-use t3dd_command::CallSource;
 use t3dd_command::test_support::OneResource;
-use t3dd_module::test_support::{PrepareGiven, host_values, prepare};
+use t3dd_module::test_support::{PrepareGiven, TEST_DEDICATED_THREADS, host_values, prepare};
 use t3dd_module::{
-    ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleState, PresentModule,
-    RecordedState, ServeLent, ServeReport, Switch, SwitchSense,
+    ChangeCause, InitialState, ModuleHost, ModuleState, PresentModule, RecordedState, ServeLent,
+    ServeReport, Switch, SwitchSense,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::fact_names::USER_RUNTIME_DIR;
+use t3dd_settings::test_support::{TEST_SAVES_SOURCE, test_settings_service};
 use t3dd_settings::{
     EntryValue, FactSet, FactValue, ReplyOutcome, SettingList, SettingValue, SettingsBuilder,
     Source,
@@ -26,10 +27,6 @@ use t3dd_topology::CpuTopology;
 use super::*;
 use crate::{LinkScope, MODULE, THREAD_NAME};
 
-/// Fixed (structure): the source of calls the settings service of the tests keeps for its
-/// saves, which no test makes.
-const SAVES_SOURCE: u32 = 7;
-
 /// Fixed (structure): the invocation of the writes of settings of the tests, which no command
 /// makes.
 const WRITE_INVOCATION: u64 = 1;
@@ -37,48 +34,40 @@ const WRITE_INVOCATION: u64 = 1;
 /// The directory of the tests: no module beyond the one present.
 static DIRECTORY: &[KnownModule] = &[];
 
-/// Fixed (structure): the dedicated threads the host of the tests admits, far more than the
-/// module starts.
-const DEDICATED_THREADS: usize = 8;
-
 /// Fixed (structure): the invocation that asks the switches of the tests.
 const SWITCH_INVOCATION: u64 = 7;
 
-/// The module `link` of the game, as the generated list names it.
+/// The module `link` of the game, written by hand (`PresentModule::new`).
 static P_LINK: PresentModule = PresentModule {
-    name: ModuleName("link"),
-    extra_domains: &[],
-    requires: &[],
-    hosts: HostSet::of(&[HostKind::Game]),
     switch_needs_admin: true,
-    needs: &[],
     initial_state: InitialState {
         development: true,
         shipped: false,
     },
-    module: &MODULE,
-    reloadable: false,
-    fingerprint: LoadFingerprint {
-        toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-    },
+    ..PresentModule::new(
+        ModuleName("link"),
+        &[],
+        HostSet::of(&[HostKind::Game]),
+        &MODULE,
+    )
 };
 
 /// The settings service of a host whose settings `link.*` are those a registry of settings
 /// derives when the folder of run of the user is `run` — its private folder is `run/t3dd` —,
 /// and a world of the main track that reads them.
-pub(super) fn world_reading_link(run: &Path) -> Result<(World, SettingsService), Box<dyn Error>> {
+pub(super) fn world_reading_link(run: &Path) -> Outcome<(World, SettingsService)> {
     let mut world = world()?;
     let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
     builder.add_set(ModuleName("link"), LinkSettings::DECL)?;
     let run = run.to_str().ok_or("the temporary folder is not text")?;
     builder.add_facts(FactSet::new().with(USER_RUNTIME_DIR, FactValue::Text(run.into())));
     let (registry, _) = builder.freeze()?;
-    let compiler = registry.profile_compiler();
-    let mut settings =
-        SettingsService::new(registry, compiler, CallSource::interface(SAVES_SOURCE).id());
-    world.install_settings(settings.registry_mut().track_born(MAIN_TRACK, None, None))?;
+    let mut settings = test_settings_service(registry, TEST_SAVES_SOURCE);
+    world.install_settings(
+        settings
+            .registry_mut()
+            .track_born(TrackId::MAIN, None, None),
+    )?;
     Ok((world, settings))
 }
 
@@ -93,14 +82,14 @@ pub(super) struct Hosted {
     pub(super) commands: Arc<Registry>,
     scheduler: Scheduler,
     // Declared last: the folder goes once the host and its threads are gone.
-    run: Scratch,
+    run: TestFolder,
 }
 
 impl Hosted {
     /// The host of `registry`, the module declared and off.
-    fn new(registry: &Arc<Registry>) -> Result<Self, Box<dyn Error>> {
-        let run = new_folder("m")?;
-        let (world, settings) = world_reading_link(&run.0)?;
+    fn new(registry: &Arc<Registry>) -> Outcome<Self> {
+        let run = new_folder("m");
+        let (world, settings) = world_reading_link(run.path())?;
         Self::over(registry, run, world, settings)
     }
 
@@ -108,14 +97,18 @@ impl Hosted {
     /// those of the folder of run `run`.
     pub(super) fn over(
         registry: &Arc<Registry>,
-        run: Scratch,
+        run: TestFolder,
         world: World,
         settings: SettingsService,
-    ) -> Result<Self, Box<dyn Error>> {
+    ) -> Outcome<Self> {
         let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
         let clock = MonotonicClock::start();
-        let mut host =
-            ModuleHost::declare(&[&P_LINK], DIRECTORY, host_values(DEDICATED_THREADS), clock)?;
+        let mut host = ModuleHost::declare(
+            &[&P_LINK],
+            DIRECTORY,
+            host_values(TEST_DEDICATED_THREADS),
+            clock,
+        )?;
         let given = PrepareGiven {
             facts: &FactSet::new(),
             settings: &[],
@@ -168,7 +161,7 @@ impl Hosted {
     }
 
     /// The files of the host in its private folder: none when the folder is not made.
-    fn files(&self) -> Result<usize, Box<dyn Error>> {
+    fn files(&self) -> Outcome<usize> {
         match std::fs::read_dir(self.private_dir()) {
             Ok(entries) => Ok(entries.count()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
@@ -177,13 +170,13 @@ impl Hosted {
     }
 
     /// The announcement the module wrote in its private folder.
-    pub(super) fn announcement(&self) -> Result<HostAnnouncement, Box<dyn Error>> {
+    pub(super) fn announcement(&self) -> Outcome<HostAnnouncement> {
         announced_in(&self.private_dir())
     }
 
     /// A client of the endpoint the module serves, attached as `identity` with the token of
     /// its announcement.
-    pub(super) fn attach(&self, identity: &ClientIdentity) -> Result<LinkClient, Box<dyn Error>> {
+    pub(super) fn attach(&self, identity: &ClientIdentity) -> Outcome<LinkClient> {
         let announcement = self.announcement()?;
         let token = announcement.read_token()?;
         Ok(attach_bounded(&announcement, &token, identity)?)
@@ -218,10 +211,7 @@ impl Hosted {
 
     /// A client of the endpoint the module serves, whose call waits for a job of `jobs`, given
     /// once this returns and held by the test; the number of the call.
-    fn call_waiting_for_its_job(
-        &self,
-        jobs: &probe::HeldJobs,
-    ) -> Result<(LinkClient, u64), Box<dyn Error>> {
+    fn call_waiting_for_its_job(&self, jobs: &probe::HeldJobs) -> Outcome<(LinkClient, u64)> {
         let mut client = self.attach(&ClientIdentity::default())?;
         let given = jobs.given();
         let id = client.send(&ClientCall {
@@ -253,7 +243,7 @@ impl Hosted {
         let wanted = self.host.board().wanted_generation();
         self.host.graphs_in_force(wanted);
         let mut ctx = ServiceContext {
-            track: MAIN_TRACK,
+            track: TrackId::MAIN,
             world: &mut self.world,
             output: None,
         };
@@ -345,7 +335,7 @@ impl Hosted {
     /// Stops the host, then the scheduler.
     pub(super) fn end(mut self) -> Outcome {
         let mut ctx = ServiceContext {
-            track: MAIN_TRACK,
+            track: TrackId::MAIN,
             world: &mut self.world,
             output: None,
         };
@@ -360,7 +350,7 @@ impl Hosted {
 }
 
 /// The records of the channel of the link numbered past `after` that hold `text`.
-fn journal_lines_after(after: u64, text: &str) -> Result<usize, Box<dyn Error>> {
+fn journal_lines_after(after: u64, text: &str) -> Outcome<usize> {
     Ok(link_messages_after(after)?
         .iter()
         .filter(|message| message.contains(text))
@@ -524,7 +514,7 @@ fn exchanged(
     sent: Vec<u8>,
     count: usize,
     start: Instant,
-) -> Result<Vec<String>, Box<dyn Error>> {
+) -> Outcome<Vec<String>> {
     let messages = while_turning(stepped, raw, start, move |raw| {
         send_raw(raw, &sent)?;
         (0..count)
@@ -538,7 +528,7 @@ fn exchanged(
 }
 
 /// A connection of `stepped` that greeted, its welcome read.
-fn greeted(stepped: &mut Stepped, start: Instant) -> Result<UnixStream, Box<dyn Error>> {
+fn greeted(stepped: &mut Stepped, start: Instant) -> Outcome<UnixStream> {
     let mut raw = stepped.raw()?;
     let before = stepped.endpoint.greeted();
     send_raw(&mut raw, &hello(&stepped.token))?;
@@ -651,7 +641,7 @@ fn the_keys_kept_follow_their_count_set_live() -> Outcome {
         &none_kept,
         &t3dd_command::CommandSettingsChanged::between(&before, &none_kept),
     );
-    assert_eq!(refused, t3dd_command::CommandSettingsChanged::default());
+    assert_eq!(refused, t3dd_command::CommandSettingsChanged::NONE);
     // The source gone follows at the next turn, its client away.
     stepped.turn_now(start)?;
     assert_eq!(stepped.endpoint.kept_bytes_of_the_sources_gone(), [None]);

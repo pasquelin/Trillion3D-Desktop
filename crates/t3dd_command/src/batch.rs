@@ -11,6 +11,7 @@ use core::sync::atomic::Ordering;
 use std::borrow::Cow;
 
 use serde_json::Value;
+use t3dd_base::TrackId;
 use t3dd_reflect::{Reflect, ValueToSerde, value_as};
 
 use crate::codes;
@@ -293,7 +294,7 @@ pub(crate) fn nested_args_in_schema(decl: &'static CommandDecl, schema: &mut Val
     if let Some(Value::Object(field)) = slot {
         field.remove("minLength");
         field.remove("maxLength");
-        field.remove("x-t3dd-kind");
+        field.remove(crate::schema::VALUE_KIND_MARK);
         field.insert("type".to_owned(), Value::from("object"));
     }
 }
@@ -327,7 +328,7 @@ impl Registry {
         let mut refused = |error: CommandError| {
             let mut envelope = Box::new(Envelope::new(
                 source.next_invocation(),
-                request.track.unwrap_or(crate::gate::MAIN_TRACK),
+                request.track.unwrap_or(TrackId::MAIN),
                 source.origin,
                 source.author,
             ));
@@ -351,6 +352,7 @@ impl Registry {
                 read.as_ref()
             }
             crate::gate::CallArgs::Value(value) => value.as_ref(),
+            crate::gate::CallArgs::Lent(value) => *value,
         };
         let inner = match named_call(args) {
             Ok(inner) => inner,
@@ -440,9 +442,15 @@ fn check_step(
     grants: Grants,
     atomic: bool,
 ) -> Result<bool, CommandError> {
-    let id = registry
-        .find(&step.name)
-        .ok_or_else(|| registry.unknown(&step.name))?;
+    let Some(id) = registry.find(&step.name) else {
+        // A command a provider outside the host inscribed is a job, whatever its class: never a
+        // step (docs/design/commandes.md, amendment 87 point B5).
+        #[cfg(feature = "federation")]
+        if registry.find_federated_call(&step.name).is_some() {
+            return Err(not_a_step(&step.name));
+        }
+        return Err(registry.unknown(&step.name));
+    };
     let decl = registry
         .decl(id)
         .ok_or_else(|| registry.unknown(&step.name))?;
@@ -473,24 +481,24 @@ fn check_step(
         || decl.play == PlayKind::Input
         || decl.name == RUN_BATCH
     {
-        return Err(built(
-            codes::INVALID_ARGUMENTS,
-            format!(
-                "{} cannot be a step of a batch: a batch applies at one boundary, undoes what it applied when atomic, and holds no job, write of files, external call, game action, confirmation, global command or command played at once on the caller's thread",
-                decl.name
-            ),
-        ));
+        return Err(not_a_step(decl.name));
     }
     let confirm = registry.admit(id, decl, grants, true)?;
-    registry.check_available(
-        decl,
-        crate::gate::MAIN_TRACK,
-        crate::ids::InvocationId::NONE,
-    )?;
+    registry.check_available(decl, TrackId::MAIN, crate::ids::InvocationId::NONE)?;
     if !step.args.contains(STEP_KEY) {
         crate::gate::read_args(decl, &step.args)?;
     }
     Ok(confirm)
+}
+
+/// The refusal of the command `name` as a step of a batch.
+fn not_a_step(name: &str) -> CommandError {
+    built(
+        codes::INVALID_ARGUMENTS,
+        format!(
+            "{name} cannot be a step of a batch: a batch applies at one boundary, undoes what it applied when atomic, and holds no job, write of files, external call, game action, confirmation, global command or command played at once on the caller's thread"
+        ),
+    )
 }
 
 /// An error of a step, said with its number.

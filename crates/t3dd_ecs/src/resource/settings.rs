@@ -18,7 +18,7 @@ use t3dd_base::HasErrorCode;
 use crate::entity::world::World;
 use crate::registry::error::EcsError;
 use crate::registry::rules::{EcsRules, RulesApplied};
-use crate::settings::{EcsSettings, EcsSpatialSettings, SpatialRules};
+use crate::settings::{EcsSettings, EcsSpatialSettings};
 
 /// What a module of the socle takes from its set of settings when a version changes it: its
 /// rules, copied out of the published copy, at the boundary (step 1c, no node running).
@@ -186,7 +186,7 @@ impl World {
             .settings
             .try_borrow_mut()
             .map_err(|_| EcsError::Busy)?;
-        let rules = SpatialRules::of_copy(copies.get(EcsSpatialSettings::DECL));
+        let rules = EcsSpatialSettings::of_copy(copies.get(EcsSpatialSettings::DECL));
         crate::spatial::set_spatial_rules(cells, rules)?;
         *held = SettingsCopies::from_published(copies, self.version);
         cells
@@ -248,19 +248,20 @@ impl World {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
+    use t3dd_base::{HostKind, TrackId};
     use t3dd_reflect::Reflect;
-    use t3dd_settings::test_support::{file_origin, file_with_values};
+    use t3dd_settings::test_support::{
+        file_origin, file_with_values, registry_of_sets, session_write,
+    };
     use t3dd_settings::{
-        Address, CombinationError, EntryValue, FieldIndex, FileLayer, PublishTarget, SettingRef,
-        SettingSetValue, SettingTarget, SettingValue, Settings, SettingsBatch, SettingsBuilder,
-        SettingsEntry, SettingsRegistry, Source, SourceSnapshot, TrackName, VersionOut,
-        WriteRequest, prepare_source,
+        Address, CombinationError, FactSet, FieldIndex, FileLayer, PublishTarget, SettingRef,
+        SettingSetValue, SettingValue, Settings, SettingsBatch, SettingsRegistry, SourceSnapshot,
+        TrackName, VersionOut, prepare_source,
     };
 
     use super::*;
 
-    type Outcome = Result<(), Box<dyn std::error::Error>>;
+    use t3dd_base::test_support::Outcome;
 
     /// A first set of one field a version changes.
     #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -309,24 +310,20 @@ mod tests {
         track: TrackId,
         sets: &[&'static SettingSetDecl],
         value: u64,
-    ) -> Result<TrackDelta, Box<dyn std::error::Error>> {
+    ) -> Outcome<TrackDelta> {
         let mut batch = SettingsBatch::new();
         let mut out = VersionOut::new();
         for &set in sets {
             batch.push(
                 1,
-                SettingsEntry::Write(WriteRequest {
-                    target: SettingTarget::Ref(
-                        SettingRef {
-                            set,
-                            field: FieldIndex(0),
-                        },
-                        Address::Track(TrackName::Id(track)),
-                    ),
-                    value: EntryValue::Value(SettingValue::Unsigned(value)),
-                    source: Source::Session,
-                    dry_run: false,
-                }),
+                session_write(
+                    SettingRef {
+                        set,
+                        field: FieldIndex(0),
+                    },
+                    Address::Track(TrackName::Id(track)),
+                    SettingValue::Unsigned(value),
+                ),
             );
         }
         let mut version = registry
@@ -341,12 +338,17 @@ mod tests {
     /// gives `scene`.
     fn born_with(
         scene: &[(&str, SettingValue)],
-    ) -> Result<(SettingsRegistry, TrackId, PublishedCopies), Box<dyn std::error::Error>> {
-        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        builder.add_set(ModuleName("probe"), FirstSettings::DECL)?;
-        builder.add_set(ModuleName("probe"), SecondSettings::DECL)?;
-        let (mut registry, _) = builder.freeze()?;
-        let track = TrackId::from_raw(0);
+    ) -> Outcome<(SettingsRegistry, TrackId, PublishedCopies)> {
+        let mut registry = registry_of_sets(
+            HostKind::Game,
+            &[
+                ("probe", FirstSettings::DECL),
+                ("probe", SecondSettings::DECL),
+            ],
+            FactSet::new(),
+            None,
+        )?;
+        let track = TrackId::MAIN;
         let parsed = file_with_values(
             registry.decl_index(),
             file_origin(FileLayer::Scene(track), "scenes/probe.toml"),
@@ -358,7 +360,7 @@ mod tests {
     }
 
     /// A registry of the two sets of the tests, and a track born of it without a scene.
-    fn born() -> Result<(SettingsRegistry, TrackId, PublishedCopies), Box<dyn std::error::Error>> {
+    fn born() -> Outcome<(SettingsRegistry, TrackId, PublishedCopies)> {
         born_with(&[])
     }
 

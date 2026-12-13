@@ -29,6 +29,7 @@ mod opening;
 use opening::{
     OPENINGS, Series, child_opening, fresh_series, metal_system, spread, spread_of, timed_opening,
 };
+use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
 
 t3dd_alloc::install_engine_allocator!(mimalloc);
 
@@ -47,7 +48,7 @@ fn opening_cost_follows_the_objects_made() {
         );
     }
     let Some(first) = fresh_series(TEST, Series::Defaults) else {
-        eprintln!("skipped: no adapter of this machine meets the floor");
+        eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
         return;
     };
     let (Some(second), Some(third), Some((mut system, adapter))) = (
@@ -55,7 +56,7 @@ fn opening_cost_follows_the_objects_made() {
         fresh_series(TEST, Series::LowObjectsAndSlots),
         metal_system(),
     ) else {
-        eprintln!("skipped: no adapter of this machine meets the floor");
+        eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
         return;
     };
     let defaults = Series::Defaults.options();

@@ -21,8 +21,8 @@ mod recorder;
 mod catalog;
 mod compare;
 mod derived;
+mod flatten;
 mod kinds;
 mod rules;
 
-/// The outcome of a test: a failure says what went wrong.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;

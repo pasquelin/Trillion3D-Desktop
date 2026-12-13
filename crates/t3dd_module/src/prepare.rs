@@ -26,15 +26,13 @@
 //!
 //! ```compile_fail,E0521
 //! use t3dd_base::EngineError;
-//! use t3dd_module::{ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule};
+//! use t3dd_module::{ModuleDefinition, PrepareContext, PreparedModule};
 //!
 //! // A module whose preparation sends its context away, to enlist after `prepare` returned.
 //! struct Keeper;
 //!
 //! impl ModuleDefinition for Keeper {
-//!     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-//!         Ok(ModuleDeclarations::new())
-//!     }
+//!     t3dd_module::declares_nothing!();
 //!
 //!     fn prepare(
 //!         &self,
@@ -126,7 +124,11 @@ pub(crate) struct Blocked {
 /// declarations, never written after, and lent to each preparation by a clone of the pointer.
 pub(crate) type OfferList = Arc<[(&'static str, bool)]>;
 
-/// An offer a preparation may take: the module that makes it, its name, and its place.
+/// Who makes an offer the program of the host gives at its launch: no module, the empty name.
+pub(crate) const OFFERED_BY_HOST: &str = "";
+
+/// An offer a preparation may take: the module that makes it — `OFFERED_BY_HOST` for the
+/// host —, its name, and its place.
 pub(crate) struct OfferToTake {
     pub(crate) from: &'static str,
     pub(crate) name: &'static str,
@@ -267,7 +269,7 @@ impl<'a> PrepareContext<'a> {
         self.blocked = Some(Blocked {
             capability,
             name: t3dd_collections::intern(capability).ok(),
-            head: crate::commands::name_head(capability),
+            head: t3dd_collections::name_head(capability),
             reason,
             keep,
         });
@@ -436,6 +438,26 @@ impl<'a> PrepareContext<'a> {
         from: &'static str,
         name: &'static str,
     ) -> Result<OfferLease, EngineError> {
+        self.lease_of(from, name)
+    }
+
+    /// Takes the value `name` the program of the host offered at its launch
+    /// (`EngineBuilder::host_offer`): a lease on it, as for an offer of a module. The host lives
+    /// as long as the engine: the value comes back to its place at the stop of the module, and
+    /// a switch-on takes it again. One pop of a queue.
+    ///
+    /// # Errors
+    ///
+    /// `module.offer_undeclared` (not declared by `takes_from_host`), `module.offer_absent` (the
+    /// program offered no such value: the module goes on without it), `module.offer_held` (a
+    /// lease still holds the value).
+    pub fn take_host_offer(&mut self, name: &'static str) -> Result<OfferLease, EngineError> {
+        self.lease_of(OFFERED_BY_HOST, name)
+    }
+
+    /// The lease of the offer `name` of `from` — the empty name for the host —, as
+    /// `take_offer` and `take_host_offer` give it.
+    fn lease_of(&self, from: &'static str, name: &'static str) -> Result<OfferLease, EngineError> {
         let Some(offer) = self
             .inputs
             .to_take

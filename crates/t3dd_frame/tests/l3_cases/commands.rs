@@ -3,15 +3,10 @@
 //! the step and by the tests of the crate itself, which take this file by its path.
 
 use t3dd_base::{KnownModule, MonotonicClock};
-use t3dd_collections::ContentHash;
-use t3dd_command::{
-    CallSource, CommandSet, CommandSettingsValues, HostFacts, Registry, RegistryBuilder,
-};
+use t3dd_command::{CommandSet, CommandSettingsValues, HostFacts, Registry, RegistryBuilder};
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{
-    DeclIndex, EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, SettingValue,
-    SettingsEntry, SettingsRegistry, SourceSnapshot, prepare_source,
-};
+use t3dd_settings::test_support::project_swap;
+use t3dd_settings::{DeclIndex, SettingValue, SettingsEntry, SettingsRegistry};
 
 /// The registry of commands of the tests: no command, the host of the tests, reading its
 /// deadlines on `clock` when given.
@@ -62,8 +57,7 @@ pub const SAVES_SOURCE: u32 = 9;
 
 /// The settings service of `registry`, its saves on a source of calls of the interface.
 pub fn test_settings_service(registry: SettingsRegistry) -> SettingsService {
-    let compiler = registry.profile_compiler();
-    SettingsService::new(registry, compiler, CallSource::interface(SAVES_SOURCE).id())
+    t3dd_settings::test_support::test_settings_service(registry, SAVES_SOURCE)
 }
 
 /// The entry that swaps in a file of the project holding `value` for `name`, the `made`-th
@@ -74,27 +68,5 @@ pub fn project_write(
     value: SettingValue,
     made: u64,
 ) -> SettingsEntry {
-    project_writes(index, [(name, value)], made)
-}
-
-/// `project_write`, the file holding each of `values` for its name, one per line.
-pub fn project_writes<'a>(
-    index: &DeclIndex,
-    values: impl IntoIterator<Item = (&'a str, SettingValue)>,
-    made: u64,
-) -> SettingsEntry {
-    let mut file = ParsedSettingsFile::new(FileOrigin {
-        layer: FileLayer::Project,
-        path: Box::from("settings/project.toml"),
-        content: ContentHash::of(&made.to_le_bytes()),
-    });
-    for (line, (name, value)) in (1..).zip(values) {
-        file.push_value(
-            index,
-            name,
-            EntryValue::Value(value),
-            FilePosition { line, column: 1 },
-        );
-    }
-    SettingsEntry::SwapSource(Box::new(prepare_source(&SourceSnapshot::default(), file)))
+    project_swap(index, &[(name, value)], made)
 }

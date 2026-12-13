@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use t3dd_base::StableId;
 use t3dd_collections::ContentHash;
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
-use t3dd_ecs::query::QueryState;
 use t3dd_ecs::test_support::give;
 use t3dd_ecs::{
     AppliedFrom, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
@@ -21,8 +20,7 @@ use t3dd_ecs::{
 };
 use t3dd_reflect::{Reflect, TypeDesc};
 
-/// The result of a test that may fail on an error of the world.
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// A speed, written by the author: what the fingerprint of the content reads.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]
@@ -85,12 +83,9 @@ impl Default for Mark {
 pub struct Leads;
 
 impl Component for Leads {
-    const DECL: &'static ComponentDecl =
-        &ComponentDecl::of::<Leads>().with_relation(RelationDecl {
-            targets: RelationTargets::Many,
-            on_target_destroyed: OnTargetDestroyed::Remove,
-            ordered: false,
-        });
+    const DECL: &'static ComponentDecl = &ComponentDecl::of::<Leads>().with_relation(
+        RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::Remove),
+    );
 }
 
 /// A weight, written by the author.
@@ -540,11 +535,10 @@ pub static UNGROUPED_BAND: ComponentDecl = {
 /// The link, to one entity rather than many.
 pub static SINGLE_LEADS: ComponentDecl = {
     let mut decl = *Leads::DECL;
-    decl.relation = Some(RelationDecl {
-        targets: RelationTargets::One,
-        on_target_destroyed: OnTargetDestroyed::Remove,
-        ordered: false,
-    });
+    decl.relation = Some(RelationDecl::unordered(
+        RelationTargets::One,
+        OnTargetDestroyed::Remove,
+    ));
     decl
 };
 
@@ -705,23 +699,11 @@ pub fn world_of(modules: &Modules<'_>) -> Result<World, EcsError> {
     World::new(&types(modules)?, &crate::page_rules::page_rules())
 }
 
-/// The rows of `T` a query of the world walks.
-pub fn rows_of<T: Component>(world: &mut World) -> Result<u32, EcsError> {
-    let mut state = QueryState::<&T>::new(world.types())?;
-    let mut rows = 0_u32;
-    world
-        .query(&mut state, WorldVersion(0))?
-        .for_each(|_| rows += 1)?;
-    Ok(rows)
-}
+pub use crate::rows_of::rows_of;
 
 /// The step of one node after the boundary of `world`.
 pub fn step_after(world: &World) -> VersionRange {
-    let before = world.version();
-    VersionRange {
-        start: WorldVersion(before.0 + 1),
-        end: WorldVersion(before.0 + 2),
-    }
+    VersionRange::after(world.version(), 1)
 }
 
 /// Moves the boundary of `world` on by a step of one node, so that what changes after it is
@@ -782,15 +764,12 @@ pub const LISTENER: &str = "test.reload.listener";
 /// A world of the modules `first` then `second` peopled with `count` members, a heat and a link
 /// on some of them, the two resources placed, an event of each type ranged and a reader of the
 /// pongs.
-pub fn peopled(count: u32) -> Result<(World, Vec<EntityHandle>), Box<dyn std::error::Error>> {
+pub fn peopled(count: u32) -> Outcome<(World, Vec<EntityHandle>)> {
     peopled_of(&IN_ORDER, count)
 }
 
 /// A world of the types of `modules`, peopled as `peopled` does.
-pub fn peopled_of(
-    modules: &Modules<'_>,
-    count: u32,
-) -> Result<(World, Vec<EntityHandle>), Box<dyn std::error::Error>> {
+pub fn peopled_of(modules: &Modules<'_>, count: u32) -> Outcome<(World, Vec<EntityHandle>)> {
     let mut world = world_of(modules)?;
     let mut made = Vec::with_capacity(usize::try_from(count)?);
     for rank in 0..count {
@@ -985,9 +964,7 @@ pub struct Followed {
 
 /// The moves of `give_each` on a second member after a first made them, `between` done on the
 /// world between the two.
-pub fn edges_followed(
-    between: impl FnOnce(&mut World) -> Result<(), Box<dyn std::error::Error>>,
-) -> Result<Followed, Box<dyn std::error::Error>> {
+pub fn edges_followed(between: impl FnOnce(&mut World) -> Outcome) -> Outcome<Followed> {
     let mut world = world()?;
     // Two members of the same types (ranks 1 and 13: a speed, a weight and a lamp).
     let (one, two) = (

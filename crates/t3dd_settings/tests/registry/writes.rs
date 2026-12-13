@@ -11,7 +11,7 @@ use t3dd_settings::{
 };
 
 use crate::{builder, dry_runs, file, freeze, key, prepared, run, set, value, write, write_in};
-use t3dd_settings::test_support::name_key;
+use t3dd_base::test_support::name_key;
 
 #[test]
 fn identical_write_notifies_nobody() {
@@ -42,7 +42,7 @@ fn only_changed_fields_flagged() {
     // A world holds its copy of the shadow settings; one field written: its buffer marks that
     // field, and no other, when the world applies it.
     let mut registry = freeze(builder(HostProfile::Development));
-    let track = TrackId::from_raw(0);
+    let track = TrackId::MAIN;
     let mut copies = registry.track_born(track, None, None);
     let shadow = &crate::sets::SHADOW_SET;
     let (_, version, _) = run(
@@ -98,7 +98,7 @@ fn every_buffer_applied_is_cleared_at_the_next_clear() {
     // Clears with no buffer between them, then a buffer after each: each buffer's mark is there
     // until the clear after it, and gone after it, however many clears found nothing to clear.
     let mut registry = freeze(builder(HostProfile::Development));
-    let track = TrackId::from_raw(0);
+    let track = TrackId::MAIN;
     let mut copies = registry.track_born(track, None, None);
     let shadow = &crate::sets::SHADOW_SET;
     let marked = |copies: &t3dd_settings::PublishedCopies| {
@@ -279,7 +279,7 @@ fn invalid_combination_names_settings() {
         panic!("refused: {replies:?}");
     };
     assert_eq!(refusal.code(), Some(codes::INVALID_COMBINATION));
-    let [(path, error)] = refused.as_slice() else {
+    let [(path, _, error)] = refused.as_slice() else {
         panic!("the line written, refused: {refused:?}");
     };
     assert!(path.is_empty(), "a line of no file: {path}");
@@ -734,7 +734,7 @@ fn former_values_leave_to_be_freed_off_the_frame() {
     // shape (compiled off the frame, by the compiler of the task that reads the files). The
     // answers, the entries replaced, the values published and the names read all go to
     // `released_*`, which the service batch empties off the frame.
-    let tracks = [TrackId::from_raw(0), TrackId::from_raw(1)];
+    let tracks = [TrackId::MAIN, TrackId::from_raw(1)];
     for track in tracks {
         registry.track_born(track, None, None);
     }
@@ -775,6 +775,7 @@ fn former_values_leave_to_be_freed_off_the_frame() {
                 at: crate::position(0),
             }],
             at: crate::position(0),
+            inline: None,
         }];
         let mut swapped = prepare_source(&held, profiles);
         compiler.compile(&mut swapped, registry.registry_settings());
@@ -907,7 +908,7 @@ fn a_well_named_setting_with_a_bad_address_names_the_address() {
 static FOG: [t3dd_base::KnownModule; 1] = [t3dd_base::KnownModule {
     name: ModuleName("fog"),
     extra_domains: &[],
-    hosts: t3dd_base::HostSet::EMPTY,
+    hosts: t3dd_base::HostSet::NONE,
 }];
 
 #[test]

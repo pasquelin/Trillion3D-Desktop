@@ -43,14 +43,14 @@ pub static FRAME: Frame = Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::{self, cpu_level};
+    use bench_runner::test_support::{self, aarch64_level};
 
     /// The frame builds `game-release` and asks a build that unwinds (`Frame::built_as_asked`
     /// refuses any other, tested in `bench_runner::pair`).
     #[test]
     fn the_frame_builds_a_profile_that_unwinds() {
         assert_eq!(FRAME.panic, Some("unwind"));
-        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let m2 = aarch64_level("apple-m2", &["neon"]);
         assert!(
             FRAME
                 .replay_build(&m2)

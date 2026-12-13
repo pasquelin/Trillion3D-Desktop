@@ -6,11 +6,18 @@
 //! `frame.status`, `frame.track.list` and `frame.track.describe` read it on the caller's
 //! thread, never in a frame. The set `FRAME_SET` holds them; the host gives it to the registry.
 
+#[cfg(test)]
+mod answers_tests;
 mod board;
 mod declared;
 
-pub(crate) use board::TouchedMarks;
-pub use board::{ConductorRecord, StatusBoard, StatusReader};
+pub(crate) use board::words::{Words, WordsIn, WordsOut, in_words};
+pub use board::{
+    ConductorCycle, ConductorEvents, ConductorHolds, ConductorRecord, ConductorTallies, CycleTally,
+    MainServiceCounts, OutputImages, OutputPlace, SourceStanding, SourceTally, StatusBoard,
+    StatusReader, TrackCounts, TrackProgress,
+};
+pub(crate) use board::{TouchedMarks, count_of, word_of};
 pub use declared::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
     ActivityPlaceEntry, ActivityStageEntry, ConductorEntry, FrameEventWords, FrameStatus,
