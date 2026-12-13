@@ -6,13 +6,11 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock};
+use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_command::{Capabilities, HostFacts};
 use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
 use t3dd_gpu::{BackendChoice, GpuSettings};
-use t3dd_module::test_support::{
-    PrepareGiven, TEST_DEDICATED_THREADS, host_values, prepare, present_module,
-};
+use t3dd_module::test_support::{PrepareGiven, TEST_DEDICATED_THREADS, host_values, prepare};
 use t3dd_module::{ModuleHost, ModuleState, PresentModule};
 use t3dd_settings::fact_names::GPU_API;
 use t3dd_settings::{FactSet, FactValue, SettingSetValue};
@@ -23,8 +21,8 @@ use t3dd_topology::test_support::one_level_machine;
 static DIRECTORY: &[KnownModule] = &[];
 
 /// The module `gpu` of the platform, as the generated list of a game names it.
-static PRESENT: PresentModule = present_module(
-    "gpu",
+static PRESENT: PresentModule = PresentModule::new(
+    ModuleName("gpu"),
     &[],
     HostSet::of(&[HostKind::Game]),
     &t3dd_gpu_module::MODULE,

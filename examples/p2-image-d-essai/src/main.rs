@@ -37,8 +37,8 @@ use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use p2_image_d_essai::{
-    Extent, GPU, Outcome, TestPatternSettings, example_module, size_fits_device,
-    submit_test_pattern, test_pattern_in,
+    Extent, GPU, Outcome, TestPatternSettings, size_fits_device, submit_test_pattern,
+    test_pattern_in,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{
@@ -768,7 +768,7 @@ fn json_text(text: &str) -> String {
 /// opened within the wait and stops the engine. Both of rank 0, its name orders it after `gpu`
 /// (`MODULE_NAME`): started after it, stopped before it, whoever asks the stop; its thread
 /// holds the device until the texture lent is given back, past that stop if it must.
-static DRAWING_ENTRY: PresentModule = example_module(
+static DRAWING_ENTRY: PresentModule = PresentModule::new(
     ModuleName(MODULE_NAME),
     &[],
     HostSet::of(&[HostKind::Game]),

@@ -28,7 +28,9 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
-use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock, NanoDuration, TrackId};
+use t3dd_base::{
+    HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration, TrackId,
+};
 use t3dd_command::test_support::test_registry_builder;
 use t3dd_command::{Capabilities, HostFacts};
 use t3dd_ecs::World;
@@ -43,7 +45,7 @@ use t3dd_gpu::{
     TextureId, TextureUsage, module_device,
 };
 use t3dd_module::test_support::{
-    self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, present_module, types_of,
+    self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, types_of,
 };
 use t3dd_module::{
     ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
@@ -54,8 +56,12 @@ use t3dd_topology::test_support::one_level_machine;
 
 /// The module `gpu` on the realization of Metal alone.
 static MODULE: GpuModule = GpuModule::new(&[t3dd_gpu_metal::REALIZATION], None);
-static PRESENT: PresentModule =
-    present_module("gpu", &[], HostSet::of(&[HostKind::Editor]), &MODULE);
+static PRESENT: PresentModule = PresentModule::new(
+    ModuleName("gpu"),
+    &[],
+    HostSet::of(&[HostKind::Editor]),
+    &MODULE,
+);
 
 /// The directory of the test: no module beyond the one present.
 static DIRECTORY: &[KnownModule] = &[];

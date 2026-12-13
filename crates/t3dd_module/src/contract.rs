@@ -61,6 +61,49 @@ pub struct PresentModule {
     pub fingerprint: LoadFingerprint,
 }
 
+/// Fixed (structure): the load fingerprint of an entry written by hand rather than generated
+/// (`PresentModule::new`): empty, until a generated list computes it for the module.
+const NO_FINGERPRINT: LoadFingerprint = LoadFingerprint {
+    toolchain: [0; t3dd_base::FINGERPRINT_PART_BYTES],
+    build_options: [0; t3dd_base::FINGERPRINT_PART_BYTES],
+    api_catalog: [0; t3dd_base::FINGERPRINT_PART_BYTES],
+};
+
+/// Fixed (structure): the initial state of an entry written by hand (`PresentModule::new`): on at
+/// the launch, in development and shipped alike.
+const ALWAYS_ON: InitialState = InitialState {
+    development: true,
+    shipped: true,
+};
+
+impl PresentModule {
+    /// The entry of `module`, named `name`, requiring `requires`, on the hosts `hosts`, as a list
+    /// written by hand gives it (the examples, the editor, the tests): no other domain of
+    /// commands, no fact needed, switched without the scope `admin`, on at the launch in
+    /// development and shipped alike, never reloaded, its load fingerprint empty. An entry that
+    /// differs on another field starts from it (`PresentModule { field, ..PresentModule::new(…) }`).
+    #[must_use]
+    pub const fn new(
+        name: ModuleName,
+        requires: &'static [&'static str],
+        hosts: HostSet,
+        module: &'static dyn ModuleDefinition,
+    ) -> Self {
+        Self {
+            name,
+            extra_domains: &[],
+            requires,
+            hosts,
+            switch_needs_admin: false,
+            needs: &[],
+            initial_state: ALWAYS_ON,
+            module,
+            reloadable: false,
+            fingerprint: NO_FINGERPRINT,
+        }
+    }
+}
+
 impl core::fmt::Debug for PresentModule {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("PresentModule")

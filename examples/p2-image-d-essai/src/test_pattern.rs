@@ -5,58 +5,18 @@
 //! amendment 25 line 5, `docs/design/gpu.md` amendment 59).
 
 use t3dd_alloc::declare_account;
-use t3dd_base::{HostKind, HostSet, ModuleName};
+use t3dd_base::{HostKind, HostSet};
 use t3dd_gpu::{
     AccessMask, BackgroundSubmit, ColorAttachment, DeviceObject, GpuDevice, GpuError, LoadAction,
     PassHeader, PassRegion, QueueRole, RenderPassDesc, StageMask, StoreAction, SyncCut,
     TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
 };
-use t3dd_module::{InitialState, LoadFingerprint, ModuleDefinition, PresentModule};
+use t3dd_module::PresentModule;
 use t3dd_reflect::Reflect;
 use t3dd_settings::Settings;
 
-/// Fixed (structure): the load fingerprint of a module of the lists of the examples, written by
-/// hand until the generated list of a game takes the module of its own crate (lot
-/// `projet-module-du-jeu`).
-const NO_FINGERPRINT: LoadFingerprint = LoadFingerprint {
-    toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-    build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-    api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-};
-
-/// Fixed (structure): on at the launch, in development and shipped alike.
-const ALWAYS_ON: InitialState = InitialState {
-    development: true,
-    shipped: true,
-};
-
-/// The entry of `module` in the lists of the examples, named `name`, requiring `requires`, on
-/// the hosts `hosts`: no other domain of commands, no fact needed, switched without the scope
-/// `admin`, on at the launch (`ALWAYS_ON`), never reloaded, its fingerprint empty
-/// (`NO_FINGERPRINT`). Only what changes between the entries is given.
-#[must_use]
-pub const fn example_module(
-    name: ModuleName,
-    requires: &'static [&'static str],
-    hosts: HostSet,
-    module: &'static dyn ModuleDefinition,
-) -> PresentModule {
-    PresentModule {
-        name,
-        extra_domains: &[],
-        requires,
-        hosts,
-        switch_needs_admin: false,
-        needs: &[],
-        initial_state: ALWAYS_ON,
-        module,
-        reloadable: false,
-        fingerprint: NO_FINGERPRINT,
-    }
-}
-
 /// The module `gpu` in the lists of the examples of the test pattern, never reloaded.
-pub static GPU: PresentModule = example_module(
+pub static GPU: PresentModule = PresentModule::new(
     t3dd_gpu::MODULE_NAME,
     &[],
     HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Tool]),

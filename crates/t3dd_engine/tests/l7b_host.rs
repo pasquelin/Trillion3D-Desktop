@@ -23,8 +23,8 @@ use t3dd_command::test_support::{
 };
 use t3dd_command::{CallRequest, CallTicket, Grants, Registry};
 use t3dd_module::{
-    BuildMark, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    BuildMark, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
+    RunningModule, ServiceContext, StartOutput, StopContext,
 };
 
 use self::common::{Project, alone};
@@ -184,25 +184,12 @@ impl RunningModule for Watcher {
 }
 
 /// The module of the tests, as the generated list of a program names it.
-static WATCHER: PresentModule = PresentModule {
-    name: ModuleName("watcher"),
-    extra_domains: &[],
-    requires: &[],
-    hosts: HostSet::of(&[HostKind::Game]),
-    switch_needs_admin: false,
-    needs: &[],
-    initial_state: InitialState {
-        development: true,
-        shipped: true,
-    },
-    module: &Watcher,
-    reloadable: false,
-    fingerprint: LoadFingerprint {
-        toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-    },
-};
+static WATCHER: PresentModule = PresentModule::new(
+    ModuleName("watcher"),
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &Watcher,
+);
 
 /// The modules of a program of the tests: the watcher alone.
 static WATCHED: [&PresentModule; 1] = [&WATCHER];

@@ -14,8 +14,8 @@ use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, Registry};
 use t3dd_engine::test_support::launch_arguments;
 use t3dd_engine::{Engine, EngineBuilder, error_text};
 use t3dd_module::{
-    BuildMark, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    BuildMark, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
+    RunningModule, ServiceContext, StartOutput, StopContext,
 };
 
 /// Fixed (structure): the instant of a due of service already passed, which makes the host serve
@@ -94,25 +94,12 @@ impl RunningModule for Running {
 
 /// The entry of the module of the tests in a list of present modules, `module` its definition.
 pub const fn present(module: &'static Served) -> PresentModule {
-    PresentModule {
-        name: ModuleName("served"),
-        extra_domains: &[],
-        requires: &[],
-        hosts: HostSet::of(&[HostKind::Game]),
-        switch_needs_admin: false,
-        needs: &[],
-        initial_state: InitialState {
-            development: true,
-            shipped: true,
-        },
+    PresentModule::new(
+        ModuleName("served"),
+        &[],
+        HostSet::of(&[HostKind::Game]),
         module,
-        reloadable: false,
-        fingerprint: LoadFingerprint {
-            toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-            build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-            api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        },
-    }
+    )
 }
 
 /// The directory of the engine of the tests: no module beyond those present.

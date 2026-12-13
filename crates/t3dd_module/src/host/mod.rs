@@ -1267,7 +1267,7 @@ mod test_kit {
     use std::num::NonZeroUsize;
 
     use t3dd_base::test_support::Outcome;
-    use t3dd_base::{EngineError, HostKind, HostSet, InitialState, NanoDuration};
+    use t3dd_base::{EngineError, HostKind, HostSet, InitialState, ModuleName, NanoDuration};
 
     use super::ModuleHostValues;
     use crate::contract::{ModuleDefinition, PreparedModule, PresentModule};
@@ -1336,8 +1336,8 @@ mod test_kit {
                 development: switched_on,
                 shipped: switched_on,
             },
-            ..crate::test_support::present_module(
-                name,
+            ..PresentModule::new(
+                ModuleName(name),
                 requires,
                 HostSet::of(&[HostKind::Game]),
                 module,

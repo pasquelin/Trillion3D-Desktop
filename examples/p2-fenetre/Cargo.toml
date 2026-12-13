@@ -42,9 +42,6 @@ t3dd_tasks = { path = "../../crates/t3dd_tasks" }
 # (`t3dd_engine::test_support::launch_arguments`).
 t3dd_base = { path = "../../crates/t3dd_base", features = ["test-support"] }
 t3dd_engine = { path = "../../crates/t3dd_engine", features = ["test-support"] }
-# The entry of the generated list of a module of the tests
-# (`t3dd_module::test_support::present_module`).
-t3dd_module = { path = "../../crates/t3dd_module", features = ["test-support"] }
 serde_json = { workspace = true }
 # The world the module of the test reads the device of the module `gpu` in.
 t3dd_ecs = { path = "../../crates/t3dd_ecs" }

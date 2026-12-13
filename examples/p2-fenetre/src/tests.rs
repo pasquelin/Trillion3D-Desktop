@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use p2_image_d_essai::{PATTERN_ACCOUNT, TestPatternSettings};
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::test_support::TestFolder;
-use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, Nanos};
+use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, ModuleName, Nanos};
 use t3dd_command::{
     CallRequest, CallSource, CallTicket, Envelope, Grants, InvocationId, Registry, Status,
 };
@@ -26,7 +26,6 @@ use t3dd_ecs::World;
 use t3dd_engine::test_support::launch_arguments;
 use t3dd_engine::{EngineBuilder, ExitCause, error_text};
 use t3dd_gpu::{MemoryGroup, MemoryGrouping};
-use t3dd_module::test_support::present_module;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule,
     PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
@@ -345,8 +344,12 @@ impl RunningModule for Driving {
 }
 
 /// The entry of the module of the test.
-static DRIVER_ENTRY: PresentModule =
-    present_module("driver", &[], HostSet::of(&[HostKind::Game]), &DRIVER);
+static DRIVER_ENTRY: PresentModule = PresentModule::new(
+    ModuleName("driver"),
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &DRIVER,
+);
 
 /// The modules of the example, then the module of the test.
 static WITH_DRIVER: [&PresentModule; 6] = [
@@ -369,8 +372,8 @@ fn reference_loop() -> Result<Box<dyn WindowBackend>, WindowError> {
 static REFERENCE_WINDOWS: WindowModule = WindowModule::new(reference_loop);
 
 /// Its entry, in place of the one on winit.
-static REFERENCE_WINDOW: PresentModule = present_module(
-    t3dd_platform::MODULE_NAME.0,
+static REFERENCE_WINDOW: PresentModule = PresentModule::new(
+    ModuleName(t3dd_platform::MODULE_NAME.0),
     &["input"],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &REFERENCE_WINDOWS,

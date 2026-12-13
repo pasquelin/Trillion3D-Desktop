@@ -39,8 +39,8 @@ use std::thread::Thread;
 use std::time::Instant;
 
 use p2_image_d_essai::{
-    Extent, GPU, PatternSubmitted, TestPatternSettings, example_module, size_fits_device,
-    submit_test_pattern, test_pattern_in,
+    Extent, GPU, PatternSubmitted, TestPatternSettings, size_fits_device, submit_test_pattern,
+    test_pattern_in,
 };
 use t3dd_alloc::{AccountsFull, TrimReport, TrimScope};
 use t3dd_base::{
@@ -52,7 +52,7 @@ use t3dd_collections::NameError;
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Effect, Grants, Registry,
 };
-use t3dd_engine::{EngineBuilder, error_text};
+use t3dd_engine::EngineBuilder;
 use t3dd_gpu::codes as gpu_codes;
 use t3dd_gpu::{
     BackgroundState, BackgroundSubmit, BackgroundTicket, DeviceObject, GpuDevice, GpuError,
@@ -1247,7 +1247,7 @@ fn give_back(device: &GpuDevice, texture: TextureId) {
 
 /// The module `input`.
 #[cfg(feature = "module-input")]
-static INPUT: PresentModule = example_module(
+static INPUT: PresentModule = PresentModule::new(
     t3dd_input::MODULE_NAME,
     &[],
     HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Tool]),
@@ -1256,7 +1256,7 @@ static INPUT: PresentModule = example_module(
 
 /// The module `window`, on winit.
 #[cfg(feature = "module-window")]
-static WINDOW: PresentModule = example_module(
+static WINDOW: PresentModule = PresentModule::new(
     t3dd_platform::MODULE_NAME,
     &["input"],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
@@ -1265,7 +1265,7 @@ static WINDOW: PresentModule = example_module(
 
 /// The module `present`.
 #[cfg(feature = "module-present")]
-static PRESENT: PresentModule = example_module(
+static PRESENT: PresentModule = PresentModule::new(
     t3dd_present::MODULE_NAME,
     &["gpu"],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
@@ -1280,7 +1280,7 @@ static LINK: PresentModule = PresentModule {
         development: true,
         shipped: false,
     },
-    ..example_module(
+    ..PresentModule::new(
         t3dd_link::MODULE_NAME,
         &[],
         HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Server]),
@@ -1289,7 +1289,7 @@ static LINK: PresentModule = PresentModule {
 };
 
 /// The module of the example, last: it reads the outputs of `present`.
-static TEST_PATTERN_ENTRY: PresentModule = example_module(
+static TEST_PATTERN_ENTRY: PresentModule = PresentModule::new(
     MODULE_NAME,
     &["gpu"],
     HostSet::of(&[HostKind::Game]),
@@ -1319,21 +1319,9 @@ static DIRECTORY: &[KnownModule] = &[];
 const MARK: BuildMark = BuildMark("");
 
 fn main() -> ExitCode {
-    let builder =
-        EngineBuilder::new(HostKind::Game, LAUNCH_PROFILE).modules(MODULES, DIRECTORY, MARK);
-    let mut engine = match builder.start() {
-        Ok(engine) => engine,
-        Err(refused) => {
-            eprintln!("{}", error_text(&refused));
-            return ExitCode::FAILURE;
-        }
-    };
-    if let Err(failed) = engine.run() {
-        eprintln!("{}", error_text(&failed));
-        let _report = engine.stop();
-        return ExitCode::FAILURE;
-    }
-    engine.stop().exit_code()
+    EngineBuilder::new(HostKind::Game, LAUNCH_PROFILE)
+        .modules(MODULES, DIRECTORY, MARK)
+        .run_to_exit()
 }
 
 #[cfg(all(test, feature = "module-window", feature = "module-present"))]

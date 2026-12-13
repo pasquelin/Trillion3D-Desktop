@@ -26,7 +26,7 @@ use t3dd_command::{
     OutboundWaker, Registry, SubscriptionId, TopicId,
 };
 use t3dd_engine::{HostLaunch, ServedBy, error_text, start_declaring};
-use t3dd_module::{InitialState, LoadFingerprint, ModuleDefinition, PresentModule};
+use t3dd_module::{InitialState, PresentModule};
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetDecl;
 use t3dd_settings::commands::{FILE_CHANGED, PENDING_CHANGED, SETTING_CHANGED};
@@ -66,82 +66,45 @@ const SETTING_PENDING_TOPIC: &str = PENDING_CHANGED.name;
 /// through it.
 static GPU_MODULE: t3dd_gpu::GpuModule = t3dd_gpu::GpuModule::new(&[], None);
 
-/// Fixed (structure): the load fingerprint of a module of the list of the editor, written by hand
-/// until a generated list takes the modules of its crates; a module only declared is never loaded.
-const NO_FINGERPRINT: LoadFingerprint = LoadFingerprint {
-    toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-    build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-    api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-};
-
-/// Fixed (structure): on at the launch in development and shipped alike, as the manifests of the
-/// modules below say (`initial-state`), which the test of their names reads.
-const ON: InitialState = InitialState {
-    development: true,
-    shipped: true,
-};
-
-/// A module of the engine the editor links, declared to its host, never run: its name, what it
-/// requires and the hosts it lives on as its manifest says.
-const fn linked(
-    name: t3dd_base::ModuleName,
-    requires: &'static [&'static str],
-    hosts: HostSet,
-    initial_state: InitialState,
-    module: &'static dyn ModuleDefinition,
-) -> PresentModule {
-    PresentModule {
-        name,
-        extra_domains: &[],
-        requires,
-        hosts,
-        switch_needs_admin: false,
-        needs: &[],
-        initial_state,
-        module,
-        reloadable: false,
-        fingerprint: NO_FINGERPRINT,
-    }
-}
-
-static GPU: PresentModule = linked(
+// The modules of the engine the editor links, declared to its host, never run: what each requires
+// and the hosts it lives on as its manifest says; on at the launch as the manifests say
+// (`initial-state`), which the test of their names reads: all of them, save `link`.
+static GPU: PresentModule = PresentModule::new(
     t3dd_gpu::MODULE_NAME,
     &[],
     HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Tool]),
-    ON,
     &GPU_MODULE,
 );
-static INPUT: PresentModule = linked(
+static INPUT: PresentModule = PresentModule::new(
     t3dd_input::MODULE_NAME,
     &[],
     HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Tool]),
-    ON,
     &t3dd_input::MODULE,
 );
-static WINDOW: PresentModule = linked(
+static WINDOW: PresentModule = PresentModule::new(
     t3dd_platform::MODULE_NAME,
     &["input"],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
-    ON,
     &t3dd_platform::MODULE,
 );
-static PRESENT: PresentModule = linked(
+static PRESENT: PresentModule = PresentModule::new(
     t3dd_present::MODULE_NAME,
     &["gpu"],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
-    ON,
     &t3dd_present::MODULE,
 );
-static LINK: PresentModule = linked(
-    t3dd_link::MODULE_NAME,
-    &[],
-    HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Server]),
-    InitialState {
+static LINK: PresentModule = PresentModule {
+    initial_state: InitialState {
         development: true,
         shipped: false,
     },
-    &t3dd_link::MODULE,
-);
+    ..PresentModule::new(
+        t3dd_link::MODULE_NAME,
+        &[],
+        HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Server]),
+        &t3dd_link::MODULE,
+    )
+};
 
 /// Fixed (structure): the modules of the engine the editor links, in the order of their
 /// requirements, declared to its host (`core.md` amendment 63): their sets, their keys, the
