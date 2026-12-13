@@ -1973,10 +1973,11 @@ mod panic_tests {
         let lane = scheduler.open_lane(sequencer("test.closes"))?;
         let generation = lane.generation;
         let case = case_of(&scheduler, &lane);
-        // Lowered as the guard falls, whatever way the test ends.
-        let close_held = t3dd_base::test_support::Lift::holding(&case.holds_close);
         let pushed = AtomicBool::new(false);
         let (closed, again) = std::thread::scope(|scope| {
+            // Lowered as the guard falls, whatever way the test ends: inside the scope, so that a
+            // failure lets the close go before the scope joins it.
+            let close_held = t3dd_base::test_support::Lift::holding(&case.holds_close);
             let closer = scope.spawn(|| lane.close());
             assert!(
                 until(|| case.close_held.load(Ordering::Acquire)),

@@ -639,7 +639,7 @@ static CLOSED: AtomicBool = AtomicBool::new(false);
 
 fn panics_once_closed(ctx: &TaskContext<'_>, payload: TaskPayload) {
     CLOSE_BEGUN.store(true, Ordering::Release);
-    let _closed = until(|| CLOSED.load(Ordering::Acquire));
+    held_until(&CLOSED);
     panics(ctx, payload);
 }
 
@@ -657,10 +657,12 @@ fn a_closed_lane_whose_element_panicked_frees_its_case() {
         config.lanes.max_lanes = 1;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let lane = scheduler.open_lane(spec("test.closed_panics", 1, 4, Band::Service))?;
+        // The element let go as the guard falls, whatever way the test ends.
+        let closed = Lift::releasing(&CLOSED);
         lane.push(&PANICS_ONCE_CLOSED, element(V4, 0), None)?;
         assert!(until(|| CLOSE_BEGUN.load(Ordering::Acquire)));
         assert_eq!(lane.close().dropped, 0);
-        CLOSED.store(true, Ordering::Release);
+        drop(closed);
         let mut again = None;
         assert!(
             until(|| {

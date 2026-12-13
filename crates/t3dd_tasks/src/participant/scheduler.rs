@@ -3419,22 +3419,24 @@ mod tests {
             "the timekeeper runs"
         );
         let slot = &shared.slots[shared.timekeeper_slot()];
-        let hold_after_sleep_raised = Lift::holding(&slot.state.hold_after_sleep);
-        let armed = scheduler.arm_timer(TimerSpec {
-            name: "test.due_at_the_stop_kept",
-            module: ModuleName("test"),
-            kind: &COUNT_FIRED_ON_THE_TIMEKEEPER,
-            payload: TaskPayload::default(),
-            first_due: shared.clock.now(),
-            period: None,
-            tolerance_ns: Some(0),
-        });
-        assert!(armed.is_ok());
-        assert!(
-            until(|| slot.state.held_after_sleep.load(Ordering::Acquire)),
-            "the timekeeper never found the timer due"
-        );
         std::thread::scope(|scope| {
+            // Inside the scope, so that a failure lets the timekeeper go before the scope joins
+            // the stop.
+            let hold_after_sleep_raised = Lift::holding(&slot.state.hold_after_sleep);
+            let armed = scheduler.arm_timer(TimerSpec {
+                name: "test.due_at_the_stop_kept",
+                module: ModuleName("test"),
+                kind: &COUNT_FIRED_ON_THE_TIMEKEEPER,
+                payload: TaskPayload::default(),
+                first_due: shared.clock.now(),
+                period: None,
+                tolerance_ns: Some(0),
+            });
+            assert!(armed.is_ok());
+            assert!(
+                until(|| slot.state.held_after_sleep.load(Ordering::Acquire)),
+                "the timekeeper never found the timer due"
+            );
             let stop = scope.spawn(|| scheduler.stop_here());
             assert!(until(|| shared.stopping.load(Ordering::Acquire)));
             std::thread::sleep(STOP_STILL_WAITS);
@@ -3475,26 +3477,27 @@ mod tests {
         let began = Arc::new(AtomicBool::new(false));
         let go = Arc::new(AtomicBool::new(false));
         let (begun, let_go) = (Arc::clone(&began), Arc::clone(&go));
-        assert!(
-            scheduler
-                .spawn_boxed(
-                    Band::Service,
-                    TaskTraits::default(),
-                    Box::new(move |_| {
-                        begun.store(true, Ordering::Release);
-                        held_until(&let_go);
-                    }),
-                )
-                .is_ok()
-        );
-        // The task let go as the guard falls, whatever way the test ends.
-        let released = Lift::releasing(&go);
-        assert!(
-            until(|| began.load(Ordering::Acquire)),
-            "the worker of service never took the task"
-        );
-        let hold_at_rest_raised = Lift::holding(&slot.state.hold_at_rest);
         std::thread::scope(|scope| {
+            // The task let go as the guard falls, whatever way the test ends; the guards inside
+            // the scope, so that a failure lets the worker go before the scope joins the stop.
+            let released = Lift::releasing(&go);
+            assert!(
+                scheduler
+                    .spawn_boxed(
+                        Band::Service,
+                        TaskTraits::default(),
+                        Box::new(move |_| {
+                            begun.store(true, Ordering::Release);
+                            held_until(&let_go);
+                        }),
+                    )
+                    .is_ok()
+            );
+            assert!(
+                until(|| began.load(Ordering::Acquire)),
+                "the worker of service never took the task"
+            );
+            let hold_at_rest_raised = Lift::holding(&slot.state.hold_at_rest);
             let stop = scope.spawn(|| scheduler.stop_here());
             assert!(until(|| shared.stopping.load(Ordering::Acquire)));
             std::thread::sleep(STOP_STILL_WAITS);

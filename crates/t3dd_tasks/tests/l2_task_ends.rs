@@ -10,7 +10,7 @@ mod poll;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
-use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until, until_within};
 
 use attach_answer::AttachAnswer;
 use journal_lines::journal_lines;
@@ -267,7 +267,7 @@ fn holder(began: &Arc<AtomicBool>, release: &Arc<AtomicBool>) -> Body {
     let release = Arc::clone(release);
     Box::new(move |_| {
         began.store(true, Ordering::Release);
-        let _ = until(|| release.load(Ordering::Acquire));
+        held_until(&release);
     })
 }
 
@@ -1332,7 +1332,7 @@ struct HeldStep {
 impl SteppedJob for HeldStep {
     fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
         self.began.store(true, Ordering::Release);
-        let _ = until(|| self.release.load(Ordering::Acquire));
+        held_until(&self.release);
         JobStep::Continue
     }
 }

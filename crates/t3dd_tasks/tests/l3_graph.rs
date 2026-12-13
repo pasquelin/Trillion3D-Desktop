@@ -121,10 +121,14 @@ impl Gate {
     }
 
     /// Its node: reached, then it holds while the gate is closed, at most the bound of a whole
-    /// test, as a last resort (`held_while`).
+    /// test, as a last resort (`held_while`): a gate still closed past it fails the node.
     fn pass(&self) {
         self.reached.store(true, Ordering::Release);
         held_while(&self.closed);
+        assert!(
+            !self.closed.load(Ordering::Acquire),
+            "the gate was never opened"
+        );
     }
 
     /// Closed for the next run, until the guard it gives falls, whatever way the test ends.

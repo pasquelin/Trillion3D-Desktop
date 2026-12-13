@@ -1429,8 +1429,10 @@ mod tests {
                 Some(GraphError::UnknownGraph)
             );
         };
-        let hold_put_back_raised = t3dd_base::test_support::Lift::holding(&graphs.hold_put_back);
         std::thread::scope(|scope| {
+            // Inside the scope, so that a failure lets the runner go before the scope joins it.
+            let hold_put_back_raised =
+                t3dd_base::test_support::Lift::holding(&graphs.hold_put_back);
             let runner = scope.spawn(|| {
                 let mut runner = attach("test.runner");
                 rest(&mut runner);
@@ -1623,8 +1625,11 @@ mod tests {
         let (scheduler, worker, dropped) = service_worker_behind();
         let shared = &scheduler.shared;
         let slot = &shared.slots[worker];
-        let hold_at_rest_raised = t3dd_base::test_support::Lift::holding(&slot.state.hold_at_rest);
         let (came, kept, stopped_first) = std::thread::scope(|scope| {
+            // Inside the scope, so that a failure lets the worker go before the scope joins the
+            // stop.
+            let hold_at_rest_raised =
+                t3dd_base::test_support::Lift::holding(&slot.state.hold_at_rest);
             let stop = scope.spawn(|| scheduler.stop_here());
             let came = until(|| slot.state.held_at_rest.load(Ordering::Acquire));
             let stopped_first = shared.stopping.load(Ordering::Acquire);

@@ -1321,12 +1321,13 @@ mod tests {
         let held = Arc::new(AtomicU64::new(0));
         let released = Arc::new(AtomicBool::new(false));
         let first = held_task(&scheduler, &held, &released);
+        // Posed as soon as the task is held, before anything that may fail; moved into the scope
+        // below, it falls before the scope joins the other thread, the test failing or not.
+        let release = Lift::releasing(&released);
         raise_the_flag(&scheduler, &mut me);
         // No place until the other thread is attached: `asleep` finds none at `usize::MAX`.
         let other_place = AtomicUsize::new(usize::MAX);
         std::thread::scope(|scope| {
-            // It falls before the scope joins the other thread, the test failing or not.
-            let release = Lift::releasing(&released);
             scope.spawn(|| {
                 let Ok(mut other) = scheduler.attach_current_thread(
                     AttachedRole::Participant("other"),
@@ -1359,9 +1360,11 @@ mod tests {
         // Seen finished at the top of its loop: the task ends while this thread sleeps.
         let released = Arc::new(AtomicBool::new(false));
         let second = held_task(&scheduler, &held, &released);
+        // Posed as soon as the task is held, before anything that may fail; moved into the scope
+        // below, it falls before the scope joins the other thread.
+        let release = Lift::releasing(&released);
         raise_the_flag(&scheduler, &mut me);
         std::thread::scope(|scope| {
-            let release = Lift::releasing(&released);
             // It stops as soon as the guard let the task go, the test failing or not.
             scope.spawn(|| {
                 // Lets the task go once the test thread sleeps, by a guard of its own, whatever

@@ -239,9 +239,9 @@ fn a_worker_added_at_run_time_is_primed_before_its_first_task() {
             // too —, then the worker of frame.
             let other = tag();
             for (band, holding) in [(Band::Service, 1), (Band::Frame, 2)] {
-                scheduler
-                    .spawn_fixed(&HOLD_THEN_CHECK, TaskPayload([other, 0, 0, 0]), band)
-                    .unwrap_or_else(|error| panic!("{error}"));
+                post_hold(|| {
+                    scheduler.spawn_fixed(&HOLD_THEN_CHECK, TaskPayload([other, 0, 0, 0]), band)
+                });
                 assert!(until(|| HOLDING.load(Ordering::Acquire) == holding));
             }
             config.frame_workers = Count::Set(3);
@@ -293,8 +293,8 @@ fn the_threadless_host_primes_on_the_caller() {
     });
 }
 
-/// The holds of the tests: released by the test, counted as they begin, and the threads still
-/// inside one.
+/// The holds of the tests: released by the test, counted as they begin, and the holds posted and
+/// not yet left (`post_hold`).
 static RELEASE: AtomicBool = AtomicBool::new(false);
 static HOLDING: AtomicU32 = AtomicU32::new(0);
 static IN_HOLD: AtomicU32 = AtomicU32::new(0);
@@ -310,13 +310,24 @@ fn hold_then_check(ctx: &TaskContext<'_>, payload: TaskPayload) {
 }
 
 /// Holds the calling thread until the test lets go (`RELEASE`, set by the guard (`Lift`) of
-/// `with_holds` as it falls, whatever way the test ends), counted inside while it holds. A hold
-/// spans several waits of the test, so its bound of last resort is the bound of a whole test,
-/// above each of them (`held_until`): it never lets go by itself before the test saw what it must.
+/// `with_holds` as it falls, whatever way the test ends), counted from its post (`post_hold`)
+/// until it leaves. A hold spans several waits of the test, so its bound of last resort is the
+/// bound of a whole test, above each of them (`held_until`): it never lets go by itself before
+/// the test saw what it must.
 fn hold_until_released() {
-    IN_HOLD.fetch_add(1, Ordering::AcqRel);
     held_until(&RELEASE);
     IN_HOLD.fetch_sub(1, Ordering::AcqRel);
+}
+
+/// Posts a task or a thread that holds (`post`), counted in `IN_HOLD` from its post, so that
+/// `HoldsLeft` waits for it even before it starts; a post refused is not counted, and fails the
+/// test.
+fn post_hold<T, E: core::fmt::Display>(post: impl FnOnce() -> Result<T, E>) -> T {
+    IN_HOLD.fetch_add(1, Ordering::AcqRel);
+    post().unwrap_or_else(|error| {
+        IN_HOLD.fetch_sub(1, Ordering::AcqRel);
+        panic!("{error}")
+    })
 }
 
 static HOLD_THEN_CHECK: TaskKind = TaskKind {
@@ -342,7 +353,7 @@ fn with_holds(body: impl FnOnce()) {
     body();
 }
 
-/// Waits, as it falls, until no thread is inside a hold (`IN_HOLD`), at most the bound of a wait
+/// Waits, as it falls, until no hold posted is still to leave (`IN_HOLD`), at most the bound of a wait
 /// of the test; it fails the test past it, unless the test already fails.
 struct HoldsLeft;
 
@@ -365,9 +376,9 @@ fn a_frame_worker_never_plays_a_priming_inside_a_run() {
             let released = Lift::releasing(&RELEASE);
             let at = tag();
             scheduler.open_frame_run();
-            scheduler
-                .spawn_fixed(&HOLD_THEN_CHECK, TaskPayload([at, 0, 0, 0]), Band::Frame)
-                .unwrap_or_else(|error| panic!("{error}"));
+            post_hold(|| {
+                scheduler.spawn_fixed(&HOLD_THEN_CHECK, TaskPayload([at, 0, 0, 0]), Band::Frame)
+            });
             assert!(until(|| HOLDING.load(Ordering::Acquire) == 1));
             let priming = enlist(&scheduler, &RECORD, at);
             drop(released);
@@ -395,9 +406,9 @@ fn a_service_worker_helping_the_frame_never_plays_between_image_tasks() {
             let at = tag();
             scheduler.open_frame_run();
             for _ in 0..2 {
-                scheduler
-                    .spawn_fixed(&HOLD_THEN_CHECK, TaskPayload([at, 0, 0, 0]), Band::Frame)
-                    .unwrap_or_else(|error| panic!("{error}"));
+                post_hold(|| {
+                    scheduler.spawn_fixed(&HOLD_THEN_CHECK, TaskPayload([at, 0, 0, 0]), Band::Frame)
+                });
             }
             // Each worker holds one: the worker of service runs a task of an image.
             assert!(until(|| HOLDING.load(Ordering::Acquire) == 2));
@@ -811,15 +822,15 @@ fn a_dedicated_thread_is_not_primed() {
             let before = tag();
             let first = enlist(&scheduler, &RECORD, before);
             let spec = DedicatedSpec::sleeping_service("test-dedicated");
-            let thread = scheduler
-                .spawn_dedicated(
+            let thread = post_hold(|| {
+                scheduler.spawn_dedicated(
                     spec,
                     Box::new(|_| {
                         *held(&DEDICATED) = Some(std::thread::current().id());
                         hold_until_released();
                     }),
                 )
-                .unwrap_or_else(|error| panic!("{error}"));
+            });
             assert!(until(|| held(&DEDICATED).is_some()));
             let at = tag();
             let priming = enlist(&scheduler, &RECORD, at);
@@ -847,9 +858,9 @@ fn played_comes_when_a_pending_worker_leaves() {
             let released = Lift::releasing(&RELEASE);
             let at = tag();
             for _ in 0..2 {
-                scheduler
-                    .spawn_fixed(&HOLD_THEN_CHECK, TaskPayload([at, 0, 0, 0]), Band::Frame)
-                    .unwrap_or_else(|error| panic!("{error}"));
+                post_hold(|| {
+                    scheduler.spawn_fixed(&HOLD_THEN_CHECK, TaskPayload([at, 0, 0, 0]), Band::Frame)
+                });
             }
             assert!(until(|| HOLDING.load(Ordering::Acquire) == 2));
             let priming = enlist(&scheduler, &RECORD, at);

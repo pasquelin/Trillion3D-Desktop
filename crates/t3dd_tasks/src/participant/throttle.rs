@@ -1589,8 +1589,13 @@ mod measure_tests {
     fn a_scheduler_started_inside_a_task_returns_and_measures_later() -> Result<(), TaskError> {
         let topology = CpuTopology::given_levels(&[("Performance", 2), ("Efficiency", 2)])?;
         let first = Scheduler::start(&two_of_frame(), &topology)?;
-        let go = Arc::new(AtomicBool::new(false));
         let started = Arc::new(Mutex::new(None));
+        let go = Arc::new(AtomicBool::new(false));
+        // The held threads let go as the guard falls, whatever way the test ends: posed before
+        // the start, after the first scheduler and the place of the second, so that it falls
+        // before them, and a start that waited for its workers is let go too. Let go on purpose
+        // once the measure was read, before the second scheduler is dropped.
+        let go_released = Lift::releasing(&go);
         let (held, noted) = (Arc::clone(&go), Arc::clone(&started));
         let inner = topology.clone();
         first.spawn_boxed(
@@ -1615,8 +1620,6 @@ mod measure_tests {
             panic!("the start was taken");
         };
         let second = second?;
-        // The held threads let go as the guard falls, whatever way the test ends.
-        let go_released = Lift::releasing(&go);
         let report = crate::diagnostics::topology_of(&second).level_measure;
         drop(go_released);
         assert!(report.remeasure_pending, "{report:?}");

@@ -1844,7 +1844,7 @@ pub(super) mod tests {
     use t3dd_topology::CpuTopology;
 
     use t3dd_base::NanoDuration;
-    use t3dd_base::test_support::{Lift, held_until};
+    use t3dd_base::test_support::{Lift, held_until, held_while};
 
     use crate::fixed::{PooledTask, TaskKind, TaskPayload};
     use crate::participant::{
@@ -1853,14 +1853,6 @@ pub(super) mod tests {
     use crate::queue::{Band, Shelf, TaskRef};
 
     use crate::participant::test_waits::until;
-    use crate::test_support::TEST_POLL;
-    /// Fixed (test): the bound of a wait for a worker at `idle` — a task of service it plays, a search it
-    /// makes —, which a loaded machine keeps off the cores past `LIMIT`: measured at 97 s at
-    /// worst under 24 loops of `yes` (load 131 to 140, ten runs of
-    /// `a_refused_raise_is_said_once_and_counted`, two past 60 s), taken about three times. Its
-    /// uses: that test, whose growth runs on a task of service at `idle`, and `hold_at_point`,
-    /// whose holds outlast every wait of a test (`ordonnanceur.md` amendment 62 point 8).
-    pub(crate) const IDLE_TASK_BOUND: Duration = Duration::from_secs(300);
 
     static RELEASE: AtomicBool = AtomicBool::new(false);
     static HOLDING: AtomicU64 = AtomicU64::new(0);
@@ -1909,16 +1901,14 @@ pub(super) mod tests {
         }
     }
 
-    /// Tests only: holds the calling worker at a point of the tests while `ask` is set, and
-    /// says so by `held` — at most `IDLE_TASK_BOUND`, so that a test that fails never leaves it
-    /// hanging, and a test that holds one worker while it waits for another at `idle` never sees
-    /// the hold end first.
+    /// Tests only: holds the calling worker at a point of the tests while `ask` is set
+    /// (`Lift::holding`), and says so by `held` — by the one wait of a hold (`held_while`), whose
+    /// bound of last resort, the bound of a whole test, outlasts every wait of the test.
     pub(crate) fn hold_at_point(ask: &AtomicBool, held: &AtomicBool) {
-        let _ = t3dd_base::test_support::until_within(IDLE_TASK_BOUND, TEST_POLL, &mut || {
-            let asked = ask.load(Ordering::Acquire);
-            held.store(asked, Ordering::Release);
-            !asked
-        });
+        if ask.load(Ordering::Acquire) {
+            held.store(true, Ordering::Release);
+            held_while(ask);
+        }
         held.store(false, Ordering::Release);
     }
 
@@ -3110,6 +3100,10 @@ pub(super) mod tests {
         let hold = std::sync::Arc::new(AtomicBool::new(false));
         let held = Lift::holding(&hold);
         let started = start_waited(WAITED_SAID_WAIT, &hold, 0, HeldThreads::new(holds_nothing));
+        // Raised before the start, which waits on it, and rebound after it, so that the guard
+        // falls before the scheduler, whose stop waits for the worker held, whatever way the test
+        // ends.
+        let held = held;
         let line = waited_went_on(WAITED_SAID_WAIT);
         let seen = until(|| said_after(after, &line) > 0);
         let said = said_after(after, &line);
@@ -3158,6 +3152,10 @@ pub(super) mod tests {
         let hold = std::sync::Arc::new(AtomicBool::new(false));
         let held = Lift::holding(&hold);
         let started = start_waited(SHARED_BOUND, &hold, 0, threads);
+        // Raised before the start, which waits on it, and rebound after it, so that the guard
+        // falls before the scheduler, whose stop waits for the worker held, whatever way the test
+        // ends.
+        let held = held;
         let returned = Instant::now();
         crate::participant::scheduler::START_WAIT_MARK.set(None);
         drop(held);
@@ -3197,6 +3195,10 @@ pub(super) mod tests {
         let hold = std::sync::Arc::new(AtomicBool::new(false));
         let held = (Lift::releasing(&let_go), Lift::holding(&hold));
         let started = start_waited(SERVICE_PAST_WAIT, &hold, 0, threads);
+        // Raised before the start, which waits on it, and rebound after it, so that the guard
+        // falls before the scheduler, whose stop waits for the workers held, whatever way the test
+        // ends.
+        let held = held;
         let service_said = until(|| said_after(after, &service_went_on(SERVICE_PAST_WAIT)) > 0);
         let waited_said = said_after(after, &waited_went_on(SERVICE_PAST_WAIT));
         drop(held);
@@ -4360,7 +4362,7 @@ mod waited_tests {
     /// the free waited workers — it plays them at its low class, and holds a place of the cap
     /// there. Never `idle` (amendment 62): under a load of 200 to 260, the one worker of service
     /// posed `idle` stayed runnable in its pose of class from its birth, never on a core, past
-    /// `IDLE_TASK_BOUND` — the rule is the same for every class below the waited one. A failure
+    /// five minutes — the rule is the same for every class below the waited one. A failure
     /// says the state of the worker of service: `running` with no search is a machine that keeps
     /// it off the cores, `asleep` a wake lost.
     #[test]
