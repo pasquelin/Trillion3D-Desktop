@@ -31,10 +31,9 @@ use crate::error::{Error, Result};
 use crate::process::{self, say};
 use crate::workspace::{MANIFEST, METADATA_FORMAT_VERSION};
 
-/// The folder of the projects, relative to the root of the repository.
-const BENCH: &str = BENCH_FOLDER;
-/// The library of the machine side: a member of the workspace, checked by its steps.
-const MEMBER: &str = "bench/shared";
+/// The library of the machine side, a folder of [`BENCH_FOLDER`]: a member of the workspace,
+/// checked by its steps.
+const MEMBER: &str = "shared";
 /// The folder under `bench/` of the build directories, which holds no project; the results of
 /// the benches (`bench_runner::RESULTS`) hold none either.
 const BUILD_FOLDER: &str = "target";
@@ -128,7 +127,7 @@ pub fn chosen_projects(root: &Path, start: &Path, named: &[PathBuf]) -> Result<V
             .collect::<Result<_>>()?;
         if let Some(unknown) = wanted.iter().find(|folder| !projects.contains(folder)) {
             return Err(Error::Usage(format!(
-                "`{}` is not a project of {BENCH}/",
+                "`{}` is not a project of {BENCH_FOLDER}/",
                 unknown.display()
             )));
         }
@@ -297,7 +296,7 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
 /// record of how it is launched written as the tool launches it ([`launch_refusal`]). Nothing for
 /// another project.
 fn bench_refusals(project: &Path, folder: &Path, manifest: &Document) -> Result<Vec<String>> {
-    if project.parent() != Some(Path::new(BENCH))
+    if project.parent() != Some(Path::new(BENCH_FOLDER))
         || !crate::bench_run::runs_through_the_machine_side(folder, manifest)
     {
         return Ok(Vec::new());
@@ -775,11 +774,18 @@ fn holds_no_project(folder: &Path) -> bool {
         || folder == Path::new(bench_runner::RESULTS)
 }
 
+/// Whether `folder`, relative to the root, is the member of the workspace ([`MEMBER`] under
+/// [`BENCH_FOLDER`]).
+fn is_member(folder: &Path) -> bool {
+    folder.parent() == Some(Path::new(BENCH_FOLDER))
+        && folder.file_name().is_some_and(|name| name == MEMBER)
+}
+
 /// Every folder of `bench/` that holds a manifest, relative to `root`, sorted: but the member
 /// of the workspace and the folders that hold no project ([`holds_no_project`]).
 fn manifest_folders(root: &Path) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
-    let mut pending = vec![PathBuf::from(BENCH)];
+    let mut pending = vec![PathBuf::from(BENCH_FOLDER)];
     while let Some(folder) = pending.pop() {
         let place = root.join(&folder);
         for entry in fs::read_dir(&place).map_err(Error::io("read directory", &place))? {
@@ -790,7 +796,7 @@ fn manifest_folders(root: &Path) -> Result<Vec<PathBuf>> {
             let name = entry.file_name();
             if kind.is_dir() && !holds_no_project(&folder.join(&name)) {
                 pending.push(folder.join(&name));
-            } else if kind.is_file() && name == MANIFEST && folder != Path::new(MEMBER) {
+            } else if kind.is_file() && name == MANIFEST && !is_member(&folder) {
                 found.push(folder.clone());
             }
         }
