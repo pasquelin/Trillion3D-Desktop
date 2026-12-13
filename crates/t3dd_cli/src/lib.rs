@@ -40,9 +40,10 @@ pub use settings::{
     TOOL_SETS,
 };
 pub use terminal::{
-    PROCESS_ENTRY_POINTS, ProcessEntryPoint, SHORTCUTS, STATUS_DONE, STATUS_FAILED, STATUS_LINK,
-    STATUS_PARTIAL, STATUS_REFUSED, STATUS_USAGE, Shortcut, TerminalCall, call_of, cli_tree,
-    code_status, exit_status, for_a_person, leak_catalog,
+    ALIASES, FILE_FIELDS, FOLLOW, PROCESS_ENTRY_POINTS, ProcessEntryPoint, SHORTCUTS, STATUS_DONE,
+    STATUS_FAILED, STATUS_LINK, STATUS_PARTIAL, STATUS_REFUSED, STATUS_USAGE, Shortcut,
+    TerminalCall, call_of, cli_tree, code_status, exit_status, follow_of, for_a_person,
+    leak_catalog,
 };
 
 /// Fixed (format): the channel of the journal of the tool.

@@ -62,6 +62,20 @@ pub const STATUS_LINK: u8 = 4;
 /// Fixed (structure): the exit status of a lot that went on past a failed step.
 pub const STATUS_PARTIAL: u8 = 5;
 
+/// Fixed (structure): the words of the terminal that follow the events of topics, and the command
+/// they call again (§3.12.1: `t3dd events follow --topics …`, `event.read` called again with
+/// `after`).
+pub const FOLLOW: (&str, &str, &str) = ("events", "follow", "event.read");
+/// Fixed (structure): the option of `events follow` that names the topics.
+const TOPICS: &str = "topics";
+/// Fixed (structure): the option of `events follow` that says where to start.
+const AFTER: &str = "after";
+/// Fixed (structure): the commands whose one text field the terminal fills from a file given as
+/// its positional argument (`t3dd script run <file>`), and that field.
+pub const FILE_FIELDS: &[(&str, &str)] = &[("script.run", "script")];
+/// Fixed (structure): the positional argument of a file.
+const FILE: &str = "file";
+
 /// A shortcut of the terminal to a command of the catalogue (§3.12.1, the table of the terminal):
 /// its words, the command, and the field its one positional argument fills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,8 +220,16 @@ fn leaf(verb: &'static str, command: &'static Value) -> Command {
         .get(INPUT_SCHEMA_KEY)
         .and_then(|schema| schema.get(PROPERTIES_KEY))
         .and_then(Value::as_object);
+    if let Some((_, filled)) = FILE_FIELDS.iter().find(|(command, _)| *command == name) {
+        leaf = leaf.arg(
+            Arg::new(FILE)
+                .value_name("FILE")
+                .help(format!("A file whose text fills the field {filled}")),
+        );
+    }
     for (field, schema) in fields.into_iter().flatten() {
-        if field == ARGS || field == DRY_RUN {
+        // A field named as an option of every subcommand is given by `--args`.
+        if field == ARGS || field == DRY_RUN || field == FILE || global_word(field) {
             continue;
         }
         leaf = leaf.arg(
@@ -243,9 +265,19 @@ fn place(node: Command, path: &[&'static str], command: &'static Value) -> Comma
     }
 }
 
+/// Whether `word` names an option every subcommand takes.
+fn global_word(word: &str) -> bool {
+    word == JSON
+        || word == ATTACH
+        || crate::entry::HOST_FLAGS
+            .iter()
+            .any(|flag| flag.name == word)
+}
+
 /// Whether `word` is a word of the terminal itself: `call`, a shortcut, an entry point.
 fn reserved_word(word: &str) -> bool {
     word == CALL
+        || word == FOLLOW.0
         || SHORTCUTS.iter().any(|shortcut| shortcut.words == word)
         || PROCESS_ENTRY_POINTS.iter().any(|entry| entry.words == word)
 }
@@ -275,6 +307,24 @@ pub fn cli_tree(catalog: &'static Value) -> Command {
         tree = tree.subcommand(sub);
     }
     tree = tree.subcommand(crate::entry::mcp_subcommand());
+    tree = tree.subcommand(
+        Command::new(FOLLOW.0)
+            .about(FOLLOW.2)
+            .subcommand_required(true)
+            .subcommand(
+                Command::new(FOLLOW.1)
+                    .about("Write each event of the topics as one line of JSON, as they come")
+                    .arg(
+                        Arg::new(TOPICS)
+                            .long(TOPICS)
+                            .required(true)
+                            .value_delimiter(',')
+                            .action(ArgAction::Append)
+                            .help("The topics, separated by commas"),
+                    )
+                    .arg(Arg::new(AFTER).long(AFTER).help("The number to read after")),
+            ),
+    );
     for command in commands(catalog) {
         let path: Vec<&'static str> = text(command, "name").split('.').collect();
         // A domain named as a word of the terminal keeps its commands under `call`.
@@ -425,9 +475,10 @@ pub fn call_of(
             sub.get_flag(DRY_RUN),
         )));
     }
-    if PROCESS_ENTRY_POINTS
-        .iter()
-        .any(|entry| entry.words == first)
+    if first == FOLLOW.0
+        || PROCESS_ENTRY_POINTS
+            .iter()
+            .any(|entry| entry.words == first)
     {
         return Ok(None);
     }
@@ -438,9 +489,44 @@ pub fn call_of(
         leaf = deeper;
     }
     let name = path.join(".");
-    let args = arguments_of(leaf, command_named(catalog, &name))?;
+    let mut args = arguments_of(leaf, command_named(catalog, &name))?;
+    if let Some((_, field)) = FILE_FIELDS.iter().find(|(command, _)| *command == name)
+        && let Ok(Some(file)) = leaf.try_get_one::<String>(FILE)
+    {
+        let text = std::fs::read_to_string(file).map_err(|error| {
+            refusal(
+                codes::INVALID_ARGUMENTS,
+                &UNREAD_FILE,
+                &[("file", file.clone()), ("why", error.to_string())],
+            )
+        })?;
+        args.insert((*field).to_owned(), Value::String(text));
+    }
     Ok(Some(made_call(&name, args, leaf.get_flag(DRY_RUN))))
 }
+
+/// What `t3dd events follow` asks: its topics, and the number to read after.
+pub fn follow_of(matches: &ArgMatches) -> Option<(Vec<String>, u64)> {
+    let (first, sub) = matches.subcommand()?;
+    if first != FOLLOW.0 {
+        return None;
+    }
+    let (_, follow) = sub.subcommand()?;
+    let topics = follow.get_many::<String>(TOPICS)?.cloned().collect();
+    let after = follow
+        .get_one::<String>(AFTER)
+        .and_then(|after| after.parse().ok())
+        .unwrap_or_default();
+    Some((topics, after))
+}
+
+/// The refusal of a file that cannot be read.
+static UNREAD_FILE: MessageTemplate = MessageTemplate::checked(
+    "the file {file} cannot be read: {why}",
+    &["file", "why"],
+    None,
+    None,
+);
 
 /// The exit status of the terminal for an envelope (§3.12.1): 0 `done` or `unchanged`; 1 a
 /// failure; 2 a command line not understood; 3 a refusal; 4 the link; 5 a lot that went on past

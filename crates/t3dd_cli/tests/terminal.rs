@@ -8,7 +8,9 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::Value;
 use t3dd_base::test_support::{Outcome, TestFolder};
-use t3dd_cli::{PROCESS_ENTRY_POINTS, SHORTCUTS, STATUS_DONE, STATUS_LINK, cli_tree, leak_catalog};
+use t3dd_cli::{
+    FOLLOW, PROCESS_ENTRY_POINTS, SHORTCUTS, STATUS_DONE, STATUS_LINK, cli_tree, leak_catalog,
+};
 use t3dd_engine::test_support::launch_arguments;
 
 /// The program built for the tests.
@@ -216,6 +218,7 @@ fn parity_terminal_to_catalog() -> Outcome {
     for sub in tree.get_subcommands() {
         let word = sub.get_name();
         let known = word == "call"
+            || (word == FOLLOW.0 && names.contains(&FOLLOW.2))
             || word == "help"
             || SHORTCUTS
                 .iter()

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use clap::{Arg, ArgAction, Command};
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::grammar::{DEV_DOMAIN, TOOL_ALIAS};
-use t3dd_command::{Grants, Registry, ServiceWaker};
+use t3dd_command::{Grants, Registry, ServiceWaker, Status};
 use t3dd_engine::{HostLaunch, MainTrackHolder, ProgramCommands, ServedBy, error_text, start};
 use t3dd_link::{ClientCall, ClientIdentity, LinkSettings};
 use t3dd_mcp::{GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads, SettingsInbox};
@@ -28,8 +28,8 @@ use crate::relay::ToolHost;
 use crate::remote::RemoteHost;
 use crate::settings::{CliSettings, HttpSettings, OutputMode, ProviderSettings, TOOL_SETS};
 use crate::terminal::{
-    ATTACH, JSON, STATUS_DONE, STATUS_FAILED, STATUS_USAGE, call_of, cli_tree, code_status,
-    exit_status, for_a_person, leak_catalog,
+    ATTACH, FOLLOW, JSON, STATUS_DONE, STATUS_FAILED, STATUS_USAGE, call_of, cli_tree, code_status,
+    exit_status, follow_of, for_a_person, leak_catalog,
 };
 
 /// An argument the facade reads, before the tool reads the rest: its name without its dashes,
@@ -538,13 +538,27 @@ fn serve_terminal(
     // A stop signal while the call waits answers it cut: the tool ends, and the trees of its
     // federated calls are stopped with its registry.
     let closing = local.clone();
-    let _watch = crate::stop::on_stop_signal(Box::new(move || closing.close()));
+    let stopped = Arc::new(AtomicBool::new(false));
+    let told = Arc::clone(&stopped);
+    let _watch = crate::stop::on_stop_signal(Box::new(move || {
+        told.store(true, Ordering::Release);
+        closing.close();
+    }));
     let status = match cli_tree(catalog).try_get_matches_from(&argv) {
+        Ok(matches) if follow_of(&matches).is_some() => {
+            let (topics, after) = follow_of(&matches).unwrap_or_default();
+            follow(&host, &topics, after, cli, &stopped)
+        }
         Ok(matches) => match call_of(&matches, catalog) {
             Ok(Some(call)) => {
                 let envelope = host.call(&HostCall::new(&call.name, &call.args));
+                let (envelope, job_failed) = waited(&host, envelope, cli, &stopped);
                 write_answer(&envelope, cli.output(), matches.get_flag(JSON));
-                exit_status(&envelope)
+                if job_failed {
+                    STATUS_FAILED
+                } else {
+                    exit_status(&envelope)
+                }
             }
             Ok(None) => STATUS_USAGE,
             Err(refused) => {
@@ -575,6 +589,83 @@ fn serve_terminal(
     };
     local.close();
     status
+}
+
+/// Fixed (format): the command a terminal waits for a job with, its fields.
+const JOB_WAIT: (&str, &str, &str, &str) = ("job.wait", "id", "wait_ms", "state");
+/// Fixed (format): the states of a job that has not ended.
+const JOB_GOES_ON: [&str; 2] = ["running", "paused"];
+/// Fixed (format): the states of a job that ended without its effect.
+const JOB_FAILED: [&str; 2] = ["failed", "cancelled"];
+
+/// The answer a person waits for: a call answered `pending` with a job is waited for by
+/// `job.wait`, again until the job ends (or a stop signal comes); the last answer of `job.wait`
+/// is the answer, with whether the job failed or was cancelled.
+fn waited(
+    host: &ToolHost,
+    envelope: Vec<u8>,
+    cli: &CliSettings,
+    stopped: &AtomicBool,
+) -> (Vec<u8>, bool) {
+    let (command, id_field, wait_field, state_field) = JOB_WAIT;
+    let read: serde_json::Value = serde_json::from_slice(&envelope).unwrap_or_default();
+    let (Some(status), Some(job)) = (read["status"].as_str(), read["job"].as_str()) else {
+        return (envelope, false);
+    };
+    if status != Status::Pending.as_str() {
+        return (envelope, false);
+    }
+    let args =
+        serde_json::json!({ id_field: job, wait_field: cli.longest_host_wait_ms() }).to_string();
+    let mut answer = envelope;
+    while !stopped.load(Ordering::Acquire) {
+        answer = host.call(&HostCall::new(command, &args));
+        let read: serde_json::Value = serde_json::from_slice(&answer).unwrap_or_default();
+        let state = read["result"][state_field].as_str().unwrap_or_default();
+        if exit_status(&answer) != STATUS_DONE || !JOB_GOES_ON.contains(&state) {
+            return (answer, JOB_FAILED.contains(&state));
+        }
+    }
+    (answer, false)
+}
+
+/// Fixed (format): the fields of the arguments and of the result of `event.read` the terminal
+/// reads to follow the events.
+const EVENT_READ_FIELDS: (&str, &str, &str, &str) = ("topics", "after", "wait_ms", "last");
+
+/// `t3dd events follow`: `event.read` called again after the last number read, each event
+/// written as one line of JSON, until a stop signal or a failure.
+fn follow(
+    host: &ToolHost,
+    topics: &[String],
+    after: u64,
+    cli: &CliSettings,
+    stopped: &AtomicBool,
+) -> u8 {
+    let (topics_field, after_field, wait_field, last_field) = EVENT_READ_FIELDS;
+    let mut after = after;
+    let mut out = io::stdout();
+    while !stopped.load(Ordering::Acquire) {
+        let args = serde_json::json!({
+            topics_field: topics,
+            after_field: after,
+            wait_field: cli.longest_host_wait_ms(),
+        });
+        let envelope = host.call(&HostCall::new(FOLLOW.2, &args.to_string()));
+        if exit_status(&envelope) != STATUS_DONE {
+            write_answer(&envelope, cli.output(), true);
+            return exit_status(&envelope);
+        }
+        let read: serde_json::Value = serde_json::from_slice(&envelope).unwrap_or_default();
+        for event in read["result"]["events"].as_array().into_iter().flatten() {
+            if writeln!(out, "{event}").and_then(|()| out.flush()).is_err() {
+                // The reader of the output left: nothing more to write to.
+                return STATUS_DONE;
+            }
+        }
+        after = read["result"][last_field].as_u64().unwrap_or(after);
+    }
+    STATUS_DONE
 }
 
 /// Writes `envelope` on the standard output: as JSON when asked, or when the output is not a

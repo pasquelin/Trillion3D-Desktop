@@ -155,6 +155,31 @@ pub(crate) fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The arguments of `utcp.export_manual`.
+#[command_args]
+#[reflect(name = "utcp.export_manual_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExportManualArgs {
+    /// The file, a logical path `root:relative`.
+    #[reflect(length(1..=crate::settings::PATH_BYTES_MOST), path)]
+    pub path: String,
+    /// The templates to write (`cli`, `http`, `sse`); none: those of `utcp.templates`.
+    #[reflect(length(0..=3))]
+    pub templates: Vec<String>,
+}
+
+/// The manual written.
+#[command_result]
+#[reflect(name = "utcp.exported_manual", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExportedManual {
+    /// The file written.
+    #[reflect(trusted)]
+    pub path: String,
+    /// Its length.
+    pub bytes: u64,
+}
+
 /// The commands of the tool.
 #[t3dd_command::command_set]
 pub mod tool_commands {
@@ -162,13 +187,16 @@ pub mod tool_commands {
     use std::path::Path;
 
     use t3dd_base::MessageTemplate;
-    use t3dd_command::{Applied, CommandError, ControlCtx, HandlerResult, ObserveCtx, Plan, codes};
+    use t3dd_command::{
+        Applied, CommandError, ControlCtx, HandlerResult, ObserveCtx, PersistCtx, Plan,
+        StoragePath, codes,
+    };
     use t3dd_mcp::McpHost as _;
     use t3dd_utcp::{Template, TemplateSet, utcp_manual};
 
     use super::{
-        CONTEXT, HostList, HostRow, HttpEnableArgs, HttpState, LaunchArgs, Launched, Manual,
-        ManualArgs, ToolContext, locked,
+        CONTEXT, ExportManualArgs, ExportedManual, HostList, HostRow, HttpEnableArgs, HttpState,
+        LaunchArgs, Launched, Manual, ManualArgs, ToolContext, locked,
     };
     use crate::hosts::{announced_hosts, launch_host, refusal};
 
@@ -316,6 +344,17 @@ pub mod tool_commands {
         example(args = r#"{"templates": ["cli"]}"#),
     )]
     fn utcp_get_manual(args: &ManualArgs, _ctx: &ObserveCtx<'_>) -> Result<Manual, CommandError> {
+        Ok(Manual {
+            manual: String::from_utf8_lossy(&manual_of(&args.templates)?).into_owned(),
+        })
+    }
+
+    /// The manual of UTCP of the catalogue the tool serves, for the templates `templates` (none:
+    /// those of `utcp.templates`), the server of HTTP offered while it runs.
+    fn manual_of(templates: &[String]) -> Result<Vec<u8>, CommandError> {
+        let args = ManualArgs {
+            templates: templates.to_vec(),
+        };
         let host = context()?
             .host
             .get()
@@ -337,11 +376,64 @@ pub mod tool_commands {
             .as_ref()
             .and_then(|running| t3dd_utcp::HttpEndpoint::loopback(running.address()).ok());
         let endpoints = locked(&context.utcp).endpoints(asked, http)?;
-        let manual = utcp_manual(&host.catalog(), &endpoints)?;
-        Ok(Manual {
-            manual: String::from_utf8_lossy(manual.as_bytes()).into_owned(),
+        Ok(utcp_manual(&host.catalog(), &endpoints)?
+            .as_bytes()
+            .to_vec())
+    }
+
+    /// Write the manual of UTCP of the catalogue the tool serves to a file.
+    ///
+    /// `path` is a logical path, `root:relative`; a file that exists is replaced, its version
+    /// kept (`backup.restore` puts it back). `templates` as for `utcp.get_manual`.
+    #[command(
+        name = "utcp.export_manual",
+        effect = persist,
+        scope = global,
+        undo = recoverable,
+        example(args = r#"{"path": "project:utcp-manual.json", "templates": ["cli"]}"#),
+    )]
+    fn utcp_export_manual(
+        args: &ExportManualArgs,
+        out: &mut ExportedManual,
+        ctx: &mut PersistCtx<'_>,
+    ) -> HandlerResult {
+        let path = StoragePath::parse(&args.path).ok_or_else(|| {
+            refusal(
+                codes::INVALID_ARGUMENTS,
+                &NOT_A_PATH,
+                &[("path", args.path.clone())],
+            )
+        })?;
+        let manual = manual_of(&args.templates)?;
+        ctx.replace_file(&path, &manual)?;
+        out.path = path.to_text();
+        out.bytes = u64::try_from(manual.len()).unwrap_or(u64::MAX);
+        Ok(Applied::Done)
+    }
+
+    /// What `utcp.export_manual` would change.
+    #[plan]
+    fn utcp_export_manual_plan(
+        args: &ExportManualArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        Ok(Plan {
+            summary: format!(
+                "write the manual of UTCP to {}, its previous version kept",
+                args.path
+            ),
+            changes: vec![args.path.clone()],
+            ..Plan::default()
         })
     }
+
+    /// The refusal of a path that is no logical path.
+    static NOT_A_PATH: MessageTemplate = MessageTemplate::checked(
+        "not a logical path `root:relative`: {path}",
+        &["path"],
+        Some("name a root of the project, such as project:manual.json"),
+        None,
+    );
 
     /// The refusal of the server of HTTP where the tool does not serve.
     static NO_SERVER: MessageTemplate = MessageTemplate::checked(
