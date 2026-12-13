@@ -1527,24 +1527,24 @@ mod tests {
     fn a_pool_rule_without_its_reads_takes_its_lowest_bound() {
         let facts = FactSet::new();
         let view = |reads: &'static [&'static str]| FactView::of_facts(&facts, reads);
-        let spare = view(&["task.frame_workers", "task.service_workers"]);
+        let spare = view(&[FRAME_WORKERS, SERVICE_WORKERS]);
         assert_eq!(pool_spare_rule(&spare), 1);
-        let background = view(&["task.service_workers", "gpu.images_in_flight_capacity"]);
+        let background = view(&[SERVICE_WORKERS, IMAGES_IN_FLIGHT_SETTING]);
         assert_eq!(pool_background_rule(&background), 1);
         let per_queue = view(&[
-            "task.max_participants",
-            "gpu.pools.spare",
-            "gpu.pools.background",
-            "gpu.pools.max_growth_factor",
-            "task.frame_workers",
-            "task.service_workers",
-            "gpu.images_in_flight_capacity",
+            MAX_PARTICIPANTS,
+            POOL_SPARE,
+            POOL_BACKGROUND,
+            POOL_GROWTH,
+            FRAME_WORKERS,
+            SERVICE_WORKERS,
+            IMAGES_IN_FLIGHT_SETTING,
         ]);
         // 3 × 2 + (1 + 1) × 4: the lowest participants of the scheduler, never zero, per image
         // in flight; plus the surfaces of the rule of `gpu.surface.max` on the same view, 32,
         // × 3 images.
         assert_eq!(pool_max_per_queue_rule(&per_queue), 110);
-        let cases = view(&["task.frame_workers", "task.service_workers"]);
+        let cases = view(&[FRAME_WORKERS, SERVICE_WORKERS]);
         assert_eq!(pool_image_cases_rule(&cases), IMAGE_CASES_LOWEST);
         // The default of the set is each rule on a view that reads nothing.
         let default = GpuPoolSettings::default();

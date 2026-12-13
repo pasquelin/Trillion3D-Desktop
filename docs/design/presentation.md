@@ -7565,6 +7565,7 @@ et `vulkan-L2`).
 2. **`t3dd_input` dépend de `t3dd_math`**, pour cette seule constante ; pas une dépendance publique (aucun type de `t3dd_math` dans son interface).
 3. **Sans changement d'interface** (dit pour la relecture) : la clé d'un écran sans identité du système se calcule par la seule FNV-1a du moteur, `t3dd_reflect::shape::Fnv` (`ecs.md` amendement 41), au lieu d'une copie à la main dans `winit_backend.rs` : même algorithme publié, mêmes valeurs (l'essai `the_key_of_a_name_is_its_published_hash` les tient) ; le fil de présentation garde l'état de ses surfaces (taille, référence des capacités, liste des écrans, refaite ou non) dans une structure privée, `SurfaceKept`, au lieu de quatre paramètres recopiés dans trois fonctions.
 4. **Coût** : aucun ; la FNV-1a ne tourne qu'à la lecture d'un écran sans identité.
+5. **État de l'art (DEC-313)**, vérifié sur internet le 2026-12-13 par la relecture : une clé qui doit durer d'une version à l'autre se calcule sur des octets explicites par une fonction publiée, jamais par le hacheur de la bibliothèque standard, dont l'algorithme n'est pas garanti d'une version à l'autre (documentation de `std::hash::DefaultHasher`, https://doc.rust-lang.org/stable/src/std/hash/random.rs.html ; https://users.rust-lang.org/t/hashing-algorithm-and-cross-compilation/137982). Une fonction plus rapide (xxh3, rapidhash) ne gagnerait rien ici : le calcul ne tourne qu'à la lecture d'un écran sans identité, sur un nom de quelques octets ; la FNV-1a du moteur, déjà là, est gardée.
 
 
 ## 16. Validation

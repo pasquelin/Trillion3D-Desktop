@@ -658,15 +658,15 @@ fn settle(
         made.note(shared);
         match kept.reference.as_mut() {
             None => kept.reference = Some(made),
-            Some(kept) => {
+            Some(reference) => {
                 // A range never read is taken from the read, never a change.
-                if kept.hdr.is_none() {
-                    kept.hdr = made.hdr;
+                if reference.hdr.is_none() {
+                    reference.hdr = made.hdr;
                 }
-                if kept.differs(&made) {
-                    kept.take_from(&mut made);
+                if reference.differs(&made) {
+                    reference.take_from(&mut made);
                     shared.count_reread(true);
-                    say_hdr_changed(parts, kept);
+                    say_hdr_changed(parts, reference);
                 }
             }
         }
