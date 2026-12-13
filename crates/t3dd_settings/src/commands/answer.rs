@@ -198,7 +198,7 @@ pub(crate) fn argument_failure(error: crate::file::ArgumentError) -> CommandErro
 }
 
 /// The error of a file of settings that cannot be read, edited or written.
-pub(crate) fn settings_file_error(error: &crate::file::SettingsFileError) -> CommandError {
+pub fn settings_file_error(error: &crate::file::SettingsFileError) -> CommandError {
     failure(error.code(), error.to_string())
 }
 

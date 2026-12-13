@@ -7,9 +7,9 @@ use std::hash::{BuildHasher, RandomState};
 use std::io::{self, BufRead, BufReader, PipeWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, FailureOutput, Result};
@@ -548,10 +548,11 @@ fn mark_start_at_end(bytes: &[u8], mark: &[u8]) -> usize {
         .map_or(0, |at| bytes.len() - at)
 }
 
-/// What the commands that run on the machine of a bench read of it: whether a variable is set
-/// in the environment, the Cargo that builds, the lock of the machine. Those of the process, but
-/// for a test, which replaces them so that neither the environment nor the lock of its machine
-/// is read.
+/// What the commands read of the machine: whether a variable is set in the environment, the
+/// Cargo that builds, the lock of the machine, the root of the repository and the folder of data
+/// of the person. Those of the process, but for a test, which replaces them so that neither the
+/// environment, the lock of its machine, the repository it runs in nor the folders of its person
+/// are read.
 #[derive(Clone, Debug)]
 pub struct Surroundings {
     /// Whether a variable is set in the environment.
@@ -560,16 +561,107 @@ pub struct Surroundings {
     pub cargo: OsString,
     /// The lock of the machine (`bench_runner::machine_lock()`).
     pub machine_lock: PathBuf,
+    /// The root of the repository that holds the folder the tool was started from: the root
+    /// `project` of the storage of the tool, and the repository whose settings the commands
+    /// `dev.setting.*` read and write; none outside a repository. Read at its first use only.
+    pub repository: RepositoryRoot,
+    /// The folder of data of the person, as the one reading of the folders of the person gives
+    /// it (`t3dd_user_folders`), never guessed: the reserve of the kept copies of the tool lies
+    /// under it; none when the system gives none.
+    pub data_folder: Option<PathBuf>,
 }
 
 impl Surroundings {
-    /// Those of the process.
+    /// Those of the process: the repository read at its first use, never before.
     pub fn of_the_process() -> Self {
         Self {
             is_set: crate::settings::set_in_environment,
             cargo: cargo_program(),
             machine_lock: bench_runner::machine_lock(),
+            repository: RepositoryRoot::of_folder(env::current_dir()),
+            data_folder: t3dd_user_folders::read_user_folders().data,
         }
+    }
+}
+
+/// Fixed (format): the entry that marks the top of a git repository, a folder or a file.
+const GIT_ENTRY: &str = ".git";
+
+/// The root of the repository the tool works on, read once, at its first use, so that a start
+/// that runs no command of the repository (the catalogue, the help) never reads it: that of a
+/// folder, by the rule of the root of the workspace (the top of its git repository), kept once
+/// read for every copy of the surroundings.
+#[derive(Clone, Debug)]
+pub struct RepositoryRoot(Arc<RootReading>);
+
+/// The folder a root is read from, and the root once read.
+#[derive(Debug)]
+struct RootReading {
+    /// The folder; why it could not be known.
+    start: std::result::Result<PathBuf, String>,
+    /// The root once read: none outside a repository; why it could not be read.
+    root: OnceLock<std::result::Result<Option<PathBuf>, String>>,
+}
+
+impl RepositoryRoot {
+    /// The root of the repository that holds `start`, the folder the tool was started from,
+    /// read at its first use.
+    pub fn of_folder(start: io::Result<PathBuf>) -> Self {
+        Self(Arc::new(RootReading {
+            start: start.map_err(|error| format!("the current folder cannot be read: {error}")),
+            root: OnceLock::new(),
+        }))
+    }
+
+    /// A root given, never read: that of a test, or none.
+    #[cfg(test)]
+    pub fn given(root: Option<PathBuf>) -> Self {
+        Self(Arc::new(RootReading {
+            start: Err(String::new()),
+            root: OnceLock::from(Ok(root)),
+        }))
+    }
+
+    /// The root; none outside a work tree: no folder above the start holds `.git`, or the start
+    /// lies inside the `.git` of a repository, its store, where git gives no root; why it could
+    /// not be read otherwise (the current folder unread, git absent or refusing the
+    /// repository), never taken for « outside a repository ». The git of the tool never takes
+    /// `GIT_DIR` nor `GIT_WORK_TREE` (`git`, the one git command): the root is that of the folder
+    /// the tool was started from, which the `.git` it looks for says.
+    pub fn read(&self) -> std::result::Result<Option<PathBuf>, String> {
+        self.0
+            .root
+            .get_or_init(|| {
+                let start = self.0.start.as_ref().map_err(Clone::clone)?;
+                // The nearest folder that holds `.git` is a work tree; a folder named `.git`
+                // met before it is the store of a repository, where git gives no root (a work
+                // tree made under a store still holds its own `.git`, met first).
+                let in_a_work_tree = start
+                    .ancestors()
+                    .find_map(|folder| {
+                        if folder.join(GIT_ENTRY).exists() {
+                            Some(true)
+                        } else if folder.file_name().is_some_and(|name| name == GIT_ENTRY) {
+                            Some(false)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(false);
+                if !in_a_work_tree {
+                    return Ok(None);
+                }
+                repository_root(start)
+                    .map(Some)
+                    .map_err(|error| error.to_string())
+            })
+            .clone()
+    }
+
+    /// Whether the root was read, or given, already.
+    #[cfg(test)]
+    pub fn was_read(&self) -> bool {
+        self.0.root.get().is_some()
     }
 }
 

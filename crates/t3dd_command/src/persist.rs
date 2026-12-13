@@ -189,7 +189,9 @@ impl StorageError {
         }
     }
 
-    fn into_command(self) -> CommandError {
+    /// The error a command answers for this one: `command.io_failed`, the path and the cause
+    /// said; the stop of a handler while the storage answers later.
+    pub fn into_command(self) -> CommandError {
         if self.waiting {
             return storage_waiting();
         }
