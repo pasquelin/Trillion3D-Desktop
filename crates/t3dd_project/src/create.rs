@@ -38,7 +38,8 @@ use crate::programs::absolute;
 use crate::project::{ENGINE_MODULES_FILE, Project};
 use crate::settings::ProjectSettings;
 use crate::vcs::{
-    VcsGenerateReport, VcsSettings, VersionProvider, plan as vcs_plan, write_vcs_files,
+    VcsGenerateReport, VcsSettings, VersionProvider, check_vcs_settings, plan as vcs_plan,
+    write_vcs_files,
 };
 use crate::writer::ProjectWriter;
 
@@ -816,7 +817,7 @@ impl NewProject<'_> {
         writer: &mut dyn ProjectWriter,
         open: &mut dyn FnMut(&Path) -> Result<Opening, ClaimError>,
     ) -> Result<CreateReport, EngineError> {
-        settings.check()?;
+        check_vcs_settings(settings)?;
         let root = absolute(&self.path)?;
         let manifest_path = root.join(MANIFEST_FILE);
         if manifest_path.exists() {

@@ -5942,8 +5942,7 @@ mod tests {
             "open at the opening"
         );
         for (branch, on) in [(1, false), (0, false), (1, true)] {
-            let (command, args) = Action::FolderBranch(branch, on).request(false);
-            host.call(command, args);
+            let _ = host.play(Action::FolderBranch(branch, on), false);
             host.boundary(&mut session);
             let place = usize::try_from(branch).unwrap_or(usize::MAX);
             assert_eq!(
@@ -5953,8 +5952,7 @@ mod tests {
             );
         }
         // A branch it has not: refused, nothing changes.
-        let (command, args) = Action::FolderBranch(2, true).request(false);
-        host.call(command, args);
+        let _ = host.play(Action::FolderBranch(2, true), false);
         host.boundary(&mut session);
         assert_eq!(session.editor.kept().folders_open, [false, true]);
     }
@@ -6275,8 +6273,7 @@ mod tests {
             match self.places().fold_all(panel) {
                 FoldAsk::None => {}
                 FoldAsk::SceneOpen(open) => {
-                    let (command, args) = Action::SceneOpen(open).request(false);
-                    self.host.call(command, args);
+                    let _ = self.host.play(Action::SceneOpen(open), false);
                     self.host.boundary(&mut self.session);
                 }
                 // The palette's categories are its sections: the panel shows what is kept.
@@ -6571,8 +6568,7 @@ mod tests {
             .kept_mut(crate::command::Writ::for_tests())
             .tree_first = 40;
         for (open, name) in [(false, "folded"), (true, "opened")] {
-            let (command, args) = Action::SceneOpen(open).request(false);
-            host.call(command, args);
+            let _ = host.play(Action::SceneOpen(open), false);
             host.boundary(&mut session);
             assert_eq!(session.editor.kept().scene_open, open, "{name}");
             assert_eq!(session.editor.kept().tree_first, 0, "{name}");

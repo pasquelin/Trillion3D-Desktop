@@ -19,9 +19,10 @@ use std::thread::Thread;
 use std::time::Duration;
 
 use t3dd_base::{NanoDuration, Nanos};
+use t3dd_math::PAIR_PARTS;
 
 use crate::backend::{
-    LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PAIR, PlatformEvent, PumpHost,
+    LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost,
     WindowBackend, WindowError,
 };
 use crate::client::{LoopLink, PumpShared, Sizes, WindowChange, WindowClient, WindowSpec};
@@ -163,8 +164,8 @@ pub struct ReferenceNatives {
 struct Place {
     id: NativeWindowId,
     hold: WindowKeepAlive,
-    position_px: [i32; PAIR],
-    size_px: [u32; PAIR],
+    position_px: [i32; PAIR_PARTS],
+    size_px: [u32; PAIR_PARTS],
 }
 
 impl ReferenceNatives {
@@ -184,7 +185,7 @@ impl ReferenceNatives {
 
     /// Notes that the system moved the window `id` to `position_px`, as an event of the system
     /// says it: the display it gives it follows.
-    pub fn moved(&mut self, id: NativeWindowId, position_px: [i32; PAIR]) {
+    pub fn moved(&mut self, id: NativeWindowId, position_px: [i32; PAIR_PARTS]) {
         if let Some(place) = self.places.iter_mut().find(|place| place.id == id) {
             place.position_px = position_px;
         }
@@ -290,7 +291,7 @@ impl DisplaySource for ReferenceNatives {
 }
 
 /// Fixed (format): the size of the display of the tests, a common display, in pixels.
-const ONE_DISPLAY_SIZE_PX: [u32; PAIR] = [1920, 1080];
+const ONE_DISPLAY_SIZE_PX: [u32; PAIR_PARTS] = [1920, 1080];
 
 /// A display of `ONE_DISPLAY_SIZE_PX` at the origin of the desktop, its key 1: the display of the
 /// tests.
@@ -347,7 +348,7 @@ pub enum OwnedEvent {
         /// The window.
         window: NativeWindowId,
         /// Its inner size, in pixels.
-        size_px: [u32; PAIR],
+        size_px: [u32; PAIR_PARTS],
     },
     /// The system takes the surfaces back.
     Suspended,
@@ -361,7 +362,7 @@ pub enum OwnedEvent {
         /// The window.
         window: NativeWindowId,
         /// Its position on the desktop, in pixels.
-        position_px: [i32; PAIR],
+        position_px: [i32; PAIR_PARTS],
     },
 }
 

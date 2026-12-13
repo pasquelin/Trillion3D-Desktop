@@ -3,6 +3,7 @@
 //! the record of a session read it the same way.
 
 use t3dd_base::Nanos;
+use t3dd_math::PAIR_PARTS;
 
 /// Fixed (format): the bytes of a record, one line of cache of most processors; the shape of
 /// `InputRecord` is checked against it at compile time.
@@ -41,10 +42,6 @@ const TEXT_LENGTH: usize = TEXT_PIECE_BYTES;
 
 /// Fixed (format): the compact window of a device that belongs to no window (a gamepad).
 pub const NO_WINDOW: u32 = 0;
-
-/// Fixed (format): the two numbers of a motion (across, down), of a position, or of an
-/// injected value.
-pub const PAIR: usize = 2;
 
 /// Fixed (math): the bytes of a number of 32 bits in the payload.
 const WORD32_BYTES: usize = core::mem::size_of::<u32>();
@@ -246,7 +243,12 @@ impl InputRecord {
     }
 
     /// A relative motion or a wheel: `kind` is one of the two.
-    pub(crate) fn motion(kind: InputKind, device: u32, window: u32, delta: [f64; PAIR]) -> Self {
+    pub(crate) fn motion(
+        kind: InputKind,
+        device: u32,
+        window: u32,
+        delta: [f64; PAIR_PARTS],
+    ) -> Self {
         let mut record = Self::new(kind, device, window, 0, Nanos(0));
         write_f64(&mut record.payload, 0, delta[0]);
         write_f64(&mut record.payload, SECOND, delta[1]);
@@ -254,7 +256,7 @@ impl InputRecord {
     }
 
     /// The two displacements of a relative motion or a wheel; `None` for another kind.
-    pub fn motion_delta(&self) -> Option<[f64; PAIR]> {
+    pub fn motion_delta(&self) -> Option<[f64; PAIR_PARTS]> {
         matches!(self.kind, InputKind::Relative | InputKind::Wheel)
             .then(|| [read_f64(&self.payload, 0), read_f64(&self.payload, SECOND)])
     }
@@ -265,7 +267,7 @@ impl InputRecord {
         window: u32,
         finger: u16,
         phase: TouchPhase,
-        position: [f64; PAIR],
+        position: [f64; PAIR_PARTS],
         pressure: Option<f32>,
     ) -> Self {
         let mut record = Self::new(InputKind::Touch, device, window, finger, Nanos(0));
@@ -278,7 +280,7 @@ impl InputRecord {
     }
 
     /// The phase, the position and the pressure of a touch; `None` for another kind.
-    pub fn touch_value(&self) -> Option<(TouchPhase, [f64; PAIR], Option<f32>)> {
+    pub fn touch_value(&self) -> Option<(TouchPhase, [f64; PAIR_PARTS], Option<f32>)> {
         if self.kind != InputKind::Touch {
             return None;
         }

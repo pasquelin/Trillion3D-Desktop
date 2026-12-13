@@ -60,7 +60,7 @@ pub use phase::PhaseName;
 pub use reads::BoundaryDeadline;
 pub use resources::STEP_RESOURCES;
 pub use state::{BoundaryCommands, BoundarySettingsReader, TrackBoundary};
-pub(crate) use template::FRAME_MODULE;
+pub use template::FRAME_MODULE;
 pub use template::{
     CompiledStep, OwnedStepSettings, OwnedStepTarget, STEP_GRAPH, StepBindRefused, StepGraph,
     StepSettings, StepSystem, StepTarget, StepTemplate,

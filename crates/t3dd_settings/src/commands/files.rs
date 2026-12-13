@@ -195,13 +195,13 @@ pub(crate) fn layer_of(
     }
     let relative = path.relative.as_str();
     if path.root == t3dd_command::StorageRoot::Project {
-        if relative == crate::commands::edit::PROJECT_FILE {
+        if relative == crate::PROJECT_FILE {
             return FileLayer::Project;
         }
         if let Some(name) = relative
-            .strip_prefix(crate::commands::edit::PLATFORMS_FOLDER)
+            .strip_prefix(crate::PLATFORMS_FOLDER)
             .and_then(|rest| rest.strip_prefix('/'))
-            .and_then(|rest| rest.strip_suffix(crate::commands::edit::AUTHOR_EXTENSION))
+            .and_then(|rest| rest.strip_suffix(crate::AUTHOR_EXTENSION))
             .and_then(|name| NameKey::new(name).ok())
         {
             return FileLayer::Platform(name);
