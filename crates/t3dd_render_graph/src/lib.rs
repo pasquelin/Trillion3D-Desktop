@@ -27,7 +27,7 @@ pub use bind::{BoundCase, BoundForm, CardObject, bind};
 pub use compile::replay::{ReplayFinding, replay};
 pub use compile::{
     CompileInput, CompiledRenderGraph, CutsMode, Footprint, FootprintSource, HeapClasses,
-    OrderMode, ResourceShape, compile,
+    OrderMode, PassSummary, ResourceShape, compile,
 };
 pub use declare::{
     BufferRead, BufferReadWrite, BufferWrite, ContributionId, CopyDest, CopySource, DeclaredBuffer,

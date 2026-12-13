@@ -53,6 +53,25 @@ impl core::fmt::Debug for FormPass {
     }
 }
 
+/// What the commands say of a pass of a form (`render_graph.pass.list`, `render_graph.graph.get`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PassSummary {
+    /// Its name.
+    pub name: NameKey,
+    /// Its rank in its contribution.
+    pub rank_in_contribution: u16,
+    /// Its kind, from its uses.
+    pub kind: PassKind,
+    /// Whether it may be switched off.
+    pub optional: bool,
+    /// Whether its output is kept.
+    pub keeps_output: bool,
+    /// The items of a pass cut into units; 0, one unit.
+    pub items: u32,
+    /// Its places of kept tapes.
+    pub kept_places: u32,
+}
+
 /// A use of a pass of a form.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FormUse {
@@ -244,6 +263,19 @@ impl CompiledRenderGraph {
     /// Its passes, in the order of submission.
     pub fn pass_names(&self) -> impl Iterator<Item = NameKey> + '_ {
         self.passes.iter().map(|pass| pass.name)
+    }
+
+    /// What the commands say of its passes, in the order of submission.
+    pub fn pass_summaries(&self) -> impl Iterator<Item = PassSummary> + '_ {
+        self.passes.iter().map(|pass| PassSummary {
+            name: pass.name,
+            rank_in_contribution: pass.local,
+            kind: pass.kind,
+            optional: pass.flags.optional,
+            keeps_output: pass.flags.keeps_output,
+            items: pass.items,
+            kept_places: pass.kept_places,
+        })
     }
 
     /// The passes culled, with the first resource they write that nothing reads.

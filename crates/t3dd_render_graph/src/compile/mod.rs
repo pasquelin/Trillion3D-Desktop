@@ -31,7 +31,7 @@ pub(crate) const BOUNDS: usize = 2;
 
 use t3dd_gpu::{ApiFamily, TextureFormat, TextureUsage};
 
-pub use form::CompiledRenderGraph;
+pub use form::{CompiledRenderGraph, PassSummary};
 
 use crate::declare::PassSet;
 use crate::error::RenderGraphError;

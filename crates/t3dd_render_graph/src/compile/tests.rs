@@ -157,7 +157,7 @@ fn chain(stage: ReadStage) -> PassSet {
 #[test]
 fn pass_kind_is_derived() -> Result<(), RenderGraphError> {
     let form = compiled(chain(ReadStage::Fragment), &input(ApiFamily::Metal))?;
-    let kinds: Vec<PassKind> = form.passes.iter().map(|pass| pass.kind).collect();
+    let kinds: Vec<PassKind> = form.pass_summaries().map(|pass| pass.kind).collect();
     assert_eq!(kinds, [PassKind::Render, PassKind::Render, PassKind::Copy]);
     Ok(())
 }
