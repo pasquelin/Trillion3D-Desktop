@@ -114,6 +114,12 @@ pub(crate) struct TrialWake {
 }
 
 impl TrialWake {
+    /// One wake more, told to every waiter.
+    pub(crate) fn wake(&self) {
+        *locked(&self.count) += 1;
+        self.woken.notify_all();
+    }
+
     /// The wakes so far.
     fn count(&self) -> u64 {
         *locked(&self.count)
@@ -141,8 +147,7 @@ struct WakeOf(Arc<TrialWake>);
 
 impl ServiceWaker for WakeOf {
     fn wake(&self) {
-        *locked(&self.0.count) += 1;
-        self.0.woken.notify_all();
+        self.0.wake();
     }
 }
 

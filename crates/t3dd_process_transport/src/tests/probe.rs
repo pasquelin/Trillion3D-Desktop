@@ -51,10 +51,8 @@ pub(crate) struct Probe {
     /// A reading thread fallen is held before it says it is gone, until the thread of the
     /// transport lets it go (`release_gone`).
     pub(crate) hold_gone: AtomicBool,
-    /// The reading thread held may go.
-    pub(crate) gone_released: Mutex<bool>,
-    /// Wakes the reading thread held.
-    pub(crate) gone_wake: std::sync::Condvar,
+    /// Woken once the reading thread held may go.
+    gone_release: super::TrialWake,
     /// The reading thread ends at the next pipe it is given, as a fault of the system would end
     /// it.
     pub(crate) reader_falls: AtomicBool,
@@ -157,24 +155,13 @@ impl Probe {
         if !self.hold_gone.swap(false, Ordering::SeqCst) {
             return;
         }
-        let deadline = std::time::Instant::now() + super::TEST_WAIT_LIMIT;
-        let mut released = locked(&self.gone_released);
-        while !*released {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() {
-                return;
-            }
-            released = self
-                .gone_wake
-                .wait_timeout(released, left)
-                .map_or_else(|poisoned| poisoned.into_inner().0, |(released, _)| released);
-        }
+        self.gone_release
+            .wait_past(0, std::time::Instant::now() + super::TEST_WAIT_LIMIT);
     }
 
     /// Lets the reading thread held go: the thread of the transport is about to join it.
     pub(crate) fn release_gone(&self) {
-        *locked(&self.gone_released) = true;
-        self.gone_wake.notify_all();
+        self.gone_release.wake();
     }
 
     /// A count.

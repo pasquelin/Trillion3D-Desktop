@@ -879,14 +879,16 @@ impl Transporter {
         // A drain refused: the reading thread is dead, its end maybe not heard yet; a pipe it never
         // took goes to one born again, drained.
         #[cfg(unix)]
-        let finished = !self
+        let finished = if self
             .reader
             .as_ref()
             .is_some_and(|(reader, _)| reader.drain().is_ok())
-            && {
-                self.drop_reader();
-                !self.rescue_pipe(true)
-            };
+        {
+            false
+        } else {
+            self.drop_reader();
+            !self.rescue_pipe(true)
+        };
         #[cfg(windows)]
         let finished = flight.stream_ended;
         if finished {
