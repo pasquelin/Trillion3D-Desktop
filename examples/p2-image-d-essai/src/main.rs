@@ -19,7 +19,9 @@
 //!
 //! ```text
 //! cargo run -p p2-image-d-essai -- [--project <dir>] [--file <path>] [--size <w>x<h>]
-//!                                  [--wait-ms <ms>] [--backend reference|metal]
+//!                                  [--wait-ms <ms>] [--lease-attempts <n>]
+//!                                  [--look-pause-ms <ms>] [--prepare-warn-ms <ms>]
+//!                                  [--backend reference|metal]
 //!                                  [--window <ms> [--minimize-at-ms <ms>] [--minimized-ms <ms>]
 //!                                                 [--fallback-rate-hz <hz>]]
 //! ```
@@ -35,7 +37,7 @@ use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use p2_image_d_essai::{
-    ALWAYS_ON, Extent, GPU, NO_FINGERPRINT, Outcome, TestPatternSettings, size_fits_device,
+    Extent, GPU, Outcome, TestPatternSettings, example_module, size_fits_device,
     submit_test_pattern, test_pattern_in,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -43,7 +45,9 @@ use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration,
 };
 use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, Registry, Status};
-use t3dd_engine::settings::foundation::{PREPARE_WARN_MS_HIGHEST, PREPARE_WARN_MS_LOWEST};
+use t3dd_engine::settings::foundation::{
+    DEFAULT_PREPARE_WARN_MS, PREPARE_WARN_MS_HIGHEST, PREPARE_WARN_MS_LOWEST,
+};
 use t3dd_engine::{EngineBuilder, error_text};
 use t3dd_gpu::{
     BackendChoice, BackgroundSubmit, DeviceObject, GpuDevice, TextureFormat, TextureId,
@@ -101,9 +105,15 @@ const FILE_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 /// Fixed (structure): the backends `--backend` takes, the default first.
 const BACKENDS: [BackendChoice; 2] = [BackendChoice::Reference, BackendChoice::Metal];
 
-/// What `--help` says, each default and bound read from its one writing.
+/// What `--help` says, each default read from its one writing.
 fn usage() -> String {
     let [reference, metal] = BACKENDS.map(BackendChoice::as_str);
+    let TestPatternSettings {
+        headless_width,
+        headless_height,
+        wait_ms,
+        look_pause_ms,
+    } = TestPatternSettings::default();
     format!(
         "p2-image-d-essai: writes the test pattern of the engine to a PNG file, without a window, \
 on the {reference} backend or on Metal; or, under Metal, shows it in a window.\n\
@@ -111,17 +121,16 @@ options:\n  --project <dir>   the folder of the project (default: {DEFAULT_PROJE
 the system> in the temporary folder of the system, {DEFAULT_PROJECT} without a name it can use; \
 each launch writes over it)\n  \
 --file <path>     the path of the file in the project (default: {DEFAULT_FILE})\n  \
---size <w>x<h>    the size of the test pattern, in texels (default: the defaults of \
-test_pattern.headless_width and test_pattern.headless_height)\n  \
---wait-ms <ms>    the bound of each wait, at most the default of gpu.wait.max_ms (default: the \
-default of test_pattern.wait_ms)\n  \
+--size <w>x<h>    the size of the test pattern, in texels (default: \
+{headless_width}x{headless_height})\n  \
+--wait-ms <ms>    the bound of each wait, at most the default of gpu.wait.max_ms (default: \
+{wait_ms})\n  \
 --lease-attempts <n>     how many times a background region all busy is asked again, at least 1 \
 (default: {DEFAULT_LEASE_ATTEMPTS})\n  \
---look-pause-ms <ms>     the sleep between two looks of a wait, at least 1 (default: the default \
-of test_pattern.look_pause_ms)\n  \
---prepare-warn-ms <ms>   past this, a preparation is said slow in the journal, from \
-{PREPARE_WARN_MS_LOWEST} to {PREPARE_WARN_MS_HIGHEST}, the bounds of \
-engine.module_prepare_warn_ms (default: the default of that setting)\n  \
+--look-pause-ms <ms>     the sleep between two looks of a wait, at least 1 (default: \
+{look_pause_ms})\n  \
+--prepare-warn-ms <ms>   past this, a preparation is said slow in the journal (default: \
+{DEFAULT_PREPARE_WARN_MS})\n  \
 --backend <name>  {reference} or {metal} (default: {reference})\n  \
 --window <ms>     under Metal, shows the test pattern in a window for that long instead of \
 writing it; the size is the window's, --size its size in pixels\n  \
@@ -759,18 +768,12 @@ fn json_text(text: &str) -> String {
 /// opened within the wait and stops the engine. Both of rank 0, its name orders it after `gpu`
 /// (`MODULE_NAME`): started after it, stopped before it, whoever asks the stop; its thread
 /// holds the device until the texture lent is given back, past that stop if it must.
-static DRAWING_ENTRY: PresentModule = PresentModule {
-    name: ModuleName(MODULE_NAME),
-    extra_domains: &[],
-    requires: &[],
-    hosts: HostSet::of(&[HostKind::Game]),
-    switch_needs_admin: false,
-    needs: &[],
-    initial_state: ALWAYS_ON,
-    module: &DRAWING,
-    reloadable: false,
-    fingerprint: NO_FINGERPRINT,
-};
+static DRAWING_ENTRY: PresentModule = example_module(
+    ModuleName(MODULE_NAME),
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &DRAWING,
+);
 
 /// The modules of the example, in start order.
 static MODULES: &[&PresentModule] = &[&GPU, &DRAWING_ENTRY];

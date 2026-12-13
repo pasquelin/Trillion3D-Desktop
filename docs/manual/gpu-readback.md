@@ -41,7 +41,10 @@ cargo run -p p2-image-d-essai -- --project <folder>
 
 The example starts the engine as any game without a window does: the facade starts the module
 `gpu` and a module of the example, which draws the image once the device is open, writes it by
-`gpu.texture.export`, then stops the engine by `engine.stop`. It writes
+`gpu.texture.export`, then stops the engine by `engine.stop`. That module is named
+`test_pattern`: the journal and `module.list` show it under that name, after `gpu`. Like any
+game, the engine reads the folders of the person who launches it: their file of player settings
+and their journal. It writes
 `<folder>/captures/test-pattern.png` and prints the answer of `gpu.texture.export` on the
 standard output, as any client of the command reads it. The folder is made if it is missing. Without `--project`, it writes
 into the folder `p2-image-d-essai-capture-<your name on the system>` of the temporary folder of
@@ -81,6 +84,11 @@ means the three paths work.
 
 When the module `gpu` opens no device within `--wait-ms` (no adapter it can open), the example
 says `the module gpu opened no device within the wait`, stops the engine and ends with a failure.
+
+With `--window`, when the engine is stopped from outside (`engine.stop` from a terminal or by
+MCP) while the window may still show the image, the example waits at most `--wait-ms` more for
+the window to stop showing it; past that, it says `the window still showed the test pattern
+<wait> after the stop`, and the texture is left to close with the device.
 
 ## Waiting for the card
 

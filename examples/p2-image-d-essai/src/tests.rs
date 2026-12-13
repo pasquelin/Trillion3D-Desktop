@@ -20,25 +20,23 @@ fn engine_turn() -> std::sync::MutexGuard<'static, ()> {
 /// than one cell of the checker each.
 const SIZE: [u32; 2] = [48, 32];
 
-/// Fixed (structure): the bound of each wait of the test, the default of `gpu.wait.max_ms`: only
-/// a hang reaches it.
-const TEST_WAIT_MS: u64 = 10_000;
-
 /// The options of a run of the test into `project`: the test pattern of `SIZE`, each other value
-/// at its default.
-fn options_into(project: PathBuf) -> Options {
+/// at its default, but the bound of each wait, the default of `gpu.wait.max_ms`: only a hang
+/// reaches it.
+fn options_into(project: PathBuf) -> Outcome<Options> {
     let drawing = TestPatternSettings::default();
-    Options {
+    let most = WatchOptions::default().wait_max_ms()?;
+    Ok(Options {
         project,
         file: DEFAULT_FILE.to_owned(),
         size: SIZE,
-        wait_ms: TEST_WAIT_MS,
+        wait_ms: u64::from(most),
         lease_attempts: DEFAULT_LEASE_ATTEMPTS,
         look_pause_ms: u64::from(drawing.look_pause_ms),
         prepare_warn_ms: None,
         backend: BackendChoice::Reference,
         window: None,
-    }
+    })
 }
 
 /// Fixed (format): `CLEAR_COLOUR` as `rgba8_unorm` writes it.
@@ -66,7 +64,7 @@ fn the_example_writes_its_test_pattern() -> Outcome {
     // Removed whatever ends the test; nothing of the person running it is read or written.
     let folder = TestFolder::new("p2-image-d-essai-project");
     let project = folder.path().join("project");
-    let options = options_into(project.clone());
+    let options = options_into(project.clone())?;
     let report = run(
         &options,
         launch_arguments(folder.path(), &project, &[]),
@@ -122,13 +120,13 @@ const BLOCKED_WAIT_MS: u64 = 200;
 /// Fault posed: the module of the example requiring `gpu`, never served, nothing said and the
 /// engine left running until something else ends it (seen failing, after 85 seconds).
 #[test]
-fn a_module_gpu_without_an_adapter_stops_the_example() {
+fn a_module_gpu_without_an_adapter_stops_the_example() -> Outcome {
     let _turn = engine_turn();
     let folder = TestFolder::new("p2-image-d-essai-blocked");
     let project = folder.path().join("project");
     let options = Options {
         wait_ms: BLOCKED_WAIT_MS,
-        ..options_into(project.clone())
+        ..options_into(project.clone())?
     };
     let ran = run(
         &options,
@@ -140,6 +138,7 @@ fn a_module_gpu_without_an_adapter_stops_the_example() {
         said.as_deref(),
         Some("the module gpu opened no device within the wait")
     );
+    Ok(())
 }
 
 /// The modules of the example as `module.list` gives them, in the order of the start, its answer
@@ -161,7 +160,7 @@ fn the_module_of_the_example_stops_before_gpu() -> Outcome {
     let _turn = engine_turn();
     let folder = TestFolder::new("p2-image-d-essai-order");
     let project = folder.path().join("project");
-    let options = options_into(project.clone());
+    let options = options_into(project.clone())?;
     let (told, hear) = channel();
     let (done, back) = channel();
     let order = options.order(
@@ -203,7 +202,7 @@ fn a_stop_from_outside_while_lent_gives_the_texture_back() -> Outcome {
     let _turn = engine_turn();
     let folder = TestFolder::new("p2-image-d-essai-outside-stop");
     let project = folder.path().join("project");
-    let options = options_into(project.clone());
+    let options = options_into(project.clone())?;
     let (told, hear) = channel();
     // Kept until the engine ended: only the stop of the module wakes the thread that lends.
     let (done, back) = channel::<()>();

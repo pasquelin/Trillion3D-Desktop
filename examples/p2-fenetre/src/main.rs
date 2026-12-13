@@ -39,8 +39,8 @@ use std::thread::Thread;
 use std::time::Instant;
 
 use p2_image_d_essai::{
-    ALWAYS_ON, Extent, GPU, NO_FINGERPRINT, PatternSubmitted, TestPatternSettings,
-    size_fits_device, submit_test_pattern, test_pattern_in,
+    Extent, GPU, PatternSubmitted, TestPatternSettings, example_module, size_fits_device,
+    submit_test_pattern, test_pattern_in,
 };
 use t3dd_alloc::{AccountsFull, TrimReport, TrimScope};
 use t3dd_base::{
@@ -1247,80 +1247,54 @@ fn give_back(device: &GpuDevice, texture: TextureId) {
 
 /// The module `input`.
 #[cfg(feature = "module-input")]
-static INPUT: PresentModule = PresentModule {
-    name: t3dd_input::MODULE_NAME,
-    extra_domains: &[],
-    requires: &[],
-    hosts: HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Tool]),
-    switch_needs_admin: false,
-    needs: &[],
-    initial_state: ALWAYS_ON,
-    module: &t3dd_input::MODULE,
-    reloadable: false,
-    fingerprint: NO_FINGERPRINT,
-};
+static INPUT: PresentModule = example_module(
+    t3dd_input::MODULE_NAME,
+    &[],
+    HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Tool]),
+    &t3dd_input::MODULE,
+);
 
 /// The module `window`, on winit.
 #[cfg(feature = "module-window")]
-static WINDOW: PresentModule = PresentModule {
-    name: t3dd_platform::MODULE_NAME,
-    extra_domains: &[],
-    requires: &["input"],
-    hosts: HostSet::of(&[HostKind::Game, HostKind::Editor]),
-    switch_needs_admin: false,
-    needs: &[],
-    initial_state: ALWAYS_ON,
-    module: &t3dd_platform::MODULE,
-    reloadable: false,
-    fingerprint: NO_FINGERPRINT,
-};
+static WINDOW: PresentModule = example_module(
+    t3dd_platform::MODULE_NAME,
+    &["input"],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &t3dd_platform::MODULE,
+);
 
 /// The module `present`.
 #[cfg(feature = "module-present")]
-static PRESENT: PresentModule = PresentModule {
-    name: t3dd_present::MODULE_NAME,
-    extra_domains: &[],
-    requires: &["gpu"],
-    hosts: HostSet::of(&[HostKind::Game, HostKind::Editor]),
-    switch_needs_admin: false,
-    needs: &[],
-    initial_state: ALWAYS_ON,
-    module: &t3dd_present::MODULE,
-    reloadable: false,
-    fingerprint: NO_FINGERPRINT,
-};
+static PRESENT: PresentModule = example_module(
+    t3dd_present::MODULE_NAME,
+    &["gpu"],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &t3dd_present::MODULE,
+);
 
 /// The module `link`, marked `test`: on in development, present and off in the output "test".
 #[cfg(feature = "t3dd-test")]
 static LINK: PresentModule = PresentModule {
-    name: t3dd_link::MODULE_NAME,
-    extra_domains: &[],
-    requires: &[],
-    hosts: HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Server]),
     switch_needs_admin: true,
-    needs: &[],
     initial_state: t3dd_module::InitialState {
         development: true,
         shipped: false,
     },
-    module: &t3dd_link::MODULE,
-    reloadable: false,
-    fingerprint: NO_FINGERPRINT,
+    ..example_module(
+        t3dd_link::MODULE_NAME,
+        &[],
+        HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Server]),
+        &t3dd_link::MODULE,
+    )
 };
 
 /// The module of the example, last: it reads the outputs of `present`.
-static TEST_PATTERN_ENTRY: PresentModule = PresentModule {
-    name: MODULE_NAME,
-    extra_domains: &[],
-    requires: &["gpu"],
-    hosts: HostSet::of(&[HostKind::Game]),
-    switch_needs_admin: false,
-    needs: &[],
-    initial_state: ALWAYS_ON,
-    module: &TEST_PATTERN,
-    reloadable: false,
-    fingerprint: NO_FINGERPRINT,
-};
+static TEST_PATTERN_ENTRY: PresentModule = example_module(
+    MODULE_NAME,
+    &["gpu"],
+    HostSet::of(&[HostKind::Game]),
+    &TEST_PATTERN,
+);
 
 /// The modules of the example, in start order.
 #[rustfmt::skip]
