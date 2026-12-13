@@ -25,7 +25,7 @@
 //! Under the option `federation` only: a shipped game holds nothing of it.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 
 use serde_json::Value;
 use t3dd_base::{BuiltDetail, RawHandle, TrackId};
@@ -181,14 +181,9 @@ impl ProviderReply {
     /// answer whose job the case no longer waits for (ended, cancelled, its place taken again)
     /// is let go, never read by the next job of the place.
     fn deposit(&self, outcome: ProviderOutcome) {
-        let Some(case) = self.shared.place_of(self.job) else {
+        let Some((_, mut held)) = self.shared.held_for(self.job) else {
             return;
         };
-        let mut held = case.outcome.lock().unwrap_or_else(PoisonError::into_inner);
-        if case.job.load(Ordering::SeqCst) != self.job.raw().to_word() {
-            drop(held);
-            return;
-        }
         *held = Some(outcome);
         drop(held);
         // A place per job and per kind of mark: never full (`Shared::new`); the service is woken
@@ -196,9 +191,7 @@ impl ProviderReply {
         let _pushed = self.shared.mailbox.push(Mark::End(self.job));
         self.wake.wake();
     }
-}
 
-impl ProviderReply {
     /// Lets the reply go without an answer, for a call that never left: nothing is put.
     fn forget(mut self) {
         self.answered = true;
@@ -326,6 +319,14 @@ impl Shared {
     /// The case of the place of `job`, whatever it waits for.
     fn place_of(&self, job: JobId) -> Option<&Case> {
         self.cases.get(usize::try_from(job.raw().index()).ok()?)
+    }
+
+    /// The case of `job` and its answer locked, while its call waits there: the job read again
+    /// under the lock, where every writer of the job writes it.
+    fn held_for(&self, job: JobId) -> Option<(&Case, MutexGuard<'_, Option<ProviderOutcome>>)> {
+        let case = self.case_of(job)?;
+        let held = case.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+        (case.job.load(Ordering::SeqCst) == job.raw().to_word()).then_some((case, held))
     }
 
     /// The case of `job` while its call waits there.
@@ -720,11 +721,7 @@ impl Federation {
 
     /// Takes the answer of `job`, when it came: the case of its place then waits for no one.
     fn take_outcome(&self, job: JobId) -> Option<ProviderOutcome> {
-        let case = self.shared.case_of(job)?;
-        let mut held = case.outcome.lock().unwrap_or_else(PoisonError::into_inner);
-        if case.job.load(Ordering::SeqCst) != job.raw().to_word() {
-            return None;
-        }
+        let (case, mut held) = self.shared.held_for(job)?;
         let outcome = held.take()?;
         case.job.store(0, Ordering::SeqCst);
         Some(outcome)
@@ -735,13 +732,9 @@ impl Federation {
     /// cancelled) leaves neither its catalogue in the case nor its case to a late answer. One
     /// atomic read when the case does not wait for `job`.
     fn release(&self, job: JobId) {
-        let Some(case) = self.shared.case_of(job) else {
+        let Some((case, mut held)) = self.shared.held_for(job) else {
             return;
         };
-        let mut held = case.outcome.lock().unwrap_or_else(PoisonError::into_inner);
-        if case.job.load(Ordering::SeqCst) != job.raw().to_word() {
-            return;
-        }
         case.job.store(0, Ordering::SeqCst);
         let stale = held.take();
         drop(held);
@@ -1421,7 +1414,7 @@ impl Registry {
         let mut inscribed = Vec::with_capacity(kept.len());
         for (command, placed) in kept.into_iter().zip(ranks) {
             let name = command.name.text();
-            let rank = match placed {
+            let (rank, held_generation) = match placed {
                 Placed::Known(rank) => {
                     let held = book
                         .ranks
@@ -1433,7 +1426,7 @@ impl Registry {
                         held.generation = generation;
                         held.fingerprint = command.fingerprint;
                     }
-                    rank
+                    (rank, held.generation)
                 }
                 Placed::New(place) => {
                     // Written once: a name keeps its rank the life of the registry.
@@ -1450,20 +1443,16 @@ impl Registry {
                         .find(|known| {
                             known.name == name && known.fingerprint == command.fingerprint
                         })
-                        .map(|known| known.generation);
+                        .map_or(generation, |known| known.generation);
                     book.ranks.push(RankBook {
-                        generation: kept_before.unwrap_or(generation),
+                        generation: kept_before,
                         fingerprint: command.fingerprint,
                     });
                     let rank = u32::try_from(place).map_err(|_| crate::gate::internal())?;
                     book.by_name.insert(name, rank);
-                    rank
+                    (rank, kept_before)
                 }
             };
-            let held_generation = book
-                .ranks
-                .get(usize::try_from(rank).map_err(|_| crate::gate::internal())?)
-                .map_or(generation, |held| held.generation);
             inscribed.push(Federated {
                 name,
                 rank,

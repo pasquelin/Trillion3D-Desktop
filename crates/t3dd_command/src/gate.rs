@@ -709,23 +709,7 @@ impl Registry {
         {
             return self.call_federated(source, &request, invocation, track, federated);
         }
-        // A source that gives nothing back reads one word here, the capacity of its reserve;
-        // one that keeps envelopes reads the setting too (amendment 82, line D16).
-        if source.reserve.is_made() {
-            source.reserve.follow(self.envelope_reserve());
-        }
-        let mut envelope = match source.reserve.take(found) {
-            Some(mut kept) => {
-                kept.renew(invocation, track, source.origin, source.author);
-                kept
-            }
-            None => Box::new(Envelope::new(
-                invocation,
-                track,
-                source.origin,
-                source.author,
-            )),
-        };
+        let mut envelope = self.reserved_envelope(source, found, invocation, track);
         // Its command from the start: whatever refuses the call, the envelope given back is
         // kept for that command, with its boxes.
         envelope.command = found;
@@ -809,6 +793,35 @@ impl Registry {
         self.finish_check(source, request, envelope, decl, id, typed, confirm)
     }
 
+    /// The envelope of a call of the command `command`: one its source keeps for that command,
+    /// made new, or a new one (amendment 82 point 3). A source that gives nothing back reads one
+    /// word here, the capacity of its reserve; one that keeps envelopes reads the setting too
+    /// (amendment 82, line D16).
+    #[inline]
+    fn reserved_envelope(
+        &self,
+        source: &mut CallSource,
+        command: Option<CommandId>,
+        invocation: InvocationId,
+        track: TrackId,
+    ) -> Box<Envelope> {
+        if source.reserve.is_made() {
+            source.reserve.follow(self.envelope_reserve());
+        }
+        match source.reserve.take(command) {
+            Some(mut kept) => {
+                kept.renew(invocation, track, source.origin, source.author);
+                kept
+            }
+            None => Box::new(Envelope::new(
+                invocation,
+                track,
+                source.origin,
+                source.author,
+            )),
+        }
+    }
+
     /// The gate of a command a provider inscribed (docs/design/commandes.md, amendment 87
     /// point B5), the same steps: its class and `admin` from its entry of the catalogue; no
     /// module; its arguments passed in JSON as given, never read here (the gate of the provider
@@ -826,21 +839,7 @@ impl Registry {
     ) -> CallTicket {
         // An envelope its source keeps for that command, as for any command: the envelopes of
         // the commands of the providers never chase those of the host from the reserve.
-        if source.reserve.is_made() {
-            source.reserve.follow(self.envelope_reserve());
-        }
-        let mut envelope = match source.reserve.take(Some(federated.id)) {
-            Some(mut kept) => {
-                kept.renew(invocation, track, source.origin, source.author);
-                kept
-            }
-            None => Box::new(Envelope::new(
-                invocation,
-                track,
-                source.origin,
-                source.author,
-            )),
-        };
+        let mut envelope = self.reserved_envelope(source, Some(federated.id), invocation, track);
         envelope.command = Some(federated.id);
         if request.request_key.is_some_and(|key| !key_in_bounds(key)) {
             envelope.fail(key_out_of_bounds());

@@ -496,18 +496,24 @@ pub(crate) fn build(entries: &[CatalogEntry<'_>], modules: &[&str]) -> Catalog {
         .collect();
     let empty = Pieces::default();
     let (full, index, fingerprint) = write_catalog(&empty, &encoded, modules, texts);
+    // Each command's bytes moved into the catalogue, never copied.
+    let mut describe = Vec::with_capacity(encoded.len());
     #[cfg(feature = "federation")]
-    let (index_entries, textless) = encoded
-        .iter()
-        .map(|command| (command.index.clone(), command.textless.clone()))
-        .unzip();
+    let mut index_entries = Vec::with_capacity(encoded.len());
+    #[cfg(feature = "federation")]
+    let mut textless = Vec::with_capacity(encoded.len());
+    for command in encoded {
+        describe.push(command.describe);
+        #[cfg(feature = "federation")]
+        {
+            index_entries.push(command.index);
+            textless.push(command.textless);
+        }
+    }
     Catalog {
         index,
         full,
-        describe: encoded
-            .into_iter()
-            .map(|command| command.describe)
-            .collect(),
+        describe,
         fingerprint,
         texts,
         #[cfg(feature = "federation")]
@@ -589,28 +595,60 @@ fn write_catalog(
         serde_json::to_vec(if texts { TEXTS_PRESENT } else { TEXTS_ABSENT }).unwrap_or_default();
     let mut hashed = HashedBytes(ContentHasher::new());
     hashed.write_head(&[
-        (FORMAT_KEY, &format),
-        (API_LEVEL_KEY, &level),
-        (MODULES_KEY, &modules),
+        (FORMAT_KEY, &format[..]),
+        (API_LEVEL_KEY, &level[..]),
+        (MODULES_KEY, &modules[..]),
     ]);
     hashed.write_list(forms);
     let fingerprint = hashed.0.finish();
     let fingerprint_text = serde_json::to_vec(&fingerprint.to_string()).unwrap_or_default();
-    let mut full = WrittenBytes(Vec::new());
+    // Sized once: the commands, a comma each, and the head around them (its values, and each
+    // key with its quotes, colon and comma), so that a catalogue of megabytes is never copied
+    // as it grows.
+    let head = [
+        FORMAT_KEY,
+        API_LEVEL_KEY,
+        FINGERPRINT_KEY,
+        TEXTS_KEY,
+        MODULES_KEY,
+        COMMANDS_KEY,
+    ]
+    .iter()
+    .map(|key| key.len() + 4)
+    .sum::<usize>()
+        + format.len()
+        + level.len()
+        + fingerprint_text.len()
+        + texts_word.len()
+        + modules.len()
+        + b"{[]}".len();
+    let sized = |pieces: &[Vec<u8>], encoded: fn(&Encoded) -> &[u8]| {
+        let commands: usize = pieces.iter().map(Vec::len).sum::<usize>()
+            + then
+                .iter()
+                .map(|command| encoded(command).len())
+                .sum::<usize>();
+        commands + pieces.len() + then.len() + head
+    };
+    let mut full = WrittenBytes(Vec::with_capacity(sized(first.describe, |command| {
+        command.describe.as_slice()
+    })));
     full.write_head(&[
-        (FORMAT_KEY, &format),
-        (API_LEVEL_KEY, &level),
-        (FINGERPRINT_KEY, &fingerprint_text),
-        (TEXTS_KEY, &texts_word),
-        (MODULES_KEY, &modules),
+        (FORMAT_KEY, &format[..]),
+        (API_LEVEL_KEY, &level[..]),
+        (FINGERPRINT_KEY, &fingerprint_text[..]),
+        (TEXTS_KEY, &texts_word[..]),
+        (MODULES_KEY, &modules[..]),
     ]);
     full.write_list(describes);
-    let mut index = WrittenBytes(Vec::new());
+    let mut index = WrittenBytes(Vec::with_capacity(sized(first.index, |command| {
+        command.index.as_slice()
+    })));
     index.write_head(&[
-        (FORMAT_KEY, &format),
-        (API_LEVEL_KEY, &level),
-        (FINGERPRINT_KEY, &fingerprint_text),
-        (TEXTS_KEY, &texts_word),
+        (FORMAT_KEY, &format[..]),
+        (API_LEVEL_KEY, &level[..]),
+        (FINGERPRINT_KEY, &fingerprint_text[..]),
+        (TEXTS_KEY, &texts_word[..]),
     ]);
     index.write_list(entries);
     (full.0, index.0, fingerprint)
@@ -622,20 +660,29 @@ trait CatalogSink {
     fn put(&mut self, bytes: &[u8]);
 
     /// Writes `{"key":value,…,` for each member of `members`, in their order.
-    fn write_head(&mut self, members: &[(&str, &Vec<u8>)]) {
+    ///
+    /// The keys are names of this module, plain words that JSON writes between quotes as they
+    /// are (`write_key`).
+    fn write_head(&mut self, members: &[(&str, &[u8])]) {
         self.put(b"{");
         for (key, value) in members {
-            self.put(&serde_json::to_vec(key).unwrap_or_default());
-            self.put(b":");
+            self.write_key(key);
             self.put(value);
             self.put(b",");
         }
     }
 
+    /// Writes `"key":`, `key` a plain word of this module, never escaped.
+    fn write_key(&mut self, key: &str) {
+        self.put(b"\"");
+        self.put(key.as_bytes());
+        self.put(b"\":");
+    }
+
     /// Writes `"commands":[…]}`, the commands `items` put end to end.
     fn write_list<'a>(&mut self, items: impl Iterator<Item = &'a [u8]>) {
-        self.put(&serde_json::to_vec(COMMANDS_KEY).unwrap_or_default());
-        self.put(b":[");
+        self.write_key(COMMANDS_KEY);
+        self.put(b"[");
         for (rank, item) in items.enumerate() {
             if rank > 0 {
                 self.put(b",");
