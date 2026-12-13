@@ -629,8 +629,9 @@ fn stop(_id: u32, _tries: Tries, _rounds: NonZeroU32, _root_waited: RootWaited<'
 /// whether it was stopped.
 ///
 /// Under Unix, the end of the build is waited for without taking it back by the one wait of the
-/// repository, `t3dd_process_transport::wait_for_end_unreaped`, which looks again after
-/// `frozen_poll` (`dev.build_time.frozen_poll_ms`) while the stop holds the build frozen; then
+/// repository, `t3dd_process_transport::wait_for_end_unreaped`, which on macOS, where the system
+/// answers for a frozen child too, looks again after `frozen_poll` (`dev.build_time.frozen_poll_ms`)
+/// while the stop holds the build frozen; then
 /// the thread that stops it is told, it is joined, and only then is the build taken back: its
 /// number is its own during the whole stop. When the system cannot wait so, the build is
 /// taken back first, as on Windows, where the tool holds the build open and its number is its
@@ -1589,21 +1590,23 @@ mod tests {
             ["process::", "wait"].concat(),
         ];
         let shared_wait = ["t3dd_process_transport::", "wait_for_end_unreaped("].concat();
-        let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let builder = sources.join("build_time").join("builder.rs");
+        let tool = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let builder = tool.join("src").join("build_time").join("builder.rs");
         let mut writing_it = Vec::new();
         let mut builder_calls_it = false;
-        for file in crate::math_api::rust_files(&sources)? {
-            let text = fs::read_to_string(&file).map_err(Error::io("read", &file))?;
-            let calls_one = text
-                .lines()
-                .filter(|line| !line.trim_start().starts_with("//"))
-                .any(|line| system_waits.iter().any(|wait| line.contains(wait.as_str())));
-            if calls_one {
-                writing_it.push(file.clone());
-            }
-            if file == builder {
-                builder_calls_it = text.contains(&shared_wait);
+        for folder in ["src", "tests"] {
+            for file in crate::math_api::rust_files(&tool.join(folder))? {
+                let text = fs::read_to_string(&file).map_err(Error::io("read", &file))?;
+                let code = || {
+                    text.lines()
+                        .filter(|line| !line.trim_start().starts_with("//"))
+                };
+                if code().any(|line| system_waits.iter().any(|wait| line.contains(wait.as_str()))) {
+                    writing_it.push(file.clone());
+                }
+                if file == builder {
+                    builder_calls_it = code().any(|line| line.contains(&shared_wait));
+                }
             }
         }
         assert!(writing_it.is_empty(), "{writing_it:?}");
