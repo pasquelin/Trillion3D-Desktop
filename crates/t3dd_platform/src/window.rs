@@ -22,6 +22,7 @@ use crate::client::{WindowId, WindowMode, WindowView};
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayInfo, DisplayKey, pack, split};
 use crate::line::SurfaceState;
+use crate::settings::WindowModeKind;
 
 /// Fixed (format): the life of a slot, its number in the word of the board.
 #[repr(u8)]
@@ -76,41 +77,6 @@ pub(crate) mod flag {
     pub(crate) const ON_DISPLAY: u32 = 1 << 8;
 }
 
-/// Fixed (format): the number of a mode of a window on the board.
-#[repr(u8)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) enum ModeNumber {
-    /// A window of the desktop.
-    #[default]
-    Windowed = 0,
-    /// The whole display, its mode kept.
-    Borderless = 1,
-    /// The whole display, in a video mode of its own.
-    Exclusive = 2,
-}
-
-impl ModeNumber {
-    /// The number of `mode`.
-    pub(crate) fn of_mode(mode: WindowMode) -> Self {
-        match mode {
-            WindowMode::Windowed => Self::Windowed,
-            WindowMode::Borderless { .. } => Self::Borderless,
-            WindowMode::Exclusive { .. } => Self::Exclusive,
-        }
-    }
-
-    /// The mode of its number, on `display`.
-    fn mode(number: u8, display: Option<DisplayKey>) -> WindowMode {
-        const BORDERLESS: u8 = ModeNumber::Borderless as u8;
-        const EXCLUSIVE: u8 = ModeNumber::Exclusive as u8;
-        match number {
-            BORDERLESS => WindowMode::Borderless { display },
-            EXCLUSIVE => WindowMode::Exclusive { display },
-            _ => WindowMode::Windowed,
-        }
-    }
-}
-
 /// Fixed (math): the generation a slot starts at, and the one after the last.
 const FIRST_GENERATION: NonZeroU32 = NonZeroU32::MIN;
 
@@ -133,7 +99,7 @@ struct BoardSlot {
     scale: AtomicU64,
     /// Its flags (`flag`).
     flags: AtomicU32,
-    /// The number of its mode (`ModeNumber`).
+    /// The number of its mode (`WindowModeKind`).
     mode: AtomicU8,
     /// The display its mode names, when `flag::NAMES_DISPLAY` says one.
     display: AtomicU64,
@@ -184,7 +150,7 @@ pub(crate) struct Described {
     pub(crate) position_px: [i32; PAIR_PARTS],
     pub(crate) scale: f64,
     pub(crate) flags: u32,
-    pub(crate) mode: ModeNumber,
+    pub(crate) mode: WindowModeKind,
     pub(crate) display: Option<DisplayKey>,
     pub(crate) on_display: Option<DisplayKey>,
     pub(crate) cursor: CursorMode,
@@ -196,7 +162,7 @@ pub(crate) struct Described {
 impl Described {
     /// Notes `mode`: its number and the display it names.
     pub(crate) fn set_mode(&mut self, mode: WindowMode) {
-        self.mode = ModeNumber::of_mode(mode);
+        self.mode = WindowModeKind::of_mode(mode);
         self.display = mode.display();
     }
 }
@@ -544,7 +510,9 @@ impl WindowBoard {
             cursor_icon: CursorIcon::of_number(raw.cursor_icon),
             on_display,
             ime: flags & flag::IME != 0,
-            mode: ModeNumber::mode(raw.mode, display),
+            mode: WindowModeKind::from_rank(usize::from(raw.mode))
+                .unwrap_or_default()
+                .on(display),
             decorations: flags & flag::DECORATED != 0,
             holders: raw.holders,
             surface: SurfaceState::of(raw.surface),
