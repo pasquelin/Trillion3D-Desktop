@@ -352,9 +352,9 @@ impl PathRow {
 }
 
 /// Fixed (format): the keyed setting that forces the rows without a setting of their own.
-pub(crate) const PATH_FORCE_SETTING: &str = "gpu.path.force";
+pub(crate) const PATH_FORCE_SETTING: &str = crate::GpuPathSettings::FORCE_NAME;
 /// Fixed (format): the setting that bounds the levels of driving by the GPU.
-const INDIRECT_LEVEL_SETTING: &str = "gpu.indirect.max_level";
+const INDIRECT_LEVEL_SETTING: &str = crate::GpuIndirectSettings::MAX_LEVEL_NAME;
 /// Fixed (format): what joins the setting and the capability, its key, in the refusal of a
 /// value of `gpu.path.force` outside its row.
 const REFUSAL_KEY_DOT: &str = ".";
@@ -603,7 +603,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     ),
     PathRow {
         capability: "async_compute",
-        forced_by: "gpu.queue.compute",
+        forced_by: crate::GpuQueueSettings::COMPUTE_NAME,
         cells: [
             &[link(PathId::SECOND_QUEUE)],
             &[link(PathId::COMPUTE_FAMILY)],
@@ -619,7 +619,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "copy_queue",
-        forced_by: "gpu.queue.copy",
+        forced_by: crate::GpuQueueSettings::COPY_NAME,
         cells: [
             &[link(PathId::COPY_QUEUE)],
             &[link(PathId::TRANSFER_FAMILY)],
@@ -635,7 +635,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "background_queue",
-        forced_by: "gpu.queue.background",
+        forced_by: crate::GpuQueueSettings::BACKGROUND_NAME,
         cells: [
             NONE,
             &[link(PathId::GLOBAL_PRIORITY)],
@@ -705,7 +705,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "mesh",
-        forced_by: "gpu.mesh.mode",
+        forced_by: crate::GpuMeshSettings::MODE_NAME,
         cells: [
             &[link(PathId::MESH_SHADER)],
             &[link(PathId::MESH_SHADER)],
@@ -721,7 +721,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "tile_memory",
-        forced_by: "gpu.tile.mode",
+        forced_by: crate::GpuTileSettings::MODE_NAME,
         cells: [
             &[link(PathId::MEMORYLESS)],
             &[link(PathId::LAZILY_ALLOCATED)],
@@ -779,7 +779,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     ),
     PathRow {
         capability: "rays",
-        forced_by: "gpu.rays.mode",
+        forced_by: crate::GpuRaysSettings::MODE_NAME,
         cells: [
             &[link(PathId::INTERSECTOR)],
             &[link(PathId::RAY_QUERY)],

@@ -988,7 +988,7 @@ mod enlist_tests {
     /// Whether `taken` is the refusal of the bound of the dedicated threads.
     fn past_the_bound(taken: Result<super::Enlisted, TaskError>) -> bool {
         matches!(taken, Err(TaskError::TooManyThreads { places })
-            if places.contains("task.max_dedicated_threads"))
+            if places.contains(crate::TaskSettings::MAX_DEDICATED_THREADS_NAME))
     }
 
     /// The bound of the dedicated threads is read where their place is taken: one taking past

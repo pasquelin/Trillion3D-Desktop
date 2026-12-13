@@ -187,6 +187,15 @@ pub mod defaults {
     pub const CHECKPOINT_SUBDIR: &str = "t3dd/jobs";
 }
 
+/// The names of the settings this crate reads that crates below the facade read too: the
+/// facade declares them (`t3dd_settings` depends on this crate) and checks at compile time
+/// that its declaration holds the same name, so that a reader below it takes this constant,
+/// never a copy.
+pub mod names {
+    /// `job.max_running`: the jobs running or paused at once.
+    pub const JOB_MAX_RUNNING: &str = "job.max_running";
+}
+
 /// The bounds of the settings, inclusive, each written once: the declaration of the facade
 /// names these constants in its ranges and lengths, never a copy.
 pub mod bounds {
@@ -725,7 +734,7 @@ impl CommandSettingsValues {
                 wide(b::JOB_FINISHED_KEPT_MOST),
             ),
             (
-                "job.max_running",
+                names::JOB_MAX_RUNNING,
                 wide(self.job_max_running),
                 wide(b::JOB_MAX_RUNNING_LEAST),
                 wide(b::JOB_MAX_RUNNING_MOST),

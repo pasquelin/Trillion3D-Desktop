@@ -779,7 +779,7 @@ mod tests {
             GpuError::TableFull {
                 table: "views",
                 capacity: 1_024,
-                setting: "gpu.table.resource_slots",
+                setting: crate::GpuTableSettings::RESOURCE_SLOTS_NAME,
             },
             GpuError::NotResidentYet,
             GpuError::StaleHandle { object: "buffer" },
@@ -812,7 +812,7 @@ mod tests {
                 bytes: 4_096,
             },
             GpuError::SettingOutOfRange {
-                key: "gpu.retire.capacity",
+                key: crate::GpuRetireSettings::CAPACITY_NAME,
                 value: 4,
                 lowest: 1_024,
                 highest: 16_777_216,

@@ -1238,10 +1238,10 @@ fn the_setting_of_passes_is_judged_in_the_index() -> Outcome {
         t3dd_base::HostProfile::Development,
     );
     for set in t3dd_ecs::settings::EcsSettings::SETS {
-        builder.add_set(t3dd_base::ModuleName("ecs"), set)?;
+        builder.add_set(t3dd_ecs::MODULE_NAME, set)?;
     }
     builder.add_set(
-        t3dd_base::ModuleName("ecs"),
+        t3dd_ecs::MODULE_NAME,
         t3dd_ecs::settings::EcsSpatialSettings::DECL,
     )?;
     let index = builder.decl_index();

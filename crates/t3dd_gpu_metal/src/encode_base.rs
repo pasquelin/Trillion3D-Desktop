@@ -154,7 +154,7 @@ impl Batches {
         self.free.pop().ok_or(GpuError::TableFull {
             table: "batches open",
             capacity: t3dd_base::noise::saturated_u32(self.cases.len()),
-            setting: "gpu.pools.max_per_queue",
+            setting: t3dd_gpu::GpuPoolSettings::MAX_PER_QUEUE_NAME,
         })
     }
 
@@ -994,7 +994,7 @@ impl MetalDevice {
             bridge::BridgeError::TableFull => GpuError::TableFull {
                 table: "command pools of a native queue",
                 capacity: self.pools_per_queue.get(),
-                setting: "gpu.pools.max_per_queue",
+                setting: t3dd_gpu::GpuPoolSettings::MAX_PER_QUEUE_NAME,
             },
             bridge::BridgeError::UnknownQueue => GpuError::UnknownQueue { queue: queue.0 },
             other => refusal(other),
@@ -1314,7 +1314,7 @@ impl SubmitBackend for MetalDevice {
         let rank = self.rings.free.pop().ok_or(GpuError::TableFull {
             table: "rings of reading back",
             capacity: t3dd_base::noise::saturated_u32(self.rings.cells.len()),
-            setting: "gpu.readback.max_rings",
+            setting: t3dd_gpu::GpuReadbackSettings::MAX_RINGS_NAME,
         })?;
         // Its rank taken, the ring of the boundary is never refused for its own: a refusal of a
         // full table is the one of its buffer.

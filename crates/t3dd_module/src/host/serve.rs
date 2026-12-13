@@ -2938,7 +2938,10 @@ mod tests {
             first,
             "no fact moved: not told"
         );
-        let facts = FactSet::new().with("power.low_power_mode", FactValue::Bool(true));
+        let facts = FactSet::new().with(
+            t3dd_settings::fact_names::POWER_LOW_POWER_MODE,
+            FactValue::Bool(true),
+        );
         service.apply(1, SettingsEntry::Facts(facts));
         service.close_pass(&commands);
         serve(&mut host, &mut service);

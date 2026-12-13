@@ -48,8 +48,9 @@ use crate::pump::{
 use crate::settings::{WindowBaseSettings, WindowDisplaySettings, WindowScrollSettings};
 
 /// Fixed (format): the name a project takes the module under, as its manifest writes it
-/// (`[package.metadata.t3dd.module]` of `t3dd_platform`).
-pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("window");
+/// (`[package.metadata.t3dd.module]` of `t3dd_platform`): the module whose loop takes the main
+/// thread, as the module contract names it.
+pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_module::MAIN_THREAD_MODULE;
 
 /// Fixed (format): the journal channel of the module.
 pub(crate) const WINDOW_CHANNEL: &str = "window";
@@ -539,19 +540,19 @@ mod tests {
         &t3dd_input::MODULE,
     );
     static P_WINDOW: PresentModule = PresentModule::new(
-        ModuleName("window"),
+        super::MODULE_NAME,
         &["input"],
         HostSet::of(&[HostKind::Game]),
         &ON_REFERENCE,
     );
     static P_WINDOW_BARE: PresentModule = PresentModule::new(
-        ModuleName("window"),
+        super::MODULE_NAME,
         &["input"],
         HostSet::of(&[HostKind::Game]),
         &ON_REFERENCE_BARE,
     );
     static P_WINDOW_NOTED: PresentModule = PresentModule::new(
-        ModuleName("window"),
+        super::MODULE_NAME,
         &["input"],
         HostSet::of(&[HostKind::Game]),
         &ON_REFERENCE_NOTED,

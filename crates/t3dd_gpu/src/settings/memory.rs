@@ -62,10 +62,6 @@ pub struct GpuFlightSettings {
     pub images_in_flight_capacity: u32,
 }
 
-/// Fixed (format): the name of `gpu.images_in_flight_capacity`, which the rules of other settings
-/// read and a refusal names: written once.
-pub(crate) const IMAGES_IN_FLIGHT_SETTING: &str = "gpu.images_in_flight_capacity";
-
 /// Setting bound (gpu.table.resource_slots): the fewest cases of the resource table.
 pub(crate) const RESOURCE_SLOTS_LOWEST: u32 = 1_024;
 /// Setting bound (gpu.table.resource_slots): the most cases of the resource table.
@@ -266,7 +262,7 @@ pub struct GpuBindSettings {
 }
 
 /// The settings `gpu.bind.neutral_buffer_bytes` refuses: the one setting of the set.
-const NEUTRAL_BUFFER_IN_CAUSE: &[&str] = &["gpu.bind.neutral_buffer_bytes"];
+const NEUTRAL_BUFFER_IN_CAUSE: &[&str] = &[GpuBindSettings::NEUTRAL_BUFFER_BYTES_NAME];
 
 /// The check of `gpu.bind.neutral_buffer_bytes`: a multiple of its step.
 fn neutral_buffer_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
@@ -324,8 +320,8 @@ pub struct GpuMemorySettings {
 
 /// The settings the order of the thresholds refuses.
 const THRESHOLDS_IN_CAUSE: &[&str] = &[
-    "gpu.memory.warning_permille",
-    "gpu.memory.critical_permille",
+    GpuMemorySettings::WARNING_PERMILLE_NAME,
+    GpuMemorySettings::CRITICAL_PERMILLE_NAME,
 ];
 
 /// The check of the thresholds: the warning comes no later than the critical one.

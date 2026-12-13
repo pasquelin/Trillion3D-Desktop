@@ -158,7 +158,7 @@ pub(crate) fn whole_32(view: &FactView<'_>, name: &str, fallback: u32) -> u32 {
 fn arena_initial_bytes(view: &FactView<'_>) -> SettingValue {
     let pages = whole_32(
         view,
-        "memory.arena.initial_pages",
+        MemoryArenaSettings::INITIAL_PAGES_NAME,
         DEFAULT_ARENA_INITIAL_PAGES,
     );
     SettingValue::Unsigned(rules::arena_initial_rule(page_of(view), pages))
@@ -168,7 +168,7 @@ fn arena_initial_bytes(view: &FactView<'_>) -> SettingValue {
 fn pool_block_bytes(view: &FactView<'_>) -> SettingValue {
     let pages = whole_32(
         view,
-        "memory.pool.default_block_pages",
+        MemoryPoolSettings::DEFAULT_BLOCK_PAGES_NAME,
         DEFAULT_POOL_DEFAULT_BLOCK_PAGES,
     );
     SettingValue::Unsigned(rules::pool_block_rule(page_of(view), pages))
@@ -176,7 +176,7 @@ fn pool_block_bytes(view: &FactView<'_>) -> SettingValue {
 
 /// `memory.pool.max_bytes`: the memory budget.
 fn pool_max_bytes(view: &FactView<'_>) -> SettingValue {
-    let budget = whole(view, "memory.budget_bytes").unwrap_or(BUDGET_BYTES_LOWEST);
+    let budget = whole(view, MemorySettings::BUDGET_BYTES_NAME).unwrap_or(BUDGET_BYTES_LOWEST);
     SettingValue::Unsigned(rules::pool_max_rule(budget))
 }
 
@@ -184,12 +184,12 @@ fn pool_max_bytes(view: &FactView<'_>) -> SettingValue {
 fn nudge_delay_ms(view: &FactView<'_>) -> SettingValue {
     let purge = whole_32(
         view,
-        "memory.allocator.purge_delay_ms",
+        MemoryAllocatorSettings::PURGE_DELAY_MS_NAME,
         alloc::DEFAULT_ALLOCATOR_PURGE_DELAY_MS,
     );
     let margin = whole_32(
         view,
-        "memory.release.nudge_delay_margin_ms",
+        MemoryReleaseSettings::NUDGE_DELAY_MARGIN_MS_NAME,
         DEFAULT_NUDGE_DELAY_MARGIN_MS,
     );
     SettingValue::Unsigned(u64::from(rules::nudge_delay_rule(purge, margin)))
@@ -204,10 +204,16 @@ pub(crate) fn allowed_of(view: &FactView<'_>) -> u64 {
 
 /// `memory.pressure.available_warning_bytes`: the smaller of its ceiling and its share.
 fn warning_bytes(view: &FactView<'_>) -> SettingValue {
-    let fraction = real(view, "memory.pressure.available_warning_fraction")
-        .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_WARNING_FRACTION);
-    let cap = whole(view, "memory.pressure.available_warning_cap_bytes")
-        .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_WARNING_CAP_BYTES);
+    let fraction = real(
+        view,
+        MemoryPressureSettings::AVAILABLE_WARNING_FRACTION_NAME,
+    )
+    .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_WARNING_FRACTION);
+    let cap = whole(
+        view,
+        MemoryPressureSettings::AVAILABLE_WARNING_CAP_BYTES_NAME,
+    )
+    .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_WARNING_CAP_BYTES);
     SettingValue::Unsigned(rules::pressure_warning_rule(
         allowed_of(view),
         fraction,
@@ -217,10 +223,16 @@ fn warning_bytes(view: &FactView<'_>) -> SettingValue {
 
 /// `memory.pressure.available_critical_bytes`: the smaller of its ceiling and its share.
 fn critical_bytes(view: &FactView<'_>) -> SettingValue {
-    let fraction = real(view, "memory.pressure.available_critical_fraction")
-        .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_CRITICAL_FRACTION);
-    let cap = whole(view, "memory.pressure.available_critical_cap_bytes")
-        .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_CRITICAL_CAP_BYTES);
+    let fraction = real(
+        view,
+        MemoryPressureSettings::AVAILABLE_CRITICAL_FRACTION_NAME,
+    )
+    .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_CRITICAL_FRACTION);
+    let cap = whole(
+        view,
+        MemoryPressureSettings::AVAILABLE_CRITICAL_CAP_BYTES_NAME,
+    )
+    .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_CRITICAL_CAP_BYTES);
     SettingValue::Unsigned(rules::pressure_critical_rule(
         allowed_of(view),
         fraction,
@@ -232,10 +244,10 @@ fn critical_bytes(view: &FactView<'_>) -> SettingValue {
 fn direct_min_bytes(view: &FactView<'_>) -> SettingValue {
     let pages = whole_32(
         view,
-        "memory.block.direct_min_pages",
+        MemoryBlockSettings::DIRECT_MIN_PAGES_NAME,
         DEFAULT_DIRECT_MIN_PAGES,
     );
-    let floor = whole(view, "memory.block.direct_min_floor_bytes")
+    let floor = whole(view, MemoryBlockSettings::DIRECT_MIN_FLOOR_BYTES_NAME)
         .unwrap_or(DEFAULT_DIRECT_MIN_FLOOR_BYTES);
     match rules::direct_block_rule(page_of(view), pages, floor) {
         DirectMinBytes::Bytes(bytes) => SettingValue::Unsigned(bytes),
@@ -267,7 +279,7 @@ fn class_cap(view: &FactView<'_>) -> SettingValue {
 
 /// `memory.budget_bytes`: the smaller of the allowed memory and the cap of its class.
 fn budget_bytes(view: &FactView<'_>) -> SettingValue {
-    let cap = whole(view, "memory.budget.class_cap_bytes");
+    let cap = whole(view, MemoryBudgetSettings::CLASS_CAP_BYTES_NAME);
     SettingValue::Unsigned(rules::memory_budget_rule(allowed_of(view), cap))
 }
 
@@ -299,7 +311,7 @@ pub struct MemoryArenaSettings {
     /// The first chunk of a task arena: `initial_pages` pages read.
     #[reflect(range(FALLBACK_PAGE_BYTES..=BLOCK_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(arena_initial_bytes,
-                                reads = ["memory.page_bytes", "memory.arena.initial_pages"]),
+                                reads = [MEMORY_PAGE_BYTES, MemoryArenaSettings::INITIAL_PAGES_NAME]),
               origin = "fact: memory.page_bytes: the arena grows by itself afterwards, the start only spares its first growths",
               sources = "project, session", writer = author,
               takes_effect = reload(resource("arenas"), reason = "an arena takes its first chunk when its worker is made"))]
@@ -352,7 +364,7 @@ pub struct MemoryPoolSettings {
     /// The block of a pool: `default_block_pages` pages read.
     #[reflect(range(FALLBACK_PAGE_BYTES..=POOL_BLOCK_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(pool_block_bytes,
-                                reads = ["memory.page_bytes", "memory.pool.default_block_pages"]),
+                                reads = [MEMORY_PAGE_BYTES, MemoryPoolSettings::DEFAULT_BLOCK_PAGES_NAME]),
               origin = "fact: memory.page_bytes",
               sources = "project", writer = author,
               takes_effect = reload(resource("pools"), reason = "a pool takes its blocks when it is made"))]
@@ -378,7 +390,7 @@ pub struct MemoryPoolSettings {
     /// The most bytes of a pool: the memory budget. One value for every pool for now: the pools
     /// come with the modules, which give this setting its key, one value per pool.
     #[reflect(range(POOL_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
-    #[setting(default = derived(pool_max_bytes, reads = ["memory.budget_bytes"]),
+    #[setting(default = derived(pool_max_bytes, reads = [MemorySettings::BUDGET_BYTES_NAME]),
               origin = "reasoning: no cap in the code; past it the process would be past what it may use",
               sources = "project, session", writer = author)]
     pub max_bytes: u64,
@@ -390,7 +402,10 @@ fn pool_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     let overflow = set.read(MemoryPoolSettings::DEFAULT_OVERFLOW.field);
     if layout == PoolLayout::Flat.to_value() && overflow != PoolOverflow::Refuse.to_value() {
         return Err(CombinationError {
-            settings: &["memory.pool.layout", "memory.pool.default_overflow"],
+            settings: &[
+                MemoryPoolSettings::LAYOUT_NAME,
+                MemoryPoolSettings::DEFAULT_OVERFLOW_NAME,
+            ],
             reason: "a flat pool cannot grow: set memory.pool.default_overflow to refuse",
         });
     }
@@ -402,7 +417,10 @@ fn pool_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
         && most < block
     {
         return Err(CombinationError {
-            settings: &["memory.pool.max_bytes", "memory.pool.default_block_bytes"],
+            settings: &[
+                MemoryPoolSettings::MAX_BYTES_NAME,
+                MemoryPoolSettings::DEFAULT_BLOCK_BYTES_NAME,
+            ],
             reason: "a pool holds at least its first block",
         });
     }
@@ -449,8 +467,8 @@ pub struct MemoryReleaseSettings {
     /// The delay of the nudge: the purge delay plus its margin.
     #[reflect(range(DELAY_MS_LOWEST..=DELAY_MS_HIGHEST), unit = "ms")]
     #[setting(default = derived(nudge_delay_ms,
-                                reads = ["memory.allocator.purge_delay_ms",
-                                         "memory.release.nudge_delay_margin_ms"]),
+                                reads = [MemoryAllocatorSettings::PURGE_DELAY_MS_NAME,
+                                         MemoryReleaseSettings::NUDGE_DELAY_MARGIN_MS_NAME]),
               origin = "reasoning: the purge leaves only once its delay has passed",
               sources = "project, session", writer = author)]
     pub nudge_delay_ms: u32,
@@ -526,9 +544,9 @@ pub struct MemoryPressureSettings {
     /// then warns as long as the available memory stays at or under it.
     #[reflect(range(AVAILABLE_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(warning_bytes,
-                                reads = ["memory.allowed_bytes",
-                                         "memory.pressure.available_warning_fraction",
-                                         "memory.pressure.available_warning_cap_bytes"]),
+                                reads = [MEMORY_ALLOWED_BYTES,
+                                         MemoryPressureSettings::AVAILABLE_WARNING_FRACTION_NAME,
+                                         MemoryPressureSettings::AVAILABLE_WARNING_CAP_BYTES_NAME]),
               origin = "fact: memory.allowed_bytes",
               sources = "project, session", writer = author)]
     pub available_warning_bytes: u64,
@@ -536,9 +554,9 @@ pub struct MemoryPressureSettings {
     /// The available memory under which pressure is critical (Windows; Linux without PSI).
     #[reflect(range(AVAILABLE_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(critical_bytes,
-                                reads = ["memory.allowed_bytes",
-                                         "memory.pressure.available_critical_fraction",
-                                         "memory.pressure.available_critical_cap_bytes"]),
+                                reads = [MEMORY_ALLOWED_BYTES,
+                                         MemoryPressureSettings::AVAILABLE_CRITICAL_FRACTION_NAME,
+                                         MemoryPressureSettings::AVAILABLE_CRITICAL_CAP_BYTES_NAME]),
               origin = "fact: memory.allowed_bytes",
               sources = "project, session", writer = author)]
     pub available_critical_bytes: u64,
@@ -595,8 +613,8 @@ fn pressure_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     if pressure.available_critical_fraction > pressure.available_warning_fraction {
         return Err(CombinationError {
             settings: &[
-                "memory.pressure.available_critical_fraction",
-                "memory.pressure.available_warning_fraction",
+                MemoryPressureSettings::AVAILABLE_CRITICAL_FRACTION_NAME,
+                MemoryPressureSettings::AVAILABLE_WARNING_FRACTION_NAME,
             ],
             reason: "the critical share is at most the share of the warning",
         });
@@ -604,8 +622,8 @@ fn pressure_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     if pressure.available_critical_cap_bytes > pressure.available_warning_cap_bytes {
         return Err(CombinationError {
             settings: &[
-                "memory.pressure.available_critical_cap_bytes",
-                "memory.pressure.available_warning_cap_bytes",
+                MemoryPressureSettings::AVAILABLE_CRITICAL_CAP_BYTES_NAME,
+                MemoryPressureSettings::AVAILABLE_WARNING_CAP_BYTES_NAME,
             ],
             reason: "the critical ceiling is at most the ceiling of the warning",
         });
@@ -637,8 +655,8 @@ pub struct MemoryBlockSettings {
     /// never.
     #[reflect(range(FALLBACK_PAGE_BYTES..=BLOCK_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(direct_min_bytes,
-                                reads = ["memory.page_bytes", "memory.block.direct_min_pages",
-                                         "memory.block.direct_min_floor_bytes"]),
+                                reads = [MEMORY_PAGE_BYTES, MemoryBlockSettings::DIRECT_MIN_PAGES_NAME,
+                                         MemoryBlockSettings::DIRECT_MIN_FLOOR_BYTES_NAME]),
               origin = "to_measure: B3 of core.md §6.7",
               sources = "project, session", writer = author,
               takes_effect = reload(resource("direct_buffers"), reason = "a buffer is placed when it is made"))]
@@ -673,7 +691,7 @@ pub struct MemoryBudgetSettings {
     /// allowed memory is taken as written, neither brought back nor refused, and changes
     /// nothing: the budget takes the smaller of the two.
     #[reflect(range(BUDGET_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
-    #[setting(default = derived(class_cap, reads = ["device.class"]),
+    #[setting(default = derived(class_cap, reads = [DEVICE_CLASS]),
               origin = "fact: device.class: a phone or a browser stops the largest process first",
               sources = "project, platform", writer = author)]
     pub class_cap_bytes: Option<u64>,
@@ -686,7 +704,7 @@ pub struct MemoryBudgetSettings {
 #[settings(domain = "memory", group = none)]
 pub struct MemorySettings {
     /// What is written once at load by the thread that will use it.
-    #[setting(default = derived(prefault, reads = ["os"]),
+    #[setting(default = derived(prefault, reads = [OS]),
               origin = "to_measure: B2 of core.md §6.7, platform by platform",
               sources = "project, platform, session", writer = author,
               takes_effect = reload(resource("arenas"), reason = "an arena and a pool are written when they are made"))]
@@ -705,7 +723,7 @@ pub struct MemorySettings {
     /// ceiling of a pool (`memory.pool.max_bytes`) follows it.
     #[reflect(range(BUDGET_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(budget_bytes,
-                                reads = ["memory.allowed_bytes", "memory.budget.class_cap_bytes"]),
+                                reads = [MEMORY_ALLOWED_BYTES, MemoryBudgetSettings::CLASS_CAP_BYTES_NAME]),
               origin = "fact: memory.allowed_bytes",
               sources = "project, platform, session", writer = author)]
     pub budget_bytes: u64,
@@ -883,42 +901,42 @@ mod tests {
                     idle_poll_max_ms: default().poll_interval_ms - 1,
                     ..default()
                 },
-                "memory.pressure.idle_poll_max_ms",
+                MemoryPressureSettings::IDLE_POLL_MAX_MS_NAME,
             ),
             (
                 MemoryPressureSettings {
                     poll_interval_ms: alloc::PRESSURE_POLL_INTERVAL_MS_LOWEST - 1,
                     ..default()
                 },
-                "memory.pressure.poll_interval_ms",
+                MemoryPressureSettings::POLL_INTERVAL_MS_NAME,
             ),
             (
                 MemoryPressureSettings {
                     psi_critical_percent: alloc::PSI_CRITICAL_PERCENT_HIGHEST * 2.0,
                     ..default()
                 },
-                "memory.pressure.psi_critical_percent",
+                MemoryPressureSettings::PSI_CRITICAL_PERCENT_NAME,
             ),
             (
                 MemoryPressureSettings {
                     available_critical_bytes: default().available_warning_bytes + 1,
                     ..default()
                 },
-                "memory.pressure.available_critical_bytes",
+                MemoryPressureSettings::AVAILABLE_CRITICAL_BYTES_NAME,
             ),
             (
                 MemoryPressureSettings {
                     available_critical_fraction: default().available_warning_fraction * 2.0,
                     ..default()
                 },
-                "memory.pressure.available_critical_fraction",
+                MemoryPressureSettings::AVAILABLE_CRITICAL_FRACTION_NAME,
             ),
             (
                 MemoryPressureSettings {
                     available_critical_cap_bytes: default().available_warning_cap_bytes + 1,
                     ..default()
                 },
-                "memory.pressure.available_critical_cap_bytes",
+                MemoryPressureSettings::AVAILABLE_CRITICAL_CAP_BYTES_NAME,
             ),
         ];
         for (pressure, setting) in cases {

@@ -381,9 +381,6 @@ pub struct SettingsBuilder {
     error: Option<SettingsError>,
 }
 
-/// The module that declares the settings of the registry itself.
-const REGISTRY_MODULE: ModuleName = ModuleName("setting");
-
 impl SettingsBuilder {
     /// A builder for the host `host`, of profile `profile`, with the directory of the known
     /// modules (to say `module_absent` of a domain of a module not taken). The settings of the
@@ -401,7 +398,7 @@ impl SettingsBuilder {
             command_line: Vec::new(),
             error: None,
         };
-        if let Err(error) = builder.add_set(REGISTRY_MODULE, own_set()) {
+        if let Err(error) = builder.add_set(crate::commands::SETTING_MODULE, own_set()) {
             builder.error = Some(error);
         }
         builder

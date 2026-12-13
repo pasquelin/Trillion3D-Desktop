@@ -797,14 +797,20 @@ mod tests {
     #[test]
     fn a_view_reads_only_what_it_declares() {
         let facts = FactSet::new()
-            .with("memory.allowed_bytes", FactValue::Unsigned(1 << 30))
+            .with(
+                fact_names::MEMORY_ALLOWED_BYTES,
+                FactValue::Unsigned(1 << 30),
+            )
             .with("gpu.memory_bytes", FactValue::Unsigned(1 << 28))
-            .with("os", FactValue::Text("macos".into()));
-        let view = FactView::of_facts(&facts, &["memory.allowed_bytes", "gpu.*"]);
-        assert_eq!(view.unsigned("memory.allowed_bytes"), Some(1 << 30));
+            .with(fact_names::OS, FactValue::Text("macos".into()));
+        let view = FactView::of_facts(&facts, &[fact_names::MEMORY_ALLOWED_BYTES, "gpu.*"]);
+        assert_eq!(
+            view.unsigned(fact_names::MEMORY_ALLOWED_BYTES),
+            Some(1 << 30)
+        );
         assert_eq!(view.unsigned("gpu.memory_bytes"), Some(1 << 28));
-        assert_eq!(view.text("os"), None);
-        assert!(!view.fact("os").is_present());
+        assert_eq!(view.text(fact_names::OS), None);
+        assert!(!view.fact(fact_names::OS).is_present());
         assert_eq!(view.setting("task.frame_workers"), None);
     }
 
@@ -828,7 +834,7 @@ mod tests {
         assert!(!name_matches("gpu.*", "gpu"));
         assert!(!name_matches("gpu.*", "gpux.memory"));
         assert!(known_fact("platform.a11y.text_scale").is_some());
-        assert!(known_fact("cpu.levels").is_some());
+        assert!(known_fact(fact_names::CPU_LEVELS).is_some());
         assert!(known_fact("cpu.made_up").is_none());
     }
 
@@ -880,14 +886,17 @@ mod tests {
             .with("gpu.memory", FactValue::Unsigned(2))
             .with("gpu.name", FactValue::Unsigned(3))
             .with("gpux.memory", FactValue::Unsigned(4))
-            .with("os", FactValue::Unsigned(5));
+            .with(fact_names::OS, FactValue::Unsigned(5));
         let names: Vec<&str> = facts.members("gpu.*").map(|(name, _)| name).collect();
         assert_eq!(names, ["gpu.memory", "gpu.name"]);
         // A pattern made at run time reads the same family.
         let made = String::from("gpu.*");
         assert_eq!(facts.members(&made).count(), names.len());
-        let exact: Vec<&str> = facts.members("os").map(|(name, _)| name).collect();
-        assert_eq!(exact, ["os"]);
+        let exact: Vec<&str> = facts
+            .members(fact_names::OS)
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(exact, [fact_names::OS]);
         assert_eq!(facts.members("audio.*").count(), 0);
         let unnamed = FactSet::new()
             .with("gpu.memory", FactValue::Unsigned(2))

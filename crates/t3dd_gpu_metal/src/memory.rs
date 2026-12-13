@@ -255,17 +255,27 @@ impl MetalDevice {
     fn table_full(&self, request: &CreateRequest<'_>) -> GpuError {
         let sizes = &self.sizes;
         let (table, capacity, setting) = match request {
-            CreateRequest::Heap(_) => ("heaps", sizes.max_heaps, "gpu.objects.max_heaps"),
+            CreateRequest::Heap(_) => (
+                "heaps",
+                sizes.max_heaps,
+                t3dd_gpu::GpuHandleSettings::MAX_HEAPS_NAME,
+            ),
             CreateRequest::Buffer { .. } => return self.buffers_full(),
-            CreateRequest::Texture { .. } => {
-                ("textures", sizes.max_textures, "gpu.objects.max_textures")
-            }
-            CreateRequest::View { .. } => {
-                ("views", sizes.resource_slots, "gpu.table.resource_slots")
-            }
-            CreateRequest::Sampler { .. } => {
-                ("samplers", sizes.sampler_slots, "gpu.table.sampler_slots")
-            }
+            CreateRequest::Texture { .. } => (
+                "textures",
+                sizes.max_textures,
+                t3dd_gpu::GpuHandleSettings::MAX_TEXTURES_NAME,
+            ),
+            CreateRequest::View { .. } => (
+                "views",
+                sizes.resource_slots,
+                t3dd_gpu::GpuTableSettings::RESOURCE_SLOTS_NAME,
+            ),
+            CreateRequest::Sampler { .. } => (
+                "samplers",
+                sizes.sampler_slots,
+                t3dd_gpu::GpuTableSettings::SAMPLER_SLOTS_NAME,
+            ),
         };
         GpuError::TableFull {
             table,
@@ -280,7 +290,7 @@ impl MetalDevice {
         GpuError::TableFull {
             table: "buffers",
             capacity: self.sizes.max_buffers,
-            setting: "gpu.objects.max_buffers",
+            setting: t3dd_gpu::GpuHandleSettings::MAX_BUFFERS_NAME,
         }
     }
 

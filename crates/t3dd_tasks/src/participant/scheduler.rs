@@ -2645,7 +2645,9 @@ mod tests {
         let (default, _) = threads_held(crate::commands::TaskThreadsSettings::PER_PLACE_DEFAULT);
         assert!(one < default && default < more, "{one} {default} {more}");
         assert!(
-            refused.to_string().contains("task.threads.per_place"),
+            refused
+                .to_string()
+                .contains(crate::TaskThreadsSettings::PER_PLACE_NAME),
             "{refused}"
         );
     }
@@ -3057,9 +3059,9 @@ mod tests {
         match super::resolve_judged(&config, &config.worker_rules, &topology, 0, u32::MAX, None) {
             Err(TaskError::SettingsRefused { settings, .. }) => {
                 for key in [
-                    "task.frame_workers",
-                    "task.service_workers",
-                    "task.max_participants",
+                    TaskSettings::FRAME_WORKERS_NAME,
+                    TaskSettings::SERVICE_WORKERS_NAME,
+                    TaskSettings::MAX_PARTICIPANTS_NAME,
                 ] {
                     assert!(settings.contains(&key), "{settings:?}");
                 }

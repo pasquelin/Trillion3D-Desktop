@@ -189,8 +189,8 @@ impl VcsSettings {
 mod tests {
     use super::*;
 
-    const LFS: &str = "project.vcs.lfs_patterns";
-    const IGNORE: &str = "project.vcs.ignore_patterns";
+    const LFS: &str = VcsSettings::LFS_PATTERNS_NAME;
+    const IGNORE: &str = VcsSettings::IGNORE_PATTERNS_NAME;
 
     /// The settings of today with the heavy patterns `patterns`.
     fn heavy(patterns: &[&str]) -> VcsSettings {

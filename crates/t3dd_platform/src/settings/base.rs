@@ -3,6 +3,7 @@
 //! the bounded reads, and what a window takes when it is created or closed.
 
 use t3dd_reflect::Reflect;
+use t3dd_settings::fact_names;
 use t3dd_settings::{FactView, SettingValue, Settings};
 use t3dd_tasks::DedicatedClass;
 
@@ -134,7 +135,7 @@ pub struct WindowBaseSettings {
     pub initial_size_permille: u16,
 
     /// What a window the player asks to close does.
-    #[setting(default = derived(close_policy_rule, reads = ["host.kind"]),
+    #[setting(default = derived(close_policy_rule, reads = [fact_names::HOST_KIND]),
               origin = "fact: host.kind",
               sources = "project, platform, user, session", writer = author)]
     pub close_policy: ClosePolicy,

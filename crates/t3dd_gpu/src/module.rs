@@ -115,7 +115,7 @@ const OPEN_THREAD: &str = "t3dd-gpu-open";
 
 /// Fixed (format): the setting that bounds how long the threads of the module take to end after
 /// its stop: the watcher closes the device, waiting once for the work in flight.
-const STOP_WAIT: &str = "gpu.device.close_wait_ms";
+const STOP_WAIT: &str = GpuDeviceSettings::CLOSE_WAIT_MS_NAME;
 
 /// The module `gpu`: the realizations the binary holds for its platform, and the reference
 /// backend when the build takes it. Its crate of module writes the one value

@@ -67,7 +67,8 @@ pub use host::{
     ServeReport, Switch, SwitchDeposit, SwitchOutcome, SwitchSense,
 };
 pub use main_thread::{
-    EngineEnd, LeaveAsker, LoopLeave, MainThreadDoor, MainThreadLoop, MainThreadPost,
+    EngineEnd, LeaveAsker, LoopLeave, MAIN_THREAD_MODULE, MainThreadDoor, MainThreadLoop,
+    MainThreadPost,
 };
 pub use offer::OfferLease;
 pub use opener::{ModuleOpener, ServiceRequester};

@@ -130,7 +130,7 @@ pub struct FileSettings {
     /// The folder, in the user's storage, that holds one user file per project for a
     /// development host, never inside the project. Empty when the system has no configuration
     /// folder.
-    #[setting(default = derived(dev_user_dir_rule, reads = ["os.user_config_dir"]),
+    #[setting(default = derived(dev_user_dir_rule, reads = [USER_CONFIG_DIR]),
               origin = "fact: os.user_config_dir: outside the project, one file per project",
               sources = "session", writer = author, admin,
               takes_effect = reload(resource("settings_files"),
@@ -146,7 +146,7 @@ pub struct FileSettings {
     #[reflect(
         pattern = "^(?:(?:(?:[^./\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}][^/\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}]*|\\.[^./\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}][^/\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}]*|\\.\\.[^/\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}]+)/)*[^/\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}]*\\.toml)?$"
     )]
-    #[setting(default = derived(all_projects_file_rule, reads = ["os.user_config_dir"]),
+    #[setting(default = derived(all_projects_file_rule, reads = [USER_CONFIG_DIR]),
               origin = "fact: os.user_config_dir: outside every project, one file for all the \
                         projects of the person",
               sources = "session", writer = author, admin,
@@ -156,7 +156,7 @@ pub struct FileSettings {
 
     /// The player's file, in JSON, a path in the user's storage. Empty when the system has no
     /// configuration folder: nothing of the player is then written.
-    #[setting(default = derived(user_file_rule, reads = ["os.user_config_dir"]),
+    #[setting(default = derived(user_file_rule, reads = [USER_CONFIG_DIR]),
               origin = "standard: the folder of configuration of the user each system defines \
                         (Application Support on macOS, the known folder APPDATA on Windows, \
                         XDG_CONFIG_HOME of the XDG Base Directory specification on Linux)",
@@ -262,7 +262,7 @@ fn file_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError
     let path = set.read(FileSettings::SCHEMA_PATH.field);
     match path.as_text().and_then(project_path_refusal) {
         Some(reason) => Err(CombinationError {
-            settings: &["setting.schema_path"],
+            settings: &[FileSettings::SCHEMA_PATH_NAME],
             reason,
         }),
         None => Ok(()),

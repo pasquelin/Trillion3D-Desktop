@@ -1100,7 +1100,7 @@ impl GpuDevice {
             return Err(GpuError::TableFull {
                 table: "GPU service waits",
                 capacity: tools.places,
-                setting: "gpu.wait.max_waiters",
+                setting: crate::GpuWaitSettings::MAX_WAITERS_NAME,
             });
         }
         // SeqCst: the end of a service point raises the count before it empties the box.
@@ -1294,7 +1294,7 @@ impl WatchShared {
                 return Err(GpuError::TableFull {
                     table: "GPU value waits",
                     capacity: tools.places,
-                    setting: "gpu.wait.max_waiters",
+                    setting: crate::GpuWaitSettings::MAX_WAITERS_NAME,
                 });
             }
             match tools.admitted.compare_exchange_weak(
@@ -2095,7 +2095,10 @@ pub(crate) mod tests {
         assert!(start.elapsed() < BOUND / 2, "refused at once");
         let (code, text) = refusal(second).ok_or("the second wait was admitted")?;
         assert_eq!(code, codes::TABLE_FULL);
-        assert!(text.contains("gpu.wait.max_waiters"), "{text}");
+        assert!(
+            text.contains(crate::GpuWaitSettings::MAX_WAITERS_NAME),
+            "{text}"
+        );
         assert_eq!(device.value_waits_refused(), 1);
         // An arm of the image takes no place of the box.
         let armed = submitted(&device);
@@ -2405,7 +2408,10 @@ pub(crate) mod tests {
         assert!(start.elapsed() < BOUND / 2, "refused at once");
         let (code, text) = refused.ok_or("the full box refuses")?;
         assert_eq!(code, codes::TABLE_FULL);
-        assert!(text.contains("gpu.wait.max_waiters"), "{text}");
+        assert!(
+            text.contains(crate::GpuWaitSettings::MAX_WAITERS_NAME),
+            "{text}"
+        );
         assert_eq!(device.service_waits_refused(), 1);
         // A read of a command waiting for a service point ends on that refusal, at once.
         let start = Instant::now();

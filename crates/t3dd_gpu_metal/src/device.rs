@@ -222,7 +222,7 @@ pub(crate) fn open(
         bridge::BridgeError::TableFull => GpuError::TableFull {
             table: "command pools of a native queue",
             capacity: pools.max_per_queue.get(),
-            setting: "gpu.pools.max_per_queue",
+            setting: t3dd_gpu::GpuPoolSettings::MAX_PER_QUEUE_NAME,
         },
         other => refusal(other),
     })?;

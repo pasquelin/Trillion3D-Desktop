@@ -295,7 +295,7 @@ mod tests {
             1,
             commands::project_write(
                 registry.decl_index(),
-                "frame.family.quota_weight",
+                crate::settings::FrameFamilySettings::QUOTA_WEIGHT_NAME,
                 SettingValue::Float(0.25),
                 1,
             ),

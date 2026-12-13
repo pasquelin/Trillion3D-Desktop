@@ -43,8 +43,9 @@ pub(crate) const SURFACE_MAX_LOWEST: u32 = 1;
 /// reserved at the opening.
 pub(crate) const SURFACE_MAX_HIGHEST: u32 = 1_024;
 
-/// Fixed (format): the key of the most windows, which the rule of `gpu.surface.max` reads.
-const WINDOW_MAX: &str = "window.max";
+/// Fixed (format): the key of the most windows, which the rules of `gpu.surface.max` and of the
+/// reserves of the tapes read: the module `window` declares it, which this crate does not see.
+pub(crate) const WINDOW_MAX: &str = "window.max";
 
 /// The settings `gpu.surface.*`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
@@ -64,7 +65,7 @@ pub struct GpuSurfaceSettings {
     /// The surfaces a device holds at once: the records of its table, reserved at the opening;
     /// past it, a creation is refused (`gpu.table_full`).
     #[reflect(range(SURFACE_MAX_LOWEST..=SURFACE_MAX_HIGHEST), unit = "count(surfaces)")]
-    #[setting(default = derived(surface_max_setting_rule, reads = ["window.max"]),
+    #[setting(default = derived(surface_max_setting_rule, reads = [WINDOW_MAX]),
               origin = "reasoning: one surface per window, plus one of a runtime or off screen per window",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the table of the surfaces is reserved at the opening"))]

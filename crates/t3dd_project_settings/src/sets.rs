@@ -152,15 +152,15 @@ mod tests {
             .flat_map(|set| set.settings.iter().map(|setting| setting.name))
             .collect();
         for name in [
-            "project.build_mark.max_variants",
-            "project.presence.read_block_bytes",
-            "project.create.lock_reopen_tries",
-            "project.cargo.program",
-            "project.rustc.program",
-            "project.vcs.prepare",
-            "project.vcs.program",
-            "project.vcs.lfs_patterns",
-            "project.vcs.ignore_patterns",
+            BuildMarkSettings::MAX_VARIANTS_NAME,
+            PresenceSettings::READ_BLOCK_BYTES_NAME,
+            CreateSettings::LOCK_REOPEN_TRIES_NAME,
+            CargoSettings::PROGRAM_NAME,
+            RustcSettings::PROGRAM_NAME,
+            crate::VcsSettings::PREPARE_NAME,
+            crate::VcsSettings::PROGRAM_NAME,
+            crate::VcsSettings::LFS_PATTERNS_NAME,
+            crate::VcsSettings::IGNORE_PATTERNS_NAME,
         ] {
             assert!(names.contains(&name), "{name}");
         }

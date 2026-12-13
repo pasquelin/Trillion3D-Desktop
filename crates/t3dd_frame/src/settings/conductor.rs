@@ -10,6 +10,7 @@
 
 use t3dd_base::{NameKey, Rate};
 use t3dd_reflect::Reflect;
+use t3dd_settings::fact_names;
 use t3dd_settings::{
     CombinationError, FactView, SettingRef, SettingSetValue, SettingType, SettingValue, Settings,
 };
@@ -31,8 +32,8 @@ pub const MAX_TICKS_PER_JOB_MOST: u32 = 64;
 pub const MAX_BACKLOG_TICKS_MOST: u32 = 4096;
 
 /// Fixed (format): the name of `frame.sim.rate_hz`, which the rules of the settings of other
-/// modules read: written once.
-pub const SIM_RATE_SETTING: &str = "frame.sim.rate_hz";
+/// modules read: the name the declaration of `FrameSimSettings` holds.
+pub const SIM_RATE_SETTING: &str = FrameSimSettings::RATE_HZ_NAME;
 
 /// Setting bound (frame.sim.rate_hz): the fewest steps per second of a track, one.
 pub const SIM_RATE_LOWEST: Rate = Rate::whole(1);
@@ -455,7 +456,7 @@ pub struct FrameWaitSettings {
     /// or `futex_deadline` (Linux and Android). By default, the rule of the system: helpers
     /// under Windows and Xbox, a park elsewhere. A method the system does not carry is refused
     /// when the host builds the wait (`frame.wait_method_unavailable`).
-    #[setting(default = derived(wait_method_rule, reads = ["os"]),
+    #[setting(default = derived(wait_method_rule, reads = [fact_names::OS]),
               origin = "to_measure: bench/prep-frame-attente (Q-W1)",
               sources = "platform", writer = author,
               takes_effect = next_boundary)]
@@ -463,7 +464,7 @@ pub struct FrameWaitSettings {
 
     /// The margin before a deadline the method `park_then_spin` spins over, after its park.
     #[reflect(range(0..=2000), unit = "us")]
-    #[setting(default = derived(wait_margin_rule, reads = ["os"]),
+    #[setting(default = derived(wait_margin_rule, reads = [fact_names::OS]),
               origin = "measure: bench/resultats/P1/prep-frame-attente.json (Q-W1, the measuring machine only): no margin from 25 to 500 us brings the 99th centile under 50 us, and 500 us costs 36 % of a core at a deadline of 1 ms; the other platforms: to_measure",
               sources = "platform", writer = author,
               takes_effect = next_boundary)]
@@ -525,47 +526,65 @@ mod tests {
 
     /// The settings whose §9 says already that they take effect when the host starts.
     const AT_START_BY_THE_DESIGN: [&str; 3] = [
-        "frame.tracks.initial",
-        "frame.wait.precision_window",
-        "frame.wait.helper_slice_ms",
+        FrameTracksSettings::INITIAL_NAME,
+        FrameWaitSettings::PRECISION_WINDOW_NAME,
+        FrameWaitSettings::HELPER_SLICE_MS_NAME,
     ];
 
     /// The eleven settings of the clock of a track, the three of the wait and the one of the trim
     /// of the ring, and when each takes effect (§9): eight at the next boundary, five with the
     /// ring of the track, two with a new anchor of its clock.
     const OF_THE_CLOCK: [(&str, TakesEffectAt); 15] = [
-        (SIM_RATE_SETTING, TakesEffectAt::Reload(TRACK_CLOCK)),
-        ("frame.sim.step_mode", TakesEffectAt::Boundary),
-        ("frame.wait.method", TakesEffectAt::Boundary),
-        ("frame.wait.spin_margin_us", TakesEffectAt::Boundary),
-        ("frame.wait.play_slice_us", TakesEffectAt::Boundary),
-        ("frame.time_scale", TakesEffectAt::Boundary),
         (
-            "frame.sim.variable.min_step_fraction",
+            FrameSimSettings::RATE_HZ_NAME,
+            TakesEffectAt::Reload(TRACK_CLOCK),
+        ),
+        (FrameSimSettings::STEP_MODE_NAME, TakesEffectAt::Boundary),
+        (FrameWaitSettings::METHOD_NAME, TakesEffectAt::Boundary),
+        (
+            FrameWaitSettings::SPIN_MARGIN_US_NAME,
             TakesEffectAt::Boundary,
         ),
-        ("frame.sim.variable.max_step_ticks", TakesEffectAt::Boundary),
         (
-            "frame.sim.catchup_span_ms",
+            FrameWaitSettings::PLAY_SLICE_US_NAME,
+            TakesEffectAt::Boundary,
+        ),
+        (FrameTimeSettings::TIME_SCALE_NAME, TakesEffectAt::Boundary),
+        (
+            FrameVariableStepSettings::MIN_STEP_FRACTION_NAME,
+            TakesEffectAt::Boundary,
+        ),
+        (
+            FrameVariableStepSettings::MAX_STEP_TICKS_NAME,
+            TakesEffectAt::Boundary,
+        ),
+        (
+            FrameSimSettings::CATCHUP_SPAN_MS_NAME,
             TakesEffectAt::Reload(FRAME_SLOTS),
         ),
         (
-            "frame.sim.max_ticks_per_job",
+            FrameSimSettings::MAX_TICKS_PER_JOB_NAME,
             TakesEffectAt::Reload(FRAME_SLOTS),
         ),
         (
-            "frame.sim.max_backlog_ticks",
+            FrameSimSettings::MAX_BACKLOG_TICKS_NAME,
             TakesEffectAt::Reload(FRAME_SLOTS),
         ),
-        ("frame.sim.backlog_lots", TakesEffectAt::Reload(FRAME_SLOTS)),
         (
-            "frame.pipeline.max_pending_ticks",
+            FrameSimSettings::BACKLOG_LOTS_NAME,
+            TakesEffectAt::Reload(FRAME_SLOTS),
+        ),
+        (
+            FramePipelineSettings::MAX_PENDING_TICKS_NAME,
             TakesEffectAt::Reload(FRAME_SLOTS),
         ),
         // Read by node S5 at the next trim (`frame.md` amendment 21 point 5 (d)).
-        ("frame.pipeline.trim_keep_permille", TakesEffectAt::Boundary),
         (
-            "frame.lockstep.substeps",
+            FramePipelineSettings::TRIM_KEEP_PERMILLE_NAME,
+            TakesEffectAt::Boundary,
+        ),
+        (
+            FrameLockstepSettings::SUBSTEPS_NAME,
             TakesEffectAt::Reload(TRACK_CLOCK),
         ),
     ];

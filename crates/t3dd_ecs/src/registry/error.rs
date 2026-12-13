@@ -997,7 +997,7 @@ mod tests {
             },
             EcsError::UiTypePredicted { ty: "ui.b" },
             EcsError::RulesOutOfRange {
-                setting: "ecs.chunk.min_rows",
+                setting: crate::settings::EcsChunkSettings::MIN_ROWS_NAME,
                 value: BoundValue(0.0),
                 min: BoundValue(1.0),
                 max: BoundValue(64.0),
@@ -1087,26 +1087,31 @@ mod tests {
         // A window a reader asks past the bound: under the code of the rules, and said as the
         // range of a request, not of the setting.
         let window = EcsError::WindowOutOfRange {
-            setting: "ecs.log.retained_ticks",
+            setting: crate::settings::EcsLogSettings::RETAINED_TICKS_NAME,
             value: BoundValue(65_537.0),
             min: BoundValue(0.0),
             max: BoundValue(65_536.0),
         };
         assert_eq!(window.code(), codes::RULES_OUT_OF_RANGE);
         let said = window.to_string();
-        for part in ["ecs.log.retained_ticks", "65537", "request", "65536"] {
+        for part in [
+            crate::settings::EcsLogSettings::RETAINED_TICKS_NAME,
+            "65537",
+            "request",
+            "65536",
+        ] {
             assert!(said.contains(part), "{said}");
         }
         // A refusal of the rules names the setting, the value received and the range.
         let said = EcsError::RulesOutOfRange {
-            setting: "ecs.chunk.min_rows",
+            setting: crate::settings::EcsChunkSettings::MIN_ROWS_NAME,
             value: BoundValue(65.0),
             min: BoundValue(1.0),
             max: BoundValue(64.0),
         }
         .to_string();
         for part in [
-            "ecs.chunk.min_rows",
+            crate::settings::EcsChunkSettings::MIN_ROWS_NAME,
             "65",
             "1",
             "64",

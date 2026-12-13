@@ -16,7 +16,7 @@ use t3dd_journal::rules::{
 use t3dd_journal::settings as journal;
 use t3dd_journal::{JournalLevel, JournalSettingsValues};
 use t3dd_reflect::Reflect;
-use t3dd_settings::fact_names::CPU_AVAILABLE_TOTAL;
+use t3dd_settings::fact_names::{CPU_AVAILABLE_TOTAL, MEMORY_ALLOWED_BYTES};
 use t3dd_settings::{
     CombinationError, DeclaredKey, FactView, KeyDefault, KeyedSetting, SettingChoice,
     SettingSetDecl, SettingSetValue, SettingType, SettingValue, Settings,
@@ -108,9 +108,6 @@ pub const STOP_LAST_DRAIN_MS_LOWEST: u32 = 0;
 /// Setting bound (engine.stop.last_drain_ms): ten seconds, past what a forced exit may wait.
 pub const STOP_LAST_DRAIN_MS_HIGHEST: u32 = 10_000;
 
-/// The setting of the budget of a lot, which the delay of a drain tried again follows.
-const LOT_BUDGET_SETTING: &str = "engine.service_only.lot_budget_us";
-
 // ----- the closed choices -----------------------------------------------------------------
 
 /// The role a program of the engine plays (`engine.role`, DEC-136): read when the tracks are
@@ -137,12 +134,12 @@ pub enum RoleChoice {
 
 /// `journal.rings_max_bytes`: its share of the allowed memory, between its floor and its cap.
 fn rings_max_bytes(view: &FactView<'_>) -> SettingValue {
-    let fraction =
-        real(view, "journal.rings_memory_fraction").unwrap_or(DEFAULT_RINGS_MEMORY_FRACTION);
-    let floor = whole(view, "journal.rings_derived_floor_bytes")
+    let fraction = real(view, JournalSettings::RINGS_MEMORY_FRACTION_NAME)
+        .unwrap_or(DEFAULT_RINGS_MEMORY_FRACTION);
+    let floor = whole(view, JournalSettings::RINGS_DERIVED_FLOOR_BYTES_NAME)
         .unwrap_or(DEFAULT_RINGS_DERIVED_FLOOR_BYTES);
-    let cap =
-        whole(view, "journal.rings_derived_cap_bytes").unwrap_or(DEFAULT_RINGS_DERIVED_CAP_BYTES);
+    let cap = whole(view, JournalSettings::RINGS_DERIVED_CAP_BYTES_NAME)
+        .unwrap_or(DEFAULT_RINGS_DERIVED_CAP_BYTES);
     SettingValue::Unsigned(journal_budget_rule(allowed_of(view), fraction, floor, cap))
 }
 
@@ -169,7 +166,10 @@ fn lot_budget_us(view: &FactView<'_>) -> SettingValue {
 /// `engine.post_retry_us`: the budget of a lot, the time the workers take to empty a full shelf
 /// of the service or a full reserve, never under its lowest bound.
 fn post_retry_us(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Unsigned(post_retry_of(whole(view, LOT_BUDGET_SETTING)))
+    SettingValue::Unsigned(post_retry_of(whole(
+        view,
+        ServiceOnlySettings::LOT_BUDGET_US_NAME,
+    )))
 }
 
 /// The rule of `engine.post_retry_us` on the budget of a lot read, the step of a new game while
@@ -228,9 +228,9 @@ pub struct JournalSettings {
     #[reflect(range(journal::RINGS_MAX_BYTES_LOWEST..=journal::RINGS_MAX_BYTES_HIGHEST),
               unit = "bytes")]
     #[setting(default = derived(rings_max_bytes,
-                                reads = ["memory.allowed_bytes", "journal.rings_memory_fraction",
-                                         "journal.rings_derived_floor_bytes",
-                                         "journal.rings_derived_cap_bytes"]),
+                                reads = [MEMORY_ALLOWED_BYTES, JournalSettings::RINGS_MEMORY_FRACTION_NAME,
+                                         JournalSettings::RINGS_DERIVED_FLOOR_BYTES_NAME,
+                                         JournalSettings::RINGS_DERIVED_CAP_BYTES_NAME]),
               origin = "fact: memory.allowed_bytes: the journal never weighs on the memory of the game",
               sources = "project, session", writer = author)]
     pub rings_max_bytes: u64,
@@ -294,8 +294,8 @@ fn journal_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
         ),
         CombinationError {
             settings: &[
-                "journal.rings_derived_cap_bytes",
-                "journal.rings_derived_floor_bytes",
+                JournalSettings::RINGS_DERIVED_CAP_BYTES_NAME,
+                JournalSettings::RINGS_DERIVED_FLOOR_BYTES_NAME,
             ],
             reason: "the cap of the budget of the rings is at least its floor",
         },
@@ -307,7 +307,10 @@ fn journal_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
             JournalSettings::THREAD_RING_RECORDS.field,
         ),
         CombinationError {
-            settings: &["journal.min_ring_records", "journal.thread_ring_records"],
+            settings: &[
+                JournalSettings::MIN_RING_RECORDS_NAME,
+                JournalSettings::THREAD_RING_RECORDS_NAME,
+            ],
             reason: "the least ring is at most the ring of a worker",
         },
     )
@@ -341,7 +344,7 @@ pub struct NameSettings {
 
     /// The shards of the interning table.
     #[reflect(range(INTERN_SHARDS_MIN..=INTERN_SHARDS_MAX), unit = "count(shards)")]
-    #[setting(default = derived(intern_shards, reads = ["cpu.available_total"]),
+    #[setting(default = derived(intern_shards, reads = [CPU_AVAILABLE_TOTAL]),
               origin = "fact: cpu.available_total: a shard per worker makes the loaders meet rarely",
               sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the table takes its shards at the first name"))]
@@ -426,7 +429,7 @@ pub struct EngineSettings {
     /// host with a conductor, a compilation of the graphs of the modules or an application of
     /// `task.*`. In force at the next refusal, in both hosts.
     #[reflect(range(POST_RETRY_US_LOWEST..=POST_RETRY_US_HIGHEST), unit = "us")]
-    #[setting(default = derived(post_retry_us, reads = ["engine.service_only.lot_budget_us"]),
+    #[setting(default = derived(post_retry_us, reads = [ServiceOnlySettings::LOT_BUDGET_US_NAME]),
               machine = none,
               origin = "reasoning: a refusal comes from a full shelf of the service or a full reserve, which the workers empty in the period of a lot; shorter, the host wakes for another refusal",
               sources = "project, session", writer = author,
@@ -451,7 +454,7 @@ pub struct EngineSettings {
 pub struct ServiceOnlySettings {
     /// The budget of one lot of a host without a track, and the step its commands read.
     #[reflect(range(LOT_BUDGET_US_LOWEST..=LOT_BUDGET_US_HIGHEST), unit = "us")]
-    #[setting(default = derived(lot_budget_us, reads = ["frame.sim.rate_hz"]),
+    #[setting(default = derived(lot_budget_us, reads = [SIM_RATE_SETTING]),
               origin = "reasoning: a host without a track serves its commands at the rhythm of a host that has one",
               sources = "project, session", writer = author)]
     pub lot_budget_us: u64,

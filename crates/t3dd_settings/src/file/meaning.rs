@@ -681,7 +681,8 @@ mod tests {
     fn a_value_starts_from_the_default_of_the_host_never_from_the_last_one() {
         let builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::ShippedGame);
         let index = builder.decl_index();
-        let Lookup::Found { key, .. } = index.lookup("setting.max_text_bytes") else {
+        let Lookup::Found { key, .. } = index.lookup(crate::RegistrySettings::MAX_TEXT_BYTES_NAME)
+        else {
             panic!("the registry declares its own settings");
         };
         let Some((set, field)) = index.location(key) else {
@@ -718,7 +719,8 @@ mod tests {
     fn a_warm_value_reader_allocates_only_the_text_of_a_fault() {
         let builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::ShippedGame);
         let index = builder.decl_index();
-        let Lookup::Found { key, .. } = index.lookup("setting.max_text_bytes") else {
+        let Lookup::Found { key, .. } = index.lookup(crate::RegistrySettings::MAX_TEXT_BYTES_NAME)
+        else {
             panic!("the registry declares its own settings");
         };
         let syntax = |emit: &'static dyn Fn(&mut EventSink<'_>)| ValueSyntax {

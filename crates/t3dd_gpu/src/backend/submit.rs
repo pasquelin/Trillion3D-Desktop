@@ -169,7 +169,7 @@ impl BatchList {
             return Err(GpuError::TableFull {
                 table: "kept entries of a list",
                 capacity: t3dd_base::noise::saturated_u32(self.kept.capacity()),
-                setting: "gpu.kept.max_tapes",
+                setting: crate::GpuKeptSettings::MAX_TAPES_NAME,
             });
         }
         self.kept.push(KeptEntry {

@@ -277,7 +277,7 @@ impl ImageCases {
                         bridge::BridgeError::TableFull => GpuError::TableFull {
                             table: "reserves of image",
                             capacity: places,
-                            setting: "gpu.pools.max_per_queue",
+                            setting: t3dd_gpu::GpuPoolSettings::MAX_PER_QUEUE_NAME,
                         },
                         other => refusal(other),
                     },

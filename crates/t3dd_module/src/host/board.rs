@@ -1953,7 +1953,7 @@ mod tests {
         if let Err(said) = t3dd_settings::test_support::write_in_session(
             service,
             commands,
-            "module.thread_stop_grace_ms",
+            crate::ModuleStateSettings::THREAD_STOP_GRACE_MS_NAME,
             t3dd_settings::SettingValue::Unsigned(grace_ms),
         ) {
             panic!("the write of the pass was refused: {said}");
@@ -2018,7 +2018,7 @@ mod tests {
 
         let commands = empty_commands()?;
         let mut service = settings_service(|builder| {
-            builder.add_set(ModuleName("ecs"), EcsAuthoritySettings::DECL)?;
+            builder.add_set(t3dd_ecs::MODULE_NAME, EcsAuthoritySettings::DECL)?;
             Ok(())
         })?;
         let (main, other) = (TrackId::MAIN, super::TrackId::from_raw(1));

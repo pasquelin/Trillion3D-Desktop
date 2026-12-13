@@ -1561,7 +1561,7 @@ mod tests {
             &[("ecs", t3dd_ecs::settings::EcsSpatialSettings::DECL)],
             t3dd_settings::FactSet::new(),
             Some(&[(
-                "ecs.spatial.depth_passes",
+                t3dd_ecs::settings::EcsSpatialSettings::DEPTH_PASSES_NAME,
                 t3dd_settings::SettingValue::Unsigned(u64::from(passes)),
             )]),
         )?;
