@@ -20,6 +20,13 @@ kind = "tool"
 # `CombinationError`. t3dd_reflect is public: a set of settings is a reflected value.
 public-deps = ["t3dd_reflect", "t3dd_settings"]
 
+[features]
+# The aids the tests of this crate and of other crates share (`test_support`; the head of
+# `src/test_support.rs` lists them). Asked only by a `[dev-dependencies]`; what it opens is under
+# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
+# it (docs/regles/07-conventions-rust.md).
+test-support = []
+
 # The settings `project.*` of the tools of a game project (docs/design/core.md §9, amendment 24
 # point 13, amendment 73): declared here, by the derivation of `t3dd_settings`, with the
 # reflection every set derives, so that a host that is not the tool (the editor) can take them

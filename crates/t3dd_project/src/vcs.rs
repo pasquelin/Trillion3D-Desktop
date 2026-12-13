@@ -707,12 +707,7 @@ pub fn vcs_status(
 mod tests {
     use super::*;
     use crate::test_support::NotingWriter;
-    use t3dd_settings::SettingList;
-
-    /// The setting's list of the patterns `list`.
-    fn pattern_list(list: &[&str]) -> SettingList<String> {
-        SettingList::of(&list.iter().copied().map(String::from).collect::<Vec<_>>())
-    }
+    use t3dd_project_settings::test_support::pattern_list;
 
     /// A version control system that is never there.
     struct Absent;

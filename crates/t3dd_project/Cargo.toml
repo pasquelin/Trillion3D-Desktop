@@ -46,6 +46,8 @@ memchr = { workspace = true }
 [dev-dependencies]
 # The check of the list of error codes (`test_support::codes_are_distinct_in`).
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+# The lists of patterns of git the tests give (`test_support::pattern_list`).
+t3dd_project_settings = { path = "../t3dd_project_settings", features = ["test-support"] }
 
 [lints]
 workspace = true

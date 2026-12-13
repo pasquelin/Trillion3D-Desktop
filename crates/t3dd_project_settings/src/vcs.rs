@@ -8,7 +8,7 @@ use t3dd_settings::{CombinationError, SettingList, SettingSetValue, Settings};
 use crate::sets::setting_name;
 
 /// The list of patterns `patterns`, as a setting holds it.
-fn pattern_list(patterns: &[&str]) -> SettingList<String> {
+pub fn pattern_list(patterns: &[&str]) -> SettingList<String> {
     let owned: Vec<String> = patterns
         .iter()
         .map(|pattern| (*pattern).to_owned())
