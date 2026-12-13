@@ -37,6 +37,11 @@ pub const COMMAND_SEARCH: &str = "command.search";
 /// The name of `command.describe`, a meta-tool of MCP.
 pub const COMMAND_DESCRIBE: &str = "command.describe";
 
+/// The name of `command.provider.list`, which a refusal of a line of a provider names: written
+/// here, in a module every build holds, and checked against its declaration under the option
+/// `federation`.
+pub(crate) const PROVIDER_LIST: &str = "command.provider.list";
+
 /// The name of `job.wait`, which the surfaces pin.
 pub const JOB_WAIT: &str = "job.wait";
 

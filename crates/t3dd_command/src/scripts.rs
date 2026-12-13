@@ -760,11 +760,12 @@ const HOST_HOLDS: &str = "host";
 
 /// The template of the refusal of a line whose provider is not the one that would play it: the
 /// list of the providers is the command to call, omitted by a build that has none.
-static NOT_ITS_PROVIDER: t3dd_base::MessageTemplate =
-    t3dd_base::MessageTemplate::checked("{what}", &["what"], None, Some(PROVIDER_LIST));
-
-/// Fixed (name): the command that lists the providers, as the federation declares it.
-const PROVIDER_LIST: &str = "command.provider.list";
+static NOT_ITS_PROVIDER: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    None,
+    Some(crate::commands::PROVIDER_LIST),
+);
 
 /// The refusal `command.unavailable` of the line `line`, recorded from `provider`, the name held
 /// by `held_by` when it is held: `text` says why.

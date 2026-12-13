@@ -37,6 +37,16 @@ const PASS_SHIFT: u32 = 2;
 /// Fixed (format): the words of the fixed record of one job started at the gate.
 const JOB_START_WORDS: usize = 9;
 
+/// Fixed (format): the shift of the track in the second word of a start, above its origin.
+const START_TRACK_SHIFT: u32 = 48;
+
+/// Fixed (format): the shift of the origin in the second word of a start, above the length of
+/// its arguments.
+const START_ORIGIN_SHIFT: u32 = 40;
+
+/// Fixed (format): the mask of the origin, one byte, once shifted.
+const START_ORIGIN_MASK: u64 = 0xff;
+
 /// Fixed (format): the line of the first call of a script, after its header.
 const FIRST_CALL_LINE: usize = 2;
 
@@ -270,8 +280,8 @@ impl FixedRecord for JobStart {
 
     fn to_words(&self, out: &mut [u64]) {
         out[0] = (u64::from(self.seq) << 32) | u64::from(self.command);
-        out[1] = (u64::from(self.track) << 48)
-            | (u64::from(self.origin) << 40)
+        out[1] = (u64::from(self.track) << START_TRACK_SHIFT)
+            | (u64::from(self.origin) << START_ORIGIN_SHIFT)
             | u64::from(self.args_len);
         out[2] = self.tick;
         out[3] = self.life;
@@ -286,8 +296,8 @@ impl FixedRecord for JobStart {
         Self {
             seq: high(words[0]),
             command: low(words[0]),
-            track: u16::try_from(words[1] >> 48).unwrap_or(0),
-            origin: u8::try_from((words[1] >> 40) & 0xff).unwrap_or(0),
+            track: u16::try_from(words[1] >> START_TRACK_SHIFT).unwrap_or(0),
+            origin: u8::try_from((words[1] >> START_ORIGIN_SHIFT) & START_ORIGIN_MASK).unwrap_or(0),
             args_len: low(words[1]),
             tick: words[2],
             life: words[3],

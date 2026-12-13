@@ -1198,8 +1198,8 @@ impl crate::Registry {
     /// `session.starts_capacity`: the places of the ring of the starts of each source. One
     /// atomic read.
     pub(crate) fn starts_capacity(&self) -> u64 {
-        // STAND-IN until the setting is declared (after lot/doublons-39-noms): never committed
-        // past that lot.
+        // STAND-IN: 256 until `lot/doublons-39-noms` is merged and the setting declared; this
+        // lot does not merge before.
         256
     }
 

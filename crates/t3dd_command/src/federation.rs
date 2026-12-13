@@ -2390,6 +2390,16 @@ mod declared {
         })
     }
 
+    // The refusal of a line of a provider names this command by the name of `commands.rs`: the
+    // declaration below carries the same, or the crate does not build.
+    const _: () = assert!(
+        t3dd_base::same_text(
+            ProviderListCommand::REF.name.as_bytes(),
+            crate::commands::PROVIDER_LIST.as_bytes(),
+        ),
+        "the name of command.provider.list differs from that of commands.rs",
+    );
+
     /// List the providers outside the host, their state, their generation and their last error.
     #[command(
         name = "command.provider.list",

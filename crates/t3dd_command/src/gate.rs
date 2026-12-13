@@ -2211,6 +2211,12 @@ impl Registry {
         decl: &'static CommandDecl,
         source: &mut CallSource,
     ) -> Option<crate::record::JobStart> {
+        // A job started at the gate is the call of a command found by its name: never none.
+        debug_assert!(
+            envelope.command.is_some(),
+            "a job started at the gate names its command"
+        );
+        let command = envelope.command?;
         if envelope.dry_run {
             return None;
         }
@@ -2226,7 +2232,7 @@ impl Registry {
         };
         let mut start = crate::record::JobStart {
             seq: envelope.invocation.seq,
-            command: envelope.command.map_or(u32::MAX, |command| command.0),
+            command: command.0,
             track: track.to_raw(),
             origin: envelope.origin.byte(),
             args_len: envelope.args_ref.len,
