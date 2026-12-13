@@ -148,7 +148,17 @@ fn out_of_bounds() -> EngineError {
     EngineError::new(
         t3dd_settings::codes::OUT_OF_RANGE,
         t3dd_base::message!(
-            "the settings window.max, window.request_capacity, window.display.max and window.title_max_bytes give no size to the table of the windows";
+            t3dd_base::joined_text!(
+                "the settings ",
+                WindowBaseSettings::MAX_NAME,
+                ", ",
+                WindowBaseSettings::REQUEST_CAPACITY_NAME,
+                ", ",
+                WindowDisplaySettings::MAX_NAME,
+                " and ",
+                WindowBaseSettings::TITLE_MAX_BYTES_NAME,
+                " give no size to the table of the windows"
+            );
             hint = "give each setting a value within its bounds"
         ),
     )

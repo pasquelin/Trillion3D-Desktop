@@ -404,7 +404,17 @@ pub(crate) fn check_reservoir(
         journal!(
             warn,
             GPU_CHANNEL,
-            "gpu.tape.chunks lowered from {} to {} chunks: gpu.tape.chunk_bytes is set to {} by hand, above its rule ({}), and the reservoir stays under gpu.tape.reservoir_max_bytes ({} bytes); the worst image may be refused (gpu.tape_full): lower gpu.tape.chunk_bytes or raise gpu.tape.reservoir_memory_permille",
+            t3dd_base::joined_text!(
+                GpuTapeSettings::CHUNKS_NAME,
+                " lowered from {} to {} chunks: ",
+                GpuTapeSettings::CHUNK_BYTES_NAME,
+                " is set to {} by hand, above its rule ({}), and the reservoir stays under ",
+                GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME,
+                " ({} bytes); the worst image may be refused (gpu.tape_full): lower ",
+                GpuTapeSettings::CHUNK_BYTES_NAME,
+                " or raise ",
+                GpuTapeSettings::RESERVOIR_MEMORY_PERMILLE_NAME
+            ),
             wanted,
             kept_to,
             tape.chunk_bytes,
@@ -415,7 +425,13 @@ pub(crate) fn check_reservoir(
         journal!(
             warn,
             GPU_CHANNEL,
-            "gpu.tape.chunks lowered from {} to {} chunks: gpu.tape.reservoir_max_bytes ({} bytes) is set below the reservoir of the rules ({} bytes); the worst image may be refused (gpu.tape_full): raise gpu.tape.reservoir_max_bytes",
+            t3dd_base::joined_text!(
+                GpuTapeSettings::CHUNKS_NAME,
+                " lowered from {} to {} chunks: ",
+                GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME,
+                " ({} bytes) is set below the reservoir of the rules ({} bytes); the worst image may be refused (gpu.tape_full): raise ",
+                GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME
+            ),
             wanted,
             kept_to,
             tape.reservoir_max_bytes,

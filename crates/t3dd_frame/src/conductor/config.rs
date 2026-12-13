@@ -45,7 +45,14 @@ pub const MAIN_OUTPUT: NameKey = match NameKey::new("main") {
 const fn declared_speed(scale: f64) -> SimSpeed {
     match SimSpeed::new(scale) {
         Some(speed) => speed,
-        None => panic!("a declared value of frame.time_scale is a speed"),
+        None => panic!(
+            "{}",
+            t3dd_base::joined_text!(
+                "a declared value of ",
+                FrameTimeSettings::TIME_SCALE_NAME,
+                " is a speed"
+            )
+        ),
     }
 }
 
@@ -64,7 +71,14 @@ const TIME_SCALE_SPEEDS: (SimSpeed, SimSpeed) = (
 const DEFAULT_MIN_STEP_FRACTION: NonZeroU32 =
     match NonZeroU32::new(FrameVariableStepSettings::MIN_STEP_FRACTION_DEFAULT) {
         Some(fraction) => fraction,
-        None => panic!("the default of frame.sim.variable.min_step_fraction is not zero"),
+        None => panic!(
+            "{}",
+            t3dd_base::joined_text!(
+                "the default of ",
+                FrameVariableStepSettings::MIN_STEP_FRACTION_NAME,
+                " is not zero"
+            )
+        ),
     };
 
 /// The values the conductor reads, each that of a setting of §9.

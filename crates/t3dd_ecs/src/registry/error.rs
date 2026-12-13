@@ -703,8 +703,10 @@ impl fmt::Display for EcsError {
                 write!(f, "the stable identity is already held by {existing}")
             }
             Self::NotCopyable => f.write_str("the type is not `Clone`: its rows cannot be copied"),
-            Self::Full => f.write_str(
-                "the world is full: as many entities as `ecs.entity.max`, or no more room, the memory refused or a count at its bound",
+            Self::Full => write!(
+                f,
+                "the world is full: as many entities as `{setting}`, or no more room, the memory refused or a count at its bound",
+                setting = crate::settings::EcsEntitySettings::MAX_NAME
             ),
             Self::Busy => f.write_str(
                 "a cell of the world is borrowed elsewhere: a defect of ordering, refused without waiting",

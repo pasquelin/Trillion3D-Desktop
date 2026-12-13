@@ -453,8 +453,9 @@ impl HostStart {
                 }
                 return Err(Absent {
                     why: format!(
-                        "the host of the engine did not start within {} ms (editor.engine_host.start_wait_ms)",
-                        wait.as_millis()
+                        "the host of the engine did not start within {} ms ({setting})",
+                        wait.as_millis(),
+                        setting = crate::settings::EngineHostSettings::START_WAIT_MS_NAME
                     ),
                     end,
                 });

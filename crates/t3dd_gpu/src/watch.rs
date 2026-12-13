@@ -1364,7 +1364,10 @@ impl WatchShared {
     fn deadline(&self, timeout: NanoDuration) -> Result<Instant, GpuError> {
         if timeout > self.tools.wait_max() {
             return Err(GpuError::OutOfBounds {
-                what: "a GPU wait longer than gpu.wait.max_ms",
+                what: t3dd_base::joined_text!(
+                    "a GPU wait longer than ",
+                    crate::GpuWaitSettings::MAX_MS_NAME
+                ),
             });
         }
         let now = Instant::now();

@@ -341,7 +341,8 @@ impl std::error::Error for EngineError {}
 
 /// Makes an `ErrorMessage::Encoded`: a checked static template and its values, encoded
 /// without allocation. Each value is named, and the text marks it `{name}`; a hint and a
-/// command to call may follow.
+/// command to call may follow. The text is a constant `&'static str`: written whole, or joined
+/// from constants (`joined_text!`, to cite a declared name by its constant).
 ///
 /// ```
 /// use t3dd_base::{EngineError, error_code, message};
@@ -384,7 +385,7 @@ impl std::error::Error for EngineError {}
 /// ```
 #[macro_export]
 macro_rules! message {
-    ($text:literal $(, $name:ident = $value:expr)* $(; hint = $hint:literal)? $(; hint_command = $command:literal)?) => {{
+    ($text:expr $(, $name:ident = $value:expr)* $(; hint = $hint:literal)? $(; hint_command = $command:literal)?) => {{
         static TEMPLATE: $crate::MessageTemplate = $crate::MessageTemplate::checked(
             $text,
             &[$(::core::stringify!($name)),*],

@@ -240,7 +240,11 @@ fn sim_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     match set.read(FrameSimSettings::RATE_HZ.field) {
         SettingValue::Rate(rate) if !rate_within_bounds(rate) => Err(CombinationError {
             settings: RATE_IN_CAUSE,
-            reason: "the steps per second of a track lie outside the bounds `setting.describe frame.sim.rate_hz` gives",
+            reason: t3dd_base::joined_text!(
+                "the steps per second of a track lie outside the bounds `setting.describe ",
+                FrameSimSettings::RATE_HZ_NAME,
+                "` gives"
+            ),
         }),
         _ => Ok(()),
     }

@@ -10,10 +10,11 @@
 )]
 mod l2_common;
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, Rate};
+use t3dd_base::{HostKind, HostProfile, Rate};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::WaitMethod;
 use t3dd_frame::settings::{FrameSimSettings, FrameWaitHelperSettings, FrameWaitSettings};
+use t3dd_frame::step::FRAME_MODULE;
 use t3dd_settings::test_support::common_value as value;
 use t3dd_settings::{
     CommandLineSetting, EntryValue, FactSet, FactValue, SettingType, SettingValue, SettingsBuilder,
@@ -147,7 +148,7 @@ fn registry_on(os: &str, rate: Option<Rate>) -> Result<SettingsRegistry, String>
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
     for set in [FrameSimSettings::DECL, FrameWaitSettings::DECL] {
         builder
-            .add_set(ModuleName("frame"), set)
+            .add_set(FRAME_MODULE, set)
             .map_err(|error| error.to_string())?;
     }
     builder.add_facts(FactSet::new().with(

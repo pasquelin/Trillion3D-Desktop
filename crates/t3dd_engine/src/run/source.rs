@@ -1185,7 +1185,10 @@ impl FacadeServices {
                     t3dd_journal::journal!(
                         error,
                         "engine",
-                        "the timer of the post again was refused twice ({}): what waits is posted at the next command, fact or outcome of a preparation; the table of the timers is full, task.max_timers",
+                        t3dd_base::joined_text!(
+                            "the timer of the post again was refused twice ({}): what waits is posted at the next command, fact or outcome of a preparation; the table of the timers is full, ",
+                            t3dd_tasks::TaskSettings::MAX_TIMERS_NAME
+                        ),
                         refused.to_string()
                     );
                 }

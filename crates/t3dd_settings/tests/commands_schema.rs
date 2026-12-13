@@ -12,7 +12,7 @@ use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName, NameKey, Rate};
 use t3dd_collections::ContentHash;
 use t3dd_math::Vec3;
 use t3dd_reflect::Reflect;
-use t3dd_settings::commands::{SettingsCatalog, declare_sets};
+use t3dd_settings::commands::{SETTING_MODULE, SettingsCatalog, declare_sets};
 use t3dd_settings::file::{FORMAT, FileLimits, parse_player_file};
 use t3dd_settings::test_support::setting_key;
 use t3dd_settings::{
@@ -1030,7 +1030,7 @@ fn two_setting_sets_pass_the_domain_check() {
         let Lookup::Found { key, .. } = index.lookup(name) else {
             panic!("{name} is declared");
         };
-        assert_eq!(index.module(key), Some(ModuleName("setting")));
+        assert_eq!(index.module(key), Some(SETTING_MODULE));
     }
     // Declared twice, a set is refused for its names, never taken twice.
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);

@@ -202,8 +202,9 @@ impl GpuModule {
             format!("choose a binary that holds {wanted}")
         } else {
             format!(
-                "choose gpu.backend = {}, or a binary that holds {wanted}",
-                options.join(OPTION_SEPARATOR)
+                "choose {setting} = {}, or a binary that holds {wanted}",
+                options.join(OPTION_SEPARATOR),
+                setting = crate::GpuSettings::BACKEND_NAME
             )
         }
     }
@@ -271,7 +272,10 @@ impl GpuModule {
                         journal!(
                             warn,
                             GPU_CHANNEL,
-                            "gpu.adapter.choice {} names no adapter at the floor ({}): the rule of auto opened {}",
+                            t3dd_base::joined_text!(
+                                crate::GpuAdapterSettings::CHOICE_NAME,
+                                " {} names no adapter at the floor ({}): the rule of auto opened {}"
+                            ),
                             asked,
                             code,
                             adapter.to_string()
@@ -445,7 +449,11 @@ pub fn say_refused_adapter(realization: &str, rank: usize, name: NameId, why: Re
         RefusedWhy::Software => journal!(
             warn,
             GPU_CHANNEL,
-            "the realization {} did not take the adapter rank:{}: it runs on the processor, and gpu.adapter.allow_software refuses it",
+            t3dd_base::joined_text!(
+                "the realization {} did not take the adapter rank:{}: it runs on the processor, and ",
+                crate::GpuAdapterSettings::ALLOW_SOFTWARE_NAME,
+                " refuses it"
+            ),
             realization,
             rank
         ),
@@ -693,7 +701,11 @@ fn os_version(facts: &FactSet) -> Option<OsVersion> {
         journal!(
             warn,
             GPU_CHANNEL,
-            "the fact os.version is absent or unreadable: the identities of the adapters, the key of the pipeline cache, hold no version of the system"
+            t3dd_base::joined_text!(
+                "the fact ",
+                OS_VERSION,
+                " is absent or unreadable: the identities of the adapters, the key of the pipeline cache, hold no version of the system"
+            )
         );
     }
     read
@@ -862,7 +874,11 @@ impl Live {
                 journal!(
                     warn,
                     GPU_CHANNEL,
-                    "the fact gpu.adapter_count was not published: {}",
+                    t3dd_base::joined_text!(
+                        "the fact ",
+                        GPU_ADAPTER_COUNT,
+                        " was not published: {}"
+                    ),
                     error.code
                 );
             }

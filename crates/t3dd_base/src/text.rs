@@ -44,6 +44,57 @@ pub const fn put_text(out: &mut [u8], at: usize, text: &str) -> usize {
     at + text.len()
 }
 
+/// The constant texts given, joined end to end at compile time, as one `&'static str`: what a
+/// fixed text (a message, a record of the journal, a reason) writes to cite a declared name by
+/// the constant that holds it (`TaskSettings::MAX_PARTICIPANTS_NAME`, a name of `fact_names`)
+/// rather than by a copy of its text. Each part is a constant `&str`; nothing is left to the
+/// run, and the text is the same as if written whole.
+///
+/// ```
+/// const NAME: &str = "task.max_participants";
+/// const TEXT: &str = t3dd_base::joined_text!("the workers (`", NAME, "`)");
+/// assert_eq!(TEXT, "the workers (`task.max_participants`)");
+/// ```
+///
+/// A part that is not a constant is refused at compile time:
+///
+/// ```compile_fail
+/// let name = String::from("task.max_participants");
+/// let _ = t3dd_base::joined_text!("the workers (", name.as_str(), ")");
+/// ```
+#[macro_export]
+macro_rules! joined_text {
+    ($($part:expr),+ $(,)?) => {{
+        const PARTS: &[&str] = &[$($part),+];
+        const LEN: usize = {
+            let mut len = 0;
+            let mut part = 0;
+            while part < PARTS.len() {
+                len += PARTS[part].len();
+                part += 1;
+            }
+            len
+        };
+        const BYTES: [u8; LEN] = {
+            let mut out = [0_u8; LEN];
+            let mut at = 0;
+            let mut part = 0;
+            while part < PARTS.len() {
+                at = $crate::put_text(&mut out, at, PARTS[part]);
+                part += 1;
+            }
+            out
+        };
+        const TEXT: &str = match ::core::str::from_utf8(&BYTES) {
+            ::core::result::Result::Ok(text) => text,
+            ::core::result::Result::Err(_) => {
+                ::core::panic!("texts joined whole are a whole text")
+            }
+        };
+        TEXT
+    }};
+}
+
 /// Writes `value` in canonical decimal at the start of `out`, no leading zero, and returns
 /// the number of bytes written: the one writer of the decimals of the engine's text forms,
 /// which a caller writes straight into its own buffer (`DECIMAL_64_BYTES` hold any `u64`).
@@ -352,6 +403,14 @@ impl<const N: usize> core::fmt::Write for StackText<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texts_joined_at_compile_time_give_the_text_written_whole() {
+        const NAME: &str = "task.max_participants";
+        const JOINED: &str = crate::joined_text!("the workers (`", NAME, "`) ", "", "é");
+        assert_eq!(JOINED, "the workers (`task.max_participants`) é");
+        assert_eq!(crate::joined_text!(NAME), NAME);
+    }
 
     #[test]
     fn a_stack_text_keeps_the_start_that_fits_cut_between_two_characters() {

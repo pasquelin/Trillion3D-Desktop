@@ -553,7 +553,11 @@ const NONE: &[Link] = &[];
 static PATH_TABLE: [PathRow; Technique::COUNT] = [
     PathRow {
         capability: "binding",
-        forced_by: "gpu.vulkan.binding, gpu.metal.api",
+        forced_by: t3dd_base::joined_text!(
+            crate::GpuVulkanSettings::BINDING_NAME,
+            ", ",
+            crate::GpuMetalSettings::API_NAME
+        ),
         cells: [
             &[
                 metal4(PathId::ARGUMENT_TABLE),

@@ -1130,7 +1130,11 @@ impl ModuleHost {
         t3dd_journal::journal!(
             warn,
             "module",
-            "the module {} gave a due of service {} ns before the end of its service: it is served once per gap (module.service_min_gap_us), counted in dues_in_past of module.status",
+            t3dd_base::joined_text!(
+                "the module {} gave a due of service {} ns before the end of its service: it is served once per gap (",
+                ModuleStateSettings::SERVICE_MIN_GAP_US_NAME,
+                "), counted in dues_in_past of module.status"
+            ),
             module.present.name.0,
             early.0
         );

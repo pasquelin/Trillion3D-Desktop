@@ -49,7 +49,7 @@ use crate::panels::{
 use crate::picker::PickerSeen;
 use crate::sample_data::PageId;
 use crate::session::{PanelId, WindowKind};
-use crate::settings::EditorSettings;
+use crate::settings::{EditorSettings, NavigationSettings};
 use crate::shell::Row;
 use crate::surfaces::Owner;
 use crate::ui::{Edge, Hit, Look};
@@ -130,9 +130,6 @@ const BACKSPACE_KEYS: (Key, Mods) = (Key::Backspace, Mods::NONE);
 
 /// The boxes of the swarm the key + makes.
 const SWARM: u64 = crate::swarm::BASE_ENTITIES;
-
-/// The setting of the key of the boost of a flight.
-const BOOST_KEY_SETTING: &str = "editor.navigation.boost_key";
 
 /// Fixed (format): its choice Option, by its rank among the choices, as the window writes it
 /// (Shift first, then Option).
@@ -791,14 +788,14 @@ impl SelfTest {
             // Option the key of the boost: a press of the left button during a flight starts no
             // orbit (which would take the flight and end it at its release): the flight goes on.
             step(
-                Gesture::Setting(BOOST_KEY_SETTING, Some(BOOST_KEY_OPTION)),
+                Gesture::Setting(NavigationSettings::BOOST_KEY_NAME, Some(BOOST_KEY_OPTION)),
                 Expect::Boost(true),
             ),
             step(Gesture::Fly(KeyCode::KeyW, true), Expect::ViewChanged),
             step(Gesture::PressInFlight, Expect::ViewChanged),
             step(Gesture::Fly(KeyCode::KeyW, false), Expect::Calm),
             step(
-                Gesture::Setting(BOOST_KEY_SETTING, None),
+                Gesture::Setting(NavigationSettings::BOOST_KEY_NAME, None),
                 Expect::Boost(false),
             ),
             step(Gesture::Wheel(WHEEL_LINES), Expect::ViewChanged),
@@ -2093,7 +2090,7 @@ mod tests {
                 None => session.reset_setting(name),
             };
             assert_eq!(taken, Ok(()), "{name} {value:?}");
-            if name == BOOST_KEY_SETTING && value.is_some() {
+            if name == NavigationSettings::BOOST_KEY_NAME && value.is_some() {
                 let chosen = crate::test_kit::until(|| {
                     session.serve_settings(&mut link);
                     session.settings.followed().navigation.now().boost_key

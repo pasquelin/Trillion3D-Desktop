@@ -592,7 +592,8 @@ impl fmt::Display for GpuError {
             ),
             Self::RetireFull { capacity } => write!(
                 f,
-                "{code}: the queue of retirements is full ({capacity}, set by gpu.retire.capacity); destroy again after the next service point"
+                "{code}: the queue of retirements is full ({capacity}, set by {setting}); destroy again after the next service point",
+                setting = crate::GpuRetireSettings::CAPACITY_NAME
             ),
             Self::BackendAbsent { asked } if *asked == BackendChoice::Auto.as_str() => write!(
                 f,
@@ -627,15 +628,20 @@ impl fmt::Display for GpuError {
             ),
             Self::ReservoirPastItsCeiling { bytes, ceiling } => write!(
                 f,
-                "{code}: gpu.tape.chunks × gpu.tape.chunk_bytes is {bytes} bytes, above gpu.tape.reservoir_max_bytes ({ceiling} bytes); read it with setting.get, lower gpu.tape.chunks"
+                "{code}: {chunks} × {chunk_bytes} is {bytes} bytes, above {reservoir_max} ({ceiling} bytes); read it with setting.get, lower {chunks}",
+                chunks = crate::GpuTapeSettings::CHUNKS_NAME,
+                chunk_bytes = crate::GpuTapeSettings::CHUNK_BYTES_NAME,
+                reservoir_max = crate::GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME
             ),
             Self::WorstImagePastMemory { bytes, allowed } => write!(
                 f,
-                "{code}: gpu.tape.commands_per_image gives a reservoir of {bytes} bytes for the worst image, above the memory allowed to the process ({allowed} bytes); lower it"
+                "{code}: {setting} gives a reservoir of {bytes} bytes for the worst image, above the memory allowed to the process ({allowed} bytes); lower it",
+                setting = crate::GpuTapeSettings::COMMANDS_PER_IMAGE_NAME
             ),
             Self::TapeFull { dropped, chunks } => write!(
                 f,
-                "{code}: the pass is refused whole, {dropped} commands lost; the reservoir of {chunks} chunks is set by gpu.tape.chunks"
+                "{code}: the pass is refused whole, {dropped} commands lost; the reservoir of {chunks} chunks is set by {setting}",
+                setting = crate::GpuTapeSettings::CHUNKS_NAME
             ),
             Self::QueueBusy => write!(
                 f,
@@ -682,7 +688,9 @@ impl fmt::Display for GpuError {
             ),
             Self::WaitTimedOut { value, reached } => write!(
                 f,
-                "{code}: the value {value} is not reached at the deadline ({reached} reached); not a hang, which gpu.watch.hang_ms says; wait again, or ask a longer delay, up to gpu.wait.max_ms"
+                "{code}: the value {value} is not reached at the deadline ({reached} reached); not a hang, which {hang} says; wait again, or ask a longer delay, up to {wait_max}",
+                hang = crate::GpuWatchSettings::HANG_MS_NAME,
+                wait_max = crate::GpuWaitSettings::MAX_MS_NAME
             ),
             Self::UnknownQueue { queue } => write!(
                 f,
@@ -694,7 +702,8 @@ impl fmt::Display for GpuError {
             ),
             Self::UploadRegionBusy { regions } => write!(
                 f,
-                "{code}: the {regions} background regions are leased or wait for their value; try again after the next service point, or raise gpu.upload.background_regions"
+                "{code}: the {regions} background regions are leased or wait for their value; try again after the next service point, or raise {setting}",
+                setting = crate::GpuUploadSettings::BACKGROUND_REGIONS_NAME
             ),
             Self::NotMainThread { what } => write!(
                 f,
@@ -723,7 +732,8 @@ impl fmt::Display for GpuError {
                 }
                 write!(
                     f,
-                    "; no path left, nothing made; choose a path the surface takes in gpu.surface.final_copy"
+                    "; no path left, nothing made; choose a path the surface takes in {setting}",
+                    setting = crate::GpuSurfaceSettings::FINAL_COPY_NAME
                 )
             }
             Self::SurfaceImageStale => write!(

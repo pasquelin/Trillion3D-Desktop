@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use t3dd_settings::test_support::project_file;
 
 use t3dd_base::test_support::name_key;
-use t3dd_base::{FrameIndex, HostKind, HostProfile, ModuleName, NanoDuration, Rate};
+use t3dd_base::{FrameIndex, HostKind, HostProfile, NanoDuration, Rate};
 use t3dd_frame::clock::SimSpeed;
 use t3dd_frame::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, MAIN_OUTPUT, ParkWaiter,
@@ -20,6 +20,7 @@ use t3dd_frame::settings::{
     FrameOutputSettings, FramePacingSettings, FramePipelineSettings, FrameSimSettings,
     FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
 };
+use t3dd_frame::step::FRAME_MODULE;
 use t3dd_settings::{SettingRef, SettingSetDecl, SettingTexts, SettingsBuilder, SettingsRegistry};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
@@ -561,7 +562,7 @@ fn pacing_markers_follow_their_setting() {
 /// freeze, given `initial` and `limit` by a file of the project.
 fn tracks_refusals(initial: u16, limit: u16) -> Vec<t3dd_settings::FileError> {
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    if let Err(error) = builder.add_set(ModuleName("frame"), FrameTracksSettings::DECL) {
+    if let Err(error) = builder.add_set(FRAME_MODULE, FrameTracksSettings::DECL) {
         panic!("the set frame.tracks is taken: {error}");
     }
     let name = |setting: SettingRef| match setting.decl() {

@@ -303,7 +303,11 @@ impl SchedulerControl {
         }
         if started < count {
             return Err(TaskError::TooManyThreads {
-                places: "the workers (`task.max_participants`)",
+                places: t3dd_base::joined_text!(
+                    "the workers (`",
+                    crate::TaskSettings::MAX_PARTICIPANTS_NAME,
+                    "`)"
+                ),
             });
         }
         Ok(())
@@ -383,7 +387,11 @@ impl SchedulerControl {
             return Err((
                 started,
                 TaskError::TooManyThreads {
-                    places: "the waited workers (`task.waited_workers` at start)",
+                    places: t3dd_base::joined_text!(
+                        "the waited workers (`",
+                        crate::TaskSettings::WAITED_WORKERS_NAME,
+                        "` at start)"
+                    ),
                 },
             ));
         }
@@ -1267,7 +1275,11 @@ fn wait_for_service_workers(shared: &Shared, count: u32) -> Option<Nanos> {
     t3dd_journal::journal!(
         warn,
         "task",
-        "the start of the scheduler did not wait longer for its workers of service: {} of {} made what they keep within task.service.start_wait_ms ({} ms); the others make it when the machine lets them run, at the class they were born with, or never if it never does",
+        t3dd_base::joined_text!(
+            "the start of the scheduler did not wait longer for its workers of service: {} of {} made what they keep within ",
+            crate::TaskServiceSettings::START_WAIT_MS_NAME,
+            " ({} ms); the others make it when the machine lets them run, at the class they were born with, or never if it never does"
+        ),
         shared.service_provisioned.load(Ordering::Acquire),
         count,
         bound.0 / t3dd_base::NS_PER_MS
@@ -1291,7 +1303,11 @@ fn wait_for_waited_workers(shared: &Shared, count: u32, started: Nanos) {
     t3dd_journal::journal!(
         warn,
         "task",
-        "the start of the scheduler did not wait longer for its waited workers: {} of {} came into their turns within task.service.start_wait_ms ({} ms); until they do, the work a person waits for may go to the workers of service, at their class",
+        t3dd_base::joined_text!(
+            "the start of the scheduler did not wait longer for its waited workers: {} of {} came into their turns within ",
+            crate::TaskServiceSettings::START_WAIT_MS_NAME,
+            " ({} ms); until they do, the work a person waits for may go to the workers of service, at their class"
+        ),
         shared.waited_entered.load(Ordering::Acquire),
         wanted(),
         shared.rules.service_wait.0 / t3dd_base::NS_PER_MS

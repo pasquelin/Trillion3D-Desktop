@@ -636,7 +636,7 @@ mod tests {
         let keys = journal_level_keys(profile, &journal_channels(profile, modules));
         let mut builder = SettingsBuilder::new(&[], t3dd_base::HostKind::Game, profile);
         builder.declare_keys(JOURNAL_CHANNELS, &keys);
-        let added = builder.add_set(t3dd_base::ModuleName("engine"), JournalSettings::DECL);
+        let added = builder.add_set(crate::settings::FACADE_MODULE, JournalSettings::DECL);
         assert!(added.is_ok(), "{added:?}");
         let (registry, _) = match builder.freeze() {
             Ok(frozen) => frozen,

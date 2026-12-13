@@ -406,7 +406,11 @@ fn pool_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
                 MemoryPoolSettings::LAYOUT_NAME,
                 MemoryPoolSettings::DEFAULT_OVERFLOW_NAME,
             ],
-            reason: "a flat pool cannot grow: set memory.pool.default_overflow to refuse",
+            reason: t3dd_base::joined_text!(
+                "a flat pool cannot grow: set ",
+                MemoryPoolSettings::DEFAULT_OVERFLOW_NAME,
+                " to refuse"
+            ),
         });
     }
     let block = set

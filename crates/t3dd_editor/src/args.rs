@@ -8,7 +8,10 @@ use std::path::PathBuf;
 use t3dd_controls::settings::TextValues;
 
 use crate::labels::Language;
-use crate::settings::{MeasureSettings, ReadoutSettings, WindowSizeSettings};
+use crate::settings::{
+    EditorSettings, EngineHostSettings, FontSettings, FullScreenSettings, HistorySettings,
+    MeasureSettings, PresentSettings, ProjectSettings, ReadoutSettings, WindowSizeSettings,
+};
 
 /// The folder of the project the files show when `editor.project.path` names none: the sample of
 /// the crate.
@@ -341,16 +344,16 @@ impl Options {
     /// a host before it answered; once it answered, the editor reads the margin the host holds.
     pub(crate) fn host_stop_margin_ms(&self) -> u32 {
         self.given_number(
-            "editor.engine_host.stop_margin_ms",
-            crate::settings::EngineHostSettings::STOP_MARGIN_MS_DEFAULT,
+            EngineHostSettings::STOP_MARGIN_MS_NAME,
+            EngineHostSettings::STOP_MARGIN_MS_DEFAULT,
         )
     }
 
     /// How long the editor waits for the host of the engine (`editor.engine_host.start_wait_ms`).
     pub(crate) fn host_wait(&self) -> std::time::Duration {
         std::time::Duration::from_millis(u64::from(self.given_number(
-            "editor.engine_host.start_wait_ms",
-            crate::settings::EngineHostSettings::START_WAIT_MS_DEFAULT,
+            EngineHostSettings::START_WAIT_MS_NAME,
+            EngineHostSettings::START_WAIT_MS_DEFAULT,
         )))
     }
 
@@ -378,10 +381,10 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         size_on_the_line: false,
         full_screen: false,
         self_test: false,
-        swarm: crate::settings::EditorSettings::SWARM_DEFAULT,
+        swarm: EditorSettings::SWARM_DEFAULT,
         font: None,
         language: None,
-        zoom: crate::settings::EditorSettings::ZOOM_DEFAULT,
+        zoom: EditorSettings::ZOOM_DEFAULT,
         project: PathBuf::from(SAMPLE_PROJECT),
         camera: None,
         spin: None,
@@ -404,36 +407,24 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
             "--self-test" => options.self_test = true,
             "--full-screen" => options.full_screen = true,
             "--swarm" => {
-                let boxes = within(
-                    &name,
-                    arguments.next(),
-                    &crate::settings::EditorSettings::SWARM_RANGE,
-                )?;
-                options.give("editor.swarm", boxes);
+                let boxes = within(&name, arguments.next(), &EditorSettings::SWARM_RANGE)?;
+                options.give(EditorSettings::SWARM_NAME, boxes);
             }
             "--history" => {
-                let depth = within(
-                    &name,
-                    arguments.next(),
-                    &crate::settings::HistorySettings::DEPTH_RANGE,
-                )?;
-                options.give("editor.history.depth", depth);
+                let depth = within(&name, arguments.next(), &HistorySettings::DEPTH_RANGE)?;
+                options.give(HistorySettings::DEPTH_NAME, depth);
             }
             "--icons" => {
                 let icons = within(&name, arguments.next(), &TextValues::CACHE_ICONS_RANGE)?;
-                options.give("controls.text.cache_icons", icons);
+                options.give(TextValues::CACHE_ICONS_NAME, icons);
             }
             "--icon-bytes" => {
                 let bytes = within(&name, arguments.next(), &TextValues::CACHE_ICON_BYTES_RANGE)?;
-                options.give("controls.text.cache_icon_bytes", bytes);
+                options.give(TextValues::CACHE_ICON_BYTES_NAME, bytes);
             }
             "--zoom" => {
-                let zoom = within(
-                    &name,
-                    arguments.next(),
-                    &crate::settings::EditorSettings::ZOOM_RANGE,
-                )?;
-                options.give("editor.zoom", zoom);
+                let zoom = within(&name, arguments.next(), &EditorSettings::ZOOM_RANGE)?;
+                options.give(EditorSettings::ZOOM_NAME, zoom);
             }
             "--settings" => {
                 let page = arguments
@@ -483,9 +474,9 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 });
             }
             "--images-in-flight" => {
-                let range = crate::settings::PresentSettings::IMAGES_IN_FLIGHT_RANGE;
+                let range = PresentSettings::IMAGES_IN_FLIGHT_RANGE;
                 let images = within(&name, arguments.next(), &range)?;
-                options.give("editor.present.images_in_flight", images);
+                options.give(PresentSettings::IMAGES_IN_FLIGHT_NAME, images);
             }
             "--camera" => {
                 let text = arguments
@@ -502,12 +493,12 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
             "--least-presented" => {
                 let range = MeasureSettings::LEAST_PRESENTED_RANGE;
                 let share = within(&name, arguments.next(), &range)?;
-                options.give("editor.measure.least_presented", share);
+                options.give(MeasureSettings::LEAST_PRESENTED_NAME, share);
             }
             "--most-idle-wakes" => {
                 let range = MeasureSettings::MOST_IDLE_WAKES_RANGE;
                 let wakes = within(&name, arguments.next(), &range)?;
-                options.give("editor.measure.most_idle_wakes", wakes);
+                options.give(MeasureSettings::MOST_IDLE_WAKES_NAME, wakes);
             }
             "--language" => {
                 let code = arguments
@@ -521,13 +512,13 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                         .map(Language::code)
                         .ok_or_else(|| format!("{name}: no language {other}"))?,
                 };
-                options.give(crate::settings::EditorSettings::LANGUAGE_NAME, code);
+                options.give(EditorSettings::LANGUAGE_NAME, code);
             }
             "--project" => {
                 let path = arguments
                     .next()
                     .ok_or_else(|| format!("{name} needs a path"))?;
-                options.give("editor.project.path", path.to_string_lossy());
+                options.give(ProjectSettings::PATH_NAME, path.to_string_lossy());
                 options.given_paths.0 = Some(PathBuf::from(path));
             }
             "--seconds" => options.seconds = Some(positive(&name, arguments.next())?),
@@ -536,20 +527,20 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 let width = within(&name, arguments.next(), &range)?;
                 options.size_given = true;
                 options.size_on_the_line = true;
-                options.give("editor.window.default_size_pt.width", width);
+                options.give(WindowSizeSettings::WIDTH_NAME, width);
             }
             "--height" => {
                 let range = WindowSizeSettings::HEIGHT_RANGE;
                 let height = within(&name, arguments.next(), &range)?;
                 options.size_given = true;
                 options.size_on_the_line = true;
-                options.give("editor.window.default_size_pt.height", height);
+                options.give(WindowSizeSettings::HEIGHT_NAME, height);
             }
             "--font" => {
                 let path = arguments
                     .next()
                     .ok_or_else(|| format!("{name} needs a path"))?;
-                options.give("editor.font.path", path.to_string_lossy());
+                options.give(FontSettings::PATH_NAME, path.to_string_lossy());
                 options.given_paths.1 = Some(PathBuf::from(path));
             }
             "--snapshot" => {
@@ -565,36 +556,36 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 return Ok(Parsed::Bundle(PathBuf::from(path)));
             }
             "--host-restart-factor" => {
-                let range = crate::settings::EngineHostSettings::RESTART_WAIT_FACTOR_RANGE;
+                let range = EngineHostSettings::RESTART_WAIT_FACTOR_RANGE;
                 let factor = within(&name, arguments.next(), &range)?;
-                options.give("editor.engine_host.restart_wait_factor", factor);
+                options.give(EngineHostSettings::RESTART_WAIT_FACTOR_NAME, factor);
             }
             "--host-stop-margin" => {
-                let range = crate::settings::EngineHostSettings::STOP_MARGIN_MS_RANGE;
+                let range = EngineHostSettings::STOP_MARGIN_MS_RANGE;
                 let margin = within(&name, arguments.next(), &range)?;
-                options.give("editor.engine_host.stop_margin_ms", margin);
+                options.give(EngineHostSettings::STOP_MARGIN_MS_NAME, margin);
             }
             "--host-wait" => {
-                let range = crate::settings::EngineHostSettings::START_WAIT_MS_RANGE;
+                let range = EngineHostSettings::START_WAIT_MS_RANGE;
                 let wait = within(&name, arguments.next(), &range)?;
-                options.give("editor.engine_host.start_wait_ms", wait);
+                options.give(EngineHostSettings::START_WAIT_MS_NAME, wait);
             }
             "--readout-period" => {
                 let range = ReadoutSettings::PERIOD_MS_RANGE;
                 let period = within(&name, arguments.next(), &range)?;
-                options.give("editor.readout.period_ms", period);
+                options.give(ReadoutSettings::PERIOD_MS_NAME, period);
             }
             "--hold-head" => {
                 let on = on_off(&name, arguments.next())?;
-                options.give("system_ui.full_screen.hold_head", on);
+                options.give(FullScreenSettings::HOLD_HEAD_NAME, on);
             }
             "--reserve-menu-band" => {
                 let on = on_off(&name, arguments.next())?;
-                options.give("system_ui.full_screen.reserve_menu_band", on);
+                options.give(FullScreenSettings::RESERVE_MENU_BAND_NAME, on);
             }
             "--hover-signs" => {
                 let on = on_off(&name, arguments.next())?;
-                options.give("system_ui.full_screen.hover_signs", on);
+                options.give(FullScreenSettings::HOVER_SIGNS_NAME, on);
             }
             "--band-fill" => {
                 let value = arguments
@@ -607,17 +598,17 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                     .find(|(_, named)| *named == value)
                     .map(|(_, named)| *named)
                     .ok_or_else(|| format!("{name} needs black or header, not {value}"))?;
-                options.give("system_ui.full_screen.band_fill", named);
+                options.give(FullScreenSettings::BAND_FILL_NAME, named);
             }
             "--exit-answer-wait" => {
-                let range = crate::settings::FullScreenSettings::EXIT_ANSWER_WAIT_MS_RANGE;
+                let range = FullScreenSettings::EXIT_ANSWER_WAIT_MS_RANGE;
                 let wait = within(&name, arguments.next(), &range)?;
-                options.give("system_ui.full_screen.exit_answer_wait_ms", wait);
+                options.give(FullScreenSettings::EXIT_ANSWER_WAIT_MS_NAME, wait);
             }
             "--exit-resend-span" => {
-                let range = crate::settings::FullScreenSettings::EXIT_RESEND_SPAN_MS_RANGE;
+                let range = FullScreenSettings::EXIT_RESEND_SPAN_MS_RANGE;
                 let span = within(&name, arguments.next(), &range)?;
-                options.give("system_ui.full_screen.exit_resend_span_ms", span);
+                options.give(FullScreenSettings::EXIT_RESEND_SPAN_MS_NAME, span);
             }
             "--events-log" => {
                 let path = arguments
@@ -768,7 +759,7 @@ mod tests {
         // Written for the session with the other settings the command line gives (finding 20).
         let edges = format!("--icons {} --icon-bytes {}", icons.start(), bytes.end());
         assert_eq!(
-            given(&edges, "controls.text.cache_icons"),
+            given(&edges, TextValues::CACHE_ICONS_NAME),
             Some(icons.start().to_string())
         );
         let Ok(Parsed::Run(options)) = parse(words(&edges)) else {
@@ -811,7 +802,7 @@ mod tests {
             assert!(said.contains("from "), "{asked}: {said}");
         }
         assert_eq!(
-            given("--language system", "editor.language"),
+            given("--language system", EditorSettings::LANGUAGE_NAME),
             Some(String::new())
         );
         assert_eq!(opened("--language system").language, None);
@@ -866,11 +857,11 @@ mod tests {
     fn the_rules_of_a_measured_run_are_read_and_a_share_is_at_most_one() {
         let line = "--least-presented 0.8 --most-idle-wakes 20";
         assert_eq!(
-            given(line, "editor.measure.least_presented").as_deref(),
+            given(line, MeasureSettings::LEAST_PRESENTED_NAME).as_deref(),
             Some("0.8")
         );
         assert_eq!(
-            given(line, "editor.measure.most_idle_wakes").as_deref(),
+            given(line, MeasureSettings::MOST_IDLE_WAKES_NAME).as_deref(),
             Some("20")
         );
         assert!(parse(words("--least-presented 1.5")).is_err());
@@ -907,7 +898,7 @@ mod tests {
         assert!(
             options
                 .given
-                .contains(&("editor.present.images_in_flight", "2".to_owned()))
+                .contains(&(PresentSettings::IMAGES_IN_FLIGHT_NAME, "2".to_owned()))
         );
         assert!(parse(words("--sweep drag")).is_err());
         assert!(
@@ -1024,7 +1015,7 @@ mod tests {
         let elsewhere = "/a/project/elsewhere";
         let settings = crate::engine_settings::EngineSettings::without_host_given(
             String::new(),
-            &[("editor.project.path", elsewhere.to_owned())],
+            &[(ProjectSettings::PATH_NAME, elsewhere.to_owned())],
         );
         options.adopt(&settings);
         assert_eq!(options.project, PathBuf::from(elsewhere));
@@ -1053,16 +1044,16 @@ mod tests {
         let kept = PathBuf::from("/a/project/kept");
         let first = crate::engine_settings::EngineSettings::without_host_given(
             String::new(),
-            &[("editor.project.path", kept.display().to_string())],
+            &[(ProjectSettings::PATH_NAME, kept.display().to_string())],
         );
         options.adopt(&first);
         let second = crate::engine_settings::EngineSettings::without_host_given(
             String::new(),
             &[
-                ("editor.project.path", "/another".to_owned()),
-                ("editor.window.default_size_pt.width", "1000".to_owned()),
-                ("editor.zoom", "2".to_owned()),
-                ("editor.language", "de".to_owned()),
+                (ProjectSettings::PATH_NAME, "/another".to_owned()),
+                (WindowSizeSettings::WIDTH_NAME, "1000".to_owned()),
+                (EditorSettings::ZOOM_NAME, "2".to_owned()),
+                (EditorSettings::LANGUAGE_NAME, "de".to_owned()),
             ],
         );
         options.adopt_keeping_project(&second, kept.clone());

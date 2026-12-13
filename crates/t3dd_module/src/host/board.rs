@@ -1650,7 +1650,11 @@ pub(crate) fn list_busy(name: &str, off: bool) -> EngineError {
     EngineError::new(
         codes::SWITCHES_BUSY,
         t3dd_base::message!(
-            "the switch of the module {module} is refused: as many switches {sense} as module.switch_requests_per_module allows wait on it already",
+            t3dd_base::joined_text!(
+                "the switch of the module {module} is refused: as many switches {sense} as ",
+                crate::settings::ModuleStateSettings::SWITCH_REQUESTS_PER_MODULE_NAME,
+                " allows wait on it already"
+            ),
             module = name,
             sense = if off { "off" } else { "on" };
             hint = "try again once the module has finished switching"

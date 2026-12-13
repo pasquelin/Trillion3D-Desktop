@@ -697,9 +697,11 @@ mod set {
         let installed = facts.allocator.ok_or_else(|| {
             CommandError::new(
                 command_codes::UNAVAILABLE,
-                t3dd_base::message!(
-                    "the allocator memory.allocator chooses has no build on this target"
-                ),
+                t3dd_base::message!(t3dd_base::joined_text!(
+                    "the allocator ",
+                    crate::settings::memory::MemorySettings::ALLOCATOR_NAME,
+                    " chooses has no build on this target"
+                )),
             )
         })?;
         let info = t3dd_alloc::allocator_info(installed);
