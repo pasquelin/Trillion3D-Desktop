@@ -25,9 +25,9 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::build_time::builder::{ARTIFACT_MESSAGE, MESSAGE_FORMAT};
-use crate::crate_graph::test_modules::SOURCE_FOLDER;
 use crate::crate_graph::test_options::TestOptionList;
 use crate::error::{Error, Result};
+use crate::math_api::SOURCE_FOLDER;
 use crate::process;
 use crate::workspace::{BINARY_KIND, Member, Workspace};
 
@@ -164,6 +164,7 @@ pub fn check(root: &Path) -> Result<ShippedReport> {
         .iter()
         .filter(|member| !list.is_tool(&member.name) && member.programs().next().is_some())
         .collect();
+    let target_directory = workspace.target_directory.join(SHIPPED_CHECK_FOLDER);
     let mut report = ShippedReport::default();
     for program in &programs {
         let name = program.name.as_str();
@@ -184,7 +185,6 @@ pub fn check(root: &Path) -> Result<ShippedReport> {
         report
             .options
             .extend(options_in_graph(name, &graph, &list)?);
-        let target_directory = workspace.target_directory.join(SHIPPED_CHECK_FOLDER);
         let units = check_program(root, &target_directory, name)?;
         for target in program.programs() {
             let read = units.iter().any(|unit| {
@@ -324,37 +324,34 @@ fn read_units(lines: impl BufRead) -> Result<Vec<Unit>> {
             continue;
         }
         let manifest = message.get("manifest_path").and_then(Value::as_str);
-        let target = message.get("target");
-        let name = target
-            .and_then(|target| target.get("name"))
-            .and_then(Value::as_str);
+        let Some(target) = message.get("target") else {
+            continue;
+        };
+        let name = target.get("name").and_then(Value::as_str);
         let (Some(manifest), Some(name)) = (manifest, name) else {
             continue;
         };
-        let texts = |key: &str| -> Vec<String> {
-            message
-                .get(key)
-                .or_else(|| target.and_then(|target| target.get(key)))
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        };
-        let dependency_files = texts("filenames")
-            .iter()
-            .map(PathBuf::from)
-            .filter_map(|file| dependency_file(&file))
-            .collect();
+        // The files the unit made lie in the message, its kinds in its target.
         units.push(Unit {
             manifest: PathBuf::from(manifest),
             target: name.to_owned(),
-            kinds: texts("kind"),
-            dependency_files,
+            kinds: texts(target, "kind").map(str::to_owned).collect(),
+            dependency_files: texts(&message, "filenames")
+                .filter_map(|file| dependency_file(Path::new(file)))
+                .collect(),
         });
     }
     Ok(units)
+}
+
+/// The strings of the array `key` of the object `value`; none when it has no such array.
+fn texts<'v>(value: &'v Value, key: &str) -> impl Iterator<Item = &'v str> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
 }
 
 /// The file of dependencies beside the file of metadata `file`; `None` for a file that is not of
@@ -455,8 +452,6 @@ mod tests {
         );
         let clean = "editor v0.0.0\t\t\nowner v0.0.0 (/w/owner)\tplain\t\n";
         assert_eq!(options_in_graph("editor", clean, &list())?, []);
-        // `test-support` is an option of the tests even when the list forgets it: the list
-        // without it is refused (`test_options`).
         Ok(())
     }
 

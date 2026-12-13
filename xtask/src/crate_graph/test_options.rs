@@ -7,6 +7,7 @@
 //! is an option of the tests whatever the list says, and a list without its line is refused.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Component, Path};
 
@@ -240,22 +241,30 @@ impl TestOptionList {
     /// member, belongs to: a file `<module>.rs`, or a file under a folder `<module>`. Only the
     /// folders of `path` are read: a folder above the sources of a member tells nothing.
     pub fn module_of(&self, package: &str, path: &Path) -> Option<&str> {
-        let stem = path
-            .extension()
-            .filter(|extension| *extension == RUST_EXTENSION)
-            .and_then(|_| path.file_stem());
-        let folders = path.parent().into_iter().flat_map(Path::components);
         self.modules
             .iter()
             .filter(|module| module.package.as_deref().is_none_or(|own| own == package))
             .map(|module| module.name.as_str())
-            .find(|module| {
-                stem.is_some_and(|stem| stem == *module)
-                    || folders.clone().any(
-                        |component| matches!(component, Component::Normal(name) if name == *module),
-                    )
-            })
+            .find(|module| module_names(path).any(|name| name == *module))
     }
+}
+
+/// The names a module of aids could bear in the source file `path`, relative to the `src/` of its
+/// member: the stem of a file of Rust, then the name of each folder above it.
+pub(super) fn module_names(path: &Path) -> impl Iterator<Item = &OsStr> {
+    let stem = path
+        .extension()
+        .filter(|extension| *extension == RUST_EXTENSION)
+        .and_then(|_| path.file_stem());
+    let folders = path
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        });
+    stem.into_iter().chain(folders)
 }
 
 /// The option or the module, `what`, written `name`: `<crate>/<name>` or `*/<name>`.
@@ -276,10 +285,11 @@ fn scoped_of(name: &str, what: &str, error: &impl Fn(String) -> Error) -> Result
 }
 
 /// Adds to `violations` every line of `list` that names nothing of the members `packages`: an
-/// option no member declares (but `*/test-support`, which every list holds), an exception whose crate no longer turns the option on outside the
-/// tests (by a declaration of `[dependencies]` or `[build-dependencies]`, or by one of its
-/// features) or whose option is not one of the tests, a program of the tooling that is not a
-/// member. The modules of aids are read with the sources (`test_modules`).
+/// option no member declares (but `*/test-support`, which every list holds), an exception whose
+/// crate no longer turns the option on outside the tests (by a declaration of `[dependencies]` or
+/// `[build-dependencies]`, or by one of its features) or whose option is not one of the tests, a
+/// program of the tooling that is not a member. The modules of aids are read with the sources
+/// (`test_modules`).
 pub fn check(list: &TestOptionList, packages: &[Package], violations: &mut Vec<Violation>) {
     let member = |name: &str| packages.iter().find(|package| package.name == name);
     let declares = |package: &Package, feature: &str| package.feature(feature).is_some();
@@ -432,6 +442,8 @@ mod tests {
             Some("built")
         );
         assert_eq!(list.module_of("other", Path::new("probe/built.rs")), None);
+        let names: Vec<&OsStr> = module_names(Path::new("a/b/c.rs")).collect();
+        assert_eq!(names, ["c", "a", "b"]);
         Ok(())
     }
 

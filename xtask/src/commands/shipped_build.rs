@@ -89,9 +89,10 @@ pub mod commands {
     /// <program>`, in the build directory `target/shipped-check`, the files of dependencies
     /// beside the metadata of each of its units name no file of a module of aids the list names:
     /// the files of its shipped build, without making code nor linking. An executable that asks
-    /// features its build by default does not turn on is not read: it is named in `skipped`. Fails with `dev.shipped_build.tests_shipped` when a program holds
-    /// one, each in the result; with `dev.shipped_build.check_failed` when a graph, a build or a
-    /// file of dependencies cannot be read, or reads empty.
+    /// features its build by default does not turn on is not read: it is named in `skipped`.
+    /// Fails with `dev.shipped_build.tests_shipped` when a program holds one, each in the result;
+    /// with `dev.shipped_build.check_failed` when a graph, an analysis or a file of dependencies
+    /// cannot be read, or reads empty.
     #[command(name = "dev.shipped_build.check", effect = control, phase = immediate,
               scope = global, idempotent, errors(TESTS_SHIPPED, CHECK_FAILED),
               example(args = "{}"))]

@@ -28,7 +28,7 @@ pub mod manifest;
 mod modules;
 pub mod platform_features;
 pub mod read;
-pub mod test_modules;
+mod test_modules;
 pub mod test_options;
 pub mod test_support;
 mod toolchain;
