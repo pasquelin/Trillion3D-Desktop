@@ -496,3 +496,11 @@ Posé par l'agent qui conduit au retour du mainteneur (« fais un questionnaire 
 7. Réglages `dev.*` : « Page Développement » — une page à part de la fenêtre Réglages, sous les autres (règle : tout réglage du moteur apparaît dans l'éditeur).
 8. Nom de la commande de copie : « Ajouter copy » — le verbe `copy` entre dans la grammaire des commandes par amendement ; la commande devient `editor.setting.copy_name`.
 
+## DEC-316 — le moteur 3D dans l'éditeur au plus vite (2026-12-13)
+
+Après l'ordre « je veux que tu priorise le codage » et la question « je veux voir le moteur 3D moi dans l'editeur », l'agent qui conduit a expliqué que le rendu 3D (P3) n'a pas de design et que la vue de l'éditeur est dessinée par l'éditeur lui-même, puis a posé un questionnaire : (1) ouvrir P3 tout de suite (recommandé) ; (2) d'abord la mire du moteur dans l'éditeur ; (3) garder l'ordre du plan. Réponse du mainteneur : « fais les 1 et le 2 il doit y avoir un agent pour l'editor et un pour le moteur ».
+
+1. P3 s'ouvre pendant la fin de P1, sur le modèle de DEC-240 : l'architecte écrit `renderer.md` d'après `P3-renderer.md`, ses specs et ses études verrouillées (DEC-150), et le découpe pour qu'un premier lot rende tôt une image 3D sur Metal. Son code attend la porte STOP-design (validation du mainteneur), pas la porte de P1.
+2. La mire du moteur dans l'éditeur passe par les temps 0, 1 et 2 du calibreur (`mires.md` amendement 1, validé par DEC-315) : l'image d'essai du backend de référence, puis la même rendue par Metal, dans un volet de l'éditeur.
+3. Places : un agent sur l'éditeur, les autres sur le moteur, trois au plus (ordre du 2026-12-04).
+
