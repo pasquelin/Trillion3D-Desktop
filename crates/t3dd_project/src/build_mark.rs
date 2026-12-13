@@ -25,6 +25,13 @@ use crate::codes;
 use crate::error::{fail, io_failed, text};
 use t3dd_base::ShippedOutput;
 
+// The longest a mark may be (the limit of its format), declared with the setting it bounds
+// (docs/design/core.md, amendment 73, point 3).
+use t3dd_project_settings::BUILD_MARK_MOST_BYTES;
+// The least block a binary is read by, which the tests of the reads by blocks start from.
+#[cfg(test)]
+pub(crate) use t3dd_project_settings::LEAST_READ_BLOCK_BYTES;
+
 /// The format of the mark, its first field.
 pub const BUILD_MARK_FORMAT: &str = "t3dd.build_mark.v1";
 
@@ -316,26 +323,6 @@ pub(crate) fn check_mark_values<'v>(
     Ok(())
 }
 
-/// Fixed (format): the longest a mark may be, from its format to its end: far more than the
-/// marks the generated list writes (a few hundred bytes for every module of the engine), so
-/// that a run of mark characters in a binary that never ends is given up, not kept and read
-/// again at each block. Consecutive blocks of a binary overlap by what a mark or its prefix
-/// needs.
-pub(crate) const MAX_MARK_BYTES: usize = 1 << 16;
-
-/// Fixed (format): the least block a binary is read by, two marks: consecutive blocks
-/// overlap by a mark, so a block holds a whole mark besides what the last one kept. The
-/// lower bound of `project.presence.read_block_bytes`, in its 32 bits, which the assertion
-/// makes exact at compile time.
-pub(crate) const LEAST_READ_BLOCK_BYTES: u32 = {
-    let least = MAX_MARK_BYTES * 2;
-    assert!(
-        least <= u32::MAX as usize,
-        "two marks fit the 32 bits of the setting"
-    );
-    least as u32
-};
-
 /// What a scan of bytes found.
 #[derive(Default)]
 struct Found {
@@ -421,7 +408,7 @@ fn scan_window(search: &MarkSearch, window: &[u8], ended: bool, found: &mut Foun
     while let Some(at) = search.prefix.find(&window[from..]) {
         let start = from + at;
         let run = &window[start..];
-        let within = run.len().min(MAX_MARK_BYTES);
+        let within = run.len().min(BUILD_MARK_MOST_BYTES);
         let length = run[..within]
             .iter()
             .position(|byte| !is_mark_byte(*byte))
@@ -445,9 +432,9 @@ fn scan_window(search: &MarkSearch, window: &[u8], ended: bool, found: &mut Foun
             // The run goes on past this window: it is read again with the next block.
             None if length == run.len() && !ended => return start,
             // A run as long as a mark may be, without its end: given up.
-            None if length == MAX_MARK_BYTES => {
+            None if length == BUILD_MARK_MOST_BYTES => {
                 found.unreadable = Some(format!(
-                    "it is too long: no end within {MAX_MARK_BYTES} bytes"
+                    "it is too long: no end within {BUILD_MARK_MOST_BYTES} bytes"
                 ));
             }
             None => {}
@@ -636,15 +623,18 @@ mod tests {
         let mark = sample();
         // A prefix, then more mark characters than a mark may hold, then a real mark.
         let mut binary = format!("{BUILD_MARK_FORMAT};").into_bytes();
-        binary.extend(std::iter::repeat_n(b'a', MAX_MARK_BYTES * 2));
+        binary.extend(std::iter::repeat_n(b'a', BUILD_MARK_MOST_BYTES * 2));
         binary.push(0);
         binary.extend_from_slice(mark.to_text().as_bytes());
         let mut reader = binary.as_slice();
-        let found = scan(&mut reader, MAX_MARK_BYTES / 4)
+        let found = scan(&mut reader, BUILD_MARK_MOST_BYTES / 4)
             .map_err(|error| io_failed("read", std::path::Path::new("bytes"), &error))?;
         assert_eq!(found.marks, [mark]);
         // Alone, it is said too long.
-        let alone = format!("{BUILD_MARK_FORMAT};{}", "a".repeat(MAX_MARK_BYTES * 2));
+        let alone = format!(
+            "{BUILD_MARK_FORMAT};{}",
+            "a".repeat(BUILD_MARK_MOST_BYTES * 2)
+        );
         let refused = BuildMarkText::find_in(alone.as_bytes()).err();
         assert!(refused.is_some_and(
             |error| error.code == codes::MARK_INVALID && error.to_string().contains("too long")
