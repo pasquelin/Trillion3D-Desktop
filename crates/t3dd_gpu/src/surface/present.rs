@@ -336,12 +336,7 @@ pub(crate) mod tests {
         let image = acquired(&mut surface, &device);
         let ticket = surface.present(&device, FrameIndex(1), target, image, COPIED, None);
         assert!(ticket.is_ok());
-        let whole = SubresourceRange {
-            first_mip: 0,
-            mips: 1,
-            first_layer: 0,
-            layers: 1,
-        };
+        let whole = SubresourceRange::FIRST_LEVEL;
         assert_eq!(
             reference(&device).last_copy_steps(),
             Some([

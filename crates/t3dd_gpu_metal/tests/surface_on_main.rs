@@ -210,11 +210,7 @@ mod apple {
                 .display_link(
                     &DisplayLinkDesc {
                         latency_frames: LATENCY,
-                        rate: FrameRateRange {
-                            minimum_hz: RATE_HZ,
-                            maximum_hz: RATE_HZ,
-                            preferred_hz: Some(RATE_HZ),
-                        },
+                        rate: FrameRateRange::exactly(RATE_HZ),
                     },
                     DisplayLinkSink {
                         wake: presenter.thread().clone(),

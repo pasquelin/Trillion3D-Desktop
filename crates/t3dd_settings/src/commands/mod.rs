@@ -45,10 +45,21 @@ pub use declared::{
     ALL_PROJECTS_FILE_NAME, DEV_USER_FOLDER, FileSettings, SETTING_MODULE, SETTING_SETS,
     UserSettings, all_projects_file_of, declare_sets,
 };
+// The answers of the commands that read and write the files of the author, on a registry alone:
+// what the host answers and what a tool answers on a registry it froze (`docs/design/reglages.md`,
+// amendment 52).
+#[cfg(feature = "author-files")]
+pub use edit::{
+    AuthorFile, AuthorValuesWritten, WrittenStates, write_author_values, written_states,
+};
+pub use edit::{AuthorTarget, AuthorWrite, file_write_plan};
+pub use observe::{setting_provenance, settings_page};
+#[cfg(feature = "author-files")]
+pub use project::{AuthorClear, author_values_to_clear, author_values_to_set};
 // What `setting.pending.list` answers, which the test aids read (`test_support::pending_rows`).
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub(crate) use observe::pending_list;
-pub use search::{SettingsSearch, declaration_lacks};
+pub use search::{NameOrder, SettingsSearch, declaration_lacks};
 pub use service::{
     PendingCommonReload, PendingReload, SettingsService, UserSave, invocation_of, invocation_word,
 };

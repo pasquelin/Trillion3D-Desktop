@@ -1705,7 +1705,7 @@ mod tests {
     use crate::commands::status_of;
     use crate::contract::{PresentModule, RunningModule};
     use crate::host::test_kit::{
-        NeverPrepared, empty_commands, host_values, present_module, test_world,
+        NeverPrepared, empty_commands, host_values, present_switched, test_world,
     };
     use t3dd_collections::name_head;
 
@@ -1714,7 +1714,7 @@ mod tests {
         declare: |_declared| {},
     };
 
-    static PRESENT: PresentModule = present_module("waiting_part", &[], &UNPREPARED, true);
+    static PRESENT: PresentModule = present_switched("waiting_part", &[], &UNPREPARED, true);
 
     /// The ranks of the sets the core is told of, shared with the test.
     struct ToldRanks(std::sync::Arc<std::sync::Mutex<Vec<usize>>>);

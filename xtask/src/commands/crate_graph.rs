@@ -76,7 +76,9 @@ pub mod commands {
 
     use super::{CrateGraphReport, Settings, verify_at};
     use crate::commands::{command_error, repository_root, start_directory};
-    use crate::settings::{self, CrateGraphSettings, PROJECT_FILE_INVALID, Session};
+    use crate::settings::{
+        self, CrateGraphSettings, HardcodedSettings, PROJECT_FILE_INVALID, Session,
+    };
 
     t3dd_base::error_code!(
         /// The workspace breaks a rule of the crate graph: the result lists each violation.
@@ -107,9 +109,10 @@ pub mod commands {
         // The settings of the check: no session source, so that a merge never passes through
         // a value typed for one call (docs/design/workspace.md, §15.2).
         let start = start_directory()?;
-        let held: CrateGraphSettings =
-            settings::resolve(&repository_root(&start)?, &Session::new())?.set();
-        let settings = Settings::of(&held);
+        let resolved = settings::resolve(&repository_root(&start)?, &Session::new())?;
+        let held: CrateGraphSettings = resolved.set();
+        let reading: HardcodedSettings = resolved.set();
+        let settings = Settings::of(&held, &reading);
         let report =
             verify_at(&start, &settings).map_err(|error| command_error(&error, CHECK_FAILED))?;
         *result = CrateGraphReport::of(report);

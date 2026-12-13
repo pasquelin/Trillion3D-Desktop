@@ -28,7 +28,7 @@ use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_gpu::{
     BackendChoice, GpuBackend, GpuDevice, GpuModule, GpuSettings, QueueRole, module_device,
 };
-use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
+use t3dd_module::test_support::{self, PrepareGiven, host_values, types_of};
 use t3dd_module::{
     ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
     Switch, SwitchSense,
@@ -54,7 +54,7 @@ use crate::tests::{
 /// The module `gpu` on the reference backend alone.
 static GPU: GpuModule = GpuModule::new(&[], Some(t3dd_gpu::reference::REFERENCE_REALIZATION));
 static PRESENT_GPU: PresentModule =
-    present_module("gpu", &[], HostSet::of(&[HostKind::Game]), &GPU);
+    PresentModule::new(ModuleName("gpu"), &[], HostSet::of(&[HostKind::Game]), &GPU);
 /// The module `gpu` on the reference backend whose adapter the listing says drives the display of
 /// the tests.
 static GPU_OF_THE_DISPLAY: GpuModule = GpuModule::new(
@@ -64,8 +64,8 @@ static GPU_OF_THE_DISPLAY: GpuModule = GpuModule::new(
         make: drives_the_display_of_the_tests,
     }),
 );
-static PRESENT_GPU_OF_THE_DISPLAY: PresentModule = present_module(
-    "gpu",
+static PRESENT_GPU_OF_THE_DISPLAY: PresentModule = PresentModule::new(
+    ModuleName("gpu"),
     &[],
     HostSet::of(&[HostKind::Game]),
     &GPU_OF_THE_DISPLAY,
@@ -104,8 +104,8 @@ fn drives_the_display_of_the_tests(
     let inner = (t3dd_gpu::reference::REFERENCE_REALIZATION.make)(options)?;
     Ok(Box::new(DrivesTheDisplay(inner)))
 }
-static PRESENT_PRESENT: PresentModule = present_module(
-    "present",
+static PRESENT_PRESENT: PresentModule = PresentModule::new(
+    ModuleName("present"),
     &["gpu"],
     HostSet::of(&[HostKind::Game]),
     &crate::module::MODULE,

@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::thread::ThreadId;
 
 use t3dd_base::test_support::{Lift, TestFolder};
-use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule};
+use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName};
 use t3dd_command::Registry;
 use t3dd_module::{
     BuildMark, EngineEnd, InitialState, LoopLeave, MainThreadDoor, MainThreadLoop,
@@ -292,8 +292,8 @@ impl RunningModule for Window {
 }
 
 /// The module `window` of the tests, on at the start.
-static WINDOW: PresentModule = t3dd_module::test_support::present_module(
-    "window",
+static WINDOW: PresentModule = PresentModule::new(
+    ModuleName("window"),
     &[],
     HostSet::of(&[HostKind::Game]),
     &Window,
@@ -305,8 +305,8 @@ static WINDOW_OFF: PresentModule = PresentModule {
         development: false,
         shipped: false,
     },
-    ..t3dd_module::test_support::present_module(
-        "window",
+    ..PresentModule::new(
+        ModuleName("window"),
         &[],
         HostSet::of(&[HostKind::Game]),
         &Window,
@@ -314,8 +314,8 @@ static WINDOW_OFF: PresentModule = PresentModule {
 };
 
 /// A module of the tests that is not the window.
-static OTHER: PresentModule = t3dd_module::test_support::present_module(
-    "watcher",
+static OTHER: PresentModule = PresentModule::new(
+    ModuleName("watcher"),
     &[],
     HostSet::of(&[HostKind::Game]),
     &Window,

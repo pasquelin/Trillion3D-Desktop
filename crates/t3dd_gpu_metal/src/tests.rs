@@ -222,7 +222,7 @@ pub(crate) fn name() -> NameId {
 
 /// The description of a texture of [`EXTENT`] in `format` for `usage`.
 fn texture_desc(format: TextureFormat, usage: TextureUsage) -> TextureDesc {
-    t3dd_gpu::conformance::one_level_texture(EXTENT, format, usage, account(), name())
+    TextureDesc::one_level(EXTENT, format, usage, account(), name())
 }
 
 /// Fixed (structure): the cores of the machine the images of the tests run on.

@@ -259,6 +259,17 @@ pub struct SubresourceRange {
     pub layers: u32,
 }
 
+impl SubresourceRange {
+    /// The first level and the first layer, alone: the whole of a texture of one level and one
+    /// layer, as an output, a target of the swap chain or a texture of the conformance suite.
+    pub const FIRST_LEVEL: Self = Self {
+        first_mip: 0,
+        mips: 1,
+        first_layer: 0,
+        layers: 1,
+    };
+}
+
 /// A synchronization cut.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SyncCut {

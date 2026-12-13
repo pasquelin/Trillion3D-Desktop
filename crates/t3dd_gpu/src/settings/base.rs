@@ -35,7 +35,7 @@ pub enum BackendChoice {
 impl BackendChoice {
     /// The text form: the name the reflection publishes for the value, the one `gpu.backend`
     /// takes.
-    pub(crate) const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         <Self as Reflected>::TYPE_DESC.variants[self as usize].name
     }
 }

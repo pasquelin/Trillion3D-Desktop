@@ -2712,8 +2712,8 @@ mod tests {
             development: false,
             shipped: false,
         },
-        ..t3dd_module::test_support::present_module(
-            "graphed",
+        ..t3dd_module::PresentModule::new(
+            t3dd_base::ModuleName("graphed"),
             &[],
             t3dd_base::HostSet::of(&[HostKind::Game]),
             &GRAPHED,

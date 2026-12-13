@@ -325,6 +325,24 @@ pub struct SurfaceDesc {
     pub present_mode: Option<PresentMode>,
 }
 
+impl SurfaceDesc {
+    /// The surface `name` of `extent` and `format`, opaque, in sRGB of the standard range,
+    /// presented by a copy, its images and its mode those the realization chooses.
+    pub const fn copied(name: NameId, extent: [u32; EXTENT_AXES], format: TextureFormat) -> Self {
+        Self {
+            name,
+            extent,
+            format,
+            color_space: SurfaceColorSpace::Srgb,
+            extended_range: false,
+            opaque: true,
+            wants: FinalPath::Copy,
+            images: None,
+            present_mode: None,
+        }
+    }
+}
+
 /// The metadata of a high dynamic range.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum HdrMetadata {
@@ -470,6 +488,18 @@ pub struct FrameRateRange {
     pub preferred_hz: Option<f32>,
 }
 
+impl FrameRateRange {
+    /// The rate `rate_hz` alone, preferred: a link that follows every update of a display of
+    /// that rate.
+    pub const fn exactly(rate_hz: f32) -> Self {
+        Self {
+            minimum_hz: rate_hz,
+            maximum_hz: rate_hz,
+            preferred_hz: Some(rate_hz),
+        }
+    }
+}
+
 /// What a display link is made with.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct DisplayLinkDesc {
@@ -523,6 +553,22 @@ pub struct OutputLastWrite {
     pub stages: StageMask,
     /// Its accesses.
     pub accesses: AccessMask,
+}
+
+impl OutputLastWrite {
+    /// An output last written by a copy into it, left as the destination of a copy.
+    pub const COPY_WRITE: Self = Self {
+        layout: Layout::CopyDestination,
+        stages: StageMask::COPY,
+        accesses: AccessMask::COPY_WRITE,
+    };
+
+    /// An output last written as a colour attachment of a render pass, left in that layout.
+    pub const COLOR_WRITE: Self = Self {
+        layout: Layout::ColorTarget,
+        stages: StageMask::COLOR_OUTPUT,
+        accesses: AccessMask::COLOR_WRITE,
+    };
 }
 
 /// The final step of a present, one per path: what the caller gives `present` on the path of

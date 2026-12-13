@@ -1267,7 +1267,7 @@ mod test_kit {
     use std::num::NonZeroUsize;
 
     use t3dd_base::test_support::Outcome;
-    use t3dd_base::{EngineError, HostKind, HostSet, InitialState, NanoDuration};
+    use t3dd_base::{EngineError, HostKind, HostSet, InitialState, ModuleName, NanoDuration};
 
     use super::ModuleHostValues;
     use crate::contract::{ModuleDefinition, PreparedModule, PresentModule};
@@ -1325,7 +1325,7 @@ mod test_kit {
 
     /// A module present of the tests, named `name`, requiring `requires`, made of `module`,
     /// switched on at start when `switched_on`, in development as when shipped.
-    pub(super) const fn present_module(
+    pub(super) const fn present_switched(
         name: &'static str,
         requires: &'static [&'static str],
         module: &'static dyn ModuleDefinition,
@@ -1336,8 +1336,8 @@ mod test_kit {
                 development: switched_on,
                 shipped: switched_on,
             },
-            ..crate::test_support::present_module(
-                name,
+            ..PresentModule::new(
+                ModuleName(name),
                 requires,
                 HostSet::of(&[HostKind::Game]),
                 module,
@@ -1354,7 +1354,7 @@ mod tests {
     use t3dd_base::test_support::Outcome;
     use t3dd_settings::FactSet;
 
-    use super::test_kit::{NeverPrepared, empty_commands, host_values, present_module};
+    use super::test_kit::{NeverPrepared, empty_commands, host_values, present_switched};
     use super::{ModuleHost, least_switch_requests, modules_admitted, reserve_too_large};
     use crate::contract::PresentModule;
     use crate::prepare::PrepareInputs;
@@ -1386,8 +1386,9 @@ mod tests {
         declare: |declared| declared.takes("lend_offerer", FIRST),
     };
 
-    static P_OFFERER: PresentModule = present_module("lend_offerer", &[], &OFFERER, false);
-    static P_TAKER: PresentModule = present_module("lend_taker", &["lend_offerer"], &TAKER, false);
+    static P_OFFERER: PresentModule = present_switched("lend_offerer", &[], &OFFERER, false);
+    static P_TAKER: PresentModule =
+        present_switched("lend_taker", &["lend_offerer"], &TAKER, false);
 
     /// The inputs of a preparation, over a frozen registry of the commands without a command.
     fn inputs(clock: MonotonicClock) -> Outcome<PrepareInputs> {

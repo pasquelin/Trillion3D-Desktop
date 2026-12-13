@@ -15,11 +15,10 @@ mod common;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use t3dd_base::{EngineError, HostKind, HostSet, KnownModule};
+use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName};
 use t3dd_command::command_set;
 use t3dd_engine::{BootStep, HostLaunch, RunningHost, start, start_declaring};
 use t3dd_journal::JournalLevel;
-use t3dd_module::test_support::present_module;
 use t3dd_module::{
     InitialChoice, InitialState, ModuleDeclarations, ModuleDefinition, PrepareContext,
     PreparedModule, PresentModule,
@@ -94,7 +93,7 @@ impl ModuleDefinition for Lanes {
     }
 }
 
-/// The module of the tests, as the generated list of a program names it: off at the launch of a
+/// The module of the tests, written by hand (`PresentModule::new`): off at the launch of a
 /// host in development, so that its key of `module.*.initial_state` differs from the declared
 /// default of the setting.
 static LANES: PresentModule = PresentModule {
@@ -102,7 +101,12 @@ static LANES: PresentModule = PresentModule {
         development: false,
         shipped: true,
     },
-    ..present_module("lanes", &[], HostSet::of(&[HostKind::Editor]), &Lanes)
+    ..PresentModule::new(
+        ModuleName("lanes"),
+        &[],
+        HostSet::of(&[HostKind::Editor]),
+        &Lanes,
+    )
 };
 
 /// The modules the program of the tests links.
@@ -141,9 +145,13 @@ impl ModuleDefinition for Hasty {
     }
 }
 
-/// The module whose time of the end is not in milliseconds, as the generated list names it.
-static HASTY: PresentModule =
-    present_module("hasty", &[], HostSet::of(&[HostKind::Editor]), &Hasty);
+/// The module whose time of the end is not in milliseconds, written by hand (`PresentModule::new`).
+static HASTY: PresentModule = PresentModule::new(
+    ModuleName("hasty"),
+    &[],
+    HostSet::of(&[HostKind::Editor]),
+    &Hasty,
+);
 
 /// The modules of a program of the tests with a fault in a manifest; the module of the tests first,
 /// so that the channels of the journal are frozen with its own whichever test starts first.
