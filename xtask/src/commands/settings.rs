@@ -224,27 +224,21 @@ pub mod commands {
         result.files = written.iter().map(|file| file.path.to_text()).collect();
         // The tool publishes no version: none, as in a dry run of the host.
         result.version = None;
-        let mut warn = |code| ctx.site().warn(code);
         // Nothing changed, nothing written: the registry resolved before is the one after.
-        if written.is_empty() {
-            return answer_read_back(
-                registry,
-                (registry, &Refused::default()),
-                write,
-                &keys,
-                result,
-                &mut warn,
-            );
-        }
-        let (after, refused) = read_back(&root)?;
-        answer_read_back(
-            registry,
-            (after.registry(), &refused),
-            write,
-            &keys,
-            result,
-            &mut warn,
-        )
+        let none_refused = Refused::default();
+        let read = if written.is_empty() {
+            None
+        } else {
+            Some(read_back(&root)?)
+        };
+        let after = read
+            .as_ref()
+            .map_or((registry, &none_refused), |(after, refused)| {
+                (after.registry(), refused)
+            });
+        answer_read_back(registry, after, write, &keys, result, &mut |code| {
+            ctx.site().warn(code);
+        })
     }
 
     /// The answer of a write of the file of the repository, from the registry `before` it and
@@ -1242,10 +1236,8 @@ format = "t3dd.settings.v1"
         };
         let tail = key_of("dev.check.tail_lines");
         let stem = key_of("dev.conformity.header_stem_chars");
-        let before = match read_back(&trial.repository()) {
-            Ok((before, _)) => before,
-            Err(error) => panic!("the file is read back whole: {error:?}"),
-        };
+        // The file is the same before and after the write: one reading is both.
+        let before = after.registry();
         // Another entry refused: the write is done, the entry said.
         let mut result = FileWritten {
             files: vec![format!("project:{PROJECT_FILE}")],
@@ -1256,7 +1248,7 @@ format = "t3dd.settings.v1"
             value: "20",
         };
         let answered = answer_read_back(
-            before.registry(),
+            before,
             (after.registry(), &refused),
             &write,
             &[tail],
@@ -1284,7 +1276,7 @@ format = "t3dd.settings.v1"
             value: "3",
         };
         let answered = answer_read_back(
-            before.registry(),
+            before,
             (after.registry(), &refused),
             &write,
             &[stem],

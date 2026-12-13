@@ -210,6 +210,16 @@ impl ToolFiles {
             NativeFiles::new(roots)
         })
     }
+
+    /// The storage that answers for `root`: the one without a root for the checkpoints, which
+    /// the tool never keeps (the repository is not read for them); the one with its roots else.
+    fn files_of(&self, root: StorageRoot) -> &NativeFiles {
+        if root == StorageRoot::Checkpoint {
+            &self.unplaced
+        } else {
+            self.native()
+        }
+    }
 }
 
 /// The root `op` works in: that of its path, of the first of its two paths, or the one it names.
@@ -227,18 +237,6 @@ fn root_of(op: &StorageOp<'_>) -> StorageRoot {
         | StorageOp::Rename { from: path, .. }
         | StorageOp::LinkOrCopy { from: path, .. } => path.root,
         StorageOp::RootExists(root) => *root,
-    }
-}
-
-impl ToolFiles {
-    /// The storage that answers for `root`: the one without a root for the checkpoints, which
-    /// the tool never keeps (the repository is not read for them); the one with its roots else.
-    fn files_of(&self, root: StorageRoot) -> &NativeFiles {
-        if root == StorageRoot::Checkpoint {
-            &self.unplaced
-        } else {
-            self.native()
-        }
     }
 }
 
