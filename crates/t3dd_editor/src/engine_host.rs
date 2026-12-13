@@ -719,7 +719,7 @@ impl EngineHostLink {
     }
 
     /// Calls `name` with the JSON `args`, never waiting: an answer ready now is given back, else
-    /// it comes through the outbound queue ([`Self::take_answers`]).
+    /// it comes through the outbound queue ([`Self::next_answer`]).
     pub(crate) fn call(&mut self, name: &str, args: &str) -> CallTicket {
         #[cfg(test)]
         self.note_call(name, args);

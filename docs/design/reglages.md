@@ -3958,6 +3958,17 @@ Un build sans l'option ne compile donc ni l'édition par valeurs ni l'écriture 
 
 **Le point 10** (`written_states`) dépasse la lettre de la demande O ; il est **gardé dans ce lot, décision du conducteur (DEC-090)**.
 
+**Amendement 53, « L'écrivain d'un texte en JSON, public »** — **brouillon, à valider** (2026-12-13 ; écrit par l'implémenteur du pas 1b d'`editeur.md`, branche `lot/editeur-geste-sans-allocation`, partie de `develop` à `b10dba68e` ; numéro vérifié libre le 2026-12-13 sur toutes les branches du dépôt : 52 est sur `develop`, 51 sur `lot/doublons-31-aides-essai-2` ; jumeau d'`editeur.md` amendement 19, points 3 et 4 ; **aucune promesse retirée** (DEC-264), aucun `unsafe`, aucune dépendance neuve, aucun réglage neuf, aucun code d'erreur neuf). Le statut et le bloc « Validation » ne changent pas.
+
+1. **Une surface ajoutée au §4** : `t3dd_settings::file::json_string`, jusque-là `pub(crate)` (`file/text.rs`), devient public, réexporté par `file` :
+
+```rust
+pub fn json_string(text: &str, out: &mut String);   // a text quoted in JSON at the end of `out`, in its room: the one writer, also a basic string of TOML 1.0
+```
+
+2. **Pourquoi.** La fenêtre Réglages de l'éditeur écrit la valeur d'une ligne comme la ligne de commande la donne, un choix ou un texte entre guillemets JSON, dans un texte gardé d'un envoi à l'autre, sans allocation (`editeur.md` pas 1b). Elle emploie l'écrivain des réglages au lieu d'un second (`serde_json` passé par un tampon d'octets), une seule écriture (DEC-072). L'écrivain ne change pas : mêmes échappements qu'aujourd'hui, ceux que JSON et TOML 1.0 partagent.
+3. **Essais** : ceux de `t3dd_settings` qui l'emploient, inchangés ; côté éditeur, `a_settings_drag_allocates_nothing_per_value` (`editeur.md` amendement 19, point 5).
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

@@ -1,6 +1,8 @@
-//! A continuous gesture allocates nothing once warm (docs/design/editeur.md, §6 and step 1b): its
-//! steps go the way of the window ([`super::send_action`], the boundary, [`super::read_answer`]),
-//! their arguments lent from those the window keeps, their envelopes given back.
+//! A continuous gesture allocates nothing once warm (docs/design/editeur.md, §6 and step 1b): each
+//! of its steps sent by [`super::send_action`], the boundary played and its answer read by
+//! [`super::read_answer`], as the loop of the window calls them; the moves of the pointer folded
+//! into a step (`play_gesture_moves`, on the window) are left out. Its arguments are lent, its
+//! envelopes given back.
 
 use crate::command::{Log, Source};
 use crate::events_log::EventsLog;
@@ -27,8 +29,9 @@ const SIZES: (f64, f64) = (2.0, 1_200.0);
 
 /// The fault: each step of a continuous gesture allocated (the box of its arguments, the envelope
 /// of the registry, the box of its result, the copy of its arguments for the journal of the
-/// session). Ten seconds of the camera dragged, one call an image, the boundary and the answer
-/// read as the window reads them: no allocation after the first image of each gesture.
+/// session). Ten seconds of the camera dragged, one call an image sent by `send_action`, the
+/// boundary played and the answer read by `read_answer`: no allocation after the first image of
+/// each gesture.
 #[test]
 fn a_camera_drag_allocates_nothing_per_image() {
     let (mut host, mut session) = crate::test_kit::opened(0);

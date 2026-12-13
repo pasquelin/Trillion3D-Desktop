@@ -1146,12 +1146,7 @@ impl Host {
         action: command::Action,
         paused: bool,
     ) -> (&'static str, Option<Box<Envelope>>) {
-        action.with_args(paused, |name, args| {
-            let ticket = self
-                .registry
-                .call(&mut self.source, CallRequest::lent(name, args));
-            (name, refused_at_once(ticket))
-        })
+        action.with_args(paused, |name, args| (name, self.lend(name, args)))
     }
 
     /// Calls the command `name` with `args`, lent: applied at the next boundary. A call refused at

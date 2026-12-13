@@ -2450,8 +2450,13 @@ appelant : `CallRequest::lent`, `CallSource::give_back`, `CallSource::reserve_en
    `t3dd_settings::file::json_string`, le seul écrivain d'un texte en JSON des réglages), puis prêté
    (`EngineHostLink::lend`). Les réponses lues (`take_answers`, sorti de `serve`), une réponse prête tout de
    suite et une réponse `pending` sont rendues (`EngineHostLink::give_back`) ; la source du lien fait sa
-   réserve à l'ouverture. Un pas dont la ligne a quitté le schéma entre sa demande et son envoi n'est pas
-   envoyé (ses arguments s'écrivent depuis sa ligne ; sa réponse était déjà lâchée, `Asked::Dropped`).
+   réserve à l'ouverture. Les lectures de la séance avant un enregistrement, lues après les événements, sont
+   gardées dans un tableau gardé d'un regard à l'autre (`Rechecks`, vidé, jamais refait ; dans un `Mutex`
+   atteint par `get_mut` seul, jamais verrouillé, pour que la séance reste partageable entre fils, une
+   enveloppe ne l'étant pas). Un pas dont la ligne a quitté le schéma entre sa demande et son envoi n'est pas
+   envoyé (ses arguments s'écrivent depuis sa ligne ; sa réponse était déjà lâchée, `Asked::Dropped`) ; un
+   choix en file pour une ligne dont un schéma neuf change les choix n'est pas envoyé non plus (son rang
+   nommerait une autre variante) : il est traité comme un appel refusé, la ligne n'attend plus rien.
 4. **Les fichiers hors de la ligne du lot**, chacun pour ce chemin seul : `session.rs` (le `Host`, point 1),
    `engine_settings.rs` (point 3 : la ligne d'envoi de la fenêtre Réglages n'est pas dans `engine_host.rs`
    seul, elle part de `EngineSettings::send` et `flush`), et deux fichiers d'essais neufs,
@@ -2460,14 +2465,18 @@ appelant : `CallRequest::lent`, `CallSource::give_back`, `CallSource::reserve_en
    les essais rejouent est écrite une fois (`note_call`), pour le JSON et pour les arguments prêtés (relus en
    JSON, dans les essais seuls) ; un essai qui compte les allocations l'arrête après ses premiers appels
    (`note_no_lent_call`). **Surface ajoutée à `t3dd_settings`** : `json_string` (`file/text.rs`, jusque-là
-   `pub(crate)`) devient public et se lit `t3dd_settings::file::json_string` ; une ligne à ce titre est à verser
-   dans `reglages.md` (surface publique de la crate), par l'agent qui conduit.
-5. **Les essais** (chacun vu rouge en remettant `drop` à la place de la remise) :
+   `pub(crate)`) devient public et se lit `t3dd_settings::file::json_string` ; son jumeau est `reglages.md`
+   amendement 53 (brouillon), qui l'écrit au §4.
+5. **Les essais** (les deux premiers vus rouges en remettant `drop` à la place de la remise) :
    `a_camera_drag_allocates_nothing_per_image` (dix secondes à 120 images par seconde, les cinq gestes de la
-   caméra l'un après l'autre, par le chemin de la fenêtre, frontière et lecture de la réponse comprises :
-   aucune allocation après la première image de chaque geste) et `a_settings_drag_allocates_nothing_per_value`
-   (deux cents valeurs d'un curseur, chacune envoyée et sa réponse lue : aucune allocation après les quatre
-   premières).
+   caméra l'un après l'autre, chaque pas envoyé par `send_action`, la frontière jouée et la réponse lue par
+   `read_answer`, comme la boucle de la fenêtre les appelle ; les mouvements fondus en un pas,
+   `play_gesture_moves`, restent hors de l'essai : aucune allocation après la première image de chaque
+   geste) ; `a_settings_drag_allocates_nothing_per_value` (deux cents valeurs envoyées tout droit à la séance
+   par `EngineSettings::set`, une en vol par ligne, chacune envoyée et sa réponse lue : aucune allocation
+   après les quatre premières ; le curseur de la fenêtre Réglages, lui, n'envoie qu'au lâcher et à Appliquer,
+   `config.rs`, par le même chemin) ; `a_choice_waiting_is_not_sent_when_its_choices_change` (point 3, vu
+   rouge sans le retrait).
 6. **Ce qui alloue encore, dit** : la lecture des événements des sujets que suit la fenêtre Réglages, à un
    réveil, en une page à elle (`EventsRead`, `editeur-reglages.md` amendement 6, point 10) ; elle n'est pas
    sur le chemin d'un envoi, que promet `editeur-reglages.md` §6, et l'essai la laisse hors du compte. Un geste
