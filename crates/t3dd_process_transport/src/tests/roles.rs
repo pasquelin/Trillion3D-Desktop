@@ -160,9 +160,7 @@ fn play(words: &[String]) -> i32 {
         "flood_err" => {
             // More than any pipe holds: a pipe nobody reads blocks it.
             let line = b"   Compiling trial v0.1.0 (/trial): a line of the noise of a build\n";
-            for _ in 0..FLOOD_ERR_BYTES / line.len() {
-                say(line);
-            }
+            say(&line.repeat(FLOOD_ERR_BYTES / line.len()));
             written(&envelope())
         }
         "measure" => {

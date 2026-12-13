@@ -713,10 +713,7 @@ impl Transporter {
             let _joined = handle.join();
         }
         #[cfg(windows)]
-        {
-            self.left = false;
-            self.left_said = false;
-        }
+        self.left_freed();
         let Some(ending) = self
             .flight
             .as_ref()
@@ -877,10 +874,7 @@ impl Transporter {
     fn stream_ended(&mut self) {
         let Some(flight) = self.flight.as_mut() else {
             #[cfg(windows)]
-            {
-                self.left = false;
-                self.left_said = false;
-            }
+            self.left_freed();
             return;
         };
         flight.stream_ended = true;
@@ -1130,13 +1124,19 @@ impl Transporter {
             if let Some(inherited) = self.inherited.take() {
                 let _ended = inherited.join();
             }
-            self.left = false;
-            self.left_said = false;
+            self.left_freed();
         }
         if self.left {
             return Err(LEFT_REASON.to_owned());
         }
         Ok(())
+    }
+
+    /// Under Windows: no reading thread is left any more, and the next one left will be said.
+    #[cfg(windows)]
+    fn left_freed(&mut self) {
+        self.left = false;
+        self.left_said = false;
     }
 
     /// Bears the reading thread again when the one before is gone (joined then): never two at
