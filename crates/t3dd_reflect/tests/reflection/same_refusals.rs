@@ -233,17 +233,6 @@ fn values() -> Vec<(&'static str, Box<dyn Reflect>)> {
             values.push((name, Box::new(end)));
         }
     }
-    // Every variant without data at the edge: the empty shape.
-    for levels in 12..=16 {
-        let mut end = Branch::default();
-        for _ in 0..levels {
-            end = Branch {
-                children: vec![end],
-                ..Branch::default()
-            };
-        }
-        values.push(("an enumeration without data at the edge", Box::new(end)));
-    }
     // A recursive type: as deep as a path reaches, then deeper.
     for (name, levels) in [
         ("a value as deep as a path reaches", 14),
@@ -278,25 +267,36 @@ fn a_value_read_and_a_value_given_typed_meet_the_same_refusals() -> Outcome {
     Ok(())
 }
 
-/// The values accepted at one depth and refused deeper: both outcomes compared.
+/// The values accepted at one depth and refused deeper: both outcomes compared, and each
+/// accepted by both checks at one depth at least. The variant without data, `Shape::Empty`,
+/// is the shape of every branch: "an end as it is" meets the edge with it.
 const ACCEPTED_AT_SOME_DEPTH: &[&str] = &[
     "an end as it is",
     "an end whose variant wraps one value",
     "an end whose variant has data",
     "an end of 129 children",
-    "an enumeration without data at the edge",
 ];
 
 #[test]
 fn every_value_but_the_first_three_is_refused() -> Outcome {
     // Each mutation is refused by the reader, but the value as deep as a path reaches: the
     // comparison is not between two silences.
+    let mut accepted_by_both = Vec::new();
     for (name, value) in values().into_iter().skip(3) {
         if ACCEPTED_AT_SOME_DEPTH.contains(&name) {
+            if by_json(value.as_ref())?.is_none() && by_type(value.as_ref()).is_none() {
+                accepted_by_both.push(name);
+            }
             continue;
         }
         let accepted = name == "a value as deep as a path reaches";
         assert_eq!(by_json(value.as_ref())?.is_none(), accepted, "{name}");
+    }
+    for name in ACCEPTED_AT_SOME_DEPTH {
+        assert!(
+            accepted_by_both.contains(name),
+            "{name}: accepted by both checks at no depth"
+        );
     }
     for (name, value) in values().into_iter().take(3) {
         assert_eq!(by_json(value.as_ref())?, None, "{name}");

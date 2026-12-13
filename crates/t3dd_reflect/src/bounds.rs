@@ -7,8 +7,8 @@
 //! the 32-bit value it keeps.
 
 use t3dd_base::{
-    AssetId, BaseError, FIELD_PATH_BYTES, FieldPath, Rate, RawHandle, StableId,
-    TIMECODE_TEXT_BYTES, Timecode, TimecodeFormat,
+    AssetId, BaseError, FIELD_PATH_BYTES, FieldPath, Rate, RawHandle, StableId, Timecode,
+    TimecodeFormat,
 };
 
 use crate::cell::CellCoords;
@@ -564,13 +564,18 @@ fn check_composite(
     infinities: Infinities,
     trail: &mut Trail,
 ) -> Result<(), Refusal> {
-    let fields = fields_of(value);
-    let variant = value
-        .variant_rank()
-        .filter(|_| value.type_desc().kind == TypeKind::Enum);
-    let Some(rank) = variant else {
-        return check_fields(fields, value, infinities, trail);
+    let desc = value.type_desc();
+    if desc.kind != TypeKind::Enum {
+        return check_fields(fields_of(value), value, infinities, trail);
+    }
+    // Its variant read once.
+    let Some(rank) = value.variant_rank() else {
+        return Ok(());
     };
+    let fields = desc
+        .variants
+        .get(rank)
+        .map_or(&[][..], |variant| variant.fields);
     if fields.is_empty() {
         return Ok(());
     }
@@ -650,15 +655,12 @@ pub(crate) fn form_refusal(error: BaseError) -> Refusal {
     Refusal::new(ReflectError::TextInvalid, admitted)
 }
 
-/// Checks that a time code given typed has a text a reader reads back, whatever its format:
-/// the one rule of `Timecode::parse` (two digits for the hours, the minutes and the seconds),
-/// met by writing its text on the stack and reading it, as its JSON would be read. Refused as
-/// the reader refuses that text: before any format.
-pub(crate) fn check_timecode_text(timecode: Timecode, drop_frame: bool) -> Result<(), Refusal> {
-    let mut out = [0u8; TIMECODE_TEXT_BYTES];
-    let len = timecode.write_text(drop_frame, &mut out);
-    let text = core::str::from_utf8(&out[..len]).unwrap_or_default();
-    Timecode::parse(text).map(|_| ()).map_err(form_refusal)
+/// Checks that a time code given typed has a text a reader reads back, whatever its format
+/// (`Timecode::check_text_form`, beside `Timecode::parse` and held equal to it by its test):
+/// two digits for the hours, the minutes and the seconds. Refused as the reader refuses that
+/// text: before any format.
+pub(crate) fn check_timecode_text(timecode: Timecode) -> Result<(), Refusal> {
+    timecode.check_text_form().map_err(form_refusal)
 }
 
 /// Checks the scalars of kind `kind` a walk of `value` gives: one scalar, or the items of a
@@ -816,8 +818,7 @@ impl ValueVisitor for ScalarCheck {
             } => Some(format),
             _ => None,
         };
-        let drop_frame = fixed.is_some_and(|format| format.drop_frame);
-        let checked = check_timecode_text(value, drop_frame).and_then(|()| {
+        let checked = check_timecode_text(value).and_then(|()| {
             fixed.map_or(Ok(()), |format| {
                 check_timecode(value, format.drop_frame, format)
             })

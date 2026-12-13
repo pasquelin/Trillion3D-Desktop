@@ -1193,13 +1193,20 @@ fn arguments_without_bounds_are_not_walked() -> Outcome {
     // At the gate: a call of arguments without bounds walks nothing, one with bounds walks
     // them once.
     let walks = || crate::gate::ARGS_WALKS.with(core::cell::Cell::get);
+    let _track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = keeping_source(&registry);
+    // Accepted: queued for the boundary, or answered without an error.
+    let accepted = |ticket: CallTicket| match ticket {
+        CallTicket::Queued(_) => Ok(()),
+        CallTicket::Ready(envelope) if envelope.error.is_none() => Ok(()),
+        CallTicket::Ready(envelope) => Err(format!("{envelope:?}")),
+    };
     let nothing = crate::commands::NoArgs::default();
     let before = walks();
-    let _ = registry.call(&mut source, CallRequest::lent("demo.get", &nothing));
+    accepted(registry.call(&mut source, CallRequest::lent("demo.get", &nothing)))?;
     assert_eq!(walks(), before);
     let args = drag(1);
-    let _ = registry.call(&mut source, CallRequest::lent("gi.view.set", &args));
+    accepted(registry.call(&mut source, CallRequest::lent("gi.view.set", &args)))?;
     assert_eq!(walks(), before + 1);
     Ok(())
 }
