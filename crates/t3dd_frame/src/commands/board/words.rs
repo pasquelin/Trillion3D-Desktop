@@ -76,6 +76,7 @@ pub(super) trait Words: Sized {
 }
 
 impl<T: Word> Words for T {
+    /// Fixed (format): a value in one word.
     const LEN: usize = 1;
 
     fn put(&self, out: &mut WordsOut<'_>) {
@@ -89,6 +90,7 @@ impl<T: Word> Words for T {
 
 /// An absent value is `ABSENT`; a word that names no value reads as absent.
 impl<T: Word> Words for Option<T> {
+    /// Fixed (format): a value or its absence in one word.
     const LEN: usize = 1;
 
     fn put(&self, out: &mut WordsOut<'_>) {
