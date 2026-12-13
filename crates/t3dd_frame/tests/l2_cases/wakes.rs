@@ -12,7 +12,7 @@ use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorStatus, ConductorWaiter, FrameSettings, HelperSleepWaiter, LotChoice,
-    MAIN_OUTPUT, ParkWaiter, TrackHook,
+    MAIN_OUTPUT, ParkWaiter, TrackClockSettings, TrackHook,
 };
 use t3dd_frame::ring::FrameRing;
 use t3dd_tasks::{GraphSlot, Scheduler};
@@ -502,7 +502,10 @@ fn a_stage_of_every_step_skips_nothing() {
         let status = every_step_try(&defaults);
         assert_eq!(status.pending_blocked, 0, "{status:?}");
         let settings = FrameSettings {
-            max_pending_ticks: Some(4),
+            track_clock: TrackClockSettings {
+                max_pending_ticks: Some(4),
+                ..defaults.track_clock
+            },
             pipeline_slots: 16,
             ..defaults
         };

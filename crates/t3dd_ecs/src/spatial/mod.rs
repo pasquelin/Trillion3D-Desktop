@@ -53,7 +53,7 @@ use crate::entity::world::{World, WorldCells};
 use crate::registry::decl::{Component, ComponentSet};
 use crate::registry::error::EcsError;
 use crate::resource::{Resource, ResourceSet};
-use crate::settings::SpatialRules;
+use crate::settings::EcsSpatialSettings;
 use keeper::HierarchyKeeper;
 
 /// The name of the module of the placement and the hierarchy.
@@ -112,7 +112,7 @@ impl World {
     /// Applies the rules of `ecs.spatial.*` the world reads (`World::spatial_rules`) to its
     /// propagation, at the boundary where a version of the settings changed them; returns
     /// them.
-    pub fn apply_spatial_rules(&mut self) -> Result<SpatialRules, EcsError> {
+    pub fn apply_spatial_rules(&mut self) -> Result<EcsSpatialSettings, EcsError> {
         let rules = self.spatial_rules()?;
         set_spatial_rules(&self.cells, rules)?;
         Ok(rules)
@@ -122,7 +122,10 @@ impl World {
 /// Gives the propagation and the keeper of the world of `cells` the rules `rules`, through the
 /// cell of the table: written only when they differ. A rule read at the next plan, never an
 /// input of a row: the version of the table is not raised.
-pub(crate) fn set_spatial_rules(cells: &WorldCells, rules: SpatialRules) -> Result<(), EcsError> {
+pub(crate) fn set_spatial_rules(
+    cells: &WorldCells,
+    rules: EcsSpatialSettings,
+) -> Result<(), EcsError> {
     let key = cells.types.resources().key_or_unknown::<HierarchyTable>()?;
     let (mut table, _) = cells.write_resource::<HierarchyTable>(key)?;
     if table.rules != rules {

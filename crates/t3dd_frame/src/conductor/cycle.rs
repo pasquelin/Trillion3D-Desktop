@@ -2029,7 +2029,7 @@ impl FrameConductor {
         world: World,
         graphs: TrackGraphs,
     ) -> Result<TrackId, FrameError> {
-        let boundary = TrackBoundary::new(self.settings.track_clock());
+        let boundary = TrackBoundary::new(self.settings.track_clock);
         self.insert_track(scheduler, None, spec, world, graphs, boundary)
     }
 
@@ -5374,7 +5374,7 @@ impl FrameConductor {
                 match self.tracks.reserve() {
                     Ok(place) => {
                         birth.place = Some(place);
-                        birth.clock = Some(self.settings.track_clock());
+                        birth.clock = Some(self.settings.track_clock);
                     }
                     Err(error) => {
                         birth.refused = Some(error);

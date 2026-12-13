@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_base::EngineError;
 use t3dd_collections::BoundedQueue;
-use t3dd_ecs::settings::{EcsSpatialSettings, SpatialRules};
+use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{EcsRules, FrozenTypes, TypeRegistry};
 use t3dd_module::{ModuleBoard, ModuleDemand};
@@ -36,7 +36,7 @@ static MEASURED: Mutex<Option<Measured>> = Mutex::new(None);
 struct Measured {
     topology: CpuTopology,
     chunks: ChunkShape,
-    spatial: SpatialRules,
+    spatial: EcsSpatialSettings,
     costs: PropagationCosts,
 }
 
@@ -72,7 +72,7 @@ const ONE_PLACE: NonZeroUsize = NonZeroUsize::MIN;
 struct MeasureInputs {
     types: FrozenTypes,
     rules: EcsRules,
-    spatial: SpatialRules,
+    spatial: EcsSpatialSettings,
 }
 
 /// What the measure shares between the facade, its task and the job of `task.*`.
@@ -155,10 +155,7 @@ impl PropagationMeasure {
         let types = TypeRegistry::new().freeze().map_err(|refused| {
             error::part("the types of the measure of the propagation", &refused)
         })?;
-        let spatial = SpatialRules::from_settings(&resolved::<EcsSpatialSettings>(
-            registry,
-            EcsSpatialSettings::DECL,
-        ));
+        let spatial = resolved::<EcsSpatialSettings>(registry, EcsSpatialSettings::DECL);
         let measure = Self {
             shared: Arc::new(MeasureShared {
                 inputs: MeasureInputs {

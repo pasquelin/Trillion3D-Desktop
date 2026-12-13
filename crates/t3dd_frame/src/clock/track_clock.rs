@@ -657,7 +657,7 @@ mod tests {
             mode,
             lockstep_substeps: LOCKSTEP_SUBSTEPS,
             ..FrameSettings::default()
-                .track_clock()
+                .track_clock
                 .clock_settings(mode, rate, None)
         }
     }
