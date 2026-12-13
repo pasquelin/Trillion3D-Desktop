@@ -13,6 +13,8 @@ mod catalog;
 mod ending;
 mod endpoint_waits;
 mod events;
+#[cfg(feature = "federation")]
+mod federation;
 mod gate;
 mod global_service;
 mod history;

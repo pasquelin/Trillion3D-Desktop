@@ -63,8 +63,8 @@ pub enum Status {
 }
 
 /// Fixed (format): the text of [`Status::Done`], written by [`Status::as_str`] and read by
-/// [`Status::of_text`], as each text below: a status is spelt once in this module; the schema of
-/// the envelope (`schema.rs`) still spells them, a debt left to the lot of the federation.
+/// [`Status::of_text`], as each text below: a status is spelt once, in this module; the schema
+/// of the envelope (`schema.rs`) reads them through [`Status::ALL`].
 const DONE_TEXT: &str = "done";
 
 /// Fixed (format): the text of [`Status::Unchanged`].
@@ -77,6 +77,9 @@ const FAILED_TEXT: &str = "failed";
 const PENDING_TEXT: &str = "pending";
 
 impl Status {
+    /// Fixed (format): every status, in the order the schema of the envelope lists them.
+    pub(crate) const ALL: [Status; 4] = [Self::Done, Self::Unchanged, Self::Failed, Self::Pending];
+
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -245,6 +248,34 @@ pub struct Envelope {
     /// The generation of the place of the local source these places were taken in: an answer
     /// of a generation ended is let go, never given to the next holder of the place.
     pub(crate) local_generation: u64,
+    /// The answer of a provider outside the host, relayed (docs/design/commandes.md, amendment
+    /// 87 point B7): its result, its error and its warnings, written as the provider wrote them in
+    /// place of those of the host. A box: one word for any other envelope.
+    #[cfg(feature = "federation")]
+    pub(crate) relayed: Option<Box<Relayed>>,
+}
+
+/// What an envelope relays of the answer of a provider outside the host: the members of the
+/// envelope its provider wrote, read once (`WrittenEnvelope`), written again as they were.
+#[cfg(feature = "federation")]
+#[derive(Clone, Debug)]
+pub(crate) struct Relayed {
+    /// Its result as JSON; `Null` when it holds none.
+    pub(crate) result: serde_json::Value,
+    /// Its error as JSON; `Null` when it holds none.
+    pub(crate) error: serde_json::Value,
+    /// The codes of its warnings, in their order.
+    pub(crate) warnings: Vec<String>,
+    /// The warnings past those it wrote in full.
+    pub(crate) warnings_dropped: u32,
+}
+
+#[cfg(feature = "federation")]
+impl Relayed {
+    /// The code of its error, when it holds one.
+    pub(crate) fn error_code(&self) -> Option<&str> {
+        self.error.get(CODE_KEY)?.as_str()
+    }
 }
 
 /// The boxes of the last command of an envelope a source keeps (docs/design/commandes.md,
@@ -454,6 +485,8 @@ impl Envelope {
             kept: None,
             local_promised: 0,
             local_generation: 0,
+            #[cfg(feature = "federation")]
+            relayed: None,
         }
     }
 
@@ -674,6 +707,8 @@ impl Envelope {
             kept: None,
             local_promised: handed,
             local_generation: self.local_generation,
+            #[cfg(feature = "federation")]
+            relayed: None,
         })
     }
 
@@ -752,12 +787,31 @@ impl Envelope {
             // A copy holds no place of answer: only the call does.
             local_promised: 0,
             local_generation: 0,
+            #[cfg(feature = "federation")]
+            relayed: self.relayed.clone(),
         }
     }
 
     /// The code of the error, when failed.
     pub fn error_code(&self) -> Option<ErrorCode> {
         self.error.as_ref().map(CommandError::code)
+    }
+
+    /// The code of the error as text, when failed: the code of the host, or, under the option
+    /// `federation`, the code an envelope relays from a provider outside the host, which is no
+    /// code of the host (`dev.*`, or a general code the provider gave). What a reader of a code
+    /// reads, as the status of exit of a terminal (docs/design/commandes.md, amendment 87 point
+    /// B7).
+    pub fn error_code_text(&self) -> Option<&str> {
+        if let Some(error) = &self.error {
+            return Some(error.code().as_str());
+        }
+        #[cfg(feature = "federation")]
+        {
+            self.relayed.as_deref().and_then(Relayed::error_code)
+        }
+        #[cfg(not(feature = "federation"))]
+        None
     }
 
     /// The message of the error, when failed: the text the envelope writes in `message`, its
@@ -980,7 +1034,7 @@ impl NameLookup for EngineNames {
 
 /// The text of the message of `error`, its names written by their text: what an envelope writes
 /// in `message`; empty when it cannot be written.
-fn message_text(error: &CommandError) -> String {
+pub(crate) fn message_text(error: &CommandError) -> String {
     let mut text = String::new();
     if error.0.message.write_text(&EngineNames, &mut text).is_err() {
         text.clear();
@@ -989,34 +1043,33 @@ fn message_text(error: &CommandError) -> String {
 }
 
 /// Fixed (format): the key of the format of an envelope, written by [`EnvelopeJson`] and read
-/// by [`WrittenEnvelope`], as each key below: the name of a field is written once in this
-/// module; the schema of the envelope (`schema.rs`) still spells them, a debt left to the lot of
-/// the federation.
-const FORMAT_KEY: &str = "format";
+/// by [`WrittenEnvelope`], as each key below: the name of a field is written once, in this
+/// module, which the schema of the envelope (`schema.rs`) reads too.
+pub(crate) const FORMAT_KEY: &str = "format";
 
 /// Fixed (format): the key of the status of an envelope.
-const STATUS_KEY: &str = "status";
+pub(crate) const STATUS_KEY: &str = "status";
 
 /// Fixed (format): the key of the result of an envelope.
-const RESULT_KEY: &str = "result";
+pub(crate) const RESULT_KEY: &str = "result";
 
 /// Fixed (format): the key of the error of an envelope.
-const ERROR_KEY: &str = "error";
+pub(crate) const ERROR_KEY: &str = "error";
 
 /// Fixed (format): the key of the code, in the error of an envelope.
-const CODE_KEY: &str = "code";
+pub(crate) const CODE_KEY: &str = "code";
 
 /// Fixed (format): the key of the message, in the error of an envelope.
-const MESSAGE_KEY: &str = "message";
+pub(crate) const MESSAGE_KEY: &str = "message";
 
 /// Fixed (format): the key that says whether an envelope answers a dry run.
-const DRY_RUN_KEY: &str = "dry_run";
+pub(crate) const DRY_RUN_KEY: &str = "dry_run";
 
 /// Fixed (format): the key of the warnings of an envelope.
-const WARNINGS_KEY: &str = "warnings";
+pub(crate) const WARNINGS_KEY: &str = "warnings";
 
 /// Fixed (format): the key of the number of warnings past those an envelope carries in full.
-const WARNINGS_DROPPED_KEY: &str = "warnings_dropped";
+pub(crate) const WARNINGS_DROPPED_KEY: &str = "warnings_dropped";
 
 /// An envelope (`t3dd.result.v1`) another process wrote, read once, for the program that
 /// receives it: its status, whether it answers a dry run, its result, its error and its
@@ -1082,6 +1135,21 @@ impl WrittenEnvelope {
     /// counted by the writer, so that none is lost unsaid.
     pub fn warnings_dropped(&self) -> u32 {
         self.warnings_dropped
+    }
+
+    /// Its status, and what an envelope of the host relays of it: its result, its error and its
+    /// warnings, moved, never copied (docs/design/commandes.md, amendment 87 point B7).
+    #[cfg(feature = "federation")]
+    pub(crate) fn into_relayed(self) -> (Status, Relayed) {
+        (
+            self.status,
+            Relayed {
+                result: self.result,
+                error: self.error,
+                warnings: self.warnings,
+                warnings_dropped: self.warnings_dropped,
+            },
+        )
     }
 }
 
@@ -1232,15 +1300,7 @@ impl Serialize for EnvelopeJson<'_> {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry(FORMAT_KEY, RESULT_FORMAT)?;
         map.serialize_entry(STATUS_KEY, envelope.status.as_str())?;
-        map.serialize_entry(RESULT_KEY, &envelope.result.as_deref().map(ValueToSerde))?;
-        map.serialize_entry(
-            ERROR_KEY,
-            &envelope.error.as_ref().map(|error| ErrorJson {
-                error,
-                envelope,
-                registry: self.registry,
-            }),
-        )?;
+        self.result_and_error(&mut map)?;
         map.serialize_entry(
             "invocation",
             &InvocationJson {
@@ -1264,9 +1324,7 @@ impl Serialize for EnvelopeJson<'_> {
         map.serialize_entry("undoable", &envelope.undo.is_some())?;
         map.serialize_entry("job", &envelope.job.map(DisplayJson))?;
         map.serialize_entry(DRY_RUN_KEY, &envelope.dry_run)?;
-        map.serialize_entry(WARNINGS_KEY, &WarningsJson(&envelope.warnings))?;
-        // The warnings past `WARNINGS_MAX`: counted, so that none is lost unsaid.
-        map.serialize_entry(WARNINGS_DROPPED_KEY, &envelope.warnings.dropped())?;
+        self.warnings(&mut map)?;
         map.serialize_entry("events_after", &envelope.events_after)?;
         if envelope.answer_follows {
             map.serialize_entry("answer_follows", &true)?;
@@ -1284,6 +1342,53 @@ impl Serialize for EnvelopeJson<'_> {
             map.serialize_entry("hint_args", &AfterPendingArgs(number))?;
         }
         map.end()
+    }
+}
+
+impl EnvelopeJson<'_> {
+    /// Writes the result and the error: those of the host, or, under the option `federation`,
+    /// those a provider outside the host wrote, relayed as it wrote them, unless the host refused
+    /// or ended the call itself (its own error then).
+    fn result_and_error<M: SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
+        let envelope = self.envelope;
+        #[cfg(feature = "federation")]
+        if let Some(relayed) = envelope.relayed.as_deref() {
+            map.serialize_entry(RESULT_KEY, &relayed.result)?;
+            return match &envelope.error {
+                Some(error) => map.serialize_entry(
+                    ERROR_KEY,
+                    &ErrorJson {
+                        error,
+                        envelope,
+                        registry: self.registry,
+                    },
+                ),
+                None => map.serialize_entry(ERROR_KEY, &relayed.error),
+            };
+        }
+        map.serialize_entry(RESULT_KEY, &envelope.result.as_deref().map(ValueToSerde))?;
+        map.serialize_entry(
+            ERROR_KEY,
+            &envelope.error.as_ref().map(|error| ErrorJson {
+                error,
+                envelope,
+                registry: self.registry,
+            }),
+        )
+    }
+
+    /// Writes the warnings and the count of those past them: those of the host, or, under the
+    /// option `federation`, those a provider outside the host wrote.
+    fn warnings<M: SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
+        let envelope = self.envelope;
+        #[cfg(feature = "federation")]
+        if let Some(relayed) = envelope.relayed.as_deref() {
+            map.serialize_entry(WARNINGS_KEY, &relayed.warnings)?;
+            return map.serialize_entry(WARNINGS_DROPPED_KEY, &relayed.warnings_dropped);
+        }
+        map.serialize_entry(WARNINGS_KEY, &WarningsJson(&envelope.warnings))?;
+        // The warnings past `WARNINGS_MAX`: counted, so that none is lost unsaid.
+        map.serialize_entry(WARNINGS_DROPPED_KEY, &envelope.warnings.dropped())
     }
 }
 

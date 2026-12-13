@@ -33,6 +33,11 @@ descriptions = ["t3dd_reflect/descriptions"]
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds it
 # (docs/regles/07-conventions-rust.md).
 test-support = []
+# The federation of the providers outside the host (docs/design/commandes.md, amendment 87 point
+# B10): the option of the registry of commands, the settings `command.provider.*` and the
+# commands `command.provider.*` (`t3dd_command::FEDERATION_SET`). Taken by the editor; a shipped
+# game does not take it.
+federation = ["t3dd_command/federation"]
 
 # The registry of settings, its application to the foundation and to the scheduler, and what a host
 # without a track serves MCP with (DEC-234): the foundation and its maths, its allocator, its tables

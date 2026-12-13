@@ -17,6 +17,9 @@ pub(crate) use declared::{
     CallList, EventPage, GestureList, HistoryPage, JobList, ListResult, PlayerList, ScriptErrors,
     SubscriptionResult,
 };
+/// The results the tests of the federation read.
+#[cfg(all(test, feature = "federation"))]
+pub(crate) use declared::{CatalogResult, SearchResult};
 pub use declared::{JobReport, NoArgs, NoResult};
 /// The commands that change the players of a world, and their arguments, as the boundary
 /// reads them.
@@ -278,6 +281,39 @@ mod declared {
                 reason: unavailable.unwrap_or_default(),
             });
         }
+        // The commands the providers outside the host inscribed, after those of the host, in
+        // the order of their names: of no module, available while inscribed (docs/design/
+        // commandes.md, amendment 87 point B9).
+        #[cfg(feature = "federation")]
+        if page.next_cursor == 0 && args.module.as_deref().is_none_or(str::is_empty) {
+            for (name, summary, effect, phase) in registry.federated_index() {
+                let keep = args
+                    .domain
+                    .as_deref()
+                    .is_none_or(|domain| crate::grammar::domain_of(&name) == domain)
+                    && args.effect.as_deref().is_none_or(|wanted| wanted == effect);
+                if !keep {
+                    continue;
+                }
+                rank += 1;
+                if rank <= args.cursor {
+                    continue;
+                }
+                if t3dd_base::noise::saturated_u32(page.commands.len()) >= limit {
+                    page.next_cursor = rank - 1;
+                    break;
+                }
+                page.commands.push(IndexEntry {
+                    name,
+                    summary,
+                    effect,
+                    phase,
+                    module: String::new(),
+                    available: true,
+                    reason: String::new(),
+                });
+            }
+        }
         *out = page;
         Ok(Applied::Done)
     }
@@ -336,9 +372,21 @@ mod declared {
             &registry.live.list_limit,
             &registry.live.list_limit_max,
         );
-        let hits = registry
-            .search
-            .search(&args.query, usize::try_from(limit).unwrap_or(usize::MAX));
+        let most = usize::try_from(limit).unwrap_or(usize::MAX);
+        // The catalogue of today, once a provider inscribed commands: its index holds them too.
+        #[cfg(feature = "federation")]
+        if let Some(hits) = registry.search_today(&args.query, most) {
+            page.hits = hits
+                .into_iter()
+                .map(|(name, summary, score)| SearchHit {
+                    name,
+                    summary,
+                    score,
+                })
+                .collect();
+            return Ok(Applied::Done);
+        }
+        let hits = registry.search.search(&args.query, most);
         for hit in hits {
             if let Some(command) = registry.commands.get(hit.rank) {
                 page.hits.push(SearchHit {
@@ -384,7 +432,7 @@ mod declared {
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         let bytes = ctx.registry().describe(&args.name)?;
-        out.json = String::from_utf8_lossy(bytes).into_owned();
+        out.json = String::from_utf8_lossy(&bytes).into_owned();
         Ok(Applied::Done)
     }
 

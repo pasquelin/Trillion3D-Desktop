@@ -23,7 +23,7 @@ use t3dd_collections::{
     WORD_BITS, WordOnes, bit_place,
 };
 
-use crate::catalog::{self, Catalog, CatalogEntry};
+use crate::catalog::{self, Catalog, CatalogBytes, CatalogEntry, CatalogRef};
 use crate::codes;
 use crate::decl::{
     Capabilities, CommandDecl, CommandId, CommandRef, CommandSet, Effect, Entry, PlayKind, Scope,
@@ -726,7 +726,24 @@ pub struct Registry {
     pub(crate) host: HostFacts,
     /// The name of the project the host runs, as the facade gave it; empty when none was.
     project: Box<str>,
+    /// The generation of the catalogue: one more at each reload.
+    #[cfg(not(feature = "federation"))]
     pub(crate) generation: u64,
+    /// The generation of the catalogue: one more at each reload, and at each inscription or
+    /// withdrawal of the commands of a provider (docs/design/commandes.md, amendment 87 point
+    /// B4); a word read without a lock.
+    #[cfg(feature = "federation")]
+    pub(crate) generation: AtomicU64,
+    /// The federation of the providers outside the host, made at the first declaration of a
+    /// provider (`declare_provider`): nothing before, nothing when none is declared.
+    #[cfg(feature = "federation")]
+    pub(crate) federation: OnceLock<Box<crate::federation::Federation>>,
+    /// The federated names of the registry this one replaces, each with the generation it
+    /// appeared in and the fingerprint of its entry without texts: a name inscribed again here
+    /// with the same entry keeps its generation, and the approval of a person (amendment 87
+    /// point B14 (b)).
+    #[cfg(feature = "federation")]
+    pub(crate) federated_before: Box<[crate::federation::NameBefore]>,
     pub(crate) tracks: TrackSlots<TrackInbound>,
     pub(crate) outbound: BoundedQueue<Box<Envelope>>,
     pub(crate) global_queue: BoundedQueue<Box<Envelope>>,
@@ -999,6 +1016,9 @@ pub struct RegistryBuilder {
     clock: Option<MonotonicClock>,
     /// The registry this one replaces: its generation, and each name with its own.
     previous: Option<(u64, Vec<(&'static str, u64)>)>,
+    /// The federated names of the registry this one replaces (`after`).
+    #[cfg(feature = "federation")]
+    federated_before: Vec<crate::federation::NameBefore>,
     /// The states published, one per type.
     published: Vec<Box<dyn Any + Send + Sync>>,
     /// The capabilities in force of the registry this one replaces (`after`); those of the
@@ -1049,6 +1069,8 @@ impl RegistryBuilder {
             storage: None,
             clock: None,
             previous: None,
+            #[cfg(feature = "federation")]
+            federated_before: Vec::new(),
             published: Vec::new(),
             capabilities: None,
             stop: None,
@@ -1129,13 +1151,19 @@ impl RegistryBuilder {
         // The capabilities in force carry over: the modules installed did not change.
         self.capabilities = Some(previous.capabilities());
         self.previous = Some((
-            previous.generation,
+            previous.generation(),
             previous
                 .commands
                 .iter()
                 .map(|command| (command.decl.name, command.generation))
                 .collect(),
         ));
+        // The federated names keep their generation and their entry, never their provider: the
+        // program declares its providers again on this registry (amendment 87 point B14).
+        #[cfg(feature = "federation")]
+        {
+            self.federated_before = previous.federated_names();
+        }
         self
     }
 
@@ -1347,15 +1375,7 @@ impl RegistryBuilder {
         let catalog = catalog::build(&catalog_entries, &module_names);
         let documents: Vec<[&str; crate::search::FIELDS]> = commands
             .iter()
-            .map(|command| {
-                let decl = command.decl;
-                [
-                    decl.name,
-                    decl.summary,
-                    decl.details,
-                    decl.examples.first().map_or("", |example| example.args),
-                ]
-            })
+            .map(|command| catalog::search_fields_of_decl(command.decl))
             .collect();
         let search = SearchIndex::build(&documents, &self.settings.search);
         // The codes of the crate, then the general ones any command may answer — those written
@@ -1448,7 +1468,14 @@ impl RegistryBuilder {
             live: LiveSettings::new(&self.settings),
             host: self.host,
             project: self.project,
+            #[cfg(not(feature = "federation"))]
             generation,
+            #[cfg(feature = "federation")]
+            generation: AtomicU64::new(generation),
+            #[cfg(feature = "federation")]
+            federation: OnceLock::new(),
+            #[cfg(feature = "federation")]
+            federated_before: self.federated_before.into_boxed_slice(),
             tracks: TrackSlots::new(),
             outbound: BoundedQueue::new(outbound_places),
             global_queue: BoundedQueue::new(inbound_places),
@@ -2156,28 +2183,81 @@ impl Registry {
         self.modules.get(usize::from(rank))
     }
 
-    /// The catalogue, as bytes built once.
-    pub fn catalog(&self) -> &Catalog {
-        &self.catalog
+    /// The catalogue of today, as bytes built once per generation: the frozen catalogue, or,
+    /// under the option `federation` once a provider has commands inscribed, the catalogue
+    /// merged with them (docs/design/commandes.md, amendment 87 point B9). It reads as a
+    /// `&Catalog`; held, it keeps the generation it was read in.
+    pub fn catalog(&self) -> CatalogRef<'_> {
+        #[cfg(feature = "federation")]
+        if let Some(today) = self.today() {
+            return CatalogRef::today(today);
+        }
+        CatalogRef::frozen(&self.catalog)
     }
 
-    /// The description of `name`: bytes already made.
-    pub fn describe(&self, name: &str) -> Result<&[u8], CommandError> {
-        let id = self.find(name).ok_or_else(|| self.unknown(name))?;
-        self.catalog
-            .describe
-            .get(id.index())
-            .map(Vec::as_slice)
-            .ok_or_else(|| self.unknown(name))
+    /// The description of `name`, a command of the host or, under the option `federation`, a
+    /// command a provider inscribed: bytes already made. It reads as a `&[u8]`.
+    pub fn describe(&self, name: &str) -> Result<CatalogBytes<'_>, CommandError> {
+        if let Some(id) = self.find(name) {
+            return self
+                .catalog
+                .describe
+                .get(id.index())
+                .map(|bytes| CatalogBytes::frozen(bytes))
+                .ok_or_else(|| self.unknown(name));
+        }
+        #[cfg(feature = "federation")]
+        if let Some((today, rank)) = self.find_federated(name) {
+            let rank = self.commands.len() + rank;
+            return Ok(CatalogBytes::today(today, rank));
+        }
+        Err(self.unknown(name))
     }
 
-    /// The fingerprint of the catalogue.
+    /// The name of the command `id`: a command of the host or, under the option `federation`,
+    /// a command a provider inscribed in this registry, whatever its generation (the table of
+    /// the federated names keeps each name the life of the registry). What `job.status`,
+    /// `job.list`, the writer of an envelope and the events read.
+    pub fn command_name(&self, id: CommandId) -> Option<&str> {
+        if let Some(command) = self.commands.get(id.index()) {
+            return Some(command.decl.name);
+        }
+        #[cfg(feature = "federation")]
+        {
+            self.federated_name(id)
+        }
+        #[cfg(not(feature = "federation"))]
+        None
+    }
+
+    /// The declaration a call of `id` runs under, and its name: its own for a command of the
+    /// host; under the option `federation`, that of the jobs of its class for a command a
+    /// provider inscribed.
+    pub(crate) fn call_decl(&self, id: CommandId) -> Option<(&'static CommandDecl, &'static str)> {
+        if let Some(decl) = self.decl(id) {
+            return Some((decl, decl.name));
+        }
+        #[cfg(feature = "federation")]
+        {
+            self.federated_call_decl(id)
+        }
+        #[cfg(not(feature = "federation"))]
+        None
+    }
+
+    /// The fingerprint of the catalogue of today.
     pub fn fingerprint(&self) -> ContentHash {
-        self.catalog.fingerprint
+        self.catalog().fingerprint
     }
 
-    /// The generation of the catalogue: one more at each reload.
+    /// The generation of the catalogue: one more at each reload, and, under the option
+    /// `federation`, at each inscription or withdrawal of the commands of a provider.
     pub fn generation(&self) -> u64 {
+        #[cfg(feature = "federation")]
+        {
+            self.generation.load(Ordering::Acquire)
+        }
+        #[cfg(not(feature = "federation"))]
         self.generation
     }
 
@@ -2592,11 +2672,16 @@ impl Registry {
     /// otherwise one exchange that raises it, and the one that raised it calls the waker.
     /// Lock-free, allocates nothing. Whether it called the waker.
     ///
+    /// Public for the wake of a provider outside the host in a host the facade carries (the
+    /// editor), whose program neither sets nor reads the waker of the service: the wake of its
+    /// provider calls this through a weak reference to the registry (docs/design/editeur.md,
+    /// amendment 20 point 9; docs/design/commandes.md, amendment 87 point B2).
+    ///
     /// Why no wake is lost: the proof of `wake_service_for`, word for word, node S2 taking the
     /// place of the boundary (`global_pass_begins` lowers the mark, passes a barrier, then reads
     /// every source of the global work), and the conductor when it lowers a mark it found raised
     /// without work (`global_wake_taken`).
-    pub(crate) fn wake_service(&self) -> bool {
+    pub fn wake_service(&self) -> bool {
         // The work is in its list; against node S2 and the conductor, which lower the mark then
         // read the lists: one of the two sees the other.
         wake_by_mark(&self.service_waker, &self.global_wake_asked)
@@ -3007,6 +3092,20 @@ impl Registry {
             || (self.stop_state.load(Ordering::Acquire) == STOP_RELEASED
                 && self.stop_can_run()
                 && self.stop_due_reached())
+            || self.providers_answered()
+    }
+
+    /// Whether answers or progress of a provider outside the host wait for the pass of node S2
+    /// (`service_providers`): one atomic read, none without the option `federation`.
+    fn providers_answered(&self) -> bool {
+        #[cfg(feature = "federation")]
+        {
+            self.federation
+                .get()
+                .is_some_and(|federation| federation.answered())
+        }
+        #[cfg(not(feature = "federation"))]
+        false
     }
 
     /// Whether node S2 can run the stop of the host released in its place: deposited in its

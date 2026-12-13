@@ -165,8 +165,26 @@ const DEPRECATED_KEY: &str = "deprecated";
 const REPLACED_BY_KEY: &str = "replaced_by";
 const UNTIL_KEY: &str = "until";
 
+/// The key of the phase in an entry of the catalogue, read by its index.
+pub(crate) const PHASE_KEY: &str = "phase";
+
 /// The key of the list of the commands in a catalogue, written and read here.
-const COMMANDS_KEY: &str = "commands";
+pub(crate) const COMMANDS_KEY: &str = "commands";
+
+/// The key of the format of a catalogue, written by `assemble` and read by the federation.
+pub(crate) const FORMAT_KEY: &str = "format";
+/// The key of the level of API of a catalogue.
+pub(crate) const API_LEVEL_KEY: &str = "api_level";
+/// The key of the fingerprint of a catalogue.
+const FINGERPRINT_KEY: &str = "fingerprint";
+/// The key of the level of texts of a catalogue.
+const TEXTS_KEY: &str = "texts";
+/// The key of the modules of a catalogue.
+const MODULES_KEY: &str = "modules";
+/// The level of texts of a catalogue that holds them.
+const TEXTS_PRESENT: &str = "present";
+/// The level of texts of a catalogue that holds none.
+const TEXTS_ABSENT: &str = "absent";
 
 /// The key of the hints of MCP in an entry of the catalogue.
 const HINTS_KEY: &str = "hints";
@@ -187,6 +205,102 @@ pub fn take_catalog_commands(catalog: &mut Value) -> Option<Vec<Value>> {
         _ => None,
     }
 }
+
+/// The form without texts of `entry`, an entry of a catalogue written by another program: its
+/// summary and its details gone, and the documentation of each field of its two schemas
+/// (`description`), so that the entry of a catalogue without texts and the same with texts read
+/// alike, as the forms the writer of this crate makes without texts (`describe`).
+#[cfg(feature = "federation")]
+pub(crate) fn textless_entry(entry: &Value) -> Value {
+    let mut bare = entry.clone();
+    if let Some(map) = bare.as_object_mut() {
+        map.shift_remove(SUMMARY_KEY);
+        map.shift_remove(DETAILS_KEY);
+        for schema in [CatalogSchema::Input, CatalogSchema::Result] {
+            if let Some(schema) = map.get_mut(schema.key()) {
+                strip_schema_texts(schema);
+            }
+        }
+    }
+    bare
+}
+
+/// Fixed (format): the keywords of JSON Schema 2020-12 whose value is a map of names to
+/// schemas: the names are not keywords.
+#[cfg(feature = "federation")]
+const SCHEMA_NAME_MAPS: [&str; 4] = [
+    "properties",
+    "$defs",
+    "patternProperties",
+    "dependentSchemas",
+];
+
+/// Fixed (format): the keywords of JSON Schema 2020-12 whose value is data, never a schema.
+#[cfg(feature = "federation")]
+const SCHEMA_DATA_KEYWORDS: [&str; 4] = ["default", "const", "enum", "examples"];
+
+/// Fixed (format): the keyword of the documentation of a field in a schema, written only with
+/// texts (`SchemaStyle::texts`).
+#[cfg(feature = "federation")]
+const SCHEMA_DOC_KEYWORD: &str = "description";
+
+/// Removes the documentation of every field of `schema`, walking its schemas, never its data
+/// nor the names of its properties.
+#[cfg(feature = "federation")]
+fn strip_schema_texts(schema: &mut Value) {
+    match schema {
+        Value::Object(map) => {
+            map.shift_remove(SCHEMA_DOC_KEYWORD);
+            for (keyword, value) in map.iter_mut() {
+                if SCHEMA_DATA_KEYWORDS.contains(&keyword.as_str()) {
+                    continue;
+                }
+                if SCHEMA_NAME_MAPS.contains(&keyword.as_str()) {
+                    if let Value::Object(named) = value {
+                        named.values_mut().for_each(strip_schema_texts);
+                    }
+                } else {
+                    strip_schema_texts(value);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip_schema_texts),
+        _ => {}
+    }
+}
+
+/// What the search reads of `entry`, an entry of a catalogue written by another program: its
+/// name, its summary, its details and the arguments of its first example, as JSON.
+#[cfg(feature = "federation")]
+pub(crate) fn search_fields_of(entry: &Value) -> [String; crate::search::FIELDS] {
+    let text = |key: &str| entry[key].as_str().unwrap_or_default().to_owned();
+    let example = entry[EXAMPLES_KEY][0][EXAMPLE_ARGS_KEY].clone();
+    [
+        text(NAME_KEY),
+        text(SUMMARY_KEY),
+        text(DETAILS_KEY),
+        if example.is_null() {
+            String::new()
+        } else {
+            example.to_string()
+        },
+    ]
+}
+
+/// What the search reads of the declaration of a command of the host.
+pub(crate) fn search_fields_of_decl(decl: &CommandDecl) -> [&'static str; crate::search::FIELDS] {
+    [
+        decl.name,
+        decl.summary,
+        decl.details,
+        decl.examples.first().map_or("", |example| example.args),
+    ]
+}
+
+/// The key of the examples of an entry of the catalogue.
+const EXAMPLES_KEY: &str = "examples";
+/// The key of the arguments of an example.
+const EXAMPLE_ARGS_KEY: &str = "args";
 
 /// One command, as the catalogue sees it.
 pub(crate) struct CatalogEntry<'a> {
@@ -229,7 +343,7 @@ pub(crate) fn describe(entry: &CatalogEntry<'_>, texts: bool) -> Value {
         }
     }
     map.insert(EFFECT_KEY.to_owned(), Value::from(decl.effect().as_str()));
-    map.insert("phase".to_owned(), Value::from(decl.phase.as_str()));
+    map.insert(PHASE_KEY.to_owned(), Value::from(decl.phase.as_str()));
     map.insert("scope".to_owned(), Value::from(decl.scope.as_str()));
     map.insert(
         MODULE_KEY.to_owned(),
@@ -264,13 +378,13 @@ pub(crate) fn describe(entry: &CatalogEntry<'_>, texts: bool) -> Value {
         ),
     );
     map.insert(
-        "examples".to_owned(),
+        EXAMPLES_KEY.to_owned(),
         Value::from(
             decl.examples
                 .iter()
                 .map(|example| {
                     json!({
-                        "args": serde_json::from_str::<Value>(example.args).unwrap_or(Value::Null),
+                        (EXAMPLE_ARGS_KEY): serde_json::from_str::<Value>(example.args).unwrap_or(Value::Null),
                         "result": example.result.and_then(|result| serde_json::from_str::<Value>(result).ok()),
                     })
                 })
@@ -314,51 +428,84 @@ fn mcp_hints(decl: &CommandDecl) -> Value {
     })
 }
 
+/// One command as the catalogue assembles it: its description with the texts the build holds,
+/// and its form without texts, which the fingerprint reads.
+pub(crate) struct Described {
+    /// The description, as `command.describe` gives it.
+    pub(crate) full: Value,
+    /// The description without its texts.
+    pub(crate) textless: Value,
+}
+
 /// Builds the catalogue of `entries`, in their order (the order of names).
 pub(crate) fn build(entries: &[CatalogEntry<'_>], modules: &[&str]) -> Catalog {
     let texts = texts_present();
+    assemble(described(entries, texts), modules, texts)
+}
+
+/// Each of `entries` described, with texts as `texts` says, and without.
+pub(crate) fn described(entries: &[CatalogEntry<'_>], texts: bool) -> Vec<Described> {
+    entries
+        .iter()
+        .map(|entry| {
+            let full = describe(entry, texts);
+            // Without texts, the full description is already the form the fingerprint reads.
+            let textless = if texts {
+                describe(entry, false)
+            } else {
+                full.clone()
+            };
+            Described { full, textless }
+        })
+        .collect()
+}
+
+/// The one writer of a catalogue (`t3dd.catalog.v1`) from its commands described, in their
+/// order: the frozen catalogue of a registry, and the catalogue of today of a registry whose
+/// providers inscribed commands (docs/design/commandes.md, amendment 87 point B4). The index
+/// reads each description; the fingerprint, the forms without texts.
+pub(crate) fn assemble(entries: Vec<Described>, modules: &[&str], texts: bool) -> Catalog {
     let mut describe_bytes = Vec::with_capacity(entries.len());
     let mut commands = Vec::with_capacity(entries.len());
     let mut textless = Vec::with_capacity(entries.len());
     let mut index = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let full = describe(entry, texts);
+    for Described {
+        full,
+        textless: bare,
+    } in entries
+    {
         describe_bytes.push(serde_json::to_vec(&full).unwrap_or_default());
-        // Without texts, the full description is already the form the fingerprint reads.
-        textless.push(if texts {
-            describe(entry, false)
-        } else {
-            full.clone()
-        });
         index.push(json!({
-            "name": entry.decl.name,
-            "summary": if texts { entry.decl.summary } else { "" },
-            "effect": entry.decl.effect().as_str(),
-            "phase": entry.decl.phase.as_str(),
-            "module": entry.module,
+            (NAME_KEY): full[NAME_KEY],
+            (SUMMARY_KEY): full[SUMMARY_KEY].as_str().unwrap_or_default(),
+            (EFFECT_KEY): full[EFFECT_KEY],
+            (PHASE_KEY): full[PHASE_KEY],
+            (MODULE_KEY): full[MODULE_KEY],
         }));
+        textless.push(bare);
         commands.push(full);
     }
     let fingerprint_source = json!({
-        "format": CATALOG_FORMAT,
-        "api_level": API_LEVEL,
-        "modules": modules,
+        (FORMAT_KEY): CATALOG_FORMAT,
+        (API_LEVEL_KEY): API_LEVEL,
+        (MODULES_KEY): modules,
         (COMMANDS_KEY): textless,
     });
     let fingerprint = ContentHash::of(&serde_json::to_vec(&fingerprint_source).unwrap_or_default());
+    let texts_word = if texts { TEXTS_PRESENT } else { TEXTS_ABSENT };
     let full = json!({
-        "format": CATALOG_FORMAT,
-        "api_level": API_LEVEL,
-        "fingerprint": fingerprint.to_string(),
-        "texts": if texts { "present" } else { "absent" },
-        "modules": modules,
+        (FORMAT_KEY): CATALOG_FORMAT,
+        (API_LEVEL_KEY): API_LEVEL,
+        (FINGERPRINT_KEY): fingerprint.to_string(),
+        (TEXTS_KEY): texts_word,
+        (MODULES_KEY): modules,
         (COMMANDS_KEY): commands,
     });
     let index = json!({
-        "format": CATALOG_FORMAT,
-        "api_level": API_LEVEL,
-        "fingerprint": fingerprint.to_string(),
-        "texts": if texts { "present" } else { "absent" },
+        (FORMAT_KEY): CATALOG_FORMAT,
+        (API_LEVEL_KEY): API_LEVEL,
+        (FINGERPRINT_KEY): fingerprint.to_string(),
+        (TEXTS_KEY): texts_word,
         (COMMANDS_KEY): index,
     });
     Catalog {
@@ -367,6 +514,94 @@ pub(crate) fn build(entries: &[CatalogEntry<'_>], modules: &[&str]) -> Catalog {
         describe: describe_bytes,
         fingerprint,
         texts,
+    }
+}
+
+/// The catalogue a registry gives its readers (`Registry::catalog`): the frozen catalogue, or,
+/// under the option `federation`, the catalogue of today, held while it is read, when a provider
+/// has commands inscribed. It reads as a `&Catalog`.
+pub struct CatalogRef<'a>(CatalogHeld<'a>);
+
+/// What a [`CatalogRef`] holds.
+enum CatalogHeld<'a> {
+    /// The frozen catalogue of the registry.
+    Frozen(&'a Catalog),
+    /// The catalogue of today, merged with the commands of the providers.
+    #[cfg(feature = "federation")]
+    Today(std::sync::Arc<crate::federation::Today>),
+}
+
+impl<'a> CatalogRef<'a> {
+    /// The frozen catalogue.
+    pub(crate) fn frozen(catalog: &'a Catalog) -> Self {
+        Self(CatalogHeld::Frozen(catalog))
+    }
+
+    /// The catalogue of today.
+    #[cfg(feature = "federation")]
+    pub(crate) fn today(today: std::sync::Arc<crate::federation::Today>) -> Self {
+        Self(CatalogHeld::Today(today))
+    }
+}
+
+impl core::ops::Deref for CatalogRef<'_> {
+    type Target = Catalog;
+
+    fn deref(&self) -> &Catalog {
+        match &self.0 {
+            CatalogHeld::Frozen(catalog) => catalog,
+            #[cfg(feature = "federation")]
+            CatalogHeld::Today(today) => &today.catalog,
+        }
+    }
+}
+
+/// The description of one command (`Registry::describe`): bytes made once, of the frozen
+/// catalogue or, under the option `federation`, of the catalogue of today, held while they are
+/// read. It reads as a `&[u8]`.
+pub struct CatalogBytes<'a>(BytesHeld<'a>);
+
+/// What a [`CatalogBytes`] holds.
+enum BytesHeld<'a> {
+    /// Bytes of the frozen catalogue.
+    Frozen(&'a [u8]),
+    /// The description of rank `.1` in the catalogue of today.
+    #[cfg(feature = "federation")]
+    Today(std::sync::Arc<crate::federation::Today>, usize),
+}
+
+impl<'a> CatalogBytes<'a> {
+    /// Bytes of the frozen catalogue.
+    pub(crate) fn frozen(bytes: &'a [u8]) -> Self {
+        Self(BytesHeld::Frozen(bytes))
+    }
+
+    /// The description of rank `rank` in the catalogue of today.
+    #[cfg(feature = "federation")]
+    pub(crate) fn today(today: std::sync::Arc<crate::federation::Today>, rank: usize) -> Self {
+        Self(BytesHeld::Today(today, rank))
+    }
+}
+
+impl core::ops::Deref for CatalogBytes<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match &self.0 {
+            BytesHeld::Frozen(bytes) => bytes,
+            #[cfg(feature = "federation")]
+            BytesHeld::Today(today, rank) => today
+                .catalog
+                .describe
+                .get(*rank)
+                .map_or(&[][..], Vec::as_slice),
+        }
+    }
+}
+
+impl core::fmt::Debug for CatalogBytes<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("CatalogBytes").field(&self.len()).finish()
     }
 }
 
@@ -435,7 +670,7 @@ pub fn catalog_to_openapi(catalog_full: &[u8]) -> Result<Vec<u8>, serde_json::Er
         "jsonSchemaDialect": crate::schema::SCHEMA_DIALECT,
         "info": {
             "title": "t3dd commands",
-            "version": catalog["fingerprint"].as_str().unwrap_or_default(),
+            "version": catalog[FINGERPRINT_KEY].as_str().unwrap_or_default(),
         },
         "servers": [{"url": "http://127.0.0.1"}],
         "security": [{"bearer": []}],

@@ -1119,7 +1119,7 @@ fn every_outcome_has_declared_code() -> Outcome {
         );
     }
     let describe_errors = |name: &str| -> Outcome<Vec<String>> {
-        let describe: serde_json::Value = serde_json::from_slice(registry.describe(name)?)?;
+        let describe: serde_json::Value = serde_json::from_slice(&registry.describe(name)?)?;
         Ok(describe["errors"]
             .as_array()
             .map(|errors| {
@@ -1250,7 +1250,7 @@ fn effect_matches_reach() -> Outcome {
     }
     for decl in registry.decls() {
         assert_eq!(decl.effect(), decl.entry.effect(), "{}", decl.name);
-        let describe: serde_json::Value = serde_json::from_slice(registry.describe(decl.name)?)?;
+        let describe: serde_json::Value = serde_json::from_slice(&registry.describe(decl.name)?)?;
         let hints = &describe["hints"];
         // Read only: an observation that opens or ends no state of its connection
         // (`commandes.md` amendment 79 point 1).
@@ -1310,7 +1310,7 @@ fn validator_agrees_with_schema() -> Outcome {
         ),
     ];
     for (name, inputs) in cases {
-        let describe: serde_json::Value = serde_json::from_slice(registry.describe(name)?)?;
+        let describe: serde_json::Value = serde_json::from_slice(&registry.describe(name)?)?;
         let validator = jsonschema::validator_for(&describe["input_schema"])
             .map_err(|error| error.to_string())?;
         let decl = registry
@@ -1941,9 +1941,10 @@ fn nested_args_are_objects_never_texts() -> Outcome {
             "{name}"
         );
     }
-    let call: serde_json::Value = serde_json::from_slice(registry.describe("command.call")?)?;
+    let call: serde_json::Value = serde_json::from_slice(&registry.describe("command.call")?)?;
     assert_eq!(call["input_schema"]["properties"]["args"]["type"], "object");
-    let batch: serde_json::Value = serde_json::from_slice(registry.describe("command.run_batch")?)?;
+    let batch: serde_json::Value =
+        serde_json::from_slice(&registry.describe("command.run_batch")?)?;
     assert_eq!(
         batch["input_schema"]["properties"]["steps"]["items"]["properties"]["args"]["type"],
         "object"

@@ -519,12 +519,24 @@ impl Registry {
     /// `command.catalog_changed {fingerprint, generation}`, the fingerprint by its first
     /// eight bytes. Called at the exchange, while this one still serves.
     pub fn announce_replacement(&self, next: &Registry) {
+        self.announce_catalog(next.fingerprint(), next.generation());
+    }
+
+    /// `command.catalog_changed {fingerprint, generation}` from this registry: the one writer of
+    /// the topic, for a reload (`announce_replacement`) and, under the option `federation`, for
+    /// each generation the commands of a provider make (docs/design/commandes.md, amendment 87
+    /// point B4).
+    pub(crate) fn announce_catalog(
+        &self,
+        fingerprint: t3dd_collections::ContentHash,
+        generation: u64,
+    ) {
         self.emit_core(
             CoreTopic::CatalogChanged,
             TrackId::MAIN,
             TickIndex(0),
             InvocationId::NONE,
-            [next.fingerprint().head_word(), next.generation(), 0],
+            [fingerprint.head_word(), generation, 0],
         );
     }
 

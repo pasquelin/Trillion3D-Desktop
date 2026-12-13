@@ -489,6 +489,35 @@ pub struct CommandLocalSettings {
     pub answers_capacity: u32,
 }
 
+/// The settings `command.provider.*`: the providers outside the host whose commands the registry
+/// inscribes (docs/design/commandes.md, amendment 87 point B10). Declared under the option
+/// `federation` of the facade only: a shipped game holds neither them nor the commands of the
+/// federation.
+#[cfg(feature = "federation")]
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "command.provider_settings", version = 1, default)]
+#[settings(domain = "command.provider", group = none)]
+pub struct CommandProviderSettings {
+    /// The most bytes the transport of a provider reads of an output: a catalogue, read whole
+    /// before its names are sorted, or an envelope. Past it, the reading is refused
+    /// `command.limit_exceeded`, nothing inscribed. Read at each hand over to the transport.
+    #[reflect(range(b::PROVIDER_READ_BYTES_MAX_LEAST..=b::PROVIDER_READ_BYTES_MAX_MOST), unit = "bytes")]
+    #[setting(default = d::PROVIDER_READ_BYTES_MAX, machine = none,
+              origin = "reasoning: the greatest output a provider makes read is a catalogue; measured on 2026-12-13, the catalogue of the tooling makes 60 941 bytes with texts and that of a host of the engine 347 801; 16 MiB leave twenty-five times the estimate of the tool t3dd (650 KiB); to_measure: bench/editeur-reglages",
+              sources = "project, user, session", writer = author)]
+    pub read_bytes_max: u64,
+
+    /// The places of the table of the federated names: each name a provider inscribes keeps its
+    /// place the life of the registry, 32 bytes each. Past them, `command.provider.enable` is
+    /// refused `command.limit_exceeded`, nothing inscribed.
+    #[reflect(range(b::PROVIDER_COMMANDS_MAX_LEAST..=b::PROVIDER_COMMANDS_MAX_MOST), unit = "count(names)")]
+    #[setting(default = d::PROVIDER_COMMANDS_MAX, machine = none,
+              origin = "reasoning: the tooling inscribes 19 commands (counted on 2026-12-13), the tool t3dd a hundred at most; 1 024 are more than eight times both and leave names to change from one version to the next",
+              sources = "project, user, session", writer = author,
+              takes_effect = reload(resource("command_registry"), reason = "the table of the names is made at the first declaration of a provider"))]
+    pub commands_max: u32,
+}
+
 /// The settings `job.*`: the background jobs of the commands.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "job.settings", version = 1, default)]
@@ -785,6 +814,7 @@ pub struct PersistSettings {
 }
 
 /// Every set of `CommandCoreSettings`.
+#[cfg(not(feature = "federation"))]
 pub const COMMAND_SETS: &[&SettingSetDecl] = &[
     CommandSettings::DECL,
     CommandSearchSettings::DECL,
@@ -799,6 +829,26 @@ pub const COMMAND_SETS: &[&SettingSetDecl] = &[
     ConfirmationSettings::DECL,
     HistorySettings::DECL,
     PersistSettings::DECL,
+];
+
+/// Every set of `CommandCoreSettings`, with those of the federation of the providers outside
+/// the host, last.
+#[cfg(feature = "federation")]
+pub const COMMAND_SETS: &[&SettingSetDecl] = &[
+    CommandSettings::DECL,
+    CommandSearchSettings::DECL,
+    CommandPlaySettings::DECL,
+    CommandEnvelopeSettings::DECL,
+    CommandLocalSettings::DECL,
+    JobSettings::DECL,
+    EventSettings::DECL,
+    SessionSettings::DECL,
+    ScriptSettings::DECL,
+    GestureSettings::DECL,
+    ConfirmationSettings::DECL,
+    HistorySettings::DECL,
+    PersistSettings::DECL,
+    CommandProviderSettings::DECL,
 ];
 
 /// The settings of `t3dd_command`, at the values the registry resolved.
@@ -830,6 +880,9 @@ pub struct CommandCoreSettings {
     pub history: HistorySettings,
     /// `persist.*`.
     pub persist: PersistSettings,
+    /// `command.provider.*`.
+    #[cfg(feature = "federation")]
+    pub provider: CommandProviderSettings,
 }
 
 /// A path setting as `t3dd_command` takes it: none when empty.
@@ -848,6 +901,28 @@ fn weights_of(given: &SettingList<f64>) -> [f64; FIELDS] {
 }
 
 impl CommandCoreSettings {
+    /// `command.provider.read_bytes_max`: its default without the option `federation`, which
+    /// declares it.
+    fn provider_read_bytes_max(&self) -> u64 {
+        #[cfg(feature = "federation")]
+        {
+            self.provider.read_bytes_max
+        }
+        #[cfg(not(feature = "federation"))]
+        d::PROVIDER_READ_BYTES_MAX
+    }
+
+    /// `command.provider.commands_max`: its default without the option `federation`, which
+    /// declares it.
+    fn provider_commands_max(&self) -> u32 {
+        #[cfg(feature = "federation")]
+        {
+            self.provider.commands_max
+        }
+        #[cfg(not(feature = "federation"))]
+        d::PROVIDER_COMMANDS_MAX
+    }
+
     /// The plain values `t3dd_command` takes.
     pub fn values(&self) -> CommandSettingsValues {
         let search = &self.search;
@@ -877,6 +952,8 @@ impl CommandCoreSettings {
             local_envelope_reserve: self.local.envelope_reserve,
             local_sources_max: self.local.sources_max,
             local_answers_capacity: self.local.answers_capacity,
+            provider_read_bytes_max: self.provider_read_bytes_max(),
+            provider_commands_max: self.provider_commands_max(),
             confirmation_ttl_ms: self.confirmation.ttl_ms,
             confirmation_max_pending: self.confirmation.max_pending,
             gesture_max_duration_ms: self.gesture.max_duration_ms,
