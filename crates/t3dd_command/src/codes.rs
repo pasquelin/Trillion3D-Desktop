@@ -189,18 +189,6 @@ t3dd_base::error_codes! {
     pub MODULE_STARTING = "module.starting";
 }
 
-/// The code whose text is `text` among the codes of `lists`, when one is: the one search of a
-/// code by its text, for a code that comes as text from another process (the refusal of a host
-/// read by the link, the envelope relayed from a provider outside the host). A walk of the
-/// lists, off the frame.
-pub fn find_code(text: &str, lists: &[&[&'static ErrorCode]]) -> Option<ErrorCode> {
-    lists
-        .iter()
-        .flat_map(|list| list.iter())
-        .find(|code| code.as_str() == text)
-        .map(|code| **code)
-}
-
 /// The general codes (docs/design/commandes.md §3.5.3): any command may answer them, besides
 /// the codes its declaration lists (`CommandDecl::errors`).
 pub static GENERAL: &[&ErrorCode] = &[

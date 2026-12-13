@@ -525,7 +525,8 @@ pub(crate) struct Federated {
     generation: u64,
     fingerprint: ContentHash,
     /// The fingerprint of its whole entry, texts included: an entry whose texts alone changed
-    /// is written again in the catalogue of today, in the same generation.
+    /// is written again in the catalogue of today, in a generation of the registry, what each
+    /// name holds untouched.
     whole: ContentHash,
     /// What each catalogue of today reads of it, made once.
     parts: Arc<Parts>,

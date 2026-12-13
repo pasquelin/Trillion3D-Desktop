@@ -76,7 +76,7 @@ const PROJECT_LEFT_OUT: &str = "declared by the tool t3dd_project, which no host
 /// docs/design/commandes.md amendment 92). The guard stays strict: the day the host carries them,
 /// this line is "left out for nothing" and goes.
 #[cfg(test)]
-const FEDERATION_LEFT_OUT: &str =
+pub(crate) const FEDERATION_LEFT_OUT: &str =
     "the editor does not take the option federation of the facade yet; lot L3c";
 
 /// Why a set of the tests is left out: an aid of the tests of `t3dd_settings`, behind its option

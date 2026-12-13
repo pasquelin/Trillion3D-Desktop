@@ -586,12 +586,53 @@ fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
         "sets of the engine the host of the editor neither carries nor leaves out with a reason \
          (engine_settings::linked_sets, engine_settings::LEFT_OUT): {missing:?}"
     );
-    // Each set left out is still declared: one inscribed since leaves the list.
-    for (left, _) in crate::engine_settings::LEFT_OUT {
+    // Each set left out is still declared: one inscribed since leaves the list. A set left out
+    // because the editor does not take the option `federation` of the facade is left out for
+    // nothing only once the manifest of the editor asks for that option itself: the option lit
+    // by the unification of a build of several crates (every option at once) is not the
+    // editor's (docs/design/commandes.md, amendment 92 point 37).
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let manifest = match std::fs::read_to_string(&manifest) {
+        Ok(manifest) => manifest,
+        Err(error) => panic!("{}: {error}", manifest.display()),
+    };
+    let takes_federation = asks_federation_of_the_facade(&manifest);
+    for (left, why) in crate::engine_settings::LEFT_OUT {
         let still = declared.iter().any(|(_, set)| set.as_deref() == Some(left));
         let carried = carried.iter().any(|set| set.type_name == left);
-        assert!(still && !carried, "{left} is left out for nothing");
+        let for_nothing = if why == crate::engine_settings::FEDERATION_LEFT_OUT {
+            takes_federation
+        } else {
+            carried
+        };
+        assert!(still && !for_nothing, "{left} is left out for nothing");
     }
+}
+
+/// Whether the manifest `manifest` of the editor asks the facade for its option `federation`:
+/// on the line of its dependency on `t3dd_engine`, or by a feature that names
+/// `t3dd_engine/federation`. Comments aside.
+fn asks_federation_of_the_facade(manifest: &str) -> bool {
+    manifest
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or_default())
+        .any(|line| {
+            line.contains("t3dd_engine/federation")
+                || (line.trim_start().starts_with("t3dd_engine") && line.contains("\"federation\""))
+        })
+}
+
+#[test]
+fn the_guard_reads_whether_the_editor_asks_for_the_federation() {
+    assert!(!asks_federation_of_the_facade(
+        "t3dd_engine = { path = \"../t3dd_engine\" }\n# t3dd_engine/federation later\n"
+    ));
+    assert!(asks_federation_of_the_facade(
+        "t3dd_engine = { path = \"../t3dd_engine\", features = [\"federation\"] }\n"
+    ));
+    assert!(asks_federation_of_the_facade(
+        "[features]\nfederation = [\"t3dd_engine/federation\"]\n"
+    ));
 }
 
 #[test]

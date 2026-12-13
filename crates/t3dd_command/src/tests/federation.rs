@@ -411,11 +411,15 @@ fn an_unchanged_catalogue_makes_no_new_generation() -> Outcome {
     let builds = registry.catalog_builds();
     let fingerprint = registry.fingerprint();
     let again = enable(&registry, &jobs, &script, tooling())?;
+    // The same catalogue to the byte: nothing is written again, no generation, no event.
     assert_eq!(again.status, Status::Unchanged, "{again:?}");
     assert_eq!(registry.catalog_builds(), builds);
+    assert_eq!(registry.generation(), generation);
+    assert!(heard.since(&registry, 4).is_empty());
     // The same catalogue with other texts (its summaries, its details, the documentation of its
-    // fields): the same form without texts, so the same fingerprint and no generation, no event;
-    // the catalogue of today is written again with the new texts.
+    // fields): the same form without texts, so the same fingerprint, and what each name holds
+    // untouched; with texts, the catalogue of today is written again in a generation of the
+    // registry, with its event; without texts, nothing changes.
     let retold = |name: &str, effect: &str| {
         let mut retold = entry(name, effect, "the steps it plays");
         retold["summary"] = json!(format!("{name} plays the tooling again"));
