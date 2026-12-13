@@ -187,12 +187,7 @@ impl Registry {
             return Some(envelope);
         }
         if self.scripts.active.load(Ordering::Acquire) == 0 {
-            if plays {
-                self.answered_after_end(run, envelope.track, envelope.invocation);
-            }
-            // Its replay of `script.run` ended: the job its call started stops.
-            self.stop_job_of(&envelope);
-            return Some(envelope);
+            return self.replay_gone(run, plays, envelope);
         }
         let job = {
             let Ok(mut inboxes) = self.scripts.inboxes.lock() else {
@@ -201,12 +196,7 @@ impl Registry {
             let Some(inbox) = inboxes.iter_mut().find(|inbox| inbox.run == run) else {
                 // Under the lock of the inboxes: the end of its replay handed its marks over
                 // already, each with the calls it awaits, this one among them if it is one.
-                if plays {
-                    self.answered_after_end(run, envelope.track, envelope.invocation);
-                }
-                // Its replay ended: the job its call started stops.
-                self.stop_job_of(&envelope);
-                return Some(envelope);
+                return self.replay_gone(run, plays, envelope);
             };
             inbox.answers.push(envelope);
             inbox.job
@@ -246,6 +236,17 @@ impl Registry {
             run.hand_over_marks(self);
         });
         run.end(self);
+    }
+
+    /// The answer `envelope` to a call of the replay `run` of `script.run`, come after that
+    /// replay ended: the mark of its end may wait for it (`plays`), the job its call started
+    /// stops, and it comes back.
+    fn replay_gone(&self, run: u32, plays: bool, envelope: Box<Envelope>) -> Option<Box<Envelope>> {
+        if plays {
+            self.answered_after_end(run, envelope.track, envelope.invocation);
+        }
+        self.stop_job_of(&envelope);
+        Some(envelope)
     }
 
     /// Stops the job `envelope` says its call of a replay started, its first answer `pending`

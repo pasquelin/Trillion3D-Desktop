@@ -998,14 +998,12 @@ impl Registry {
                 line,
             }));
         }
-        // The calls a ring lost are no newer than the oldest call it keeps, and several calls
-        // share a step: only from a step after that one is none of them in the range asked.
         let lost = |page: &NumberedPage| {
-            let oldest = page.calls.first().map(|(_, call)| call.tick);
-            match (steps.0, oldest) {
-                (Some(from), Some(oldest)) if from > oldest => 0,
-                _ => page.missed,
-            }
+            lost_in_range(
+                steps.0,
+                page.calls.first().map(|(_, call)| call.tick),
+                page.missed,
+            )
         };
         Ok((
             script,
@@ -1063,11 +1061,10 @@ impl Registry {
             core::ops::ControlFlow::Continue(())
         });
         // The starts the ring lost, overwritten or lost when it was made again (both in
-        // `missed`), are no newer than the oldest it keeps, of any track: from a step after that
-        // one, none of them is in the range asked, as for the calls.
-        if !matches!((from, oldest), (Some(from), Some(oldest)) if from > oldest) {
-            placed.lost = placed.lost.saturating_add(read.missed);
-        }
+        // `missed`), are no newer than the oldest it keeps, of any track.
+        placed.lost = placed
+            .lost
+            .saturating_add(lost_in_range(from, oldest, read.missed));
         // In their place; two starts at one place in the order of their one writer.
         placed
             .starts
@@ -1446,10 +1443,11 @@ impl ScriptRun {
             .lines
             .iter()
             .filter_map(|line| match line {
-                ScriptLine::JobEnd(end) => ScriptLine::call_rank(&script.lines, end.of),
+                ScriptLine::JobEnd(end) => {
+                    ScriptLine::call_rank(&script.lines, end.of).map(|rank| (rank, None))
+                }
                 _ => None,
             })
-            .map(|rank| (rank, None))
             .collect();
         ended.sort_unstable();
         ended.dedup();
@@ -1929,6 +1927,16 @@ fn note_played(played_on: &mut Vec<TrackId>, track: Option<TrackId>) {
         && !played_on.contains(&track)
     {
         played_on.push(track);
+    }
+}
+
+/// Of the `missed` records a ring lost, those in the range from the step `from`: the records
+/// lost are no newer than the oldest it keeps (`oldest`), and several share a step, so only
+/// from a step after that one is none of them in the range asked.
+fn lost_in_range(from: Option<u64>, oldest: Option<u64>, missed: u64) -> u64 {
+    match (from, oldest) {
+        (Some(from), Some(oldest)) if from > oldest => 0,
+        _ => missed,
     }
 }
 

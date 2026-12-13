@@ -1164,16 +1164,7 @@ fn a_replay_ended_cancels_the_jobs_it_still_awaits() -> Outcome {
     let job = session.jobs.first().ok_or("a job held")?;
     run.end(&session.registry);
     session.jobs.finish(&session.registry);
-    let status = session
-        .registry
-        .call(
-            &mut interface(),
-            CallRequest::json("job.status", &format!("{{\"id\":\"{job}\"}}")),
-        )
-        .ready()
-        .and_then(|envelope| envelope.result_as::<crate::commands::JobReport>().cloned())
-        .ok_or("a report")?;
-    assert_eq!(status.state, "cancelled", "{status:?}");
+    assert_eq!(state_of(&session, job)?, "cancelled");
     session.step();
     Ok(())
 }
@@ -1243,7 +1234,7 @@ fn an_exported_session_replays_each_call_once() -> Outcome {
 /// Steps the job `job` alone among those `session` holds, the others kept.
 fn step_only(session: &Session, job: crate::ids::JobId) {
     for task in session.jobs.take_all() {
-        if task.control.id != job {
+        if task.id() != job {
             session.jobs.hold(task);
             continue;
         }
@@ -1251,6 +1242,16 @@ fn step_only(session: &Session, job: crate::ids::JobId) {
             session.jobs.hold(task);
         }
     }
+}
+
+/// The jobs `session` holds, oldest first, kept held.
+fn jobs_held(session: &Session) -> Vec<crate::ids::JobId> {
+    let held = session.jobs.take_all();
+    let ids = held.iter().map(crate::jobs::JobTask::id).collect();
+    for task in held {
+        session.jobs.hold(task);
+    }
+    ids
 }
 
 /// Every answer out, taken: those of a replay of `script.run` go to its inbox.
@@ -1332,15 +1333,10 @@ fn a_replay_ended_stops_the_jobs_of_the_answers_it_did_not_read() -> Outcome {
     step_only(&session, replay);
     session.step();
     take_out(&session);
-    let held = session.jobs.take_all();
-    let job = held
-        .iter()
-        .map(|task| task.control.id)
+    let job = jobs_held(&session)
+        .into_iter()
         .find(|job| *job != replay)
         .ok_or("the job of the line")?;
-    for task in held {
-        session.jobs.hold(task);
-    }
     session.registry.cancel_job(replay)?;
     step_only(&session, replay);
     session.jobs.finish(&session.registry);
@@ -1352,14 +1348,7 @@ fn a_replay_ended_stops_the_jobs_of_the_answers_it_did_not_read() -> Outcome {
     step_only(&session, replay);
     session.step();
     take_out(&session);
-    let held = session.jobs.take_all();
-    let job = held
-        .last()
-        .map(|task| task.control.id)
-        .ok_or("the job of the line")?;
-    for task in held {
-        session.jobs.hold(task);
-    }
+    let job = *jobs_held(&session).last().ok_or("the job of the line")?;
     session.jobs.finish(&session.registry);
     assert_eq!(state_of(&session, job)?, "cancelled");
     Ok(())
@@ -1373,15 +1362,8 @@ fn an_end_collected_late_is_dated_by_the_step_it_is_read_at() -> Outcome {
     );
     let replay = run_script(&session, &script, "recorded")?;
     step_only(&session, replay);
-    let generated = session
-        .jobs
-        .take_all()
+    let generated = jobs_held(&session)
         .into_iter()
-        .map(|task| {
-            let id = task.control.id;
-            session.jobs.hold(task);
-            id
-        })
         .find(|job| *job != replay)
         .ok_or("the job of the line")?;
     // The end comes at step 6, after the step 3 it was recorded at; the replay reads it then.
