@@ -532,14 +532,29 @@ pub fn test_only(attrs: &[Attribute]) -> bool {
         || conditioned_only_with(attrs, &is_test_term, &opens_shared_test_aids)
 }
 
-/// The module of tests `module` declares in another file, inside the inline modules `within`:
-/// its name, and the path its `#[path]` gives. The one writing of a module of tests that the
-/// walk of the modules leaves out ([`super::walk_modules`]).
-pub(crate) fn declared_test_module(module: &ItemMod, within: &[String]) -> TestModule {
-    TestModule {
+/// The module of tests `module`, inside the inline modules `within`, as the walk of the modules
+/// leaves it out ([`super::walk_modules`]), its file and its folder never opened: its name, and
+/// the path its `#[path]` gives. One declared in another file (`#[cfg(test)] mod tests;`); one
+/// written inline that declares, at any depth, a module in another file
+/// (`#[cfg(test)] mod tests { mod helpers; }`), whose folder holds that file; `None` for one
+/// written inline whole, which has no file of its own. The one writing of a module of tests the
+/// walk leaves out.
+pub(crate) fn left_out_test_module(module: &ItemMod, within: &[String]) -> Option<TestModule> {
+    declares_a_file(module).then(|| TestModule {
         within: within.to_vec(),
         name: module.ident.unraw().to_string(),
         path: path_attribute(&module.attrs),
+    })
+}
+
+/// Whether `module` is declared in another file, or written inline with such a module among its
+/// items, at any depth.
+fn declares_a_file(module: &ItemMod) -> bool {
+    match &module.content {
+        None => true,
+        Some((_, items)) => items
+            .iter()
+            .any(|item| matches!(item, Item::Mod(inner) if declares_a_file(inner))),
     }
 }
 
@@ -1080,11 +1095,9 @@ impl<'ast> Visit<'ast> for Reader<'_> {
     fn visit_item(&mut self, item: &'ast Item) {
         match item {
             Item::Mod(module) if test_only(&module.attrs) => {
-                if module.content.is_none() {
-                    self.read
-                        .test_modules
-                        .push(declared_test_module(module, &self.within));
-                }
+                self.read
+                    .test_modules
+                    .extend(left_out_test_module(module, &self.within));
             }
             Item::Mod(module) if module.content.is_some() => {
                 self.within.push(module.ident.unraw().to_string());

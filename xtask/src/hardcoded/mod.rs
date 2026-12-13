@@ -13,8 +13,10 @@
 //! The files are read in waves along the tree of the modules, each wave in parallel on the
 //! threads of `dev.hardcoded.threads` (one per core of the machine by default), threads of the
 //! standard library: the tool runs outside any frame.
-//! A module of tests declared in another file (`#[cfg(test)] mod tests;`) leaves that file out,
-//! and the folder of its own modules, never opened. Each file is read once, in one pass.
+//! A module of tests declared in another file (`#[cfg(test)] mod tests;`), or written inline
+//! with a module in another file within it (`#[cfg(test)] mod tests { mod helpers; }`), leaves
+//! that file out, and the folder of its own modules, never opened. Each file is read once, in
+//! one pass.
 
 pub mod checks;
 pub mod reader;
@@ -288,13 +290,14 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
 
 /// What the reader of [`walk_modules`] draws from one file: its own outcome, and the modules of
 /// tests the file declares in other files, which the walk leaves out.
-pub(crate) type FileRead<U> = (U, Vec<TestModule>);
+type FileRead<U> = (U, Vec<TestModule>);
 
 /// What `read` draws from each of `files`, in their order, read on `threads` threads (one per
 /// core of the machine when 0) in waves along the tree of the modules: a file once the file that
 /// declares it is read, so that a module of tests declared in another file
-/// (`#[cfg(test)] mod tests;`, the modules of tests `read` gives with each file), and every file
-/// below it, is never opened; `None` for such a file. A file given inside a crate is read after
+/// (`#[cfg(test)] mod tests;`) or written inline with such a module within it (the modules of
+/// tests `read` gives with each file, [`reader::left_out_test_module`]), and every file below
+/// it, is never opened; `None` for such a file. A file given inside a crate is read after
 /// the files that declare its modules, above it, read for their modules of tests only, as when
 /// the whole crate is read. A file that does not read stops the walk, and fails it with the first
 /// such file of a wave ([`in_parallel`]). The one walk of the modules of the tooling: this check,
@@ -413,8 +416,8 @@ fn lies_in(places: &HashSet<PathBuf>, file: &Path) -> bool {
 /// (its `mod.rs`, `lib.rs` or `main.rs`, or the file beside the folder, of its name). When the
 /// folder has none, its module is written inline in a file further up (`mod a { mod tests; }`
 /// in `lib.rs` for `src/a/tests.rs`): the file of the module of each folder above, up to the
-/// `src` of the package or its manifest. The first that exists on the disk; [`check`] waits for
-/// it only when it is among the files read.
+/// `src` of the package or its manifest. The first that is a file on the disk, never a link;
+/// [`check`] waits for it only when it is among the files read.
 fn declarer(file: &Path) -> Option<PathBuf> {
     let folder = file.parent()?;
     let name = file.file_name()?;
@@ -433,7 +436,7 @@ fn declarer(file: &Path) -> Option<PathBuf> {
             .chain(std::iter::once(
                 module_folder.with_extension(RUST_EXTENSION),
             ))
-            .find(|candidate| candidate != file && candidate.is_file());
+            .find(|candidate| candidate != file && plain_file(candidate));
         if found.is_some() {
             return found;
         }
@@ -442,6 +445,12 @@ fn declarer(file: &Path) -> Option<PathBuf> {
         }
         module_folder = module_folder.parent()?;
     }
+}
+
+/// Whether `path` is a file on the disk, never a link to one: the walk of the modules never
+/// reads a link as a file.
+fn plain_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
 /// Whether `folder` is the last a walk up the modules looks in: the `src` of a package, or a
@@ -453,14 +462,14 @@ fn modules_top(folder: &Path) -> bool {
 
 /// The files, not among `files`, that declare the modules of `files`: the root of a library or
 /// a program and the `mod.rs` of each folder above them, and the file of the same name beside
-/// each such folder, up to the `src` of the package or its manifest. Read for their modules of
-/// tests only.
+/// each such folder, up to the `src` of the package or its manifest, each a file and never a
+/// link. Read for their modules of tests only.
 fn declaring_files(files: &[PathBuf]) -> Vec<PathBuf> {
     let listed: HashSet<&Path> = files.iter().map(PathBuf::as_path).collect();
     let mut seen: HashSet<&Path> = HashSet::new();
     let mut found: BTreeSet<PathBuf> = BTreeSet::new();
     let mut keep = |candidate: PathBuf| {
-        if candidate.is_file() && !listed.contains(candidate.as_path()) {
+        if plain_file(&candidate) && !listed.contains(candidate.as_path()) {
             found.insert(candidate);
         }
     };

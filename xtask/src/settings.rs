@@ -178,7 +178,7 @@ impl BuildTimeSettings {
 
     /// The lines of its log the error of a failed build shows, as a count.
     pub fn shown_log_lines(&self) -> usize {
-        usize::try_from(self.failed_log_lines).unwrap_or(usize::MAX)
+        count_of(self.failed_log_lines)
     }
 
     /// How many times the stop of a timed build tries each reading of the processes, never none.
@@ -718,8 +718,14 @@ impl HardcodedSettings {
     /// How many threads read the files, one per core of the machine when 0: the setting, as a
     /// count of threads, a value past `usize` taken as the most.
     pub fn thread_count(&self) -> usize {
-        usize::try_from(self.threads).unwrap_or(usize::MAX)
+        count_of(self.threads)
     }
+}
+
+/// The count a setting of `u32` gives, a value past `usize` taken as the most: the one
+/// conversion of a count of the settings of the tooling.
+pub(crate) fn count_of(value: u32) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
 }
 
 /// The settings of `dev.conformity.check`.
@@ -758,14 +764,13 @@ pub struct ConformitySettings {
 impl ConformitySettings {
     /// The settings of the conformity check these values give.
     pub fn check_settings(&self) -> crate::error::Result<conformity_check::Settings> {
-        let count = |value: u32| usize::try_from(value).unwrap_or(usize::MAX);
         Ok(conformity_check::Settings {
-            threads: count(self.threads),
+            threads: count_of(self.threads),
             // The range of the setting refuses 0 when it is resolved; the type of the check
             // holds the same bound, and a value of none that came by another way is said here.
-            files_per_batch: std::num::NonZeroUsize::new(count(self.files_per_batch))
+            files_per_batch: std::num::NonZeroUsize::new(count_of(self.files_per_batch))
                 .ok_or_else(|| out_of_bounds(Self::FILES_PER_BATCH))?,
-            header_stem_chars: count(self.header_stem_chars),
+            header_stem_chars: count_of(self.header_stem_chars),
         })
     }
 }
@@ -980,7 +985,7 @@ pub fn resolve(root: &Path, session: &Session) -> Result<Resolved, CommandError>
         let named = match &error {
             t3dd_settings::SettingsError::CommandLine { argument, .. } => session
                 .values
-                .get(usize::try_from(*argument).unwrap_or(usize::MAX))
+                .get(count_of(*argument))
                 .map(|value| format!("`{}`: ", value.target)),
             _ => None,
         };

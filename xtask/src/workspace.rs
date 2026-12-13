@@ -175,6 +175,9 @@ pub struct Workspace {
     pub root: PathBuf,
     /// Directory where Cargo puts what it builds.
     pub target_directory: PathBuf,
+    /// Directory where Cargo puts what it makes on the way (`build.build-dir`): the target
+    /// directory unless set apart.
+    pub build_directory: PathBuf,
     /// The members, sorted by name: lookups by name rely on it.
     members: Vec<Member>,
     /// Names of the members a plain `cargo build` builds, sorted.
@@ -195,6 +198,7 @@ impl Workspace {
         default_members.sort_unstable();
         Self {
             root,
+            build_directory: target_directory.clone(),
             target_directory,
             members,
             default_members,
@@ -235,12 +239,17 @@ impl Workspace {
                     .ok_or_else(|| METADATA.error("package for each default member"))
             })
             .collect::<Result<Vec<String>>>()?;
-        Ok(Self::new(
+        let mut workspace = Self::new(
             PathBuf::from(METADATA.string(document, "workspace_root")?),
             PathBuf::from(METADATA.string(document, "target_directory")?),
             members,
             default_members,
-        ))
+        );
+        // A Cargo before the build directory set apart writes none: it is the target directory.
+        if let Some(build) = document.get("build_directory").and_then(Value::as_str) {
+            workspace.build_directory = PathBuf::from(build);
+        }
+        Ok(workspace)
     }
 
     /// The members, sorted by name.
@@ -628,6 +637,12 @@ mod tests {
         let workspace = Workspace::from_metadata(DESCRIPTION)?;
         assert_eq!(workspace.root, Path::new("/w"));
         assert_eq!(workspace.target_directory, Path::new("/w/target"));
+        assert_eq!(workspace.build_directory, Path::new("/w/target"));
+        let apart = Workspace::from_metadata(
+            r#"{"packages": [], "workspace_default_members": [],
+            "workspace_root": "/w", "target_directory": "/t", "build_directory": "/b"}"#,
+        )?;
+        assert_eq!(apart.build_directory, Path::new("/b"));
         let members = workspace.members();
         let names: Vec<&str> = members.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["base", "tool", "top"]);

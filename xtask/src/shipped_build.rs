@@ -86,7 +86,8 @@ pub struct OptionFound {
 pub struct FileFound {
     /// The program.
     pub program: String,
-    /// The file, relative to the root of the workspace.
+    /// The file, relative to the root of the workspace; whole when it lies outside it, in a
+    /// target or build directory set apart.
     pub file: String,
     /// The module of aids it belongs to.
     pub module: String,
@@ -130,12 +131,12 @@ struct MemberFolder {
     folder: PathBuf,
 }
 
-/// Where the files a build reads are told: the folders of the members, and the build directory
-/// of the workspace, all relative to its root.
+/// Where the files a build reads are told: the folders of the members, relative to the root of
+/// the workspace, and its target and build directories, whole, wherever they lie.
 #[derive(Debug)]
 struct Places {
     members: Vec<MemberFolder>,
-    target: PathBuf,
+    built: Vec<PathBuf>,
 }
 
 /// A unit the analysis of a program read: its package's manifest, its target's name and kinds,
@@ -153,8 +154,9 @@ struct Unit {
 pub fn check(root: &Path) -> Result<ShippedReport> {
     let list = TestOptionList::read(root)?;
     let workspace = Workspace::load(root)?;
-    // The folders of the members, relative to the root, each with its member, and the build
-    // directory: a file of aids is told under the root, never by a folder above it.
+    // The folders of the members, relative to the root, each with its member, and the target
+    // and build directories, under the root or not (`CARGO_TARGET_DIR`, `build.build-dir`): a
+    // file of aids is told under the root or under them, never by a folder above them.
     let places = Places {
         members: workspace
             .members()
@@ -171,11 +173,11 @@ pub fn check(root: &Path) -> Result<ShippedReport> {
                 })
             })
             .collect(),
-        target: workspace
-            .target_directory
-            .strip_prefix(&workspace.root)
-            .map(Path::to_path_buf)
-            .unwrap_or_default(),
+        built: [&workspace.target_directory, &workspace.build_directory]
+            .into_iter()
+            .filter(|directory| **directory != workspace.root)
+            .cloned()
+            .collect(),
     };
     let programs: Vec<&Member> = workspace
         .members()
@@ -245,6 +247,7 @@ pub fn check(root: &Path) -> Result<ShippedReport> {
             )?);
         }
     }
+    ensure_read(programs.len(), &report)?;
     // The options of a program are each found once (`options_in_graph`); a file, once for each
     // file of dependencies that names it.
     report.options.sort();
@@ -252,6 +255,20 @@ pub fn check(root: &Path) -> Result<ShippedReport> {
     report.files.dedup();
     report.skipped.sort();
     Ok(report)
+}
+
+/// Fails when the workspace has `shipped` programs and `report` read none, each skipped as it
+/// asks features: the check never passes on what it did not read.
+fn ensure_read(shipped: usize, report: &ShippedReport) -> Result<()> {
+    if shipped > 0 && report.programs.is_empty() {
+        return Err(Error::Failed {
+            message: format!(
+                "none of the {shipped} shipped programs was read: each executable asks features \
+                 its build by default does not turn on (`skipped`), nothing could be read of them"
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// The options of the tests on in the graph `graph` of `program`, as `cargo tree` writes it with
@@ -409,12 +426,13 @@ fn dependency_file(file: &Path) -> Option<PathBuf> {
 
 /// The files of modules of aids of `list` that the file of dependencies `text`, read at `path`,
 /// of `program` names. A path the compiler was given relative is relative to `root`, where Cargo
-/// runs it for the members. Every file under the root is read, wherever it lies (a `src/`, a
-/// `build/` or a folder beside the sources, a file a build script made in the build directory):
-/// a file under the folder of a member, `places`, and not in the build directory, as a module of
-/// that member, its path taken from that folder; any other file under the root as a module of
-/// any crate, whose name no file of the build may bear. A folder above the root is never read as
-/// a module. A text with no rule, or a rule with no source, is an error: it was not read.
+/// runs it for the members. A file under the target or the build directory, `places`, under the
+/// root or not, is read as a file a build script made ([`TestOptionList::module_of_built`]);
+/// every other file under the root, wherever it lies (a `src/`, a `build/` or a folder beside the
+/// sources): a file under the folder of a member as a module of that member, its path taken from
+/// that folder; any other as a module of no member ([`TestOptionList::module_of_no_member`]). A
+/// folder above the root or above a build directory is never read as a module. A text with no
+/// rule, or a rule with no source, is an error: it was not read.
 fn files_of_aids(
     program: &str,
     text: &str,
@@ -449,23 +467,29 @@ fn files_of_aids(
         .iter()
         .filter_map(|file| {
             let absolute = root.join(file);
-            let relative = absolute.strip_prefix(root).ok()?;
-            let built =
-                !places.target.as_os_str().is_empty() && relative.starts_with(&places.target);
-            let member = places
-                .members
+            let made = places
+                .built
                 .iter()
-                .filter(|member| !built && relative.starts_with(&member.folder))
-                .max_by_key(|member| member.folder.components().count());
-            let module = match member {
-                Some(member) => {
-                    list.module_of(&member.package, relative.strip_prefix(&member.folder).ok()?)
-                }
-                None => list.module_of_any_crate(relative),
+                .find_map(|directory| absolute.strip_prefix(directory).ok());
+            let relative = absolute.strip_prefix(root).ok();
+            let module = match (made, relative) {
+                (Some(made), _) => list.module_of_built(made),
+                (None, Some(relative)) => match places
+                    .members
+                    .iter()
+                    .filter(|member| relative.starts_with(&member.folder))
+                    .max_by_key(|member| member.folder.components().count())
+                {
+                    Some(member) => {
+                        list.module_of(&member.package, relative.strip_prefix(&member.folder).ok()?)
+                    }
+                    None => list.module_of_no_member(relative),
+                },
+                (None, None) => None,
             }?;
             Some(FileFound {
                 program: program.to_owned(),
-                file: relative.display().to_string(),
+                file: relative.unwrap_or(&absolute).display().to_string(),
                 module: module.to_owned(),
             })
         })
@@ -528,7 +552,7 @@ mod tests {
         Ok(())
     }
 
-    fn places() -> Places {
+    fn places(built: &[&Path]) -> Places {
         Places {
             members: [("a", "crates/a"), ("spaced", "my folder")]
                 .into_iter()
@@ -537,19 +561,26 @@ mod tests {
                     folder: PathBuf::from(folder),
                 })
                 .collect(),
-            target: PathBuf::from("target"),
+            built: built
+                .iter()
+                .map(|directory| directory.to_path_buf())
+                .collect(),
         }
     }
 
-    fn files(text: &str, root: &str) -> Result<Vec<FileFound>> {
+    fn files_built(text: &str, root: &str, built: &[&Path]) -> Result<Vec<FileFound>> {
         files_of_aids(
             "editor",
             text,
             Path::new("editor.d"),
             Path::new(root),
-            &places(),
+            &places(built),
             &list(),
         )
+    }
+
+    fn files(text: &str, root: &str) -> Result<Vec<FileFound>> {
+        files_built(text, root, &[&Path::new(root).join("target")])
     }
 
     #[test]
@@ -610,10 +641,53 @@ mod tests {
                     "target/release/build/a-1/out/test_support.rs",
                     "test_support"
                 ),
-                ("target/release/build/a-1/out/probe/built.rs", "built"),
             ]
         );
         Ok(())
+    }
+
+    /// A target or build directory outside the root (`CARGO_TARGET_DIR`, `build.build-dir`) is
+    /// read as the one under it: what a build script wrote under `out`, by the lines of every
+    /// crate, the folders of the layout of Cargo above never.
+    #[test]
+    fn a_build_directory_outside_the_root_is_read() -> Result<()> {
+        let text = "/elsewhere/build/release/editor: /w/crates/a/src/lib.rs \
+                    /elsewhere/build/release/build/test_support/1/out/plain.rs \
+                    /elsewhere/build/release/build/a/1/out/test_support.rs \
+                    /apart/target/release/build/a/2/out/conformance/x.rs \
+                    /other/test_support.rs\n";
+        let found = files_built(
+            text,
+            "/w",
+            &[Path::new("/apart/target"), Path::new("/elsewhere/build")],
+        )?;
+        let named: Vec<(&str, &str)> = found
+            .iter()
+            .map(|found| (found.file.as_str(), found.module.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [(
+                "/elsewhere/build/release/build/a/1/out/test_support.rs",
+                "test_support"
+            )]
+        );
+        Ok(())
+    }
+
+    /// Shipped programs of which none was read, each asking features, fail the check.
+    #[test]
+    fn shipped_programs_none_read_are_an_error() {
+        let mut report = ShippedReport::default();
+        report.skipped.push(SkippedTarget {
+            program: "editor".to_owned(),
+            target: "editor".to_owned(),
+            required_features: vec!["extra".to_owned()],
+        });
+        assert!(matches!(ensure_read(1, &report), Err(Error::Failed { .. })));
+        assert!(ensure_read(0, &report).is_ok());
+        report.programs.push("editor".to_owned());
+        assert!(ensure_read(1, &report).is_ok());
     }
 
     /// A unit of the program with no file of metadata is an error; a build script or a

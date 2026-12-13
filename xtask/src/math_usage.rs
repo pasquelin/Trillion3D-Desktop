@@ -25,7 +25,8 @@ use crate::crate_graph::maintainer_rules::RESERVED_DEPENDENCIES_OWNER as MATH_CR
 use crate::crate_graph::manifest::{self, Package};
 use crate::crate_graph::read::ENGINE_DIRECTORY;
 use crate::error::{Error, Result};
-use crate::math_api::{for_tests, math_source, public, rust_files, with_rust_file, with_tokens};
+use crate::hardcoded::reader::test_only;
+use crate::math_api::{math_source, public, rust_files, with_rust_file, with_tokens};
 
 /// What one crate names of the maths crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,7 +143,7 @@ fn collect(items: &[Item], elements: &mut BTreeSet<String>) {
             Item::Const(item) => (item.ident.to_string(), &item.vis, &item.attrs),
             Item::Static(item) => (item.ident.to_string(), &item.vis, &item.attrs),
             Item::Mod(module) => {
-                if !for_tests(&module.attrs)
+                if !test_only(&module.attrs)
                     && let Some((_, items)) = &module.content
                 {
                     collect(items, elements);
@@ -151,13 +152,13 @@ fn collect(items: &[Item], elements: &mut BTreeSet<String>) {
             }
             Item::Impl(implementation) => {
                 if implementation.trait_.is_none()
-                    && !for_tests(&implementation.attrs)
+                    && !test_only(&implementation.attrs)
                     && let Some(owner) = implemented_type(implementation)
                 {
                     for inner in &implementation.items {
                         match inner {
                             ImplItem::Fn(method)
-                                if public(&method.vis) && !for_tests(&method.attrs) =>
+                                if public(&method.vis) && !test_only(&method.attrs) =>
                             {
                                 elements.insert(format!("{owner}::{}", method.sig.ident));
                             }
@@ -172,7 +173,7 @@ fn collect(items: &[Item], elements: &mut BTreeSet<String>) {
             }
             _ => continue,
         };
-        if public(visibility) && !for_tests(attributes) {
+        if public(visibility) && !test_only(attributes) {
             elements.insert(name);
         }
     }

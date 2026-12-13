@@ -7,9 +7,9 @@
 //! A barrier of the tests is a `cfg` true only with an option of the tests of the crate that no
 //! exception of the list admits: `feature = "<option>"`, alone, among the terms of an `all(…)`,
 //! or in every term of an `any(…)` but `test`. The code of tests is not read: a module of tests
-//! declared in another file (`#[cfg(test)] mod tests;`, `#[cfg(all(test, unix))]`…), and every
-//! file below it, is never opened, nor is a module of tests written in its parent's file: it is
-//! never compiled outside the tests. The sources read are those under the `src/` of each member
+//! declared in another file (`#[cfg(test)] mod tests;`, `#[cfg(all(test, unix))]`…), or written
+//! in its parent's file, and every file below it, is never opened: it is never compiled outside
+//! the tests. The sources read are those under the `src/` of each member
 //! that is not of the tooling: the tests, benches and examples of a crate never enter a shipped
 //! program. They are read by the walk of the modules of `dev.hardcoded.check`
 //! (`hardcoded::walk_modules`), in parallel on the threads of `dev.hardcoded.threads`, each file
@@ -25,7 +25,7 @@ use syn::{Item, ItemMod};
 
 use crate::error::Result;
 use crate::hardcoded::reader::{
-    conditioned_only_with, declared_test_module, feature_named, is_test_term, path_attribute,
+    conditioned_only_with, feature_named, is_test_term, left_out_test_module, path_attribute,
     test_only,
 };
 use crate::hardcoded::{MODULE_FILE, TestModule, crate_root, shown, walk_modules};
@@ -201,8 +201,8 @@ fn own_name(file: &Path, relative: &Path) -> Option<String> {
 /// Adds to `found` the modules among `items`, inside the inline modules `within`, under a barrier
 /// `barrier` tells (none when the file is not read for them), each with how it is written, and
 /// those under a barrier within a module written in the file that is not one; to `tests`, the
-/// modules of tests declared in another file, which the walk leaves out. A module of tests
-/// written in the file is not read.
+/// modules of tests the walk leaves out ([`left_out_test_module`]). A module of tests written in
+/// the file is not read.
 fn modules_in(
     items: &[Item],
     within: &mut Vec<String>,
@@ -215,8 +215,8 @@ fn modules_in(
             continue;
         };
         let of_tests = test_only(&module.attrs);
-        if of_tests && module.content.is_none() {
-            tests.push(declared_test_module(module, within));
+        if of_tests {
+            tests.extend(left_out_test_module(module, within));
         }
         let gated = barrier.is_some_and(|barrier| behind_barrier(&module.attrs, barrier));
         if gated {
@@ -233,12 +233,13 @@ fn modules_in(
     }
 }
 
-/// How `module` is written.
+/// How `module` is written: inline first, as a `#[path]` on a module written inline names the
+/// folder of its own modules, never a file of its own.
 fn placement(module: &ItemMod) -> Placement {
-    if path_attribute(&module.attrs).is_some() {
-        Placement::Path
-    } else if module.content.is_some() {
+    if module.content.is_some() {
         Placement::Inline
+    } else if path_attribute(&module.attrs).is_some() {
+        Placement::Path
     } else {
         Placement::OwnFile
     }
@@ -349,7 +350,18 @@ mod outer {
                 ("nested", Placement::OwnFile)
             ])
         );
-        assert_eq!(tests, ["unix_file_tests", "test_kit", "outer_tests"]);
+        // A module of tests written inline that declares one in another file is left out with
+        // its folder.
+        assert_eq!(
+            tests,
+            [
+                "tests",
+                "unix_tests",
+                "unix_file_tests",
+                "test_kit",
+                "outer_tests"
+            ]
+        );
     }
 
     #[test]
@@ -398,10 +410,16 @@ mod outer {
              pub mod test_support;\n\
              #[cfg(feature = \"probe\")]\nmod forgotten;\n\
              #[cfg(feature = \"probe\")]\nmod inline {}\n\
+             #[cfg(feature = \"probe\")]\n#[path = \"elsewhere\"]\nmod inline_moved {}\n\
              #[cfg(feature = \"probe\")]\n#[path = \"kit.rs\"]\nmod renamed;\n\
              #[cfg(feature = \"shown\")]\nmod shown;\n\
              #[cfg(test)]\nmod tests;\n\
-             #[cfg(all(test, unix))]\nmod unix_tests;\n",
+             #[cfg(all(test, unix))]\nmod unix_tests;\n\
+             #[cfg(test)]\nmod inline_tests {\n    mod inner {\n        mod helpers;\n    }\n}\n",
+        );
+        directory.write(
+            "crates/owner/src/inline_tests/inner/helpers.rs",
+            "this is not Rust, and it is never opened",
         );
         directory.write(
             "crates/owner/src/test_support.rs",
@@ -443,6 +461,7 @@ mod outer {
         let module = |name: &str| (String::from("owner"), file.clone(), name.to_owned());
         let (package, shown, forgotten) = module("forgotten");
         let (_, _, inline) = module("inline");
+        let (_, _, inline_moved) = module("inline_moved");
         let (_, _, renamed) = module("renamed");
         assert_eq!(
             violations,
@@ -456,6 +475,11 @@ mod outer {
                     package: package.clone(),
                     file: shown.clone(),
                     module: inline,
+                },
+                Violation::TestModuleInline {
+                    package: package.clone(),
+                    file: shown.clone(),
+                    module: inline_moved,
                 },
                 Violation::TestModulePath {
                     package,

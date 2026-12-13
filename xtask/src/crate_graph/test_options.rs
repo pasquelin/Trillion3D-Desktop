@@ -53,6 +53,10 @@ const EVERY_CRATE: &str = "*";
 /// What separates, in an exception, the crate that asks from the option it asks.
 const ASKER_SEPARATOR: char = '>';
 
+/// Fixed (standard): the folder of a build directory where Cargo has a build script write
+/// (`OUT_DIR`).
+const SCRIPT_OUTPUT_FOLDER: &str = "out";
+
 /// An option of the tests, or a module of aids, of one crate or of every crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Scoped {
@@ -246,11 +250,30 @@ impl TestOptionList {
         })
     }
 
-    /// The module of aids of any crate the file `path`, relative to the root of the workspace and
-    /// under the folder of no member, belongs to, as [`Self::module_of`] tells it: a file the
-    /// build directory holds, or a folder beside the members.
-    pub fn module_of_any_crate(&self, path: &Path) -> Option<&str> {
-        self.module_where(path, |_| true)
+    /// The module of aids the file `path`, relative to the root of the workspace and under the
+    /// folder of no member (a folder beside the members), belongs to, as [`Self::module_of`]
+    /// tells it, by the lines of every crate only: a file of no member may be of a third party,
+    /// which a line of one crate never names.
+    pub fn module_of_no_member(&self, path: &Path) -> Option<&str> {
+        self.module_where(path, |module| module.package.is_none())
+    }
+
+    /// The module of aids the file `path`, relative to a build directory, belongs to, as
+    /// [`Self::module_of_no_member`] tells it: only the part of `path` under the first folder
+    /// `out`, where a build script writes, is read, never the folders of the layout of Cargo
+    /// above it (`release/build/<package>/<hash>/`); a file under no such folder, by its name
+    /// alone.
+    pub fn module_of_built(&self, path: &Path) -> Option<&str> {
+        let mut parts = path.components();
+        let written: &Path = if parts
+            .by_ref()
+            .any(|part| part.as_os_str() == SCRIPT_OUTPUT_FOLDER)
+        {
+            parts.as_path()
+        } else {
+            path.file_name().map(Path::new)?
+        };
+        self.module_of_no_member(written)
     }
 
     /// The module of aids among those `scoped` accepts that the file `path` belongs to.
@@ -458,6 +481,25 @@ mod tests {
             Some("built")
         );
         assert_eq!(list.module_of("other", Path::new("probe/built.rs")), None);
+        // A file of no member, of a third party maybe, by the lines of every crate only.
+        assert_eq!(list.module_of_no_member(Path::new("probe/built.rs")), None);
+        assert_eq!(
+            list.module_of_no_member(Path::new("beside/test_support/a.rs")),
+            Some("test_support")
+        );
+        // In a build directory, only what a build script wrote under `out` is read.
+        for (path, module) in [
+            ("release/build/test_support/1/out/a.rs", None),
+            (
+                "release/build/a/1/out/test_support/a.rs",
+                Some("test_support"),
+            ),
+            ("release/build/a/1/out/built.rs", None),
+            ("release/test_support/a.rs", None),
+            ("release/test_support.rs", Some("test_support")),
+        ] {
+            assert_eq!(list.module_of_built(Path::new(path)), module, "{path}");
+        }
         let names: Vec<&OsStr> = module_names(Path::new("a/b/c.rs")).collect();
         assert_eq!(names, ["c", "a", "b"]);
         Ok(())

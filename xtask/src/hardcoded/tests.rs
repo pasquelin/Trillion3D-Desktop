@@ -39,10 +39,7 @@ fn options(paths: &[&str]) -> Options {
             .iter()
             .collect(),
         bounds: false,
-        threads: crate::settings::HardcodedSettings::default()
-            .threads
-            .try_into()
-            .unwrap_or(usize::MAX),
+        threads: crate::settings::HardcodedSettings::default().thread_count(),
     }
 }
 
@@ -453,6 +450,23 @@ fn a_module_of_tests_declared_inline_is_never_opened() -> Result<()> {
     directory.write("crates/t3dd_a/src/a/b/tests.rs", "fn broken( {\n");
     let report = checked(directory.path(), &["crates/*/src"])?;
     assert_eq!((report.files, report.test_files), (1, 1));
+    Ok(())
+}
+
+/// A module of tests written inline that declares, at any depth, a module in another file
+/// leaves that file out unopened, as a module of tests declared in another file does.
+#[test]
+fn a_module_declared_within_an_inline_module_of_tests_is_never_opened() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-within-inline-tests");
+    directory.write(
+        "crates/t3dd_a/src/lib.rs",
+        "#[cfg(test)]\nmod tests {\n    mod helpers;\n    mod inner {\n        mod deeper;\n    }\n}\n\
+         #[cfg(test)]\nmod whole {\n    fn aid() {}\n}\n",
+    );
+    directory.write("crates/t3dd_a/src/tests/helpers.rs", "fn broken( {\n");
+    directory.write("crates/t3dd_a/src/tests/inner/deeper.rs", "fn broken( {\n");
+    let report = checked(directory.path(), &["crates/*/src"])?;
+    assert_eq!((report.files, report.test_files), (1, 2));
     Ok(())
 }
 

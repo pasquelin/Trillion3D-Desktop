@@ -76,7 +76,7 @@ pub mod commands {
     );
     t3dd_base::error_code!(
         /// The check could not read the graphs, build the programs or read what they were built
-        /// from.
+        /// from, or read no shipped program.
         pub CHECK_FAILED = "dev.shipped_build.check_failed"
     );
 
@@ -92,7 +92,7 @@ pub mod commands {
     /// features its build by default does not turn on is not read: it is named in `skipped`.
     /// Fails with `dev.shipped_build.tests_shipped` when a program holds one, each in the result;
     /// with `dev.shipped_build.check_failed` when a graph, an analysis or a file of dependencies
-    /// cannot be read, or reads empty.
+    /// cannot be read, or reads empty, or when no shipped program was read.
     #[command(name = "dev.shipped_build.check", effect = control, phase = immediate,
               scope = global, idempotent, errors(TESTS_SHIPPED, CHECK_FAILED),
               example(args = "{}"))]

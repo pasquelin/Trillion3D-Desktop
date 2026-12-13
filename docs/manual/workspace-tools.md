@@ -118,7 +118,7 @@ format = "t3dd.settings.v1"
 | `dev.hardcoded.allowed_literals` | the literals `dev.hardcoded.check` admits anywhere | `[0, 1]` | `0` to `16` items, each `-9007199254740991` to `9007199254740991` | project, session |
 | `dev.hardcoded.paths` | the code `dev.hardcoded.check` reads | `["crates/*/src","xtask/src","tools/*/src","examples/*/src","bench/*/src","bench/*/*/src"]` | `1` to `256` items | project, session |
 | `dev.hardcoded.excluded_paths` | the folders or files `dev.hardcoded.check` leaves out of its paths, each named whole and present: the sixteen preparatory benches | `["bench/prep-commandes-common","bench/prep-commandes-compilation","bench/prep-commandes-mcp-liste","bench/prep-commandes-recherche","bench/prep-commandes-reveil","bench/prep-commandes-socket","bench/prep-ecs","bench/prep-frame-attente","bench/prep-maths","bench/prep-memoire","bench/prep-ordonnanceur","bench/prep-pistes","bench/prep-reglages-formats","bench/prep-reglages-lecture","bench/prep-scene-formats","bench/prep-temps-rationnel"]` | `0` to `256` items | project, session |
-| `dev.hardcoded.threads` | the threads of `dev.hardcoded.check` and of the reading of the files borrowed by `dev.build_settings.check`, `0` for one per core, never more than the cores | `0` | `0` to `4294967295` | project, session |
+| `dev.hardcoded.threads` | the threads of `dev.hardcoded.check`, of the reading of the files borrowed by `dev.build_settings.check`, and of the reading of the sources by `dev.crate_graph.check`, which takes the project's value only (it reads no session value), `0` for one per core, never more than the cores | `0` | `0` to `4294967295` | project, session |
 | `dev.settings_coverage.report_dir` | the folder of the report of `dev.settings_coverage.check` | `bench/resultats/brut/settings-coverage/<date>/` | `1` to `4096` characters | project, session |
 | `dev.settings_coverage.write_report` | whether `dev.settings_coverage.check` writes its dated report; its result holds what the report holds, written or not | `true` | — | project, session |
 | `dev.crate_graph.game_workspaces` | the games whose graph `dev.crate_graph.check` reads, and the games of `dev.settings_coverage.check`; a merge never takes a value typed for one call | `["examples/p1-simulation"]` | `0` to `64` items | project |
@@ -1633,17 +1633,22 @@ proofs:
   refused, on the side of caution: Cargo says which units they alone take only by an unstable
   option. Every file under the root of the workspace that bears the name of a module of the list,
   in the name of a folder or of the file, is told, wherever it lies: under the `src/` of a member,
-  in another folder of a member (`build/`), in a folder beside the members, or in the build
-  directory, a file a build script made (`target/…/out/`). A file under the folder of a member
-  is a module of that member; any other, a module of any crate. Only a folder above the root of
-  the workspace that bears the name of a module tells nothing. A unit of the program with no
+  in another folder of a member (`build/`), or in a folder beside the members. A file under the
+  folder of a member is a module of that member; any other is read by the lines of every crate
+  only (`*/<module>`), as it may be of a third party. A file a build script made in the target or
+  the build directory, under the root or set apart (`CARGO_TARGET_DIR`, `build.build-dir`), is
+  read the same way, by what lies under its folder `out/` only, never by the folders Cargo lays
+  out above it. Only a folder above the root of the workspace, or above a target or build
+  directory, that bears the name of a module tells nothing. A unit of the program with no
   file of dependencies to read fails the command, never passes it. An aid inlined or renamed
   still sits in a file listed. The symbols are not read: the release profile strips them.
 
 The build of the whole workspace, that of the step `release`, is not read: Cargo joins there the
 features of every member, so that the reference backend the test pattern asks would be in the
 editor too. An executable that asks features (`required-features`) its build by default does not
-turn on is not read: it is named in `skipped`, and does not fail the command.
+turn on is not read: it is named in `skipped`, and does not fail the command; but when no
+shipped program has an executable read, the command fails (`dev.shipped_build.check_failed`):
+it never passes on what it did not read.
 
 The second proof reads the analysis for the machine that runs it only; the graph covers every
 target.
@@ -1667,15 +1672,19 @@ The command fails (`dev.shipped_build.tests_shipped`, status `1`) when a program
 of the tests or a file of a module of aids, each named in the result;
 `dev.shipped_build.check_failed` when a graph, an analysis or a file of dependencies cannot be
 read, or reads empty: a graph without its program, a unit of a program without a file of
-dependencies, a file of dependencies without its rule or without a source. It never touches the
+dependencies, a file of dependencies without its rule or without a source, shipped programs of
+which none was read. It never touches the
 build of the step `release`; what it analysed is taken again on the next run.
 
 `target/shipped-check` keeps the analysis of each unit for each set of sources and features it has
 read: Cargo never removes an older one, so the folder grows as the features of the programs
 change. It goes with `target/` (`cargo clean`), or alone with
 `cargo clean --target-dir target/shipped-check`; the next run then analyses everything again, at
-the cost of a cold run. Cargo has no stable way yet to keep only the last analysis of each unit
-(its collection of unused files, `-Z gc`, is unstable), so the command does not prune it itself.
+the cost of a cold run. Cargo itself never cleans a target directory: its collection of unused
+files (`-Zgc`, `cargo clean gc`, still unstable; only `cache.auto-clean-frequency` is stable,
+since Cargo 1.88) cleans only its global cache, under `CARGO_HOME`. Cleaning a target directory
+is not in Cargo yet, only a goal of the Rust project for 2025 and 2026; a third-party tool,
+`cargo-sweep`, removes its files by date. So the command does not prune the folder itself.
 
 ## Run steps of the checks: `dev.check.run`
 
