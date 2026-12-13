@@ -7,6 +7,8 @@ use t3dd_settings::{
     CombinationError, KeyedSetting, SettingChoice, SettingSetValue, SettingType, Settings,
 };
 
+use t3dd_tasks::Choice;
+
 use crate::model::path::{INDIRECT_LEVELS, PATH_FORCE_SETTING, PathForce, PathForces, Technique};
 
 /// Which realization opens the devices (`gpu.backend`).
@@ -102,19 +104,6 @@ pub enum BackgroundQueueChoice {
     /// Bounded slices after the image.
     Slices,
     /// No background work on the GPU.
-    Off,
-}
-
-/// A capability on or off (`gpu.tile.mode`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "gpu.on_off_choice")]
-pub enum OnOffChoice {
-    /// As the device carries it.
-    #[default]
-    Auto,
-    /// On, or blocked where the device does not carry it.
-    On,
-    /// Off.
     Off,
 }
 
@@ -276,11 +265,11 @@ pub struct GpuQueueSettings {
 #[settings(domain = "gpu.tile", group = none)]
 pub struct GpuTileSettings {
     /// The tile memory: as read, on, or off.
-    #[setting(default = OnOffChoice::Auto, machine = none,
+    #[setting(default = Choice::Auto, machine = none,
               origin = "reasoning: the capability read",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the paths are chosen at the opening"))]
-    pub mode: OnOffChoice,
+    pub mode: Choice,
 }
 
 /// The setting `gpu.mesh.mode`.
@@ -374,7 +363,7 @@ pub struct PathSettingValues<'a> {
     /// `gpu.queue.*`.
     pub queue: &'a GpuQueueSettings,
     /// `gpu.tile.mode`.
-    pub tile: OnOffChoice,
+    pub tile: Choice,
     /// `gpu.mesh.mode`.
     pub mesh: AutoOffChoice,
     /// `gpu.rays.mode`.
@@ -410,9 +399,9 @@ impl PathSettingValues<'_> {
         forces.set(
             Technique::TileMemory,
             match self.tile {
-                OnOffChoice::Auto => PathForce::Follow,
-                OnOffChoice::On => PathForce::Native,
-                OnOffChoice::Off => PathForce::Off,
+                Choice::Auto => PathForce::Follow,
+                Choice::On => PathForce::Native,
+                Choice::Off => PathForce::Off,
             },
         )?;
         let auto_off = |choice| match choice {
@@ -529,7 +518,7 @@ mod tests {
         );
         let values = PathSettingValues {
             queue: &GpuQueueSettings::default(),
-            tile: OnOffChoice::Auto,
+            tile: Choice::Auto,
             mesh: AutoOffChoice::Auto,
             rays: AutoOffChoice::Auto,
             indirect_max_level: None,

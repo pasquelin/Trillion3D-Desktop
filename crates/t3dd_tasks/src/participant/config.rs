@@ -11,6 +11,7 @@ use core::ops::RangeInclusive;
 use t3dd_alloc::settings::ArenaRetention;
 use t3dd_base::noise::NoiseRule;
 use t3dd_base::{HostKind, NS_PER_MS, NanoDuration};
+use t3dd_reflect::Reflect;
 use t3dd_topology::{Placement, ThreadClass, WorkerRules};
 
 use crate::commands::TaskThrottleSettings;
@@ -25,8 +26,13 @@ pub enum Count {
     Set(u32),
 }
 
-/// Whether a family helps another, or a rule decides (§3.6, §3.23).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+/// On, off, or left to a rule: whether a family helps another (§3.6, §3.23), whether a thief
+/// steals in its domain first (`task.steal.domain_first`), whether the GPU uses a capability
+/// (`gpu.tile.mode`). The type a setting of three such choices holds.
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_settings::SettingChoice, Reflect,
+)]
+#[reflect(name = "task.auto_on_off_choice")]
 pub enum Choice {
     /// The derived rule decides.
     #[default]
@@ -38,7 +44,10 @@ pub enum Choice {
 }
 
 /// When the frame workers take background steps (`task.frame_helps_background`, §3.13).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_settings::SettingChoice, Reflect,
+)]
+#[reflect(name = "task.frame_helps_background_choice")]
 pub enum FrameHelpsBackground {
     /// Never: the service family alone.
     Never,
@@ -50,7 +59,10 @@ pub enum FrameHelpsBackground {
 }
 
 /// How many sleepers a post wakes (`task.wake_policy`, §3.9).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_settings::SettingChoice, Reflect,
+)]
+#[reflect(name = "task.wake_policy_choice")]
 pub enum WakePolicy {
     /// One, and the one that finds work wakes the next.
     #[default]

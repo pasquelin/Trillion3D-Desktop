@@ -575,7 +575,7 @@ fn pin_rule(view: &FactView<'_>) -> SettingValue {
     let placement = topology_of_facts(view).map_or(Placement::Off, |topology| {
         placement_rule(system_of(view), &topology)
     });
-    PinWorkers::of(placement).to_value()
+    placement.to_value()
 }
 
 /// The spinning of a service worker before sleep with `levels` levels in use, in calibrated
@@ -770,43 +770,6 @@ pub enum ServiceHelps {
     Steal,
 }
 
-/// How the frame workers are placed (`task.pin_workers`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_settings::SettingChoice, Reflect)]
-#[reflect(name = "task.pin_workers_choice")]
-pub enum PinWorkers {
-    /// Not placed.
-    #[default]
-    Off,
-    /// On the units of the fast levels.
-    Level,
-    /// The same preference, soft.
-    LevelSoft,
-    /// One core per worker.
-    Core,
-}
-
-impl PinWorkers {
-    /// The choice of `placement`.
-    fn of(placement: Placement) -> Self {
-        match placement {
-            Placement::Off => Self::Off,
-            Placement::Level => Self::Level,
-            Placement::LevelSoft => Self::LevelSoft,
-            Placement::Core => Self::Core,
-        }
-    }
-
-    /// The placement.
-    pub fn placement(self) -> Placement {
-        match self {
-            Self::Off => Placement::Off,
-            Self::Level => Placement::Level,
-            Self::LevelSoft => Placement::LevelSoft,
-            Self::Core => Placement::Core,
-        }
-    }
-}
-
 /// A rule the scheduler applies, or turned off (`task.tail_fast_only`, `task.perf_hint`,
 /// `task.throttle.probe`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, t3dd_settings::SettingChoice, Reflect)]
@@ -826,51 +789,6 @@ impl AutoOff {
             Self::Off => Choice::Off,
         }
     }
-}
-
-/// A rule the scheduler applies, or forced (`task.steal.domain_first`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, t3dd_settings::SettingChoice, Reflect)]
-#[reflect(name = "task.auto_on_off_choice")]
-pub enum AutoOnOff {
-    /// The scheduler's rule.
-    Auto,
-    /// Always.
-    On,
-    /// Never.
-    Off,
-}
-
-impl AutoOnOff {
-    /// The choice of the configuration.
-    fn choice(self) -> Choice {
-        match self {
-            Self::Auto => Choice::Auto,
-            Self::On => Choice::On,
-            Self::Off => Choice::Off,
-        }
-    }
-}
-
-/// How many sleepers a post wakes (`task.wake_policy`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, t3dd_settings::SettingChoice, Reflect)]
-#[reflect(name = "task.wake_policy_choice")]
-pub enum WakeChoice {
-    /// One, and the one that finds work wakes the next.
-    Chain,
-    /// As many as the tasks posted, up to `task.wake_burst_ratio` of the family.
-    Burst,
-}
-
-/// When the frame workers take background steps (`task.frame_helps_background`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, t3dd_settings::SettingChoice, Reflect)]
-#[reflect(name = "task.frame_helps_background_choice")]
-pub enum FrameHelps {
-    /// Never.
-    Never,
-    /// Only while no track simulates.
-    LoadingOnly,
-    /// Whenever no run of a frame band is open.
-    BetweenRuns,
 }
 
 /// The class a refused real-time sound thread falls back to
@@ -1070,7 +988,7 @@ pub struct TaskSettings {
     /// with capacities, soft under Windows; taken at the next rest of each worker.
     #[setting(default = derived(pin_rule, reads = ["os", "cpu.levels"]),
               origin = "fact: cpu.levels", sources = "project, platform", writer = author)]
-    pub pin_workers: PinWorkers,
+    pub pin_workers: Placement,
 
     /// The class of the frame workers; taken at the next rest of each thread.
     #[setting(default = FrameClass::Critical, machine = none,
@@ -1126,10 +1044,10 @@ pub struct TaskSettings {
     pub spin_before_sleep_max_fraction: f64,
 
     /// How many sleepers a post wakes.
-    #[setting(default = WakeChoice::Chain, machine = none,
+    #[setting(default = WakePolicy::Chain, machine = none,
               origin = "measure: prep-ordonnanceur B, commit 51bdf39: burst within the noise",
               sources = "platform", writer = author)]
-    pub wake_policy: WakeChoice,
+    pub wake_policy: WakePolicy,
 
     /// The part of a family a burst wakes at most.
     #[reflect(range(0.05..=1.0), unit = "ratio")]
@@ -1232,10 +1150,10 @@ pub struct TaskSettings {
     pub step_overruns_before_demotion: u32,
 
     /// When the frame workers take background steps.
-    #[setting(default = FrameHelps::BetweenRuns, machine = none,
+    #[setting(default = FrameHelpsBackground::BetweenRuns, machine = none,
               origin = "to_measure: bench/ordonnanceur, background",
               sources = "project, platform", writer = author)]
-    pub frame_helps_background: FrameHelps,
+    pub frame_helps_background: FrameHelpsBackground,
 
     /// The places of the queue of a participant, a power of two.
     #[reflect(range(64..=65536), unit = "count(slots)")]
@@ -1928,10 +1846,10 @@ pub struct TaskBackgroundSettings {
 pub struct TaskStealSettings {
     /// Whether a thief steals in its domain of cache first: the scheduler's rule (two domains
     /// or more, workers placed), or forced.
-    #[setting(default = AutoOnOff::Auto, machine = none,
+    #[setting(default = Choice::Auto, machine = none,
               origin = "to_measure: bench/ordonnanceur, domains; the rule reads the domains at run time",
               sources = "project, platform", writer = author)]
-    pub domain_first: AutoOnOff,
+    pub domain_first: Choice,
 }
 
 /// The settings of the domain `task.perf_hint`.
@@ -2566,7 +2484,7 @@ impl TaskSettingSets {
             fixed_task_slots: count(authored("task.fixed_task_slots"), task.fixed_task_slots),
             fixed_task_rule: self.fixed_task_slots.rule(),
             boxed_task_slots: count(authored("task.boxed_task_slots"), task.boxed_task_slots),
-            pin_workers: authored_or(authored("task.pin_workers"), task.pin_workers.placement()),
+            pin_workers: authored_or(authored("task.pin_workers"), task.pin_workers),
             local_queue_slots: task.local_queue_slots,
             attached_inbox_slots: task.attached_inbox_slots,
             frame_class: task.frame_class.class(),
@@ -2594,7 +2512,7 @@ impl TaskSettingSets {
                 Choice::Auto
             },
             tail_fast_only: task.tail_fast_only.choice(),
-            steal_domain_first: self.steal.domain_first.choice(),
+            steal_domain_first: self.steal.domain_first,
             spin_ratio_frame: self.spin_ratio.frame,
             spin_ratio_service: authored_or(
                 authored("task.spin_before_sleep_ratio.service"),
@@ -2607,20 +2525,13 @@ impl TaskSettingSets {
             spin_calibration_max: millis(self.spin_calibration.max_ms),
             service_start_wait: millis(self.service.start_wait_ms),
             spins_before_yield: task.spins_before_yield,
-            wake_policy: match task.wake_policy {
-                WakeChoice::Chain => WakePolicy::Chain,
-                WakeChoice::Burst => WakePolicy::Burst,
-            },
+            wake_policy: task.wake_policy,
             wake_burst_ratio: task.wake_burst_ratio,
             max_searching_ratio: task.max_searching_ratio,
             steal_retries: task.steal_retries,
             batch_budget_fraction: task.batch_budget_fraction,
             background_step_budget_fraction: task.background_step_budget_fraction,
-            frame_helps_background: match task.frame_helps_background {
-                FrameHelps::Never => FrameHelpsBackground::Never,
-                FrameHelps::LoadingOnly => FrameHelpsBackground::LoadingOnly,
-                FrameHelps::BetweenRuns => FrameHelpsBackground::BetweenRuns,
-            },
+            frame_helps_background: task.frame_helps_background,
             counters: task.counters,
             overflow_report_interval: millis(task.overflow_report_interval_ms),
             stack_bytes_frame: bytes(self.stack.frame),
