@@ -312,17 +312,28 @@ fn a_stop_after_the_main_track_closed_passes() -> Outcome {
 #[test]
 fn a_stop_racing_the_closing_of_the_main_track_passes() -> Outcome {
     // The closing at each place of the gate: before its read of the track, between that read and
-    // the exchange of the place of the stop, and after its deposit.
+    // the exchange of the place of the stop, and after its deposit. A closing before the deposit
+    // is followed by the lot its wake brings, which finds no stop: the stop must wake the
+    // service again.
     for when in 0..3 {
         let (registry, track, _own, service) = fresh()?;
         let registry = Arc::new(registry);
-        let mut lot = Service::open(&registry)?;
+        let lot = Rc::new(RefCell::new(Service::open(&registry)?));
         let commands = Rc::new(RefCell::new(Some(track.commands)));
+        // The wakes of the service once the lot that follows the closing ran.
+        let after_close = Rc::new(core::cell::Cell::new(0));
         let close = {
             let (registry, commands) = (Arc::clone(&registry), Rc::clone(&commands));
+            let (lot, after_close, service) = (
+                Rc::clone(&lot),
+                Rc::clone(&after_close),
+                Arc::clone(&service),
+            );
             move || {
                 if let Some(commands) = commands.borrow_mut().take() {
                     registry.close_track_for_good(commands, None);
+                    assert!(!lot.borrow_mut().lot(&registry), "no stop to release yet");
+                    after_close.set(wakes_of(&service));
                 }
             }
         };
@@ -336,9 +347,17 @@ fn a_stop_racing_the_closing_of_the_main_track_passes() -> Outcome {
         ask_the_stop(&registry, &mut interface())?;
         crate::boundary::BEFORE_STOP_PLACE.with(|pause| pause.borrow_mut().take());
         if when == 2 {
-            close();
+            // The closing after the deposit: its own wake is the one after the stop.
+            if let Some(commands) = commands.borrow_mut().take() {
+                after_close.set(wakes_of(&service));
+                registry.close_track_for_good(commands, None);
+            }
         }
-        assert!(wakes_of(&service) >= 1, "case {when}: the service is woken");
+        assert!(
+            wakes_of(&service) > after_close.get(),
+            "case {when}: the service is woken after the stop is in its place"
+        );
+        let mut lot = lot.borrow_mut();
         assert!(lot.lot(&registry), "case {when}: the lot releases the stop");
         assert_eq!(lot.lent.value, HALTED, "case {when}: node S2 ran it");
     }
@@ -435,7 +454,9 @@ fn loom_track_waker_loses_no_wake() {
     loom::model(|| {
         use loom::sync::Arc as ModelArc;
         use loom::sync::atomic::{AtomicBool as ModelBool, AtomicUsize as ModelUsize};
-        let mark = ModelArc::new(ModelBool::new(false));
+        // Raised by a deposit before, which the boundary lowers now. The queue orders nothing
+        // itself: the barriers of the protocol alone make one side see the other.
+        let mark = ModelArc::new(ModelBool::new(true));
         let queue = ModelArc::new(ModelUsize::new(0));
         let wakes = ModelArc::new(ModelUsize::new(0));
         // A deposit of another thread: the call in the queue, then the mark, the own wake for
@@ -447,7 +468,7 @@ fn loom_track_waker_loses_no_wake() {
                 ModelArc::clone(&wakes),
             );
             loom::thread::spawn(move || {
-                queue.fetch_add(1, Ordering::SeqCst);
+                queue.fetch_add(1, Ordering::Relaxed);
                 if crate::registry::raise_mark(&*mark) {
                     wakes.fetch_add(1, Ordering::SeqCst);
                 }
@@ -473,5 +494,5 @@ fn queue_read(
     queue: &loom::sync::atomic::AtomicUsize,
 ) -> usize {
     crate::registry::lower_mark(mark);
-    queue.load(Ordering::SeqCst)
+    queue.load(Ordering::Relaxed)
 }
