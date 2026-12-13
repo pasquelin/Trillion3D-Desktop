@@ -4,11 +4,11 @@
 |---|---|
 | **Chantier** | P2 |
 | **Statut** | BROUILLON |
-| **Date** | 2026-12-11 (reprise après la conformité du même jour : G1 à G4, M1 à M13, F1 à F16) |
+| **Date** | 2026-12-11 ; seconde reprise le 2026-12-14, après la seconde lecture de conformité (C-3 tenu tel qu'il est promis aujourd'hui, compilateurs lancés par `t3dd_process_transport`, surveillance des sources par `notify`, chemin de la première image de DEC-316) |
 | **Specs d'entrée** | `docs/specs/shaders-et-pipelines.md` (relue en entier le 2026-12-11, §17 compris) ; pour ce qu'elles demandent à ce système : `docs/specs/rhi.md`, `docs/specs/render-graph.md`, `docs/specs/presentation-et-latence.md` |
-| **Études d'entrée** | `docs/references/etude-gpu-shaders.md` (§2.7, R7, B-GPU-7, B-GPU-8) ; `etude-editeur.md` (T-EDI-11) ; `etude-export-web.md` (T-WEB-10, T-WEB-12, T-WEB-13, T-NON-65) ; `etude-effets-visuels.md` (lancement indirect, noyaux communs) ; `etude-usages-hors-jeu.md` (configurateurs, film, production virtuelle) ; `trillion3d-export-web.md` |
-| **Crates concernées** | `t3dd_shader` (couche 2 ; module `shader`, dans le jeu) ; `t3dd_shader_build` (**neuve**, couche 5 comme les autres outils de préparation ; module `shader_build`, hôtes « outil » et « éditeur », jamais dans un jeu livré) ; par demande à leurs designs : `t3dd_gpu` (les types de la forme d'un pipeline), `t3dd_render_graph`, `t3dd_tasks`, la façade |
-| **Designs dont celui-ci dépend** | `gpu.md` (VALIDÉ : §3.7, §3.14, §3.15, §13.6), `render-graph.md` (VALIDÉ, DEC-314 : demande S1, §12), `presentation.md` (VALIDÉ : §3.11, §3.13, §13.6), `ordonnanceur.md` (VALIDÉ : §3.6, §3.12, §3.13), `frame.md`, `core.md`, `reglages.md`, `commandes.md` |
+| **Études d'entrée** | `docs/references/etude-gpu-shaders.md` (§2.7, R7, B-GPU-7, B-GPU-8) ; `etude-editeur.md` (T-EDI-11) ; `etude-export-web.md` (T-WEB-10, T-WEB-12, T-WEB-13, T-NON-65) ; `etude-effets-visuels.md` (lancement indirect, noyaux communs, T-EFX-23) ; `etude-usages-hors-jeu.md` (configurateurs, film, production virtuelle) ; `trillion3d-export-web.md` |
+| **Crates concernées** | `t3dd_shader` (couche 2, `kind = "module"` : module `shader`, hôtes `game` et `editor`, dans le jeu) ; `t3dd_shader_package` (**neuve**, couche 2, **sans `kind`** : une bibliothèque ordinaire comme `t3dd_gpu`, le seul format du paquet) ; `t3dd_shader_build` (**neuve**, couche 5, `kind = "tool"` : jamais dans un jeu, refusée dans le graphe d'un jeu par le contrôle `tool-in-game` déjà écrit) ; par demande à leurs designs : `t3dd_gpu` (les types de la forme d'un pipeline), `t3dd_render_graph`, `t3dd_process_transport` (`core.md`), la façade |
+| **Designs dont celui-ci dépend** | `gpu.md` (VALIDÉ : §3.7, §3.14, §3.15, §12, §13.6), `render-graph.md` (VALIDÉ, DEC-314 : demande S1, §3.6, §12), `presentation.md` (VALIDÉ : §3.11, §3.13, §13.6, amendement 18), `ordonnanceur.md` (VALIDÉ : §3.3, §3.6, §3.12, §3.13), `core.md` (VALIDÉ ; amendement 74, `t3dd_process_transport`), `renderer.md` (§14.1, le chemin de la première image, DEC-316), `frame.md`, `reglages.md`, `commandes.md`, `workspace.md` |
 
 ## Résumé pour le mainteneur (une page)
 
@@ -30,10 +30,12 @@ saccade de compilation, le défaut D6.
    « ubershader »), préparée au chargement, qui dessine **la même image**, plus lentement (de
    l'ordre de quatre fois et demie sur l'exemple d'Apple), le temps du cas imprévu ; le cas est noté
    et préparé au chargement suivant. Unreal n'a ce repli que pour trois familles de passes.
-3. **Aucun pipeline n'est créé à la demande après le chargement** dans un jeu à inventaire complet
-   (C-3, compteur à l'appui, banc bloquant). Les variantes que les niveaux de rendu et les réglages
-   du jeu peuvent atteindre sont préparées dès le chargement ; ce qui manquerait encore se prépare
-   en fond, l'ancien rendu restant affiché.
+3. **Aucun pipeline n'est créé après le chargement** (C-3 tel qu'il est promis aujourd'hui : le
+   compteur de la couche GPU ne bouge pas, essai bloquant). Tout ce que le contenu, les niveaux de
+   rendu et les réglages du jeu peuvent atteindre est préparé au chargement ; un cas que personne
+   n'a déclaré dessine par la variante à branchements, sans rien créer. Pour un monde ouvert trop
+   grand pour tout préparer d'un coup, la question 1 propose une autre lecture de C-3 ; le design
+   tient sous les deux réponses.
 4. **Moins de programmes et moins de pipelines** : chaque dimension de variation dit si elle crée
    un programme, une constante fixée à la création du pipeline ou un branchement ; un budget fait
    échouer la préparation du jeu s'il est dépassé ; les sommets sont lus par le shader.
@@ -41,17 +43,22 @@ saccade de compilation, le défaut D6.
    session de jeu humaine ; rien n'est évincé par une minuterie.
 
 **Le compilateur des shaders ne tourne jamais dans le jeu.** Slang et, au choix d'un projet, Rust
-sont compilés à la préparation, par des programmes lancés à part et jamais attendus par un fil du
-moteur : aucun `unsafe`, et un compilateur qui plante n'emporte ni le jeu ni l'éditeur.
+sont compilés à la préparation, par des programmes lancés à part par l'outil commun du moteur
+(`t3dd_process_transport`) : un compilateur qui pend est arrêté avec tout ce qu'il a lancé, à son
+échéance ; aucun fil du moteur ne l'attend ; aucun `unsafe` ; un compilateur qui plante n'emporte ni
+le jeu ni l'éditeur.
 
 **Ce qui revient au mainteneur** (§13.4) : huit choix, chacun avec ma recommandation. Le plus
-important : **ce que compte C-3 dans un monde ouvert** (recommandé : zéro création « à la
-demande » ; les créations faites d'avance par le chargement progressif et les reconfigurations
-publiées à part ; la définition de C-3 s'amende en ce sens).
+important : **ce que compte C-3 dans un monde ouvert**. Aujourd'hui, C-3 compte toute création après
+le chargement, et le design le tient. Recommandé : ne compter que les créations « à la demande » et
+publier à part celles que le chargement progressif fait d'avance ; cela changerait une promesse
+écrite (le brief de P2, la règle des critères, `gpu.md`), donc seulement si vous le dites.
 
-**Les lots** (§14) : huit lots. `shader-L1` (le module du jeu) et `shader-build-L1` (la chaîne Slang
-vers les trois API) donnent ce que `graphe-L1` et le premier lot de `renderer.md` demandent ; ils
-attendent `gpu-L6`, qui livre les types de la forme d'un pipeline.
+**Les lots** (§14) : neuf lots de ce design (dont un seulement si la question 1 est tranchée (a)),
+plus un banc qui peut partir tout de suite (B-GPU-8,
+le choix mesuré de la chaîne vers Metal). Sur le chemin de la première image 3D (DEC-316, §14.1 de
+`renderer.md`) : `gpu-L6` (les types d'un pipeline), puis `shader-L1` (le module du jeu), puis
+`shader-build-L1` (la chaîne Slang vers les trois API). Ils attendent votre validation de ce design.
 
 ## 1. Objectifs et non-objectifs
 
@@ -65,8 +72,8 @@ attendent `gpu-L6`, qui livre les types de la forme d'un pipeline.
 - Un **inventaire** de tous les pipelines d'un jeu, énumérable avant l'exécution et compté par
   plateforme (EX-2, Q-1), qui comprend toutes les variantes que le contenu, les niveaux de rendu et
   les réglages peuvent atteindre, complété en développement par les cas imprévus captés.
-- La **préparation au chargement** de tout pipeline requis (S1 de `render-graph.md`, C-3, EX-1),
-  ordonnée par la première utilisation, sur toute la machine pendant un écran de chargement.
+- La **préparation au chargement** de tout pipeline que le jeu peut atteindre (S1 de
+  `render-graph.md`, C-3, EX-1), les plus longs d'abord, à la largeur que chaque API permet.
 - Une **chaîne de repli** sans attente : variante spécialisée, variante à branchements de la même
   recette, matière neutre du moteur, passe sautée avec son groupe (EX-21, Q-2).
 - Des **paquets** de shaders scellés (`gpu.md` §3.14), lus sans désérialisation lourde (EX-7, D13).
@@ -77,7 +84,10 @@ attendent `gpu-L6`, qui livre les types de la forme d'un pipeline.
   les **pipelines en morceaux** là où le système les porte (T-GPU-13).
 - Le **rechargement à chaud** en développement, par pipelines et, sous Vulkan, par objets de
   shader (EX-9, T-EDI-11, T-GPU-13, D10).
-- Tout pilotable (`shader.*`, `shader_build.*`), tout réglable, deux modules.
+- Les **compilateurs lancés** par l'outil commun du moteur, `t3dd_process_transport` (`core.md`
+  amendement 74, une seule écriture, DEC-072) : arbre entier arrêté, fin attendue sans sondage.
+- Tout pilotable (`shader.*`, `shader_build.*`), tout réglable ; un module (`shader`) et un outil
+  (`shader_build`).
 
 **Non-objectifs.**
 
@@ -88,20 +98,22 @@ attendent `gpu-L6`, qui livre les types de la forme d'un pipeline.
 | Le graphe de matière et sa traduction en source | le design des matières (P3), la préparation des assets (P4) ; Q-8 est cadrée au §2 |
 | La passe finale de sortie (tonalité, gamut) | contrat : `presentation.md` §3.13 ; contenu : `image-finale.md` (P3c) ; compilation et variantes : ici |
 | Les pipelines de rayons et les graphes de travail | la forme de leurs paquets est prévue ; leur préparation s'écrit avec P3c et P10 |
-| La surveillance générale des fichiers | P4 (`io-et-streaming.md`) ; en P2, le service de compilation relève ses seules sources (§3.12) |
+| La surveillance générale des fichiers | P4 (`io-et-streaming.md`) ; en P2, le service de compilation surveille ses seules sources, par `notify` (§3.12), la même bibliothèque que P4 est invité à reprendre (§13.6) |
+| La compilation d'un graphe d'effet en source | le design des effets (P6b, T-EFX-23) ; la source qu'il produit devient une recette ici (§8) |
 
 **En quoi ce système fait mieux qu'Unreal.**
 
 | Ce que le système fait mieux | Par rapport à quel constat de spec | Mesure qui le montrera |
 |------------------------------|-------------------------------------|------------------------|
-| **Zéro création à la demande après le chargement** dans un jeu à inventaire complet, et **aucun dessin qui attend** dans tous les cas : un cas imprévu dessine par la variante à branchements, la même image (Unreal : traduction de la liste retardée, ou objet retardé ; repli « uniforme » limité à trois familles) | SHD-F2, SHD-F3, SHD-F4, SHD-F21, CL-1, CL-2 | C-3, `bench/pipelines-chargement` ; `bench/pipelines-imprevus` : 100 cas imprévus injectés, aucune image au-delà de la période + 0,5 ms qui leur soit due, image égale à la variante spécialisée (tolérance `shader.check.branching_tolerance`) |
+| **Zéro création après le chargement** au défaut (C-3 tel qu'il est promis), et **aucun dessin qui attend** dans tous les cas : un cas imprévu dessine par la variante à branchements, la même image (Unreal : traduction de la liste retardée, ou objet retardé ; repli « uniforme » limité à trois familles) | SHD-F2, SHD-F3, SHD-F4, SHD-F21, CL-1, CL-2 | C-3, `bench/pipelines-chargement` ; `bench/pipelines-imprevus` : 100 cas imprévus injectés, aucune image au-delà de la période + 0,5 ms qui leur soit due, image égale à la variante spécialisée (tolérance `shader.check.branching_tolerance`) |
 | **Une seule source** pour préparer et pour dessiner : aucun « collecteur » ; un écart de cibles entre une passe et son pipeline est **refusé et nommé** à la compilation du graphe (Unreal : préparation inutile en silence, à un champ près) | SHD-F16, CL-11, CL-12, EX-13 | essais `target_mismatch_is_refused_at_graph_compile` (`render_graph`), `prepared_key_is_the_drawn_key` |
 | **Moins de pipelines par scène** : pas de disposition des sommets, états dynamiques hors de la clé là où l'API les porte, axes « constante » au lieu de « programme » quand la mesure le permet ; nombre publié par scène et par API | SHD-F1, §17.3 (de 10 à 16 demandes par matière × famille de géométrie) | `bench/pipelines-chargement` sur les scènes `cmp-*` (P3) ; seuil proposé : au plus la moitié du compte d'Unreal lu par sa statistique, scène par scène (lancé par le mainteneur, DEC-068) |
-| **Caches alimentés à la préparation**, distribuables : archive de Metal par famille de carte (Unreal : moissonnée à la main, pour un seul GPU) ; une mise à jour du pilote recompile **au chargement suivant** ; aucune éviction par minuterie | SHD-F7, SHD-F8, SHD-F9, SHD-F14, CL-8, CL-10, CL-15 | `bench/pipelines-chargement` à froid, avec cache, avec archive ; essais `driver_change_recompiles_at_next_load_only`, `unload_releases_by_use_not_by_timer` |
+| **Caches alimentés à la préparation**, distribuables : archive de Metal par famille de carte (Unreal : moissonnée à la main, pour un seul GPU) ; une mise à jour du pilote recompile **au chargement suivant** ; aucune éviction par minuterie | SHD-F7, SHD-F8, SHD-F9, SHD-F14, CL-8, CL-10, CL-15 | `bench/pipelines-chargement` à froid, avec cache, avec archive ; essais `driver_change_recompiles_at_next_load_only`, `pipelines_stay_resident_by_default` (et, sous la lecture (a), `release_after_unload_by_use_not_by_timer`) |
 | **Rechargement à chaud** sans relancer, l'ancien pipeline affiché jusqu'au nouveau, l'erreur rattachée à sa ligne, l'éditeur fluide pendant ce temps (Unreal : matière par défaut affichée, cascades de compilations) | SHD-F5, CL-9, EX-9 | `bench/shader-rechargement` : de l'enregistrement au pipeline prêt (proposé : médiane ≤ 250 ms pour un shader de matière simple) ; temps d'image de l'éditeur pendant 20 compilations (p99 ≤ sa période) |
+| **Un compilateur qui pend ne bloque rien** : arrêté avec tous ses descendants à son échéance, l'erreur nommée, le reste de la préparation continue (Unreal : processus ouvriers de compilation pendant le développement, que la spec ne dit pas arrêtés avec leurs descendants) | SHD-F5 | essai `hung_compiler_tree_stopped_at_deadline` |
 
-**C-10 et C-11.** **C-10** : aucun dessin ne reste sur la variante à branchements au-delà d'un
-point de préparation ; le dessin pose un pipeline par son identifiant, sans recherche par empreinte
+**C-10 et C-11.** **C-10** : aucun dessin ne reste sur la variante à branchements au-delà du
+chargement suivant, et les bancs de C-10 n'en admettent aucun ; le dessin pose un pipeline par son identifiant, sans recherche par empreinte
 (Unreal : une recherche par changement de pipeline, §4.6 de la spec) ; des axes « constante »
 laissent le pilote replier le code mort. **C-11** : aucun objet retardé, aucun dessin sauté, aucune
 matière de remplacement visible à la première image d'une scène ; la variante à branchements calcule
@@ -132,7 +144,7 @@ correction de l'inventaire), et l'éditeur montre le cas pour que l'auteur le d�
 | EX-11 chaîne unique, forme intermédiaire commune | spec §14 | §3.2, §3.3 |
 | EX-12 disposition identique moteur et shader | spec §14 | §3.7 ; `push_layout_identical_on_all_targets`, `shared_struct_layout_checked_at_load` |
 | EX-13 une seule source pour préparer et dessiner | spec §14 | §3.5, §3.9 |
-| EX-14 création Metal hors de tout fil critique, durée mesurée | spec §14 | §3.8 (compilateur de Metal 4 asynchrone) ; durée dans `shader.pipeline.list` |
+| EX-14 création Metal hors de tout fil critique, durée mesurée | spec §14 | §3.8 (compilateur de Metal 4 asynchrone ; sous Metal 3, création par fonction de fin et compilation concurrente maximale, demande G-S8) ; durée dans `gpu.pipeline.list` (§9) |
 | EX-15 cache alimentable hors ligne, invalidation signalée | spec §14 | §3.10 ; `shader.cache_invalidated` |
 | EX-16 une chaîne par plateforme, table des capacités | spec §14 | §3.3 (une seule chaîne de Metal reste après B-GPU-8) |
 | EX-17 compilation sur l'appareil = développement seulement | spec §14 | §3.12 |
@@ -146,15 +158,15 @@ correction de l'inventaire), et l'éditeur montre le cas pour que l'auteur le d�
 | Question | Source | Réponse |
 |----------|--------|---------|
 | Q-1 ensemble connu comment | spec §14 | énumération statique (recettes × variantes que le contenu, les niveaux et les réglages atteignent) **et** capture des cas imprévus en développement (§3.6) |
-| Q-2 pipeline imprévu | spec §14 | jamais d'attente : variante à branchements, compté une fois par cas, capté, préparé au point de préparation suivant (§3.9) |
+| Q-2 pipeline imprévu | spec §14 | jamais d'attente : variante à branchements, compté une fois par cas, capté, versé à l'inventaire et préparé au chargement suivant ; rien n'est créé après le chargement au défaut (§3.8, §3.9) |
 | Q-3 spécialisation tardive jusqu'où | spec §14, §17.1 | axe « constante » par défaut quand il ne change pas l'interface, sous réserve de la mesure par plateforme (`bench/shader-variantes`) |
-| Q-4 durée de démarrage acceptable | spec §14 | avec cache ou archive : proposé ≤ 1 s pour 2 000 pipelines sur la machine de mesure ; à froid : mesuré et publié, **à un worker et à tous**, avec progression ; la largeur dépend de l'API (§3.8) et de l'amendement demandé à `ordonnanceur.md` |
+| Q-4 durée de démarrage acceptable | spec §14 | avec cache ou archive : proposé ≤ 1 s pour 2 000 pipelines sur la machine de mesure ; à froid : mesuré et publié, **à un worker et à tous**, avec progression ; la largeur dépend de l'API (§3.8) ; les plus longs d'abord |
 | Q-5 mise à jour du pilote | spec §14 | `DriverIdentity` change, recompilation au chargement suivant, jamais en jeu ; les archives gardent la forme intermédiaire, qu'Apple recompile quand le système invalide les binaires ([Metal binary archives](https://developer.apple.com/documentation/metal/metal-binary-archives)) |
 | Q-6 archive de Metal | spec §14 | produite à la préparation à partir de l'inventaire, binaires pour les familles de la cible de déploiement plus la forme intermédiaire ; scellée ; lue en premier (§3.10) |
 | Q-7 forme intermédiaire et outils | spec §14 | SPIR-V, DXIL, bibliothèque Metal, plus notre réflexion ; outils lancés à part (§10) |
 | Q-8 graphe de matière | spec §14 | une matière est une recette : paramètres en « branchement », interrupteurs statiques en « constante », structure en « programme » ; budget appliqué (§3.5) |
 | Q-9 un seul mode bindless | spec §14 | oui (`gpu.md` §3.7) ; liaison bornée à l'export web |
-| Q-10 pipelines résidents, éviction | spec §14 | ceux du contenu chargé ; rendus quand plus aucun contenu ne les demande ; aucune minuterie d'inactivité (§3.8) |
+| Q-10 pipelines résidents, éviction | spec §14 | au défaut, tout l'inventaire du jeu, préparé à la première porte, reste résident jusqu'à l'arrêt du module (le recréer serait une création après le chargement) ; sous la lecture (a) de la question 1, ceux du contenu chargé, rendus quand plus aucun contenu ne les demande ; jamais de minuterie d'inactivité (§3.8) |
 | Q-11 repli pour tous les dessins | spec §14, §17.2 | oui ; le bindless retire la contrainte « toutes les ressources liées » |
 | Q-12 constantes de spécialisation | spec §14, §17.1 | oui sous Vulkan et Metal ; sous Direct3D 12, développé à la préparation pour les seules valeurs inscrites (§3.5) |
 
@@ -162,7 +174,7 @@ correction de l'inventaire), et l'éditeur montre le cas pour que l'auteur le d�
 
 | Demande | Source | Réponse |
 |---------|--------|---------|
-| **S1** : préparer au chargement les pipelines de chaque forme ; donner la réflexion ; variantes de la passe de copie de `present` | `render-graph.md` §13.6 | §3.8 (tout pipeline passe par `shader`, toute demande faite pendant un chargement entre dans la porte) ; §3.7 (`PipelineReads` remis à `gpu`) ; §3.14 ; la forme de S1 est écrite par l'amendement demandé à `render-graph.md` (§13.6) |
+| **S1** : préparer au chargement les pipelines de chaque forme (la liste est donnée par le module) ; donner la réflexion ; variantes de la passe de copie de `present` | `render-graph.md` §3.6 et §13.6 | **tenue telle qu'elle est écrite** : la liste des pipelines que tient chaque forme compilée (celle que `graphe-L1` écrit) est remise à `ShaderSystem::admit_shape` au chargement, qui la fait entrer dans la porte (§3.8) ; §3.7 (`PipelineReads` remis à `gpu`) ; la passe de copie de `present` n'a pas de shader (§3.14) |
 | artefacts par API et réflexion à `create_pipeline`, compilés contre `gpu.push_data_bytes` | `gpu.md` §13.6 | §3.4, §3.7 |
 | politique d'un pipeline non prêt, inventaire, cache, préchauffage, commandes du domaine `shader`, morceaux | `gpu.md` §13.6 | §3.6, §3.8, §3.9, §3.10, §3.15, §9 |
 | noyaux de `t3dd_gpu_kernels` | `gpu.md` §3.15 | §3.14 |
@@ -179,9 +191,9 @@ correction de l'inventaire), et l'éditeur montre le cas pour que l'auteur le d�
    PRÉPARATION DU JEU (outil, éditeur)                         JEU (et éditeur)
    ─────────────────────────────────                           ──────────────────
    sources .slang ─┐                                            paquet scellé (fichier)
-   manifestes ─────┤ t3dd_shader_build                              │ lu hors image, vérifié une fois
-   (crates Rust ───┘  outil isolé, chaîne de nuit)                  ▼
-        │            processus lancés, jamais attendus          t3dd_shader (module `shader`)
+   manifestes ─────┤ t3dd_shader_build (kind = "tool")              │ lu hors image, vérifié une fois
+   (crates Rust ───┘  compilateurs lancés par                       ▼   (format : t3dd_shader_package)
+        │             t3dd_process_transport, jamais attendus    t3dd_shader (module `shader`)
         │            → artefacts par API, réflexion, budgets       recettes, inventaire, porte
         │            → cache des travaux, paquet signé, archives   chaîne de repli, table des variantes
         └─ structures Rust générées (versionnées, vérifiées)     │ remplit PipelineDesc (types de gpu)
@@ -190,22 +202,29 @@ correction de l'inventaire), et l'éditeur montre le cas pour que l'auteur le d�
                                                              cache du pilote, compteur C-3
 ```
 
-- **`t3dd_shader`** (module `shader`, hôtes `game` et `editor`) : lit les paquets, tient recettes,
-  inventaire et tables de variantes, décide quoi préparer et quand, résout le pipeline d'un dessin
-  et son repli, compte. Il ne compile rien ; il **remplit** les types de `gpu` et lui donne des
-  artefacts compilés et scellés.
-- **`t3dd_shader_build`** (module `shader_build`, hôtes `tool` et `editor`, jamais `game` ni
-  `server`) : la chaîne de compilation, les structures générées, budgets, cache des travaux,
-  paquets et signature, exports vers les caches des systèmes, service du rechargement à chaud. Il
-  dépend de `t3dd_shader` pour la forme du paquet (une seule écriture des types du format).
+**Trois crates, et la sorte de chacune** (`[package.metadata.t3dd] kind`, `core.md` §3.2 ; le contrôle
+du graphe des crates ne connaît que `socle`, `module` et `tool`, `xtask/src/crate_graph/manifest.rs` ;
+une crate sans `kind` est une bibliothèque ordinaire, comme `t3dd_gpu`) :
+
+| Crate | Couche | `kind` | Ce qu'elle tient | Qui la lie |
+|-------|:---:|--------|------------------|-----------|
+| `t3dd_shader_package` | 2 | aucun (bibliothèque ordinaire) | **le seul format du paquet** (types `rkyv`, ordre d'écriture, version), sa lecture vérifiée (`read_package`) ; dépend de `t3dd_gpu` (la table signée, `gpu.md` §3.14), `rkyv`, `blake3` | `t3dd_shader`, `t3dd_shader_build`, plus tard l'export web (P8b) |
+| `t3dd_shader` | 2 | `module` (nom `shader`, hôtes `game` et `editor`, `requires = ["gpu"]`, actif par défaut) | recettes, inventaire, porte de chargement, chaîne de repli, table des variantes, comptes ; il ne compile rien | le jeu, l'éditeur |
+| `t3dd_shader_build` | 5 | `tool` | la chaîne de compilation, les structures générées, budgets, cache des travaux, assemblage et signature, exports vers les caches des systèmes, service du rechargement | l'outil `t3dd`, l'éditeur (comme `t3dd_mcp`) ; **jamais un jeu** : le contrôle `tool-in-game` de `workspace.md` le refuse déjà, aucun amendement de `workspace.md` n'est demandé pour cela |
+
+**Pourquoi le format a sa crate** : l'outil écrit le paquet, le module le lit, l'export web (P8b) le
+relira ; s'il vivait dans le module, l'outil lierait le module entier (son installation, ses
+réglages, ses commandes) pour quelques types ; une crate de module ne se lie pas sans ce qu'elle
+déclare (D14). Le format n'a qu'une écriture (DEC-072).
 
 **Module au choix ou socle (DEC-101).** `shader` est un module, **actif par défaut** (table de
 `core.md` §3.2, ligne « shaders ») ; il requiert `gpu`. Un projet qui ne le prend pas n'a aucun
-pipeline ; seuls les chemins sans shader de `gpu` et de `present` (copie) restent ; une scène qui
-nomme une matière est refusée avec `module_not_chosen`. Pris et sans demande, il ne coûte rien :
-**aucun système par image**, du travail aux seuls points de service où une demande, un paquet ou
-une fin de création arrive (`idle_shader_module_does_nothing_per_image`). `shader_build` n'est
-jamais dans un jeu livré (demandes à `core.md` §3.2 et à `workspace.md`, §13.6).
+pipeline ; seuls les chemins sans shader de `gpu` et de `present` (la copie, §3.14) restent ; une
+scène qui nomme une matière est refusée avec `module_not_chosen`. Pris et sans demande, il ne coûte
+rien : **aucun système par image**, du travail aux seuls points de service où une demande, un paquet
+ou une fin de création arrive (`idle_shader_module_does_nothing_per_image`). `shader_build` n'est pas
+un module : c'est une crate d'outil, que seuls l'outil `t3dd` et l'éditeur lient ; ses réglages et
+son domaine de commandes sont déclarés comme ceux de `t3dd_mcp` (§9).
 
 ### 3.2 La forme commune des deux langages (DEC-026, DEC-031, EX-11, R-20)
 
@@ -224,9 +243,11 @@ langage (SHD-F17). La réflexion vient de `slangc -reflection-json`
 pour Slang, et de la réflexion de `spirv-cross` pour Rust ; les deux sont traduites dans la même
 `ShaderInterface`.
 
-**Rust, dans un outil isolé (modèle de DEC-212).** `rust-gpu` exige une chaîne de nuit épinglée
-(0.10.0-alpha.1 d'avril 2026, `nightly-2026-04-11` :
-[README de spirv-builder](https://docs.rs/crate/spirv-builder/0.10.0-alpha.1/source/README.md)).
+**Rust, dans un outil isolé (modèle de DEC-212).** `rust-gpu` exige une chaîne de nuit épinglée :
+la dernière version, **0.11.0, du 2026-10-13**, demande `nightly-2026-08-15`
+([versions de rust-gpu, lues le 2026-12-14](https://github.com/Rust-GPU/rust-gpu/releases)) ; chaque
+version n'accepte que sa chaîne exacte
+([README de spirv-builder](https://docs.rs/crate/spirv-builder/0.10.0-alpha.1/source/README.md)).
 Comme la variante web à fils de DEC-212, cette chaîne vit **hors du reste** : les crates de shaders en
 Rust d'un projet ne sont pas membres du workspace ; seul l'outil `cargo gpu`, lancé par
 `t3dd_shader_build`, les compile avec sa chaîne, rangée dans son propre cache. L'essai de T-WEB-10
@@ -246,13 +267,15 @@ les deux langues, et se lit et s'écrit par `setting.get` et `setting.set` ;
 | Capacité demandée | Windows et Xbox (D3D12) | Linux et Android (Vulkan) | macOS, iOS et iPadOS (Metal) | PlayStation | Autres (WebGPU, export) | Chemin de repli | État |
 |-------------------|-------------------------|---------------------------|------------------------------|-------------|------------------------|-----------------|------|
 | Artefact du moteur | DXIL, modèle 6.6 au moins | SPIR-V 1.6 (Vulkan 1.3) | bibliothèque Metal | format du kit, par l'interface de backend de `gpu.md` §3.23 | WGSL hors ligne (T-WEB-13) | — | Metal mesuré ici ; autres conçus, validés en CI |
-| Chaîne de Metal | — | — | **à trancher par B-GPU-8** parmi quatre : (1) Slang → `metallib` ou `metallib_4_0` directement par `slangc` ([cibles de slangc](https://github.com/shader-slang/slang/blob/master/docs/command-line-slangc-reference.md)) ; (2) Slang → MSL → `metal` ; (3) Slang → SPIR-V → `spirv-cross` → MSL → `metal` ; (4) Slang → DXIL → convertisseur d'Apple ; une seule reste | — | — | aucune : les perdantes sont retirées | à mesurer ici (banc préparatoire) |
+| Chaîne de Metal | — | — | **à trancher par B-GPU-8** parmi quatre : (1) Slang → bibliothèque Metal directement (`slangc -target metallib`, avec la capacité `metallib_4_0` ou `metallib_3_1` : ce sont des **capacités**, pas des cibles ; les cibles Metal sont `metal`, `metallib` et `metallib-asm`, [options de slangc](https://github.com/shader-slang/slang/blob/master/docs/command-line-slangc-reference.md)) ; (2) Slang → MSL → `metal` ; (3) Slang → SPIR-V → `spirv-cross` → MSL → `metal` ; (4) Slang → DXIL → convertisseur d'Apple ; une seule reste | — | — | aucune : les perdantes sont retirées | à mesurer ici (banc préparatoire) |
 | Axe « constante » | développé à la préparation pour les valeurs inscrites | constantes de spécialisation | constantes de fonction | selon le kit | constantes de pipeline de WGSL | axe « programme » | Metal mesuré ici ; conçu ailleurs |
 | Variante à branchements | oui | oui | oui | oui | oui | — | mesuré ici |
-| Pipelines en morceaux | programmes partiels, palier `D3D12_PARTIAL_GRAPHICS_PROGRAMS_TIER_1_0` (Agility 1.620, [annonce du 2026-10-28](https://devblogs.microsoft.com/directx/agilitysdk-1-620-retail-and-1-722-preview/)) | `VK_EXT_graphics_pipeline_library`, liaison rapide si `graphicsPipelineLibraryFastLinking` | Metal 4 : pipeline non spécialisé puis spécialisé, correspondance des sorties des attachements | selon le kit | non | pipelines entiers | conçu ; Metal 4 mesuré ici (B-GPU-7) |
-| Archive préparée hors du jeu | base d'états (SODB) envoyée au magasin | aucune forme neutre ; cache du pilote relu par `gpu` | archive binaire : forme intermédiaire plus binaires par famille (`metal-tt`) | selon le kit | — | compilation au chargement | Metal mesuré ici ; SODB conçu, bloqué sans magasin |
-| Largeur de la préparation | un appel par pipeline, non coupable | un appel par pipeline, non coupable | le compilateur de Metal 4 répartit lui-même sur ses fils | selon le kit | — | — | §3.8 |
+| Disposition des structures partagées (§3.7) | **scalaire** : tampons structurés et tampons lus par octets (alignement de 4 octets, aucun tampon de constantes à pas de 16 octets) | **scalaire** : caractéristique `scalarBlockLayout` lue, option `-fvk-use-scalar-layout` de `slangc` (« disposition scalaire » pour SPIR-V, mêmes options de slangc) | **scalaire** : types empaquetés de MSL pour les vecteurs à trois composantes (à vérifier par B-GPU-8 sur la chaîne retenue) | selon le kit | règles de WGSL : la structure garde la disposition du moteur par remplissage explicite, sinon refus nommé | règle `std430` de Vulkan pour tous, par amendement (§13.2) | Metal mesuré ici (`push_layout_identical_on_all_targets`) ; autres en CI |
+| Pipelines en morceaux | programmes partiels, palier `D3D12_PARTIAL_GRAPHICS_PROGRAMS_TIER_1_0` ([spécification](https://microsoft.github.io/DirectX-Specs/d3d/PartialGraphicsPrograms.html) ; livrés par Agility 1.620, [annonce du 2026-10-28](https://devblogs.microsoft.com/directx/agilitysdk-1-620-retail-and-1-722-preview/)) | `VK_EXT_graphics_pipeline_library`, liaison rapide si `graphicsPipelineLibraryFastLinking` | Metal 4 : pipeline non spécialisé puis spécialisé, correspondance des sorties des attachements | selon le kit | non | pipelines entiers | conçu ; Metal 4 mesuré ici (B-GPU-7) |
+| Archive préparée hors du jeu | base d'états (SODB) envoyée au magasin ; **plusieurs bases par jeu** depuis Agility 1.620, **sauf par Xbox**, qui « ne les prend pas encore » (même annonce) : une seule base pour une sortie Xbox | aucune forme neutre ; cache du pilote relu par `gpu` | archive binaire : forme intermédiaire plus binaires par famille (`metal-tt`) | selon le kit | — | compilation au chargement | Metal mesuré ici ; SODB conçu, non mesuré (aucune machine Windows) |
+| Largeur de la préparation (§3.8) | un appel par pipeline, non coupable, sur une tâche de fond de `gpu` | un appel par pipeline, non coupable, sur une tâche de fond de `gpu` | Metal 4 : le compilateur répartit lui-même ; Metal 3 : création par fonction de fin, compilation concurrente maximale (G-S8) | selon le kit | — | — | Metal mesuré ici ; autres conçus |
 | Rechargement à chaud | pipelines entiers | objets de shader (`VK_EXT_shader_object`) si lus, sinon pipelines entiers | pipelines entiers | — | — | pipelines entiers | Metal mesuré ici |
+| Surveillance des sources (§3.12, outil seulement) | `ReadDirectoryChangesW`, par `notify` | inotify (Linux), par `notify` ; Android : sans objet (pas d'outil) | FSEvents (macOS), par `notify` ; iOS : sans objet | sans objet | sans objet | relève par dates de `notify` (`PollWatcher`), seulement si la surveillance du système est refusée (disque réseau) | macOS essayé ici ; Linux et Windows en CI |
 | États dynamiques hors de la clé | ceux que lit la capacité | état dynamique étendu lu | profondeur, gabarit, culling, sens : états de l'encodeur | selon le kit | — | dans la clé | conçu, lu par `gpu` |
 
 ### 3.4 L'artefact, et la description qu'on remplit (types livrés par `gpu-L6`)
@@ -336,7 +359,10 @@ création mesurée, usages en repli). Trois sources :
    la seule source (SHD-F8).
 
 Le compte par API est écrit dans le paquet (`shader.inventory.get`). Un cas imprévu dans un jeu livré
-est un défaut de déclaration, compté et nommé.
+est un défaut de déclaration, compté et nommé. **Au défaut, la partie atteignable de l'inventaire est
+préparée tout entière à la première porte** (§3.8) : le paquet en marque chaque entrée (atteignable
+par le jeu livré, ou seulement en développement), et la porte prend toutes les entrées atteignables,
+pas seulement celles de la première scène.
 
 ### 3.7 Structures partagées, réflexion (EX-8, EX-12, EX-18, S1)
 
@@ -345,8 +371,11 @@ est un défaut de déclaration, compté et nommé.
 Chacune est écrite en Slang ; la préparation génère la structure Rust (`#[repr(C)]`, remplissage
 explicite, `bytemuck::Pod`) et sa constante `LAYOUT_HASH` (BLAKE3 des champs, types, décalages). Les
 fichiers générés sont versionnés dans la crate propriétaire (`src/shaders/generated.rs`), **sans
-script de build** (DEC-094) ; `shader_build.check` (étape `shaders` de `tools/check.sh`) échoue s'ils
-ne correspondent plus aux sources. Chaque interface porte l'empreinte de chaque structure qu'elle
+script de build** (DEC-094) ; `shader_build.check` échoue s'ils ne correspondent plus aux sources, et
+l'essai `bindings_out_of_date_fail_the_check` de `t3dd_shader_build`, qui tourne dans l'étape des essais
+de `tools/check.sh` comme tout essai, fait la même lecture : aucune étape neuve, aucun amendement de
+`workspace.md`. L'essai exige `slangc` à la version épinglée ; s'il manque, il **échoue** en le
+nommant (jamais « passé » sans l'avoir fait) ; la CI l'installe, le poste aussi. Chaque interface porte l'empreinte de chaque structure qu'elle
 lit ; `ShaderSystem::declare` les compare à celles compilées dans le jeu : un écart est refusé **au
 chargement** (`shader.layout_mismatch`, avec le nom de la structure), jamais au dessin.
 
@@ -364,62 +393,115 @@ chemin chaud.
 
 **Tout pipeline passe par `shader`.** Un propriétaire de passes obtient ses `PipelineId` par
 `ShaderSystem::request(recette, valeurs, besoin, propriétaire)`. `shader` remplit la description,
-crée par `gpu.create_pipeline` (état `Pending`) avec une **cause**, ou rend le pipeline existant.
+crée par `gpu.create_pipeline` (état `Pending`), ou rend le pipeline existant.
 
-| Besoin | Quand | Cause donnée à `gpu` (G-S4) | Effet |
-|--------|-------|-----------------------------|-------|
-| `ForLoad` | pendant un chargement | `load` | entre dans la porte : le chargement ne finit pas avant `Ready` ou `Failed` |
-| `Ahead` | chargement progressif d'un asset prévu (P4, P6), pendant le jeu | `ahead` | hors de la porte, sous budget (ci-dessous) ; l'asset n'est prêt à dessiner qu'avec ses pipelines |
-| `Reconfigure` | un réglage changé demande malgré tout des pipelines neufs | `reconfigure` | en fond, sous le même budget ; l'ancien rendu reste jusqu'à ce qu'ils soient prêts, puis bascule au point de service |
-| `OnDemand` | un dessin découvre une combinaison après le chargement | `on_demand` | **aucune création par défaut** (§3.9) |
+**C-3, tel qu'il est promis aujourd'hui, et tenu sans rien retirer.** La promesse est écrite à quatre
+endroits : `gpu.md` §3.14 (le compteur `created_after_load`, qui compte **toute** création après
+`GpuDevice::mark_loading_done`) et §12 (l'essai bloquant `no_pipeline_created_after_load`), la règle 05
+(« le banc échoue si le compteur bouge après la fin du chargement »), la recommandation R7 (g) de
+l'étude GPU, et le brief de P2 (D6 : « zéro compilation de pipeline après le chargement »). Ce design
+la tient **telle quelle** : au défaut (`shader.after_load.creations = none`), aucune création, d'aucune
+sorte, n'a lieu dans un jeu livré après la fin du chargement. Pour cela :
 
-**C-3 compte `on_demand` = 0** (décision de la conformité, question 1 du §13.4 pour son extension au
-monde ouvert). Les créations `ahead`, `reconfigure` et `reload` sont publiées à part. Que C-3 lise
-`on_demand` amende sa définition dans `docs/regles/05-criteres-chiffres.md` (aujourd'hui : « le
-compteur ne bouge pas après la fin du chargement ») ; l'amendement est demandé au §13.6. L'essai de
-`render-graph.md` §12 (`recompiling_the_graph_compiles_no_pipeline`) reste plus strict : aucune
-création d'aucune cause pendant ses cent recompilations, ce qui est compatible.
+1. **Toute la partie atteignable de l'inventaire est demandée `ForLoad` à la première porte** (§3.6 :
+   le contenu de toutes les scènes du jeu, toutes les valeurs que les niveaux de rendu et les réglages
+   déclarés peuvent prendre, toutes les options d'un catalogue) ; elle reste résidente jusqu'à l'arrêt
+   du module (Q-10).
+2. **Après la porte, `request` ne crée plus rien** : une demande `Ahead` ou `Reconfigure` trouve son
+   pipeline déjà prêt, puisqu'il est à l'inventaire ; une combinaison absente de l'inventaire est un
+   **cas imprévu** (§3.9) : repli, compté, capté, jamais créé.
+3. **Les créations du développement** (rechargement à chaud, `shader.axis.measure`, `shader.prepare.run`
+   lancé à la main) n'existent que dans l'hôte éditeur et une sortie de développement ; elles font
+   bouger le compteur, honnêtement. Le banc de C-3 joue une sortie de livraison, aux réglages par
+   défaut, et n'en lance aucune.
+4. **Les politiques qui créeraient après le chargement** (`shader.after_load.policy = fast_link` ou
+   `background`, §3.9) ne sont jamais le défaut d'un jeu ; un projet qui les choisit fait bouger le
+   compteur, et le banc de C-3 le dit.
 
-**S1 tenu par construction** : chaque `PipelineId` qu'une forme du graphe déclare a été obtenu de
-`shader` ; demandé pendant le chargement, il est dans la porte. **La façade attend la porte** avant
-`GpuDevice::mark_loading_done` (demande à `core.md`).
+Le coût de cette lecture est le temps de la première porte d'un très grand jeu (tout l'inventaire
+d'un coup) : il est mesuré et publié (Q-4, `bench/pipelines-chargement`, à un worker et à tous).
 
-**La largeur, API par API (G3).**
+| Besoin | Quand | Effet au défaut (`after_load.creations = none`) | Effet sous la lecture (a) de la question 1 (`after_load.creations = ahead`) |
+|--------|-------|----------------------------------------------|------------------------------------------------------------------------------|
+| `ForLoad` | pendant un chargement | entre dans la porte : le chargement ne finit pas avant `Ready` ou `Failed` | idem |
+| `Ahead` | chargement progressif d'un asset prévu (P4, P6), pendant le jeu | rend le pipeline déjà prêt ; absent de l'inventaire : cas imprévu (§3.9) | création hors de la porte, cause `ahead`, sous plafond et budget (ci-dessous) ; l'asset n'est prêt à dessiner qu'avec ses pipelines |
+| `Reconfigure` | un réglage changé demande un autre jeu de variantes | rend les pipelines déjà prêts (toutes les valeurs atteignables sont à l'inventaire) ; l'ancien rendu reste jusqu'à la bascule au point de service | création en fond, cause `reconfigure`, même budget ; l'ancien rendu reste jusqu'à ce qu'elles soient prêtes |
+| `OnDemand` | un dessin découvre une combinaison après le chargement | **aucune création** : repli (§3.9) | idem, cause `on_demand` si une politique non défaut en crée |
 
-| API | Ce que fait une création | Largeur |
-|-----|--------------------------|---------|
-| Metal 4 | `MTL4Compiler` asynchrone, sur une file de qualité de service choisie ; « multithread par défaut, s'adapte au matériel » ([Apple](https://developer.apple.com/documentation/metal/using-the-metal-4-compilation-api)) | le compilateur répartit lui-même ; `gpu` n'y tient aucun worker |
-| Metal 3 | création synchrone, bloquante | une tâche bloquante par création |
-| Vulkan | un appel de création par pipeline, sur le fil appelant, **non coupable** | une tâche bloquante par création |
-| Direct3D 12 | un appel de création par pipeline, **non coupable** | une tâche bloquante par création |
+**Si le mainteneur répond (a) à la question 1** (et seulement alors) : la demande G-S4 à `gpu.md` entre
+en vigueur (une cause par création, des compteurs par cause), la définition de C-3 s'amende dans la
+règle 05 et dans le brief de P2 (« créations **à la demande** après le chargement : 0 », les autres
+causes publiées à part : écart déclaré au §13.1), et la valeur `ahead` de
+`shader.after_load.creations` est déclarée, offerte à un projet dont le monde ne tient pas en une
+porte ; le défaut d'un projet neuf reste `none`. **Tant que la question n'est pas tranchée, ou si elle
+l'est en (b)**, G-S4 n'est pas écrite, la valeur `ahead` n'existe pas, et l'essai
+`no_pipeline_created_after_load` de `gpu.md` reste le juge de C-3, tel qu'il est validé. L'essai de
+`render-graph.md` §12 (`recompiling_the_graph_compiles_no_pipeline`) est tenu sous les deux réponses.
 
-Un appel non coupable n'est pas un « travail en pas » au sens d'`ordonnanceur.md` §3.13 : il n'est
-admis aujourd'hui que sur la famille de service. Sur un PC de seize cœurs d'un seul niveau, elle n'a
-qu'un worker : la porte préparerait sur un seul fil. **Demande d'amendement à `ordonnanceur.md`**
-(§13.6) : un travail non coupable déclaré « préparation » est admis sur les **workers de frame quand
-aucune piste ne joue** (écran de chargement, porte de reconfiguration d'un éditeur arrêté), **et
-seulement là** ; dès qu'une piste joue, il retourne à la famille de service. Le temps de la porte
-est publié **à un worker et à tous** (`bench/pipelines-chargement`) : il dit ce que vaut l'amendement
-et ce que vit une petite machine.
+**S1, tenue telle que `render-graph.md` (VALIDÉ) l'écrit.** `graphe-L1`, en cours de code sur la
+branche `lot/graphe-L1`, écrit ce que dit §3.6 de `render-graph.md` : chaque passe déclare ses
+pipelines (`PassDecl::pipeline(id)`), et **la forme compilée en tient la liste**, « donnée à
+`shaders-et-pipelines.md` au chargement ». Ce design **reçoit cette liste**, sans rien demander de la
+changer : la façade, à chaque forme compilée pendant un chargement, la remet à
+`ShaderSystem::admit_shape(device, pipelines, owner)`. `shader` y vérifie que chaque identifiant vient
+de lui (un identifiant inconnu est refusé, `shader.unknown_pipeline`, avec la forme qui le déclare),
+fait entrer dans la porte ceux qui ne sont pas prêts, et compte la forme comme propriétaire de chacun
+(Q-10). Une forme compilée **après** le chargement (cent recompilations de l'essai du graphe) passe
+par la même fonction : ses pipelines sont déjà prêts, rien n'est créé ; un identifiant non prêt y est
+compté et la passe est sautée avec son groupe, comme `render-graph.md` le dit. La liste n'est donc
+pas une seconde source : les identifiants viennent de `shader` (`request`), la liste les rattache à la
+forme et à la porte. Les deux autres points demandés à `render-graph.md` (le refus nommé d'un écart de
+cibles, la déclaration des variantes de repli) partent dans un lot à part, `graphe-accord-pipelines`
+(§13.6, §14), sur des fichiers neufs, après `graphe-L1` : rien de `graphe-L1` n'est à refaire.
 
-**Les créations d'avance pendant le jeu (M1 b).** `Ahead` et `Reconfigure` ont un **plafond** de
-créations en cours (`shader.ahead.max_in_flight`, défaut 1 pendant le jeu) et un **budget** de
-créations lancées par seconde (`shader.ahead.max_per_second`, à mesurer), parce qu'une création
-non coupable sous Vulkan ou Direct3D 12 occupe un worker de service. Leur effet sur la régularité est
-mesuré : scénario « chargement progressif » de `bench/pipelines-chargement`, C-6 publié avec et sans
-créations d'avance.
+**La façade attend la porte** avant `GpuDevice::mark_loading_done` (demande à `core.md`).
 
-**L'ordre** (`shader.prepare.order`) : par défaut ce que la première image dessine d'abord
-(statistique de l'inventaire), puis par fréquence ; programmes du moteur en tête. **Escalade de
-priorité** : `shader` ne remet à `gpu` qu'un nombre borné de créations à la fois
-(`shader.prepare.in_flight`) et garde le reste dans sa propre file ; une demande `Ahead` dont l'asset
-devient nécessaire plus tôt (le chargement progressif le dit) passe en tête de cette file. Un
-chargement qui dépasse `shader.prepare.warn_after_ms` le dit, avec les pipelines restants ; il ne
-coupe jamais.
+**La largeur, API par API.** Qui fait le travail d'une création, et sur quel fil :
 
-**Pipelines résidents (Q-10, SHD-F9, CL-8).** Chaque pipeline a un compte de propriétaires. À zéro,
-il est rendu après `shader.release.after_unload_ms` ; aucune minuterie d'inactivité ; `shader.trim`
-rend tout de suite ce que plus rien ne demande.
+| API | Ce que fait une création | Drapeau de la tâche, plafond | Largeur |
+|-----|--------------------------|------------------------------|---------|
+| Metal 4 | `MTL4Compiler` asynchrone, sur une file de qualité de service choisie ; « multithread par défaut, s'adapte au matériel » ([Apple](https://developer.apple.com/documentation/metal/using-the-metal-4-compilation-api)) | aucune tâche du moteur : la fonction de fin de Metal prévient `gpu` | le compilateur répartit lui-même |
+| Metal 3 | **création asynchrone** : `newRenderPipelineStateWithDescriptor:completionHandler:` « rend la main tout de suite », la fonction de fin est appelée quand le pipeline est prêt ; `shouldMaximizeConcurrentCompilation` de l'appareil fait employer « autant de fils que possible » à la compilation ([WWDC23 10127](https://developer.apple.com/videos/play/wwdc2023/10127/)) ; demande G-S8 à `gpu.md` | aucune tâche du moteur | le système répartit ; la compilation maximale est allumée pendant la porte et éteinte dès `mark_loading_done`, pour rendre les cœurs à l'image |
+| Vulkan | un appel de création par pipeline, sur le fil appelant, **non coupable** | tâche de fond de `gpu` (bande `Deferred`, `gpu.md` §3.14), **sans** `TaskFlags::BLOCKING` : elle calcule, elle ne dort pas (le drapeau est réservé à un fil qui s'endort sur une entrée-sortie, `ordonnanceur.md` §3.13) ; `task.service.max_blocking` ne s'applique donc pas | les workers de la famille de service (`s` de `ordonnanceur.md` §3.3) |
+| Direct3D 12 | un appel de création par pipeline, **non coupable** | idem | idem |
+
+**Ce que cela donne selon la machine.** Une création non coupable ne peut pas tourner sur un worker de
+frame (elle n'est pas un « travail en pas », `ordonnanceur.md` §3.13). Sur un PC de seize cœurs d'un
+seul niveau, la règle de §3.3 de l'ordonnanceur donne `s = 1` : la porte préparerait sous Vulkan et
+Direct3D 12 **sur un seul fil**. Sur la machine de mesure (Metal), rien de cela ne joue. **Demande
+d'amendement à `ordonnanceur.md`** (§13.6), qui **n'est le prérequis d'aucun lot de ce design** : un
+travail non coupable déclaré « préparation » est admis sur les workers de frame **quand aucune piste
+ne joue** (écran de chargement, porte d'un éditeur arrêté), et seulement là ; dès qu'une piste joue, il
+retourne à la famille de service. Le temps de la porte est publié **à un worker et à tous**
+(`bench/pipelines-chargement`) : il dit ce que vaudrait l'amendement et ce que vit une petite machine.
+Vulkan offre aussi la création « d'essai » qui échoue au lieu de compiler si le pipeline n'est pas
+dans le cache (`VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT`, cœur de Vulkan 1.3) :
+proposée à `gpu.md` (G-S8 b) pour servir d'abord, en quelques microsecondes, ce que le cache tient.
+
+**Les créations d'avance pendant le jeu** (lecture (a) seulement). `Ahead` et `Reconfigure` ont un
+**plafond** de créations en cours (`shader.ahead.max_in_flight`, défaut 1) et un **budget** de
+créations lancées par seconde (`shader.ahead.max_per_second`), parce qu'une création non coupable
+sous Vulkan ou Direct3D 12 occupe un worker de service. Leur effet sur la régularité est mesuré :
+scénario « chargement progressif » de `bench/pipelines-chargement`, C-6 publié avec et sans créations
+d'avance.
+
+**L'ordre** (`shader.prepare.order`). Le but de la porte est sa **fin** : avec m créateurs, lancer
+**les créations les plus longues d'abord** (durée lue dans les statistiques de l'inventaire, §3.6 ; à
+défaut, la taille des artefacts) borne la fin à 4/3 de l'optimum (ordonnancement « LPT » de Graham,
+*Bounds on Multiprocessing Timing Anomalies*, SIAM J. Appl. Math. 17(2), 1969) ; lancer dans l'ordre
+de la première image laisserait une création longue partir en dernier et allonger seule la fin. Les
+programmes du moteur passent en tête (sans eux, aucune image). **Escalade de priorité** : `shader` ne
+remet à `gpu` qu'un nombre borné de créations à la fois (`shader.prepare.in_flight`) et garde le reste
+dans sa propre file ; une demande `Ahead` dont l'asset devient nécessaire plus tôt passe en tête. Un
+chargement qui dépasse `shader.prepare.warn_after_ms` le dit, avec les pipelines restants ; il ne coupe
+jamais.
+
+**Pipelines résidents (Q-10, SHD-F9, CL-8).** Chaque pipeline a un compte de propriétaires (formes,
+assets, sorties). Au défaut, tout l'inventaire reste résident jusqu'à l'arrêt du module : rendre un
+pipeline obligerait à le recréer, donc à créer après le chargement. Sous la lecture (a), un pipeline
+sans propriétaire est rendu après `shader.release.after_unload_ms`. Jamais de minuterie
+d'inactivité ; `shader.trim` rend tout de suite ce que plus rien ne demande (un outil de
+développement : sous le défaut, ce qui est rendu ne revient qu'au chargement suivant, et le dit).
 
 ### 3.9 Jamais d'attente : la chaîne de repli (EX-21, Q-2, Q-11, SHD-F2, SHD-F4, SHD-F21)
 
@@ -433,20 +515,41 @@ service, sans allocation ni verrou) :
 3. sinon la **matière neutre** du moteur pour cette famille et cette passe, comptée ;
 4. sinon la passe est **sautée avec son groupe** (`gpu.pipeline_not_ready`), comptée.
 
-**Un cas déjà vu est compté une fois (M1 c).** Au point de service, `shader` range chaque cas dans un
+**Un cas déjà vu est compté une fois.** Au point de service, `shader` range chaque cas dans un
 ensemble de cas connus (capacité réservée, `shader.unforeseen.distinct_slots`) : `shader.unforeseen`
 compte les cas **distincts**, inscrits une seule fois dans la capture ; les dépôts répétés d'un même
 cas ne font que monter son compte d'usages en repli. La file de dépôt pleine perd un dépôt, compté
 (`shader.unforeseen.dropped`), jamais une attente.
 
-**Pour que le repli tienne avec le graphe de rendu** : chaque passe déclare, pour chaque recette
-qu'elle pose, la variante spécialisée, **la variante à branchements et la matière neutre**
-(`PassDecl::pipeline`) ; sinon `set_pipeline` du repli serait refusé (`undeclared_pipeline`). C'est
-une règle demandée à `render-graph.md` (§13.6).
+**Pour que le repli tienne avec le graphe de rendu.** `render-graph.md` refuse à l'enregistrement un
+pipeline qu'une passe n'a pas déclaré (`undeclared_pipeline`) : le repli d'une passe qui ne déclare que
+la variante spécialisée serait refusé. **Aucune règle d'auteur n'est demandée** : `gpu` garde, avec
+chaque pipeline, ses deux replis (la variante à branchements de sa recette et la matière neutre de sa
+famille et de sa passe, G-S2), que `shader` lui donne à la création ; la compilation du graphe **ajoute
+d'elle-même** à la déclaration d'une passe les replis de chaque pipeline qu'elle déclare, lus par
+`GpuDevice::pipeline_fallbacks(id)`, et les met dans la liste de la forme (donc dans la porte). C'est
+le point (3) de la demande à `render-graph.md`, porté par le lot `graphe-accord-pipelines` (§13.6,
+§14). **Avant lui**, le repli d'un pipeline non déclaré est refusé et compté, la passe dessine sans ce
+dessin : une perte comptée, jamais une attente ; la première image (§14.1) ne l'emploie pas, son
+inventaire étant complet.
 
-**Après le chargement, rien n'est créé à la demande par défaut** (`shader.after_load.policy = never`) :
-le cas imprévu est préparé au point de préparation suivant. Autres valeurs, jamais le défaut d'un jeu
-temps réel : `fast_link` (lier à partir de morceaux déjà compilés, §3.15), `background` (compiler la
+**Une liste de pipelines choisis par la carte** (pilotage de niveau 2, T-GPU-12 ; `gpu.md` §3.15 :
+tampon indirect dont chaque commande pose son pipeline sous Metal, commandes générées sous Vulkan,
+sans objet sous Direct3D 12). Le propriétaire n'y pose pas un pipeline : la carte choisit un **indice**
+dans une liste. **Règle** : chaque case de la liste reçoit, par la même chaîne, le meilleur pipeline
+prêt de sa recette et de ses valeurs (spécialisé, sinon à branchements, sinon la matière neutre) ;
+**l'indice d'une case ne change jamais**, seul son contenu monte en qualité. `shader` remplit les cases
+par `VariantTable::fill_list` (sans allocation, dans un tableau que tient le propriétaire) ; quand une
+variante spécialisée devient prête, il le dit au point de service, et le propriétaire refait la liste
+de `gpu` (`create_pipeline_list`) avec les mêmes indices ; l'ancienne vit jusqu'à son dernier usage
+par la carte (retrait au compteur, `gpu.md`). Une case pour laquelle aucun des trois n'est prêt rend
+la liste **non prête** : la passe est sautée avec son groupe, comptée, comme un pipeline non prêt
+(`gpu.pipeline_not_ready`) ; jamais une case vide, que la carte lirait. Essai
+`gpu_chosen_list_slot_falls_back_without_waiting` (`shader-L1`).
+
+**Après le chargement, rien n'est créé par défaut** (`shader.after_load.policy = never`) : le cas
+imprévu est capté, versé à l'inventaire (§3.6) et préparé au chargement suivant. Autres valeurs, jamais le défaut d'un jeu
+temps réel, et chacune fait bouger le compteur de C-3 quand elle crée : `fast_link` (lier à partir de morceaux déjà compilés, §3.15), `background` (compiler la
 spécialisée en fond, comme Godot 4.4 :
 [documentation](https://docs.godotengine.org/en/stable/tutorials/performance/pipeline_compilations.html)),
 et `wait_offline`, réservée à une sortie dont l'horloge est hors temps réel (§3.17).
@@ -454,12 +557,21 @@ et `wait_offline`, réservée à une sortie dont l'horloge est hors temps réel 
 **Un écart de cibles n'est pas un cas imprévu** : si la forme des cibles d'une passe diffère de la
 `TargetShape` d'un pipeline qu'elle déclare, la compilation du graphe **refuse en le nommant**, avec
 un code du domaine `render_graph` (`render_graph.target_mismatch`), sauf cibles flexibles sous Metal 4
-(demande à `render-graph.md`).
+(point (2) de la demande à `render-graph.md`, lot `graphe-accord-pipelines`).
 
 **L'image égale** : `branching_matches_specialized_image` rend chaque recette du moteur sous ses deux
-formes et compare, à la tolérance `shader.check.branching_tolerance` ; une recette qui diffère est
-refusée à la préparation. Cet essai exige une carte : en CI sans carte, il est **rapporté « non
-exécuté : sans carte »**, jamais compté comme passé (§12).
+formes et compare ; une recette qui diffère est refusée à la préparation. **La tolérance dépend de la
+cible** : cible normalisée sur n bits (8 bits, 10 bits de HDR10, 16 bits) : au plus
+`shader.check.branching_tolerance` pas de quantification de **cette** cible par canal (1 pas : 1/255 sur
+8 bits, 1/1023 sur 10 bits) ; **cible flottante** (16 ou 32 bits, image linéaire étendue ou HDR) : écart
+relatif au plus `shader.check.branching_tolerance_relative` (défaut 2⁻¹⁰, l'écart entre deux nombres
+voisins d'un flottant de 16 bits autour de 1), avec un plancher absolu de 2⁻¹⁴ (le plus petit
+flottant normal de 16 bits) pour les valeurs proches de zéro. **Pourquoi pas zéro** : les deux formes
+font les mêmes calculs, mais le compilateur du pilote peut fusionner une multiplication et une
+addition dans l'une et pas dans l'autre, d'où un arrondi de différence par chaîne d'opérations. Cet
+essai exige une carte : tant que le lanceur d'essais ne sait pas dire « non exécuté : sans carte »
+(demande à `workspace.md`, §13.6), il est marqué ignoré et lancé par son nom sur la machine de mesure
+et sur une machine de CI qui a une carte ; **jamais compté comme passé sans avoir tourné** (§12).
 
 ### 3.10 Paquets, archives, sceau (EX-7, EX-15, Q-5, Q-6, D13)
 
@@ -484,10 +596,12 @@ est nul pour un fichier lu une fois. Pas de compression en P2 (P4).
 en P2 compte quelques dizaines de programmes, de l'ordre de 1 à 5 Mio par API ; un jeu de 2 000
 programmes, de l'ordre de 20 à 60 Mio (SPIR-V et bibliothèques Metal de quelques dizaines de Kio
 chacune). Les tables (recettes, interfaces, inventaire) restent en mémoire tant que le module vit ;
-les **octets des artefacts** suivent `shader.package.keep_bytes` : `keep` (défaut : une
-reconfiguration ou un `Ahead` recrée sans relire le disque) ou `release_after_load` (rendus une fois
-la porte passée ; une création plus tardive relit le fichier, hors image). Le poids réel et la
-mémoire tenue sont publiés par `bench/pipelines-chargement` ; le défaut se revoit sur cette mesure.
+les **octets des artefacts** suivent `shader.package.keep_bytes` : `release_after_load` (rendus une
+fois la porte passée) ou `keep`. **Le défaut est une règle** : `release_after_load` quand plus rien ne
+peut créer après la porte (sortie de livraison, `after_load.creations = none`, aucun rechargement),
+puisque les octets n'y servent plus ; `keep` sinon (hôte éditeur, rechargement, lecture (a) de la
+question 1), pour recréer sans relire le disque ; une création tardive qui les trouve rendus relit le
+fichier, hors image. Le poids réel et la mémoire tenue sont publiés par `bench/pipelines-chargement`.
 
 **Archive de Metal (Q-6, SHD-F14, CL-15).** À la préparation, l'inventaire est exporté en script de
 pipelines ; `metal-tt` en tire des binaires pour les familles de `shader_build.archive.metal.gpu_families`
@@ -500,11 +614,19 @@ un binaire refusé retombe sur la forme intermédiaire, au chargement.
 
 **Base d'états de Windows (Advanced Shader Delivery).** Une SODB est « un fichier indépendant du GPU
 qui contient les shaders et les pipelines », compilé par la plateforme par famille de carte
-([spécification](https://microsoft.github.io/DirectX-Specs/d3d/StateObjectDatabase.html),
-[article du 2026-09-15](https://developer.microsoft.com/en-us/games/articles/2026/09/prepare-your-game-for-advanced-shader-delivery-asd/)).
+([spécification](https://microsoft.github.io/DirectX-Specs/d3d/StateObjectDatabase.html)).
 `shader_build.archive.generate` l'écrit par l'outil de Microsoft lancé à part, sous Windows.
-Disponibilité : l'article la dit à la fois « seulement pour l'application Xbox sur PC » et
-« pleinement disponible » : conflit non résolu, chemin conçu et bloqué sans magasin.
+**Disponibilité, tranchée par le billet de Microsoft du 2026-10-21** : « largement disponible dans
+l'écosystème Windows », sur cartes AMD (RDNA 1 à 4), Intel (Arc B570, B580, Core Ultra séries 2 et 3),
+NVIDIA (toutes les RTX) et Qualcomm (Snapdragon X2), Windows 11 24H2 au moins, par le Microsoft Store
+et l'application Xbox sur PC, « bientôt » par l'Epic Games Store et Steam
+([billet](https://devblogs.microsoft.com/directx/advanced-shader-delivery-is-available-now-across-hardware)).
+**Plusieurs bases par jeu** (découpées par contenu téléchargeable) depuis Agility 1.620, mais « la
+prise en charge de plusieurs bases par titre depuis Xbox n'est pas disponible pour l'instant »
+([annonce du 2026-10-28](https://devblogs.microsoft.com/directx/agilitysdk-1-620-retail-and-1-722-preview/)) :
+`shader_build.archive.generate` écrit **une base par sortie Xbox**, une par paquet de contenu
+ailleurs. Le chemin est conçu, non mesuré (aucune machine Windows ici) ; il ne dépend plus que du
+magasin choisi par le projet.
 
 **Vulkan** n'a pas de forme préparée neutre de la carte ; le cache du pilote et les binaires KHR sont
 à `gpu.md` §3.14.
@@ -519,15 +641,44 @@ seule à écrire ces fichiers (`gpu.md` §3.14).
 
 ### 3.11 La chaîne de compilation (EX-4, EX-5, EX-16, D10, D14)
 
-**Des processus lancés, jamais attendus par un worker (M1 a).** `t3dd_shader_build` lance `slangc`
-(et `cargo gpu`, `spirv-cross`, `spirv-val`, `metal`, `metal-tt`) par `std::process`, **sans
-attendre** : le lancement se fait dans une tâche de service courte qui rend la main aussitôt ; la
-sortie et les diagnostics sont écrits dans des **fichiers** (pas de tube qui pourrait se remplir) ;
-la fin de chaque processus est **relevée aux points de service** (`Child::try_wait`, par un minuteur
-de service de période `shader_build.poll_ms`, `ordonnanceur.md` §3.12). Aucun worker n'est tenu par
-une attente ; le nombre de processus vivants est borné par `shader_build.max_processes` (règle : les
-cœurs lus). C'est aussi la réponse de DEC-083 : aucune bibliothèque C++ liée, aucun `unsafe`, et un
-compilateur qui plante fait échouer un travail, pas l'éditeur.
+**Des processus lancés par l'outil commun du moteur, jamais attendus par un worker.** Lancer un
+programme, arrêter tout ce qu'il a lancé, attendre sa fin sans sonder : le moteur l'a déjà écrit une
+fois, dans `t3dd_process_transport` (`core.md` amendement 74, fusionné ; `kind = "tool"`, comme
+`t3dd_shader_build`). Ce design **le reprend** (DEC-072) et n'écrit ni lancement, ni attente, ni arrêt :
+
+- **l'arbre entier** : chaque compilateur (`slangc`, `cargo gpu`, `spirv-cross`, `spirv-val`, `metal`,
+  `metal-tt`, l'outil SODB) part dans un groupe à lui sous Unix (`process_group(0)`), dans un objet de
+  tâche sous Windows (`process-wrap`) ; à sa fin, à son échéance ou à une annulation, **tout l'arbre**
+  reçoit le dernier signal (`kill_process_group`, `JobObjectHandle::terminate`) ; sans groupe ni tâche,
+  rien n'est lancé (`core.md` amendement 74, point 7) ;
+- **la fin attendue sans sondage** : par l'attente sans récolte de la crate (`waitid` avec `EXITED` et
+  `NOWAIT` sous Unix, l'attente de la poignée du chef sous Windows ; point 5), sur un fil d'attente
+  dédié de la crate, jamais sur un worker de l'ordonnanceur ; la fin est remise au service par un
+  réveil (`ServiceWaker`), et `BuildJob::advance` la lit au point de service suivant ;
+- **les sorties dans des fichiers** créés par `File::create_new` (aucun tube : aucun programme n'attend
+  qu'on le lise, et aucun tenant hérité ne retient une fin, la course de macOS du point 1 (c)) ;
+- **une échéance par travail** (`shader_build.job.deadline_ms`) : un compilateur qui pend est arrêté
+  avec tout son arbre à son échéance, le travail échoue en le disant (`shader_build.job_timed_out`,
+  avec le réglage qui l'a fixée), les autres travaux continuent. Essai
+  `hung_compiler_tree_stopped_at_deadline` : un faux compilateur qui lance un enfant puis dort ; à
+  l'échéance, ni lui ni son enfant ne vivent, l'issue est `TimedOut`, aucun worker n'a été tenu.
+
+**Ce que la surface publique de la crate n'offre pas encore, et qui se demande à `core.md`.**
+L'amendement 74 n'ouvre que deux choses : le transport d'un **fournisseur de commandes**
+(`ChildTransport`, qui implémente `ProviderTransport` : il lance `<programme> call <nom> --args …` et lit
+une enveloppe) et l'attente sans récolte (`wait_for_end_unreaped`) ; l'arbre, les fils et l'échéance
+sont privés. Un compilateur n'est pas un fournisseur de commandes : il a ses propres arguments, et
+plusieurs tournent ensemble. **Demande à `core.md`** (§13.6) : ouvrir dans `t3dd_process_transport`,
+sous une option `runs`, une surface de **lancements ponctuels** (`ToolRuns`, esquissée au §4), qui
+reprend **les mêmes** modules privés de l'arbre et de l'attente (aucune seconde écriture) : lancer un
+programme quelconque avec ses arguments, dans un dossier, ses deux sorties dans deux fichiers ; au plus
+`max_in_flight` à la fois (au-delà, refus `Busy`, aussitôt, sans attente) ; un fil d'attente par
+lancement en vol, né à la demande et gardé endormi ensuite ; échéance, annulation, arrêt de l'arbre et
+récolte comme pour un appel ; la fin remise par `ServiceWaker`, lue par `take_ended`. Rien n'est
+retiré de l'amendement 74. Le nombre de lancements vivants est borné par `shader_build.max_processes`
+(défaut au §9). C'est aussi la réponse de DEC-083 : aucune bibliothèque C++ liée, aucun `unsafe` chez
+nous (la crate n'en a pas : `rustix` et `process-wrap` offrent des fonctions sûres), et un compilateur
+qui plante fait échouer un travail, pas l'éditeur.
 
 **Clé d'un travail (EX-4)** : BLAKE3 de la fermeture des sources (chaque module importé, ses octets),
 de l'entrée, de l'étage, de la cible et du profil, des options, des valeurs d'axes développées, de
@@ -548,7 +699,7 @@ précompilés retirent l'analyse répétée des modules communs ; le guide de Sl
 ([dépôt de Slang](https://github.com/shader-slang/slang/blob/master/docs/user-guide/10-link-time-specialization.md))
 et sa page de maturité les classe « expérimentaux » : `bench/shader-compilation` les essaie.
 
-**Règle de bascule vers la bibliothèque de Slang (DEC-311, DEC-130, M11).** `04-stack-imposee.md`
+**Règle de bascule vers la bibliothèque de Slang (DEC-311, DEC-130 ; la voie la plus rapide l'emporte).** `04-stack-imposee.md`
 nomme la liaison `shader-slang` 0.1 ; ce design lance `slangc` (écart au §13.1). La voie la plus
 rapide au-delà du bruit est prise : si `bench/shader-compilation` montre la bibliothèque en processus
 plus rapide au-delà du bruit (temps de préparation, ou latence du rechargement), elle est prise, par
@@ -559,11 +710,26 @@ processus. Sinon le lancement reste.
 ### 3.12 Le rechargement à chaud (EX-9, EX-17, T-EDI-11, T-GPU-13, D10)
 
 Le **service de compilation** (`shader_build.service.run`) tourne dans son propre processus, détient
-la clé de développement, et relève les sources de la fermeture des shaders chargés. **Relève par
-dates, justifiée** : en P2 aucune surveillance du système n'est encore dans la pile (elle vient avec
-P4) ; relever les dates de quelques centaines de fichiers toutes les `shader_build.service.poll_ms`
-coûte de l'ordre de quelques centaines de microsecondes par relève sur la machine de mesure (à mesurer),
-dans un processus à part ; la surveillance du système la remplace dès P4, sans changer la commande.
+la clé de développement, et **surveille** les sources de la fermeture des shaders chargés par
+**`notify` 9.0.0** (CC0-1.0, chaîne contrôlée au §10, téléchargement permis par DEC-317) : FSEvents sous
+macOS (option par défaut `macos_fsevent`), inotify sous Linux, `ReadDirectoryChangesW` sous Windows.
+**Pourquoi pas la relève des dates toutes les 100 ms** (le choix du premier brouillon) : la relève
+coûte même quand rien ne change (D16), et elle ajoute en moyenne une demi-période, 50 ms, au délai
+« enregistré → pipeline prêt » dont le banc vise une médiane de 250 ms ; la surveillance du système ne
+coûte rien au repos et prévient en quelques millisecondes. **Comment il est employé**, sur les conseils
+de sa documentation ([docs.rs, notify 9.0.0](https://docs.rs/notify/9.0.0/notify/)) : on surveille le
+**dossier parent** de chaque source, sans descendre (`RecursiveMode::NonRecursive`), et l'on filtre par
+chemin, parce qu'un éditeur qui **remplace** le fichier à l'enregistrement (écrire à côté, puis
+renommer) ferait perdre la surveillance d'un fichier seul sous inotify ; un événement n'est qu'un
+indice : le service relit l'empreinte BLAKE3 du fichier et ne recompile que si elle a changé ; les
+événements d'un même fichier arrivés en moins de `shader_build.service.settle_ms` sont fondus en un.
+Le gestionnaire de `notify` ne fait que déposer le chemin dans une file bornée et réveiller le service
+(aucun travail sur le fil de `notify`). **Repli** : sur un disque réseau, où « les systèmes de fichiers
+montés comme NFS peuvent n'émettre aucun événement » (même page), la surveillance native échoue ou se
+tait ; le service le dit (`shader_build.service.watch_fallback`) et passe au `PollWatcher` de `notify`,
+à la période `shader_build.service.fallback_poll_ms`, avec comparaison des contenus. **La surveillance
+générale** de P4 (`io-et-streaming.md`, T-IO-11) est invitée à reprendre la même bibliothèque, et ce
+service passera alors par elle (§13.6, une seule écriture).
 À un changement : recompilation des seuls points d'entrée touchés, paquet d'un artefact signé, écrit
 dans le dossier de développement, puis `shader.package.reload` envoyé au jeu ou à l'éditeur par le
 lien. Côté jeu, `shader` crée le nouveau pipeline en fond et le **substitue sous le même
@@ -575,8 +741,10 @@ remplace rien : `shader.reload.failed` porte fichier, ligne, message. Aucun serv
 
 ### 3.13 Compteurs, événements (EX-10)
 
-Par appareil : pipelines demandés, prêts, en échec, par besoin et par cause (`load`, `ahead`,
-`reconfigure`, `on_demand`, `reload`) ; cas imprévus distincts et usages en repli ; dépôts perdus ;
+Par appareil : pipelines demandés, prêts, en échec, par besoin (`ForLoad`, `Ahead`, `Reconfigure`,
+`OnDemand`) et, sous la lecture (a) de la question 1 seulement, par cause de `gpu` (`load`, `ahead`,
+`reconfigure`, `on_demand`, `reload`, G-S4) ; créés après le chargement (le compteur de `gpu`, relu) ;
+cas imprévus distincts et usages en repli ; dépôts perdus ;
 passes sautées ; durée de création (p50, p99, max) ; progression de la porte ; statistiques par
 variante (§3.6). Lus par `shader.stats.read` en JSON.
 
@@ -597,6 +765,12 @@ Chacun vit dans la crate de son propriétaire (sources, manifeste, structures g�
 `t3dd_gpu_kernels` porte ses sources et ses structures générées ; ses artefacts viennent du paquet du
 moteur (aucun script de build) : précision demandée à `gpu.md` §3.15.
 
+**La passe de copie de `present` n'a pas de shader.** S1 demande de « compiler au chargement les
+variantes de la passe de copie de `present` » ; cette passe est une **commande de copie** de la couche
+GPU (`presentation.md` amendement 18, la copie rangée par la réalisation, `gpu.md` amendement 17) :
+aucun pipeline, rien à préparer. Ce que `present` dessine avec un shader, c'est sa passe finale
+composée (première ligne du tableau), préparée à la porte comme tout pipeline.
+
 ### 3.15 Pipelines en morceaux (T-GPU-13)
 
 Là où la capacité est lue, une recette se compile en deux morceaux (avant rastérisation, fragment).
@@ -606,7 +780,8 @@ près l'enregistrement d'une commande quand `graphicsPipelineLibraryFastLinking`
 ([proposition](https://docs.vulkan.org/features/latest/features/proposals/VK_EXT_graphics_pipeline_library.html)) ;
 le pipeline du chargement est lié **optimisé**. Direct3D 12 : programmes partiels, seul le mélange se
 lie tard, les formats de cibles sont dans le morceau fragment
-([billet du 2026-05-27](https://devblogs.microsoft.com/directx/partial-graphics-programs/)) ; AMD RX
+([spécification](https://microsoft.github.io/DirectX-Specs/d3d/PartialGraphicsPrograms.html),
+[billet du 2026-05-27](https://devblogs.microsoft.com/directx/partial-graphics-programs/)) ; AMD RX
 7000 et 9000, les autres fabricants « dans un pilote à venir » ; `gpu.md` les dit « annoncés, non
 établis » : demande de mise à jour de sa capacité (G-S7). Metal 4 : pipeline non spécialisé puis
 spécialisé, correspondance des sorties des attachements
@@ -615,20 +790,22 @@ spécialisé, correspondance des sorties des attachements
 
 ### 3.16 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148)
 
-Tout se lit au démarrage. **Deux cœurs** : la porte prépare sur deux workers si l'amendement
-d'`ordonnanceur.md` est écrit, sur le seul worker de service sinon ; sous Metal 4 le compilateur
-répartit de toute façon ; les archives et le cache du pilote y pèsent le plus ; le temps à froid à un
+Tout se lit au démarrage. **Deux cœurs** : sous Vulkan et Direct3D 12, la porte prépare sur le seul
+worker de service (sur deux si l'amendement demandé à `ordonnanceur.md` est un jour écrit) ; sous
+Metal 4 et Metal 3 le système répartit de toute façon ; les archives et le cache du pilote y pèsent le plus ; le temps à froid à un
 worker est publié. **PC de seize cœurs d'un seul niveau** : sans l'amendement, un seul worker de
-service crée sous Vulkan et Direct3D 12 ; avec lui, seize pendant l'écran de chargement. **Grosse
+service crée sous Vulkan et Direct3D 12 (publié par le banc à un worker) ; avec lui, seize pendant
+l'écran de chargement. **Grosse
 machine** : la préparation monte avec les workers ; chaque appareil a son jeu de pipelines,
 l'inventaire est commun ; le second GPU ne prépare que ce qui tourne chez lui. **Écran à haute
-cadence** : aucune création à la demande en jeu ; les créations d'avance sont bornées par seconde.
+cadence** : aucune création en jeu au défaut ; sous la lecture (a), les créations d'avance sont
+bornées par seconde.
 
 ### 3.17 Hors du jeu : configurateurs, film, production virtuelle
 
 | Usage | Ce qui change | Politiques par défaut de l'hôte ou du profil |
 |-------|---------------|----------------------------------------------|
-| **Configurateur** (voitures, meubles, architecture) | toutes les options du catalogue sont connues : **toutes leurs variantes entrent dans l'inventaire** et dans la porte de chargement ; un choix de l'utilisateur ne crée jamais de pipeline | `after_load.policy = never` ; `prepare.ahead` pour les catalogues trop grands, découpés par gamme |
+| **Configurateur** (voitures, meubles, architecture) | toutes les options du catalogue sont connues : **toutes leurs variantes entrent dans l'inventaire** et dans la porte de chargement ; un choix de l'utilisateur ne crée jamais de pipeline | `after_load.policy = never` ; tout le catalogue à la porte ; sous la lecture (a) de la question 1, `after_load.creations = ahead` pour un catalogue trop grand, découpé par gamme |
 | **Film et rendu hors temps réel** (rendu image par image vers des fichiers) | la régularité ne compte pas, la qualité si : une image ne doit jamais sortir en repli | `after_load.policy = wait_offline` : la sortie attend la variante spécialisée avant de rendre une image ; permis seulement quand l'horloge de la sortie est hors temps réel (`frame.md`, source d'horloge extérieure) ; refusé sinon (`shader.policy_needs_offline_clock`) |
 | **Production virtuelle** (écrans LED, caméra suivie, en direct) | une saccade est visible à l'écran du plateau : même exigence que le jeu | `never` ; les reconfigurations préparées hors du direct par `shader.prepare.run` ; toute variante d'une scène de tournage dans l'inventaire |
 
@@ -638,13 +815,19 @@ Esquisses, en anglais comme le code. Aucun générique public entre crates. Les 
 pipeline sont ceux de `gpu` (§3.4).
 
 ```rust
-// t3dd_shader — module `shader` (game, editor hosts)
-pub struct ShaderSystem { /* packages, recipes, per device: variant tables, load gates, known-miss set, release clocks, stats */ }
+// t3dd_shader_package — no kind: an ordinary library; the one format of a package
+pub struct PackageBytes { /* bytes read whole from a file, aligned for rkyv; owned */ }
+pub struct PackageView<'p> { /* checked archived view: header, signed table, artifacts, interfaces, recipes, inventory, archives */ }
+pub fn read_package(bytes: &PackageBytes) -> Result<PackageView<'_>, PackageError>;   // rkyv byte check, once
+pub const PACKAGE_FORMAT_VERSION: u32;
+pub enum PackageError { /* each with its code, shader.* */ }
+
+// t3dd_shader — kind = "module", module `shader` (game, editor hosts)
+pub struct ShaderSystem { /* packages, recipes, per device: variant tables, load gates, known-miss set, owner counts, stats */ }
 define_handle! { pub struct RecipeId; }
 define_handle! { pub struct PackageId; }
-pub struct OwnerKey(pub u64);                     // who holds pipelines: a module's content unit (scene, asset, output); counted per pipeline
+pub struct OwnerKey(pub u64);                     // who holds pipelines: a compiled shape, an asset, an output
 pub struct AxisValues(pub u64);                   // a recipe's axis values packed by declared bit ranges
-pub struct AlignedBytes { /* bytes read whole from a file, aligned for rkyv; owned */ }
 pub enum AxisKind { Program, Constant, Branch }
 pub enum Need { ForLoad, Ahead, Reconfigure, OnDemand }
 pub enum PipelineQuality { Specialized, Branching, Neutral }
@@ -652,9 +835,11 @@ pub struct Resolved { pub pipeline: PipelineId, pub quality: PipelineQuality }
 pub struct RecipeDecl { /* generated from the manifest: name, entries per stage, axes, FixedState, TargetShape, shared structure hashes */ }
 
 impl ShaderSystem {
-    pub fn load_package(&mut self, bytes: AlignedBytes) -> Result<PackageId, ShaderError>;   // off the image; rkyv check, gpu.verify_package
+    pub fn load_package(&mut self, bytes: PackageBytes) -> Result<PackageId, ShaderError>;   // off the image; read_package, gpu.verify_package
+    pub fn unload_package(&mut self, package: PackageId) -> Result<(), ShaderError>;         // refused while one of its pipelines has an owner
     pub fn declare(&mut self, recipe: &RecipeDecl) -> Result<RecipeId, ShaderError>;         // shader.layout_mismatch, shader.unknown_entry
     pub fn request(&mut self, device: DeviceId, recipe: RecipeId, values: AxisValues, need: Need, owner: OwnerKey) -> Result<Resolved, ShaderError>;
+    pub fn admit_shape(&mut self, device: DeviceId, pipelines: &[PipelineId], owner: OwnerKey) -> Result<(), ShaderError>;   // S1: the list a compiled shape holds; shader.unknown_pipeline
     pub fn release(&mut self, device: DeviceId, owner: OwnerKey);
     pub fn load_gate(&self, device: DeviceId) -> LoadGate;
     pub fn variant_table(&self, device: DeviceId) -> VariantTable;
@@ -662,34 +847,58 @@ impl ShaderSystem {
 pub struct LoadGate { /* Send + Sync: atomic counts */ }
 impl LoadGate { pub fn pending(&self) -> u32; pub fn failed(&self) -> u32; }
 pub struct VariantTable { /* Send + Sync view, swapped at service points */ }
-impl VariantTable { pub fn get(&self, recipe: RecipeId, values: AxisValues) -> Resolved; }   // no allocation, no lock; a miss gives Branching or Neutral, deposited in a bounded queue
+impl VariantTable {
+    pub fn get(&self, recipe: RecipeId, values: AxisValues) -> Resolved;                    // no allocation, no lock; a miss gives Branching or Neutral, deposited in a bounded queue
+    pub fn fill_list(&self, slots: &[(RecipeId, AxisValues)], out: &mut [PipelineId]) -> ListFill;   // a GPU-chosen list: same index per slot, best ready variant
+}
+pub enum ListFill { Ready, NotReady { slot: u32 } }
 pub enum ShaderError { /* each with its code, shader.* */ }
 
-// t3dd_shader_build — module `shader_build` (tool, editor hosts)
+// t3dd_shader_build — kind = "tool" (the t3dd tool, the editor; never a game)
 pub struct BuildRequest { /* manifests, apis, profile (development | release), signing key path */ }
-pub struct BuildReport { /* per source: programs, pipelines, cache hits, durations; per axis: factor; failures with file:line */ }
-pub struct BuildJob { /* launched processes (Child), their output files, pending keys */ }
+pub struct BuildReport { /* per source: programs, pipelines, cache hits, durations; per axis: factor; failures with file:line; timed-out jobs */ }
+pub struct BuildJob { /* the runs in flight (t3dd_process_transport::ToolRuns), their output files, pending keys */ }
 impl BuildJob {
-    pub fn start(request: &BuildRequest) -> Result<BuildJob, BuildError>;   // launches the first processes, returns at once
-    pub fn poll(&mut self) -> BuildPoll;                                    // called at service points: try_wait on each child, launch the next ones
+    pub fn start(request: &BuildRequest, wake: Box<dyn ServiceWaker>) -> Result<BuildJob, BuildError>;   // launches the first compilers, returns at once
+    pub fn advance(&mut self) -> BuildProgress;   // at a service point after a wake: reads the ended runs (no polling), launches the next ones
+    pub fn cancel(&mut self);                     // every tree in flight stopped
 }
-pub enum BuildPoll { Running { done: u32, total: u32 }, Finished(BuildReport), Failed(BuildError) }
+pub enum BuildProgress { Running { done: u32, total: u32 }, Finished(BuildReport), Failed(BuildError) }
+
+// requested from core.md (t3dd_process_transport, option `runs`): one-shot launches, over the
+// same private tree and wait modules as ChildTransport (one writing, DEC-072)
+pub struct ToolRuns { /* its waiting threads (one per run in flight, born on demand), its lane of ends */ }
+define_handle! { pub struct ToolRunId; }
+pub struct ToolLaunch { pub program: PathBuf, pub folder: PathBuf, pub args: Vec<OsString>, pub stdout: PathBuf, pub stderr: PathBuf, pub deadline: Duration, pub deadline_setting: &'static str }
+pub enum ToolRunEnd { Exited { status: ExitStatus }, TimedOut { waited_ms: u64, setting: &'static str }, Cancelled, NotLaunched { reason: String } }
+impl ToolRuns {
+    pub fn new(max_in_flight: NonZeroU32, wake: Box<dyn ServiceWaker>) -> ToolRuns;
+    pub fn start(&self, launch: ToolLaunch) -> Result<ToolRunId, ToolRunRefused>;   // returns at once; Busy past max_in_flight
+    pub fn cancel(&self, run: ToolRunId);                                            // the whole tree stopped
+    pub fn take_ended(&self, into: &mut Vec<(ToolRunId, ToolRunEnd)>);               // at a service point, after a wake
+}
 ```
 
-`NameKey`, `NameId`, `define_handle!`, `BoundedQueue` viennent de `core.md` ; `PipelineId`,
-`DeviceId`, `SealedArtifact`, `VerifiedPackage` et les types de la forme d'un pipeline de `gpu.md` ;
-minuteurs et tâches de service d'`ordonnanceur.md`.
+`NameKey`, `NameId`, `define_handle!`, `BoundedQueue` viennent de `core.md` ; `ServiceWaker` de
+`t3dd_command` (`commandes.md` amendement 87, celui que prend déjà `t3dd_process_transport`) ;
+`PipelineId`, `DeviceId`, `SealedArtifact`, `VerifiedPackage` et les types de la forme d'un pipeline de
+`gpu.md` ; tâches de service d'`ordonnanceur.md`.
 
 ## 5. Modèle d'exécution
 
-- **Hors image, aux points de service** : lecture d'un paquet (tâche bloquante de service), déclarations,
-  demandes, file de préparation et escalade, publication de la table des variantes, comptes de
-  propriétaires, cas imprévus.
-- **Création des pipelines** : chez `gpu` ; largeur par API au §3.8.
-- **Dans l'image** : seulement `VariantTable::get` et le dépôt borné d'un cas imprévu. Aucune
-  allocation, aucun verrou, aucune création.
-- **Préparation du jeu** : `BuildJob` lance des processus et relève leur fin aux points de service ;
-  aucun worker tenu.
+- **Hors image, aux points de service** : lecture d'un paquet (tâche de service déclarée bloquante,
+  `TaskFlags::BLOCKING` : elle lit un fichier ; donc au plus `task.service.max_blocking` à la fois),
+  déclarations, demandes, admission des formes, file de préparation et escalade, publication de la
+  table des variantes, comptes de propriétaires, cas imprévus.
+- **Création des pipelines** : chez `gpu` ; drapeau, plafond et largeur par API au §3.8 (aucun
+  `BLOCKING` : une création calcule, elle ne dort pas).
+- **Dans l'image** : seulement `VariantTable::get`, `VariantTable::fill_list` et le dépôt borné d'un
+  cas imprévu. Aucune allocation, aucun verrou, aucune création.
+- **Préparation du jeu** : `BuildJob` lance les compilateurs par `ToolRuns` ; leurs fins arrivent par
+  un réveil, sur les fils d'attente de `t3dd_process_transport` ; `advance` les lit au point de
+  service ; aucun worker tenu, aucun sondage.
+- **Service du rechargement** : le fil de `notify` dépose un chemin et réveille ; tout le reste au
+  point de service du processus du service.
 - La bascule d'un pipeline rechargé ou reconfiguré se fait au point de service, quand le nouveau est
   `Ready`.
 
@@ -699,7 +908,10 @@ minuteurs et tâches de service d'`ordonnanceur.md`.
 - Tables de variantes : tableaux plats triés, refaits hors image, échangés au point de service.
 - Ensemble des cas connus : capacité réservée (`shader.unforeseen.distinct_slots`) ; plein, un cas neuf
   est compté et non capté.
-- Pipelines : ceux du contenu chargé ; mémoire lue par `gpu.pipeline.list`.
+- Pipelines : au défaut, tout l'inventaire du jeu, résident (§3.8) ; sous la lecture (a), ceux du
+  contenu chargé ; mémoire lue par `gpu.pipeline.list`, publiée par `bench/pipelines-chargement`.
+- Service du rechargement : une file bornée de chemins (`shader_build.service.queue_slots`) ; aucune
+  mémoire dans le jeu.
 - **Zéro allocation par image** (`variant_lookup_allocates_nothing`) ; rien quand rien ne change
   (`idle_shader_module_does_nothing_per_image`).
 
@@ -708,21 +920,21 @@ minuteurs et tâches de service d'`ordonnanceur.md`.
 | # | S'applique ? | Réponse du design | Vérification |
 |---|:---:|---|---|
 | D1 | oui | handles (`RecipeId`, `PipelineId`), comptes de propriétaires par clé ; aucun `Rc` ni `Arc` | revue |
-| D2 | oui | préparation parallèle sur l'ordonnanceur, sans fil propre ; largeur par API (§3.8) | `bench/pipelines-chargement` à 1 et à tous les workers |
+| D2 | oui | préparation parallèle sur l'ordonnanceur, sans fil propre au module ; largeur par API (§3.8) ; les fils d'attente des compilateurs sont ceux de `t3dd_process_transport`, listés par `core.md`, hors du jeu | `bench/pipelines-chargement` à 1 et à tous les workers ; `no_worker_waits_on_a_process` |
 | D3 | oui | rien dans l'image n'attend une création | `no_image_waits_on_a_pipeline` |
-| D4 | oui | lecture de la table des variantes sans allocation | `variant_lookup_allocates_nothing` |
+| D4 | oui | lecture de la table des variantes et remplissage d'une liste choisie par la carte sans allocation | `variant_lookup_allocates_nothing` |
 | D5 | oui | réflexion calculée à la préparation, lue en place | `package_read_is_one_pass` |
-| D6 | oui | recettes, sortes, budgets, porte de chargement, repli, caches préparés | C-3, `bench/pipelines-imprevus`, `budget_exceeded_fails_the_build` |
+| D6 | oui | recettes, sortes, budgets, tout l'inventaire atteignable à la porte, repli sans création, caches préparés | C-3 : `no_pipeline_created_after_load` (`gpu.md`, gardé), `whole_inventory_prepared_before_load_done` ; `bench/pipelines-imprevus`, `budget_exceeded_fails_the_build` |
 | D7 | oui | recettes au service du rendu piloté par la carte ; noyaux de calcul préparés comme le graphique | `compute_pipelines_prepared_at_load` |
 | D8 | sans objet | les synchronisations sont au graphe de rendu ; ce design donne la réflexion qui vérifie les usages | — |
 | D9 | sans objet | aucun script ; un graphe de matière devient une recette | — |
 | D10 | oui | cache des travaux, rechargement à chaud | `job_cache_hit_compiles_nothing`, `bench/shader-rechargement` |
-| D11 | oui | compilateur dans un processus à part | `compiler_crash_fails_one_job` |
+| D11 | oui | compilateur dans un processus à part, arrêté avec tout son arbre à son échéance | `compiler_crash_fails_one_job`, `hung_compiler_tree_stopped_at_deadline` |
 | D12 | sans objet | ce système ne touche ni au monde ni au réseau ; les positions relatives à la caméra que lisent les shaders sont fournies par le renderer (`renderer.md`) | — |
 | D13 | oui | paquet lu d'un trait, vérifié une fois | `package_read_is_one_pass` |
 | D14 | oui | deux petites crates, le compilateur hors du jeu, aucun générique public | `dev.crate_graph.check` |
 | D15 | oui | aucune saccade de compilation en jeu ; créations d'avance bornées | C-6 sur `bench/pipelines-imprevus` et le scénario progressif |
-| D16 | oui | aucun système par image | `idle_shader_module_does_nothing_per_image` |
+| D16 | oui | aucun système par image ; le service ne relève rien au repos (surveillance du système) | `idle_shader_module_does_nothing_per_image`, `idle_service_reads_no_file` |
 
 **Défauts locaux de la spec**
 
@@ -733,10 +945,10 @@ minuteurs et tâches de service d'`ordonnanceur.md`.
 | SHD-F3 | inventaire énumérable, une seule source | C-3 ; `prepared_key_is_the_drawn_key` |
 | SHD-F4 | repli pour tout dessin | `unforeseen_draws_with_branching` |
 | SHD-F5 | compilation hors processus, cache, rechargement | `bench/shader-rechargement` |
-| SHD-F6 | tout est créé à la porte | C-3 |
+| SHD-F6 | tout est créé à la porte | C-3 (`no_pipeline_created_after_load`) |
 | SHD-F7 | un inventaire, une porte ; les caches sont des exports | revue |
 | SHD-F8 | inventaire statique ; capture en complément | `inventory_complete_without_capture` |
-| SHD-F9 | rendu par l'usage du contenu | `unload_releases_by_use_not_by_timer` |
+| SHD-F9 | jamais de minuterie : résident au défaut, rendu par l'usage du contenu sous la lecture (a) | `pipelines_stay_resident_by_default`, `release_after_unload_by_use_not_by_timer` |
 | SHD-F10 | préparation explicite ; archives ; aucune heuristique | `driver_change_recompiles_at_next_load_only` |
 | SHD-F11 | rien au premier usage | `variant_lookup_allocates_nothing` |
 | SHD-F12 | compilation dans un outil à part | revue |
@@ -764,26 +976,39 @@ minuteurs et tâches de service d'`ordonnanceur.md`.
 | T-WEB-13 Slang vers WGSL hors ligne, deux validateurs, refus nommé | MUST | pour sa part, au lot de l'export (P8b) | cible WGSL de `shader_build` ; un shader à rayons, mesh ou tessellation refusé avec sa capacité | conçu |
 | T-WEB-10 chaîne de nuit isolée | MUST | étendu | l'essai couvre aussi l'outil des shaders Rust (§3.2) | CI |
 | T-NON-65 shader exotique passé en silence à l'export | à ne pas faire | tenu | refus nommé | conçu |
+| T-GPU-8 architecture à tuiles (MUST là où la capacité « à tuiles » est lue) | MUST (tuiles) | pour sa part | les **pipelines de tuile** (`PipelineKind::Tile`) sont des recettes comme les autres, préparés à la porte ; leurs cibles sans mémoire sont dans `TargetShape` ; la fusion des passes est au graphe (`render-graph.md`) ; que la chaîne de Metal retenue sache écrire un shader de tuile est vérifié par B-GPU-8, sinon la recette de tuile est bloquée et dite | à mesurer ici (B-GPU-8, puis B-GPU-4 du graphe) |
+| T-GPU-10 graphe de rendu compilé, gardé | MUST | pour sa part | une recompilation du graphe ne crée aucun pipeline (§3.8 : `admit_shape` ne fait qu'admettre des identifiants déjà prêts) ; la réflexion (`PipelineReads`) retire les usages inutiles (EX-14 du graphe) | `recompiling_the_graph_compiles_no_pipeline` (`render-graph.md`) |
+| T-GPU-12 pilotage par la carte, niveau 2 | SHOULD | oui | liste de pipelines choisis par la carte : indices fixes, chaque case au meilleur pipeline prêt, liste non prête plutôt qu'une case vide (§3.9) | conçu ; `gpu_chosen_list_slot_falls_back_without_waiting` sur le backend de référence ; Metal mesuré par B-GPU-6 (partie niveau 2) |
+| T-GPU-15 un appareil par GPU | SHOULD | oui | un jeu de pipelines et une table des variantes **par appareil** ; l'inventaire est commun ; le second GPU ne prépare que ce qui tourne chez lui (§3.16) | bloqué ici (un seul GPU) |
+| T-GPU-16 débogage en trois étages | MUST | pour sa part | chaque pipeline porte un **nom** (recette et valeurs d'axes) que `gpu` donne aux outils des fabricants et à ses marqueurs ; informations de débogage en développement (`shader_build.compile.debug_info`) ; validation en essai (`spirv-val`, validateur de DXC, compilateur de Metal) ; un rapport de plantage de la carte nomme le pipeline en vol par ce nom | conçu ; essayé ici avec les outils d'Apple |
+| T-GPU-17 rayons, mesh | SHOULD | pour sa part | les capacités « rayons » et « mesh » d'un artefact sont lues **séparément** et refusées avant tout appel natif si absentes (`gpu.artifact_needs_unsupported`) ; sous Metal, les recettes de rayons et de mesh sont des pipelines séparés ; la préparation des pipelines de rayons s'écrit avec P3c et P10 | conçu |
+| T-NON-8 à ne pas faire : objets de shader comme chemin principal, Rust-GPU comme langage par défaut, graphes de travail au cœur | à ne pas faire | tenu | objets de shader au seul rechargement (§3.12) ; Slang par défaut, Rust en option (§3.2) ; aucun graphe de travail ici | revue |
+| T-IO-11 rechargement par poignées, permutation à la frontière d'image, empreinte, liste de pipelines écrite au cook | SHOULD (P4) | oui, pour les shaders, dès P2 | substitution **sous le même `PipelineId`** au point de service (G-S1) ; empreinte BLAKE3 du source avant toute recompilation ; l'ancien pipeline rendu par le retrait au compteur de `gpu` ; l'inventaire est la liste de pipelines écrite à la préparation (§3.6) | `bench/shader-rechargement` |
+| T-EFX-23 graphe de valeurs d'un effet compilé en shader au chargement et en arrière-plan, jamais pendant une image | MUST (P6b) | pour sa part | **où se compile le graphe d'effet** : le design des effets (P6b) le traduit en source Slang **à la préparation** (comme le graphe de matière, Q-8) ; la source devient une recette d'ici, compilée par `t3dd_shader_build` dans son processus ; le pipeline est créé à la porte de chargement ; dans l'éditeur, une modification passe par le service du rechargement, en fond, l'ancien pipeline affiché jusqu'au nouveau ; un jeu livré ne compile jamais un graphe d'effet (EX-17) | conçu ; essayé avec P6b |
 | T-GPU-2, T-GPU-3, T-GPU-4, autres T-LAT-* | MUST | sans objet ici | à `gpu.md`, `presentation.md` | — |
 
 ### État de l'art
 
-Recherche faite le 2026-12-11 (DEC-313), après l'étude du 2026-11-18.
+Recherche faite le 2026-12-11 (DEC-313), après l'étude du 2026-11-18 ; revue le 2026-12-14 (versions de Slang et de rust-gpu, Advanced Shader Delivery, création asynchrone de Metal 3, surveillance des fichiers, ordre de la porte).
 
 | Technique récente | Source et date | Gain attendu ici | Retenue ? | Mesure qui le justifie ou banc qui le montrera |
 |-------------------|----------------|------------------|:---:|-----------------------------------------------|
-| Slang 2026.23.1 ; Metal « expérimental » ; cibles `metallib` et `metallib_4_0` de `slangc` ; licence Apache-2.0 avec exception LLVM | [dépôt et README](https://github.com/shader-slang/slang), [versions, 2026-12-03](https://github.com/shader-slang/slang/releases), [options de slangc](https://github.com/shader-slang/slang/blob/master/docs/command-line-slangc-reference.md) | une chaîne pour trois API ; une voie directe vers Metal | oui ; la chaîne de Metal se tranche par banc | B-GPU-8 |
+| Slang **2026.24 (2026-12-11)**, précédée de 2026.23.1 (2026-12-03) ; ses notes ajoutent des corrections Metal (textures multiéchantillonnées, `WavePrefixCountBits`) et la validation des essais Metal par le compilateur de Metal ; Metal « expérimental » ; cibles Metal de `slangc` : `metal`, `metallib`, `metallib-asm` ; `metallib_4_0` et `metallib_3_1` sont des **capacités**, pas des cibles ; licence Apache-2.0 avec exception LLVM | [dépôt et README](https://github.com/shader-slang/slang), [versions, lues le 2026-12-14](https://github.com/shader-slang/slang/releases), [options de slangc](https://github.com/shader-slang/slang/blob/master/docs/command-line-slangc-reference.md) | une chaîne pour trois API ; une voie directe vers Metal | oui ; la chaîne de Metal se tranche par banc ; version épinglée 2026.24 | B-GPU-8 |
 | Feuille de route de Slang : Metal « à partir de 2026.13 » | [diapositives Khronos](https://www.khronos.org/developers/linkto/slang-in-action-slides) | — | information | B-GPU-8 |
 | Spécialisation à l'édition de liens et modules précompilés de Slang | [guide, dépôt de Slang](https://github.com/shader-slang/slang/blob/master/docs/user-guide/10-link-time-specialization.md) | moins de temps de compilation | plus tard, si le banc le montre | `bench/shader-compilation` |
-| rust-gpu 0.10.0-alpha.1 (avril 2026) | [spirv-builder](https://docs.rs/crate/spirv-builder/0.10.0-alpha.1/source/README.md), [PenguinPulse](https://penguinpulse.pages.dev/news/2026-04-21-rust-gpu-v0100-alpha1-adds-mesh-shaders-wgsl-target-vulkan-1.html) | shaders en Rust | option, outil isolé, bloquée avant banc | B-GPU-8, partie 2 |
+| rust-gpu **0.11.0 (2026-10-13)**, chaîne `nightly-2026-08-15` ; avant elle 0.10.1 et 0.10.0 (octobre), 0.10.0-alpha.1 (avril, mesh et cible WGSL) | [versions de rust-gpu](https://github.com/Rust-GPU/rust-gpu/releases), [spirv-builder](https://docs.rs/crate/spirv-builder/0.10.0-alpha.1/source/README.md), [PenguinPulse](https://penguinpulse.pages.dev/news/2026-04-21-rust-gpu-v0100-alpha1-adds-mesh-shaders-wgsl-target-vulkan-1.html) | shaders en Rust | option, outil isolé, version épinglée 0.11.0, bloquée avant banc | B-GPU-8, partie 2 |
 | Bibliothèques de pipelines Vulkan, liaison rapide | [proposition](https://docs.vulkan.org/features/latest/features/proposals/VK_EXT_graphics_pipeline_library.html) | chargement plus court, liaison sans compilation | oui | B-GPU-7 (machine Vulkan) |
 | Objets de shader de Vulkan | [proposition](https://docs.vulkan.org/features/latest/features/proposals/VK_EXT_shader_object.html), [couche d'émulation](https://vulkan.lunarg.com/doc/view/1.4.313.0/windows/shader_object_layer.html) | itération sans pipeline | développement seulement (T-GPU-13), au rechargement | `bench/shader-rechargement` sur Vulkan |
 | `VK_KHR_pipeline_binary` (2024) | [proposition](https://docs.vulkan.org/features/latest/features/proposals/VK_KHR_pipeline_binary.html), [Phoronix](https://www.phoronix.com/news/Vulkan-1.3.294) | cache exact par pipeline | oui, à `gpu.md` | `bench/pipelines-chargement` |
 | Metal 4 : compilateur explicite et asynchrone, pipelines non spécialisés, correspondance des sorties, archives lisibles par Metal 3 et 4 | [Apple](https://developer.apple.com/documentation/metal/using-the-metal-4-compilation-api), [MTL4Archive](https://developer.apple.com/documentation/metal/mtl4archive) | création en fond, moins de pipelines | oui | B-GPU-7 |
+| Metal 3 : création asynchrone par fonction de fin (`newRenderPipelineStateWithDescriptor:completionHandler:`, « ces appels rendent la main tout de suite ») et `shouldMaximizeConcurrentCompilation` de l'appareil (« autant de fils que possible pour la compilation concurrente ») | [WWDC23 10127](https://developer.apple.com/videos/play/wwdc2023/10127/) | aucune tâche bloquante par création ; la porte à la largeur que le système donne | oui (G-S8), au lieu d'une tâche par création | B-GPU-7 sous `gpu.metal.api = metal3` |
+| Vulkan : création « d'essai » qui échoue au lieu de compiler (`VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT`, de `VK_EXT_pipeline_creation_cache_control`, cœur de Vulkan 1.3) | [page de référence de l'extension](https://registry.khronos.org/vulkan/specs/latest/man/html/VK_EXT_pipeline_creation_cache_control.html) | servir d'abord ce que le cache tient, sans tenir un worker | proposée à `gpu.md` (G-S8 b) | `bench/pipelines-chargement` (machine Vulkan) |
+| Ordre « le plus long d'abord » pour finir un lot de tâches indépendantes sur m machines : fin au plus 4/3 − 1/(3m) de l'optimum | R. L. Graham, *Bounds on Multiprocessing Timing Anomalies*, SIAM J. Appl. Math. 17(2), 1969 | une porte plus courte à largeur égale | oui (`shader.prepare.order = longest_first`) | `bench/pipelines-chargement`, ordres comparés |
+| Surveillance des fichiers par le système : `notify` 9.0.0 (2026-11-21, CC0-1.0) : FSEvents, inotify, `ReadDirectoryChangesW`, `PollWatcher` en repli ; conseil de surveiller le dossier parent ; NFS peut se taire | [docs.rs, notify 9.0.0](https://docs.rs/notify/9.0.0/notify/) | aucun coût au repos, délai de détection de quelques ms au lieu d'une demi-période de relève | oui (§3.12) | `bench/shader-rechargement`, `idle_service_reads_no_file` |
 | Binaires de Metal préparés hors ligne par famille (`metal-tt`), recompilés depuis la forme intermédiaire après une mise à jour du système | [WWDC22 10102](https://developer.apple.com/videos/play/wwdc2022/10102/), [binary archives](https://developer.apple.com/documentation/metal/metal-binary-archives) | chargement à froid court | oui | `bench/pipelines-chargement` |
 | Spécialisé contre « ubershader » : 58 ms contre 12,5 ms (× 4,6) sur l'exemple d'Apple ; l'ubershader en attendant les variantes | [WWDC23 10127](https://developer.apple.com/videos/play/wwdc2023/10127/) | repli seulement, jamais en régime | oui (§3.9) | `bench/shader-variantes`, `bench/pipelines-imprevus` |
-| Direct3D 12 : programmes génériques ; programmes partiels (aperçu en mai, livrés en 1.620 en octobre 2026) | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/generic-programs), [billet](https://devblogs.microsoft.com/directx/partial-graphics-programs/), [1.620](https://devblogs.microsoft.com/directx/agilitysdk-1-620-retail-and-1-722-preview/) | morceaux partagés | oui, par palier lu | conçu |
-| *Advanced Shader Delivery* : SODB compilée par la plateforme ; plusieurs bases par jeu (1.620) | [spécification](https://microsoft.github.io/DirectX-Specs/d3d/StateObjectDatabase.html), [article du 2026-09-15](https://developer.microsoft.com/en-us/games/articles/2026/09/prepare-your-game-for-advanced-shader-delivery-asd/) | zéro compilation au premier lancement sous Windows | oui ; disponibilité en conflit | conçu, bloqué sans magasin |
+| Direct3D 12 : programmes génériques ; programmes partiels (aperçu en mai, livrés en 1.620 en octobre 2026) | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/generic-programs), [spécification des programmes partiels](https://microsoft.github.io/DirectX-Specs/d3d/PartialGraphicsPrograms.html), [billet](https://devblogs.microsoft.com/directx/partial-graphics-programs/), [1.620](https://devblogs.microsoft.com/directx/agilitysdk-1-620-retail-and-1-722-preview/) | morceaux partagés | oui, par palier lu | conçu |
+| *Advanced Shader Delivery* : SODB compilée par la plateforme ; **disponible** sur AMD, Intel, NVIDIA et Qualcomm (billet du 2026-10-21), par le Microsoft Store et l'application Xbox sur PC, Steam et l'Epic Games Store « bientôt » ; plusieurs bases par jeu (1.620), **pas encore par Xbox** ; Unreal 5.8.4 l'intègre aussi (même billet) : la base n'est pas un avantage en soi ; le nôtre vient de ce qu'on y met, un inventaire déclaré et complet plutôt que collecté | [spécification](https://microsoft.github.io/DirectX-Specs/d3d/StateObjectDatabase.html), [billet du 2026-10-21](https://devblogs.microsoft.com/directx/advanced-shader-delivery-is-available-now-across-hardware), [annonce 1.620](https://devblogs.microsoft.com/directx/agilitysdk-1-620-retail-and-1-722-preview/) | zéro compilation au premier lancement sous Windows | oui | conçu, non mesuré (aucune machine Windows) |
 | DXC : validateur interne toujours employé (1.9.2602) ; version 1.10.2611 lue ; empreinte du validateur publiée en 2024 | [NuGet](https://www.nuget.org/packages/microsoft.direct3d.dxc), [billet](https://devblogs.microsoft.com/directx/open-sourcing-dxil-validator-hash/) | plus de `dxil.dll` à part | oui | CI |
 | Unreal 5.2 et après : préparation par collecte, objet retardé par défaut, repli de matière en option ; restent des saccades de programmes du moteur | [documentation d'Epic](https://dev.epicgames.com/documentation/en-us/unreal-engine/pso-precaching-for-unreal-engine) ; billet d'Epic du 2025-02-04 ([lien](https://www.unrealengine.com/en-US/tech-blog/game-engines-and-shader-stuttering-unreal-engines-solution-to-the-problem), refusé au robot, lu par extraits) | barre à dépasser | dépassée (§1) | C-3, `bench/pipelines-imprevus` |
 | Fortnite : le billet d'Epic le cite comme cas où le cache groupé « convient mal » (contenu des joueurs) ; « jusqu'à 10 000 pipelines par partie » (seconde main, non retenu) ; l'ancienne FAQ : couverture jamais de 100 % | billet ci-dessus ; [FAQ 4.26](https://docs.unrealengine.com/4.26/ko/SharingAndReleasing/PSOCaching/FAQ) | — | leçon : l'inventaire suit le contenu chargé (`Ahead`) | §13.4, question 1 |
@@ -812,90 +1037,110 @@ Recherche faite le 2026-12-11 (DEC-313), après l'étude du 2026-11-18.
 
 ## 9. Surface de commande
 
-Domaines `shader` (module du jeu) et `shader_build` (module des outils) : **un domaine par module**,
-réglages compris. Verbes de la liste fermée de `commandes.md` §9.3.
+Domaines `shader` (module du jeu) et `shader_build` (crate d'outil, déclaré comme `mcp` l'est par
+`t3dd_mcp`) : un domaine par crate, réglages compris. Verbes de la liste fermée de `commandes.md` §9.3.
+**La colonne « Effet » est la classe d'effet de `commandes.md` §3.4** (`observe`, `control`, `edit`,
+`persist`, `destroy`, `external`) ; pour une commande `control`, la colonne « Destructrice ? » nomme la
+commande qui la défait. **Un argument `replace?` vaut `false` par défaut**, partout : un fichier qui
+existe est alors refusé (`shader.file_exists`, `shader_build.file_exists`), jamais écrasé en silence.
 
 | Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Événements émis |
 |---------------------|-----------|----------|-------|:---:|-----------------|
-| `shader.status` | `device?` | paquets, recettes, pipelines par état et par cause, porte, politiques, chemins bloqués | lecture | non | — |
-| `shader.pipeline.list` | `device?`, `state?`, `cause?`, `cursor?` | pipelines : recette, valeurs, qualité, durée, cause, propriétaires | lecture | non | — |
-| `shader.pipeline.get` | `device`, `pipeline` | description et réflexion | lecture | non | — |
-| `shader.recipe.list` | `source?` | recettes, axes et sortes | lecture | non | — |
-| `shader.recipe.get` | `recipe` | variantes, variante à branchements, statistiques par variante | lecture | non | — |
-| `shader.inventory.get` | `api?` | compte par API, statistiques | lecture | non | — |
-| `shader.inventory.export` | `path`, `replace?` (défaut `false`) | chemin écrit | écrit les cas imprévus captés, en travail de fond ; refusé si le fichier existe et que `replace` est faux (`shader.file_exists`) | non | `job.*` |
-| `shader.inventory.clear` | — | — | vide la capture de la session | oui, capture seulement : « ne peut pas être annulée » (DEC-270) | — |
-| `shader.prepare.run` | `device?`, `scope` (`scene`, `build`, `recipe`, `reconfigure`) | — | prépare un ensemble ; `reconfigure` en fond, l'ancien rendu gardé jusqu'à la bascule | non | `shader.prepare.progress`, `shader.prepare.done` |
-| `shader.prepare.status` | `device?` | restant, prêts, échecs, par cause | lecture (écran de chargement) | non | — |
-| `shader.prepare.pause`, `shader.prepare.resume` | `device?` | — | suspend ou reprend les créations `Ahead` et `Reconfigure` | non | — |
-| `shader.fallback.list` | `device?` | cas en repli : recette, valeurs, niveau, usages | lecture | non | — |
-| `shader.package.list` | — | paquets, API, signature, octets tenus | lecture | non | — |
-| `shader.package.reload` | `path` | pipelines remplacés | relit, recrée en fond, substitue sous le même identifiant | non | `shader.reload.applied`, `shader.reload.failed` |
-| `shader.axis.measure` | `recipe`, `axis`, `images?` | temps de la carte, temps de création, pipelines, par sorte | travail de fond | non | `job.*` |
-| `shader.stats.read` | `device?` | compteurs du §3.13 | lecture | non | — |
-| `shader.trim` | `device?` | pipelines rendus | rend ce que plus aucun contenu ne demande | non | — |
-| `shader.pipeline_cache.clear` | `device?` | octets rendus | vide le cache du pilote par la fonction de `gpu` (G-S5) ; le chargement suivant recompile | oui (cache seulement, recalculable) : « ne peut pas être annulée » | `shader.cache_invalidated` |
-| `shader.archive.export` | `path`, `replace?` | chemin écrit | sous Metal, l'archive moissonnée en développement, par la fonction de `gpu` (G-S6) | non | `job.*` |
-| `shader_build.run` | `sources?`, `apis?`, `profile` | rapport | compile, valide, scelle, écrit les paquets (processus relevés aux points de service) | non | `shader_build.finished`, `shader_build.failed` |
-| `shader_build.check` | — | constats | structures générées à jour, budgets, déterminisme | non | — |
-| `shader_build.status` | — | outils et versions, chaînes et chemins bloqués, cache des travaux | lecture | non | — |
-| `shader_build.source.list` | — | sources, langage, recettes | lecture | non | — |
-| `shader_build.variants.list` | `source?` | programmes et pipelines par axe, facteur d'un axe neuf | lecture | non | — |
-| `shader_build.bindings.generate` | `source?` | fichiers écrits | écrit les structures Rust | non (versionnés) | — |
-| `shader_build.inventory.import` | `path` | entrées ajoutées | verse une capture | non | — |
-| `shader_build.archive.generate` | `api`, `families?` | chemin écrit | archive de Metal ou base d'états | non | `job.*` |
-| `shader_build.artifact.export` | `recipe`, `values`, `api`, `path`, `replace?` | chemin écrit | code intermédiaire ou cible d'une variante | non | — |
-| `shader_build.job_cache.status`, `.trim`, `.clear` | — | taille, entrées | lit, rogne, vide | `.clear` oui (recalculable) | — |
-| `shader_build.key.create` | `path` | clé publique | crée une clé de développement ; refus si existante | non | — |
-| `shader_build.service.run`, `.stop`, `.status` | — | état | service du rechargement | non | `shader_build.service.*` |
+| `shader.status` | `device?` | paquets, recettes, pipelines par qualité et par besoin, porte, politiques, chemins bloqués | `observe` | non | — |
+| `shader.pipeline.list` | `device?`, `quality?`, `need?`, `cursor?` | pour chaque pipeline, **ce que seul `shader` sait** : identifiant, recette, valeurs, qualité, besoin, propriétaires ; **l'état natif, la durée de création, la mémoire et « après le chargement » ne sont pas répétés** : ils sont à `gpu.pipeline.list` (une seule source), que la vue de l'éditeur joint par l'identifiant | `observe` | non | — |
+| `shader.pipeline.get` | `device`, `pipeline` | description remplie et réflexion ; l'état natif est lu de `gpu` au moment de la réponse, jamais copié | `observe` | non | — |
+| `shader.recipe.list` | `source?` | recettes, axes et sortes | `observe` | non | — |
+| `shader.recipe.get` | `recipe` | variantes, variante à branchements, statistiques par variante | `observe` | non | — |
+| `shader.inventory.get` | `api?` | compte par API, statistiques | `observe` | non | — |
+| `shader.inventory.export` | `path`, `replace?` (défaut `false`) | chemin écrit | `persist` : écrit les cas imprévus captés, en travail de fond | non (refus si le fichier existe et `replace` faux) | `job.*` |
+| `shader.inventory.clear` | — | — | `destroy` : vide la capture de la session | oui, capture seulement : « ne peut pas être annulée » (DEC-270) | — |
+| `shader.prepare.run` | `device?`, `scope` (`scene`, `build`, `recipe`, `reconfigure`) | — | `control` : prépare un ensemble ; `reconfigure` en fond, l'ancien rendu gardé jusqu'à la bascule ; après le chargement, fait bouger le compteur de C-3 (outil de développement, §3.8) | non : défait par `shader.trim` | `shader.prepare.progress`, `shader.prepare.done` |
+| `shader.prepare.status` | `device?` | restant, prêts, échecs, par besoin | `observe` | non | — |
+| `shader.prepare.pause`, `shader.prepare.resume` | `device?` | — | `control` : suspend ou reprend les créations hors de la porte (`Ahead`, `Reconfigure`, sous la lecture (a)) | non : l'une défait l'autre | — |
+| `shader.fallback.list` | `device?` | cas en repli : recette, valeurs, niveau, usages | `observe` | non | — |
+| `shader.package.list` | — | paquets, API, signature, octets tenus | `observe` | non | — |
+| `shader.package.load` | `path` | identifiant du paquet, recettes déclarées | `control` : lit, vérifie (signature, empreintes), déclare ses recettes ; ne crée aucun pipeline (une préparation le fait) | non : défait par `shader.package.unload` | `shader.package_loaded`, `shader.package_refused` |
+| `shader.package.unload` | `package` | — | `control` : retire un paquet ; refusé si l'un de ses pipelines a un propriétaire (`shader.package_in_use`, avec les propriétaires) | non : défait par `shader.package.load` | `shader.package_unloaded` |
+| `shader.package.reload` | `path` | pipelines remplacés | `control` : relit, recrée en fond, substitue sous le même identifiant | non : défait par `shader.package.reload` du paquet d'avant | `shader.reload.applied`, `shader.reload.failed` |
+| `shader.axis.measure` | `recipe`, `axis`, `images?` | temps de la carte, temps de création, pipelines, par sorte | `control` : travail de fond ; crée des pipelines de mesure (outil de développement) | non : ses pipelines sont rendus à la fin | `job.*` |
+| `shader.stats.read` | `device?` | compteurs du §3.13 | `observe` | non | — |
+| `shader.trim` | `device?` | pipelines rendus | `control` : rend ce que plus aucun contenu ne demande | non : refait par `shader.prepare.run` | — |
+| `shader.pipeline_cache.clear` | `device?` | octets rendus | `destroy` : vide le cache du pilote par la fonction de `gpu` (G-S5) ; le chargement suivant recompile | oui (cache seulement, recalculable) : « ne peut pas être annulée » | `shader.cache_invalidated` |
+| `shader.archive.export` | `path`, `replace?` (défaut `false`) | chemin écrit | `persist` : sous Metal, l'archive moissonnée en développement, par la fonction de `gpu` (G-S6) | non | `job.*` |
+| `shader_build.run` | `sources?`, `apis?`, `profile` | rapport | `persist` : compile, valide, scelle, écrit les paquets (compilateurs lancés par `ToolRuns`, fins lues sans sondage) | non | `shader_build.finished`, `shader_build.failed`, `shader_build.job_timed_out` |
+| `shader_build.cancel` | — | travaux arrêtés | `control` : arrête le travail en cours, chaque compilateur avec tout son arbre | non : `shader_build.run` le relance | `shader_build.failed` |
+| `shader_build.check` | — | constats | `observe` : structures générées à jour, budgets, déterminisme ; n'écrit que le cache des travaux (recalculable) | non | — |
+| `shader_build.status` | — | outils et versions, chaînes et chemins bloqués, cache des travaux, travail en cours | `observe` | non | — |
+| `shader_build.source.list` | — | sources, langage, recettes | `observe` | non | — |
+| `shader_build.variants.list` | `source?` | programmes et pipelines par axe, facteur d'un axe neuf | `observe` | non | — |
+| `shader_build.bindings.generate` | `source?` | fichiers écrits | `persist` : écrit les structures Rust (versionnées) | non | — |
+| `shader_build.inventory.import` | `path` | entrées ajoutées | `persist` : verse une capture dans l'inventaire du projet | non | — |
+| `shader_build.archive.generate` | `api`, `families?`, `replace?` (défaut `false`) | chemins écrits | `persist` : archive de Metal, ou base d'états (une par sortie Xbox, une par paquet de contenu ailleurs) | non | `job.*` |
+| `shader_build.artifact.export` | `recipe`, `values`, `api`, `path`, `replace?` (défaut `false`) | chemin écrit | `persist` : code intermédiaire ou cible d'une variante | non | — |
+| `shader_build.job_cache.status` | — | taille, entrées | `observe` | non | — |
+| `shader_build.job_cache.trim` | — | octets rendus | `persist` : rogne au-delà de `job_cache.max_bytes`, les plus anciennes d'abord | non (recalculable) | — |
+| `shader_build.job_cache.clear` | — | octets rendus | `destroy` : vide le cache des travaux | oui (recalculable) : « ne peut pas être annulée » | — |
+| `shader_build.key.create` | `path` | clé publique | `persist` : crée une clé de développement ; refus si elle existe | non | — |
+| `shader_build.service.run`, `shader_build.service.stop` | — | état | `control` : lance ou arrête le service du rechargement | non : l'une défait l'autre | `shader_build.service.started`, `shader_build.service.stopped`, `shader_build.service.watch_fallback` |
+| `shader_build.service.status` | — | sources surveillées, mode de surveillance (système ou repli), compilations en cours, dernière erreur | `observe` | non | — |
 
 **États lus sans commande propre** : réglages par `setting.get` ; événements par `event.subscribe`
 (`shader.pipeline_ready`, `shader.unforeseen`, `shader.fallback_used`, `shader.cache_invalidated`,
 `shader.layout_mismatch`, `shader.package_refused`). **Ce qui n'est pas une commande** : déclarer une
-recette est le manifeste d'une crate, compilé par `shader_build.run`.
+recette est le manifeste d'une crate, compilé par `shader_build.run`. **Parité (C-8)** : les essais
+`parity_mcp_schemas` (`crates/t3dd_mcp/tests/surface.rs`) et `parity_utcp`
+(`crates/t3dd_utcp/tests/manual.rs`), lancés par l'étape de parité des commandes, couvrent les deux
+domaines dès leur premier lot.
 
 ### Réglages
 
-Ensembles `shader` et `shader_build`, déclarés dans `SETTING_SETS`. Sources `project, platform, user,
-session` sauf dit.
+Ensembles `shader` et `shader_build`, déclarés dans `SETTING_SETS`. **Tous ont `scope = global`** (une
+valeur pour tout l'hôte, `reglages.md` §3.3 : aucun ne varie d'un monde à l'autre) ; la colonne
+« Sources » dit qui peut les fixer (`reglages.md` §3.4 : `project`, `platform`, `user`, `session`).
+**Couverture (C-9)** : l'essai `settings_coverage` (`crates/t3dd_settings/tests/commands_coverage.rs`)
+vérifie défaut, bornes, description et les trois surfaces de chacun.
 
-| Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
-|---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
-| `shader.after_load.policy` | choix `never`, `fast_link`, `background`, `wait_offline` | `never` ; C-3 ; `wait_offline` refusé hors horloge hors temps réel | — | — | projet, session | immédiat | — |
-| `shader.unforeseen.fallback` | choix `branching`, `neutral`, `skip` | `branching` ; EX-21 | — | — | projet | immédiat | — |
-| `shader.unforeseen.queue_slots` | entier | 256 ; raisonnement : au-delà, le défaut est déjà vu | 16 à 65 536 | places | global | rechargement (module) | — |
-| `shader.unforeseen.distinct_slots` | entier | 4 096 ; raisonnement | 64 à 1 048 576 | cas | global | rechargement (module) | — |
-| `shader.prepare.order` | choix `first_use`, `frequency`, `declared` | `first_use` ; à mesurer | — | — | projet | au chargement suivant | — |
-| `shader.prepare.in_flight` | entier | règle : workers admis à préparer (§3.8) ; sous Metal 4, 2 fois les cœurs lus | 1 à 4 096 | créations | global | immédiat | — |
-| `shader.prepare.warn_after_ms` | entier | 10 000 ; raisonnement | 100 à 600 000 | ms | projet | immédiat | — |
-| `shader.prepare.ahead` | booléen | `true` ; §3.8 | — | — | projet | immédiat | — |
-| `shader.ahead.max_in_flight` | entier | 1 pendant le jeu ; raisonnement : une création non coupable tient un worker de service | 0 à 64 | créations | projet, plateforme | immédiat | — |
-| `shader.ahead.max_per_second` | entier | à mesurer (`bench/pipelines-chargement`, scénario progressif, C-6) ; 30 en attendant | 0 à 10 000 | créations par seconde | projet, plateforme | immédiat | — |
-| `shader.inventory.capture` | booléen | `true` dans l'hôte éditeur et une sortie de développement, `false` dans un jeu livré | — | — | projet, session | immédiat | — |
-| `shader.release.after_unload_ms` | entier | 5 000 ; raisonnement | 0 à 600 000 | ms | projet | immédiat | — |
-| `shader.package.dir` | chemin | sortie de la préparation du projet | — | — | projet | rechargement | — |
-| `shader.package.keep_bytes` | choix `keep`, `release_after_load` | `keep` ; à revoir sur la mesure du poids (§3.10) | — | — | projet, plateforme | rechargement | — |
-| `shader.pieces.mode` | choix `auto`, `whole`, `pieces` | `auto` : capacité lue et B-GPU-7 | — | — | plateforme | au chargement suivant | — |
-| `shader.reload.enabled` | booléen | `true` dans l'hôte éditeur ; absent d'un jeu livré | — | — | session | immédiat | — |
-| `shader.reload.vulkan_shader_objects` | choix `auto`, `on`, `off` | `auto` : actif si l'extension est lue (T-GPU-13) | — | — | session | immédiat | — |
-| `shader.check.branching_tolerance` | entier | 1 ; raisonnement : un pas de quantification sur 8 bits | 0 à 255 | 1/255 par canal | global | immédiat | — |
-| `shader_build.language.default` | choix `slang`, `rust` | `slang` ; DEC-031 | — | — | projet | immédiat (sources neuves) | — |
-| `shader_build.language.per_source` | table (source → langage) | vide | — | — | projet | build | — |
-| `shader_build.budget.programs_per_source` | entier | **à mesurer** (`bench/shader-variantes` et les comptes des recettes de P3) ; 256 en attendant, raisonnement : un tiers du plafond par type relevé chez Unreal (832, §17.2) | 1 à 65 536 | programmes | projet | build | — |
-| `shader_build.budget.pipelines_per_recipe` | entier | **à mesurer** sur `cmp-*` ; 64 en attendant | 1 à 65 536 | pipelines | projet | build | — |
-| `shader_build.axis.kind_overrides` | table (recette.axe → sorte) | vide ; remplie par la mesure | — | — | projet, plateforme | build | — |
-| `shader_build.archive.metal.gpu_families` | liste | les familles que porte la cible de déploiement du projet ; règle lue sur le projet | — | — | projet, plateforme | build | — |
-| `shader_build.archive.sodb` | booléen | `true` pour une sortie Windows livrée | — | — | projet, plateforme | build | — |
-| `shader_build.compile.optimization` | choix `none`, `size`, `speed` | `speed` en livraison, `none` en développement | — | — | projet | build | — |
-| `shader_build.compile.debug_info` | booléen | `true` en développement | — | — | projet | build | — |
-| `shader_build.job_cache.dir` | chemin | sous `os.user_cache_dir` | — | — | utilisateur | immédiat | — |
-| `shader_build.job_cache.shared_dir` | chemin | vide | — | — | projet, utilisateur | immédiat | — |
-| `shader_build.job_cache.max_bytes` | entier | règle : 4 fois le dernier paquet complet | 16 Mio à 256 Gio | octets | utilisateur | immédiat | — |
-| `shader_build.max_processes` | entier | règle : cœurs lus | 1 à 1 024 | processus | utilisateur | immédiat | — |
-| `shader_build.poll_ms` | entier | 5 ; raisonnement : sous le temps d'un petit travail | 1 à 1 000 | ms | utilisateur | immédiat | — |
-| `shader_build.service.poll_ms` | entier | 100 ; raisonnement : sous le seuil de 250 ms du banc | 10 à 10 000 | ms | utilisateur | immédiat | — |
-| `shader_build.tools.slangc` (et `cargo_gpu`, `spirv_cross`, `spirv_val`, `metal`, `metal_tt`, `sodb`) | chemin | trouvé dans le kit épinglé, puis le chemin du système | — | — | utilisateur | immédiat | — |
-| `shader_build.slang_version` | texte | la version épinglée par la CI (2026.23.1 à cette date) | — | — | projet | build | — |
+| Réglage | Type | Défaut, et son raisonnement (REG-3) | Bornes | Unité | Sources | Prise d'effet | Valeur par niveau de rendu |
+|---------|------|-------------------------------------|--------|-------|---------|:---:|----------------------------|
+| `shader.after_load.creations` | choix `none` (et `ahead` sous la lecture (a) de la question 1 seulement) | `none` : C-3 tel qu'il est promis (§3.8) ; rien d'autre n'est déclaré tant que la question n'est pas tranchée (a) | — | — | project, platform | au chargement suivant | — |
+| `shader.after_load.policy` | choix `never`, `fast_link`, `background`, `wait_offline` | `never` : une création après le chargement fait bouger le compteur de C-3 ; `wait_offline` refusé hors horloge hors temps réel | — | — | project, session | immédiat | — |
+| `shader.unforeseen.fallback` | choix `branching`, `neutral`, `skip` | `branching` : la même image (EX-21) | — | — | project | immédiat | — |
+| `shader.unforeseen.queue_slots` | entier | 256 : la file est vidée à chaque point de service, donc elle ne tient que les cas neufs d'une image ; une matière neuve apporte un cas par famille de géométrie et par passe qu'elle touche (une dizaine), si bien que 256 tient plus de vingt matières neuves dans une même image ; 16 octets par place, 4 Kio ; un dépôt perdu revient au dessin suivant du même cas (retard d'une image, compté), jamais une perte de la capture | 16 à 65 536 | places | project | rechargement (module) | — |
+| `shader.unforeseen.distinct_slots` | entier | 4 096 : deux fois les 2 000 pipelines du jeu de la cible de Q-4, si bien que même un inventaire tout entier manquant serait capté ; 16 octets par cas, 64 Kio ; au-delà, un cas neuf est compté et non capté | 64 à 1 048 576 | cas | project | rechargement (module) | — |
+| `shader.prepare.order` | choix `longest_first`, `first_use`, `declared` | `longest_first` : la porte finit au plus à 4/3 de l'optimum avec m créateurs (Graham, 1969, §3.8) ; durée lue dans l'inventaire, à défaut la taille des artefacts ; les programmes du moteur toujours en tête ; `bench/pipelines-chargement` compare les trois ordres | — | — | project | au chargement suivant | — |
+| `shader.prepare.in_flight` | entier ou `auto` | `auto`, une règle lue sur la machine : sous Vulkan et Direct3D 12, le nombre de workers admis à créer (la famille de service, §3.8) : en remettre plus à `gpu` n'irait pas plus vite et retarderait l'escalade ; sous Metal 3 et Metal 4, **deux fois les cœurs permis lus** (`cpu.allowed_units`) : le compilateur du système répartit sur ses propres fils, et pour qu'un fil qui finit trouve aussitôt la création suivante sans attendre notre prochain point de service, chaque fil doit avoir une création en cours et une qui attend, d'où deux par cœur ; au-delà, des demandes en file chez le système ne servent qu'à retarder l'escalade | 1 à 4 096 | créations | project, user | immédiat | — |
+| `shader.prepare.warn_after_ms` | entier | 10 000 : une création coûte de quelques ms à plus de cent ; 2 000 pipelines (cible de Q-4) à 50 ms sur un seul worker durent 100 s, sur seize workers environ 6 s ; 10 s signale donc une porte anormale sur une machine ordinaire, sans crier à chaque lancement d'une petite machine, à qui le message dit seulement le nombre restant | 100 à 600 000 | ms | project, user | immédiat | — |
+| `shader.ahead.max_in_flight` | entier | 1 (lecture (a) seulement) : une création non coupable tient un worker de service tout son temps ; sur une machine où la famille de service n'en a qu'un, une seule à la fois laisse le reste du fond avancer entre deux créations | 0 à 64 | créations | project, platform | immédiat | — |
+| `shader.ahead.max_per_second` | entier | 30 en attendant la mesure (lecture (a) seulement) : à 60 images par seconde, une création lancée au plus toutes les deux images laisse au worker de service une image sur deux pour le reste du fond, même quand une création dure une période entière ; fixé par `bench/pipelines-chargement`, scénario progressif, C-6 | 0 à 10 000 | créations par seconde | project, platform | immédiat | — |
+| `shader.inventory.capture` | booléen | règle de l'hôte : `true` dans l'hôte éditeur et une sortie de développement (on y cherche les cas imprévus), `false` dans une sortie de livraison (aucun coût) | — | — | project, session | immédiat | — |
+| `shader.release.after_unload_ms` | entier | 5 000 (lecture (a) seulement) : un asset qui sort du chargement progressif et revient vite (aller-retour à une frontière) ne doit pas faire recréer ses pipelines ; 5 s couvre un demi-tour de caméra à pied sans tenir la mémoire longtemps ; revu sur le scénario progressif | 0 à 600 000 | ms | project | immédiat | — |
+| `shader.package.dir` | chemin | règle : la sortie de la préparation du projet, lue dans le projet | — | — | project | rechargement (module) | — |
+| `shader.package.keep_bytes` | choix `keep`, `release_after_load` | règle : `release_after_load` quand rien ne peut créer après la porte (livraison, `after_load.creations = none`, sans rechargement), `keep` sinon (§3.10) | — | — | project, platform | rechargement (module) | — |
+| `shader.pieces.mode` | choix `auto`, `whole`, `pieces` | `auto` : la capacité est lue, et B-GPU-7 dit si les morceaux gagnent au-delà du bruit (DEC-130) | — | — | platform | au chargement suivant | — |
+| `shader.reload.enabled` | booléen | règle de l'hôte : `true` dans l'hôte éditeur, `false` ailleurs ; absent d'une sortie de livraison (EX-17) | — | — | session | immédiat | — |
+| `shader.reload.vulkan_shader_objects` | choix `auto`, `on`, `off` | `auto` : actif si l'extension est lue (T-GPU-13), puisqu'il retire la création d'un pipeline par itération | — | — | session | immédiat | — |
+| `shader.check.branching_tolerance` | entier | 1 : un pas de quantification de la cible (1/255 sur 8 bits, 1/1023 sur 10 bits), l'arrondi d'une seule opération fusionnée différemment (§3.9) | 0 à 255 | pas de la cible, par canal | project | immédiat | — |
+| `shader.check.branching_tolerance_relative` | réel | 2⁻¹⁰ : l'écart entre deux flottants de 16 bits voisins autour de 1, soit un arrondi de différence ; plancher absolu 2⁻¹⁴ (§3.9) | 0 à 2⁻⁴ | écart relatif | project | immédiat | — |
+| `shader_build.language.default` | choix `slang`, `rust` | `slang` : DEC-031 ; Rust est une option bloquée avant son banc | — | — | project | immédiat (sources neuves) | — |
+| `shader_build.language.per_source` | table (source → langage) | vide : chaque source suit le défaut | — | — | project | au build | — |
+| `shader_build.budget.programs_per_source` | entier | **à mesurer** (`bench/shader-variantes`, comptes des recettes de P3) ; 256 en attendant : un programme ne naît que d'un axe qui **change l'interface** (§3.5), et 256 = 2⁸ laisse huit tels axes binaires indépendants par source, plus qu'aucune recette du moteur n'en déclare ; au-delà, le temps de préparation d'une seule source passe la dizaine de secondes sur une machine de seize cœurs dès 0,5 s par programme (256 × 0,5 s ÷ 16), ce que le rechargement à chaud ne peut plus cacher | 1 à 65 536 | programmes | project | au build | — |
+| `shader_build.budget.pipelines_per_recipe` | entier | **à mesurer** sur `cmp-*` ; 64 en attendant : 2⁶, soit par exemple quatre formes de cibles × seize combinaisons de constantes ; à 50 ms la création, 64 pipelines tiennent 0,2 s de porte par recette sur seize créateurs, si bien qu'une recette seule ne peut pas faire la porte | 1 à 65 536 | pipelines | project | au build | — |
+| `shader_build.axis.kind_overrides` | table (recette.axe → sorte) | vide : la sorte par défaut du §3.5, jusqu'à ce que `shader.axis.measure` en montre une meilleure | — | — | project, platform | au build | — |
+| `shader_build.archive.metal.gpu_families` | liste | règle : les familles que porte la cible de déploiement du projet (version minimale des systèmes d'Apple visés), lue dans le projet | — | — | project, platform | au build | — |
+| `shader_build.archive.sodb` | booléen | règle : `true` pour une sortie Windows livrée par un magasin qui le prend (§3.10), `false` sinon | — | — | project, platform | au build | — |
+| `shader_build.compile.optimization` | choix `none`, `size`, `speed` | règle du profil : `speed` en livraison (C-10), `none` en développement (compilation la plus courte pour le rechargement) | — | — | project | au build | — |
+| `shader_build.compile.debug_info` | booléen | règle du profil : `true` en développement (T-GPU-16), `false` en livraison | — | — | project | au build | — |
+| `shader_build.job_cache.dir` | chemin | règle : sous le dossier de cache de la personne (`os.user_cache_dir`) | — | — | user | immédiat | — |
+| `shader_build.job_cache.shared_dir` | chemin | vide : aucun partage tant que le projet n'en nomme pas | — | — | project, user | immédiat | — |
+| `shader_build.job_cache.max_bytes` | entier | règle : 4 fois le dernier paquet complet : la version courante plus trois autres (des changements de branche) se reconstruisent sans recompiler | 16 Mio à 256 Gio | octets | user | immédiat | — |
+| `shader_build.max_processes` | entier ou `auto` | `auto`, une règle lue : les cœurs permis (`cpu.allowed_units`) : un compilateur de shaders tourne sur un fil ; plus de processus que de cœurs n'ajoute que des changements de contexte ; la mémoire de pointe d'un `slangc` est mesurée par `bench/shader-compilation`, et la règle s'amende si elle borne plus tôt | 1 à 1 024 | processus | user | immédiat | — |
+| `shader_build.job.deadline_ms` | entier | 120 000 : au-delà de toute compilation légitime d'un point d'entrée (quelques secondes pour les plus gros, à mesurer : le p99 de `bench/shader-compilation` fois vingt fixera le défaut) ; borne haute `LONGEST_CALL_WAIT` de `t3dd_process_transport` (une heure) | 1 000 à 3 600 000 | ms | project, user | immédiat (travaux suivants) | — |
+| `shader_build.service.settle_ms` | entier | 30 : un éditeur qui enregistre en écrivant à côté puis en renommant émet ses événements en quelques ms ; 30 ms les fond en un et ne coûte que 12 % des 250 ms visés par le banc du rechargement ; à mesurer par `bench/shader-rechargement` | 0 à 1 000 | ms | user | immédiat | — |
+| `shader_build.service.queue_slots` | entier | 256 : un chemin par fichier changé entre deux points de service ; une sauvegarde de tout un dossier de shaders d'un projet moyen (quelques centaines de fichiers) y tient ; pleine, le service relit toute la fermeture une fois, compté | 16 à 65 536 | places | user | rechargement (service) | — |
+| `shader_build.service.fallback_poll_ms` | entier | 1 000 : seulement quand la surveillance du système échoue (disque réseau) ; la période par défaut de `notify` est 30 s, trop lente pour itérer ; 1 s garde le rechargement sous deux secondes sans relire en boucle un disque distant | 100 à 60 000 | ms | user | immédiat | — |
+| `shader_build.tools.slangc` (et `cargo_gpu`, `spirv_cross`, `spirv_val`, `metal`, `metal_tt`, `sodb`) | chemin | règle : trouvé dans le kit épinglé, puis dans le chemin du système | — | — | user | immédiat | — |
+| `shader_build.slang_version` | texte | la version épinglée par la CI : 2026.24 à cette date (§8) | — | — | project | au build | — |
+| `shader_build.rust_gpu_version` | texte | la version épinglée : 0.11.0, avec sa chaîne `nightly-2026-08-15` (§3.2) | — | — | project | au build | — |
 
 Aucune valeur par niveau de rendu : les niveaux changent des valeurs d'axes, toutes à l'inventaire.
 
@@ -903,7 +1148,7 @@ Aucune valeur par niveau de rendu : les niveaux changent des valeurs d'axes, tou
 
 | Constante | Valeur | Raison |
 |-----------|--------|--------|
-| version du format de paquet | entier | identifiant de format |
+| version du format de paquet (`PACKAGE_FORMAT_VERSION`) | entier | identifiant de format |
 | taille des empreintes et de la signature | 32 et 64 octets | BLAKE3, Ed25519 |
 | valeurs d'axes d'une variante | 64 bits | forme de `AxisValues` ; une recette qui les dépasse est refusée |
 | règle de disposition | scalaire | invariant partagé par le shader et Rust |
@@ -913,8 +1158,8 @@ Aucune valeur par niveau de rendu : les niveaux changent des valeurs d'axes, tou
 | Ce que le système montre | Forme | Crate où ce code vit | Lot qui le livre | Commandes appelées |
 |--------------------------|-------|----------------------|------------------|--------------------|
 | Réglages `shader.*` et `shader_build.*` | lignes de la fenêtre Réglages | `t3dd_editor` (générique) | `shader-L1`, `shader-build-L1` (déclarations) | `setting.get`, `setting.set` |
-| Préparation, pipelines par état et par cause, replis | vue de diagnostic | `t3dd_editor` | `editeur-shaders` | `shader.status`, `shader.prepare.status`, `shader.fallback.list` |
-| Erreur rattachée à la ligne, état « en compilation » | diagnostic du fichier | `t3dd_editor` | `editeur-shaders` | `shader_build.service.status`, événements `shader.reload.*` |
+| Préparation, pipelines (champs de `shader` joints à ceux de `gpu` par l'identifiant), replis | vue de diagnostic | `t3dd_editor` | `editeur-shaders` | `shader.status`, `shader.prepare.status`, `shader.pipeline.list`, `gpu.pipeline.list`, `shader.fallback.list` |
+| Erreur rattachée à la ligne, état « en compilation », surveillance en repli | diagnostic du fichier | `t3dd_editor` | `editeur-shaders` | `shader_build.service.status`, `shader_build.cancel`, événements `shader.reload.*`, `shader_build.service.watch_fallback` |
 | Budgets et coût des axes | vue de diagnostic | `t3dd_editor` | `editeur-shaders` | `shader_build.variants.list` |
 
 Rien n'est accessible uniquement par ces vues.
@@ -925,6 +1170,8 @@ Rien n'est accessible uniquement par ces vues.
 |--------------------------------|-------------|-------------|----------------|
 | Compiler Slang (P2) | `slangc` lancé à part : aucun `unsafe` | liaison `shader-slang` 0.1.0 (juillet 2025, MIT OR Apache-2.0, une version, build docs.rs en échec : [lib.rs](https://lib.rs/crates/shader-slang)) : crate-frontière | A ; B par la règle de bascule du §3.11 |
 | Lire un paquet sans désérialisation (P2) | `rkyv` 0.8 (pile) | `serde` | A |
+| Lancer un compilateur, arrêter son arbre, attendre sa fin sans sonder (P2) | `t3dd_process_transport` (`core.md` amendement 74), surface `ToolRuns` demandée (§13.6) | `std::process` seul (pas d'arbre arrêté, sondage par `try_wait`) | A ; B rejetée (§11) |
+| Savoir qu'une source a changé (P2, service seulement) | `notify` 9.0.0 | relève des dates (le premier brouillon) | A ; B en repli seulement (`PollWatcher` de `notify`) |
 | Vérifier et signer (P2) | `ed25519-compact` 2.6.1, MIT ([crates.io](https://crates.io/crates/ed25519-compact)) ; `blake3` (pile) | — | — |
 | Lire la réflexion JSON | `serde_json` (pile) | — | — |
 
@@ -933,6 +1180,8 @@ Rien n'est accessible uniquement par ces vues.
 | `rkyv` | 0.8 | `bytecheck` | MIT | déjà contrôlée | admise |
 | `ed25519-compact` | 2.6.1 | dans `t3dd_shader_build` : `std`, `random` (sans `pem`, `x25519`) | MIT | `getrandom` (pile) | admise ; `cargo deny` au lot |
 | `blake3`, `serde`, `serde_json`, `bytemuck` | pile | — | — | contrôlées | admises |
+| `notify` | `=9.0.0` (2026-11-21), épinglée | dans `t3dd_shader_build` seulement : options par défaut (`macos_fsevent`) ; ni `serde`, ni `tokio`, ni `futures`, ni `macos_kqueue` | CC0-1.0 | résolue le 2026-12-14 pour `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc` et toutes les cibles : `notify-types` 2.3.1 (MIT OR Apache-2.0), `walkdir` 2.5.1 et `same-file` 1.0.6 (Unlicense OR MIT), `xxhash-rust` 0.8.21 (BSL-1.0), `log` 0.4.35, `bitflags` 2.13.2, `libc` 0.2.191 (MIT OR Apache-2.0) ; macOS : `objc2-core-foundation` et `objc2-core-services` 0.3.2 (Zlib OR Apache-2.0 OR MIT) ; Linux : `inotify` 0.11.5 et `inotify-sys` 0.1.8 (ISC), `mio` 1.2.6 (MIT) ; BSD et iOS : `kqueue` 1.2.1, `kqueue-sys` 1.1.2 (MIT) ; Windows : `windows-sys` 0.61.2, `windows-link` 0.2.1 (MIT OR Apache-2.0), `winapi-util` 0.1.11 (Unlicense OR MIT) | admise : `cargo deny check licenses` avec le `deny.toml` du dépôt, **« licenses ok »** sur toutes les cibles (2026-12-14) ; CC0-1.0, BSL-1.0, ISC et Zlib sont dans la liste blanche ; téléchargement permis par DEC-317 (licence de la liste blanche, version épinglée, raison écrite : §3.12) ; aucun `unsafe` chez nous (API sûre) |
+| `t3dd_process_transport` | du dépôt | option `runs` (demandée), sans l'option `provider` | — | `rustix` (Unix), `process-wrap` 11.1.0 (Windows), déjà contrôlées par `core.md` amendement 74 point 15 | admise (crate du moteur) |
 
 **Outils lancés à part, ni liés ni livrés.** DEC-158 admet déjà « les convertisseurs de shaders d'Apple
 et de Microsoft comme outils de build seulement, après lecture des licences » : le convertisseur
@@ -947,7 +1196,8 @@ blanche de `deny.toml` ; DXIL est produit par DXC appelé par `slangc`.
 ### Frontières non Rust
 
 **Aucune.** Le jeu ne parle à la carte que par `gpu` ; les compilateurs sont des processus lancés par
-`std::process`, relevés sans attente. Recherche du 2026-12-11 : liaisons Rust de Slang (`shader-slang`,
+`t3dd_process_transport`, qui n'a aucun `unsafe` (ses appels au système passent par `rustix` et
+`process-wrap`, sûrs), et dont la fin arrive sans sondage. Recherche du 2026-12-11 : liaisons Rust de Slang (`shader-slang`,
 `slang`, `minislang`) ; toutes passent par une liaison C, donc `unsafe`. La projection en mémoire est
 écartée pour la même raison. Bibliothèques tierces à `unsafe` interne : `rkyv` (accès vérifié),
 `blake3`, `ed25519-compact`, déjà admises. **B-GPU-8 mesure sans `unsafe` neuf** : les temps de
@@ -967,7 +1217,10 @@ compilation par lancement des outils ; la vitesse sur la carte par l'interface s
 | Créer en fond le cas imprévu, par défaut | spécialisée plus tôt | création à la demande (C-3) ; offert en réglage |
 | Sauter le dessin ou retarder l'objet | simple | C-11 ; dernier niveau seulement |
 | Recherche par empreinte à chaque dessin | indépendant des propriétaires | coût processeur par dessin |
-| Attendre un processus fils dans une tâche | simple | tient un worker ; relève aux points de service à la place |
+| Attendre un processus fils dans une tâche | simple | tient un worker de l'ordonnanceur tout le temps de la compilation |
+| Sonder la fin des compilateurs par `Child::try_wait` à chaque minuteur de service (le premier brouillon) | aucun fil de plus | un réveil toutes les quelques ms même quand rien ne finit (D16), un retard d'une demi-période sur chaque fin, et **aucun arrêt de l'arbre** : un compilateur qui lance des enfants (`cargo gpu`, `slangc` appelant DXC) les laisserait vivre après son arrêt ; une seconde écriture de ce que `t3dd_process_transport` fait déjà (DEC-072) |
+| Relever les dates des sources toutes les 100 ms (le premier brouillon) | aucune dépendance | coûte au repos (D16) ; 50 ms de retard moyen sur un banc qui vise 250 ms ; `notify` est permis (DEC-317) et ne coûte rien au repos |
+| Le format du paquet dans le module `t3dd_shader` | une crate de moins | l'outil lierait le module entier (installation, réglages, commandes) pour quelques types ; l'export web aussi (D14) |
 | Lier la bibliothèque de Slang | appels plus rapides | `unsafe` ; repris par la règle de bascule si la mesure l'exige |
 | `naga` comme chaîne commune | Rust pur | modèle de liaison et mesh non couverts partout ; gardé pour WGSL |
 | Artefacts embarqués par script de build | un fichier de moins | DEC-094 |
@@ -978,30 +1231,43 @@ compilation par lancement des outils ; la vitesse sur la carte par l'interface s
 
 | Critère | Comment il est mesuré | Banc ou test | Seuil |
 |---------|-----------------------|--------------|-------|
-| C-3 | scène chargée puis jouée 60 s, réglages par défaut ; compteur `on_demand` | `bench/pipelines-chargement` ; `no_on_demand_creation_with_complete_inventory` | 0, bloquant |
-| D6, EX-21 | 100 cas imprévus injectés | `bench/pipelines-imprevus` | aucune image au-delà de la période + 0,5 ms due à eux ; image égale à la tolérance |
-| Q-4 | temps de la porte : à froid, avec cache, avec archive ; **à un worker et à tous** | `bench/pipelines-chargement` | proposé ≤ 1 s pour 2 000 pipelines avec cache ou archive |
-| C-6 et créations d'avance | scénario « chargement progressif » avec et sans `Ahead` | `bench/pipelines-chargement` | C-6 tenu ; fixe `shader.ahead.max_per_second` |
-| Poids du paquet | octets par API, mémoire tenue | `bench/pipelines-chargement` | publié ; revoit `keep_bytes` |
+| C-3 (tel qu'il est promis) | une sortie de livraison chargée puis jouée 60 s, réglages par défaut ; le compteur `created_after_load` de `gpu` (toutes causes) | `no_pipeline_created_after_load` (`gpu.md` §12, gardé tel quel, lot `gpu-L6`) ; `whole_inventory_prepared_before_load_done` (`shader-L1`) ; `bench/pipelines-chargement` | 0, bloquant |
+| C-3 sous la lecture (a) de la question 1 (seulement si elle est tranchée ainsi) | la même scène, plus le scénario progressif ; le compteur par cause de `gpu` (G-S4) | `no_on_demand_creation_with_complete_inventory` (`shader-L1`, écrit seulement alors) ; `bench/pipelines-chargement` | `on_demand` = 0, bloquant ; les autres causes publiées |
+| D6, EX-21 | 100 cas imprévus injectés | `bench/pipelines-imprevus` | aucune image au-delà de la période + 0,5 ms due à eux ; image égale à la tolérance du §3.9 |
+| Q-4 | temps de la porte : à froid, avec cache, avec archive ; **à un worker et à tous** ; ordres `longest_first`, `first_use`, `declared` comparés | `bench/pipelines-chargement` | proposé ≤ 1 s pour 2 000 pipelines avec cache ou archive |
+| C-6 et créations d'avance (lecture (a)) | scénario « chargement progressif » avec et sans `Ahead` | `bench/pipelines-chargement` | C-6 tenu ; fixe `shader.ahead.max_per_second` |
+| Poids du paquet | octets par API, mémoire tenue, pipelines résidents | `bench/pipelines-chargement` | publié |
 | EX-20, Q-3, budgets | axe joué sous trois sortes ; comptes des recettes | `bench/shader-variantes` | publié par API ; fixe les défauts des budgets |
 | EX-9 | enregistrement → pipeline prêt ; temps d'image de l'éditeur pendant 20 compilations | `bench/shader-rechargement` | médiane ≤ 250 ms ; p99 de l'image ≤ sa période |
-| Temps de compilation | par travail, lancement contre bibliothèque, cache | `bench/shader-compilation` (préparatoire) | règle de bascule du §3.11 |
-| B-GPU-7 | Metal 4 : création, archive, non spécialisé contre spécialisé, sérialiseur | `bench/prep-gpu-pipelines` | décide `pieces.mode` |
-| B-GPU-8 | quatre chaînes vers Metal ; couverture de rust-gpu | `bench/prep-shaders-metal` (préparatoire, avant `shader-build-L1`) | décide la chaîne de Metal et le chemin Rust |
+| Temps de compilation | par travail, lancement contre bibliothèque, cache ; mémoire de pointe d'un `slangc` ; p99 (fixe `job.deadline_ms`) | `bench/shader-compilation` (préparatoire) | règle de bascule du §3.11 |
+| B-GPU-7 | Metal 4 : création, archive, non spécialisé contre spécialisé, sérialiseur ; Metal 3 : création par fonction de fin, compilation concurrente maximale allumée et éteinte | `bench/prep-gpu-pipelines` | décide `pieces.mode` |
+| B-GPU-8 | quatre chaînes vers Metal (dont la capacité `metallib_4_0` de la voie directe) ; disposition scalaire ; shaders de tuile ; couverture de rust-gpu 0.11.0 | `bench/prep-shaders-metal` (préparatoire, lot `bench-b-gpu-8`, peut partir tout de suite) | décide la chaîne de Metal et le chemin Rust |
+| C-8 | parité des domaines `shader` et `shader_build` | `parity_mcp_schemas`, `parity_utcp` | 100 % |
+| C-9 | couverture des réglages `shader.*` et `shader_build.*` | `settings_coverage` | 100 % |
 
-**Les essais, par lot.** Un essai qui exige une carte et ne la trouve pas (CI sans carte) est
-**rapporté « non exécuté : sans carte »** par le lanceur d'essais, jamais compté comme passé.
+**Un essai qui exige une carte**, et ne la trouve pas (CI sans carte), ne doit **jamais** compter comme
+passé. Le lanceur d'essais de Rust ne connaît que « passé », « échoué » et « ignoré ». **Demande à
+`workspace.md`** (§13.6) : l'étape des essais de `tools/check.sh` reconnaît un essai qui se déclare
+« exige une carte », le lance là où une carte est lue, et le **rapporte « non exécuté : sans carte »**
+ailleurs, dans le compte rendu de l'étape et de la CI. **En attendant**, ces essais sont marqués
+ignorés (avec la raison « exige une carte ») et lancés par leur nom sur la machine de mesure par le lot
+qui les écrit, et par la CI là où une machine a une carte : rien n'est compté passé sans avoir tourné.
+Un essai qui exige `slangc` **échoue** s'il ne le trouve pas, en nommant l'outil et sa version (§3.7) :
+la CI et le poste l'ont.
 
 | Essai | Lot |
 |-------|-----|
-| `package_read_is_one_pass`, `foreign_key_package_refused`, `layout_mismatch_refused_at_load`, `shared_struct_layout_checked_at_load`, `variant_lookup_allocates_nothing`, `idle_shader_module_does_nothing_per_image`, `no_image_waits_on_a_pipeline`, `unforeseen_draws_with_branching`, `unforeseen_counted_once`, `no_on_demand_creation_with_complete_inventory`, `prepared_key_is_the_drawn_key`, `unload_releases_by_use_not_by_timer`, `reconfigure_keeps_old_render_until_ready`, `level_switch_creates_nothing`, `compute_pipelines_prepared_at_load`, `missing_capability_is_named`, `wait_offline_refused_on_real_time_clock` | `shader-L1` |
-| `same_sources_same_package_bytes`, `job_cache_hit_compiles_nothing`, `budget_exceeded_fails_the_build`, `new_axis_reports_its_cost`, `bindings_out_of_date_fail_the_check`, `push_layout_identical_on_all_targets`, `compiler_crash_fails_one_job`, `no_worker_waits_on_a_process`, `branching_matches_specialized_image` (carte) | `shader-build-L1` |
+| `package_read_is_one_pass`, `foreign_key_package_refused` | `shader-L1` (`t3dd_shader_package`) |
+| `layout_mismatch_refused_at_load`, `shared_struct_layout_checked_at_load`, `variant_lookup_allocates_nothing`, `idle_shader_module_does_nothing_per_image`, `no_image_waits_on_a_pipeline`, `unforeseen_draws_with_branching`, `unforeseen_counted_once`, `whole_inventory_prepared_before_load_done`, `nothing_created_after_load_by_default`, `shape_pipeline_list_admitted_into_the_gate`, `unknown_pipeline_in_a_shape_is_refused`, `gpu_chosen_list_slot_falls_back_without_waiting`, `prepared_key_is_the_drawn_key`, `pipelines_stay_resident_by_default`, `reconfigure_keeps_old_render_until_ready`, `level_switch_creates_nothing`, `compute_pipelines_prepared_at_load`, `missing_capability_is_named`, `wait_offline_refused_on_real_time_clock`, `package_load_unload_round_trip`, `package_in_use_is_not_unloaded` | `shader-L1` |
+| `same_sources_same_package_bytes`, `job_cache_hit_compiles_nothing`, `budget_exceeded_fails_the_build`, `new_axis_reports_its_cost`, `bindings_out_of_date_fail_the_check` (exige `slangc`), `push_layout_identical_on_all_targets`, `compiler_crash_fails_one_job`, `hung_compiler_tree_stopped_at_deadline`, `cancel_stops_every_compiler_tree`, `no_worker_waits_on_a_process`, `branching_matches_specialized_image` (carte), `float_targets_compared_with_relative_tolerance` (carte) | `shader-build-L1` |
+| `tool_runs_start_and_end_without_polling`, `tool_run_past_its_deadline_stops_its_tree`, `tool_runs_past_capacity_answer_busy` | lot de `core.md` (`core-lancements-ponctuels`, demande du §13.6) |
 | `constant_axis_creates_no_program` (carte), `axis_measure_writes_three_kinds` (carte) | `shader-constantes` |
 | `fast_link_compiles_no_code` (carte) | `shader-morceaux` |
-| `driver_change_recompiles_at_next_load_only`, `inventory_complete_without_capture`, `archive_hit_skips_compile` (carte) | `shader-archives` |
-| `reload_keeps_old_pipeline_until_new_ready`, `reload_error_points_to_file_and_line`, `reload_uses_shader_objects_on_vulkan` (pilote logiciel de la CI) | `shader-rechargement` |
+| `driver_change_recompiles_at_next_load_only`, `inventory_complete_without_capture`, `archive_hit_skips_compile` (carte), `one_state_database_per_xbox_output` | `shader-archives` |
+| `reload_keeps_old_pipeline_until_new_ready`, `reload_error_points_to_file_and_line`, `reload_uses_shader_objects_on_vulkan` (pilote logiciel de la CI), `save_by_rename_is_seen_once`, `unchanged_content_compiles_nothing`, `idle_service_reads_no_file`, `watch_failure_falls_back_to_polling` | `shader-rechargement` |
 | `rust_target_blocked_until_bench`, `no_nightly_outside_isolated_tools` (extension de l'essai de T-WEB-10) | `shader-rust` |
-| `target_mismatch_is_refused_at_graph_compile` | lot de `render-graph.md` (demande du §13.6) |
+| `release_after_unload_by_use_not_by_timer`, `no_on_demand_creation_with_complete_inventory` | `shader-d-avance` (seulement si la question 1 est tranchée (a)) |
+| `target_mismatch_is_refused_at_graph_compile`, `fallbacks_declared_with_their_pipeline` | `graphe-accord-pipelines` (`render-graph.md`, demande du §13.6) |
 
 **Module** : le poids de `t3dd_shader` dans un jeu livré est publié avec et sans lui. **Exemple** :
 `examples/p2-fenetre` dessine son triangle par un pipeline préparé à la porte (`exemple-L3`).
@@ -1012,12 +1278,14 @@ compilation par lancement des outils ; la vitesse sur la carte par l'interface s
 
 | Écart | Coût | Quand il se ferme |
 |-------|------|-------------------|
+| **Seulement si la question 1 est tranchée (a)** : D6 du brief de P2 (« zéro compilation de pipeline après le chargement, compteur à l'appui »), C-3 de la règle 05, la recommandation R7 (g) de l'étude GPU et l'essai `no_pipeline_created_after_load` de `gpu.md` comptent **toute** création après le chargement ; la lecture (a) ne compterait que les créations **à la demande**, les créations d'avance du chargement progressif étant publiées à part. C'est le retrait d'une promesse validée : il ne se fait que sur la réponse du mainteneur (DEC-264), par l'agent qui conduit, dans les quatre textes ensemble | un monde ouvert crée des pipelines pendant le jeu, sous plafond et budget, comptés et publiés ; C-6 mesuré avec et sans | sans objet si la réponse est (b) ou si la question reste ouverte : le design tient alors la promesse telle quelle (§3.8) |
 | **Rust-GPU dans un outil isolé avec sa chaîne de nuit** (modèle de DEC-212, qui ne couvrait que l'export web) ; l'essai de T-WEB-10 étendu à cet outil | une chaîne de nuit de plus sur le poste ; les crates de shaders en Rust hors du workspace | quand rust-gpu tourne en stable ; ou question 5 si le mainteneur préfère P7 |
-| **`slangc` lancé à part au lieu de la liaison `shader-slang` 0.1** que nomme `04-stack-imposee.md` | le lancement d'un processus par lot de travaux ; chiffré par `bench/shader-compilation` | règle de bascule du §3.11 |
+| **`slangc` lancé à part au lieu de la liaison `shader-slang` 0.1** que nomme `04-stack-imposee.md` | le lancement d'un processus par travail ; chiffré par `bench/shader-compilation` | règle de bascule du §3.11 |
 | Le chemin Rust n'est pas livré pour Metal et Direct3D 12 avant B-GPU-8 | un projet en Rust ne cible d'abord que Vulkan, dit et bloqué | seconde partie de B-GPU-8 |
 | Direct3D 12, Vulkan, la base d'états et les morceaux ne sont pas mesurés ici | « non mesuré » | première machine de ces API (DEC-148) |
 | Les noyaux de `t3dd_gpu_kernels` lus du paquet du moteur, non « embarqués » | un fichier à livrer | précision demandée à `gpu.md` |
-| Sans l'amendement d'`ordonnanceur.md`, la porte prépare sous Vulkan et Direct3D 12 sur la seule famille de service | chargement à froid plus long sur une machine d'un seul niveau (publié à un worker) | à l'amendement |
+| Sans l'amendement d'`ordonnanceur.md`, la porte prépare sous Vulkan et Direct3D 12 à la largeur de la famille de service (un seul worker sur un PC de seize cœurs d'un seul niveau) | chargement à froid plus long sur ces machines (publié à un worker) ; aucun effet sur Metal | à l'amendement, qui n'est le prérequis d'aucun lot |
+| Une dépendance neuve, `notify` 9.0.0, dans une crate d'outil (jamais dans un jeu) | une crate et sa chaîne (§10), licences contrôlées | permise par DEC-317 ; montrée au mainteneur à son retour |
 
 ### 13.2 Risques
 
@@ -1025,34 +1293,43 @@ compilation par lancement des outils ; la vitesse sur la carte par l'interface s
 |--------|----------------|
 | Le Metal de Slang est « expérimental » | B-GPU-8 compare quatre chaînes avant `shader-build-L1` |
 | La variante à branchements dépasse la période (× 4,6 sur l'exemple d'Apple) | elle ne sert qu'au cas imprévu, compté ; bancs de C-6 et C-10 invalides s'il en reste (§1) |
-| Les créations d'avance pendant le jeu tiennent un worker de service | plafond et budget par seconde, C-6 mesuré |
+| La première porte d'un très grand jeu est longue (tout l'inventaire, au défaut) | ordre « le plus long d'abord », archives et cache du pilote ; mesuré à froid et avec cache ; la question 1 si le mainteneur veut une autre lecture |
+| Les créations d'avance pendant le jeu tiennent un worker de service (lecture (a)) | plafond et budget par seconde, C-6 mesuré |
 | Le sérialiseur de Metal 4 plante sous plusieurs fils (fil 856142, étude GPU) | un seul fil l'écrit (`gpu.md`) ; B-GPU-7 |
 | Un inventaire incomplet dans un jeu livré | capture en développement ; `inventory_complete_without_capture` ; repli juste |
-| La disposition scalaire diffère selon la cible | `push_layout_identical_on_all_targets` ; repli : règle `std430` de Vulkan, par amendement |
+| La disposition scalaire diffère selon la cible (les vecteurs à trois composantes de Metal) | `push_layout_identical_on_all_targets` ; repli : règle `std430` de Vulkan, par amendement |
+| Un disque réseau ne donne aucun événement de fichier | le service le dit et passe au `PollWatcher` (§3.12) |
+| La surface `ToolRuns` de `t3dd_process_transport` n'est pas écrite à temps | `shader-build-L1` l'attend ; elle reprend des modules déjà écrits et essayés, un lot court (§14) |
 
 ### 13.3 Ce qui n'a pas pu être vérifié
 
-- Que les constantes de spécialisation de Slang deviennent des constantes de fonction de Metal, et le
-  modèle de liaison de `gpu.md` sous chaque chaîne de Metal : B-GPU-8.
-- La disponibilité réelle d'*Advanced Shader Delivery* : sources en conflit.
+- Que les constantes de spécialisation de Slang deviennent des constantes de fonction de Metal, la
+  disposition scalaire et les shaders de tuile sous chaque chaîne de Metal : B-GPU-8.
 - Le billet d'Epic du 2025-02-04, lu par extraits.
 - La sortie exacte de la réflexion JSON de Slang sur l'usage des champs par étage.
 - Les licences du convertisseur d'Apple, de `metal`/`metal-tt` et de l'outil SODB : lues avant B-GPU-8.
 - Les pilotes NVIDIA et Intel pour les programmes partiels.
-- Le coût réel de la relève des dates du service (§3.12).
+- Le comportement réel d'Advanced Shader Delivery (des lecteurs du billet du 2026-10-21 disent n'avoir vu
+  aucun gain avec un pilote NVIDIA) : aucune machine Windows ici.
+- Le délai réel des événements de `notify` sous macOS (FSEvents regroupe ses événements) : mesuré par
+  `bench/shader-rechargement`.
 - Les liens officiels de la documentation de Slang (fichiers du dépôt) : la page de maturité qui dit
   « expérimental » n'a été lue que sur un miroir de la documentation.
 
 ### 13.4 Questions pour le mainteneur (recommandation en premier)
 
-1. **Ce que compte C-3 dans un monde ouvert.** (a) **Recommandé** : C-3 compte les créations **à la
-   demande** (`on_demand` = 0, bloquant) ; les créations d'avance, de reconfiguration et de
-   rechargement sont publiées à part ; **cela amende la définition de C-3 dans
-   `05-criteres-chiffres.md`** ; (b) C-3 compte tout : tout l'inventaire du jeu se prépare au premier
-   chargement (plus long, surtout au premier lancement d'un grand jeu).
+1. **Ce que compte C-3 dans un monde ouvert.** Aujourd'hui, le brief de P2 (D6), la règle 05, l'étude
+   (R7 g) et `gpu.md` (essai `no_pipeline_created_after_load`) comptent **toute** création après le
+   chargement ; le design le tient tel quel, et rien ne change si vous ne répondez pas. (a)
+   **Recommandé** : C-3 ne compte que les créations **à la demande** (`on_demand` = 0, bloquant) ; les
+   créations faites d'avance par le chargement progressif d'un monde ouvert, les reconfigurations et
+   les rechargements sont publiés à part ; cela retire une promesse écrite, donc les quatre textes
+   s'amendent ensemble (§13.1), `gpu.md` reçoit G-S4 et un lot de plus (`shader-d-avance`) s'ajoute ;
+   (b) garder C-3 tel qu'il est : tout l'inventaire du jeu se prépare au premier chargement (plus long
+   au premier lancement d'un grand jeu, tous ses pipelines résidents).
 2. **Un cas imprévu après le chargement.** (a) **Recommandé** : variante à branchements tout de suite,
-   spécialisée au point de préparation suivant ; (b) spécialisée en fond tout de suite (comme Godot ;
-   création à la demande) ; (c) sauter le dessin.
+   spécialisée au chargement suivant ; (b) spécialisée en fond tout de suite (comme Godot ; une
+   création après le chargement, qui ferait bouger C-3) ; (c) sauter le dessin.
 3. **La chaîne de Metal.** (a) **Recommandé** : la trancher par B-GPU-8 entre quatre (`slangc` vers
    `metallib` directement, par MSL, par SPIR-V, par DXIL et le convertisseur d'Apple), n'en garder
    qu'une ; (b) prendre tout de suite DXIL et le convertisseur d'Apple (mûr, sans constantes de
@@ -1073,6 +1350,9 @@ compilation par lancement des outils ; la vitesse sur la carte par l'interface s
 8. **La sorte des axes par défaut.** (a) **Recommandé** : « constante » pour tout axe qui ne change pas
    l'interface, « programme » sinon, la mesure par plateforme corrigeant ; (b) tout en « programme ».
 
+**Pour information, sans question** : `notify` 9.0.0 (CC0-1.0) est la seule bibliothèque neuve, permise
+par DEC-317 ; sa chaîne est au §10.
+
 ### 13.5 Questions pour le lecteur de specs
 
 Aucune qui bloque. Utile à P3 : le nombre de pipelines d'Unreal sur les scènes `cmp-*`, par sa
@@ -1080,24 +1360,27 @@ statistique, lancé par le mainteneur (DEC-068).
 
 ### 13.6 Ce que ce design demande aux autres designs
 
-| Design | Demande | Qui la porte |
-|--------|---------|--------------|
+| Design | Demande | Qui la porte, et quand |
+|--------|---------|------------------------|
 | `gpu.md` | **G-S1** : `GpuDevice::replace_pipeline(id, desc)` — même identifiant, objet natif changé au point de service quand le nouveau est prêt | amendement, avant `shader-rechargement` |
-| `gpu.md` | **G-S2** : garder `PipelineReads` et `TargetShape` avec le pipeline, lisibles par `GpuDevice::pipeline_reads(id)` et `pipeline_targets(id)` | amendement, avant `gpu-L6` |
-| `gpu.md` | **G-S3** (réécrite) : **`gpu-L6` livre les types de la forme d'un pipeline** — `PipelineDesc`, `PipelineKind` (étages en `SealedArtifact`), `FixedState`, `TargetShape`, `PipelineReads`, `ConstantValue`, `PieceUse`, avec le contenu du §3.4 — et `GpuDevice::pipeline_key(&desc)`, la clé repliée selon les états dynamiques portés | amendement, avant `gpu-L6` |
-| `gpu.md` | **G-S4** : une cause donnée à `create_pipeline` (`load`, `ahead`, `reconfigure`, `on_demand`, `reload`) ; les compteurs par cause ; C-3 lit `on_demand` | amendement, avant `gpu-L6` |
+| `gpu.md` | **G-S2** : garder avec le pipeline `PipelineReads`, `TargetShape` et **ses deux replis** (variante à branchements, matière neutre), lisibles par `GpuDevice::pipeline_reads(id)`, `pipeline_targets(id)`, `pipeline_fallbacks(id)` | amendement, avant `gpu-L6` |
+| `gpu.md` | **G-S3** : **`gpu-L6` livre les types de la forme d'un pipeline** — `PipelineDesc` (avec un nom pour les outils, T-GPU-16), `PipelineKind` (étages en `SealedArtifact`), `FixedState`, `TargetShape`, `PipelineReads`, `ConstantValue`, `PieceUse`, avec le contenu du §3.4 — et `GpuDevice::pipeline_key(&desc)`, la clé repliée selon les états dynamiques portés | amendement, avant `gpu-L6` |
+| `gpu.md` | **G-S4, seulement si la question 1 est tranchée (a)** : une cause donnée à `create_pipeline` (`load`, `ahead`, `reconfigure`, `on_demand`, `reload`) ; les compteurs par cause ; C-3 lit `on_demand`. **Sinon, rien** : `created_after_load` et `no_pipeline_created_after_load` restent tels qu'ils sont validés | amendement, avant `shader-d-avance` (jamais avant la réponse) |
 | `gpu.md` | **G-S5** : vider le cache du pilote (`GpuDevice::clear_pipeline_cache`) ; **G-S6** : exporter l'archive moissonnée par le sérialiseur de Metal 4 vers un chemin donné (`GpuDevice::export_harvested_archive`) | amendement, avant `shader-archives` |
-| `gpu.md` | **G-S7** : les programmes partiels de Direct3D 12 sont établis (Agility 1.620, palier `D3D12_PARTIAL_GRAPHICS_PROGRAMS_TIER_1_0`) : mettre à jour la capacité et l'objet de morceaux du §3.14 | amendement, avant `shader-morceaux` |
-| `gpu.md` | §3.15 : `t3dd_gpu_kernels` porte ses sources et structures générées ; ses artefacts viennent du paquet du moteur | même amendement |
-| `render-graph.md` | **amendement en trois points** : (1) **la forme de S1** : aucune liste n'est transmise ; chaque `PipelineId` déclaré vient de `shader`, et la compilation du graphe lit `pipeline_reads` et `pipeline_targets` de `gpu` (G-S2) ; (2) **le refus des cibles qui ne s'accordent pas** : code `render_graph.target_mismatch`, essai `target_mismatch_is_refused_at_graph_compile`, porté par `graphe-L1` si l'amendement est validé avant son départ, sinon par un lot `graphe-accord-pipelines` (fichiers neufs `src/compile/pipeline_targets.rs` et `tests/pipeline_targets.rs`) ; (3) **la règle de déclaration** : chaque passe déclare, pour chaque recette qu'elle pose, la variante spécialisée, la variante à branchements et la matière neutre, pour que la chaîne de repli tienne avec `undeclared_pipeline` | amendement de `render-graph.md`, avant `graphe-L1` |
-| `ordonnanceur.md` | un travail **non coupable** déclaré « préparation » est admis sur les **workers de frame quand aucune piste ne joue** (écran de chargement), **et seulement là** ; il retourne à la famille de service dès qu'une piste joue | amendement, avant `shader-L1` |
-| `core.md` | (1) la façade attend `LoadGate::pending() == 0` avant `mark_loading_done` ; (2) le module `shader_build` (hôtes outil et éditeur, jamais `game` ni `server`) dans la table de §3.2 des modules connus, hors du jeu par défaut | amendement |
-| `workspace.md` | `dev.crate_graph.check` refuse `t3dd_shader_build` dans le graphe d'un hôte `game` ou `server` (motif d'exclusion des outils) ; étape `shaders` de `tools/check.sh` | amendement, avant `shader-build-L1` |
-| `docs/regles/05-criteres-chiffres.md` | si la question 1 est (a) : C-3 devient « créations de pipeline **à la demande** après le chargement : 0 » ; les autres causes publiées | l'agent qui conduit, à la validation |
-| `renderer.md` | recettes et matières par manifeste ; sommets lus par le shader ; demandes `ForLoad` ; une matière neutre par famille et par passe ; la règle de déclaration ci-dessus | son design (DEC-312) |
+| `gpu.md` | **G-S7** : les programmes partiels de Direct3D 12 sont établis (Agility 1.620, palier `D3D12_PARTIAL_GRAPHICS_PROGRAMS_TIER_1_0`, [spécification](https://microsoft.github.io/DirectX-Specs/d3d/PartialGraphicsPrograms.html)) : mettre à jour la capacité et l'objet de morceaux du §3.14 | amendement, avant `shader-morceaux` |
+| `gpu.md` | **G-S8** : (a) sous Metal 3, créer par la fonction de fin (`newRenderPipelineStateWithDescriptor:completionHandler:` et ses jumelles de calcul) au lieu d'une tâche par création, et allumer `shouldMaximizeConcurrentCompilation` de l'appareil pendant une porte, l'éteindre à `mark_loading_done` (WWDC23 10127) ; (b) sous Vulkan, essayer d'abord chaque création avec `VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT` (cœur de 1.3) : ce que le cache tient est servi tout de suite, le reste part en tâche de fond | amendement, avant `gpu-L6` pour (a) (chemin Metal 3 écrit, DEC-241) ; (b) avec la première machine Vulkan |
+| `gpu.md` | §3.15 : `t3dd_gpu_kernels` porte ses sources et structures générées ; ses artefacts viennent du paquet du moteur | même amendement que G-S3 |
+| `render-graph.md` | **Rien à changer pour S1** : la liste que tient la forme compilée, écrite par `graphe-L1` comme le design validé le dit, est reçue par `ShaderSystem::admit_shape` (§3.8). **Amendement en deux points**, porté par un lot neuf après `graphe-L1`, **`graphe-accord-pipelines`** (fichiers neufs `crates/t3dd_render_graph/src/compile/pipeline_accord.rs` et `crates/t3dd_render_graph/tests/pipeline_accord.rs` ; une ligne `mod` dans le module de compilation, couture nommée à son départ) : (2) **le refus des cibles qui ne s'accordent pas** à la compilation du graphe, lues par `pipeline_targets` (G-S2) : code `render_graph.target_mismatch`, sauf cibles flexibles sous Metal 4 ; essai `target_mismatch_is_refused_at_graph_compile` ; (3) **les replis déclarés d'eux-mêmes** : la compilation ajoute à chaque passe les replis de chaque pipeline qu'elle déclare (`pipeline_fallbacks`, G-S2) et les met dans la liste de la forme ; aucune règle d'auteur ; essai `fallbacks_declared_with_their_pipeline` | amendement de `render-graph.md` écrit par l'architecte, validé par le mainteneur avec ce design ; le lot part après `graphe-L1` et `gpu-L6` |
+| `ordonnanceur.md` | un travail **non coupable** déclaré « préparation » est admis sur les **workers de frame quand aucune piste ne joue** (écran de chargement), **et seulement là** ; il retourne à la famille de service dès qu'une piste joue | amendement ; **prérequis d'aucun lot** de ce design : il élargit la porte sous Vulkan et Direct3D 12 quand il est écrit |
+| `core.md` | (1) la façade remet à `ShaderSystem::admit_shape` la liste de chaque forme compilée pendant un chargement, et attend `LoadGate::pending() == 0` avant `mark_loading_done` | amendement, avant `exemple-L3` et `rendu-L1` |
+| `core.md` | (2) **la surface `ToolRuns` de `t3dd_process_transport`**, sous une option `runs` (§3.11, esquisse au §4) : lancements ponctuels d'un programme quelconque, ses deux sorties dans deux fichiers créés par `create_new`, au plus `max_in_flight` à la fois (refus `Busy` au-delà), un fil d'attente par lancement en vol, échéance, annulation, arrêt de tout l'arbre et récolte, fin remise par `ServiceWaker` et lue par `take_ended` ; **les mêmes modules privés** de l'arbre et de l'attente que `ChildTransport` (aucune seconde écriture, DEC-072) ; rien de l'amendement 74 n'est retiré ; essais `tool_runs_start_and_end_without_polling`, `tool_run_past_its_deadline_stops_its_tree`, `tool_runs_past_capacity_answer_busy` | amendement de `core.md` écrit par l'architecte, validable par l'agent qui conduit (DEC-233 : il n'ajoute qu'une surface, ne retire rien) ; lot `core-lancements-ponctuels`, avant `shader-build-L1` |
+| `workspace.md` | l'étape des essais de `tools/check.sh` rapporte **« non exécuté : sans carte »** un essai qui se déclare « exige une carte » et ne la trouve pas, dans le compte rendu de l'étape et de la CI ; jamais compté passé | amendement ; **prérequis d'aucun lot** : en attendant, ces essais sont ignorés et lancés par leur nom (§12) |
+| `docs/regles/05-criteres-chiffres.md`, `docs/plan/P2-gpu-et-presentation.md`, `docs/references/etude-gpu-shaders.md` (R7 g) | **seulement si la question 1 est tranchée (a)** : C-3 et D6 deviennent « créations de pipeline **à la demande** après le chargement : 0 » ; les autres causes publiées | l'agent qui conduit, à la validation, sur la réponse du mainteneur |
+| `renderer.md` | recettes et matières par manifeste ; sommets lus par le shader ; demandes `ForLoad` ; une matière neutre par famille et par passe | son design (DEC-312, DEC-316) |
 | `presentation.md`, `interface-de-jeu.md`, `mires.md` | leurs programmes du §3.14 en manifestes | leurs lots |
-| `commandes.md` | domaines `shader` et `shader_build` | au premier lot, par l'annuaire |
-| `docs/architecture/crates.md`, `tools/crates.tsv` | `t3dd_shader` : « Shader packages, recipes and pipeline preparation at load time; never waits: branching fallback » ; ligne neuve `t3dd_shader_build` (P2, couche 5, « Shader build chain: Slang and Rust front ends run as separate processes, reflection, generated structures, budgets, sealed packages, system caches export, hot-reload service ») | `shader-build-L1` |
+| `commandes.md` | domaines `shader` (module) et `shader_build` (crate d'outil, comme `mcp`) | au premier lot, par l'annuaire |
+| `io-et-streaming.md` (P4) | la surveillance générale des fichiers reprend `notify` 9.0.0 (ou mieux, mesure à l'appui), et le service du rechargement des shaders passe par elle : une seule écriture | son design |
+| `docs/architecture/crates.md`, `tools/crates.tsv` | `t3dd_shader` : « Shader recipes, inventory and pipeline preparation at load time; never waits: branching fallback » ; lignes neuves `t3dd_shader_package` (P2, couche 2, « The one format of a shader package: sealed artifacts, interfaces, recipes, inventory; read once, checked ») et `t3dd_shader_build` (P2, couche 5, « Shader build chain: Slang and Rust front ends run as separate processes, reflection, generated structures, budgets, sealed packages, system caches export, hot-reload service ») | `shader-L1` (les deux premières), `shader-build-L1` (la troisième) |
 
 ## 14. Découpage en lots
 
@@ -1109,23 +1392,42 @@ propres fichiers neufs (`src/settings/<lot>.rs`, `src/commands/<lot>.rs`).
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| `shader-L1` | **Le module du jeu** : format du paquet (types partagés), lecture et vérification, recettes et axes (`program`, `branch` ; `constant` traité comme `program` jusqu'à `shader-constantes`), variante à branchements, **remplissage** des types de `gpu`, demandes, besoins et causes, porte de chargement, ordre et escalade, créations d'avance bornées, comptes de propriétaires, table des variantes et cas connus, matière neutre (mécanisme), politiques (dont `wait_offline`), compteurs, commandes `status`, `pipeline.*`, `recipe.*`, `inventory.get/export/clear`, `prepare.*`, `fallback.list`, `package.list`, `stats.read`, `trim` ; ses réglages | `crates/t3dd_shader/**` sauf les fichiers neufs des autres lots ; `docs/manual/shader.md` | `gpu-L6` (avec G-S2, G-S3, G-S4) ; l'amendement d'`ordonnanceur.md` | essais `shader-L1` du §12, sur le backend de référence, paquets de test signés par une clé d'essai |
-| `shader-build-L1` | **La chaîne Slang** vers les trois API (chaîne de Metal retenue par B-GPU-8), processus relevés aux points de service, validation, réflexion, structures générées, budgets et coût des axes, cache des travaux, assemblage et signature, clé de développement ; commandes `run`, `check`, `status`, `source.list`, `variants.list`, `bindings.generate`, `artifact.export`, `job_cache.*`, `key.create` ; ses réglages | `crates/t3dd_shader_build/**` sauf les fichiers neufs des autres lots ; par exception dite au départ : l'étape `shaders` de `tools/check.sh`, les lignes d'installation de la CI, les lignes de `tools/crates.tsv` et de `docs/architecture/crates.md` | `shader-L1` ; B-GPU-8 publié ; l'amendement de `workspace.md` | essais `shader-build-L1` du §12 ; un paquet du triangle accepté par `gpu` sur Metal ; SPIR-V et DXIL validés en CI |
+| `bench-b-gpu-8` (agent de mesures) | **B-GPU-8**, banc préparatoire : lit les licences des outils d'Apple et de Microsoft (DEC-158), puis compare les quatre chaînes vers Metal (temps de compilation, instructions, vitesse sur la carte par l'interface sûre de `t3dd_metal_bridge`), la disposition scalaire, les shaders de tuile, la couverture de rust-gpu 0.11.0 | `bench/prep-shaders-metal/**` (neuf) | **rien** : outils tiers seulement, aucune crate du moteur ; **peut partir tout de suite** (comme le dit `renderer.md` §14.1) | rapport publié, une chaîne retenue |
+| `core-lancements-ponctuels` | la surface `ToolRuns` de `t3dd_process_transport` (demande du §13.6) | fichiers neufs de la crate, nommés par l'amendement de `core.md` | l'amendement de `core.md` validé | ses trois essais ; `tools/check.sh` |
+| `shader-L1` | **Le module du jeu** et **le format** : `t3dd_shader_package` (format, lecture vérifiée) ; `t3dd_shader` : recettes et axes (`program`, `branch` ; `constant` traité comme `program` jusqu'à `shader-constantes`), variante à branchements, **remplissage** des types de `gpu`, demandes et besoins, porte de chargement (tout l'inventaire atteignable à la première porte), `admit_shape`, ordre « le plus long d'abord » et escalade, comptes de propriétaires (résidents au défaut), table des variantes, liste choisie par la carte, cas connus, matière neutre (mécanisme), politiques (dont `wait_offline`), compteurs ; commandes `status`, `pipeline.*`, `recipe.*`, `inventory.get/export/clear`, `prepare.*`, `fallback.list`, `package.list/load/unload`, `stats.read`, `trim` ; ses réglages | `crates/t3dd_shader_package/**` (neuf) ; `crates/t3dd_shader/**` sauf les fichiers neufs des autres lots ; `docs/manual/shader.md` ; par exception dite au départ : deux lignes de `tools/crates.tsv` et de `docs/architecture/crates.md` | `gpu-L6` (avec G-S2, G-S3 et G-S8 (a)) ; **rien d'autre** (l'amendement d'`ordonnanceur.md` n'en est plus un prérequis) | essais `shader-L1` du §12, sur le backend de référence, paquets de test signés par une clé d'essai |
+| `shader-build-L1` | **La chaîne Slang** vers les trois API (chaîne de Metal retenue par B-GPU-8, Slang 2026.24 épinglé), compilateurs lancés par `ToolRuns` (fins sans sondage, arbres arrêtés, échéance), validation, réflexion, structures générées, budgets et coût des axes, cache des travaux, assemblage et signature, clé de développement ; commandes `run`, `cancel`, `check`, `status`, `source.list`, `variants.list`, `bindings.generate`, `artifact.export`, `job_cache.*`, `key.create` ; ses réglages | `crates/t3dd_shader_build/**` sauf les fichiers neufs des autres lots ; par exception dite au départ : les lignes d'installation de `slangc` et de DXC dans la CI, une ligne de `tools/crates.tsv` et de `docs/architecture/crates.md` | `shader-L1` ; `bench-b-gpu-8` publié ; `core-lancements-ponctuels` ; **pas** d'amendement de `workspace.md` (le refus d'une crate d'outil dans un jeu existe déjà, `tool-in-game`) | essais `shader-build-L1` du §12 ; un paquet du triangle accepté par `gpu` sur Metal ; SPIR-V et DXIL validés en CI |
 | `shader-constantes` | axes `constant` par API ; `axis.measure` ; `kind_overrides` | `crates/t3dd_shader/src/axis/constants.rs`, `src/commands/axis.rs`, `src/settings/constants.rs`, `crates/t3dd_shader/tests/constants.rs`, `crates/t3dd_shader_build/src/expand.rs` (neufs) | `shader-L1`, `shader-build-L1` | essais du lot ; `bench/shader-variantes` publié |
 | `shader-morceaux` | morceaux par API, `pieces.mode`, politique `fast_link` | `crates/t3dd_shader/src/pieces.rs`, `src/settings/pieces.rs`, `crates/t3dd_shader/tests/pieces.rs` (neufs) | `shader-L1` ; G-S7 ; `metal-L2` | essais du lot ; B-GPU-7 publié |
-| `shader-archives` | archive de Metal par familles, base d'états, export du sérialiseur, vidage du cache, import de la capture | `crates/t3dd_shader_build/src/archive/**`, `crates/t3dd_shader/src/commands/archive.rs`, `crates/t3dd_shader/tests/archives.rs` (neufs) | `shader-build-L1` ; G-S5, G-S6 ; `metal-L2` | essais du lot ; `bench/pipelines-chargement` à froid, avec archive, avec cache |
-| `shader-rechargement` | service de compilation, relève des sources, `package.reload`, substitution sous le même identifiant, objets de shader sous Vulkan, diagnostics | `crates/t3dd_shader_build/src/service/**`, `crates/t3dd_shader/src/reload.rs`, `src/settings/reload.rs`, `crates/t3dd_shader/tests/reload.rs` (neufs) | `shader-build-L1` ; G-S1 | essais du lot ; `bench/shader-rechargement` publié |
-| `shader-rust` | outil isolé : `cargo gpu` et sa chaîne de nuit, SPIR-V vers les deux autres, réflexion, cibles bloquées jusqu'au banc ; essai de T-WEB-10 étendu | `crates/t3dd_shader_build/src/rust_front/**` (neuf) ; par exception dite au départ : l'essai de T-WEB-10 | `shader-build-L1` ; question 5 tranchée | essais du lot ; un shader Rust dessiné sous Vulkan en CI ; seconde partie de B-GPU-8 publiée |
+| `shader-archives` | archive de Metal par familles, base d'états (une par sortie Xbox), export du sérialiseur, vidage du cache, import de la capture | `crates/t3dd_shader_build/src/archive/**`, `crates/t3dd_shader/src/commands/archive.rs`, `crates/t3dd_shader/tests/archives.rs` (neufs) | `shader-build-L1` ; G-S5, G-S6 ; `metal-L2` | essais du lot ; `bench/pipelines-chargement` à froid, avec archive, avec cache |
+| `shader-rechargement` | service de compilation, surveillance des sources par `notify` et son repli, `package.reload`, substitution sous le même identifiant, objets de shader sous Vulkan, diagnostics ; commandes `service.*` | `crates/t3dd_shader_build/src/service/**`, `crates/t3dd_shader/src/reload.rs`, `src/settings/reload.rs`, `crates/t3dd_shader/tests/reload.rs` (neufs) ; par exception dite au départ : la clé `notify = "=9.0.0"` de `[workspace.dependencies]` et `Cargo.lock` | `shader-build-L1` ; G-S1 | essais du lot ; `cargo deny` repassé ; `bench/shader-rechargement` publié |
+| `shader-rust` | outil isolé : `cargo gpu` (rust-gpu 0.11.0) et sa chaîne de nuit, SPIR-V vers les deux autres, réflexion, cibles bloquées jusqu'au banc ; essai de T-WEB-10 étendu | `crates/t3dd_shader_build/src/rust_front/**` (neuf) ; par exception dite au départ : l'essai de T-WEB-10 | `shader-build-L1` ; question 5 tranchée | essais du lot ; un shader Rust dessiné sous Vulkan en CI ; seconde partie de B-GPU-8 publiée |
+| `shader-d-avance` (**seulement si la question 1 est tranchée (a)**) | valeur `ahead` de `after_load.creations`, créations d'avance et de reconfiguration sous plafond et budget, causes données à `gpu`, rendu après déchargement | `crates/t3dd_shader/src/ahead.rs`, `src/settings/ahead.rs`, `crates/t3dd_shader/tests/ahead.rs` (neufs) | `shader-L1` ; G-S4 ; les quatre textes de C-3 amendés | essais du lot ; scénario progressif de `bench/pipelines-chargement` |
 | `editeur-shaders` (file unique de l'éditeur) | les vues du §9 « Dans l'éditeur » | à nommer par l'amendement d'`editeur.md` | P3b ; `shader-rechargement` | les vues n'appellent que des commandes du §9 |
 
-**Avant le code**, un agent de mesures lit les licences des outils d'Apple et de Microsoft (DEC-158),
-puis écrit et lance B-GPU-8 (`bench/prep-shaders-metal`) : outils tiers seulement, mesure sur la carte
-par l'interface sûre de `t3dd_metal_bridge`, donc un banc préparatoire permis avant la porte.
+`graphe-accord-pipelines` appartient à `render-graph.md` (§13.6) et `core-lancements-ponctuels` à
+`core.md` ; ils sont listés ici parce que ce design les demande.
 
-**Le chemin de la vue 3D** : `gpu-L6` → `shader-L1` → `shader-build-L1` → (avec `graphe-L1`) → le
-premier lot de `renderer.md`. Les autres lots partent après `shader-build-L1`, sur des fichiers neufs.
-Le code attend la validation de ce design et, comme tout P2 hors du chemin de la première fenêtre, la
-porte de P1 (DEC-240, DEC-258), sauf décision du mainteneur.
+### 14.1 Le chemin de la première image 3D (DEC-316)
+
+Aligné sur `renderer.md` §14.1 (branche `design/renderer`) : **tout ce qui compile ou crée un shader
+attend la validation de ce design par le mainteneur**, que DEC-317 ne délègue pas. Ce qui suit dit ce
+qui peut partir avant, et l'ordre ensuite.
+
+| Ordre | Lot | Ce qu'il apporte à l'image | Attend | Peut partir sans le mainteneur ? |
+|:---:|-----|----------------------------|--------|:---:|
+| 0 | `bench-b-gpu-8` | le choix mesuré de la chaîne vers Metal | un agent de mesures | **oui, tout de suite** (banc préparatoire, outils tiers) |
+| 0 | `graphe-L1` (`render-graph.md`) | les passes déclarées, la liste de pipelines de chaque forme | — (parti) | oui (parti) ; rien n'y change (§3.8) |
+| 1 | `gpu-L6` (`gpu.md`) | les types d'un pipeline, sa création en fond | ce design validé ; G-S2, G-S3, G-S8 (a) écrits et validés | non |
+| 1 | `core-lancements-ponctuels` (`core.md`) | les compilateurs lancés sans attente, arbres arrêtés | son amendement écrit et validé ; il peut être écrit avant la validation de ce design | oui, une fois son amendement validé par l'agent qui conduit |
+| 2 | `shader-L1` | les pipelines demandés au chargement, jamais pendant le jeu | `gpu-L6` | non |
+| 3 | `shader-build-L1` | les shaders écrits en Slang, compilés pour Metal | `shader-L1`, `bench-b-gpu-8` publié, `core-lancements-ponctuels` | non |
+| 4 | `present-passe-finale`, `noyaux-L1`, puis `rendu-L1` | la première image (`renderer.md` §14.1) | `shader-build-L1` | non |
+| après | `graphe-accord-pipelines` | le refus nommé d'un écart de cibles, les replis déclarés d'eux-mêmes | `graphe-L1`, `gpu-L6` | non ; **hors du chemin** : la première image a un inventaire complet et n'emploie pas le repli |
+
+**Retirés du chemin par cette reprise** : l'amendement d'`ordonnanceur.md` (il n'est plus prérequis de
+`shader-L1`) et un amendement de `workspace.md` (il n'est plus prérequis de `shader-build-L1`) ; G-S4
+(seulement sous la lecture (a)). **Ajouté** : `core-lancements-ponctuels`, court, sur des modules déjà
+écrits. Les autres lots partent après `shader-build-L1`, sur des fichiers neufs.
 
 ## 15. Amendements
 
