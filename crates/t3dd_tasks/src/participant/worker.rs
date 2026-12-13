@@ -4365,6 +4365,16 @@ mod waited_tests {
     /// five minutes — the rule is the same for every class below the waited one. A failure
     /// says the state of the worker of service: `running` with no search is a machine that keeps
     /// it off the cores, `asleep` a wake lost.
+    ///
+    /// Once let go, the waited worker takes the first of the two tokens, the worker of service
+    /// asleep — parked, past the last look of its sleep — before the hold is let go, so that it
+    /// never searches in the instant of T1 to T3, where the rule lets it take one. The second
+    /// token may go either way: the take of the first wakes a sleeper of service (T4, amendment
+    /// 42 point 5 (h)), as no waited worker is free while it plays the first, and a loaded
+    /// machine may put that sleeper on a core before the waited worker counts free again. So
+    /// both tokens run, at least one on the waited worker, none elsewhere. The test once asked
+    /// both on the waited worker: under a load of about 27, one ran on the worker of service
+    /// woken by T4, as the rule says, and the test failed with nothing wrong.
     #[test]
     fn a_worker_of_service_leaves_the_waited_tokens_to_a_free_waited_worker()
     -> Result<(), TaskError> {
@@ -4408,6 +4418,8 @@ mod waited_tests {
                 .collect()
         };
         let taken_meanwhile = roles(&log, "test.waited");
+        // After its search, the worker of service sleeps: nothing but T4 wakes it from now on.
+        let service_parked = searched && until(|| service_asleep(&scheduler));
         drop(hold_at_rest_raised);
         assert!(
             held_free,
@@ -4421,7 +4433,14 @@ mod waited_tests {
             taken_meanwhile.is_empty(),
             "taken while the waited worker was free: {taken_meanwhile:?}"
         );
-        assert!(until(|| roles(&log, "test.waited") == ["waited"; 2]));
+        assert!(service_parked, "the worker of service never slept");
+        let both_ran = until(|| roles(&log, "test.waited").len() == 2);
+        let ran = roles(&log, "test.waited");
+        assert!(both_ran, "the waited tokens never all ran: {ran:?}");
+        assert!(
+            ran.contains(&"waited") && ran.iter().all(|role| ["waited", "service"].contains(role)),
+            "the waited tokens ran on {ran:?}"
+        );
         Ok(())
     }
 
