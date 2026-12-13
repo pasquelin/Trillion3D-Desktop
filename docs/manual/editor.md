@@ -370,7 +370,8 @@ The sliders of the lines of example have a readout only, with no field. The line
 `editor.sample.set` and `editor.sample.clear`. When the editor closes, the host stops in its
 order: what the file of the player waits for is written before the editor ends.
 
-`--self-test` exists only in a build with `--features self-test` (the command above): the editor
+`--self-test` exists only in a build with `--features self-test`
+(`cargo run --release -p t3dd_editor --features self-test -- --self-test`): the editor
 built without it, the one shipped, holds nothing of the self-test, neither its script, nor its checks,
 nor its option, which it refuses as an unknown argument, and its `--help` does not name it. It plays by itself what a person would do: sizes, minimized, hidden; the swarm, the pause;
 a button of a rail pointed at, held, released, released off it; a box made, undone, removed; an entity

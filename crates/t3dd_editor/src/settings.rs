@@ -570,8 +570,8 @@ pub(crate) struct ViewSettings {
     pub(crate) bands_per_thread: u32,
 }
 
-/// What a measured run holds its images to (`editor.measure.*`): `--spin`, `--sweep` (the
-/// self-test, in its build).
+/// What a measured run holds its images to (`editor.measure.*`): `--spin`, `--sweep`, and the
+/// self-test in its build.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(
     name = "editor.measure_settings",

@@ -578,8 +578,8 @@ impl Stats {
     }
 }
 
-/// What a measured run (`--spin`, `--sweep` (the self-test, in its build)) checks at its end of the
-/// images it asked: that those composed on the screen were presented, that `--spin` had them
+/// What a measured run (`--spin`, `--sweep`, and the self-test in its build) checks at its end of
+/// the images it asked: that those composed on the screen were presented, that `--spin` had them
 /// presented near the rate of the screen, and that the loop never turned by its time again and
 /// again without an image.
 #[derive(Debug, Default)]
@@ -4946,7 +4946,8 @@ impl Running {
         self.visit_menus(None, &mut |menu| one.keep(menu));
     }
 
-    /// The middle of the item `index` of the bar `bar`, where the bar lays it (the self-test).
+    /// The middle of the item `index` of the bar `bar`, where the bar lays it: where `--open` and
+    /// the self-test press it.
     fn tool_point(&mut self, bar: view_tools::Bar, index: usize) -> Option<(f64, f64)> {
         self.tools.frame(bar)?;
         let state = (view_tools::Held::of(&self.session.editor), self.language);
@@ -6118,7 +6119,7 @@ impl Running {
     }
 
     /// Of the entities with a shape whose middle the view shows, the one nearest the eye, and
-    /// where it is in the view. For the self-test.
+    /// where it is in the view: where `--open colour` and the self-test click to choose it.
     fn nearest_in_view(&mut self) -> Option<((f64, f64), EntityHandle)> {
         let view = self.zones.view;
         let camera = self.session.editor.camera;
@@ -10248,14 +10249,15 @@ impl App {
                 Ok(())
             }
             OpenGesture::ChooseNearest => {
-                let nearest = self.running.as_mut().and_then(Running::nearest_in_view);
-                let (point, entity) = nearest.ok_or("no box in the view")?;
-                self.click_at(point);
+                let nearest = self
+                    .running
+                    .as_mut()
+                    .and_then(Running::nearest_in_view)
+                    .ok_or("no box in the view")?;
+                self.click_at(nearest.0);
                 // The self-test checks that the entity seen there is the one chosen.
                 #[cfg(feature = "self-test")]
-                self.clicked_entity(entity);
-                #[cfg(not(feature = "self-test"))]
-                let _ = entity;
+                self.clicked_entity(nearest.1);
                 Ok(())
             }
         }

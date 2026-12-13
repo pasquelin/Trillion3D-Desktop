@@ -193,6 +193,8 @@ impl ModelChoice {
 
     /// Where the line `place` among the models found lies in the surface of its open list, `size`
     /// large, if it is seen there (the self-test points at it).
+    // An aid of the self-test of the editor, behind its feature alone, without the barrier of the
+    // debug assertions: the self-test plays in `--release`, and none but it reads its aids.
     #[cfg(any(test, feature = "self-test"))]
     pub fn line_rect(
         &self,
