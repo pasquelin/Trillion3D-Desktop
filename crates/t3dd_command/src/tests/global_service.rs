@@ -1777,29 +1777,6 @@ fn conduct(host: &mut Prepared3) -> bool {
     true
 }
 
-/// A waker of the conductor that counts its wakes.
-pub(super) struct CountingWaker(pub(super) std::sync::Arc<core::sync::atomic::AtomicUsize>);
-
-impl crate::registry::ServiceWaker for CountingWaker {
-    fn wake(&self) {
-        self.0.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-/// Installs a counting waker of the conductor on `registry`, the first it is given (a second
-/// would never be woken: the test fails): the count of its wakes. The one counting waker of the
-/// tests of the crate.
-pub(super) fn count_service_wakes(
-    registry: &Registry,
-) -> std::sync::Arc<core::sync::atomic::AtomicUsize> {
-    let wakes = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
-    assert!(
-        registry.set_service_waker(Box::new(CountingWaker(std::sync::Arc::clone(&wakes)))),
-        "the registry had a waker of the service already"
-    );
-    wakes
-}
-
 /// How many times the conductor was woken.
 pub(super) fn wakes_of(wakes: &core::sync::atomic::AtomicUsize) -> usize {
     wakes.load(core::sync::atomic::Ordering::SeqCst)
