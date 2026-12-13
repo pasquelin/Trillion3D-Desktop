@@ -180,10 +180,18 @@ impl Registry {
         // The answer to a game action of a replay ended may be the last its track waited
         // for before the mark of that end.
         let plays = run != 0 && envelope.stamp.is_some();
-        if run < SCRIPT_RUN_BASE || self.scripts.active.load(Ordering::Acquire) == 0 {
+        if run < SCRIPT_RUN_BASE {
             if plays {
                 self.answered_after_end(run, envelope.track, envelope.invocation);
             }
+            return Some(envelope);
+        }
+        if self.scripts.active.load(Ordering::Acquire) == 0 {
+            if plays {
+                self.answered_after_end(run, envelope.track, envelope.invocation);
+            }
+            // Its replay of `script.run` ended: the job its call started stops.
+            self.stop_job_of(&envelope);
             return Some(envelope);
         }
         let job = {
@@ -196,6 +204,8 @@ impl Registry {
                 if plays {
                     self.answered_after_end(run, envelope.track, envelope.invocation);
                 }
+                // Its replay ended: the job its call started stops.
+                self.stop_job_of(&envelope);
                 return Some(envelope);
             };
             inbox.answers.push(envelope);
@@ -230,10 +240,21 @@ impl Registry {
         self.scripts.close_job(job, |answers| {
             for envelope in answers {
                 run.forget_answer(envelope.invocation);
+                // Nothing runs for a replay ended: a job its call started is stopped.
+                self.stop_job_of(envelope);
             }
             run.hand_over_marks(self);
         });
         run.end(self);
+    }
+
+    /// Stops the job `envelope` says its call of a replay started, its first answer `pending`
+    /// come after the replay read its last: nothing runs for a replay ended. A job ended
+    /// meanwhile has nothing to stop.
+    fn stop_job_of(&self, envelope: &Envelope) {
+        if let Some(job) = crate::record::started_job(envelope) {
+            let _stopped = self.cancel_job(job);
+        }
     }
 
     /// The track `track` owes the mark of the end of the replay `run`, once its game actions
@@ -659,36 +680,17 @@ pub(crate) fn line_command(
     provider: Option<&str>,
     line: usize,
 ) -> Result<LineCommand, CommandError> {
+    if let Some(provider) = provider
+        && let Some(error) = held_elsewhere(registry, name, provider, line)
+    {
+        return Err(error);
+    }
     if let Some(decl) = registry.find(name).and_then(|id| registry.decl(id)) {
-        if let Some(provider) = provider {
-            return Err(not_its_provider(
-                line,
-                provider,
-                Some(HOST_HOLDS),
-                format!(
-                    "recorded from the provider `{provider}`, but this host declares `{name}` itself"
-                ),
-            ));
-        }
         return Ok(LineCommand {
             decl,
             name: decl.name,
             federated: false,
         });
-    }
-    // A name another provider inscribes now: refused, whether its provider holds it here or not.
-    #[cfg(feature = "federation")]
-    if let Some(provider) = provider
-        && let Some(holder) = registry
-            .federated_holder(name)
-            .filter(|holder| *holder != provider)
-    {
-        return Err(not_its_provider(
-            line,
-            provider,
-            Some(holder),
-            format!("recorded from the provider `{provider}`, inscribed now by `{holder}`"),
-        ));
     }
     #[cfg(feature = "federation")]
     if let Some(federated) = registry.find_federated_call(name) {
@@ -712,6 +714,42 @@ pub(crate) fn line_command(
         None,
         format!("`{name}` belongs to the provider `{provider}`, {held}"),
     ))
+}
+
+/// The refusal of the line `line`, recorded from `provider`, when another than that provider
+/// holds its name `name` now: the host, which declares it itself, or another provider, which
+/// inscribes it (docs/design/commandes.md, amendment 94 point 9). `None` when the name is
+/// that provider's, or nobody's: the gate then says it, as for any call. Read before a
+/// replay and again as each such line is given (amendment 95 point 4).
+pub(crate) fn held_elsewhere(
+    registry: &Registry,
+    name: &str,
+    provider: &str,
+    line: usize,
+) -> Option<CommandError> {
+    if registry.find(name).is_some() {
+        return Some(not_its_provider(
+            line,
+            provider,
+            Some(HOST_HOLDS),
+            format!(
+                "recorded from the provider `{provider}`, but this host declares `{name}` itself"
+            ),
+        ));
+    }
+    #[cfg(feature = "federation")]
+    if let Some(holder) = registry
+        .federated_holder(name)
+        .filter(|holder| *holder != provider)
+    {
+        return Some(not_its_provider(
+            line,
+            provider,
+            Some(holder),
+            format!("recorded from the provider `{provider}`, inscribed now by `{holder}`"),
+        ));
+    }
+    None
 }
 
 /// Fixed (format): what `details.held_by` says of a name the host declares itself.
@@ -895,14 +933,16 @@ pub(crate) fn script_run(
             published: None,
         })
     })?;
+    // The step of this turn, read first: the answers collected now came by it.
+    let tick = registry
+        .track(TrackId::MAIN)
+        .map_or(0, |track| track.next_tick.load(Ordering::Acquire));
+    state.run.at_step(TickIndex(tick));
     for envelope in registry.scripts.take(state.number) {
         state.run.collect(registry, &envelope);
     }
     // A line that waits for a person: the call approved is taken again, with this source.
     state.run.take_approved(registry);
-    let tick = registry
-        .track(TrackId::MAIN)
-        .map_or(0, |track| track.next_tick.load(Ordering::Acquire));
     while state.run.submit_due(registry, TickIndex(tick)).is_some() {
         state.unchecked += 1;
     }
@@ -916,14 +956,16 @@ pub(crate) fn script_run(
         state.published = wait;
     }
     if !state.run.is_done() {
-        if state.run.answers_awaited() {
-            // Its answers wake it, and so does the approval of the line that waits for a
-            // person.
-            ctx.sleep();
-        } else if let Some(due) = state.run.next_due() {
-            // Nothing to wait for but the step of the next line: the boundary of the main
-            // track wakes it then, never a turn for nothing.
+        // The step of the next line: the boundary of the main track wakes it then, never a
+        // turn for nothing, whether answers are awaited too (the end of a job runs on beside
+        // the lines that follow it) or not.
+        let due = state.run.next_due();
+        if let Some(due) = due {
             registry.sleep_until(job, TrackId::MAIN, TickIndex(due));
+        }
+        if due.is_some() || state.run.answers_awaited() {
+            // Its answers wake it too, and so does the approval of the line that waits for a
+            // person.
             ctx.sleep();
         }
         return Ok(JobStep::Continue);

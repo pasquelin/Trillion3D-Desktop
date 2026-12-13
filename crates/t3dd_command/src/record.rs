@@ -310,6 +310,9 @@ pub(crate) struct StartLog {
     ring: Option<SequencedRing<JobStart>>,
     /// The starts lost when the ring was made again at another size.
     remade_lost: u64,
+    /// The number the starts of `ring` count from: every start of the rings before it, so that
+    /// the numbers a page gives keep growing from one ring to the next.
+    base: u64,
 }
 
 impl StartLog {
@@ -327,6 +330,7 @@ impl StartLog {
                 .newest()
                 .min(u64::try_from(ring.capacity()).unwrap_or(u64::MAX));
             self.remade_lost = self.remade_lost.saturating_add(held);
+            self.base = self.base.saturating_add(ring.newest());
         }
         self.ring = core::num::NonZeroUsize::new(capacity).map(SequencedRing::new);
     }
@@ -344,25 +348,35 @@ impl StartLog {
     }
 
     /// Visits, oldest first, the starts numbered after `after`, with their numbers, until
-    /// `visit` breaks; counts those the ring overwrote before they were read. Read in place, no
-    /// copy. Nothing for a source that kept none.
+    /// `visit` breaks; counts those the ring overwrote before they were read and, read from a
+    /// number of a ring before it, those lost when the ring was made again. The numbers grow
+    /// from one ring to the next. Read in place, no copy. Nothing for a source that kept none.
     pub(crate) fn read_after_while(
         &self,
         after: u64,
-        visit: impl FnMut(u64, JobStart) -> core::ops::ControlFlow<()>,
+        mut visit: impl FnMut(u64, JobStart) -> core::ops::ControlFlow<()>,
     ) -> ReadAfter {
-        match self.ring.as_ref() {
-            Some(ring) => ring.reader().read_after_while(after, visit),
-            None => ReadAfter {
+        let remade = if after < self.base {
+            self.remade_lost
+        } else {
+            0
+        };
+        let Some(ring) = self.ring.as_ref() else {
+            return ReadAfter {
                 last: after,
-                missed: 0,
-            },
+                missed: remade,
+            };
+        };
+        let base = self.base;
+        let read = ring
+            .reader()
+            .read_after_while(after.saturating_sub(base), |number, start| {
+                visit(base + number, start)
+            });
+        ReadAfter {
+            last: base + read.last,
+            missed: read.missed.saturating_add(remade),
         }
-    }
-
-    /// The starts lost when the ring was made again at another size.
-    pub(crate) fn remade_lost(&self) -> u64 {
-        self.remade_lost
     }
 }
 
@@ -752,7 +766,8 @@ impl Registry {
         let mut count = 0_u64;
         if let Some(global) = self.global_record.load().as_deref() {
             global.reader.read_after(0, |_, call| {
-                count += u64::from(SourceId::from_word(call.source) == source);
+                // The calls of the source, not the ends of their jobs.
+                count += u64::from(!call.job_end && SourceId::from_word(call.source) == source);
             });
         }
         count
@@ -906,7 +921,7 @@ impl Registry {
             NumberedPage::default()
         };
         let merged = Merged::of(&page.calls, &global.calls);
-        let placed = self.place_starts(source, track, (&page, &global), &merged);
+        let placed = self.place_starts(source, track, (&page, &global), &merged, steps.0);
         let left_aside = if main {
             0
         } else {
@@ -914,21 +929,22 @@ impl Registry {
                 .saturating_add(placed.global_left)
         };
         let items = export_items(source.id(), &merged, &placed.starts, steps);
-        // The steps count from the first line exported.
-        let first = items.first().map_or(0, |item| item.tick);
+        // The steps count from the first line written: an end whose call is not exported, or a
+        // call of a command no longer named, writes nothing.
+        let mut first = None;
         // The line of the call of each invocation exported, for the end of its job.
         let mut lines_of: t3dd_collections::FastMap<InvocationId, usize> =
             t3dd_collections::FastMap::default();
         for item in &items {
             let line = script.lines.len() + FIRST_CALL_LINE;
-            let tick = item.tick.saturating_sub(first);
             let (invocation, command, track, args) = match item.what {
                 What::End(end) => {
                     // A line of end only for a call exported above.
                     if let Some(&of) = lines_of.get(&end.invocation()) {
+                        let at = item.tick.saturating_sub(*first.get_or_insert(item.tick));
                         script
                             .lines
-                            .push(ScriptLine::JobEnd(ScriptJobEnd { of, at: tick, line }));
+                            .push(ScriptLine::JobEnd(ScriptJobEnd { of, at, line }));
                     }
                     continue;
                 }
@@ -970,6 +986,7 @@ impl Registry {
                 _ => None,
             };
             lines_of.insert(invocation, line);
+            let tick = item.tick.saturating_sub(*first.get_or_insert(item.tick));
             script.lines.push(ScriptLine::Call(ScriptCall {
                 name: name.to_owned(),
                 args: String::from_utf8_lossy(args).into_owned(),
@@ -1025,10 +1042,18 @@ impl Registry {
         track: TrackId,
         (page, global): (&NumberedPage, &NumberedPage),
         merged: &Merged,
+        from: Option<u64>,
     ) -> PlacedStarts {
         let mut placed = PlacedStarts::default();
-        let life = self.track(track).map(TrackInbound::generation);
+        // The life of the place of the track, read as its page is, closed or not: a track closed
+        // since keeps its starts.
+        let life = self
+            .tracks
+            .get(usize::from(track.to_raw()))
+            .map(TrackInbound::generation);
+        let mut oldest = None;
         let read = source.starts.read_after_while(0, |number, start| {
+            oldest.get_or_insert(start.tick);
             match self.start_place(source, track, (page, global), merged, (life, start)) {
                 Placed::At(place) => placed.starts.push((place, number, start)),
                 Placed::Lost => placed.lost += 1,
@@ -1037,10 +1062,12 @@ impl Registry {
             }
             core::ops::ControlFlow::Continue(())
         });
-        placed.lost = placed
-            .lost
-            .saturating_add(read.missed)
-            .saturating_add(source.starts.remade_lost());
+        // The starts the ring lost, overwritten or lost when it was made again (both in
+        // `missed`), are no newer than the oldest it keeps, of any track: from a step after that
+        // one, none of them is in the range asked, as for the calls.
+        if !matches!((from, oldest), (Some(from), Some(oldest)) if from > oldest) {
+            placed.lost = placed.lost.saturating_add(read.missed);
+        }
         // In their place; two starts at one place in the order of their one writer.
         placed
             .starts
@@ -1131,7 +1158,7 @@ enum Ring {
 /// of its numbers (that of its one writer), never changed: from one ring to the other, by step,
 /// then pass, a boundary after the passes of the number it saw begun, then rank. With, for each
 /// record of each ring, its place in that order.
-struct Merged<'r> {
+pub(crate) struct Merged<'r> {
     order: Vec<&'r CallRecordEntry>,
     track_at: Vec<usize>,
     global_at: Vec<usize>,
@@ -1139,7 +1166,10 @@ struct Merged<'r> {
 
 impl<'r> Merged<'r> {
     /// Merges `track` and `global`, each read in the order of its numbers.
-    fn of(track: &'r [(u64, CallRecordEntry)], global: &'r [(u64, CallRecordEntry)]) -> Self {
+    pub(crate) fn of(
+        track: &'r [(u64, CallRecordEntry)],
+        global: &'r [(u64, CallRecordEntry)],
+    ) -> Self {
         let mut merged = Self {
             order: Vec::with_capacity(track.len() + global.len()),
             track_at: Vec::with_capacity(track.len()),
@@ -1192,11 +1222,12 @@ impl<'r> Merged<'r> {
     }
 
     /// The place just before the first record of a step after `tick`; the end when none is.
-    fn before_step_after(&self, tick: u64) -> usize {
-        self.order
-            .iter()
-            .position(|call| call.tick > tick)
-            .unwrap_or(self.order.len())
+    /// The merged order grows by step: each ring does, in one life of its track, and the merge
+    /// takes the smaller step first. A global record that outlived a reopening of the main
+    /// track starts its steps again; the search then gives a place between a record of a step
+    /// up to `tick` and one of a step after it, which is still a place by its step.
+    pub(crate) fn before_step_after(&self, tick: u64) -> usize {
+        self.order.partition_point(|call| call.tick <= tick)
     }
 }
 
@@ -1381,12 +1412,14 @@ pub struct ScriptRun {
     /// The step a pause that ended began at: the start moves by its length at the next
     /// `submit_due`, which knows the step.
     pause_ended: Option<u64>,
-    /// The step of the last `submit_due`: when an answer collected since came.
+    /// The step an answer collected now came at: that of the last `submit_due`, or the one
+    /// its host says first (`at_step`).
     now: u64,
-    /// The call lines whose job ended, by rank in `script.lines`, with the step its end came
-    /// at: what a line of end reads, and takes, to know an end came earlier than recorded.
-    /// Empty, and never allocated, for a replay without a job or as soon as possible.
-    ended: Vec<(usize, u64)>,
+    /// The call lines a line of end names, by rank in `script.lines`, in that order, read once
+    /// from the script; each with the step the end of its job came at, once it came and before
+    /// its line of end read it: what that line reads to know an end came earlier than
+    /// recorded. Empty, and never allocated, for a script without a line of end.
+    ended: Vec<(usize, Option<u64>)>,
     /// The ends of jobs that came earlier than their line of end: not held back, counted.
     ends_early: u32,
     results: Vec<LineResult>,
@@ -1409,6 +1442,17 @@ impl ScriptRun {
     /// every place of its number, and an answer of the new replay would take one off the old
     /// wait. At the simplest, a number is never taken again while the registry lives.
     pub fn new(script: Script, run: u32, grants: Grants, stop_on_error: bool) -> Self {
+        let mut ended: Vec<(usize, Option<u64>)> = script
+            .lines
+            .iter()
+            .filter_map(|line| match line {
+                ScriptLine::JobEnd(end) => ScriptLine::call_rank(&script.lines, end.of),
+                _ => None,
+            })
+            .map(|rank| (rank, None))
+            .collect();
+        ended.sort_unstable();
+        ended.dedup();
         Self {
             source: CallSource::replay(run, REPLAYED_SOURCE, grants),
             script,
@@ -1420,7 +1464,7 @@ impl ScriptRun {
             end_wait: None,
             pause_ended: None,
             now: 0,
-            ended: Vec::new(),
+            ended,
             ends_early: 0,
             results: Vec::new(),
             results_kept: usize::MAX,
@@ -1528,8 +1572,8 @@ impl ScriptRun {
                         return None;
                     }
                     // Its end came before the step it was recorded at: not held back, said.
-                    if let Some(read) = self.ended.iter().position(|(rank, _)| Some(*rank) == of)
-                        && self.ended.swap_remove(read).1 < due
+                    if let Some(at) = of.and_then(|of| self.ended_of(of))
+                        && self.ended[at].1.take().is_some_and(|came| came < due)
                     {
                         self.ends_early = self.ends_early.saturating_add(1);
                     }
@@ -1545,6 +1589,26 @@ impl ScriptRun {
                     }
                     self.next += 1;
                     let track = TrackId::from_raw(call.track);
+                    // A line recorded from a provider whose name another now holds: never played
+                    // by that other (docs/design/commandes.md, amendment 95 point 4).
+                    if let Some(provider) = call.provider.as_deref()
+                        && let Some(error) = crate::scripts::held_elsewhere(
+                            registry, &call.name, provider, call.line,
+                        )
+                    {
+                        let mut refused = Envelope::new(
+                            self.source.next_invocation(),
+                            track,
+                            self.source.origin,
+                            self.source.author,
+                        );
+                        refused.fail(error);
+                        self.collect_line(registry, &refused, rank);
+                        if self.stopped.is_some() {
+                            return None;
+                        }
+                        continue;
+                    }
                     let mut request = CallRequest::json(&call.name, &call.args).on(track);
                     request.recorded = call.stamp.map(|stamp| RecordedStamp {
                         source: SourceId::replay(self.source.id().run, stamp.source),
@@ -1651,12 +1715,15 @@ impl ScriptRun {
             return true;
         }
         let awaited = self.waiting.swap_remove(at);
-        if awaited.job.is_some() && !self.asap {
-            self.ended.push((awaited.rank, self.now));
-        }
-        // The line of end that waited for this job: the pause ends.
+        // The line of end that waited for this job: the pause ends; its end came at its line.
         if let Some(wait) = self.end_wait.take_if(|wait| wait.of == awaited.rank) {
             self.pause_ended = Some(wait.since);
+        } else if awaited.job.is_some()
+            && !self.asap
+            && let Some(named) = self.ended_of(awaited.rank)
+        {
+            // A line of end to come names it: when its end came.
+            self.ended[named].1 = Some(self.now);
         }
         self.collect_line(registry, envelope, awaited.rank);
         true
@@ -1740,6 +1807,25 @@ impl ScriptRun {
     /// from 1.
     pub fn waits_for_person(&self) -> Option<(u64, usize)> {
         self.person.as_ref().map(|wait| (wait.token, wait.line))
+    }
+
+    /// The places `ended` holds, for the tests that look at its memory.
+    #[cfg(test)]
+    pub(crate) fn ended_capacity(&self) -> usize {
+        self.ended.capacity()
+    }
+
+    /// The place in `ended` of the call line of rank `rank`, when a line of end names it.
+    fn ended_of(&self, rank: usize) -> Option<usize> {
+        self.ended
+            .binary_search_by_key(&rank, |(named, _)| *named)
+            .ok()
+    }
+
+    /// The step the answers collected from now on came at, when the host collects them before
+    /// its `submit_due` of that step.
+    pub(crate) fn at_step(&mut self, tick: TickIndex) {
+        self.now = tick.0;
     }
 
     /// The rank in `script.lines` of the call of line `line`, among those given.
@@ -1848,7 +1934,7 @@ fn note_played(played_on: &mut Vec<TrackId>, track: Option<TrackId>) {
 
 /// The job `envelope` says its call started, when it is the first answer of that job,
 /// `pending`: its end comes later.
-fn started_job(envelope: &Envelope) -> Option<JobId> {
+pub(crate) fn started_job(envelope: &Envelope) -> Option<JobId> {
     envelope.job.filter(|_| envelope.status == Status::Pending)
 }
 

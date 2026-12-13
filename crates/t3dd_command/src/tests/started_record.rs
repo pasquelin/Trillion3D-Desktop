@@ -1238,6 +1238,328 @@ fn an_exported_session_replays_each_call_once() -> Outcome {
     Ok(())
 }
 
+// --- The corrections of the full review, tour 1 ------------------------------------------------
+
+/// Steps the job `job` alone among those `session` holds, the others kept.
+fn step_only(session: &Session, job: crate::ids::JobId) {
+    for task in session.jobs.take_all() {
+        if task.control.id != job {
+            session.jobs.hold(task);
+            continue;
+        }
+        if let crate::jobs::JobPoll::Continue(task) = session.registry.step_job(task) {
+            session.jobs.hold(task);
+        }
+    }
+}
+
+/// Every answer out, taken: those of a replay of `script.run` go to its inbox.
+fn take_out(session: &Session) {
+    while session.registry.take_outbound().is_some() {}
+}
+
+/// The state `job.status` says of `job`.
+fn state_of(session: &Session, job: crate::ids::JobId) -> Outcome<String> {
+    let report = session
+        .registry
+        .call(
+            &mut interface(),
+            CallRequest::json("job.status", &format!("{{\"id\":\"{job}\"}}")),
+        )
+        .ready()
+        .and_then(|envelope| envelope.result_as::<crate::commands::JobReport>().cloned())
+        .ok_or("a report")?;
+    Ok(report.state)
+}
+
+/// Starts `script` with `script.run`: its job.
+fn run_script(session: &Session, script: &str, timing: &str) -> Outcome<crate::ids::JobId> {
+    let args = serde_json::json!({"script": script, "timing": timing}).to_string();
+    let pending = session.start(&mut interface(), CallRequest::json("script.run", &args))?;
+    Ok(pending.job.ok_or("its job")?)
+}
+
+#[test]
+fn a_prepared_command_whose_job_cannot_start_is_recorded_as_a_call_then_its_end() -> Outcome {
+    let mut values = settings();
+    values.job_max_running = 1;
+    values.job_finished_kept = 0;
+    let mut session = Session::with(&values)?;
+    let mut source = interface();
+    // The one place of job taken: the job of the prepared command cannot start.
+    session.start(&mut source, CallRequest::json("gi.check", &value(1)))?;
+    session.queue(&mut source, "gi.save", &value(2))?;
+    session.step();
+    let page = session.list(&mut source, "{\"scope\":\"global\"}")?;
+    let marks: Vec<_> = page
+        .calls
+        .iter()
+        .map(|entry| (entry.status.clone(), entry.job_end))
+        .collect();
+    assert_eq!(
+        marks,
+        [("failed".to_owned(), false), ("failed".to_owned(), true)],
+        "{page:?}"
+    );
+    let script = session.export(&mut source)?;
+    assert_eq!(lines_of(&script), ["gi.check", "gi.save", "end of 3"]);
+    Ok(())
+}
+
+#[test]
+fn a_replay_gives_a_later_line_while_a_job_runs() -> Outcome {
+    let mut session = Session::new()?;
+    let script = format!(
+        "{HEADER}\n{{\"call\":\"gi.check\",\"args\":{{\"value\":1}},\"track\":0,\"tick\":0}}\n{{\"call\":\"demo.set\",\"args\":{{\"value\":3}},\"track\":0,\"tick\":2}}"
+    );
+    let replay = run_script(&session, &script, "recorded")?;
+    // The job of the first line never runs: the second line is given at its step all the same.
+    for _ in 0..6 {
+        step_only(&session, replay);
+        session.step();
+        take_out(&session);
+    }
+    assert_eq!(session.main.world.value, 3);
+    Ok(())
+}
+
+#[test]
+fn a_replay_ended_stops_the_jobs_of_the_answers_it_did_not_read() -> Outcome {
+    let mut session = Session::new()?;
+    let script = format!("{HEADER}\n{{\"call\":\"gi.import\",\"args\":{{}},\"track\":0}}");
+    // Its `pending` in the inbox, unread, when the replay ends.
+    let replay = run_script(&session, &script, "asap")?;
+    step_only(&session, replay);
+    session.step();
+    take_out(&session);
+    let held = session.jobs.take_all();
+    let job = held
+        .iter()
+        .map(|task| task.control.id)
+        .find(|job| *job != replay)
+        .ok_or("the job of the line")?;
+    for task in held {
+        session.jobs.hold(task);
+    }
+    session.registry.cancel_job(replay)?;
+    step_only(&session, replay);
+    session.jobs.finish(&session.registry);
+    assert_eq!(state_of(&session, job)?, "cancelled");
+    // Its `pending` out after the replay ended.
+    let replay = run_script(&session, &script, "asap")?;
+    step_only(&session, replay);
+    session.registry.cancel_job(replay)?;
+    step_only(&session, replay);
+    session.step();
+    take_out(&session);
+    let held = session.jobs.take_all();
+    let job = held
+        .last()
+        .map(|task| task.control.id)
+        .ok_or("the job of the line")?;
+    for task in held {
+        session.jobs.hold(task);
+    }
+    session.jobs.finish(&session.registry);
+    assert_eq!(state_of(&session, job)?, "cancelled");
+    Ok(())
+}
+
+#[test]
+fn an_end_collected_late_is_dated_by_the_step_it_is_read_at() -> Outcome {
+    let mut session = Session::new()?;
+    let script = format!(
+        "{HEADER}\n{{\"call\":\"gi.generate\",\"args\":{{\"value\":5}},\"track\":0,\"tick\":0}}\n{{\"job_end\":{{\"of\":2,\"at\":3}}}}"
+    );
+    let replay = run_script(&session, &script, "recorded")?;
+    step_only(&session, replay);
+    let generated = session
+        .jobs
+        .take_all()
+        .into_iter()
+        .map(|task| {
+            let id = task.control.id;
+            session.jobs.hold(task);
+            id
+        })
+        .find(|job| *job != replay)
+        .ok_or("the job of the line")?;
+    // The end comes at step 6, after the step 3 it was recorded at; the replay reads it then.
+    for _ in 0..6 {
+        session.step();
+    }
+    step_only(&session, generated);
+    session.step();
+    take_out(&session);
+    let mut report = None;
+    for _ in 0..4 {
+        step_only(&session, replay);
+        session.step();
+        report = session.answers.take_final(
+            &session.registry,
+            crate::ids::InvocationId {
+                source: interface().id(),
+                seq: 1,
+            },
+        );
+        if report.is_some() {
+            break;
+        }
+    }
+    let report = report.ok_or("the report")?;
+    let report = report
+        .result_as::<crate::scripts::ScriptReport>()
+        .ok_or("a report")?;
+    assert_eq!(report.ends_early, 0, "{report:?}");
+    Ok(())
+}
+
+#[test]
+fn the_global_calls_left_aside_count_no_end() -> Outcome {
+    let mut session = Session::new()?;
+    let _second = Track::open(&session.registry, TrackId::from_raw(1))?;
+    let mut source = interface();
+    session.queue(&mut source, "gi.save", &value(2))?;
+    session.step();
+    session.jobs.run_once(&session.registry);
+    session.step();
+    let (_, _, left) = session.export_with(&mut source, "{\"track\":1}")?;
+    assert_eq!(left, 1);
+    Ok(())
+}
+
+#[test]
+fn the_starts_of_a_closed_track_are_exported() -> Outcome {
+    let session = Session::new()?;
+    let second = TrackId::from_raw(1);
+    let mut track = Track::open(&session.registry, second)?;
+    let mut source = interface();
+    session.start(
+        &mut source,
+        CallRequest::json("gi.check", &value(1)).on(second),
+    )?;
+    track.step(&session.registry);
+    assert!(session.registry.close_track(second));
+    let (script, lost, _) = session.export_with(&mut source, "{\"track\":1}")?;
+    assert_eq!(lines_of(&script), ["gi.check"]);
+    assert_eq!(lost, 0);
+    Ok(())
+}
+
+#[test]
+fn a_replayed_line_whose_name_another_provider_holds_now_fails() -> Outcome {
+    // The host holds `demo.set`: a line recorded from a provider is never played by the host,
+    // even when no validation ran before the replay.
+    let mut session = Session::new()?;
+    let script = script_of(&[
+        "{\"call\":\"demo.set\",\"args\":{\"value\":4},\"track\":0,\"tick\":0,\"provider\":\"dev\"}",
+    ])?;
+    let mut run = replay_of(script);
+    for _ in 0..4 {
+        if run.is_done() {
+            break;
+        }
+        replay_step(&mut session, &mut run);
+    }
+    assert!(run.is_done());
+    assert_eq!(session.main.world.value, 0);
+    let [line] = run.results() else {
+        return Err(format!("{:?}", run.results()).into());
+    };
+    assert_eq!(line.status, Status::Failed);
+    assert!(line.envelope.contains("command.unavailable"), "{line:?}");
+    Ok(())
+}
+
+#[test]
+fn a_replay_keeps_no_end_no_line_of_end_reads() -> Outcome {
+    let mut session = Session::new()?;
+    let script = script_of(&[
+        "{\"call\":\"gi.check\",\"args\":{\"value\":1},\"track\":0,\"tick\":0}",
+        "{\"call\":\"gi.check\",\"args\":{\"value\":2},\"track\":0,\"tick\":0}",
+    ])?;
+    let mut run = replay_of(script);
+    for _ in 0..4 {
+        if run.is_done() {
+            break;
+        }
+        replay_step(&mut session, &mut run);
+        session.jobs.finish(&session.registry);
+    }
+    assert!(run.is_done());
+    assert_eq!(run.ended_capacity(), 0);
+    Ok(())
+}
+
+#[test]
+fn the_steps_of_an_export_count_from_its_first_line_written() -> Outcome {
+    let mut session = Session::new()?;
+    let mut source = interface();
+    session.start(&mut source, CallRequest::json("gi.generate", &value(1)))?;
+    for _ in 0..3 {
+        session.step();
+    }
+    session.jobs.run_once(&session.registry);
+    session.step();
+    session.step();
+    session.queue(&mut source, "demo.set", &value(2))?;
+    session.step();
+    // From step 2: the start is out, its end in but not written.
+    let (script, _, _) = session.export_with(&mut source, "{\"from\":2}")?;
+    assert_eq!(lines_of(&script), ["demo.set"]);
+    assert_eq!(steps_of(&script), [0]);
+    Ok(())
+}
+
+#[test]
+fn a_place_by_its_step_is_found_by_halves() {
+    let record = |tick| crate::record::CallRecordEntry {
+        tick,
+        ..crate::record::CallRecordEntry::default()
+    };
+    let track = [(1, record(0)), (2, record(1)), (3, record(3))];
+    let global = [(1, record(1)), (2, record(4))];
+    let merged = crate::record::Merged::of(&track, &global);
+    let places: Vec<_> = [0, 1, 2, 3, 4, 9]
+        .into_iter()
+        .map(|tick| merged.before_step_after(tick))
+        .collect();
+    assert_eq!(places, [1, 3, 3, 4, 5, 5]);
+}
+
+#[test]
+fn the_starts_keep_their_numbers_and_their_losses_from_one_ring_to_the_next() -> Outcome {
+    let mut session = Session::new()?;
+    let mut source = interface();
+    for round in 1..=2 {
+        session.start(&mut source, CallRequest::json("gi.check", &value(round)))?;
+    }
+    // Made again at another size, then again at the size the gate reads.
+    source.starts.follow(8);
+    for _ in 0..5 {
+        session.step();
+    }
+    session.start(&mut source, CallRequest::json("gi.check", &value(3)))?;
+    session.start(&mut source, CallRequest::json("gi.check", &value(4)))?;
+    let all = session.list(&mut source, "{\"scope\":\"started\"}")?;
+    assert_eq!(all.calls.len(), 2);
+    assert_eq!(all.missed, 2);
+    let first = session.list(&mut source, "{\"scope\":\"started\",\"limit\":1}")?;
+    assert!(first.next > 2, "{first:?}");
+    let rest = session.list(
+        &mut source,
+        &format!("{{\"scope\":\"started\",\"from\":{}}}", first.next),
+    )?;
+    assert_eq!(rest.calls.len(), 1);
+    assert_eq!(rest.missed, 0);
+    // The starts lost are older than the oldest kept, of step 5: from after it, none is lost.
+    let (_, lost, _) = session.export_with(&mut source, "{\"from\":6}")?;
+    assert_eq!(lost, 0);
+    let (_, lost, _) = session.export_with(&mut source, "{}")?;
+    assert_eq!(lost, 2);
+    Ok(())
+}
+
 // --- The lines of a provider -------------------------------------------------------------------
 
 /// The detail `name` of `error`, as a text.
