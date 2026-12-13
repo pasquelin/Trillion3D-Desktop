@@ -189,6 +189,19 @@ t3dd_base::error_codes! {
     pub MODULE_STARTING = "module.starting";
 }
 
+/// The code of the closed list of the engine whose text is `text`, when one is: what an envelope
+/// relayed from a provider outside the host reads of the code it carries (docs/design/
+/// commandes.md, amendment 92). A walk of the list, off the frame.
+#[cfg(feature = "federation")]
+pub(crate) fn known(text: &str) -> Option<ErrorCode> {
+    ALL.iter()
+        .chain(GENERAL)
+        .chain(LINK_CODES.codes)
+        .chain(MODULE_CODES.codes)
+        .find(|code| code.as_str() == text)
+        .map(|code| **code)
+}
+
 /// The general codes (docs/design/commandes.md §3.5.3): any command may answer them, besides
 /// the codes its declaration lists (`CommandDecl::errors`).
 pub static GENERAL: &[&ErrorCode] = &[

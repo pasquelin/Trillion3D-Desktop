@@ -141,6 +141,9 @@ struct Document {
 pub struct SearchIndex {
     documents: Vec<Document>,
     averages: [f64; FIELDS],
+    /// The words of each field, summed over the documents: what the averages of an index with
+    /// more documents read (`search_with`).
+    totals: [f64; FIELDS],
     frequencies: FastMap<String, u32>,
     rules: Rules,
     weights: [f64; FIELDS],
@@ -167,7 +170,8 @@ impl SearchIndex {
     /// The index of `documents`, each the four fields of a command.
     pub fn build(documents: &[[&str; FIELDS]], settings: &SearchSettings) -> Self {
         let rules = Rules::of(settings);
-        let (index_documents, averages, frequencies) = count_documents(documents, &rules);
+        let (index_documents, totals, frequencies) = count_documents(documents, &rules);
+        let averages = averages_of(totals, index_documents.len());
         let mut synonyms: FastMap<String, Vec<Vec<String>>> = FastMap::default();
         for (from, to) in &settings.synonyms {
             let widened = synonyms.entry(from.clone()).or_default();
@@ -198,6 +202,7 @@ impl SearchIndex {
         Self {
             documents: index_documents,
             averages,
+            totals,
             frequencies,
             rules,
             weights: settings.field_weights,
@@ -208,30 +213,44 @@ impl SearchIndex {
         }
     }
 
-    /// The index of `documents` under the rules, the weights and the synonyms of this one: the
-    /// index of a catalogue whose entries were read from another program (the commands a
-    /// provider inscribed, docs/design/commandes.md amendment 87 point B4), its words counted
-    /// as the frozen index counts them, the table of synonyms reused as it was cut.
+    /// The documents `documents` counted under the rules of this index: what a search reads
+    /// after the documents of this one (`search_with`), the index itself never counted again
+    /// (the commands a provider outside the host inscribed after those of the host,
+    /// docs/design/commandes.md amendment 87 point B4).
     #[cfg(feature = "federation")]
-    pub(crate) fn of_documents(&self, documents: &[[&str; FIELDS]]) -> Self {
-        let rules = self.rules.clone();
-        let (documents, averages, frequencies) = count_documents(documents, &rules);
-        Self {
+    pub(crate) fn more_documents(&self, documents: &[[&str; FIELDS]]) -> MoreDocuments {
+        let (documents, totals, frequencies) = count_documents(documents, &self.rules);
+        MoreDocuments {
             documents,
-            averages,
+            totals,
             frequencies,
-            rules,
-            weights: self.weights,
-            k1: self.k1,
-            b: self.b,
-            synonyms: self.synonyms.clone(),
-            stop_lefts: self.stop_lefts.clone(),
         }
+    }
+
+    /// The commands that match `query` among the documents of this index then `more`, best
+    /// first, at most `limit`, ranked as one index of both: the rank of a document of `more` is
+    /// the number of documents of this index plus its rank in `more`.
+    #[cfg(feature = "federation")]
+    pub(crate) fn search_with(&self, more: &MoreDocuments, query: &str, limit: usize) -> Vec<Hit> {
+        self.search_in(
+            &Extra {
+                documents: &more.documents,
+                totals: more.totals,
+                frequencies: Some(&more.frequencies),
+            },
+            query,
+            limit,
+        )
     }
 
     /// The commands that match `query`, best first, at most `limit`; equal scores keep the
     /// order of the catalogue, so the ranks are deterministic.
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
+        self.search_in(&Extra::NONE, query, limit)
+    }
+
+    /// The search of `query` among the documents of this index, then those of `more`.
+    fn search_in(&self, more: &Extra<'_>, query: &str, limit: usize) -> Vec<Hit> {
         // Each word of the query once, with its forms: a word one of whose forms a term
         // already holds adds nothing.
         let mut terms: Vec<Cow<'_, [String]>> = Vec::new();
@@ -248,7 +267,17 @@ impl SearchIndex {
         if !self.synonyms.is_empty() {
             self.widen(query, &mut terms);
         }
-        let total = self.documents.len() as f64;
+        let count = self.documents.len() + more.documents.len();
+        let total = count as f64;
+        let averages = if more.documents.is_empty() {
+            self.averages
+        } else {
+            let mut totals = self.totals;
+            for (total, more) in totals.iter_mut().zip(more.totals) {
+                *total += more;
+            }
+            averages_of(totals, count)
+        };
         // Per word, its forms some document holds, each with its inverse frequency.
         let terms: Vec<Vec<(&str, f64)>> = terms
             .iter()
@@ -256,7 +285,7 @@ impl SearchIndex {
                 forms
                     .iter()
                     .filter_map(|form| {
-                        let idf = self.idf(form, total)?;
+                        let idf = self.idf(form, more, total)?;
                         Some((form.as_str(), idf))
                     })
                     .collect::<Vec<_>>()
@@ -266,6 +295,7 @@ impl SearchIndex {
         let mut hits: Vec<Hit> = self
             .documents
             .iter()
+            .chain(more.documents)
             .enumerate()
             .filter_map(|(rank, document)| {
                 // A word scores by the best of its forms: met by one, never counted twice.
@@ -274,7 +304,7 @@ impl SearchIndex {
                     .map(|forms| {
                         forms
                             .iter()
-                            .map(|(form, idf)| self.term_score(document, form, *idf))
+                            .map(|(form, idf)| self.term_score(document, &averages, form, *idf))
                             .fold(0.0, f64::max)
                     })
                     .sum();
@@ -319,8 +349,15 @@ impl SearchIndex {
     }
 
     /// The inverse frequency of `term` among the `total` documents; `None` when none holds it.
-    fn idf(&self, term: &str, total: f64) -> Option<f64> {
-        let frequency = f64::from(*self.frequencies.get(term)?);
+    fn idf(&self, term: &str, more: &Extra<'_>, total: f64) -> Option<f64> {
+        let here = self.frequencies.get(term).copied();
+        let there = more
+            .frequencies
+            .and_then(|frequencies| frequencies.get(term).copied());
+        if here.is_none() && there.is_none() {
+            return None;
+        }
+        let frequency = f64::from(here.unwrap_or(0).saturating_add(there.unwrap_or(0)));
         Some(
             (1.0 + (total - frequency + BM25_IDF_SMOOTHING) / (frequency + BM25_IDF_SMOOTHING))
                 .ln(),
@@ -328,14 +365,20 @@ impl SearchIndex {
     }
 
     /// The BM25F score of one term, of inverse frequency `idf`, in one document.
-    fn term_score(&self, document: &Document, term: &str, idf: f64) -> f64 {
+    fn term_score(
+        &self,
+        document: &Document,
+        averages: &[f64; FIELDS],
+        term: &str,
+        idf: f64,
+    ) -> f64 {
         let mut weighted = 0.0;
         for field in 0..FIELDS {
             let count = f64::from(document.counts[field].get(term).copied().unwrap_or(0));
             if count == 0.0 {
                 continue;
             }
-            let norm = 1.0 - self.b + self.b * document.lengths[field] / self.averages[field];
+            let norm = 1.0 - self.b + self.b * document.lengths[field] / averages[field];
             weighted += self.weights[field] * count / norm;
         }
         if weighted == 0.0 {
@@ -345,8 +388,39 @@ impl SearchIndex {
     }
 }
 
-/// The counts of the words of `documents` under `rules`: each document, the average length of
-/// each field, and the number of documents each word appears in.
+/// Documents counted under the rules of an index, read after its own (`SearchIndex::search_with`).
+#[cfg(feature = "federation")]
+pub(crate) struct MoreDocuments {
+    documents: Vec<Document>,
+    totals: [f64; FIELDS],
+    frequencies: FastMap<String, u32>,
+}
+
+/// The documents a search reads after those of its index, borrowed: none for a search of the
+/// index alone.
+struct Extra<'a> {
+    documents: &'a [Document],
+    totals: [f64; FIELDS],
+    frequencies: Option<&'a FastMap<String, u32>>,
+}
+
+impl Extra<'_> {
+    /// No document more.
+    const NONE: Extra<'static> = Extra {
+        documents: &[],
+        totals: [0.0; FIELDS],
+        frequencies: None,
+    };
+}
+
+/// The average length of each field of `count` documents whose fields hold `totals` words.
+fn averages_of(totals: [f64; FIELDS], count: usize) -> [f64; FIELDS] {
+    let count = count.max(1) as f64;
+    totals.map(|total| (total / count).max(f64::MIN_POSITIVE))
+}
+
+/// The counts of the words of `documents` under `rules`: each document, the words of each field
+/// summed over them, and the number of documents each word appears in.
 fn count_documents(
     documents: &[[&str; FIELDS]],
     rules: &Rules,
@@ -383,12 +457,7 @@ fn count_documents(
         }
         index_documents.push(Document { counts, lengths });
     }
-    let count = documents.len().max(1) as f64;
-    let mut averages = [0.0; FIELDS];
-    for (average, total) in averages.iter_mut().zip(totals) {
-        *average = (total / count).max(f64::MIN_POSITIVE);
-    }
-    (index_documents, averages, frequencies)
+    (index_documents, totals, frequencies)
 }
 
 #[cfg(test)]

@@ -508,7 +508,7 @@ pub struct CommandProviderSettings {
     pub read_bytes_max: u64,
 
     /// The places of the table of the federated names: each name a provider inscribes keeps its
-    /// place the life of the registry, 32 bytes each. Past them, `command.provider.enable` is
+    /// place the life of the registry, about 16 bytes each. Past them, `command.provider.enable` is
     /// refused `command.limit_exceeded`, nothing inscribed.
     #[reflect(range(b::PROVIDER_COMMANDS_MAX_LEAST..=b::PROVIDER_COMMANDS_MAX_MOST), unit = "count(names)")]
     #[setting(default = d::PROVIDER_COMMANDS_MAX, machine = none,

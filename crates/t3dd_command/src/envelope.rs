@@ -793,8 +793,24 @@ impl Envelope {
     }
 
     /// The code of the error, when failed.
+    ///
+    /// Under the option `federation`, the code an envelope relays from a provider outside the
+    /// host when it is a code of the closed list of the engine (`command.invalid_arguments`
+    /// given by the gate of the provider): a code of the domain of the provider (`dev.*`) is read
+    /// by [`Envelope::error_code_text`] alone (docs/design/commandes.md, amendment 92).
     pub fn error_code(&self) -> Option<ErrorCode> {
-        self.error.as_ref().map(CommandError::code)
+        if let Some(error) = &self.error {
+            return Some(error.code());
+        }
+        #[cfg(feature = "federation")]
+        {
+            self.relayed
+                .as_deref()
+                .and_then(Relayed::error_code)
+                .and_then(crate::codes::known)
+        }
+        #[cfg(not(feature = "federation"))]
+        None
     }
 
     /// The code of the error as text, when failed: the code of the host, or, under the option
@@ -817,16 +833,32 @@ impl Envelope {
     /// The message of the error, when failed: the text the envelope writes in `message`, its
     /// names written by their text; `None` when it holds no text, so that a reader says what
     /// stands for it. Off the frame.
+    /// Under the option `federation`, the message of the error an envelope relays.
     pub fn error_text(&self) -> Option<String> {
-        self.error
-            .as_ref()
-            .map(message_text)
-            .filter(|text| !text.is_empty())
+        if let Some(error) = &self.error {
+            return Some(message_text(error)).filter(|text| !text.is_empty());
+        }
+        #[cfg(feature = "federation")]
+        {
+            self.relayed
+                .as_deref()
+                .and_then(|relayed| relayed.error.get(MESSAGE_KEY)?.as_str())
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        }
+        #[cfg(not(feature = "federation"))]
+        None
     }
 
     /// The text of the field `field` of the result, as the envelope writes it; `None` when the
     /// result has no such field, or when it holds no text (an optional text absent included).
+    /// Under the option `federation`, the text of the field `field` of the result an envelope
+    /// relays.
     pub fn result_text(&self, field: &str) -> Option<&str> {
+        #[cfg(feature = "federation")]
+        if let Some(relayed) = self.relayed.as_deref() {
+            return relayed.result.get(field)?.as_str();
+        }
         let result = self.result.as_deref()?;
         let rank = result
             .type_desc()

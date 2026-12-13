@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use serde_json::{Value, json};
 
-use super::global_service::{CountingWaker, count_service_wakes};
+use super::local_source::open_local;
 use super::*;
 use crate::codes;
 use crate::envelope::Status;
@@ -409,18 +409,54 @@ fn an_unchanged_catalogue_makes_no_new_generation() -> Outcome {
     let mut heard = Heard::of(&registry, &["command.catalog_changed"])?;
     let generation = registry.generation();
     let builds = registry.catalog_builds();
+    let fingerprint = registry.fingerprint();
     let again = enable(&registry, &jobs, &script, tooling())?;
     assert_eq!(again.status, Status::Unchanged, "{again:?}");
-    // The same catalogue with other texts: the same form without texts, nothing either.
-    let retold = catalogue(&[
-        entry("dev.check.run", "observe", "the steps it plays"),
-        entry("dev.setting.save", "persist", "the steps it plays"),
-    ]);
-    let retold = enable(&registry, &jobs, &script, retold)?;
-    assert_eq!(retold.status, Status::Unchanged, "{retold:?}");
-    assert_eq!(registry.generation(), generation);
     assert_eq!(registry.catalog_builds(), builds);
+    // The same catalogue with other texts (its summaries, its details, the documentation of its
+    // fields): the same form without texts, so the same fingerprint and no generation, no event;
+    // the catalogue of today is written again with the new texts.
+    let retold = |name: &str, effect: &str| {
+        let mut retold = entry(name, effect, "the steps it plays");
+        retold["summary"] = json!(format!("{name} plays the tooling again"));
+        retold["details"] = json!("It says more.");
+        retold
+    };
+    let read = catalogue(&[
+        retold("dev.check.run", "observe"),
+        retold("dev.setting.save", "persist"),
+    ]);
+    let answer = enable(&registry, &jobs, &script, read)?;
+    assert_eq!(answer.status, Status::Done, "{answer:?}");
+    assert_eq!(
+        result_json(&registry, &answer)["generation"],
+        generation.to_string()
+    );
+    assert_eq!(registry.generation(), generation);
+    assert_eq!(registry.fingerprint(), fingerprint);
+    assert_eq!(registry.catalog_builds(), builds + 1);
     assert!(heard.since(&registry, 4).is_empty());
+    // Described with its new texts, when the build holds texts; without, as any command.
+    let described: Value = serde_json::from_slice(&registry.describe("dev.check.run")?)?;
+    if registry.catalog().texts {
+        assert_eq!(
+            described["summary"],
+            "dev.check.run plays the tooling again"
+        );
+        assert_eq!(described["details"], "It says more.");
+    } else {
+        assert_eq!(described["summary"], Value::Null);
+        assert_eq!(described["details"], Value::Null);
+    }
+    let search = crate::test_support::result_now::<crate::commands::SearchResult>(
+        &registry,
+        "command.search",
+        "{\"query\":\"plays the tooling again\"}",
+    )?;
+    assert!(
+        search.hits.iter().any(|hit| hit.name == "dev.check.run"),
+        "{search:?}"
+    );
     Ok(())
 }
 
@@ -590,17 +626,8 @@ fn the_answer_goes_to_the_caller_s_source() -> Outcome {
     let (registry, jobs) = federated_registry(&settings())?;
     let (script, _) = declare_dev(&registry)?;
     enable(&registry, &jobs, &script, tooling())?;
-    let wakes = Arc::new(AtomicUsize::new(0));
-    let open = || {
-        registry.open_local_source(
-            crate::ids::CallOrigin::Local,
-            crate::endpoint::Grants::interface(),
-            (crate::ids::AuthorKind::Person, 0),
-            Box::new(CountingWaker(Arc::clone(&wakes))),
-        )
-    };
-    let mut first = open()?;
-    let mut second = open()?;
+    let (mut first, _) = open_local(&registry)?;
+    let (mut second, _) = open_local(&registry)?;
     let mut linked = linked_agent(3);
     let request = || CallRequest::json("dev.check.run", "{}");
     let calls = [
@@ -1076,7 +1103,7 @@ fn a_connection_that_saw_an_older_generation_asks_a_person_first() -> Outcome {
 }
 
 #[test]
-fn a_name_back_with_the_same_entry_keeps_its_approval() -> Outcome {
+fn a_name_back_with_the_same_entry_keeps_its_rank_and_its_generation() -> Outcome {
     let (registry, jobs) = federated_registry(&settings())?;
     let (script, _) = declare_dev(&registry)?;
     enable(&registry, &jobs, &script, tooling())?;
@@ -1353,13 +1380,47 @@ fn a_relayed_code_is_read_by_its_text() -> Outcome {
     serve(&registry, &jobs);
     let answer = final_answer(&registry, pending.invocation)?;
     assert_eq!(answer.status, Status::Failed);
-    assert_eq!(answer.error_code(), None);
+    // A code of the closed list of the engine reads as one; its text and its message too.
+    assert_eq!(answer.error_code(), Some(codes::INVALID_ARGUMENTS));
     assert_eq!(answer.error_code_text(), Some("command.invalid_arguments"));
+    assert_eq!(
+        answer.error_text().as_deref(),
+        Some("steps: -1 is out of its range")
+    );
     assert_eq!(envelope_json(&registry, &answer)["error"], error);
     assert_eq!(
         registry.job_report(job_of(&pending)?).error,
         "command.invalid_arguments"
     );
+    // A code of the domain of the provider is read by its text alone; a result by its fields.
+    let pending = call_federated(
+        &registry,
+        &jobs,
+        &mut source,
+        CallRequest::json("dev.check.run", "{}"),
+    )?;
+    let (_, reply) = script.take_call("dev.check.run").ok_or("no call handed")?;
+    reply.answer(ProviderOutcome::Written(written_envelope("failed")));
+    serve(&registry, &jobs);
+    let answer = final_answer(&registry, pending.invocation)?;
+    assert_eq!(answer.error_code(), None);
+    assert_eq!(answer.error_code_text(), Some("dev.setting_unreadable"));
+    let pending = call_federated(
+        &registry,
+        &jobs,
+        &mut source,
+        CallRequest::json("dev.check.run", "{}"),
+    )?;
+    let (_, reply) = script.take_call("dev.check.run").ok_or("no call handed")?;
+    reply.answer(ProviderOutcome::Written(written(
+        "done",
+        &json!({"path": "settings.toml", "count": 2}),
+        &Value::Null,
+    )));
+    serve(&registry, &jobs);
+    let answer = final_answer(&registry, pending.invocation)?;
+    assert_eq!(answer.result_text("path"), Some("settings.toml"));
+    assert_eq!(answer.result_text("count"), None);
     Ok(())
 }
 
@@ -1468,5 +1529,265 @@ fn a_federated_command_is_never_a_step_of_a_batch() -> Outcome {
         "{refused:?}"
     );
     assert_eq!(script.handed.load(Ordering::Relaxed), 0);
+    Ok(())
+}
+
+// --- What the first round of the full review asked ----------------------------------------------
+
+#[test]
+fn a_cancelled_reading_gives_its_case_back() -> Outcome {
+    let (registry, jobs) = federated_registry(&settings())?;
+    let (script, _) = declare_dev(&registry)?;
+    let pending = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
+    let job = job_of(&pending)?;
+    jobs.run_once(&registry);
+    assert_eq!(registry.provider_case(job), (true, false));
+    // The cancel reaches the reading in flight.
+    assert!(registry.cancel_job(job)?);
+    assert!(
+        script.held().cancels.contains(&call_id(job)),
+        "the transport heard the cancel"
+    );
+    // The catalogue comes all the same: the job ends cancelled, nothing inscribed, and the case
+    // of its place keeps neither the job nor the catalogue.
+    assert!(script.answer_reading(ProviderOutcome::Written(tooling())));
+    serve(&registry, &jobs);
+    let answer = final_answer(&registry, pending.invocation)?;
+    assert_eq!(answer.error_code(), Some(codes::CANCELLED), "{answer:?}");
+    assert!(registry.describe("dev.check.run").is_err());
+    assert_eq!(registry.provider_case(job), (false, false));
+    Ok(())
+}
+
+#[test]
+fn a_cancel_before_the_reading_is_asked_still_reaches_it() -> Outcome {
+    let (registry, jobs) = federated_registry(&settings())?;
+    let (script, _) = declare_dev(&registry)?;
+    let pending = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
+    let job = job_of(&pending)?;
+    // The cancel written while the job runs its first step, before its case waits (the cancel
+    // finds no reading to hand to the transport then): its first step sees it once the reading
+    // is asked, and tells the transport.
+    let hooked = registry
+        .federation
+        .get()
+        .ok_or("no federation")?
+        .before_reading
+        .set(Box::new(|registry: &Registry, job| {
+            let _stopped = registry.cancel_job(job);
+        }));
+    assert!(hooked.is_ok());
+    jobs.run_once(&registry);
+    assert!(
+        script.held().cancels.contains(&call_id(job)),
+        "the transport heard the cancel"
+    );
+    Ok(())
+}
+
+#[test]
+fn disable_stops_a_call_admitted_before_it_leaves_and_a_reading_in_flight() -> Outcome {
+    let (registry, jobs) = federated_registry(&settings())?;
+    let (script, _) = declare_dev(&registry)?;
+    enable(&registry, &jobs, &script, tooling())?;
+    // A reading in flight.
+    let reading = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
+    jobs.run_once(&registry);
+    // Admitted at the gate, its job not run yet: never seen in a case.
+    let mut source = local_person(true);
+    let admitted = answered_now(
+        &registry,
+        &mut source,
+        CallRequest::json("dev.setting.save", "{}"),
+    )?;
+    let handed = script.handed.load(Ordering::Relaxed);
+    call_as_person(&registry, "command.provider.disable", DEV_PROVIDER)?;
+    // The call admitted never reaches the transport closed: it ends cancelled, nothing written.
+    jobs.run_once(&registry);
+    assert_eq!(script.handed.load(Ordering::Relaxed), handed);
+    let answer = final_answer(&registry, admitted.invocation)?;
+    assert_eq!(answer.error_code(), Some(codes::CANCELLED), "{answer:?}");
+    assert_eq!(detail(&registry, &answer, "written"), "none");
+    // The catalogue read for an epoch gone inscribes nothing.
+    assert!(script.answer_reading(ProviderOutcome::Written(tooling())));
+    serve(&registry, &jobs);
+    let refused = final_answer(&registry, reading.invocation)?;
+    assert_eq!(refused.error_code(), Some(codes::CANCELLED), "{refused:?}");
+    assert!(registry.describe("dev.check.run").is_err());
+    Ok(())
+}
+
+#[test]
+fn an_entry_without_a_name_is_skipped_and_counted() -> Outcome {
+    let (registry, jobs) = federated_registry(&settings())?;
+    let (script, _) = declare_dev(&registry)?;
+    let mut nameless = entry("dev.check.run", "observe", "how many steps");
+    if let Some(map) = nameless.as_object_mut() {
+        map.remove("name");
+    }
+    let read = catalogue(&[
+        nameless,
+        entry("dev.setting.save", "persist", "how many steps"),
+        entry("dev.setting.save", "persist", "met again"),
+        entry("dev.setting.read", "unknown_class", "how many steps"),
+    ]);
+    let answer = enable(&registry, &jobs, &script, read)?;
+    let result = result_json(&registry, &answer);
+    assert_eq!(result["commands"], json!(["dev.setting.save"]));
+    assert_eq!(
+        result["skipped"],
+        json!(["", "dev.setting.save", "dev.setting.read"])
+    );
+    Ok(())
+}
+
+#[test]
+fn a_federated_entry_is_of_no_module_in_the_index() -> Outcome {
+    let (registry, jobs) = federated_registry(&settings())?;
+    let (script, _) = declare_dev(&registry)?;
+    let mut moduled = entry("dev.check.run", "observe", "how many steps");
+    moduled["module"] = json!("tooling");
+    enable(&registry, &jobs, &script, catalogue(&[moduled]))?;
+    let index: Value = serde_json::from_slice(&registry.catalog().index)?;
+    let listed = index["commands"]
+        .as_array()
+        .ok_or("no commands")?
+        .iter()
+        .find(|command| command["name"] == "dev.check.run")
+        .ok_or("not in the index")?;
+    assert_eq!(listed["module"], Value::Null);
+    // The frozen part is written as the frozen catalogue writes it: the same commands first.
+    let frozen: Value = serde_json::from_slice(&registry.catalog.index)?;
+    let host = frozen["commands"].as_array().ok_or("no commands")?;
+    assert_eq!(
+        index["commands"].as_array().ok_or("no commands")?[..host.len()],
+        host[..]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_provider_enabled_meanwhile_never_makes_a_point_of_the_host_stale() -> Outcome {
+    let (registry, jobs) = federated_registry(&settings())?;
+    let (script, _) = declare_dev(&registry)?;
+    let mut source = interface();
+    let started = answered_now(&registry, &mut source, CallRequest::json("demo.run", "{}"))?;
+    let job = job_of(&started)?;
+    jobs.run_once(&registry);
+    assert!(registry.cancel_job(job)?);
+    jobs.run_once(&registry);
+    let checkpoints = registry.checkpoints(&mut crate::persist::StorageCalls::immediate(
+        registry.storage(),
+    ))?;
+    assert_eq!(checkpoints.len(), 1);
+    // A generation more, another fingerprint of today: the point keeps the frozen one.
+    enable(&registry, &jobs, &script, tooling())?;
+    assert_ne!(registry.fingerprint(), registry.catalog.fingerprint);
+    let resumed = answered_now(
+        &registry,
+        &mut source,
+        CallRequest::json(
+            "job.resume",
+            &format!("{{\"id\":\"{}\"}}", checkpoints[0].path.relative),
+        ),
+    )?;
+    assert_eq!(resumed.status, Status::Pending, "{resumed:?}");
+    while jobs.run_once(&registry) > 0 {}
+    let ends = drain(&registry);
+    assert!(
+        ends.iter()
+            .all(|envelope| envelope.error_code() != Some(codes::CHECKPOINT_STALE)),
+        "{ends:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_person_asked_to_confirm_sees_the_name_of_the_federated_command() -> Outcome {
+    let (registry, jobs) = federated_registry(&settings())?;
+    let (script, _) = declare_dev(&registry)?;
+    let mut agent = linked_agent(11);
+    sees_the_catalogue(&registry, &mut agent)?;
+    enable(&registry, &jobs, &script, tooling())?;
+    let asked = answered_now(
+        &registry,
+        &mut agent,
+        CallRequest::json("dev.check.run", "{}"),
+    )?;
+    assert_eq!(
+        asked.error_code(),
+        Some(codes::NEEDS_CONFIRMATION),
+        "{asked:?}"
+    );
+    let list = call_as_person(&registry, "confirmation.list", "{}")?;
+    assert_eq!(
+        result_json(&registry, &list)["confirmations"][0]["command"],
+        "dev.check.run"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_federated_call_takes_its_envelope_from_the_reserve_and_chases_none_of_the_host() -> Outcome {
+    let (registry, jobs) = federated_registry(&settings())?;
+    let (script, _) = declare_dev(&registry)?;
+    enable(&registry, &jobs, &script, tooling())?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let mut source = interface();
+    source.reserve_envelopes(&registry);
+    let mut answers = KeptAnswers::default();
+    let mut args = ValueArgs::default();
+    for round in 0..64 {
+        // A federated call, its envelopes given back.
+        let pending = answered_now(
+            &registry,
+            &mut source,
+            CallRequest::json("dev.check.run", "{}"),
+        )?;
+        let invocation = pending.invocation;
+        source.give_back(pending);
+        jobs.run_once(&registry);
+        script.answer_done("dev.check.run")?;
+        serve(&registry, &jobs);
+        let end = answers.take_final(&registry, invocation).ok_or("no end")?;
+        source.give_back(end);
+        // Then a call of the host, which allocates nothing once warm.
+        args.value = i64::from(round);
+        let counted = allocation_counter::measure(|| {
+            let ticket = registry.call(&mut source, CallRequest::lent("demo.set", &args));
+            let CallTicket::Queued(invocation) = ticket else {
+                return;
+            };
+            track.step(&registry);
+            if let Some(envelope) = answers.take(&registry, invocation) {
+                source.give_back(envelope);
+            }
+        })
+        .count_total;
+        if round >= 8 {
+            assert_eq!(counted, 0, "round {round}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn command_call_reaches_a_federated_command() -> Outcome {
+    let (registry, jobs) = federated_registry(&settings())?;
+    let (script, _) = declare_dev(&registry)?;
+    enable(&registry, &jobs, &script, tooling())?;
+    let pending = call_as_person(
+        &registry,
+        "command.call",
+        "{\"name\":\"dev.check.run\",\"args\":{\"steps\":2}}",
+    )?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    jobs.run_once(&registry);
+    let (call, reply) = script.take_call("dev.check.run").ok_or("no call handed")?;
+    assert_eq!(&*call.args, "{\"steps\":2}");
+    reply.answer(ProviderOutcome::Written(written_envelope("done")));
+    serve(&registry, &jobs);
+    let answer = final_answer(&registry, pending.invocation)?;
+    assert_eq!(answer.status, Status::Done, "{answer:?}");
     Ok(())
 }

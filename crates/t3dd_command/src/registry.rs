@@ -2208,7 +2208,6 @@ impl Registry {
         }
         #[cfg(feature = "federation")]
         if let Some((today, rank)) = self.find_federated(name) {
-            let rank = self.commands.len() + rank;
             return Ok(CatalogBytes::today(today, rank));
         }
         Err(self.unknown(name))

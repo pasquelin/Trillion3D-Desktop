@@ -835,8 +835,8 @@ mod declared {
             page.calls.push(CallEntry {
                 invocation: call.invocation().to_string(),
                 name: registry
-                    .decl(crate::decl::CommandId(call.command))
-                    .map_or_else(String::new, |decl| decl.name.to_owned()),
+                    .command_name(crate::decl::CommandId(call.command))
+                    .map_or_else(String::new, str::to_owned),
                 tick: call.tick,
                 rank: call.rank,
                 pass: call.pass,
@@ -1665,8 +1665,8 @@ mod declared {
                     token: format!("{:x}", parked.token),
                     command: parked
                         .command
-                        .and_then(|id| registry.decl(id))
-                        .map_or_else(String::new, |decl| decl.name.to_owned()),
+                        .and_then(|id| registry.command_name(id))
+                        .map_or_else(String::new, str::to_owned),
                     plan: parked.plan,
                     job: replay.map_or_else(String::new, |(job, _)| job.to_string()),
                     line: replay.map_or(0, |(_, line)| t3dd_base::noise::saturated_u32(line)),

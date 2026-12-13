@@ -188,6 +188,10 @@ enum Checked {
     Joined(InvocationId),
 }
 
+/// What the reading of a key of request gives: the call runs, with its key and the hash to note
+/// it in flight under (`Continue`), or is answered by its first call (`Break`).
+type KeyRead<'r> = ControlFlow<Checked, Option<(u64, &'r str)>>;
+
 /// Fixed (format): the longest key of request, in bytes, on every route. A field of the
 /// format a client makes without reading the settings of its host: a bound that changed from
 /// one project to another would make a key good here and refused there, and calling again
@@ -820,12 +824,23 @@ impl Registry {
         track: TrackId,
         federated: crate::federation::FederatedCall,
     ) -> CallTicket {
-        let mut envelope = Box::new(Envelope::new(
-            invocation,
-            track,
-            source.origin,
-            source.author,
-        ));
+        // An envelope its source keeps for that command, as for any command: the envelopes of
+        // the commands of the providers never chase those of the host from the reserve.
+        if source.reserve.is_made() {
+            source.reserve.follow(self.envelope_reserve());
+        }
+        let mut envelope = match source.reserve.take(Some(federated.id)) {
+            Some(mut kept) => {
+                kept.renew(invocation, track, source.origin, source.author);
+                kept
+            }
+            None => Box::new(Envelope::new(
+                invocation,
+                track,
+                source.origin,
+                source.author,
+            )),
+        };
         envelope.command = Some(federated.id);
         if request.request_key.is_some_and(|key| !key_in_bounds(key)) {
             envelope.fail(key_out_of_bounds());
@@ -836,8 +851,14 @@ impl Registry {
         envelope.group = request.group;
         match self.check_federated(source, request, &federated, &mut envelope) {
             Ok(Checked::Run(decl)) => self.dispatch(envelope, decl, Some(source), request.wait_ms),
-            Ok(Checked::Kept(kept)) => CallTicket::Ready(kept),
-            Ok(Checked::Joined(first)) => CallTicket::Queued(first),
+            Ok(Checked::Kept(kept)) => {
+                give_back_unused(source, envelope);
+                CallTicket::Ready(kept)
+            }
+            Ok(Checked::Joined(first)) => {
+                give_back_unused(source, envelope);
+                CallTicket::Queued(first)
+            }
             Err(error) => {
                 envelope.fail(error);
                 CallTicket::Ready(envelope)
@@ -880,6 +901,8 @@ impl Registry {
         envelope.args = Some(Box::new(crate::federation::FederatedArgs {
             command: federated.name.to_owned(),
             args: text.to_owned(),
+            provider: federated.provider,
+            epoch: federated.epoch,
         }));
         // 6. The key of request, read before the confirmation.
         let noted = match self.read_request_key(source, request, federated.id)? {
@@ -889,7 +912,9 @@ impl Registry {
         envelope.grants = source.grants;
         // The new tool: a connection that saw a generation older than that of the name, its
         // entry new or changed since, asks a person first.
-        let seen = *source.seen_generation.get_or_insert(self.generation());
+        let seen = *source
+            .seen_generation
+            .get_or_insert_with(|| self.generation());
         let new_tool = federated.generation > seen && !source.approved.contains(&federated.name);
         let asks_person = (confirm || new_tool) && !request.dry_run;
         let decl = federated.carrier();
@@ -1029,7 +1054,7 @@ impl Registry {
         source: &mut CallSource,
         request: &CallRequest<'r>,
         id: CommandId,
-    ) -> Result<ControlFlow<Checked, Option<(u64, &'r str)>>, CommandError> {
+    ) -> Result<KeyRead<'r>, CommandError> {
         let Some(key) = request.request_key.filter(|_| !request.dry_run) else {
             return Ok(ControlFlow::Continue(None));
         };
@@ -1080,7 +1105,9 @@ impl Registry {
         }
         envelope.grants = source.grants;
         // The new tool: a connection that saw an older catalogue asks a person first.
-        let seen = *source.seen_generation.get_or_insert(self.generation());
+        let seen = *source
+            .seen_generation
+            .get_or_insert_with(|| self.generation());
         let generation = self.commands[id.index()].generation;
         let new_tool = generation > seen && !source.approved.contains(&decl.name);
         let asks_person = (confirm || new_tool) && !request.dry_run;

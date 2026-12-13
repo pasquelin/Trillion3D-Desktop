@@ -6,7 +6,7 @@
 //! comes from the same writer of schemas.
 
 use serde_json::{Map, Value, json};
-use t3dd_collections::ContentHash;
+use t3dd_collections::{ContentHash, ContentHasher};
 
 use crate::decl::{CommandDecl, Effect};
 use crate::schema::{SchemaStyle, envelope_schema, nested_schema, schema_of};
@@ -314,12 +314,21 @@ pub struct Catalog {
     pub index: Vec<u8>,
     /// The whole catalogue.
     pub full: Vec<u8>,
-    /// The description of each command, in the order of the registry.
+    /// The description of each command, in the order of the registry; in the catalogue of
+    /// today, of each command a provider inscribed alone, by its rank.
     pub(crate) describe: Vec<Vec<u8>>,
     /// The fingerprint of the form without texts.
     pub fingerprint: ContentHash,
     /// Whether the explanations are there (`texts: present`).
     pub texts: bool,
+    /// The entry of the index of each command, encoded at the freeze: what each catalogue of
+    /// today puts again as it is (empty in a catalogue of today).
+    #[cfg(feature = "federation")]
+    pub(crate) index_entries: Vec<Vec<u8>>,
+    /// The form without texts of each command, encoded at the freeze, for the fingerprint of
+    /// each catalogue of today (empty in a catalogue of today).
+    #[cfg(feature = "federation")]
+    pub(crate) textless: Vec<Vec<u8>>,
 }
 
 /// Whether the explanations of the reflection are compiled in: the level "texts" of the
@@ -428,93 +437,230 @@ fn mcp_hints(decl: &CommandDecl) -> Value {
     })
 }
 
-/// One command as the catalogue assembles it: its description with the texts the build holds,
-/// and its form without texts, which the fingerprint reads.
-pub(crate) struct Described {
+/// One command encoded once: its description with the texts the build holds, its entry of the
+/// index, and its form without texts, which the fingerprint reads. A catalogue is written from
+/// these bytes put end to end, never from values again (`write_catalog`).
+pub(crate) struct Encoded {
     /// The description, as `command.describe` gives it.
-    pub(crate) full: Value,
+    pub(crate) describe: Vec<u8>,
+    /// Its entry of the compact index.
+    index: Vec<u8>,
     /// The description without its texts.
-    pub(crate) textless: Value,
+    textless: Vec<u8>,
+}
+
+/// The encoding of the command described `full` (with the texts the build holds) and
+/// `textless`; its entry of the index names no module when `of_no_module`.
+fn encode(full: &Value, textless: &Value, of_no_module: bool) -> Encoded {
+    let module = if of_no_module {
+        &Value::Null
+    } else {
+        &full[MODULE_KEY]
+    };
+    let index = json!({
+        (NAME_KEY): full[NAME_KEY],
+        (SUMMARY_KEY): full[SUMMARY_KEY].as_str().unwrap_or_default(),
+        (EFFECT_KEY): full[EFFECT_KEY],
+        (PHASE_KEY): full[PHASE_KEY],
+        (MODULE_KEY): module,
+    });
+    Encoded {
+        describe: serde_json::to_vec(full).unwrap_or_default(),
+        index: serde_json::to_vec(&index).unwrap_or_default(),
+        textless: serde_json::to_vec(textless).unwrap_or_default(),
+    }
+}
+
+/// The encoding of an entry a provider outside the host wrote (docs/design/commandes.md,
+/// amendment 87 point B4), `textless` its form without texts: described as written when the
+/// build holds texts, without them otherwise, as any command of the host; of no module.
+#[cfg(feature = "federation")]
+pub(crate) fn encode_federated(entry: &Value, textless: &Value, texts: bool) -> Encoded {
+    encode(if texts { entry } else { textless }, textless, true)
 }
 
 /// Builds the catalogue of `entries`, in their order (the order of names).
 pub(crate) fn build(entries: &[CatalogEntry<'_>], modules: &[&str]) -> Catalog {
     let texts = texts_present();
-    assemble(described(entries, texts), modules, texts)
-}
-
-/// Each of `entries` described, with texts as `texts` says, and without.
-pub(crate) fn described(entries: &[CatalogEntry<'_>], texts: bool) -> Vec<Described> {
-    entries
+    let encoded: Vec<Encoded> = entries
         .iter()
         .map(|entry| {
             let full = describe(entry, texts);
             // Without texts, the full description is already the form the fingerprint reads.
-            let textless = if texts {
-                describe(entry, false)
+            if texts {
+                encode(&full, &describe(entry, false), false)
             } else {
-                full.clone()
-            };
-            Described { full, textless }
+                encode(&full, &full, false)
+            }
         })
-        .collect()
-}
-
-/// The one writer of a catalogue (`t3dd.catalog.v1`) from its commands described, in their
-/// order: the frozen catalogue of a registry, and the catalogue of today of a registry whose
-/// providers inscribed commands (docs/design/commandes.md, amendment 87 point B4). The index
-/// reads each description; the fingerprint, the forms without texts.
-pub(crate) fn assemble(entries: Vec<Described>, modules: &[&str], texts: bool) -> Catalog {
-    let mut describe_bytes = Vec::with_capacity(entries.len());
-    let mut commands = Vec::with_capacity(entries.len());
-    let mut textless = Vec::with_capacity(entries.len());
-    let mut index = Vec::with_capacity(entries.len());
-    for Described {
-        full,
-        textless: bare,
-    } in entries
-    {
-        describe_bytes.push(serde_json::to_vec(&full).unwrap_or_default());
-        index.push(json!({
-            (NAME_KEY): full[NAME_KEY],
-            (SUMMARY_KEY): full[SUMMARY_KEY].as_str().unwrap_or_default(),
-            (EFFECT_KEY): full[EFFECT_KEY],
-            (PHASE_KEY): full[PHASE_KEY],
-            (MODULE_KEY): full[MODULE_KEY],
-        }));
-        textless.push(bare);
-        commands.push(full);
-    }
-    let fingerprint_source = json!({
-        (FORMAT_KEY): CATALOG_FORMAT,
-        (API_LEVEL_KEY): API_LEVEL,
-        (MODULES_KEY): modules,
-        (COMMANDS_KEY): textless,
-    });
-    let fingerprint = ContentHash::of(&serde_json::to_vec(&fingerprint_source).unwrap_or_default());
-    let texts_word = if texts { TEXTS_PRESENT } else { TEXTS_ABSENT };
-    let fingerprint_text = fingerprint.to_string();
-    let full = json!({
-        (FORMAT_KEY): CATALOG_FORMAT,
-        (API_LEVEL_KEY): API_LEVEL,
-        (FINGERPRINT_KEY): fingerprint_text,
-        (TEXTS_KEY): texts_word,
-        (MODULES_KEY): modules,
-        (COMMANDS_KEY): commands,
-    });
-    let index = json!({
-        (FORMAT_KEY): CATALOG_FORMAT,
-        (API_LEVEL_KEY): API_LEVEL,
-        (FINGERPRINT_KEY): fingerprint_text,
-        (TEXTS_KEY): texts_word,
-        (COMMANDS_KEY): index,
-    });
+        .collect();
+    let empty = Pieces::default();
+    let (full, index, fingerprint) = write_catalog(&empty, &encoded, modules, texts);
+    #[cfg(feature = "federation")]
+    let (index_entries, textless) = encoded
+        .iter()
+        .map(|command| (command.index.clone(), command.textless.clone()))
+        .unzip();
     Catalog {
-        index: serde_json::to_vec(&index).unwrap_or_default(),
-        full: serde_json::to_vec(&full).unwrap_or_default(),
-        describe: describe_bytes,
+        index,
+        full,
+        describe: encoded
+            .into_iter()
+            .map(|command| command.describe)
+            .collect(),
         fingerprint,
         texts,
+        #[cfg(feature = "federation")]
+        index_entries,
+        #[cfg(feature = "federation")]
+        textless,
+    }
+}
+
+/// The catalogue of today: the commands of the frozen catalogue `frozen`, encoded once at the
+/// freeze and never again, then `federated`, the commands the providers inscribed, in the order
+/// of their names (docs/design/commandes.md, amendment 87 point B4). Its descriptions are those
+/// of `federated` alone, by their rank: a command of the host is described by the frozen one.
+#[cfg(feature = "federation")]
+pub(crate) fn with_federated(
+    frozen: &Catalog,
+    modules: &[&str],
+    federated: Vec<Encoded>,
+) -> Catalog {
+    let host = Pieces {
+        describe: &frozen.describe,
+        index: &frozen.index_entries,
+        textless: &frozen.textless,
+    };
+    let (full, index, fingerprint) = write_catalog(&host, &federated, modules, frozen.texts);
+    Catalog {
+        index,
+        full,
+        describe: federated
+            .into_iter()
+            .map(|command| command.describe)
+            .collect(),
+        fingerprint,
+        texts: frozen.texts,
+        index_entries: Vec::new(),
+        textless: Vec::new(),
+    }
+}
+
+/// Commands encoded already, as three lists of bytes in one order: what a catalogue of today
+/// takes of the frozen one.
+#[derive(Default)]
+struct Pieces<'a> {
+    describe: &'a [Vec<u8>],
+    index: &'a [Vec<u8>],
+    textless: &'a [Vec<u8>],
+}
+
+/// Writes the whole catalogue, its compact index and its fingerprint from the commands of
+/// `first`, then those of `then`, in their order: the bytes of each command put end to end as
+/// they were encoded, the head written around them, each key named once. The text is the one
+/// the writer of `serde_json` gives a map of these keys in this order; the fingerprint hashes,
+/// in pieces, the form `{format, api_level, modules, commands}` of the forms without texts.
+fn write_catalog(
+    first: &Pieces<'_>,
+    then: &[Encoded],
+    modules: &[&str],
+    texts: bool,
+) -> (Vec<u8>, Vec<u8>, ContentHash) {
+    let describes = first
+        .describe
+        .iter()
+        .map(Vec::as_slice)
+        .chain(then.iter().map(|command| command.describe.as_slice()));
+    let entries = first
+        .index
+        .iter()
+        .map(Vec::as_slice)
+        .chain(then.iter().map(|command| command.index.as_slice()));
+    let forms = first
+        .textless
+        .iter()
+        .map(Vec::as_slice)
+        .chain(then.iter().map(|command| command.textless.as_slice()));
+    let format = serde_json::to_vec(CATALOG_FORMAT).unwrap_or_default();
+    let level = serde_json::to_vec(&API_LEVEL).unwrap_or_default();
+    let modules = serde_json::to_vec(modules).unwrap_or_default();
+    let texts_word =
+        serde_json::to_vec(if texts { TEXTS_PRESENT } else { TEXTS_ABSENT }).unwrap_or_default();
+    let mut hashed = HashedBytes(ContentHasher::new());
+    hashed.write_head(&[
+        (FORMAT_KEY, &format),
+        (API_LEVEL_KEY, &level),
+        (MODULES_KEY, &modules),
+    ]);
+    hashed.write_list(forms);
+    let fingerprint = hashed.0.finish();
+    let fingerprint_text = serde_json::to_vec(&fingerprint.to_string()).unwrap_or_default();
+    let mut full = WrittenBytes(Vec::new());
+    full.write_head(&[
+        (FORMAT_KEY, &format),
+        (API_LEVEL_KEY, &level),
+        (FINGERPRINT_KEY, &fingerprint_text),
+        (TEXTS_KEY, &texts_word),
+        (MODULES_KEY, &modules),
+    ]);
+    full.write_list(describes);
+    let mut index = WrittenBytes(Vec::new());
+    index.write_head(&[
+        (FORMAT_KEY, &format),
+        (API_LEVEL_KEY, &level),
+        (FINGERPRINT_KEY, &fingerprint_text),
+        (TEXTS_KEY, &texts_word),
+    ]);
+    index.write_list(entries);
+    (full.0, index.0, fingerprint)
+}
+
+/// Where a catalogue is written in pieces: bytes put end to end.
+trait CatalogSink {
+    /// Puts `bytes` next.
+    fn put(&mut self, bytes: &[u8]);
+
+    /// Writes `{"key":value,…,` for each member of `members`, in their order.
+    fn write_head(&mut self, members: &[(&str, &Vec<u8>)]) {
+        self.put(b"{");
+        for (key, value) in members {
+            self.put(&serde_json::to_vec(key).unwrap_or_default());
+            self.put(b":");
+            self.put(value);
+            self.put(b",");
+        }
+    }
+
+    /// Writes `"commands":[…]}`, the commands `items` put end to end.
+    fn write_list<'a>(&mut self, items: impl Iterator<Item = &'a [u8]>) {
+        self.put(&serde_json::to_vec(COMMANDS_KEY).unwrap_or_default());
+        self.put(b":[");
+        for (rank, item) in items.enumerate() {
+            if rank > 0 {
+                self.put(b",");
+            }
+            self.put(item);
+        }
+        self.put(b"]}");
+    }
+}
+
+/// A catalogue written into bytes.
+struct WrittenBytes(Vec<u8>);
+
+impl CatalogSink for WrittenBytes {
+    fn put(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+}
+
+/// A catalogue hashed as it is written, never held.
+struct HashedBytes(ContentHasher);
+
+impl CatalogSink for HashedBytes {
+    fn put(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
     }
 }
 

@@ -142,7 +142,7 @@ pub mod defaults {
     /// `bench/editeur-reglages`.
     pub const PROVIDER_READ_BYTES_MAX: u64 = 16 * MIB;
     /// Setting default (command.provider.commands_max): the table of the federated names keeps
-    /// each name inscribed, 32 bytes a place (32 KiB at the default); the tooling inscribes 19
+    /// each name inscribed, about 16 bytes a place (16 KiB at the default); the tooling inscribes 19
     /// commands, the tool `t3dd` a hundred at most: 1 024 is more than eight times both.
     pub const PROVIDER_COMMANDS_MAX: u32 = 1_024;
     /// Setting default (confirmation.ttl_ms): the time a person reads a plan and answers.

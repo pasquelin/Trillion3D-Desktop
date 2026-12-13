@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use t3dd_base::test_support::Outcome;
 
-use super::global_service::{count_service_wakes, wakes_of};
+use super::global_service::wakes_of;
 use super::*;
 use crate::codes;
 use crate::decl::Effect;

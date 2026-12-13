@@ -2577,6 +2577,10 @@ impl Registry {
     }
 
     fn finish_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) {
+        // The case of a job that waited for a provider outside the host waits for no one any
+        // more: its answer, come or late, is let go (docs/design/commandes.md, amendment 92).
+        #[cfg(feature = "federation")]
+        self.release_provider_case(task.control.id);
         // What a resume marked and did not erase, and a folder it adopted and did not give
         // back, go back, in memory: the storage was left at its last step, through its log.
         // Its one place is the job's own, given back by `end_job`.
@@ -3280,7 +3284,9 @@ impl Registry {
         let mut bytes = format!(
             "{CHECKPOINT_FORMAT}\ncommand\t{}\ncatalog\t{}\nproject\t{:0width$x}\nstage\t{stage}\nargs\t{}{CHECKPOINT_HEADER_END}",
             command.name,
-            self.fingerprint(),
+            // The frozen catalogue of the host: a provider enabled or disabled meanwhile never
+            // makes a point of the host stale (docs/design/commandes.md, amendment 92).
+            self.catalog.fingerprint,
             self.host.project_fingerprint,
             String::from_utf8_lossy(&control.args_json),
             width = WORD_DIGITS,
@@ -3501,7 +3507,7 @@ impl Registry {
             return None;
         };
         // Another catalogue, or another project: the state is not this one's.
-        let stale = catalog != self.fingerprint().to_string()
+        let stale = catalog != self.catalog.fingerprint.to_string()
             || project
                 != format!(
                     "{:0width$x}",
@@ -4007,9 +4013,18 @@ impl Registry {
                 ),
                 _ => Err(crate::gate::internal()),
             };
-            if let Err(error) = handed {
-                task.envelope.fail(error);
-                return self.close_job(slot, task, JobState::Failed);
+            match handed {
+                Ok(crate::federation::Handed::Left) => {}
+                // Its provider disabled since the gate: it never left.
+                Ok(crate::federation::Handed::Disabled) => {
+                    let outcome = crate::federation::ProviderOutcome::Cancelled { started: false };
+                    let state = self.settle_federated(&mut task.envelope, task.decl, outcome, true);
+                    return self.close_job(slot, task, state);
+                }
+                Err(error) => {
+                    task.envelope.fail(error);
+                    return self.close_job(slot, task, JobState::Failed);
+                }
             }
             task.control.handed = true;
             // Against `cancel_job`, which writes the cancel, passes a barrier, then looks for the
