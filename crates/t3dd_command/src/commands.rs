@@ -488,6 +488,8 @@ mod declared {
         pub outbound: u64,
         /// Confirmations waiting.
         pub confirmations: u64,
+        /// The answers local sources never read, let go at their close.
+        pub local_answers_unread: u64,
         /// Each local source open, with its counts (docs/design/commandes.md, amendment 82
         /// point 7).
         pub local_sources: Vec<LocalSourceStatus>,
@@ -534,6 +536,10 @@ mod declared {
         page.busy_refusals = registry.counters.busy_refusals.load(Ordering::Relaxed);
         page.outbound = u64::try_from(registry.outbound.len()).unwrap_or(u64::MAX);
         page.confirmations = u64::try_from(registry.confirmations.count(now)).unwrap_or(u64::MAX);
+        page.local_answers_unread = registry
+            .counters
+            .local_answers_unread
+            .load(Ordering::Relaxed);
         page.local_sources = registry.local_source_statuses();
         Ok(Applied::Done)
     }

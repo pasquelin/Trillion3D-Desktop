@@ -11,6 +11,8 @@ use core::sync::atomic::{
 };
 use std::sync::OnceLock;
 
+use arc_swap::ArcSwapOption;
+
 use t3dd_base::{
     HostKind, HostProfile, KnownModule, ModuleName, MonotonicClock, NS_PER_MS, Nanos, SessionSeed,
     TrackId,
@@ -378,26 +380,36 @@ impl TrackInbound {
     pub(crate) fn generation(&self) -> u64 {
         generation_of(self.state())
     }
+
+    /// Whether this thread holds the track (`own_waker`): one relaxed read, enough, since only
+    /// the holder wrote its own number there.
+    fn held_here(&self) -> bool {
+        self.holder.load(Ordering::Relaxed) == crate::events::thread_number()
+    }
 }
 
 /// One place of a local source (docs/design/commandes.md, amendment 82 points 9 and 10): made
 /// at the freeze as a few words; its queues and its wake are made at its first opening, never
-/// before, so that a host without a local source pays the index only.
+/// before, so that a host without a local source pays the index only. No lock on any path.
 pub(crate) struct LocalPlace {
-    /// Its state, in one word: its generation, shifted by one, and whether a source holds it,
-    /// the lowest bit (`state_of`, as for a track). The generation is one more at each opening,
-    /// never back: an answer of a generation ended is let go.
+    /// Its state, in one word: its generation, shifted by two, whether an opening holds it
+    /// (`PLACE_OPENING`), and whether a source holds it (`PLACE_OPEN`). The generation is one
+    /// more at each opening, never back: an answer of a generation ended is let go, never given
+    /// to the next holder of the place. An opening takes the place by one exchange, from a
+    /// state with neither bit, before anything else.
     pub(crate) state: AtomicU64,
-    /// The places of answers taken: those the calls of its source still promise, and the
-    /// answers in its queue. Taken at the gate, compared to `capacity`; given back by a read of
-    /// the source, and by an answer that promises no more.
-    pub(crate) taken: AtomicU32,
+    /// The places of answers taken, and the generation they are taken in, in one word
+    /// (`taken_word`): those the calls of its source still promise, and the answers in its
+    /// queue. Taken at the gate, compared to `capacity`; given back by a read of the source, and
+    /// by an answer that promises no more; every exchange fails when the generation changed, so
+    /// that a place of an ended generation is never given back to the next.
+    pub(crate) taken: AtomicU64,
     /// `command.local.answers_capacity` as its opening read it.
     pub(crate) capacity: AtomicU32,
     /// A wake asked since its source last read: one wake at most between two reads.
     pub(crate) wake_asked: AtomicBool,
-    /// The number of the thread that reads it (`crate::events::thread_number`): an answer sent
-    /// on that thread wakes nothing, its reader reads at its own turn.
+    /// The number of the thread that reads it (`crate::events::thread_number`), 0 until its first
+    /// read: an answer sent on that thread wakes nothing, its reader reads at its own turn.
     pub(crate) reader: AtomicU64,
     /// The origin of its source, by its rank, for `command.status`.
     pub(crate) origin: AtomicU8,
@@ -409,11 +421,11 @@ pub(crate) struct LocalPlace {
     /// The counts of the reserve of envelopes of its source, as the source published them last
     /// (`CallSource::reserve_counts`): kept, hits, misses, dropped. Written by the source alone.
     pub(crate) reserve: [AtomicU64; RESERVE_COUNTS],
-    /// Its queues and its wake: made at its first opening, made again at an opening whose
-    /// capacity differs. Taken for a write only by an opening, on a place no source holds; on
-    /// every other path read without waiting (`try_read`): a read refused means an opening of a
-    /// later generation holds the place, and the answer, of a generation ended, goes.
-    pub(crate) files: std::sync::RwLock<Option<LocalFiles>>,
+    /// Its queues: made at its first opening, made again only at an opening whose capacity is
+    /// greater (the count `taken` holds a smaller one); read by one load, without a lock.
+    pub(crate) files: ArcSwapOption<LocalFiles>,
+    /// What wakes its source: set at an opening, taken away at its close.
+    pub(crate) waker: ArcSwapOption<Box<dyn ServiceWaker>>,
     /// For the tests: the reads of its state by `send_local`, which prove an answer finds its
     /// place without a walk.
     #[cfg(test)]
@@ -424,22 +436,45 @@ pub(crate) struct LocalPlace {
 /// place: kept, hits, misses, dropped.
 pub(crate) const RESERVE_COUNTS: usize = 4;
 
-/// The queues of a place of a local source and its wake.
+/// Fixed (format): the bit of `LocalPlace::state` that says a source holds the place.
+pub(crate) const PLACE_OPEN: u64 = 1;
+/// Fixed (format): the bit of `LocalPlace::state` that says an opening takes the place.
+pub(crate) const PLACE_OPENING: u64 = 1 << 1;
+
+/// The word of `LocalPlace::state` of the generation `generation`, open or not.
+pub(crate) const fn place_state(generation: u64, open: bool) -> u64 {
+    generation << 2 | if open { PLACE_OPEN } else { 0 }
+}
+
+/// The generation a word of `LocalPlace::state` holds.
+pub(crate) const fn place_generation(state: u64) -> u64 {
+    state >> 2
+}
+
+/// Fixed (format): the bits of the count in a word of `LocalPlace::taken`.
+const TAKEN_COUNT: u64 = u32::MAX as u64;
+
+/// The word of `LocalPlace::taken` of `count` places in the generation `generation`: its low 32
+/// bits above the count (a place opened four billion times would see an old generation again).
+pub(crate) const fn taken_word(generation: u64, count: u32) -> u64 {
+    (generation & TAKEN_COUNT) << 32 | count as u64
+}
+
+/// The queues of a place of a local source.
 pub(crate) struct LocalFiles {
-    /// Its answers, each in a place taken for it: never full at a push.
+    /// Its answers, each in a place taken for it: never full at a push of an answer that holds
+    /// one.
     pub(crate) answers: BoundedQueue<Box<Envelope>>,
     /// The answers that came without a place, read after `answers`, as many at most.
     pub(crate) overflow: BoundedQueue<Box<Envelope>>,
-    /// What wakes its source.
-    pub(crate) waker: Box<dyn ServiceWaker>,
 }
 
 impl LocalPlace {
     /// A place of no source, its queues not made.
     fn new() -> Self {
         Self {
-            state: AtomicU64::new(state_of(0, false)),
-            taken: AtomicU32::new(0),
+            state: AtomicU64::new(place_state(0, false)),
+            taken: AtomicU64::new(taken_word(0, 0)),
             capacity: AtomicU32::new(0),
             wake_asked: AtomicBool::new(false),
             reader: AtomicU64::new(0),
@@ -447,83 +482,142 @@ impl LocalPlace {
             unplaced: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             reserve: Default::default(),
-            files: std::sync::RwLock::new(None),
+            files: ArcSwapOption::empty(),
+            waker: ArcSwapOption::empty(),
             #[cfg(test)]
             state_reads: AtomicU64::new(0),
         }
     }
 
-    /// Takes `count` places of answers, when they hold under its capacity (`take_places`).
-    pub(crate) fn reserve_places(&self, count: u32) -> bool {
-        take_places(&self.taken, self.capacity.load(Ordering::Relaxed), count)
+    /// Whether a source holds the place: one read.
+    pub(crate) fn is_held(&self) -> bool {
+        self.state.load(Ordering::Acquire) & PLACE_OPEN != 0
     }
 
-    /// Gives `count` places back (`give_places`).
-    pub(crate) fn give_places_back(&self, count: u32) {
-        give_places(&self.taken, count);
+    /// The places of answers taken now, whatever their generation.
+    pub(crate) fn held(&self) -> u32 {
+        u32::try_from(self.taken.load(Ordering::Acquire) & TAKEN_COUNT).unwrap_or(u32::MAX)
+    }
+
+    /// Takes `count` places of answers in the generation `generation`, when they hold under its
+    /// capacity (`take_places`).
+    pub(crate) fn reserve_places(&self, generation: u64, count: u32) -> bool {
+        take_places(
+            &self.taken,
+            generation,
+            self.capacity.load(Ordering::Relaxed),
+            count,
+        )
+    }
+
+    /// Gives `count` places of the generation `generation` back (`give_places`).
+    pub(crate) fn give_places_back(&self, generation: u64, count: u32) {
+        give_places(&self.taken, generation, count);
+    }
+
+    /// Closes the place in the generation `generation`, by one exchange: its wake taken away, so
+    /// that nothing wakes a source gone. Whether this call closed it.
+    pub(crate) fn close_in(&self, generation: u64) -> bool {
+        let closed = self
+            .state
+            .compare_exchange(
+                place_state(generation, true),
+                place_state(generation, false),
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            )
+            .is_ok();
+        if closed {
+            self.waker.store(None);
+        }
+        closed
     }
 }
 
-/// The atomic count of the places of answers of a local source, as the protocol of its places
-/// is written over: the hardware's in the engine, the model checker's in its test, which runs
-/// this very code (`take_places`, `give_places`).
+/// The atomic word of the places of answers of a local source and their generation, as the
+/// protocol of its places is written over: the hardware's in the engine, the model checker's in
+/// its test, which runs this very code (`take_places`, `give_places`).
 pub(crate) trait PlaceCount {
-    /// The count.
-    fn load(&self, order: Ordering) -> u32;
-    /// One exchange of the count, which may fail without cause.
+    /// The word.
+    fn load(&self, order: Ordering) -> u64;
+    /// One exchange of the word, which may fail without cause.
     fn compare_exchange_weak(
         &self,
-        current: u32,
-        new: u32,
+        current: u64,
+        new: u64,
         success: Ordering,
         failure: Ordering,
-    ) -> Result<u32, u32>;
-    /// Lowers the count.
-    fn fetch_sub(&self, value: u32, order: Ordering) -> u32;
+    ) -> Result<u64, u64>;
 }
 
-impl PlaceCount for AtomicU32 {
-    fn load(&self, order: Ordering) -> u32 {
-        AtomicU32::load(self, order)
+impl PlaceCount for AtomicU64 {
+    fn load(&self, order: Ordering) -> u64 {
+        AtomicU64::load(self, order)
     }
 
     fn compare_exchange_weak(
         &self,
-        current: u32,
-        new: u32,
+        current: u64,
+        new: u64,
         success: Ordering,
         failure: Ordering,
-    ) -> Result<u32, u32> {
-        AtomicU32::compare_exchange_weak(self, current, new, success, failure)
-    }
-
-    fn fetch_sub(&self, value: u32, order: Ordering) -> u32 {
-        AtomicU32::fetch_sub(self, value, order)
+    ) -> Result<u64, u64> {
+        AtomicU64::compare_exchange_weak(self, current, new, success, failure)
     }
 }
 
-/// Takes `count` places of `taken`, when they hold under `most`: one exchange, tried again only
-/// when another thread moved the count between (the reservation of a bounded queue by a count of
-/// credits, as a semaphore's `try_acquire`). A place is a case of the queue of the source: the
-/// count is raised before the deposit, and only a read that took an answer out lowers it for
-/// that answer, so that the queue is never full when an answer that holds a place comes.
-pub(crate) fn take_places<C: PlaceCount>(taken: &C, most: u32, count: u32) -> bool {
-    let mut held = taken.load(Ordering::Relaxed);
+/// Changes the count of `taken` by `change` while its generation is `generation`: one exchange,
+/// tried again only when another thread moved the word between; nothing when the generation
+/// changed or `change` refuses the count. Whether it changed it. The generation and the count in
+/// one word, as the tag of a pointer against reuse: a place given back late never lands in the
+/// count of the next generation.
+fn update_places<C: PlaceCount>(
+    taken: &C,
+    generation: u64,
+    change: impl Fn(u32) -> Option<u32>,
+) -> bool {
+    let mut word = taken.load(Ordering::Relaxed);
     loop {
-        let Some(next) = held.checked_add(count).filter(|next| *next <= most) else {
+        if word & !TAKEN_COUNT != taken_word(generation, 0) {
+            return false;
+        }
+        let count = u32::try_from(word & TAKEN_COUNT).unwrap_or(u32::MAX);
+        let Some(next) = change(count) else {
             return false;
         };
-        match taken.compare_exchange_weak(held, next, Ordering::AcqRel, Ordering::Relaxed) {
+        match taken.compare_exchange_weak(
+            word,
+            taken_word(generation, next),
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        ) {
             Ok(_) => return true,
-            Err(now) => held = now,
+            Err(now) => word = now,
         }
     }
 }
 
-/// Gives `count` places of `taken` back.
-pub(crate) fn give_places<C: PlaceCount>(taken: &C, count: u32) {
+/// Takes `count` places of `taken` in the generation `generation`, when they hold under `most`
+/// (the reservation of a bounded queue by a count of credits, as a semaphore's `try_acquire`). A
+/// place is a case of the queue of the source: the count is raised before the deposit, and only
+/// a read that took an answer out lowers it for that answer, so that the queue is never full when
+/// an answer that holds a place comes.
+pub(crate) fn take_places<C: PlaceCount>(
+    taken: &C,
+    generation: u64,
+    most: u32,
+    count: u32,
+) -> bool {
+    update_places(taken, generation, |held| {
+        held.checked_add(count).filter(|next| *next <= most)
+    })
+}
+
+/// Gives `count` places of `taken` back in the generation `generation`: never below zero, never
+/// in another generation.
+pub(crate) fn give_places<C: PlaceCount>(taken: &C, generation: u64, count: u32) {
     if count > 0 {
-        taken.fetch_sub(count, Ordering::AcqRel);
+        update_places(taken, generation, |held| held.checked_sub(count));
     }
 }
 
@@ -547,6 +641,8 @@ pub(crate) struct Counters {
     /// The answers to a local source let go because the generation of its place ended: its
     /// source closed before they came.
     pub(crate) local_answers_late: AtomicU64,
+    /// The answers a local source never read, let go at its close.
+    pub(crate) local_answers_unread: AtomicU64,
 }
 
 /// The registry, frozen; its catalogue built once.
@@ -734,7 +830,7 @@ pub struct Registry {
     source_numbers: AtomicU32,
     /// The places of the local sources, `command.local.sources_max` of them, made at the freeze
     /// (amendment 82 point 9).
-    pub(crate) local_places: Box<[LocalPlace]>,
+    pub(crate) local_places: std::sync::Arc<[LocalPlace]>,
     /// The number of this registry in the process, drawn at the freeze: what a local source
     /// compares to refuse a registry that is not the one it opened in.
     pub(crate) number: u64,
@@ -2450,12 +2546,7 @@ impl Registry {
     pub(crate) fn wake_service(&self) -> bool {
         // The work is in its list; against node S2 and the conductor, which lower the mark then
         // read the lists: one of the two sees the other.
-        self.wake_by_mark(&self.global_wake_asked)
-    }
-
-    /// Wakes the service through `mark` (`wake_by_mark`).
-    fn wake_by_mark(&self, mark: &AtomicBool) -> bool {
-        wake_by_mark(&self.service_waker, mark)
+        wake_by_mark(&self.service_waker, &self.global_wake_asked)
     }
 
     /// Whether the work of node S2 asks for the service lot of the main track, for the
@@ -2617,8 +2708,7 @@ impl Registry {
     /// own wake, and one of the number of this thread when it is set.
     fn waker_of<'a>(&'a self, inbound: &'a TrackInbound) -> Option<&'a dyn ServiceWaker> {
         match inbound.own_waker.get() {
-            Some(own) => (inbound.holder.load(Ordering::Relaxed) != crate::events::thread_number())
-                .then_some(own.as_ref()),
+            Some(own) => (!inbound.held_here()).then_some(own.as_ref()),
             None => self.service_waker.get().map(AsRef::as_ref),
         }
     }
@@ -2787,13 +2877,15 @@ impl Registry {
 
     /// Releases the stop of the host held in its place when the main track is closed: no
     /// boundary of it will ever release it (docs/design/commandes.md, amendment 82 point 15b;
-    /// `core.md` amendment 68 points 5 and 6 (iv)). **The one rule**: only the loop of the
-    /// service calls it, at the head of its lot, before node S2; the gate and the closing of the
-    /// track only wake the service. Never during a pass of node S2, as `release_stop`: the loop
-    /// of the service runs the pass after it, on the same thread. The calls before the stop were
-    /// all answered by the closing (`close_track_for_good`, `close_track`), and the global calls
-    /// they handed on are in the global queue already, counted before the stop: the order is
-    /// kept. Whether it released one; one atomic read when no stop is held.
+    /// `core.md` amendment 68 points 5 and 6 (iv)). **The one rule**: node S2 calls it at the head
+    /// of each of its passes (`apply_global_writes`), in the lot of the service, once the mark of
+    /// the global work is down (amendment 88): a gate that deposits the stop after this read
+    /// finds the mark down and wakes the service again, so that the stop is never left for a lot
+    /// nobody asks for. The gate and the closing of the track only wake the service. Never during
+    /// a pass, as `release_stop`: at its head, before it takes anything. The calls before the
+    /// stop were all answered by the closing (`close_track_for_good`, `close_track`), and the
+    /// global calls they handed on are in the global queue already, counted before the stop: the
+    /// order is kept. Whether it released one; one atomic read when no stop is held.
     pub fn release_stop_without_main_track(&self) -> bool {
         if self.stop_state.load(Ordering::Acquire) != STOP_HELD {
             return false;
@@ -3019,9 +3111,7 @@ impl Registry {
                                 // A track with its own wake is woken by it, unless this take
                                 // is its holder's: its mark raised, it plays at its own turn.
                                 Some(own) => {
-                                    if inbound.holder.load(Ordering::Relaxed)
-                                        != crate::events::thread_number()
-                                    {
+                                    if !inbound.held_here() {
                                         own.wake();
                                     }
                                 }
@@ -3106,10 +3196,7 @@ impl Registry {
     /// wake stays right at the next generation (amendment 82 point 14).
     pub(crate) fn check_holder(&self, track: TrackId) -> Result<(), CommandError> {
         match self.tracks.get(usize::from(track.to_raw())) {
-            Some(inbound)
-                if inbound.own_waker.get().is_some()
-                    && inbound.holder.load(Ordering::Acquire) != crate::events::thread_number() =>
-            {
+            Some(inbound) if inbound.own_waker.get().is_some() && !inbound.held_here() => {
                 Err(built(
                     codes::INVALID_STATE,
                     format!(

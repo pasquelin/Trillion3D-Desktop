@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use t3dd_base::test_support::Outcome;
 
 use super::endpoint_waits::CountedWakes;
-use super::global_service::{CountingWaker, count_service_wakes, wakes_of};
+use super::global_service::{CountingWaker, count_service_wakes, queued, wakes_of};
 use super::*;
 use crate::codes;
 use crate::decl::{Ending, EndingAnswer, EndingDecl, TopicDecl};
@@ -56,13 +56,9 @@ static GI_ENDING: EndingDecl = EndingDecl {
 /// Answers at once, after it read the places of answers its own source holds.
 fn gi_ender(_raw: &dyn Reflect, _out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
     let registry = ctx.registry();
-    let held = ctx
-        .site()
-        .invocation()
-        .source
-        .local_place()
-        .and_then(|place| registry.local_places.get(place))
-        .map_or(0, |slot| slot.taken.load(Ordering::Acquire));
+    let held = registry
+        .local_place_of(ctx.site().invocation().source)
+        .map_or(0, crate::registry::LocalPlace::held);
     PLACES_SEEN.store(held, Ordering::Release);
     Ok(Applied::Done)
 }
@@ -128,7 +124,9 @@ static LOCAL_B_SET: CommandSet = CommandSet {
 // --- The aids of these tests ----------------------------------------------------------------------
 
 /// The settings of these tests, changed by `change`.
-fn values_with(change: impl FnOnce(&mut CommandSettingsValues)) -> CommandSettingsValues {
+pub(super) fn values_with(
+    change: impl FnOnce(&mut CommandSettingsValues),
+) -> CommandSettingsValues {
     let mut values = settings();
     change(&mut values);
     values
@@ -156,9 +154,8 @@ fn open_local(registry: &Registry) -> Outcome<(LocalSource, Arc<AtomicUsize>)> {
 /// The places of answers `source` holds now.
 fn places_held(registry: &Registry, source: &LocalSource) -> u32 {
     registry
-        .local_places
-        .get(source.place)
-        .map_or(u32::MAX, |slot| slot.taken.load(Ordering::Acquire))
+        .local_place_of(source.id())
+        .map_or(u32::MAX, crate::registry::LocalPlace::held)
 }
 
 /// Every answer `source` has now.
@@ -172,13 +169,10 @@ fn answers_of(registry: &Registry, source: &mut LocalSource) -> Vec<Box<Envelope
 
 /// A call of `demo.set` to `value`, queued for the boundary of its track.
 fn queued_set(registry: &Registry, source: &mut LocalSource, value: i64) -> Outcome<InvocationId> {
-    match source.call(
+    queued(source.call(
         registry,
         CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
-    ) {
-        CallTicket::Queued(invocation) => Ok(invocation),
-        CallTicket::Ready(envelope) => Err(format!("refused at once: {envelope:?}").into()),
-    }
+    ))
 }
 
 /// An answer of no place for the source `source`: what a path that did not reserve would send.
@@ -458,7 +452,7 @@ fn an_unplaced_answer_is_kept_and_counted() -> Outcome {
     let placed = queued_set(&registry, &mut local, 1)?;
     registry.send_out(unplaced(local.id(), 99));
     track.step(&registry);
-    let slot = registry.local_places.get(local.place).ok_or("its place")?;
+    let slot = registry.local_place_of(local.id()).ok_or("its place")?;
     assert_eq!(slot.unplaced.load(Ordering::Relaxed), 1);
     let came: Vec<u32> = answers_of(&registry, &mut local)
         .iter()
@@ -584,6 +578,8 @@ fn the_whole_local_path_allocates_nothing() -> Outcome {
     assert!(registry.set_track_waker(TrackId::MAIN, Box::new(CountingWaker(Arc::clone(&own)))));
     let (mut local, wakes) = open_local(&registry)?;
     local.reserve_envelopes(&registry);
+    // Its first read says which thread reads it.
+    assert!(local.next_answer(&registry).is_none());
     let mut args = ValueArgs { value: 0 };
     for round in 0..1000 {
         args.value = round;
@@ -715,40 +711,261 @@ fn a_local_source_of_another_registry_is_refused() -> Outcome {
     Ok(())
 }
 
+/// The state a prepared command of test hands on to its job.
+struct Kept;
+
+fn gi_kept_prepare(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    _ctx: &mut ControlCtx<'_>,
+) -> Result<crate::decl::Prepared, CommandError> {
+    Ok(crate::decl::Prepared::Job(Box::new(Kept)))
+}
+
+fn gi_kept(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    ctx: &mut crate::context::PersistCtx<'_>,
+) -> HandlerResult {
+    ctx.handed().ok_or_else(crate::gate::internal)?;
+    Ok(Applied::Done)
+}
+
+/// A prepared command of test: its job starts from node S2, its `pending` given first.
+static GI_KEPT: CommandDecl = CommandDecl::new(
+    "gi.kept.save",
+    "Save with a state its preparation hands on.",
+    desc!(crate::commands::NoArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Persist(gi_kept),
+)
+.examples(&[Example {
+    args: "{}",
+    result: None,
+}])
+.plan(plan)
+.global()
+.prepared_at_boundary(gi_kept_prepare);
+
+static PREPARED_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&GI_KEPT],
+    topics: &[],
+};
+
+#[test]
+fn a_prepared_job_of_a_local_source_never_waits_for_the_link_s_queue() -> Outcome {
+    let registry = registry_past_bounds(&values_with(least_queues), host(true), |builder| {
+        builder.add_set(&PREPARED_SET).map(|_| ())
+    })?;
+    let _runner = held_jobs(&registry);
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let limits = PlayLimits::with_rules(STEPS_NONZERO);
+    let mut global = registry.open_global().ok_or("a range of identities")?;
+    let mut lent = TestWorld::lent(&limits);
+    let mut steps = HistoryStore::new(HistoryBounds {
+        max_steps: 1000,
+        max_bytes: 1 << 20,
+    });
+    let (mut local, _) = open_local(&registry)?;
+    // The queue the link reads is full: nobody reads it.
+    while registry.outbound.push(filler()).is_ok() {}
+    queued(local.call(&registry, CallRequest::json("gi.kept.save", "{}")))?;
+    track.step(&registry);
+    crate::boundary::apply_global_writes(
+        &registry,
+        global.input(&mut lent, &mut steps, TickIndex(0), None, None),
+    );
+    assert!(
+        registry.held_starts.is_empty(),
+        "its start is never held for the link"
+    );
+    let pending = local.next_answer(&registry).ok_or("its `pending` came")?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    local.close(&registry);
+    Ok(())
+}
+
+#[test]
+fn an_unplaced_answer_of_an_ended_generation_is_not_the_next_holder_s() -> Outcome {
+    let registry = local_registry(&values_with(|values| values.local_sources_max = 1))?;
+    let (first, _) = open_local(&registry)?;
+    let (_, generation) = first.source.local.ok_or("its place")?;
+    let mut late = unplaced(first.id(), 7);
+    late.local_generation = generation;
+    first.close(&registry);
+    let (mut next, _) = open_local(&registry)?;
+    registry.send_out(late);
+    assert!(
+        next.next_answer(&registry).is_none(),
+        "never the next holder's"
+    );
+    assert_eq!(
+        registry.counters.local_answers_late.load(Ordering::Relaxed),
+        1
+    );
+    next.close(&registry);
+    Ok(())
+}
+
+#[test]
+fn a_late_answer_gives_its_places_back_to_its_generation() -> Outcome {
+    let registry = local_registry(&settings())?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let (mut local, _) = open_local(&registry)?;
+    queued_set(&registry, &mut local, 1)?;
+    let place = local.id();
+    // Closed with its call in flight: the count of its generation still holds its place.
+    registry.end_source(&mut local.source);
+    let (index, generation) = local.source.local.ok_or("its place")?;
+    let slot = registry.local_places.get(index).ok_or("its place")?;
+    assert!(slot.close_in(generation));
+    track.step(&registry);
+    let slot = registry.local_place_of(place).ok_or("its place")?;
+    assert_eq!(slot.held(), 0, "the late answer gave its place back");
+    assert_eq!(
+        registry.counters.local_answers_late.load(Ordering::Relaxed),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn the_first_answer_sent_on_the_opening_thread_wakes_its_reader() -> Outcome {
+    let registry = local_registry(&settings())?;
+    let (local, wakes) = std::thread::scope(|scope| {
+        scope
+            .spawn(|| -> Result<_, String> {
+                let (local, wakes) = open_local(&registry).map_err(|error| error.to_string())?;
+                registry.send_out(unplaced(local.id(), 1));
+                Ok((local, wakes))
+            })
+            .join()
+    })
+    .map_err(|_| "the opening thread panicked")??;
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        1,
+        "the reader, another thread, is woken"
+    );
+    local.close(&registry);
+    Ok(())
+}
+
+#[test]
+fn a_local_source_let_go_gives_its_place_back() -> Outcome {
+    let registry = local_registry(&values_with(|values| values.local_sources_max = 1))?;
+    let (local, wakes) = open_local(&registry)?;
+    let number = local.id();
+    drop(local);
+    // Its wake went with it.
+    registry.send_out(unplaced(number, 1));
+    assert_eq!(wakes.load(Ordering::SeqCst), 0);
+    let (again, _) = open_local(&registry)?;
+    assert_eq!(again.id(), number, "the place serves again");
+    again.close(&registry);
+    Ok(())
+}
+
+#[test]
+fn a_close_counts_the_answers_never_read() -> Outcome {
+    let registry = local_registry(&settings())?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let (mut local, _) = open_local(&registry)?;
+    for value in 0..3 {
+        queued_set(&registry, &mut local, value)?;
+    }
+    track.step(&registry);
+    local.close(&registry);
+    let page = registry
+        .call(&mut interface(), CallRequest::json("command.status", "{}"))
+        .ready()
+        .ok_or("at once")?;
+    let page: serde_json::Value = serde_json::from_str(&page.to_json(&registry))?;
+    let unread = page
+        .pointer("/result/local_answers_unread")
+        .and_then(|value| {
+            value
+                .as_u64()
+                .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+        });
+    assert_eq!(unread, Some(3), "{page}");
+    Ok(())
+}
+
+#[test]
+fn answers_are_never_lost_while_other_places_open() -> Outcome {
+    const ROUNDS: usize = 2000;
+    let registry = local_registry(&values_with(|values| values.local_sources_max = 3))?;
+    let (mut reader, _) = open_local(&registry)?;
+    let number = reader.id();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| -> Outcome {
+        // Two threads open and close the other places without end.
+        for _ in 0..2 {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    if let Ok((other, _)) = open_local(&registry) {
+                        other.close(&registry);
+                    }
+                }
+            });
+        }
+        let mut got = 0;
+        for seq in 0..ROUNDS {
+            registry.send_out(unplaced(number, u32::try_from(seq)?));
+            got += answers_of(&registry, &mut reader).len();
+        }
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(got, ROUNDS, "every answer came");
+        Ok(())
+    })?;
+    assert_eq!(
+        registry.counters.local_answers_late.load(Ordering::Relaxed),
+        0
+    );
+    reader.close(&registry);
+    Ok(())
+}
+
 // --- The model of the places, every interleaving ----------------------------------------------
 
-impl crate::registry::PlaceCount for loom::sync::atomic::AtomicU32 {
-    fn load(&self, order: Ordering) -> u32 {
-        loom::sync::atomic::AtomicU32::load(self, order)
+impl crate::registry::PlaceCount for loom::sync::atomic::AtomicU64 {
+    fn load(&self, order: Ordering) -> u64 {
+        loom::sync::atomic::AtomicU64::load(self, order)
     }
 
     fn compare_exchange_weak(
         &self,
-        current: u32,
-        new: u32,
+        current: u64,
+        new: u64,
         success: Ordering,
         failure: Ordering,
-    ) -> Result<u32, u32> {
-        loom::sync::atomic::AtomicU32::compare_exchange_weak(self, current, new, success, failure)
-    }
-
-    fn fetch_sub(&self, value: u32, order: Ordering) -> u32 {
-        loom::sync::atomic::AtomicU32::fetch_sub(self, value, order)
+    ) -> Result<u64, u64> {
+        loom::sync::atomic::AtomicU64::compare_exchange_weak(self, current, new, success, failure)
     }
 }
 
 /// The places of the model: a call of two answers and a call of one hold them all.
 const MODEL_PLACES: u32 = 3;
 
+/// The generation of the model.
+const MODEL_GENERATION: u64 = 1;
+
+/// The count of places a word of the model holds.
+fn model_count(taken: &loom::sync::atomic::AtomicU64) -> u64 {
+    taken.load(Ordering::Acquire) & u64::from(u32::MAX)
+}
+
 /// A caller of the model: the gate takes the places of a call of `answers` answers, then sends
 /// them one after the other, each into the case its place keeps. Each send finds the queue with
 /// a free case. Whether the gate took its places.
 fn model_caller(
-    taken: &loom::sync::atomic::AtomicU32,
+    taken: &loom::sync::atomic::AtomicU64,
     queue: &loom::sync::atomic::AtomicU32,
     answers: u32,
 ) -> bool {
-    if !crate::registry::take_places(taken, MODEL_PLACES, answers) {
+    if !crate::registry::take_places(taken, MODEL_GENERATION, MODEL_PLACES, answers) {
         return false;
     }
     for _ in 0..answers {
@@ -760,12 +977,12 @@ fn model_caller(
 
 /// A read of the model, its one reader: takes one answer when the queue holds one, giving its
 /// place back.
-fn model_read(taken: &loom::sync::atomic::AtomicU32, queue: &loom::sync::atomic::AtomicU32) -> u32 {
+fn model_read(taken: &loom::sync::atomic::AtomicU64, queue: &loom::sync::atomic::AtomicU32) -> u32 {
     if queue.load(Ordering::Acquire) == 0 {
         return 0;
     }
     queue.fetch_sub(1, Ordering::AcqRel);
-    crate::registry::give_places(taken, 1);
+    crate::registry::give_places(taken, MODEL_GENERATION, 1);
     1
 }
 
@@ -775,8 +992,11 @@ fn loom_local_places_never_overflow() {
     model.preemption_bound = Some(3);
     model.check(|| {
         use loom::sync::Arc as ModelArc;
-        use loom::sync::atomic::AtomicU32 as ModelU32;
-        let taken = ModelArc::new(ModelU32::new(0));
+        use loom::sync::atomic::{AtomicU32 as ModelU32, AtomicU64 as ModelU64};
+        let taken = ModelArc::new(ModelU64::new(crate::registry::taken_word(
+            MODEL_GENERATION,
+            0,
+        )));
         let queue = ModelArc::new(ModelU32::new(0));
         // A call of two answers, a reader of one, and a call of two answers more on this thread:
         // the second call finds room only once the read gave a place back.
@@ -797,6 +1017,38 @@ fn loom_local_places_never_overflow() {
             read += 1;
         }
         assert_eq!(read, 2 * (u32::from(here) + u32::from(there)));
-        assert_eq!(taken.load(Ordering::Acquire), 0);
+        assert_eq!(model_count(&taken), 0);
+    });
+}
+
+#[test]
+fn loom_a_place_given_back_late_never_lands_in_the_next_generation() {
+    loom::model(|| {
+        use loom::sync::Arc as ModelArc;
+        use loom::sync::atomic::AtomicU64 as ModelU64;
+        let next = MODEL_GENERATION + 1;
+        let taken = ModelArc::new(ModelU64::new(crate::registry::taken_word(
+            MODEL_GENERATION,
+            1,
+        )));
+        // An answer of the generation that ends gives its place back, late.
+        let late = {
+            let taken = ModelArc::clone(&taken);
+            loom::thread::spawn(move || {
+                crate::registry::give_places(&*taken, MODEL_GENERATION, 1);
+            })
+        };
+        // The next opening counts from zero, and a call of it takes one place.
+        taken.swap(crate::registry::taken_word(next, 0), Ordering::AcqRel);
+        assert!(crate::registry::take_places(&*taken, next, MODEL_PLACES, 1));
+        late.join().unwrap_or(());
+        assert_eq!(
+            taken.load(Ordering::Acquire),
+            crate::registry::taken_word(next, 1),
+            "the place of the call of the next generation stays taken"
+        );
+        // Never below zero.
+        crate::registry::give_places(&*taken, next, 2);
+        assert_eq!(model_count(&taken), 1);
     });
 }

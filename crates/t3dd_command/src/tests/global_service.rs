@@ -126,7 +126,7 @@ fn answer_of(out: &[Box<Envelope>], invocation: crate::ids::InvocationId) -> Out
 }
 
 /// The invocation of a call queued for a boundary.
-fn queued(ticket: CallTicket) -> Outcome<crate::ids::InvocationId> {
+pub(super) fn queued(ticket: CallTicket) -> Outcome<crate::ids::InvocationId> {
     match ticket {
         CallTicket::Queued(invocation) => Ok(invocation),
         CallTicket::Ready(envelope) => Err(format!("answered at once: {envelope:?}").into()),

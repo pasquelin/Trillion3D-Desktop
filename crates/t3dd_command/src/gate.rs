@@ -1278,10 +1278,13 @@ impl Registry {
     /// Sends `envelope` to the queue of its local source, when it is the answer of one: the
     /// envelope back otherwise, an answer of a replay first (`run` read before the range of the
     /// number), which goes to its script through the outbound queue. The place is found by a
-    /// subtraction, its generation read once, no walk (DEC-080). An answer that holds a place
-    /// takes it in the queue and gives back the places it holds past its own: whoever carries the
-    /// call on took its share when it was handed over (`Envelope::hand_over`). An answer of a
-    /// generation ended is let go and counted. One without a place goes to the overflow of the
+    /// subtraction, its state read once, no walk (DEC-080), its queues by one load, no lock. An
+    /// answer of a generation the place no longer holds is let go and counted, the places it
+    /// held given back while that generation holds the count still: never given to the next
+    /// holder of the place. An answer of no known generation (no place ever taken for its call)
+    /// is taken by the generation open. One that holds a place takes it in the queue and gives
+    /// back the places it holds past its own: whoever carries the call on took its share when it
+    /// was handed over (`Envelope::hand_over`). One without a place goes to the overflow of the
     /// place, counted (`LocalPlace::unplaced`); the overflow full, it is let go and counted, the
     /// end of a job kept for `job.status` all the same. The source is woken through its mark:
     /// one wake at most between two of its reads, none on the thread that reads it.
@@ -1291,45 +1294,42 @@ impl Registry {
         };
         let promised = core::mem::take(&mut envelope.local_promised);
         let generation = envelope.local_generation;
-        let slot = self.local_places.get(place);
-        // A read refused: an opening of a later generation holds the place.
-        let files = slot.and_then(|slot| slot.files.try_read().ok());
-        let (Some(slot), Some(Some(files))) = (slot, files.as_deref()) else {
+        let Some(slot) = self.local_places.get(place) else {
             self.local_answer_late(envelope);
             return Ok(());
         };
         #[cfg(test)]
         slot.state_reads.fetch_add(1, Ordering::Relaxed);
         let state = slot.state.load(Ordering::Acquire);
-        let current = if promised > 0 {
-            state == crate::registry::state_of(generation, true)
+        let current = if generation != 0 {
+            state == crate::registry::place_state(generation, true)
         } else {
-            crate::registry::is_open(state)
+            state & crate::registry::PLACE_OPEN != 0
         };
-        if !current {
+        let files = slot.files.load();
+        let (true, Some(files)) = (current, files.as_deref()) else {
+            slot.give_places_back(generation, u32::from(promised));
             self.local_answer_late(envelope);
             return Ok(());
-        }
-        let envelope = if promised > 0 {
+        };
+        if promised > 0 {
             match files.answers.push(envelope) {
                 Ok(()) => {
-                    slot.give_places_back(u32::from(promised - 1));
-                    self.wake_local(slot, files);
+                    slot.give_places_back(generation, u32::from(promised - 1));
+                    self.wake_local(slot);
                     return Ok(());
                 }
-                // Never: its place was taken for it. Its places all go back, and it waits in
-                // the overflow as an answer without a place.
+                // Never but for an answer of an ended generation pushed late: its places all go
+                // back, and it waits in the overflow as an answer without a place.
                 Err(back) => {
-                    slot.give_places_back(u32::from(promised));
-                    back
+                    slot.give_places_back(generation, u32::from(promised));
+                    envelope = back;
                 }
             }
-        } else {
-            envelope
-        };
+        }
         slot.unplaced.fetch_add(1, Ordering::Relaxed);
         match files.overflow.push(envelope) {
-            Ok(()) => self.wake_local(slot, files),
+            Ok(()) => self.wake_local(slot),
             Err(lost) => {
                 slot.dropped.fetch_add(1, Ordering::Relaxed);
                 // The end of a job stays readable by `job.status` and `job.wait`.
@@ -1349,17 +1349,21 @@ impl Registry {
     }
 
     /// Wakes the local source of `slot` through its mark: none on the thread that reads it, one
-    /// at most between two of its reads.
-    pub(crate) fn wake_local(
-        &self,
-        slot: &crate::registry::LocalPlace,
-        files: &crate::registry::LocalFiles,
-    ) {
+    /// at most between two of its reads, none once it closed (its wake taken away).
+    pub(crate) fn wake_local(&self, slot: &crate::registry::LocalPlace) {
         if slot.reader.load(Ordering::Relaxed) != crate::events::thread_number()
             && crate::registry::raise_mark(&slot.wake_asked)
+            && let Some(waker) = slot.waker.load().as_deref()
         {
-            files.waker.wake();
+            waker.wake();
         }
+    }
+
+    /// The place of the local source `source`, when it is the number of one: one subtraction.
+    pub(crate) fn local_place_of(&self, source: SourceId) -> Option<&crate::registry::LocalPlace> {
+        source
+            .local_place()
+            .and_then(|place| self.local_places.get(place))
     }
 
     /// Wakes the local source of `source`, when it is one and its place is open: a person
@@ -1373,14 +1377,10 @@ impl Registry {
 
     /// Wakes the local source of the place `place`, when a source holds it.
     pub(crate) fn wake_local_place(&self, place: usize) {
-        let Some(slot) = self.local_places.get(place) else {
-            return;
-        };
-        if let Ok(files) = slot.files.try_read()
-            && let Some(files) = files.as_ref()
-            && crate::registry::is_open(slot.state.load(Ordering::Acquire))
+        if let Some(slot) = self.local_places.get(place)
+            && slot.is_held()
         {
-            self.wake_local(slot, files);
+            self.wake_local(slot);
         }
     }
 
@@ -1402,7 +1402,7 @@ impl Registry {
         let Some(slot) = self.local_places.get(place) else {
             return Err(internal());
         };
-        if !slot.reserve_places(u32::from(promised)) {
+        if !slot.reserve_places(generation, u32::from(promised)) {
             self.counters.busy_refusals.fetch_add(1, Ordering::Relaxed);
             return Err(self.busy(envelope.track));
         }
@@ -1413,36 +1413,26 @@ impl Registry {
 
     /// Gives back the places of answers `envelope` still holds in the queue of its local source:
     /// an answer given now, at the gate, that takes no place (amendment 82 point 10 (b), (c)).
+    /// Nothing once the generation of its place changed: the count is the next generation's.
     pub(crate) fn release_local(&self, envelope: &mut Envelope) {
         let promised = core::mem::take(&mut envelope.local_promised);
-        if promised == 0 {
-            return;
-        }
-        if let Some(slot) = envelope
-            .invocation
-            .source
-            .local_place()
-            .and_then(|place| self.local_places.get(place))
-            && slot.state.load(Ordering::Acquire)
-                == crate::registry::state_of(envelope.local_generation, true)
+        if promised > 0
+            && let Some(slot) = self.local_place_of(envelope.invocation.source)
         {
-            slot.give_places_back(u32::from(promised));
+            slot.give_places_back(envelope.local_generation, u32::from(promised));
         }
     }
 
-    /// One more place of answer for `envelope` of a local source, when its place holds it: a call
-    /// that goes on as a job its declaration did not announce (its handler reached files on a
-    /// thread of a frame). Without a place, its end comes to the overflow of the place.
+    /// One more place of answer for `envelope` of a local source, when its place holds it in the
+    /// generation of the call: a call that goes on as a job its declaration did not announce (its
+    /// handler reached files on a thread of a frame). Without a place, its end comes to the
+    /// overflow of the place.
     pub(crate) fn promise_one_more(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
         if envelope.local_promised == 0 || may_start_a_job(decl, envelope.dry_run) {
             return;
         }
-        if let Some(slot) = envelope
-            .invocation
-            .source
-            .local_place()
-            .and_then(|place| self.local_places.get(place))
-            && slot.reserve_places(1)
+        if let Some(slot) = self.local_place_of(envelope.invocation.source)
+            && slot.reserve_places(envelope.local_generation, 1)
         {
             envelope.local_promised = envelope.local_promised.saturating_add(1);
         }
@@ -1718,8 +1708,8 @@ impl Registry {
             self.wake_service();
         } else if self.main_held_by_program().is_some() && !self.track_ready(TrackId::MAIN) {
             // A host whose program holds the main track (amendment 82 point 15b), the track not
-            // ready after the barrier: no boundary will release the stop, the loop of the service
-            // does, at the head of its next lot (`release_stop_without_main_track`). Against the
+            // ready after the barrier: no boundary will release the stop, node S2 does, at the
+            // head of its next pass (`release_stop_without_main_track`). Against the
             // closing, which makes its exchange, passes a sequentially consistent barrier,
             // answers the calls, then wakes the service: of two threads that each write then read
             // what the other wrote across such barriers, one at least sees the other's write;
@@ -1736,8 +1726,8 @@ impl Registry {
 
     /// The stop of the host when the main track is not open, in a host whose program holds it
     /// (amendment 82 point 15b): it takes its place all the same, never refused for want of a
-    /// track; the loop of the service releases it. Any other call, or in any other host, comes
-    /// back, refused as before.
+    /// track; node S2 releases it at the head of its next pass. Any other call, or in any other
+    /// host, comes back, refused as before.
     fn stop_without_its_track(
         &self,
         envelope: Box<Envelope>,

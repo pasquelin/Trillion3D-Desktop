@@ -226,9 +226,10 @@ pub(crate) struct EventHub {
     /// record of a topic wakes each of them, once (docs/design/commandes.md, amendment 82 point
     /// 13). Written under the lock of the subscriptions.
     pub(crate) local_readers: Box<[AtomicU64]>,
-    /// The subscriptions of local sources to each topic, by rank, among its readers: the endpoint
-    /// is woken only for readers past them. Raised after the readers, lowered before them.
-    pub(crate) local_subscriptions: Box<[AtomicU32]>,
+    /// The subscriptions of the other sources (those the endpoint serves) to each topic, by rank:
+    /// with the waits of events and of an end (`waited`), what wakes the endpoint, one count
+    /// read alone (amendment 88).
+    pub(crate) remote_subscriptions: Box<[AtomicU32]>,
     /// The reads of events after a number made so far (`read_events`): what the tests of the
     /// waits count.
     #[cfg(test)]
@@ -384,7 +385,7 @@ impl EventHub {
             level: AtomicU64::new(0),
             waited: (0..topics_len).map(|_| AtomicU32::new(0)).collect(),
             local_readers: (0..topics_len).map(|_| AtomicU64::new(0)).collect(),
-            local_subscriptions: (0..topics_len).map(|_| AtomicU32::new(0)).collect(),
+            remote_subscriptions: (0..topics_len).map(|_| AtomicU32::new(0)).collect(),
             #[cfg(test)]
             reads_after: AtomicU64::new(0),
         }
@@ -955,10 +956,12 @@ impl Registry {
             if let Some(state) = self.events.topics.get(rank) {
                 release_count(&state.subscriptions);
             }
+            if local.is_none()
+                && let Some(count) = self.events.remote_subscriptions.get(rank)
+            {
+                release_count(count);
+            }
             if let Some(place) = local {
-                if let Some(count) = self.events.local_subscriptions.get(rank) {
-                    release_count(count);
-                }
                 let still = table
                     .iter()
                     .any(|held| held.source == source && held.topics.contains(topic));
@@ -973,18 +976,21 @@ impl Registry {
     }
 
     /// A subscription of `source` to `topic` is made: a local source is woken for it, apart
-    /// from the endpoint (amendment 82 point 13). Under the lock of the subscriptions, after its
-    /// reader is counted. Nothing for another source.
+    /// from the endpoint (amendment 82 point 13); another source counts among those the endpoint
+    /// is woken for. Under the lock of the subscriptions.
     fn local_subscribed(&self, source: SourceId, topic: TopicId) {
-        let Some(place) = source.local_place() else {
-            return;
-        };
         let rank = usize::from(topic.0);
-        if let Some(count) = self.events.local_subscriptions.get(rank) {
-            count.fetch_add(1, Ordering::AcqRel);
-        }
-        if let Some(bits) = self.events.local_readers.get(rank) {
-            bits.fetch_or(1 << place, Ordering::AcqRel);
+        match source.local_place() {
+            Some(place) => {
+                if let Some(bits) = self.events.local_readers.get(rank) {
+                    bits.fetch_or(1 << place, Ordering::AcqRel);
+                }
+            }
+            None => {
+                if let Some(count) = self.events.remote_subscriptions.get(rank) {
+                    count.fetch_add(1, Ordering::AcqRel);
+                }
+            }
         }
     }
 
@@ -1186,28 +1192,20 @@ impl Registry {
         // topic numbered, once, through its own wake (amendment 82 point 13).
         let mut read = false;
         let mut locals = 0_u64;
-        for (rank, numbered) in sorter.numbered.iter().enumerate() {
+        let topics = sorter
+            .numbered
+            .iter()
+            .zip(self.events.waited.iter())
+            .zip(self.events.remote_subscriptions.iter())
+            .zip(self.events.local_readers.iter());
+        for (((numbered, waits), remote), bits) in topics {
             if !*numbered {
                 continue;
             }
-            let local = self
-                .events
-                .local_subscriptions
-                .get(rank)
-                .map_or(0, |count| count.load(Ordering::Acquire));
-            read |= self
-                .events
-                .waited
-                .get(rank)
-                .is_some_and(|waits| waits.load(Ordering::SeqCst) > 0)
-                || self
-                    .events
-                    .readers
-                    .get(rank)
-                    .is_some_and(|readers| readers.load(Ordering::Acquire) > local);
-            if let Some(bits) = self.events.local_readers.get(rank) {
-                locals |= bits.load(Ordering::Acquire);
-            }
+            // The waits (of events, and of an end) and the subscriptions of the other sources,
+            // each one count read alone: nothing a local subscription does changes them.
+            read = read || waits.load(Ordering::SeqCst) > 0 || remote.load(Ordering::Acquire) > 0;
+            locals |= bits.load(Ordering::Acquire);
         }
         sorter.numbered.fill(false);
         if read {

@@ -113,6 +113,11 @@ impl fmt::Display for SourceId {
 pub(crate) const LOCAL_SOURCE_FIRST: u32 =
     SourceId::ENGINE.number - crate::settings::bounds::LOCAL_SOURCES_MAX_MOST;
 
+/// The number of the local source of the place `place`, the inverse of `SourceId::local_place`.
+pub(crate) fn local_source_number(place: usize) -> u32 {
+    LOCAL_SOURCE_FIRST.saturating_add(u32::try_from(place).unwrap_or(u32::MAX))
+}
+
 /// The number of a call: its source and its rank in that source.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct InvocationId {

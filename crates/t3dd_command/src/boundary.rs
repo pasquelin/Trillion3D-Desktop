@@ -2553,9 +2553,16 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         record,
         budget,
     } = input;
+    // For the tests: a call between the wake that brought this lot and the head of the pass.
+    #[cfg(test)]
+    test_pause(&BEFORE_GLOBAL_PASS);
     // The wake asked for the global work is spent, before any of its sources is read; then room
     // made for what waited for it is taken: this pass serves it.
     registry.global_pass_begins();
+    // The stop of the host held when the main track is closed, released here, once the mark of
+    // the global work is down: a gate that deposits it after this read finds the mark down and
+    // wakes the service again (amendment 82 point 15b, amendment 88).
+    registry.release_stop_without_main_track();
     // The waits of an end gone without the registry at hand: their modules told first.
     registry.end_owed_endings();
     // The jobs whose operation of storage ended go on: a service of the lot, never a frame.
@@ -3550,8 +3557,10 @@ impl<'w> ServicePass<'w> {
             pending: envelope,
             ready,
         };
-        // A read of the room first: no room, nothing tried.
-        if registry.outbound.is_full() || !registry.held_starts.is_empty() {
+        // A read of the room first: no room, nothing tried. A `pending` to a local source goes
+        // to its queue, where its place waits: the outbound queue is not its room.
+        let local = held.pending.invocation.source.local_place().is_some();
+        if !local && (registry.outbound.is_full() || !registry.held_starts.is_empty()) {
             self.hold(held);
         } else {
             self.announce(held);
@@ -3800,6 +3809,9 @@ thread_local! {
     /// A pause of the tests, on the thread of the gate, between its read of the state of the
     /// main track and the exchange of the place of the stop (`stop_in_its_place`).
     pub(crate) static BEFORE_STOP_PLACE: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread of node S2, at the head of `apply_global_writes`,
+    /// before the mark of the global work comes down.
+    pub(crate) static BEFORE_GLOBAL_PASS: TestPause = const { core::cell::RefCell::new(None) };
     /// A pause of the tests, on the thread of node S2, each time its pass took an envelope of
     /// the global queue, before it runs it (`apply_global_writes`).
     pub(crate) static IN_GLOBAL_PASS: TestPause = const { core::cell::RefCell::new(None) };
