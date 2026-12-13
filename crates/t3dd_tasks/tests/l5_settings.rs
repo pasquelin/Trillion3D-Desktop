@@ -18,7 +18,7 @@ mod topology_probe;
 #[path = "../../t3dd_topology/src/fixture/values/workers.rs"]
 mod topology_workers;
 
-use t3dd_base::{HostKind, HostProfile, NameKey, NanoDuration};
+use t3dd_base::{HostKind, HostProfile, NanoDuration};
 use t3dd_reflect::{NumericRange, Reflected};
 use t3dd_settings::test_support::{PROJECT_FILE_PATH, named_write};
 use t3dd_settings::test_support::{effective_value as value, file_origin, file_with_values};
@@ -63,10 +63,7 @@ fn registry_and_report_with(
     }
     builder.add_facts(facts);
     if !values.is_empty() {
-        let platform = match NameKey::new("test") {
-            Ok(platform) => platform,
-            Err(error) => panic!("a name of platform: {error:?}"),
-        };
+        let platform = t3dd_base::test_support::name_key("test");
         let mut project =
             ParsedSettingsFile::new(file_origin(FileLayer::Project, PROJECT_FILE_PATH));
         project.platform_order = Some(vec![platform]);
@@ -664,10 +661,7 @@ fn the_values_of_the_tests_of_the_topology_are_the_defaults() {
 
 /// The facts of a machine of one level of `units` units.
 fn machine_of(units: u32) -> FactSet {
-    let name = match NameKey::new("performance") {
-        Ok(name) => name,
-        Err(error) => panic!("a name of level: {error:?}"),
-    };
+    let name = t3dd_base::test_support::name_key("performance");
     FactSet::new().with(
         "cpu.levels",
         FactValue::Levels(Box::new([t3dd_settings::CpuLevel {

@@ -1963,8 +1963,6 @@ mod panic_tests {
     /// How long the opening of the case is left to go on while the close is held: a bound, not
     /// a wait for a fact, since what it shows is that nothing happens — the opening waits.
     const SETTLE: core::time::Duration = core::time::Duration::from_millis(100);
-    /// The pause between two looks within `SETTLE`.
-    const SETTLE_LOOK: core::time::Duration = core::time::Duration::from_millis(1);
 
     static OPENED_AGAIN: TaskKind = TaskKind {
         name: "test.opened_again",
@@ -2000,9 +1998,11 @@ mod panic_tests {
                 pushed.store(true, Ordering::Release);
                 Ok(again)
             });
-            let went_on = t3dd_base::test_support::until_within(SETTLE, SETTLE_LOOK, &mut || {
-                pushed.load(Ordering::Acquire)
-            });
+            let went_on = t3dd_base::test_support::until_within(
+                SETTLE,
+                t3dd_base::test_support::TEST_PAUSE,
+                &mut || pushed.load(Ordering::Acquire),
+            );
             // The close let go before any check, so that a test that fails never leaves it held.
             case.holds_close.store(false, Ordering::Release);
             assert!(

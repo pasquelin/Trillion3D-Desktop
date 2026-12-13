@@ -267,12 +267,10 @@ mod tests {
     const BOUND: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
     /// Fixed (test): the budget of the writes of the stop, in milliseconds, twice `BOUND`: the
     /// stop never gives up a write the test holds less than `BOUND`.
-    const STOP_BUDGET_MS: u32 = 120_000;
-    // The budget of the writes of the stop stays above the bound of a wait, and within its
-    // setting.
+    const STOP_BUDGET_MS: u128 = BOUND.as_millis() * 2;
+    // The budget of the writes of the stop stays within its setting.
     const _: () = assert!(
-        BOUND.as_millis() < STOP_BUDGET_MS as u128
-            && STOP_BUDGET_MS <= crate::settings::foundation::STOP_USER_FILES_BUDGET_MS_HIGHEST
+        STOP_BUDGET_MS <= crate::settings::foundation::STOP_USER_FILES_BUDGET_MS_HIGHEST as u128
     );
 
     /// A panic of a worker under `task.panic.on_system = stop` that comes during the stop of a

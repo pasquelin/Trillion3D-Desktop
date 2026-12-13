@@ -8,7 +8,7 @@
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{Outcome, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT};
 
 use super::common::{
     ask, closed, commands, grace_service, install_launch, journal_lines_after, long_grace_ms,
@@ -178,9 +178,10 @@ impl ModuleDefinition for Lingering {
             context.opener(),
             "test-idle-linger",
             Box::new(move |_thread| {
-                // Its module dropped, looked at closely: the 50 ms count from the stop.
+                // Its module dropped, looked at closely: the 50 ms count from the stop. The
+                // bound of an inner wait: the test's own wait around it ends after.
                 let _closed = t3dd_base::test_support::until_within(
-                    TEST_WAIT_LIMIT,
+                    TEST_INNER_WAIT_LIMIT,
                     Duration::from_micros(100),
                     &mut || watched.load(Ordering::Acquire),
                 );

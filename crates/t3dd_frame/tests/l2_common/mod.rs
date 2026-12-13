@@ -15,7 +15,7 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::ThreadId;
 use std::time::Instant;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, until_within};
 use t3dd_tasks::test_support::exclusive_node;
 
 use t3dd_base::{ModuleName, NameKey, Nanos, Rate, TickIndex, TrackId};
@@ -79,10 +79,9 @@ impl Drop for Lift<'_> {
 /// Holds while `flag` is set, at most half the bound of a wait of the tests: an image or a lot
 /// held by a test that fails still ends, and the test with its own message.
 pub fn hold_while(flag: &AtomicBool) {
-    let held = Instant::now();
-    while flag.load(Ordering::Acquire) && held.elapsed() < TEST_WAIT_LIMIT / 2 {
-        std::thread::yield_now();
-    }
+    let _let_go = until_within(TEST_INNER_WAIT_LIMIT, Duration::ZERO, &mut || {
+        !flag.load(Ordering::Acquire)
+    });
 }
 
 /// Nanoseconds in a millisecond.
@@ -857,10 +856,11 @@ impl Rig {
         let seen = Arc::clone(&ended);
         let stopper = std::thread::spawn(move || {
             // Looked at each millisecond: `done` takes the locks the workers record under.
-            let _came =
-                t3dd_base::test_support::until_within(bound, Duration::from_millis(1), &mut || {
-                    done() || seen.load(Ordering::Acquire)
-                });
+            let _came = t3dd_base::test_support::until_within(
+                bound,
+                t3dd_base::test_support::TEST_PAUSE,
+                &mut || done() || seen.load(Ordering::Acquire),
+            );
             if !seen.load(Ordering::Acquire) {
                 stop.request();
             }

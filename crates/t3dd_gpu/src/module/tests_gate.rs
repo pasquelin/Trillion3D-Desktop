@@ -11,7 +11,7 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::ThreadId;
 use std::time::Instant;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, TEST_PAUSE};
 
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_base::{ModuleName, TrackId};
@@ -44,15 +44,12 @@ use crate::settings::watch::IMAGE_EXIT_WARN_MS_HIGHEST;
 use crate::submit::SubmitTask;
 use crate::tape::kept::KeptTape;
 
-/// Fixed (structure): the pause between two looks of a test.
-const PAUSE: Duration = Duration::from_millis(1);
-
 /// Fixed (structure): the name of the module of the nodes of the images: the module `gpu`.
 const MODULE: ModuleName = MODULE_NAME;
 
 /// Waits until `done` holds, at most `TEST_WAIT_LIMIT`: whether it came.
 fn until(mut done: impl FnMut() -> bool) -> bool {
-    t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, PAUSE, &mut done)
+    t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut done)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -898,7 +895,7 @@ fn a_frozen_image_task_never_holds_the_host_stop() -> Outcome {
     // The watcher ends within the wait of the closing, the task still inside: counted from the
     // end of the drop, never the teardown of the host.
     let abandoning = Instant::now();
-    let ended = t3dd_base::test_support::until_within(ABANDON_BOUND, PAUSE, &mut || {
+    let ended = t3dd_base::test_support::until_within(ABANDON_BOUND, TEST_PAUSE, &mut || {
         weak.upgrade().is_some_and(|device| !device.watch.running())
     });
     assert!(

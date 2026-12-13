@@ -238,11 +238,13 @@ pub(crate) const PANICS_READ_AT_MOST: usize = 8;
 /// Waits, bounded, until `done`, looking again after a short pause; past `within`, the test
 /// fails, `what` naming what never came.
 #[cfg(test)]
-pub(crate) fn wait_until(done: impl Fn() -> bool, what: &str, within: std::time::Duration) {
-    /// Fixed (test): the pause between two looks of a test that waits.
-    const LOOK: std::time::Duration = std::time::Duration::from_millis(1);
+pub(crate) fn wait_until(mut done: impl FnMut() -> bool, what: &str, within: std::time::Duration) {
     assert!(
-        t3dd_base::test_support::until_within(within, LOOK, &mut || done()),
+        t3dd_base::test_support::until_within(
+            within,
+            t3dd_base::test_support::TEST_PAUSE,
+            &mut done
+        ),
         "{what} within {within:?}"
     );
 }

@@ -4,10 +4,9 @@
 //! waits, its life ends and what it kept drops.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
-use core::time::Duration;
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, TEST_PAUSE};
 
 use super::common::{
     Heard, Inert, Log, Step, Witness, ask, call, closed, commands, head_of, install_launch,
@@ -27,10 +26,6 @@ use t3dd_tasks::Scheduler;
 
 /// What the capability the tests miss is named.
 const CARD: &str = "test_card";
-
-/// How long a watching thread waits for its card before it looks at its stop again: it sleeps
-/// meanwhile, as its thread says.
-const WATCH_PAUSE: Duration = Duration::from_millis(1);
 
 /// What a blocked module keeps: a number, and a count of its drops.
 pub(super) struct Kept {
@@ -124,11 +119,11 @@ impl ModuleDefinition for Watcher {
             "test-card-watch",
             Box::new(move |thread| {
                 while !thread.should_stop() {
-                    match arrived.recv_timeout(WATCH_PAUSE) {
+                    match arrived.recv_timeout(TEST_PAUSE) {
                         Ok(()) => opener.request_service(),
                         Err(RecvTimeoutError::Timeout) => {}
                         // No card can come any more: it waits for its stop alone.
-                        Err(RecvTimeoutError::Disconnected) => std::thread::sleep(WATCH_PAUSE),
+                        Err(RecvTimeoutError::Disconnected) => std::thread::sleep(TEST_PAUSE),
                     }
                 }
                 seen.watchers_ended.fetch_add(1, Ordering::Relaxed);

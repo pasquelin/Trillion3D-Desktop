@@ -15,7 +15,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT};
 
 use l2_common::{one_level, quiet_config, until, within};
 use t3dd_base::{NS_PER_MS, NanoDuration};
@@ -59,7 +59,7 @@ fn hold(
                 // Half the bound of the wait of the test around it: a hold never let go lets the
                 // worker go first, and the message read is the test's own.
                 let _released = t3dd_base::test_support::until_within(
-                    TEST_WAIT_LIMIT / 2,
+                    TEST_INNER_WAIT_LIMIT,
                     Duration::ZERO,
                     &mut || release.load(Ordering::Acquire) != 0,
                 );
@@ -262,7 +262,7 @@ fn rest_once(scheduler: &Scheduler) -> bool {
 /// How long `rest_once` waits for the workers to rest: half the bound of the wait for a fact
 /// (`TEST_WAIT_LIMIT`) that `rested` runs inside, so that a test that waits for them fails with
 /// its own message, not the one of the wait around it.
-const REST_LIMIT: Duration = Duration::from_secs(TEST_WAIT_LIMIT.as_secs() / 2);
+const REST_LIMIT: Duration = TEST_INNER_WAIT_LIMIT;
 
 /// `rest_once`, for an `until` that waits for something else: never what it waits for, and
 /// failed at once, with its own message, when the workers never came back to rest.

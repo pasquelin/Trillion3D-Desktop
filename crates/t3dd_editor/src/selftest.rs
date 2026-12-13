@@ -2090,12 +2090,11 @@ mod tests {
             };
             assert_eq!(taken, Ok(()), "{name} {value:?}");
             if name == BOOST_KEY_SETTING && value.is_some() {
-                let chosen =
-                    crate::test_kit::until(t3dd_base::test_support::TEST_WAIT_LIMIT, || {
-                        session.serve_settings(&mut link);
-                        session.settings.followed().navigation.now().boost_key
-                            == crate::settings::BoostKey::Alt
-                    });
+                let chosen = crate::test_kit::until(|| {
+                    session.serve_settings(&mut link);
+                    session.settings.followed().navigation.now().boost_key
+                        == crate::settings::BoostKey::Alt
+                });
                 assert!(chosen, "Option chosen");
             }
             applied += 1;

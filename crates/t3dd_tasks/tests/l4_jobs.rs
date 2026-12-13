@@ -25,7 +25,7 @@ use journal_lines::journal_lines;
 use l4_common::{one_level, until, within};
 use l4_holds::{family_of_thread, hold};
 use released::Released;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::TEST_INNER_WAIT_LIMIT;
 use t3dd_base::{HasErrorCode, HostSet, KnownModule, ModuleName, NanoDuration};
 use t3dd_command::{
     CallRequest, CallSource, CommandSettingsValues, JobPriority, JobReport, JobStep, Registry,
@@ -745,7 +745,7 @@ impl SteppedJob for GatedSteps {
             let gate = &self.gate;
             // Half the bound of the wait of the test around it: a gate never opened lets the
             // worker go first, and the message read is the test's own.
-            let _gated = poll::until_within(TEST_WAIT_LIMIT / 2, || gate.load(Ordering::Acquire));
+            let _gated = poll::until_within(TEST_INNER_WAIT_LIMIT, || gate.load(Ordering::Acquire));
         }
         self.families
             .lock()

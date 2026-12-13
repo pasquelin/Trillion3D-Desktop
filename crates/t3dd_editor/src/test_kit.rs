@@ -145,7 +145,7 @@ pub(crate) fn settle(
 ) {
     let quiet = |session: &mut crate::session::Session,
                  link: &mut crate::engine_host::EngineHostLink| {
-        until(TEST_WAIT_LIMIT, || {
+        until(|| {
             session.serve_settings(link);
             !session.settings.waits()
         })
@@ -422,13 +422,14 @@ impl HostTurn {
 /// The rate of the steps of the world of the tests, a screen at 120 images a second.
 const TEST_RATE_HZ: u32 = 120;
 
-/// Fixed (time): how long a test that waits sleeps between two looks, so that no core turns
-/// while it waits.
-const LOOK_EVERY: core::time::Duration = core::time::Duration::from_millis(1);
-
-/// Waits for `done`, looking every [`LOOK_EVERY`], at most `patience`; whether it came.
-pub(crate) fn until(patience: core::time::Duration, mut done: impl FnMut() -> bool) -> bool {
-    t3dd_base::test_support::until_within(patience, LOOK_EVERY, &mut done)
+/// Waits for `done`, looking every `TEST_PAUSE`, so that no core turns while it waits, at most
+/// `TEST_WAIT_LIMIT`; whether it came.
+pub(crate) fn until(mut done: impl FnMut() -> bool) -> bool {
+    t3dd_base::test_support::until_within(
+        t3dd_base::test_support::TEST_WAIT_LIMIT,
+        t3dd_base::test_support::TEST_PAUSE,
+        &mut done,
+    )
 }
 
 /// The milliseconds of a processor the calling thread works while `work` runs: its own time on a

@@ -893,7 +893,9 @@ impl EngineHostLink {
         };
         let (clear, clear_user) = (names(&mut self.written), names(&mut self.written_user));
         // The copies the lot of the clear posts come after its answer: a reading asked after it is
-        // answered after that lot.
+        // answered after that lot. One deadline for the three answers: a host that no longer
+        // answers (a test that panics on it) holds the drop one bound at most, never three.
+        let deadline = std::time::Instant::now() + t3dd_base::test_support::TEST_WAIT_LIMIT;
         for (name, args) in [
             ("setting.clear", clear),
             ("setting.user.clear", clear_user),
@@ -908,8 +910,8 @@ impl EngineHostLink {
                 continue;
             };
             let came = t3dd_base::test_support::until_within(
-                t3dd_base::test_support::TEST_WAIT_LIMIT,
-                Duration::from_millis(1),
+                deadline.saturating_duration_since(std::time::Instant::now()),
+                t3dd_base::test_support::TEST_PAUSE,
                 &mut || {
                     std::iter::from_fn(|| self.next_answer())
                         .any(|answer| answer.invocation == asked)
@@ -991,7 +993,7 @@ mod tests {
         else {
             panic!("the write is answered by the host");
         };
-        let answered = crate::test_kit::until(TEST_WAIT_LIMIT, || {
+        let answered = crate::test_kit::until(|| {
             std::iter::from_fn(|| link.next_answer()).any(|answer| answer.invocation == asked)
         });
         assert!(answered, "the value is taken");
@@ -1021,7 +1023,7 @@ mod tests {
         ) else {
             panic!("the write is answered by the host");
         };
-        let answered = crate::test_kit::until(TEST_WAIT_LIMIT, || {
+        let answered = crate::test_kit::until(|| {
             std::iter::from_fn(|| link.next_answer()).any(|answer| answer.invocation == asked)
         });
         assert!(answered, "the value is taken");

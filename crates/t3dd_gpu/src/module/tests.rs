@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT};
 use t3dd_base::{
     HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TickIndex, TrackId,
 };
@@ -1837,9 +1837,6 @@ fn the_device_opens_on_its_thread_at_its_class() -> Outcome {
 /// watcher opened before that place is given back would be seen.
 const OPENINGS: usize = 64;
 
-/// Fixed (test): the pause between two looks for the place given back.
-const PLACE_PAUSE: Duration = Duration::from_millis(1);
-
 /// `the_thread_that_opens_gives_its_place_back_before_the_watcher` (amendment 52 of gpu.md):
 /// one dedicated thread allowed, each preparation opens the device on its thread, then starts
 /// the watcher of the device: the watcher always finds the place given back. The window it
@@ -1857,13 +1854,12 @@ fn the_thread_that_opens_gives_its_place_back_before_the_watcher() -> Outcome {
         // Stopped, its watcher closes the device and ends, and gives its place back.
         host.stop_all(&mut ctx, ChangeCause::HostStop);
         drop(host);
-        let freed =
-            t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, PLACE_PAUSE, &mut || {
-                !scheduler
-                    .thread_list()
-                    .iter()
-                    .any(|thread| matches!(thread.kind, t3dd_tasks::ThreadKind::Dedicated(_)))
-            });
+        let freed = t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            !scheduler
+                .thread_list()
+                .iter()
+                .any(|thread| matches!(thread.kind, t3dd_tasks::ThreadKind::Dedicated(_)))
+        });
         if !freed {
             return Err("the watcher never gave its place back".into());
         }
@@ -2559,8 +2555,7 @@ mod objects_served {
         Ok(())
     }
 
-    /// Fixed (test): the pause between two readings of an end not noted yet.
-    const END_PAUSE: Duration = Duration::from_millis(1);
+    use t3dd_base::test_support::TEST_PAUSE;
 
     /// The ends `log` notes, `count` of them, read until the closing wait of a device of the
     /// default settings passed: what a watcher that closes a device notes after the stop.
@@ -2580,7 +2575,7 @@ mod objects_served {
         let mut ends = Vec::new();
         let _all = t3dd_base::test_support::until_within(
             deadline.saturating_duration_since(Instant::now()),
-            END_PAUSE,
+            TEST_PAUSE,
             &mut || {
                 ends.extend(log.taken_with_threads());
                 ends.len() >= count
@@ -2596,7 +2591,7 @@ mod objects_served {
         let wait = WatchOptions::default()
             .close_wait_ms()
             .map_or(Duration::ZERO, |ms| Duration::from_millis(u64::from(ms)));
-        t3dd_base::test_support::until_within(wait, END_PAUSE, &mut || {
+        t3dd_base::test_support::until_within(wait, TEST_PAUSE, &mut || {
             weak.strong_count() <= holders
         })
     }
@@ -2869,12 +2864,9 @@ mod objects_served {
         Ok(())
     }
 
-    /// Fixed (test): the pause between two readings of whether the service is asked.
-    const ASK_PAUSE: Duration = Duration::from_millis(1);
-
     /// Whether a lot of service is asked before `TEST_WAIT_LIMIT` passes.
     fn asked_in_time(running: &ServingHost) -> bool {
-        t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, ASK_PAUSE, &mut || running.asked())
+        t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || running.asked())
     }
 
     #[test]
@@ -2929,13 +2921,13 @@ mod objects_served {
         assert!(!device.reached(point));
         device.arm_wake(point, &handle);
         // Not reached: nobody wakes the thread.
-        std::thread::sleep(ASK_PAUSE.saturating_mul(10));
+        std::thread::sleep(TEST_PAUSE.saturating_mul(10));
         assert!(!woken.load(Ordering::SeqCst));
         // Reached: the watcher wakes it.
         realization.simulate_progress(main, value);
         assert!(t3dd_base::test_support::until_within(
             TEST_WAIT_LIMIT,
-            ASK_PAUSE,
+            TEST_PAUSE,
             &mut || woken.load(Ordering::SeqCst)
         ));
         sleeper.join().map_err(|_| "the sleeper ends")?;

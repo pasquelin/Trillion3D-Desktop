@@ -1532,7 +1532,9 @@ mod tests {
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
-    use t3dd_base::test_support::{TEST_WAIT_LIMIT, TestFolder, until_within};
+    use t3dd_base::test_support::{
+        TEST_INNER_WAIT_LIMIT, TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, until_within,
+    };
     use t3dd_base::{HostKind, NanoDuration, TrackId};
     use t3dd_ecs::settings::EcsAuthoritySettings;
     use t3dd_ecs::{AuthorityCheck, World};
@@ -1600,8 +1602,6 @@ mod tests {
     /// Fixed (test): the margin past the delay of the post again within which the work is
     /// raised.
     const MARGIN: Duration = Duration::from_secs(1);
-    /// Fixed (test): the step of a look at what the test waits for.
-    const LOOK: Duration = Duration::from_millis(1);
     /// Fixed (test): the delay of the post again a test writes first, in microseconds.
     const SHORT_RETRY_US: u64 = 1_000;
     /// Fixed (test): the delay a test writes then, the highest of the setting, in microseconds.
@@ -1754,7 +1754,7 @@ mod tests {
         fn wakes(&self, at_least: u64) -> u64 {
             let wait = if at_least == 0 { NO_WAKE_WAIT } else { MARGIN };
             let mut wakes = 0;
-            let _came = until_within(wait, LOOK, &mut || {
+            let _came = until_within(wait, TEST_PAUSE, &mut || {
                 wakes = self.wakes.load(Ordering::SeqCst);
                 at_least > 0 && wakes >= at_least
             });
@@ -2012,7 +2012,7 @@ mod tests {
         /// Waits until `bits` are up on the board, within the delay of the post again and the
         /// margin; whether they came.
         fn raised(&self, bits: ModuleDemand, within: Duration) -> bool {
-            until_within(within, LOOK, &mut || {
+            until_within(within, TEST_PAUSE, &mut || {
                 self.services.board.demand().contains(bits)
             })
         }
@@ -2741,7 +2741,7 @@ mod tests {
         // A lot of the settings between two looks, kept in the fact waited for.
         let mut at = 1;
         assert!(
-            until_within(TEST_WAIT_LIMIT, LOOK, &mut || {
+            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
                 let built = board.demand().contains(ModuleDemand::RECIPE_READY);
                 if !built {
                     let _report = harness.settings_lot(at, None);
@@ -3026,7 +3026,9 @@ mod tests {
             t3dd_tasks::TaskTraits::default(),
             Box::new(move |_context| {
                 holding.store(true, Ordering::SeqCst);
-                let _freed = until_within(TEST_WAIT_LIMIT, LOOK, &mut || {
+                // The bound of an inner wait: a release never come lets the service go first,
+                // and the message read is the test's own.
+                let _freed = until_within(TEST_INNER_WAIT_LIMIT, TEST_PAUSE, &mut || {
                     release.load(Ordering::SeqCst)
                 });
             }),
@@ -3043,7 +3045,7 @@ mod tests {
         harness.services.task_values.put(SchedulerConfig::default());
         board.raise(ModuleDemand::TASK_VALUES);
         harness.lot_back();
-        let _applied = until_within(TEST_WAIT_LIMIT, LOOK, &mut || trial.applied() >= 1);
+        let _applied = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || trial.applied() >= 1);
         freed.store(true, Ordering::SeqCst);
         assert!(
             held.load(Ordering::SeqCst),
@@ -3653,7 +3655,8 @@ mod tests {
         let driver = {
             let commands = Arc::clone(&commands);
             std::thread::spawn(move || {
-                let _asleep = until_within(TEST_WAIT_LIMIT, LOOK, &mut || main_asleep(&commands));
+                let _asleep =
+                    until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || main_asleep(&commands));
                 let mut reader = t3dd_command::test_support::interface_person();
                 let after = commands.read_newest(&[topic], 1).last;
                 let read = format!(
@@ -3689,7 +3692,7 @@ mod tests {
                     // Past its deadline the read is answered all the same: past twice, never.
                     let _came = until_within(
                         Duration::from_millis(EVENT_WAIT_MS).saturating_mul(2),
-                        LOOK,
+                        TEST_PAUSE,
                         &mut || {
                             answer = commands.service_waits(&mut reader).first().map(|envelope| {
                                 t3dd_command::test_support::envelope_json(&commands, envelope)
@@ -3790,7 +3793,7 @@ mod tests {
                 );
                 assert!(posted.is_ok(), "the task that holds the worker is posted");
                 let began = Instant::now();
-                let _held = until_within(HELD_FRAME, LOOK, &mut || {
+                let _held = until_within(HELD_FRAME, TEST_PAUSE, &mut || {
                     held.load(Ordering::Acquire)
                         && conductor_count(&commands, "in_flight").is_some_and(|out| out > 0)
                 });
@@ -3869,7 +3872,8 @@ mod tests {
         let driver = {
             let commands = Arc::clone(&commands);
             std::thread::spawn(move || {
-                let _asleep = until_within(TEST_WAIT_LIMIT, LOOK, &mut || main_asleep(&commands));
+                let _asleep =
+                    until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || main_asleep(&commands));
                 let before = cycles_of(&commands);
                 let began = Instant::now();
                 while began.elapsed() < RELENTLESS {
@@ -4258,8 +4262,7 @@ mod tests {
                 paused: true,
                 role: t3dd_frame::track::TrackRole::Authority,
             };
-            let main = t3dd_base::NameKey::new("main")
-                .unwrap_or_else(|refused| panic!("the name of the main track: {refused:?}"));
+            let main = t3dd_base::test_support::name_key("main");
             self.services.births = Some(WorldBirths::new(
                 self.asks(),
                 (*self.world.rules(), spec),
@@ -4481,8 +4484,7 @@ mod tests {
         let commands = Arc::clone(&harness.services.recipes.commands);
         let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
             .unwrap_or_else(|said| panic!("{said}"));
-        let name = t3dd_base::NameKey::new("preview")
-            .unwrap_or_else(|refused| panic!("the name: {refused:?}"));
+        let name = t3dd_base::test_support::name_key("preview");
         let _copies = harness
             .settings
             .registry_mut()
@@ -4734,8 +4736,7 @@ mod tests {
         let commands = Arc::clone(&harness.services.recipes.commands);
         let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
             .unwrap_or_else(|said| panic!("{said}"));
-        let name = t3dd_base::NameKey::new("preview")
-            .unwrap_or_else(|refused| panic!("the name: {refused:?}"));
+        let name = t3dd_base::test_support::name_key("preview");
         assert!(harness.asks().ask(None, Some(name)).is_some());
         let mut main = harness.carried();
         if let Some(birth) = main.births.first_mut() {

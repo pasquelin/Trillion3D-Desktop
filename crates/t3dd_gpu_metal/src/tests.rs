@@ -132,27 +132,22 @@ pub(crate) fn reach(device: &GpuDevice, role: QueueRole, value: u64) {
     }
 }
 
-/// Service points of `device` until `done`, at most [`TEST_WAIT_LIMIT`]; past it, the test fails on
-/// `what`.
-pub(crate) fn serve_until(device: &GpuDevice, what: &str, mut done: impl FnMut() -> bool) {
+/// Passes of `pass` (a service point of a device, of its memory) until `done`, a pass before each
+/// look, at most [`TEST_WAIT_LIMIT`]; past it, the test fails on `what`. A loop of its own: the
+/// tests of the crate are built also under the profile `bridge-alloc`, where
+/// `t3dd_base::test_support::until_within` (behind the debug assertions) is not there.
+pub(crate) fn served_until<R>(
+    mut pass: impl FnMut() -> R,
+    what: &str,
+    mut done: impl FnMut() -> bool,
+) {
     let deadline = Instant::now() + TEST_WAIT_LIMIT;
     loop {
-        let _ = device.serve_objects();
+        let _ = pass();
         if done() {
             return;
         }
         assert!(Instant::now() < deadline, "{what}");
-        std::thread::yield_now();
-    }
-}
-
-/// Service points of `metal` until `done`, at most [`TEST_WAIT_LIMIT`]; past it, the test fails on
-/// `what`.
-pub(crate) fn service_until(metal: &MetalDevice, what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + TEST_WAIT_LIMIT;
-    while !done() {
-        assert!(Instant::now() < deadline, "{what}");
-        let _ = metal.service();
         std::thread::yield_now();
     }
 }
@@ -311,15 +306,19 @@ impl Card {
 
     /// Service points until every object made is resident.
     fn settle(&self) {
-        serve_until(&self.device, "the objects become resident", || {
-            self.textures
-                .iter()
-                .all(|texture| self.device.texture_state(*texture) == ResourceState::Ready)
-                && self
-                    .buffers
+        served_until(
+            || self.device.serve_objects(),
+            "the objects become resident",
+            || {
+                self.textures
                     .iter()
-                    .all(|buffer| self.device.buffer_state(*buffer) == ResourceState::Ready)
-        });
+                    .all(|texture| self.device.texture_state(*texture) == ResourceState::Ready)
+                    && self
+                        .buffers
+                        .iter()
+                        .all(|buffer| self.device.buffer_state(*buffer) == ResourceState::Ready)
+            },
+        );
     }
 
     /// A render pass on `colors`, with nothing in it.
@@ -460,9 +459,11 @@ fn readback_slots_start_on_the_texture_copy_step() {
         .device
         .create_readback_ring(SLOTS as u32, row + texel)
         .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
-    serve_until(&card.device, "the ring becomes resident", || {
-        ring.is_ready(&card.device)
-    });
+    served_until(
+        || card.device.serve_objects(),
+        "the ring becomes resident",
+        || ring.is_ready(&card.device),
+    );
     let clear = card.render(&[ColorAttachment {
         target: TextureRegion::corner(texture),
         load: LoadAction::Clear(FIRST.0),
@@ -951,9 +952,11 @@ fn rings_let_go_keep_their_rank_until_their_buffer_is_given_back() {
     }
     assert!(released > 0, "a ring is made");
     // Their buffers given back by the service points, their ranks are free again.
-    service_until(metal, "the buffers are given back", || {
-        metal.rings.pending() == 0
-    });
+    served_until(
+        || metal.service(),
+        "the buffers are given back",
+        || metal.rings.pending() == 0,
+    );
     assert!(metal.create_readback_ring(1, READ_SLOT_BYTES).is_ok());
 }
 
@@ -1087,9 +1090,11 @@ fn a_heap_footprint_is_what_metal_makes() {
         assert_eq!(made, Some(footprint.bytes), "{bytes} bytes asked");
         assert_eq!(device.memory_status().taken_bytes, before + footprint.bytes);
         assert_eq!(device.destroy(DeviceObject::Heap(heap)), Ok(()));
-        serve_until(&device, "the heap is given back", || {
-            device.resource(DeviceObject::Heap(heap)).is_none()
-        });
+        served_until(
+            || device.serve_objects(),
+            "the heap is given back",
+            || device.resource(DeviceObject::Heap(heap)).is_none(),
+        );
         assert_eq!(device.memory_status().taken_bytes, before, "given back");
     }
     assert_eq!(device.memory_report().heaps_past_footprint, 0);
@@ -1274,9 +1279,11 @@ fn a_heap_retire_never_waits_for_a_placement() {
     assert_eq!(released, Ok(Err(NotYet)), "the release comes again at once");
     drop(held);
     // The placement ended, the heap is given back at a service point.
-    service_until(metal, "the heap is given back", || {
-        metal.release(heap) == Ok(Released::Gone)
-    });
+    served_until(
+        || metal.service(),
+        "the heap is given back",
+        || metal.release(heap) == Ok(Released::Gone),
+    );
 }
 
 #[test]
@@ -1332,9 +1339,11 @@ fn a_release_waits_for_the_retirement_the_boundary_took() {
     assert!(matches!(metal.objects().find(slot), Found::Live(_)));
     metal.objects().end_marking(slot, false);
     assert_eq!(metal.retire(slot), Ok(()));
-    service_until(metal, "the buffer is given back", || {
-        metal.release(slot) == Ok(Released::Gone)
-    });
+    served_until(
+        || metal.service(),
+        "the buffer is given back",
+        || metal.release(slot) == Ok(Released::Gone),
+    );
 }
 
 /// Releases `slot`, retired, at service points until it is gone: the slot of the boundary it
@@ -1348,9 +1357,11 @@ fn release_to_the_end(metal: &MetalDevice, slot: NativeSlot) -> bridge::NativeSl
     };
     drop(held);
     assert_eq!(metal.retire(slot), Ok(()));
-    service_until(metal, "the object is given back", || {
-        metal.release(slot) == Ok(Released::Gone)
-    });
+    served_until(
+        || metal.service(),
+        "the object is given back",
+        || metal.release(slot) == Ok(Released::Gone),
+    );
     native
 }
 
@@ -1399,9 +1410,11 @@ fn an_object_the_boundary_gave_back_already_is_gone() {
     assert_eq!(metal.rings.pending(), 1);
     // Retired, it is given back at a service point, and nothing is left held back.
     assert_eq!(metal.bridge().retire(live), Ok(()));
-    service_until(metal, "the buffer is given back", || {
-        metal.rings.pending() == 0
-    });
+    served_until(
+        || metal.service(),
+        "the buffer is given back",
+        || metal.rings.pending() == 0,
+    );
 }
 
 #[test]
@@ -1948,10 +1961,14 @@ fn background_wait_on_its_own_queue_begins_with_a_cut() {
                 .create_buffer(&buffer_desc(BUFFER_BYTES, MemoryKind::Device, both), None)
                 .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
         });
-        serve_until(&device, "the buffers become resident", || {
-            made.iter()
-                .all(|buffer| device.buffer_state(*buffer) == ResourceState::Ready)
-        });
+        served_until(
+            || device.serve_objects(),
+            "the buffers become resident",
+            || {
+                made.iter()
+                    .all(|buffer| device.buffer_state(*buffer) == ResourceState::Ready)
+            },
+        );
         let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
         let mut pass = device
             .begin_copy(&PassHeader::on(2, role, PassRegion::without()))
@@ -2083,9 +2100,11 @@ fn a_cut_owed_orders_the_next_image() {
         let ring = device
             .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
             .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
-        serve_until(&device, "the objects become resident", || {
-            device.buffer_state(filled) == ResourceState::Ready && ring.is_ready(&device)
-        });
+        served_until(
+            || device.serve_objects(),
+            "the objects become resident",
+            || device.buffer_state(filled) == ResourceState::Ready && ring.is_ready(&device),
+        );
         let mut images = images(&device);
         let head_cuts = || {
             metal(&device)
@@ -2194,12 +2213,16 @@ impl Folded {
         let ring = device
             .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
             .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
-        serve_until(&device, "the objects become resident", || {
-            [shared, source, small]
-                .iter()
-                .all(|texture| device.texture_state(*texture) == ResourceState::Ready)
-                && ring.is_ready(&device)
-        });
+        served_until(
+            || device.serve_objects(),
+            "the objects become resident",
+            || {
+                [shared, source, small]
+                    .iter()
+                    .all(|texture| device.texture_state(*texture) == ResourceState::Ready)
+                    && ring.is_ready(&device)
+            },
+        );
         let images = images(&device);
         Some(Self {
             device,
@@ -2665,10 +2688,14 @@ fn the_native_table_follows_the_epochs() {
         .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
     assert_eq!(device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
     let mut reached = None;
-    serve_until(&device, "the epoch reached rises past a retirement", || {
-        reached = device.native_table().reached_epoch;
-        reached.is_some_and(|reached| reached > epoch)
-    });
+    served_until(
+        || device.serve_objects(),
+        "the epoch reached rises past a retirement",
+        || {
+            reached = device.native_table().reached_epoch;
+            reached.is_some_and(|reached| reached > epoch)
+        },
+    );
     // No service point since that reading: the boundary is still at its epoch.
     assert_eq!(
         reached,

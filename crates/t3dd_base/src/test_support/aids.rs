@@ -158,11 +158,30 @@ impl Draws {
     }
 }
 
+/// Fixed (structure): the bound of a wait made inside another wait bound by
+/// [`super::TEST_WAIT_LIMIT`] (a task held at a gate, a meeting of two elements, a thread held
+/// until a fact the outer wait looks for): half of it, so that the inner wait ends first and the
+/// message read is its own. Only a hang reaches it.
+pub const TEST_INNER_WAIT_LIMIT: core::time::Duration = match super::TEST_WAIT_LIMIT.checked_div(2)
+{
+    Some(half) => half,
+    None => core::time::Duration::ZERO,
+};
+
+// The bound of an inner wait stays below the bound of the wait around it.
+const _: () = assert!(TEST_INNER_WAIT_LIMIT.as_nanos() < super::TEST_WAIT_LIMIT.as_nanos());
+
+/// Fixed (structure): the pause of a test between two looks at a fact that comes from another
+/// thread, or between two steps it paces: long enough to leave the core to that thread, short
+/// enough that the test does not wait for nothing.
+pub const TEST_PAUSE: core::time::Duration = core::time::Duration::from_millis(1);
+
 /// Waits until `done` says true, `pause` between two looks, at most `limit`: whether it came. The
 /// one wait for a fact of the tests of every crate: each gives its bound, past which a fault is
-/// said (never a time the test measures), and its pause. A pause of nothing yields the thread
-/// between two looks: a sleep of nothing would not on every system, and the look would hold a
-/// core the thread it waits for needs.
+/// said (never a time the test measures), and its pause. Past the bound, `done` is looked at one
+/// last time before the wait gives up: a fact that came during the last pause still counts. A
+/// pause of nothing yields the thread between two looks: a sleep of nothing would not on every
+/// system, and the look would hold a core the thread it waits for needs.
 pub fn until_within(
     limit: core::time::Duration,
     pause: core::time::Duration,

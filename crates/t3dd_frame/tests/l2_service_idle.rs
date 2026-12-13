@@ -53,7 +53,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 
 use t3dd_base::{HostSet, KnownModule, ModuleName, NanoDuration, Nanos, TrackId};
 use t3dd_command::test_support::HeldJobs;
@@ -222,9 +222,6 @@ impl ConductorWaiter for CountingWaiter {
 /// flight is never taken for the rest.
 const QUIET: Duration = Duration::from_millis(150);
 
-/// How often a driver looks at the waits.
-const LOOK: Duration = Duration::from_millis(1);
-
 /// What a driver reaches from its own thread while the conductor's loop runs on the test's.
 #[derive(Clone)]
 struct Outside {
@@ -243,7 +240,7 @@ impl Outside {
     fn settled(&self, what: &str, after: u64, until: &dyn Fn(&Self) -> bool) -> u64 {
         let mut seen = self.waits.begun.load(Ordering::SeqCst);
         let mut since = Instant::now();
-        let came = until_within(TEST_WAIT_LIMIT, LOOK, &mut || {
+        let came = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             let begun = self.waits.begun.load(Ordering::SeqCst);
             if begun != seen || !self.waits.open.load(Ordering::SeqCst) || begun <= after {
                 seen = begun;
@@ -1237,7 +1234,7 @@ fn a_due_of_the_facade_before_the_wait_skips_it() {
         let seen = Arc::clone(&looks);
         bench.drive(&mut facade, move |_outside| {
             assert!(
-                until_within(TEST_WAIT_LIMIT, Duration::from_millis(1), &mut || {
+                until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
                     seen.load(Ordering::Acquire) > DUE_LOOKS
                 }),
                 "the conductor never told the facade its waits"

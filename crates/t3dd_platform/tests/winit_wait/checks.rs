@@ -8,7 +8,7 @@ use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 
 use t3dd_base::MonotonicClock;
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 use t3dd_module::EngineEnd;
 use t3dd_platform::conformance::{
     CountingWriter, TURN_GAP, TURN_LATE_LIMIT, ask_close_all, ask_leave, test_client,
@@ -27,9 +27,6 @@ const NEXT_TURNS: u64 = 3;
 
 /// The time the loop is watched at rest, without a window.
 const REST: Duration = Duration::from_secs(10);
-
-/// The pause between two looks of a wait of a test.
-const LOOK_PAUSE: Duration = Duration::from_millis(1);
 
 /// The bytes of the title of a window of these tests.
 const TITLE_BYTES: usize = 64;
@@ -85,7 +82,7 @@ fn wait_follows_the_turn_asked(
         failures.push("a window is asked".to_owned());
         return None;
     };
-    if !until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
+    if !until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
         client.window(id).is_ok_and(|view| view.created)
     }) {
         failures.push("the window is created".to_owned());
@@ -108,7 +105,7 @@ fn wait_follows_the_turn_asked(
     let all = usize::try_from(NEXT_TURNS + 1).unwrap_or(usize::MAX);
     check(
         failures,
-        until_within(span, LOOK_PAUSE, &mut || count() >= all),
+        until_within(span, TEST_PAUSE, &mut || count() >= all),
         || format!("{all} passages due, {} came", count()),
     );
     let times = writer
@@ -158,7 +155,7 @@ fn off_in_operation(
     ask_close_all(client);
     check(
         failures,
-        until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             client.window(id).is_err()
         }),
         || "the stop of the module closes the window through the loop".to_owned(),

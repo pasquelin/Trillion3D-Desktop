@@ -441,14 +441,18 @@ impl WatchShared {
     }
 }
 
-/// For the tests: while `hold` is set, says `held` and turns until a test lets it go.
+/// For the tests: while `hold` is set, says `held` and turns until a test lets it go, at most the
+/// bound of an inner wait of the tests: a hold never let go lets the watcher go first, and the
+/// test fails on its own wait.
 #[cfg(test)]
 fn hold_while(hold: &AtomicBool, held: &AtomicBool) {
     if hold.load(Ordering::SeqCst) {
         held.store(true, Ordering::SeqCst);
-        while hold.load(Ordering::SeqCst) {
-            thread::yield_now();
-        }
+        let _let_go = t3dd_base::test_support::until_within(
+            t3dd_base::test_support::TEST_INNER_WAIT_LIMIT,
+            Duration::ZERO,
+            &mut || !hold.load(Ordering::SeqCst),
+        );
     }
 }
 
@@ -1671,15 +1675,19 @@ pub(crate) mod tests {
     };
     use t3dd_tasks::CoreOccupancy;
 
-    use t3dd_base::test_support::Outcome;
+    use t3dd_base::test_support::{Outcome, TEST_PAUSE};
 
     /// Fixed (structure): the bound of time of a step of a test, and the deadline its waits hand
     /// to the device: under `gpu.wait.max_ms`, which refuses a longer wait, so not the bound of a
     /// wait of the tests (`TEST_WAIT_LIMIT`, core.md amendment 71).
     const BOUND: Duration = Duration::from_secs(5);
 
-    /// Fixed (structure): the pause between two looks of a test.
-    const PAUSE: Duration = Duration::from_millis(1);
+    /// The deadline the tests hand to the device stays under the default of `gpu.wait.max_ms`:
+    /// above it, their waits are refused (`gpu.out_of_bounds`), never waited.
+    #[test]
+    fn the_bound_of_the_tests_stays_under_the_longest_wait() {
+        assert!(BOUND.as_millis() < u128::from(GpuWaitSettings::default().max_ms));
+    }
 
     /// Fixed (structure): a short wait, which a test lets pass.
     const SHORT: Duration = Duration::from_millis(50);
@@ -1747,7 +1755,7 @@ pub(crate) mod tests {
 
     /// Whether `done` holds within the bound of a step.
     fn until(mut done: impl FnMut() -> bool) -> bool {
-        t3dd_base::test_support::until_within(BOUND, PAUSE, &mut done)
+        t3dd_base::test_support::until_within(BOUND, TEST_PAUSE, &mut done)
     }
 
     /// A stop of a test raised, lowered when it falls: a test whose assertion fails never leaves
@@ -1788,8 +1796,8 @@ pub(crate) mod tests {
             value: 1,
         };
         [
-            refusal(device.wait_until(point, NanoDuration::from_duration(PAUSE))),
-            refusal(device.wait_service_point(NanoDuration::from_duration(PAUSE))),
+            refusal(device.wait_until(point, NanoDuration::from_duration(TEST_PAUSE))),
+            refusal(device.wait_service_point(NanoDuration::from_duration(TEST_PAUSE))),
         ]
     }
 
@@ -1846,7 +1854,7 @@ pub(crate) mod tests {
             // A refusal cannot come (this thread is in no task); it never ends the wait, which
             // then fails at its bound.
             if participant
-                .pump(NanoDuration::from_duration(PAUSE))
+                .pump(NanoDuration::from_duration(TEST_PAUSE))
                 .is_err()
             {
                 return false;
@@ -1893,7 +1901,7 @@ pub(crate) mod tests {
             device.begin_background_region().err(),
             device.after_queue_call(QueueRole::Main).err(),
             device
-                .wait_service_point(NanoDuration::from_duration(PAUSE))
+                .wait_service_point(NanoDuration::from_duration(TEST_PAUSE))
                 .err(),
         ]
         .map(|refused| refused.map(|error| error.code()))
@@ -1988,7 +1996,10 @@ pub(crate) mod tests {
         )?;
         let mut taken = Vec::new();
         let played = until(|| {
-            if player.pump(NanoDuration::from_duration(PAUSE)).is_err() {
+            if player
+                .pump(NanoDuration::from_duration(TEST_PAUSE))
+                .is_err()
+            {
                 return false;
             }
             if let Ok(mut held) = PLAYED_READINGS.lock() {
@@ -2126,7 +2137,7 @@ pub(crate) mod tests {
         // Its place given back: a third wait is admitted, and lapses at its deadline.
         let third = submitted(&device);
         let admitted_again = until(|| {
-            refusal(device.wait_until(third, NanoDuration::from_duration(PAUSE)))
+            refusal(device.wait_until(third, NanoDuration::from_duration(TEST_PAUSE)))
                 .map(|(code, _)| code)
                 == Some(codes::WAIT_TIMED_OUT)
         });
@@ -2156,7 +2167,7 @@ pub(crate) mod tests {
             Some(codes::WAIT_TIMED_OUT)
         );
         let given_back = until(|| {
-            refusal(device.wait_until(lapsing, NanoDuration::from_duration(PAUSE)))
+            refusal(device.wait_until(lapsing, NanoDuration::from_duration(TEST_PAUSE)))
                 .map(|(code, _)| code)
                 == Some(codes::WAIT_TIMED_OUT)
         });
@@ -2581,7 +2592,7 @@ pub(crate) mod tests {
         let start = Instant::now();
         while start.elapsed() < hang * 3 && hangs() == 0 {
             device.backend_ref().wake_wait();
-            let _ = device.wait_until(never, NanoDuration::from_duration(PAUSE));
+            let _ = device.wait_until(never, NanoDuration::from_duration(TEST_PAUSE));
         }
         assert!(
             hangs() > 0,

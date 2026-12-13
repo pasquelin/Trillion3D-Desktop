@@ -2491,7 +2491,7 @@ impl EngineSettings {
         link: &mut EngineHostLink,
         done: impl Fn(&Self) -> bool,
     ) -> bool {
-        crate::test_kit::until(t3dd_base::test_support::TEST_WAIT_LIMIT, || {
+        crate::test_kit::until(|| {
             self.serve(link);
             done(self)
         })
@@ -3309,7 +3309,7 @@ mod tests {
             CallTicket::Queued(asked) => asked,
         };
         let mut came = None;
-        let done = crate::test_kit::until(TEST_WAIT_LIMIT, || {
+        let done = crate::test_kit::until(|| {
             while let Some(envelope) = link.next_answer() {
                 if envelope.invocation == asked {
                     came = Some(envelope);
@@ -3897,7 +3897,7 @@ mod tests {
                 asked.push(invocation);
             }
         }
-        let answered = crate::test_kit::until(TEST_WAIT_LIMIT, || {
+        let answered = crate::test_kit::until(|| {
             while let Some(answer) = agent_link.next_answer() {
                 asked.retain(|invocation| *invocation != answer.invocation);
             }
@@ -3918,7 +3918,7 @@ mod tests {
             panic!("the return is answered by the host");
         };
         assert!(
-            crate::test_kit::until(TEST_WAIT_LIMIT, || {
+            crate::test_kit::until(|| {
                 std::iter::from_fn(|| agent_link.next_answer())
                     .any(|answer| answer.invocation == burst)
             }),
@@ -3938,7 +3938,7 @@ mod tests {
         let _ = agent_link.call("setting.set", &args);
         let changed = agent_link.changed_topic();
         let mut burst_seen = false;
-        let sorted = crate::test_kit::until(TEST_WAIT_LIMIT, || {
+        let sorted = crate::test_kit::until(|| {
             while agent_link.next_answer().is_some() {}
             let mut marker_seen = false;
             while let Some(read) = agent_link.read_events(usize::MAX) {
@@ -4037,7 +4037,7 @@ mod tests {
         let envelope = {
             let _ = link.call("setting.set", &args);
             let mut answered = None;
-            let came = crate::test_kit::until(TEST_WAIT_LIMIT, || {
+            let came = crate::test_kit::until(|| {
                 answered = link.next_answer();
                 answered.is_some()
             });

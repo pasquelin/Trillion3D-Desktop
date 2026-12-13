@@ -5,8 +5,9 @@
 //! them, beside `l2_common`.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::time::Duration;
 use std::sync::Arc;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, until_within};
 
 use t3dd_base::{NanoDuration, Nanos, Rate};
 use t3dd_frame::conductor::{
@@ -58,11 +59,14 @@ impl ConductorWaiter for SeenWaiter {
         }
         // Held at most half the bound of a wait of the tests: a test whose step never comes
         // still ends with its own message.
-        let held = std::time::Instant::now();
-        while self.seen.gate.load(Ordering::SeqCst) && held.elapsed() < TEST_WAIT_LIMIT / 2 {
-            self.seen.held.store(true, Ordering::Release);
-            std::thread::yield_now();
-        }
+        let seen = &self.seen;
+        let _let_go = until_within(TEST_INNER_WAIT_LIMIT, Duration::ZERO, &mut || {
+            let gated = seen.gate.load(Ordering::SeqCst);
+            if gated {
+                seen.held.store(true, Ordering::Release);
+            }
+            !gated
+        });
         self.seen.held.store(false, Ordering::Release);
         cause
     }

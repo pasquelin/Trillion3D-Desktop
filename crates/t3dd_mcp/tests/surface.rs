@@ -1215,6 +1215,8 @@ impl McpHost for Jobs {
                 done(json!({"released": self.seen().released, "waited": false}))
             }
             held @ ("job.wait" | "bake.hold") => {
+                // Held at most `FACT_WAIT`, never past it: a release never come lets the call
+                // answer no later than the wait of the test for its fact.
                 let bound = if held == "job.wait" {
                     Duration::from_millis(wait_of(call.args)).min(FACT_WAIT)
                 } else {

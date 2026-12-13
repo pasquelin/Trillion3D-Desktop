@@ -53,9 +53,13 @@ impl Reloader {
 impl CodeSwap for Reloader {
     fn has_pending(&self) -> bool {
         self.entered.store(true, Ordering::Release);
-        while self.hold.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
+        // Held at most the bound of an inner wait: a hold never let go lets the swap go first,
+        // and the test fails on its own wait.
+        let _let_go = t3dd_base::test_support::until_within(
+            t3dd_base::test_support::TEST_INNER_WAIT_LIMIT,
+            Duration::ZERO,
+            &mut || !self.hold.load(Ordering::Acquire),
+        );
         self.pending.load(Ordering::Acquire)
     }
 

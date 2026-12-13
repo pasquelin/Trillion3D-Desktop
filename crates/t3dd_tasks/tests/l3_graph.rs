@@ -6,13 +6,14 @@
 //! threads, a panic caught at the frontier of a batch, and the urgent band taken first by
 //! every participant, a thread with nodes bound to it included.
 
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_RUN_LIMIT, TEST_WAIT_LIMIT};
 use t3dd_topology::CpuTopology;
 mod bound;
 mod image_period;
 mod l3_common;
 mod poll;
 mod released;
+mod wait;
 
 use core::any::Any;
 use core::ops::Range;
@@ -38,6 +39,7 @@ use t3dd_tasks::{
     RunWait, TaskContext, TaskFault, TaskKind, TaskPayload, VersionBase, WorkPlan, WorkerLocal,
     graph_codes,
 };
+use wait::until;
 
 /// A lot of `until` steps on a fresh track.
 fn steps(until: u64) -> Box<Track> {
@@ -79,11 +81,6 @@ fn launch_after(
         Ok(ticket) => ticket,
         Err(error) => panic!("{error}"),
     }
-}
-
-/// Waits until `sign` holds, at most `TEST_WAIT_LIMIT` (`poll`): whether it held.
-fn until(sign: impl FnMut() -> bool) -> bool {
-    poll::until_within(TEST_WAIT_LIMIT, sign)
 }
 
 /// Waits, sleeping, until `flag` is set or `TEST_WAIT_LIMIT` passed: whether it was set.
@@ -1006,7 +1003,7 @@ fn graph_reinstall_under_load() {
         }
         // Every body replaced is freed — by a task of service, once every cache is clean of
         // it — and never on a frame worker.
-        let freed = pumped_until(&mut harness.me, TEST_WAIT_LIMIT, &mut |_| {
+        let freed = pumped_until(&mut harness.me, TEST_RUN_LIMIT, &mut |_| {
             DROPPED.load(Ordering::Acquire) >= INSTALLS
         });
         assert_eq!(freed, Ok(true), "replaced graphs were never freed");
@@ -1462,7 +1459,7 @@ static CHILD_POSTED: AtomicBool = AtomicBool::new(false);
 fn waits_for_cancel(ctx: &TaskContext<'_>, _: TaskPayload) {
     // Half the bound of the wait of the test around it: a cancellation never seen lets the worker
     // go first, and the message read is the test's own.
-    if t3dd_base::test_support::until_within(TEST_WAIT_LIMIT / 2, Duration::ZERO, &mut || {
+    if t3dd_base::test_support::until_within(TEST_INNER_WAIT_LIMIT, Duration::ZERO, &mut || {
         ctx.is_cancelled()
     }) {
         CANCEL_SEEN.store(true, Ordering::Release);
@@ -2732,7 +2729,7 @@ fn service_graph_replaced_between_lots() {
             stop.store(true, Ordering::Release);
         });
         // Every version replaced is freed, by a task of service, never on a frame worker.
-        let freed = pumped_until(&mut harness.me, TEST_WAIT_LIMIT, &mut |_| {
+        let freed = pumped_until(&mut harness.me, TEST_RUN_LIMIT, &mut |_| {
             SERVICE_DROPPED.load(Ordering::Acquire) >= installs
         });
         assert_eq!(freed, Ok(true), "replaced versions were never freed");

@@ -415,7 +415,7 @@ mod tests {
             })
         };
         assert!(
-            until(TEST_WAIT_LIMIT, || wait.raised() == [false, true]),
+            until(|| wait.raised() == [false, true]),
             "the other thread waits"
         );
         drop(leaving);
@@ -476,8 +476,8 @@ mod tests {
                     .iter()
                     .all(|waiter| waiter.waits.load(Ordering::SeqCst))
         };
-        assert!(until(TEST_WAIT_LIMIT, all_wait), "all wait");
-        let all_done = until(TEST_WAIT_LIMIT, || {
+        assert!(until(all_wait), "all wait");
+        let all_done = until(|| {
             let before = wait.woken();
             wait.give_back();
             let woken = wait.woken() - before;

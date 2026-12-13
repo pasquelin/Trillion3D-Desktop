@@ -195,7 +195,7 @@ fn answer_of(link: &mut EngineHostLink, name: &str, args: &str) -> Box<Envelope>
         CallTicket::Queued(asked) => asked,
     };
     let mut came = None;
-    let answered = crate::test_kit::until(TEST_WAIT_LIMIT, || {
+    let answered = crate::test_kit::until(|| {
         while let Some(envelope) = link.next_answer() {
             if envelope.invocation == asked && envelope.status != Status::Pending {
                 came = Some(envelope);

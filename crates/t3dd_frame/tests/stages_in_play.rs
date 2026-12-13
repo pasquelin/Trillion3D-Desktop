@@ -15,7 +15,7 @@ mod l2_common;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT};
 
 use t3dd_base::test_support::name_key;
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
@@ -1619,7 +1619,9 @@ fn a_track_in_lockstep_waits_without_a_stage_then_plays_with_the_next() {
             })
         };
         let watched = Arc::clone(&done);
-        rig.run_until(TEST_WAIT_LIMIT / 2, move || watched.load(Ordering::Acquire));
+        rig.run_until(TEST_INNER_WAIT_LIMIT, move || {
+            watched.load(Ordering::Acquire)
+        });
         let second = module
             .join()
             .unwrap_or_else(|_| panic!("the module's thread panicked"));

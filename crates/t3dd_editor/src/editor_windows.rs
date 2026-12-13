@@ -2129,11 +2129,7 @@ mod tests {
 
     /// Waits for the reading under way of `places` to come, as the loop takes it when woken.
     fn settle(places: &mut Places) {
-        assert!(
-            until(t3dd_base::test_support::TEST_WAIT_LIMIT, || places
-                .take_read()),
-            "the folders read never came"
-        );
+        assert!(until(|| places.take_read()), "the folders read never came");
     }
 
     #[test]
@@ -2188,8 +2184,7 @@ mod tests {
     /// Waits until [`LOGGED`] holds `count` entries.
     fn logged_up_to(count: usize) {
         assert!(
-            until(t3dd_base::test_support::TEST_WAIT_LIMIT, || reads().len()
-                >= count),
+            until(|| reads().len() >= count),
             "the folders read never came"
         );
     }
@@ -2302,8 +2297,7 @@ mod tests {
         };
         let places = Places::reading(&project, "Held", reader);
         assert!(
-            until(t3dd_base::test_support::TEST_WAIT_LIMIT, || HELD_STARTED
-                .load(Ordering::SeqCst)),
+            until(|| HELD_STARTED.load(Ordering::SeqCst)),
             "the held reading never came"
         );
         let (closed, closing) = std::sync::mpsc::channel();
@@ -2317,9 +2311,7 @@ mod tests {
         assert!(closer.join().is_ok());
         assert!(given_back.is_ok(), "the closing waited for the folder");
         assert!(
-            until(t3dd_base::test_support::TEST_WAIT_LIMIT, || {
-                HELD_THREAD_ENDED.load(Ordering::SeqCst)
-            }),
+            until(|| { HELD_THREAD_ENDED.load(Ordering::SeqCst) }),
             "the end of the thread that read the held folder never came"
         );
     }

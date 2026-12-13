@@ -1222,6 +1222,16 @@ mod measure_tests {
     use crate::queue::Band;
     use crate::threads::{NativeThreads, NoThreads, ThreadProvider};
 
+    /// Fixed (test): the length of a measure of the tests that has one.
+    const MEASURE_LENGTH: NanoDuration = NanoDuration(5_000_000);
+
+    /// Fixed (test): a sleep past the end of a measure of [`MEASURE_LENGTH`]: twice its length.
+    const PAST_THE_MEASURE: Duration = Duration::from_nanos(MEASURE_LENGTH.0 * 2);
+
+    /// Fixed (test): the window in which a worker that turns without work would move the count of
+    /// the empty searches: a fifth of a second.
+    const QUIET_WINDOW: Duration = Duration::from_millis(200);
+
     /// A scheduler without threads on two levels, whose measures last `window`. The window is
     /// given to the measure itself, after the start: a window of no length, or longer than
     /// its setting admits, is no configuration the scheduler takes, and these tests judge
@@ -1250,12 +1260,12 @@ mod measure_tests {
         let report = lock(&throttle.level.report).clone();
         assert_eq!(report.launched, before + 1);
         assert!(report.ended.is_some(), "{report:?}");
-        // A worker that turned without work would never let the count rest; looks of a fifth of
-        // a second each, at most the bound of a wait of the tests.
+        // A worker that turned without work would never let the count rest; looks of
+        // `QUIET_WINDOW` each, at most the bound of a wait of the tests.
         let empty = || scheduler.status().counter(crate::Counter::EmptySearches);
         let settled = until(|| {
             let seen = empty();
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(QUIET_WINDOW);
             empty() == seen
         });
         assert!(settled, "a worker turns without work");
@@ -1265,7 +1275,7 @@ mod measure_tests {
     /// A measure with no place to take, or of no length, is closed as it is launched.
     #[test]
     fn a_measure_with_nobody_or_no_time_closes_at_once() -> Result<(), TaskError> {
-        for (window, wanted) in [(NanoDuration(5_000_000), 0), (NanoDuration(0), 2)] {
+        for (window, wanted) in [(MEASURE_LENGTH, 0), (NanoDuration(0), 2)] {
             let scheduler = two_levels(window)?;
             let shared = &scheduler.shared;
             let throttle = &shared.throttle;
@@ -1283,13 +1293,13 @@ mod measure_tests {
     /// its deadline past, with an empty reading; past it, nobody keeps from sleeping for it.
     #[test]
     fn a_measure_nobody_joins_is_closed_past_its_deadline() -> Result<(), TaskError> {
-        let scheduler = two_levels(NanoDuration(5_000_000))?;
+        let scheduler = two_levels(MEASURE_LENGTH)?;
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         assert!(throttle.launch_measure(shared, 2));
         assert!(throttle.measure_epoch().is_some());
         assert!(throttle.place_for(shared, 0).is_some());
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(PAST_THE_MEASURE);
         assert_eq!(throttle.place_for(shared, 0), None);
         throttle.close_if_due(shared);
         assert_eq!(throttle.measure_epoch(), None);
@@ -1402,12 +1412,12 @@ mod measure_tests {
     /// point 1).
     #[test]
     fn while_the_start_reads_no_worker_closes_the_measure() -> Result<(), TaskError> {
-        let scheduler = two_levels(NanoDuration(5_000_000))?;
+        let scheduler = two_levels(MEASURE_LENGTH)?;
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         throttle.start_reads(true);
         assert!(throttle.launch_measure(shared, 2));
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(PAST_THE_MEASURE);
         throttle.close_if_due(shared);
         assert!(
             throttle.measure_epoch().is_some(),
@@ -1423,7 +1433,7 @@ mod measure_tests {
     /// start one window past the deadline at most: the start closes the measure without it.
     #[test]
     fn a_participant_kept_off_the_cores_does_not_hold_the_start() -> Result<(), TaskError> {
-        let scheduler = two_levels(NanoDuration(5_000_000))?;
+        let scheduler = two_levels(MEASURE_LENGTH)?;
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         throttle.start_reads(true);

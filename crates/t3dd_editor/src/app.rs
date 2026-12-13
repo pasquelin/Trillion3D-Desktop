@@ -517,7 +517,7 @@ pub(crate) fn open_settings(
     let (mut settings, mut link, _end) = join_host(start, options);
     // The schema the thread of the host reads, taken before the test looks at the lines.
     if let Some(link) = link.as_mut() {
-        let came = crate::test_kit::until(t3dd_base::test_support::TEST_WAIT_LIMIT, || {
+        let came = crate::test_kit::until(|| {
             settings.serve(link);
             settings.len() > 0 || settings.unreadable().is_some()
         });

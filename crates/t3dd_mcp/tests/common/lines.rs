@@ -9,6 +9,7 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use t3dd_base::test_support::TEST_PAUSE;
 use t3dd_mcp::{GateHost, McpSettings};
 use t3dd_reflect::{NumericRange, Reflected};
 use t3dd_settings::SettingRef;
@@ -33,14 +34,10 @@ const _: () = assert!(
 /// [`FACT_WAIT`]: a test that waits for a fact fails before such a wait ends.
 pub const LONG_WAIT_MS: u64 = 600_000;
 
-/// The pause between two looks at a fact no event tells: it leaves the core to the threads the
-/// test waits for, and never decides anything (the fact does).
-const LOOK_PAUSE: Duration = Duration::from_millis(1);
-
 /// Looks at `fact` until it holds, the thread parked briefly between two looks; fails, saying
 /// `what` was waited for, past [`FACT_WAIT`].
 pub fn until(what: &str, mut fact: impl FnMut() -> bool) -> Result<(), String> {
-    if t3dd_base::test_support::until_within(FACT_WAIT, LOOK_PAUSE, &mut fact) {
+    if t3dd_base::test_support::until_within(FACT_WAIT, TEST_PAUSE, &mut fact) {
         Ok(())
     } else {
         Err(format!("{what}: not seen within {FACT_WAIT:?}"))

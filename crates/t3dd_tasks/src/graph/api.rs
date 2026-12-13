@@ -1012,11 +1012,15 @@ mod tests {
     }
 
     /// Raises `held`, then holds the calling thread until `released` rises, at most the bound of
-    /// a wait of the tests: a hold never let go lets the worker go, and the test fails on its own
-    /// wait.
+    /// an inner wait of the tests: a hold never let go lets the worker go first, and the test
+    /// fails on its own wait.
     fn hold_until(held: &AtomicU64, released: &AtomicU64) {
         held.store(1, Ordering::Release);
-        let _released = crate::participant::until(|| released.load(Ordering::Acquire) != 0);
+        let _released = t3dd_base::test_support::until_within(
+            t3dd_base::test_support::TEST_INNER_WAIT_LIMIT,
+            crate::test_support::TEST_POLL,
+            &mut || released.load(Ordering::Acquire) != 0,
+        );
     }
 
     static HOLD: crate::fixed::TaskKind = crate::fixed::TaskKind {

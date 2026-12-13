@@ -466,10 +466,9 @@ impl RunningModule for Running {
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::{AtomicBool, Ordering};
-    use core::time::Duration;
     use std::sync::{Arc, Mutex, PoisonError};
 
-    use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
+    use t3dd_base::test_support::{Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
     use t3dd_base::{
         HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId,
     };
@@ -495,9 +494,6 @@ mod tests {
 
     /// The directory of the tests: no module beyond those present.
     static DIRECTORY: &[KnownModule] = &[];
-
-    /// The pause between two looks of a wait.
-    const LOOK_PAUSE: Duration = Duration::from_millis(1);
 
     /// The reference realisation, made on the thread of the loop.
     fn reference() -> Result<Box<dyn WindowBackend>, WindowError> {
@@ -665,7 +661,7 @@ mod tests {
         name: &str,
         state: ModuleState,
     ) -> bool {
-        until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             let wanted = host.board().wanted_generation();
             host.graphs_in_force(wanted);
             host.serve(
@@ -768,7 +764,7 @@ mod tests {
         // The loop runs before the module is switched off, as in an engine, where it starts with
         // the engine: its waker set.
         let link = std::sync::Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
-        assert!(until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || link
+        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || link
             .waker
             .get()
             .is_some()));
@@ -809,7 +805,7 @@ mod tests {
         };
         let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
         assert!(
-            until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || link
+            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || link
                 .waker
                 .get()
                 .is_some()
@@ -884,7 +880,7 @@ mod tests {
             let (fillers, full) = take_every_attached_place(scope, &scheduler)?;
             let main = std::thread::spawn(move || run.run(&NoEnd).err().map(|error| error.code));
             assert!(
-                until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || link
+                until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || link
                     .waker
                     .get()
                     .is_some()),
@@ -933,7 +929,7 @@ mod tests {
             return Err("a loop was given".into());
         };
         let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
-        assert!(until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || link
+        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || link
             .waker
             .get()
             .is_some()));
@@ -946,7 +942,7 @@ mod tests {
         assert!(main.join().unwrap_or(false), "it leaves without an error");
         switch(&host, "window", true, 2)?;
         assert!(
-            until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
+            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
                 let wanted = host.board().wanted_generation();
                 host.graphs_in_force(wanted);
                 host.serve(
@@ -980,7 +976,7 @@ mod tests {
         // The loop attaches by a life on its own thread: its class noted once it did.
         let link = Arc::clone(&client.shared.link);
         assert!(
-            until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || link
+            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || link
                 .main_class()
                 .is_some()),
             "the loop attached the main thread"
@@ -1004,7 +1000,7 @@ mod tests {
             .request_create(&spec)
             .map_err(|refused| refused.to_string())?;
         assert!(
-            until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || client
+            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || client
                 .window(id)
                 .is_ok_and(|view| view.created)),
             "the loop serves the life running"
@@ -1036,7 +1032,7 @@ mod tests {
         let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
         // The loop runs, as in an engine, where it starts with the engine: its thread attached,
         // its realisation made, the module not installed yet.
-        assert!(until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
+        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             CANCELLED_LOOP_MADE.load(Ordering::SeqCst)
         }));
         assert_eq!(host.board().state_of("window"), Some(ModuleState::Starting));
@@ -1071,12 +1067,12 @@ mod tests {
             return Err("a loop was given".into());
         };
         let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
-        assert!(until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
+        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             BARE_LOOP_MADE.load(Ordering::SeqCst)
         }));
         // The loop read the displays at its first passage and found none.
         let client = ctx.world.resource::<WindowState>()?.client.clone();
-        assert!(until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
+        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             client.shared.link.displays_seen() == crate::client::DisplaysSeen::None
         }));
         switch(&host, "window", false, 1)?;
@@ -1124,7 +1120,7 @@ mod tests {
         };
         let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
         let client = ctx.world.resource::<WindowState>()?.client.clone();
-        assert!(until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
+        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             client.shared.link.displays_seen() == crate::client::DisplaysSeen::None
         }));
         switch(&host, "window", false, 1)?;
@@ -1253,7 +1249,7 @@ mod tests {
         let id = client
             .request_create(&spec)
             .map_err(|refused| refused.to_string())?;
-        assert!(until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || client
+        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || client
             .window(id)
             .is_ok_and(|view| view.created)));
         let before = t3dd_journal::newest_sequence();
@@ -1262,7 +1258,7 @@ mod tests {
             .map_err(|refused| refused.to_string())?;
         let raw = id.raw();
         let mut heard = false;
-        assert!(until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
+        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             client.wake_loop();
             commands.sort_events(&mut sorter);
             heard |= commands
