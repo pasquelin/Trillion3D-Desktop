@@ -570,9 +570,9 @@ pub(crate) fn write_said_value(out: &mut String, value: &str, sign: char, langua
 }
 
 /// Writes after `out` the words a person reads of `value`, a value the host wrote, in `language`:
-/// a switch by the words of its state, an empty or absent value, or an empty list, by the word
-/// that says it is empty, a number as the window writes it, a text without its quotes, a list by
-/// its items ([`write_said_items`]).
+/// a switch by the words of its state, an empty or absent value, an empty list or an empty object,
+/// by the word that says it is empty, a number as the window writes it, a text without its quotes,
+/// a list by its items ([`write_said_items`]), an object by its members ([`write_said_members`]).
 fn write_said(out: &mut String, value: &serde_json::Value, sign: char, language: Language) {
     use serde_json::Value;
     use std::fmt::Write as _;
@@ -591,29 +591,71 @@ fn write_said(out: &mut String, value: &serde_json::Value, sign: char, language:
         Value::String(text) => out.push_str(text),
         Value::Array(items) if items.is_empty() => out.push_str(Label::ValueEmpty.text(language)),
         Value::Array(items) => write_said_items(out, items, sign, language),
-        Value::Object(_) => {
-            let _ = write!(out, "{value}");
+        Value::Object(members) if members.is_empty() => {
+            out.push_str(Label::ValueEmpty.text(language));
+        }
+        Value::Object(members) => write_said_members(out, members, sign, language),
+    }
+}
+
+/// Writes after `out` a value inside a list or an object, in `language`: a list between brackets
+/// and an object between braces, so that their items are never read as those of the list or the
+/// object around them (« [1, 2], [3] », not « 1, 2, 3 »); any other value as [`write_said`] says
+/// it.
+fn write_said_inside(out: &mut String, value: &serde_json::Value, sign: char, language: Language) {
+    match value {
+        serde_json::Value::Array(items) => {
+            out.push('[');
+            write_said_items(out, items, sign, language);
+            out.push(']');
+        }
+        serde_json::Value::Object(members) => {
+            out.push('{');
+            write_said_members(out, members, sign, language);
+            out.push('}');
+        }
+        other => write_said(out, other, sign, language),
+    }
+}
+
+/// Writes after `out` the members of an object the host wrote, in `language`: each its name and
+/// its value as the language writes them (« clé : valeur », [`Label::NameAndValue`]), parted by
+/// the sign of a list of the region ([`crate::labels::list_sign`]). The one writing of an object
+/// for a person.
+fn write_said_members(
+    out: &mut String,
+    members: &serde_json::Map<String, serde_json::Value>,
+    sign: char,
+    language: Language,
+) {
+    let pair = Label::NameAndValue.text(language);
+    for (rank, (name, value)) in members.iter().enumerate() {
+        if rank > 0 {
+            out.push_str(crate::labels::list_sign(sign));
+        }
+        // The words of the pair, the name and the value in their places, written straight after
+        // `out`: no intermediate text.
+        let mut parts = pair.split("{}");
+        out.push_str(parts.next().unwrap_or_default());
+        out.push_str(name);
+        out.push_str(parts.next().unwrap_or_default());
+        write_said_inside(out, value, sign, language);
+        for part in parts {
+            out.push_str(part);
         }
     }
 }
 
 /// Writes after `out` the items of a list the host wrote, in `language`, parted by the sign of a
 /// list of the region ([`crate::labels::list_sign`]), so that the decimals of a number are never
-/// read as two; a list inside the list between brackets, so that its items are never read as those
-/// of the list around it (« [1, 2], [3] », not « 1, 2, 3 »). The one writing of a list for a
-/// person.
+/// read as two; a list or an object inside the list between its brackets or its braces
+/// ([`write_said_inside`]). The one writing of a list for a person.
 fn write_said_items(out: &mut String, items: &[serde_json::Value], sign: char, language: Language) {
     for (rank, item) in items.iter().enumerate() {
         if rank > 0 {
             out.push_str(crate::labels::list_sign(sign));
         }
-        if let serde_json::Value::Array(inner) = item {
-            out.push('[');
-            write_said_items(out, inner, sign, language);
-            out.push(']');
-        } else {
-            write_said(out, item, sign, language);
-        }
+        write_said_inside(out, item, sign, language);
     }
 }
 
@@ -769,7 +811,7 @@ pub(crate) fn write_origin(
         let source = source_words(&candidate.position, language);
         crate::labels::fill(
             out,
-            Label::OriginCandidate.text(language),
+            Label::NameAndValue.text(language),
             &[&source, &said_value(&candidate.value, sign, language)],
         );
         if !candidate.origin.is_empty() {
@@ -1002,6 +1044,22 @@ mod tests {
         // An empty list is said empty; a list inside a list keeps its brackets.
         assert_eq!(said_value("[]", ',', french), "Vide");
         assert_eq!(said_value("[[1,2],[3],[]]", '.', french), "[1, 2], [3], []");
+        // An object is said by its members, « name : value », parted as a list; an object or a
+        // list inside it between its braces or its brackets; an empty object is said empty.
+        assert_eq!(
+            said_value(
+                r#"{"far":0.5,"on":true,"near":{"a":1},"steps":[1,2]}"#,
+                ',',
+                french
+            ),
+            "far : 0,5; on : Activé; near : {a : 1}; steps : [1; 2]"
+        );
+        assert_eq!(
+            said_value(r#"{"far":0.5,"on":false}"#, '.', english()),
+            "far: 0.5, on: Off"
+        );
+        assert_eq!(said_value("{}", ',', french), "Vide");
+        assert_eq!(said_value(r#"[{"a":1},{}]"#, '.', french), "{a : 1}, {}");
         assert_eq!(
             said_value("18446744073709551615", ',', french),
             "18446744073709551615"

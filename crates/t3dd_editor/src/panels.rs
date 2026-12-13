@@ -5568,10 +5568,7 @@ mod tests {
         assert_eq!(
             said,
             [
-                (
-                    "Échelle (%)",
-                    t3dd_controls::widgets::FormValue::Number(100.0)
-                ),
+                ("Échelle", t3dd_controls::widgets::FormValue::Number(100.0)),
                 ("Adaptative", t3dd_controls::widgets::FormValue::On(false)),
             ]
         );
@@ -7647,6 +7644,52 @@ mod tests {
                     assert_eq!(field.tool, Some(Icon::Eye));
                 }
                 _ => assert_eq!(field.tool, None, "{}", field.name),
+            }
+        }
+    }
+
+    /// A field that writes its unit after its value (`sample_data::measured`, a span, a line of
+    /// example of a unit) has no unit in its name, in any language: the unit is said at one place,
+    /// the field (editeur.md amendment 18). A name that ends between brackets is refused, but for
+    /// the words that say what the line is about, not its unit (« Erreur en pixels (LOD) »).
+    /// Fault caught: « Walk (m/s) » beside a field that writes « m/s », « RAM Budget (MB) »
+    /// beside one that writes « MiB ».
+    #[test]
+    fn a_field_that_writes_its_unit_has_none_in_its_name() {
+        /// Fixed (structure): the words between brackets that end a name and say what the line is
+        /// about: the level of detail.
+        const ABOUT: [&str; 1] = ["(LOD)"];
+        let measured_forms = (0..=u8::MAX)
+            .flat_map(form_rows)
+            .filter_map(|(name, kind, ..)| match kind {
+                FormKind::Number(spec) if !spec.unit.is_empty() => Some(*name),
+                FormKind::Span(..) => Some(*name),
+                _ => None,
+            });
+        let measured_rows = crate::sample_data::ROWS
+            .iter()
+            .filter_map(|row| match row.kind {
+                crate::sample_data::Kind::Number { unit, .. }
+                    if !unit.words(Language::English).is_empty() =>
+                {
+                    Some(row.title)
+                }
+                _ => None,
+            });
+        let names: Vec<Label> = measured_forms.chain(measured_rows).collect();
+        assert!(
+            names.len() > 40,
+            "the fields that write a unit: {}",
+            names.len()
+        );
+        for name in names {
+            for language in (0..crate::labels::LANGUAGE_COUNT).filter_map(Language::of_rank) {
+                let words = name.text(language);
+                assert!(
+                    ABOUT.iter().any(|about| words.ends_with(about))
+                        || (!words.ends_with(')') && !words.ends_with('）')),
+                    "{name:?} in {language:?} says its unit, which its field writes: {words}"
+                );
             }
         }
     }

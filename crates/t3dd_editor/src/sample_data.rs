@@ -4,7 +4,7 @@
 //! value of example itself: it reads this table, and the commands `editor.sample.*` change the
 //! values here as they change the engine's settings in its registry.
 
-use crate::labels::{Label, Language, UnitSaid, unit_said, words_of_unit};
+use crate::labels::{Label, Language, SymbolUnit, words_of_unit};
 use t3dd_controls::canvas::{Pixel, rgb};
 use t3dd_controls::settings::TextValues;
 use t3dd_reflect::Unit;
@@ -904,7 +904,10 @@ const PROMPT_ROWS: u8 = 4;
 /// size of the image, the steps, the seed.
 pub(crate) static GENERATION_FIELDS: [SampleField; 5] = {
     use t3dd_controls::widgets::{FormKind, FormValue, NumberSpec};
-    let side = FormKind::Number(NumberSpec::new(64.0, 0).within(256.0, 2048.0));
+    let side = measured(
+        NumberSpec::new(64.0, 0).within(256.0, 2048.0),
+        SymbolUnit::Pixel,
+    );
     [
         (
             Label::GenPrompt,
@@ -937,7 +940,11 @@ const SCALE_PERCENT: (f64, f64) = (33.0, 100.0);
 /// percent of the view per side (the whole view while the engine draws at no share of its own),
 /// whether it adapts to the time of an image (off).
 pub(crate) static RESOLUTION_FIELDS: [SampleField; 2] = [
-    number_field(Label::QualityScale, bounded(1.0, 0, SCALE_PERCENT), 100.0),
+    number_field(
+        Label::QualityScale,
+        measured(number_spec(1.0, 0, SCALE_PERCENT), SymbolUnit::Percent),
+        100.0,
+    ),
     (
         Label::QualityDynamic,
         t3dd_controls::widgets::FormKind::Switch,
@@ -975,16 +982,35 @@ const fn switch_field(name: Label, on: bool) -> SampleField {
 
 /// A number of a field of example: `step`, `decimals`, from `min` up with no end.
 const fn from_least(step: f64, decimals: usize, min: f64) -> t3dd_controls::widgets::FormKind {
-    bounded(step, decimals, (min, f64::INFINITY))
+    t3dd_controls::widgets::FormKind::Number(from_least_spec(step, decimals, min))
+}
+
+/// What [`from_least`] is, for a field [`measured`] in a unit.
+const fn from_least_spec(
+    step: f64,
+    decimals: usize,
+    min: f64,
+) -> t3dd_controls::widgets::NumberSpec {
+    number_spec(step, decimals, (min, f64::INFINITY))
 }
 
 /// Fixed (structure): data of example: the world of the scene, as the web editor's properties lay it: the gravity (m/s², the Earth's by
 /// default), the height under which a player falling starts again (m).
 pub(crate) static WORLD_FIELDS: [SampleField; 2] = [
-    number_field(Label::FieldGravity, from_least(0.1, 2, 0.0), 9.81),
+    number_field(
+        Label::FieldGravity,
+        measured(
+            from_least_spec(0.1, 2, 0.0),
+            SymbolUnit::MeterPerSecondSquared,
+        ),
+        9.81,
+    ),
     number_field(
         Label::FieldFallLimit,
-        bounded(1.0, 0, (f64::NEG_INFINITY, f64::INFINITY)),
+        measured(
+            number_spec(1.0, 0, (f64::NEG_INFINITY, f64::INFINITY)),
+            SymbolUnit::Meter,
+        ),
         -30.0,
     ),
 ];
@@ -1061,7 +1087,11 @@ const SHARE: t3dd_controls::widgets::FormKind = bounded(0.01, 2, (0.0, 1.0));
 /// colour of the ground.
 pub(crate) static ATMOSPHERE_FIELDS: [SampleField; 12] = [
     number_field(Label::SkyHazeFar, from_least(0.1, 2, 0.0), 1.0),
-    number_field(Label::SkyHazeStart, from_least(0.1, 2, 0.0), 0.1),
+    number_field(
+        Label::SkyHazeStart,
+        measured(from_least_spec(0.1, 2, 0.0), SymbolUnit::Kilometer),
+        0.1,
+    ),
     number_field(Label::SkyRed, from_least(0.1, 2, 0.0), 1.0),
     number_field(Label::SkyGreen, from_least(0.1, 2, 0.0), 1.0),
     number_field(Label::SkyBlue, from_least(0.1, 2, 0.0), 1.0),
@@ -1069,7 +1099,11 @@ pub(crate) static ATMOSPHERE_FIELDS: [SampleField; 12] = [
     number_field(Label::SkyAirGreen, from_least(0.1, 2, 0.0), 1.0),
     number_field(Label::SkyAirBlue, from_least(0.1, 2, 0.0), 1.0),
     number_field(Label::SkyInFog, from_least(0.1, 2, 0.0), 1.0),
-    number_field(Label::SkySunLeast, bounded(1.0, 0, (-90.0, 90.0)), -90.0),
+    number_field(
+        Label::SkySunLeast,
+        measured(number_spec(1.0, 0, (-90.0, 90.0)), SymbolUnit::Degree),
+        -90.0,
+    ),
     number_field(Label::SkySunHalo, bounded(0.01, 3, (-0.999, 0.999)), 0.8),
     colour_field(Label::SkyGroundColour, GROUND_GREY),
 ];
@@ -1078,13 +1112,33 @@ pub(crate) static ATMOSPHERE_FIELDS: [SampleField; 12] = [
 /// its place (its height, its heading), its intensity, its tint by temperature, its colour, the
 /// size of its disk, its shadows, the tint of its disk, its shadows in the air.
 pub(crate) static SUN_FIELDS: [SampleField; 10] = [
-    number_field(Label::SkySunHeight, free(1.0, 4), -16.2856),
-    number_field(Label::SkySunHeading, free(1.0, 4), 43.7319),
-    number_field(Label::SkySunIntensity, from_least(0.1, 2, 0.0), 6.0),
+    number_field(
+        Label::SkySunHeight,
+        measured(free_spec(1.0, 4), SymbolUnit::Degree),
+        -16.2856,
+    ),
+    number_field(
+        Label::SkySunHeading,
+        measured(free_spec(1.0, 4), SymbolUnit::Degree),
+        43.7319,
+    ),
+    number_field(
+        Label::SkySunIntensity,
+        measured(from_least_spec(0.1, 2, 0.0), SymbolUnit::Lux),
+        6.0,
+    ),
     switch_field(Label::SkyNaturalTint, true),
-    number_field(Label::SkyTemperature, free(10.0, 0), 6500.0),
+    number_field(
+        Label::SkyTemperature,
+        measured(free_spec(10.0, 0), SymbolUnit::Kelvin),
+        6500.0,
+    ),
     colour_field(Label::SkyColour, WHITE),
-    number_field(Label::SkyDiskSize, bounded(0.01, 4, (0.0, 180.0)), 0.7357),
+    number_field(
+        Label::SkyDiskSize,
+        measured(number_spec(0.01, 4, (0.0, 180.0)), SymbolUnit::Degree),
+        0.7357,
+    ),
     switch_field(Label::SkyCastsShadows, true),
     colour_field(Label::SkyDiskTint, WHITE),
     switch_field(Label::SkyShadowsInAir, true),
@@ -1108,9 +1162,17 @@ pub(crate) static FOG_FIELDS: [SampleField; 6] = [
     number_field(Label::SkyDensity, from_least(0.001, 3, 0.0), 0.002),
     colour_field(Label::SkyColour, BLACK),
     number_field(Label::SkyFalloff, from_least(0.001, 3, 0.0), 0.02),
-    number_field(Label::SkyBaseHeight, free(1.0, 2), 0.0),
+    number_field(
+        Label::SkyBaseHeight,
+        measured(free_spec(1.0, 2), SymbolUnit::Meter),
+        0.0,
+    ),
     number_field(Label::SkyMaxOpacity, SHARE, 1.0),
-    number_field(Label::SkyFogStart, from_least(1.0, 0, 0.0), 0.0),
+    number_field(
+        Label::SkyFogStart,
+        measured(from_least_spec(1.0, 0, 0.0), SymbolUnit::Meter),
+        0.0,
+    ),
 ];
 
 /// Fixed (structure): data of example: the clouds, their first lines as the web editor lays them, with the engine's defaults: the
@@ -1118,9 +1180,21 @@ pub(crate) static FOG_FIELDS: [SampleField; 6] = [
 pub(crate) static CLOUD_FIELDS: [SampleField; 12] = [
     number_field(Label::SkyCoverage, free(0.01, 2), -0.2),
     number_field(Label::SkyDensity, free(0.001, 3), 0.008),
-    number_field(Label::SkyAltitude, free(0.1, 1), 5.0),
-    number_field(Label::SkyThickness, from_least(0.1, 1, 0.1), 10.0),
-    number_field(Label::SkyPatternSize, from_least(1.0, 0, 1.0), 256.0),
+    number_field(
+        Label::SkyAltitude,
+        measured(free_spec(0.1, 1), SymbolUnit::Kilometer),
+        5.0,
+    ),
+    number_field(
+        Label::SkyThickness,
+        measured(from_least_spec(0.1, 1, 0.1), SymbolUnit::Kilometer),
+        10.0,
+    ),
+    number_field(
+        Label::SkyPatternSize,
+        measured(from_least_spec(1.0, 0, 1.0), SymbolUnit::Kilometer),
+        256.0,
+    ),
     number_field(Label::SkyWindX, free(0.1, 2), 1.0),
     number_field(Label::SkyWindZ, free(0.1, 2), 1.0),
     number_field(Label::SkyWindUp, free(0.1, 2), 0.5),
@@ -1199,20 +1273,14 @@ const fn number_field(
     )
 }
 
-/// A field of a number of `spec`, `unit` written after its value: the symbol of that unit
-/// ([`unit_said`]), the same in every language, held by the field itself, so that no form reads it
-/// again at each image. A unit said by a translated word has no words that hold in every language:
-/// it stops the compilation only where the call is evaluated at compilation, in a `static` or a
-/// `const` (the tables of the fields are); called anywhere else, it would stop the program when
-/// run.
+/// A field of a number of `spec`, `unit` written after its value: its symbol, the same in every
+/// language, held by the field itself, so that no form reads it again at each image. A unit said
+/// by a translated word is no [`SymbolUnit`]: a field measured in one does not compile.
 const fn measured(
     spec: t3dd_controls::widgets::NumberSpec,
-    unit: Unit,
+    unit: SymbolUnit,
 ) -> t3dd_controls::widgets::FormKind {
-    let UnitSaid::Symbol(symbol) = unit_said(unit) else {
-        panic!("a field of example is measured in a unit that is a symbol");
-    };
-    t3dd_controls::widgets::FormKind::Number(spec.unit(symbol))
+    t3dd_controls::widgets::FormKind::Number(spec.unit(unit.symbol()))
 }
 
 /// A number of the character that is never under zero, of `step` and `decimals`: a speed, a
@@ -1243,39 +1311,39 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
         &[
             number_field(
                 Label::SetupWalkSpeed,
-                measured(positive_spec(0.1, 2), Unit::MeterPerSecond),
+                measured(positive_spec(0.1, 2), SymbolUnit::MeterPerSecond),
                 6.0,
             ),
             number_field(
                 Label::SetupAcceleration,
-                measured(positive_spec(0.1, 2), Unit::MeterPerSecondSquared),
+                measured(positive_spec(0.1, 2), SymbolUnit::MeterPerSecondSquared),
                 20.48,
             ),
             number_field(Label::SetupFootFriction, positive(0.1, 2), 8.0),
             number_field(
                 Label::SetupGroundBraking,
-                measured(positive_spec(0.1, 2), Unit::MeterPerSecondSquared),
+                measured(positive_spec(0.1, 2), SymbolUnit::MeterPerSecondSquared),
                 20.48,
             ),
             number_field(Label::SetupBrakeMultiplier, positive(0.1, 2), 2.0),
             number_field(
                 Label::SetupStickLeastSpeed,
-                measured(positive_spec(0.1, 2), Unit::MeterPerSecond),
+                measured(positive_spec(0.1, 2), SymbolUnit::MeterPerSecond),
                 0.0,
             ),
             number_field(
                 Label::SetupStepHeight,
-                measured(positive_spec(0.01, 2), Unit::Meter),
+                measured(positive_spec(0.01, 2), SymbolUnit::Meter),
                 0.45,
             ),
             number_field(
                 Label::SetupMaxSlope,
-                measured(positive_spec(1.0, 3), Unit::Degree),
+                measured(positive_spec(1.0, 3), SymbolUnit::Degree),
                 44.765,
             ),
             number_field(
                 Label::SetupTurnSpeed,
-                measured(positive_spec(30.0, 0), Unit::DegreePerSecond),
+                measured(positive_spec(30.0, 0), SymbolUnit::DegreePerSecond),
                 0.0,
             ),
         ],
@@ -1287,13 +1355,13 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
         &[
             number_field(
                 Label::SetupJumpSpeed,
-                measured(positive_spec(0.1, 2), Unit::MeterPerSecond),
+                measured(positive_spec(0.1, 2), SymbolUnit::MeterPerSecond),
                 4.2,
             ),
             number_field(Label::SetupJumps, from_least(1.0, 0, 1.0), 1.0),
             number_field(
                 Label::SetupJumpHoldTime,
-                measured(positive_spec(0.01, 2), Unit::Second),
+                measured(positive_spec(0.01, 2), SymbolUnit::Second),
                 0.0,
             ),
             switch_field(Label::SetupHeldJumpGravity, true),
@@ -1302,19 +1370,19 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
             number_field(Label::SetupAirBoost, positive(0.1, 2), 2.0),
             number_field(
                 Label::SetupAirBoostBelow,
-                measured(positive_spec(0.01, 2), Unit::MeterPerSecond),
+                measured(positive_spec(0.01, 2), SymbolUnit::MeterPerSecond),
                 0.25,
             ),
             number_field(Label::SetupGravityShare, positive(0.1, 2), 1.0),
             number_field(
                 Label::SetupAirBraking,
-                measured(positive_spec(0.1, 2), Unit::MeterPerSecondSquared),
+                measured(positive_spec(0.1, 2), SymbolUnit::MeterPerSecondSquared),
                 0.0,
             ),
             number_field(Label::SetupAirSideFriction, positive(0.1, 2), 0.0),
             number_field(
                 Label::SetupFallSpeedMost,
-                measured(positive_spec(1.0, 0), Unit::MeterPerSecond),
+                measured(positive_spec(1.0, 0), SymbolUnit::MeterPerSecond),
                 40.0,
             ),
         ],
@@ -1325,7 +1393,7 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
         false,
         &[number_field(
             Label::SetupEyeHeight,
-            measured(positive_spec(0.01, 2), Unit::Meter),
+            measured(positive_spec(0.01, 2), SymbolUnit::Meter),
             1.52,
         )],
     ),
@@ -1336,12 +1404,12 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
         &[
             number_field(
                 Label::SetupMass,
-                measured(positive_spec(1.0, 0), Unit::Kilogram),
+                measured(positive_spec(1.0, 0), SymbolUnit::Kilogram),
                 100.0,
             ),
             number_field(
                 Label::SetupPushStrength,
-                measured(positive_spec(1.0, 0), Unit::Newton),
+                measured(positive_spec(1.0, 0), SymbolUnit::Newton),
                 250.0,
             ),
         ],
@@ -1359,22 +1427,22 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
             ),
             number_field(
                 Label::SetupLookDown,
-                measured(free_spec(1.0, 0), Unit::Degree),
+                measured(free_spec(1.0, 0), SymbolUnit::Degree),
                 -89.0,
             ),
             number_field(
                 Label::SetupLookUp,
-                measured(free_spec(1.0, 0), Unit::Degree),
+                measured(free_spec(1.0, 0), SymbolUnit::Degree),
                 89.0,
             ),
             number_field(
                 Label::SetupHeadBob,
-                measured(positive_spec(0.001, 3), Unit::Meter),
+                measured(positive_spec(0.001, 3), SymbolUnit::Meter),
                 0.035,
             ),
             number_field(
                 Label::SetupLandingDip,
-                measured(positive_spec(0.01, 2), Unit::Second),
+                measured(positive_spec(0.01, 2), SymbolUnit::Second),
                 0.06,
             ),
         ],
@@ -1387,12 +1455,12 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
             switch_field(Label::SetupCanCrouch, false),
             number_field(
                 Label::SetupCrouchHeight,
-                measured(positive_spec(0.01, 2), Unit::Meter),
+                measured(positive_spec(0.01, 2), SymbolUnit::Meter),
                 0.8,
             ),
             number_field(
                 Label::SetupCrouchSpeed,
-                measured(positive_spec(0.1, 2), Unit::MeterPerSecond),
+                measured(positive_spec(0.1, 2), SymbolUnit::MeterPerSecond),
                 3.0,
             ),
             switch_field(Label::SetupCrouchFromFeet, false),
@@ -1406,12 +1474,12 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
             switch_field(Label::SetupCanSwim, true),
             number_field(
                 Label::SetupSwimSpeed,
-                measured(positive_spec(0.1, 2), Unit::MeterPerSecond),
+                measured(positive_spec(0.1, 2), SymbolUnit::MeterPerSecond),
                 3.0,
             ),
             number_field(
                 Label::SetupSwimBraking,
-                measured(positive_spec(0.1, 2), Unit::MeterPerSecondSquared),
+                measured(positive_spec(0.1, 2), SymbolUnit::MeterPerSecondSquared),
                 0.0,
             ),
             number_field(Label::SetupBuoyancy, positive(0.1, 2), 1.0),
@@ -1419,12 +1487,12 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
             switch_field(Label::SetupFlying, false),
             number_field(
                 Label::SetupFlySpeed,
-                measured(positive_spec(0.1, 2), Unit::MeterPerSecond),
+                measured(positive_spec(0.1, 2), SymbolUnit::MeterPerSecond),
                 6.0,
             ),
             number_field(
                 Label::SetupFlyBraking,
-                measured(positive_spec(0.1, 2), Unit::MeterPerSecondSquared),
+                measured(positive_spec(0.1, 2), SymbolUnit::MeterPerSecondSquared),
                 0.0,
             ),
         ],
@@ -1436,12 +1504,12 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
         &[
             number_field(
                 Label::SetupBrakingStep,
-                measured(positive_spec(0.001, 4), Unit::Second),
+                measured(positive_spec(0.001, 4), SymbolUnit::Second),
                 1.0 / 33.0,
             ),
             number_field(
                 Label::SetupLongestStep,
-                measured(positive_spec(0.01, 2), Unit::Second),
+                measured(positive_spec(0.01, 2), SymbolUnit::Second),
                 0.05,
             ),
             number_field(Label::SetupSubsteps, from_least(1.0, 0, 1.0), 8.0),
@@ -1686,16 +1754,19 @@ impl Samples {
 mod tests {
     use super::*;
 
-    /// A field of the character measured in a unit holds the symbol of that unit, the same in every
-    /// language, resolved once where the field is declared: no form reads it again at each image
-    /// (editeur.md amendment 18). Fault caught: a unit written as the schemas write it (« m/s2 »)
-    /// and read back into words at each image and each move of the pointer.
+    /// A field of example measured in a unit — of the character, of the sky, of the world —
+    /// holds the symbol of that unit, the same in every language, resolved once where the field is
+    /// declared: no form reads it again at each image (editeur.md amendment 18). Fault caught: a
+    /// unit written as the schemas write it (« m/s2 ») and read back into words at each image and
+    /// each move of the pointer; the sun's height and heading, whose unit only their names said.
     #[test]
     fn a_field_of_the_character_holds_the_symbol_of_its_unit() {
         let unit_of = |name: Label| {
             CHARACTER_GROUPS
                 .iter()
                 .flat_map(|(_, _, _, fields)| fields.iter())
+                .chain(SUN_FIELDS.iter())
+                .chain(WORLD_FIELDS.iter())
                 .find(|(field, ..)| *field == name)
                 .map(|(_, kind, ..)| match kind {
                     t3dd_controls::widgets::FormKind::Number(spec) => spec.unit,
@@ -1706,6 +1777,10 @@ mod tests {
         assert_eq!(unit_of(Label::SetupMaxSlope), Some("°"));
         assert_eq!(unit_of(Label::SetupEyeHeight), Some("m"));
         assert_eq!(unit_of(Label::SetupFootFriction), Some(""));
+        assert_eq!(unit_of(Label::SkySunHeight), Some("°"));
+        assert_eq!(unit_of(Label::SkySunHeading), Some("°"));
+        assert_eq!(unit_of(Label::SkySunIntensity), Some("lx"));
+        assert_eq!(unit_of(Label::FieldGravity), Some("m/s²"));
     }
 
     /// The window of the licences names the set the outlines of the icons come from, its version

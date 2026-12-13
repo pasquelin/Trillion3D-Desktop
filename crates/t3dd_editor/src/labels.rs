@@ -252,7 +252,7 @@ pub(crate) fn words_of_unit(unit: t3dd_reflect::Unit, language: Language) -> &'s
 
 /// How a unit of the closed list of the schemas is said after a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UnitSaid {
+enum UnitSaid {
     /// A symbol, the same in every language, written as it is printed; empty for no unit, a
     /// ratio, a count.
     Symbol(&'static str),
@@ -260,50 +260,95 @@ pub(crate) enum UnitSaid {
     Word(Label),
 }
 
+/// A unit of the schemas said by a symbol, the same in every language: the only units a field
+/// that holds the words of its unit itself can be measured in
+/// ([`crate::sample_data::CHARACTER_GROUPS`]). A unit said by a translated word (bytes, ticks,
+/// frames, samples) is none of these, so that a field measured in one does not compile. Its
+/// symbol is written here, at one place: [`unit_said`] says these units by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SymbolUnit {
+    Meter,
+    Kilometer,
+    Second,
+    Degree,
+    MeterPerSecond,
+    MeterPerSecondSquared,
+    DegreePerSecond,
+    Kilogram,
+    Newton,
+    Kelvin,
+    Lux,
+    Pixel,
+    Percent,
+}
+
+impl SymbolUnit {
+    /// Its symbol, as it is printed.
+    pub(crate) const fn symbol(self) -> &'static str {
+        use t3dd_base::PhotometricUnit;
+        use t3dd_reflect::Unit;
+        match self {
+            Self::Meter => Unit::Meter.as_str(),
+            Self::Kilometer => Unit::Kilometer.as_str(),
+            Self::Second => Unit::Second.as_str(),
+            Self::Degree => "°",
+            Self::MeterPerSecond => Unit::MeterPerSecond.as_str(),
+            Self::MeterPerSecondSquared => "m/s²",
+            Self::DegreePerSecond => "°/s",
+            Self::Kilogram => Unit::Kilogram.as_str(),
+            Self::Newton => Unit::Newton.as_str(),
+            Self::Kelvin => Unit::Kelvin.as_str(),
+            Self::Lux => PhotometricUnit::Illuminance.as_str(),
+            Self::Pixel => Unit::Pixel.as_str(),
+            Self::Percent => "%",
+        }
+    }
+}
+
 /// How `unit` is said ([`unit_words`]): a symbol of the International System, the same in every
-/// language, or a word of the table. Evaluated at compilation where a unit is declared in a table
-/// of the code, which then holds its symbol and reads nothing again
-/// ([`crate::sample_data::CHARACTER_GROUPS`]).
-pub(crate) const fn unit_said(unit: t3dd_reflect::Unit) -> UnitSaid {
+/// language ([`SymbolUnit`] for those a field holds), or a word of the table.
+const fn unit_said(unit: t3dd_reflect::Unit) -> UnitSaid {
     use t3dd_base::PhotometricUnit;
     use t3dd_reflect::Unit;
-    match unit {
-        Unit::None | Unit::Ratio | Unit::Count(_) => UnitSaid::Symbol(""),
-        Unit::SquareMeter => UnitSaid::Symbol("m²"),
-        Unit::CubicMeter => UnitSaid::Symbol("m³"),
-        Unit::Microsecond => UnitSaid::Symbol("µs"),
-        Unit::Degree => UnitSaid::Symbol("°"),
-        Unit::MeterPerSecondSquared => UnitSaid::Symbol("m/s²"),
-        Unit::DegreePerSecond => UnitSaid::Symbol("°/s"),
-        Unit::KilogramPerCubicMeter => UnitSaid::Symbol("kg/m³"),
-        Unit::NewtonMeter => UnitSaid::Symbol("N·m"),
-        Unit::Percent => UnitSaid::Symbol("%"),
-        Unit::Light(PhotometricUnit::Exposure) => UnitSaid::Symbol("EV100"),
-        Unit::Byte => UnitSaid::Word(Label::UnitBytes),
-        Unit::Tick => UnitSaid::Word(Label::UnitTicks),
-        Unit::Frame => UnitSaid::Word(Label::UnitFrames),
-        Unit::Sample => UnitSaid::Word(Label::UnitSamples),
-        Unit::Meter
-        | Unit::Millimeter
+    let symbol = match unit {
+        Unit::Meter => SymbolUnit::Meter,
+        Unit::Kilometer => SymbolUnit::Kilometer,
+        Unit::Second => SymbolUnit::Second,
+        Unit::Degree => SymbolUnit::Degree,
+        Unit::MeterPerSecond => SymbolUnit::MeterPerSecond,
+        Unit::MeterPerSecondSquared => SymbolUnit::MeterPerSecondSquared,
+        Unit::DegreePerSecond => SymbolUnit::DegreePerSecond,
+        Unit::Kilogram => SymbolUnit::Kilogram,
+        Unit::Newton => SymbolUnit::Newton,
+        Unit::Kelvin => SymbolUnit::Kelvin,
+        Unit::Light(PhotometricUnit::Illuminance) => SymbolUnit::Lux,
+        Unit::Pixel => SymbolUnit::Pixel,
+        Unit::Percent => SymbolUnit::Percent,
+        Unit::None | Unit::Ratio | Unit::Count(_) => return UnitSaid::Symbol(""),
+        Unit::SquareMeter => return UnitSaid::Symbol("m²"),
+        Unit::CubicMeter => return UnitSaid::Symbol("m³"),
+        Unit::Microsecond => return UnitSaid::Symbol("µs"),
+        Unit::KilogramPerCubicMeter => return UnitSaid::Symbol("kg/m³"),
+        Unit::NewtonMeter => return UnitSaid::Symbol("N·m"),
+        Unit::Light(PhotometricUnit::Exposure) => return UnitSaid::Symbol("EV100"),
+        Unit::Byte => return UnitSaid::Word(Label::UnitBytes),
+        Unit::Tick => return UnitSaid::Word(Label::UnitTicks),
+        Unit::Frame => return UnitSaid::Word(Label::UnitFrames),
+        Unit::Sample => return UnitSaid::Word(Label::UnitSamples),
+        Unit::Millimeter
         | Unit::Centimeter
-        | Unit::Kilometer
-        | Unit::Second
         | Unit::Millisecond
         | Unit::Nanosecond
         | Unit::Hertz
         | Unit::Radian
-        | Unit::MeterPerSecond
         | Unit::RadianPerSecond
-        | Unit::Kilogram
-        | Unit::Newton
         | Unit::Pascal
-        | Unit::Kelvin
-        | Unit::Pixel
         | Unit::Light(_)
         | Unit::Decibel
         | Unit::DecibelTruePeak
-        | Unit::Lkfs => UnitSaid::Symbol(unit.as_str()),
-    }
+        | Unit::Lkfs => return UnitSaid::Symbol(unit.as_str()),
+    };
+    UnitSaid::Symbol(symbol.symbol())
 }
 
 /// A word, or a phrase, of the window.
@@ -1105,7 +1150,7 @@ pub(crate) enum Label {
     LimitBetween,
     LimitAtLeast,
     LimitAtMost,
-    OriginCandidate,
+    NameAndValue,
     OriginMasked,
     OriginLimit,
     OriginReads,
@@ -1845,7 +1890,7 @@ impl Label {
             L::ToolDuplicate => ["Dupliquer", "Duplicate", "Duplizieren", "Duplicar", "डुप्लिकेट करें", "Duplikat", "Duplica", "複製", "복제", "Duplicar", "Дублировать", "Çoğalt", "Nhân bản", "创建副本", "تكرار"],
             L::ToolDuplicateHelp => ["Poser une copie de la sélection au même endroit", "Puts a copy of the selection in the same place", "Setzt eine Kopie der Auswahl an dieselbe Stelle", "Pone una copia de la selección en el mismo sitio", "चयन की एक कॉपी उसी जगह रखता है", "Menempatkan salinan seleksi di tempat yang sama", "Posa una copia della selezione nello stesso punto", "選択のコピーを同じ場所に配置します。", "선택의 복제본을 같은 자리에 놓습니다", "Colocar uma cópia da seleção no mesmo lugar", "Помещает копию выделения на то же место", "Seçimin bir kopyasını aynı yere koyar", "Đặt một bản sao của vùng chọn ngay tại chỗ cũ", "在原位放一份选择内容的副本", "يضع نسخة من التحديد في المكان نفسه"],
             L::ToolGroup => ["Grouper", "Group", "Gruppieren", "Agrupar", "ग्रुप बनाएं", "Grup", "Raggruppa", "グループ化", "그룹", "Agrupar", "Сгруппировать", "Grupla", "Nhóm", "编组", "تجميع"],
-            L::ToolGroupHelp => ["Ranger la sélection sous un même groupe", "Files the selection under one group", "Ordnet die Auswahl unter einer Gruppe ein", "Agrupa la selección bajo un mismo grupo", "चयन को एक ही ग्रुप के नीचे रखता है", "Mengajukan seleksi di bawah satu grup", "Raccoglie la selezione sotto un solo gruppo", "選択を一つのグループの下にファイルします。", "선택을 하나의 그룹으로 묶습니다", "Reunir a seleção sob um único grupo", "Собирает выделение в одну группу", "Seçimi tek bir grup altında dosya tutar", "Xếp vùng chọn vào chung một nhóm", "把选择内容归入同一个组", "يرتب التحديد ضمن مجموعة واحدة"],
+            L::ToolGroupHelp => ["Ranger la sélection sous un même groupe", "Files the selection under one group", "Ordnet die Auswahl unter einer Gruppe ein", "Agrupa la selección bajo un mismo grupo", "चयन को एक ही ग्रुप के नीचे रखता है", "Mengajukan seleksi di bawah satu grup", "Raccoglie la selezione sotto un solo gruppo", "選択を1つのグループにまとめます。", "선택을 하나의 그룹으로 묶습니다", "Reunir a seleção sob um único grupo", "Собирает выделение в одну группу", "Seçimi tek bir grup altında dosya tutar", "Xếp vùng chọn vào chung một nhóm", "把选择内容归入同一个组", "يرتب التحديد ضمن مجموعة واحدة"],
             L::ToolDelete => ["Supprimer", "Delete", "Löschen", "Eliminar", "हटाएं", "Hapus", "Elimina", "削除", "삭제", "Excluir", "Удалить", "Sil", "Xóa", "删除", "حذف"],
             L::ToolDeleteHelp => ["Retirer de la scène ce qui est sélectionné", "Takes what is selected out of the scene", "Nimmt das Ausgewählte aus der Szene", "Saca de la escena lo que está seleccionado", "जो चुना गया है उसे सीन से हटाता है", "Mengeluarkan apa yang dipilih dari adegan", "Toglie dalla scena ciò che è selezionato", "シーンから選択されたものを削除します。", "선택된 것을 씬에서 뺍니다", "Tirar da cena o que está selecionado", "Убирает выбранное из сцены", "Seçileni sahneden çıkarır", "Đưa những gì đang được chọn ra khỏi cảnh", "把选中的内容从场景中移除", "يُخرج ما هو محدد من المشهد"],
             L::ToolFrame => ["Cadrer la sélection", "Frame selection", "Auswahl einrahmen", "Encuadrar la selección", "चयन को फ़्रेम में लाएं", "Bingkai pilihan", "Inquadra la selezione", "選択をフレーム", "선택 항목에 맞추기", "Enquadrar a seleção", "Кадрировать выделение", "Seçimi çerçevele", "Căn khung vùng chọn", "框显选择内容", "تأطير التحديد"],
@@ -1945,8 +1990,8 @@ impl Label {
             L::SectionOffHelp => ["Interrupteur éteint : allumez-le dans le titre pour voir ses réglages", "Switched off: turn it on in the title row to see its settings", "Schalter aus: Schalten Sie ihn in der Titelzeile ein, um seine Einstellungen zu sehen", "Interruptor apagado: enciéndalo en la barra de título para ver sus ajustes", "स्विच बंद है: उसकी सेटिंग देखने के लिए शीर्षक में उसे चालू करें", "Sakelar mati: nyalakan di baris judul untuk melihat pengaturannya", "Interruttore spento: accendetelo nella riga del titolo per vedere le sue impostazioni", "スイッチがオフです。タイトル行でオンにすると設定が表示されます。", "스위치가 꺼져 있습니다. 제목 행에서 켜면 설정이 보입니다.", "Chave desligada: ligue-a na linha do título para ver as configurações dela", "Переключатель выключен: включите его в строке заголовка, чтобы увидеть его настройки", "Anahtar kapalı: ayarlarını görmek için başlık satırında açın", "Đang tắt: bật ở hàng tiêu đề để xem các cài đặt của nó", "开关已关闭：在标题行中将其打开，即可看到其设置", "المفتاح مُطفأ: شغّله من العنوان لرؤية إعداداته"],
             L::SectionHlod => ["HLOD", "HLOD", "HLOD", "HLOD", "HLOD", "HLOD", "HLOD", "HLOD", "HLOD", "HLOD", "HLOD", "HLOD", "HLOD", "HLOD", "HLOD"],
             L::SectionWorld => ["Monde", "World", "Welt", "Mundo", "वर्ल्ड", "Dunia", "Mondo", "ワールド", "월드", "Mundo", "Мир", "Dünya", "Thế giới", "世界", "العالم"],
-            L::FieldGravity => ["Gravité (m/s²)", "Gravity (m/s²)", "Schwerkraft (m/s²)", "Gravedad (m/s²)", "गुरुत्व (m/s²)", "Gravitasi (m/s²)", "Gravità (m/s²)", "重力（m/s²）", "중력 (m/s²)", "Gravidade (m/s²)", "Гравитация (м/с²)", "Yerçekimi (m/s²)", "Trọng lực (m/s²)", "重力（m/s²）", "جاذبية (m/s²)"],
-            L::FieldFallLimit => ["Seuil de chute (m)", "Fall limit (m)", "Fallgrenze (m)", "Umbral de caída (m)", "गिरने की सीमा (m)", "Batas jatuh (m)", "Altezza di caduta (m)", "落下のしきい値（m）", "낙하 한계 (m)", "Limite de queda (m)", "Порог падения (м)", "Düşme sınırı (m)", "Ngưỡng rơi (m)", "坠落重生高度（m）", "عتبة السقوط (m)"],
+            L::FieldGravity => ["Gravité", "Gravity", "Schwerkraft", "Gravedad", "गुरुत्व", "Gravitasi", "Gravità", "重力", "중력", "Gravidade", "Гравитация", "Yerçekimi", "Trọng lực", "重力", "جاذبية"],
+            L::FieldFallLimit => ["Seuil de chute", "Fall limit", "Fallgrenze", "Umbral de caída", "गिरने की सीमा", "Batas jatuh", "Altezza di caduta", "落下のしきい値", "낙하 한계", "Limite de queda", "Порог падения", "Düşme sınırı", "Ngưỡng rơi", "坠落重生高度", "عتبة السقوط"],
             L::PostGrading => ["Étalonnage", "Colour Grading", "Farbkorrektur", "Etalonaje", "रंग ग्रेडिंग", "Penilaian Warna", "Correzione colore", "カラーグレーディング", "컬러 그레이딩", "Gradação de cor", "Цветокоррекция", "Renk düzenleme", "Chỉnh màu", "调色", "تدريج الألوان"],
             L::PostExposureAuto => ["Exposition automatique", "Auto exposure", "Automatische Belichtung", "Exposición automática", "ऑटो एक्सपोज़र", "Eksposur otomatis", "Esposizione automatica", "自動露出", "자동 노출", "Exposição automática", "Автоматическая экспозиция", "Otomatik pozlama", "Phơi sáng tự động", "自动曝光", "التعريض التلقائي"],
             L::PostExposure => ["Exposition", "Exposure", "Belichtung", "Exposición", "एक्सपोज़र", "Eksposur", "Esposizione", "露出", "노출", "Exposição", "Экспозиция", "Pozlama", "Phơi sáng", "曝光", "تعريض"],
@@ -2056,7 +2101,7 @@ impl Label {
             L::ModeMixed => ["Équilibrée", "Balanced", "Ausgewogen", "Equilibrada", "संतुलित", "Seimbang", "Equilibrata", "バランス", "균형", "Equilibrada", "Сбалансированное", "Dengeli", "Cân bằng", "均衡", "متوازن"],
             L::ModeFast => ["Performance", "Performance", "Leistung", "Rendimiento", "परफ़ॉर्मेंस", "Performa", "Prestazioni", "パフォーマンス", "성능", "Desempenho", "Производительность", "Performans", "Hiệu suất", "性能", "أداء"],
             L::ModeTurbo => ["Ultra performance", "Ultra Performance", "Ultra-Leistung", "Ultra rendimiento", "अल्ट्रा परफ़ॉर्मेंस", "Ultra performa", "Ultra prestazioni", "ウルトラパフォーマンス", "울트라 성능", "Ultra desempenho", "Ультрапроизводительность", "Ultra performans", "Siêu hiệu suất", "超高性能", "أداء فائق"],
-            L::QualityScale => ["Échelle (%)", "Scale (%)", "Skalierung (%)", "Escala (%)", "स्केल (%)", "Skala (%)", "Scala (%)", "スケール（%）", "스케일 (%)", "Escala (%)", "Масштаб (%)", "Ölçek (%)", "Tỉ lệ (%)", "缩放（%）", "مقياس (%)"],
+            L::QualityScale => ["Échelle", "Scale", "Skalierung", "Escala", "स्केल", "Skala", "Scala", "スケール", "스케일", "Escala", "Масштаб", "Ölçek", "Tỉ lệ", "缩放", "مقياس"],
             L::QualityDynamic => ["Adaptative", "Adaptive", "Adaptiv", "Adaptativa", "अनुकूली", "Adaptif", "Adattiva", "適応", "적응형", "Adaptativa", "Адаптивное", "Uyarlanabilir", "Thích ứng", "自适应", "تكيّفي"],
             L::QualityDrawn => ["Image calculée", "Image drawn", "Berechnetes Bild", "Imagen calculada", "बनाई गई इमेज", "Gambar yang dihitung", "Immagine calcolata", "描画された画像", "렌더링된 이미지", "Imagem calculada", "Рассчитанное изображение", "Çizilen görüntü", "Hình ảnh đã vẽ", "绘制的图像", "الصورة المحسوبة"],
             L::QualityDrawnValue => ["{} × {} calculés", "{} × {} drawn", "{} × {} berechnet", "{} × {} calculados", "{} × {} बनाई गई", "{} × {} dihitung", "{} × {} calcolati", "{} × {}で描画", "{} × {} 렌더링", "{} × {} calculados", "Рассчитано: {} × {}", "{} × {} çizildi", "Đã vẽ {} × {}", "绘制尺寸 {} × {}", "{} × {} محسوبة"],
@@ -2140,7 +2185,7 @@ impl Label {
                 "डायनामिक रेज़ोल्यूशन: जब कोई फ़्रेम स्क्रीन के दिए समय से ज़्यादा लेता है, तो इंजन रेज़ोल्यूशन घटा देता है, स्केल के लगभग आधे तक, और जैसे ही जगह बनती है उसे फिर बढ़ा देता है, चाहे व्यू हिले या न हिले। भारी हिस्सों में व्यू लड़खड़ाए तो इसे चालू करें। “व्यू के अनुसार” पर सीमा वह हिस्सा है जो व्यू माँगता है; नेटिव पर, व्यू का पूरा आकार।",
                 "Resolusi dinamis: ketika sebuah bingkai memakan waktu lebih lama dari yang diberikan layar, mesin menurunkan resolusi, hingga sekitar setengah skala, dan menaikkannya lagi begitu ada ruang, baik tampilan bergerak maupun tidak. Centang jika tampilan tersendat di bagian yang berat. Pada “Sesuai tampilan”, batasnya adalah porsi yang diminta tampilan; pada Asli, ukuran penuh tampilan.",
                 "Risoluzione dinamica: quando un’immagine richiede più tempo di quanto lo schermo gliene lasci, il motore abbassa la risoluzione, fino a circa metà della scala, e la rialza appena ha margine, che la vista si muova o no. Da attivare se la vista scatta nei momenti pesanti. Con «Secondo la vista», il tetto è la quota richiesta dalla vista; con Nativa, la piena dimensione della vista.",
-                "動的解像度：一フレームに画面が許す以上の時間がかかると、エンジンは解像度をスケールの約半分まで下げ、余裕ができ次第また上げます。ビューが動いていても止まっていても同じです。重い場面でビューがカクつく場合にオンにしてください。「ビューに応じて」では上限はビューが要求する割合になり、「ネイティブ」では、ビューの全サイズになります。",
+                "動的解像度：1フレームに画面が許す以上の時間がかかると、エンジンは解像度をスケールの約半分まで下げ、余裕ができ次第また上げます。ビューが動いていても止まっていても同じです。重い場面でビューがカクつく場合にオンにしてください。「ビューに応じて」では上限はビューが要求する割合になり、「ネイティブ」では、ビューの全サイズになります。",
                 "동적 해상도: 한 프레임이 화면이 허용하는 시간보다 오래 걸리면 엔진이 해상도를 배율의 약 절반까지 낮추고, 여유가 생기면 뷰가 움직이든 말든 다시 올립니다. 무거운 장면에서 뷰가 끊기면 켜세요. “뷰에 따라”에서는 상한이 뷰가 요구하는 비율이고, 네이티브에서는 뷰의 전체 크기입니다.",
                 "Resolução dinâmica: quando um quadro demora mais do que a tela permite, o motor baixa a resolução, até cerca da metade da escala, e a sobe de novo assim que tem folga, esteja a vista em movimento ou não. Marque se a vista travar nos momentos pesados. Em “Conforme a vista”, o teto é a parcela que a vista pede; em Nativa, o tamanho inteiro da vista.",
                 "Динамическое разрешение: когда кадр занимает больше времени, чем даёт экран, движок понижает разрешение примерно до половины масштаба и повышает его снова, как только появляется запас, движется вид или нет. Включите, если вид тормозит в тяжёлых моментах. На «По виду» потолком служит доля, которую запрашивает вид; на «Исходном» — полный размер вида.",
@@ -2294,21 +2339,21 @@ impl Label {
             L::RowPhysicsStepHelp => ["Durée d’un pas fixe de la simulation, qui sert d’horloge à la physique quel que soit le taux d’images de l’écran. Changée en cours de partie, elle s’applique au pas suivant, sans rien recréer.", "The length of one fixed step: the simulation’s clock, whatever the display’s rate. Changed during a game, the next step takes it, nothing made again.", "Dauer eines festen Simulationsschritts; er dient der Physik als Takt, unabhängig von der Bildrate des Bildschirms. Wird während des Spiels geändert, gilt die Änderung für den nächsten Schritt, ohne dass etwas neu erstellt wird.", "Duración de un paso fijo de la simulación, que sirve de reloj a la física sea cual sea la frecuencia de imágenes de la pantalla. Si se cambia durante una partida, se aplica al paso siguiente, sin recrear nada.", "सिम्युलेशन के एक स्थिर चरण की अवधि। यह फ़िज़िक्स की घड़ी का काम करती है, स्क्रीन का फ़्रेम-रेट चाहे जो हो। गेम के दौरान बदला जाए तो अगला चरण उसे लेता है, कुछ भी दोबारा नहीं बनता।", "Durasi satu langkah tetap simulasi, yang berfungsi sebagai jam fisika apa pun laju bingkai layar. Jika diubah saat permainan berjalan, langkah berikutnya yang menerapkannya, tanpa membuat ulang apa pun.", "Durata di un passo fisso della simulazione, che fa da orologio alla fisica indipendentemente dalla frequenza di aggiornamento dello schermo. Se cambiata durante una partita, si applica al passo successivo, senza ricreare nulla.", "シミュレーションの固定ステップ一回の長さです。画面のフレームレートに関係なく、物理のクロックとして働きます。ゲーム中に変更すると次のステップから適用され、何も作り直す必要はありません。", "시뮬레이션 고정 스텝 하나의 길이입니다. 화면의 프레임 속도와 관계없이 물리의 시계 역할을 합니다. 게임 도중에 바꾸면 다음 스텝부터 적용되며, 아무것도 다시 만들 필요가 없습니다.", "Duração de um passo fixo da simulação, que serve de relógio para a física qualquer que seja a taxa de quadros da tela. Se for alterada durante uma partida, aplica-se ao passo seguinte, sem recriar nada.", "Длительность фиксированного шага симуляции; он служит тактом для физики независимо от частоты кадров экрана. Если изменить во время игры, применяется к следующему шагу, ничего не пересоздавая.", "Simülasyonun sabit bir adımının süresi; ekranın kare hızı ne olursa olsun fiziğin saati olarak görev yapar. Oyun sırasında değiştirilirse bir sonraki adımda uygulanır, hiçbir şey yeniden oluşturulmaz.", "Thời lượng của một bước cố định của mô phỏng, làm đồng hồ cho vật lý bất kể tốc độ khung hình của màn hình. Nếu đổi trong lúc chơi, bước kế tiếp sẽ áp dụng, không cần tạo lại gì.", "固定模拟步长的时长，它为物理提供时钟，与屏幕帧率无关。游戏中修改后，下一步即生效，无需重新创建任何内容。", "مدة الخطوة الثابتة للمحاكاة، وهي التي تعمل ساعةً للفيزياء مهما كان معدل إطارات الشاشة. إذا غُيّرت أثناء اللعب طُبّقت على الخطوة التالية دون إعادة إنشاء أي شيء."],
             L::RowRestitution => ["Seuil de rebond", "Restitution Threshold", "Rückprallschwelle", "Umbral de rebote", "उछाल सीमा", "Ambang pantulan", "Soglia di rimbalzo", "反発のしきい値", "반발 임계값", "Limiar de quique", "Порог отскока", "Zıplama eşiği", "Ngưỡng nảy", "弹跳阈值", "عتبة الارتداد"],
             L::RowRestitutionHelp => ["Accélération sous laquelle un contact ne rebondit pas : un atterrissage plus lent que ce seuil multiplié par le pas ne rebondit pas du tout. Changé en cours de partie, il s’applique au pas suivant.", "The acceleration below which a contact does not bounce: a landing slower than it times the step rebounds not at all. Changed during a game, the next step reads it.", "Beschleunigung, unterhalb der ein Kontakt nicht zurückprallt: Eine Landung, die langsamer ist als dieser Schwellenwert multipliziert mit dem Schritt, prallt überhaupt nicht zurück. Wird während des Spiels geändert, gilt die Änderung für den nächsten Schritt.", "Aceleración por debajo de la cual un contacto no rebota: un aterrizaje más lento que este umbral multiplicado por el paso no rebota en absoluto. Si se cambia durante una partida, se aplica al paso siguiente.", "वह त्वरण जिसके नीचे कोई संपर्क नहीं उछलता: इस सीमा को चरण से गुणा करने पर जो मान बनता है, उससे धीमी लैंडिंग बिल्कुल नहीं उछलती। गेम के दौरान बदला जाए तो अगला चरण उसे पढ़ता है।", "Percepatan yang di bawahnya kontak tidak memantul: pendaratan yang lebih lambat daripada ambang ini dikalikan langkah tidak memantul sama sekali. Jika diubah saat permainan berjalan, langkah berikutnya yang menerapkannya.", "Accelerazione sotto la quale un contatto non rimbalza: un atterraggio più lento di questa soglia moltiplicata per il passo non rimbalza affatto. Se cambiata durante una partita, si applica al passo successivo.", "接触が跳ね返らない加速度です。着地が、この値にステップを掛けた値より遅い場合は、まったく跳ね返りません。ゲーム中に変更すると次のステップから適用されます。", "접촉이 튕기지 않는 가속도 한계입니다. 이 한계에 스텝을 곱한 값보다 느리게 착지하면 전혀 튕기지 않습니다. 게임 도중에 바꾸면 다음 스텝부터 적용됩니다.", "Aceleração abaixo da qual um contato não quica: um pouso mais lento que esse limiar multiplicado pelo passo não quica de jeito nenhum. Se for alterada durante uma partida, aplica-se ao passo seguinte.", "Ускорение, ниже которого контакт не отскакивает: приземление медленнее этого порога, умноженного на шаг, вообще не даёт отскока. Если изменить во время игры, применяется к следующему шагу.", "Bir temasın zıplamadığı ivme eşiği: bu eşik çarpı adımdan daha yavaş bir iniş hiç zıplamaz. Oyun sırasında değiştirilirse bir sonraki adımda uygulanır.", "Gia tốc mà dưới đó một tiếp xúc không nảy: một cú chạm chậm hơn ngưỡng này nhân với bước thì không nảy chút nào. Nếu đổi trong lúc chơi, bước kế tiếp sẽ áp dụng.", "加速度阈值：低于该值的接触不会弹跳。着陆速度低于此阈值乘以步长的，根本不会弹跳。游戏中修改后，下一步即生效。", "التسارع الذي دونه لا يرتد التلامس: الهبوط الأبطأ من هذه العتبة مضروبةً في الخطوة لا يرتد أبدًا. إذا غُيّرت أثناء اللعب طُبّقت على الخطوة التالية."],
-            L::RowPenetration => ["Enfoncement toléré (m)", "Allowed sinking (m)", "Erlaubtes Eindrücken (m)", "Hundimiento tolerado (m)", "सहन किया गया धँसाव (m)", "Penembusan yang ditoleransi (m)", "Compenetrazione tollerata (m)", "許容めり込み (m)", "허용 침투 깊이 (m)", "Afundamento tolerado (m)", "Допустимое вдавливание (м)", "Hoşgörülen gömülme (m)", "Độ lún cho phép (m)", "允许陷入深度 (m)", "الغوص المسموح (m)"],
+            L::RowPenetration => ["Enfoncement toléré", "Allowed sinking", "Erlaubtes Eindrücken", "Hundimiento tolerado", "सहन किया गया धँसाव", "Penembusan yang ditoleransi", "Compenetrazione tollerata", "許容めり込み", "허용 침투 깊이", "Afundamento tolerado", "Допустимое вдавливание", "Hoşgörülen gömülme", "Độ lún cho phép", "允许陷入深度", "الغوص المسموح"],
             L::RowPenetrationHelp => ["De combien deux corps s’enfoncent l’un dans l’autre avant que leurs contacts les repoussent : un corps au repos sur le sol, comme le pied d’un ragdoll ou une caisse, y reste enfoncé de cette profondeur. Se lit au pas suivant.", "How far bodies sink into each other before their contacts push them apart: a body at rest on the floor, like a ragdoll’s foot or a crate, stands this deep in it. Read at the next step.", "Wie tief sich zwei Körper ineinander eindrücken dürfen, bevor ihre Kontakte sie auseinanderdrücken: Ein Körper in Ruhe auf dem Boden, etwa der Fuß einer Ragdoll-Puppe oder eine Kiste, steht so tief darin. Wird im nächsten Schritt gelesen.", "Cuánto se hunden dos cuerpos uno en otro antes de que sus contactos los separen: un cuerpo en reposo sobre el suelo, como el pie de un ragdoll o una caja, queda hundido en él esa profundidad. Se lee en el paso siguiente.", "दो बॉडी एक-दूसरे में कितना धँसती हैं, इससे पहले कि उनके संपर्क उन्हें अलग धकेलें: फ़र्श पर टिकी बॉडी, जैसे रैगडॉल का पैर या कोई पेटी, इतनी गहराई तक धँसी रहती है। अगले स्टेप में पढ़ा जाता है।", "Seberapa dalam dua benda saling menembus sebelum kontaknya mendorong keduanya terpisah: benda yang diam di atas tanah, seperti kaki ragdoll atau sebuah peti, terbenam sedalam itu. Dibaca pada langkah berikutnya.", "Di quanto due corpi si compenetrano prima che i loro contatti li respingano: un corpo fermo sul suolo, come il piede di un ragdoll o una cassa, vi resta affondato di questa profondità. Si legge al passo successivo.", "二つのボディが互いにめり込んでから、接触によって押し戻されるまでの深さです。床の上で静止しているラグドールの足や箱は、この深さだけめり込んだままになります。次のステップで読み込まれます。", "두 바디가 서로 파고든 뒤 접촉이 밀어내기 시작하는 깊이입니다. 바닥에 정지해 있는 래그돌의 발이나 상자는 이 깊이만큼 파묻힌 채로 있습니다. 다음 스텝에 반영됩니다.", "Quanto dois corpos penetram um no outro antes que seus contatos os afastem: um corpo em repouso no chão, como o pé de um ragdoll ou uma caixa, fica afundado nele por essa profundidade. É lido no passo seguinte.", "На сколько два тела вдавливаются друг в друга, прежде чем их контакты оттолкнут их: тело, покоящееся на земле, например стопа регдолла или ящик, стоит в ней на такую глубину. Считывается на следующем шаге.", "İki gövdenin, temasları onları birbirinden itmeden önce birbirine ne kadar gömüldüğü: yerde duran bir gövde, örneğin bir ragdoll’un ayağı veya bir sandık, yere bu derinlikte gömülü kalır. Sonraki adımda okunur.", "Hai vật thể lún vào nhau bao sâu trước khi các điểm tiếp xúc đẩy chúng ra: một vật thể đứng yên trên sàn, như bàn chân của ragdoll hay một cái thùng, sẽ lún sâu chừng đó. Được đọc ở bước kế tiếp.", "两个物体互相陷入多深后，接触才会把它们推开：静止在地面上的物体，例如布娃娃的脚或一个箱子，会一直陷入这么深。下一步生效。", "مقدار غوص جسمين أحدهما في الآخر قبل أن تدفعهما نقاط التلامس بعيدًا: الجسم الساكن على الأرض، كقدم دمية رخوة أو صندوق، يبقى غائصًا بهذا العمق. تُقرأ عند الخطوة التالية."],
             L::RowGeometryPool => ["Réserve de géométrie GPU", "Geometry Pool Size", "GPU-Reserve für Geometrie", "Reserva de geometría GPU", "GPU ज्यामिति पूल", "Cadangan Geometri GPU", "Riserva di geometria GPU", "GPUジオメトリプール", "GPU 지오메트리 풀", "Reserva de geometria na GPU", "Пул геометрии GPU", "GPU geometri havuzu", "Vùng dự trữ hình học GPU", "几何体池大小", "مخزن الهندسة في GPU"],
             L::RowGeometryPoolHelp => ["Taille de la mémoire GPU réservée aux pages de géométrie diffusées en flux ; les pages les moins récemment utilisées cèdent leur place aux nouvelles. Plus elle est grande, plus de détails restent visibles de près, au prix de la mémoire vidéo ; ce qui ne tient pas s’affiche plus grossier.", "Size of the GPU memory set aside for the geometry pages streamed in; the least recently used pages give their place to new ones. The larger it is, the more detail stays visible up close, at the cost of video memory; what does not fit draws coarser.", "Größe des GPU-Speichers, der für die im Stream ausgelieferten Geometrieseiten reserviert ist; die am wenigsten kürzlich genutzten Seiten machen den neuen Platz. Je größer er ist, desto mehr Details bleiben aus der Nähe sichtbar, auf Kosten des Videospeichers; was nicht hineinpasst, wird gröber angezeigt.", "Tamaño de la memoria GPU reservada a las páginas de geometría que se transmiten en flujo; las páginas menos usadas recientemente ceden su lugar a las nuevas. Cuanto mayor sea, más detalles se mantienen visibles de cerca, a costa de la memoria de vídeo; lo que no cabe se muestra más grueso.", "GPU मेमोरी का आकार, जो स्ट्रीम होने वाले ज्यामिति पेजों के लिए आरक्षित है; सबसे कम हाल में इस्तेमाल हुए पेज नए पेजों के लिए जगह छोड़ते हैं। यह जितना बड़ा होगा, पास से उतने ज़्यादा विवरण दिखेंगे, पर वीडियो मेमोरी ज़्यादा लगेगी; जो नहीं समाता वह मोटे रूप में दिखता है।", "Ukuran memori GPU yang dicadangkan untuk halaman geometri yang disalurkan secara bertahap; halaman yang paling lama tidak dipakai memberi tempat kepada yang baru. Makin besar, makin banyak detail tetap terlihat dari dekat, dengan harga memori video; yang tidak muat tampil lebih kasar.", "Dimensione della memoria GPU riservata alle pagine di geometria trasmesse in streaming; le pagine usate meno di recente cedono il posto alle nuove. Più è grande, più dettagli restano visibili da vicino, al prezzo della memoria video; ciò che non entra viene visualizzato in modo più grossolano.", "ストリーミングされるジオメトリページ用に確保するGPUメモリのサイズです。最も長く使われていないページから新しいページに場所を譲ります。大きいほど近くで細部が見えますが、ビデオメモリを多く使います。収まらない部分は粗く表示されます。", "스트리밍되는 지오메트리 페이지를 위해 예약된 GPU 메모리 크기입니다. 가장 오래 쓰이지 않은 페이지부터 새 페이지에 자리를 내줍니다. 클수록 가까이서 더 많은 디테일이 남지만 비디오 메모리를 더 씁니다. 들어가지 못한 부분은 더 거칠게 표시됩니다.", "Tamanho da memória da GPU reservada às páginas de geometria transmitidas em fluxo; as páginas menos usadas recentemente cedem lugar às novas. Quanto maior, mais detalhes continuam visíveis de perto, ao preço da memória de vídeo; o que não cabe aparece mais grosseiro.", "Размер видеопамяти GPU, отведённой под страницы геометрии, которые подгружаются потоком; наименее недавно использованные страницы уступают место новым. Чем больше, тем больше деталей остаётся видно вблизи, ценой видеопамяти; то, что не помещается, отображается грубее.", "GPU belleğinde, akış olarak sunulan geometri sayfalarına ayrılan boyut; en az kullanılan sayfalar yerini yenilere bırakır. Ne kadar büyükse, yakından o kadar fazla ayrıntı görünür; ama video belleği harcar. Sığmayanlar daha kaba görünür.", "Kích thước của bộ nhớ GPU dành cho các trang hình học được truyền luồng; các trang ít được dùng gần đây nhất nhường chỗ cho trang mới. Càng lớn, càng nhiều chi tiết vẫn hiện khi ở gần, đổi lại tốn bộ nhớ video; phần không vừa thì hiện thô hơn.", "为流式几何页保留的 GPU 显存大小；最近最少使用的页让位给新页。越大，近处保留的细节越多，代价是显存占用；放不下的部分以更粗的细节显示。", "حجم ذاكرة GPU المخصّصة لصفحات الهندسة المبثوثة تدفقيًا؛ تُفسح الصفحات الأقل استخدامًا مكانها للجديدة. كلما كبر، بقيت تفاصيل أكثر واضحة عن القرب، مقابل ذاكرة الفيديو؛ وما لا يتسع منها يظهر أخشن."],
             L::RowTexturePool => ["Réserve de textures virtuelles", "Virtual Texture Pool Size", "Reserve virtueller Texturen", "Reserva de texturas virtuales", "वर्चुअल टेक्सचर पूल", "Cadangan Gambar Virtual", "Riserva di texture virtuali", "バーチャルテクスチャプールのサイズ", "가상 텍스처 풀", "Reserva de texturas virtuais", "Пул виртуальных текстур", "Sanal doku havuzu", "Vùng dự trữ texture ảo", "虚拟纹理池大小", "مخزن النسيج الافتراضي"],
             L::RowTexturePoolHelp => ["Taille de la mémoire GPU allouée aux tuiles de textures virtuelles, répartie à parts égales entre l’atlas de couleur et l’atlas de données. Plus elle est grande, plus de tuiles peuvent rester en haute résolution à la fois, au prix de la mémoire vidéo.", "Size of the GPU memory allotted to the tiles of virtual textures, split equally between the colour atlas and the data atlas. The larger it is, the more tiles can stay at high resolution at once, at the cost of video memory.", "Größe des GPU-Speichers für die Kacheln virtueller Texturen, gleichmäßig auf den Farbatlas und den Datenatlas aufgeteilt. Je größer sie ist, desto mehr Kacheln können gleichzeitig in hoher Auflösung bleiben, auf Kosten des Videospeichers.", "Tamaño de la memoria GPU asignada a las teselas de texturas virtuales, repartida a partes iguales entre el atlas de color y el atlas de datos. Cuanto mayor sea, más teselas pueden mantenerse en alta resolución a la vez, a costa de la memoria de vídeo.", "GPU मेमोरी का आकार, जो वर्चुअल टेक्सचर की टाइलों को दिया जाता है, दो बराबर हिस्सों में, रंग एटलस और डेटा एटलस के बीच बंटा हुआ। यह जितना बड़ा होगा, एक साथ उतनी ज़्यादा टाइलें हाई रेज़ोल्यूशन में रह सकती हैं, पर वीडियो मेमोरी ज़्यादा लगेगी।", "Ukuran memori GPU yang dialokasikan untuk ubin gambar virtual, dibagi rata antara atlas warna dan atlas data. Makin besar, makin banyak ubin yang bisa tetap beresolusi tinggi sekaligus, dengan harga memori video.", "Dimensione della memoria GPU allocata alle tile delle texture virtuali, ripartita in parti uguali tra l’atlante di colore e l’atlante di dati. Più è grande, più tile possono restare in alta risoluzione contemporaneamente, al prezzo della memoria video.", "バーチャルテクスチャのタイルに割り当てるGPUメモリのサイズです。カラーのアトラスとデータのアトラスに等しく分けられます。大きいほど同時に高解像度を保てるタイルが増えますが、ビデオメモリを多く使います。", "가상 텍스처 타일에 할당된 GPU 메모리 크기로, 색상 아틀라스와 데이터 아틀라스에 같은 몫으로 나뉩니다. 클수록 더 많은 타일을 동시에 고해상도로 유지할 수 있지만 비디오 메모리를 더 씁니다.", "Tamanho da memória da GPU alocada aos ladrilhos de texturas virtuais, dividida igualmente entre o atlas de cor e o atlas de dados. Quanto maior, mais ladrilhos podem permanecer em alta resolução ao mesmo tempo, ao preço da memória de vídeo.", "Размер видеопамяти GPU, выделенной под тайлы виртуальных текстур, поровну между атласом цвета и атласом данных. Чем больше, тем больше тайлов могут одновременно оставаться в высоком разрешении, ценой видеопамяти.", "GPU belleğinde, sanal doku karolarına ayrılan boyut; renk atlasıyla veri atlası arasında eşit paylaştırılır. Ne kadar büyükse, aynı anda o kadar çok karo yüksek çözünürlükte kalabilir; ama video belleği harcar.", "Kích thước của bộ nhớ GPU cấp cho các ô texture ảo, chia đều giữa atlas màu và atlas dữ liệu. Càng lớn, càng nhiều ô có thể giữ độ phân giải cao cùng lúc, đổi lại tốn bộ nhớ video.", "分配给虚拟纹理图块的 GPU 显存大小，在颜色图集和数据图集之间平均分配。越大，同时保持高分辨率的图块越多，代价是显存占用。", "حجم ذاكرة GPU المخصّصة لبلاطات النسيج الافتراضي، موزّعة بالتساوي بين أطلس الألوان وأطلس البيانات. كلما كبرت، أمكن إبقاء بلاطات أكثر بدقة عالية في وقت واحد، مقابل ذاكرة الفيديو."],
             L::RowTemporalAa => ["Anticrénelage temporel (TAA)", "Temporal Antialiasing", "Zeitliches Anti-Aliasing (TAA)", "Antialiasing temporal (TAA)", "टेम्पोरल एंटी-एलियासिंग (TAA)", "Anti-Aliasing Temporal (TAA)", "Anti-aliasing temporale (TAA)", "テンポラルアンチエイリアス（TAA）", "시간적 안티앨리어싱 (TAA)", "Antisserrilhamento temporal (TAA)", "Временное сглаживание (TAA)", "Zamansal kenar yumuşatma (TAA)", "Khử răng cưa theo thời gian (TAA)", "时间抗锯齿（TAA）", "مكافحة التعرّج الزمنية (TAA)"],
-            L::RowTemporalAaHelp => ["Lisse les contours en décalant l’image de quelques sous-pixels à chaque image et en cumulant les images précédentes. Désactivé, rien n’est cumulé : pour des mesures de performance à pixel près, sans historique.", "Temporal antialiasing (TAA): smooths the edges by shifting each image by a sub-pixel and accumulating the images before it. Off, nothing is accumulated: for pixel-exact benchmarks without history.", "Glättet die Konturen, indem jedes Bild um einen Subpixel verschoben und mit den vorherigen Bildern gemittelt wird. Ausgeschaltet wird nichts angesammelt: für pixelgenaue Leistungsmessungen ohne Verlauf.", "Suaviza los contornos desplazando cada imagen un subpíxel y acumulando las imágenes anteriores. Desactivado, no se acumula nada: para mediciones de rendimiento al píxel, sin historial.", "हर फ़्रेम में इमेज को एक सब-पिक्सेल खिसकाकर और पिछले फ़्रेमों को जोड़कर किनारों को चिकना करता है। बंद होने पर कुछ नहीं जुड़ता: पिक्सेल-सटीक परफ़ॉर्मेंस माप के लिए, बिना इतिहास के।", "Menghaluskan tepi dengan menggeser setiap gambar sebesar satu sub-piksel dan menggabungkan bingkai sebelumnya. Jika dinonaktifkan, tidak ada yang digabungkan: untuk pengukuran kinerja tepat per piksel, tanpa riwayat.", "Leviga i contorni spostando ogni fotogramma di un sottopixel e accumulando i fotogrammi precedenti. Disattivato, non si accumula nulla: per misure di prestazioni al pixel, senza cronologia.", "各フレームで画像をサブピクセルずらし、前のフレームを蓄積して輪郭を滑らかにします。オフでは何も蓄積しません。履歴なしで、ピクセル単位で正確な性能測定ができます。", "프레임마다 화면을 서브픽셀만큼 어긋나게 하고 이전 프레임들을 누적해 윤곽을 부드럽게 합니다. 끄면 아무것도 누적하지 않아, 히스토리 없이 픽셀 단위로 정확한 성능 측정을 할 수 있습니다.", "Suaviza os contornos deslocando cada quadro de um subpixel e acumulando os quadros anteriores. Desativado, nada é acumulado: para medições de desempenho exatas ao pixel, sem histórico.", "Сглаживает контуры, смещая каждый кадр на долю пикселя и накапливая предыдущие кадры. Если выключено, ничего не накапливается: для замеров производительности с точностью до пикселя, без истории.", "Her karede görüntüyü bir alt piksel kaydırıp önceki kareleri biriktirerek kenarları yumuşatır. Kapalıyken hiçbir şey biriktirilmez: geçmişsiz, piksel düzeyinde performans ölçümleri için.", "Làm mượt đường viền bằng cách dịch mỗi khung hình một phần nhỏ của pixel và cộng dồn các khung trước. Khi tắt, không cộng dồn gì: để đo hiệu năng chính xác từng pixel, không có lịch sử.", "通过每帧将图像偏移一个子像素并累积之前的图像来平滑边缘。关闭时不累积任何内容：用于逐像素精确、无历史的性能测量。", "ينعّم الحواف بإزاحة كل صورة ببكسل فرعي وبتراكم الصور السابقة. عند تعطيله لا يتراكم شيء: لقياسات أداء دقيقة على مستوى البكسل، دون سجل سابق."],
+            L::RowTemporalAaHelp => ["Lisse les contours en décalant l’image d’un sous-pixel à chaque image et en cumulant les images précédentes. Désactivé, rien n’est cumulé : pour des mesures de performance à pixel près, sans historique.", "Smooths the edges by shifting each image by a sub-pixel and accumulating the images before it. Off, nothing is accumulated: for pixel-exact benchmarks without history.", "Glättet die Konturen, indem jedes Bild um einen Subpixel verschoben und mit den vorherigen Bildern gemittelt wird. Ausgeschaltet wird nichts angesammelt: für pixelgenaue Leistungsmessungen ohne Verlauf.", "Suaviza los contornos desplazando cada imagen un subpíxel y acumulando las imágenes anteriores. Desactivado, no se acumula nada: para mediciones de rendimiento al píxel, sin historial.", "हर फ़्रेम में इमेज को एक सब-पिक्सेल खिसकाकर और पिछले फ़्रेमों को जोड़कर किनारों को चिकना करता है। बंद होने पर कुछ नहीं जुड़ता: पिक्सेल-सटीक परफ़ॉर्मेंस माप के लिए, बिना इतिहास के।", "Menghaluskan tepi dengan menggeser setiap gambar sebesar satu sub-piksel dan menggabungkan bingkai sebelumnya. Jika dinonaktifkan, tidak ada yang digabungkan: untuk pengukuran kinerja tepat per piksel, tanpa riwayat.", "Leviga i contorni spostando ogni fotogramma di un sottopixel e accumulando i fotogrammi precedenti. Disattivato, non si accumula nulla: per misure di prestazioni al pixel, senza cronologia.", "各フレームで画像をサブピクセルずらし、前のフレームを蓄積して輪郭を滑らかにします。オフでは何も蓄積しません。履歴なしで、ピクセル単位で正確な性能測定ができます。", "프레임마다 화면을 서브픽셀만큼 어긋나게 하고 이전 프레임들을 누적해 윤곽을 부드럽게 합니다. 끄면 아무것도 누적하지 않아, 히스토리 없이 픽셀 단위로 정확한 성능 측정을 할 수 있습니다.", "Suaviza os contornos deslocando cada quadro de um subpixel e acumulando os quadros anteriores. Desativado, nada é acumulado: para medições de desempenho exatas ao pixel, sem histórico.", "Сглаживает контуры, смещая каждый кадр на долю пикселя и накапливая предыдущие кадры. Если выключено, ничего не накапливается: для замеров производительности с точностью до пикселя, без истории.", "Her karede görüntüyü bir alt piksel kaydırıp önceki kareleri biriktirerek kenarları yumuşatır. Kapalıyken hiçbir şey biriktirilmez: geçmişsiz, piksel düzeyinde performans ölçümleri için.", "Làm mượt đường viền bằng cách dịch mỗi khung hình một phần nhỏ của pixel và cộng dồn các khung trước. Khi tắt, không cộng dồn gì: để đo hiệu năng chính xác từng pixel, không có lịch sử.", "通过每帧将图像偏移一个子像素并累积之前的图像来平滑边缘。关闭时不累积任何内容：用于逐像素精确、无历史的性能测量。", "ينعّم الحواف بإزاحة كل صورة ببكسل فرعي وبتراكم الصور السابقة. عند تعطيله لا يتراكم شيء: لقياسات أداء دقيقة على مستوى البكسل، دون سجل سابق."],
             L::RowPixelError => ["Erreur en pixels (LOD)", "Pixel Error for LOD", "Pixelfehler (LOD)", "Error en píxeles (LOD)", "LOD के लिए पिक्सेल त्रुटि", "Galat Piksel (LOD)", "Errore in pixel (LOD)", "LODのピクセルエラー", "LOD 픽셀 오차", "Erro em pixels (LOD)", "Ошибка в пикселях (LOD)", "Piksel hatası (LOD)", "Sai số pixel (LOD)", "LOD 像素误差", "خطأ البكسلات لمستوى التفاصيل (LOD)"],
             L::RowPixelErrorHelp => ["Seuil d’erreur à l’écran qui décide du niveau de détail des clusters : c’est l’écart maximal qu’un bord d’un niveau plus grossier peut présenter par rapport au niveau plus fin. Plus bas, les clusters les plus fins sont gardés ; plus haut, la simplification devient agressive, pour le matériel modeste.", "Screen-space error threshold for cluster LOD selection: the most an edge of a coarser level may stray from the finer one. Lower keeps the finest clusters; higher simplifies more aggressively, for low-end hardware.", "Fehlerschwelle auf dem Bildschirm, die über die Detailstufe der Cluster entscheidet: Sie ist die größte Abweichung, die ein Rand einer gröberen Stufe gegenüber der feineren aufweisen darf. Niedriger behält die feinsten Cluster; höher wird die Vereinfachung aggressiv, für bescheidene Hardware.", "Umbral de error en pantalla que decide el nivel de detalle de los clústeres: es la diferencia máxima que puede presentar un borde de un nivel más grueso respecto al nivel más fino. Más bajo conserva los clústeres más finos; más alto, la simplificación se vuelve agresiva, para hardware modesto.", "क्लस्टर का विवरण स्तर तय करने वाली स्क्रीन पर त्रुटि सीमा: यह वह अधिकतम अंतर है जो मोटे स्तर की किनारे की रेखा में बारीक स्तर के मुकाबले हो सकता है। कम मान सबसे बारीक क्लस्टर रखता है; अधिक मान पर सरलीकरण आक्रामक होता है, कमज़ोर हार्डवेयर के लिए।", "Ambang galat di layar yang menentukan tingkat detail klaster: ini adalah selisih terbesar yang boleh ditampilkan tepi tingkat yang lebih kasar terhadap tingkat yang lebih halus. Lebih rendah mempertahankan klaster paling halus; lebih tinggi, penyederhanaan menjadi agresif, untuk perangkat yang sederhana.", "Soglia di errore sullo schermo che decide il livello di dettaglio dei cluster: è lo scarto massimo che un bordo di un livello più grossolano può presentare rispetto al livello più fine. Più bassa mantiene i cluster più fini; più alta, la semplificazione diventa aggressiva, per hardware modesto.", "クラスタのLODを決める、画面上のエラーしきい値です。より粗いレベルのエッジが、より細かいレベルに対して示せる最大のずれを表します。低いほど最も細かいクラスタを残し、高いほど簡略化が強くなって性能の低いハードウェア向けになります。", "클러스터의 디테일 수준을 정하는 화면상의 오차 임계값입니다. 더 거친 수준의 가장자리가 더 세밀한 수준과 최대 얼마나 어긋날 수 있는지를 나타냅니다. 낮을수록 가장 세밀한 클러스터를 유지하고, 높을수록 단순화가 공격적으로 이루어져 사양이 낮은 하드웨어에 맞습니다.", "Limiar de erro na tela que decide o nível de detalhe dos clusters: é o desvio máximo que a borda de um nível mais grosseiro pode apresentar em relação ao nível mais fino. Mais baixo mantém os clusters mais finos; mais alto, a simplificação torna-se agressiva, para hardware modesto.", "Порог ошибки на экране, который решает уровень детализации кластеров: это максимальный сдвиг, который край более грубого уровня может иметь относительно более тонкого. Ниже — сохраняются самые тонкие кластеры; выше — упрощение становится агрессивным, для слабого оборудования.", "Kümelerin ayrıntı düzeyini belirleyen ekrandaki hata eşiği: daha kaba bir düzeyin bir kenarının, daha ince düzeye göre gösterebileceği en büyük sapmadır. Daha düşük, en ince kümeleri korur; daha yüksek, sadeleştirmeyi agresifleştirir, mütevazı donanım için.", "Ngưỡng sai số trên màn hình quyết định mức chi tiết của các cluster: đó là độ lệch lớn nhất mà một cạnh của mức thô hơn có thể có so với mức mịn hơn. Thấp hơn giữ các cluster mịn nhất; cao hơn, việc đơn giản hóa trở nên mạnh, dành cho phần cứng khiêm tốn.", "决定簇细节层级的屏幕误差阈值：它是较粗层级的边缘相对于较细层级所能出现的最大偏差。越低越保留最细的簇；越高简化越激进，适用于性能较弱的硬件。", "عتبة الخطأ على الشاشة التي تحدد مستوى تفاصيل العناقيد: وهي أقصى فارق يمكن أن يُظهره حافّ مستوى أخشن مقارنةً بالمستوى الأدق. الأدنى يُبقي العناقيد الأدق؛ والأعلى يجعل التبسيط عدوانيًا، وذلك للعتاد المتواضع."],
             L::RowTriangleBudget => ["Budget de triangles", "Triangle Budget", "Dreiecksbudget", "Presupuesto de triángulos", "त्रिभुज बजट", "Anggaran segitiga", "Budget dei triangoli", "三角形の予算", "삼각형 예산", "Orçamento de triângulos", "Бюджет треугольников", "Üçgen bütçesi", "Ngân sách tam giác", "三角形预算", "ميزانية المثلثات"],
             L::RowTriangleBudgetHelp => ["Nombre maximal de triangles conservés dans le modèle compilé ; au-delà, le modèle est simplifié.", "The most triangles the compiled model keeps; past it, the model is simplified.", "Höchstzahl der Dreiecke, die im kompilierten Modell behalten werden; darüber hinaus wird das Modell vereinfacht.", "Número máximo de triángulos que se conservan en el modelo compilado; por encima, el modelo se simplifica.", "कंपाइल किए गए मॉडल में रखे जाने वाले अधिकतम त्रिभुज; इससे आगे मॉडल सरल किया जाता है।", "Jumlah maksimal segitiga yang disimpan dalam model terkompilasi; di atas itu, model disederhanakan.", "Numero massimo di triangoli conservati nel modello compilato; oltre, il modello viene semplificato.", "コンパイル済みモデルに残す三角形の最大数です。それを超えると、モデルは簡略化されます。", "컴파일된 모델에 남길 삼각형의 최대 개수입니다. 이를 넘으면 모델이 단순화됩니다.", "Número máximo de triângulos mantidos no modelo compilado; acima disso, o modelo é simplificado.", "Максимальное число треугольников, которое сохраняется в скомпилированной модели; сверх него модель упрощается.", "Derlenmiş modelde tutulan en yüksek üçgen sayısı; bunun ötesinde model sadeleştirilir.", "Số tam giác tối đa giữ lại trong mô hình đã biên dịch; vượt quá thì mô hình được đơn giản hóa.", "编译模型中保留的最大三角形数；超过时模型会被简化。", "أقصى عدد من المثلثات يُحتفظ به في النموذج المترجم؛ وما زاد عليه يُبسَّط النموذج."],
             L::RowCompilerThreads => ["Fils de calcul", "Worker Threads", "Rechenthreads", "Hilos de cálculo", "गणना थ्रेड", "Utas komputasi", "Thread di lavoro", "ワーカースレッド数", "작업 스레드", "Threads de cálculo", "Потоки расчёта", "İşçi iş parçacığı", "Luồng tính toán", "工作线程", "خيوط المعالجة"],
             L::RowCompilerThreadsHelp => ["Nombre de fils de calcul parallèles que le compilateur natif emploie.", "Number of parallel worker threads the native compiler uses.", "Anzahl der parallelen Rechenthreads, die der native Compiler verwendet.", "Número de hilos de cálculo en paralelo que usa el compilador nativo.", "देशी कंपाइलर द्वारा उपयोग किए जाने वाले समानांतर गणना थ्रेडों की संख्या।", "Jumlah utas komputasi paralel yang digunakan kompilator native.", "Numero di thread di calcolo paralleli che il compilatore nativo usa.", "ネイティブコンパイラが使う並列計算スレッドの数です。", "네이티브 컴파일러가 쓰는 병렬 작업 스레드 수입니다.", "Número de threads de cálculo paralelas que o compilador nativo usa.", "Число параллельных потоков расчёта, которые использует нативный компилятор.", "Yerel derleyicinin kullandığı paralel iş parçacığı sayısı.", "Số luồng tính toán song song mà trình biên dịch gốc sử dụng.", "原生编译器使用的并行计算线程数。", "عدد خيوط المعالجة المتوازية التي يستخدمها المترجم الأصلي."],
-            L::RowRamBudget => ["Budget de mémoire", "RAM Budget (MB)", "Speicherbudget (MB)", "Presupuesto de memoria", "RAM बजट (MB)", "Anggaran memori (MB)", "Budget di memoria (MB)", "メモリ予算（MB）", "메모리 예산 (MB)", "Orçamento de memória", "Бюджет ОЗУ (МБ)", "Bellek bütçesi (MB)", "Ngân sách bộ nhớ (MB)", "内存预算（MB）", "ميزانية الذاكرة (ميغابايت)"],
+            L::RowRamBudget => ["Budget de mémoire", "RAM Budget", "Speicherbudget", "Presupuesto de memoria", "RAM बजट", "Anggaran memori", "Budget di memoria", "メモリ予算", "메모리 예산", "Orçamento de memória", "Бюджет ОЗУ", "Bellek bütçesi", "Ngân sách bộ nhớ", "内存预算", "ميزانية الذاكرة"],
             L::RowRamBudgetHelp => ["Mémoire vive que le compilateur peut employer avant de refuser un travail faute de place.", "Memory the compiler may use before it refuses a job for lack of room.", "Arbeitsspeicher, den der Compiler verwenden darf, bevor er eine Aufgabe mangels Platz ablehnt.", "Memoria RAM que el compilador puede usar antes de rechazar un trabajo por falta de espacio.", "वह RAM जिसका कंपाइलर उपयोग कर सकता है, इससे पहले कि वह जगह की कमी से कोई काम मना करे।", "Memori akses acak yang boleh dipakai kompilator sebelum ia menolak pekerjaan karena kekurangan ruang.", "Memoria RAM che il compilatore può usare prima di rifiutare un lavoro per mancanza di spazio.", "コンパイラが、空きが足りず作業を拒否するまでに使える物理メモリです。", "컴파일러가 공간이 부족해 작업을 거부하기 전까지 쓸 수 있는 RAM입니다.", "Memória RAM que o compilador pode usar antes de recusar um trabalho por falta de espaço.", "Оперативная память, которую компилятор может использовать, прежде чем откажется от работы из-за нехватки места.", "Derleyicinin, yer kalmadığı için bir işi reddetmeden önce kullanabileceği RAM.", "Bộ nhớ RAM mà trình biên dịch được dùng trước khi từ chối một việc vì hết chỗ.", "编译器在因空间不足而拒绝任务之前可使用的内存。", "ذاكرة الوصول العشوائي التي يمكن للمترجم استخدامها قبل أن يرفض عملًا لنقص المساحة."],
             L::RowSimplification => ["Simplification des LOD", "LOD Simplification", "LOD-Vereinfachung", "Simplificación de LOD", "LOD सरलीकरण", "Penyederhanaan LOD", "Semplificazione degli LOD", "LODの簡略化", "LOD 단순화", "Simplificação dos LOD", "Упрощение LOD", "LOD sadeleştirme", "Đơn giản hóa LOD", "LOD 简化", "تبسيط مستويات LOD"],
             L::RowSimplificationHelp => ["Simplification des niveaux de détail : activée, des niveaux plus grossiers sont créés pour les lointains, selon la métrique d’erreur quadrique (QEM) ; désactivée, seuls les clusters exacts sont gardés, dont chaque triangle est dessiné à toute distance.", "Simplification of the levels of detail: on, coarser levels are made for distance, by quadric error metrics (QEM); off, only the exact clusters are kept, every triangle drawn at any distance.", "Vereinfachung der Detailstufen: Eingeschaltet werden gröbere Stufen für die Ferne gemäß der quadratischen Fehlermetrik (QEM) erstellt; ausgeschaltet bleiben nur die exakten Cluster, deren jedes Dreieck in jeder Entfernung gezeichnet wird.", "Simplificación de los niveles de detalle: activada, se crean niveles más toscos para los lejanos, según la métrica de error cuádrico (QEM); desactivada, solo se conservan los clústeres exactos, cuyos triángulos se dibujan a cualquier distancia.", "LOD स्तरों का सरलीकरण: चालू होने पर दूर के लिए मोटे स्तर बनते हैं, क्वाड्रिक एरर मेट्रिक (QEM) के अनुसार; बंद होने पर केवल सटीक क्लस्टर रहते हैं, जिनका हर त्रिभुज हर दूरी पर बनता है।", "Penyederhanaan tingkat detail: jika aktif, level yang lebih kasar dibuat untuk objek jauh, menurut metrik kesalahan quadric (QEM); jika nonaktif, hanya cluster persis yang disimpan, setiap segitiganya digambar pada jarak berapa pun.", "Semplificazione dei livelli di dettaglio: attiva, crea livelli più grossolani per gli oggetti lontani, secondo la metrica di errore quadrico (QEM); disattiva, conserva solo i cluster esatti, di cui ogni triangolo viene disegnato a qualunque distanza.", "レベル・オブ・ディテールの簡略化です。オンでは、二次誤差メトリック（QEM）に従って遠景用のより粗いレベルを作ります。オフでは正確なクラスターのみを残し、それぞれの三角形はどの距離でも描画されます。", "레벨 디테일(LOD) 단순화입니다. 켜면 이차 오차 지표(QEM)에 따라 원거리용의 더 거친 레벨을 만들고, 끄면 정확한 클러스터만 유지해 모든 거리에서 각 삼각형을 그립니다.", "Simplificação dos níveis de detalhe: ativada, cria níveis mais grosseiros para os distantes, segundo a métrica de erro quadrático (QEM); desativada, mantém apenas os clusters exatos, cujo triângulo é desenhado em qualquer distância.", "Упрощение уровней детализации: включённое, создаёт более грубые уровни для дальних планов по метрике квадратичной ошибки (QEM); выключенное, оставляет только точные кластеры, каждый треугольник которых рисуется на любом расстоянии.", "Detay seviyelerinin sadeleştirilmesi: açıkken, uzaklar için kuadratik hata metriğine (QEM) göre daha kaba seviyeler üretilir; kapalıyken yalnızca tam kümeler tutulur ve her üçgen her mesafede çizilir.", "Đơn giản hóa các mức chi tiết: khi bật, tạo các mức thô hơn cho vùng xa, theo số liệu sai số toàn phương (QEM); khi tắt, chỉ giữ các cluster chính xác, mỗi tam giác được vẽ ở mọi khoảng cách.", "细节层级的简化：开启时，依据二次误差度量（QEM）为远景创建更粗的层级；关闭时仅保留精确的簇，其每个三角形在任何距离都会绘制。", "تبسيط مستويات التفاصيل: عند تفعيله تُنشأ مستويات أخشن للمسافات البعيدة وفق مقياس الخطأ التربيعي QEM؛ وعند تعطيله تُبقى العناقيد الدقيقة فقط، فيُرسم كل مثلث على أي مسافة."],
@@ -2440,7 +2485,7 @@ impl Label {
             L::LimitBetween => ["{} à {}", "{} to {}", "{} bis {}", "{} a {}", "{} से {}", "{} sampai {}", "da {} a {}", "{}〜{}", "{}~{}", "{} a {}", "от {} до {}", "{} ile {} arası", "{} đến {}", "{} 至 {}", "{} إلى {}"],
             L::LimitAtLeast => ["au moins {}", "at least {}", "mindestens {}", "al menos {}", "कम से कम {}", "paling sedikit {}", "almeno {}", "{} 以上", "{} 이상", "pelo menos {}", "не меньше {}", "en az {}", "ít nhất {}", "至少 {}", "{} على الأقل"],
             L::LimitAtMost => ["au plus {}", "at most {}", "höchstens {}", "como máximo {}", "अधिकतम {}", "paling banyak {}", "al massimo {}", "{} 以下", "{} 이하", "no máximo {}", "не больше {}", "en çok {}", "nhiều nhất {}", "至多 {}", "{} على الأكثر"],
-            L::OriginCandidate => ["{} : {}", "{}: {}", "{}: {}", "{}: {}", "{}: {}", "{}: {}", "{}: {}", "{}：{}", "{}: {}", "{}: {}", "{}: {}", "{}: {}", "{}: {}", "{}：{}", "{}: {}"],
+            L::NameAndValue => ["{} : {}", "{}: {}", "{}: {}", "{}: {}", "{}: {}", "{}: {}", "{}: {}", "{}：{}", "{}: {}", "{}: {}", "{}: {}", "{}: {}", "{}: {}", "{}：{}", "{}: {}"],
             L::OriginMasked => ["masquée", "masked", "verdeckt", "oculto", "ढका हुआ", "tertutup", "nascosto", "上書きされている", "가려짐", "mascarado", "перекрыто", "örtülü", "bị che", "被覆盖", "محجوبة"],
             L::OriginLimit => ["Limite de cet appareil : {}", "Limit of this device: {}", "Grenze dieses Geräts: {}", "Límite de este dispositivo: {}", "इस डिवाइस की सीमा: {}", "Batas perangkat ini: {}", "Limite di questo dispositivo: {}", "この機器の上限：{}", "이 기기의 한도: {}", "Limite deste dispositivo: {}", "Предел этого устройства: {}", "Bu aygıtın sınırı: {}", "Giới hạn của thiết bị này: {}", "此设备的限制：{}", "حدّ هذا الجهاز: {}"],
             L::OriginReads => ["Son défaut suit cette machine : il lit {}", "Its default follows this machine: it reads {}", "Sein Standard folgt dieser Maschine: Er liest {}", "Su valor predeterminado sigue a esta máquina: lee {}", "इसका डिफ़ॉल्ट इस मशीन के अनुसार है: यह {} पढ़ता है", "Nilai bawaannya mengikuti mesin ini: membaca {}", "Il suo predefinito segue questa macchina: legge {}", "既定値はこのマシンに従います：{} を読みます", "기본값은 이 컴퓨터를 따릅니다: {}을(를) 읽습니다", "Seu padrão segue esta máquina: lê {}", "Значение по умолчанию зависит от этой машины: читает {}", "Varsayılanı bu makineyi izler: {} okur", "Giá trị mặc định theo máy này: đọc {}", "默认值随本机而定：读取 {}", "قيمته الافتراضية تتبع هذا الجهاز: يقرأ {}"],
@@ -2571,8 +2616,8 @@ impl Label {
             L::GenChooseModel => ["Choisir un modèle", "Choose a model", "Modell wählen", "Elegir un modelo", "मॉडल चुनें", "Pilih model", "Scegli un modello", "モデルを選ぶ", "모델 선택", "Escolher um modelo", "Выбрать модель", "Model seç", "Chọn mô hình", "选择模型", "اختر نموذجًا"],
             L::GenParameters => ["Paramètres", "Parameters", "Parameter", "Parámetros", "पैरामीटर", "Parameter", "Parametri", "パラメーター", "매개변수", "Parâmetros", "Параметры", "Parametreler", "Tham số", "参数", "المعاملات"],
             L::GenPrompt => ["Invite", "Prompt", "Eingabe", "Indicación", "प्रॉम्प्ट", "Perintah", "Prompt", "プロンプト", "프롬프트", "Instrução", "Запрос", "İstem", "Lời nhắc", "提示词", "الموجّه"],
-            L::GenWidth => ["Largeur (px)", "Width (px)", "Breite (px)", "Ancho (px)", "चौड़ाई (px)", "Lebar (px)", "Larghezza (px)", "幅 (px)", "너비 (px)", "Largura (px)", "Ширина (px)", "Genişlik (px)", "Chiều rộng (px)", "宽度 (px)", "العرض (px)"],
-            L::GenHeight => ["Hauteur (px)", "Height (px)", "Höhe (px)", "Alto (px)", "ऊँचाई (px)", "Tinggi (px)", "Altezza (px)", "高さ (px)", "높이 (px)", "Altura (px)", "Высота (px)", "Yükseklik (px)", "Chiều cao (px)", "高度 (px)", "الارتفاع (px)"],
+            L::GenWidth => ["Largeur", "Width", "Breite", "Ancho", "चौड़ाई", "Lebar", "Larghezza", "幅", "너비", "Largura", "Ширина", "Genişlik", "Chiều rộng", "宽度", "العرض"],
+            L::GenHeight => ["Hauteur", "Height", "Höhe", "Alto", "ऊँचाई", "Tinggi", "Altezza", "高さ", "높이", "Altura", "Высота", "Yükseklik", "Chiều cao", "高度", "الارتفاع"],
             L::GenSteps => ["Étapes", "Steps", "Schritte", "Pasos", "चरण", "Langkah", "Passi", "ステップ", "단계", "Etapas", "Шаги", "Adımlar", "Số bước", "步数", "الخطوات"],
             L::GenSeed => ["Graine", "Seed", "Startwert", "Semilla", "बीज", "Benih", "Seme", "シード", "시드", "Semente", "Зерно", "Tohum", "Hạt giống", "种子", "البذرة"],
             L::Generate => ["Générer", "Generate", "Generieren", "Generar", "जनरेट करें", "Buat", "Genera", "生成", "생성", "Gerar", "Создать", "Üret", "Tạo", "生成", "توليد"],
@@ -2741,15 +2786,15 @@ impl Label {
                 "移动计算被切分成小步的方式：很少需要修改。",
                 "تقسيم حساب الحركة إلى خطوات صغيرة: نادرًا ما يُعدَّل.",
             ],
-            L::SetupWalkSpeed => ["Marche (m/s)", "Walk (m/s)", "Gehen (m/s)", "Caminar (m/s)", "चाल (m/s)", "Jalan (m/s)", "Camminata (m/s)", "歩行 (m/s)", "걷기 (m/s)", "Caminhar (m/s)", "Ходьба (m/s)", "Yürüme (m/s)", "Đi bộ (m/s)", "步行 (m/s)", "المشي (m/s)"],
-            L::SetupAcceleration => ["Accélération (m/s²)", "Acceleration (m/s²)", "Beschleunigung (m/s²)", "Aceleración (m/s²)", "त्वरण (m/s²)", "Akselerasi (m/s²)", "Accelerazione (m/s²)", "加速 (m/s²)", "가속도 (m/s²)", "Aceleração (m/s²)", "Ускорение (m/s²)", "İvme (m/s²)", "Gia tốc (m/s²)", "加速度 (m/s²)", "التسارع (m/s²)"],
+            L::SetupWalkSpeed => ["Marche", "Walk", "Gehen", "Caminar", "चाल", "Jalan", "Camminata", "歩行", "걷기", "Caminhar", "Ходьба", "Yürüme", "Đi bộ", "步行", "المشي"],
+            L::SetupAcceleration => ["Accélération", "Acceleration", "Beschleunigung", "Aceleración", "त्वरण", "Akselerasi", "Accelerazione", "加速", "가속도", "Aceleração", "Ускорение", "İvme", "Gia tốc", "加速度", "التسارع"],
             L::SetupFootFriction => ["Frottement au sol", "Ground friction", "Reibung am Boden", "Fricción en el suelo", "ज़मीन पर घर्षण", "Gesekan di tanah", "Attrito a terra", "地面の摩擦", "지면 마찰", "Atrito no chão", "Трение о землю", "Zemin sürtünmesi", "Ma sát mặt đất", "地面摩擦", "الاحتكاك على الأرض"],
-            L::SetupGroundBraking => ["Freinage au sol (m/s²)", "Ground braking (m/s²)", "Bremsen am Boden (m/s²)", "Frenado en el suelo (m/s²)", "ज़मीन पर ब्रेकिंग (m/s²)", "Pengereman di tanah (m/s²)", "Frenata a terra (m/s²)", "地面のブレーキ (m/s²)", "지면 제동 (m/s²)", "Frenagem no chão (m/s²)", "Торможение на земле (m/s²)", "Zeminde fren (m/s²)", "Phanh trên mặt đất (m/s²)", "地面制动 (m/s²)", "الفرملة على الأرض (m/s²)"],
+            L::SetupGroundBraking => ["Freinage au sol", "Ground braking", "Bremsen am Boden", "Frenado en el suelo", "ज़मीन पर ब्रेकिंग", "Pengereman di tanah", "Frenata a terra", "地面のブレーキ", "지면 제동", "Frenagem no chão", "Торможение на земле", "Zeminde fren", "Phanh trên mặt đất", "地面制动", "الفرملة على الأرض"],
             L::SetupBrakeMultiplier => ["Facteur de freinage", "Braking factor", "Bremsfaktor", "Factor de frenado", "ब्रेकिंग कारक", "Faktor pengereman", "Fattore di frenata", "減速係数", "제동 계수", "Fator de frenagem", "Коэффициент торможения", "Frenleme faktörü", "Hệ số phanh", "制动系数", "معامل الكبح"],
-            L::SetupStickLeastSpeed => ["Stick min (m/s)", "Min analog walk (m/s)", "Min. Analogstick-Gehen (m/s)", "Caminar mín. con stick (m/s)", "न्यूनतम स्टिक चाल (m/s)", "Jalan stik min. (m/s)", "Camminata min. con stick (m/s)", "スティック最小歩行 (m/s)", "스틱 최소 걷기 (m/s)", "Caminhada mín. com analógico (m/s)", "Мин. ход стика (m/s)", "Min. analog yürüyüş (m/s)", "Đi bộ tối thiểu bằng cần (m/s)", "摇杆最小行走 (m/s)", "أدنى مشي بالعصا (m/s)"],
-            L::SetupStepHeight => ["Hauteur de pas (m)", "Max step height (m)", "Max. Stufenhöhe (m)", "Altura máx. de escalón (m)", "अधिकतम सीढ़ी ऊंचाई (m)", "Tinggi langkah maks. (m)", "Altezza max gradino (m)", "最大段差高さ (m)", "최대 계단 높이 (m)", "Altura máx. de degrau (m)", "Макс. высота ступени (m)", "Maks. basamak yüksekliği (m)", "Chiều cao bậc tối đa (m)", "最大台阶高度 (m)", "أقصى ارتفاع خطوة (m)"],
-            L::SetupMaxSlope => ["Pente max (°)", "Max slope (°)", "Max. Neigung (°)", "Pendiente máx. (°)", "अधिकतम ढलान (°)", "Lereng maks (°)", "Pendenza max (°)", "最大傾斜 (°)", "최대 경사 (°)", "Inclinação máx. (°)", "Макс. уклон (°)", "En yüksek eğim (°)", "Độ dốc tối đa (°)", "最大坡度 (°)", "أقصى منحدر (°)"],
-            L::SetupTurnSpeed => ["Rotation du corps (°/s)", "Body turn (°/s)", "Körperdrehung (°/s)", "Giro del cuerpo (°/s)", "शरीर का घुमाव (°/s)", "Putaran badan (°/s)", "Rotazione del corpo (°/s)", "体の回転 (°/s)", "몸 회전 (°/s)", "Rotação do corpo (°/s)", "Поворот тела (°/s)", "Gövde dönüşü (°/s)", "Xoay cơ thể (°/s)", "身体转向 (°/s)", "دوران الجسم (°/s)"],
+            L::SetupStickLeastSpeed => ["Stick min", "Min analog walk", "Min. Analogstick-Gehen", "Caminar mín. con stick", "न्यूनतम स्टिक चाल", "Jalan stik min.", "Camminata min. con stick", "スティック最小歩行", "스틱 최소 걷기", "Caminhada mín. com analógico", "Мин. ход стика", "Min. analog yürüyüş", "Đi bộ tối thiểu bằng cần", "摇杆最小行走", "أدنى مشي بالعصا"],
+            L::SetupStepHeight => ["Hauteur de pas", "Max step height", "Max. Stufenhöhe", "Altura máx. de escalón", "अधिकतम सीढ़ी ऊंचाई", "Tinggi langkah maks.", "Altezza max gradino", "最大段差高さ", "최대 계단 높이", "Altura máx. de degrau", "Макс. высота ступени", "Maks. basamak yüksekliği", "Chiều cao bậc tối đa", "最大台阶高度", "أقصى ارتفاع خطوة"],
+            L::SetupMaxSlope => ["Pente max", "Max slope", "Max. Neigung", "Pendiente máx.", "अधिकतम ढलान", "Lereng maks", "Pendenza max", "最大傾斜", "최대 경사", "Inclinação máx.", "Макс. уклон", "En yüksek eğim", "Độ dốc tối đa", "最大坡度", "أقصى منحدر"],
+            L::SetupTurnSpeed => ["Rotation du corps", "Body turn", "Körperdrehung", "Giro del cuerpo", "शरीर का घुमाव", "Putaran badan", "Rotazione del corpo", "体の回転", "몸 회전", "Rotação do corpo", "Поворот тела", "Gövde dönüşü", "Xoay cơ thể", "身体转向", "دوران الجسم"],
             L::SetupTurnSpeedHelp => [
                 "À quelle vitesse le corps se tourne vers où il marche, ou vers où le joueur regarde en première personne. 0 garde le corps tourné comme au départ.",
                 "How fast the body turns toward where it walks, or toward where the player looks in first person. 0 keeps the body facing as it started.",
@@ -2767,40 +2812,40 @@ impl Label {
                 "身体朝行走方向转动，或在第一人称下朝玩家视线方向转动的速度。0 则身体保持初始朝向。",
                 "سرعة استدارة الجسم نحو اتجاه مشيه، أو نحو اتجاه نظر اللاعب في المنظور الأول. القيمة 0 تُبقي الجسم متجهًا كما كان عند البداية.",
             ],
-            L::SetupJumpSpeed => ["Saut (m/s)", "Jump (m/s)", "Springen (m/s)", "Salto (m/s)", "छलांग (m/s)", "Lompat (m/s)", "Salto (m/s)", "ジャンプ (m/s)", "점프 (m/s)", "Pular (m/s)", "Прыжок (m/s)", "Zıplama (m/s)", "Nhảy (m/s)", "跳跃 (m/s)", "القفز (m/s)"],
+            L::SetupJumpSpeed => ["Saut", "Jump", "Springen", "Salto", "छलांग", "Lompat", "Salto", "ジャンプ", "점프", "Pular", "Прыжок", "Zıplama", "Nhảy", "跳跃", "القفز"],
             L::SetupJumps => ["Nombre de sauts", "Jumps", "Sprünge", "Saltos", "छलांगें", "Jumlah lompatan", "Salti", "ジャンプ回数", "점프 횟수", "Pulos", "Прыжки", "Zıplama sayısı", "Số lần nhảy", "跳跃次数", "عدد القفزات"],
-            L::SetupJumpHoldTime => ["Saut tenu (s)", "Held jump (s)", "Gehaltener Sprung (s)", "Salto mantenido (s)", "दबी छलांग (s)", "Lompatan tahan (s)", "Salto tenuto (s)", "押し続けるジャンプ (s)", "누르고 있는 점프 (s)", "Pulo mantido (s)", "Удерживаемый прыжок (s)", "Basılı zıplama (s)", "Nhảy giữ (s)", "按住跳跃 (s)", "قفزة مضغوطة (s)"],
+            L::SetupJumpHoldTime => ["Saut tenu", "Held jump", "Gehaltener Sprung", "Salto mantenido", "दबी छलांग", "Lompatan tahan", "Salto tenuto", "押し続けるジャンプ", "누르고 있는 점프", "Pulo mantido", "Удерживаемый прыжок", "Basılı zıplama", "Nhảy giữ", "按住跳跃", "قفزة مضغوطة"],
             L::SetupHeldJumpGravity => ["Gravité au saut tenu", "Gravity on held jump", "Schwerkraft beim gehaltenen Sprung", "Gravedad con salto mantenido", "छलांग दबाए रखने पर गुरुत्व", "Gravitasi saat lompat ditahan", "Gravità con salto tenuto", "ジャンプ長押し時の重力", "점프 키를 누른 동안 중력", "Gravidade com pulo mantido", "Гравитация при удержании прыжка", "Basılı tutulan zıplamada yerçekimi", "Trọng lực khi giữ nút nhảy", "按住跳跃时的重力", "الجاذبية أثناء استمرار القفز"],
             L::SetupKeepJumpSpeed => ["Vitesse de saut gardée", "Keep jump speed", "Sprunggeschwindigkeit beibehalten", "Conservar la velocidad de salto", "छलांग की गति बनाए रखें", "Pertahankan kecepatan lompat", "Conserva la velocità di salto", "ジャンプ速度を維持", "점프 속도 유지", "Manter a velocidade do pulo", "Сохранять скорость прыжка", "Zıplama hızını koru", "Giữ tốc độ nhảy", "保持跳跃速度", "الاحتفاظ بسرعة القفز"],
             L::SetupSteerInAir => ["Contrôle en l’air", "Air control", "Steuerung in der Luft", "Control en el aire", "हवा में नियंत्रण", "Kendali di udara", "Controllo in aria", "空中制御", "공중 제어", "Controle no ar", "Управление в воздухе", "Havada kontrol", "Kiểm soát trên không", "空中控制", "التحكم في الهواء"],
             L::SetupAirBoost => ["Bonus en l’air", "Air control boost", "Luftsteuerungs-Bonus", "Impulso de control aéreo", "हवा में नियंत्रण बूस्ट", "Penguat kontrol udara", "Potenziamento controllo in aria", "空中操作ブースト", "공중 조작 부스트", "Impulso de controle no ar", "Усиление управления в воздухе", "Havada kontrol artırımı", "Tăng cường điều khiển trên không", "空中控制加成", "تعزيز التحكم في الهواء"],
-            L::SetupAirBoostBelow => ["Seuil du bonus (m/s)", "Boost threshold (m/s)", "Schwelle des Bonus (m/s)", "Umbral del impulso (m/s)", "बूस्ट सीमा (m/s)", "Ambang penguat (m/s)", "Soglia del potenziamento (m/s)", "ブーストのしきい値 (m/s)", "부스트 임계값 (m/s)", "Limiar do impulso (m/s)", "Порог усиления (m/s)", "Artırım eşiği (m/s)", "Ngưỡng tăng cường (m/s)", "加成阈值 (m/s)", "عتبة التعزيز (m/s)"],
+            L::SetupAirBoostBelow => ["Seuil du bonus", "Boost threshold", "Schwelle des Bonus", "Umbral del impulso", "बूस्ट सीमा", "Ambang penguat", "Soglia del potenziamento", "ブーストのしきい値", "부스트 임계값", "Limiar do impulso", "Порог усиления", "Artırım eşiği", "Ngưỡng tăng cường", "加成阈值", "عتبة التعزيز"],
             L::SetupGravityShare => ["Part de la gravité", "Gravity share", "Anteil der Schwerkraft", "Parte de la gravedad", "गुरुत्व का हिस्सा", "Bagian gravitasi", "Parte della gravità", "重力の割合", "중력 비율", "Parte da gravidade", "Доля гравитации", "Yerçekimi payı", "Phần trọng lực", "重力比例", "حصة الجاذبية"],
-            L::SetupAirBraking => ["Freinage aérien (m/s²)", "Air braking (m/s²)", "Bremsen in der Luft (m/s²)", "Frenado aéreo (m/s²)", "हवा में ब्रेकिंग (m/s²)", "Pengereman udara (m/s²)", "Frenata in aria (m/s²)", "空中の減速 (m/s²)", "공중 제동 (m/s²)", "Frenagem no ar (m/s²)", "Торможение в воздухе (m/s²)", "Havada frenleme (m/s²)", "Phanh trên không (m/s²)", "空中制动 (m/s²)", "الكبح في الهواء (m/s²)"],
+            L::SetupAirBraking => ["Freinage aérien", "Air braking", "Bremsen in der Luft", "Frenado aéreo", "हवा में ब्रेकिंग", "Pengereman udara", "Frenata in aria", "空中の減速", "공중 제동", "Frenagem no ar", "Торможение в воздухе", "Havada frenleme", "Phanh trên không", "空中制动", "الكبح في الهواء"],
             L::SetupAirSideFriction => ["Frottement aérien", "Air side friction", "Seitenreibung in der Luft", "Fricción lateral aérea", "हवा में पार्श्व घर्षण", "Gesekan samping udara", "Attrito laterale in aria", "空中の横摩擦", "공중 측면 마찰", "Atrito lateral no ar", "Боковое трение в воздухе", "Havada yan sürtünme", "Ma sát bên trên không", "空中侧向摩擦", "الاحتكاك الجانبي في الهواء"],
-            L::SetupFallSpeedMost => ["Chute max (m/s)", "Max fall speed (m/s)", "Max. Fallgeschwindigkeit (m/s)", "Caída máx. (m/s)", "अधिकतम गिरावट गति (m/s)", "Jatuh maks. (m/s)", "Caduta max (m/s)", "最大落下速度 (m/s)", "최대 낙하 속도 (m/s)", "Queda máx. (m/s)", "Макс. скорость падения (m/s)", "Maks. düşüş hızı (m/s)", "Tốc độ rơi tối đa (m/s)", "最大下落速度 (m/s)", "أقصى سرعة سقوط (m/s)"],
-            L::SetupEyeHeight => ["Hauteur des yeux (m)", "Eye height (m)", "Augenhöhe (m)", "Altura de los ojos (m)", "आँखों की ऊँचाई (m)", "Tinggi mata (m)", "Altezza degli occhi (m)", "目の高さ (m)", "눈 높이 (m)", "Altura dos olhos (m)", "Высота глаз (m)", "Göz yüksekliği (m)", "Chiều cao mắt (m)", "眼睛高度 (m)", "ارتفاع العينين (m)"],
-            L::SetupMass => ["Masse (kg)", "Mass (kg)", "Masse (kg)", "Masa (kg)", "द्रव्यमान (kg)", "Massa (kg)", "Massa (kg)", "質量 (kg)", "질량 (kg)", "Massa (kg)", "Масса (kg)", "Kütle (kg)", "Khối lượng (kg)", "质量 (kg)", "الكتلة (kg)"],
-            L::SetupPushStrength => ["Force de poussée (N)", "Push strength (N)", "Schubkraft (N)", "Fuerza de empuje (N)", "धक्का बल (N)", "Gaya dorong (N)", "Forza di spinta (N)", "押す力 (N)", "밀기 힘 (N)", "Força de empurrão (N)", "Сила толчка (N)", "İtme kuvveti (N)", "Lực đẩy (N)", "推力 (N)", "قوة الدفع (N)"],
-            L::SetupLookSpeed => ["Sensibilité (rad/px)", "Sensitivity (rad/px)", "Empfindlichkeit (rad/px)", "Sensibilidad (rad/px)", "संवेदनशीलता (rad/px)", "Sensitivitas (rad/px)", "Sensibilità (rad/px)", "感度（rad/px）", "감도 (rad/px)", "Sensibilidade (rad/px)", "Чувствительность (рад/пкс)", "Hassasiyet (rad/px)", "Độ nhạy (rad/px)", "灵敏度（rad/px）", "الحساسية (rad/px)"],
-            L::SetupLookDown => ["Regard vers le bas (°)", "Look down (°)", "Blick nach unten (°)", "Mirar hacia abajo (°)", "नीचे देखना (°)", "Pandang ke bawah (°)", "Guarda in basso (°)", "下を見る (°)", "아래를 보기 (°)", "Olhar para baixo (°)", "Взгляд вниз (°)", "Aşağı bakış (°)", "Nhìn xuống (°)", "向下看 (°)", "النظر إلى الأسفل (°)"],
-            L::SetupLookUp => ["Regard vers le haut (°)", "Look up (°)", "Blick nach oben (°)", "Mirar hacia arriba (°)", "ऊपर देखना (°)", "Pandang ke atas (°)", "Guarda in alto (°)", "上を見る (°)", "위를 보기 (°)", "Olhar para cima (°)", "Взгляд вверх (°)", "Yukarı bakış (°)", "Nhìn lên (°)", "向上看 (°)", "النظر إلى الأعلى (°)"],
-            L::SetupHeadBob => ["Balancement (m)", "Head bob (m)", "Kopfwippen (m)", "Balanceo de cabeza (m)", "सिर का झूलना (m)", "Goyangan kepala (m)", "Oscillazione della testa (m)", "頭の揺れ (m)", "머리 흔들림 (m)", "Balanço da cabeça (m)", "Покачивание головы (m)", "Kafa sallanması (m)", "Lắc đầu (m)", "头部晃动 (m)", "تأرجح الرأس (m)"],
-            L::SetupLandingDip => ["Atterrissage (s)", "Landing dip (s)", "Landungsabsenkung (s)", "Hundimiento al aterrizar (s)", "लैंडिंग में झुकाव (s)", "Lekukan saat mendarat (s)", "Affondo all’atterraggio (s)", "着地の沈み込み (s)", "착지 내려앉기 (s)", "Afundamento ao pousar (s)", "Просадка при приземлении (s)", "Yere inişte çökme (s)", "Độ chùng khi tiếp đất (s)", "落地下沉 (s)", "انخفاض الهبوط (s)"],
+            L::SetupFallSpeedMost => ["Chute max", "Max fall speed", "Max. Fallgeschwindigkeit", "Caída máx.", "अधिकतम गिरावट गति", "Jatuh maks.", "Caduta max", "最大落下速度", "최대 낙하 속도", "Queda máx.", "Макс. скорость падения", "Maks. düşüş hızı", "Tốc độ rơi tối đa", "最大下落速度", "أقصى سرعة سقوط"],
+            L::SetupEyeHeight => ["Hauteur des yeux", "Eye height", "Augenhöhe", "Altura de los ojos", "आँखों की ऊँचाई", "Tinggi mata", "Altezza degli occhi", "目の高さ", "눈 높이", "Altura dos olhos", "Высота глаз", "Göz yüksekliği", "Chiều cao mắt", "眼睛高度", "ارتفاع العينين"],
+            L::SetupMass => ["Masse", "Mass", "Masse", "Masa", "द्रव्यमान", "Massa", "Massa", "質量", "질량", "Massa", "Масса", "Kütle", "Khối lượng", "质量", "الكتلة"],
+            L::SetupPushStrength => ["Force de poussée", "Push strength", "Schubkraft", "Fuerza de empuje", "धक्का बल", "Gaya dorong", "Forza di spinta", "押す力", "밀기 힘", "Força de empurrão", "Сила толчка", "İtme kuvveti", "Lực đẩy", "推力", "قوة الدفع"],
+            L::SetupLookSpeed => ["Sensibilité", "Sensitivity", "Empfindlichkeit", "Sensibilidad", "संवेदनशीलता", "Sensitivitas", "Sensibilità", "感度", "감도", "Sensibilidade", "Чувствительность", "Hassasiyet", "Độ nhạy", "灵敏度", "الحساسية"],
+            L::SetupLookDown => ["Regard vers le bas", "Look down", "Blick nach unten", "Mirar hacia abajo", "नीचे देखना", "Pandang ke bawah", "Guarda in basso", "下を見る", "아래를 보기", "Olhar para baixo", "Взгляд вниз", "Aşağı bakış", "Nhìn xuống", "向下看", "النظر إلى الأسفل"],
+            L::SetupLookUp => ["Regard vers le haut", "Look up", "Blick nach oben", "Mirar hacia arriba", "ऊपर देखना", "Pandang ke atas", "Guarda in alto", "上を見る", "위를 보기", "Olhar para cima", "Взгляд вверх", "Yukarı bakış", "Nhìn lên", "向上看", "النظر إلى الأعلى"],
+            L::SetupHeadBob => ["Balancement", "Head bob", "Kopfwippen", "Balanceo de cabeza", "सिर का झूलना", "Goyangan kepala", "Oscillazione della testa", "頭の揺れ", "머리 흔들림", "Balanço da cabeça", "Покачивание головы", "Kafa sallanması", "Lắc đầu", "头部晃动", "تأرجح الرأس"],
+            L::SetupLandingDip => ["Atterrissage", "Landing dip", "Landungsabsenkung", "Hundimiento al aterrizar", "लैंडिंग में झुकाव", "Lekukan saat mendarat", "Affondo all’atterraggio", "着地の沈み込み", "착지 내려앉기", "Afundamento ao pousar", "Просадка при приземлении", "Yere inişte çökme", "Độ chùng khi tiếp đất", "落地下沉", "انخفاض الهبوط"],
             L::SetupCanCrouch => ["Peut s’accroupir", "Can crouch", "Kann sich ducken", "Puede agacharse", "झुक सकता है", "Bisa jongkok", "Può accovacciarsi", "しゃがめる", "웅크리기 가능", "Pode agachar", "Может приседать", "Eğilebilir", "Cho phép ngồi xổm", "可以蹲下", "يمكنه الانحناء"],
-            L::SetupCrouchHeight => ["Hauteur accroupi (m)", "Crouched height (m)", "Höhe geduckt (m)", "Altura agachado (m)", "झुकी हुई ऊँचाई (m)", "Tinggi saat jongkok (m)", "Altezza accovacciato (m)", "しゃがんだときの高さ (m)", "웅크렸을 때 높이 (m)", "Altura agachado (m)", "Высота в приседе (m)", "Eğilmiş yükseklik (m)", "Chiều cao khi ngồi xổm (m)", "蹲下高度 (m)", "الارتفاع منحنيًا (m)"],
-            L::SetupCrouchSpeed => ["Marche accroupi (m/s)", "Crouched walk (m/s)", "Gehen geduckt (m/s)", "Caminar agachado (m/s)", "झुककर चाल (m/s)", "Jalan saat jongkok (m/s)", "Camminata accovacciato (m/s)", "しゃがみ歩行 (m/s)", "웅크린 걷기 (m/s)", "Caminhada agachado (m/s)", "Ходьба в приседе (m/s)", "Eğilmişken yürüme (m/s)", "Đi bộ khi ngồi xổm (m/s)", "蹲下步行 (m/s)", "المشي منحنيًا (m/s)"],
+            L::SetupCrouchHeight => ["Hauteur accroupi", "Crouched height", "Höhe geduckt", "Altura agachado", "झुकी हुई ऊँचाई", "Tinggi saat jongkok", "Altezza accovacciato", "しゃがんだときの高さ", "웅크렸을 때 높이", "Altura agachado", "Высота в приседе", "Eğilmiş yükseklik", "Chiều cao khi ngồi xổm", "蹲下高度", "الارتفاع منحنيًا"],
+            L::SetupCrouchSpeed => ["Marche accroupi", "Crouched walk", "Gehen geduckt", "Caminar agachado", "झुककर चाल", "Jalan saat jongkok", "Camminata accovacciato", "しゃがみ歩行", "웅크린 걷기", "Caminhada agachado", "Ходьба в приседе", "Eğilmişken yürüme", "Đi bộ khi ngồi xổm", "蹲下步行", "المشي منحنيًا"],
             L::SetupCrouchFromFeet => ["Accroupi par le bas", "Crouch from the feet", "Ducken von unten", "Agacharse desde los pies", "पैरों से झुकना", "Jongkok dari kaki", "Accovacciarsi dai piedi", "足元を基準にしゃがむ", "발 기준으로 웅크리기", "Agachar pelos pés", "Приседание от ступней", "Ayaklardan eğilme", "Ngồi xổm từ chân", "从脚部蹲下", "الانحناء من الأسفل"],
             L::SetupCanSwim => ["Peut nager", "Can swim", "Kann schwimmen", "Puede nadar", "तैर सकता है", "Bisa berenang", "Può nuotare", "泳げる", "헤엄 가능", "Pode nadar", "Может плавать", "Yüzebilir", "Cho phép bơi", "可以游泳", "يمكنه السباحة"],
-            L::SetupSwimSpeed => ["Nage (m/s)", "Swim (m/s)", "Schwimmen (m/s)", "Nadar (m/s)", "तैराकी (m/s)", "Renang (m/s)", "Nuoto (m/s)", "水泳 (m/s)", "헤엄 (m/s)", "Nado (m/s)", "Плавание (m/s)", "Yüzme (m/s)", "Bơi (m/s)", "游泳 (m/s)", "السباحة (m/s)"],
-            L::SetupSwimBraking => ["Freinage nage (m/s²)", "Swim braking (m/s²)", "Bremsen beim Schwimmen (m/s²)", "Frenado al nadar (m/s²)", "तैरते समय ब्रेकिंग (m/s²)", "Pengereman berenang (m/s²)", "Frenata nel nuoto (m/s²)", "水泳時の減速 (m/s²)", "수영 제동 (m/s²)", "Frenagem ao nadar (m/s²)", "Торможение при плавании (m/s²)", "Yüzerken frenleme (m/s²)", "Phanh khi bơi (m/s²)", "游泳制动 (m/s²)", "الكبح في السباحة (m/s²)"],
+            L::SetupSwimSpeed => ["Nage", "Swim", "Schwimmen", "Nadar", "तैराकी", "Renang", "Nuoto", "水泳", "헤엄", "Nado", "Плавание", "Yüzme", "Bơi", "游泳", "السباحة"],
+            L::SetupSwimBraking => ["Freinage nage", "Swim braking", "Bremsen beim Schwimmen", "Frenado al nadar", "तैरते समय ब्रेकिंग", "Pengereman berenang", "Frenata nel nuoto", "水泳時の減速", "수영 제동", "Frenagem ao nadar", "Торможение при плавании", "Yüzerken frenleme", "Phanh khi bơi", "游泳制动", "الكبح في السباحة"],
             L::SetupBuoyancy => ["Flottaison", "Buoyancy", "Auftrieb", "Flotabilidad", "उछाल", "Daya apung", "Galleggiamento", "浮力", "부력", "Flutuabilidade", "Плавучесть", "Yüzdürme", "Lực nổi", "浮力", "الطفو"],
             L::SetupFluidFriction => ["Frottement du fluide", "Fluid friction", "Flüssigkeitsreibung", "Fricción del fluido", "तरल घर्षण", "Gesekan fluida", "Attrito del fluido", "流体の摩擦", "유체 마찰", "Atrito do fluido", "Трение среды", "Akışkan sürtünmesi", "Ma sát chất lỏng", "流体摩擦", "احتكاك السائل"],
-            L::SetupFlying => ["Vole", "Flies", "Fliegt", "Vuela", "उड़ता है", "Terbang", "Vola", "飛べる", "날기", "Voa", "Летает", "Uçar", "Cho phép bay", "可以飞行", "يطير"],
-            L::SetupFlySpeed => ["Vol (m/s)", "Fly (m/s)", "Fliegen (m/s)", "Volar (m/s)", "उड़ान (m/s)", "Terbang (m/s)", "Volo (m/s)", "飛行 (m/s)", "비행 (m/s)", "Voo (m/s)", "Полёт (m/s)", "Uçma (m/s)", "Bay (m/s)", "飞行 (m/s)", "الطيران (m/s)"],
-            L::SetupFlyBraking => ["Freinage vol (m/s²)", "Fly braking (m/s²)", "Bremsen beim Fliegen (m/s²)", "Frenado al volar (m/s²)", "उड़ते समय ब्रेकिंग (m/s²)", "Pengereman terbang (m/s²)", "Frenata in volo (m/s²)", "飛行時の減速 (m/s²)", "비행 제동 (m/s²)", "Frenagem ao voar (m/s²)", "Торможение в полёте (m/s²)", "Uçarken frenleme (m/s²)", "Phanh khi bay (m/s²)", "飞行制动 (m/s²)", "الكبح في الطيران (m/s²)"],
-            L::SetupBrakingStep => ["Pas du freinage (s)", "Braking step (s)", "Bremsschritt (s)", "Paso de frenado (s)", "ब्रेकिंग चरण (s)", "Langkah pengereman (s)", "Passo di frenata (s)", "ブレーキのステップ (s)", "제동 단계 (s)", "Passo da frenagem (s)", "Шаг торможения (s)", "Fren adımı (s)", "Bước phanh (s)", "制动步长 (s)", "خطوة الفرملة (s)"],
-            L::SetupLongestStep => ["Pas max (s)", "Max step (s)", "Max. Schritt (s)", "Paso máx. (s)", "अधिकतम चरण (s)", "Langkah maks. (s)", "Passo max (s)", "最大ステップ (s)", "최대 단계 (s)", "Passo máx. (s)", "Макс. шаг (s)", "Maks. adım (s)", "Bước tối đa (s)", "最大步长 (s)", "أقصى خطوة (s)"],
+            L::SetupFlying => ["Vole", "Flies", "Fliegt", "Vuela", "उड़ता है", "Bisa terbang", "Vola", "飛べる", "날기", "Voa", "Летает", "Uçar", "Cho phép bay", "可以飞行", "يطير"],
+            L::SetupFlySpeed => ["Vol", "Fly", "Fliegen", "Volar", "उड़ान", "Terbang", "Volo", "飛行", "비행", "Voo", "Полёт", "Uçma", "Bay", "飞行", "الطيران"],
+            L::SetupFlyBraking => ["Freinage vol", "Fly braking", "Bremsen beim Fliegen", "Frenado al volar", "उड़ते समय ब्रेकिंग", "Pengereman terbang", "Frenata in volo", "飛行時の減速", "비행 제동", "Frenagem ao voar", "Торможение в полёте", "Uçarken frenleme", "Phanh khi bay", "飞行制动", "الكبح في الطيران"],
+            L::SetupBrakingStep => ["Pas du freinage", "Braking step", "Bremsschritt", "Paso de frenado", "ब्रेकिंग चरण", "Langkah pengereman", "Passo di frenata", "ブレーキのステップ", "제동 단계", "Passo da frenagem", "Шаг торможения", "Fren adımı", "Bước phanh", "制动步长", "خطوة الفرملة"],
+            L::SetupLongestStep => ["Pas max", "Max step", "Max. Schritt", "Paso máx.", "अधिकतम चरण", "Langkah maks.", "Passo max", "最大ステップ", "최대 단계", "Passo máx.", "Макс. шаг", "Maks. adım", "Bước tối đa", "最大步长", "أقصى خطوة"],
             L::SetupSubsteps => ["Pas par image", "Steps per frame", "Schritte pro Bild", "Pasos por fotograma", "प्रति फ़्रेम चरण", "Langkah per bingkai", "Passi per fotogramma", "フレームあたりのステップ", "프레임당 단계", "Passos por quadro", "Шагов на кадр", "Kare başına adım", "Bước mỗi khung hình", "每帧步数", "خطوات لكل إطار"],
             L::SetupApexTries => ["Essais au sommet", "Jump apex attempts", "Versuche am Scheitelpunkt", "Intentos en el punto más alto", "छलांग के शिखर पर प्रयास", "Percobaan di puncak lompatan", "Tentativi all’apice", "跳躍頂点の試行回数", "점프 정점 시도 횟수", "Tentativas no ápice", "Попытки в верхней точке", "Zirvedeki deneme sayısı", "Số lần thử tại đỉnh nhảy", "跳跃顶点尝试次数", "محاولات قمة القفزة"],
             L::SetupWalkSpeedHelp => [
@@ -3621,7 +3666,7 @@ impl Label {
             L::SceneSearchHelp => ["Ne montre que les acteurs dont le nom contient ces lettres, avec les groupes et les acteurs qui les tiennent, ouverts. La scène elle-même ne change pas.", "Shows only the actors whose name holds these letters, with the groups and the actors that hold them, opened. The scene itself does not change.", "Zeigt nur die Akteure, deren Name diese Buchstaben enthält, zusammen mit den Gruppen und Akteuren, die sie enthalten, geöffnet. Die Szene selbst ändert sich nicht.", "Muestra solo los actores cuyo nombre contiene estas letras, con los grupos y los actores que los contienen, abiertos. La escena en sí no cambia.", "केवल वे ऐक्टर दिखाता है जिनके नाम में ये अक्षर हों, साथ में वे ग्रुप और ऐक्टर भी जो उन्हें रखते हैं, खुले हुए। सीन स्वयं नहीं बदलता।", "Hanya menampilkan aktor yang namanya memuat huruf-huruf ini, dengan grup dan aktor yang memuatnya, terbuka. Adegan itu sendiri tidak berubah.", "Mostra solo gli attori il cui nome contiene queste lettere, con i gruppi e gli attori che li contengono, aperti. La scena stessa non cambia.", "名前にこれらの文字を含むアクターだけを、それらを含むグループとアクターとともに開いた状態で表示します。シーン自体は変わりません。", "이름에 이 글자들이 들어 있는 액터만, 그 액터를 담은 그룹과 액터와 함께 펼쳐서 보여 줍니다. 씬 자체는 바뀌지 않습니다.", "Mostra apenas os atores cujo nome contém estas letras, com os grupos e os atores que os contêm, abertos. A própria cena não muda.", "Показывает только акторов, в названии которых есть эти буквы, вместе с группами и акторами, которые их содержат, — раскрытыми. Сама сцена не меняется.", "Adı bu harfleri içeren aktörleri, onları tutan grup ve aktörlerle birlikte açık olarak gösterir. Sahnenin kendisi değişmez.", "Chỉ hiển thị các actor có tên chứa những chữ cái này, cùng các nhóm và actor chứa chúng, đều đã mở. Bản thân cảnh không thay đổi.", "只显示名称包含这些字母的 Actor，以及包含它们的组和 Actor（均已展开）。场景本身不会改变。", "يُظهر الممثلين الذين يحتوي اسمهم على هذه الحروف فقط، مع المجموعات والممثلين الذين يحملونهم، مفتوحةً. المشهد نفسه لا يتغير."],
             L::LibrarySearchHelp => ["Ne garde que les modèles dont le nom, la description, la famille ou le type contient chacun des mots tapés.", "Keeps only the templates whose name, description, family or type holds every word typed.", "Behält nur die Vorlagen, deren Name, Beschreibung, Familie oder Typ jedes eingegebene Wort enthält.", "Solo conserva las plantillas cuyo nombre, descripción, familia o tipo contiene cada palabra escrita.", "केवल वे टेम्पलेट रखता है जिनके नाम, विवरण, परिवार या प्रकार में लिखा हर शब्द हो।", "Hanya menyimpan template yang nama, deskripsi, famili atau jenisnya memuat setiap kata yang diketik.", "Mantiene solo i modelli il cui nome, descrizione, famiglia o tipo contiene ogni parola digitata.", "入力したすべての語を、名前・説明・ファミリー・種類のいずれかに含むテンプレートだけを残します。", "입력한 모든 단어가 이름, 설명, 패밀리 또는 유형에 들어 있는 템플릿만 남깁니다.", "Mantém apenas os modelos cujo nome, descrição, família ou tipo contém cada palavra digitada.", "Оставляет только шаблоны, в названии, описании, семействе или типе которых есть каждое введённое слово.", "Adı, açıklaması, ailesi ya da türü yazılan her sözcüğü içeren şablonları tutar.", "Chỉ giữ các mẫu có tên, mô tả, họ hoặc loại chứa mọi từ đã gõ.", "只保留名称、描述、系列或类型中包含所输入每个词的模板。", "لا يُبقي إلا القوالب التي يحتوي اسمها أو وصفها أو عائلتها أو نوعها على كل كلمة مكتوبة."],
             L::SkyHazeFar => ["Brume au loin", "Distance haze", "Dunst in der Ferne", "Bruma lejana", "दूर की धुंध", "Kabut tipis di kejauhan", "Foschia in lontananza", "遠くのヘイズ", "먼 연무", "Bruma à distância", "Дистанция дымки", "Uzak pus", "Sương mờ xa", "远处薄雾", "هباء بعيد"],
-            L::SkyHazeStart => ["Début brume (km)", "Haze start (km)", "Start der Luftperspektive (km)", "Inicio bruma (km)", "धुंध की शुरुआत (km)", "Awal kabut tipis (km)", "Inizio foschia (km)", "ヘイズの開始（km）", "연무 시작 (km)", "Início da bruma (km)", "Начало дымки", "Pus başlangıcı (km)", "Bắt đầu sương mờ (km)", "薄雾起点（km）", "بداية الهباء (كم)"],
+            L::SkyHazeStart => ["Début brume", "Haze start", "Start der Luftperspektive", "Inicio bruma", "धुंध की शुरुआत", "Awal kabut tipis", "Inizio foschia", "ヘイズの開始", "연무 시작", "Início da bruma", "Начало дымки", "Pus başlangıcı", "Bắt đầu sương mờ", "薄雾起点", "بداية الهباء"],
             L::SkyRed => ["Ciel rouge", "Sky red", "Himmel rot", "Cielo rojo", "आकाश लाल", "Langit merah", "Cielo rosso", "空の赤", "하늘 빨강", "Céu vermelho", "Небо: красный", "Gökyüzü kırmızı", "Bầu trời đỏ", "天空红", "سماء حمراء"],
             L::SkyGreen => ["Ciel vert", "Sky green", "Himmel grün", "Cielo verde", "आकाश हरा", "Langit hijau", "Cielo verde", "空の緑", "하늘 초록", "Céu verde", "Небо: зелёный", "Gökyüzü yeşil", "Bầu trời xanh lục", "天空绿", "سماء خضراء"],
             L::SkyBlue => ["Ciel bleu", "Sky blue", "Himmel blau", "Cielo azul", "आकाश नीला", "Langit biru", "Cielo blu", "空の青", "하늘 파랑", "Céu azul", "Небо: синий", "Gökyüzü mavi", "Bầu trời xanh dương", "天空蓝", "سماء زرقاء"],
@@ -3629,16 +3674,16 @@ impl Label {
             L::SkyAirGreen => ["Air vert", "Air green", "Luft grün", "Aire verde", "हवा हरा", "Udara hijau", "Aria verde", "大気の緑", "공기 초록", "Ar verde", "Воздух: зелёный", "Hava yeşil", "Không khí xanh lục", "空气绿", "هواء أخضر"],
             L::SkyAirBlue => ["Air bleu", "Air blue", "Luft blau", "Aire azul", "हवा नीला", "Udara biru", "Aria blu", "大気の青", "공기 파랑", "Ar azul", "Воздух: синий", "Hava mavi", "Không khí xanh dương", "空气蓝", "هواء أزرق"],
             L::SkyInFog => ["Ciel en brouillard", "Sky in fog", "Himmel im Nebel", "Cielo en niebla", "कोहरे में आकाश", "Langit dalam kabut", "Cielo nella nebbia", "霧の中の空", "안개 속 하늘", "Céu em névoa", "Доля тумана", "Sisteki gökyüzü", "Bầu trời trong sương mù", "雾中的天空", "السماء في الضباب"],
-            L::SkySunLeast => ["Soleil mini (°)", "Min sun (°)", "Mindesthöhe der Sonne (°)", "Sol mín. (°)", "न्यूनतम सूरज (°)", "Matahari min. (°)", "Sole min. (°)", "太陽の最低仰角（°）", "최소 태양 (°)", "Sol mínimo (°)", "Минимальная высота солнца", "En düşük güneş (°)", "Mặt trời tối thiểu (°)", "太阳最低高度（°）", "أدنى ارتفاع للشمس (°)"],
+            L::SkySunLeast => ["Soleil mini", "Min sun", "Mindesthöhe der Sonne", "Sol mín.", "न्यूनतम सूरज", "Matahari min.", "Sole min.", "太陽の最低仰角", "최소 태양", "Sol mínimo", "Минимальная высота солнца", "En düşük güneş", "Mặt trời tối thiểu", "太阳最低高度", "أدنى ارتفاع للشمس"],
             L::SkySunHalo => ["Halo du soleil", "Sun halo", "Sonnenhalo", "Halo del sol", "सूरज का हेलो", "Halo matahari", "Alone del sole", "太陽のハロー", "태양 후광", "Halo do sol", "Ореол солнца", "Güneş halesi", "Quầng sáng mặt trời", "太阳光晕", "هالة الشمس"],
             L::SkyGroundColour => ["Couleur du sol", "Ground colour", "Farbe des Bodens", "Color del suelo", "ज़मीन का रंग", "Warna tanah", "Colore del terreno", "地面のカラー", "바닥 색상", "Cor do chão", "Цвет земли", "Zemin rengi", "Màu mặt đất", "地面颜色", "لون الأرض"],
-            L::SkySunHeight => ["Hauteur (°)", "Height (°)", "Höhe (°)", "Altura (°)", "ऊंचाई (°)", "Ketinggian (°)", "Altezza (°)", "高さ (°)", "높이 (°)", "Altura (°)", "Высота (°)", "Yükseklik (°)", "Độ cao (°)", "高度（°）", "الارتفاع (°)"],
-            L::SkySunHeading => ["Cap (°)", "Heading (°)", "Kurs (°)", "Rumbo (°)", "हेडिंग (°)", "Haluan (°)", "Direzione (°)", "方位 (°)", "방위 (°)", "Rumo (°)", "Курс (°)", "Yön (°)", "Hướng (°)", "方位（°）", "الاتجاه (°)"],
-            L::SkySunIntensity => ["Intensité (lux)", "Intensity (lux)", "Intensität (lux)", "Intensidad (lux)", "तीव्रता (lux)", "Intensitas (lux)", "Intensità (lux)", "強度（lux）", "강도 (lux)", "Intensidade (lux)", "Интенсивность", "Şiddet (lüks)", "Cường độ (lux)", "强度（lux）", "الشدة (lux)"],
+            L::SkySunHeight => ["Hauteur", "Height", "Höhe", "Altura", "ऊंचाई", "Ketinggian", "Altezza", "高さ", "높이", "Altura", "Высота", "Yükseklik", "Độ cao", "高度", "الارتفاع"],
+            L::SkySunHeading => ["Cap", "Heading", "Kurs", "Rumbo", "हेडिंग", "Haluan", "Direzione", "方位", "방위", "Rumo", "Курс", "Yön", "Hướng", "方位", "الاتجاه"],
+            L::SkySunIntensity => ["Intensité", "Intensity", "Intensität", "Intensidad", "तीव्रता", "Intensitas", "Intensità", "強度", "강도", "Intensidade", "Интенсивность", "Şiddet", "Cường độ", "强度", "الشدة"],
             L::SkyNaturalTint => ["Teinte naturelle", "Natural tint", "Natürlicher Farbton", "Tinte natural", "प्राकृतिक रंगत", "Warna alami", "Tinta naturale", "自然な色味", "자연 색조", "Tonalidade natural", "Использовать температуру", "Doğal ton", "Màu tự nhiên", "自然色调", "لون طبيعي"],
-            L::SkyTemperature => ["Température (K)", "Temperature (K)", "Temperatur (K)", "Temperatura (K)", "तापमान (K)", "Suhu (K)", "Temperatura (K)", "色温度（K）", "색온도 (K)", "Temperatura (K)", "Температура", "Sıcaklık (K)", "Nhiệt độ (K)", "色温（K）", "الحرارة (K)"],
+            L::SkyTemperature => ["Température", "Temperature", "Temperatur", "Temperatura", "तापमान", "Suhu", "Temperatura", "色温度", "색온도", "Temperatura", "Температура", "Sıcaklık", "Nhiệt độ", "色温", "الحرارة"],
             L::SkyColour => ["Couleur", "Colour", "Farbe", "Color", "रंग", "Warna", "Colore", "カラー", "색상", "Cor", "Цвет", "Renk", "Màu", "颜色", "لون"],
-            L::SkyDiskSize => ["Taille disque (°)", "Disk size (°)", "Größe der Scheibe (°)", "Tamaño disco (°)", "डिस्क का आकार (°)", "Ukuran cakram (°)", "Dimensione disco (°)", "ディスクのサイズ（°）", "디스크 크기 (°)", "Tamanho do disco (°)", "Размер диска", "Disk boyutu (°)", "Kích thước đĩa (°)", "圆盘大小（°）", "حجم القرص (°)"],
+            L::SkyDiskSize => ["Taille disque", "Disk size", "Größe der Scheibe", "Tamaño disco", "डिस्क का आकार", "Ukuran cakram", "Dimensione disco", "ディスクのサイズ", "디스크 크기", "Tamanho do disco", "Размер диска", "Disk boyutu", "Kích thước đĩa", "圆盘大小", "حجم القرص"],
             L::SkyCastsShadows => ["Projette ombres", "Casts shadows", "Wirft Schatten", "Proyecta sombras", "छाया डालता है", "Memproyeksikan bayangan", "Proietta ombre", "影を落とす", "그림자 드리우기", "Projeta sombras", "Отбрасывает тени", "Gölge atar", "Đổ bóng", "投射阴影", "يُسقط ظلالًا"],
             L::SkyDiskTint => ["Teinte du disque", "Disk tint", "Farbton der Scheibe", "Tinte del disco", "डिस्क की रंगत", "Warna cakram", "Tinta del disco", "ディスクの色味", "디스크 색조", "Tonalidade do disco", "Оттенок диска", "Disk tonu", "Tông màu đĩa", "太阳盘色调", "لون القرص"],
             L::SkyShadowsInAir => ["Ombres dans l’air", "Shadows in air", "Schatten in der Luft", "Sombras en el aire", "हवा में छाया", "Bayangan di udara", "Ombre nell’aria", "大気中の影", "공기 속 그림자", "Sombras no ar", "Тень в воздухе", "Havada gölgeler", "Bóng trong không khí", "空气中的阴影", "ظلال في الهواء"],
@@ -3650,13 +3695,13 @@ impl Label {
             L::SkyCaptureSize => ["Taille capture", "Capture size", "Größe der Erfassung", "Tamaño captura", "कैप्चर का आकार", "Ukuran tangkapan", "Dimensione cattura", "キャプチャのサイズ", "캡처 크기", "Tamanho da captura", "Разрешение захвата", "Yakalama boyutu", "Kích thước chụp", "捕获尺寸", "حجم الالتقاط"],
             L::SkyDensity => ["Densité (/m)", "Density (/m)", "Dichte (/m)", "Densidad (/m)", "घनत्व (/m)", "Kepadatan (/m)", "Densità (/m)", "密度（/m）", "밀도 (/m)", "Densidade (/m)", "Плотность (/м)", "Yoğunluk (/m)", "Mật độ (/m)", "密度（/m）", "الكثافة (/m)"],
             L::SkyFalloff => ["Dilution (/m)", "Falloff (/m)", "Verdünnung (/m)", "Atenuación (/m)", "क्षीणता (/m)", "Peluruhan (/m)", "Attenuazione (/m)", "減衰（/m）", "감쇠 (/m)", "Atenuação (/m)", "Затухание (/м)", "Seyrelme (/m)", "Suy giảm (/m)", "高度衰减（/m）", "التخفيف (/m)"],
-            L::SkyBaseHeight => ["Hauteur base (m)", "Base height (m)", "Basishöhe (m)", "Altura base (m)", "आधार ऊंचाई (m)", "Tinggi dasar (m)", "Altezza base (m)", "基準の高さ（m）", "기준 높이 (m)", "Altura de base (m)", "Базовая высота (м)", "Taban yüksekliği (m)", "Độ cao nền (m)", "基准高度（m）", "ارتفاع القاعدة (m)"],
+            L::SkyBaseHeight => ["Hauteur base", "Base height", "Basishöhe", "Altura base", "आधार ऊंचाई", "Tinggi dasar", "Altezza base", "基準の高さ", "기준 높이", "Altura de base", "Базовая высота", "Taban yüksekliği", "Độ cao nền", "基准高度", "ارتفاع القاعدة"],
             L::SkyMaxOpacity => ["Opacité maximale", "Max opacity", "Maximale Deckkraft", "Opacidad máxima", "अधिकतम अपारदर्शिता", "Opasitas maksimum", "Opacità massima", "最大不透明度", "최대 불투명도", "Opacidade máxima", "Максимальная непрозрачность", "Azami opaklık", "Độ đục tối đa", "最大不透明度", "أقصى عتامة"],
-            L::SkyFogStart => ["Début (m)", "Start (m)", "Beginn (m)", "Inicio (m)", "आरंभ (m)", "Awal (m)", "Inizio (m)", "開始（m）", "시작 (m)", "Distância inicial (m)", "Начало (м)", "Başlangıç (m)", "Khoảng cách bắt đầu (m)", "起始距离（m）", "البداية (m)"],
+            L::SkyFogStart => ["Début", "Start", "Beginn", "Inicio", "आरंभ", "Awal", "Inizio", "開始", "시작", "Distância inicial", "Начало", "Başlangıç", "Khoảng cách bắt đầu", "起始距离", "البداية"],
             L::SkyCoverage => ["Couverture", "Coverage", "Bedeckung", "Cobertura", "कवरेज", "Cakupan", "Copertura", "被覆率", "커버리지", "Cobertura", "Покрытие", "Kapsama", "Độ phủ", "覆盖偏移", "التغطية"],
-            L::SkyAltitude => ["Altitude (km)", "Altitude (km)", "Höhe (km)", "Altitud (km)", "ऊंचाई (km)", "Ketinggian (km)", "Altitudine (km)", "高度（km）", "고도 (km)", "Altitude da base (km)", "Высота (км)", "Taban irtifası (km)", "Độ cao đáy (km)", "底部高度（km）", "الارتفاع (km)"],
-            L::SkyThickness => ["Épaisseur (km)", "Thickness (km)", "Dicke (km)", "Grosor (km)", "मोटाई (km)", "Ketebalan (km)", "Spessore (km)", "厚さ（km）", "두께 (km)", "Espessura (km)", "Толщина (км)", "Kalınlık (km)", "Độ dày (km)", "厚度（km）", "السماكة (km)"],
-            L::SkyPatternSize => ["Taille motif (km)", "Pattern size (km)", "Mustergröße (km)", "Tamaño del patrón (km)", "पैटर्न का आकार (km)", "Ukuran pola (km)", "Dimensione motivo (km)", "パターンのサイズ（km）", "패턴 크기 (km)", "Tamanho do padrão (km)", "Размер узора (км)", "Desen boyutu (km)", "Kích thước mẫu lặp (km)", "图案尺寸（km）", "حجم النمط (km)"],
+            L::SkyAltitude => ["Altitude", "Altitude", "Höhe", "Altitud", "ऊंचाई", "Ketinggian", "Altitudine", "高度", "고도", "Altitude da base", "Высота", "Taban irtifası", "Độ cao đáy", "底部高度", "الارتفاع"],
+            L::SkyThickness => ["Épaisseur", "Thickness", "Dicke", "Grosor", "मोटाई", "Ketebalan", "Spessore", "厚さ", "두께", "Espessura", "Толщина", "Kalınlık", "Độ dày", "厚度", "السماكة"],
+            L::SkyPatternSize => ["Taille motif", "Pattern size", "Mustergröße", "Tamaño del patrón", "पैटर्न का आकार", "Ukuran pola", "Dimensione motivo", "パターンのサイズ", "패턴 크기", "Tamanho do padrão", "Размер узора", "Desen boyutu", "Kích thước mẫu lặp", "图案尺寸", "حجم النمط"],
             L::SkyWindX => ["Vent X", "Wind X", "Wind X-Achse", "Viento X", "हवा X", "Angin X", "Vento X", "風 X", "바람 X", "Vento X", "Ветер X", "Rüzgâr X", "Gió X", "风 X", "الريح X"],
             L::SkyWindZ => ["Vent Z", "Wind Z", "Wind Z-Achse", "Viento Z", "हवा Z", "Angin Z", "Vento Z", "風 Z", "바람 Z", "Vento Z", "Ветер Z", "Rüzgâr Z", "Gió Z", "风 Z", "الريح Z"],
             L::SkyWindUp => ["Vent vertical", "Vertical wind", "Vertikaler Wind", "Viento vertical", "ऊर्ध्वाधर हवा", "Angin vertikal", "Vento verticale", "鉛直方向の風", "수직 바람", "Vento vertical", "Вертикальный ветер", "Dikey rüzgâr", "Gió thẳng đứng", "垂直风", "ريح رأسية"],
@@ -3691,21 +3736,21 @@ impl Label {
                 "معطّل: مراحل الكائن، من القريب إلى البعيد، بمسافة لكل مرحلة. مفعّل: كل إعدادات المحرك — المراحل البسيطة هي مسافة تحميل الكائن، ثم سلسلة من طبقات HLOD، لكل منها مداها. يسري على كل أقسام HLOD.",
             ],
             L::HlodObjectHelp => [
-                "Jusqu’où l’objet est dessiné lui-même, en mètres. Son détail baisse tout seul avec la distance (vue « Niveau de détail » pour le voir). Au-delà, ses maquettes prennent le relais.",
-                "How far the object is drawn itself, in metres. Its detail drops on its own with distance (the “Level of detail” view shows it). Past it, its models take over.",
-                "Wie weit das Objekt selbst gezeichnet wird, in Metern. Sein Detail sinkt mit der Entfernung von allein (die Ansicht „Detailstufe“ zeigt es). Darüber übernehmen seine Modelle.",
-                "Hasta dónde se dibuja el propio objeto, en metros. Su detalle disminuye solo con la distancia (la vista «Nivel de detalle» lo muestra). Más allá, sus modelos toman el relevo.",
-                "ऑब्जेक्ट कितनी दूर तक खुद बनाया जाता है, मीटर में। उसका विवरण दूरी के साथ अपने-आप घटता है (“डिटेल का स्तर” व्यू में यह दिखता है)। उसके आगे, उसके मॉडल काम संभालते हैं।",
-                "Seberapa jauh objek itu sendiri digambar, dalam meter. Detailnya turun sendiri seiring jarak (tampilan “Level detail” memperlihatkannya). Melewati jarak itu, model-modelnya yang mengambil alih.",
-                "Fino a dove l’oggetto viene disegnato da solo, in metri. Il suo dettaglio cala da solo con la distanza (la vista «Livello di dettaglio» lo mostra). Oltre, subentrano i suoi modelli.",
-                "オブジェクトそのものが描画される距離（メートル）。ディテールは距離に応じて自動的に下がります（「ディテールレベル」ビューで確認できます）。それを超えると、そのモデルが引き継ぎます。",
-                "오브젝트가 자체적으로 그려지는 거리(미터)입니다. 디테일은 거리에 따라 스스로 낮아집니다(‘디테일 레벨’ 보기에서 확인할 수 있습니다). 그 너머에서는 간략 모델이 대신합니다.",
-                "Até onde o objeto é desenhado por si mesmo, em metros. Seu detalhe diminui sozinho com a distância (a vista “Nível de detalhe” mostra isso). Além disso, seus modelos assumem.",
-                "Дальность, на которой сам объект отрисовывается в полном виде, в метрах. Его детализация сама снижается с расстоянием (это показывает вид «Уровень детализации»). Дальше его место занимают дальние модели.",
-                "Nesnenin kendisinin ne kadar uzağa çizildiği, metre cinsinden. Ayrıntısı mesafeyle kendiliğinden azalır (bunu görmek için “Ayrıntı seviyesi” görünümü). Bu mesafenin ötesinde maketleri devreye girer.",
-                "Vật thể được vẽ tới đâu, tính bằng mét. Mức chi tiết của nó tự giảm theo khoảng cách (chế độ xem “Mức chi tiết” cho thấy điều này). Vượt quá đó, các mô hình của nó sẽ thay thế.",
-                "对象自身绘制的距离，单位为米。其细节会随距离自动降低（可通过“细节层级”视图查看）。超过此距离后，由其模型接替。",
-                "المدى الذي يُرسم فيه الكائن نفسه، بالأمتار. ويقل تفصيله تلقائياً مع المسافة (عرض «مستوى التفصيل» يُظهر ذلك). وبعده تتولى نماذجه المهمة.",
+                "Jusqu’où l’objet est dessiné lui-même. Son détail baisse tout seul avec la distance (vue « Niveau de détail » pour le voir). Au-delà, ses maquettes prennent le relais.",
+                "How far the object is drawn itself. Its detail drops on its own with distance (the “Level of detail” view shows it). Past it, its models take over.",
+                "Wie weit das Objekt selbst gezeichnet wird. Sein Detail sinkt mit der Entfernung von allein (die Ansicht „Detailstufe“ zeigt es). Darüber übernehmen seine Modelle.",
+                "Hasta dónde se dibuja el propio objeto. Su detalle disminuye solo con la distancia (la vista «Nivel de detalle» lo muestra). Más allá, sus modelos toman el relevo.",
+                "ऑब्जेक्ट कितनी दूर तक खुद बनाया जाता है। उसका विवरण दूरी के साथ अपने-आप घटता है (“डिटेल का स्तर” व्यू में यह दिखता है)। उसके आगे, उसके मॉडल काम संभालते हैं।",
+                "Seberapa jauh objek itu sendiri digambar. Detailnya turun sendiri seiring jarak (tampilan “Level detail” memperlihatkannya). Melewati jarak itu, model-modelnya yang mengambil alih.",
+                "Fino a dove l’oggetto viene disegnato da solo. Il suo dettaglio cala da solo con la distanza (la vista «Livello di dettaglio» lo mostra). Oltre, subentrano i suoi modelli.",
+                "オブジェクトそのものが描画される距離。ディテールは距離に応じて自動的に下がります（「ディテールレベル」ビューで確認できます）。それを超えると、そのモデルが引き継ぎます。",
+                "오브젝트가 자체적으로 그려지는 거리입니다. 디테일은 거리에 따라 스스로 낮아집니다(‘디테일 레벨’ 보기에서 확인할 수 있습니다). 그 너머에서는 간략 모델이 대신합니다.",
+                "Até onde o objeto é desenhado por si mesmo. Seu detalhe diminui sozinho com a distância (a vista “Nível de detalhe” mostra isso). Além disso, seus modelos assumem.",
+                "Дальность, на которой сам объект отрисовывается в полном виде. Его детализация сама снижается с расстоянием (это показывает вид «Уровень детализации»). Дальше его место занимают дальние модели.",
+                "Nesnenin kendisinin ne kadar uzağa çizildiği. Ayrıntısı mesafeyle kendiliğinden azalır (bunu görmek için “Ayrıntı seviyesi” görünümü). Bu mesafenin ötesinde maketleri devreye girer.",
+                "Vật thể được vẽ tới đâu. Mức chi tiết của nó tự giảm theo khoảng cách (chế độ xem “Mức chi tiết” cho thấy điều này). Vượt quá đó, các mô hình của nó sẽ thay thế.",
+                "对象自身绘制的距离。其细节会随距离自动降低（可通过“细节层级”视图查看）。超过此距离后，由其模型接替。",
+                "المدى الذي يُرسم فيه الكائن نفسه. ويقل تفصيله تلقائياً مع المسافة (عرض «مستوى التفصيل» يُظهر ذلك). وبعده تتولى نماذجه المهمة.",
             ],
             L::HlodGroupedHelp => [
                 "Jusqu’où les mêmes objets, regroupés pour coûter moins cher, sont dessinés : à l’œil, aucune différence.",
@@ -3929,21 +3974,21 @@ impl Label {
                 "لون أرض الكوكب تحت الأفق (الألبيدو): والضوء الذي تعكسه يضيء أيضًا أسفل السماء. غيّره لكوكب من رمل أو ثلج أو صخر داكن.",
             ],
             L::SkySunPlaceHelp => [
-                "Place du soleil dans le ciel, en degrés : sa hauteur (négative, il éclaire vers le bas) et son cap. C’est le réglage de l’heure du jour.",
-                "The sun’s place in the sky, in degrees: its height (negative, it lights downwards) and its heading. This is what sets the time of day.",
-                "Platz der Sonne am Himmel, in Grad: ihre Höhe (negativ beleuchtet sie nach unten) und ihr Kurs. Damit stellen Sie die Tageszeit ein.",
-                "Lugar del sol en el cielo, en grados: su altura (negativa, ilumina hacia abajo) y su rumbo. Es el ajuste de la hora del día.",
-                "आकाश में सूरज की जगह, डिग्री में: उसकी ऊंचाई (ऋणात्मक हो तो वह नीचे की ओर रोशनी देता है) और उसकी दिशा। यही दिन के समय का सेटिंग है।",
-                "Posisi matahari di langit, dalam derajat: ketinggiannya (negatif, ia menyinari ke bawah) dan arahnya. Inilah pengaturan waktu dalam sehari.",
-                "Posizione del sole nel cielo, in gradi: la sua altezza (negativa, illumina verso il basso) e la sua direzione. È il parametro dell’ora del giorno.",
-                "空での太陽の位置（度）です：高さ（負なら下向きに照らします）と方位。時刻を決める設定です。",
-                "하늘에서 태양의 위치로, 도 단위입니다: 높이(음수면 아래로 비춤)와 방위입니다. 하루 중 시각을 정하는 설정입니다.",
-                "Posição do sol no céu, em graus: a altura (negativa, ele ilumina para baixo) e o rumo. É este ajuste que define a hora do dia.",
-                "Положение солнца на небе в градусах: высота (отрицательная — оно светит вниз) и курс. Этой настройкой задаётся время суток.",
-                "Güneşin gökyüzündeki yeri, derece cinsinden: yüksekliği (negatifse aşağı doğru aydınlatır) ve yönü. Günün saatini bu ayar belirler.",
-                "Vị trí của mặt trời trên bầu trời, tính bằng độ: độ cao (âm thì chiếu xuống) và hướng của nó. Đây là cài đặt giờ trong ngày.",
-                "太阳在天空中的位置（单位为度）：高度（负值时向下照射）和方位。这是设定一天中时间的设置",
-                "موضع الشمس في السماء، بالدرجات: ارتفاعها (السالب يضيء نحو الأسفل) ووجهتها. هذا هو إعداد ساعة اليوم.",
+                "Place du soleil dans le ciel : sa hauteur (négative, il éclaire vers le bas) et son cap. C’est le réglage de l’heure du jour.",
+                "The sun’s place in the sky: its height (negative, it lights downwards) and its heading. This is what sets the time of day.",
+                "Platz der Sonne am Himmel: ihre Höhe (negativ beleuchtet sie nach unten) und ihr Kurs. Damit stellen Sie die Tageszeit ein.",
+                "Lugar del sol en el cielo: su altura (negativa, ilumina hacia abajo) y su rumbo. Es el ajuste de la hora del día.",
+                "आकाश में सूरज की जगह: उसकी ऊंचाई (ऋणात्मक हो तो वह नीचे की ओर रोशनी देता है) और उसकी दिशा। यही दिन के समय का सेटिंग है।",
+                "Posisi matahari di langit: ketinggiannya (negatif, ia menyinari ke bawah) dan arahnya. Inilah pengaturan waktu dalam sehari.",
+                "Posizione del sole nel cielo: la sua altezza (negativa, illumina verso il basso) e la sua direzione. È il parametro dell’ora del giorno.",
+                "空での太陽の位置です：高さ（負なら下向きに照らします）と方位。時刻を決める設定です。",
+                "하늘에서 태양의 위치입니다: 높이(음수면 아래로 비춤)와 방위입니다. 하루 중 시각을 정하는 설정입니다.",
+                "Posição do sol no céu: a altura (negativa, ele ilumina para baixo) e o rumo. É este ajuste que define a hora do dia.",
+                "Положение солнца на небе: высота (отрицательная — оно светит вниз) и курс. Этой настройкой задаётся время суток.",
+                "Güneşin gökyüzündeki yeri: yüksekliği (negatifse aşağı doğru aydınlatır) ve yönü. Günün saatini bu ayar belirler.",
+                "Vị trí của mặt trời trên bầu trời: độ cao (âm thì chiếu xuống) và hướng của nó. Đây là cài đặt giờ trong ngày.",
+                "太阳在天空中的位置：高度（负值时向下照射）和方位。这是设定一天中时间的设置",
+                "موضع الشمس في السماء: ارتفاعها (السالب يضيء نحو الأسفل) ووجهتها. هذا هو إعداد ساعة اليوم.",
             ],
             L::SkySunIntensityHelp => [
                 "Force de la lumière du soleil au-dessus de l’air, que l’air atténue et teinte ensuite en descendant. Le ciel s’éclaircit avec elle ; l’exposition décide de ce que l’œil en voit.",
@@ -3963,21 +4008,21 @@ impl Label {
                 "شدة ضوء الشمس فوق الهواء، يخفّفه الهواء ويصبغه بعد ذلك وهو ينزل. تزداد السماء إشراقًا معها؛ والتعريض يحدد ما تراه العين منها.",
             ],
             L::SkyNaturalTintHelp => [
-                "Colore le soleil comme un corps chaud, d’après une température en kelvins. Activé, le réglage de température apparaît ; à désactiver pour ne garder que la couleur choisie.",
-                "Tints the sun like a hot body, from a temperature in kelvin. On, the temperature setting appears; turn it off to keep only the chosen colour.",
-                "Färbt die Sonne wie einen heißen Körper, nach einer Temperatur in Kelvin. Eingeschaltet erscheint die Temperatureinstellung; ausgeschaltet bleibt nur die gewählte Farbe.",
-                "Tiñe el sol como un cuerpo caliente, a partir de una temperatura en kelvins. Activado, aparece el ajuste de temperatura; desactivarlo para quedarse solo con el color elegido.",
-                "सूरज को केल्विन में दिए तापमान के अनुसार एक गर्म वस्तु के रंग से रंगता है। चालू होने पर तापमान का सेटिंग दिखता है; सिर्फ़ चुना हुआ रंग रखने के लिए इसे बंद करें।",
-                "Mewarnai matahari seperti benda panas, menurut suhu dalam kelvin. Saat aktif, pengaturan suhu muncul; nonaktifkan untuk mempertahankan hanya warna yang dipilih.",
-                "Colora il sole come un corpo caldo, secondo una temperatura in kelvin. Se attivato, appare il parametro della temperatura; disattivalo per tenere solo il colore scelto.",
-                "ケルビン単位の色温度に基づき、太陽を高温の物体のように色付けします。オンにすると色温度の設定が現れ、オフにすると選んだ色だけが残ります。",
-                "켈빈 단위의 온도에 따라 태양을 뜨거운 물체처럼 물들입니다. 켜면 온도 설정이 나타나며, 고른 색만 남기려면 끄세요.",
-                "Tinge o sol com a cor de um corpo quente, a partir de uma temperatura em kelvins. Ativado, aparece o ajuste de temperatura; desative-o para manter apenas a cor escolhida.",
-                "Окрашивает солнце как нагретое тело по температуре в кельвинах. Когда включено, появляется настройка температуры; выключите её, чтобы оставить только выбранный цвет.",
-                "Güneşi, kelvin cinsinden bir sıcaklıktan, sıcak bir cisim gibi renklendirir. Açıkken sıcaklık ayarı belirir; yalnızca seçilen rengi tutmak için kapatın.",
-                "Tô màu mặt trời như một vật nóng, theo nhiệt độ tính bằng kelvin. Khi bật, cài đặt nhiệt độ hiện ra; tắt đi để chỉ giữ màu đã chọn.",
-                "按热体的温度（开尔文）为太阳着色。开启后会出现色温设置；关闭则只保留所选颜色",
-                "يصبغ الشمس كجسم ساخن، وفق درجة حرارة بالكلفن. عند تفعيله يظهر إعداد درجة الحرارة؛ عطّله للإبقاء على اللون المختار وحده.",
+                "Colore le soleil comme un corps chaud, d’après sa température. Activé, le réglage de température apparaît ; à désactiver pour ne garder que la couleur choisie.",
+                "Tints the sun like a hot body, from its temperature. On, the temperature setting appears; turn it off to keep only the chosen colour.",
+                "Färbt die Sonne wie einen heißen Körper, nach ihrer Temperatur. Eingeschaltet erscheint die Temperatureinstellung; ausgeschaltet bleibt nur die gewählte Farbe.",
+                "Tiñe el sol como un cuerpo caliente, a partir de su temperatura. Activado, aparece el ajuste de temperatura; desactivarlo para quedarse solo con el color elegido.",
+                "सूरज को उसके तापमान के अनुसार एक गर्म वस्तु के रंग से रंगता है। चालू होने पर तापमान का सेटिंग दिखता है; सिर्फ़ चुना हुआ रंग रखने के लिए इसे बंद करें।",
+                "Mewarnai matahari seperti benda panas, menurut suhunya. Saat aktif, pengaturan suhu muncul; nonaktifkan untuk mempertahankan hanya warna yang dipilih.",
+                "Colora il sole come un corpo caldo, secondo la sua temperatura. Se attivato, appare il parametro della temperatura; disattivalo per tenere solo il colore scelto.",
+                "色温度に基づき、太陽を高温の物体のように色付けします。オンにすると色温度の設定が現れ、オフにすると選んだ色だけが残ります。",
+                "온도에 따라 태양을 뜨거운 물체처럼 물들입니다. 켜면 온도 설정이 나타나며, 고른 색만 남기려면 끄세요.",
+                "Tinge o sol com a cor de um corpo quente, a partir de sua temperatura. Ativado, aparece o ajuste de temperatura; desative-o para manter apenas a cor escolhida.",
+                "Окрашивает солнце как нагретое тело по его температуре. Когда включено, появляется настройка температуры; выключите её, чтобы оставить только выбранный цвет.",
+                "Güneşi, sıcaklığına göre sıcak bir cisim gibi renklendirir. Açıkken sıcaklık ayarı belirir; yalnızca seçilen rengi tutmak için kapatın.",
+                "Tô màu mặt trời như một vật nóng, theo nhiệt độ của nó. Khi bật, cài đặt nhiệt độ hiện ra; tắt đi để chỉ giữ màu đã chọn.",
+                "按热体的温度为太阳着色。开启后会出现色温设置；关闭则只保留所选颜色",
+                "يصبغ الشمس كجسم ساخن، وفق درجة حرارتها. عند تفعيله يظهر إعداد درجة الحرارة؛ عطّله للإبقاء على اللون المختار وحده.",
             ],
             L::SkyTemperatureHelp => [
                 "Couleur du soleil d’après un corps chaud : 6500 K est blanc, moins tire vers l’orange d’un couchant, plus vers le bleu. À toucher pour réchauffer ou refroidir toute la scène.",
@@ -4197,7 +4242,7 @@ impl Label {
                 "Сторона граней куба, в который захватывается небо (кубическая карта), округлённая вверх до степени двойки: больше — чётче отражения неба и больше памяти. Поднимите для очень гладких материалов.",
                 "Gökyüzünün yakalandığı küpün (cubemap) yüzlerinin kenarı, ikinin bir üst kuvvetine yuvarlanır: daha büyüğü daha keskin gökyüzü yansımaları verir ve daha çok bellek kullanır. Çok pürüzsüz malzemeler için yükseltin.",
                 "Cạnh của các mặt khối lập phương nơi bầu trời được chụp (cubemap), làm tròn lên lũy thừa của hai: càng lớn thì phản chiếu bầu trời càng sắc nét và tốn bộ nhớ hơn. Hãy nâng nó cho vật liệu rất nhẵn.",
-                "天空所捕获立方体每个面的边长，向上取到二的幂：越大，天空反射越清晰，占用内存也越多。想要非常光滑的材质时调高。",
+                "天空所捕获立方体每个面的边长，向上取到2 的幂：越大，天空反射越清晰，占用内存也越多。想要非常光滑的材质时调高。",
                 "ضلع أوجه المكعب الذي تُلتقط فيه السماء (خريطة مكعبة)، مقرَّبًا إلى القوة الأعلى للعدد اثنين: الأكبر يعطي انعكاسات سماء أحدّ ويستهلك ذاكرة أكثر. ارفعه للخامات شديدة النعومة.",
             ],
             L::SkyFogDensityHelp => [
@@ -4327,7 +4372,7 @@ impl Label {
                 "बादल प्रति मीटर कितनी लाइट रोकते हैं: ऊंचा होने पर वे अपारदर्शी होते हैं और नीचे से गहरे दिखते हैं; नीचा होने पर हल्के और पारभासी। कवरेज ठीक लगने पर इसे सेट करें।",
                 "Bagian cahaya yang dihalangi awan per meter: makin tinggi, awan jadi opak dan gelap di bawahnya; makin rendah, ringan dan tembus pandang. Atur setelah cakupan yang pas ditemukan.",
                 "Parte di luce che le nuvole bloccano per metro: più alto, sono opache e scure sotto; più basso, leggere e traslucide. Da regolare una volta trovata la copertura.",
-                "雲が一メートルあたりに遮る光の割合です：高いほど、雲は不透明で下側が暗くなり、低いほど、軽く半透明になります。雲量を決めてから調整してください。",
+                "雲が1メートルあたりに遮る光の割合です：高いほど、雲は不透明で下側が暗くなり、低いほど、軽く半透明になります。雲量を決めてから調整してください。",
                 "미터당 구름이 막는 빛의 비율입니다. 높으면 구름이 불투명해지고 아래쪽이 어두워지며, 낮으면 가볍고 반투명해집니다. 구름이 덮는 정도를 정한 뒤 조절하세요.",
                 "Parcela de luz que as nuvens bloqueiam por metro: mais alto, elas ficam opacas e escuras por baixo; mais baixo, leves e translúcidas. Ajuste uma vez que a cobertura esteja boa.",
                 "Доля света, которую облака задерживают на метр: больше — они непрозрачны и темны снизу; меньше — лёгкие и полупрозрачные. Задавайте после того, как найдено покрытие.",
@@ -4818,21 +4863,21 @@ impl Label {
             L::SetupStartSequence => ["Séquence de départ", "Start sequence", "Startsequenz", "Secuencia de inicio", "शुरुआती सीक्वेंस", "Sekuens awal", "Sequenza di partenza", "開始シーケンス", "시작 시퀀스", "Sequência inicial", "Стартовая последовательность", "Başlangıç sekansı", "Chuỗi khởi đầu", "起始序列", "تسلسل البداية"],
             L::SetupStartSequenceNone => ["Aucune", "None", "Keine", "Ninguna", "कोई नहीं", "Tidak ada", "Nessuna", "なし", "없음", "Nenhuma", "Нет", "Yok", "Không có", "无", "لا شيء"],
             L::SetupStartSequenceHelp => [
-                "La séquence de niveau jouée une fois au lancement du jeu, quelle que soit la scène où il commence, juste après les lecteurs de séquence qui démarrent avec cette scène : ses plans de caméra l’emportent sur les leurs. Elle ne rejoue ni à un changement de scène, ni quand une scène recommence. Aucune : le jeu commence sans.",
-                "The Level Sequence played once as the game launches, whichever scene it starts on, right after the Sequence Players that start with that scene: its camera cuts win over theirs. It does not play again on a change of scene, nor when a scene starts over. None: the game starts without one.",
-                "Die Level-Sequenz, die einmal beim Start des Spiels abgespielt wird, in welcher Szene es auch beginnt, direkt nach den Sequenzabspielern, die mit dieser Szene starten: Ihre Kameraschnitte haben Vorrang vor deren Schnitten. Sie spielt weder bei einem Szenenwechsel noch beim Neustart einer Szene erneut. Keine: Das Spiel startet ohne.",
-                "La secuencia de nivel que se reproduce una vez al lanzar el juego, sea cual sea la escena en la que empiece, justo después de los reproductores de secuencias que empiezan con esa escena: sus cortes de cámara prevalecen sobre los de ellos. No vuelve a reproducirse en un cambio de escena ni cuando una escena se reinicia. Ninguna: el juego empieza sin ella.",
-                "वह लेवल सीक्वेंस जो गेम के लॉन्च होने पर एक बार चलता है, चाहे गेम किसी भी सीन से शुरू हो, उस सीन के साथ शुरू होने वाले सीक्वेंस प्लेयरों के ठीक बाद: उसके कैमरा कट उनके कटों पर भारी पड़ते हैं। वह सीन बदलने पर, या सीन के दोबारा शुरू होने पर फिर नहीं चलता। कोई नहीं: गेम उसके बिना शुरू होता है।",
-                "Level Sequence yang diputar sekali saat game diluncurkan, di adegan mana pun game dimulai, tepat setelah pemutar sekuens yang dimulai bersama adegan itu: potongan kameranya mengalahkan milik mereka. Ia tidak diputar lagi saat pergantian adegan, maupun saat adegan dimulai ulang. Tidak ada: game dimulai tanpanya.",
-                "La Level Sequence riprodotta una volta all’avvio del gioco, qualunque sia la scena in cui parte, subito dopo i lettori di sequenze che partono con quella scena: i suoi stacchi di camera prevalgono sui loro. Non si riproduce di nuovo né a un cambio di scena né quando una scena ricomincia. Nessuna: il gioco parte senza.",
-                "ゲーム起動時に一度だけ再生されるレベル シーケンスです。ゲームがどのシーンで始まる場合でも、そのシーンと一緒に開始するシーケンスプレイヤーの直後に再生され、そのカメラ カットが優先されます。シーン切り替えやシーンのやり直しでは再生されません。なし：ゲームはシーケンスなしで始まります。",
-                "게임이 시작될 때 한 번 재생되는 레벨 시퀀스입니다. 게임이 어느 씬에서 시작하든, 그 씬과 함께 시작하는 시퀀스 플레이어 바로 뒤에 재생되며, 이 시퀀스의 카메라 컷이 그쪽 컷보다 우선합니다. 씬 전환이나 씬 재시작 때는 다시 재생되지 않습니다. 없음: 게임은 시퀀스 없이 시작됩니다.",
-                "A sequência de nível reproduzida uma vez ao iniciar o jogo, seja qual for a cena em que ele começa, logo depois dos reprodutores de sequência que começam com essa cena: seus cortes de câmera prevalecem sobre os deles. Ela não é reproduzida de novo numa troca de cena nem quando uma cena recomeça. Nenhuma: o jogo começa sem ela.",
-                "Level Sequence, которая воспроизводится один раз при запуске игры, в какой бы сцене та ни начиналась, сразу после проигрывателей последовательности, стартующих с этой сценой: её планы камеры главнее их планов. Она не воспроизводится снова ни при смене сцены, ни при перезапуске сцены. Нет: игра начинается без неё.",
-                "Oyun başlatılırken, hangi sahnede başlarsa başlasın, bu sahneyle birlikte başlayan Sekans oynatıcılarından hemen sonra bir kez oynatılan Level Sequence: kamera kesmeleri onlarınkilere üstün gelir. Sahne değişince de, bir sahne yeniden başlayınca da tekrar oynatılmaz. Yok: oyun onsuz başlar.",
-                "Level Sequence được phát một lần khi trò chơi khởi chạy, dù trò chơi bắt đầu ở cảnh nào, ngay sau các Trình phát chuỗi bắt đầu cùng cảnh đó: các đoạn cắt camera của nó lấn át của chúng. Nó không phát lại khi chuyển cảnh, cũng không khi một cảnh bắt đầu lại. Không có: trò chơi bắt đầu mà không có chuỗi nào.",
-                "游戏启动时播放一次的关卡序列，无论游戏从哪个场景开始，紧接在随该场景启动的序列播放器之后：它的摄像机剪切优先于它们的。切换场景时不会重播，场景重新开始时也不会。无：游戏将在没有序列的情况下开始。",
-                "Level Sequence الذي يُشغَّل مرة واحدة عند إطلاق اللعبة، أياً كان المشهد الذي تبدأ فيه، مباشرة بعد مشغّلات التسلسل التي تبدأ مع ذلك المشهد: تتغلب لقطات كاميرته على لقطاتها. لا يُعاد تشغيله عند تغيير المشهد ولا عند إعادة بدء مشهد. لا شيء: تبدأ اللعبة من دونه.",
+                "La séquence jouée une fois au lancement du jeu, quelle que soit la scène où il commence, juste après les lecteurs de séquence qui démarrent avec cette scène : ses plans de caméra l’emportent sur les leurs. Elle ne rejoue ni à un changement de scène, ni quand une scène recommence. Aucune : le jeu commence sans.",
+                "The sequence played once as the game launches, whichever scene it starts on, right after the sequence players that start with that scene: its camera cuts win over theirs. It does not play again on a change of scene, nor when a scene starts over. None: the game starts without one.",
+                "Die Sequenz, die einmal beim Start des Spiels abgespielt wird, in welcher Szene es auch beginnt, direkt nach den Sequenzabspielern, die mit dieser Szene starten: Ihre Kameraschnitte haben Vorrang vor deren Schnitten. Sie spielt weder bei einem Szenenwechsel noch beim Neustart einer Szene erneut. Keine: Das Spiel startet ohne.",
+                "La secuencia que se reproduce una vez al lanzar el juego, sea cual sea la escena en la que empiece, justo después de los reproductores de secuencias que empiezan con esa escena: sus cortes de cámara prevalecen sobre los de ellos. No vuelve a reproducirse en un cambio de escena ni cuando una escena se reinicia. Ninguna: el juego empieza sin ella.",
+                "वह सीक्वेंस जो गेम के लॉन्च होने पर एक बार चलता है, चाहे गेम किसी भी सीन से शुरू हो, उस सीन के साथ शुरू होने वाले सीक्वेंस प्लेयरों के ठीक बाद: उसके कैमरा कट उनके कटों पर भारी पड़ते हैं। वह सीन बदलने पर, या सीन के दोबारा शुरू होने पर फिर नहीं चलता। कोई नहीं: गेम उसके बिना शुरू होता है।",
+                "Sekuens yang diputar sekali saat game diluncurkan, di adegan mana pun game dimulai, tepat setelah pemutar sekuens yang dimulai bersama adegan itu: potongan kameranya mengalahkan milik mereka. Ia tidak diputar lagi saat pergantian adegan, maupun saat adegan dimulai ulang. Tidak ada: game dimulai tanpanya.",
+                "La sequenza riprodotta una volta all’avvio del gioco, qualunque sia la scena in cui parte, subito dopo i lettori di sequenze che partono con quella scena: i suoi stacchi di camera prevalgono sui loro. Non si riproduce di nuovo né a un cambio di scena né quando una scena ricomincia. Nessuna: il gioco parte senza.",
+                "ゲーム起動時に一度だけ再生されるシーケンスです。ゲームがどのシーンで始まる場合でも、そのシーンと一緒に開始するシーケンスプレイヤーの直後に再生され、そのカメラ カットが優先されます。シーン切り替えやシーンのやり直しでは再生されません。なし：ゲームはシーケンスなしで始まります。",
+                "게임이 시작될 때 한 번 재생되는 시퀀스입니다. 게임이 어느 씬에서 시작하든, 그 씬과 함께 시작하는 시퀀스 플레이어 바로 뒤에 재생되며, 이 시퀀스의 카메라 컷이 그쪽 컷보다 우선합니다. 씬 전환이나 씬 재시작 때는 다시 재생되지 않습니다. 없음: 게임은 시퀀스 없이 시작됩니다.",
+                "A sequência reproduzida uma vez ao iniciar o jogo, seja qual for a cena em que ele começa, logo depois dos reprodutores de sequência que começam com essa cena: seus cortes de câmera prevalecem sobre os deles. Ela não é reproduzida de novo numa troca de cena nem quando uma cena recomeça. Nenhuma: o jogo começa sem ela.",
+                "Последовательность, которая воспроизводится один раз при запуске игры, в какой бы сцене та ни начиналась, сразу после проигрывателей последовательности, стартующих с этой сценой: её планы камеры главнее их планов. Она не воспроизводится снова ни при смене сцены, ни при перезапуске сцены. Нет: игра начинается без неё.",
+                "Oyun başlatılırken, hangi sahnede başlarsa başlasın, bu sahneyle birlikte başlayan sekans oynatıcılarından hemen sonra bir kez oynatılan sekans: kamera kesmeleri onlarınkilere üstün gelir. Sahne değişince de, bir sahne yeniden başlayınca da tekrar oynatılmaz. Yok: oyun onsuz başlar.",
+                "Chuỗi được phát một lần khi trò chơi khởi chạy, dù trò chơi bắt đầu ở cảnh nào, ngay sau các trình phát chuỗi bắt đầu cùng cảnh đó: các đoạn cắt camera của nó lấn át của chúng. Nó không phát lại khi chuyển cảnh, cũng không khi một cảnh bắt đầu lại. Không có: trò chơi bắt đầu mà không có chuỗi nào.",
+                "游戏启动时播放一次的序列，无论游戏从哪个场景开始，紧接在随该场景启动的序列播放器之后：它的摄像机剪切优先于它们的。切换场景时不会重播，场景重新开始时也不会。无：游戏将在没有序列的情况下开始。",
+                "التسلسل الذي يُشغَّل مرة واحدة عند إطلاق اللعبة، أياً كان المشهد الذي تبدأ فيه، مباشرة بعد مشغّلات التسلسل التي تبدأ مع ذلك المشهد: تتغلب لقطات كاميرته على لقطاتها. لا يُعاد تشغيله عند تغيير المشهد ولا عند إعادة بدء مشهد. لا شيء: تبدأ اللعبة من دونه.",
             ],
             L::SeqPlayback => ["Lecture", "Playback", "Wiedergabe", "Reproducción", "प्लेबैक", "Pemutaran", "Riproduzione", "再生", "재생", "Reprodução", "Воспроизведение", "Oynatma", "Phát", "播放", "التشغيل"],
             L::SeqWhilePlaying => ["Pendant la lecture", "While it plays", "Während der Wiedergabe", "Durante la reproducción", "चलने के दौरान", "Selama pemutaran", "Durante la riproduzione", "再生中", "재생 중", "Durante a reprodução", "Во время воспроизведения", "Oynatma sırasında", "Trong khi phát", "播放期间", "أثناء التشغيل"],
@@ -4874,7 +4919,7 @@ impl Label {
                 "प्लेहेड कितनी तेज़ चलता है: 1 गेम की घड़ी के साथ चलता है, 2 दोगुनी तेज़ी से चलता है। आवाज़ें भी इसी गति से चलती हैं।",
                 "Kecepatan penanda waktu: 1 mengikuti jam game, 2 memutar dua kali lebih cepat. Suara mengikuti kecepatan.",
                 "Velocità della testina: 1 segue l’orologio del gioco, 2 riproduce due volte più veloce. I suoni seguono la velocità.",
-                "再生ヘッドの速さ。1 はゲームの時計に合わせ、2 は二倍の速さで再生します。サウンドも速度に従います。",
+                "再生ヘッドの速さ。1 はゲームの時計に合わせ、2 は2倍の速さで再生します。サウンドも速度に従います。",
                 "재생 헤드의 속도입니다. 1은 게임 시계를 따르고, 2는 두 배 빠르게 재생합니다. 사운드도 속도를 따릅니다.",
                 "Velocidade do cursor de reprodução: 1 segue o relógio do jogo, 2 reproduz duas vezes mais rápido. Os sons acompanham a velocidade.",
                 "Скорость, с которой движется головка воспроизведения: 1 следует часам игры, 2 воспроизводит вдвое быстрее. Звуки следуют скорости.",
@@ -4952,21 +4997,21 @@ impl Label {
                 "ما دام التسلسل يعمل، تكون نصوص HUD مخفية. أما الواجهة التي تفتحها اللعبة خلال ذلك (قائمة الإيقاف المؤقت) فتبقى ظاهرة.",
             ],
             L::SeqCarryOverHelp => [
-                "La séquence ne s’arrête pas quand le jeu change de scène : elle reprend où elle en était dès que la scène suivante démarre, et attend pendant son chargement. Ses propres acteurs et ses plans de caméra continuent, la liaison Joueur prend l’avatar de la nouvelle scène ; ce qu’elle animait de la scène où elle a commencé, et les remplacements de liaisons, n’y jouent plus rien, mais rejouent quand le jeu y revient. Un lecteur de la scène suivante qui lance la même séquence à son démarrage la reprend là où elle en est, sans la doubler. Une nouvelle partie l’arrête. Ce qu’elle bloque ou cache le reste jusqu’à sa fin. Désactivé, un changement de scène l’arrête.",
-                "The sequence does not stop when the game changes scene: it picks up where it was as soon as the next scene starts, waiting while that scene loads. Its own actors and its camera cuts go on, the Player binding takes the new scene’s avatar; what it animated in the scene it began in, and the binding overrides, play nothing there, but play again once the game goes back. A Sequence Player of the next scene starting the same sequence as that scene starts takes it on where it stands, never twice. A new game stops it. What it locks or hides stays so until its end. Off, a change of scene stops it.",
-                "Die Sequenz stoppt nicht, wenn das Spiel die Szene wechselt: Sie macht dort weiter, wo sie war, sobald die nächste Szene startet, und wartet, solange diese lädt. Ihre eigenen Akteure und ihre Kameraschnitte laufen weiter, die Spieler-Bindung übernimmt den Avatar der neuen Szene; was sie in der Szene animierte, in der sie begann, und die Überschreibungen von Bindungen spielen dort nichts mehr ab, spielen aber wieder, sobald das Spiel dorthin zurückkehrt. Ein Sequenzabspieler der nächsten Szene, der beim Start dieselbe Sequenz startet, übernimmt sie dort, wo sie steht, ohne sie zu verdoppeln. Ein neues Spiel stoppt sie. Was sie sperrt oder verbirgt, bleibt bis zu ihrem Ende so. Ist die Option aus, stoppt ein Szenenwechsel die Sequenz.",
-                "La secuencia no se detiene cuando el juego cambia de escena: continúa donde estaba en cuanto empieza la escena siguiente, y espera mientras esta se carga. Sus propios actores y sus cortes de cámara continúan, el enlace del jugador toma el avatar de la nueva escena; lo que animaba de la escena donde empezó, y las sustituciones de enlaces, ya no reproducen nada allí, pero vuelven a reproducirse cuando el juego regresa. Un reproductor de secuencias de la escena siguiente que lanza la misma secuencia al empezar la retoma donde está, sin duplicarla. Una partida nueva la detiene. Lo que bloquea o oculta sigue así hasta su final. Desactivada, un cambio de escena la detiene.",
-                "गेम के सीन बदलने पर सीक्वेंस रुकता नहीं: अगला सीन शुरू होते ही वह वहीं से फिर चलने लगता है जहां था, और उस सीन के लोड होने तक इंतज़ार करता है। उसके अपने एक्टर और कैमरा कट चलते रहते हैं, खिलाड़ी बाइंडिंग नए सीन का अवतार ले लेती है; जिस सीन में वह शुरू हुआ था, वहां उसने जो एनिमेट किया और बाइंडिंग के ओवरराइड, वे वहां कुछ नहीं चलाते, लेकिन गेम के वहां लौटने पर फिर चलते हैं। अगले सीन का कोई सीक्वेंस प्लेयर, जो अपने शुरू होने पर वही सीक्वेंस चलाता है, उसे वहीं से आगे ले लेता है जहां वह है, दोहराए बिना। नया गेम उसे रोक देता है। जो कुछ वह लॉक करता या छिपाता है, वह उसके अंत तक वैसा ही रहता है। बंद होने पर, सीन बदलने से वह रुक जाता है।",
-                "Sekuens tidak berhenti saat game berganti adegan: ia melanjutkan dari posisi terakhirnya begitu adegan berikutnya dimulai, dan menunggu selama adegan itu dimuat. Aktornya sendiri dan potongan kameranya terus berjalan, ikatan Pemain mengambil avatar adegan baru; apa yang dianimasikannya di adegan tempat ia dimulai, dan penimpaan ikatan, tidak memutar apa pun di sana, tetapi diputar lagi saat game kembali ke sana. Pemutar sekuens di adegan berikutnya yang memulai sekuens yang sama saat adegannya dimulai akan meneruskannya dari posisinya sekarang, tanpa menggandakannya. Game baru menghentikannya. Apa yang dikunci atau disembunyikannya tetap begitu sampai akhir. Jika dimatikan, pergantian adegan menghentikannya.",
-                "La sequenza non si ferma quando il gioco cambia scena: riprende da dove era appena parte la scena successiva, e attende durante il caricamento. I suoi attori e i suoi stacchi di camera continuano, il collegamento del giocatore prende l’avatar della nuova scena; ciò che animava nella scena in cui è iniziata, e le sostituzioni dei collegamenti, non vi riproducono più nulla, ma riprendono quando il gioco vi torna. Un lettore di sequenze della scena successiva che avvia la stessa sequenza alla sua partenza la riprende da dove si trova, senza raddoppiarla. Una nuova partita la ferma. Ciò che blocca o nasconde resta tale fino alla sua fine. Disattivato, un cambio di scena la ferma.",
-                "ゲームがシーンを切り替えても、シーケンスは止まりません。次のシーンが始まるとすぐに中断した位置から再開し、そのシーンの読み込み中は待機します。シーケンス自身のアクターとカメラ カットは続き、プレイヤーのバインディングは新しいシーンのアバターを取ります。開始したシーンで動かしていたものとバインディングのオーバーライドは、そこでは何も再生されませんが、ゲームがそのシーンに戻ると再び再生されます。次のシーンのシーケンスプレイヤーが開始時に同じシーケンスを始める場合は、二重にならず、今の位置から引き継ぎます。新規ゲームで停止します。ロックしたものや隠したものは、終了までそのままです。オフにすると、シーン切り替えで停止します。",
-                "게임이 씬을 바꿔도 시퀀스는 멈추지 않습니다. 다음 씬이 시작되는 즉시 멈췄던 지점부터 이어서 재생되며, 그 씬이 로드되는 동안에는 기다립니다. 시퀀스 자체의 액터와 카메라 컷은 계속되고, 플레이어 바인딩은 새 씬의 아바타를 가져옵니다. 시작한 씬에서 애니메이션하던 대상과 바인딩 오버라이드는 그곳에서는 아무것도 재생하지 않지만, 게임이 그 씬으로 돌아가면 다시 재생됩니다. 다음 씬의 시퀀스 플레이어가 시작할 때 같은 시퀀스를 재생하면, 중복 없이 현재 위치에서 이어받습니다. 새 게임은 시퀀스를 멈춥니다. 시퀀스가 잠그거나 숨긴 것은 끝날 때까지 그대로 유지됩니다. 끄면 씬 전환 시 시퀀스가 멈춥니다.",
-                "A sequência não para quando o jogo troca de cena: ela retoma de onde estava assim que a cena seguinte começa, e espera enquanto essa carrega. Seus próprios atores e seus cortes de câmera continuam, o vínculo do jogador assume o avatar da nova cena; o que ela animava na cena em que começou, e as substituições de vínculos, não reproduzem mais nada ali, mas voltam a reproduzir quando o jogo retorna. Um reprodutor de sequência da cena seguinte que inicia a mesma sequência ao começar a retoma de onde ela está, sem duplicá-la. Um novo jogo a para. O que ela bloqueia ou oculta continua assim até o fim. Desativada, uma troca de cena a para.",
-                "Последовательность не останавливается, когда игра меняет сцену: она продолжается с того места, где была, как только начнётся следующая сцена, и ждёт, пока та загружается. Её собственные акторы и планы камеры продолжаются, привязка Игрока берёт аватар новой сцены; то, что она анимировала в сцене, где началась, и подмены привязок там больше ничего не воспроизводят, но воспроизводят снова, когда игра туда возвращается. Проигрыватель последовательности следующей сцены, запускающий ту же последовательность при её старте, подхватывает её с того места, где она находится, не удваивая. Новая игра её останавливает. То, что она блокирует или скрывает, остаётся таким до её конца. Если выключено, смена сцены её останавливает.",
-                "Oyun sahne değiştirdiğinde sekans durmaz: sonraki sahne başlar başlamaz kaldığı yerden devam eder ve o sahne yüklenirken bekler. Kendi aktörleri ve kamera kesmeleri sürer, Oyuncu bağlaması yeni sahnenin avatarını alır; başladığı sahnede canlandırdığı şeyler ve bağlama değiştirmeleri orada artık hiçbir şey oynatmaz, ancak oyun oraya geri döndüğünde yeniden oynatır. Sonraki sahnenin, o sahne başlarken aynı sekansı başlatan bir Sekans oynatıcısı, onu bulunduğu yerden devralır, asla ikiletmez. Yeni bir oyun onu durdurur. Kilitlediği ya da gizlediği şeyler bitişine kadar öyle kalır. Kapalıyken sahne değişikliği onu durdurur.",
-                "Chuỗi không dừng khi trò chơi chuyển cảnh: nó tiếp tục từ chỗ đang dở ngay khi cảnh kế tiếp bắt đầu, và chờ trong lúc cảnh đó đang tải. Các diễn viên riêng và các đoạn cắt camera của nó vẫn tiếp tục, liên kết Người chơi nhận avatar của cảnh mới; những gì nó hoạt họa trong cảnh nó đã bắt đầu, cùng các thay thế liên kết, không còn phát gì ở đó, nhưng sẽ phát lại khi trò chơi quay về. Một Trình phát chuỗi của cảnh kế tiếp bắt đầu cùng chuỗi đó khi cảnh ấy khởi động sẽ tiếp nhận nó ở chỗ nó đang dở, không nhân đôi. Một ván mới sẽ dừng nó. Những gì nó khóa hoặc ẩn vẫn giữ nguyên đến khi nó kết thúc. Khi tắt, việc chuyển cảnh sẽ dừng nó.",
-                "游戏切换场景时序列不会停止：下一个场景一开始，它就从中断处继续，并在该场景加载期间等待。它自己的演员和摄像机剪切继续进行，玩家绑定会采用新场景的化身；它在开始时所在场景中驱动的内容以及绑定替换，在新场景里不再播放任何内容，但游戏返回该场景时会重新播放。下一个场景中，在该场景启动时播放同一序列的序列播放器，会接续它当前的进度，而不会重复播放。新游戏会停止它。它锁定或隐藏的内容会一直保持，直到它结束。关闭时，切换场景会停止它。",
-                "لا يتوقف التسلسل عندما تغيّر اللعبة المشهد: يستأنف من حيث كان بمجرد أن يبدأ المشهد التالي، وينتظر أثناء تحميل ذلك المشهد. يستمر ممثلوه الخاصون ولقطات كاميرته، ويأخذ ارتباط اللاعب أفاتار المشهد الجديد؛ أما ما كان يحرّكه في المشهد الذي بدأ فيه، واستبدالات الارتباطات، فلا يشغّل هناك شيئاً بعد الآن، لكنه يُشغَّل من جديد عندما تعود اللعبة إليه. ويتولى مشغّل تسلسل في المشهد التالي يبدأ التسلسل نفسه عند بدء ذلك المشهد متابعته من حيث وصل، من دون تكراره. وتوقفه لعبة جديدة. وما يقفله أو يخفيه يبقى كذلك حتى نهايته. وعند تعطيل هذا الخيار، يوقفه تغيير المشهد.",
+                "La séquence ne s’arrête pas quand le jeu change de scène : elle reprend où elle en était dès que la scène suivante démarre, et attend pendant son chargement. Ses propres acteurs et ses plans de caméra continuent, la liaison Joueur prend l’avatar de la nouvelle scène ; ce qu’elle animait de la scène où elle a commencé n’y joue plus rien, mais rejoue quand le jeu y revient. Un lecteur de la scène suivante qui lance la même séquence à son démarrage la reprend là où elle en est, sans la doubler. Une nouvelle partie l’arrête. Ce qu’elle bloque ou cache le reste jusqu’à sa fin. Désactivé, un changement de scène l’arrête.",
+                "The sequence does not stop when the game changes scene: it picks up where it was as soon as the next scene starts, waiting while that scene loads. Its own actors and its camera cuts go on, the Player binding takes the new scene’s avatar; what it animated in the scene it began in plays nothing there, but plays again once the game goes back. A sequence player of the next scene starting the same sequence as that scene starts takes it on where it stands, never twice. A new game stops it. What it locks or hides stays so until its end. Off, a change of scene stops it.",
+                "Die Sequenz stoppt nicht, wenn das Spiel die Szene wechselt: Sie macht dort weiter, wo sie war, sobald die nächste Szene startet, und wartet, solange diese lädt. Ihre eigenen Akteure und ihre Kameraschnitte laufen weiter, die Spieler-Bindung übernimmt den Avatar der neuen Szene; was sie in der Szene animierte, in der sie begann, spielt dort nichts mehr ab, spielt aber wieder, sobald das Spiel dorthin zurückkehrt. Ein Sequenzabspieler der nächsten Szene, der beim Start dieselbe Sequenz startet, übernimmt sie dort, wo sie steht, ohne sie zu verdoppeln. Ein neues Spiel stoppt sie. Was sie sperrt oder verbirgt, bleibt bis zu ihrem Ende so. Ist die Option aus, stoppt ein Szenenwechsel die Sequenz.",
+                "La secuencia no se detiene cuando el juego cambia de escena: continúa donde estaba en cuanto empieza la escena siguiente, y espera mientras esta se carga. Sus propios actores y sus cortes de cámara continúan, el enlace del jugador toma el avatar de la nueva escena; lo que animaba de la escena donde empezó ya no reproduce nada allí, pero vuelve a reproducirse cuando el juego regresa. Un reproductor de secuencias de la escena siguiente que lanza la misma secuencia al empezar la retoma donde está, sin duplicarla. Una partida nueva la detiene. Lo que bloquea o oculta sigue así hasta su final. Desactivada, un cambio de escena la detiene.",
+                "गेम के सीन बदलने पर सीक्वेंस रुकता नहीं: अगला सीन शुरू होते ही वह वहीं से फिर चलने लगता है जहां था, और उस सीन के लोड होने तक इंतज़ार करता है। उसके अपने एक्टर और कैमरा कट चलते रहते हैं, खिलाड़ी बाइंडिंग नए सीन का अवतार ले लेती है; जिस सीन में वह शुरू हुआ था, वहां उसने जो एनिमेट किया, वह वहां कुछ नहीं चलाता, लेकिन गेम के वहां लौटने पर फिर चलता है। अगले सीन का कोई सीक्वेंस प्लेयर, जो अपने शुरू होने पर वही सीक्वेंस चलाता है, उसे वहीं से आगे ले लेता है जहां वह है, दोहराए बिना। नया गेम उसे रोक देता है। जो कुछ वह लॉक करता या छिपाता है, वह उसके अंत तक वैसा ही रहता है। बंद होने पर, सीन बदलने से वह रुक जाता है।",
+                "Sekuens tidak berhenti saat game berganti adegan: ia melanjutkan dari posisi terakhirnya begitu adegan berikutnya dimulai, dan menunggu selama adegan itu dimuat. Aktornya sendiri dan potongan kameranya terus berjalan, ikatan Pemain mengambil avatar adegan baru; apa yang dianimasikannya di adegan tempat ia dimulai tidak memutar apa pun di sana, tetapi diputar lagi saat game kembali ke sana. Pemutar sekuens di adegan berikutnya yang memulai sekuens yang sama saat adegannya dimulai akan meneruskannya dari posisinya sekarang, tanpa menggandakannya. Game baru menghentikannya. Apa yang dikunci atau disembunyikannya tetap begitu sampai akhir. Jika dimatikan, pergantian adegan menghentikannya.",
+                "La sequenza non si ferma quando il gioco cambia scena: riprende da dove era appena parte la scena successiva, e attende durante il caricamento. I suoi attori e i suoi stacchi di camera continuano, il collegamento del giocatore prende l’avatar della nuova scena; ciò che animava nella scena in cui è iniziata non vi riproduce più nulla, ma riprende quando il gioco vi torna. Un lettore di sequenze della scena successiva che avvia la stessa sequenza alla sua partenza la riprende da dove si trova, senza raddoppiarla. Una nuova partita la ferma. Ciò che blocca o nasconde resta tale fino alla sua fine. Disattivato, un cambio di scena la ferma.",
+                "ゲームがシーンを切り替えても、シーケンスは止まりません。次のシーンが始まるとすぐに中断した位置から再開し、そのシーンの読み込み中は待機します。シーケンス自身のアクターとカメラ カットは続き、プレイヤーのバインディングは新しいシーンのアバターを取ります。開始したシーンで動かしていたものは、そこでは何も再生されませんが、ゲームがそのシーンに戻ると再び再生されます。次のシーンのシーケンスプレイヤーが開始時に同じシーケンスを始める場合は、二重にならず、今の位置から引き継ぎます。新規ゲームで停止します。ロックしたものや隠したものは、終了までそのままです。オフにすると、シーン切り替えで停止します。",
+                "게임이 씬을 바꿔도 시퀀스는 멈추지 않습니다. 다음 씬이 시작되는 즉시 멈췄던 지점부터 이어서 재생되며, 그 씬이 로드되는 동안에는 기다립니다. 시퀀스 자체의 액터와 카메라 컷은 계속되고, 플레이어 바인딩은 새 씬의 아바타를 가져옵니다. 시작한 씬에서 애니메이션하던 대상은 그곳에서는 아무것도 재생하지 않지만, 게임이 그 씬으로 돌아가면 다시 재생됩니다. 다음 씬의 시퀀스 플레이어가 시작할 때 같은 시퀀스를 재생하면, 중복 없이 현재 위치에서 이어받습니다. 새 게임은 시퀀스를 멈춥니다. 시퀀스가 잠그거나 숨긴 것은 끝날 때까지 그대로 유지됩니다. 끄면 씬 전환 시 시퀀스가 멈춥니다.",
+                "A sequência não para quando o jogo troca de cena: ela retoma de onde estava assim que a cena seguinte começa, e espera enquanto essa carrega. Seus próprios atores e seus cortes de câmera continuam, o vínculo do jogador assume o avatar da nova cena; o que ela animava na cena em que começou não reproduz mais nada ali, mas volta a reproduzir quando o jogo retorna. Um reprodutor de sequência da cena seguinte que inicia a mesma sequência ao começar a retoma de onde ela está, sem duplicá-la. Um novo jogo a para. O que ela bloqueia ou oculta continua assim até o fim. Desativada, uma troca de cena a para.",
+                "Последовательность не останавливается, когда игра меняет сцену: она продолжается с того места, где была, как только начнётся следующая сцена, и ждёт, пока та загружается. Её собственные акторы и планы камеры продолжаются, привязка Игрока берёт аватар новой сцены; то, что она анимировала в сцене, где началась, там больше ничего не воспроизводит, но воспроизводит снова, когда игра туда возвращается. Проигрыватель последовательности следующей сцены, запускающий ту же последовательность при её старте, подхватывает её с того места, где она находится, не удваивая. Новая игра её останавливает. То, что она блокирует или скрывает, остаётся таким до её конца. Если выключено, смена сцены её останавливает.",
+                "Oyun sahne değiştirdiğinde sekans durmaz: sonraki sahne başlar başlamaz kaldığı yerden devam eder ve o sahne yüklenirken bekler. Kendi aktörleri ve kamera kesmeleri sürer, Oyuncu bağlaması yeni sahnenin avatarını alır; başladığı sahnede canlandırdığı şeyler orada artık hiçbir şey oynatmaz, ancak oyun oraya geri döndüğünde yeniden oynatır. Sonraki sahnenin, o sahne başlarken aynı sekansı başlatan bir sekans oynatıcısı, onu bulunduğu yerden devralır, asla ikiletmez. Yeni bir oyun onu durdurur. Kilitlediği ya da gizlediği şeyler bitişine kadar öyle kalır. Kapalıyken sahne değişikliği onu durdurur.",
+                "Chuỗi không dừng khi trò chơi chuyển cảnh: nó tiếp tục từ chỗ đang dở ngay khi cảnh kế tiếp bắt đầu, và chờ trong lúc cảnh đó đang tải. Các diễn viên riêng và các đoạn cắt camera của nó vẫn tiếp tục, liên kết Người chơi nhận avatar của cảnh mới; những gì nó hoạt họa trong cảnh nó đã bắt đầu không còn phát gì ở đó, nhưng sẽ phát lại khi trò chơi quay về. Một trình phát chuỗi của cảnh kế tiếp bắt đầu cùng chuỗi đó khi cảnh ấy khởi động sẽ tiếp nhận nó ở chỗ nó đang dở, không nhân đôi. Một ván mới sẽ dừng nó. Những gì nó khóa hoặc ẩn vẫn giữ nguyên đến khi nó kết thúc. Khi tắt, việc chuyển cảnh sẽ dừng nó.",
+                "游戏切换场景时序列不会停止：下一个场景一开始，它就从中断处继续，并在该场景加载期间等待。它自己的演员和摄像机剪切继续进行，玩家绑定会采用新场景的化身；它在开始时所在场景中驱动的内容，在新场景里不再播放任何内容，但游戏返回该场景时会重新播放。下一个场景中，在该场景启动时播放同一序列的序列播放器，会接续它当前的进度，而不会重复播放。新游戏会停止它。它锁定或隐藏的内容会一直保持，直到它结束。关闭时，切换场景会停止它。",
+                "لا يتوقف التسلسل عندما تغيّر اللعبة المشهد: يستأنف من حيث كان بمجرد أن يبدأ المشهد التالي، وينتظر أثناء تحميل ذلك المشهد. يستمر ممثلوه الخاصون ولقطات كاميرته، ويأخذ ارتباط اللاعب أفاتار المشهد الجديد؛ أما ما كان يحرّكه في المشهد الذي بدأ فيه، فلا يشغّل هناك شيئاً بعد الآن، لكنه يُشغَّل من جديد عندما تعود اللعبة إليه. ويتولى مشغّل تسلسل في المشهد التالي يبدأ التسلسل نفسه عند بدء ذلك المشهد متابعته من حيث وصل، من دون تكراره. وتوقفه لعبة جديدة. وما يقفله أو يخفيه يبقى كذلك حتى نهايته. وعند تعطيل هذا الخيار، يوقفه تغيير المشهد.",
             ],
             L::SeqSkipKeyHelp => [
                 "La touche qui passe la séquence pendant qu’elle joue : la tête court jusqu’à la fin en disant ses évènements, puis ce qui suit sa fin a lieu. Vide : aucune. Le bouton rond attend la prochaine touche (Échap l’annule). Évitez Échap : dans un navigateur, elle rend d’abord la souris.",
@@ -5136,8 +5181,300 @@ mod tests {
 
     /// Fixed (structure): what the trade writes with a number, taken out before the numbers of an
     /// explanation are read: the third dimension, as English and Turkish write it; a power of two,
-    /// as English, Japanese and Korean write it.
-    const TRADE_TERMS: [&str; 5] = ["3D", "3B", "power of two", "2の累乗", "2의 거듭제곱"];
+    /// as English writes it (its translations are [`COUNT_FORMS`]).
+    const TRADE_TERMS: [&str; 3] = ["3D", "3B", "power of two"];
+
+    /// Fixed (structure): the forms a language writes a count or a multiple with a figure in,
+    /// where English says it in words — « one », « a frame », « per metre », « twice », « power
+    /// of two » —, each with the English words it stands for: taken out of a translation before its
+    /// numbers are read, only where its English says those words. The natural writing of these
+    /// languages (« 1つ », not « 一つ »; « 2 的幂 »), never a value: a closed list.
+    const COUNT_FORMS: [(Language, &str, &str); 7] = [
+        (Language::Japanese, "1つ", "one"),
+        (Language::Japanese, "1フレーム", "a frame"),
+        (Language::Japanese, "1メートルあたり", "per metre"),
+        (Language::Japanese, "2倍", "twice"),
+        (Language::Japanese, "2の累乗", "power of two"),
+        (Language::Korean, "2의 거듭제곱", "power of two"),
+        (Language::Chinese, "2 的幂", "power of two"),
+    ];
+
+    /// Fixed (structure): the words each language says a unit with, in the order of [`LANGUAGES`],
+    /// lower case: the units the fields of the editor are measured in, by name (« metres »,
+    /// « degrees », « kilograms », « newtons », « MiB », « radians », « kelvin »…). A word that
+    /// also says something else is read only in the turn that says the unit of a value: « in
+    /// seconds », « in pixels » — a speed « per second » is what a setting does, a pixel the thing
+    /// an image is made of. A word is read whole, where no letter stands right before or after it;
+    /// in Japanese and Chinese, which part no words, as it is written.
+    const UNIT_WORDS: [&[&str]; LANGUAGE_COUNT] = [
+        &[
+            "mètre",
+            "mètres",
+            "degré",
+            "degrés",
+            "kilogramme",
+            "kilogrammes",
+            "newtons",
+            "mio",
+            "radian",
+            "radians",
+            "kelvin",
+            "kelvins",
+            "kilomètres",
+            "octets",
+            "en secondes",
+            "en pixels",
+        ],
+        &[
+            "metre",
+            "metres",
+            "meter",
+            "meters",
+            "degree",
+            "degrees",
+            "kilogram",
+            "kilograms",
+            "newtons",
+            "mib",
+            "radian",
+            "radians",
+            "kelvin",
+            "kelvins",
+            "kilometres",
+            "bytes",
+            "in seconds",
+            "in pixels",
+        ],
+        &[
+            "meter",
+            "metern",
+            "grad",
+            "kilogramm",
+            "newton",
+            "mib",
+            "radiant",
+            "kelvin",
+            "kilometern",
+            "bytes",
+            "in sekunden",
+            "in pixeln",
+        ],
+        &[
+            "metro",
+            "metros",
+            "grado",
+            "grados",
+            "kilogramo",
+            "kilogramos",
+            "newtons",
+            "mib",
+            "radián",
+            "radianes",
+            "kelvin",
+            "kelvins",
+            "kilómetros",
+            "bytes",
+            "en segundos",
+            "en píxeles",
+        ],
+        &[
+            "मीटर",
+            "डिग्री",
+            "किलोग्राम",
+            "न्यूटन",
+            "mib",
+            "रेडियन",
+            "केल्विन",
+            "किलोमीटर",
+            "बाइट",
+            "सेकंड में",
+            "पिक्सेल में",
+        ],
+        &[
+            "meter",
+            "derajat",
+            "kilogram",
+            "newton",
+            "mib",
+            "radian",
+            "kelvin",
+            "kilometer",
+            "byte",
+            "dalam detik",
+            "dalam piksel",
+        ],
+        &[
+            "metro",
+            "metri",
+            "grado",
+            "gradi",
+            "chilogrammo",
+            "chilogrammi",
+            "newton",
+            "mib",
+            "radiante",
+            "radianti",
+            "kelvin",
+            "chilometri",
+            "byte",
+            "in secondi",
+            "in pixel",
+        ],
+        &[
+            "メートル",
+            "度単位",
+            "（度）",
+            "キログラム",
+            "ニュートン",
+            "mib",
+            "ラジアン",
+            "ケルビン",
+            "キロメートル",
+            "バイト",
+            "秒単位",
+        ],
+        &[
+            "미터",
+            "도 단위",
+            "킬로그램",
+            "뉴턴",
+            "mib",
+            "라디안",
+            "켈빈",
+            "킬로미터",
+            "바이트",
+            "초 단위",
+        ],
+        &[
+            "metro",
+            "metros",
+            "grau",
+            "graus",
+            "quilograma",
+            "quilogramas",
+            "newtons",
+            "mib",
+            "radiano",
+            "radianos",
+            "kelvin",
+            "kelvins",
+            "quilômetros",
+            "bytes",
+            "em segundos",
+            "em pixels",
+        ],
+        &[
+            "метр",
+            "метра",
+            "метров",
+            "метрах",
+            "градус",
+            "градуса",
+            "градусов",
+            "градусах",
+            "килограмм",
+            "килограммах",
+            "ньютон",
+            "ньютонах",
+            "миб",
+            "радиан",
+            "радианах",
+            "кельвин",
+            "кельвинах",
+            "километрах",
+            "байт",
+            "байтах",
+            "в секундах",
+            "в пикселях",
+        ],
+        &[
+            "metre",
+            "derece",
+            "kilogram",
+            "newton",
+            "mib",
+            "radyan",
+            "kelvin",
+            "kilometre",
+            "bayt",
+            "saniye cinsinden",
+            "piksel cinsinden",
+        ],
+        &[
+            "mét",
+            "kilôgam",
+            "newton",
+            "mib",
+            "radian",
+            "kelvin",
+            "kilômét",
+            "byte",
+            "tính bằng độ",
+            "tính bằng giây",
+            "tính bằng pixel",
+        ],
+        &[
+            "单位为米",
+            "以米为单位",
+            "（米）",
+            "每米",
+            "单位为度",
+            "以度为单位",
+            "（度）",
+            "千克",
+            "牛顿",
+            "mib",
+            "弧度",
+            "开尔文",
+            "字节",
+            "单位为秒",
+        ],
+        &[
+            "متر",
+            "مترًا",
+            "أمتار",
+            "بالأمتار",
+            "بالمتر",
+            "لكل متر",
+            "درجات",
+            "بالدرجات",
+            "كيلوغرام",
+            "نيوتن",
+            "ميبي",
+            "راديان",
+            "بالراديان",
+            "كلفن",
+            "بالكلفن",
+            "كيلومتر",
+            "بايت",
+            "بالثواني",
+        ],
+    ];
+
+    /// Fixed (structure): the explanations that say a unit in words, each with its reason: their
+    /// field cannot write it, or the unit is what the setting is (amendment 18 of editeur.md).
+    const UNITS_IN_WORDS: [(Label, &str); 5] = [
+        (
+            Label::RowFlySpeedHelp,
+            "a slider of example writes no unit: its explanation says it",
+        ),
+        (
+            Label::RowSurfaceOffsetHelp,
+            "a slider of example writes no unit: its explanation says it",
+        ),
+        (
+            Label::SetupLookSpeedHelp,
+            "a field of text writes no unit: its explanation says it",
+        ),
+        (
+            Label::SkyCloudDensityHelp,
+            "a share of light per metre is what the setting is, in a unit the schemas do not have",
+        ),
+        (
+            Label::SkyFalloffHelp,
+            "a formula: the height its density halves over, in metres",
+        ),
+    ];
 
     /// Fixed (structure): the signs a number is written negative with, right before its digits:
     /// the hyphen, the sign of the mathematics and the dash some languages write it with.
@@ -5364,6 +5701,48 @@ mod tests {
             .collect()
     }
 
+    /// `translated` (in `language`) without the forms of a count or a multiple its English, `said`,
+    /// says in words ([`COUNT_FORMS`]).
+    fn without_count_forms(translated: &str, language: Language, said: &str) -> String {
+        let english = format!(
+            " {} ",
+            said.to_lowercase()
+                .split(|character: char| !character.is_alphanumeric())
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        COUNT_FORMS
+            .iter()
+            .filter(|(of, _, words)| *of == language && english.contains(&format!(" {words} ")))
+            .fold(translated.to_owned(), |left, (_, form, _)| {
+                left.replace(form, "")
+            })
+    }
+
+    /// The word of `language` that says a unit, if `words` has one, read whole ([`UNIT_WORDS`]).
+    fn unit_word(words: &str, language: Language) -> Option<&'static str> {
+        let words = words.to_lowercase();
+        let whole = !matches!(language, Language::Japanese | Language::Chinese);
+        UNIT_WORDS
+            .get(language.rank())?
+            .iter()
+            .copied()
+            .find(|unit| {
+                words.match_indices(unit).any(|(at, _)| {
+                    !whole
+                        || (!words[..at]
+                            .chars()
+                            .next_back()
+                            .is_some_and(char::is_alphanumeric)
+                            && !words[at + unit.len()..]
+                                .chars()
+                                .next()
+                                .is_some_and(char::is_alphanumeric))
+                })
+            })
+    }
+
     /// The word of `language` that says a default, if `words` has one.
     fn default_word(words: &str, language: Language) -> Option<&'static str> {
         let words = words.to_lowercase();
@@ -5374,16 +5753,18 @@ mod tests {
             .find(|word| words.contains(*word))
     }
 
-    /// An explanation says what its setting does, never its default, its bounds or its unit in
-    /// figures written by hand (rule 4: a value is declared once; editeur.md amendment 18): the
-    /// line takes them from the declaration — its field writes the unit, the bubble of its button
-    /// says the default that comes back. So the English of an explanation holds no number, but for
-    /// the few whose numbers say what one value does; no language speaks of a default, in its own
-    /// words; and no language writes a number the English does not, each number read whole, which
-    /// is how a default, a unit or a bound once crept into one language alone — a number the
-    /// English writes in letters may be written in figures (« zero », « 0 »). Fault caught:
-    /// « 10 m/s² by default » where the line's default is 1, « from 1 to 64 », « minimum 64 MB »
-    /// where the line's least is 256, « 0,02 » where the English writes « 2 ».
+    /// An explanation says what its setting does, never its default, its bounds or its unit
+    /// written by hand (rule 4: a value is declared once; editeur.md amendment 18): the line takes
+    /// them from the declaration — its field writes the unit, the bubble of its button says the
+    /// default that comes back. So the English of an explanation holds no number, but for the few
+    /// whose numbers say what one value does; no language speaks of a default, nor names a unit,
+    /// in its own words, but for the few listed with their reason; and no language writes a number
+    /// the English does not, each number read whole, which is how a default, a unit or a bound once
+    /// crept into one language alone — a number the English writes in letters may be written in
+    /// figures (« zero », « 0 »), and a count or a multiple in the form of its language (« 2倍 »
+    /// for « twice »). Fault caught: « 10 m/s² by default » where the line's default is 1, « from
+    /// 1 to 64 », « minimum 64 MB » where the line's least is 256, « 0,02 » where the English
+    /// writes « 2 », « in metres » beside a field that writes « m ».
     #[test]
     fn an_explanation_writes_no_default_no_bound_and_no_unit_by_hand() {
         let found = explanations();
@@ -5405,6 +5786,9 @@ mod tests {
                 (figures.is_empty() && spelled_numbers(said).is_empty()) || meaning,
                 "{name} writes a number: {said}"
             );
+            let unit_said = UNITS_IN_WORDS
+                .iter()
+                .any(|(label, _)| format!("{label:?}") == *name);
             for (language, translated) in LANGUAGES.iter().zip(words) {
                 if let Some(word) = default_word(translated, language.0) {
                     panic!(
@@ -5412,9 +5796,17 @@ mod tests {
                         language.0
                     );
                 }
+                if let Some(word) = unit_word(translated, language.0)
+                    && !unit_said
+                {
+                    panic!(
+                        "{name} in {:?} says its unit ({word}): {translated}",
+                        language.0
+                    );
+                }
                 let mut left = figures.clone();
                 let mut spelled = spelled_numbers(said);
-                for figure in numbers(translated) {
+                for figure in numbers(&without_count_forms(translated, language.0, said)) {
                     if let Some(at) = left.iter().position(|kept| *kept == figure) {
                         left.swap_remove(at);
                     } else if let Some(at) = spelled.iter().position(|kept| *kept == figure) {
@@ -5427,6 +5819,14 @@ mod tests {
                     }
                 }
             }
+        }
+        // Each explanation that says its unit in words names it: none stays listed once its unit
+        // is gone.
+        for (label, reason) in UNITS_IN_WORDS {
+            assert!(
+                unit_word(label.text(Language::English), Language::English).is_some(),
+                "{label:?} says no unit any more ({reason})"
+            );
         }
         // Each value that says what it does is an explanation with a number: none stays listed
         // once its number is gone.
@@ -5441,7 +5841,8 @@ mod tests {
 
     /// A number of an explanation is read whole, as a person reads it: its groups of digits parted
     /// by a space that does not break, its minus a dash, its decimals after a comma; a dash between
-    /// two figures is no minus. A number English writes in letters gives its figure.
+    /// two figures is no minus. A number English writes in letters gives its figure. A unit is read
+    /// as a whole word.
     #[test]
     fn a_number_of_an_explanation_is_read_whole() {
         assert_eq!(
@@ -5452,6 +5853,27 @@ mod tests {
             spelled_numbers("Zero rests it; ten seconds, often, one, a power of two"),
             ["0", "10"]
         );
+        // A count in the form of its language is taken out only where the English says it.
+        assert_eq!(
+            without_count_forms("2倍の速さ", Language::Japanese, "plays twice as fast"),
+            "の速さ"
+        );
+        assert_eq!(
+            without_count_forms("2倍の速さ", Language::Japanese, "plays fast"),
+            "2倍の速さ"
+        );
+        // A unit is read in its whole word, or in its turn: « par mètre » names one, a
+        // « paramètre », « per second » and « pixel » do not.
+        assert_eq!(
+            unit_word("Bloque la lumière par mètre", Language::French),
+            Some("mètre")
+        );
+        assert_eq!(unit_word("Un paramètre", Language::French), None);
+        assert_eq!(
+            unit_word("How fast, per second, each pixel", Language::English),
+            None
+        );
+        assert_eq!(unit_word("位置（度）", Language::Japanese), Some("（度）"));
     }
 
     /// The list at the end of the bar of the palette is named with the web editor's word, the one
