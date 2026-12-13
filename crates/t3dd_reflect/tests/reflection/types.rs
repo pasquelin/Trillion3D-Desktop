@@ -78,6 +78,25 @@ reflect_composite!(
     [0 => 0]
 );
 
+/// A wrapper of a wrapper: the inner one meets the edge of a path a step after the outer.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Tall(pub Meters);
+
+const TALL_FIELDS: &[FieldDesc] = &[FieldDesc::of::<Meters>("0")];
+
+reflect_composite!(
+    Tall,
+    ValueKind::Composite,
+    TypeDesc::tuple(
+        core::any::TypeId::of::<Self>(),
+        "test.tall",
+        1,
+        TALL_FIELDS,
+        Some(boxed_default::<Tall>),
+    ),
+    [0 => 0]
+);
+
 /// An item of a list.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Item {
@@ -409,6 +428,39 @@ reflect_composite!(
         Some(boxed_default::<Node>),
     ),
     [0 => value, 1 => children]
+);
+
+/// A recursive type whose fields bear bounds: a value at every depth, up to past the reach of
+/// a path, for the comparison of a value read and a value given typed. The wrapper comes after
+/// the enumeration and the optional value, so that they meet the edge first.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Branch {
+    pub level: u8,
+    pub shape: Shape,
+    pub cues: Option<Vec<Timecode>>,
+    pub height: Tall,
+    pub children: Vec<Branch>,
+}
+
+const BRANCH_FIELDS: &[FieldDesc] = &[
+    FieldDesc::of::<u8>("level").with_range(NumericRange::Unsigned { min: 0, max: 10 }),
+    FieldDesc::of::<Shape>("shape"),
+    FieldDesc::of::<Option<Vec<Timecode>>>("cues"),
+    FieldDesc::of::<Tall>("height"),
+    FieldDesc::of::<Vec<Branch>>("children"),
+];
+
+reflect_composite!(
+    Branch,
+    ValueKind::Composite,
+    TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "test.branch",
+        1,
+        BRANCH_FIELDS,
+        Some(boxed_default::<Branch>),
+    ),
+    [0 => level, 1 => shape, 2 => cues, 3 => height, 4 => children]
 );
 
 /// A list of references to entities, which have no starting value.
@@ -890,6 +942,8 @@ pub fn declared() -> Vec<&'static TypeDesc> {
         Kinds::TYPE_DESC,
         Link::TYPE_DESC,
         Node::TYPE_DESC,
+        Branch::TYPE_DESC,
+        Tall::TYPE_DESC,
         Handles::TYPE_DESC,
         FitsExactly::TYPE_DESC,
         Aim::TYPE_DESC,

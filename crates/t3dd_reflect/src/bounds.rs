@@ -7,7 +7,8 @@
 //! the 32-bit value it keeps.
 
 use t3dd_base::{
-    AssetId, FIELD_PATH_BYTES, FieldPath, Rate, RawHandle, StableId, Timecode, TimecodeFormat,
+    AssetId, BaseError, FIELD_PATH_BYTES, FieldPath, Rate, RawHandle, StableId,
+    TIMECODE_TEXT_BYTES, Timecode, TimecodeFormat,
 };
 
 use crate::cell::CellCoords;
@@ -247,7 +248,7 @@ fn check_bounds_of(
     check_value(
         Bounds::of_field(field, None, infinities),
         value,
-        &mut Trail::new(),
+        &mut Trail::new(false),
     )
     .map_err(|refusal| refusal.error)
 }
@@ -259,7 +260,7 @@ fn check_bounds_of(
 /// nothing: the walk recurses on the stack, and the path is recorded only for a refusal, in a
 /// fixed record.
 pub fn check_fields_bounds(value: &dyn Reflect) -> Result<(), ReadError> {
-    let mut trail = Trail::new();
+    let mut trail = Trail::new(true);
     check_composite(value, Infinities::Refused, &mut trail).map_err(|refusal| ReadError {
         error: refusal.error,
         path: trail.path(),
@@ -276,42 +277,54 @@ pub fn check_fields_bounds(value: &dyn Reflect) -> Result<(), ReadError> {
 /// type that bears none is not walked at all. Off the frame: it keeps the composites on its
 /// way.
 pub fn holds_bounds(desc: &'static TypeDesc) -> bool {
-    let mut open = Vec::new();
-    holds_bounds_in(desc, &mut open)
+    let mut walk = BoundsWalk {
+        open: Vec::new(),
+        clear: Vec::new(),
+    };
+    walk.holds(desc)
 }
 
-/// [`holds_bounds`], `open` the composites on the way.
-fn holds_bounds_in(desc: &'static TypeDesc, open: &mut Vec<&'static TypeDesc>) -> bool {
-    if matches!(
-        desc.value_kind,
-        ValueKind::Float { .. } | ValueKind::WorldPosition
-    ) {
-        return true;
+/// The walk of [`holds_bounds`]: the composites on the way, and the types found to bear no
+/// bound, each walked once whatever its count of appearances.
+struct BoundsWalk {
+    open: Vec<&'static TypeDesc>,
+    clear: Vec<&'static TypeDesc>,
+}
+
+impl BoundsWalk {
+    fn holds(&mut self, desc: &'static TypeDesc) -> bool {
+        // A float or a position is refused when not finite; a time code when it has no text.
+        if matches!(
+            desc.value_kind,
+            ValueKind::Float { .. } | ValueKind::WorldPosition | ValueKind::Timecode { .. }
+        ) {
+            return true;
+        }
+        if self.open.iter().any(|entered| entered.same_type(desc)) {
+            return true;
+        }
+        if self.clear.iter().any(|walked| walked.same_type(desc)) {
+            return false;
+        }
+        self.open.push(desc);
+        let held = desc
+            .fields
+            .iter()
+            .chain(desc.variants.iter().flat_map(|variant| variant.fields))
+            .any(|field| field_bears_bounds(field) || self.holds(field.type_desc()));
+        self.open.pop();
+        // Found bearing none: no recursion under it either, which would have said true.
+        if !held {
+            self.clear.push(desc);
+        }
+        held
     }
-    if open.iter().any(|entered| entered.same_type(desc)) {
-        return true;
-    }
-    open.push(desc);
-    let held = desc
-        .fields
-        .iter()
-        .chain(desc.variants.iter().flat_map(|variant| variant.fields))
-        .any(|field| field_bears_bounds(field) || holds_bounds_in(field.type_desc(), open));
-    open.pop();
-    held
 }
 
 /// Whether `field` bears a bound of its own.
 fn field_bears_bounds(field: &FieldDesc) -> bool {
-    let checked_kind = |kind: ValueKind| {
-        matches!(
-            kind,
-            ValueKind::TextKey
-                | ValueKind::Timecode {
-                    format: TimecodeFormatSource::Fixed(_) | TimecodeFormatSource::Field(_),
-                }
-        )
-    };
+    let checked_kind =
+        |kind: ValueKind| matches!(kind, ValueKind::TextKey | ValueKind::Timecode { .. });
     field.range.is_some()
         || field.length.is_some()
         || field.pattern.is_some()
@@ -340,29 +353,34 @@ struct Trail {
     ranks: [usize; FIELD_PATH_BYTES],
     count: usize,
     /// The bytes the steps down to the value checked take in a path: past `FIELD_PATH_BYTES`,
-    /// the value lies deeper than a path reaches, and the reader refuses it (`PathTooLong`).
+    /// the value lies deeper than a path reaches.
     depth: usize,
+    /// Whether the value is checked as the reader of JSON reads it (`check_fields_bounds`): the
+    /// order of its refusals, the depth of a path, the text and the format of a time code.
+    /// Off for `check_bounds` and `check_bounds_keeping_infinities`, whose callers (the world,
+    /// the settings) keep their own rules until their designs take these.
+    as_read: bool,
 }
 
 impl Trail {
-    const fn new() -> Self {
+    const fn new(as_read: bool) -> Self {
         Self {
             ranks: [0; FIELD_PATH_BYTES],
             count: 0,
             depth: 0,
+            as_read,
         }
     }
 
-    /// Goes down the step `rank`; its bytes, to give back on the way up.
-    fn down(&mut self, rank: usize) -> usize {
-        let bytes = FieldPath::step_bytes(t3dd_base::noise::saturated_u32(rank));
-        self.depth += bytes;
-        bytes
+    /// The bytes of the step `rank` in a path.
+    fn step_bytes(rank: usize) -> usize {
+        FieldPath::step_bytes(t3dd_base::noise::saturated_u32(rank))
     }
 
-    /// Whether the value reached lies deeper than a path reaches.
+    /// Whether the value reached lies deeper than a path reaches, the reader refusing to write
+    /// it (`PathTooLong`): only for a value checked as read.
     fn too_deep(&self) -> bool {
-        self.depth > FIELD_PATH_BYTES
+        self.as_read && self.depth > FIELD_PATH_BYTES
     }
 
     /// Records the step `rank`, outside those recorded before it.
@@ -390,6 +408,11 @@ impl Trail {
     }
 }
 
+/// The refusal of a value deeper than a path reaches.
+fn too_deep() -> Refusal {
+    Refusal::new(ReflectError::PathTooLong, Admitted::Nothing)
+}
+
 /// Checks `value`, the step `rank` of the value that holds it: the step recorded when it is
 /// refused.
 fn check_at(
@@ -398,7 +421,8 @@ fn check_at(
     rank: usize,
     trail: &mut Trail,
 ) -> Result<(), Refusal> {
-    let bytes = trail.down(rank);
+    let bytes = Trail::step_bytes(rank);
+    trail.depth += bytes;
     let checked = check_value(bounds, value, trail);
     trail.depth -= bytes;
     if checked.is_err() {
@@ -432,51 +456,29 @@ impl Bounds {
     }
 }
 
-/// Checks one value, then what it holds; `trail` records the steps to the value refused. The
-/// order and the steps are those of the reader of a value given as JSON (`ReflectReader`): a
-/// list checks its items up to its greatest length before its count, an item, a variant and
-/// the field of a wrapper each take a step.
+/// Checks one value, then what it holds; `trail` records the steps to the value refused.
+/// Checked as read (`Trail::as_read`), the order, the steps and the depth are those of the
+/// reader of JSON (`ReflectReader`): a list checks its items up to its greatest length before
+/// its count; an item, a variant with data and the field of a wrapper each take a step;
+/// deeper than a path reaches, a simple value is checked against its bounds and then refused
+/// `PathTooLong`, an optional value, a list that grows and an enumeration are refused at
+/// once, and a structure, a tuple, a wrapper and an array are entered without a write.
 fn check_value(bounds: Bounds, value: &dyn Reflect, trail: &mut Trail) -> Result<(), Refusal> {
     let desc = value.type_desc();
-    // Deeper than a path reaches, the reader refuses any value it would write; only a
-    // structure or a tuple, which it opens without writing, leads further down.
-    let opened = matches!(desc.kind, TypeKind::Struct)
-        || (matches!(desc.kind, TypeKind::Tuple) && !desc.is_wrapper());
-    if trail.too_deep() && !opened {
-        return Err(Refusal::new(ReflectError::PathTooLong, Admitted::Nothing));
-    }
+    let deep = trail.too_deep();
     match (desc.kind, desc.value_kind) {
+        (TypeKind::Opaque, ValueKind::Optional) if deep => Err(too_deep()),
         (TypeKind::Opaque, ValueKind::Optional) => match value.field(0) {
             Some(inner) => check_value(bounds, inner, trail),
             None => Ok(()),
         },
-        (TypeKind::Opaque, ValueKind::List { .. }) => {
-            let count = value.item_count();
-            let items = Bounds {
-                length: None,
-                ..bounds
-            };
-            let most = bounds
-                .length
-                .map(|length| usize::try_from(length.max).unwrap_or(usize::MAX));
-            for index in 0..count {
-                if let (Some(most), Some(length)) = (most, bounds.length)
-                    && index >= most
-                {
-                    // The first item past the greatest length: refused there, as the reader
-                    // refuses it, the items before it checked.
-                    return Err(Refusal::new(
-                        ReflectError::TooLong,
-                        Admitted::Length(length),
-                    ));
-                }
-                if let Some(item) = value.field(index) {
-                    check_at(items, item, index, trail)?;
-                }
-            }
-            check_count(bounds.length, count)
+        (TypeKind::Opaque, ValueKind::List { fixed: None }) if deep => Err(too_deep()),
+        (TypeKind::Opaque, ValueKind::List { .. }) => check_list(bounds, value, trail),
+        (TypeKind::Opaque, kind) => {
+            let as_read = trail.as_read;
+            check_scalars(bounds, kind, value, as_read)?;
+            if deep { Err(too_deep()) } else { Ok(()) }
         }
-        (TypeKind::Opaque, kind) => check_scalars(bounds, kind, value),
         (TypeKind::Tuple, _) if desc.is_wrapper() => match (desc.fields.first(), value.field(0)) {
             (Some(field), Some(inner)) => check_at(
                 Bounds::of_field(field, bounds.ranges.entering_wrapper(), bounds.infinities),
@@ -486,31 +488,96 @@ fn check_value(bounds: Bounds, value: &dyn Reflect, trail: &mut Trail) -> Result
             ),
             _ => Ok(()),
         },
+        (TypeKind::Enum, _) if deep => Err(too_deep()),
         (TypeKind::Struct | TypeKind::Tuple | TypeKind::Enum, _) => {
             check_composite(value, bounds.infinities, trail)
         }
     }
 }
 
+/// Checks a list: its items against the bounds of the items, and its count against its
+/// length. Items that are simple values and fit a path are checked in one walk of the list;
+/// on a refusal only, item after item again, for the rank of the first refused.
+fn check_list(bounds: Bounds, value: &dyn Reflect, trail: &mut Trail) -> Result<(), Refusal> {
+    let desc = value.type_desc();
+    let count = value.item_count();
+    let items = Bounds {
+        length: None,
+        ..bounds
+    };
+    let most = bounds
+        .length
+        .map(|length| usize::try_from(length.max).unwrap_or(usize::MAX));
+    let past_its_length = most.is_some_and(|most| count > most);
+    if !trail.as_read {
+        // The count first, then the items: the order `check_bounds` has always had.
+        check_count(bounds.length, count)?;
+    }
+    let simple = desc.item().map(FieldDesc::type_desc).filter(|item| {
+        matches!(item.kind, TypeKind::Opaque)
+            && !matches!(
+                item.value_kind,
+                ValueKind::Optional | ValueKind::List { .. }
+            )
+    });
+    let last_step = Trail::step_bytes(count.saturating_sub(1));
+    let one_walk = simple.is_some()
+        && !(trail.as_read && past_its_length)
+        && !(trail.as_read && trail.depth + last_step > FIELD_PATH_BYTES);
+    if let Some(item) = simple.filter(|_| one_walk)
+        && check_scalars(items, item.value_kind, value, trail.as_read).is_ok()
+    {
+        return if trail.as_read {
+            check_count(bounds.length, count)
+        } else {
+            Ok(())
+        };
+    }
+    for index in 0..count {
+        if trail.as_read
+            && let (Some(most), Some(length)) = (most, bounds.length)
+            && index >= most
+        {
+            // The first item past the greatest length: refused there, as the reader refuses
+            // it, the items before it checked.
+            return Err(Refusal::new(
+                ReflectError::TooLong,
+                Admitted::Length(length),
+            ));
+        }
+        if let Some(item) = value.field(index) {
+            check_at(items, item, index, trail)?;
+        }
+    }
+    if trail.as_read {
+        check_count(bounds.length, count)
+    } else {
+        Ok(())
+    }
+}
+
 /// Checks the fields of a composite: of a structure or a tuple, of the current variant of an
-/// enumeration, whose rank is a step of the path.
+/// enumeration, whose rank is a step of the path when it has data. A variant without data is
+/// written by its name in the place of the enumeration: no step, nothing under it.
 fn check_composite(
     value: &dyn Reflect,
     infinities: Infinities,
     trail: &mut Trail,
 ) -> Result<(), Refusal> {
+    let fields = fields_of(value);
     let variant = value
         .variant_rank()
         .filter(|_| value.type_desc().kind == TypeKind::Enum);
     let Some(rank) = variant else {
-        return check_fields(fields_of(value), value, infinities, trail);
+        return check_fields(fields, value, infinities, trail);
     };
-    let bytes = trail.down(rank);
-    let checked = if trail.too_deep() {
-        Err(Refusal::new(ReflectError::PathTooLong, Admitted::Nothing))
-    } else {
-        check_fields(fields_of(value), value, infinities, trail)
-    };
+    if fields.is_empty() {
+        return Ok(());
+    }
+    // The step of the variant refuses nothing of itself: the values under it meet the depth.
+    let bytes = Trail::step_bytes(rank);
+    trail.depth += bytes;
+    let checked = check_fields(fields, value, infinities, trail);
     trail.depth -= bytes;
     if checked.is_err() {
         trail.record(rank);
@@ -574,12 +641,38 @@ pub(crate) fn check_timecode(
     }
 }
 
+/// A form of the foundation a text did not have, as a refusal: what it admits named.
+pub(crate) fn form_refusal(error: BaseError) -> Refusal {
+    let admitted = match error {
+        BaseError::TextInvalid { expected } => Admitted::Form(expected),
+        _ => Admitted::Nothing,
+    };
+    Refusal::new(ReflectError::TextInvalid, admitted)
+}
+
+/// Checks that a time code given typed has a text a reader reads back, whatever its format:
+/// the one rule of `Timecode::parse` (two digits for the hours, the minutes and the seconds),
+/// met by writing its text on the stack and reading it, as its JSON would be read. Refused as
+/// the reader refuses that text: before any format.
+pub(crate) fn check_timecode_text(timecode: Timecode, drop_frame: bool) -> Result<(), Refusal> {
+    let mut out = [0u8; TIMECODE_TEXT_BYTES];
+    let len = timecode.write_text(drop_frame, &mut out);
+    let text = core::str::from_utf8(&out[..len]).unwrap_or_default();
+    Timecode::parse(text).map(|_| ()).map_err(form_refusal)
+}
+
 /// Checks the scalars of kind `kind` a walk of `value` gives: one scalar, or the items of a
-/// list of them.
-fn check_scalars(bounds: Bounds, kind: ValueKind, value: &dyn Reflect) -> Result<(), Refusal> {
+/// list of them; `as_read`, the text and a fixed format of a time code too.
+fn check_scalars(
+    bounds: Bounds,
+    kind: ValueKind,
+    value: &dyn Reflect,
+    as_read: bool,
+) -> Result<(), Refusal> {
     let mut scalar = ScalarCheck {
         bounds,
         kind: kind.refined_by(bounds.refinement),
+        as_read,
         result: Ok(()),
         #[cfg(test)]
         texts_checked: 0,
@@ -605,8 +698,12 @@ fn check_fields(
             )?;
         }
     }
+    if !trail.as_read {
+        return Ok(());
+    }
     // The time codes whose format a field beside them names: checked once the composite is
-    // read, as the reader holds them until its end, in the order of their fields.
+    // read, as the reader holds them until its end, in the order of their fields; their text
+    // was checked with their field.
     for (rank, field) in fields.iter().enumerate() {
         if let ValueKind::Timecode {
             format: source @ TimecodeFormatSource::Field(_),
@@ -628,6 +725,8 @@ fn check_fields(
 struct ScalarCheck {
     bounds: Bounds,
     kind: ValueKind,
+    /// Checked as read: the text and a fixed format of a time code too.
+    as_read: bool,
     result: Result<(), Refusal>,
     /// The texts checked, counted for the tests alone.
     #[cfg(test)]
@@ -705,14 +804,25 @@ impl ValueVisitor for ScalarCheck {
     fn asset_ref(&mut self, _value: AssetId) {}
     fn rate(&mut self, _value: Rate) {}
     fn timecode(&mut self, value: Timecode, _format: Option<TimecodeFormat>) {
-        // A format fixed by the field is checked here; one a field beside it names, once the
-        // composite is checked (`check_fields`).
-        if let ValueKind::Timecode {
-            format: TimecodeFormatSource::Fixed(format),
-        } = self.kind
-        {
-            self.record(check_timecode(value, format.drop_frame, format));
+        if !self.as_read || self.refused() {
+            return;
         }
+        // Its text first, whatever its format, as the reader reads it; then a format fixed
+        // by the field. One a field beside it names is checked once the composite is checked
+        // (`check_fields`).
+        let fixed = match self.kind {
+            ValueKind::Timecode {
+                format: TimecodeFormatSource::Fixed(format),
+            } => Some(format),
+            _ => None,
+        };
+        let drop_frame = fixed.is_some_and(|format| format.drop_frame);
+        let checked = check_timecode_text(value, drop_frame).and_then(|()| {
+            fixed.map_or(Ok(()), |format| {
+                check_timecode(value, format.drop_frame, format)
+            })
+        });
+        self.record(checked);
     }
     fn cell_key(&mut self, _value: CellCoords) {}
     fn text_key(&mut self, value: &str) {
@@ -740,6 +850,7 @@ mod tests {
                 infinities: Infinities::Refused,
             },
             kind: ValueKind::Text,
+            as_read: false,
             result: Ok(()),
             texts_checked: 0,
         };

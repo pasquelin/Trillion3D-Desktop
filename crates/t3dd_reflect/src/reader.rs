@@ -52,14 +52,15 @@ use core::fmt;
 use std::collections::VecDeque;
 
 use t3dd_base::{
-    AssetId, BaseError, FieldPath, HasErrorCode, Rate, RawHandle, StableId, Timecode,
-    TimecodeFormat, read_signed_decimal, read_unsigned_decimal,
+    AssetId, FieldPath, HasErrorCode, Rate, RawHandle, StableId, Timecode, TimecodeFormat,
+    read_signed_decimal, read_unsigned_decimal,
 };
 use t3dd_collections::{NameError, NameId, WORD_BITS, bit_place, find_name, intern};
 use t3dd_math::WorldPosition;
 
 use crate::bounds::{
-    Admitted, FloatValue, Ranges, Refusal, check_count, check_text, check_timecode, timecode_fits,
+    Admitted, FloatValue, Ranges, Refusal, check_count, check_text, check_timecode, form_refusal,
+    timecode_fits,
 };
 use crate::cell::CellCoords;
 use crate::desc::{
@@ -2594,15 +2595,6 @@ fn holds_timecodes_of(value: &dyn Reflect, format: TimecodeFormat) -> bool {
             .all(|item| holds_timecodes_of(item, format)),
         _ => value_as::<Timecode>(value).is_none_or(|timecode| timecode.to_index(format).is_ok()),
     }
-}
-
-/// The refusal of a text form of the foundation, with the form it expected.
-fn form_refusal(error: BaseError) -> Refusal {
-    let admitted = match error {
-        BaseError::TextInvalid { expected } => Admitted::Form(expected),
-        _ => Admitted::Nothing,
-    };
-    Refusal::new(ReflectError::TextInvalid, admitted)
 }
 
 /// A refusal that has nothing to say of what the field admits.

@@ -1190,5 +1190,16 @@ fn arguments_without_bounds_are_not_walked() -> Outcome {
     assert_eq!(bounded("gi.view.set"), Some(true));
     assert_eq!(bounded("gi.far.set"), Some(true));
     assert_eq!(bounded("demo.get"), Some(false));
+    // At the gate: a call of arguments without bounds walks nothing, one with bounds walks
+    // them once.
+    let walks = || crate::gate::ARGS_WALKS.with(core::cell::Cell::get);
+    let mut source = keeping_source(&registry);
+    let nothing = crate::commands::NoArgs::default();
+    let before = walks();
+    let _ = registry.call(&mut source, CallRequest::lent("demo.get", &nothing));
+    assert_eq!(walks(), before);
+    let args = drag(1);
+    let _ = registry.call(&mut source, CallRequest::lent("gi.view.set", &args));
+    assert_eq!(walks(), before + 1);
     Ok(())
 }

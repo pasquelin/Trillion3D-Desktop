@@ -203,6 +203,18 @@ fn bounds_checked_on_a_value() -> Outcome {
         Err(ReflectError::OutOfRange)
     );
     assert_eq!(check_bounds(lift, &None::<f64>), Ok(()));
+    // The rules of a value read from JSON stay with `check_fields_bounds`: here, the count of
+    // a list before its items, and a time code without a text unchecked.
+    let four_wrong: Vec<String> = ["a", "B", "c", "d"].map(String::from).to_vec();
+    assert_eq!(check_bounds(tags, &four_wrong), Err(ReflectError::TooLong));
+    let marks = t3dd_reflect::FieldDesc::of::<Vec<Timecode>>("marks");
+    let unreadable = vec![Timecode {
+        hours: 100,
+        minutes: 0,
+        seconds: 0,
+        frames: 0,
+    }];
+    assert_eq!(check_bounds(&marks, &unreadable), Ok(()));
     Ok(())
 }
 

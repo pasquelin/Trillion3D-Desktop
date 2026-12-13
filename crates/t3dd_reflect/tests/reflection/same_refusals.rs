@@ -12,7 +12,9 @@ use t3dd_reflect::{Admitted, Reflect, ReflectError, ValueToSerde, check_fields_b
 use crate::Outcome;
 use crate::inputs::read_json;
 use crate::reader::spawn_expected;
-use crate::types::{Cue, Kinds, Meters, Node, Shape, Spawn, Ticks, TimecodePair, Track};
+use crate::types::{
+    Branch, Cue, Kinds, Meters, Node, Shape, Spawn, Tall, Ticks, TimecodePair, Track,
+};
 
 /// A change of a value of `T`, and its name.
 type Mutation<T> = (&'static str, fn(&mut T));
@@ -170,11 +172,77 @@ fn values() -> Vec<(&'static str, Box<dyn Reflect>)> {
         ("an integer past the exact numbers of JSON", |v| {
             v.exact = 1 << 60
         }),
+        ("a time code without a text, its format fixed", |v| {
+            v.at.hours = 100
+        }),
+        (
+            "a time code without a text, its format beside it, then a key wrong",
+            |v| {
+                v.mark.hours = 100;
+                v.title = String::from("Title");
+            },
+        ),
     ];
     for (name, change) in kinds {
         let mut value = Kinds::default();
         change(&mut value);
         values.push((name, Box::new(value)));
+    }
+    // A recursive type whose fields bear bounds, at the edge of the reach of a path: a chain
+    // of branches, each two bytes deeper (the list of children, the rank 0), the change made
+    // at its end.
+    let branches: Vec<Mutation<Branch>> = vec![
+        ("an end as it is", |_| {}),
+        ("an end over its range", |v| v.level = 50),
+        ("an end whose wrapper is over its range", |v| {
+            v.height = Tall(Meters(2000.0))
+        }),
+        ("an end whose variant wraps one value", |v| {
+            v.shape = Shape::Circle(1.0)
+        }),
+        ("an end whose variant has data over its range", |v| {
+            v.shape = Shape::Sphere { radius: 200.0 }
+        }),
+        ("an end whose variant has data", |v| {
+            v.shape = Shape::Sphere { radius: 1.0 }
+        }),
+        ("an end whose time codes have no format and no text", |v| {
+            v.cues = Some(vec![Timecode {
+                hours: 100,
+                ..at(0, 0)
+            }])
+        }),
+        ("an end of 129 children, the last over its range", |v| {
+            v.children = vec![Branch::default(); 129];
+            v.children[128].level = 50;
+        }),
+        ("an end of 129 children", |v| {
+            v.children = vec![Branch::default(); 129]
+        }),
+    ];
+    for levels in 12..=16 {
+        for (name, change) in &branches {
+            let mut end = Branch::default();
+            change(&mut end);
+            for _ in 0..levels {
+                end = Branch {
+                    children: vec![end],
+                    ..Branch::default()
+                };
+            }
+            values.push((name, Box::new(end)));
+        }
+    }
+    // Every variant without data at the edge: the empty shape.
+    for levels in 12..=16 {
+        let mut end = Branch::default();
+        for _ in 0..levels {
+            end = Branch {
+                children: vec![end],
+                ..Branch::default()
+            };
+        }
+        values.push(("an enumeration without data at the edge", Box::new(end)));
     }
     // A recursive type: as deep as a path reaches, then deeper.
     for (name, levels) in [
@@ -210,11 +278,23 @@ fn a_value_read_and_a_value_given_typed_meet_the_same_refusals() -> Outcome {
     Ok(())
 }
 
+/// The values accepted at one depth and refused deeper: both outcomes compared.
+const ACCEPTED_AT_SOME_DEPTH: &[&str] = &[
+    "an end as it is",
+    "an end whose variant wraps one value",
+    "an end whose variant has data",
+    "an end of 129 children",
+    "an enumeration without data at the edge",
+];
+
 #[test]
 fn every_value_but_the_first_three_is_refused() -> Outcome {
     // Each mutation is refused by the reader, but the value as deep as a path reaches: the
     // comparison is not between two silences.
     for (name, value) in values().into_iter().skip(3) {
+        if ACCEPTED_AT_SOME_DEPTH.contains(&name) {
+            continue;
+        }
         let accepted = name == "a value as deep as a path reaches";
         assert_eq!(by_json(value.as_ref())?.is_none(), accepted, "{name}");
     }

@@ -1768,6 +1768,13 @@ fn give_back_unused(source: &mut CallSource, envelope: Box<Envelope>) {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// The walks of typed arguments against their bounds on this thread, for the tests that
+    /// prove a type without bounds is not walked.
+    pub(crate) static ARGS_WALKS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
 /// Typed arguments `value` of `decl`, copied into the box of arguments `envelope` keeps, or
 /// into a new box when it keeps none (docs/design/commandes.md, amendment 82 point 2): a copy
 /// that takes again the room of the box, a text growing only past its longest value seen.
@@ -1791,8 +1798,12 @@ fn copied_args(
         return Err(not_of_its_type());
     }
     // A type that bears no bound anywhere (read once, at the freeze) is not walked.
-    if bounded && let Err(read) = t3dd_reflect::check_fields_bounds(value) {
-        return Err(invalid(refused_text(decl, &read, &read), Some(read.path)));
+    if bounded {
+        #[cfg(test)]
+        ARGS_WALKS.with(|walks| walks.set(walks.get() + 1));
+        if let Err(read) = t3dd_reflect::check_fields_bounds(value) {
+            return Err(invalid(refused_text(decl, &read, &read), Some(read.path)));
+        }
     }
     // A kept box that takes no copy stays kept: a new box is tried, which replaces it when the
     // envelope comes back.
