@@ -236,15 +236,15 @@ fn status_says_role_group_and_state() {
         // State: the first plays, the second is paused where it stopped, the third at step 0.
         assert_eq!(one.state, "awake");
         assert_eq!(
-            one.steps_played,
+            one.counts.steps_played,
             scene.rig.conductor.track_steps(first).unwrap_or(0)
         );
-        assert!(one.steps_played >= STEPS);
+        assert!(one.counts.steps_played >= STEPS);
         assert_eq!(two.state, "paused");
-        assert_eq!(two.state_tick, Some(paused_at.0));
+        assert_eq!(two.progress.state_tick, Some(paused_at.0));
         assert_eq!(three.state, "paused");
-        assert_eq!(three.state_tick, Some(0));
-        assert_eq!(three.steps_played, 0);
+        assert_eq!(three.progress.state_tick, Some(0));
+        assert_eq!(three.counts.steps_played, 0);
         // The clock of each track, and its ring asked and in effect.
         assert_eq!(one.rate, "120");
         assert_eq!(three.rate, "60");
@@ -255,8 +255,8 @@ fn status_says_role_group_and_state() {
             .conductor
             .pipeline_slots(first)
             .unwrap_or_default();
-        assert_eq!(one.pipeline_slots_asked as usize, asked);
-        assert_eq!(one.pipeline_slots as usize, in_effect);
+        assert_eq!(one.counts.pipeline_slots_asked as usize, asked);
+        assert_eq!(one.counts.pipeline_slots as usize, in_effect);
         // The conductor: its cycles, as it counted them.
         assert_eq!(status.conductor.cycles, scene.rig.conductor.status().cycles);
         assert!(status.outputs.is_empty());
@@ -598,11 +598,13 @@ fn status_says_the_counts_of_the_conductor() {
             said.tallies.clock_reloads_refused,
             status.clock_reloads_refused
         );
-        let load = scene
-            .rig
-            .conductor
-            .main_service_load()
-            .map(|load| (load.overran, load.s2_ns, load.budget_reads));
+        let load = scene.rig.conductor.main_service_load().map(|load| {
+            (
+                load.counts.overran,
+                load.counts.s2_ns,
+                load.counts.budget_reads,
+            )
+        });
         assert_eq!(
             Some((
                 said.tallies.main_service.overran,
@@ -641,28 +643,28 @@ fn says_what_the_conductor_holds(
         };
         assert_eq!(entry.state, state, "{after}: the state of {raw}");
         assert_eq!(
-            entry.next_tick,
+            entry.progress.next_tick,
             track.clock.next_tick().0,
             "{after}: the next step of {raw}"
         );
         assert_eq!(
-            entry.steps_played,
+            entry.counts.steps_played,
             conductor.track_steps(*id).unwrap_or(0),
             "{after}: the steps of {raw}"
         );
         assert_eq!(
-            entry.steps_slept,
+            entry.counts.steps_slept,
             track.steps_slept(),
             "{after}: the steps slept by {raw}"
         );
         assert_eq!(
-            entry.in_flight,
+            entry.counts.in_flight,
             conductor.in_flight_of(*id),
             "{after}: the lot of {raw}"
         );
         let (lots, _) = conductor.track_lots(*id).unwrap_or_default();
         assert_eq!(
-            Some(entry.step_lots),
+            Some(entry.counts.step_lots),
             lots.get(LotKind::Step.rank()).copied(),
             "{after}: the lots of {raw}"
         );
@@ -684,12 +686,18 @@ fn says_what_the_conductor_holds(
             "{after}: the order"
         );
         let (images, refused) = conductor.output_images(output).unwrap_or_default();
-        assert_eq!(entry.images, images, "{after}: the images of {output:?}");
-        assert_eq!(entry.images_refused, refused, "{after}: {output:?}");
-        let load = conductor.frame_load(output).unwrap_or_default();
-        assert_eq!(entry.cpu_ns, load.cpu_ns, "{after}: the load of {output:?}");
         assert_eq!(
-            entry.steps_skipped,
+            entry.images.images, images,
+            "{after}: the images of {output:?}"
+        );
+        assert_eq!(entry.images.images_refused, refused, "{after}: {output:?}");
+        let load = conductor.frame_load(output).unwrap_or_default();
+        assert_eq!(
+            entry.images.cpu_ns, load.cpu_ns,
+            "{after}: the load of {output:?}"
+        );
+        assert_eq!(
+            entry.images.steps_skipped,
             conductor.steps_skipped(output).unwrap_or_default(),
             "{after}: the steps {output:?} skipped"
         );

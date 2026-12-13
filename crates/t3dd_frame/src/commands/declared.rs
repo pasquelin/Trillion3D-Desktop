@@ -19,8 +19,8 @@ mod set {
     use t3dd_command::{CommandError, ControlCtx, NoArgs, ObserveCtx, Plan, published};
 
     use super::super::board::{
-        ConductorHolds, ConductorRecord, ConductorTallies, CycleCounts, OutputRecord, StatusReader,
-        TrackRecord, ViewRecord, count_of,
+        ConductorHolds, ConductorRecord, ConductorTallies, CycleCounts, OutputImages, OutputPlace,
+        OutputRecord, StatusReader, TrackCounts, TrackProgress, TrackRecord, ViewRecord, count_of,
     };
     use crate::clock::{ClockMode, StepMode};
     use crate::clock_source::ClockSourceKind;
@@ -162,14 +162,9 @@ mod set {
         /// Whether it plays: `awake`, `asleep` or `paused`.
         #[reflect(trusted)]
         pub state: String,
-        /// Asleep, the first step not played; paused, the first step it has not played.
-        pub state_tick: Option<u64>,
-        /// Asleep, the step it wakes at by itself, if one was asked.
-        pub wakes_at: Option<u64>,
-        /// Its next step.
-        pub next_tick: u64,
-        /// The simulated instant its next step starts at, in nanoseconds.
-        pub sim_time_ns: u64,
+        /// Where it is in its steps.
+        #[reflect(flatten)]
+        pub progress: TrackProgress,
         /// Its rate, steps per second, a whole number or a fraction.
         #[reflect(trusted)]
         pub rate: String,
@@ -182,47 +177,9 @@ mod set {
         pub clock_mode: String,
         /// Its speed against real time.
         pub time_scale: f64,
-        /// The most steps one lot plays, in effect: the setting, or its rule within its bounds.
-        pub max_ticks_per_job: u32,
-        /// The most steps due and not begun before the rest is dropped, in effect.
-        pub max_backlog_ticks: u32,
-        /// The most steps published and not yet shown, in effect.
-        pub max_pending_ticks: u32,
-        /// In lockstep, the steps of one image, in effect.
-        pub lockstep_substeps: u32,
-        /// The times it dropped time (`frame.time_dropped`).
-        pub drops: u64,
-        /// The steps it dropped.
-        pub dropped_ticks: u64,
-        /// The real time it dropped, in nanoseconds.
-        pub dropped_ns: u64,
-        /// The steps it played.
-        pub steps_played: u64,
-        /// The steps it skipped asleep, as if they were played.
-        pub steps_slept: u64,
-        /// The sleeps it asked in a mode of its clock that keeps it awake (lockstep, external,
-        /// a variable step).
-        pub sleeps_held: u64,
-        /// The slots of its ring asked (`frame.pipeline.slots`).
-        pub pipeline_slots_asked: u32,
-        /// The slots of its ring in effect: at least those its rate needs under the phase
-        /// master.
-        pub pipeline_slots: u32,
-        /// Whether a lot of it is in flight.
-        pub in_flight: bool,
-        /// Whether, in lockstep, it waits for an output stage: none is held, so it plays no step
-        /// and its game time stays still until a stage is added.
-        pub waits_for_output: bool,
-        /// Its lots of steps launched.
-        pub step_lots: u64,
-        /// Its lots of service launched.
-        pub service_lots: u64,
-        /// Its lots of steps the scheduler refused, tried again.
-        pub step_lots_refused: u64,
-        /// Its lots of service the scheduler refused, tried again.
-        pub service_lots_refused: u64,
-        /// How many entries wait in its dated queue.
-        pub dated_entries: u32,
+        /// Its limits in effect, its counts and its lots.
+        #[reflect(flatten)]
+        pub counts: TrackCounts,
         /// What its next step waits for: `at` a real instant, `now`, `next_image`,
         /// `next_beat`.
         #[reflect(trusted)]
@@ -242,33 +199,12 @@ mod set {
                 authority: record.authority.map(u32::from),
                 group: record.group.map(u32::from),
                 state: record.state.as_str().to_owned(),
-                state_tick: record.state_tick,
-                wakes_at: record.wakes_at,
-                next_tick: record.next_tick,
-                sim_time_ns: record.sim_ns,
+                progress: record.progress,
                 rate: rate_text(record.rate_num, record.rate_den),
                 step_mode: step_mode_text(record.step_mode).to_owned(),
                 clock_mode: clock_mode_text(record.clock_mode).to_owned(),
                 time_scale: f64::from_bits(record.speed_bits),
-                max_ticks_per_job: record.max_ticks_per_job,
-                max_backlog_ticks: record.max_backlog_ticks,
-                max_pending_ticks: record.max_pending_ticks,
-                lockstep_substeps: record.lockstep_substeps,
-                drops: record.drops,
-                dropped_ticks: record.dropped_ticks,
-                dropped_ns: record.dropped_ns,
-                steps_played: record.steps_played,
-                steps_slept: record.steps_slept,
-                sleeps_held: record.sleeps_held,
-                pipeline_slots_asked: record.slots_asked,
-                pipeline_slots: record.slots,
-                in_flight: record.in_flight,
-                waits_for_output: record.waits_for_output,
-                step_lots: record.step_lots,
-                service_lots: record.service_lots,
-                step_lots_refused: record.step_lots_refused,
-                service_lots_refused: record.service_lots_refused,
-                dated_entries: record.dated,
+                counts: record.counts,
                 due: record.due.as_str().to_owned(),
                 due_at_ns: record.due_at,
             }
@@ -404,28 +340,12 @@ mod set {
     pub struct OutputEntry {
         /// Its number: its place, which a stage added after it was removed may take again.
         pub output: u32,
-        /// The generation of its place: one higher for each stage that held it before.
-        pub generation: u32,
-        /// Whether it leaves: the lease of its module dropped, and it goes once its image is
-        /// home.
-        pub leaving: bool,
-        /// Its group of images, if it has one: the outputs of one graphics card, whose images
-        /// are never out together and leave in turn.
-        pub group: Option<u32>,
-        /// Whether it sets the phase of the simulation.
-        pub phase_master: bool,
-        /// Its images launched.
-        pub images: u64,
-        /// Its images the scheduler refused, tried again.
-        pub images_refused: u64,
-        /// The steps it skipped to show newer ones (`frame.output.steps_skipped`).
-        pub steps_skipped: u64,
-        /// The time of its last image on the processor, in nanoseconds.
-        pub cpu_ns: u64,
-        /// The time of its last image on the graphics card, when the stage reported it.
-        pub gpu_ns: Option<u64>,
-        /// The time between the starts of its last two images, in nanoseconds.
-        pub period_ns: u64,
+        /// Its place, its group and whether it sets the phase.
+        #[reflect(flatten)]
+        pub place: OutputPlace,
+        /// Its images and their times.
+        #[reflect(flatten)]
+        pub images: OutputImages,
         /// How it draws (`frame.output.redraw`): `on_demand`, `continuous`, or `while_awake`, the
         /// rule of transition until the presentation gives each stage its setting.
         #[reflect(trusted)]
@@ -503,16 +423,8 @@ mod set {
                     })
                     .collect(),
                 output: u32::from(record.output),
-                generation: record.generation,
-                leaving: record.leaving,
-                group: record.group,
-                phase_master: record.master,
+                place: record.place,
                 images: record.images,
-                images_refused: record.images_refused,
-                steps_skipped: record.steps_skipped,
-                cpu_ns: record.cpu_ns,
-                gpu_ns: record.gpu_ns,
-                period_ns: record.period_ns,
                 redraw: redraw_text(record.redraw).to_owned(),
                 last_image_reason: record.reason.and_then(reason_text).map(str::to_owned),
                 last_image_ns: record.last_image_ns,
@@ -983,7 +895,7 @@ mod set {
                 role: record.role.as_str().to_owned(),
                 group: record.group.map(u32::from),
                 state: record.state.as_str().to_owned(),
-                next_tick: record.next_tick,
+                next_tick: record.progress.next_tick,
                 rate: rate_text(record.rate_num, record.rate_den),
             });
             ControlFlow::Continue(())

@@ -19,8 +19,9 @@ use t3dd_topology::CpuTopology;
 
 use super::{
     BOARD_RECORDS, ClockMode, ClockSourceKind, ConductorHolds, ConductorRecord, ConductorTallies,
-    DueWord, MainServiceCounts, OutputRecord, RoleWord, StateWord, StatusBoard, StatusReader,
-    StepMode, TrackRecord, ViewRecord, ViewRunState, ViewTable, WaitMethod,
+    CycleCounts, CycleWords, DueWord, MainServiceCounts, OutputImages, OutputPlace, OutputRecord,
+    RoleWord, StateWord, StatusBoard, StatusReader, StepMode, TrackCounts, TrackProgress,
+    TrackRecord, ViewRecord, ViewRunState, ViewTable, WaitMethod,
 };
 use crate::clock::SimSpeed;
 use crate::conductor::{
@@ -213,7 +214,7 @@ fn status_board_reads_only_touched_tracks() -> Outcome {
         .reader
         .track(playing)
         .ok_or("the playing track is written")?;
-    assert_eq!(records.steps_played, STEPS + 1);
+    assert_eq!(records.counts.steps_played, STEPS + 1);
     Ok(())
 }
 
@@ -416,34 +417,38 @@ fn records_read_back_as_written() {
         authority: Some(103),
         group: Some(104),
         state: StateWord::Asleep,
-        state_tick: Some(105),
-        wakes_at: Some(106),
-        next_tick: 107,
-        sim_ns: 108,
+        progress: TrackProgress {
+            state_tick: Some(105),
+            wakes_at: Some(106),
+            next_tick: 107,
+            sim_time_ns: 108,
+        },
         rate_num: 109,
         rate_den: 110,
         step_mode: StepMode::Variable,
         clock_mode: ClockMode::External,
         speed_bits: 111,
-        max_ticks_per_job: 112,
-        max_backlog_ticks: 113,
-        max_pending_ticks: 114,
-        lockstep_substeps: 115,
-        drops: 116,
-        dropped_ticks: 117,
-        dropped_ns: 118,
-        steps_played: 119,
-        steps_slept: 120,
-        sleeps_held: 121,
-        slots_asked: 122,
-        slots: 123,
-        in_flight: true,
-        waits_for_output: true,
-        step_lots: 124,
-        service_lots: 125,
-        step_lots_refused: 126,
-        service_lots_refused: 127,
-        dated: 128,
+        counts: TrackCounts {
+            max_ticks_per_job: 112,
+            max_backlog_ticks: 113,
+            max_pending_ticks: 114,
+            lockstep_substeps: 115,
+            drops: 116,
+            dropped_ticks: 117,
+            dropped_ns: 118,
+            steps_played: 119,
+            steps_slept: 120,
+            sleeps_held: 121,
+            pipeline_slots_asked: 122,
+            pipeline_slots: 123,
+            in_flight: true,
+            waits_for_output: true,
+            step_lots: 124,
+            service_lots: 125,
+            step_lots_refused: 126,
+            service_lots_refused: 127,
+            dated_entries: 128,
+        },
         due: DueWord::NextBeat,
         due_at: Some(129),
     };
@@ -457,32 +462,48 @@ fn records_read_back_as_written() {
     }));
     read_back(DueWord::ALL.map(|due| TrackRecord { due, ..track }));
     read_back([false, true].map(|live| TrackRecord { live, ..track }));
-    read_back([false, true].map(|in_flight| TrackRecord { in_flight, ..track }));
+    read_back([false, true].map(|in_flight| TrackRecord {
+        counts: TrackCounts {
+            in_flight,
+            ..track.counts
+        },
+        ..track
+    }));
     read_back([false, true].map(|waits_for_output| TrackRecord {
-        waits_for_output,
+        counts: TrackCounts {
+            waits_for_output,
+            ..track.counts
+        },
         ..track
     }));
     read_back([TrackRecord {
         authority: None,
         group: None,
-        state_tick: None,
-        wakes_at: None,
+        progress: TrackProgress {
+            state_tick: None,
+            wakes_at: None,
+            ..track.progress
+        },
         due_at: None,
         ..track
     }]);
     let output = OutputRecord {
         live: true,
         output: 101,
-        generation: 4_000_000_000,
-        leaving: true,
-        group: Some(4_000_000_001),
-        master: true,
-        images: 102,
-        images_refused: 103,
-        steps_skipped: 104,
-        cpu_ns: 105,
-        gpu_ns: Some(106),
-        period_ns: 107,
+        place: OutputPlace {
+            generation: 4_000_000_000,
+            leaving: true,
+            group: Some(4_000_000_001),
+            phase_master: true,
+        },
+        images: OutputImages {
+            images: 102,
+            images_refused: 103,
+            steps_skipped: 104,
+            cpu_ns: 105,
+            gpu_ns: Some(106),
+            period_ns: 107,
+        },
         redraw: 1,
         reason: Some(5),
         last_image_ns: Some(108),
@@ -490,12 +511,30 @@ fn records_read_back_as_written() {
         hidden_after_ns: Some(110),
     };
     read_back([output]);
-    read_back([false, true].map(|master| OutputRecord { master, ..output }));
+    read_back([false, true].map(|phase_master| OutputRecord {
+        place: OutputPlace {
+            phase_master,
+            ..output.place
+        },
+        ..output
+    }));
     read_back([false, true].map(|live| OutputRecord { live, ..output }));
-    read_back([false, true].map(|leaving| OutputRecord { leaving, ..output }));
+    read_back([false, true].map(|leaving| OutputRecord {
+        place: OutputPlace {
+            leaving,
+            ..output.place
+        },
+        ..output
+    }));
     read_back([OutputRecord {
-        group: None,
-        gpu_ns: None,
+        place: OutputPlace {
+            group: None,
+            ..output.place
+        },
+        images: OutputImages {
+            gpu_ns: None,
+            ..output.images
+        },
         redraw: 0,
         reason: None,
         last_image_ns: None,
@@ -584,4 +623,40 @@ fn records_read_back_as_written() {
         source: None,
         ..conductor
     }]);
+    // Each record keeps as many words as when its words were written field by field.
+    assert_eq!(
+        [
+            TrackRecord::WORDS,
+            OutputRecord::WORDS,
+            ViewRecord::WORDS,
+            ConductorRecord::WORDS
+        ],
+        [37, 17, 4, 45]
+    );
+}
+
+/// The counts of a cycle read back as they were stored, a word each, absent or not.
+#[test]
+fn cycle_counts_read_back_as_stored() {
+    let words = CycleWords::default();
+    let counts = CycleCounts {
+        now: 101,
+        deadline: Some(102),
+        cycles: 103,
+        wakes_at_deadline: 104,
+        wakes_woken: 105,
+        in_flight: 106,
+        source_beats: 107,
+        sleeps_skipped: 108,
+    };
+    for counts in [
+        counts,
+        CycleCounts {
+            deadline: None,
+            ..counts
+        },
+    ] {
+        words.store(&counts);
+        assert_eq!(words.load(), counts);
+    }
 }

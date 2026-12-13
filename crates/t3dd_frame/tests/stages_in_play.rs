@@ -1296,11 +1296,15 @@ fn frame_status_says_the_stages() {
         };
         let leaving = entry(grouped_at);
         assert_eq!(
-            (leaving.generation, leaving.leaving, leaving.group),
+            (
+                leaving.place.generation,
+                leaving.place.leaving,
+                leaving.place.group
+            ),
             (0, true, Some(9))
         );
         let kept = entry(plain_at);
-        assert_eq!((kept.leaving, kept.group), (false, None));
+        assert_eq!((kept.place.leaving, kept.place.group), (false, None));
         assert_eq!(read.conductor.tallies.stages_added, 2);
         assert_eq!(
             read.conductor.tallies.stage_requests_in_flight, 0,
@@ -1598,7 +1602,7 @@ fn a_track_in_lockstep_waits_without_a_stage_then_plays_with_the_next() {
                     .tracks
                     .iter()
                     .find(|entry| entry.track == u32::from(track.to_raw()))
-                    .map(|entry| (entry.in_flight, entry.step_lots))
+                    .map(|entry| (entry.counts.in_flight, entry.counts.step_lots))
             };
             std::thread::spawn(move || {
                 // The loop below stops as this thread ends, done or not: a wait that fails

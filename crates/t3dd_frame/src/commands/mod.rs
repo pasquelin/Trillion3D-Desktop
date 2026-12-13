@@ -12,7 +12,8 @@ mod board;
 mod declared;
 
 pub use board::{
-    ConductorHolds, ConductorRecord, ConductorTallies, MainServiceCounts, StatusBoard, StatusReader,
+    ConductorHolds, ConductorRecord, ConductorTallies, MainServiceCounts, OutputImages,
+    OutputPlace, StatusBoard, StatusReader, TrackCounts, TrackProgress,
 };
 pub(crate) use board::{TouchedMarks, word_of};
 pub use declared::{
