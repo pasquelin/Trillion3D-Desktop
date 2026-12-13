@@ -366,10 +366,13 @@ impl SystemKind {
     }
 }
 
-/// How the frame workers are placed (`task.pin_workers`, §3.4).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// How the frame workers are placed (`task.pin_workers`, §3.4). Its `Default` is `off`, what
+/// `placement_rule` gives where it knows nothing: the value a set of settings holds before the
+/// rule is read.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum Placement {
     /// Not placed: the class alone steers them.
+    #[default]
     Off,
     /// Each frame worker's mask is the units of the fast levels (`WorkerPlan::frame_units`).
     Level,
@@ -381,6 +384,9 @@ pub enum Placement {
 }
 
 impl Placement {
+    /// Fixed (structure): every placement, in the order of its rank as a setting.
+    pub const ALL: [Self; 4] = [Self::Off, Self::Level, Self::LevelSoft, Self::Core];
+
     /// The name of the choice.
     pub const fn name(self) -> &'static str {
         match self {

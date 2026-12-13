@@ -30,6 +30,9 @@ pub enum AllocatorChoice {
 }
 
 impl AllocatorChoice {
+    /// Fixed (structure): every choice, in the order of its rank as a setting.
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Mimalloc, Self::MimallocV2, Self::System];
+
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {

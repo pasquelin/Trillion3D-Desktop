@@ -161,14 +161,20 @@ impl PlayStamp {
     }
 }
 
-/// What a late action does (`command.play.late_policy`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+/// What a late action does (`command.play.late_policy`): the type the setting holds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "command.late_policy_choice")]
 pub enum LatePolicy {
     /// Applied at the current step, `late_by` in the envelope (the default).
     #[default]
     ApplyNow,
     /// Dropped: reserved to P9, with redundant sending.
     Drop,
+}
+
+impl LatePolicy {
+    /// Fixed (structure): every choice, in the order of its rank as a setting.
+    pub const ALL: [Self; 2] = [Self::ApplyNow, Self::Drop];
 }
 
 /// The bounds of node 1 for one track: `command.play.*`, read by node 1 in the version of

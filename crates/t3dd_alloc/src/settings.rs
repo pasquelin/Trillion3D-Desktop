@@ -112,6 +112,9 @@ pub enum ArenaRetention {
 }
 
 impl ArenaRetention {
+    /// Fixed (structure): every choice, in the order of its rank as a setting.
+    pub const ALL: [Self; 2] = [Self::Keep, Self::HighWater];
+
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -133,6 +136,9 @@ pub enum TrimOnPressure {
 }
 
 impl TrimOnPressure {
+    /// Fixed (structure): every choice, in the order of its rank as a setting.
+    pub const ALL: [Self; 3] = [Self::Never, Self::Warning, Self::Critical];
+
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -156,6 +162,9 @@ pub enum ReleaseOn {
 }
 
 impl ReleaseOn {
+    /// Fixed (structure): every choice, in the order of its rank as a setting.
+    pub const ALL: [Self; 3] = [Self::Never, Self::Trim, Self::TrimAndRest];
+
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -171,18 +180,24 @@ impl ReleaseOn {
     }
 }
 
-/// What is written once at load by the thread that will use it (`memory.prefault`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// What is written once at load by the thread that will use it (`memory.prefault`). Its
+/// `Default` is the choice of every system the rule does not turn off (`prefault_rule`): the
+/// value a set of settings holds before the rule of its system is read.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum Prefault {
     /// `off`.
     Off,
     /// `arenas`: each worker writes its arena's first chunk.
     Arenas,
     /// `arenas_and_pools`: arenas, the first blocks of pools and the direct buffers.
+    #[default]
     ArenasAndPools,
 }
 
 impl Prefault {
+    /// Fixed (structure): every choice, in the order of its rank as a setting.
+    pub const ALL: [Self; 3] = [Self::Off, Self::Arenas, Self::ArenasAndPools];
+
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -215,6 +230,9 @@ pub enum HugePages {
 }
 
 impl HugePages {
+    /// Fixed (structure): every choice, in the order of its rank as a setting.
+    pub const ALL: [Self; 2] = [Self::Off, Self::On];
+
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -488,40 +506,20 @@ mod in_force {
     /// byte under it; no block reaches either.
     const DIRECT_MIN_LARGEST_BYTES: u64 = DIRECT_MIN_NEVER - 1;
 
-    /// Fixed (structure): the code of each choice of `memory.prefault` in the byte `PREFAULT`
-    /// holds; `PREFAULT_BY_RULE` stays apart from them.
-    #[repr(u8)]
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    enum PrefaultCode {
-        /// `off`.
-        Off = 0,
-        /// `arenas`.
-        Arenas = 1,
-        /// `arenas_and_pools`.
-        ArenasAndPools = 2,
-    }
-
-    /// `memory.prefault` as `PREFAULT` holds it.
+    /// `memory.prefault` as `PREFAULT` holds it: its rank in `Prefault::ALL`, which lists the
+    /// choices in the order they are written, so that the rank is the number of the variant;
+    /// `PREFAULT_BY_RULE` stays apart from them.
     pub(super) const fn prefault_code(prefault: Prefault) -> u8 {
-        match prefault {
-            Prefault::Off => PrefaultCode::Off as u8,
-            Prefault::Arenas => PrefaultCode::Arenas as u8,
-            Prefault::ArenasAndPools => PrefaultCode::ArenasAndPools as u8,
-        }
+        prefault as u8
     }
 
     /// What `PREFAULT` holds, as `memory.prefault`: the rule on this system for any other
     /// code (`PREFAULT_BY_RULE`).
     pub(super) fn prefault_from_code(code: u8) -> Prefault {
-        if code == PrefaultCode::Off as u8 {
-            Prefault::Off
-        } else if code == PrefaultCode::Arenas as u8 {
-            Prefault::Arenas
-        } else if code == PrefaultCode::ArenasAndPools as u8 {
-            Prefault::ArenasAndPools
-        } else {
-            rules::prefault_rule(std::env::consts::OS)
-        }
+        Prefault::ALL
+            .get(usize::from(code))
+            .copied()
+            .unwrap_or_else(|| rules::prefault_rule(std::env::consts::OS))
     }
 
     /// `memory.block.direct_min_bytes` as `DIRECT_MIN_BYTES` holds it: `DIRECT_MIN_NEVER`
@@ -687,14 +685,12 @@ mod tests {
 
     #[test]
     fn every_choice_of_prefault_keeps_its_code() {
-        for prefault in [Prefault::Off, Prefault::Arenas, Prefault::ArenasAndPools] {
+        // The code of each choice is its rank among them; any other code is the rule.
+        for (rank, prefault) in Prefault::ALL.into_iter().enumerate() {
             let code = in_force::prefault_code(prefault);
+            assert_eq!(usize::from(code), rank, "{prefault:?}");
             assert_eq!(in_force::prefault_from_code(code), prefault, "{prefault:?}");
         }
-        // The numbers written, as the byte holds them; any other code is the rule.
-        assert_eq!(in_force::prefault_code(Prefault::Off), 0);
-        assert_eq!(in_force::prefault_code(Prefault::Arenas), 1);
-        assert_eq!(in_force::prefault_code(Prefault::ArenasAndPools), 2);
         assert_eq!(
             in_force::prefault_from_code(u8::MAX),
             rules::prefault_rule(std::env::consts::OS)

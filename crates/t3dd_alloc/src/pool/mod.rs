@@ -40,6 +40,9 @@ pub enum PoolLayout {
 }
 
 impl PoolLayout {
+    /// Fixed (structure): every choice, in the order of its rank as a setting.
+    pub const ALL: [Self; 2] = [Self::Blocks, Self::Flat];
+
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -60,6 +63,9 @@ pub enum PoolOverflow {
 }
 
 impl PoolOverflow {
+    /// Fixed (structure): every choice, in the order of its rank as a setting.
+    pub const ALL: [Self; 2] = [Self::Refuse, Self::GrowAndReport];
+
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {

@@ -43,37 +43,22 @@ impl MemoryPressure {
         }
     }
 
-    /// Its code in the published byte.
+    /// Its code in the published byte: the number of its variant, `normal` 0, `warning` 1,
+    /// `critical` 2, which fits the two bits the byte gives it.
     const fn bits(self) -> u8 {
-        match self {
-            Self::Normal => LevelCode::Normal as u8,
-            Self::Warning => LevelCode::Warning as u8,
-            Self::Critical => LevelCode::Critical as u8,
-        }
+        self as u8
     }
 
     /// The level of a code of the published byte; any code past `warning` is `critical`.
     const fn from_bits(bits: u8) -> Self {
-        if bits == LevelCode::Normal as u8 {
+        if bits == Self::Normal as u8 {
             Self::Normal
-        } else if bits == LevelCode::Warning as u8 {
+        } else if bits == Self::Warning as u8 {
             Self::Warning
         } else {
             Self::Critical
         }
     }
-}
-
-/// Fixed (structure): the code of a level in the two bits the published byte gives it.
-#[repr(u8)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum LevelCode {
-    /// `normal`.
-    Normal = 0,
-    /// `warning`.
-    Warning = 1,
-    /// `critical`.
-    Critical = 2,
 }
 
 /// The published pressure, in one byte: the two low bits hold the level read, the next
@@ -82,6 +67,8 @@ enum LevelCode {
 static PUBLISHED: AtomicU8 = AtomicU8::new(MemoryPressure::Normal.bits());
 /// Fixed (structure): the two bits of the level read, low in the published byte.
 const READ_MASK: u8 = 0b0011;
+// Every level fits the two bits of the level read.
+const _: () = assert!(MemoryPressure::Critical.bits() <= READ_MASK);
 /// Fixed (structure): where the simulated level starts, after the two bits of the level
 /// read.
 const SIMULATED_SHIFT: u32 = 2;
