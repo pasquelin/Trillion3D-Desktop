@@ -60,6 +60,21 @@ A few words are shortcuts to commands of the catalogue:
 | `t3dd hosts` | `host.list` |
 | `t3dd launch <program> [--args …]` | `host.launch` |
 | `t3dd confirm <token>` | `confirmation.approve` |
+| `t3dd http on`, `t3dd http off` | `http.enable`, `http.disable` |
+| `t3dd script run <file>` | `script.run`, the text of the file as its script |
+
+A command that runs as a job (every command that writes files does) answers `pending` at once;
+the terminal then waits for the job with `job.wait` and writes its end. A job that fails or is
+cancelled exits with the status 1.
+
+## Follow events
+
+```
+t3dd events follow --topics job.finished,engine.stopped_on_panic
+```
+
+writes each event of those topics as one line of JSON, as they come, until you stop it (Ctrl-C).
+`--after <number>` starts after an event already read.
 
 The commands of the domains of the tool (`host`, `utcp`, `cli`, `mcp`, `http`, `project`, and
 `dev` of the tooling) are served by the tool itself; every other command goes to the host.
@@ -97,16 +112,48 @@ makes the standard input and output of the tool a channel of MCP. Configure your
 it as a local server. The agent sees the catalogue merged: the commands of the host and those of
 the tool.
 
+A stop signal (Ctrl-C) closes the tool's gate; the bridge ends when the agent closes its input.
+
 An agent is read-only by default: `mcp.grants` grants it `observe` only, and a call of another
 class is refused `command.permission_denied` before anything is sent to the host. Grant more by
 `mcp.grants`, or by `--grant` at the launch of the tool. A command that waits for the confirmation
-of a person is refused the same way when the tool relays it to a host: the link does not carry a
-confirmation yet.
+of a person (`mcp.confirm_classes`) is refused the same way: such a confirmation is not carried
+for an agent yet.
 
 A message of the agent longer than `mcp.max_message_bytes` (its line break not counted) is
 refused with the error `-32600`. When that bound is above the one of the host
 (`link.max_message_bytes`), the tool says it once in its journal when it attaches, and a call
 longer than the host reads is refused `command.limit_exceeded`, nothing sent.
+
+## Serve over HTTP
+
+```
+t3dd serve --http        # keep the tool running, its HTTP server on
+t3dd http on             # the same, from a running bridge (`t3dd mcp`)
+t3dd http status
+```
+
+The server listens on `127.0.0.1` only, on `http.port` (0: a port the system gives). Every request
+carries the bearer token of the server: the tool writes it, with the address, in two files of
+your private folder, `t<pid>.http.json` and `t<pid>.http.token`, readable by you alone, removed
+when the server stops.
+
+```
+curl -X POST -H "Authorization: Bearer $(cat …/t4242.http.token)" \
+     http://127.0.0.1:<port>/v1/commands/session.info
+```
+
+| Route | What it serves |
+|-------|----------------|
+| `POST /mcp` | MCP over HTTP |
+| `POST /v1/commands/<name>` | one command, its arguments as the body; `?dry_run=true` for a dry run |
+| `GET /utcp` | the manual of UTCP, its `http` template on this server |
+
+A request without the token is refused `401`; one whose `Host` is not the local loopback, or
+that comes from a web page (`Origin`) not listed in `http.allowed_origins`, `403`; past
+`http.max_requests_per_s` requests in a second on a connection, `429`. A connection of HTTP has
+the scopes of `http.grants` (by default every class but `destroy` and `external`); `http.enable`
+and `http.disable` ask `admin`. `t3dd serve` runs until a stop signal (Ctrl-C).
 
 ## The settings of the tool
 
@@ -122,7 +169,11 @@ The tool reads its settings from your user files and from its command line (`--s
 | `cli.catalog_cache_dir` | `t3dd/` in your cache folder | where the catalogues of hosts are kept by their fingerprints, so that a host's catalogue is read once; marked `admin` |
 | `cli.launch_look_ms` | 20 | how often `launch` looks for the announcement of the host it launched |
 | `cli.provider.*` | — | the calls of the tooling of the repository, a child process each (`call_wait_ms`, `queue_capacity`, `error_tail_bytes`, `event_line_bytes`, `stopped_look_ms`) |
-| `utcp.templates`, `utcp.cli.program`, `utcp.cli.inherited_variables` | `cli`, `http`; `t3dd`; the variables of your system | what the manual of UTCP offers its client (`t3dd utcp get_manual`) |
+| `http.port` | 0 | the port of the HTTP server on `127.0.0.1`; 0: one the system gives |
+| `http.allowed_origins` | none | the origins of a browser admitted |
+| `http.max_requests_per_s` | 200 | the requests of a connection in a second |
+| `http.grants`, `http.confirm_classes` | every class but `destroy` and `external`; `destroy`, `external` | the scopes of a connection of HTTP; marked `admin` |
+| `utcp.templates`, `utcp.cli.program`, `utcp.cli.inherited_variables` | `cli`, `http`; `t3dd`; the variables of your system | what the manual of UTCP offers its client (`t3dd utcp get_manual`, `t3dd utcp export_manual --path project:manual.json`) |
 
 The tool also reads `mcp.*` (see [Following the engine from an AI agent](mcp.md)), `link.socket_dir`
 (where it finds the hosts) and the settings `project.*` of the tools of a project.

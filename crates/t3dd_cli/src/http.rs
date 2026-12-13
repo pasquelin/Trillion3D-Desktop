@@ -48,13 +48,16 @@ const BEARER: &str = "Bearer ";
 /// Fixed (standard): the type of a body of JSON.
 const JSON_TYPE: &str = "application/json";
 /// Fixed (standard): the names of the local loopback a header `Host` may give.
-const LOOPBACK_NAMES: [&str; 2] = ["127.0.0.1", "localhost"];
+const LOOPBACK_NAMES: &[&str] = &["127.0.0.1", "localhost"];
 /// Fixed (format): the start of the names of the files of the tool in the private folder.
 const TOOL_FILE_PREFIX: &str = "t";
 /// Fixed (format): the end of the name of the announcement of the server of the tool.
 const ANNOUNCEMENT_SUFFIX: &str = ".http.json";
 /// Fixed (format): the end of the name of the file of its token.
 const TOKEN_SUFFIX: &str = ".http.token";
+/// Fixed (standard): the rights of the files of the server, the user's alone.
+#[cfg(unix)]
+const PRIVATE_FILE_MODE: u32 = 0o600;
 /// Fixed (format): the name of the thread of the server.
 const HTTP_THREAD: &str = "t3dd-cli-http";
 /// Fixed (structure): the length of the window in which the requests of a connection are
@@ -82,7 +85,8 @@ pub(crate) struct HttpRunning {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     connections: Arc<AtomicU64>,
-    files: [PathBuf; 2],
+    /// Its announcement and the file of its token, removed when it stops.
+    files: Vec<PathBuf>,
 }
 
 impl std::fmt::Debug for HttpRunning {
@@ -123,7 +127,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, PRIVATE_FILE_MODE);
     io::Write::write_all(&mut options.open(path)?, bytes)
 }
 
@@ -162,7 +166,7 @@ pub(crate) fn start(gate: Arc<HttpGate>, port: u16, dir: &Path) -> io::Result<Ht
         stop,
         thread: Some(thread),
         connections,
-        files: [announcement, token_file],
+        files: vec![announcement, token_file],
     })
 }
 
