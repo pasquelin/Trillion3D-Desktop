@@ -71,6 +71,7 @@ fn settings() -> GraphSettings {
         },
         limit_passes: 64,
         limit_resources: 64,
+        split: true,
         shrink_after_ns: 1_000,
         release_after_ns: 1_000,
     }

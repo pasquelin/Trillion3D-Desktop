@@ -40,6 +40,10 @@ pub(crate) struct FormPass {
     /// Its places there: one per case of image in flight when it touches a varying import, one
     /// per layer when it touches a history, else one.
     pub(crate) kept_places: u32,
+    /// The most units the pass is cut into: one, or for a pass of items, at most as many as
+    /// its items and the participants of the machine; its places of kept tapes are this many per
+    /// case.
+    pub(crate) max_units: u32,
     pub(crate) pipelines: Vec<PipelineId>,
     pub(crate) record: Arc<dyn PassRecord>,
     /// The image blocks of its contribution, a range of `CompiledRenderGraph::blocks`.
@@ -235,6 +239,11 @@ impl CompiledRenderGraph {
             form.groups
                 .extend(group.iter().filter_map(|&member| position_of(member)));
             let kept_places = Self::places_of(&graph, pass, input.images_in_flight);
+            let max_units = if entry.items > 1 {
+                entry.items.min(input.max_units.max(1))
+            } else {
+                1
+            };
             form.passes.push(FormPass {
                 name: entry.name,
                 local: entry.local,
@@ -249,11 +258,14 @@ impl CompiledRenderGraph {
                 writes_root: graph.writes_root(pass),
                 kept_place: form.kept_places,
                 kept_places,
+                max_units,
                 pipelines: entry.pipelines.clone(),
                 record: Arc::clone(&entry.record),
                 blocks: entry.blocks.clone(),
             });
-            form.kept_places = form.kept_places.saturating_add(kept_places);
+            form.kept_places = form
+                .kept_places
+                .saturating_add(kept_places.saturating_mul(max_units));
         }
         form
     }

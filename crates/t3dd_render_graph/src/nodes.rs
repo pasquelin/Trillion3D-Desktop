@@ -87,6 +87,8 @@ struct ImageState {
     reused: Vec<Option<KeptTape>>,
     /// The passes skipped at this image because a pass they read failed.
     broken: Vec<bool>,
+    /// The units each pass is cut into at this image.
+    unit_counts: Vec<u32>,
     /// The images planned: the number of an image run without the input of a conductor.
     images: u64,
     /// The tape of the head of the image: the slice of the image blocks, submitted first.
@@ -107,8 +109,13 @@ pub struct OutputImage {
     state: BoundedQueue<Box<ImageState>>,
     tapes: BlockOutput<Option<CommandTape>>,
     /// The positions of the passes to record at this image, and how many.
-    units: Box<[AtomicU32]>,
+    units: Box<[AtomicU64]>,
     unit_count: AtomicU32,
+    /// The words each pass recorded at its last recording, its units together: what cuts a long
+    /// pass into units.
+    words: Box<[AtomicU64]>,
+    /// `render_graph.record.split`.
+    split: AtomicBool,
     /// Whether each pass, by position, read an image block at its last recording.
     read_blocks: Box<[AtomicBool]>,
     /// The facts of this image, as the plan wrote them.
@@ -152,6 +159,8 @@ pub struct OutputImageParts {
     pub neutral: BindIndex,
     /// The switches of the plan.
     pub switches: PlanSwitches,
+    /// `render_graph.record.split`: whether a long pass is cut into units.
+    pub split: bool,
 }
 
 impl OutputImage {
@@ -165,10 +174,16 @@ impl OutputImage {
             plan,
             reused: (0..places).map(|_| None).collect(),
             broken: vec![false; passes],
+            unit_counts: vec![1; passes],
             images: 0,
             head: None,
         }));
-        let units = t3dd_base::noise::saturated_u32(passes);
+        let units = parts
+            .form
+            .passes
+            .iter()
+            .map(|pass| pass.max_units)
+            .fold(0u32, u32::saturating_add);
         Arc::new(Self {
             bound: parts.bound,
             access: parts.access,
@@ -179,8 +194,10 @@ impl OutputImage {
             neutral: parts.neutral,
             state,
             tapes: BlockOutput::with_capacity(units, || None),
-            units: (0..passes).map(|_| AtomicU32::new(0)).collect(),
+            units: (0..units).map(|_| AtomicU64::new(0)).collect(),
             unit_count: AtomicU32::new(0),
+            words: (0..passes).map(|_| AtomicU64::new(0)).collect(),
+            split: AtomicBool::new(parts.split),
             read_blocks: (0..passes).map(|_| AtomicBool::new(false)).collect(),
             image: AtomicU64::new(0),
             region: AtomicU32::new(0),
@@ -325,24 +342,39 @@ impl OutputImage {
             plan,
             reused,
             broken,
+            unit_counts,
             ..
         } = state;
         broken.fill(false);
+        self.cut_units(unit_counts);
         let slot = &self.slot;
-        plan.plan(&self.form, &facts, switches, &mut |place| match (
-            reused.get_mut(usize::try_from(place).unwrap_or(usize::MAX)),
-            slot.take_kept(place),
-        ) {
-            (Some(case), Some(tape)) => {
-                *case = Some(tape);
-                true
-            }
-            _ => false,
-        });
+        plan.plan(
+            &self.form,
+            &facts,
+            switches,
+            &mut |place| match (
+                reused.get_mut(usize::try_from(place).unwrap_or(usize::MAX)),
+                slot.take_kept(place),
+            ) {
+                (Some(case), Some(tape)) => {
+                    *case = Some(tape);
+                    true
+                }
+                _ => false,
+            },
+            unit_counts,
+        );
         let units = plan.units();
-        for (at, &position) in units.iter().enumerate() {
+        for (at, &unit) in units.iter().enumerate() {
             if let Some(word) = self.units.get(at) {
-                word.store(position, Ordering::Relaxed);
+                word.store(unit, Ordering::Relaxed);
+            }
+            let (position, _, _) = ImagePlan::unit_of(unit);
+            if let Some(words) = self
+                .words
+                .get(usize::try_from(position).unwrap_or(usize::MAX))
+            {
+                words.store(0, Ordering::Relaxed);
             }
         }
         let count = t3dd_base::noise::saturated_u32(units.len());
@@ -366,19 +398,65 @@ impl OutputImage {
         ExclusiveOutcome::Continue
     }
 
+    /// The units of each pass at this image (§3.13): a pass of items is cut so that each unit
+    /// weighs about the words of the last image divided by the participants of the machine, by
+    /// the words it recorded at its last recording; at most its most units; one when
+    /// `render_graph.record.split` is off or nothing was measured.
+    fn cut_units(&self, counts: &mut [u32]) {
+        let split = self.split.load(Ordering::Relaxed);
+        let total: u64 = self
+            .words
+            .iter()
+            .map(|words| words.load(Ordering::Relaxed))
+            .sum();
+        let participants = self
+            .form
+            .passes
+            .iter()
+            .map(|pass| pass.max_units)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let target = total.div_ceil(u64::from(participants)).max(1);
+        for (position, count) in counts.iter_mut().enumerate() {
+            let Some(pass) = self.form.pass_at(position) else {
+                continue;
+            };
+            let words = self
+                .words
+                .get(position)
+                .map_or(0, |words| words.load(Ordering::Relaxed));
+            *count = if split && pass.max_units > 1 && words > 0 {
+                u32::try_from(words.div_ceil(target))
+                    .unwrap_or(u32::MAX)
+                    .clamp(1, pass.max_units)
+            } else {
+                1
+            };
+        }
+    }
+
     /// Records the unit `block` of the plan into its case of the output.
     fn record(&self, block: u32) {
-        let position = self
+        let word = self
             .units
             .get(usize::try_from(block).unwrap_or(usize::MAX))
-            .map_or(u32::MAX, |word| word.load(Ordering::Relaxed));
-        let tape = self.record_pass(usize::try_from(position).unwrap_or(usize::MAX));
+            .map_or(u64::MAX, |word| word.load(Ordering::Relaxed));
+        let (position, unit, units) = ImagePlan::unit_of(word);
+        let tape = self.record_pass(usize::try_from(position).unwrap_or(usize::MAX), unit, units);
+        if let (Some(tape), Some(words)) = (
+            tape.as_ref(),
+            self.words
+                .get(usize::try_from(position).unwrap_or(usize::MAX)),
+        ) {
+            words.fetch_add(tape.words(), Ordering::Relaxed);
+        }
         let _ = self.tapes.write(block, |case| *case = tape);
     }
 
     /// Records the pass at `position`: its cuts, its code, its exit cuts; `None` when the card or
     /// the code refused.
-    fn record_pass(&self, position: usize) -> Option<CommandTape> {
+    fn record_pass(&self, position: usize, unit: u32, units: u32) -> Option<CommandTape> {
         let pass = self.form.pass_at(position)?;
         let facts = self.facts();
         let case = self
@@ -419,8 +497,12 @@ impl OutputImage {
             read_block: Cell::new(false),
             refused: Cell::new(0),
         };
-        let items = pass.items.max(1);
-        let recorded = pass.record.record(&mut ctx, 0..items);
+        // The items of the unit: an even share of the items of the pass, contiguous.
+        let items = u64::from(pass.items.max(1));
+        let share = |unit: u32| {
+            u32::try_from(items * u64::from(unit) / u64::from(units.max(1))).unwrap_or(u32::MAX)
+        };
+        let recorded = pass.record.record(&mut ctx, share(unit)..share(unit + 1));
         OutputCounts::add(&self.counts.tokens_refused, u64::from(ctx.refused.get()));
         if let Some(flag) = self.read_blocks.get(position) {
             flag.store(ctx.read_block.get(), Ordering::Relaxed);
@@ -465,64 +547,72 @@ impl OutputImage {
             let Some(pass) = self.form.pass_at(position) else {
                 continue;
             };
-            let place = ImagePlan::kept_place(&self.form, position, &facts).unwrap_or(u32::MAX);
-            let broken = state.broken.get(position).copied().unwrap_or(false);
-            let tape = match state.plan.decision(position) {
-                Some(PassDecision::Record) => {
+            let decision = state.plan.decision(position);
+            if matches!(decision, Some(PassDecision::Skip(_)) | None) {
+                continue;
+            }
+            for unit in 0..state.plan.units_of(position) {
+                let place =
+                    ImagePlan::kept_place(&self.form, position, &facts, unit).unwrap_or(u32::MAX);
+                let broken = state.broken.get(position).copied().unwrap_or(false);
+                let tape = if decision == Some(PassDecision::Record) {
                     let taken = self.tapes.write(block, Option::take).ok().flatten();
                     block += 1;
                     taken.map(Gathered::Recorded)
-                }
-                Some(PassDecision::Reuse) => state
-                    .reused
-                    .get_mut(usize::try_from(place).unwrap_or(usize::MAX))
-                    .and_then(Option::take)
-                    .map(Gathered::Kept),
-                Some(PassDecision::Skip(_)) | None => continue,
-            };
-            let Some(tape) = tape.filter(|_| !broken) else {
-                // A fault, or a pass that reads one: skipped with what reads it, recorded
-                // again at the next image.
-                OutputCounts::add(&self.counts.faults, u64::from(!broken));
-                state.plan.forget(position);
-                for &consumer in self.form.consumers_at(position) {
-                    if let Some(flag) = state
-                        .broken
-                        .get_mut(usize::try_from(consumer).unwrap_or(usize::MAX))
-                    {
+                } else {
+                    state
+                        .reused
+                        .get_mut(usize::try_from(place).unwrap_or(usize::MAX))
+                        .and_then(Option::take)
+                        .map(Gathered::Kept)
+                };
+                let Some(tape) = tape.filter(|_| !broken) else {
+                    // A fault, or a pass that reads one: skipped with what reads it, recorded
+                    // again at the next image.
+                    OutputCounts::add(&self.counts.faults, u64::from(!broken));
+                    state.plan.forget(position);
+                    if let Some(flag) = state.broken.get_mut(position) {
                         *flag = true;
                     }
-                }
-                lost |= pass.writes_root;
-                continue;
-            };
-            let pushed = match tape {
-                Gathered::Kept(kept) => self.slot.push_kept(&mut list, place, kept).is_ok(),
-                Gathered::Recorded(tape) => {
-                    let reads_block = self
-                        .read_blocks
-                        .get(position)
-                        .is_some_and(|flag| flag.load(Ordering::Relaxed));
-                    let keeps = kept_on
-                        && state.plan.stamped(position)
-                        && !reads_block
-                        && !tape.writes_readback();
-                    if keeps {
-                        match tape.keep() {
-                            Ok(kept) => self.slot.push_kept(&mut list, place, kept).is_ok(),
-                            Err(_) => {
-                                OutputCounts::add(&self.counts.keep_refused, 1);
-                                state.plan.forget(position);
-                                false
-                            }
+                    for &consumer in self.form.consumers_at(position) {
+                        if let Some(flag) = state
+                            .broken
+                            .get_mut(usize::try_from(consumer).unwrap_or(usize::MAX))
+                        {
+                            *flag = true;
                         }
-                    } else {
-                        list.push(ImageTape::Recorded(tape)).is_ok()
                     }
+                    lost |= pass.writes_root;
+                    continue;
+                };
+                let pushed = match tape {
+                    Gathered::Kept(kept) => self.slot.push_kept(&mut list, place, kept).is_ok(),
+                    Gathered::Recorded(tape) => {
+                        let reads_block = self
+                            .read_blocks
+                            .get(position)
+                            .is_some_and(|flag| flag.load(Ordering::Relaxed));
+                        let keeps = kept_on
+                            && state.plan.stamped(position)
+                            && !reads_block
+                            && !tape.writes_readback();
+                        if keeps {
+                            match tape.keep() {
+                                Ok(kept) => self.slot.push_kept(&mut list, place, kept).is_ok(),
+                                Err(_) => {
+                                    OutputCounts::add(&self.counts.keep_refused, 1);
+                                    state.plan.forget(position);
+                                    false
+                                }
+                            }
+                        } else {
+                            list.push(ImageTape::Recorded(tape)).is_ok()
+                        }
+                    }
+                };
+                if !pushed {
+                    lost |= pass.writes_root;
                 }
-            };
-            if !pushed {
-                lost |= pass.writes_root;
             }
         }
         self.slot.put(list);

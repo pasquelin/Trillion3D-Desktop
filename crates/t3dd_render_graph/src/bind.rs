@@ -351,6 +351,7 @@ mod tests {
                 warn_permille: 250,
                 limit_passes: 64,
                 limit_resources: 64,
+                max_units: 4,
                 block_align: 256,
             },
             &Flat,

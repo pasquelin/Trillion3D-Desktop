@@ -136,6 +136,8 @@ pub struct GraphSettings {
     pub limit_passes: u32,
     /// `render_graph.limits.resources`.
     pub limit_resources: u32,
+    /// `render_graph.record.split`.
+    pub split: bool,
     /// `render_graph.extent.shrink_after_ms`, in nanoseconds.
     pub shrink_after_ns: u64,
     /// `render_graph.memory.release_after_ms`, in nanoseconds.
@@ -261,6 +263,8 @@ pub struct RenderGraphs {
     said: Vec<Said>,
     /// The instant of the point of service, on the clock of the engine.
     now_ns: u64,
+    /// The participants of the machine, read at the opening: the most units of a long pass.
+    max_units: u32,
 }
 
 impl core::fmt::Debug for RenderGraphs {
@@ -302,6 +306,8 @@ impl RenderGraphs {
             settings_version: 0,
             said: Vec::new(),
             now_ns: 0,
+            max_units: std::thread::available_parallelism()
+                .map_or(1, |cores| t3dd_base::noise::saturated_u32(cores.get())),
         }
     }
 
@@ -827,6 +833,7 @@ impl RenderGraphs {
             warn_permille: self.settings.warn_permille,
             limit_passes: self.settings.limit_passes,
             limit_resources: self.settings.limit_resources,
+            max_units: self.max_units,
             block_align: u64::from(device.capabilities().profile().limits.upload_align_bytes),
         };
         let footprints: &dyn FootprintSource = match &self.footprints {
@@ -859,6 +866,7 @@ impl RenderGraphs {
             images_in_flight,
             neutral,
             switches: self.settings.switches,
+            split: self.settings.split,
         });
         let Some(output) = self.outputs.get(slot).and_then(Option::as_ref) else {
             return Err(RenderGraphError::UnknownOutput);

@@ -17,6 +17,12 @@ use crate::declare::{ImportedBuffer, ImportedTexture, ResourceOrigin};
 use crate::record::{ImageFacts, Stamp};
 use crate::version::LOST;
 
+/// Fixed (structure): the bits of a unit and of the count of units in the word of a unit of the
+/// plan, below the position of its pass.
+const UNIT_BITS: u32 = u16::BITS;
+/// Fixed (structure): the mask of a unit or of a count in that word.
+const UNIT_MASK: u64 = u16::MAX as u64;
+
 /// Fixed (math): the odd constant of the golden ratio over 2^64, the step of the mixer.
 const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
 /// Fixed (math): the first multiplier of the finalizer of SplitMix64.
@@ -110,8 +116,11 @@ pub struct ImagePlan {
     switched_off: Vec<bool>,
     /// Whether each pass gave a stamp of its own at this image: only such a tape is kept.
     stamped: Vec<bool>,
-    /// The positions of the passes to record at this image: the plan of the recording.
-    units: Vec<u32>,
+    /// The units to record at this image, in the order of submission: the plan of the
+    /// recording, each packed by `unit_word`.
+    units: Vec<u64>,
+    /// The units of each pass at the last image it ran.
+    last_units: Vec<u32>,
     counts: ImageCounts,
 }
 
@@ -126,7 +135,13 @@ impl ImagePlan {
             versions: vec![0; form.resources.len()],
             switched_off: vec![false; passes],
             stamped: vec![false; passes],
-            units: Vec::with_capacity(passes),
+            units: Vec::with_capacity(
+                form.passes
+                    .iter()
+                    .map(|pass| usize::try_from(pass.max_units).unwrap_or(1))
+                    .sum(),
+            ),
+            last_units: vec![1; passes],
             counts: ImageCounts::default(),
         }
     }
@@ -146,7 +161,7 @@ impl ImagePlan {
 
     /// The positions of the passes to record at the last image planned, in the order of
     /// submission.
-    pub fn units(&self) -> &[u32] {
+    pub fn units(&self) -> &[u64] {
         &self.units
     }
 
@@ -165,17 +180,44 @@ impl ImagePlan {
         }
     }
 
-    /// The place of the kept tape of the pass at `position` for the image `facts`.
+    /// The place of the kept tape of the unit `unit` of the pass at `position` for the image
+    /// `facts`.
     pub fn kept_place(
         form: &CompiledRenderGraph,
         position: usize,
         facts: &ImageFacts,
+        unit: u32,
     ) -> Option<u32> {
         let pass = form.pass_at(position)?;
         Some(
             pass.kept_place
-                .saturating_add(Self::case_of(pass.kept_places, facts)),
+                .saturating_add(
+                    Self::case_of(pass.kept_places, facts).saturating_mul(pass.max_units),
+                )
+                .saturating_add(unit.min(pass.max_units.saturating_sub(1))),
         )
+    }
+
+    /// The word of the unit `unit` of `units` of the pass at `position`.
+    pub(crate) const fn unit_word(position: u32, unit: u32, units: u32) -> u64 {
+        ((position as u64) << u32::BITS)
+            | ((unit as u64 & UNIT_MASK) << UNIT_BITS)
+            | (units as u64 & UNIT_MASK)
+    }
+
+    /// The position, the unit and the units of a word of `unit_word`.
+    pub(crate) const fn unit_of(word: u64) -> (u32, u32, u32) {
+        // Each part masked to its width: they fit.
+        (
+            (word >> u32::BITS) as u32,
+            ((word >> UNIT_BITS) & UNIT_MASK) as u32,
+            (word & UNIT_MASK) as u32,
+        )
+    }
+
+    /// The units of the pass at `position` at the last image planned.
+    pub(crate) fn units_of(&self, position: usize) -> u32 {
+        self.last_units.get(position).copied().unwrap_or(1)
     }
 
     /// Forgets the inputs of the pass at `position`: it records at the next image (a fault, a
@@ -202,6 +244,7 @@ impl ImagePlan {
         facts: &ImageFacts,
         switches: PlanSwitches,
         take_kept: &mut dyn FnMut(u32) -> bool,
+        unit_counts: &[u32],
     ) {
         self.counts = ImageCounts::default();
         self.units.clear();
@@ -316,18 +359,28 @@ impl ImagePlan {
                 continue;
             }
             let input = self.inputs.get(position).copied().unwrap_or(0);
-            let unchanged = self.last_inputs.get(position).copied().flatten() == Some(input);
+            let units = unit_counts.get(position).copied().unwrap_or(1).max(1);
+            let same_units = self.last_units.get(position).copied() == Some(units);
+            let unchanged =
+                same_units && self.last_inputs.get(position).copied().flatten() == Some(input);
             let kept = switches.kept
                 && unchanged
-                && Self::kept_place(form, position, facts).is_some_and(&mut *take_kept);
+                && (0..units).all(|unit| {
+                    Self::kept_place(form, position, facts, unit).is_some_and(&mut *take_kept)
+                });
             let next = if kept {
                 self.counts.kept += 1;
                 PassDecision::Reuse
             } else {
                 self.counts.recorded += 1;
-                self.units.push(t3dd_base::noise::saturated_u32(position));
+                let at = t3dd_base::noise::saturated_u32(position);
+                self.units
+                    .extend((0..units).map(|unit| Self::unit_word(at, unit, units)));
                 PassDecision::Record
             };
+            if let Some(slot) = self.last_units.get_mut(position) {
+                *slot = units;
+            }
             if let Some(slot) = self.decisions.get_mut(position) {
                 *slot = next;
             }

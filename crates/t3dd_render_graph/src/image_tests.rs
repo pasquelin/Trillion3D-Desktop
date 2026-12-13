@@ -100,6 +100,7 @@ fn scene(glow_optional: bool) -> Result<Scene, RenderGraphError> {
     let mut pass = builder.pass(name_key("lighting"));
     pass.sample(depth, ReadStage::Fragment, None);
     pass.color(lit, LoadAction::DontCare, StoreAction::Store);
+    pass.splittable(8);
     pass.record(Box::new(Stamped(Arc::clone(&camera))));
     let mut pass = builder.pass(name_key("glow_make"));
     pass.sample(lit, ReadStage::Fragment, None);
@@ -130,6 +131,7 @@ fn scene(glow_optional: bool) -> Result<Scene, RenderGraphError> {
             warn_permille: 250,
             limit_passes: 64,
             limit_resources: 64,
+            max_units: 4,
             block_align: 256,
         },
         &Flat,
@@ -164,15 +166,21 @@ fn facts(image: u64) -> ImageFacts {
 fn run(plan: &mut ImagePlan, form: &CompiledRenderGraph, image: u64, kept: &mut Vec<bool>) {
     let facts = facts(image);
     kept.resize(usize::try_from(form.kept_places()).unwrap_or(0), false);
-    plan.plan(form, &facts, SWITCHES, &mut |place| {
-        kept.get_mut(usize::try_from(place).unwrap_or(usize::MAX))
-            .is_some_and(core::mem::take)
-    });
+    plan.plan(
+        form,
+        &facts,
+        SWITCHES,
+        &mut |place| {
+            kept.get_mut(usize::try_from(place).unwrap_or(usize::MAX))
+                .is_some_and(core::mem::take)
+        },
+        &[],
+    );
     for position in 0..form.passes.len() {
         if matches!(
             plan.decision(position),
             Some(PassDecision::Record | PassDecision::Reuse)
-        ) && let Some(place) = ImagePlan::kept_place(form, position, &facts)
+        ) && let Some(place) = ImagePlan::kept_place(form, position, &facts, 0)
             && let Some(slot) = kept.get_mut(usize::try_from(place).unwrap_or(usize::MAX))
         {
             *slot = true;
@@ -201,7 +209,7 @@ fn still_image_records_nothing_and_allocates_nothing() -> Result<(), RenderGraph
     assert!(plan.units().is_empty());
     let counted = allocation_counter::measure(|| {
         for image in 4..4 + WINDOW {
-            plan.plan(&scene.form, &facts(image), SWITCHES, &mut |_| true);
+            plan.plan(&scene.form, &facts(image), SWITCHES, &mut |_| true, &[]);
         }
     });
     assert_eq!(
@@ -308,5 +316,58 @@ fn a_lost_import_from_another_process_is_counted_and_skips_nothing() -> Result<(
     run(&mut plan, &scene.form, 1, &mut kept);
     assert_eq!(plan.counts().imports_lost, 1);
     assert_eq!(plan.counts().skipped, 0);
+    Ok(())
+}
+
+/// A pass of items cut into units enters the plan once per unit, each with its own place of kept
+/// tape and its own share of the items; cut the same and unchanged, it takes all its tapes back;
+/// cut otherwise, it records again. Fault seen failing: the units of a pass sharing one place,
+/// the tape of the first unit taken back for each.
+#[test]
+fn a_long_pass_is_cut_into_units_each_kept_apart() -> Result<(), RenderGraphError> {
+    // The view not skipped when unchanged: what is planned is the lighting itself.
+    const KEEP_ONLY: PlanSwitches = PlanSwitches {
+        skip_unchanged: false,
+        kept: true,
+    };
+    let scene = scene(false)?;
+    let form = &scene.form;
+    let lighting = at(form, "lighting");
+    let position = u32::try_from(lighting).unwrap_or(u32::MAX);
+    let places: Vec<u32> = (0..3)
+        .filter_map(|unit| ImagePlan::kept_place(form, lighting, &facts(1), unit))
+        .collect();
+    assert_eq!(places.len(), 3);
+    assert!(
+        places[0] != places[1] && places[1] != places[2],
+        "{places:?}"
+    );
+    let mut plan = ImagePlan::new(form);
+    let mut counts = vec![1; form.passes.len()];
+    if let Some(count) = counts.get_mut(lighting) {
+        *count = 3;
+    }
+    plan.plan(form, &facts(1), KEEP_ONLY, &mut |_| false, &counts);
+    let units: Vec<(u32, u32, u32)> = plan
+        .units()
+        .iter()
+        .map(|&word| ImagePlan::unit_of(word))
+        .filter(|unit| unit.0 == position)
+        .collect();
+    assert_eq!(
+        units,
+        [(position, 0, 3), (position, 1, 3), (position, 2, 3)]
+    );
+    plan.plan(form, &facts(2), KEEP_ONLY, &mut |_| true, &counts);
+    assert_eq!(plan.decision(lighting), Some(PassDecision::Reuse));
+    if let Some(count) = counts.get_mut(lighting) {
+        *count = 2;
+    }
+    plan.plan(form, &facts(3), KEEP_ONLY, &mut |_| true, &counts);
+    assert_eq!(
+        plan.decision(lighting),
+        Some(PassDecision::Record),
+        "cut otherwise, its kept tapes do not fit"
+    );
     Ok(())
 }

@@ -143,6 +143,8 @@ pub struct CompileInput {
     pub limit_passes: u32,
     /// `render_graph.limits.resources`.
     pub limit_resources: u32,
+    /// The most units a pass of items is cut into: the participants of the machine, read.
+    pub max_units: u32,
     /// The alignment of an image block in the slice of the image: the step the card reads a
     /// block of constants at.
     pub block_align: u64,

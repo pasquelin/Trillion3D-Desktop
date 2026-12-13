@@ -240,6 +240,7 @@ impl Rig {
                 warn_permille: 250,
                 limit_passes: 64,
                 limit_resources: 64,
+                max_units: 4,
                 block_align: 256,
             },
             &Flat,
@@ -262,6 +263,7 @@ impl Rig {
                 skip_unchanged: true,
                 kept: true,
             },
+            split: true,
         });
         let graph = image_graph(
             &scheduler.graph_compiler(),
