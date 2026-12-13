@@ -624,41 +624,14 @@ fn end_tree_in_rounds(
 #[cfg(not(any(unix, windows)))]
 fn stop(_id: u32, _tries: Tries, _rounds: NonZeroU32, _root_waited: RootWaited<'_>) {}
 
-/// Waits for the end of the build numbered `pid`, a child of this process, without taking it back
-/// (`waitid`, `WEXITED` and `WNOWAIT`): its number stays its own, and the system gives it to no
-/// other process, until `Child::wait` takes it back. An error when the system cannot wait so; a
-/// wait the system interrupted is made again. macOS answers such a wait for a child frozen by a
-/// signal too, not only for one that ended (seen by `a_frozen_build_is_not_taken_for_an_ended_one`):
-/// an answer that is not an end makes it wait again after a pause of `frozen_poll`
-/// (`dev.build_time.frozen_poll_ms`), as long as the build is frozen, which the stop of a build
-/// makes it for a moment.
-#[cfg(unix)]
-fn wait_for_the_end_holding_the_number(
-    pid: rustix::process::Pid,
-    frozen_poll: Duration,
-) -> io::Result<()> {
-    loop {
-        let answer = rustix::io::retry_on_intr(|| {
-            rustix::process::waitid(
-                rustix::process::WaitId::Pid(pid),
-                rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOWAIT,
-            )
-        })
-        .map_err(io::Error::from)?;
-        if answer.is_some_and(|status| status.exited() || status.killed() || status.dumped()) {
-            return Ok(());
-        }
-        thread::sleep(frozen_poll);
-    }
-}
-
 /// Waits for `child` to end; with a `limit`, stops it once the limit is past, each reading of the
 /// processes tried as `tries` says, in `rounds` rounds at most on Windows. Gives its status, and
 /// whether it was stopped.
 ///
-/// Under Unix, the end of the build is waited for without taking it back
-/// ([`wait_for_the_end_holding_the_number`], `frozen_poll` between two looks at a frozen build);
-/// then the thread that stops it is told, it is joined, and only then is the build taken back:
+/// Under Unix, the end of the build is waited for without taking it back, by the one wait of the
+/// repository (`t3dd_process_transport::wait_for_end_unreaped`, `frozen_poll`
+/// (`dev.build_time.frozen_poll_ms`) between two looks at a build frozen, which the stop of a
+/// build makes it for a moment); then the thread that stops it is told, it is joined, and only then is the build taken back:
 /// its number is its own during the whole stop. When the system cannot wait so, the build is
 /// taken back first, as on Windows, where the tool holds the build open and its number is its
 /// own anyway.
@@ -685,9 +658,7 @@ fn wait_within(
         Ok(()) | Err(RecvTimeoutError::Disconnected) => false,
     });
     #[cfg(unix)]
-    let held =
-        wait_for_the_end_holding_the_number(rustix::process::Pid::from_child(&child), frozen_poll)
-            .is_ok();
+    let held = t3dd_process_transport::wait_for_end_unreaped(&child, frozen_poll).is_ok();
     #[cfg(not(unix))]
     let held = false;
     let taken_back_first = (!held).then(|| child.wait());
@@ -1370,96 +1341,6 @@ mod tests {
         assert_eq!(readings, TRIES.get() as usize);
     }
 
-    /// A child the test started, ended and taken back when the test lets it go, even when the
-    /// test fails first: no process of the test is left on the machine. Not
-    /// `test_support::StopsWhenDropped`, which names a process the test did not start by a number
-    /// read from a file, ends it by `kill` and cannot take it back: a child of the test is ended by
-    /// `Child::kill`, which never signals a number already taken back, and taken back by
-    /// `Child::wait`.
-    #[cfg(unix)]
-    struct EndsWhenDropped(Child);
-
-    #[cfg(unix)]
-    impl Drop for EndsWhenDropped {
-        fn drop(&mut self) {
-            // A child that already ended needs no end, and one taken back no wait.
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn a_frozen_build_is_not_taken_for_an_ended_one() -> Result<()> {
-        let mut build = EndsWhenDropped(
-            Command::new("sleep")
-                .arg(test_support::LEFT_RUNNING_SECONDS.to_string())
-                .stdin(Stdio::null())
-                .spawn()
-                .map_err(Error::io("start", Path::new("sleep")))?,
-        );
-        let id = build.0.id();
-        assert_eq!(signal(FREEZE_SIGNAL, &[id]), BTreeSet::from([id]));
-        let pid = rustix::process::Pid::from_child(&build.0);
-        let (told, waiting) = mpsc::channel();
-        // A thread of its own, not held by the test: if the test fails, the end of the build
-        // when it is let go ends that wait too.
-        thread::spawn(move || {
-            let _ = told.send(wait_for_the_end_holding_the_number(
-                pid,
-                FROZEN_BUILD_LOOK_AGAIN,
-            ));
-        });
-        // Frozen, it has not ended: the wait does not return.
-        let early = waiting.recv_timeout(FROZEN_BUILD_LOOK);
-        assert!(early.is_err(), "{early:?}");
-        assert_eq!(signal(STOP_SIGNAL, &[id]), BTreeSet::from([id]));
-        let ended = waiting.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT);
-        assert!(matches!(ended, Ok(Ok(()))), "{ended:?}");
-        let status = build
-            .0
-            .wait()
-            .map_err(Error::io("wait", Path::new("sleep")))?;
-        assert!(!status.success());
-        Ok(())
-    }
-
-    /// Fixed (test): how long the test looks whether the wait for a frozen build returns: long
-    /// enough for a wait that takes a freeze for an end to return.
-    #[cfg(unix)]
-    const FROZEN_BUILD_LOOK: Duration = Duration::from_millis(500);
-
-    /// Fixed (test): the pause of the waits of the tests between two answers that are not an
-    /// end: short beside [`FROZEN_BUILD_LOOK`].
-    #[cfg(unix)]
-    const FROZEN_BUILD_LOOK_AGAIN: Duration = Duration::from_millis(10);
-
-    #[test]
-    #[cfg(unix)]
-    fn the_end_of_a_build_is_waited_for_with_its_number_held() -> Result<()> {
-        let mut build = EndsWhenDropped(
-            Command::new("sh")
-                .args(["-c", "exit 7"])
-                .stdin(Stdio::null())
-                .spawn()
-                .map_err(Error::io("start", Path::new("sh")))?,
-        );
-        let waited = wait_for_the_end_holding_the_number(
-            rustix::process::Pid::from_child(&build.0),
-            FROZEN_BUILD_LOOK_AGAIN,
-        );
-        assert!(waited.is_ok(), "{waited:?}");
-        // Ended, not taken back: the system still lists it under its number.
-        let id = build.0.id();
-        let listed = ProcessList::read()
-            .map(|list| list.tree_below(id))
-            .unwrap_or_default();
-        assert!(listed.iter().any(|p| p.pid == id), "{listed:?}");
-        let status = build.0.wait().map_err(Error::io("wait", Path::new("sh")))?;
-        assert_eq!(status.code(), Some(7));
-        Ok(())
-    }
-
     /// The ends [`end_tree_in_rounds`] sends for the build 10 when it reads `listings`
     /// ([`Readings::of_windows`]), `taskkill` launched each time.
     fn rounds_of(listings: &[Option<&str>]) -> Vec<Vec<u32>> {
@@ -1693,6 +1574,31 @@ mod tests {
             assert_eq!(Some(group.trim().to_owned()), group_of(std::process::id()));
             Ok(Some(()))
         })
+    }
+
+    /// The wait for the end of a timed build without taking it back is the one of the repository,
+    /// written once in `t3dd_process_transport` (docs/design/core.md, amendment 74, point 13): no
+    /// source of the tool calls the wait of the system itself.
+    #[test]
+    fn the_wait_without_taking_back_is_the_shared_one() -> Result<()> {
+        // The name of the call of the system, made of two parts: this test does not find itself.
+        let system_wait = ["wait", "id"].concat();
+        let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut writing_it = Vec::new();
+        for file in crate::math_api::rust_files(&sources)? {
+            let text = fs::read_to_string(&file).map_err(Error::io("read", &file))?;
+            if text.contains(&system_wait) {
+                writing_it.push(file);
+            }
+        }
+        assert!(writing_it.is_empty(), "{writing_it:?}");
+        let builder = sources.join("build_time").join("builder.rs");
+        let text = fs::read_to_string(&builder).map_err(Error::io("read", &builder))?;
+        assert!(
+            text.contains(&["t3dd_process_transport::", "wait_for_end_unreaped(&child"].concat()),
+            "the build is no longer waited for by the shared wait"
+        );
+        Ok(())
     }
 
     /// The measured command, written to be run again: a path under the system's temporary
