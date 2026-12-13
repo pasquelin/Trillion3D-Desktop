@@ -164,14 +164,24 @@ impl Draws {
 /// message read is its own. Only for that: a wait made in a whole test takes
 /// [`super::TEST_WAIT_LIMIT`], a hold across several waits of a test in a row [`TEST_RUN_LIMIT`].
 /// Only a hang reaches it.
-pub const TEST_INNER_WAIT_LIMIT: core::time::Duration = match super::TEST_WAIT_LIMIT.checked_div(2)
-{
-    Some(half) => half,
-    None => core::time::Duration::ZERO,
-};
+pub const TEST_INNER_WAIT_LIMIT: core::time::Duration = half_below(super::TEST_WAIT_LIMIT);
 
-// The bound of an inner wait stays below the bound of the wait around it.
-const _: () = assert!(TEST_INNER_WAIT_LIMIT.as_nanos() < super::TEST_WAIT_LIMIT.as_nanos());
+/// Half of `bound`, strictly below it: the one writing of a duration of the tests derived from a
+/// bound and kept under it (the bound of an inner wait, a hold that ends before the wait that
+/// sees it, the threshold that tells a thing done at once from one that waited to its bound).
+///
+/// # Panics
+///
+/// When `bound` is zero, the half would not be below it: in a constant, the build fails.
+#[must_use]
+pub const fn half_below(bound: core::time::Duration) -> core::time::Duration {
+    let half = match bound.checked_div(2) {
+        Some(half) => half,
+        None => core::time::Duration::ZERO,
+    };
+    assert!(half.as_nanos() < bound.as_nanos(), "a bound of nothing has no half below it");
+    half
+}
 
 /// Fixed (structure): the pause of a test between two looks at a fact that comes from another
 /// thread, or between two steps it paces: long enough to leave the core to that thread, short

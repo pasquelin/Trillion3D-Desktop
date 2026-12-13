@@ -731,7 +731,7 @@ mod tests {
     use crate::test_kit::until;
     use std::sync::atomic::AtomicUsize;
     use std::thread::ThreadId;
-    use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, until_within};
+    use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, half_below, until_within};
 
     /// Fixed (time): how long the screen of a test takes to give an image, as a covered window
     /// whose layer waits for one.
@@ -755,13 +755,7 @@ mod tests {
     /// left to sleep to the bound of its wait (`TEST_WAIT_LIMIT`, given to its `TokenWait`): half
     /// of that bound, far above what a wake takes on a loaded machine, and far below the bound,
     /// which a lost wake reaches. A threshold of what the test measures, not a bound of a wait.
-    const WOKEN_WITHIN: Duration = match TEST_WAIT_LIMIT.checked_div(2) {
-        Some(half) => half,
-        None => Duration::ZERO,
-    };
-
-    // A thread woken is told from one that slept to its bound.
-    const _: () = assert!(WOKEN_WITHIN.as_nanos() < TEST_WAIT_LIMIT.as_nanos());
+    const WOKEN_WITHIN: Duration = half_below(TEST_WAIT_LIMIT);
 
     /// What a test screen presented: the image handed over, the thread that took the image of the
     /// screen, and the update whose image it was presented into.

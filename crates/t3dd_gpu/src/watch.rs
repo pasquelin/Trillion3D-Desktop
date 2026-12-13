@@ -445,14 +445,7 @@ impl WatchShared {
 /// of the tests of this file (`tests::BOUND`), which bounds each of their waits: derived from it,
 /// and below it.
 #[cfg(test)]
-const HOLD_LIMIT: Duration = match tests::BOUND.checked_div(2) {
-    Some(half) => half,
-    None => Duration::ZERO,
-};
-
-// A hold never let go ends before a wait of the tests gives up.
-#[cfg(test)]
-const _: () = assert!(HOLD_LIMIT.as_nanos() < tests::BOUND.as_nanos());
+const HOLD_LIMIT: Duration = t3dd_base::test_support::half_below(tests::BOUND);
 
 /// For the tests: while `hold` is set, says `held` and turns until a test lets it go, at most
 /// `HOLD_LIMIT`, below the bound of every wait of the tests (`tests::BOUND`): a hold never let go

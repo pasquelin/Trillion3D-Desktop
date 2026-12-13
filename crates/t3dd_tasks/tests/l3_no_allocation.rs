@@ -21,7 +21,9 @@ use l3_common::{
 };
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::ErrorCode;
-use t3dd_base::test_support::{Draws, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{
+    Draws, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, half_below, until_within,
+};
 use t3dd_tasks::{
     Band, BlockOutput, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSpec, NoThreads, NodeKind,
     NodeOrigin, NodeSpec, PlanInput, RunInput, RunOutcome, TaskContext, TaskFault, TaskKind,
@@ -278,13 +280,7 @@ fn burst_rearms_and_never_overlaps() {
 /// wait of the lot (`TEST_WAIT_LIMIT`, in `Harness::lot`): half of that bound, far above what the
 /// lot takes on a loaded machine, and far below the bound. A threshold of what the test measures,
 /// not a bound of a wait.
-const ALONE_PLAYS_WITHIN: Duration = match TEST_WAIT_LIMIT.checked_div(2) {
-    Some(half) => half,
-    None => Duration::ZERO,
-};
-
-// A lot played alone is told from one that waited to the bound of its wait.
-const _: () = assert!(ALONE_PLAYS_WITHIN.as_nanos() < TEST_WAIT_LIMIT.as_nanos());
+const ALONE_PLAYS_WITHIN: Duration = half_below(TEST_WAIT_LIMIT);
 
 /// The workers of frame of the test of the first run.
 const FRAME: u32 = 3;
