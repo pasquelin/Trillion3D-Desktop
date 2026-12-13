@@ -44,7 +44,7 @@ use t3dd_ecs::change::{LogRead, VersionRange, WorldVersion};
 use t3dd_ecs::query::{
     AnyRowsChanged, QueryRun, QueryState, RowFilter, Switch, SwitchMut, SwitchRun,
 };
-use t3dd_ecs::settings::SpatialRules;
+use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{GlobalPlacement, Placement};
 use t3dd_ecs::{
     AccessKey, AccessList, Component, ComponentKey, EcsError, FrozenTypes, StorageBinding,
@@ -286,7 +286,7 @@ impl PublishFeed {
         Self {
             policy,
             generation: AtomicU64::new(0),
-            tolerance: AtomicU64::new(SpatialRules::default().shear_tolerance.to_bits()),
+            tolerance: AtomicU64::new(EcsSpatialSettings::default().shear_tolerance.to_bits()),
             // Never published under: node 1 reads the copy before the first plan, or the step
             // fails.
             threads: AtomicU32::new(publish_threads(None, None, None)),

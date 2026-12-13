@@ -17,7 +17,7 @@ mod commands;
 mod spatial;
 mod world;
 
-pub use spatial::{EcsSpatialSettings, SpatialRules};
+pub use spatial::EcsSpatialSettings;
 pub use world::{
     DEFAULT_TRACKING, EcsApplySettings, EcsArchetypeSettings, EcsAuthoritySettings,
     EcsChangeSettings, EcsChunkSettings, EcsDeferredSettings, EcsEntitySettings, EcsEventsSettings,
