@@ -16,6 +16,9 @@
 //!   and serves `GET /utcp` with it.
 //! - [`UtcpEndpoints`], [`HttpEndpoint`], [`TemplateSet`], [`Template`], [`ClientSystem`]: what
 //!   the manual offers and for which client, each value checked when it is made.
+//! - [`UtcpSettings`]: the settings `utcp.*` (`utcp.templates`, `utcp.cli.program`,
+//!   `utcp.cli.inherited_variables`), declared here; the tool `t3dd` inscribes the set and makes
+//!   the endpoints of a manual from its values.
 //!
 //! No crate of UTCP (DEC-061). The specification publishes no schema of its manual: ours,
 //! written from the pages of version 1.1, is `schema/manual-1.1.schema.json`, against which
@@ -40,12 +43,14 @@
 mod endpoints;
 mod manual;
 mod refusal;
+mod settings;
 
 pub use endpoints::{
     ClientSystem, HttpEndpoint, PROGRAM, Template, TemplateSet, UNIX_FOLDER_VARIABLES,
     UNIX_INHERITED_VARIABLES, UtcpEndpoints, WINDOWS_FOLDER_VARIABLES, WINDOWS_INHERITED_VARIABLES,
 };
 pub use manual::{STREAMED_COMMAND, TOKEN_VARIABLE, UTCP_VERSION, UtcpManual, utcp_manual};
+pub use settings::UtcpSettings;
 
 #[cfg(test)]
 mod tests;
