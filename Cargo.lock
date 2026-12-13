@@ -3687,9 +3687,18 @@ dependencies = [
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command",
- "t3dd_reflect",
+ "t3dd_project_settings",
  "t3dd_settings",
  "toml_edit",
+]
+
+[[package]]
+name = "t3dd_project_settings"
+version = "0.0.0"
+dependencies = [
+ "t3dd_base",
+ "t3dd_reflect",
+ "t3dd_settings",
 ]
 
 [[package]]

@@ -1737,22 +1737,16 @@ impl Running {
             Action::Scroll(_) => Some(None),
             _ => None,
         };
-        let (name, args) = action.request(self.session.swarm.paused());
-        let refused = self.host.call(name, args);
-        if refused.is_none() {
+        let paused = self.session.swarm.paused();
+        let (name, waits) = send_action(
+            (&mut self.host, &mut self.log, &mut self.events),
+            (action, paused),
+            (source, step),
+            self.language,
+        );
+        if waits {
             self.note_waiting(name, scrolled);
         }
-        match &refused {
-            Some(envelope) => self.events.fact(format_args!(
-                "command {name} from {source:?}: refused at once, {:?}",
-                envelope.status
-            )),
-            None => self
-                .events
-                .fact(format_args!("command {name} from {source:?}: queued")),
-        }
-        self.log
-            .sent((name, source, step), refused.as_deref(), self.language);
         self.woken = true;
     }
 
@@ -1852,13 +1846,7 @@ impl Running {
                 }
                 self.drag = Some(Drag::Camera(button, gesture, at));
                 let sizes = (self.scale(), self.zones.view.h as f64);
-                let moved = (at.0 - from.0, at.1 - from.1);
-                let rules = self.session.settings.followed().navigation.now();
-                let camera = &self.session.editor.camera;
-                let most = self.travel_most();
-                let action = gesture
-                    .action(moved, sizes, camera, rules)
-                    .within_travel(most);
+                let action = camera_step(gesture, (from, at), sizes, &self.session);
                 self.camera_moved = true;
                 self.call_step(action, Source::Mouse);
             }
@@ -2592,15 +2580,12 @@ impl Running {
         let mut answered = 0_u32;
         while let Some(envelope) = self.host.answer() {
             answered = answered.saturating_add(1);
-            let name = self.host.name_of(&envelope);
+            let name = read_answer(
+                (&mut self.host, &mut self.log, &mut self.events),
+                envelope,
+                self.language,
+            );
             self.scroll_answered |= self.answered(name);
-            let for_good = self.host.loses_for_good(&envelope);
-            self.events.fact(format_args!(
-                "command {name} applied: {:?}",
-                envelope.status
-            ));
-            self.log
-                .answered((name, for_good), &envelope, self.language);
         }
         applied.max(answered)
     }
@@ -2952,7 +2937,7 @@ impl Running {
     /// The farthest the camera goes at once, in metres (`editor.camera.travel_most_m`): a step of
     /// a gesture of the window is cut there ([`Action::within_travel`]).
     fn travel_most(&self) -> f64 {
-        self.session.settings.followed().camera.now().travel_most_m
+        travel_most(&self.session)
     }
 
     /// The text of the whole interface follows the settings of the text of the controls
@@ -3498,7 +3483,7 @@ impl Running {
                 };
                 self.send(
                     command::commands::ProjectOpenCommand::REF.name,
-                    Box::new(args),
+                    &args,
                     Source::Window,
                 );
             }
@@ -3508,7 +3493,7 @@ impl Running {
                 if gone && recent.contains(&folder) {
                     self.send(
                         command::commands::RecentProjectRemoveCommand::REF.name,
-                        Box::new(command::FolderArgs { folder }),
+                        &command::FolderArgs { folder },
                         Source::Window,
                     );
                 }
@@ -3563,7 +3548,7 @@ impl Running {
         };
         self.send(
             command::commands::ProjectOpenCommand::REF.name,
-            Box::new(args),
+            &args,
             source,
         );
     }
@@ -3686,7 +3671,7 @@ impl Running {
         };
         self.send(
             command::commands::FieldSetCommand::REF.name,
-            Box::new(args),
+            &args,
             Source::Mouse,
         );
     }
@@ -5661,7 +5646,7 @@ impl Running {
         if let Some(args) = asked {
             self.send(
                 command::commands::SettingsOpenCommand::REF.name,
-                Box::new(args),
+                &args,
                 Source::Mouse,
             );
         }
@@ -5833,17 +5818,18 @@ impl Running {
     /// refused before it is sent is said, never in silence.
     fn call_setting(&mut self, name: String, value: Option<String>) {
         if crate::sample_data::Samples::rank(&name).is_some() {
-            let (command, args): (&str, Box<dyn t3dd_reflect::Reflect>) = match value {
-                Some(value) => (
+            match value {
+                Some(value) => self.send(
                     command::commands::SampleSetCommand::REF.name,
-                    Box::new(command::SettingArgs { name, value }),
+                    &command::SettingArgs { name, value },
+                    Source::Button,
                 ),
-                None => (
+                None => self.send(
                     command::commands::SampleResetCommand::REF.name,
-                    Box::new(command::SettingNameArgs { name }),
+                    &command::SettingNameArgs { name },
+                    Source::Button,
                 ),
-            };
-            self.send(command, args, Source::Button);
+            }
             return;
         }
         // A value the program gives (the project opened, a list of a panel, the self-test): the
@@ -5895,10 +5881,10 @@ impl Running {
             SettingsAsk::RemoveFromPlatform(name) => settings.remove_from_platform(name),
             // The editor's own command, asked of no host: its name on the clipboard of the system.
             SettingsAsk::CopyName(name) => {
-                let args = Box::new(command::SettingNameArgs { name: name.clone() });
+                let args = command::SettingNameArgs { name: name.clone() };
                 self.send(
                     command::commands::SettingCopyNameCommand::REF.name,
-                    args,
+                    &args,
                     Source::Button,
                 );
                 return;
@@ -5977,15 +5963,19 @@ impl Running {
         }
     }
 
-    /// Sends the command `name` with `args`, called by `source` and no step of a gesture: refused
-    /// at once, its line of the log is written now, else at its answer ([`command::Log::sent`]).
-    fn send(&mut self, name: &str, args: Box<dyn t3dd_reflect::Reflect>, source: Source) {
-        let refused = self.host.call(name, args);
-        if refused.is_none() {
+    /// Sends the command `name` with `args`, lent, called by `source` and no step of a gesture:
+    /// refused at once, its line of the log is written now, else at its answer
+    /// ([`command::Log::sent`]).
+    fn send(&mut self, name: &str, args: &dyn t3dd_reflect::Reflect, source: Source) {
+        let refused = self.host.lend(name, args);
+        if note_sent(
+            (&mut self.host, &mut self.log),
+            (name, source, false),
+            refused,
+            self.language,
+        ) {
             self.note_waiting(name, None);
         }
-        self.log
-            .sent((name, source, false), refused.as_deref(), self.language);
     }
 
     /// A call of the command `name` the window sent waits for its answer (`scrolled`, the place of
@@ -6435,7 +6425,7 @@ impl Running {
         };
         self.send(
             command::commands::EntityNameSetCommand::REF.name,
-            Box::new(args),
+            &args,
             Source::Key,
         );
     }
@@ -6495,7 +6485,7 @@ impl Running {
             let args = command::NamedArgs { name };
             self.send(
                 command::commands::CollectionCreateCommand::REF.name,
-                Box::new(args),
+                &args,
                 Source::Button,
             );
         }
@@ -7127,7 +7117,7 @@ impl Running {
         };
         self.send(
             command::commands::FilterSetCommand::REF.name,
-            Box::new(args),
+            &args,
             Source::Key,
         );
         self.woken = true;
@@ -7877,6 +7867,87 @@ impl Running {
         }
         result
     }
+}
+
+/// The farthest the camera goes at once in `session`, in metres (`editor.camera.travel_most_m`).
+fn travel_most(session: &Session) -> f64 {
+    session.settings.followed().camera.now().travel_most_m
+}
+
+/// The step of the camera a drag `gesture` plays as the pointer goes `from` a point `at` another,
+/// the scale of the screen and the height of the view `sizes`, for `session` as it stands: its
+/// distances cut to [`travel_most`] ([`Action::within_travel`]).
+fn camera_step(
+    gesture: CameraGesture,
+    (from, at): ((f64, f64), (f64, f64)),
+    sizes: (f64, f64),
+    session: &Session,
+) -> Action {
+    let moved = (at.0 - from.0, at.1 - from.1);
+    let rules = session.settings.followed().navigation.now();
+    gesture
+        .action(moved, sizes, &session.editor.camera, rules)
+        .within_travel(travel_most(session))
+}
+
+/// Sends the command of `action` through `host` (`paused`, as [`Action::with_args`] reads it), called by
+/// `source`, a step of a gesture or not (`step`): the journal of the events and the log of the
+/// commands told ([`note_sent`]). Its name, and whether it waits for the boundary. Once its command
+/// has its envelope kept, a step of a continuous gesture allocates nothing (docs/design/
+/// editeur.md, step 1b).
+fn send_action(
+    (host, log, events): (&mut Host, &mut Log, &mut EventsLog),
+    (action, paused): (Action, bool),
+    (source, step): (Source, bool),
+    language: Language,
+) -> (&'static str, bool) {
+    let (name, refused) = host.play(action, paused);
+    match &refused {
+        Some(envelope) => events.fact(format_args!(
+            "command {name} from {source:?}: refused at once, {:?}",
+            envelope.status
+        )),
+        None => events.fact(format_args!("command {name} from {source:?}: queued")),
+    }
+    let waits = note_sent((host, log), (name, source, step), refused, language);
+    (name, waits)
+}
+
+/// The log of the commands told that the call of `name` by `source`, a step of a gesture or not
+/// (`step`), is sent; `refused`, its envelope when it was refused at once, written now in
+/// `language`, then given back to `host`. Whether the call waits for the boundary.
+fn note_sent(
+    (host, log): (&mut Host, &mut Log),
+    (name, source, step): (&str, Source, bool),
+    refused: Option<Box<t3dd_command::Envelope>>,
+    language: Language,
+) -> bool {
+    log.sent((name, source, step), refused.as_deref(), language);
+    match refused {
+        Some(envelope) => {
+            host.give_back(envelope);
+            false
+        }
+        None => true,
+    }
+}
+
+/// Reads the answer `envelope` of a call applied: the journal of the events and the log of the
+/// commands told, in `language`, then the envelope given back to `host`. The name of its command.
+fn read_answer(
+    (host, log, events): (&mut Host, &mut Log, &mut EventsLog),
+    envelope: Box<t3dd_command::Envelope>,
+    language: Language,
+) -> &'static str {
+    let name = host.name_of(&envelope);
+    let for_good = host.loses_for_good(&envelope);
+    events.fact(format_args!(
+        "command {name} applied: {:?}",
+        envelope.status
+    ));
+    log.answered((name, for_good), &envelope, language);
+    host.give_back(envelope);
+    name
 }
 
 /// Whether the log, open (`shown`), is to be painted again: a line was written in it (its
@@ -13483,6 +13554,10 @@ fn api_name(api: ApiPath) -> &'static str {
     }
 }
 
+// The steps of a continuous gesture, which allocate nothing once warm.
+#[cfg(test)]
+mod gesture_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -13893,8 +13968,8 @@ mod tests {
         // The readout switched to its window of time, by its command: kept for the next launch.
         let (mut host, mut session) = crate::test_kit::opened(0);
         session.editor = moved;
-        let (name, args) = Action::ReadoutPerImage(false).request(false);
-        assert!(host.call(name, args).is_none(), "refused at once");
+        let (_, refused) = host.play(Action::ReadoutPerImage(false), false);
+        assert!(refused.is_none(), "refused at once");
         assert_eq!(host.boundary(&mut session), 1);
         let moved = session.editor;
         assert_eq!(moved.kept().readout, crate::readout::ReadoutMode::Period);
@@ -14496,8 +14571,8 @@ mod tests {
         };
         let (from, tint) = read(&mut session);
         let mut play = |session: &mut Session, action: Action| {
-            let (name, args) = action.request(false);
-            assert!(host.call(name, args).is_none(), "{name} taken");
+            let (name, refused) = host.play(action, false);
+            assert!(refused.is_none(), "{name} taken");
             host.boundary(session);
             while host.answer().is_some() {}
         };
@@ -15064,8 +15139,8 @@ mod tests {
     #[test]
     fn a_rename_an_eye_and_a_search_of_the_same_length_mark_their_panels() {
         let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
-        let mut play = |session: &mut Session, name: &str, args: Box<dyn t3dd_reflect::Reflect>| {
-            assert!(host.call(name, args).is_none(), "{name} taken");
+        let mut play = |session: &mut Session, name: &str, args: &dyn t3dd_reflect::Reflect| {
+            assert!(host.lend(name, args).is_none(), "{name} taken");
             host.boundary(session);
             while host.answer().is_some() {}
         };
@@ -15074,8 +15149,7 @@ mod tests {
         let (Ok(()), &[chosen, other, ..]) = (walked, &entities[..]) else {
             panic!("two entities in the world");
         };
-        let (name, args) = Action::Choose(chosen).request(false);
-        play(&mut session, name, args);
+        Action::Choose(chosen).with_args(false, |name, args| play(&mut session, name, args));
         let tree_and_properties = |before: &PanelsShown, after: &PanelsShown| {
             let change = ShownChange::of(before, after);
             !change.whole
@@ -15088,15 +15162,14 @@ mod tests {
             entity: command::entity_args(chosen),
             name: "Lamp".to_owned(),
         };
-        play(&mut session, "editor.entity_name.set", Box::new(named));
+        play(&mut session, "editor.entity_name.set", &named);
         assert!(
             tree_and_properties(&before, &shown_of(&mut session)),
             "a rename"
         );
         // An eye changed on an entity not chosen.
         let before = shown_of(&mut session);
-        let (name, args) = Action::Show(other, false).request(false);
-        play(&mut session, name, args);
+        Action::Show(other, false).with_args(false, |name, args| play(&mut session, name, args));
         assert!(
             tree_and_properties(&before, &shown_of(&mut session)),
             "an eye"
@@ -15111,7 +15184,7 @@ mod tests {
                 panel: u32::from(place),
                 words: words.to_owned(),
             };
-            play(&mut session, "editor.filter.set", Box::new(args));
+            play(&mut session, "editor.filter.set", &args);
             let change = ShownChange::of(&before, &shown_of(&mut session));
             assert!(change.panels[PanelId::SceneTree.index()], "{words}");
         }
