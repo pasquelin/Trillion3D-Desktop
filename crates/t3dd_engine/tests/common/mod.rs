@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, TestFolder, until_within};
 use t3dd_base::{HostKind, HostProfile, RawHandle, TickIndex};
 use t3dd_engine::test_support::{launch_arguments, user_folders};
-use t3dd_engine::{HostLaunch, HostState, LoopWaker, RunningHost, start};
+use t3dd_engine::{HostLaunch, HostState, LoopWaker, ProgramCommands, RunningHost, start};
 use t3dd_journal::{JournalFilter, SubjectFilter};
 use t3dd_settings::SettingSetDecl;
 
@@ -117,6 +117,7 @@ impl Project {
             profile: HostProfile::Headless,
             arguments: self.arguments(more),
             sets,
+            program: ProgramCommands::NONE,
         }
     }
 

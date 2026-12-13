@@ -778,6 +778,12 @@ pub struct BoundaryReport {
     /// of the reads it ranged for node 2; `Nanos(u64::MAX)` for a budget without limit. Zero
     /// for a pass of node S2, which ranges no read.
     pub reads_deadline: Nanos,
+    /// Whether the boundary left work its track takes up at once (calls cut by the budget or run
+    /// again, the stop that waits for reads, a read of the queue bounded by the tables, room
+    /// come for the answers that wait): what it asks a lot of its track for, which a holder of a
+    /// track with its own wake, never woken by its own boundary, reads here (amendment 88).
+    /// Always false in the report of a pass of node S2, which asks through its own mark.
+    pub goes_on: bool,
 }
 
 /// What node 2 did.
@@ -787,6 +793,10 @@ pub struct ReadReport {
     pub played: u32,
     /// Reads left for the next step: not begun at the deadline.
     pub left: u32,
+    /// Whether node 2 left work its track takes up at once (reads left, room come for the answers
+    /// it set aside for want of room): what it asks a lot of its track for, which a holder of a
+    /// track with its own wake, never woken by its own node 2, reads here (amendment 88).
+    pub goes_on: bool,
 }
 
 /// The quota of a game action per player in a step of `step_ns`: `max_per_tick` for an
@@ -1573,7 +1583,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         .unwrap_or(usize::MAX)
         .saturating_add(commands.again.len());
     let table_full = answers_wait && !commands.has_room(in_flight.saturating_add(held_too));
-    registry.boundary_ended(
+    report.goes_on = registry.boundary_ended(
         inbound,
         crate::registry::BoundaryLeft {
             answers_wait,
@@ -2346,7 +2356,7 @@ pub fn play_boundary_reads(
                 drop(envelope);
             }
         }
-        registry.reads_ended(
+        report.goes_on = registry.reads_ended(
             reads.track,
             report.left > 0,
             report.played > 0 && !reads.finished.is_empty(),

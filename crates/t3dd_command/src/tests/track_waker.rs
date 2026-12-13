@@ -546,3 +546,27 @@ fn queue_read(
     crate::registry::lower_mark(mark);
     queue.load(Ordering::Relaxed)
 }
+
+/// Node 2 of a track whose holder is this thread, its answers set aside for want of room, and the
+/// room come before it asked for it (`want_room_for` lowers the bit itself): it says it goes on,
+/// for the holder, whom nothing wakes, to play again; no wake is called. Fault posed: the room
+/// come left out of what node 2 says → the answers set aside wait without end, the program asleep.
+#[test]
+fn a_node_2_whose_room_came_says_it_goes_on() -> Outcome {
+    let registry = waker_registry(&settings())?;
+    let service = count_service_wakes(&registry);
+    let _track = Track::open(&registry, TrackId::MAIN)?;
+    let (own, waker) = counted();
+    assert!(registry.set_track_waker(TrackId::MAIN, waker));
+    // The outbound queue has room: the room came before node 2 asked for it.
+    assert!(
+        registry.reads_ended(TrackId::MAIN, false, true),
+        "node 2 goes on"
+    );
+    assert_eq!((wakes_of(&own), wakes_of(&service)), (0, 0));
+    assert!(
+        !registry.reads_ended(TrackId::MAIN, false, false),
+        "nothing left"
+    );
+    Ok(())
+}

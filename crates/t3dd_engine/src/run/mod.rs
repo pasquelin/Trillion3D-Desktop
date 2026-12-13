@@ -39,7 +39,7 @@ pub(crate) use world::{main_rate, step_period};
 
 use self::source::FacadeServices;
 use crate::boot::files::host_storage;
-use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
+use crate::boot::{ConductorLaunch, HostLaunch, ProgramCommands, start_parts};
 use crate::engine_commands::StopAsk;
 use crate::stop::{StopReport, finish};
 
@@ -145,6 +145,7 @@ impl EngineBuilder {
                 profile,
                 arguments: std::env::args().skip(1).collect(),
                 sets: &[],
+                program: ProgramCommands::NONE,
             },
             conductor: ConductorLaunch {
                 present: &[],
@@ -184,6 +185,16 @@ impl EngineBuilder {
     #[must_use]
     pub fn session_seed(mut self, seed: SessionSeed) -> Self {
         self.conductor.seed = Some(seed);
+        self
+    }
+
+    /// The commands and the codes of the program (`docs/design/core.md` amendment 68): its sets
+    /// inscribed after those of the foundation and before those of the modules, its codes in the
+    /// table of the host. The start refuses `MainTrackHolder::Program` (`engine.main_track_held`),
+    /// before any thread: a conductor holds its tracks. `ProgramCommands::NONE` by default.
+    #[must_use]
+    pub fn program(mut self, program: ProgramCommands) -> Self {
+        self.launch.program = program;
         self
     }
 
@@ -564,7 +575,7 @@ mod tests {
 
     use super::{ExitCause, NO_MARK};
     use crate::boot::files::host_storage;
-    use crate::boot::{BootStep, ConductorLaunch, HostLaunch, start_parts};
+    use crate::boot::{BootStep, ConductorLaunch, HostLaunch, ProgramCommands, start_parts};
     use crate::service_only::test_host::ONE_AT_A_TIME;
     use crate::test_support::launch_arguments;
 
@@ -640,6 +651,7 @@ mod tests {
             profile: HostProfile::Headless,
             arguments,
             sets: &[],
+            program: ProgramCommands::NONE,
         }
     }
 

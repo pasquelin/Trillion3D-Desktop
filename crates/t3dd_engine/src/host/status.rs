@@ -15,6 +15,9 @@ pub struct HostStatus {
     pub sleeps: u64,
     /// The wakes given by the journal: none of them runs a lot.
     pub journal_wakes: u64,
+    /// The wakes given by the boundary of a program that holds the main track, for a due of the
+    /// stop the loop asleep could not know: none of them runs a lot.
+    pub due_wakes: u64,
     /// The drains of the journal the loop posted.
     pub drains_posted: u64,
     /// The wakes given by emitters of events on other threads: none of them runs a lot.
@@ -91,6 +94,7 @@ mod set {
             changed_lots: state.changed_lots.load(Ordering::Acquire),
             sleeps: state.sleeps.load(Ordering::Acquire),
             journal_wakes: state.journal_wakes(),
+            due_wakes: state.due_wakes(),
             drains_posted: state.drains_posted(),
             event_wakes: state.event_wakes(),
             event_sorts: state.event_sorts(),
