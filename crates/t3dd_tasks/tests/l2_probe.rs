@@ -15,9 +15,10 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
-use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_RUN_LIMIT, TEST_WAIT_LIMIT};
 
 use l2_common::{one_level, quiet_config, until, within};
+use t3dd_base::test_support::Lift;
 use t3dd_base::{NS_PER_MS, NanoDuration};
 use t3dd_tasks::test_support::{WorkerRole, worker_role_of};
 use t3dd_tasks::{
@@ -43,11 +44,14 @@ fn probing() -> SchedulerConfig {
     config
 }
 
-/// A boxed task of a frame that runs until `release` moves: work in flight.
+/// A boxed task of a frame that runs until `release` rises: work in flight. The test lets it go
+/// by a guard (`Lift`), whatever way it ends; the bound of last resort is the bound of a
+/// whole test, above every wait of the test, so the hold never lets go by itself before the test
+/// saw what it must.
 fn hold(
     scheduler: &Scheduler,
     started: &Arc<AtomicU64>,
-    release: &Arc<AtomicU64>,
+    release: &Arc<AtomicBool>,
 ) -> Result<(), TaskError> {
     let (started, release) = (Arc::clone(started), Arc::clone(release));
     scheduler
@@ -56,12 +60,10 @@ fn hold(
             TaskTraits::default(),
             Box::new(move |_| {
                 started.store(1, Ordering::Release);
-                // Half the bound of the wait of the test around it: a hold never let go lets the
-                // worker go first, and the message read is the test's own.
                 let _released = t3dd_base::test_support::until_within(
-                    TEST_INNER_WAIT_LIMIT,
+                    TEST_RUN_LIMIT,
                     Duration::ZERO,
-                    &mut || release.load(Ordering::Acquire) != 0,
+                    &mut || release.load(Ordering::Acquire),
                 );
             }),
         )
@@ -75,7 +77,11 @@ fn throttle_probe_never_runs_in_flight() {
         assert!(until(
             || nudge(&scheduler) && probes(&scheduler.status()) > 0
         ));
-        let (started, release) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let (started, release) = (
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let released = Lift::releasing(&release);
         hold(&scheduler, &started, &release)?;
         assert!(until(|| started.load(Ordering::Acquire) == 1));
         let before = probes(&scheduler.status());
@@ -85,7 +91,7 @@ fn throttle_probe_never_runs_in_flight() {
             before,
             "a probe ran while a lot was in flight"
         );
-        release.store(1, Ordering::Release);
+        drop(released);
         assert!(until(
             || nudge(&scheduler) && probes(&scheduler.status()) > before
         ));

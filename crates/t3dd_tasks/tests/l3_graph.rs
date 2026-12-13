@@ -12,7 +12,6 @@ mod bound;
 mod image_period;
 mod l3_common;
 mod poll;
-mod released;
 mod wait;
 
 use core::any::Any;
@@ -27,7 +26,7 @@ use l3_common::{
     Back, FILL, FILLED, Harness, MODULE, Par, Track, Versions, back_track, config, counter_at,
     drain_fillers, excl, fill_queues, one_level, par, small_queues, step_end, track, within,
 };
-use released::Released;
+use t3dd_base::test_support::Lift;
 use t3dd_base::{HasErrorCode, NanoDuration};
 use t3dd_tasks::test_support::{
     AlwaysPanics, BindPanics, IdleBlocks, WorkerRole, current_worker_role, pumped_until,
@@ -3256,7 +3255,7 @@ fn urgent_first() {
         );
         let (running, held) = (Arc::clone(&started), Arc::clone(&release));
         // A test that fails lets the holder go too.
-        let released = Released(Arc::clone(&release));
+        let released = Lift::releasing(&release);
         let holder = harness.scheduler.spawn_boxed(
             Band::Frame,
             t3dd_tasks::TaskTraits::default(),

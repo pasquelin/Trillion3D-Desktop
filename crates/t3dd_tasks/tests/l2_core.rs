@@ -15,7 +15,7 @@ mod poll;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, until_within};
 
 use l2_common::{one_level, progressed, quiet_config, until, within};
 use t3dd_base::NanoDuration;
@@ -450,15 +450,17 @@ fn a_scheduler_stops_from_another_thread_than_its_start() {
         for _ in 0..20 {
             scheduler.spawn_fixed(&COUNT, TaskPayload([10, 0, 0, 0]), Band::Frame)?;
         }
-        // Dropped on another thread: the stop is never blocked, every worker leaves. The
-        // bound inside is shorter than the test's, so that this one says what failed.
+        // Dropped on another thread: the stop is never blocked, every worker leaves. Neither
+        // wait below is a step of `within`, whose watch fails a test without a step within
+        // `TEST_WAIT_LIMIT`: each takes the bound of an inner wait, shorter, so that it says
+        // what failed.
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             drop(scheduler);
             let _ = sender.send(0);
         });
         assert_eq!(
-            receiver.recv_timeout(TEST_WAIT_LIMIT).ok(),
+            receiver.recv_timeout(TEST_INNER_WAIT_LIMIT).ok(),
             Some(0),
             "the drop did not end"
         );
@@ -474,7 +476,7 @@ fn a_scheduler_stops_from_another_thread_than_its_start() {
         std::thread::spawn(move || {
             let _ = sender.send(scheduler.stop().workers_left);
         });
-        let left = receiver.recv_timeout(TEST_WAIT_LIMIT).ok();
+        let left = receiver.recv_timeout(TEST_INNER_WAIT_LIMIT).ok();
         assert!(left.is_some(), "the stop did not end");
         assert_eq!(left, Some(0), "a worker of frame was left");
         Ok::<(), TaskError>(())

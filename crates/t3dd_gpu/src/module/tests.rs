@@ -2779,7 +2779,6 @@ mod objects_served {
             Duration::ZERO,
             &mut || hold.held(),
         ) {
-            hold.release();
             return Err("the watcher ends".into());
         }
         let weak = Arc::downgrade(&device);
@@ -2787,7 +2786,7 @@ mod objects_served {
         // The stop gives the device to the watcher, still serving, and reads `done` not written
         // yet: it leaves the device to it.
         host.stop_all(&mut ctx, ChangeCause::HostStop);
-        hold.release();
+        drop(hold);
         let ends = ends_in_time(&LATE_ENDS, 2);
         let on = ends.first().map(|(_, thread)| *thread);
         let on = on.ok_or("the device closed once the watcher wrote its end")?;

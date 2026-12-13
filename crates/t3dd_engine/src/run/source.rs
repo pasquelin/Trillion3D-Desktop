@@ -1533,7 +1533,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use t3dd_base::test_support::{
-        TEST_PAUSE, TEST_RUN_LIMIT, TEST_WAIT_LIMIT, TestFolder, until_within,
+        Lift, TEST_PAUSE, TEST_RUN_LIMIT, TEST_WAIT_LIMIT, TestFolder, until_within,
     };
     use t3dd_base::{HostKind, NanoDuration, TrackId};
     use t3dd_ecs::settings::EcsAuthoritySettings;
@@ -3021,14 +3021,17 @@ mod tests {
         let held = Arc::new(AtomicBool::new(false));
         let freed = Arc::new(AtomicBool::new(false));
         let (holding, release) = (Arc::clone(&held), Arc::clone(&freed));
+        // The service let go as the guard falls, at its place below or as the test unwinds.
+        let freeing = Lift::releasing(&freed);
         let posted = harness.services.scheduler.spawn_boxed(
             t3dd_tasks::Band::Service,
             t3dd_tasks::TaskTraits::default(),
             Box::new(move |_context| {
                 holding.store(true, Ordering::SeqCst);
-                // The bound of a whole test: the service is held across several steps of the
-                // test in a row (the worker seen held, the lot back, the values applied), longer
-                // than the bound of one wait; the test fails on its own wait first.
+                // Let go by the guard of the test; held across several steps of the test in a row
+                // (the worker seen held, the lot back, the values applied), at most the bound of
+                // a whole test, as a last resort: never by itself before the test saw what it
+                // must.
                 let _freed = until_within(TEST_RUN_LIMIT, TEST_PAUSE, &mut || {
                     release.load(Ordering::SeqCst)
                 });
@@ -3047,7 +3050,7 @@ mod tests {
         board.raise(ModuleDemand::TASK_VALUES);
         harness.lot_back();
         let _applied = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || trial.applied() >= 1);
-        freed.store(true, Ordering::SeqCst);
+        drop(freeing);
         assert!(
             held.load(Ordering::SeqCst),
             "the worker of service was held"

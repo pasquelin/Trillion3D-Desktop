@@ -12,7 +12,7 @@ mod poll;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
-use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_RUN_LIMIT, TEST_WAIT_LIMIT};
 
 use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
 use t3dd_command::test_support::{TEST_LISTENER, listen};
@@ -304,7 +304,15 @@ fn hold_then_check(ctx: &TaskContext<'_>, payload: TaskPayload) {
         held(&CHECKS).push((payload.0[0], false));
     }
     HOLDING.fetch_add(1, Ordering::AcqRel);
-    let _ = until(|| RELEASE.load(Ordering::Acquire));
+    hold_until_released();
+}
+
+/// Holds the calling thread until the test lets go (`RELEASE`, set by the guard (`Lift`) of
+/// `with_holds` as it falls, whatever way the test ends). A hold spans several waits of the test,
+/// so its bound of last resort is the bound of a whole test, above each of them: it never lets go
+/// by itself before the test saw what it must.
+fn hold_until_released() {
+    let _ = poll::until_within(TEST_RUN_LIMIT, || RELEASE.load(Ordering::Acquire));
 }
 
 static HOLD_THEN_CHECK: TaskKind = TaskKind {
@@ -315,22 +323,14 @@ static HOLD_THEN_CHECK: TaskKind = TaskKind {
 /// The holds of one test at a time: the tests that hold share `RELEASE` and `HOLDING`.
 static HOLDS: Mutex<()> = Mutex::new(());
 
-/// Lets the held workers go when dropped: at the end of a body, or when one of its assertions
-/// fails, so that the stop of its scheduler never waits for them.
-struct Released;
-
-impl Drop for Released {
-    fn drop(&mut self) {
-        RELEASE.store(true, Ordering::Release);
-    }
-}
-
-/// Runs `body` with the holds of this program to itself, released and counted from zero.
+/// Runs `body` with the holds of this program to itself, released and counted from zero, and lets
+/// them go as it ends. A body that starts its own scheduler raises its own guard right after
+/// it, so that the guard falls before the scheduler, whose stop waits for its workers.
 fn with_holds(body: impl FnOnce()) {
     let _holds = held(&HOLDS);
     RELEASE.store(false, Ordering::Release);
     HOLDING.store(0, Ordering::Release);
-    let _released = Released;
+    let _released = Lift::releasing(&RELEASE);
     body();
 }
 
@@ -340,6 +340,7 @@ fn a_frame_worker_never_plays_a_priming_inside_a_run() {
         with_holds(|| {
             // One worker of frame alone: the run is its, and nobody else takes its work.
             let scheduler = start(&SchedulerConfig::for_tests(1, 0), &one_level(4));
+            let _released = Lift::releasing(&RELEASE);
             let at = tag();
             scheduler.open_frame_run();
             scheduler
@@ -368,6 +369,7 @@ fn a_service_worker_helping_the_frame_never_plays_between_image_tasks() {
                 ..SchedulerConfig::for_tests(1, 1)
             };
             let scheduler = start(&config, &one_level(4));
+            let _released = Lift::releasing(&RELEASE);
             let at = tag();
             scheduler.open_frame_run();
             for _ in 0..2 {
@@ -779,35 +781,37 @@ fn task_priming_list_reports_each_entry() {
 #[test]
 fn a_dedicated_thread_is_not_primed() {
     within(|| {
-        static DEDICATED: Mutex<Option<ThreadId>> = Mutex::new(None);
-        static LET_GO: AtomicBool = AtomicBool::new(false);
-        let scheduler = start(&SchedulerConfig::for_tests(1, 1), &one_level(4));
-        // One enlistment before the thread is made, one while it runs.
-        let before = tag();
-        let first = enlist(&scheduler, &RECORD, before);
-        let spec = DedicatedSpec::sleeping_service("test-dedicated");
-        let thread = scheduler
-            .spawn_dedicated(
-                spec,
-                Box::new(|_| {
-                    *held(&DEDICATED) = Some(std::thread::current().id());
-                    let _ = until(|| LET_GO.load(Ordering::Acquire));
-                }),
-            )
-            .unwrap_or_else(|error| panic!("{error}"));
-        assert!(until(|| held(&DEDICATED).is_some()));
-        let at = tag();
-        let priming = enlist(&scheduler, &RECORD, at);
-        assert!(played(&first) && played(&priming));
-        let dedicated = held(&DEDICATED).unwrap_or_else(|| panic!("its thread"));
-        for tag in [before, at] {
-            assert!(
-                !plays(tag).contains(&dedicated),
-                "a dedicated thread played"
-            );
-        }
-        LET_GO.store(true, Ordering::Release);
-        assert!(until(|| thread.is_finished()));
+        with_holds(|| {
+            static DEDICATED: Mutex<Option<ThreadId>> = Mutex::new(None);
+            let scheduler = start(&SchedulerConfig::for_tests(1, 1), &one_level(4));
+            let _released = Lift::releasing(&RELEASE);
+            // One enlistment before the thread is made, one while it runs.
+            let before = tag();
+            let first = enlist(&scheduler, &RECORD, before);
+            let spec = DedicatedSpec::sleeping_service("test-dedicated");
+            let thread = scheduler
+                .spawn_dedicated(
+                    spec,
+                    Box::new(|_| {
+                        *held(&DEDICATED) = Some(std::thread::current().id());
+                        hold_until_released();
+                    }),
+                )
+                .unwrap_or_else(|error| panic!("{error}"));
+            assert!(until(|| held(&DEDICATED).is_some()));
+            let at = tag();
+            let priming = enlist(&scheduler, &RECORD, at);
+            assert!(played(&first) && played(&priming));
+            let dedicated = held(&DEDICATED).unwrap_or_else(|| panic!("its thread"));
+            for tag in [before, at] {
+                assert!(
+                    !plays(tag).contains(&dedicated),
+                    "a dedicated thread played"
+                );
+            }
+            RELEASE.store(true, Ordering::Release);
+            assert!(until(|| thread.is_finished()));
+        });
     });
 }
 
@@ -818,6 +822,7 @@ fn played_comes_when_a_pending_worker_leaves() {
             let topology = one_level(4);
             let mut config = SchedulerConfig::for_tests(2, 0);
             let scheduler = start(&config, &topology);
+            let _released = Lift::releasing(&RELEASE);
             let at = tag();
             for _ in 0..2 {
                 scheduler

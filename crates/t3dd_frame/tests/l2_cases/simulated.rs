@@ -17,9 +17,10 @@ use crate::l2_common::scenarios::{
     LongStages, ManyTracks, Recorded, Stages, long_stages, many_tracks, recorded, shown_steps,
 };
 use crate::l2_common::{
-    ImageProbe, Lift, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, images_made,
+    ImageProbe, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, images_made,
     settle_but_held, wait_for, within,
 };
+use t3dd_base::test_support::Lift;
 
 /// The cycles a long image is held: four steps at 120 Hz, about 33 ms, longer than the period
 /// of a stage at 144 or 60 images a second.

@@ -11,9 +11,10 @@ use t3dd_frame::clock::{ClockMode, StepMode};
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackGraphs, codes};
 
 use crate::l2_common::{
-    ImageProbe, Lift, Probe, Rig, STEP_120, ServiceScript, TestStage, config, idle_service,
-    image_graph, locked, main_graph, main_service, spec, step_graph, wait_for, within,
+    ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, config, idle_service, image_graph,
+    locked, main_graph, main_service, spec, step_graph, wait_for, within,
 };
+use t3dd_base::test_support::Lift;
 
 /// The tracks added past the room of the start: name, and the address of its setting.
 const MORE: [(&str, &str); 5] = [

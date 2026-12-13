@@ -515,7 +515,8 @@ mod tests {
     use std::sync::Arc;
     use t3dd_topology::CpuTopology;
 
-    use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    use t3dd_base::test_support::Lift;
 
     use crate::graph::{
         GraphError, GraphSlot, GraphSpec, NodeKind, NodeSpec, RunOutcome, VersionBase,
@@ -1004,22 +1005,23 @@ mod tests {
 
     /// Whether the frame worker of the test of a full shelf is held, and released.
     static HELD: AtomicU64 = AtomicU64::new(0);
-    static RELEASED: AtomicU64 = AtomicU64::new(0);
+    static RELEASED: AtomicBool = AtomicBool::new(false);
 
     /// Holds the thread that runs it until the test releases it.
     fn hold(_: &TaskContext<'_>, _: crate::fixed::TaskPayload) {
         hold_until(&HELD, &RELEASED);
     }
 
-    /// Raises `held`, then holds the calling thread until `released` rises, at most the bound of
-    /// an inner wait of the tests: a hold never let go lets the worker go first, and the test
-    /// fails on its own wait.
-    fn hold_until(held: &AtomicU64, released: &AtomicU64) {
+    /// Raises `held`, then holds the calling thread until `released` rises, raised by the guard
+    /// (`Lift`) as it falls, whatever way the test ends; at most the bound of a whole test, as a
+    /// last resort, above every wait of the test: never by itself before the test saw what it
+    /// must.
+    fn hold_until(held: &AtomicU64, released: &AtomicBool) {
         held.store(1, Ordering::Release);
         let _released = t3dd_base::test_support::until_within(
-            t3dd_base::test_support::TEST_INNER_WAIT_LIMIT,
+            t3dd_base::test_support::TEST_RUN_LIMIT,
             t3dd_base::test_support::TEST_PAUSE,
-            &mut || released.load(Ordering::Acquire) != 0,
+            &mut || released.load(Ordering::Acquire),
         );
     }
 
@@ -1027,17 +1029,6 @@ mod tests {
         name: "test.hold",
         run: hold,
     };
-
-    /// Releases a held task when it falls, by raising its switch: at its place in the test, or
-    /// when the test fails before, so that neither the scheduler nor a scope that joins a
-    /// thread ever waits for a task still held.
-    struct Release<'a>(&'a AtomicU64);
-
-    impl Drop for Release<'_> {
-        fn drop(&mut self) {
-            self.0.store(1, Ordering::Release);
-        }
-    }
 
     /// The global shelf small and full: the attached thread runs the start of its run here, and the
     /// start posts its halves in its own queue, which a worker then empties. The thread only reads
@@ -1068,7 +1059,7 @@ mod tests {
         install_in(&scheduler, slot, halves(Band::Frame));
         // The frame worker held, then the global shelf filled. The guard falls before the
         // scheduler.
-        let release = Release(&RELEASED);
+        let release = Lift::releasing(&RELEASED);
         let Ok(()) =
             scheduler.spawn_fixed(&HOLD, crate::fixed::TaskPayload::default(), Band::Frame)
         else {
@@ -1200,11 +1191,11 @@ mod tests {
     fn a_wait_not_yet_lowers_the_flag_without_reading_its_queues() {
         let (scheduler, mut me) = started(0);
         let held = Arc::new(AtomicU64::new(0));
-        let released = Arc::new(AtomicU64::new(0));
+        let released = Arc::new(AtomicBool::new(false));
         let handle = held_task(&scheduler, &held, &released);
         std::thread::scope(|scope| {
             // It falls before the scope joins the other thread, the test failing or not.
-            let release = Release(&released);
+            let release = Lift::releasing(&released);
             scope.spawn(|| {
                 let Ok(mut other) = scheduler.attach_current_thread(
                     AttachedRole::Participant("other"),
@@ -1233,7 +1224,7 @@ mod tests {
     fn held_task(
         scheduler: &Scheduler,
         held: &Arc<AtomicU64>,
-        released: &Arc<AtomicU64>,
+        released: &Arc<AtomicBool>,
     ) -> TaskHandle {
         let (held, released) = (Arc::clone(held), Arc::clone(released));
         let Ok(handle) = scheduler.spawn_boxed(
@@ -1332,14 +1323,14 @@ mod tests {
         // flag rises before that thread comes: it may take the task left, which changes
         // nothing, the search of this thread finding its queue empty all the same.
         let held = Arc::new(AtomicU64::new(0));
-        let released = Arc::new(AtomicU64::new(0));
+        let released = Arc::new(AtomicBool::new(false));
         let first = held_task(&scheduler, &held, &released);
         raise_the_flag(&scheduler, &mut me);
         // No place until the other thread is attached: `asleep` finds none at `usize::MAX`.
         let other_place = AtomicUsize::new(usize::MAX);
         std::thread::scope(|scope| {
             // It falls before the scope joins the other thread, the test failing or not.
-            let release = Release(&released);
+            let release = Lift::releasing(&released);
             scope.spawn(|| {
                 let Ok(mut other) = scheduler.attach_current_thread(
                     AttachedRole::Participant("other"),
@@ -1370,18 +1361,18 @@ mod tests {
             drop(release);
         });
         // Seen finished at the top of its loop: the task ends while this thread sleeps.
-        let released = Arc::new(AtomicU64::new(0));
+        let released = Arc::new(AtomicBool::new(false));
         let second = held_task(&scheduler, &held, &released);
         raise_the_flag(&scheduler, &mut me);
         std::thread::scope(|scope| {
-            let release = Release(&released);
+            let release = Lift::releasing(&released);
             // It stops as soon as the guard let the task go, the test failing or not.
             scope.spawn(|| {
                 wait_until(
-                    &|| asleep(&scheduler, place) || released.load(Ordering::Acquire) != 0,
+                    &|| asleep(&scheduler, place) || released.load(Ordering::Acquire),
                     "the test thread sleeps",
                 );
-                released.store(1, Ordering::Release);
+                released.store(true, Ordering::Release);
             });
             let reads = frame_bits_reads();
             assert_eq!(me.wait_task(second), Ok(WaitReport::Done));

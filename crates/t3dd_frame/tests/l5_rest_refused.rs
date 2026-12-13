@@ -25,8 +25,9 @@ use t3dd_frame::idle::drains_refused;
 use t3dd_journal::{JournalEntry, JournalGap, RecordObserver, any_ring_pending, journal};
 use t3dd_tasks::{Band, Choice, Count, TaskContext, TaskKind, TaskPayload};
 
-use l2_common::{Lift, Rig, config, wait_for, within};
+use l2_common::{Rig, config, wait_for, within};
 use l5_common::{CountedWakes, drain_everything, give_waker};
+use t3dd_base::test_support::Lift;
 
 /// The reserve of tasks of fixed payload of the scheduler of the test: the fewest it takes,
 /// filled by the test.
@@ -51,10 +52,11 @@ static DRAINED: AtomicBool = AtomicBool::new(false);
 /// The count of refused drains the last thread that wakes the loop was made for.
 static HELPED_AT: AtomicU64 = AtomicU64::new(0);
 
-/// Holds its place in the reserve of tasks until a token or the release of all lets it end, at
-/// most the bound of a whole test: a place is held across several waits of the test in a row
-/// (a place let go, the rings drained, the loop run until the refusal), longer than the bound of
-/// one wait; a place never let go ends with the test, which fails on its own wait first.
+/// Holds its place in the reserve of tasks until a token or the release of all lets it end: the
+/// release of all is raised by the guard of the test (`Lift`) as it falls, whatever way the test
+/// ends. A place is held across several waits of the test in a row (a place let go, the rings
+/// drained, the loop run until the refusal): at most the bound of a whole test, as a last resort,
+/// never by itself before the test saw what it must.
 fn hold(_: &TaskContext<'_>, _: TaskPayload) {
     let released = until_within(TEST_RUN_LIMIT, core::time::Duration::ZERO, &mut || {
         ALL_RELEASED.load(Ordering::Acquire)

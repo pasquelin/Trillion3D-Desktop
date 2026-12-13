@@ -15,7 +15,7 @@ mod l2_common;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT};
 
 use t3dd_base::test_support::name_key;
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
@@ -39,10 +39,11 @@ use t3dd_tasks::{
 };
 
 use l2_common::{
-    Lift, MODULE, MS, Probe, Rig, ServiceScript, config, graph_of, hold_while, idle_service,
-    images_made, locked, main_service, start_scheduler, step_lots, wait_for, wakes, within,
+    MODULE, MS, Probe, Rig, ServiceScript, config, graph_of, hold_while, idle_service, images_made,
+    locked, main_service, start_scheduler, step_lots, wait_by, wait_for, wakes, within,
     within_alone,
 };
+use t3dd_base::test_support::Lift;
 
 /// The modules that hold activities on the board of the outputs of these tests.
 const BOARD_MODULES: usize = 4;
@@ -1589,16 +1590,22 @@ fn a_track_in_lockstep_waits_without_a_stage_then_plays_with_the_next() {
                     .map(|entry| (entry.in_flight, entry.step_lots))
             };
             std::thread::spawn(move || {
+                // The four waits of this thread follow one another inside the wait of the loop
+                // below (`run_until`, `TEST_WAIT_LIMIT`): one deadline for all, the bound of an
+                // inner wait, so that they end before it and the message read is theirs.
+                let deadline = Instant::now() + TEST_INNER_WAIT_LIMIT;
                 let mut first = first;
-                wait_for("images of the first stage", || shots.of(1) >= 3);
+                wait_by(deadline, "images of the first stage", || shots.of(1) >= 3);
                 let (output, generation) = added(&mut first);
                 drop(first);
-                wait_for("the first stage gone", || gone(&board, output, generation));
+                wait_by(deadline, "the first stage gone", || {
+                    gone(&board, output, generation)
+                });
                 // The last turn in flight comes back, then none more leaves: no lot of the track
                 // out, and its steps and lots read again the same a few steps of the track later.
                 // No lot is out, so a loop that waits as it should launches nothing whatever the
                 // load; a loop that still played would launch one within these steps.
-                wait_for("no lot of the track out", || {
+                wait_by(deadline, "no lot of the track out", || {
                     lots_of().is_some_and(|(out, _)| !out)
                 });
                 let (lots, before) = (lots_of(), probe.steps_of(track).len());
@@ -1612,7 +1619,7 @@ fn a_track_in_lockstep_waits_without_a_stage_then_plays_with_the_next() {
                 // The loop goes on without a stage: a request deposited now is applied.
                 seen.store(before as u64, Ordering::Release);
                 let mut second = deposit(&board, second);
-                wait_for("images of the second stage", || shots.of(2) >= 3);
+                wait_by(deadline, "images of the second stage", || shots.of(2) >= 3);
                 let _ = added(&mut second);
                 done.store(true, Ordering::Release);
                 second

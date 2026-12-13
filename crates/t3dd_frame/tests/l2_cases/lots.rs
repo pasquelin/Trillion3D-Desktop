@@ -20,10 +20,10 @@ use t3dd_tasks::{
 
 use crate::l2_common::journal::{journal_holds, journal_holds_after};
 use crate::l2_common::{
-    ImageProbe, Lift, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, graph_of,
-    idle_service, image_graph, images_made, locked, main_service, overlap, settle_but_held,
-    wait_for, within,
+    ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, graph_of, idle_service,
+    image_graph, images_made, locked, main_service, overlap, settle_but_held, wait_for, within,
 };
+use t3dd_base::test_support::Lift;
 
 #[test]
 fn tracks_run_concurrently() {

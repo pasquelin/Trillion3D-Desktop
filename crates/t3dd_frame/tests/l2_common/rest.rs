@@ -7,7 +7,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
-use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{TEST_RUN_LIMIT, until_within};
 
 use t3dd_base::{NanoDuration, Nanos, Rate};
 use t3dd_frame::conductor::{
@@ -57,10 +57,11 @@ impl ConductorWaiter for SeenWaiter {
         if cause == WakeCause::Woken {
             self.seen.woken.fetch_add(1, Ordering::AcqRel);
         }
-        // Held at most half the bound of a wait of the tests: a test whose step never comes
-        // still ends with its own message.
+        // Held while the gate is closed: the test opens it by a guard or in a step of its loop;
+        // at most the bound of a whole test, as a last resort, never by itself before the test
+        // saw what it must.
         let seen = &self.seen;
-        let _let_go = until_within(TEST_INNER_WAIT_LIMIT, Duration::ZERO, &mut || {
+        let _let_go = until_within(TEST_RUN_LIMIT, Duration::ZERO, &mut || {
             let gated = seen.gate.load(Ordering::SeqCst);
             if gated {
                 seen.held.store(true, Ordering::Release);

@@ -11,19 +11,18 @@ mod held;
 mod image_period;
 mod l2_common;
 mod poll;
-mod released;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread::ThreadId;
 use std::time::Instant;
-use t3dd_base::test_support::{TEST_RUN_LIMIT, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_RUN_LIMIT, TEST_WAIT_LIMIT};
 
 use attach_answer::AttachAnswer;
 use l2_common::{one_level, quiet_config, until, within};
-use released::Released;
 use t3dd_base::NanoDuration;
+use t3dd_base::test_support::Lift;
 use t3dd_tasks::test_support::{
     DOES_NOTHING, WithoutTimekeeper, WorkerRole, start_without_workers, worker_role_of,
 };
@@ -568,7 +567,12 @@ fn the_main_thread_leaves_without_losing_a_task() {
                     drop(main);
                     gone.store(true, Ordering::Release);
                 });
-                let id = id_receiver.recv_timeout(TEST_WAIT_LIMIT).ok().flatten();
+                // Not a step of `within`, whose watch fails a test without a step within
+                // `TEST_WAIT_LIMIT`: the bound of an inner wait, shorter.
+                let id = id_receiver
+                    .recv_timeout(TEST_INNER_WAIT_LIMIT)
+                    .ok()
+                    .flatten();
                 assert!(
                     id.is_some(),
                     "round {round}: the main thread did not attach"
@@ -751,6 +755,7 @@ fn hand_over_once(deadline_ns: u64) -> Result<String, TaskError> {
     let scheduler = Scheduler::start_with(&config, &topology, Box::new(WithoutTimekeeper))?;
     // A task of a frame, on the frame worker, held until the test lets it go.
     let release = Arc::new(AtomicBool::new(false));
+    let released = Lift::releasing(&release);
     let task = hold(&scheduler, Band::Frame, &release)?;
     std::thread::scope(|scope| {
         let (scheduler, config, topology) = (&scheduler, &mut config, &topology);
@@ -777,7 +782,7 @@ fn hand_over_once(deadline_ns: u64) -> Result<String, TaskError> {
             .unwrap_or(1);
         let both_asleep = until(|| scheduler.status().asleep[service] >= 2);
         // The wait ends: the waiter gives the role back, and wakes the worker of service.
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(asleep && both_asleep && applied.is_ok());
         assert_eq!(waiter.join().ok(), Some(Ok(WaitReport::Done)));
     });
@@ -1002,9 +1007,11 @@ fn a_deadline_set_again_wakes_no_second_worker_of_service() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// Posts a task of `band` on `scheduler` that holds its worker until `release`, at most the
-/// bound of a whole test (a hold spans several waits of the test in a row), and waits until it
-/// runs.
+/// Posts a task of `band` on `scheduler` that holds its worker until `release`, and waits until it
+/// runs. Each caller lets it go by a guard (`Lift`), so that a test that fails never leaves
+/// it held; its bound of last resort is the bound of a whole test, above every wait of the test,
+/// so it never lets go by itself before the test saw what it must. The watch of `within` fails
+/// first a test that hangs, and the guard then lets the task go.
 fn hold(
     scheduler: &Scheduler,
     band: Band,
@@ -1052,12 +1059,13 @@ fn a_slow_worker_does_not_turn_before_a_single_frame_task() {
         config.service_class = Some(t3dd_topology::ThreadClass::Standard);
         let scheduler = Scheduler::start(&config, &tail_machine())?;
         let release = Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
         // The frame worker busy; one task of a frame waits: the slow worker of service leaves
         // the last task to the fast family, so it does not take it — nor turns before it.
         let busy = hold(&scheduler, Band::Frame, &release)?;
         scheduler.spawn_fixed(&DOES_NOTHING, TaskPayload::default(), Band::Frame)?;
         let rested = settles(&scheduler, Counter::EmptySearches);
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(
             rested,
             "the slow worker turns before a task it does not take"
@@ -1078,6 +1086,7 @@ fn an_attached_thread_sleeps_before_blocking_tasks_it_does_not_take() {
         config.max_blocking = Count::Set(2);
         let scheduler = Scheduler::start(&config, &topology)?;
         let release = Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
         // The worker of service busy; blocking tasks wait on their shelf; then the service
         // goes to zero: an attached thread does not take blocking tasks, and sleeps.
         let long = hold(&scheduler, Band::Service, &release)?;
@@ -1101,7 +1110,7 @@ fn an_attached_thread_sleeps_before_blocking_tasks_it_does_not_take() {
                 me.wait_task(long)
             });
             let slept = until(|| scheduler.status().counter(Counter::BlockingWaits) >= 1);
-            release.store(true, Ordering::Release);
+            drop(released);
             assert_eq!(waiter.join().ok(), Some(Ok(WaitReport::Done)));
             slept
         });
@@ -1125,6 +1134,7 @@ fn a_frame_family_gone_never_leaves_a_step_waiting() {
         let scheduler = Scheduler::start(&config, &topology)?;
         scheduler.open_frame_run();
         let release = Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
         let frame_family = TaskTraits {
             blocking: false,
@@ -1136,7 +1146,7 @@ fn a_frame_family_gone_never_leaves_a_step_waiting() {
         let waited = !scheduler.is_finished(step);
         config.frame_workers = Count::Set(0);
         let applied = scheduler.apply(&config, &topology).map(drop);
-        release.store(true, Ordering::Release);
+        drop(released);
         let ran = until(|| scheduler.is_finished(step));
         assert!(until(|| scheduler.is_finished(busy)));
         scheduler.close_frame_run();
@@ -1196,6 +1206,7 @@ fn more_blocking_places_wake_the_workers_for_the_tasks_waiting() {
         config.max_blocking = Count::Set(1);
         let scheduler = Scheduler::start(&config, &topology)?;
         let release = Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
         let started = Arc::new(AtomicU64::new(0));
         let blocking = TaskTraits {
             blocking: true,
@@ -1210,7 +1221,8 @@ fn more_blocking_places_wake_the_workers_for_the_tasks_waiting() {
                 blocking,
                 Box::new(move |_| {
                     started.fetch_add(1, Ordering::AcqRel);
-                    // Held across both waits of the test below: the bound of a whole test.
+                    // Let go by the guard of the test; held across its waits below, at most the
+                    // bound of a whole test, as a last resort.
                     let _ = poll::until_within(TEST_RUN_LIMIT, || release.load(Ordering::Acquire));
                 }),
             )?;
@@ -1223,7 +1235,7 @@ fn more_blocking_places_wake_the_workers_for_the_tasks_waiting() {
         config.max_blocking = Count::Set(3);
         let applied = scheduler.apply(&config, &topology).map(drop);
         let all = until(|| started.load(Ordering::Acquire) == 3);
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(
             one && waiting && applied.is_ok(),
             "one {one}, waiting {waiting}"
@@ -1244,6 +1256,7 @@ fn a_single_frame_task_wakes_no_slow_helper() {
         config.service_class = Some(t3dd_topology::ThreadClass::Standard);
         let scheduler = Scheduler::start(&config, &tail_machine())?;
         let release = Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
         // The frame worker busy, the worker of service asleep.
         let busy = hold(&scheduler, Band::Frame, &release)?;
         let service = Family::ALL
@@ -1257,7 +1270,7 @@ fn a_single_frame_task_wakes_no_slow_helper() {
         scheduler.spawn_fixed(&DOES_NOTHING, TaskPayload::default(), Band::Frame)?;
         std::thread::sleep(Duration::from_millis(100));
         let woken = scheduler.status().counter(Counter::WakesReceived) - before;
-        release.store(true, Ordering::Release);
+        drop(released);
         assert!(asleep, "the worker of service never slept");
         assert_eq!(woken, 0, "a slow helper woken for a task it leaves");
         assert!(until(|| scheduler.is_finished(busy)));
@@ -1296,6 +1309,7 @@ fn two_frame_tasks_wake_the_helper(own_queue: bool) -> Result<(), TaskError> {
     config.service_class = Some(t3dd_topology::ThreadClass::Standard);
     let scheduler = Scheduler::start(&config, &tail_machine())?;
     let release = Arc::new(AtomicBool::new(false));
+    let released = Lift::releasing(&release);
     let busy = hold(&scheduler, Band::Frame, &release)?;
     let service = Family::ALL
         .iter()
@@ -1328,7 +1342,7 @@ fn two_frame_tasks_wake_the_helper(own_queue: bool) -> Result<(), TaskError> {
         poster.join().unwrap_or(Err(TaskError::Stopping))
     })?;
     let woken = scheduler.status().counter(Counter::WakesReceived) - before;
-    release.store(true, Ordering::Release);
+    drop(released);
     assert!(asleep, "the worker of service never slept");
     assert!(ran, "no task ran while the frame worker was busy");
     assert!(woken >= 1, "the slow helper was not woken");
@@ -1381,6 +1395,7 @@ fn a_keeper_that_leaves_on_a_reduction_gives_its_timer_back() {
             .unwrap_or(1);
         // The first worker of service busy; a second comes, at the higher place, and sleeps.
         let release = Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
         config.service_workers = Count::Set(2);
         let grown = scheduler.apply(&config, &topology).map(drop);
@@ -1392,7 +1407,7 @@ fn a_keeper_that_leaves_on_a_reduction_gives_its_timer_back() {
         std::thread::sleep(Duration::from_millis(50));
         let keeper_asleep = until(|| scheduler.status().asleep[service] >= 1);
         // The first ends its task and sleeps too, the role taken.
-        release.store(true, Ordering::Release);
+        drop(released);
         let both_asleep = until(|| scheduler.status().asleep[service] >= 2);
         // The reduction takes the higher place: the keeper leaves; the timer goes on.
         config.service_workers = Count::Set(1);
@@ -1518,7 +1533,7 @@ fn wait_inside_task_refused() {
         config.service_helps_frame = t3dd_tasks::Choice::Off;
         let scheduler = Arc::new(Scheduler::start(&config, &one_level(4))?);
         let release = Arc::new(AtomicBool::new(false));
-        let released = Released(Arc::clone(&release));
+        let released = Lift::releasing(&release);
         // The task the wait below would wait for: held on a worker of service.
         let held = hold(&scheduler, Band::Deferred, &release)?;
         let threads = scheduler.thread_list().len();
@@ -1665,7 +1680,7 @@ fn wait_inside_timer_task_refused() {
         config.service_workers = Count::Set(0);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
-        let released = Released(Arc::clone(&release));
+        let released = Lift::releasing(&release);
         // The task the wait would wait for: held on the worker of frame.
         let held = hold(&scheduler, Band::Frame, &release)?;
         let mut me = scheduler
@@ -1718,7 +1733,7 @@ fn wait_inside_priming_task_refused() {
         config.service_workers = Count::Set(2);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
-        let released = Released(Arc::clone(&release));
+        let released = Lift::releasing(&release);
         let held = hold(&scheduler, Band::Deferred, &release)?;
         let _enlisted = scheduler.enlist_priming(t3dd_tasks::PrimingSpec {
             kind: &WAIT_FROM_PRIMING,
@@ -1812,7 +1827,7 @@ fn thread_count_constant_under_load() {
         let waited = scheduler.worker_counts().waited;
         assert_eq!((live, workers), (4 + waited, 4));
         let release = Arc::new(AtomicBool::new(false));
-        let released = Released(Arc::clone(&release));
+        let released = Lift::releasing(&release);
         let blocking = TaskTraits {
             blocking: true,
             family: None,

@@ -731,7 +731,9 @@ mod tests {
     use crate::test_kit::until;
     use std::sync::atomic::AtomicUsize;
     use std::thread::ThreadId;
-    use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, half_below, until_within};
+    use t3dd_base::test_support::{
+        TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, half_below, until_within,
+    };
 
     /// Fixed (time): how long the screen of a test takes to give an image, as a covered window
     /// whose layer waits for one.

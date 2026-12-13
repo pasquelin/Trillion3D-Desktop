@@ -13,9 +13,10 @@ use t3dd_frame::track::{TrackState, codes};
 use t3dd_tasks::{ExclusiveOutcome, GraphSlot, GraphSpec, RunInput, RunOutcome, TaskFault};
 
 use crate::l2_common::{
-    ImageProbe, Lift, Probe, Rig, STEP_120, ServiceScript, TestStage, first_step_time, graph_of,
+    ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, first_step_time, graph_of,
     idle_service, image_graph, locked, lot, main_service, service_lots, spec, wait_for, within,
 };
+use t3dd_base::test_support::Lift;
 
 /// A hook that answers « not yet » `refusals` times, then plays one step at a time.
 struct Hesitant {

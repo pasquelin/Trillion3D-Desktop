@@ -15,7 +15,7 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::ThreadId;
 use std::time::Instant;
-use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{TEST_RUN_LIMIT, TEST_WAIT_LIMIT, until_within};
 use t3dd_tasks::test_support::exclusive_node;
 
 use t3dd_base::{ModuleName, NameKey, Nanos, Rate, TickIndex, TrackId};
@@ -43,43 +43,52 @@ const LOOK: Duration = Duration::from_micros(200);
 
 /// Waits until `done`, failing with `what` past `TEST_WAIT_LIMIT`: a test waits for a state,
 /// never for a fixed time.
-pub fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+pub fn wait_for(what: &str, done: impl FnMut() -> bool) {
+    wait_by(Instant::now() + TEST_WAIT_LIMIT, what, done);
+}
+
+/// Waits until `done`, failing with `what` past `deadline`: the waits that follow one another
+/// inside one other wait share one deadline, shorter than that wait, rather than a bound each
+/// (core.md amendment 71 point 2).
+pub fn wait_by(deadline: Instant, what: &str, mut done: impl FnMut() -> bool) {
     assert!(
-        t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, LOOK, &mut done),
+        t3dd_base::test_support::until_within(
+            deadline.saturating_duration_since(Instant::now()),
+            LOOK,
+            &mut done
+        ),
         "never came: {what}"
     );
 }
 
-/// Sets a flag to `value` when dropped: a block a test placed is lifted even when one of its
-/// assertions fails first.
-pub struct Lift<'a> {
-    flag: &'a AtomicBool,
-    value: bool,
-}
+/// Runs `lower` when dropped: the guard of holds a test raises inside the steps of its loop
+/// (`Rig::run_until`), where a `Lift` (`t3dd_base::test_support`) cannot follow. Moved into those steps, it falls with them as
+/// the watch of the loop gives up, so that a loop held by a step that never came is let go, ends,
+/// and the test fails with its own message.
+pub struct Lowered(Option<Box<dyn FnOnce() + Send>>);
 
-impl<'a> Lift<'a> {
-    /// Sets `flag` to `value` at the drop.
-    pub fn new(flag: &'a AtomicBool, value: bool) -> Self {
-        Self { flag, value }
-    }
-
-    /// Sets the hold `flag` now, and clears it at the drop.
-    pub fn holding(flag: &'a AtomicBool) -> Self {
-        flag.store(true, Ordering::Release);
-        Self::new(flag, false)
+impl Lowered {
+    /// The guard that runs `lower` at its drop.
+    pub fn new(lower: impl FnOnce() + Send + 'static) -> Self {
+        Self(Some(Box::new(lower)))
     }
 }
 
-impl Drop for Lift<'_> {
+impl Drop for Lowered {
     fn drop(&mut self) {
-        self.flag.store(self.value, Ordering::Release);
+        if let Some(lower) = self.0.take() {
+            lower();
+        }
     }
 }
 
-/// Holds while `flag` is set, at most half the bound of a wait of the tests: an image or a lot
-/// held by a test that fails still ends, and the test with its own message.
+/// Holds while `flag` is set. The test lowers it by a guard (`t3dd_base::test_support::Lift`) or
+/// in a step of its loop;
+/// the bound of last resort is the bound of a whole test (`TEST_RUN_LIMIT`), above every wait of
+/// the test, so that a hold never lets go by itself before the test saw what it must (core.md
+/// amendment 71 point 2).
 pub fn hold_while(flag: &AtomicBool) {
-    let _let_go = until_within(TEST_INNER_WAIT_LIMIT, Duration::ZERO, &mut || {
+    let _let_go = until_within(TEST_RUN_LIMIT, Duration::ZERO, &mut || {
         !flag.load(Ordering::Acquire)
     });
 }

@@ -54,9 +54,8 @@ use t3dd_settings::SettingValue;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot};
 
 use l2_common::settings::{TrialSettings, TrialTrack};
-use l2_common::{
-    ImageProbe, Lift, MS, Rig, STEP_120, TestStage, graph_of, idle_service, locked, within,
-};
+use l2_common::{ImageProbe, MS, Rig, STEP_120, TestStage, graph_of, idle_service, locked, within};
+use t3dd_base::test_support::Lift;
 use trial::{TestSettings, add_track_in, core, idle};
 
 /// The step an entity jumps at, once, by `HOP_METRES` on the first axis.

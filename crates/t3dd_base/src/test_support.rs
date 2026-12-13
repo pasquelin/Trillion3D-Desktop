@@ -3,7 +3,8 @@
 //! amendment 69): for the tests of every crate, the outcome of a test ([`Outcome`]), the key of a
 //! text ([`name_key`]), a generator
 //! of scattered numbers, the same on every machine ([`Draws`]), the one wait for a fact, the bound
-//! of a wait inside another and the pause between two looks, the list
+//! of a wait inside another and the pause between two looks, the guard that lifts a hold of a
+//! test as it falls ([`Lift`]), the list
 //! of the Rust files of a folder, which the tests that read a crate's source walk, the check of a
 //! crate's list of error codes, what a program of the system prints, a file written with its
 //! folders, a folder of a test removed at its end ([`TestFolder`]), the run of a test body on a

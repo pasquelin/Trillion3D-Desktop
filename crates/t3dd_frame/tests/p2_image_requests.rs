@@ -30,8 +30,8 @@ use t3dd_tasks::{BoundGraph, ExclusiveOutcome, Scheduler};
 
 use asleep::put_to_sleep;
 use l2_common::{
-    Probe, Rig, STEP_120, TestStage, graph_of, hold_while, idle_service, image, locked, within,
-    within_alone,
+    Lowered, Probe, Rig, STEP_120, TestStage, graph_of, hold_while, idle_service, image, locked,
+    within, within_alone,
 };
 use rest::{Relay, seen_rig};
 
@@ -296,7 +296,16 @@ fn an_image_request_at_rest_wakes_the_conductor_once() {
         let (watch, watched, said) = (Arc::clone(&seen), Arc::clone(&shown), Arc::clone(&step));
         let episode_said = Arc::clone(&episode);
         let base = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
+        // The gate and the hold the steps raise, lowered as the steps fall, done or not.
+        let lowered = {
+            let (waits, drawings) = (Arc::clone(&seen), Arc::clone(&shown));
+            Lowered::new(move || {
+                waits.gate.store(false, Ordering::Release);
+                drawings.hold.store(false, Ordering::Release);
+            })
+        };
         rig.run_until(TEST_WAIT_LIMIT, move || {
+            let _lowered = &lowered;
             match said.load(Ordering::Acquire) {
                 0 if watch.resting.load(Ordering::Acquire) => {
                     for (base, count) in base.iter().zip([&watch.woken, &watch.timed]) {
@@ -579,7 +588,13 @@ fn a_request_raised_before_the_rest_keeps_the_conductor_from_sleeping() {
         let said = Arc::clone(&step);
         // The wakes of the loop when the held image is let go.
         let woken_at = AtomicU64::new(0);
+        // The hold the steps raise, lowered as the steps fall, done or not.
+        let lowered = {
+            let drawings = Arc::clone(&shown);
+            Lowered::new(move || drawings.hold.store(false, Ordering::Release))
+        };
         rig.run_until(TEST_WAIT_LIMIT, move || {
+            let _lowered = &lowered;
             match said.load(Ordering::Acquire) {
                 // At rest: one cycle, by a wake of the test, whose relay asks for the image.
                 0 if watch.resting.load(Ordering::Acquire) => {

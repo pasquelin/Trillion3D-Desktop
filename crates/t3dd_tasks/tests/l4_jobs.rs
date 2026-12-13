@@ -13,7 +13,6 @@ mod journal_lines;
 mod l4_common;
 mod l4_holds;
 mod poll;
-mod released;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
@@ -24,8 +23,8 @@ use t3dd_command::test_support::local_person;
 use journal_lines::journal_lines;
 use l4_common::{one_level, until, within};
 use l4_holds::{family_of_thread, hold};
-use released::Released;
-use t3dd_base::test_support::TEST_INNER_WAIT_LIMIT;
+use t3dd_base::test_support::Lift;
+use t3dd_base::test_support::TEST_RUN_LIMIT;
 use t3dd_base::{HasErrorCode, HostSet, KnownModule, ModuleName, NanoDuration};
 use t3dd_command::{
     CallRequest, CallSource, CommandSettingsValues, JobPriority, JobReport, JobStep, Registry,
@@ -214,7 +213,7 @@ fn registry_gone_drops_its_jobs() {
     within(|| {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let _released = Lift::releasing(&release);
         // The worker of service busy: the job of the command waits on its shelf.
         let busy = hold(&scheduler, Band::Service, &release)?;
         let registry = registry(&scheduler)?;
@@ -318,7 +317,7 @@ fn stepped_job_taken_by_service_while_a_run_is_open() {
         // Between two runs, the frame workers take steps too: the worker of service held,
         // they alone run this one.
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let _released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
         let (job, ran, families) = steps(50);
         spawner.spawn_job(job, traits(JobPriority::Normal))?;
@@ -345,7 +344,7 @@ fn a_job_cancelled_before_its_first_step_never_runs_and_one_cancelled_later_ends
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let _released = Lift::releasing(&release);
         // Every worker busy: the job waits for its first step. The service first: on one
         // level it helps the frame, and would take the task of frame held.
         let service = hold(&scheduler, Band::Service, &release)?;
@@ -567,7 +566,7 @@ fn overflowed_token_comes_back() {
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let _released = Lift::releasing(&release);
         // The one worker of service busy: the steps wait on the shelf.
         let busy = hold(&scheduler, Band::Service, &release)?;
         let mut counts = Vec::new();
@@ -602,7 +601,7 @@ fn the_reserve_of_the_jobs_refuses_when_full() {
         assert_eq!(scheduler.status().jobs.stepped_places, least);
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let _released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
         for _ in 0..least {
             spawner.spawn_job(steps(1).0, traits(JobPriority::Normal))?;
@@ -743,9 +742,10 @@ impl SteppedJob for GatedSteps {
     fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
         if !self.inside.swap(true, Ordering::AcqRel) {
             let gate = &self.gate;
-            // Half the bound of the wait of the test around it: a gate never opened lets the
-            // worker go first, and the message read is the test's own.
-            let _gated = poll::until_within(TEST_INNER_WAIT_LIMIT, || gate.load(Ordering::Acquire));
+            // Opened by the guard of the test (`Lift`), whatever way it ends; at most the
+            // bound of a whole test, as a last resort: never by itself before the test saw what
+            // it must.
+            let _gated = poll::until_within(TEST_RUN_LIMIT, || gate.load(Ordering::Acquire));
         }
         self.families
             .lock()
@@ -775,6 +775,7 @@ fn a_blocking_step_without_workers_of_service_never_runs_on_a_frame_worker() {
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
         );
+        let opened = Lift::releasing(&gate);
         let ran = Arc::new(AtomicU64::new(0));
         let families = Arc::new(Mutex::new(Vec::new()));
         scheduler.job_spawner().spawn_job(
@@ -795,7 +796,7 @@ fn a_blocking_step_without_workers_of_service_never_runs_on_a_frame_worker() {
         // after.
         config.service_workers = Count::Set(0);
         scheduler.apply(&config, &topology)?;
-        gate.store(true, Ordering::Release);
+        drop(opened);
         assert!(until(|| ran.load(Ordering::Acquire) >= 1));
         // The frame worker woken by work of its own looks at what it may take after.
         let frame_task =
@@ -912,7 +913,7 @@ fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
         let topology = one_level(4);
         let scheduler = Scheduler::start(&config, &topology)?;
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let _released = Lift::releasing(&release);
         // The worker of service busy: the first step of the job waits on its shelf.
         let busy = hold(&scheduler, Band::Service, &release)?;
         let (job, ran, families) = steps(5);

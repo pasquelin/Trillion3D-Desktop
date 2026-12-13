@@ -16,7 +16,8 @@ use t3dd_settings::SettingValue;
 
 use super::commands::test_commands;
 use super::trial::{SECOND, TestSettings, add_served_track, core, ran, service_graph};
-use crate::l2_common::{Lift, Rig, STEP_120, locked, wait_for, within, within_alone};
+use crate::l2_common::{Rig, STEP_120, locked, wait_for, within, within_alone};
+use t3dd_base::test_support::Lift;
 
 /// A double of the reloader. Its look says `pending`, after it waits while `hold` is set: the
 /// work of the lot before the swap, as long as the test wants. Its swap says, at each call,
@@ -53,9 +54,10 @@ impl Reloader {
 impl CodeSwap for Reloader {
     fn has_pending(&self) -> bool {
         self.entered.store(true, Ordering::Release);
-        // Held at most the bound of a whole test: a hold spans several waits of the test in a
-        // row (the look begun, the cap passed), longer than the bound of one; a hold never let
-        // go still ends, and the test fails on its own wait first.
+        // Held until the guard of the test (`Lift`) falls, whatever way the test ends. A hold
+        // spans several waits of the test in a row (the look begun, the cap passed): at most the
+        // bound of a whole test, as a last resort, never by itself before the test saw what it
+        // must.
         let _let_go = t3dd_base::test_support::until_within(
             t3dd_base::test_support::TEST_RUN_LIMIT,
             Duration::ZERO,

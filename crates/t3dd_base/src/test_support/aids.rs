@@ -2,7 +2,7 @@
 //! but the bound of a wait, which it holds itself (core.md amendment 69 point 7).
 
 use core::fmt::Debug;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
 
 /// The outcome of a test, or of a step of one that gives a value: a failure says what went
@@ -179,7 +179,10 @@ pub const fn half_below(bound: core::time::Duration) -> core::time::Duration {
         Some(half) => half,
         None => core::time::Duration::ZERO,
     };
-    assert!(half.as_nanos() < bound.as_nanos(), "a bound of nothing has no half below it");
+    assert!(
+        half.as_nanos() < bound.as_nanos(),
+        "a bound of nothing has no half below it"
+    );
     half
 }
 
@@ -213,6 +216,41 @@ pub fn until_within(
         }
     }
     true
+}
+
+/// A flag of a test set to a value when the guard falls: a hold, a gate or a block the test
+/// placed is lifted at its place in the test, or as the test unwinds after a failure, a panic or
+/// a `?`, so that it never holds a thread past the test. The one writing of that guard of the
+/// tests of every crate (core.md amendment 71 point 2): what a hold waits for at most is
+/// [`TEST_RUN_LIMIT`], a bound of last resort, the guard letting it go.
+#[must_use = "the flag is set when the guard falls"]
+pub struct Lift<'a> {
+    flag: &'a AtomicBool,
+    value: bool,
+}
+
+impl<'a> Lift<'a> {
+    /// Sets `flag` to `value` when the guard falls.
+    pub fn new(flag: &'a AtomicBool, value: bool) -> Self {
+        Self { flag, value }
+    }
+
+    /// Raises the hold `flag` now, and lowers it when the guard falls.
+    pub fn holding(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self::new(flag, false)
+    }
+
+    /// Raises the release `flag` when the guard falls: what waits for it is let go.
+    pub fn releasing(flag: &'a AtomicBool) -> Self {
+        Self::new(flag, true)
+    }
+}
+
+impl Drop for Lift<'_> {
+    fn drop(&mut self) {
+        self.flag.store(self.value, Ordering::SeqCst);
+    }
 }
 
 /// Every Rust file under `folder`, sub-folders included, sorted: the source a test reads to check

@@ -10,7 +10,6 @@ mod image_period;
 mod l4_common;
 mod l4_runs;
 mod poll;
-mod released;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -19,9 +18,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use l4_common::{one_level, until, within};
 use l4_runs::{held_run, held_run_config};
-use released::Released;
 use t3dd_base::NanoDuration;
-use t3dd_base::test_support::TEST_INNER_WAIT_LIMIT;
+use t3dd_base::test_support::Lift;
+use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_RUN_LIMIT};
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Counter, LaneReading, LaneSpec, NoThreads, Scheduler,
     SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits,
@@ -158,7 +157,7 @@ fn stopped_head(max: u32, test: usize) -> Result<(), TaskError> {
     let mut me = scheduler
         .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
     let release = Arc::new(AtomicBool::new(false));
-    let _released = Released(Arc::clone(&release));
+    let _released = Lift::releasing(&release);
     let ticket = held_run(&scheduler, &mut me, &release);
     let lane = scheduler.open_lane(spec("test.stopped", max, 64, Band::Deferred))?;
     let test_word = u64::try_from(test).unwrap_or(0);
@@ -225,7 +224,7 @@ fn lane_resumes_when_its_run_closes() {
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let _released = Lift::releasing(&release);
         let ticket = held_run(&scheduler, &mut me, &release);
         let lane = scheduler.open_lane(spec("test.resumes", 1, 8, Band::Service))?;
         lane.push(&RESUMED_KIND, TaskPayload::default(), Some(ticket))?;
@@ -290,7 +289,7 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let _released = Lift::releasing(&release);
         let ticket = held_run(&scheduler, &mut me, &release);
         let lane = scheduler.open_lane(spec("test.full", 1, 4, Band::Deferred))?;
         lane.push(&NEVER_KIND, TaskPayload::default(), Some(ticket))?;
@@ -402,9 +401,9 @@ fn long_element(_ctx: &TaskContext<'_>, payload: TaskPayload) {
     // The first holds until the other task is posted: the test never races the lane.
     if payload.0[0] == 0 {
         FIRST_IN.store(true, Ordering::Release);
-        // Half the bound of the wait of the test around it: a first never let go lets the worker
-        // go first, and the message read is the test's own.
-        let _went = poll::until_within(TEST_INNER_WAIT_LIMIT, || FIRST_GO.load(Ordering::Acquire));
+        // Let go by the guard of the test (`Lift`), whatever way it ends; at most the bound
+        // of a whole test, as a last resort: never by itself before the test saw what it must.
+        let _went = poll::until_within(TEST_RUN_LIMIT, || FIRST_GO.load(Ordering::Acquire));
     }
     std::thread::sleep(Duration::from_millis(4));
     YIELDED
@@ -432,6 +431,7 @@ fn a_drain_gives_the_hand_back_and_keeps_its_place() {
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         const LONG: u64 = 20;
         let lane = scheduler.open_lane(spec("test.yields", 1, 64, Band::Service))?;
+        let first_goes = Lift::releasing(&FIRST_GO);
         for at in 0..LONG {
             lane.push(&LONG_ELEMENT, TaskPayload([at, 0, 0, 0]), None)?;
         }
@@ -444,7 +444,7 @@ fn a_drain_gives_the_hand_back_and_keeps_its_place() {
                 OTHER_SAW.store(u64::try_from(seen).unwrap_or(0), Ordering::Release);
             }),
         )?;
-        FIRST_GO.store(true, Ordering::Release);
+        drop(first_goes);
         assert!(until(|| scheduler.is_finished(other)));
         let order = || {
             YIELDED

@@ -14,9 +14,10 @@ use t3dd_frame::settings::FrameMailboxSettings;
 use t3dd_frame::track::TrackState;
 
 use crate::l2_common::{
-    ImageProbe, Lift, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service,
-    image_graph, locked, main_service, service_lots, spec, wait_for, within,
+    ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
+    locked, main_service, service_lots, spec, wait_for, within,
 };
+use t3dd_base::test_support::Lift;
 
 #[test]
 fn settings_mailbox_moves_allocate_nothing() {

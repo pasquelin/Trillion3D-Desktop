@@ -7,7 +7,6 @@ mod attach_answer;
 mod journal_lines;
 mod l2_common;
 mod poll;
-mod released;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
@@ -16,7 +15,7 @@ use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 use attach_answer::AttachAnswer;
 use journal_lines::journal_lines;
 use l2_common::{one_level, quiet_config, until, within};
-use released::Released;
+use t3dd_base::test_support::Lift;
 use t3dd_base::{ModuleName, NanoDuration};
 use t3dd_command::{JobPriority, JobStep};
 use t3dd_tasks::test_support::DOES_NOTHING;
@@ -283,7 +282,7 @@ fn stop_inside_a_task_of_an_attached_thread_waits_for_no_worker() {
         let (scheduler, bodies) = counted(&SchedulerConfig::for_tests(1, 0))?;
         let began = Arc::new(AtomicBool::new(false));
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let _released = Lift::releasing(&release);
         scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), holder(&began, &release))?;
         assert!(until(|| began.load(Ordering::Acquire)));
         let mut me = scheduler.attach_current_thread(
@@ -1254,7 +1253,7 @@ fn a_panic_out_of_a_wait_gives_its_search_back() {
     within(|| {
         let (scheduler, _bodies) = counted(&SchedulerConfig::for_tests(2, 0))?;
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
+        let _released = Lift::releasing(&release);
         let (began, also_began) = (
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
@@ -1359,7 +1358,7 @@ fn a_step_running_through_a_stop_that_does_not_wait_gives_its_outcome() {
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
         );
-        let _released = Released(Arc::clone(&release));
+        let _released = Lift::releasing(&release);
         scheduler.job_spawner().spawn_job(
             Box::new(HeldStep {
                 began: Arc::clone(&began),
