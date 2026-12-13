@@ -63,6 +63,10 @@ pub struct HostState {
     /// decides to sleep. Shared with the waker of the journal, which holds nothing else of this
     /// state.
     pub(crate) journal_wakes: Arc<AtomicU64>,
+    /// The wakes given by the boundary of a program that holds the main track, for a due of the
+    /// stop the loop asleep could not know (`LoopWaker::look_again`): none of them runs a lot.
+    /// Shared with the waker of the loop, which holds nothing else of this state.
+    pub(crate) due_wakes: Arc<AtomicU64>,
     /// The drains of the journal the loop posted.
     pub(crate) drains_posted: AtomicU64,
     /// The wakes given by an emitter of events on another thread than the loop's, the first
@@ -94,6 +98,7 @@ impl HostState {
             changed_lots: AtomicU64::new(0),
             sleeps: AtomicU64::new(0),
             journal_wakes: Arc::new(AtomicU64::new(0)),
+            due_wakes: Arc::new(AtomicU64::new(0)),
             drains_posted: AtomicU64::new(0),
             event_wakes: Arc::new(AtomicU64::new(0)),
             event_sorts: AtomicU64::new(0),
@@ -113,6 +118,13 @@ impl HostState {
     /// The times the loop slept so far, each counted once it woke to work.
     pub fn sleeps(&self) -> u64 {
         self.sleeps.load(Ordering::Acquire)
+    }
+
+    /// The wakes given for a due of the stop armed on the thread of a program so far: none of
+    /// them ran a lot.
+    pub fn due_wakes(&self) -> u64 {
+        // Relaxed: a count, ordering nothing.
+        self.due_wakes.load(Ordering::Relaxed)
     }
 
     /// The wakes given by the journal so far: none of them ran a lot.
@@ -207,7 +219,7 @@ pub struct ServedBy {
     pub(crate) main_track: MainTrackHolder,
     /// Whether the opener of the main track can no longer be given: given once already, or the
     /// facade holds the track (set from the start).
-    pub(crate) opener_given: AtomicBool,
+    pub(crate) opener_closed: AtomicBool,
     /// Whether the program opened its main track once: a track not ready since is closed.
     pub(crate) track_opened: Arc<AtomicBool>,
     /// What wakes the service loop of the host, which the track of a program wakes to read the
@@ -250,7 +262,7 @@ impl ServedBy {
     /// `engine.main_track_held`: the facade holds the main track (`MainTrackHolder::Facade`), or
     /// the opener was given already; nothing is opened.
     pub fn program_track_opener(&self) -> Result<ProgramTrackOpener, EngineError> {
-        if self.opener_given.swap(true, Ordering::AcqRel) {
+        if self.opener_closed.swap(true, Ordering::AcqRel) {
             return Err(error::main_track_held());
         }
         Ok(ProgramTrackOpener {
@@ -268,16 +280,19 @@ impl ServedBy {
     /// # Errors
     ///
     /// `engine.main_track_not_open`: the program holds the main track and has not opened it with
-    /// its waker yet, or has closed it since — the message says which. `engine.part_refused`: the thread did not start, or the scheduler stops, the
-    /// cause in the message.
+    /// its waker yet, or has closed it since — the message says which. `engine.part_refused`: the
+    /// thread did not start, or the scheduler stops, the cause in the message.
     pub fn spawn_dedicated(
         &self,
         name: &'static str,
         body: Box<dyn FnOnce() + Send>,
     ) -> Result<(), EngineError> {
+        // Whether it was opened, read before whether it is ready: a track opened between the two
+        // reads is never told closed.
+        let opened = self.track_opened.load(Ordering::Acquire);
         if self.main_track == MainTrackHolder::Program && !self.commands.track_ready(TrackId::MAIN)
         {
-            return Err(if self.track_opened.load(Ordering::Acquire) {
+            return Err(if opened {
                 error::main_track_closed()
             } else {
                 error::main_track_not_open()
@@ -360,7 +375,9 @@ impl ProgramTrackOpener {
     /// that holds), `waker` let go:
     /// `engine.part_refused`, the registry refuses the opening (bounds out of their range, no
     /// identifier left), its cause in the message; `engine.main_track_held`, the track has an own
-    /// wake already, and the track this call opened is closed again, every call answered.
+    /// wake already, and the track this call opened is closed again, every call answered: the
+    /// opener given back then opens nothing more, the own wake being set once for the life of the
+    /// registry.
     pub fn open(
         self,
         limits: &PlayLimits,
@@ -401,9 +418,9 @@ impl ProgramTrackOpener {
 /// its tables and the reads waiting `command.not_found`; then the service is woken, which releases
 /// a stop held.
 ///
-/// It stays on the thread that opened the track, its holder (it is not `Send`, as a guard of a lock):
-/// the registry knows the holder by its thread, which alone wakes nothing by its own deposits and
-/// alone opens the track again.
+/// It stays on the thread that opened the track, its holder (it is not `Send`, as a guard of a
+/// lock): the registry knows the holder by its thread, which alone wakes nothing by its own
+/// deposits and alone opens the track again.
 pub struct ProgramTrack {
     /// What the boundary holds; taken once, by the closing.
     commands: Option<TrackCommands>,
@@ -466,12 +483,17 @@ impl ProgramTrack {
             world,
         };
         let (boundary, reads) = play_main_boundary(&self.registry, &mut view, commands, step, None);
-        // A due this boundary armed, or armed again later because the calls before the stop
-        // moved: the loop reads it at its next decision to sleep. The loop may sleep without any
-        // due — the one before passed, it woke this track and sleeps on —: compared by value, a
-        // new due is never missed. The same due, or none, needs nothing.
+        // A due this boundary armed, or armed again because the calls before the stop moved,
+        // that the loop asleep cannot know: there was none before, or the one before has passed —
+        // the loop, woken by it, woke this track and sleeps without a due. A due still ahead
+        // before needs nothing: the loop wakes at it and reads the new one; so a slow reader that
+        // moves the calls before a held stop at each image wakes the loop once per due, never
+        // once per image (DEC-080). The clock is read only when the due changed.
         let due_after = self.registry.stop_due();
-        if due_after.is_some() && due_after != due_before {
+        if due_after.is_some()
+            && due_after != due_before
+            && due_before.is_none_or(|before| before <= self.registry.clock().now())
+        {
             self.service.look_again();
         }
         ProgramBoundaryReport {

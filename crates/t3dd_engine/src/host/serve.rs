@@ -75,7 +75,7 @@ impl RunningHost {
             commands: Arc::clone(&service_loop.commands),
             main_track,
             // Nothing to give when the facade holds the track.
-            opener_given: AtomicBool::new(main_track == MainTrackHolder::Facade),
+            opener_closed: AtomicBool::new(main_track == MainTrackHolder::Facade),
             track_opened: Arc::new(AtomicBool::new(false)),
             loop_waker: Arc::clone(service_loop.waker()),
             agent,

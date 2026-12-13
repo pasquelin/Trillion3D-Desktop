@@ -509,8 +509,30 @@ fn a_program_boundary_allocates_nothing_when_nothing_comes() {
     assert_eq!(code, ExitCode::SUCCESS);
 }
 
-/// A command two sets of the program declare refuses the start, both sets named. Fault posed: the
-/// refusal of the registry alone → no set named.
+/// A second set of the program, with a command of the first.
+#[t3dd_command::command_set(module = "test")]
+mod counter_again_commands {
+    use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
+
+    /// Answer nothing, under the name of a command of the first set of the program.
+    #[command(name = "test.counter.add", effect = observe, scope = global, example(args = "{}"))]
+    fn again(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+        Ok(NoResult::default())
+    }
+}
+
+/// The refusal a start of the program `program` on `project` gives, as text.
+fn refusal_of(project: &Project, program: ProgramCommands) -> String {
+    let Err(refused) = start(program_launch(project, &[], program)) else {
+        panic!("the start is refused");
+    };
+    assert_eq!(refused.code.as_str(), "engine.freeze_refused");
+    t3dd_engine::error_text(&refused)
+}
+
+/// A command two sets of the program declare refuses the start, both sets named; the same set
+/// passed twice, « declared twice » by it. Fault posed: the refusal of the registry alone → no set
+/// named; the sets compared by what they are named → the same set named as two.
 #[test]
 fn a_command_two_sets_of_the_program_declare_names_both() {
     let _alone = alone();
@@ -518,21 +540,55 @@ fn a_command_two_sets_of_the_program_declare_names_both() {
     const TWO_SETS: ProgramCommands = ProgramCommands {
         sets: &[
             &program::counter_commands::SET,
-            &program::counter_commands::SET,
+            &counter_again_commands::SET,
         ],
         ..PROGRAM
     };
-    let Err(refused) = start(program_launch(&project, &[], TWO_SETS)) else {
-        panic!("a command declared by two sets of the program is refused");
-    };
-    assert_eq!(refused.code.as_str(), "engine.freeze_refused");
-    let text = t3dd_engine::error_text(&refused);
+    let text = refusal_of(&project, TWO_SETS);
     assert!(
         text.contains(
             "test.counter.add is declared by the set of the program (editor) and by the set of the program (editor)"
         ),
         "{text}"
     );
+    const ONE_SET_TWICE: ProgramCommands = ProgramCommands {
+        sets: &[
+            &program::counter_commands::SET,
+            &program::counter_commands::SET,
+        ],
+        ..PROGRAM
+    };
+    let text = refusal_of(&project, ONE_SET_TWICE);
+    assert!(
+        text.contains("test.counter.add is declared twice by the set of the program (editor)"),
+        "{text}"
+    );
+}
+
+/// A set of the program with a command out of the domains it may declare.
+#[t3dd_command::command_set]
+mod misplaced_commands {
+    use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
+
+    /// Answer nothing, in a domain the foundation does not hold.
+    #[command(name = "probe.state.get", effect = observe, scope = global, example(args = "{}"))]
+    fn misplaced(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+        Ok(NoResult::default())
+    }
+}
+
+/// A set of the program the registry refuses for another cause than a name declared twice says it
+/// is the program's. Fault posed: the refusal of the registry alone → the set never named.
+#[test]
+fn a_set_of_the_program_refused_otherwise_is_named() {
+    let _alone = alone();
+    let project = Project::new(None);
+    const MISPLACED: ProgramCommands = ProgramCommands {
+        sets: &[&misplaced_commands::SET],
+        ..PROGRAM
+    };
+    let text = refusal_of(&project, MISPLACED);
+    assert!(text.contains(": the set of the program (editor)"), "{text}");
 }
 
 /// The program of the tests with a command of the loop of the conductor.
@@ -573,7 +629,7 @@ fn a_command_of_the_program_a_set_after_it_declares_names_both() {
     let text = t3dd_engine::error_text(&refused);
     assert!(
         text.contains(
-            "frame.output.activity.list is declared by the set of the program (editor) and by the set of the foundation"
+            "frame.output.activity.list is declared by the set of the program (editor) and by the set of the conductor"
         ),
         "{text}"
     );

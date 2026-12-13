@@ -84,6 +84,9 @@ pub struct LoopWaker {
     wakes: Arc<AtomicU64>,
     /// The wakes of the journal, as the state of the host counts them.
     journal_wakes: Arc<AtomicU64>,
+    /// The wakes for a due of the stop armed on the thread of a program, as the state of the host
+    /// counts them.
+    due_wakes: Arc<AtomicU64>,
     /// The wakes of the emitters of events on other threads, as the state of the host counts
     /// them.
     event_wakes: Arc<AtomicU64>,
@@ -97,6 +100,7 @@ impl LoopWaker {
             woken: AtomicBool::new(false),
             wakes: Arc::clone(&state.wakes),
             journal_wakes: Arc::clone(&state.journal_wakes),
+            due_wakes: Arc::clone(&state.due_wakes),
             event_wakes: Arc::clone(&state.event_wakes),
         }
     }
@@ -126,6 +130,8 @@ impl LoopWaker {
     /// the due of a stop held behind stuck calls on the thread of the program: the loop, asleep
     /// without that due, sleeps until it from now on (`sleep_due`). Lock-free, allocates nothing.
     pub(crate) fn look_again(&self) {
+        // Relaxed: a count read by the tests, ordering nothing.
+        self.due_wakes.fetch_add(1, Ordering::Relaxed);
         self.unpark();
     }
 

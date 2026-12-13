@@ -1208,39 +1208,46 @@ fn common_start(
     ];
     // Couture B: a host with a conductor adds the commands of the loop, those of the host of the
     // modules and the sets of each module present, in the order of the start.
-    let module_sets = modules.iter().flat_map(|host| {
-        [
-            &t3dd_frame::commands::FRAME_SET,
-            &t3dd_module::commands::SET,
-            &crate::engine_commands::tracks::TRACK_SET,
-        ]
-        .into_iter()
-        .chain(
-            host.declarations()
-                .flat_map(|(_, declared)| declared.command_sets().iter().copied()),
-        )
-    });
+    let module_sets = || {
+        modules.iter().flat_map(|host| {
+            [
+                &t3dd_frame::commands::FRAME_SET,
+                &t3dd_module::commands::SET,
+                &crate::engine_commands::tracks::TRACK_SET,
+            ]
+            .into_iter()
+            .map(|set| (set, NamedSet::Conductor))
+            .chain(
+                host.declarations()
+                    .flat_map(|(_, declared)| declared.command_sets().iter().copied())
+                    .map(|set| (set, NamedSet::of(set))),
+            )
+        })
+    };
     // The sets of the program after those of the foundation and before those of the modules
     // (amendment 68 point 4): one catalogue. A name declared twice, the program being one of the
     // two, refuses the start with both sets named; any other, as the registry says it.
+    // Built again only by a refusal, which reads the sets before it: nothing kept when every set
+    // is inscribed.
     let kind = launch.kind.as_str();
-    let named_sets = base_sets
-        .iter()
-        .map(|set| (*set, NamedSet::of(set)))
-        .chain(
-            launch
-                .program
-                .sets
-                .iter()
-                .map(|set| (*set, NamedSet::Program(kind))),
-        )
-        .chain(module_sets.map(|set| (set, NamedSet::of(set))));
-    let mut inscribed: Vec<(&'static t3dd_command::CommandSet, NamedSet)> = Vec::new();
-    for (set, named) in named_sets {
-        builder
-            .add_set(set)
-            .map_err(|refused| set_refused(&refused, set, named, &inscribed))?;
-        inscribed.push((set, named));
+    let named_sets = || {
+        base_sets
+            .iter()
+            .map(|set| (*set, NamedSet::of(set)))
+            .chain(
+                launch
+                    .program
+                    .sets
+                    .iter()
+                    .map(|set| (*set, NamedSet::Program(kind))),
+            )
+            .chain(module_sets())
+    };
+    for (rank, (set, named)) in named_sets().enumerate() {
+        builder.add_set(set).map_err(|refused| {
+            let inscribed: Vec<_> = named_sets().take(rank).collect();
+            set_refused(&refused, set, named, &inscribed)
+        })?;
     }
     // `engine.stop` has a place of its own on its way to node S2: a caller that never reads its
     // answers cannot hold the stop back (`commandes.md` amendment 67, `core.md` amendment 60).
@@ -1569,7 +1576,9 @@ fn project_name(project: &Path) -> String {
 enum NamedSet {
     /// A set of the foundation.
     Foundation,
-    /// The set of a module, or of the loop of a conductor, by its module.
+    /// A set a conductor brings: its loop, the host of the modules, the tracks.
+    Conductor,
+    /// The set of a module, by its module.
     Module(&'static str),
     /// A set of the program, by the kind of its host.
     Program(&'static str),
@@ -1587,6 +1596,7 @@ impl core::fmt::Display for NamedSet {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Foundation => f.write_str("the set of the foundation"),
+            Self::Conductor => f.write_str("the set of the conductor"),
             Self::Module(module) => write!(f, "the set of the module {module}"),
             Self::Program(kind) => write!(f, "the set of the program ({kind})"),
         }
@@ -1596,8 +1606,9 @@ impl core::fmt::Display for NamedSet {
 /// The refusal of `set` (`named`) by the registry, `inscribed` the sets before it: for a name
 /// declared twice (`command.name_duplicate`) where the program is one of the two, both sets named
 /// (amendment 68 point 4) — the first command of `set`, in its order, that a set before it or
-/// `set` itself declares already, as the registry reads them —; any other refusal as the registry
-/// says it. The owner of a name is not kept in the registry: `t3dd_command` does not change, and
+/// `set` itself declares already, as the registry reads them; « twice by » the one set when `set`
+/// declares it twice, or is passed twice —; a set of the program refused for another cause says
+/// it is the program's; any other refusal as the registry says it. The owner of a name is not kept in the registry: `t3dd_command` does not change, and
 /// the start, refused, reads the sets again here.
 fn set_refused(
     refused: &t3dd_command::RegistrationError,
@@ -1618,7 +1629,10 @@ fn set_refused(
                 inscribed
                     .iter()
                     .find(|(before, _)| before.commands.iter().any(|other| other.name == decl.name))
-                    .map(|&(_, before)| (decl.name, Some(before)))
+                    // The same set passed twice is the one set.
+                    .map(|&(before, named_before)| {
+                        (decl.name, (!core::ptr::eq(before, set)).then_some(named_before))
+                    })
             })
         })
         .flatten();
@@ -1634,6 +1648,7 @@ fn set_refused(
                 &format!("{refused}: the command {name} is declared by {before} and by {named}"),
             )
         }
+        _ if program => error::freeze("commands", &format!("{refused}: {named}")),
         _ => error::freeze("commands", refused),
     }
 }

@@ -1232,9 +1232,10 @@ fn the_stop_due_wakes_the_program_track_and_runs_no_lot() {
         let window = program::open_window(&served, boundary, program::Plays::WhenTold)?;
         let registry = served.commands();
         let due = hold_the_stop(&registry, &window)?;
-        let before = counts_at_rest(&state, "the loop at rest before the due");
+        // Read at once: the due may come while the loop is looked at.
         let wakes = || window.seen.wakes.load(Ordering::SeqCst);
         let own = wakes();
+        let before = counts_at_rest(&state, "the loop at rest before the due");
         woken_past(&window, own, DUE_WAKES_WITHIN, &format!("the due {due:?}"))?;
         // A second due later: the loop has slept through it too.
         std::thread::sleep(std::time::Duration::from_millis(STOP_WAIT_OF_THE_TEST_MS));
@@ -1265,12 +1266,8 @@ fn a_due_moved_by_a_boundary_wakes_the_track_again() {
         let window = program::open_window(&served, boundary, program::Plays::WhenTold)?;
         let registry = served.commands();
         let first = hold_the_stop(&registry, &window)?;
-        woken_past(
-            &window,
-            window.seen.wakes.load(Ordering::SeqCst),
-            DUE_WAKES_WITHIN,
-            "the first due",
-        )?;
+        let own = window.seen.wakes.load(Ordering::SeqCst);
+        woken_past(&window, own, DUE_WAKES_WITHIN, "the first due")?;
         // A client takes an answer: room for one, which the next boundary moves on.
         registry
             .take_outbound()
@@ -1288,6 +1285,59 @@ fn a_due_moved_by_a_boundary_wakes_the_track_again() {
             DUE_WAKES_WITHIN,
             "the second due",
         )?;
+        window.end(program::WindowEnd::Close).map(drop)
+    });
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+}
+
+/// Fixed (test): the answers a slow reader takes, one per boundary, while the due of the stop is
+/// ahead: far fewer boundaries than the wait of the test lasts.
+const SLOW_READER_TAKES: usize = 8;
+
+/// A slow reader that takes an answer at each image of the program, the stop held: each boundary
+/// moves the calls before the stop and arms a new due, while the one before is still ahead — the
+/// loop wakes at it and reads the new one —: no wake of the loop for those (DEC-080), only for the
+/// first due, and for a due armed once the one before passed. Fault posed: the loop woken at each
+/// due that changes → one wake of the service per image.
+#[test]
+fn a_slow_reader_wakes_the_loop_once_per_due() {
+    let _alone = alone();
+    let (_project, mut host) = host_whose_stop_waits();
+    let boundary = host.service_loop().boundary();
+    let state = Arc::clone(host.state());
+    let (code, _report) = program::serve_program(host, move |served| {
+        let window = program::open_window(&served, boundary, program::Plays::WhenTold)?;
+        let registry = served.commands();
+        hold_the_stop(&registry, &window)?;
+        let armed = state.due_wakes();
+        let clock = registry.clock();
+        let (mut moved_ahead, mut past) = (0, 0);
+        for _ in 0..SLOW_READER_TAKES {
+            let before = registry.stop_due();
+            if before.is_none_or(|due| due <= clock.now()) {
+                break;
+            }
+            registry
+                .take_outbound()
+                .ok_or_else(|| String::from("an answer waits in the outbound queue"))?;
+            window.play()?;
+            let changed = registry.stop_due() != before;
+            // A due that passed during this boundary: its new one is a wake of its own.
+            if before.is_some_and(|due| due <= clock.now()) {
+                past += u64::from(changed);
+                break;
+            }
+            moved_ahead += u32::from(changed);
+        }
+        if moved_ahead == 0 {
+            return Err(String::from("no boundary moved the calls before the stop"));
+        }
+        let woken = state.due_wakes().saturating_sub(armed);
+        if woken != past {
+            return Err(format!(
+                "{moved_ahead} dues armed while the one before was ahead woke the loop: {woken} wakes, {past} due to a due past"
+            ));
+        }
         window.end(program::WindowEnd::Close).map(drop)
     });
     assert_eq!(code, std::process::ExitCode::SUCCESS);
