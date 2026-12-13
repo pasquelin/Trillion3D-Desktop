@@ -196,7 +196,12 @@ impl Registry {
             let Some(inbox) = inboxes.iter_mut().find(|inbox| inbox.run == run) else {
                 // Under the lock of the inboxes: the end of its replay handed its marks over
                 // already, each with the calls it awaits, this one among them if it is one.
-                return self.replay_gone(run, plays, envelope);
+                if plays {
+                    self.answered_after_end(run, envelope.track, envelope.invocation);
+                }
+                // The job its call started stops out of that lock.
+                drop(inboxes);
+                return self.replay_gone(run, false, envelope);
             };
             inbox.answers.push(envelope);
             inbox.job
@@ -227,14 +232,19 @@ impl Registry {
     /// out of that lock, the end of the replay (`ScriptRun::end`). Twice, nothing the second
     /// time but a look.
     fn close_replay(&self, job: JobId, run: &mut ScriptRun) {
+        // Nothing runs for a replay ended: the jobs the answers it did not read started, noted
+        // under the lock, stopped out of it. Nothing allocated when there is none.
+        let mut started = Vec::new();
         self.scripts.close_job(job, |answers| {
             for envelope in answers {
                 run.forget_answer(envelope.invocation);
-                // Nothing runs for a replay ended: a job its call started is stopped.
-                self.stop_job_of(envelope);
+                started.extend(crate::record::started_job(envelope));
             }
             run.hand_over_marks(self);
         });
+        for job in started {
+            let _stopped = self.cancel_job(job);
+        }
         run.end(self);
     }
 
