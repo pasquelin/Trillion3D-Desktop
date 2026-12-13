@@ -3084,17 +3084,20 @@ pub(crate) mod tests {
     /// `images_bring_a_service_point_every_stall_delay` (`docs/design/gpu.md` amendment 26 line 2
     /// (e)): the reference and its watcher, `gpu.epoch.stall_ms` at 20, a deadline of a minute set
     /// first; images submitted and reached, without a destruction, until they brought 8 service
-    /// points, then none; each image is reached once the watcher took a turn for its value armed,
-    /// so that turns without an image new to them pass between images. The rule is checked on the trace of the watcher's own instants, not on a
-    /// count in a window of the test's clock, so a loaded machine only makes the test longer:
+    /// points, then none; each image is reached once the watcher took a turn that began after its
+    /// value was armed and waited, a turn without an image new to it between images. The rule is
+    /// checked on the trace of the watcher's own instants, not on a count in a window of the
+    /// test's clock, so a loaded machine only makes the test longer:
     /// - each deadline an image brings lies `stall_ms` ahead of the turn that saw it, and is never
     ///   brought again before it is served; the turns of the watcher follow one another on its one
     ///   thread, so a deadline is brought no sooner than the service point before it, and served
     ///   no sooner than `stall_ms` later (so at most one service point per `stall_ms`);
-    /// - each deadline is brought by a turn that could see an image new to it: one whose reach
-    ///   began before that turn brought the deadline and ended after the turn before began (so
-    ///   no deadline on a turn without an image, and one service point alone after the last
-    ///   image);
+    /// - each deadline is brought by a turn that could see an image new to it, and an image
+    ///   answers for one deadline only: each deadline, in the order of the trace, takes the oldest
+    ///   image not taken yet whose reach began before the deadline was brought and ended after the
+    ///   turn before began (each image is new to one turn only, so a right watcher always finds
+    ///   one); so no deadline on a turn without an image, and one service point alone after the
+    ///   last image;
     /// - after a service point, the first turn certain to see an image passed since brings the
     ///   next deadline: the first that begins once that image was reached (so one service point
     ///   per `stall_ms` and an image, not one every few turns);
@@ -3109,7 +3112,8 @@ pub(crate) mod tests {
     /// every turn, images or not, never quiet after them; it brings it twice the delay ahead; it
     /// brings it at one turn with an image out of two; it misses the image of one turn that sees
     /// one out of two; it sleeps a second, idle, with a deadline set; it brings a deadline at the
-    /// turn after each service point, image or not.
+    /// turn after each service point, image or not; it brings one deadline more, once, at the turn
+    /// that serves the last.
     #[test]
     fn images_bring_a_service_point_every_stall_delay() -> Outcome {
         let scheduler = scheduler()?;
@@ -3128,16 +3132,18 @@ pub(crate) mod tests {
         // Images pass until they brought their service points, however slow the machine.
         let last_reach = loop {
             let point = submitted(&device);
-            // The watcher takes a turn for the value armed before it is reached: turns that see
-            // no image new to them, where no deadline may be brought.
+            // The watcher takes a turn that begins after the value is armed and waits before it is
+            // reached: a turn that reads the card between the two, so sees no image new to it,
+            // where no deadline may be brought.
             let armed = shared.since_origin(Instant::now());
             assert!(
-                until(|| (0..trace.taken())
-                    .rev()
-                    .filter_map(|index| trace.step(index))
-                    .take_while(|[_, now, _]| *now > armed)
-                    .any(|[kind, ..]| kind == SERVICE_WAIT)),
-                "the watcher never waited for the value armed"
+                until(|| {
+                    let mut steps = (0..trace.taken())
+                        .filter_map(|index| trace.step(index))
+                        .skip_while(|[kind, now, _]| *kind != SERVICE_TURN || *now <= armed);
+                    steps.next().is_some() && steps.any(|[kind, ..]| kind == SERVICE_WAIT)
+                }),
+                "the watcher never took a turn for the value armed"
             );
             let reach_began = shared.since_origin(Instant::now());
             reach(&device, point);
@@ -3195,18 +3201,22 @@ pub(crate) mod tests {
         let mut set: Option<u64> = None;
         // The starts of the turn before and of the current turn.
         let mut turns = (0, 0);
+        // The first image no deadline took yet.
+        let mut free = 0;
         for (index, &[kind, now, at]) in steps.iter().enumerate() {
             match kind {
                 SERVICE_SET => {
                     assert_eq!(set, None, "step {index}: brought again before its service");
                     assert_eq!(at, now + stall, "step {index}: not `stall_ms` ahead");
                     assert!(now >= began, "step {index}: brought before the images");
-                    assert!(
-                        reaches
-                            .iter()
-                            .any(|&(reach_began, ended)| reach_began < now && ended > turns.0),
-                        "step {index}: brought by a turn that saw no image new to it"
-                    );
+                    let matched = reaches
+                        .iter()
+                        .skip(free)
+                        .position(|&(reach_began, ended)| reach_began < now && ended > turns.0);
+                    let Some(position) = matched else {
+                        panic!("step {index}: brought by a turn that saw no image new to it");
+                    };
+                    free += position + 1;
                     set = Some(at);
                 }
                 SERVICE_SERVED => {
