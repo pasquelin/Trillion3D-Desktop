@@ -96,9 +96,7 @@ impl TreeHeld {
         };
         end.map(|()| status)
     }
-}
 
-impl TreeHeld {
     /// Reaps the leader whose end the waiting thread, fallen, never said: the wait blocks until
     /// the last signal ended it. Its status, or `reason`.
     ///

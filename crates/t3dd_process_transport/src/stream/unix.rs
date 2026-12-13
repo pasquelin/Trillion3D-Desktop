@@ -50,10 +50,9 @@ impl ReaderControl {
         self.say(STREAM_GIVEN)
     }
 
-    /// Asks for the drain of the pipe; the reading thread answers `Stop::Drained`: whether a
-    /// drain was asked, always here.
-    pub(crate) fn drain(&self) -> io::Result<bool> {
-        self.say(DRAIN).map(|()| true)
+    /// Asks for the drain of the pipe; the reading thread answers `Stop::Drained`.
+    pub(crate) fn drain(&self) -> io::Result<()> {
+        self.say(DRAIN)
     }
 
     /// Stops the reading thread.
@@ -220,13 +219,12 @@ impl Reading<'_> {
                     self.pipe = case.pipe.take();
                 }
                 DRAIN => {
+                    self.drain_quietly();
                     #[cfg(test)]
                     if super::falls(self.stream, true) {
-                        self.drain_quietly();
                         self.drained_late = true;
                         return false;
                     }
-                    self.drain_quietly();
                     let _told = self.stops.send(Stop::Drained);
                 }
                 CLOSE => return false,

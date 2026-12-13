@@ -863,10 +863,8 @@ impl Transporter {
         };
         let stream_ended = flight.stream_ended;
         let finished = match self.reader.as_ref().map(|(reader, _)| reader.drain()) {
-            // The drain answers.
-            Some(Ok(true)) => false,
-            // The end of the stream ends the call.
-            Some(Ok(false)) => stream_ended,
+            // The drain answers (Unix), or the end of the stream ends the call (Windows).
+            Some(Ok(())) => STREAM_END_ENDS_A_CALL && stream_ended,
             Some(Err(_)) | None => {
                 self.drop_reader();
                 !self.rescue_pipe(true)

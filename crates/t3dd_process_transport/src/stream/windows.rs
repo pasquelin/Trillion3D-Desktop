@@ -27,10 +27,10 @@ impl ReaderControl {
             .map_err(|_| io::Error::other("the reading thread is gone"))
     }
 
-    /// Asks for no drain: the end of the pipe follows the job, and ends the call. Whether a drain
-    /// was asked: never here.
-    pub(crate) fn drain(&self) -> io::Result<bool> {
-        Ok(false)
+    /// Asks for no drain: the end of the pipe follows the job, and ends the call
+    /// (`STREAM_END_ENDS_A_CALL`).
+    pub(crate) fn drain(&self) -> io::Result<()> {
+        Ok(())
     }
 }
 
