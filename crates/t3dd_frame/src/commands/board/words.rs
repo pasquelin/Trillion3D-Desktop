@@ -11,7 +11,8 @@ use crate::clock_source::ClockSourceKind;
 use crate::conductor::{ViewRunState, WaitMethod};
 
 /// Fixed (format): the word of an absent value. No step, instant, track or stage reaches it,
-/// and no part begins with it.
+/// and a part of several words held in an `Option` begins with a word that cannot be it
+/// (`Words::FIRST_BOUNDED`, required at compile time).
 const ABSENT: u64 = u64::MAX;
 
 /// Fixed (format): what two words that name no rate read as, in a field that is never absent:
@@ -69,6 +70,10 @@ impl<'a> WordsIn<'a> {
 
 /// A value kept in one word.
 pub(crate) trait Word: Sized {
+    /// Whether its word never reaches `ABSENT`, whatever its value: a number narrower than a
+    /// word, a yes or no, or a choice by its rank.
+    const BOUNDED: bool;
+
     /// What a word that names no value reads as, in a field that is never absent: the greatest
     /// number, `false`, or, for a choice, the variant it names as its fallback in
     /// `choice_words!`.
@@ -86,6 +91,10 @@ pub(crate) trait Words: Sized {
     /// Fixed (format): its words.
     const LEN: usize;
 
+    /// Whether its first word never reaches `ABSENT`, whatever its value: what a value of
+    /// several words needs to be held in an `Option`, whose absence that word alone tells.
+    const FIRST_BOUNDED: bool;
+
     /// Writes its words.
     fn put(&self, out: &mut WordsOut<'_>);
 
@@ -102,6 +111,7 @@ pub(crate) trait Words: Sized {
 impl<T: Word> Words for T {
     /// Fixed (format): a value in one word.
     const LEN: usize = 1;
+    const FIRST_BOUNDED: bool = T::BOUNDED;
 
     fn put(&self, out: &mut WordsOut<'_>) {
         out.put(self.word());
@@ -117,10 +127,21 @@ impl<T: Word> Words for T {
 }
 
 /// An absent value is as many `ABSENT` words as the value has, its first one read alone; a
-/// value whose words name none reads as absent. A value in one word is absent in one word.
+/// value whose words name none reads as absent, whatever word names none. A value in one word
+/// is absent in one word, which its kind never reaches (`ABSENT`); a value of several words is
+/// held in an `Option` only if its first word cannot be `ABSENT` (`FIRST_BOUNDED`): otherwise
+/// the record does not compile.
 impl<T: Words> Words for Option<T> {
     /// Fixed (format): a value or its absence in the words of the value.
-    const LEN: usize = T::LEN;
+    const LEN: usize = {
+        assert!(
+            T::LEN == 1 || T::FIRST_BOUNDED,
+            "a value of several words held in an Option begins with a bounded word"
+        );
+        T::LEN
+    };
+    /// Its first word is `ABSENT` when it is absent.
+    const FIRST_BOUNDED: bool = false;
 
     fn put(&self, out: &mut WordsOut<'_>) {
         match self {
@@ -146,6 +167,8 @@ impl<T: Words> Words for Option<T> {
 impl Words for Rate {
     /// Fixed (format): two words, its terms.
     const LEN: usize = 2;
+    /// Its numerator is narrower than a word.
+    const FIRST_BOUNDED: bool = true;
 
     fn put(&self, out: &mut WordsOut<'_>) {
         out.put(u64::from(self.num()));
@@ -166,6 +189,7 @@ impl Words for Rate {
 /// Counts by kind, a word each, in their order.
 impl<const N: usize> Words for [u64; N] {
     const LEN: usize = N;
+    const FIRST_BOUNDED: bool = false;
 
     fn put(&self, out: &mut WordsOut<'_>) {
         for count in self {
@@ -180,6 +204,7 @@ impl<const N: usize> Words for [u64; N] {
 }
 
 impl Word for u64 {
+    const BOUNDED: bool = false;
     const MISFIT: Self = u64::MAX;
 
     fn word(&self) -> u64 {
@@ -192,6 +217,7 @@ impl Word for u64 {
 }
 
 impl Word for bool {
+    const BOUNDED: bool = true;
     const MISFIT: Self = false;
 
     fn word(&self) -> u64 {
@@ -208,6 +234,7 @@ impl Word for bool {
 macro_rules! narrow_words {
     ($($number:ty),* $(,)?) => {$(
         impl Word for $number {
+            const BOUNDED: bool = true;
             const MISFIT: Self = <$number>::MAX;
 
             fn word(&self) -> u64 {
@@ -228,6 +255,7 @@ narrow_words!(u16, u32);
 macro_rules! choice_words {
     ($($choice:ty => $misfit:expr),* $(,)?) => {$(
         impl Word for $choice {
+            const BOUNDED: bool = true;
             const MISFIT: Self = $misfit;
 
             fn word(&self) -> u64 {
@@ -253,7 +281,8 @@ choice_words!(
 );
 
 /// Declares a record of the board, or a part of one, with its words: its fields, listed once,
-/// written and read back in their order (`Words`), each in the words of its kind.
+/// written and read back in their order (`Words`), each in the words of its kind. Where it may
+/// be absent, it reads as none as soon as one of its fields names no value.
 macro_rules! in_words {
     (
         $(#[$meta:meta])*
@@ -274,6 +303,9 @@ macro_rules! in_words {
 
         impl $crate::commands::Words for $name {
             const LEN: usize = 0 $(+ <$kind as $crate::commands::Words>::LEN)*;
+            // Its first field's, or none for a part without a field.
+            const FIRST_BOUNDED: bool =
+                [$(<$kind as $crate::commands::Words>::FIRST_BOUNDED,)* false][0];
 
             fn put(&self, out: &mut $crate::commands::WordsOut<'_>) {
                 $($crate::commands::Words::put(&self.$field, out);)*
@@ -285,6 +317,13 @@ macro_rules! in_words {
                 Self {
                     $($field: <$kind as $crate::commands::Words>::take(words),)*
                 }
+            }
+
+            fn take_some(words: &mut $crate::commands::WordsIn<'_>) -> Option<Self> {
+                // Every field taken, in their order, whether each names a value or not; then
+                // none if one does not.
+                $(let $field = <$kind as $crate::commands::Words>::take_some(words);)*
+                Some(Self { $($field: $field?,)* })
             }
         }
     };

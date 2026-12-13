@@ -272,6 +272,10 @@ crate::commands::in_words! {
     /// card's when known, and the period of the stage. Read without a lock by the dispatcher of
     /// P2; kept in the record of the stage on the board, and flattened into the outputs of
     /// `frame.status`.
+    ///
+    /// The processor's time (`cpu_ns`) runs from the launch of the image lot to its return, not
+    /// the time it computed; the period (`period_ns`) runs from the start of the previous image
+    /// to the start of this one.
     #[t3dd_command::command_result]
     #[reflect(name = "frame.frame_load", default)]
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]

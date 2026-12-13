@@ -231,10 +231,8 @@ in_words! {
         pub state: StateWord,
         /// Where it is in its steps.
         pub progress: TrackProgress,
-        /// The numerator of its rate.
-        pub rate_num: u32,
-        /// The denominator of its rate.
-        pub rate_den: u32,
+        /// Its rate, steps per second.
+        pub rate: Rate,
         /// Fixed or variable steps.
         pub step_mode: StepMode,
         /// How its steps become due.
@@ -595,6 +593,26 @@ in_words! {
 }
 
 in_words! {
+    /// The cycles of the conductor, its wakes and the sleeps it skipped: held by the conductor
+    /// itself (`ConductorStatus`), taken whole into what its last cycle changed
+    /// (`ConductorCycle`), and flattened into the conductor of `frame.status`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.cycle_tally", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub struct CycleTally {
+        /// Its cycles.
+        pub cycles: u64,
+        /// Its wakes at a deadline.
+        pub wakes_at_deadline: u64,
+        /// Its wakes before a deadline, by a lot that came back or a command.
+        pub wakes_woken: u64,
+        /// The sleeps it skipped because a lot was already back, or, at rest, because the
+        /// system had asked for an image already: a cycle followed at once.
+        pub sleeps_skipped: u64,
+    }
+}
+
+in_words! {
     /// What the last cycle of the conductor changed at once: its instant, its sleep, its wakes and
     /// its lots in flight. Read apart from its record, and flattened into the conductor of
     /// `frame.status`.
@@ -606,15 +624,9 @@ in_words! {
         pub now_ns: u64,
         /// The instant it sleeps until, in nanoseconds; none: until something wakes it.
         pub deadline_ns: Option<u64>,
-        /// Its cycles.
-        pub cycles: u64,
-        /// Its wakes at a deadline.
-        pub wakes_at_deadline: u64,
-        /// Its wakes before a deadline, by a lot that came back or a command.
-        pub wakes_woken: u64,
-        /// The sleeps it skipped because a lot was already back, or, at rest, because the
-        /// system had asked for an image already: a cycle followed at once.
-        pub sleeps_skipped: u64,
+        /// Its cycles, its wakes and the sleeps it skipped.
+        #[reflect(flatten)]
+        pub tally: CycleTally,
         /// The lots in flight.
         pub in_flight: u64,
     }
@@ -1193,8 +1205,7 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
             next_tick: next.0,
             sim_time_ns: tick_start(clock.anchor(), next).0,
         },
-        rate_num: clock.rate().num(),
-        rate_den: clock.rate().den(),
+        rate: clock.rate(),
         step_mode: clock.step_mode(),
         clock_mode: clock.mode(),
         speed_bits: clock.real_anchor().speed.as_f64().to_bits(),
@@ -1259,16 +1270,12 @@ fn cycle_counts(
     deadline: Option<Nanos>,
 ) -> CycleCounts {
     CycleCounts {
-        // The counts of the cycle are the conductor's own (`ConductorStatus`), which the engine
-        // reads field by field: gathered here with the instant, the sleep and the lots in
-        // flight, which it does not hold (`frame.md` amendment 53 point 10).
+        // The counts of the cycle are the conductor's own part (`ConductorStatus::tally`), taken
+        // whole with the instant, the sleep and the lots in flight, which it does not hold.
         conductor: ConductorCycle {
             now_ns: now.0,
             deadline_ns: deadline.map(|at| at.0),
-            cycles: status.cycles,
-            wakes_at_deadline: status.wakes_at_deadline,
-            wakes_woken: status.wakes_woken,
-            sleeps_skipped: status.sleeps_skipped,
+            tally: status.tally,
             in_flight: u64::try_from(conductor.in_flight()).unwrap_or(u64::MAX),
         },
         source_beats: source.map_or(0, |state| state.beats),

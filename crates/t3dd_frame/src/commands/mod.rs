@@ -13,7 +13,7 @@ mod declared;
 
 pub(crate) use board::words::{Words, WordsIn, WordsOut, in_words};
 pub use board::{
-    ConductorCycle, ConductorEvents, ConductorHolds, ConductorRecord, ConductorTallies,
+    ConductorCycle, ConductorEvents, ConductorHolds, ConductorRecord, ConductorTallies, CycleTally,
     MainServiceCounts, OutputImages, OutputPlace, SourceStanding, SourceTally, StatusBoard,
     StatusReader, TrackCounts, TrackProgress,
 };

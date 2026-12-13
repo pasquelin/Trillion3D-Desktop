@@ -648,7 +648,7 @@ fn a_request_raised_before_the_rest_keeps_the_conductor_from_sleeping() {
         // The request found the conductor awake: it woke nothing; the conductor, going to rest,
         // found it, skipped its sleep once, and served it.
         assert_eq!(status.events.system_image_wakes, 0);
-        assert_eq!(status.sleeps_skipped, 1, "{status:?}");
+        assert_eq!(status.tally.sleeps_skipped, 1, "{status:?}");
         assert_eq!(shown.count(), 1);
     });
 }

@@ -9,8 +9,8 @@ use t3dd_command::test_support::written_as_kept;
 
 use super::{
     ActivityHolderEntry, ConductorCycle, ConductorEntry, ConductorEvents, ConductorHolds,
-    ConductorTallies, MainServiceCounts, OutputEntry, OutputImages, OutputPlace, SourceEntry,
-    SourceTally, TrackCounts, TrackEntry, TrackProgress, ViewRunEntry,
+    ConductorTallies, CycleTally, MainServiceCounts, OutputEntry, OutputImages, OutputPlace,
+    SourceEntry, SourceTally, TrackCounts, TrackEntry, TrackProgress, ViewRunEntry,
 };
 use crate::conductor::FrameLoad;
 
@@ -34,10 +34,12 @@ fn the_conductor_is_answered_as_before() -> Result<(), String> {
         cycle: ConductorCycle {
             now_ns: 1,
             deadline_ns: Some(2),
-            cycles: 3,
-            wakes_at_deadline: 4,
-            wakes_woken: 5,
-            sleeps_skipped: 6,
+            tally: CycleTally {
+                cycles: 3,
+                wakes_at_deadline: 4,
+                wakes_woken: 5,
+                sleeps_skipped: 6,
+            },
             in_flight: 7,
         },
         step_lots_refused: 8,

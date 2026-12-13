@@ -310,7 +310,7 @@ fn held_service_sleeps_instead_of_spinning() {
         }
         // The service is due and held back: the loop sleeps to the steps of the main track,
         // it never spins on the deadline of the service.
-        let cycles = rig.conductor.status().cycles;
+        let cycles = rig.conductor.status().tally.cycles;
         let before = main_probe.count_of(main);
         let counting = Arc::clone(&main_probe);
         rig.run_until(TEST_WAIT_LIMIT, move || {
@@ -318,7 +318,7 @@ fn held_service_sleeps_instead_of_spinning() {
         });
         let status = rig.conductor.status();
         assert!(main_probe.count_of(main) >= before + 20);
-        let spent = status.cycles - cycles;
+        let spent = status.tally.cycles - cycles;
         assert!(spent < 200, "{spent} cycles for 20 steps");
         assert!(status.holds.settings_held_back > 0);
         assert_eq!(locked(&script.lots).len(), 3, "held back all along");

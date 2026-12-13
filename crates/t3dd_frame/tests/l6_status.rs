@@ -259,8 +259,8 @@ fn status_says_role_group_and_state() {
         assert_eq!(one.counts.pipeline_slots as usize, in_effect);
         // The conductor: its cycles, as it counted them.
         assert_eq!(
-            status.conductor.cycle.cycles,
-            scene.rig.conductor.status().cycles
+            status.conductor.cycle.tally.cycles,
+            scene.rig.conductor.status().tally.cycles
         );
         assert!(status.outputs.is_empty());
         // One track by its name, and by its number; the list says each.
@@ -483,6 +483,7 @@ fn status_board_allocates_nothing_once_warm() {
             result::<FrameStatus>(registry, "frame.status", "{}")
                 .conductor
                 .cycle
+                .tally
                 .cycles
         };
         // Warm: every track and the conductor have their ring.
@@ -842,7 +843,7 @@ fn status_board_sees_every_change() {
 fn skipped_and_out(registry: &Registry) -> (u64, u64) {
     let status: FrameStatus = result(registry, "frame.status", "{}");
     (
-        status.conductor.cycle.sleeps_skipped,
+        status.conductor.cycle.tally.sleeps_skipped,
         status.conductor.cycle.in_flight,
     )
 }
@@ -947,7 +948,7 @@ fn says_the_counts_of_the_rest() {
     );
     let before = skipped_before.load(Ordering::Acquire);
     assert_eq!(
-        status.sleeps_skipped,
+        status.tally.sleeps_skipped,
         before + 1,
         "the relay's request skipped one sleep: {status:?}"
     );
@@ -956,5 +957,8 @@ fn says_the_counts_of_the_rest() {
         said.conductor.tallies.events.system_image_wakes,
         status.events.system_image_wakes
     );
-    assert_eq!(said.conductor.cycle.sleeps_skipped, status.sleeps_skipped);
+    assert_eq!(
+        said.conductor.cycle.tally.sleeps_skipped,
+        status.tally.sleeps_skipped
+    );
 }

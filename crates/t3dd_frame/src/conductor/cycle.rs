@@ -41,7 +41,7 @@ use super::waiter_choice::WaitChange;
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
 use crate::commands::{
-    ConductorEvents, ConductorHolds, StatusBoard, TouchedMarks, TrackCounts, count_of,
+    ConductorEvents, ConductorHolds, CycleTally, StatusBoard, TouchedMarks, TrackCounts, count_of,
 };
 use crate::idle::{Rest, due_to_wake, jumps_slept_steps};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
@@ -587,12 +587,9 @@ pub struct ImageOutcome {
 /// The counts the conductor keeps (`FrameConductor::status`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct ConductorStatus {
-    /// Its cycles.
-    pub cycles: u64,
-    /// Its wakes at a deadline.
-    pub wakes_at_deadline: u64,
-    /// Its wakes before a deadline.
-    pub wakes_woken: u64,
+    /// Its cycles, its wakes at a deadline and before one, and the sleeps it skipped because a
+    /// lot was already back, or, at rest, because the system had asked for an image already.
+    pub tally: CycleTally,
     /// Its lots refused by the scheduler, by kind of lot (`frame.run_refused`).
     pub run_refused: [u64; LotKind::ALL.len()],
     /// What held its lots back, and the lots it launched for settings.
@@ -609,9 +606,6 @@ pub struct ConductorStatus {
     pub markers: u64,
     /// The waits of the conductor's own loop.
     pub waits: u64,
-    /// The sleeps skipped because a lot was already back, or, at rest, because the system had
-    /// asked for an image already: a cycle follows at once.
-    pub sleeps_skipped: u64,
     /// The births, the clocks, the images asked by the system and the output stages.
     pub events: ConductorEvents,
     /// The cycles at which a stage due waited for the image of its group out (amendment 39 point
@@ -3224,17 +3218,17 @@ impl FrameConductor {
         let workers = scheduler.worker_counts();
         if (self.in_flight > 0 && workers.frame == 0) || workers.service == 0 {
             if self.ports().any(FrameCompletionPort::has_returned) {
-                self.status.sleeps_skipped += 1;
+                self.status.tally.sleeps_skipped += 1;
                 return Ok(());
             }
             if self.play_alone(scheduler, until)? {
                 // Its budget spent with work left: the next cycle comes first, then it plays on.
-                self.status.sleeps_skipped += 1;
+                self.status.tally.sleeps_skipped += 1;
                 return Ok(());
             }
         }
         if self.ports().any(FrameCompletionPort::has_returned) {
-            self.status.sleeps_skipped += 1;
+            self.status.tally.sleeps_skipped += 1;
             return Ok(());
         }
         let mut until = until;
@@ -3254,7 +3248,7 @@ impl FrameConductor {
         if self.rest.armed() && self.board.requests().rest() {
             // At rest, the system asked for an image since the cycle read the summary: served at
             // once, by the next cycle.
-            self.status.sleeps_skipped += 1;
+            self.status.tally.sleeps_skipped += 1;
             return Ok(());
         }
         // Told after every other look: the facade looks at its own work once more, after it
@@ -3263,15 +3257,15 @@ impl FrameConductor {
         if let Some(facade_due) = services.before_wait(until, a_return_wakes) {
             if facade_due <= self.clock.now() {
                 services.after_wait();
-                self.status.sleeps_skipped += 1;
+                self.status.tally.sleeps_skipped += 1;
                 return Ok(());
             }
             until = earlier(until, facade_due);
         }
         self.status.waits += 1;
         match self.waiter.wait_until(until) {
-            WakeCause::Deadline => self.status.wakes_at_deadline += 1,
-            WakeCause::Woken => self.status.wakes_woken += 1,
+            WakeCause::Deadline => self.status.tally.wakes_at_deadline += 1,
+            WakeCause::Woken => self.status.tally.wakes_woken += 1,
         }
         services.after_wait();
         Ok(())
@@ -3553,7 +3547,7 @@ impl FrameConductor {
         forced: Option<ImageRequest>,
     ) -> Result<CycleReport, FrameError> {
         let _zone = t3dd_profiling::cpu_zone!("frame conductor cycle");
-        self.status.cycles += 1;
+        self.status.tally.cycles += 1;
         self.last_now = now;
         // Before any lot leaves: a conductor that rested disarms the wake of the log, and no
         // request of an image wakes it any more.
@@ -5578,7 +5572,7 @@ impl FrameConductor {
         let stages_held = self.held_stages != 0;
         let period = self.target_period;
         let markers = self.settings.pacing_markers;
-        let cycle = self.status.cycles;
+        let cycle = self.status.tally.cycles;
         let Some(sim) = self.tracks.get_mut(track) else {
             return StepsLaunch::Nothing;
         };
@@ -6425,7 +6419,9 @@ impl FrameConductor {
                     // Found by its lot of steps in this cycle, for this step: nothing between
                     // moved its clock.
                     let at = match entry.wake_seen {
-                        Some((cycle, seen, at)) if cycle == self.status.cycles && seen == until => {
+                        Some((cycle, seen, at))
+                            if cycle == self.status.tally.cycles && seen == until =>
+                        {
                             at
                         }
                         _ => due_to_wake(&track.clock, until, now),

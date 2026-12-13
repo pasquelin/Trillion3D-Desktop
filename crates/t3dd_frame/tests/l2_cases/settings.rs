@@ -153,18 +153,18 @@ fn service_due_wakes_the_conductor_once() {
         assert_eq!(lots.len(), 2, "{lots:?}");
         assert!(lots[1] >= due);
         let status = rig.conductor.status();
-        assert_eq!(status.wakes_at_deadline, 1, "{status:?}");
+        assert_eq!(status.tally.wakes_at_deadline, 1, "{status:?}");
         // No wake before the deadline but the returns of its lots and the stop (amendment 7,
         // point 13): a cycle per wake, no more.
         let launched = rig
             .conductor
             .track_lots(main)
             .map_or(0, |(lots, _)| lots[0] + lots[1]);
-        assert!(status.wakes_woken <= launched + 1, "{status:?}");
+        assert!(status.tally.wakes_woken <= launched + 1, "{status:?}");
         // A cycle per wait, or per sleep skipped because a lot was back already, plus the
         // last: no cycle for nothing.
         assert!(
-            status.cycles <= status.waits + status.sleeps_skipped + 1,
+            status.tally.cycles <= status.waits + status.tally.sleeps_skipped + 1,
             "{status:?}"
         );
         assert_eq!(status.service_due_lots, 1);

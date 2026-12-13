@@ -19,12 +19,13 @@ use t3dd_topology::CpuTopology;
 
 use super::{
     BOARD_RECORDS, ClockMode, ClockSourceKind, ConductorCycle, ConductorEvents, ConductorHolds,
-    ConductorRecord, ConductorTallies, CycleCounts, CycleWords, DueWord, FrameLoad,
+    ConductorRecord, ConductorTallies, CycleCounts, CycleTally, CycleWords, DueWord, FrameLoad,
     MainServiceCounts, OutputImages, OutputPlace, OutputRecord, RoleWord, SourceStanding,
     SourceTally, StateWord, StatusBoard, StatusReader, StepMode, TrackCounts, TrackProgress,
     TrackRecord, ViewRecord, ViewRunState, ViewTable, WaitMethod,
 };
 use crate::clock::SimSpeed;
+use crate::commands::{Words, WordsIn, WordsOut, word_of};
 use crate::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, NoServices, ParkWaiter, TrackGraphs, TrackLot,
 };
@@ -282,12 +283,15 @@ fn conductor_record_not_written_on_an_ordinary_cycle() -> Outcome {
         "no record of the conductor written on an ordinary cycle"
     );
     let (before, after) = (before.conductor, rig.reader.cycle().conductor);
-    assert!(after.cycles >= before.cycles + 40, "{before:?} {after:?}");
+    assert!(
+        after.tally.cycles >= before.tally.cycles + 40,
+        "{before:?} {after:?}"
+    );
     assert!(after.now_ns > before.now_ns);
     assert_eq!(after.in_flight, 0);
     assert!(after.deadline_ns.is_some(), "its next step is a deadline");
     assert_eq!(
-        after.sleeps_skipped, before.sleeps_skipped,
+        after.tally.sleeps_skipped, before.tally.sleeps_skipped,
         "no sleep skipped on an ordinary cycle"
     );
     Ok(())
@@ -428,8 +432,7 @@ fn records_read_back_as_written() {
             next_tick: 107,
             sim_time_ns: 108,
         },
-        rate_num: 109,
-        rate_den: 110,
+        rate: Rate::new_const(109, 110),
         step_mode: StepMode::Variable,
         clock_mode: ClockMode::External,
         speed_bits: 111,
@@ -651,6 +654,35 @@ fn records_read_back_as_written() {
     );
 }
 
+/// A part of several words held in an `Option` reads as absent when one of its words names no
+/// value, even past its first, and every one of its words is passed over all the same.
+#[test]
+fn a_part_that_names_no_value_reads_absent() {
+    let source = SourceStanding {
+        kind: ClockSourceKind::Genlock,
+        cadence: Rate::new_const(116, 117),
+        lost: true,
+    };
+    let mut words = [0_u64; <Option<SourceStanding> as Words>::LEN + 1];
+    Words::put(&Some(source), &mut WordsOut::new(&mut words));
+    let after = words.len() - 1;
+    words[after] = 118;
+    let read = |words: &[u64]| {
+        let mut words = WordsIn::new(words);
+        let source = <Option<SourceStanding> as Words>::take(&mut words);
+        (source, <u64 as Words>::take(&mut words))
+    };
+    assert_eq!(read(&words), (Some(source), 118));
+    // The rank past the last kind of source: no kind.
+    let mut unknown = words;
+    unknown[0] = word_of(ClockSourceKind::ALL.len());
+    assert_eq!(read(&unknown), (None, 118));
+    // A rate whose denominator is zero: no rate.
+    let mut no_rate = words;
+    no_rate[2] = 0;
+    assert_eq!(read(&no_rate), (None, 118));
+}
+
 /// The counts of a cycle read back as they were stored, a word each, absent or not.
 #[test]
 fn cycle_counts_read_back_as_stored() {
@@ -659,10 +691,12 @@ fn cycle_counts_read_back_as_stored() {
         conductor: ConductorCycle {
             now_ns: 101,
             deadline_ns: Some(102),
-            cycles: 103,
-            wakes_at_deadline: 104,
-            wakes_woken: 105,
-            sleeps_skipped: 106,
+            tally: CycleTally {
+                cycles: 103,
+                wakes_at_deadline: 104,
+                wakes_woken: 105,
+                sleeps_skipped: 106,
+            },
             in_flight: 107,
         },
         source_beats: 108,

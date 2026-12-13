@@ -14,7 +14,7 @@ mod set {
     use core::convert::Infallible;
     use core::ops::ControlFlow;
 
-    use t3dd_base::{Rate, TrackId};
+    use t3dd_base::TrackId;
     use t3dd_collections::NameId;
     use t3dd_command::{CommandError, ControlCtx, NoArgs, ObserveCtx, Plan, published};
 
@@ -93,11 +93,6 @@ mod set {
     /// The text of the interned name numbered `raw`.
     fn name_of(raw: u32) -> &'static str {
         NameId::from_raw(raw).map_or("", NameId::text)
-    }
-
-    /// The text of the rate `num / den`.
-    fn rate_text(num: u32, den: u32) -> String {
-        Rate::new(num, den).map_or_else(|_| String::new(), |rate| rate.to_string())
     }
 
     /// The text form of a step mode.
@@ -313,10 +308,11 @@ mod set {
                 wait_method: wait_method_text(record.wait_method).to_owned(),
                 wait_samples: wait.map_or(0, |wait| wait.samples),
                 frame_period_ns: record.frame_period_ns,
+                // The standing of the source (`SourceStanding`) is not flattened here: its beats,
+                // read apart from the record, come between whether it is lost and its losses.
                 clock_source: record.source.map(|source| SourceEntry {
                     kind: source_kind_text(source.kind).to_owned(),
                     rate: source.cadence.to_string(),
-                    // Its beats, read apart from the record, come between: it stays a field.
                     lost: source.lost,
                     beats: cycle.source_beats,
                     tally: record.source_tally,
@@ -899,7 +895,7 @@ mod set {
                 group: record.group.map(u32::from),
                 state: record.state.as_str().to_owned(),
                 next_tick: record.progress.next_tick,
-                rate: rate_text(record.rate_num, record.rate_den),
+                rate: record.rate.to_string(),
             }
         }
     }
