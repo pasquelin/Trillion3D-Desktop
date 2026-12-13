@@ -3824,9 +3824,9 @@ mod tests {
             panic!("the conductor gave its last counts");
         };
         assert!(
-            status.sleeps_skipped <= STOP_SKIPS_MOST,
+            status.tally.sleeps_skipped <= STOP_SKIPS_MOST,
             "{} waits skipped: the drain turned empty",
-            status.sleeps_skipped
+            status.tally.sleeps_skipped
         );
     }
 

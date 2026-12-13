@@ -232,7 +232,7 @@ fn store_batches(rig: &Rig, track: TrackId) -> Vec<u32> {
     nodes
         .iter()
         .filter(|node| node.name == STORE_NODE)
-        .map(|node| node.last_batches)
+        .map(|node| node.activity.last_batches)
         .collect()
 }
 
@@ -432,7 +432,7 @@ fn an_authority_switch_passes_with_the_service_graph_bound() {
             rig.home_lot(track).world.authority_check(),
             AuthorityCheck::Remote
         );
-        assert_eq!(rig.conductor.status().step_graphs_refused, 0);
+        assert_eq!(rig.conductor.status().events.step_graphs_refused, 0);
         // The track plays its steps in the new mode.
         let before = rig.conductor.track_steps(track);
         for step in 1..4 {

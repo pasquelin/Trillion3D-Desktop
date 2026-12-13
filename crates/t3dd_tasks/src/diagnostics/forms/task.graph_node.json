@@ -1,0 +1,394 @@
+{
+  "name": "task.graph_node",
+  "fingerprint": 12920695267515618619,
+  "schema": {
+    "type": "object",
+    "properties": {
+      "rank": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "name": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "module": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "kind": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "band": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "origin": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "determinism": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "gpu_variant": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "reads": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        }
+      },
+      "writes": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        }
+      },
+      "successors": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        }
+      },
+      "plan_blocks": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "plan_rows": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "batch_blocks": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "last_batches": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "last_run_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "cost_per_row_ns": {
+        "type": "number"
+      },
+      "overruns": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "longest_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "suspended": {
+        "type": "boolean"
+      },
+      "switched_off": {
+        "type": "boolean"
+      },
+      "runs": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "skips": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "total_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "additionalProperties": false,
+    "$schema": "https://json-schema.org/draft/2020-12/schema"
+  },
+  "schema_with_texts": {
+    "type": "object",
+    "properties": {
+      "rank": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "Its rank."
+      },
+      "name": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "Its name."
+      },
+      "module": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "Its module."
+      },
+      "kind": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "`parallel`, `exclusive` or `milestone`."
+      },
+      "band": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "Its band."
+      },
+      "origin": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "`system` or `template`."
+      },
+      "determinism": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "`required` or `free`."
+      },
+      "gpu_variant": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Its GPU version, declared and never chosen in this version."
+      },
+      "reads": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "description": "The keys it reads."
+      },
+      "writes": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "description": "The keys it writes."
+      },
+      "successors": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "description": "Its successors, by rank."
+      },
+      "plan_blocks": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The blocks of the plan the node last kept: 0 with no plan, or for a node that is not\nparallel. See `task.graph.get` for when a plan is kept."
+      },
+      "plan_rows": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The rows of the plan the node last kept, when it gave them: absent with no plan."
+      },
+      "batch_blocks": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The blocks of a batch in the plan the node last kept: 0 with no plan."
+      },
+      "last_batches": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The batches it ran in the last run ended."
+      },
+      "last_run_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Its time in the last run ended, in nanoseconds: its batches, or its exclusive run,\nsummed; 0 when it did not run in it (suspended, switched off, absent, its plan\nempty); none when `task.node_timing` was off at the start of that run."
+      },
+      "cost_per_row_ns": {
+        "type": "number",
+        "description": "The cost learnt per row, in nanoseconds; 0: not learnt."
+      },
+      "overruns": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The batches past their budget."
+      },
+      "longest_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The longest of them, in nanoseconds."
+      },
+      "suspended": {
+        "type": "boolean",
+        "description": "Whether it is suspended after a panic."
+      },
+      "switched_off": {
+        "type": "boolean",
+        "description": "Whether it is switched off: it plans nothing until it is switched on."
+      },
+      "runs": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The steps it ran in, over the runs of the graph ended since it was compiled."
+      },
+      "skips": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The steps of those runs it did not run in (held, its module absent, its plan nothing,\nits bound thread gone, its task refused or its input taken before it ran, its run\nfailed or ended before it)."
+      },
+      "total_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Its time summed over the runs ended it ran in timed, in nanoseconds; none until the\nfirst of them."
+      }
+    },
+    "additionalProperties": false,
+    "$schema": "https://json-schema.org/draft/2020-12/schema"
+  },
+  "values": [
+    {
+      "rank": 3,
+      "name": "physics.step",
+      "module": "physics",
+      "kind": "parallel",
+      "band": "frame",
+      "origin": "system",
+      "determinism": "required",
+      "gpu_variant": 2,
+      "reads": [
+        1,
+        4
+      ],
+      "writes": [
+        7
+      ],
+      "successors": [
+        5,
+        6
+      ],
+      "plan_blocks": 8,
+      "plan_rows": 800,
+      "batch_blocks": 2,
+      "last_batches": 4,
+      "last_run_ns": "12345",
+      "cost_per_row_ns": 1.5,
+      "overruns": 1,
+      "longest_ns": "9000",
+      "suspended": true,
+      "switched_off": false,
+      "runs": "40",
+      "skips": "2",
+      "total_ns": null
+    },
+    {
+      "rank": 0,
+      "name": "",
+      "module": "",
+      "kind": "",
+      "band": "",
+      "origin": "",
+      "determinism": "",
+      "gpu_variant": null,
+      "reads": [],
+      "writes": [],
+      "successors": [],
+      "plan_blocks": 0,
+      "plan_rows": null,
+      "batch_blocks": 0,
+      "last_batches": 0,
+      "last_run_ns": null,
+      "cost_per_row_ns": 0.0,
+      "overruns": 0,
+      "longest_ns": "0",
+      "suspended": false,
+      "switched_off": false,
+      "runs": "0",
+      "skips": "0",
+      "total_ns": null
+    }
+  ]
+}

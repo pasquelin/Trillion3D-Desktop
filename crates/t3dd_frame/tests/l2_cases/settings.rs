@@ -153,18 +153,18 @@ fn service_due_wakes_the_conductor_once() {
         assert_eq!(lots.len(), 2, "{lots:?}");
         assert!(lots[1] >= due);
         let status = rig.conductor.status();
-        assert_eq!(status.wakes_at_deadline, 1, "{status:?}");
+        assert_eq!(status.tally.wakes_at_deadline, 1, "{status:?}");
         // No wake before the deadline but the returns of its lots and the stop (amendment 7,
         // point 13): a cycle per wake, no more.
         let launched = rig
             .conductor
             .track_lots(main)
             .map_or(0, |(lots, _)| lots[0] + lots[1]);
-        assert!(status.wakes_woken <= launched + 1, "{status:?}");
+        assert!(status.tally.wakes_woken <= launched + 1, "{status:?}");
         // A cycle per wait, or per sleep skipped because a lot was back already, plus the
         // last: no cycle for nothing.
         assert!(
-            status.cycles <= status.waits + status.sleeps_skipped + 1,
+            status.tally.cycles <= status.waits + status.tally.sleeps_skipped + 1,
             "{status:?}"
         );
         assert_eq!(status.service_due_lots, 1);
@@ -207,7 +207,7 @@ fn paused_track_takes_its_settings() {
                 .track_lot(paused)
                 .is_some_and(|lot| lot.mailbox.is_empty())
         );
-        assert_eq!(rig.conductor.status().settings_only_lots, 1);
+        assert_eq!(rig.conductor.status().holds.settings_only_lots, 1);
     });
 }
 
@@ -250,7 +250,7 @@ fn full_mailbox_holds_back_the_main_service() {
                 .track_lot(held)
                 .is_some_and(|lot| lot.mailbox.is_full())
         );
-        assert!(rig.conductor.status().settings_held_back > 0);
+        assert!(rig.conductor.status().holds.settings_held_back > 0);
         assert!(held_probe.steps_of(held).is_empty());
         // The track plays again: it takes its mailbox, the route empties, the service goes on.
         holding.store(false, Ordering::Release);
@@ -352,7 +352,7 @@ fn a_lot_out_with_its_list_over_half_holds_the_main_service() {
             ..
         } = before_over_half();
         let services = service_lots(&rig, main);
-        let held = rig.conductor.status().settings_held_back;
+        let held = rig.conductor.status().holds.settings_held_back;
         {
             let [before_probe, _] = &probes;
             let _hold = Lift::holding(&before_probe.hold);
@@ -377,7 +377,7 @@ fn a_lot_out_with_its_list_over_half_holds_the_main_service() {
                 services,
                 "held back while the lot is out"
             );
-            assert!(rig.conductor.status().settings_held_back > held);
+            assert!(rig.conductor.status().holds.settings_held_back > held);
         }
         // Let go: the lot comes home, the service leaves and takes the list.
         rig.settle(Nanos(now));
@@ -490,7 +490,7 @@ fn sleeping_track_is_woken_by_its_settings() {
         for step in 2..5 {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
-        assert_eq!(rig.conductor.status().woken_by_settings, 1);
+        assert_eq!(rig.conductor.status().holds.woken_by_settings, 1);
         let applied = locked(&sleeping_probe.applied).clone();
         assert_eq!(applied.len(), 1);
         assert_eq!(applied[0].0, sleeping);
@@ -552,7 +552,7 @@ fn main_track_own_full_mailbox_never_holds_its_service_for_ever() {
         assert!(locked(&script.lots).len() >= 4, "the service went on");
         let (made, applied) = versions_of(&script, &probe);
         assert_eq!(applied, made, "every version applied, in order");
-        assert!(rig.conductor.status().settings_only_lots >= 1);
+        assert!(rig.conductor.status().holds.settings_only_lots >= 1);
     });
 }
 
@@ -667,7 +667,7 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
         rig.ask_service(main);
         wait_for("the service held back", || {
             rig.cycle(start);
-            rig.conductor.status().settings_held_back > 0
+            rig.conductor.status().holds.settings_held_back > 0
         });
         // Let go, the other track plays its turn, each turn its image, which empties the
         // master's mailbox. The route, the service, the steps and the images go on (amendment 9,
@@ -761,7 +761,10 @@ fn a_main_track_held_for_its_service_never_holds_the_image_back() {
             cycles += 1;
             assert!(cycles < 200, "the versions on the route never shown");
         }
-        assert!(rig.conductor.status().settings_held_back > 0, "held back");
+        assert!(
+            rig.conductor.status().holds.settings_held_back > 0,
+            "held back"
+        );
         assert_eq!(probe.count_of(main), played, "no slot: no step");
         assert!(images.images_count() > shown, "the images left");
         // The recording goes on: the slots come back, the steps, their images and the last

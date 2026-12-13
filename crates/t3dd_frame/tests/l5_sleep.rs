@@ -308,7 +308,9 @@ fn asleep_once_lost(rig: &mut Rig, track: TrackId, beating: &AtomicBool) {
     });
     beating.store(false, Ordering::Release);
     cycle_until(rig, |rig| {
-        rig.conductor.clock_source().is_some_and(|state| state.lost)
+        rig.conductor
+            .clock_source()
+            .is_some_and(|state| state.standing.lost)
             && matches!(state_of(rig, track), TrackState::Asleep { .. })
     });
 }
@@ -701,7 +703,7 @@ fn a_mode_change_wakes_the_track_first() {
         cycle_until(&mut rig, |rig| {
             rig.conductor
                 .clock_source()
-                .is_some_and(|state| state.restorations >= 1)
+                .is_some_and(|state| state.tally.restorations >= 1)
         });
         awake_in_external(&rig, track, "a source found again");
         second.store(false, Ordering::Release);
