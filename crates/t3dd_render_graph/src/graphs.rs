@@ -14,15 +14,16 @@
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::AtomicU64;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::MemoryAccount;
 use t3dd_base::{ModuleName, NameKey};
 use t3dd_collections::BoundedQueue;
 use t3dd_gpu::{
-    BindIndex, BufferDesc, BufferUsage, DeviceObject, GpuDevice, HeapDesc, HeapId, MemoryKind,
-    Placement, TextureDesc, ViewDesc, ViewResource,
+    BindIndex, BufferDesc, BufferUsage, DeviceObject, GpuDevice, HeapDesc, HeapId, ImageAccess,
+    MemoryKind, Placement, TextureDesc, ViewDesc, ViewResource,
 };
+use t3dd_module::ServiceRequester;
 use t3dd_tasks::{BoundGraph, GraphCompiler};
 
 use crate::bind::{CardObject, bind};
@@ -46,6 +47,13 @@ pub struct RenderOutputId {
     generation: u32,
 }
 
+impl RenderOutputId {
+    /// Its text, `<slot>v<generation>`, as the commands write it.
+    pub fn to_text(self) -> String {
+        format!("{}v{}", self.slot, self.generation)
+    }
+}
+
 /// What comes through the queue of the contributions.
 #[derive(Debug)]
 enum Deposit {
@@ -58,6 +66,16 @@ enum Deposit {
 #[derive(Clone, Debug)]
 pub struct ContributionSink {
     queue: Arc<BoundedQueue<Deposit>>,
+    service: Arc<OnceLock<ServiceRequester>>,
+}
+
+impl ContributionSink {
+    /// Asks the point of service of the module: a store and a wake, never a wait.
+    fn ask(&self) {
+        if let Some(service) = self.service.get() {
+            service.request();
+        }
+    }
 }
 
 impl ContributionSink {
@@ -69,7 +87,10 @@ impl ContributionSink {
     /// gives it again at the next point of service; nothing waits, nothing is lost.
     pub fn deposit(&self, output: RenderOutputId, set: PassSet) -> Result<(), PassSet> {
         match self.queue.push(Deposit::Put(output, set)) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.ask();
+                Ok(())
+            }
             Err(Deposit::Put(_, set)) => Err(set),
             // The queue gives back what it was given: a `Put`, never this.
             Err(Deposit::Withdraw(..)) => Ok(()),
@@ -88,7 +109,9 @@ impl ContributionSink {
     ) -> Result<(), ContributionId> {
         self.queue
             .push(Deposit::Withdraw(output, contribution))
-            .map_err(|_| contribution)
+            .map_err(|_| contribution)?;
+        self.ask();
+        Ok(())
     }
 }
 
@@ -166,10 +189,11 @@ pub struct RenderGraphs {
     outputs: Vec<Option<Output>>,
     generations: Vec<u32>,
     queue: Arc<BoundedQueue<Deposit>>,
+    service: Arc<OnceLock<ServiceRequester>>,
     arenas: Vec<DeviceArena>,
     policies: Vec<(u32, MeasuredPolicy)>,
     settings: GraphSettings,
-    footprints: Option<Box<dyn FootprintSource + Send>>,
+    footprints: Option<Box<dyn FootprintSource + Send + Sync>>,
     account: MemoryAccount,
     module: ModuleName,
     /// The settings changed since the last point of service: every output compiles again.
@@ -199,12 +223,13 @@ impl RenderGraphs {
         settings: GraphSettings,
         queue: NonZeroUsize,
         account: MemoryAccount,
-        footprints: Option<Box<dyn FootprintSource + Send>>,
+        footprints: Option<Box<dyn FootprintSource + Send + Sync>>,
     ) -> Self {
         Self {
             outputs: Vec::new(),
             generations: Vec::new(),
             queue: Arc::new(BoundedQueue::new(queue)),
+            service: Arc::default(),
             arenas: Vec::new(),
             policies: Vec::new(),
             settings,
@@ -219,7 +244,80 @@ impl RenderGraphs {
     pub fn sink(&self) -> ContributionSink {
         ContributionSink {
             queue: Arc::clone(&self.queue),
+            service: Arc::clone(&self.service),
         }
+    }
+
+    /// The service of the module, asked by each deposit.
+    pub fn set_service(&mut self, service: ServiceRequester) {
+        let _ = self.service.set(service);
+    }
+
+    /// The devices of the outputs open, by the group of their gate.
+    pub fn devices(&self) -> Vec<u32> {
+        let mut groups: Vec<u32> = Vec::new();
+        for output in self.outputs.iter().flatten() {
+            let group = output.desc.access.group();
+            if !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
+        groups
+    }
+
+    /// Forces the line `kind` (`cuts`, `arena`) of the table of the device `group` to `choice`,
+    /// or gives it back to the measure (`measured`): whether the line and the choice are known.
+    pub fn force_policy(&mut self, group: u32, kind: &str, choice: &str) -> bool {
+        let mut policy = self.policy(group);
+        let defaults = MeasuredPolicy::default();
+        let forced = crate::policy::PolicyChoice::Forced;
+        match (kind, choice) {
+            ("cuts", "precise") => policy.cuts = (CutsMode::Precise, forced),
+            ("cuts", "coarse") => policy.cuts = (CutsMode::Coarse, forced),
+            ("cuts", "measured") => policy.cuts = defaults.cuts,
+            ("arena", "device") => policy.arena = (ArenaScope::Device, forced),
+            ("arena", "image") => policy.arena = (ArenaScope::Image, forced),
+            ("arena", "measured") => policy.arena = defaults.arena,
+            _ => return false,
+        }
+        self.set_policy(group, policy);
+        true
+    }
+
+    /// Gives back the arenas held past the largest form in place on their device: made anew at
+    /// the next point of service at the size of their forms, their outputs bound again. The bytes
+    /// given back.
+    pub fn trim(&mut self) -> u64 {
+        let mut given = 0u64;
+        for arena in &mut self.arenas {
+            let mut needed = [0u64; CLASSES];
+            let mut access = None;
+            for output in self.outputs.iter().flatten() {
+                if output.desc.access.group() != arena.group {
+                    continue;
+                }
+                access = Some(output.desc.access.clone());
+                if let Some(image) = &output.image {
+                    for (need, &bytes) in needed.iter_mut().zip(image.form().arena.iter()) {
+                        *need = (*need).max(bytes);
+                    }
+                }
+            }
+            let held: u64 = arena.heaps.iter().flatten().map(|(_, bytes)| *bytes).sum();
+            let kept: u64 = needed.iter().sum();
+            if held <= kept {
+                continue;
+            }
+            if let Some(device) = access.as_ref().and_then(ImageAccess::enter) {
+                for (heap, _) in arena.heaps.iter().flatten() {
+                    let _ = device.destroy(DeviceObject::Heap(*heap));
+                }
+            }
+            arena.heaps = [None; CLASSES];
+            arena.generation += 1;
+            given += held - kept;
+        }
+        given
     }
 
     /// Applies new settings: every output compiles again at the next point of service, and each

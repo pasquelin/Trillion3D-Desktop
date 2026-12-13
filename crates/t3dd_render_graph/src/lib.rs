@@ -14,6 +14,7 @@
 //!   blocks, the real extent (§3.6, §3.16).
 
 pub mod bind;
+pub(crate) mod commands;
 pub mod compile;
 pub mod declare;
 pub mod error;
@@ -23,12 +24,14 @@ mod graphs_tests;
 pub mod image;
 #[cfg(test)]
 mod image_tests;
+pub mod module;
 pub mod nodes;
 #[cfg(test)]
 mod nodes_tests;
 pub mod output;
 pub mod policy;
 pub mod record;
+pub mod settings;
 pub mod version;
 
 pub use bind::{BoundCase, BoundForm, CardObject, bind};
@@ -47,11 +50,16 @@ pub use declare::{
 pub use error::RenderGraphError;
 pub use graphs::{ContributionSink, GraphSettings, RenderGraphs, RenderOutputId, ServeReport};
 pub use image::{ImageCounts, ImagePlan, PassDecision, PlanSwitches, SkipReason};
+pub use module::{MODULE, MODULE_NAME, RenderGraphModule, RenderGraphState};
 pub use nodes::{OutputCounts, OutputImage, OutputImageParts, image_graph};
 pub use output::{OutputDesc, OutputExtent, OutputHooks, capacity_for, fits, rendered_extent};
 pub use policy::{ArenaScope, MeasuredPolicy, PolicyChoice};
 pub use record::{ImageBlockAddress, ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
 pub use version::VersionCell;
+
+// The crate of the module `gpu`, which `requires = ["gpu"]` asks as a dependency (`core.md`
+// §3.6): linked, its code reached through `t3dd_gpu`.
+use t3dd_gpu_module as _;
 
 use t3dd_base::NameKey;
 
