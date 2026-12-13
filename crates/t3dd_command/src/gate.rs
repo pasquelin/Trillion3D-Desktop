@@ -1340,17 +1340,25 @@ impl Registry {
         } else {
             Err(envelope)
         };
+        // The queues it was pushed in, known by their address once let go.
+        let pushed_in = core::ptr::from_ref(files);
         drop(guard);
         match pushed {
-            // Counted while the place is still the generation it was pushed for. Woken while a
-            // source holds the place, whatever its generation: the answer sits in the queues its
-            // reader reads, which lets it go if it is not its own.
+            // Counted and woken while a source holds the place and its queues are still those it
+            // was pushed in: their reader reads it, and lets it go if it is not its own. Counted
+            // for the generation it was pushed for, or for the generation open when it is of none
+            // (it is that source's to read).
             Ok(()) => {
                 let now = slot.state.load(Ordering::Acquire);
-                if now == state {
-                    slot.unplaced.fetch_add(1, Ordering::Relaxed);
-                }
-                if now & crate::registry::PLACE_OPEN != 0 {
+                let same_queues = slot
+                    .files
+                    .load()
+                    .as_deref()
+                    .is_some_and(|files| core::ptr::eq(files, pushed_in));
+                if now & crate::registry::PLACE_OPEN != 0 && same_queues {
+                    if now == state || generation == 0 {
+                        slot.unplaced.fetch_add(1, Ordering::Relaxed);
+                    }
                     self.wake_local(slot);
                 }
             }

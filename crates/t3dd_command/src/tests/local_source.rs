@@ -1030,7 +1030,7 @@ fn a_close_lets_go_only_its_own_answers_as_never_read() -> Outcome {
 }
 
 #[test]
-fn queues_made_again_lose_no_answer_pushed_in_the_old_ones() -> Outcome {
+fn queues_a_source_let_go_left_lose_no_answer_pushed_while_an_opening_takes_them() -> Outcome {
     let least = crate::settings::bounds::LOCAL_ANSWERS_CAPACITY_LEAST;
     let registry = local_registry(&values_with(|values| {
         values.local_sources_max = 1;
@@ -1043,6 +1043,7 @@ fn queues_made_again_lose_no_answer_pushed_in_the_old_ones() -> Outcome {
     drop(first);
     let slot = registry.local_place_of(number).ok_or("its place")?;
     let old = slot.files.load_full().ok_or("its queues")?;
+    let old_capacity = old.answers.capacity();
     registry.apply_settings(
         &values_with(|values| {
             values.local_sources_max = 1;
@@ -1054,8 +1055,9 @@ fn queues_made_again_lose_no_answer_pushed_in_the_old_ones() -> Outcome {
     let stopped = &stop;
     let (next, _) = std::thread::scope(|scope| {
         let _stops = StopOnDrop(stopped);
-        // A sender of the generation before holds the old queues across the opening: it pushes
-        // once they are replaced, then lets them go.
+        // A sender of the generation before holds the queues left in the place across the
+        // opening, which takes them out and makes larger ones: it pushes once they are taken,
+        // then lets them go; the opening waits for it, and counts the answer never read.
         scope.spawn(move || {
             while !stopped.load(Ordering::Relaxed)
                 && slot
@@ -1079,6 +1081,14 @@ fn queues_made_again_lose_no_answer_pushed_in_the_old_ones() -> Outcome {
         1,
         "the answer pushed in the old queues counted"
     );
+    // Other queues than those taken out (whose memory may since serve again): larger ones.
+    let made = slot.files.load_full().ok_or("its queues")?;
+    assert!(
+        made.answers.capacity() > old_capacity,
+        "the queues are made again"
+    );
+    assert_eq!(made.answers.capacity(), usize::try_from(least * 2)?);
+    drop(made);
     next.close(&registry);
     Ok(())
 }
@@ -1267,6 +1277,12 @@ fn an_unplaced_answer_crossing_an_opening_wakes_the_next_source() -> Outcome {
         1,
         "the source now open is woken"
     );
+    let slot = registry.local_place_of(number).ok_or("its place")?;
+    assert_eq!(
+        slot.unplaced.load(Ordering::Relaxed),
+        1,
+        "counted for the source now open, whose answer it is"
+    );
     let answer = next
         .next_answer(&registry)
         .ok_or("the answer is in its queues")?;
@@ -1324,34 +1340,37 @@ fn a_close_late_in_its_end_never_gives_its_queues_to_the_next_generation() -> Ou
     let (local, _) = open_local(&registry)?;
     let number = local.id();
     let next = std::rc::Rc::new(core::cell::RefCell::new(None));
-    // The place opens again while the close has not ended: the queues of the next source stay
-    // its own.
+    // While the close of the source has not ended, the place opens again for another, which is
+    // closing in its turn and took its queues away: the late close puts back nothing.
     let reopen = {
         let (registry, next) = (Arc::clone(&registry), std::rc::Rc::clone(&next));
         move || {
             if next.borrow().is_none() {
-                let opened = open_local(&registry).ok();
-                let files = registry
-                    .local_place_of(number)
-                    .and_then(|slot| slot.files.load_full());
-                *next.borrow_mut() = opened.zip(files);
+                *next.borrow_mut() = open_local(&registry).ok();
+                if let Some(slot) = registry.local_place_of(number) {
+                    slot.files.store(None);
+                }
             }
         }
     };
     crate::boundary::AFTER_LOCAL_CLOSE.with(|pause| *pause.borrow_mut() = Some(Box::new(reopen)));
     local.close(&registry);
     crate::boundary::AFTER_LOCAL_CLOSE.with(|pause| pause.borrow_mut().take());
-    let ((mut next, _), files) = next.borrow_mut().take().ok_or("the place opened again")?;
+    let (next, _) = next.borrow_mut().take().ok_or("the place opened again")?;
+    let (_, generation) = next.source.local.ok_or("its place")?;
     let slot = registry.local_place_of(number).ok_or("its place")?;
-    let now = slot.files.load_full().ok_or("its queues")?;
     assert!(
-        Arc::ptr_eq(&now, &files),
-        "the next source keeps its own queues"
+        slot.files.load().is_none(),
+        "no queues put back in the place"
     );
-    // The queues let go, as a sender would: a close waits for every holder.
-    drop((now, files));
-    registry.send_out(unplaced(number, 2));
-    assert!(next.next_answer(&registry).is_some());
+    // A sender of the next generation finds no queues: its answer is counted late.
+    let mut late = unplaced(number, 2);
+    late.local_generation = generation;
+    registry.send_out(late);
+    assert_eq!(
+        registry.counters.local_answers_late.load(Ordering::Relaxed),
+        1
+    );
     next.close(&registry);
     Ok(())
 }

@@ -1481,7 +1481,8 @@ impl crate::Registry {
     /// `command.local.answers_capacity` (the count of its places holds the setting), made again
     /// only when it grows; what its last source left there goes, counted. Refused
     /// `command.limit_exceeded`, the setting and its value in the details, when no place is free.
-    /// Off every frame: it may allocate; it never waits.
+    /// Off every frame: it may allocate; it waits, at most, for a sender to end one push in the
+    /// queues it takes back.
     pub fn open_local_source(
         &self,
         origin: CallOrigin,
@@ -1520,21 +1521,27 @@ impl crate::Registry {
                 self.end_subscriptions(SourceId::live(number));
                 self.confirmations.drop_source(SourceId::live(number), None);
             }
-            // The queues a source let go without its close left in the place, else those a close
+            // The queues a source let go without its close left in the place, and those a close
             // kept: no sender holds them once this opening waited for the last one; what is in
-            // them goes, counted. Kept while their capacity holds the setting, made again else.
-            let left = slot.files.swap(None).or_else(|| slot.spare.swap(None));
-            if let Some(old) = left.as_ref() {
-                wait_for_the_last_holder(old);
-                self.let_go_answers(old, before, abandoned);
+            // them goes, counted. The first whose capacity holds the setting is kept, the other
+            // let go; none holding it, queues are made again.
+            let mut kept = None;
+            for old in [slot.files.swap(None), slot.spare.swap(None)]
+                .into_iter()
+                .flatten()
+            {
+                wait_for_the_last_holder(&old);
+                self.let_go_answers(&old, before, abandoned);
+                if kept.is_none() && old.answers.capacity() >= places.get() {
+                    kept = Some(old);
+                }
             }
-            let files = match left {
-                Some(old) if old.answers.capacity() >= places.get() => old,
-                _ => std::sync::Arc::new(crate::registry::LocalFiles {
+            let files = kept.unwrap_or_else(|| {
+                std::sync::Arc::new(crate::registry::LocalFiles {
                     answers: t3dd_collections::BoundedQueue::new(places),
                     overflow: t3dd_collections::BoundedQueue::new(places),
-                }),
-            };
+                })
+            });
             slot.files.store(Some(files));
             slot.capacity.store(capacity, Ordering::Relaxed);
             // One exchange, as every change of the word: a place of the ended generation given
