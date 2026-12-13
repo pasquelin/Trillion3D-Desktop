@@ -352,13 +352,15 @@ impl Rect {
         self.inset_x(inset).inset_y(inset)
     }
 
-    /// Its band of `height` pixels from its top, and the rest under it.
+    /// Its band of `height` pixels from its top, and the rest under it; a height below zero is
+    /// an empty rectangle, whose band and rest are empty.
     #[inline]
     pub fn split_top(&self, height: i64) -> (Self, Self) {
-        let height = height.clamp(0, self.h);
+        let whole = self.h.max(0);
+        let height = height.clamp(0, whole);
         (
             Self::new(self.x, self.y, self.w, height),
-            Self::new(self.x, self.y + height, self.w, self.h - height),
+            Self::new(self.x, self.y + height, self.w, whole - height),
         )
     }
 
@@ -375,18 +377,22 @@ impl Rect {
     }
 
     /// Its column from `x` across, `w` wide, kept within it: neither its start nor its end past
-    /// its edges, and no width below zero.
+    /// its edges, and no width below zero. A width below zero is an empty rectangle, ending where
+    /// it starts: its column is empty, at its left.
     #[inline]
     pub fn span_x(&self, x: i64, w: i64) -> Self {
-        let left = x.clamp(self.x, self.right());
-        let right = x.saturating_add(w).clamp(left, self.right());
+        let end = self.right().max(self.x);
+        let left = x.clamp(self.x, end);
+        let right = x.saturating_add(w).clamp(left, end);
         Self::new(left, self.y, right - left, self.h)
     }
 
-    /// The rest above, and its band of `height` pixels at its bottom: a foot.
+    /// The rest above, and its band of `height` pixels at its bottom: a foot; both empty when
+    /// its height is below zero.
     #[inline]
     pub fn split_bottom(&self, height: i64) -> (Self, Self) {
-        self.split_top(self.h - height.clamp(0, self.h))
+        let whole = self.h.max(0);
+        self.split_top(whole - height.clamp(0, whole))
     }
 
     /// Its middle on the pixel grid, in whole pixels (half its size rounded down): the one

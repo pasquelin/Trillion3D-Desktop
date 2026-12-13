@@ -372,7 +372,7 @@ pub(crate) struct Kept {
     pub(crate) filters_set: [u64; SEARCH_COUNT],
     /// Whether the window of settings is open.
     pub(crate) settings_open: bool,
-    /// The other windows open, by [`WindowKind::index`].
+    /// The other windows open, by [`WindowKind::rank`].
     pub(crate) windows: [bool; WINDOW_KINDS],
     /// Whether each module of the engine is on, by its place in the modules of example.
     pub(crate) modules: Vec<bool>,
