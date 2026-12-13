@@ -1608,8 +1608,9 @@ impl core::fmt::Display for NamedSet {
 /// (amendment 68 point 4) — the first command of `set`, in its order, that a set before it or
 /// `set` itself declares already, as the registry reads them; « twice by » the one set when `set`
 /// declares it twice, or is passed twice —; a set of the program refused for another cause says
-/// it is the program's; any other refusal as the registry says it. The owner of a name is not kept in the registry: `t3dd_command` does not change, and
-/// the start, refused, reads the sets again here.
+/// it is the program's; any other refusal as the registry says it. The owner of a name is not
+/// kept in the registry: `t3dd_command` does not change, and the start, refused, reads the sets
+/// again here.
 fn set_refused(
     refused: &t3dd_command::RegistrationError,
     set: &t3dd_command::CommandSet,
@@ -1631,7 +1632,11 @@ fn set_refused(
                     .find(|(before, _)| before.commands.iter().any(|other| other.name == decl.name))
                     // The same set passed twice is the one set.
                     .map(|&(before, named_before)| {
-                        (decl.name, (!core::ptr::eq(before, set)).then_some(named_before))
+                        (
+                            decl.name,
+                            (!(core::ptr::eq(before, set) && named_before == named))
+                                .then_some(named_before),
+                        )
                     })
             })
         })

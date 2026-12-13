@@ -485,14 +485,16 @@ impl ProgramTrack {
         let (boundary, reads) = play_main_boundary(&self.registry, &mut view, commands, step, None);
         // A due this boundary armed, or armed again because the calls before the stop moved,
         // that the loop asleep cannot know: there was none before, or the one before has passed —
-        // the loop, woken by it, woke this track and sleeps without a due. A due still ahead
-        // before needs nothing: the loop wakes at it and reads the new one; so a slow reader that
-        // moves the calls before a held stop at each image wakes the loop once per due, never
-        // once per image (DEC-080). The clock is read only when the due changed.
+        // the loop, woken by it, woke this track and sleeps without a due —, or the new one comes
+        // before it (`command.stop_wait_max_ms` lowered meanwhile). A due still ahead before and
+        // not later than the new needs nothing: the loop wakes at it and reads the new one; so a
+        // slow reader that moves the calls before a held stop at each image wakes the loop once
+        // per due, never once per image (DEC-080). The clock is read only when the due changed.
         let due_after = self.registry.stop_due();
         if due_after.is_some()
             && due_after != due_before
-            && due_before.is_none_or(|before| before <= self.registry.clock().now())
+            && (due_before.is_none_or(|before| before <= self.registry.clock().now())
+                || due_after < due_before)
         {
             self.service.look_again();
         }

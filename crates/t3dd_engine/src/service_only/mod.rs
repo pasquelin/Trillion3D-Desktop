@@ -128,9 +128,10 @@ impl LoopWaker {
     /// Wakes the loop to decide its sleep again, no mark raised: it runs no lot and counts no
     /// sleep, and reads its dues anew. The boundary of a program that holds the main track arms
     /// the due of a stop held behind stuck calls on the thread of the program: the loop, asleep
-    /// without that due, sleeps until it from now on (`sleep_due`). Lock-free, allocates nothing.
+    /// without that due, or until a later one, sleeps until it from now on (`sleep_due`). Counted
+    /// in `due_wakes`, which `engine.host.status` says. Lock-free, allocates nothing.
     pub(crate) fn look_again(&self) {
-        // Relaxed: a count read by the tests, ordering nothing.
+        // Relaxed: a count read by `engine.host.status` and the tests, ordering nothing.
         self.due_wakes.fetch_add(1, Ordering::Relaxed);
         self.unpark();
     }
