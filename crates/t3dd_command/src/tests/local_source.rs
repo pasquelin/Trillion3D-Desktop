@@ -1224,38 +1224,34 @@ fn a_source_let_go_while_its_place_reopens_leaves_no_subscription() -> Outcome {
 
 #[test]
 fn an_unplaced_answer_crossing_an_opening_wakes_the_next_source() -> Outcome {
-    const ROUNDS: u32 = 400;
-    let registry = local_registry(&values_with(|values| values.local_sources_max = 1))?;
-    let slot = registry.local_places.first().ok_or("its place")?;
-    let number = SourceId::live(crate::ids::local_source_number(0));
-    for round in 0..ROUNDS {
-        let (before, _) = open_local(&registry)?;
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        let (next, wakes) = std::thread::scope(|scope| {
-            let _stops = StopOnDrop(&stop);
-            // A sender of answers of no generation: its last send crosses the opening.
-            scope.spawn(|| {
-                while !stop.load(Ordering::Relaxed) {
-                    let state = slot.state.load(Ordering::Acquire);
-                    registry.send_out(unplaced(number, 1));
-                    if slot.state.load(Ordering::Acquire) != state {
-                        return;
-                    }
-                }
-            });
-            before.close(&registry);
-            open_local(&registry)
-        })?;
-        let files = slot.files.load_full().ok_or("its queues")?;
-        if !files.overflow.is_empty() {
-            assert!(
-                wakes.load(Ordering::SeqCst) >= 1,
-                "round {round}: an answer waits for the next source, unwoken"
-            );
+    let registry = Arc::new(local_registry(&values_with(|values| {
+        values.local_sources_max = 1;
+    }))?);
+    let (before, _) = open_local(&registry)?;
+    let number = before.id();
+    let next = std::rc::Rc::new(core::cell::RefCell::new(None));
+    // Between the push of the answer and its read of the state, the source closes and the place
+    // opens again for another.
+    let reopen = {
+        let (registry, next) = (Arc::clone(&registry), std::rc::Rc::clone(&next));
+        let mut before = Some(before);
+        move || {
+            if let Some(before) = before.take() {
+                before.close(&registry);
+                *next.borrow_mut() = open_local(&registry).ok();
+            }
         }
-        drop(files);
-        next.close(&registry);
-    }
+    };
+    crate::boundary::AFTER_LOCAL_PUSH.with(|pause| *pause.borrow_mut() = Some(Box::new(reopen)));
+    registry.send_out(unplaced(number, 1));
+    crate::boundary::AFTER_LOCAL_PUSH.with(|pause| pause.borrow_mut().take());
+    let (next, wakes) = next.borrow_mut().take().ok_or("the place opened again")?;
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        1,
+        "the source now open is woken"
+    );
+    next.close(&registry);
     Ok(())
 }
 

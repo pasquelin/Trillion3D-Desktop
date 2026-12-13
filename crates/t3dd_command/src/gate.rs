@@ -1340,6 +1340,9 @@ impl Registry {
             Err(envelope)
         };
         drop(guard);
+        // For the tests: a close and an opening between the push and the read of the state.
+        #[cfg(test)]
+        crate::boundary::test_pause(&crate::boundary::AFTER_LOCAL_PUSH);
         match pushed {
             // Counted while the place is still the generation it was pushed for. Woken while a
             // source holds the place, whatever its generation: the answer sits in the queues its
