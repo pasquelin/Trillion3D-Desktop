@@ -998,7 +998,32 @@ pub(crate) fn step_failed(step: &str, module: ModuleName, error: &EngineError) -
 fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
     // At the start of the program only: the table borrows the names from the declarations, each
     // checked and noted by one hashed search, without a copy.
-    let mut seen: FastMap<(&'static str, &str), ModuleName> = FastMap::default();
+    // Made at its size, from the length of every list of every module: it never grows.
+    let names: usize = modules
+        .iter()
+        .map(|module| {
+            let declared = &module.declarations;
+            let commands: usize = declared
+                .command_sets()
+                .iter()
+                .map(|set| set.commands.len() + set.topics.len())
+                .sum();
+            let settings: usize = declared
+                .setting_sets()
+                .iter()
+                .map(|set| set.settings.len())
+                .sum();
+            commands
+                + settings
+                + declared.channels().len()
+                + declared.accounts().len()
+                + declared.families().len()
+                + declared.keyed_sets().len()
+                + declared.codes().len()
+        })
+        .sum();
+    let mut seen: FastMap<(&'static str, &str), ModuleName> =
+        FastMap::with_capacity_and_hasher(names, Default::default());
     // Whether `module` itself declared the name already. A name declared twice by one module is
     // refused here for an error code only, which no registry after this one checks: a command,
     // a topic, a setting, a channel or a family twice are refused by their own registries; a
@@ -1063,7 +1088,7 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
 /// Refuses an offer declared twice by its module (`module.declared_twice`: it would hold two
 /// places, the second never filled, and be listed twice), taken from a module not required
 /// (`module.offer_not_required`), never made by the module named (`module.offer_unknown`), or
-/// taken by two modules (`module.offer_taken_twice`, both named).
+/// taken twice, by two modules or by one (`module.offer_taken_twice`).
 fn check_offers(modules: &[Hosted]) -> Result<(), EngineError> {
     let mut takers: Vec<(&str, &str, ModuleName)> = Vec::new();
     for module in modules {
@@ -1109,7 +1134,8 @@ fn check_offers(modules: &[Hosted]) -> Result<(), EngineError> {
 }
 
 /// Notes `taker` as the taker of the offer `name` of `from` (`OFFERED_BY_HOST` for a value of the
-/// host): refused (`module.offer_taken_twice`, both named) when a module took it already.
+/// host): refused (`module.offer_taken_twice`) when a module took it already, both named, or
+/// when `taker` itself did, named once.
 fn take_once<'a>(
     takers: &mut Vec<(&'a str, &'a str, ModuleName)>,
     (from, name, taker): (&'a str, &'a str, ModuleName),
@@ -1121,7 +1147,23 @@ fn take_once<'a>(
         takers.push((from, name, taker));
         return Ok(());
     };
-    let message = if from == crate::prepare::OFFERED_BY_HOST {
+    let by_host = from == crate::prepare::OFFERED_BY_HOST;
+    let message = if first == taker && by_host {
+        t3dd_base::message!(
+            "the value {name} the program of the host offers is taken twice by the module {taker}",
+            name = name,
+            taker = taker.0;
+            hint = "take each value once"
+        )
+    } else if first == taker {
+        t3dd_base::message!(
+            "the offer {name} of {from} is taken twice by the module {taker}",
+            name = name,
+            from = from,
+            taker = taker.0;
+            hint = "take each offer once"
+        )
+    } else if by_host {
         t3dd_base::message!(
             "the value {name} the program of the host offers is taken by the module {first} and by the module {second}",
             name = name,
@@ -1463,6 +1505,52 @@ mod tests {
     };
     static P_OFFERS_TWICE: PresentModule =
         present_switched("twice_offerer", &[], &OFFERS_TWICE, false);
+
+    static TAKES_TWICE: NeverPrepared = NeverPrepared {
+        declare: |declared| {
+            declared.takes("lend_offerer", FIRST);
+            declared.takes("lend_offerer", FIRST);
+        },
+    };
+    static P_TAKES_TWICE: PresentModule =
+        present_switched("twice_taker", &["lend_offerer"], &TAKES_TWICE, false);
+    static TAKES_HOST_TWICE: NeverPrepared = NeverPrepared {
+        declare: |declared| {
+            declared.takes_from_host(FIRST);
+            declared.takes_from_host(FIRST);
+        },
+    };
+    static P_TAKES_HOST_TWICE: PresentModule =
+        present_switched("twice_host_taker", &[], &TAKES_HOST_TWICE, false);
+
+    /// An offer, or a value of the host, one module takes twice refuses the declaration, saying
+    /// it is taken twice by that module, named once.
+    #[test]
+    fn an_offer_taken_twice_by_one_module_names_it_once() {
+        for (present, said) in [
+            (
+                [&P_OFFERER, &P_TAKES_TWICE],
+                format!(
+                    "the offer {FIRST} of lend_offerer is taken twice by the module twice_taker"
+                ),
+            ),
+            (
+                [&P_OFFERER, &P_TAKES_HOST_TWICE],
+                format!(
+                    "the value {FIRST} the program of the host offers is taken twice by the module twice_host_taker"
+                ),
+            ),
+        ] {
+            let refused =
+                ModuleHost::declare(&present, &[], host_values(), MonotonicClock::start()).err();
+            let Some(refused) = refused else {
+                panic!("the module took its offer twice");
+            };
+            assert_eq!(refused.code, crate::codes::OFFER_TAKEN_TWICE);
+            let text = refused.to_string();
+            assert!(text.contains(&said), "{text}");
+        }
+    }
 
     /// An offer its module declares twice refuses the declaration, the offer and the module
     /// named: it would hold a second place, never filled, and be listed twice.

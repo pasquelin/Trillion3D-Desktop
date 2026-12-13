@@ -19,6 +19,9 @@ pub(crate) struct Placed {
     pub(crate) requires: Vec<usize>,
 }
 
+/// Fixed (structure): two names side by side, what a module given twice is once sorted.
+const PAIR: usize = 2;
+
 /// What the walk of the requirements knows of a module.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Walk {
@@ -34,9 +37,23 @@ enum Walk {
 ///
 /// # Errors
 ///
-/// A module requires a module not present (`module.requires_unknown`), or the modules
-/// require one another in a loop (`module.requires_cycle`); each names the modules.
+/// A module given twice (`module.declared_twice`, the module named); a module requires a
+/// module not present (`module.requires_unknown`), or the modules require one another in a loop
+/// (`module.requires_cycle`); each names the modules.
 pub(crate) fn place(present: &[&'static PresentModule]) -> Result<Vec<Placed>, EngineError> {
+    // A module given twice, side by side once the names are sorted: one sort, at the launch.
+    let mut names: Vec<&str> = present.iter().map(|module| module.name.0).collect();
+    names.sort_unstable();
+    if let Some(pair) = names.windows(PAIR).find(|pair| pair[0] == pair[1]) {
+        return Err(EngineError::new(
+            codes::DECLARED_TWICE,
+            t3dd_base::message!(
+                "the module {module} is given twice in the modules present",
+                module = pair[0];
+                hint = "give each module once in the modules present"
+            ),
+        ));
+    }
     // The requirements by the place of each module in `present`.
     let mut needed: Vec<Vec<usize>> = Vec::with_capacity(present.len());
     for module in present {
