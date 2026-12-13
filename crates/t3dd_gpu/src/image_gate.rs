@@ -695,16 +695,45 @@ impl ImageTapesSlot {
 /// ends here (`ExclusiveOutcome::EndRun`), without the card, and the case says why.
 #[derive(Debug)]
 pub struct LendTapesTask {
-    access: ImageAccess,
-    slot: ImageTapesSlot,
+    node: TapesNode,
 }
 
 impl LendTapesTask {
     /// The node of the lend of the output of `slot`, on the device of `access`: off the image.
     pub fn new(access: &ImageAccess, slot: &ImageTapesSlot) -> Self {
         Self {
+            node: TapesNode::new(access, slot),
+        }
+    }
+}
+
+/// What a node of the list of the image holds, the lend's and the taking back's alike: the device
+/// and the case of its output.
+#[derive(Debug)]
+struct TapesNode {
+    access: ImageAccess,
+    slot: ImageTapesSlot,
+}
+
+impl TapesNode {
+    /// The node of the output of `slot`, on the device of `access`.
+    fn new(access: &ImageAccess, slot: &ImageTapesSlot) -> Self {
+        Self {
             access: access.clone(),
             slot: slot.clone(),
+        }
+    }
+
+    /// The case of the output and the device entered; `None` once the device ended, which the
+    /// case then says (`DeviceEnded`): the image ends there.
+    fn enter(&self) -> Option<(&Arc<SlotShared>, ImageUse<'_>)> {
+        let case = &self.slot.shared;
+        match self.access.enter() {
+            Some(device) => Some((case, device)),
+            None => {
+                case.say(ImageTapesOutcome::DeviceEnded);
+                None
+            }
         }
     }
 }
@@ -715,9 +744,7 @@ impl ExclusiveTask for LendTapesTask {
         _ctx: &TaskContext<'_>,
         _input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        let case = &self.slot.shared;
-        let Some(device) = self.access.enter() else {
-            case.say(ImageTapesOutcome::DeviceEnded);
+        let Some((case, device)) = self.node.enter() else {
             return Ok(ExclusiveOutcome::EndRun);
         };
         // Its case empty, its one list may be still lent: an image of it before ended by a
@@ -745,7 +772,8 @@ impl ExclusiveTask for LendTapesTask {
             }
             Err(tapes) => {
                 case.give_back(tapes);
-                self.access
+                self.node
+                    .access
                     .gate()
                     .lends_refused
                     .fetch_add(1, Ordering::Relaxed);
@@ -760,8 +788,7 @@ impl ExclusiveTask for LendTapesTask {
 /// kept tapes back at their ranks) and put back in its case for the next image.
 #[derive(Debug)]
 pub struct TakeBackTapesTask {
-    access: ImageAccess,
-    slot: ImageTapesSlot,
+    node: TapesNode,
 }
 
 impl TakeBackTapesTask {
@@ -769,8 +796,7 @@ impl TakeBackTapesTask {
     /// image.
     pub fn new(access: &ImageAccess, slot: &ImageTapesSlot) -> Self {
         Self {
-            access: access.clone(),
-            slot: slot.clone(),
+            node: TapesNode::new(access, slot),
         }
     }
 }
@@ -781,9 +807,7 @@ impl ExclusiveTask for TakeBackTapesTask {
         _ctx: &TaskContext<'_>,
         _input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        let case = &self.slot.shared;
-        let Some(device) = self.access.enter() else {
-            case.say(ImageTapesOutcome::DeviceEnded);
+        let Some((case, device)) = self.node.enter() else {
             return Ok(ExclusiveOutcome::EndRun);
         };
         let Some(tapes) = device.take_back_image_tapes_of(case) else {
