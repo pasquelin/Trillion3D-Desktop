@@ -98,15 +98,19 @@ fn series_of(args: &build_time::SeriesArgs) -> Result<SeriesOptions> {
 /// The tool, or the error of the test.
 fn tool() -> Result<Tool> {
     // No variable of the machine where the test runs is read: a `T3DD_BENCH_*` variable
-    // exported there makes no call or dry run of the tests refuse.
-    Tool::new()
-        .map(|mut tool| {
-            tool.surroundings.is_set = |_| false;
-            tool
-        })
-        .map_err(|error| Error::Failed {
-            message: error.to_string(),
-        })
+    // exported there makes no call or dry run of the tests refuse. Neither the folder of data of
+    // the person nor the repository the tests run in is the storage of the tool: a command that
+    // writes through it is refused, never written there.
+    Tool::with_surroundings(crate::process::Surroundings {
+        is_set: |_| false,
+        cargo: crate::process::cargo_program(),
+        machine_lock: bench_runner::machine_lock(),
+        repository: crate::process::RepositoryRoot::given(None),
+        data_folder: None,
+    })
+    .map_err(|error| Error::Failed {
+        message: error.to_string(),
+    })
 }
 
 /// The schema of the catalogue (`t3dd.catalog.v1`), kept by the command registry.

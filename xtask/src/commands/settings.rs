@@ -96,8 +96,8 @@ pub mod commands {
         AuthorClear, AuthorFile, AuthorTarget, AuthorWrite, FileSettings, NameOrder,
         SCHEMA_DIRECTIVE_DEFAULT, SCHEMA_PATH_DEFAULT, SettingsCatalog, SettingsSearch,
         author_values_to_clear, author_values_to_set, file_write_plan, project_path_fits,
-        push_refused_entries, schema_answer, schema_file, setting_provenance, settings_page,
-        write_author_values, written_not_applied, written_states,
+        push_refused_entries, schema_answer, schema_file, setting_provenance, settings_file_error,
+        settings_page, write_author_values, written_not_applied, written_states,
     };
     use t3dd_settings::file::{AuthorValue, FileLimits};
     use t3dd_settings::{Address, Position, SettingKey, SettingValue, SettingsRegistry, Source};
@@ -502,8 +502,7 @@ pub mod commands {
         let path = schema_place(args)?;
         let declared = declared()?;
         let catalog = SettingsCatalog::freeze(declared.registry());
-        let file =
-            schema_file(&catalog, path).map_err(|error| built(error.code(), error.to_string()))?;
+        let file = schema_file(&catalog, path).map_err(|error| settings_file_error(&error))?;
         result.path = file.path.to_text();
         result.fingerprint = file.fingerprint.to_string();
         // Read no more than the schema and one byte: enough to know the file holds it.

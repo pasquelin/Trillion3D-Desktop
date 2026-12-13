@@ -216,10 +216,12 @@ change because a stronger source or another setting of its set wins, and the set
 `admin` it touches. A value refused is refused by the dry run too. Nothing is written.
 
 **Outside a repository**, every command fails with `dev.settings.project_file_invalid`, which
-says why. When the root of the repository cannot be read (the current folder unread, git absent
-or refusing the repository), it fails with `command.internal`, with the reason. The root is read
-only by the first command that needs it: `cargo xtask catalog` and `cargo xtask help` never
-read it.
+says why; the writes say it after `persist.no_data_dir`. When the root of the repository cannot
+be read (the current folder unread, git absent or refusing the repository), it fails with
+`command.internal`, with the reason. The root is that of the folder the tool runs in: the
+variables `GIT_DIR` and `GIT_WORK_TREE` are ignored, as by every git command of the tooling. It
+is read only by the first command that needs it: `cargo xtask catalog` and `cargo xtask help`
+never read it.
 
 The page « Development » of the window of the settings of the editor uses these same commands.
 
