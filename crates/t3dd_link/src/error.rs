@@ -132,13 +132,16 @@ impl LinkError {
             Self::NoRandom | Self::Io { .. } => command_codes::IO_FAILED,
             Self::WakerTaken => codes::WAKER_TAKEN,
             Self::LoopLent => t3dd_module::codes::EARLIER_THREAD_ALIVE,
-            Self::Refused { code, .. } => command_codes::ALL
-                .iter()
-                .chain(command_codes::LINK_CODES.codes)
-                .chain(command_codes::MODULE_CODES.codes)
-                .chain(codes::ALL)
-                .find(|known| known.as_str() == code)
-                .map_or(command_codes::UNAVAILABLE, |known| **known),
+            Self::Refused { code, .. } => command_codes::find_code(
+                code,
+                &[
+                    command_codes::ALL,
+                    command_codes::LINK_CODES.codes,
+                    command_codes::MODULE_CODES.codes,
+                    codes::ALL,
+                ],
+            )
+            .unwrap_or(command_codes::UNAVAILABLE),
             Self::Interrupted => Envelope::link_interrupted(InvocationId::NONE)
                 .error_code()
                 .unwrap_or(command_codes::IO_FAILED),

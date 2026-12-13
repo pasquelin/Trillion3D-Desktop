@@ -427,36 +427,40 @@ fn an_unchanged_catalogue_makes_no_new_generation() -> Outcome {
         retold("dev.setting.save", "persist"),
     ]);
     let answer = enable(&registry, &jobs, &script, read)?;
-    assert_eq!(answer.status, Status::Done, "{answer:?}");
     assert_eq!(
         result_json(&registry, &answer)["generation"],
         generation.to_string()
     );
     assert_eq!(registry.generation(), generation);
     assert_eq!(registry.fingerprint(), fingerprint);
-    assert_eq!(registry.catalog_builds(), builds + 1);
     assert!(heard.since(&registry, 4).is_empty());
-    // Described with its new texts, when the build holds texts; without, as any command.
     let described: Value = serde_json::from_slice(&registry.describe("dev.check.run")?)?;
-    if registry.catalog().texts {
-        assert_eq!(
-            described["summary"],
-            "dev.check.run plays the tooling again"
-        );
-        assert_eq!(described["details"], "It says more.");
-    } else {
-        assert_eq!(described["summary"], Value::Null);
-        assert_eq!(described["details"], Value::Null);
-    }
     let search = crate::test_support::result_now::<crate::commands::SearchResult>(
         &registry,
         "command.search",
         "{\"query\":\"plays the tooling again\"}",
     )?;
-    assert!(
-        search.hits.iter().any(|hit| hit.name == "dev.check.run"),
-        "{search:?}"
-    );
+    let found = search
+        .hits
+        .iter()
+        .any(|hit| hit.summary == "dev.check.run plays the tooling again");
+    if registry.catalog().texts {
+        // Written again with its new texts, in the same generation.
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        assert_eq!(registry.catalog_builds(), builds + 1);
+        assert_eq!(
+            described["summary"],
+            "dev.check.run plays the tooling again"
+        );
+        assert_eq!(described["details"], "It says more.");
+        assert!(found, "{search:?}");
+    } else {
+        // A build without texts says none of them: nothing is made again.
+        assert_eq!(answer.status, Status::Unchanged, "{answer:?}");
+        assert_eq!(registry.catalog_builds(), builds);
+        assert_eq!(described["summary"], Value::Null);
+        assert!(!found, "{search:?}");
+    }
     Ok(())
 }
 
@@ -1590,7 +1594,7 @@ fn disable_stops_a_call_admitted_before_it_leaves_and_a_reading_in_flight() -> O
     let (registry, jobs) = federated_registry(&settings())?;
     let (script, _) = declare_dev(&registry)?;
     enable(&registry, &jobs, &script, tooling())?;
-    // A reading in flight.
+    // A reading in flight, which the disable cancels.
     let reading = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
     jobs.run_once(&registry);
     // Admitted at the gate, its job not run yet: never seen in a case.
@@ -1608,7 +1612,34 @@ fn disable_stops_a_call_admitted_before_it_leaves_and_a_reading_in_flight() -> O
     let answer = final_answer(&registry, admitted.invocation)?;
     assert_eq!(answer.error_code(), Some(codes::CANCELLED), "{answer:?}");
     assert_eq!(detail(&registry, &answer, "written"), "none");
-    // The catalogue read for an epoch gone inscribes nothing.
+    // The reading cancelled by the disable ends at its answer.
+    assert!(script.answer_reading(ProviderOutcome::Written(tooling())));
+    serve(&registry, &jobs);
+    let cancelled = final_answer(&registry, reading.invocation)?;
+    assert_eq!(
+        cancelled.error_code(),
+        Some(codes::CANCELLED),
+        "{cancelled:?}"
+    );
+    // A reading answered, its catalogue taken, then a disable before its inscription: the
+    // reading is no longer in a case for the disable to cancel, and only the epoch it began in
+    // keeps it from inscribing.
+    let reading = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
+    jobs.run_once(&registry);
+    let hooked = registry
+        .federation
+        .get()
+        .ok_or("no federation")?
+        .before_inscription
+        .set(Box::new(|registry: &Registry| {
+            let disabled = answered_now(
+                registry,
+                &mut local_person(true),
+                CallRequest::json("command.provider.disable", DEV_PROVIDER),
+            );
+            assert!(disabled.is_ok(), "{disabled:?}");
+        }));
+    assert!(hooked.is_ok());
     assert!(script.answer_reading(ProviderOutcome::Written(tooling())));
     serve(&registry, &jobs);
     let refused = final_answer(&registry, reading.invocation)?;
@@ -1642,7 +1673,7 @@ fn an_entry_without_a_name_is_skipped_and_counted() -> Outcome {
 }
 
 #[test]
-fn a_federated_entry_is_of_no_module_in_the_index() -> Outcome {
+fn a_federated_entry_is_of_no_module_on_any_surface() -> Outcome {
     let (registry, jobs) = federated_registry(&settings())?;
     let (script, _) = declare_dev(&registry)?;
     let mut moduled = entry("dev.check.run", "observe", "how many steps");
@@ -1656,6 +1687,16 @@ fn a_federated_entry_is_of_no_module_in_the_index() -> Outcome {
         .find(|command| command["name"] == "dev.check.run")
         .ok_or("not in the index")?;
     assert_eq!(listed["module"], Value::Null);
+    let described: Value = serde_json::from_slice(&registry.describe("dev.check.run")?)?;
+    assert_eq!(described["module"], Value::Null);
+    let full: Value = serde_json::from_slice(&registry.catalog().full)?;
+    let whole = full["commands"]
+        .as_array()
+        .ok_or("no commands")?
+        .iter()
+        .find(|command| command["name"] == "dev.check.run")
+        .ok_or("not in the catalogue")?;
+    assert_eq!(whole["module"], Value::Null);
     // The frozen part is written as the frozen catalogue writes it: the same commands first.
     let frozen: Value = serde_json::from_slice(&registry.catalog.index)?;
     let host = frozen["commands"].as_array().ok_or("no commands")?;
@@ -1789,5 +1830,175 @@ fn command_call_reaches_a_federated_command() -> Outcome {
     serve(&registry, &jobs);
     let answer = final_answer(&registry, pending.invocation)?;
     assert_eq!(answer.status, Status::Done, "{answer:?}");
+    Ok(())
+}
+
+// --- What the second round of the full review asked ---------------------------------------------
+
+#[test]
+fn a_refused_catalogue_interns_none_of_its_names() -> Outcome {
+    let mut values = settings();
+    values.provider_commands_max = 1;
+    let registry = registry_past_bounds(&values, host(true), |builder| {
+        builder.add_set(&FEDERATION_SET).map(|_| ())
+    })?;
+    let jobs = held_jobs(&registry);
+    let (script, _) = declare_dev(&registry)?;
+    let names = [
+        "dev.never_interned_one.check",
+        "dev.never_interned_two.check",
+    ];
+    let read = catalogue(&names.map(|name| entry(name, "observe", "how many steps")));
+    let refused = enable(&registry, &jobs, &script, read)?;
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::LIMIT_EXCEEDED),
+        "{refused:?}"
+    );
+    for name in names {
+        assert!(
+            t3dd_collections::find_name(name).is_none(),
+            "{name} entered the table of names of the process"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_gate_never_admits_a_command_being_withdrawn_with_the_new_epoch() -> Outcome {
+    let (registry, jobs) = federated_registry(&settings())?;
+    let (script, _) = declare_dev(&registry)?;
+    enable(&registry, &jobs, &script, tooling())?;
+    // The disable comes between the read of the epoch and the read of the catalogue of today.
+    let hooked = registry
+        .federation
+        .get()
+        .ok_or("no federation")?
+        .at_the_gate
+        .set(Box::new(|registry: &Registry| {
+            let disabled = answered_now(
+                registry,
+                &mut local_person(true),
+                CallRequest::json("command.provider.disable", DEV_PROVIDER),
+            );
+            assert!(disabled.is_ok(), "{disabled:?}");
+        }));
+    assert!(hooked.is_ok());
+    let answer = call_as_person(&registry, "dev.check.run", "{}")?;
+    assert_eq!(
+        answer.error_code(),
+        Some(codes::UNKNOWN_COMMAND),
+        "{answer:?}"
+    );
+    jobs.run_once(&registry);
+    assert_eq!(script.handed.load(Ordering::Relaxed), 0);
+    Ok(())
+}
+
+/// Fixed (test): how long the hook of a hand over waits for a disable run on another thread,
+/// which the lock of the hand over holds back; past it, the hand over goes on.
+const DISABLE_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+
+#[test]
+fn a_disable_during_a_hand_over_never_leaves_a_call_after_the_close() -> Outcome {
+    let (registry, jobs) = federated_registry(&settings())?;
+    let registry = Arc::new(registry);
+    let (script, _) = declare_dev(&registry)?;
+    enable(&registry, &jobs, &script, tooling())?;
+    let thread: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+    let kept = Arc::clone(&thread);
+    let weak = Arc::downgrade(&registry);
+    // A disable on another thread, between the read of the epoch and `transport.call`.
+    let hooked = registry
+        .federation
+        .get()
+        .ok_or("no federation")?
+        .before_the_transport
+        .set(Box::new(move |_registry: &Registry| {
+            let done = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&done);
+            let weak = weak.clone();
+            let handle = std::thread::spawn(move || {
+                if let Some(registry) = weak.upgrade() {
+                    let disabled = answered_now(
+                        &registry,
+                        &mut local_person(true),
+                        CallRequest::json("command.provider.disable", DEV_PROVIDER),
+                    );
+                    assert!(disabled.is_ok(), "{disabled:?}");
+                }
+                flag.store(true, Ordering::SeqCst);
+            });
+            let since = std::time::Instant::now();
+            while !done.load(Ordering::SeqCst) && since.elapsed() < DISABLE_WAIT {
+                std::thread::yield_now();
+            }
+            *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
+        }));
+    assert!(hooked.is_ok());
+    let mut source = local_person(true);
+    let pending = answered_now(
+        &registry,
+        &mut source,
+        CallRequest::json("dev.check.run", "{}"),
+    )?;
+    jobs.run_once(&registry);
+    let handle = thread
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .ok_or("the hook never ran")?;
+    handle.join().map_err(|_| "the disable panicked")?;
+    // The call left before the disable, which cancelled it: nothing is left in the transport.
+    assert!(
+        script.held().calls.is_empty(),
+        "a call reached the transport after its close"
+    );
+    serve(&registry, &jobs);
+    let answer = final_answer(&registry, pending.invocation)?;
+    assert_eq!(answer.error_code(), Some(codes::CANCELLED), "{answer:?}");
+    Ok(())
+}
+
+#[test]
+fn a_relayed_needs_confirmation_leaves_no_key_in_flight() -> Outcome {
+    let (registry, jobs) = federated_registry(&settings())?;
+    let (script, _) = declare_dev(&registry)?;
+    enable(&registry, &jobs, &script, tooling())?;
+    let mut agent = linked_agent(12);
+    agent.keep_request_keys(8, u64::MAX);
+    let pending = call_federated(
+        &registry,
+        &jobs,
+        &mut agent,
+        CallRequest::json("dev.check.run", "{}").key("federated-key"),
+    )?;
+    agent.remember(&pending, 0);
+    let (_, reply) = script.take_call("dev.check.run").ok_or("no call handed")?;
+    let error = json!({
+        "code": "command.needs_confirmation",
+        "message": "a person of the provider must confirm",
+        "retryable": false,
+        "details": {}
+    });
+    reply.answer(ProviderOutcome::Written(written(
+        "failed",
+        &Value::Null,
+        &error,
+    )));
+    serve(&registry, &jobs);
+    let answer = final_answer(&registry, pending.invocation)?;
+    // Not a code of the engine for this host: the key keeps the end of the call.
+    assert_eq!(answer.error_code(), None);
+    assert_eq!(answer.error_code_text(), Some("command.needs_confirmation"));
+    agent.remember(&answer, 0);
+    let again = answered_now(
+        &registry,
+        &mut agent,
+        CallRequest::json("dev.check.run", "{}").key("federated-key"),
+    )?;
+    assert_eq!(again.status, Status::Failed, "{again:?}");
+    assert_eq!(again.error_code_text(), Some("command.needs_confirmation"));
+    assert_eq!(script.handed.load(Ordering::Relaxed), 1);
     Ok(())
 }

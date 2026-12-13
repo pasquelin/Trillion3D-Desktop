@@ -471,6 +471,16 @@ fn encode(full: &Value, textless: &Value, of_no_module: bool) -> Encoded {
     }
 }
 
+/// A command a provider outside the host inscribed belongs to no module, on every surface (its
+/// description, the whole catalogue, the index): its member `module` written `null`
+/// (docs/design/commandes.md, amendment 92).
+#[cfg(feature = "federation")]
+pub(crate) fn of_no_module(entry: &mut Value) {
+    if let Some(module) = entry.get_mut(MODULE_KEY) {
+        *module = Value::Null;
+    }
+}
+
 /// The encoding of an entry a provider outside the host wrote (docs/design/commandes.md,
 /// amendment 87 point B4), `textless` its form without texts: described as written when the
 /// build holds texts, without them otherwise, as any command of the host; of no module.
@@ -495,7 +505,9 @@ pub(crate) fn build(entries: &[CatalogEntry<'_>], modules: &[&str]) -> Catalog {
         })
         .collect();
     let empty = Pieces::default();
-    let (full, index, fingerprint) = write_catalog(&empty, &encoded, modules, texts);
+    let commands: Vec<&Encoded> = encoded.iter().collect();
+    let (full, index, fingerprint) = write_catalog(&empty, &commands, modules, texts);
+    drop(commands);
     // Each command's bytes moved into the catalogue, never copied.
     let mut describe = Vec::with_capacity(encoded.len());
     #[cfg(feature = "federation")]
@@ -525,27 +537,25 @@ pub(crate) fn build(entries: &[CatalogEntry<'_>], modules: &[&str]) -> Catalog {
 
 /// The catalogue of today: the commands of the frozen catalogue `frozen`, encoded once at the
 /// freeze and never again, then `federated`, the commands the providers inscribed, in the order
-/// of their names (docs/design/commandes.md, amendment 87 point B4). Its descriptions are those
-/// of `federated` alone, by their rank: a command of the host is described by the frozen one.
+/// of their names, each encoded once at its inscription (docs/design/commandes.md, amendment 87
+/// point B4). It holds no description: a command of the host is described by the frozen
+/// catalogue, a command inscribed by its own encoding.
 #[cfg(feature = "federation")]
 pub(crate) fn with_federated(
     frozen: &Catalog,
     modules: &[&str],
-    federated: Vec<Encoded>,
+    federated: &[&Encoded],
 ) -> Catalog {
     let host = Pieces {
         describe: &frozen.describe,
         index: &frozen.index_entries,
         textless: &frozen.textless,
     };
-    let (full, index, fingerprint) = write_catalog(&host, &federated, modules, frozen.texts);
+    let (full, index, fingerprint) = write_catalog(&host, federated, modules, frozen.texts);
     Catalog {
         index,
         full,
-        describe: federated
-            .into_iter()
-            .map(|command| command.describe)
-            .collect(),
+        describe: Vec::new(),
         fingerprint,
         texts: frozen.texts,
         index_entries: Vec::new(),
@@ -569,7 +579,7 @@ struct Pieces<'a> {
 /// in pieces, the form `{format, api_level, modules, commands}` of the forms without texts.
 fn write_catalog(
     first: &Pieces<'_>,
-    then: &[Encoded],
+    then: &[&Encoded],
     modules: &[&str],
     texts: bool,
 ) -> (Vec<u8>, Vec<u8>, ContentHash) {
@@ -614,7 +624,7 @@ fn write_catalog(
         COMMANDS_KEY,
     ]
     .iter()
-    .map(|key| key.len() + 4)
+    .map(|key| key.len() + b"\"\":,".len())
     .sum::<usize>()
         + format.len()
         + level.len()
@@ -784,11 +794,7 @@ impl core::ops::Deref for CatalogBytes<'_> {
         match &self.0 {
             BytesHeld::Frozen(bytes) => bytes,
             #[cfg(feature = "federation")]
-            BytesHeld::Today(today, rank) => today
-                .catalog
-                .describe
-                .get(*rank)
-                .map_or(&[][..], Vec::as_slice),
+            BytesHeld::Today(today, rank) => today.description(*rank),
         }
     }
 }

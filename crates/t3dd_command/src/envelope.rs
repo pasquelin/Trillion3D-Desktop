@@ -807,7 +807,7 @@ impl Envelope {
             self.relayed
                 .as_deref()
                 .and_then(Relayed::error_code)
-                .and_then(crate::codes::known)
+                .and_then(|text| crate::codes::find_code(text, &[crate::codes::RELAYED]))
         }
         #[cfg(not(feature = "federation"))]
         None

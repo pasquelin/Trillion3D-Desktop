@@ -189,18 +189,38 @@ t3dd_base::error_codes! {
     pub MODULE_STARTING = "module.starting";
 }
 
-/// The code of the closed list of the engine whose text is `text`, when one is: what an envelope
-/// relayed from a provider outside the host reads of the code it carries (docs/design/
-/// commandes.md, amendment 92). A walk of the list, off the frame.
-#[cfg(feature = "federation")]
-pub(crate) fn known(text: &str) -> Option<ErrorCode> {
-    ALL.iter()
-        .chain(GENERAL)
-        .chain(LINK_CODES.codes)
-        .chain(MODULE_CODES.codes)
+/// The code whose text is `text` among the codes of `lists`, when one is: the one search of a
+/// code by its text, for a code that comes as text from another process (the refusal of a host
+/// read by the link, the envelope relayed from a provider outside the host). A walk of the
+/// lists, off the frame.
+pub fn find_code(text: &str, lists: &[&[&'static ErrorCode]]) -> Option<ErrorCode> {
+    lists
+        .iter()
+        .flat_map(|list| list.iter())
         .find(|code| code.as_str() == text)
         .map(|code| **code)
 }
+
+/// The codes an envelope relayed from a provider outside the host reads as codes of the engine
+/// (`Envelope::error_code`): those the gate of a provider and its commands give and that end a
+/// call, never one that says the call goes on or waits (`command.needs_confirmation`,
+/// `command.busy`, `command.timeout`), nor a code of the link or of the modules of this host
+/// (docs/design/commandes.md, amendment 92).
+#[cfg(feature = "federation")]
+pub(crate) static RELAYED: &[&ErrorCode] = &[
+    &UNKNOWN_COMMAND,
+    &INVALID_ARGUMENTS,
+    &UNAVAILABLE,
+    &PERMISSION_DENIED,
+    &NOT_FOUND,
+    &STALE_REFERENCE,
+    &ID_CONFLICT,
+    &CONFLICT,
+    &INVALID_STATE,
+    &LIMIT_EXCEEDED,
+    &IO_FAILED,
+    &INTERNAL,
+];
 
 /// The general codes (docs/design/commandes.md §3.5.3): any command may answer them, besides
 /// the codes its declaration lists (`CommandDecl::errors`).

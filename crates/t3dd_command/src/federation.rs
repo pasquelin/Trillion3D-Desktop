@@ -24,7 +24,7 @@
 //!
 //! Under the option `federation` only: a shipped game holds nothing of it.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 
 use serde_json::Value;
@@ -190,11 +190,6 @@ impl ProviderReply {
         // all the same.
         let _pushed = self.shared.mailbox.push(Mark::End(self.job));
         self.wake.wake();
-    }
-
-    /// Lets the reply go without an answer, for a call that never left: nothing is put.
-    fn forget(mut self) {
-        self.answered = true;
     }
 }
 
@@ -369,7 +364,22 @@ pub(crate) struct Federation {
     /// waits for the reading.
     #[cfg(test)]
     pub(crate) before_reading: OnceLock<crate::jobs::StepHook>,
+    /// For the tests: called by the gate between its read of the epoch of a provider and its read
+    /// of the catalogue of today.
+    #[cfg(test)]
+    pub(crate) at_the_gate: OnceLock<TestHook>,
+    /// For the tests: called by a hand over between its read of the epoch and `transport.call`.
+    #[cfg(test)]
+    pub(crate) before_the_transport: OnceLock<TestHook>,
+    /// For the tests: called by `command.provider.enable` between its take of the catalogue and
+    /// its inscription.
+    #[cfg(test)]
+    pub(crate) before_inscription: OnceLock<TestHook>,
 }
+
+/// A call a test places within the federation.
+#[cfg(test)]
+pub(crate) type TestHook = Box<dyn Fn(&Registry) + Send + Sync>;
 
 /// A provider declared.
 struct Provider {
@@ -382,12 +392,22 @@ struct Provider {
     /// a reading begun, in an earlier epoch never reaches the transport closed since, nor
     /// inscribes anything.
     epoch: AtomicU64,
+    /// Held by a hand over to the transport from its read of the epoch to `transport.call` or
+    /// `read_catalog`, which never wait, and by `command.provider.disable` from its raise of the
+    /// epoch to `transport.close`: no call of an earlier epoch reaches the transport after its
+    /// close. Never held with the lock of a case, which a transport that answers at once takes.
+    hand: Mutex<()>,
 }
 
 impl Provider {
     /// Its epoch, as it stands.
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// The lock of the hand over to its transport.
+    fn hand(&self) -> MutexGuard<'_, ()> {
+        self.hand.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -490,7 +510,8 @@ pub(crate) struct Today {
     by_name: SeededMap<&'static str, usize>,
 }
 
-/// One command a provider inscribed.
+/// One command a provider inscribed: cloned for each catalogue of today, its encoding and the
+/// fields its search reads shared, made once at its inscription.
 #[derive(Clone)]
 pub(crate) struct Federated {
     name: &'static str,
@@ -503,11 +524,17 @@ pub(crate) struct Federated {
     /// The fingerprint of its whole entry, texts included: an entry whose texts alone changed
     /// is written again in the catalogue of today, in the same generation.
     whole: ContentHash,
-    /// Its entry, as the provider wrote it.
-    entry: Value,
-    /// Its entry without texts, made once at its inscription: what its fingerprint reads and
-    /// what each catalogue of today merges.
-    textless: Value,
+    /// What each catalogue of today reads of it, made once.
+    parts: Arc<Parts>,
+}
+
+/// What each catalogue of today reads of a command a provider inscribed: its encoding, the
+/// fields its search reads, and what `command.list` says of it.
+pub(crate) struct Parts {
+    encoded: catalog::Encoded,
+    search: [String; crate::search::FIELDS],
+    summary: String,
+    phase: String,
 }
 
 impl Federated {
@@ -523,14 +550,12 @@ impl Federated {
 
     /// Its summary, as the provider wrote it; empty when it wrote none.
     pub(crate) fn summary(&self) -> &str {
-        CatalogCommand::read(&self.entry)
-            .summary
-            .unwrap_or_default()
+        &self.parts.summary
     }
 
     /// Its phase, as the provider wrote it; empty when it wrote none.
     pub(crate) fn phase(&self) -> &str {
-        self.entry[catalog::PHASE_KEY].as_str().unwrap_or_default()
+        &self.parts.phase
     }
 }
 
@@ -540,17 +565,24 @@ impl Today {
     pub(crate) fn federated(&self) -> &[Federated] {
         &self.commands
     }
+
+    /// The description of the command inscribed of rank `rank`; empty past the last.
+    pub(crate) fn description(&self, rank: usize) -> &[u8] {
+        self.commands
+            .get(rank)
+            .map_or(&[][..], |command| command.parts.encoded.describe.as_slice())
+    }
 }
 
-/// An entry of a catalogue a provider wrote, kept for its inscription.
+/// An entry of a catalogue a provider wrote, kept for its inscription: its name not interned yet,
+/// so that a catalogue refused leaves nothing in the table of names of the process.
 struct Kept {
-    name: NameId,
-    entry: Value,
+    name: String,
     effect: Effect,
     admin: bool,
-    textless: Value,
     fingerprint: ContentHash,
     whole: ContentHash,
+    parts: Parts,
 }
 
 /// How many of the commands `after` are not among `before`, and of `before` not among `after`:
@@ -625,6 +657,12 @@ impl Federation {
             today_reads: AtomicU64::new(0),
             #[cfg(test)]
             before_reading: OnceLock::new(),
+            #[cfg(test)]
+            at_the_gate: OnceLock::new(),
+            #[cfg(test)]
+            before_the_transport: OnceLock::new(),
+            #[cfg(test)]
+            before_inscription: OnceLock::new(),
         }
     }
 
@@ -658,6 +696,17 @@ impl Federation {
             .unwrap_or_else(PoisonError::into_inner)
             .get(rank)
             .cloned()
+    }
+
+    /// The provider whose domains hold `domain`, and its rank.
+    fn provider_of_domain(&self, domain: &str) -> Option<(usize, Arc<Provider>)> {
+        self.providers
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .enumerate()
+            .find(|(_, provider)| provider.domains.contains(&domain))
+            .map(|(rank, provider)| (rank, Arc::clone(provider)))
     }
 
     /// The rank of the provider named `name`.
@@ -946,6 +995,7 @@ impl Registry {
             wake: Arc::from(provider.wake),
             state: Mutex::new(ProviderState::default()),
             epoch: AtomicU64::new(0),
+            hand: Mutex::new(()),
         }));
         Ok(())
     }
@@ -1012,10 +1062,23 @@ impl Registry {
     }
 
     /// The command a provider inscribed under `name`, as the gate reads it.
+    ///
+    /// The epoch of its provider, found by the domain of the name, is read before the catalogue
+    /// of today, against `withdraw`, which publishes the catalogue without its commands, then
+    /// raises the epoch: a call read with the new epoch never finds a command withdrawn.
     pub(crate) fn find_federated_call(&self, name: &str) -> Option<FederatedCall> {
+        let federation = self.federation.get()?;
+        let (provider, declared) = federation.provider_of_domain(domain_of(name))?;
+        let epoch = declared.epoch();
+        #[cfg(test)]
+        if let Some(hook) = federation.at_the_gate.get() {
+            hook(self);
+        }
         let (today, rank) = self.find_federated(name)?;
-        let command = today.commands.get(rank)?;
-        let epoch = self.federation.get()?.provider(command.provider)?.epoch();
+        let command = today
+            .commands
+            .get(rank)
+            .filter(|command| command.provider == provider)?;
         Some(FederatedCall {
             id: self.federated_id(command.rank)?,
             name: command.name,
@@ -1091,8 +1154,7 @@ impl Registry {
     /// Hands the call of the federated job `job` to the transport of its provider: the command
     /// `id`, its arguments as given, `dry_run`; its answer comes to the case of the place of the
     /// job. A provider disabled since the gate admitted the call refuses it before it leaves
-    /// (`Handed::Disabled`): its case waits, then the epoch is read again across a barrier,
-    /// against `command.provider.disable`, which raises the epoch then looks at the cases.
+    /// (`Handed::Disabled`).
     pub(crate) fn hand_to_provider(
         &self,
         job: JobId,
@@ -1108,6 +1170,16 @@ impl Registry {
         let provider = federation
             .provider(provider_rank)
             .ok_or_else(crate::gate::internal)?;
+        // The epoch read and the call handed under the lock of the hand over, which
+        // `command.provider.disable` holds from its raise of the epoch to its close.
+        let hand = provider.hand();
+        if provider.epoch() != args.epoch {
+            return Ok(Handed::Disabled);
+        }
+        #[cfg(test)]
+        if let Some(hook) = federation.before_the_transport.get() {
+            hook(self);
+        }
         let reply = federation
             .reply(
                 job,
@@ -1116,13 +1188,6 @@ impl Registry {
                 Arc::clone(&provider.wake),
             )
             .ok_or_else(crate::gate::internal)?;
-        fence(Ordering::SeqCst);
-        if provider.epoch() != args.epoch {
-            federation.release(job);
-            // Answered to no one: the case waits for nothing.
-            reply.forget();
-            return Ok(Handed::Disabled);
-        }
         provider.transport.call(
             ProviderCall {
                 id: reply.call(),
@@ -1133,6 +1198,7 @@ impl Registry {
             },
             reply,
         );
+        drop(hand);
         Ok(Handed::Left)
     }
 
@@ -1304,13 +1370,15 @@ impl Registry {
     /// the others skipped and counted; refused whole, nothing inscribed, for a text that is no
     /// catalogue `t3dd.catalog.v1` of this level of API, past `command.provider.read_bytes_max`,
     /// whose new names pass the free places of the table, or for a provider disabled since the
-    /// reading began (`command.cancelled`). All or nothing: every name is interned and every rank
-    /// prepared before the book, the table, the generation or the catalogue of today move. A
-    /// catalogue whose commands and fingerprint are those of today makes no generation: nothing
-    /// at all when its entries are the same to the byte (`unchanged`); when only their texts
-    /// changed, the catalogue of today is made again with them, in the same generation, no event
-    /// said, the approval of a person kept (amendment 92). Otherwise one generation more, the
-    /// catalogue of today made once and exchanged, then `command.catalog_changed`.
+    /// reading began (`command.cancelled`). All or nothing: every refusal is decided on the names
+    /// as read, every rank prepared and checked, then the names interned, before the book, the
+    /// table, the generation or the catalogue of today move; a catalogue refused leaves nothing
+    /// in the table of names of the process. A catalogue whose commands and fingerprint are those
+    /// of today makes no generation: nothing at all when its entries are the same to the byte, or
+    /// when the build holds no texts (`unchanged`); when only their texts changed, the catalogue
+    /// of today is made again with them, in the same generation, no event said, the approval of a
+    /// person kept (amendment 92). Otherwise one generation more, the catalogue of today made
+    /// once and exchanged, then `command.catalog_changed`.
     fn inscribe(
         &self,
         provider: usize,
@@ -1325,9 +1393,10 @@ impl Registry {
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > most {
             return Err(too_large(declared.name, bytes.len(), most));
         }
+        let texts = self.catalog.texts;
         let (mut kept, skipped) =
-            kept_entries(declared.domains, read_catalog(declared.name, bytes)?)?;
-        kept.sort_by(|left, right| left.name.text().cmp(right.name.text()));
+            kept_entries(declared.domains, read_catalog(declared.name, bytes)?, texts);
+        kept.sort_by(|left, right| left.name.cmp(&right.name));
         // One inscription at a time: the book, the table and the catalogue of today move together.
         let mut book = federation.book();
         if declared.epoch() != epoch {
@@ -1339,27 +1408,32 @@ impl Registry {
             .flat_map(|today| today.commands.iter())
             .filter(|command| command.provider == provider)
             .collect();
-        let commands: Vec<String> = kept
-            .iter()
-            .map(|command| command.name.text().to_owned())
-            .collect();
+        let commands: Vec<String> = kept.iter().map(|command| command.name.clone()).collect();
         let same_forms = before.len() == kept.len()
             && before.iter().zip(&kept).all(|(known, command)| {
-                known.name == command.name.text() && known.fingerprint == command.fingerprint
+                known.name == command.name && known.fingerprint == command.fingerprint
             });
         if same_forms {
-            let same_texts = before
-                .iter()
-                .zip(&kept)
-                .all(|(known, command)| known.whole == command.whole);
+            // Without texts in the build, texts changed alone change nothing it says.
+            let same_texts = !texts
+                || before
+                    .iter()
+                    .zip(&kept)
+                    .all(|(known, command)| known.whole == command.whole);
             if !same_texts {
                 // The same forms, other texts: the same ranks, the same generations, the entries
-                // of today replaced; no generation, no event.
+                // of today replaced; no generation, no event. Only this provider is encoded.
                 let mut federated: Vec<Federated> = others_of(today.as_deref(), provider);
                 federated.extend(before.iter().zip(kept).map(|(known, command)| Federated {
-                    entry: command.entry,
+                    name: known.name,
+                    rank: known.rank,
+                    provider: known.provider,
+                    effect: known.effect,
+                    admin: known.admin,
+                    generation: known.generation,
+                    fingerprint: known.fingerprint,
                     whole: command.whole,
-                    ..(*known).clone()
+                    parts: Arc::new(command.parts),
                 }));
                 self.publish_today(federation, federated, None);
             }
@@ -1372,69 +1446,65 @@ impl Registry {
                 unchanged: same_texts,
             });
         }
-        // Every rank prepared, nothing moved yet: a name the table holds keeps its rank, a new
-        // one takes the next free place.
-        let mut free = book.ranks.len();
-        let mut ranks = Vec::with_capacity(kept.len());
+        // Every rank prepared and checked, nothing moved yet: a name the table holds keeps its
+        // rank, a new one takes the next free place.
+        let used = book.ranks.len();
+        let mut free = used;
+        let mut placed = Vec::with_capacity(kept.len());
         for command in &kept {
-            ranks.push(match book.by_name.get(command.name.text()) {
-                Some(rank) => Placed::Known(*rank),
+            placed.push(match book.by_name.get(command.name.as_str()) {
+                Some(&rank) => usize::try_from(rank)
+                    .ok()
+                    .filter(|index| *index < used)
+                    .map(|index| Placed::Known { rank, index })
+                    .ok_or_else(crate::gate::internal)?,
                 None => {
+                    let place = free;
                     free += 1;
-                    Placed::New(free - 1)
+                    match u32::try_from(place) {
+                        Ok(rank) if place < federation.names.len() => Placed::New { rank, place },
+                        _ => return Err(table_full(declared.name, free - used, federation, used)),
+                    }
                 }
             });
         }
-        if free > federation.names.len() {
-            let used = book.ranks.len();
-            return Err(refused_with(
-                codes::LIMIT_EXCEEDED,
-                format!(
-                    "the catalogue of the provider {} holds {} new names, past the {} places left of the table of the federated names",
-                    declared.name,
-                    free - used,
-                    federation.names.len().saturating_sub(used)
-                ),
-                vec![
-                    (
-                        SETTING_DETAIL,
-                        BuiltDetail::Text(COMMANDS_MAX_SETTING.to_owned()),
+        // The last refusal past: the names interned now, and nothing refused after them.
+        let mut names = Vec::with_capacity(kept.len());
+        for command in &kept {
+            names.push(intern(&command.name).map_err(|error| {
+                refused(
+                    codes::LIMIT_EXCEEDED,
+                    format!(
+                        "the name {} does not enter the table of names: {error}",
+                        command.name
                     ),
-                    (
-                        VALUE_DETAIL,
-                        BuiltDetail::Unsigned(
-                            u64::try_from(federation.names.len()).unwrap_or(u64::MAX),
-                        ),
-                    ),
-                ],
-            ));
+                )
+            })?);
         }
-        // Applied at once, nothing refused past here.
+        // Applied at once: nothing can fail past here.
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let mut inscribed = Vec::with_capacity(kept.len());
-        for (command, placed) in kept.into_iter().zip(ranks) {
-            let name = command.name.text();
+        for ((command, placed), interned) in kept.into_iter().zip(placed).zip(names) {
+            let name = interned.text();
             let (rank, held_generation) = match placed {
-                Placed::Known(rank) => {
-                    let held = book
-                        .ranks
-                        .get_mut(usize::try_from(rank).map_err(|_| crate::gate::internal())?)
-                        .ok_or_else(crate::gate::internal)?;
-                    // A name back with its entry changed takes this generation: a person approves
-                    // it again.
-                    if held.fingerprint != command.fingerprint {
-                        held.generation = generation;
-                        held.fingerprint = command.fingerprint;
+                Placed::Known { rank, index } => {
+                    let mut held_generation = generation;
+                    if let Some(held) = book.ranks.get_mut(index) {
+                        // A name back with its entry changed takes this generation: a person
+                        // approves it again.
+                        if held.fingerprint != command.fingerprint {
+                            held.generation = generation;
+                            held.fingerprint = command.fingerprint;
+                        }
+                        held_generation = held.generation;
                     }
-                    (rank, held.generation)
+                    (rank, held_generation)
                 }
-                Placed::New(place) => {
+                Placed::New { rank, place } => {
                     // Written once: a name keeps its rank the life of the registry.
-                    let _ = federation
-                        .names
-                        .get(place)
-                        .ok_or_else(crate::gate::internal)?
-                        .set(command.name);
+                    if let Some(slot) = federation.names.get(place) {
+                        let _ = slot.set(interned);
+                    }
                     // A name of the registry this one replaced, back with the same entry, keeps
                     // the generation it appeared in.
                     let kept_before = self
@@ -1448,7 +1518,6 @@ impl Registry {
                         generation: kept_before,
                         fingerprint: command.fingerprint,
                     });
-                    let rank = u32::try_from(place).map_err(|_| crate::gate::internal())?;
                     book.by_name.insert(name, rank);
                     (rank, kept_before)
                 }
@@ -1462,8 +1531,7 @@ impl Registry {
                 generation: held_generation,
                 fingerprint: command.fingerprint,
                 whole: command.whole,
-                entry: command.entry,
-                textless: command.textless,
+                parts: Arc::new(command.parts),
             });
         }
         let (added, withdrawn) = added_and_withdrawn(&before, &inscribed);
@@ -1485,42 +1553,47 @@ impl Registry {
     }
 
     /// Withdraws the commands of the provider of rank `provider` in a new generation, when it has
-    /// any, and raises its epoch: the generation of today, and how many it withdrew.
+    /// any, then raises its epoch, both under the book: the generation of today, and how many it
+    /// withdrew. The catalogue without its commands is published before the epoch moves, so that
+    /// the gate, which reads the epoch before the catalogue, never admits with the new epoch a
+    /// command being withdrawn; a call admitted before never leaves, a reading begun before
+    /// inscribes nothing.
     fn withdraw(&self, provider: usize) -> Result<(u64, u32), CommandError> {
         let federation = self.federation_or_none()?;
         let declared = federation
             .provider(provider)
             .ok_or_else(crate::gate::internal)?;
         let book = federation.book();
-        // The epoch first, under the book: a call admitted before never leaves, a reading begun
-        // before inscribes nothing.
-        declared.epoch.fetch_add(1, Ordering::SeqCst);
-        let Some(today) = federation.today() else {
-            return Ok((self.generation(), 0));
-        };
+        let today = federation.today();
         let withdrawn = today
-            .commands
             .iter()
+            .flat_map(|today| today.commands.iter())
             .filter(|command| command.provider == provider)
             .count();
-        if withdrawn == 0 {
-            return Ok((self.generation(), 0));
-        }
-        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        self.publish_today(
-            federation,
-            others_of(Some(&today), provider),
-            Some(generation),
-        );
+        let generation = if withdrawn == 0 {
+            self.generation()
+        } else {
+            let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+            self.publish_today(
+                federation,
+                others_of(today.as_deref(), provider),
+                Some(generation),
+            );
+            generation
+        };
+        declared.epoch.fetch_add(1, Ordering::SeqCst);
         drop(book);
-        set_provider_generation(&declared, generation);
+        if withdrawn > 0 {
+            set_provider_generation(&declared, generation);
+        }
         Ok((generation, saturated(withdrawn)))
     }
 
     /// Makes the catalogue of today of the commands `federated` on the frozen catalogue, whose
-    /// commands are never encoded again, publishes it (none when there are none: the frozen
-    /// catalogue again), writes what holds each name, then, for a new generation `generation`,
-    /// says it (`command.catalog_changed`). On the thread of the inscription, under the book.
+    /// commands are never encoded again, nor those of `federated`, each encoded once at its
+    /// inscription; publishes it (none when there are none: the frozen catalogue again), writes
+    /// what holds each name, then, for a new generation `generation`, says it
+    /// (`command.catalog_changed`). On the thread of the inscription, under the book.
     fn publish_today(
         &self,
         federation: &Federation,
@@ -1532,20 +1605,16 @@ impl Registry {
             federation.publish(None);
         } else {
             let module_names: Vec<&str> = self.modules().collect();
-            let encoded = federated
+            let encoded: Vec<&catalog::Encoded> = federated
+                .iter()
+                .map(|command| &command.parts.encoded)
+                .collect();
+            let merged = catalog::with_federated(&self.catalog, &module_names, &encoded);
+            drop(encoded);
+            let documents: Vec<[&str; crate::search::FIELDS]> = federated
                 .iter()
                 .map(|command| {
-                    catalog::encode_federated(&command.entry, &command.textless, self.catalog.texts)
-                })
-                .collect();
-            let merged = catalog::with_federated(&self.catalog, &module_names, encoded);
-            let fields: Vec<[String; crate::search::FIELDS]> = federated
-                .iter()
-                .map(|command| catalog::search_fields_of(&command.entry))
-                .collect();
-            let documents: Vec<[&str; crate::search::FIELDS]> = fields
-                .iter()
-                .map(|[name, summary, details, example]| {
+                    let [name, summary, details, example] = &command.parts.search;
                     [
                         name.as_str(),
                         summary.as_str(),
@@ -1555,6 +1624,7 @@ impl Registry {
                 })
                 .collect();
             let search = self.search.more_documents(&documents);
+            drop(documents);
             let by_name = federated
                 .iter()
                 .enumerate()
@@ -1623,16 +1693,17 @@ impl Registry {
     }
 }
 
-/// Where a name an inscription keeps takes its rank.
+/// Where a name an inscription keeps takes its rank, checked before anything moves.
 #[derive(Clone, Copy)]
 enum Placed {
-    /// The table holds it already, at this rank.
-    Known(u32),
-    /// It takes this free place.
-    New(usize),
+    /// The table holds it already, at this rank, its place in the book at this index.
+    Known { rank: u32, index: usize },
+    /// It takes this free place of the table, of this rank.
+    New { rank: u32, place: usize },
 }
 
-/// The commands of today of every provider but `provider`.
+/// The commands of today of every provider but `provider`: their encodings and their fields of
+/// search shared, never made again.
 fn others_of(today: Option<&Today>, provider: usize) -> Vec<Federated> {
     today
         .iter()
@@ -1642,20 +1713,39 @@ fn others_of(today: Option<&Today>, provider: usize) -> Vec<Federated> {
         .collect()
 }
 
-/// The entries of `read` an inscription keeps, each with its name interned, its form without
-/// texts and its two fingerprints, and the names it skips: an entry without a name (counted as
-/// an empty name), a name that does not follow the grammar, outside `domains`, of an unknown
-/// class, or met again (its first entry that reads kept). Every name is interned here, before
-/// anything of the registry moves: refused `command.limit_exceeded` when the table of names of
-/// the process takes no more.
-fn kept_entries(
-    domains: &[&str],
-    read: Vec<Value>,
-) -> Result<(Vec<Kept>, Vec<String>), CommandError> {
+/// `command.limit_exceeded`: the catalogue of `provider` holds `new` new names, past the places
+/// left of the table of the federated names, `used` of them taken.
+fn table_full(provider: &str, new: usize, federation: &Federation, used: usize) -> CommandError {
+    refused_with(
+        codes::LIMIT_EXCEEDED,
+        format!(
+            "the catalogue of the provider {provider} holds {new} new names, past the {} places left of the table of the federated names",
+            federation.names.len().saturating_sub(used)
+        ),
+        vec![
+            (
+                SETTING_DETAIL,
+                BuiltDetail::Text(COMMANDS_MAX_SETTING.to_owned()),
+            ),
+            (
+                VALUE_DETAIL,
+                BuiltDetail::Unsigned(u64::try_from(federation.names.len()).unwrap_or(u64::MAX)),
+            ),
+        ],
+    )
+}
+
+/// The entries of `read` an inscription keeps, each with its name as read (never interned
+/// here), its two fingerprints and what each catalogue of today reads of it, encoded once for a
+/// build that holds texts when `texts`; and the names it skips: an entry without a name (counted
+/// as an empty name), a name that does not follow the grammar, outside `domains`, of an unknown
+/// class, or met again (its first entry that reads kept). A command a provider inscribed belongs
+/// to no module: its member `module` is written `null` before anything reads it.
+fn kept_entries(domains: &[&str], read: Vec<Value>, texts: bool) -> (Vec<Kept>, Vec<String>) {
     let mut skipped = Vec::new();
-    let mut seen = SeededSet::default();
+    let mut seen: SeededSet<String> = SeededSet::default();
     let mut kept = Vec::with_capacity(read.len());
-    for entry in read {
+    for mut entry in read {
         let command = CatalogCommand::read(&entry);
         let Some(name) = command.name else {
             skipped.push(String::new());
@@ -1670,28 +1760,33 @@ fn kept_entries(
             skipped.push(name.to_owned());
             continue;
         };
-        let interned = intern(name).map_err(|error| {
-            refused(
-                codes::LIMIT_EXCEEDED,
-                format!("the name {name} does not enter the table of names: {error}"),
-            )
-        })?;
-        seen.insert(interned.text());
+        let name = name.to_owned();
         let admin = command.admin;
+        seen.insert(name.clone());
+        catalog::of_no_module(&mut entry);
         let textless = catalog::textless_entry(&entry);
         let fingerprint = ContentHash::of(&serde_json::to_vec(&textless).unwrap_or_default());
         let whole = ContentHash::of(&serde_json::to_vec(&entry).unwrap_or_default());
+        let read = CatalogCommand::read(&entry);
+        let parts = Parts {
+            encoded: catalog::encode_federated(&entry, &textless, texts),
+            search: catalog::search_fields_of(&entry),
+            summary: read.summary.unwrap_or_default().to_owned(),
+            phase: entry[catalog::PHASE_KEY]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        };
         kept.push(Kept {
-            name: interned,
-            entry,
+            name,
             effect,
             admin,
-            textless,
             fingerprint,
             whole,
+            parts,
         });
     }
-    Ok((kept, skipped))
+    (kept, skipped)
 }
 
 /// `command.cancelled`: the provider was disabled while its catalogue was read; nothing is
@@ -2065,10 +2160,15 @@ mod declared {
                 if let Some(hook) = federation.before_reading.get() {
                     hook(registry, job);
                 }
-                let epoch = provider.epoch();
                 let reply = federation
                     .reply(job, rank, call, std::sync::Arc::clone(&provider.wake))
                     .ok_or_else(crate::gate::internal)?;
+                // The epoch read once its case waits, across a barrier, and with the reading
+                // handed, under the lock of the hand over, which `command.provider.disable` holds
+                // from its raise of the epoch to its close.
+                core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                let hand = provider.hand();
+                let epoch = provider.epoch();
                 *step = Reading::Asked(rank, epoch);
                 provider.transport.read_catalog(
                     ProviderRead {
@@ -2076,6 +2176,7 @@ mod declared {
                     },
                     reply,
                 );
+                drop(hand);
                 // Against `job.cancel`, which writes the cancel, passes a barrier, then looks for
                 // the reading in its case: one of the two sees the other, and the transport hears
                 // it, the cancel come before the case waited or after.
@@ -2095,6 +2196,10 @@ mod declared {
         let provider = federation
             .provider(rank)
             .ok_or_else(crate::gate::internal)?;
+        #[cfg(test)]
+        if let Some(hook) = federation.before_inscription.get() {
+            hook(registry);
+        }
         let inscribed = match outcome {
             super::ProviderOutcome::Written(bytes) => registry.inscribe(rank, epoch, &bytes),
             outcome => Err(registry.outcome_error(provider.name, outcome, ctx.control.track)),
@@ -2191,11 +2296,11 @@ mod declared {
         let provider = federation
             .provider(rank)
             .ok_or_else(crate::gate::internal)?;
+        // Held from the raise of the epoch to the close: a hand over reads the epoch and hands
+        // its call under it, so that either its call is in a case here, cancelled before the
+        // close, or it reads the epoch raised and never leaves.
+        let hand = provider.hand();
         let (generation, withdrawn) = registry.withdraw(rank)?;
-        // Against a job that hands its call over, which makes its case wait, passes a barrier,
-        // then reads the epoch: either it sees the epoch raised and never leaves, or its case is
-        // seen here and its call cancelled.
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         // Each call in flight cancelled, then the transport closed: each answers, and its job
         // ends `cancelled`.
         let calls: Vec<_> = federation.calls_of(rank).collect();
@@ -2206,6 +2311,7 @@ mod declared {
             }
         }
         provider.transport.close();
+        drop(hand);
         *out = ProviderWithdrawn {
             provider: provider.name.to_owned(),
             generation,
