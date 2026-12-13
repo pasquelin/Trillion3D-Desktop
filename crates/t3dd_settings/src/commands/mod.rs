@@ -38,6 +38,8 @@ mod set;
 mod topics;
 mod work;
 
+pub use edit::{AUTHOR_EXTENSION, PLATFORMS_FOLDER, PROFILES_FOLDER, PROJECT_FILE};
+
 pub(crate) use answer::refusal_text;
 pub use catalog::{MANIFEST_ORIGIN_PREFIX, SchemaBytes, SettingsCatalog, settings_manual};
 pub(crate) use declared::follow_platform_decl;

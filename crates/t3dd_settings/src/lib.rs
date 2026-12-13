@@ -45,7 +45,9 @@ pub mod test_support;
 mod value;
 
 pub use address::{Address, AddressInvalid, TrackName, UserProfileId};
-pub use commands::SETTING_SETS;
+pub use commands::{
+    AUTHOR_EXTENSION, PLATFORMS_FOLDER, PROFILES_FOLDER, PROJECT_FILE, SETTING_SETS,
+};
 pub use containers::{KeyedSetting, SettingList};
 pub use decl::{
     BoundTexts, CombinationError, DefaultContext, DefaultOrigin, DefaultRule, Deprecation,

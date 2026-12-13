@@ -31,8 +31,8 @@ use t3dd_settings::{
 use crate::commands::build_time::ColorChoice;
 
 /// The project file of the repository, relative to its root: the project of the tool
-/// (docs/design/reglages.md §9).
-pub const PROJECT_FILE: &str = "settings/project.toml";
+/// (docs/design/reglages.md §9), the one file of every project.
+pub use t3dd_settings::PROJECT_FILE;
 
 /// The module that declares the settings of the tooling, by its domain.
 const MODULE: ModuleName = ModuleName("dev");

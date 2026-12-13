@@ -9,15 +9,16 @@ use core::ops::RangeInclusive;
 use core::sync::atomic::Ordering;
 
 use t3dd_base::{BuildSetting, NS_PER_US, build_setting};
-use t3dd_frame::settings::FrameServiceSettings;
+use t3dd_frame::settings::{FrameServiceSettings, SIM_RATE_SETTING};
 use t3dd_journal::journal;
 use t3dd_reflect::{Reflect, value_as};
+use t3dd_settings::fact_names::{CPU_LEVELS, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES};
 use t3dd_settings::{FactSet, FactView, SettingRef, SettingSetValue, SettingValue, Settings};
 
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::module::GPU_CHANNEL;
-use crate::settings::memory::{GpuFlightSettings, PERMILLE, within};
+use crate::settings::memory::{GpuFlightSettings, IMAGES_IN_FLIGHT_SETTING, PERMILLE, within};
 use crate::settings::surface::surface_max_rule;
 use crate::tape::format::TYPICAL_COMMAND_WORDS;
 
@@ -107,10 +108,6 @@ pub(crate) const PUSH_DATA_LOWEST: u64 = 128;
 /// (64 words of 32 bits), which a larger block could not hold in root constants.
 pub(crate) const PUSH_DATA_HIGHEST: u64 = 256;
 
-/// The levels of cores, from the fastest.
-const LEVELS: &str = "cpu.levels";
-/// The memory page of the machine.
-const PAGE: &str = "memory.page_bytes";
 /// The share of the second-level cache a chunk aims at.
 const CHUNK_PERMILLE: &str = "gpu.tape.chunk_l2_permille";
 /// The size of a chunk.
@@ -119,12 +116,8 @@ const CHUNK_BYTES: &str = "gpu.tape.chunk_bytes";
 const COMMANDS: &str = "gpu.tape.commands_per_image";
 /// The tapes of the worst image.
 const TAPES: &str = "gpu.tape.tapes_per_image";
-/// The images in flight.
-const IMAGES: &str = "gpu.images_in_flight_capacity";
 /// The tapes kept.
 const KEPT_TAPES: &str = "gpu.kept.max_tapes";
-/// The rate of the steps of a track.
-const RATE_SETTING: &str = "frame.sim.rate_hz";
 /// The fraction of the step a lot of service takes.
 const SERVICE_FRACTION: &str = "frame.service.budget_fraction";
 /// The frame workers of the scheduler.
@@ -147,9 +140,6 @@ const RESERVOIR_PERMILLE: &str = "gpu.tape.reservoir_memory_permille";
 const RESERVOIR_MAX: &str = "gpu.tape.reservoir_max_bytes";
 /// The most times the reservoir of chunks grows.
 const GROWTH: &str = "gpu.tape.max_growth_factor";
-/// The memory allowed to the process: the smaller of the physical memory and of the limit set
-/// on the process.
-const MEMORY_ALLOWED: &str = "memory.allowed_bytes";
 
 /// Setting bound (gpu.tape.reservoir_memory_permille): `reasoning:` a thousandth of the memory
 /// allowed.
@@ -211,7 +201,7 @@ fn cache_ceiling(view: &FactView<'_>) -> Option<u64> {
 /// The ceiling of a chunk on the facts `view` reads, at `permille` of the cache of a core.
 fn ceiling_of(view: &FactView<'_>, permille: u32) -> Option<u64> {
     let level = view
-        .levels(LEVELS)
+        .levels(CPU_LEVELS)
         .iter()
         .find(|level| level.units_in_use() > 0);
     let l2_share = level.and_then(|level| {
@@ -223,7 +213,9 @@ fn ceiling_of(view: &FactView<'_>, permille: u32) -> Option<u64> {
     let l1d = level
         .map(|level| level.l1d_bytes)
         .filter(|bytes| *bytes > 0);
-    let cache = l2_share.or(l1d).or_else(|| view.unsigned(PAGE))?;
+    let cache = l2_share
+        .or(l1d)
+        .or_else(|| view.unsigned(MEMORY_PAGE_BYTES))?;
     Some(cache.saturating_mul(u64::from(permille)) / PERMILLE)
 }
 
@@ -320,7 +312,7 @@ fn worst_of(view: &FactView<'_>) -> WorstImage {
         tapes: setting_or(view, TAPES, GpuTapeSettings::TAPES_PER_IMAGE_DEFAULT),
         images: setting_or(
             view,
-            IMAGES,
+            IMAGES_IN_FLIGHT_SETTING,
             GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
         ),
     }
@@ -334,7 +326,7 @@ fn reservoir_max_rule(view: &FactView<'_>) -> u64 {
         setting_or(view, KEPT_TAPES, GpuKeptSettings::MAX_TAPES_DEFAULT),
     );
     reservoir_max_of(
-        view.unsigned(MEMORY_ALLOWED),
+        view.unsigned(MEMORY_ALLOWED_BYTES),
         setting_or(
             view,
             RESERVOIR_PERMILLE,
@@ -381,7 +373,10 @@ pub(crate) fn check_reservoir(
     images: u32,
 ) -> Result<(), GpuError> {
     let tape = &options.tape;
-    let view = FactView::of_facts(facts, &[LEVELS, PAGE, MEMORY_ALLOWED]);
+    let view = FactView::of_facts(
+        facts,
+        &[CPU_LEVELS, MEMORY_PAGE_BYTES, MEMORY_ALLOWED_BYTES],
+    );
     let worst = WorstImage {
         commands: tape.commands_per_image,
         tapes: tape.tapes_per_image,
@@ -394,7 +389,7 @@ pub(crate) fn check_reservoir(
         tape.tapes_per_image,
     );
     let rule_bytes = reservoir_rule_bytes(worst, chunk_rule, kept);
-    if let Some(allowed) = view.unsigned(MEMORY_ALLOWED)
+    if let Some(allowed) = view.unsigned(MEMORY_ALLOWED_BYTES)
         && rule_bytes > allowed
     {
         return Err(GpuError::WorstImagePastMemory {
@@ -590,7 +585,7 @@ pub struct GpuKeptSettings {
 /// While no set declares `frame.sim.rate_hz`, the step of a new game; while the view does not
 /// read the fraction, its default.
 fn kept_service_budget_rule(view: &FactView<'_>) -> SettingValue {
-    let step_ns = match view.setting(RATE_SETTING) {
+    let step_ns = match view.setting(SIM_RATE_SETTING) {
         Some(SettingValue::Rate(rate)) => rate.instant_ns(1),
         _ => u128::from(STEP_US_UNTIL_RATE) * u128::from(NS_PER_US),
     };
@@ -732,7 +727,7 @@ fn pool_background_rule(view: &FactView<'_>) -> u32 {
         setting_u32(view, SERVICE_WORKERS),
         setting_or(
             view,
-            IMAGES,
+            IMAGES_IN_FLIGHT_SETTING,
             GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
         ),
     )
@@ -760,7 +755,7 @@ fn pool_max_per_queue_rule(view: &FactView<'_>) -> u32 {
             surfaces: setting_u32(view, SURFACE_MAX).unwrap_or_else(|| surface_max_rule(view)),
             images: setting_or(
                 view,
-                IMAGES,
+                IMAGES_IN_FLIGHT_SETTING,
                 GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
             ),
         },
@@ -1254,7 +1249,7 @@ mod tests {
             l2_bytes: l2,
             cores_per_l2: cores,
         };
-        facts.set(LEVELS, FactValue::Levels(Box::new([level])));
+        facts.set(CPU_LEVELS, FactValue::Levels(Box::new([level])));
         facts
     }
 
@@ -1275,7 +1270,7 @@ mod tests {
         assert_eq!(kept_service_budget(step_ns, 4), 1_041);
         // A view that reads nothing takes the step of a new game and the default fraction.
         let facts = FactSet::new();
-        let view = FactView::of_facts(&facts, &[RATE_SETTING, SERVICE_FRACTION]);
+        let view = FactView::of_facts(&facts, &[SIM_RATE_SETTING, SERVICE_FRACTION]);
         assert_eq!(
             kept_service_budget_rule(&view),
             SettingValue::Unsigned(1_041)
@@ -1295,7 +1290,7 @@ mod tests {
         assert_eq!(chunk_on(&facts(0, 1, 64 << 10)), CHUNK_BYTES_LOWEST * 4);
         // No level at all: the page, within the bounds.
         let mut paged = FactSet::new();
-        paged.set(PAGE, FactValue::Unsigned(64 << 10));
+        paged.set(MEMORY_PAGE_BYTES, FactValue::Unsigned(64 << 10));
         assert_eq!(chunk_on(&paged), 16 << 10);
         // Nothing read: the lowest bound, never a size assumed.
         assert_eq!(chunk_on(&FactSet::new()), CHUNK_BYTES_LOWEST);
@@ -1329,7 +1324,7 @@ mod tests {
     /// The machine of measure with `allowed` bytes of memory allowed to the process.
     fn allowed_on_the_machine(allowed: u64) -> FactSet {
         let mut machine = facts(16 << 20, 4, 128 << 10);
-        machine.set(MEMORY_ALLOWED, FactValue::Unsigned(allowed));
+        machine.set(MEMORY_ALLOWED_BYTES, FactValue::Unsigned(allowed));
         machine
     }
 
@@ -1344,7 +1339,7 @@ mod tests {
 
     /// The ceiling of the reservoir and the chunk of the rule on `facts`, with the defaults.
     fn ceiling_on(facts: &FactSet) -> (u64, u32) {
-        let view = FactView::of_facts(facts, &[LEVELS, MEMORY_ALLOWED]);
+        let view = FactView::of_facts(facts, &[CPU_LEVELS, MEMORY_ALLOWED_BYTES]);
         let chunk = chunk_bytes_rule(&view);
         (reservoir_max_rule(&view), chunk)
     }
@@ -1512,7 +1507,7 @@ mod tests {
     fn pool_rules_follow_the_scheduler_settings() {
         // 6 frame workers, 2 of service, 8 participants, 3 images in flight.
         let registry = pools_registry(6, 2, 8);
-        assert_eq!(effective(&registry, IMAGES), Some(3));
+        assert_eq!(effective(&registry, IMAGES_IN_FLIGHT_SETTING), Some(3));
         assert_eq!(effective(&registry, POOL_SPARE), Some(8));
         assert_eq!(effective(&registry, POOL_BACKGROUND), Some(6));
         assert_eq!(effective(&registry, POOL_GROWTH), Some(4));

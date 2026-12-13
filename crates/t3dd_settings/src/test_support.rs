@@ -22,8 +22,8 @@ use crate::{
 };
 use crate::{CombinationError, SettingSetValue, Settings};
 
-/// Fixed (format): the path of the project file of the tests.
-pub const PROJECT_FILE_PATH: &str = "settings/project.toml";
+/// The path of the project file of the tests: the file of every project.
+pub const PROJECT_FILE_PATH: &str = crate::PROJECT_FILE;
 
 /// The origin of the file `path` of `layer`, its content named by its path.
 pub fn file_origin(layer: FileLayer, path: &str) -> FileOrigin {
