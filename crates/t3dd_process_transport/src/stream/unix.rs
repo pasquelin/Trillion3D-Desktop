@@ -7,6 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::process::ChildStderr;
 use std::sync::mpsc::Sender;
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::net::{SendFlags, send};
@@ -49,13 +50,14 @@ impl ReaderControl {
         self.say(STREAM_GIVEN)
     }
 
-    /// Asks for the drain of the pipe; the reading thread answers `Stop::Drained`.
-    pub(crate) fn drain(&self) -> io::Result<()> {
-        self.say(DRAIN)
+    /// Asks for the drain of the pipe; the reading thread answers `Stop::Drained`: whether a
+    /// drain was asked, always here.
+    pub(crate) fn drain(&self) -> io::Result<bool> {
+        self.say(DRAIN).map(|()| true)
     }
 
     /// Stops the reading thread.
-    pub(crate) fn close(&self) -> io::Result<()> {
+    fn close(&self) -> io::Result<()> {
         self.say(CLOSE)
     }
 
@@ -113,6 +115,10 @@ struct Reading<'a> {
     lines: LineReader,
     /// The pipe of the call, once taken from the case; never left in the set once ended.
     pipe: Option<ChildStderr>,
+    /// A test made the thread fall after a drain: its `Drained` is told once its pair is closed,
+    /// so that the next call meets the pair closed.
+    #[cfg(test)]
+    drained_late: bool,
 }
 
 /// The loop of the reading thread, until the word `CLOSE`, or the end of the pair (the thread of
@@ -124,17 +130,21 @@ fn read_until_closed(pair: UnixStream, stream: &SharedStream, stops: &Sender<Sto
         stops,
         lines: LineReader::new(line_bytes),
         pipe: None,
+        #[cfg(test)]
+        drained_late: false,
     };
-    loop {
-        let Ok((pair_ready, pipe_ready)) = reading.wait(&pair) else {
-            return;
-        };
+    while let Ok((pair_ready, pipe_ready)) = reading.wait(&pair) {
         if !pipe_ready.is_empty() {
             reading.read_pipe(pipe_ready);
         }
         if !pair_ready.is_empty() && !reading.hear(&pair) {
-            return;
+            break;
         }
+    }
+    drop(pair);
+    #[cfg(test)]
+    if reading.drained_late {
+        let _told = stops.send(Stop::Drained);
     }
 }
 
@@ -210,11 +220,14 @@ impl Reading<'_> {
                     self.pipe = case.pipe.take();
                 }
                 DRAIN => {
-                    self.drain();
                     #[cfg(test)]
                     if super::falls(self.stream, true) {
+                        self.drain_quietly();
+                        self.drained_late = true;
                         return false;
                     }
+                    self.drain_quietly();
+                    let _told = self.stops.send(Stop::Drained);
                 }
                 CLOSE => return false,
                 _ => {}
@@ -224,10 +237,10 @@ impl Reading<'_> {
     }
 
     /// The drain: the bytes the pipe holds at this instant read, and not one more, their lines
-    /// passed, a line left incomplete kept; the pipe closed; the thread of the transport told.
-    /// Bounded by what the pipe held at the word, never by its end: a holder outside the tree
-    /// that writes without end does not make it last.
-    fn drain(&mut self) {
+    /// passed, a line left incomplete kept; the pipe closed; the thread of the transport is told by
+    /// the caller. Bounded by what the pipe held at the word, never by its end: a holder outside
+    /// the tree that writes without end does not make it last.
+    fn drain_quietly(&mut self) {
         if let Some(mut pipe) = self.pipe.take() {
             let mut left = rustix::io::ioctl_fionread(&pipe).unwrap_or(0);
             while left > 0 {
@@ -246,6 +259,56 @@ impl Reading<'_> {
             }
         }
         self.lines.finish(self.stream);
-        let _told = self.stops.send(Stop::Drained);
+    }
+}
+
+/// Under Unix, a drain bounded by what the pipe holds never leaves a reading thread: a generation
+/// gives the next one nothing.
+pub(crate) type LeftReader = ();
+
+/// Under Unix, the end of the stream does not end a call whose leader ended: its drain does.
+pub(crate) const STREAM_END_ENDS_A_CALL: bool = false;
+
+/// Under Unix, the end of the stream is never awaited after the end of the leader: the drain
+/// bounds it.
+pub(crate) fn stream_awaited_after(_ended_at: Instant) -> Option<Instant> {
+    None
+}
+
+/// The keeper of the reading thread across calls and generations: under Unix, no reading thread is
+/// ever left, and it keeps nothing; its twin under Windows keeps the reading thread left.
+pub(crate) struct ReaderKeeper;
+
+impl ReaderKeeper {
+    /// The keeper of a generation, given what the one before left: nothing, here.
+    pub(crate) fn new(_inherited: Option<LeftReader>) -> Self {
+        Self
+    }
+
+    /// Whether a reading thread may be born: always, here.
+    pub(crate) fn reader_may_be_born(&mut self) -> bool {
+        true
+    }
+
+    /// Whether a call may be launched: always, here.
+    pub(crate) fn launch_allowed(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// No reading thread is left: nothing to note, here.
+    pub(crate) fn freed(&mut self) {}
+
+    /// The end of a stream not seen by its deadline: never here, the drain bounding it.
+    pub(crate) fn left_at_deadline(&mut self) {}
+
+    /// Says a reading thread left once: none is, here.
+    pub(crate) fn say_left(&mut self) {}
+
+    /// Ends the reading thread of a generation: told to stop, then joined.
+    pub(crate) fn end(self, reader: Option<(ReaderControl, JoinHandle<()>)>) -> LeftReader {
+        if let Some((control, handle)) = reader {
+            let _told = control.close();
+            let _joined = handle.join();
+        }
     }
 }

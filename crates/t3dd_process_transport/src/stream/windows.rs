@@ -8,6 +8,7 @@
 use std::io;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use super::{GoneOnExit, LineReader, SharedStream, read_again_on_interrupt};
 use crate::locked;
@@ -24,6 +25,12 @@ impl ReaderControl {
         self.given
             .send(())
             .map_err(|_| io::Error::other("the reading thread is gone"))
+    }
+
+    /// Asks for no drain: the end of the pipe follows the job, and ends the call. Whether a drain
+    /// was asked: never here.
+    pub(crate) fn drain(&self) -> io::Result<bool> {
+        Ok(false)
     }
 }
 
@@ -84,5 +91,102 @@ fn read_until_closed(hearing: Receiver<()>, stream: &SharedStream, stops: &Sende
         if super::falls(stream, true) {
             return;
         }
+    }
+}
+
+/// Fixed (structure): the reason a call is refused while a reading thread is left.
+pub(crate) const LEFT_REASON: &str =
+    "the error stream of an earlier call is still held outside its job";
+
+/// A reading thread left to end alone: what a generation gives the next one.
+pub(crate) type LeftReader = Option<JoinHandle<()>>;
+
+/// Under Windows, the end of the stream ends a call whose leader ended: the end of the pipe
+/// follows the job.
+pub(crate) const STREAM_END_ENDS_A_CALL: bool = true;
+
+/// Until when, at least, the end of the stream of a call whose leader ended at `ended_at` is
+/// awaited: `STREAM_END_WAIT` after it, the stop of a job being asynchronous.
+pub(crate) fn stream_awaited_after(ended_at: Instant) -> Option<Instant> {
+    Some(ended_at + crate::bounds::STREAM_END_WAIT)
+}
+
+/// The keeper of the reading thread across calls and generations: the reading thread left with
+/// the stream of an earlier call held outside its job, or that of an earlier generation, not ended
+/// yet; while one is, calls are refused, the reason said once.
+pub(crate) struct ReaderKeeper {
+    /// A reading thread is left: calls are refused until it ends.
+    left: bool,
+    /// The journal said the reading thread is left.
+    left_said: bool,
+    /// The reading thread of an earlier generation, left, not ended yet.
+    inherited: Option<JoinHandle<()>>,
+}
+
+impl ReaderKeeper {
+    /// The keeper of a generation, given what the one before left.
+    pub(crate) fn new(inherited: Option<LeftReader>) -> Self {
+        let inherited = inherited.flatten();
+        Self {
+            left: inherited.is_some(),
+            left_said: false,
+            inherited,
+        }
+    }
+
+    /// Whether a reading thread may be born: an inherited one ended is joined first; never two at
+    /// once.
+    pub(crate) fn reader_may_be_born(&mut self) -> bool {
+        if let Some(inherited) = self.inherited.take_if(|left| left.is_finished()) {
+            let _ended = inherited.join();
+            self.freed();
+        }
+        self.inherited.is_none()
+    }
+
+    /// Whether a call may be launched: refused, with the reason, while a reading thread is left.
+    pub(crate) fn launch_allowed(&mut self) -> Result<(), String> {
+        let _may_be_born = self.reader_may_be_born();
+        if self.left {
+            return Err(LEFT_REASON.to_owned());
+        }
+        Ok(())
+    }
+
+    /// No reading thread is left any more, and the next one left will be said.
+    pub(crate) fn freed(&mut self) {
+        self.left = false;
+        self.left_said = false;
+    }
+
+    /// The end of the stream of a call not seen by its deadline: its reading thread is left.
+    pub(crate) fn left_at_deadline(&mut self) {
+        self.left = true;
+    }
+
+    /// Says, once, that a reading thread is left.
+    pub(crate) fn say_left(&mut self) {
+        if self.left && !self.left_said {
+            self.left_said = true;
+            t3dd_journal::journal!(
+                warn,
+                "command",
+                "{}: the next calls of the provider are refused until it ends",
+                LEFT_REASON
+            );
+        }
+    }
+
+    /// Ends the reading thread of a generation: let go, joined unless it is left; a reading thread
+    /// left, or one inherited and not ended yet, is given to the next generation.
+    pub(crate) fn end(self, reader: Option<(ReaderControl, JoinHandle<()>)>) -> LeftReader {
+        if let Some((control, handle)) = reader {
+            drop(control);
+            if self.left {
+                return Some(handle);
+            }
+            let _joined = handle.join();
+        }
+        self.inherited
     }
 }

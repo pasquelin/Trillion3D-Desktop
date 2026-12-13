@@ -98,6 +98,18 @@ impl TreeHeld {
     }
 }
 
+impl TreeHeld {
+    /// Reaps the leader whose end the waiting thread, fallen, never said: the wait blocks until
+    /// the last signal ended it. Its status, or `reason`.
+    ///
+    /// # Errors
+    ///
+    /// `reason`, or the refusal of the system to reap.
+    pub(crate) fn reap_lost(&mut self, reason: io::Error) -> io::Result<ExitStatus> {
+        self.reap(Err(reason))
+    }
+}
+
 impl Drop for TreeHeld {
     fn drop(&mut self) {
         if self.reaped.is_none() {

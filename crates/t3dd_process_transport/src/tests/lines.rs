@@ -236,7 +236,7 @@ fn a_finished_stream_leaves_the_poll_set() -> Outcome {
         "poll returned in a loop"
     );
     assert_eq!(Probe::count(&probe.lines), 1);
-    reader.close()?;
+    drop(reader);
     handle.join().map_err(|_| "the reading thread fell")?;
     Ok(())
 }
@@ -250,7 +250,7 @@ fn a_left_reader_holds_the_next_calls_and_then_frees_them() -> Outcome {
 
     use super::STATE_LOOK;
     use super::roles::{TRIAL_COMMAND, args_of, lead};
-    use crate::transport::LEFT_REASON;
+    use crate::stream::LEFT_REASON;
 
     /// The child that holds the stream: told to end (its file `go` written) and reaped when let
     /// go, whatever ends the test.

@@ -35,7 +35,10 @@ use crate::bounds::{
     QUEUE_CAPACITY_MOST,
 };
 use crate::locked;
-use crate::stream::{self, CallStream, ReaderControl, SharedStream};
+use crate::stream::{
+    self, CallStream, LeftReader, ReaderControl, ReaderKeeper, STREAM_END_ENDS_A_CALL,
+    SharedStream, stream_awaited_after,
+};
 use crate::tree::{Launched, Leader, LeaderEnd, TreeHeld};
 
 /// Where a program that takes the transport says how to launch its provider and how long a call
@@ -158,14 +161,6 @@ struct Generation {
     admitted: Arc<AtomicU32>,
 }
 
-/// A reading thread left to end alone, under Windows: what a generation gives the next one.
-#[cfg(windows)]
-type LeftReader = Option<JoinHandle<()>>;
-
-/// Under Unix, a drain bounded by what the pipe holds never leaves a reading thread.
-#[cfg(unix)]
-type LeftReader = ();
-
 /// A request in the queue of the transport.
 enum Request {
     /// A reading of the catalogue.
@@ -220,7 +215,29 @@ pub(crate) enum Stop {
     /// the stream of a call in flight as ended, unless its pipe was never taken and is handed to
     /// another.
     ReaderGone(u64),
+    /// The waiting thread ended, whatever stopped it (a panic of the code of the host it calls):
+    /// the leader of a call in flight is stopped and reaped, the call fails, and another waiting
+    /// thread is born at the next launch.
+    WaiterGone,
 }
+
+/// Tells the thread of the transport, when the waiting thread ends, whatever stopped it, that it
+/// is gone: the end of a leader is never awaited from a thread that will not say it.
+struct WaiterGoneOnExit(Sender<Stop>);
+
+impl Drop for WaiterGoneOnExit {
+    fn drop(&mut self) {
+        // The thread of the transport gone too: no one is left to tell.
+        let _told = self.0.send(Stop::WaiterGone);
+    }
+}
+
+/// Fixed (structure): the reason a call fails when its waiting thread fell.
+const WAITER_GONE: &str = "the waiting thread of the transport fell before the end of the leader";
+
+/// Fixed (structure): the reason a call is refused when the thread of the transport, born again
+/// for it, fell again.
+const FELL_AGAIN: &str = "the thread of the transport of the provider fell again as it was born";
 
 /// Answers `reply` that nothing was launched, for `reason`.
 fn not_launched(reply: ProviderReply, reason: String) {
@@ -276,8 +293,10 @@ impl ChildTransport {
         };
         drop(lanes);
         match refused {
-            Refused::Busy(request) | Refused::Dead(request) => {
-                request.into_reply().answer(ProviderOutcome::Busy);
+            // `Busy` says a full queue, and nothing else.
+            Refused::Busy(request) => request.into_reply().answer(ProviderOutcome::Busy),
+            Refused::Dead(request) => {
+                not_launched(request.into_reply(), FELL_AGAIN.to_owned());
             }
             Refused::Unborn(request, reason) => not_launched(request.into_reply(), reason),
         }
@@ -444,7 +463,6 @@ enum Phase {
         /// The status of the leader, or why its end could not be awaited.
         status: io::Result<ExitStatus>,
         /// When the thread of the transport saw its end.
-        #[cfg(windows)]
         at: Instant,
     },
 }
@@ -482,11 +500,10 @@ impl Flight {
     fn waits_until(&self) -> Option<Instant> {
         match &self.phase {
             Phase::Running if self.stopped.is_none() => Some(self.deadline),
-            #[cfg(windows)]
             Phase::Ending { at, .. } => {
-                Some(self.deadline.max(*at + crate::bounds::STREAM_END_WAIT))
+                stream_awaited_after(*at).map(|awaited| self.deadline.max(awaited))
             }
-            _ => None,
+            Phase::Running => None,
         }
     }
 }
@@ -530,8 +547,6 @@ struct Transporter {
     reader: Option<(ReaderControl, JoinHandle<()>)>,
     /// The waiting thread and its lane, once born.
     waiter: Option<(Sender<Leader>, JoinHandle<()>)>,
-    /// Why the waiting thread could not be born; the reading thread is born again at each launch.
-    unborn: Option<String>,
     /// The number of the last reading thread born: the end of an earlier one is not its end.
     reader_number: u64,
     /// The folder of the files of the calls.
@@ -540,24 +555,12 @@ struct Transporter {
     flight: Option<Flight>,
     /// Every call is stopped, then the threads end.
     closing: bool,
-    /// The reading thread is left with the stream of an earlier call held outside its job, or a
-    /// reading thread of an earlier generation is: calls are refused until it ends.
-    #[cfg(windows)]
-    left: bool,
-    /// The journal said the reading thread is left.
-    #[cfg(windows)]
-    left_said: bool,
-    /// The reading thread of an earlier generation, left, not ended yet.
-    #[cfg(windows)]
-    inherited: Option<JoinHandle<()>>,
-    /// The lane a reading thread born again tells its ends on.
+    /// The keeper of the reading thread across calls and generations (a reading thread left,
+    /// under Windows).
+    keeper: ReaderKeeper,
+    /// The lane a reading or waiting thread born again tells its ends on.
     helpers_stops: Sender<Stop>,
 }
-
-/// The reason a call is refused while a reading thread is left, under Windows.
-#[cfg(windows)]
-pub(crate) const LEFT_REASON: &str =
-    "the error stream of an earlier call is still held outside its job";
 
 impl Transporter {
     /// The thread of the transport at its birth: the old files removed, the launch described, the
@@ -577,10 +580,6 @@ impl Transporter {
         {
             locked(&stream).probe = Some(Arc::clone(&common.probe));
         }
-        #[cfg(windows)]
-        let inherited = inherited.flatten();
-        #[cfg(unix)]
-        let () = inherited.unwrap_or_default();
         let mut transporter = Self {
             common,
             admitted,
@@ -591,17 +590,11 @@ impl Transporter {
             stream,
             reader: None,
             waiter: None,
-            unborn: None,
             reader_number: 0,
             folder,
             flight: None,
             closing: false,
-            #[cfg(windows)]
-            left: inherited.is_some(),
-            #[cfg(windows)]
-            left_said: false,
-            #[cfg(windows)]
-            inherited,
+            keeper: ReaderKeeper::new(inherited),
             helpers_stops,
         };
         transporter.describe();
@@ -609,26 +602,13 @@ impl Transporter {
         transporter
     }
 
-    /// Bears the waiting thread, whose refusal is kept as the reason every call fails, and, unless
-    /// a reading thread of an earlier generation is still left, the reading thread, tried again at
-    /// each launch when refused.
+    /// Bears the waiting thread and, unless a reading thread of an earlier generation is still
+    /// left, the reading thread; each refused is tried again at the next launch, which says the
+    /// reason.
     fn bear_helpers(&mut self) {
-        #[cfg(windows)]
-        if let Some(inherited) = self.inherited.take_if(|left| left.is_finished()) {
-            let _ended = inherited.join();
-            self.left = false;
-        }
-        match spawn_waiter(Arc::clone(&self.common), self.helpers_stops.clone()) {
-            Ok(waiter) => self.waiter = Some(waiter),
-            Err(error) => self.unborn = Some(error.to_string()),
-        }
-        #[cfg(windows)]
-        let reader_free = self.inherited.is_none();
-        #[cfg(unix)]
-        let reader_free = true;
-        if reader_free {
-            // Refused, it is tried again at the next launch, which says the reason.
-            let _born = self.bear_reader();
+        let _waiter_born = self.bear_waiter();
+        if self.keeper.reader_may_be_born() {
+            let _reader_born = self.bear_reader();
         }
         #[cfg(test)]
         self.common.probe.threads_born(
@@ -644,6 +624,9 @@ impl Transporter {
             self.common
                 .capacity
                 .store(description.queue_capacity.get(), Ordering::Release);
+            // The places of the queue, made now rather than as calls arrive.
+            let places = usize::try_from(description.queue_capacity.get()).unwrap_or(usize::MAX);
+            self.queue.reserve(places.saturating_sub(self.queue.len()));
             locked(&self.stream).line_bytes =
                 usize::try_from(description.event_line_bytes.get()).unwrap_or(usize::MAX);
         }
@@ -687,6 +670,7 @@ impl Transporter {
             Stop::LeaderEnded(end) => self.leader_ended(end),
             Stop::StreamEnded => self.stream_ended(),
             Stop::ReaderGone(number) => self.reader_gone(number),
+            Stop::WaiterGone => self.waiter_gone(),
             #[cfg(unix)]
             Stop::Drained => {
                 if self
@@ -710,8 +694,7 @@ impl Transporter {
             return;
         }
         self.drop_reader();
-        #[cfg(windows)]
-        self.left_freed();
+        self.keeper.freed();
         let Some(ending) = self
             .flight
             .as_ref()
@@ -768,14 +751,8 @@ impl Transporter {
         if reader.give().is_err() {
             return false;
         }
-        #[cfg(unix)]
-        if drain && reader.drain().is_err() {
-            return false;
-        }
-        // Under Windows, the end of the pipe follows the job: no drain.
-        #[cfg(windows)]
-        let _drained_by_its_end = drain;
-        true
+        // Under Windows, the end of the pipe follows the job: no drain is asked, nor refused.
+        !drain || reader.drain().is_ok()
     }
 
     /// Hands the pipe in the case to the reading thread; one dead whose end was not heard yet is
@@ -855,10 +832,7 @@ impl Transporter {
         match flight.phase {
             Phase::Running => stop_flight(flight, Stopped::TimedOut),
             Phase::Ending { .. } => {
-                #[cfg(windows)]
-                {
-                    self.left = true;
-                }
+                self.keeper.left_at_deadline();
                 self.finish();
             }
         }
@@ -871,42 +845,63 @@ impl Transporter {
             return;
         };
         flight.tree.last_signal();
+        let status = flight.tree.reap(end);
+        self.ending(status);
+    }
+
+    /// The leader of the call in flight reaped, with `status`: the drain of its stream asked
+    /// (Unix), or the end of its stream awaited (Windows). A drain refused, or no reading thread:
+    /// the reading thread is dead, its end maybe not heard yet; a pipe it never took goes to one
+    /// born again, drained.
+    fn ending(&mut self, status: io::Result<ExitStatus>) {
+        let Some(flight) = self.flight.as_mut() else {
+            return;
+        };
         flight.phase = Phase::Ending {
-            status: flight.tree.reap(end),
-            #[cfg(windows)]
+            status,
             at: Instant::now(),
         };
-        // A drain refused: the reading thread is dead, its end maybe not heard yet; a pipe it never
-        // took goes to one born again, drained.
-        #[cfg(unix)]
-        let finished = if self
-            .reader
-            .as_ref()
-            .is_some_and(|(reader, _)| reader.drain().is_ok())
-        {
-            false
-        } else {
-            self.drop_reader();
-            !self.rescue_pipe(true)
+        let stream_ended = flight.stream_ended;
+        let finished = match self.reader.as_ref().map(|(reader, _)| reader.drain()) {
+            // The drain answers.
+            Some(Ok(true)) => false,
+            // The end of the stream ends the call.
+            Some(Ok(false)) => stream_ended,
+            Some(Err(_)) | None => {
+                self.drop_reader();
+                !self.rescue_pipe(true)
+            }
         };
-        #[cfg(windows)]
-        let finished = flight.stream_ended;
         if finished {
             self.finish();
         }
+    }
+
+    /// The waiting thread is gone: it is joined; the leader of a call in flight, whose end it never
+    /// said, is stopped and reaped, and the call fails with the reason; another waiting thread is
+    /// born at the next launch.
+    fn waiter_gone(&mut self) {
+        self.end_waiter();
+        let Some(flight) = self.flight.as_mut() else {
+            return;
+        };
+        if !matches!(flight.phase, Phase::Running) {
+            return;
+        }
+        flight.tree.last_signal();
+        let status = flight.tree.reap_lost(io::Error::other(WAITER_GONE));
+        self.ending(status);
     }
 
     /// The pipe of the error stream ended: noted for the call in flight; under Windows, its end
     /// awaited ends the call, and the end of a reading thread left frees the next calls.
     fn stream_ended(&mut self) {
         let Some(flight) = self.flight.as_mut() else {
-            #[cfg(windows)]
-            self.left_freed();
+            self.keeper.freed();
             return;
         };
         flight.stream_ended = true;
-        #[cfg(windows)]
-        if matches!(flight.phase, Phase::Ending { .. }) {
+        if STREAM_END_ENDS_A_CALL && matches!(flight.phase, Phase::Ending { .. }) {
             self.finish();
         }
     }
@@ -943,13 +938,8 @@ impl Transporter {
         &mut self,
         words: &Words<'_>,
     ) -> Result<(Launched, OutputFile, CallSettings), String> {
-        if let Some(reason) = &self.unborn {
-            return Err(format!(
-                "a thread of the transport of the provider could not be born: {reason}"
-            ));
-        }
-        #[cfg(windows)]
-        self.free_left_reader()?;
+        self.bear_waiter()?;
+        self.keeper.launch_allowed()?;
         self.bear_reader()?;
         let description = self.description.as_ref().map_err(Clone::clone)?;
         let settings = self.common.source.call_settings();
@@ -1131,39 +1121,20 @@ impl Transporter {
         if let Some(reply) = reply {
             reply.answer(outcome);
         }
-        #[cfg(windows)]
-        if self.left && !self.left_said {
-            self.left_said = true;
-            t3dd_journal::journal!(
-                warn,
-                "command",
-                "{}: the next calls of the provider are refused until it ends",
-                LEFT_REASON
-            );
-        }
+        self.keeper.say_left();
     }
 
-    /// Under Windows: a reading thread left refuses the call; one of an earlier generation, ended,
-    /// is joined and the reading thread born.
-    #[cfg(windows)]
-    fn free_left_reader(&mut self) -> Result<(), String> {
-        if self.inherited.as_ref().is_some_and(JoinHandle::is_finished) {
-            if let Some(inherited) = self.inherited.take() {
-                let _ended = inherited.join();
-            }
-            self.left_freed();
-        }
-        if self.left {
-            return Err(LEFT_REASON.to_owned());
+    /// Bears the waiting thread again when the one before is gone (joined then); a call is
+    /// refused, with the reason, when the system refuses it.
+    fn bear_waiter(&mut self) -> Result<(), String> {
+        if self.waiter.is_none() {
+            let waiter = spawn_waiter(Arc::clone(&self.common), self.helpers_stops.clone())
+                .map_err(|error| {
+                    format!("the waiting thread of the transport could not be born: {error}")
+                })?;
+            self.waiter = Some(waiter);
         }
         Ok(())
-    }
-
-    /// Under Windows: no reading thread is left any more, and the next one left will be said.
-    #[cfg(windows)]
-    fn left_freed(&mut self) {
-        self.left = false;
-        self.left_said = false;
     }
 
     /// Bears the reading thread again when the one before is gone (joined then): never two at
@@ -1190,31 +1161,12 @@ impl Transporter {
         }
     }
 
-    /// Ends the threads of this generation: the reading thread told to stop and joined, the
-    /// waiting thread let go and joined.
-    #[cfg(unix)]
-    fn end(mut self) -> LeftReader {
-        self.end_waiter();
-        if let Some((reader, handle)) = self.reader.take() {
-            let _told = reader.close();
-            let _joined = handle.join();
-        }
-    }
-
     /// Ends the threads of this generation: the waiting thread let go and joined, the reading
-    /// thread let go and joined unless it is left: then it is given to the next generation, with
-    /// one inherited and not ended yet.
-    #[cfg(windows)]
+    /// thread ended by its keeper, which gives the next generation a reading thread left (Windows).
     fn end(mut self) -> LeftReader {
         self.end_waiter();
-        if let Some((reader, handle)) = self.reader.take() {
-            drop(reader);
-            if self.left {
-                return Some(handle);
-            }
-            let _joined = handle.join();
-        }
-        self.inherited.take()
+        let reader = self.reader.take();
+        self.keeper.end(reader)
     }
 }
 
@@ -1330,6 +1282,8 @@ fn spawn_waiter(
     let handle = thread::Builder::new()
         .name("provider-wait".to_owned())
         .spawn(move || {
+            let gone = WaiterGoneOnExit(stops);
+            let stops = &gone.0;
             while let Ok(leader) = leaders_in.recv() {
                 #[cfg(test)]
                 common.probe.waiter_round();
@@ -1344,20 +1298,12 @@ fn spawn_waiter(
     Ok((leaders, handle))
 }
 
-/// Waits for the end of the leader numbered `leader`, without reaping it; the pause before a
-/// child frozen from outside is looked at again read at each pause.
-#[cfg(unix)]
+/// Waits for the end of the leader `leader`, without polling; the pause before a child frozen
+/// from outside is looked at again (Unix) read at each pause.
 fn wait_for(leader: Leader, common: &Common) -> LeaderEnd {
-    crate::wait::wait_number_unreaped(leader, &|| {
+    crate::wait::await_leader(leader, &|| {
         #[cfg(test)]
         common.probe.looked_again();
         common.source.call_settings().stopped_look
     })
-}
-
-/// Waits for the end of the leader of `leader`, on its handle alone.
-#[cfg(windows)]
-fn wait_for(mut leader: Leader, _common: &Common) -> LeaderEnd {
-    let status = crate::wait::wait_leader(&mut leader);
-    (leader, status)
 }

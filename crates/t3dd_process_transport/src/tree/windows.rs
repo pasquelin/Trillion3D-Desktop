@@ -107,6 +107,24 @@ impl TreeHeld {
     }
 }
 
+impl TreeHeld {
+    /// Gives the copy of the handle of the job back for a leader whose end the waiting thread,
+    /// fallen, never said: the wrapped child, let go with that thread, was killed with it.
+    ///
+    /// # Errors
+    ///
+    /// `reason`, always: no status was read.
+    pub(crate) fn reap_lost(&mut self, reason: io::Error) -> io::Result<ExitStatus> {
+        if self.job.take().is_some() {
+            #[cfg(test)]
+            if let Some(probe) = &self.probe {
+                probe.step(crate::tests::probe::TreeStep::Reaped);
+            }
+        }
+        Err(reason)
+    }
+}
+
 impl Drop for TreeHeld {
     fn drop(&mut self) {
         // The copy of the handle closes with the field, after the job is terminated.

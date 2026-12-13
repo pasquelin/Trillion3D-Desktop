@@ -24,10 +24,7 @@ pub fn wait_for_end_unreaped(child: &Child, stopped_look: Duration) -> io::Resul
 /// child `exited`, was `killed` or `dumped`: macOS answers such a wait for a child frozen by a
 /// signal too. Any other answer is followed by a pause of `stopped_look()`, read again at each
 /// pause, then the wait starts again: the only poll, while a freeze from outside lasts.
-pub(crate) fn wait_number_unreaped(
-    pid: Pid,
-    stopped_look: &dyn Fn() -> Duration,
-) -> io::Result<()> {
+fn wait_number_unreaped(pid: Pid, stopped_look: &dyn Fn() -> Duration) -> io::Result<()> {
     loop {
         let answer = rustix::io::retry_on_intr(|| {
             waitid(
@@ -41,4 +38,14 @@ pub(crate) fn wait_number_unreaped(
         }
         thread::sleep(stopped_look());
     }
+}
+
+/// Waits for the end of the leader of a call, without reaping it, `stopped_look()` read at each
+/// pause before a frozen child is looked at again.
+#[cfg(feature = "provider")]
+pub(crate) fn await_leader(
+    leader: crate::tree::Leader,
+    stopped_look: &dyn Fn() -> Duration,
+) -> crate::tree::LeaderEnd {
+    wait_number_unreaped(leader, stopped_look)
 }

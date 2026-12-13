@@ -7,9 +7,9 @@ mod unix;
 #[cfg(all(windows, feature = "provider"))]
 mod windows;
 
+#[cfg(all(unix, feature = "provider"))]
+pub(crate) use unix::await_leader;
 #[cfg(unix)]
 pub use unix::wait_for_end_unreaped;
-#[cfg(all(unix, feature = "provider"))]
-pub(crate) use unix::wait_number_unreaped;
 #[cfg(all(windows, feature = "provider"))]
-pub(crate) use windows::wait_leader;
+pub(crate) use windows::await_leader;

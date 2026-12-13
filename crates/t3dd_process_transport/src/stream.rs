@@ -12,9 +12,17 @@ mod unix;
 mod windows;
 
 #[cfg(unix)]
-pub(crate) use unix::{ReaderControl, spawn_reader};
+pub(crate) use unix::{
+    LeftReader, ReaderControl, ReaderKeeper, STREAM_END_ENDS_A_CALL, spawn_reader,
+    stream_awaited_after,
+};
 #[cfg(windows)]
-pub(crate) use windows::{ReaderControl, spawn_reader};
+pub(crate) use windows::LEFT_REASON;
+#[cfg(windows)]
+pub(crate) use windows::{
+    LeftReader, ReaderControl, ReaderKeeper, STREAM_END_ENDS_A_CALL, spawn_reader,
+    stream_awaited_after,
+};
 
 use std::io::{self, Read};
 use std::process::ChildStderr;

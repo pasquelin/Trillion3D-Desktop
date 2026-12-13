@@ -90,9 +90,8 @@ impl Probe {
         self.waiter_rounds.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// A pause before a frozen child is looked at again (Unix: Windows waits on the handle of
-    /// the leader, without a pause).
-    #[cfg(unix)]
+    /// A pause before a frozen child is looked at again (never under Windows, which waits on the
+    /// handle of the leader, without a pause).
     pub(crate) fn looked_again(&self) {
         self.looks_again.fetch_add(1, Ordering::SeqCst);
     }

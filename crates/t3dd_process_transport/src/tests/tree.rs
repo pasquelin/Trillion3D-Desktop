@@ -140,13 +140,16 @@ fn a_frozen_child_is_not_taken_for_ended_and_is_looked_at_again_after_its_pause(
 fn the_job_handle_is_given_back_at_the_end_of_a_call() -> Outcome {
     let mut trial = Trial::of("plain")?;
     trial.enabled()?;
-    let pending = trial.call("envelope", "child")?;
+    // A grandchild alive in the job when the call ends.
+    let pending = trial.call("leave_grandchild", "child")?;
     trial.answer(&pending)?;
     let call = Probe::count(&trial.probe.launches);
     assert!(
         trial.probe.steps().contains(&(call, TreeStep::Reaped)),
         "the handle of the job of the call was not given back"
     );
+    // No process of the job lives after the answer.
+    trial.ended("grandchild")?;
     Ok(())
 }
 
@@ -177,5 +180,33 @@ fn the_error_stream_ends_with_the_job() -> Outcome {
     let done = trial.answer(&pending)?;
     assert_eq!(done.status, Status::Done, "{done:?}");
     trial.ended("grandchild")?;
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn a_waiting_thread_fallen_fails_its_call_and_is_born_again() -> Outcome {
+    let mut trial = Trial::of("plain")?;
+    trial.enabled()?;
+    // The code of the host panics in the waiting thread, as it reads the pause before a child
+    // frozen is looked at again: the call fails, its tree stopped and reaped.
+    trial.launch().panic_in_wait = true;
+    let frozen = trial.call("freeze", "frozen")?;
+    let failed = trial.answer(&frozen)?;
+    assert_eq!(
+        failed.error_code(),
+        Some(codes::PROVIDER_FAILED),
+        "{failed:?}"
+    );
+    assert!(
+        trial.detail(&failed, "exit").contains("waiting thread"),
+        "{failed:?}"
+    );
+    trial.ended("frozen")?;
+    // Another waiting thread serves the next call; the transport, let go, gives the hand back.
+    let next = trial.call("envelope", "next")?;
+    let done = trial.answer(&next)?;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    drop(trial);
     Ok(())
 }
