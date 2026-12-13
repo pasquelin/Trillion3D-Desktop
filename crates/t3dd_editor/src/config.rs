@@ -4997,10 +4997,8 @@ mod tests {
             if Samples::rank(&name).is_some() {
                 samples += 1;
                 let answer = match value {
-                    Some(value) => {
-                        host.call("editor.sample.set", Box::new(SettingArgs { name, value }))
-                    }
-                    None => host.call("editor.sample.clear", Box::new(SettingNameArgs { name })),
+                    Some(value) => host.lend("editor.sample.set", &SettingArgs { name, value }),
+                    None => host.lend("editor.sample.clear", &SettingNameArgs { name }),
                 };
                 assert!(answer.is_none(), "refused at once: {answer:?}");
                 continue;
@@ -6339,8 +6337,8 @@ mod tests {
             let Some(call) = Action::shortcut_of(action, slot, combination) else {
                 panic!("a place of a shortcut");
             };
-            let (name, args) = call.request(false);
-            assert!(host.call(name, args).is_none(), "{name} taken");
+            let (name, refused) = host.play(call, false);
+            assert!(refused.is_none(), "{name} taken");
             host.boundary(session);
         };
         for (action, slot, combination) in places {
@@ -7350,12 +7348,12 @@ mod tests {
             assert!(!config.follow(&session), "read once");
         }
         // A value refused is read again too: the line shows the one kept.
-        let answer = host.call(
+        let answer = host.lend(
             "editor.sample.set",
-            Box::new(SettingArgs {
+            &SettingArgs {
                 name: "debug.stats".to_owned(),
                 value: "maybe".to_owned(),
-            }),
+            },
         );
         assert!(answer.is_none());
         let _ = host.boundary(&mut session);
@@ -8122,11 +8120,11 @@ mod tests {
     fn copying_the_name_of_a_setting_is_a_command_of_the_editor() {
         let (mut host, mut session, _on) = opened();
         let name = "history.max_steps";
-        let refused = host.call(
+        let refused = host.lend(
             "editor.setting.copy_name",
-            Box::new(SettingNameArgs {
+            &SettingNameArgs {
                 name: String::from("no.such.setting"),
-            }),
+            },
         );
         assert!(refused.is_none(), "taken, refused at its boundary");
         let _ = host.boundary(&mut session);
@@ -8134,11 +8132,11 @@ mod tests {
             session.editor.copied, None,
             "nothing copied for a name unknown"
         );
-        let asked = host.call(
+        let asked = host.lend(
             "editor.setting.copy_name",
-            Box::new(SettingNameArgs {
+            &SettingNameArgs {
                 name: name.to_owned(),
-            }),
+            },
         );
         assert!(asked.is_none(), "{asked:?}");
         assert!(host.boundary(&mut session) > 0);
