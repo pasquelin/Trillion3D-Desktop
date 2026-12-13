@@ -5,14 +5,13 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, TryLockError};
-use t3dd_gpu::{GpuHandleSettings, GpuTableSettings};
 
 use t3dd_base::NanoDuration;
 use t3dd_gpu::{
-    BufferDesc, BufferUsage, CreateRequest, EpochHold, Footprint, GpuError, MemoryKind,
-    MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeTableReading, NativeWait,
-    NotYet, ObjectBackend, RegionOutcome, Released, ResourceDesc, ServiceNote, TextureDesc,
-    TextureFormat, TextureUsage, UploadBytes, ViewResource,
+    BufferDesc, BufferUsage, CreateRequest, EpochHold, Footprint, GpuError, GpuHandleSettings,
+    GpuTableSettings, MemoryKind, MemoryReading, NativePlacement, NativeQueue, NativeSlot,
+    NativeTableReading, NativeWait, NotYet, ObjectBackend, RegionOutcome, Released, ResourceDesc,
+    ServiceNote, TextureDesc, TextureFormat, TextureUsage, UploadBytes, ViewResource,
 };
 use t3dd_metal_bridge as bridge;
 

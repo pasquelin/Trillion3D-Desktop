@@ -6,13 +6,12 @@ use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
-use t3dd_gpu::GpuPoolSettings;
 
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
 use t3dd_gpu::{
-    DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, NativeQueue, ObjectSizes,
-    QueueMap, QueueRole,
+    DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, GpuPoolSettings,
+    NativeQueue, ObjectSizes, QueueMap, QueueRole,
 };
 use t3dd_metal_bridge as bridge;
 

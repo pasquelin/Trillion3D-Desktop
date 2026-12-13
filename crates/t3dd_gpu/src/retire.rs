@@ -38,7 +38,6 @@
 //! Destroying a resource never destroys its views: their owner does, so that a case a shader
 //! indexes never changes under it.
 
-use crate::GpuHandleSettings;
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
@@ -52,6 +51,7 @@ use t3dd_collections::{BoundedQueue, NameId, RankStock};
 use t3dd_journal::journal;
 use t3dd_module::ServiceRequester;
 
+use crate::GpuHandleSettings;
 use crate::backend::objects::{EpochHold, NativeSlot, NotYet, Released};
 use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::binding::{SamplerDesc, ViewResource};

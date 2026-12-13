@@ -7,7 +7,6 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Barrier};
 use std::time::Instant;
-use t3dd_gpu::{GpuHandleSettings, GpuPoolSettings};
 
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::NanoDuration;
@@ -19,13 +18,14 @@ use t3dd_gpu::{
     AccessMask, BackgroundSubmit, BlockReason, BufferCopy, BufferDesc, BufferId, BufferRange,
     BufferRef, BufferTexels, BufferUsage, COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE,
     COPY_WITHOUT_SOURCE_USE, ColorAttachment, CommandTape, CreateRequest, DeviceObject,
-    DeviceOptions, EncodeReport, GpuDevice, GpuError, HandleKind, HandleWord, HeapDesc, LoadAction,
-    MemoryKind, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, OUTSIDE_ITS_RESOURCE,
-    ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
-    ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released, RenderPassDesc, ResourceDesc,
-    ResourceState, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, StageMask, StoreAction, SubmitBackend,
-    SyncCut, Technique, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion,
-    TextureUsage, WaitOutcome,
+    DeviceOptions, EncodeReport, GpuDevice, GpuError, GpuHandleSettings, GpuPoolSettings,
+    HandleKind, HandleWord, HeapDesc, LoadAction, MemoryKind, NativePlacement, NativeQueue,
+    NativeSlot, NativeWait, NotYet, OUTSIDE_ITS_RESOURCE, ObjectBackend, PassHeader, PassRecorder,
+    PassRegion, PathState, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing,
+    RegionOutcome, Released, RenderPassDesc, ResourceDesc, ResourceState,
+    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut,
+    Technique, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
+    WaitOutcome,
 };
 
 use t3dd_metal_bridge as bridge;

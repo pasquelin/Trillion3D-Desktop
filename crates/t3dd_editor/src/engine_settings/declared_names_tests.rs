@@ -40,27 +40,32 @@ fn every_declared_name_is_the_one_pinned() {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .collect();
     assert!(
-        pinned.is_sorted(),
-        "the reference is kept sorted, one name per line"
+        pinned.windows(2).all(|pair| pair[0] < pair[1]),
+        "the reference is kept sorted, one name per line, each once"
     );
     let declared = declared();
+    // Each name once: two sets, or two facts, never declare the same name.
+    let twice: Vec<&String> = declared
+        .windows(2)
+        .filter(|pair| pair[0] == pair[1])
+        .map(|pair| &pair[0])
+        .collect();
+    assert!(twice.is_empty(), "names declared twice: {twice:?}");
     let gone: Vec<&&str> = pinned
         .iter()
-        .filter(|name| !declared.iter().any(|now| now == **name))
+        .filter(|name| {
+            declared
+                .binary_search_by(|now| now.as_str().cmp(**name))
+                .is_err()
+        })
         .collect();
     let new: Vec<&String> = declared
         .iter()
-        .filter(|name| !pinned.contains(&name.as_str()))
+        .filter(|name| pinned.binary_search(&name.as_str()).is_err())
         .collect();
     assert!(
         gone.is_empty() && new.is_empty(),
         "public names changed: renamed or removed {gone:?}, new {new:?}; a change meant writes \
          tests/fixtures/declared-names.txt of t3dd_editor again"
-    );
-    // Each name once: two sets, or two facts, never declare the same name.
-    assert_eq!(
-        declared.len(),
-        pinned.len(),
-        "a name declared twice: {declared:?}"
     );
 }

@@ -19,7 +19,7 @@ use t3dd_collections::ContentHash;
 
 use crate::codes;
 use crate::error::{CommandError, built};
-use crate::settings::PersistSync;
+use crate::settings::{PersistSync, names};
 
 /// The roots of the logical paths.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
@@ -170,7 +170,7 @@ pub(crate) fn lock_attempts_checked(path: &StoragePath, attempts: u32) -> Result
     Err(StorageError::failed(
         path,
         crate::settings::out_of_range_text(
-            "persist.lock_attempts",
+            names::PERSIST_LOCK_ATTEMPTS,
             attempts,
             PERSIST_LOCK_ATTEMPTS_LEAST,
             PERSIST_LOCK_ATTEMPTS_MOST,

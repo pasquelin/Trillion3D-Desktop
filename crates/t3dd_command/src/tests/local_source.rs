@@ -17,7 +17,7 @@ use crate::envelope::Status;
 use crate::events::EventRecord;
 use crate::gate::{CallRequest, CallTicket};
 use crate::ids::{AuthorKind, CallOrigin, InvocationId, SourceId};
-use crate::settings::CommandSettingsChanged;
+use crate::settings::{CommandSettingsChanged, names};
 
 // --- A command whose end may be an event --------------------------------------------------------
 
@@ -537,7 +537,7 @@ fn the_local_sources_are_full_at_sources_max() -> Outcome {
     assert_eq!(refused.code(), codes::LIMIT_EXCEEDED);
     let details = format!("{:?}", refused.0);
     assert!(
-        details.contains("command.local.sources_max") && details.contains('2'),
+        details.contains(names::COMMAND_LOCAL_SOURCES_MAX) && details.contains('2'),
         "{details}"
     );
     // A place given back lets another open.

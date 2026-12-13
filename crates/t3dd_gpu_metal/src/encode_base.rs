@@ -10,20 +10,19 @@
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
-use t3dd_gpu::{GpuPoolSettings, GpuReadbackSettings};
 
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
 use t3dd_gpu::{
     ATTACHMENT_WITHOUT_TARGET_USE, BatchKind, BatchList, BufferUsage, CHANNELS,
-    COPY_ACROSS_FORMATS, CommandTape, CopyKind, EXTENT_AXES, EncodeReport, GpuError, HandleTable,
-    HandleWord, HeadCuts, KeptBatch, KeptStale, LoadAction, MemoryKind, NativeBatch, NativeQueue,
-    NativeWait, Opcode, PASS_COMMAND_REFUSED, PLACE_FIELDS, PassKinds, READ_OF_ANOTHER_FORMAT,
-    ReadKind, ReadRingId, ReserveCount, Resolved, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason,
-    SkippedCommand, SlotRead, StageMask, SubmitBackend, SyncCut, Technique, TextureFormat,
-    TextureUsage, WaitOutcome, check_apart, check_copy_destination, check_copy_source, check_fill,
-    check_inside, check_rows_hold, check_rows_steps, faulty_command, misused_command,
-    places_overlap, ranges_overlap, read_cuts,
+    COPY_ACROSS_FORMATS, CommandTape, CopyKind, EXTENT_AXES, EncodeReport, GpuError,
+    GpuPoolSettings, GpuReadbackSettings, HandleTable, HandleWord, HeadCuts, KeptBatch, KeptStale,
+    LoadAction, MemoryKind, NativeBatch, NativeQueue, NativeWait, Opcode, PASS_COMMAND_REFUSED,
+    PLACE_FIELDS, PassKinds, READ_OF_ANOTHER_FORMAT, ReadKind, ReadRingId, ReserveCount, Resolved,
+    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead, StageMask, SubmitBackend,
+    SyncCut, Technique, TextureFormat, TextureUsage, WaitOutcome, check_apart,
+    check_copy_destination, check_copy_source, check_fill, check_inside, check_rows_hold,
+    check_rows_steps, faulty_command, misused_command, places_overlap, ranges_overlap, read_cuts,
 };
 use t3dd_metal_bridge as bridge;
 
