@@ -872,14 +872,30 @@ name, its reason.
 
 | Kind | Name | What it says |
 |------|------|--------------|
-| `option` | `<crate>/<option>`, or `*/<option>` for every crate | an option of the tests: the same rules as `test-support` hold for it, but another option of the tests of the same crate may turn it on (`conformance = ["reference-backend"]`) |
-| `module` | `<name>` | a module of aids: a file `<name>.rs`, or a file under a folder `<name>/`, compiled into a shipped program is refused by `dev.shipped_build.check` |
+| `option` | `<crate>/<option>`, or `*/<option>` for every crate | an option of the tests: only a declaration of `[dev-dependencies]` turns it on, or another option of the tests, of the same crate (`conformance = ["reference-backend"]`) or of a crate that depends on it (`allocation-probe = ["t3dd_alloc/counting"]`); never a declaration of `[dependencies]` or `[build-dependencies]`, nor another feature, `default` among them |
+| `module` | `<crate>/<name>`, or `*/<name>` for every crate | a module of aids: a file `<name>.rs`, or a file under a folder `<name>/`, under the `src/` of that crate, compiled into a shipped program is refused by `dev.shipped_build.check` |
 | `allowed` | `<crate that asks>><crate>/<option>` | an exception: that crate may turn the option on outside the tests; today only the test pattern, shipped on purpose, drawn on the reference backend |
 | `tool` | `<crate>` | a program of the tooling, never shipped |
 
-A line that names nothing of the workspace (an option no member declares, an exception whose
-crate does not depend on the crate of the option, a program that is not a member) is refused
+`test-support` is always an option of the tests, whatever the list says, and the list must hold
+its line, kind `option`, name `*/test-support`: a list without it is an error, never a pass.
+
+A line that names nothing of the workspace (an option no member declares, a module no file
+`<name>.rs` nor folder `<name>/` under the `src/` of its crate bears, an exception whose crate no
+longer turns the option on outside the tests, by a declaration that is not of
+`[dev-dependencies]` or by one of its features, a program that is not a member) is refused
 (`test-list-unknown`): the list keeps nothing dead.
+
+The list cannot be left short of a module either. The check reads the sources under the `src/`
+of every member that is not of the tooling, and refuses every module placed behind a barrier of
+the tests that the list does not name (`test-module-unlisted`), or that is written within its
+parent's file, `mod name { … }`, where no file of a module of aids holds it
+(`test-module-inline`). A barrier of the tests is a condition true only with an option of the
+tests of the crate that no exception admits: `#[cfg(feature = "conformance")]`,
+`#[cfg(any(test, all(feature = "test-support", debug_assertions)))]`. A module under
+`#[cfg(test)]` alone is not read: it is never compiled outside the tests; nor is one behind an
+option an exception admits (the reference backend the test pattern ships), which the graph of
+each program holds instead.
 
 One exception: one aid of `t3dd_base::test_support`, the bound of a wait of the tests
 (`TEST_WAIT_LIMIT`), is opened by the option alone, without the debug assertions, as the profile
@@ -976,6 +992,8 @@ list for the engine and for this check.
 | `test-option-outside-tests` | a declaration of `[dependencies]` or `[build-dependencies]`, of any platform, turns on an option of the tests of its dependency, `test-support` or one of `tools/hors-livre.tsv`, with no exception of the list for it | ask it from `[dev-dependencies]` only |
 | `test-option-by-feature` | a feature that is not an option of the tests turns one on: the crate's own (`default = ["test-support"]`, `foo = ["test-support"]`), or a dependency's (`dep/test-support`, `dep?/test-support`) | remove it from the feature, and ask the option from `[dev-dependencies]` |
 | `test-list-unknown` | a line of `tools/hors-livre.tsv` names nothing of the workspace | remove the line or correct it |
+| `test-module-unlisted` | a source of a shipped crate places a module behind a barrier of the tests, and `tools/hors-livre.tsv` does not name it | name it there: kind `module`, name `<crate>/<name>`, with its reason |
+| `test-module-inline` | a source of a shipped crate writes a module behind a barrier of the tests within its own file, `mod name { … }` | move it to a file of its own, and name it in the list |
 | `test-support-turns-on` | the option `test-support` of a crate turns on a dependency or a feature | declare it `test-support = []` |
 
 The command needs `Cargo.lock`, `tools/crates.tsv`, `docs/architecture/crates.md`,
@@ -1589,18 +1607,28 @@ cargo xtask call dev.shipped_build.check
 
 It proves that no shipped program holds a test or an aid of the tests, the test pattern
 excepted. The shipped programs are the programs of the workspace (the editor, the examples) but
-those `tools/hors-livre.tsv` names as tooling. For each, two proofs:
+those `tools/hors-livre.tsv` names as tooling. Each is read alone, as it is shipped, by two
+proofs:
 
 - the graph Cargo resolves for its build, `cargo tree --locked --package <program> --edges
   normal,build --target all`, holds no option of the tests the list names, but for an exception
   whose crate that asks is in the graph: what the build turns on once Cargo has joined the
-  features of every crate, not what one manifest writes;
-- its build in the release profile compiles no file of a module of aids the list names. The
-  command builds the workspace with `cargo build --workspace --release --locked`, which takes the
-  build of the step `release` again, then reads the file of dependencies Cargo writes beside each
-  program (`target/release/<program>.d`): every source file the compiler read for it. An aid
-  inlined or renamed still sits in a file listed. The symbols are not read: the release profile
-  strips them.
+  features of every crate of the program, not what one manifest writes;
+- its own build in the release profile compiles no file of a module of aids the list names. The
+  command builds the program alone, `cargo build --release --locked --package <program>`, in the
+  build directory of the step `release`, then reads the file of dependencies Cargo writes beside
+  each of its executables (`target/release/<executable>.d`): every source file the compiler read
+  for it. Only a file under the `src/` of a member is told, a module of that member: a folder
+  above the workspace that bears the name of a module tells nothing. An aid inlined or renamed
+  still sits in a file listed. The symbols are not read: the release profile strips them.
+
+The build of the whole workspace, that of the step `release`, is not read: Cargo joins there the
+features of every member, so that the reference backend the test pattern asks would be in the
+editor too. An executable that asks features (`required-features`) its build by default does not
+turn on is not built: it is named in `skipped`, and does not fail the command.
+
+The second proof reads the build for the machine that runs it only; the graph covers every
+target.
 
 Its result:
 
@@ -1608,6 +1636,7 @@ Its result:
 {
   "passed": true,
   "programs": ["t3dd_editor"],
+  "skipped": ["<program>: <executable> (needs <feature>, ...)"],
   "options": ["<program>: <crate>/<option>"],
   "files": ["<program>: <file> (<module>)"]
 }
@@ -1617,9 +1646,10 @@ This is the shape only; the values are placeholders.
 
 The command fails (`dev.shipped_build.tests_shipped`, status `1`) when a program holds an option
 of the tests or a file of a module of aids, each named in the result;
-`dev.shipped_build.check_failed` when a graph, the build or a file of dependencies cannot be
-read. Run after the step `release`, it takes a few seconds; alone, it makes the release build
-first.
+`dev.shipped_build.check_failed` when a graph, a build or a file of dependencies cannot be read,
+or reads empty: a graph without its program, a file of dependencies without its rule or without
+a source. Run after the step `release`, it builds again only what the program alone turns on
+differently; alone, it makes each release build first.
 
 ## Run steps of the checks: `dev.check.run`
 
@@ -1910,7 +1940,7 @@ Without an argument, the script runs these steps in this order:
 | `bridge-alloc` | the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line `host:` of `rustc -vV` names `apple`), none elsewhere, where the library of the realization of Metal is empty | `cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1`; then `cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::`, which must say "3 passed" on a host of Apple's systems and "0 passed" elsewhere |
 | `hardcoded` | no value of behaviour written as a literal in the code of the engine, of the tooling, of the examples and of the benches but the sixteen preparatory ones, blocking | `cargo xtask call dev.hardcoded.check` |
 | `release` | the release profile compiles | `cargo build --workspace --release` |
-| `shipped-build` | no shipped program holds a test or an aid of the tests, the test pattern excepted: the graph Cargo resolves for each, then the files its release build compiled | `cargo xtask call dev.shipped_build.check` |
+| `shipped-build` | no shipped program holds a test or an aid of the tests, the test pattern excepted: the graph Cargo resolves for each, then the files its own release build compiled | `cargo xtask call dev.shipped_build.check` |
 | `test-optimized` | the tests of the workspace compile in the optimised profile that keeps the debug assertions, behind which the test aids sit (`cargo test --profile test-optimized` runs them) | `cargo check --workspace --tests --profile test-optimized` |
 
 `deny` needs `cargo-deny`. If it is missing, the step fails and prints the command that

@@ -320,7 +320,9 @@ jobs:
       - name: Build, release profile
         run: tools/check.sh release
       # No test and no aid of the tests in a shipped program, the test pattern excepted: the
-      # graph of each, then the files the release build just made compiled into it.
+      # graph of each, then the files its own release build compiled, each program built alone
+      # in the build directory of the step above. The job has no cache, so `xtask` is built
+      # first: about 2 min on the measuring machine of the moment, cold (not a measure).
       - name: Nothing of the tests in a shipped program
         run: tools/check.sh shipped-build
       # The tests in an optimised build with the debug assertions, behind which the test aids

@@ -1780,8 +1780,10 @@ mod tests {
             manifest: PathBuf::from(format!("/w/{name}/Cargo.toml")),
             declared_layer: None,
             targets: vec![crate::workspace::Target {
+                name: name.to_owned(),
                 kinds: vec!["lib".to_owned()],
                 source: PathBuf::from(format!("/w/{name}/src/lib.rs")),
+                required_features: Vec::new(),
             }],
             path_dependencies: dependencies
                 .iter()

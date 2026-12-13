@@ -8,7 +8,8 @@
 //!   `[workspace.dependencies]` by a design (`dependencies`);
 //! - the options of the tests, `test-support` and those of the list `tools/hors-livre.tsv`
 //!   (`test_options`), asked only by `[dev-dependencies]`, `test-support` turning on nothing
-//!   (`test_support`);
+//!   (`test_support`), and every module the sources place behind one named in the list
+//!   (`test_modules`);
 //! - what the graph of each game may hold (`games`);
 //! - the `paths` key of the configuration of Cargo (`cargo_paths`);
 //! - the stable compiler for the whole workspace (`toolchain`).
@@ -27,6 +28,7 @@ pub mod manifest;
 mod modules;
 pub mod platform_features;
 pub mod read;
+pub mod test_modules;
 pub mod test_options;
 pub mod test_support;
 mod toolchain;
@@ -109,6 +111,7 @@ fn verify(workspace: &Workspace, packages: &[Package], settings: &Settings) -> R
     dependencies::check_refused_and_reserved(packages, &mut violations);
     test_support::check(packages, &test_options, &mut violations);
     test_options::check(&test_options, packages, &mut violations);
+    test_modules::check(root, &test_options, packages, &mut violations)?;
     dependencies::check_citations(root, &mut violations)?;
     cargo_paths::check(root, &mut violations)?;
     toolchain::check(root, packages, &mut violations)?;
@@ -149,7 +152,10 @@ mod tests {
     fn write_declarations(directory: &TemporaryDirectory, table: &str, map: &str) {
         directory.write(conformity_check::crate_map::CRATE_TABLE, table);
         directory.write(read::LAYER_MAP, map);
-        directory.write(test_options::TEST_OPTION_LIST, "");
+        directory.write(
+            test_options::TEST_OPTION_LIST,
+            "option\t*/test-support\tthe aids\n",
+        );
         directory.write(
             "docs/design/core.md",
             "# Core\n\n| **Statut** | VALIDÉ |\n| **Chantier** | P1 |\n\n\

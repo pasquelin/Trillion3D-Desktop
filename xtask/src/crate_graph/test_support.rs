@@ -2,8 +2,8 @@
 //! share (docs/regles/07-conventions-rust.md, « Les aides d'essai partagées entre crates » ;
 //! docs/design/workspace.md, §3.3), and every other option the list `tools/hors-livre.tsv` names
 //! (`test_options`; docs/design/workspace.md, amendment 46). Only a declaration of
-//! `[dev-dependencies]` turns one on, whatever its platform, or another option of the tests of the
-//! same crate; neither a declaration of `[dependencies]` or of `[build-dependencies]` nor another
+//! `[dev-dependencies]` turns one on, whatever its platform, or another option of the tests, of
+//! the same crate or of a crate that depends on it; neither a declaration of `[dependencies]` or of `[build-dependencies]` nor another
 //! feature does, `default` among them, but for an exception of the list; `test-support` turns on
 //! nothing itself (`test-support = []`). So a build shipped never holds the aids.
 //!
@@ -82,7 +82,10 @@ pub fn check(packages: &[Package], list: &TestOptionList, violations: &mut Vec<V
 /// The crate and the option that `value`, written in the list of a feature of `package`, turns
 /// on: the package's own (`option`), or a dependency's (`dep/option`, `dep?/option`), the
 /// dependency named by its crate; `None` for a dependency turned on alone (`dep:name`).
-fn option_turned_on<'p>(package: &'p Package, value: &'p str) -> Option<(&'p str, &'p str)> {
+pub(super) fn option_turned_on<'p>(
+    package: &'p Package,
+    value: &'p str,
+) -> Option<(&'p str, &'p str)> {
     if value.starts_with(DEPENDENCY_PREFIX) {
         return None;
     }

@@ -15,6 +15,10 @@ pub struct ShippedBuildReport {
     /// The shipped programs read, by crate.
     #[reflect(untrusted)]
     pub programs: Vec<String>,
+    /// Each executable of a program its build by default does not make, as it asks features,
+    /// and so not read: `<program>: <executable> (needs <feature>, …)`.
+    #[reflect(untrusted)]
+    pub skipped: Vec<String>,
     /// Each option of the tests on in the graph of a program: `<program>: <crate>/<option>`.
     #[reflect(untrusted)]
     pub options: Vec<String>,
@@ -29,6 +33,18 @@ impl ShippedBuildReport {
         Self {
             passed: report.passed(),
             programs: report.programs,
+            skipped: report
+                .skipped
+                .iter()
+                .map(|skipped| {
+                    format!(
+                        "{}: {} (needs {})",
+                        skipped.program,
+                        skipped.target,
+                        skipped.required_features.join(", ")
+                    )
+                })
+                .collect(),
             options: report
                 .options
                 .iter()
@@ -66,14 +82,16 @@ pub mod commands {
 
     /// Check that no shipped program holds a test or an aid of the tests.
     ///
-    /// For each program of the workspace that is not of the tooling (`tools/hors-livre.tsv`):
-    /// the graph `cargo tree --locked --package <program> --edges normal,build --target all`
-    /// holds no option of the tests the list names, but for its exceptions; then, after `cargo
-    /// build --workspace --release --locked` (taken again when the step `release` made it), the
-    /// file of dependencies Cargo writes beside the program names no file of a module of aids
-    /// the list names. Fails with `dev.shipped_build.tests_shipped` when a program holds one,
-    /// each in the result; with `dev.shipped_build.check_failed` when a graph, the build or a
-    /// file of dependencies cannot be read.
+    /// For each program of the workspace that is not of the tooling (`tools/hors-livre.tsv`),
+    /// read alone, as it is shipped: the graph `cargo tree --locked --package <program> --edges
+    /// normal,build --target all` holds no option of the tests the list names, but for its
+    /// exceptions; then, after its own build `cargo build --release --locked --package
+    /// <program>`, in the build directory of the step `release`, the file of dependencies Cargo
+    /// writes beside each of its executables names no file of a module of aids the list names.
+    /// An executable that asks features its build by default does not turn on is not built: it
+    /// is named in `skipped`. Fails with `dev.shipped_build.tests_shipped` when a program holds
+    /// one, each in the result; with `dev.shipped_build.check_failed` when a graph, a build or a
+    /// file of dependencies cannot be read, or reads empty.
     #[command(name = "dev.shipped_build.check", effect = control, phase = immediate,
               scope = global, idempotent, errors(TESTS_SHIPPED, CHECK_FAILED),
               example(args = "{}"))]
@@ -100,9 +118,9 @@ pub mod commands {
     #[plan]
     pub fn check_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         Ok(Plan {
-            summary: "reads the graph of each shipped program with `cargo tree`, builds the \
-                      workspace in the release profile and reads the files each program was built \
-                      from; changes nothing but the build directory"
+            summary: "reads the graph of each shipped program with `cargo tree`, builds each \
+                      alone in the release profile and reads the files it was built from; \
+                      changes nothing but the build directory"
                 .to_owned(),
             ..Plan::default()
         })

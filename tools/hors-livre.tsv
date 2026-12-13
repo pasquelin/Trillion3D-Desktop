@@ -1,20 +1,28 @@
 # Ce qui reste hors du livré : les options et les modules des essais, et les seules exceptions.
-# Source des contrôles `dev.crate_graph.check` (les manifestes) et `dev.shipped_build.check` (le
-# graphe que Cargo résout pour chaque programme livré, puis les fichiers compilés dans son build
-# livré). Règle : jamais un essai ni une aide d'essai dans le livré, sauf les mires (décision du
-# mainteneur du 2026-12-12 ; docs/regles/07-conventions-rust.md, « Les aides d'essai partagées
-# entre crates » ; docs/design/workspace.md, amendement 46).
+# Source des contrôles `dev.crate_graph.check` (les manifestes et les sources) et
+# `dev.shipped_build.check` (le graphe que Cargo résout pour chaque programme livré, puis les
+# fichiers compilés dans son build livré, celui du programme seul). Règle : jamais un essai ni une
+# aide d'essai dans le livré, sauf les mires (décision du mainteneur du 2026-12-12 ;
+# docs/regles/07-conventions-rust.md, « Les aides d'essai partagées entre crates » ;
+# docs/design/workspace.md, amendement 46).
 #
 # Colonnes séparées par des tabulations : sorte, nom, raison (anglais). Une ligne qui ne nomme plus
-# rien du workspace est refusée par `dev.crate_graph.check` : la liste ne garde rien de mort.
+# rien du workspace est refusée par `dev.crate_graph.check` (une option qu'aucun membre ne déclare,
+# un module sans fichier `<nom>.rs` ni dossier `<nom>/` sous le `src/` de sa crate, une exception
+# dont la crate qui demande n'allume plus l'option hors des essais, un programme qui n'est pas un
+# membre) : la liste ne garde rien de mort.
 #
 # Sortes :
 #   option   <crate>/<option>, ou */<option> pour toute crate : une option des essais. Seule une
-#            déclaration de `[dev-dependencies]`, ou une autre option des essais de la même
-#            crate, l'allume ; jamais `[dependencies]`, `[build-dependencies]`, ni une autre
-#            option, `default` compris.
-#   module   <nom> : un module d'aides d'essai ; un fichier `<nom>.rs`, ou un fichier sous un
-#            dossier `<nom>/`, compilé dans un programme livré est refusé.
+#            déclaration de `[dev-dependencies]`, ou une autre option des essais, de la même crate
+#            ou d'une crate qui dépend de la sienne, l'allume ; jamais `[dependencies]`,
+#            `[build-dependencies]`, ni une autre option, `default` compris. `test-support` en est
+#            toujours une : sa ligne `*/test-support` est exigée, une liste sans elle est refusée.
+#   module   <crate>/<nom>, ou */<nom> pour toute crate : un module d'aides d'essai ; un fichier
+#            `<nom>.rs`, ou un fichier sous un dossier `<nom>/`, sous le `src/` de cette crate,
+#            compilé dans un programme livré est refusé. Tout module placé sous une barrière
+#            d'essai (un `cfg` qui n'est vrai qu'avec une option des essais de la crate qu'aucune
+#            exception n'admet) doit être nommé ici, dans un fichier à lui, sinon il est refusé.
 #   allowed  <crate qui demande>><crate>/<option> : une exception voulue dans le livré.
 #   tool     <crate> : un programme de l'outillage, jamais livré.
 option	*/test-support	the aids the tests of several crates share, behind the two barriers of the rule
@@ -28,9 +36,13 @@ option	t3dd_input/conformance	the suite every producer of input plays in its tes
 option	t3dd_metal_bridge/hold-on-gpu	the brake that holds a batch on the card until a test lets it go
 option	t3dd_metal_bridge/table-measure	the count of the time the tables of native objects take, read by a measure of the tests
 option	t3dd_editor/self-test	the essay of the calls log of the self-test of the editor
-module	test_support	the module of the aids a crate shares with the tests of other crates
-module	test_images	the graph of the images the tests of the card run
-module	conformance	the conformance suites of the card, of the window and of the input
+module	*/test_support	the module of the aids a crate shares with the tests of other crates
+module	t3dd_gpu/test_images	the graph of the images the tests of the card run
+module	*/conformance	the conformance suites of the card, of the window and of the input
+module	*/test_kit	the kit the tests of a crate share; that of the controls opens its public part to the tests of other crates
+module	t3dd_tasks/test_waits	the waits of the tests of the scheduler and the holds the shared aids give a worker
+module	t3dd_tasks/built	the probe of allocation per task, built only with the option `allocation-probe`
+module	t3dd_alloc/counting	the allocator that counts every allocation, built only with the option `counting`
 allowed	p2-image-d-essai>t3dd_gpu/reference-backend	the test pattern, shipped on purpose, is drawn on the reference backend on a machine without a graphics card
 allowed	p2-image-d-essai>t3dd_gpu_module/reference-backend	the same, through the module of the card the test pattern starts
 tool	xtask	the tooling of the workspace, run by its developers

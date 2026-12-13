@@ -338,6 +338,26 @@ pub enum Violation {
         /// The line, its kind and its name.
         entry: String,
     },
+    /// A source of a shipped crate places a module under a barrier of the tests, and the list of
+    /// what stays out of a shipped build does not name it.
+    TestModuleUnlisted {
+        /// The member.
+        package: String,
+        /// The source file that declares the module, relative to the root of the workspace.
+        file: String,
+        /// The module.
+        module: String,
+    },
+    /// A source of a shipped crate writes a module under a barrier of the tests within its own
+    /// file (`mod name { … }`): no file of a module of aids holds it.
+    TestModuleInline {
+        /// The member.
+        package: String,
+        /// The source file that writes the module, relative to the root of the workspace.
+        file: String,
+        /// The module.
+        module: String,
+    },
     /// The option `test-support` of a member turns on a dependency or a feature.
     TestSupportTurnsOn {
         /// The member.
@@ -392,6 +412,8 @@ impl Violation {
             Self::TestOptionOutsideTests { .. } => "test-option-outside-tests",
             Self::TestOptionByFeature { .. } => "test-option-by-feature",
             Self::TestListUnknown { .. } => "test-list-unknown",
+            Self::TestModuleUnlisted { .. } => "test-module-unlisted",
+            Self::TestModuleInline { .. } => "test-module-inline",
             Self::TestSupportTurnsOn { .. } => "test-support-turns-on",
         }
     }
@@ -616,6 +638,20 @@ impl Violation {
                 ("option", text(option)),
             ],
             Self::TestListUnknown { entry } => vec![("entry", text(entry))],
+            Self::TestModuleUnlisted {
+                package,
+                file,
+                module,
+            }
+            | Self::TestModuleInline {
+                package,
+                file,
+                module,
+            } => vec![
+                ("crate", text(package)),
+                ("file", text(file)),
+                ("module", text(module)),
+            ],
             Self::TestSupportTurnsOn { package, turned_on } => vec![
                 ("crate", text(package)),
                 (
@@ -928,8 +964,31 @@ impl fmt::Display for Violation {
             Self::TestListUnknown { entry } => write!(
                 formatter,
                 "`{TEST_OPTION_LIST}` names `{entry}`, which nothing of the workspace is: no \
-                 member declares the option, the crate that asks does not depend on the crate of \
-                 the option, or no member bears the name; remove the line or correct it"
+                 member declares the option, the crate that asks no longer turns the option on \
+                 outside the tests, no source file under the `src/` of a member bears the name of \
+                 the module, or no member bears the name; remove the line or correct it"
+            ),
+            Self::TestModuleUnlisted {
+                package,
+                file,
+                module,
+            } => write!(
+                formatter,
+                "`{file}` of `{package}` places the module `{module}` under a condition true only \
+                 with an option of the tests, and `{TEST_OPTION_LIST}` does not name it: name it \
+                 there as a module of aids (kind `module`, name `{package}/{module}`, or \
+                 `*/{module}` for every crate), so that no shipped program compiles its files"
+            ),
+            Self::TestModuleInline {
+                package,
+                file,
+                module,
+            } => write!(
+                formatter,
+                "`{file}` of `{package}` writes the module `{module}` within itself, under a \
+                 condition true only with an option of the tests: no file of a module of aids \
+                 holds it, so no check can tell it in a shipped program; move it to a file of its \
+                 own and name it in `{TEST_OPTION_LIST}`"
             ),
             Self::TestSupportTurnsOn { package, turned_on } => write!(
                 formatter,
