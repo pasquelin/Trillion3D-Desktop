@@ -455,7 +455,7 @@ t3dd_base::define_choice_table!(pub(crate) ImageTapesOutcome {
     LendRefused,
     DeviceEnded,
     NoList
-}, read);
+} read);
 
 /// The case of the tapes of one output, shared by its nodes and named by its list.
 pub(crate) struct SlotShared {

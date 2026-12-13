@@ -58,7 +58,7 @@ t3dd_base::define_choice_table!(pub(crate) TopologyWait {
     Settling,
     Refused,
     Given
-}, read);
+} read);
 
 impl TopologyWait {
     /// The word of `self`.

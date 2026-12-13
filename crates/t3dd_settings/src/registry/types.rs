@@ -541,6 +541,15 @@ pub enum Cause {
     Imposed,
 }
 
+t3dd_base::define_choice_table!(pub(crate) Cause {
+    Write,
+    Clear,
+    File,
+    Fact,
+    Reload,
+    Imposed
+} read);
+
 /// The event `setting.changed`, made only when a client follows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingChanged {

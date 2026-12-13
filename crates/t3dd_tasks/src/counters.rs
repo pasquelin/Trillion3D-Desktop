@@ -168,8 +168,7 @@ mod tests {
         // A write of the owner after the clear counts from the clear: it does not undo it.
         counters.add(Counter::TasksService, 1);
         assert_eq!(counters.get(Counter::TasksService), 1);
-        for (at, counter) in Counter::ALL.iter().enumerate() {
-            assert_eq!(counter.rank(), at);
+        for counter in Counter::ALL {
             assert!(!counter.name().is_empty());
         }
     }

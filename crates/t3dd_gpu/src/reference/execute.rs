@@ -99,15 +99,16 @@ const INDIRECT_ALIGN: u64 = size_of::<u32>() as u64;
 /// Fixed (format): the bytes of the widest texel, four channels of 32 bits.
 const MAX_TEXEL_BYTES: usize = CHANNELS * size_of::<f32>();
 
-/// The sort of a native object, as its shape says it.
+/// The sort of a native object, as its shape says it, by its rank.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u32)]
 enum Sort {
     /// Nothing noted: not a buffer nor a texture, or released.
     None,
     Buffer,
     Texture,
 }
+
+t3dd_base::define_choice_table!(pub(crate) Sort { None, Buffer, Texture } read);
 
 /// The shape of the native object of one rank, in atomic words.
 #[derive(Debug, Default)]
@@ -1044,19 +1045,15 @@ impl ReferenceExecution {
                 ] {
                     word.store(value, Ordering::Relaxed);
                 }
-                let format = TextureFormat::ALL
-                    .iter()
-                    .position(|format| *format == desc.format)
-                    .unwrap_or(0);
                 cell.format
-                    .store(u32::try_from(format).unwrap_or(0), Ordering::Relaxed);
+                    .store(desc.format.rank() as u32, Ordering::Relaxed);
                 (Sort::Texture, desc.packed_bytes(), desc.usage.bits())
             }
             CreateRequest::Heap(_) | CreateRequest::View { .. } | CreateRequest::Sampler { .. } => {
                 (Sort::None, 0, 0)
             }
         };
-        cell.sort.store(sort as u32, Ordering::Relaxed);
+        cell.sort.store(sort.rank() as u32, Ordering::Relaxed);
         cell.bytes.store(bytes, Ordering::Relaxed);
         cell.usage.store(usage, Ordering::Relaxed);
         cell.retiring.store(0, Ordering::Relaxed);
@@ -1434,11 +1431,7 @@ fn read_shape(shapes: &[ShapeCell], rank: u32, generation: u32) -> Option<Shape>
     if generation == 0 || cell.generation.load(Ordering::Acquire) != generation {
         return None;
     }
-    let sort = match cell.sort.load(Ordering::Relaxed) {
-        1 => Sort::Buffer,
-        2 => Sort::Texture,
-        _ => Sort::None,
-    };
+    let sort = Sort::from_rank(widen(cell.sort.load(Ordering::Relaxed))).unwrap_or(Sort::None);
     let format = cell.format.load(Ordering::Relaxed);
     let shape = Shape {
         sort,
@@ -1890,7 +1883,7 @@ impl ReferenceDevice {
                         )?;
                         copy_usages(Some(&rows_shape), Some(&shape))?;
                         sink.word(header(opcode, length));
-                        sink.word(CopyKind::BufferToTexture as u32);
+                        sink.word(CopyKind::BufferToTexture.rank() as u32);
                         rows(&mut sink, source, from);
                         sink.place(target, to.place);
                     }
@@ -1905,7 +1898,7 @@ impl ReferenceDevice {
                         )?;
                         copy_usages(Some(&shape), Some(&rows_shape))?;
                         sink.word(header(opcode, length));
-                        sink.word(CopyKind::TextureToBuffer as u32);
+                        sink.word(CopyKind::TextureToBuffer.rank() as u32);
                         sink.place(source, from.place);
                         rows(&mut sink, target, to);
                     }
@@ -1920,7 +1913,7 @@ impl ReferenceDevice {
                             source == target && places_overlap(from.place, to.place, extent),
                         )?;
                         sink.word(header(opcode, length));
-                        sink.word(CopyKind::TextureToTexture as u32);
+                        sink.word(CopyKind::TextureToTexture.rank() as u32);
                         sink.place(source, from.place);
                         sink.place(target, to.place);
                     }
@@ -2137,7 +2130,7 @@ impl ReferenceDevice {
                     return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
                 }
                 let bytes = u64::from(extent[1]).saturating_mul(row_bytes);
-                let format = shape.format as u32;
+                let format = shape.format.rank() as u32;
                 ((native, place.place, 0, extent, format, row_bytes), bytes)
             }
         };
@@ -2155,7 +2148,7 @@ impl ReferenceDevice {
         sink.word(ring.rank());
         sink.word(ring.generation());
         sink.word(slot);
-        sink.word(kind as u32);
+        sink.word(kind.rank() as u32);
         match kind {
             ReadKind::Buffer => sink.span(native, offset, bytes),
             ReadKind::Texture => {

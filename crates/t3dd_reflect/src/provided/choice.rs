@@ -18,11 +18,13 @@ use t3dd_journal::settings::DEFAULT_DEVELOPMENT_LEVEL;
 /// Implements the reflection of a closed choice of a foundation crate, whose table its crate
 /// writes by `t3dd_base::define_choice_table!`: its variants named by `$text` at their rank in
 /// `$ty::ALL`, read from a value of its type or from the rank of a variant chosen by its name,
-/// their rank given by `rank` and read back by `from_rank`; its starting value `$starting`, the one writing of the default
-/// of its crate. With the texts of the level "texts" (the option `descriptions`): `doc`, the
-/// documentation of the type, and the documentation of each variant, listed in the order of
-/// `ALL`, which the compiler checks; and the former stable names (`aliases`), read only when a
-/// name read is unknown.
+/// their rank given by `rank` and read back by `from_rank`; its starting value `$starting`, the
+/// one writing of the default of its crate. With the texts of the level "texts" (the option
+/// `descriptions`): `doc`, the documentation of the type, and the documentation of each variant,
+/// listed in the order of `ALL`, which the compiler checks; and the former stable names
+/// (`aliases`), read only when a name read is unknown. The text of a variant is the words of its
+/// `///` in its crate, written again here: the reflection of a type of another crate is written
+/// by hand, the derivation that would read them being for the types of the crate that derives.
 macro_rules! reflect_choice {
     ($ty:ident, $name:literal, $text:ident, $starting:expr) => {
         reflect_choice!(@impl $ty, $name, $text, $starting, &[], &TypeTexts::NONE,
@@ -154,81 +156,89 @@ reflect_choice!(
     JournalLevel, "journal.level_choice", as_str, DEFAULT_DEVELOPMENT_LEVEL,
     doc = "The level of a channel of the journal (`journal.level.*`).",
     {
-        Trace => "Every record.",
-        Debug => "From debug.",
-        Info => "From information.",
-        Warning => "The problems.",
-        Error => "The errors only.",
+        Trace => "The detail of a computation, for whoever follows it step by step.",
+        Debug => "What helps a developer understand a behaviour.",
+        Info => "What happened: a module started, a file was read.",
+        Warning => "Something is off, the engine goes on.",
+        Error => "Something failed.",
     }
 );
 reflect_choice!(
     ArenaRetention, "memory.retention_choice", as_str, DEFAULT_ARENA_RETENTION,
     doc = "What an arena keeps after its stage (`memory.arena.retention`).",
     {
-        Keep => "The arena keeps its largest chunk; it shrinks only on a trim request.",
-        HighWater => "It also shrinks by itself to its recent high-water mark at the end of a \
-                      window.",
+        Keep => "`keep`: the arena keeps its largest chunk; it shrinks only on a trim request.",
+        HighWater => "`high_water`: the arena also shrinks by itself, to its recent high-water \
+                      mark, when a window of `memory.arena.high_water_window_s` ends.",
     }
 );
 reflect_choice!(
     PoolOverflow, "memory.overflow_choice", as_str, DEFAULT_POOL_OVERFLOW,
     doc = "What a pool does when it is full (`memory.pool.default_overflow`).",
     {
-        Refuse => "The insertion is refused.",
-        GrowAndReport => "The pool grows and the overflow is counted.",
+        Refuse => "`refuse`: the pool never grows after its creation.",
+        GrowAndReport => "`grow_and_report`: the pool grows by one block, up to `max_blocks`; each \
+                          growth is counted, and its owner reports it.",
     }
 );
 reflect_choice!(
     PoolLayout, "memory.layout_choice", as_str, DEFAULT_POOL_LAYOUT,
     doc = "How a pool lays its slots out (`memory.pool.layout`).",
     {
-        Blocks => "Blocks that grow without moving an object.",
-        Flat => "One flat run, its capacity fixed at load.",
+        Blocks => "`blocks`: fixed-size blocks; grows without moving anything.",
+        Flat => "`flat`: one array, its capacity fixed at creation (`initial_blocks × \
+                 slots_per_block`); the overflow must be `refuse`.",
     }
 );
 reflect_choice!(
     TrimOnPressure, "memory.trim_from_choice", as_str, DEFAULT_TRIM_ON_PRESSURE,
     doc = "From which pressure the caches are trimmed (`memory.trim.on_pressure`).",
     {
-        Never => "Never.",
-        Warning => "From the warning level.",
-        Critical => "At the critical level only.",
+        Never => "`never`.",
+        Warning => "`warning`: from the warning level.",
+        Critical => "`critical`: at the critical level only.",
     }
 );
 reflect_choice!(
     ReleaseOn, "memory.release_choice", as_str, DEFAULT_RELEASE_ON,
     doc = "When the allocator is asked to give its memory back (`memory.release.on`).",
     {
-        Never => "Nothing is forced.",
-        Trim => "With every trim.",
-        TrimAndRest => "With every trim, and when the loop goes to rest.",
+        Never => "`never`: nothing is forced; the scope `allocator` of a trim is refused.",
+        Trim => "`trim`: the scope `allocator` joins every trim, asked or set off by pressure.",
+        TrimAndRest => "`trim_and_rest`: also when the loop goes to rest.",
     }
 );
 reflect_choice!(
     Prefault, "memory.prefault_choice", as_str, Prefault::default(),
     doc = "What is written once at load by the thread that will use it (`memory.prefault`).",
     {
-        Off => "Nothing.",
-        Arenas => "The first chunk of each arena.",
-        ArenasAndPools => "The arenas, the first blocks of the pools and the direct buffers.",
+        Off => "`off`.",
+        Arenas => "`arenas`: each worker writes its arena's first chunk.",
+        ArenasAndPools => "`arenas_and_pools`: arenas, the first blocks of pools and the direct \
+                           buffers.",
     }
 );
 reflect_choice!(
     HugePages, "memory.huge_pages_choice", as_str, DEFAULT_HUGE_PAGES,
     doc = "Whether huge pages are asked for (`memory.huge_pages`).",
     {
-        Off => "No.",
-        On => "Yes, where the system has them.",
+        Off => "`off`.",
+        On => "`on`: on Linux, advice on the direct buffers; on Windows, the large pages of the \
+               allocator, set by what launches the process, for its own memory (a direct buffer is \
+               refused with its reason); refused with its reason elsewhere.",
     }
 );
 reflect_choice!(
     AllocatorChoice, "memory.allocator_choice", as_str, DEFAULT_ALLOCATOR,
     doc = "The global allocator chosen at build time (`memory.allocator`).",
     {
-        Auto => "The system's on phones and tablets, mimalloc 3 elsewhere.",
-        Mimalloc => "Mimalloc 3.",
-        MimallocV2 => "Mimalloc 2.",
-        System => "The system's allocator.",
+        Auto => "`auto`: the system's allocator on iOS, iPadOS and Android, whose hardware memory \
+                 tagging a replacement allocator would bypass, and in WebAssembly; mimalloc \
+                 (version 3) elsewhere.",
+        Mimalloc => "`mimalloc`: mimalloc, version 3 unless the option `mimalloc-v2` is on.",
+        MimallocV2 => "`mimalloc_v2`: mimalloc version 2, through the option `mimalloc-v2` of this \
+                       crate.",
+        System => "`system`: the allocator of the system.",
     }
 );
 // Named by the foundation, which declares it (`ecs.md` §3.4); its former name, from when the
@@ -238,10 +248,11 @@ reflect_choice!(
     aliases = ["task.pin_workers_choice"],
     doc = "How the frame workers are placed (`task.pin_workers`).",
     {
-        Off => "Not placed.",
-        Level => "On the units of the fast levels.",
-        LevelSoft => "The same preference, soft.",
-        Core => "One core per worker.",
+        Off => "Not placed: the class alone steers them.",
+        Level => "Each frame worker's mask is the units of the fast levels.",
+        LevelSoft => "The same preference, soft: the system may move the thread under contention; \
+                      the only placement that crosses the groups of 64 processors of Windows.",
+        Core => "One core per worker, along the domains: on a measure only, never a default.",
     }
 );
 
@@ -346,7 +357,7 @@ mod tests {
                 level.texts.doc(),
                 Some("The level of a channel of the journal (`journal.level.*`).")
             );
-            assert_eq!(level.variants[4].texts.doc(), Some("The errors only."));
+            assert_eq!(level.variants[4].texts.doc(), Some("Something failed."));
         }
     }
 }

@@ -18,6 +18,10 @@ const CODES_HEAD: &str = "pub(crate) const fn code(self) -> &'static str {";
 /// The head of each arm of it: `Self::French => "fr",`.
 const ROW_HEAD: &str = "Self::";
 
+/// The head of the table of the languages, `define_choice_table!`, whose lines up to its closing
+/// brace each name one language: what the codes read are counted against.
+const TABLE_HEAD: &str = "t3dd_base::define_choice_table!(pub(crate) Language {";
+
 /// The head of the line of the editor's fallback, the language of development:
 /// `const FALLBACK: Language = Language::English;`.
 const FALLBACK_HEAD: &str = "const FALLBACK: Language = Language::";
@@ -37,6 +41,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map_while(|line| line.trim().strip_prefix(ROW_HEAD))
         .filter_map(|rest| Some((rest.split(' ').next()?, rest.split('"').nth(1)?)))
         .collect();
+    // An arm the reading above does not take ends it in silence: the codes read are counted
+    // against the languages of the table, and a difference stops the build.
+    let languages = table
+        .lines()
+        .skip_while(|line| line.trim() != TABLE_HEAD)
+        .skip(1)
+        .take_while(|line| !line.trim_start().starts_with('}'))
+        .count();
+    if languages == 0 || rows.len() != languages {
+        return Err(format!(
+            "{LABELS}: {} codes read in `Language::code` for {languages} languages in its table",
+            rows.len()
+        )
+        .into());
+    }
     let fallback = table
         .lines()
         .find_map(|line| line.trim().strip_prefix(FALLBACK_HEAD))

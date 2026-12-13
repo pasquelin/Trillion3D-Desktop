@@ -100,7 +100,7 @@ t3dd_base::define_choice_table!(pub(crate) PanelId {
     GameSetup,
     Problems,
     History
-}, read);
+} read);
 
 impl PanelId {
     /// The names of the panels on the command line, in the order of [`Self::ALL`].
@@ -175,7 +175,7 @@ t3dd_base::define_choice_table!(pub(crate) WindowKind {
     NewDocument,
     Licences,
     About
-}, read);
+} read);
 
 /// A zone of the frame the panels take in turn: a half of a column, or of the low band. Declared
 /// in the order of [`Self::ALL`].
@@ -210,7 +210,7 @@ t3dd_base::define_choice_table!(pub(crate) PanelZone {
     RightBottom,
     LowEnd,
     LowEndSecond
-}, read);
+} read);
 
 impl PanelZone {
     /// The names of the zones in the file of the layout, in the order of [`Self::ALL`].
@@ -342,12 +342,12 @@ pub(crate) struct Kept {
     /// Whether the tool of the mouse moves the entity chosen (else it chooses): it does at the
     /// opening, as in the editor of the style.
     pub(crate) moving: bool,
-    /// The panels open, by [`PanelId::index`].
+    /// The panels open, by [`PanelId::rank`].
     pub(crate) panels: [bool; PANEL_COUNT],
     /// Where each panel lies, and the sizes of the zones.
     pub(crate) layout: crate::layout::Layout,
     /// While every panel of the main window is hidden for the view to take the room: the panels
-    /// that were open in their zones, by [`PanelId::index`], which come back when it ends.
+    /// that were open in their zones, by [`PanelId::rank`], which come back when it ends.
     hidden: Option<[bool; PANEL_COUNT]>,
     /// The first row the tree of the scene shows, and whether its root is open (its entities
     /// shown under it): open at the opening, a way of looking kept for the session, taken back by
@@ -515,7 +515,7 @@ pub(crate) const FOLDERS_SCROLL: usize = PANEL_COUNT;
 /// among the places that scroll.
 pub(crate) const WELCOME_SCROLL: usize = PANEL_COUNT + 1;
 
-/// The panels open at the opening, by [`PanelId::index`]: the palette, the tree, the properties
+/// The panels open at the opening, by [`PanelId::rank`]: the palette, the tree, the properties
 /// and the files; not the log.
 pub(crate) const OPENING_PANELS: [bool; PANEL_COUNT] = [
     true, true, true, true, false, false, false, false, false, false, false,

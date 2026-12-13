@@ -184,13 +184,6 @@ t3dd_base::define_choice_table!(pub(crate) ReleaseCause {
     StageRemoved
 });
 
-impl ReleaseCause {
-    /// The word of the cause in the event: its rank.
-    const fn word(self) -> u64 {
-        self.rank() as u64
-    }
-}
-
 /// One place of activity of a stage.
 #[derive(Debug)]
 struct Place {
@@ -459,7 +452,7 @@ impl Board {
                 u64::from(holder),
                 u64::from(module),
                 holds,
-                cause.word(),
+                crate::commands::word_of(cause.rank()),
                 0,
             ],
         );

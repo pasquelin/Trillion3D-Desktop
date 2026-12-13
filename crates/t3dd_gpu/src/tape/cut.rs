@@ -244,7 +244,7 @@ t3dd_base::define_choice_table!(pub(crate) Layout {
     CopySource,
     CopyDestination,
     Present
-}, read);
+} read);
 
 /// Levels and layers of a texture.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -318,9 +318,8 @@ pub enum SyncCut {
     },
 }
 
-/// The kinds of cut, as their first word.
+/// The kinds of cut, as their first word, their rank.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[repr(u8)]
 enum CutKind {
     Stages,
     Layout,
@@ -329,19 +328,24 @@ enum CutKind {
     Discard,
 }
 
-impl CutKind {
-    /// Fixed (format): every kind, in the order of its value.
-    const ALL: [CutKind; 5] = [
-        Self::Stages,
-        Self::Layout,
-        Self::Alias,
-        Self::Handoff,
-        Self::Discard,
-    ];
+t3dd_base::define_choice_table!(pub(crate) CutKind {
+    Stages,
+    Layout,
+    Alias,
+    Handoff,
+    Discard
+} read);
 
+impl CutKind {
     /// The kind its word says.
     fn of(word: u32) -> Option<Self> {
-        crate::tape::format::listed(&Self::ALL, word)
+        usize::try_from(word).ok().and_then(Self::from_rank)
+    }
+
+    /// Its word.
+    const fn word(self) -> u32 {
+        // Five kinds: the rank fits a word.
+        self.rank() as u32
     }
 }
 
@@ -375,9 +379,8 @@ const fn cut_words(cut: &SyncCut) -> u32 {
     }
 }
 
-/// The kinds of object a cut names, as their packed field says them.
+/// The kinds of object a cut names, as their packed field, their rank, says them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[repr(u8)]
 enum ObjectKind {
     Buffer,
     Texture,
@@ -386,16 +389,13 @@ enum ObjectKind {
     Sampler,
 }
 
-impl ObjectKind {
-    /// Fixed (format): every kind, in the order of its value.
-    const ALL: [ObjectKind; 5] = [
-        Self::Buffer,
-        Self::Texture,
-        Self::Heap,
-        Self::View,
-        Self::Sampler,
-    ];
-}
+t3dd_base::define_choice_table!(pub(crate) ObjectKind {
+    Buffer,
+    Texture,
+    Heap,
+    View,
+    Sampler
+} read);
 
 /// The kind of `object` as a word, and its handle.
 pub(crate) const fn object_word(object: DeviceObject) -> (u32, RawHandle) {
@@ -406,12 +406,12 @@ pub(crate) const fn object_word(object: DeviceObject) -> (u32, RawHandle) {
         DeviceObject::View(id) => (ObjectKind::View, id.raw()),
         DeviceObject::Sampler(id) => (ObjectKind::Sampler, id.raw()),
     };
-    (kind as u32, raw)
+    (kind.rank() as u32, raw)
 }
 
 /// The object of kind `kind` and handle `raw`.
 pub(crate) fn object_of(kind: u32, raw: RawHandle) -> Option<DeviceObject> {
-    let kind = crate::tape::format::listed(&ObjectKind::ALL, kind)?;
+    let kind = ObjectKind::from_rank(usize::try_from(kind).ok()?)?;
     Some(match kind {
         ObjectKind::Buffer => DeviceObject::Buffer(BufferId::from_raw(raw)),
         ObjectKind::Texture => DeviceObject::Texture(TextureId::from_raw(raw)),
@@ -429,7 +429,7 @@ pub(crate) fn raw_of(index: u32, generation: u32) -> Option<RawHandle> {
 
 /// The queue of rank `rank`.
 fn queue_of(rank: u32) -> Option<QueueRole> {
-    crate::tape::format::listed(&QueueRole::ALL, rank)
+    QueueRole::from_rank(usize::try_from(rank).ok()?)
 }
 
 /// The queue `role` as a word.
@@ -448,7 +448,7 @@ fn write_cut(cut: &SyncCut, sink: &mut impl WordSink) {
             after_access,
         } => {
             for value in [
-                CutKind::Stages as u32,
+                CutKind::Stages.word(),
                 before.0,
                 after.0,
                 before_access.0,
@@ -465,7 +465,7 @@ fn write_cut(cut: &SyncCut, sink: &mut impl WordSink) {
         } => {
             let raw = texture.raw();
             for value in [
-                CutKind::Layout as u32,
+                CutKind::Layout.word(),
                 raw.index(),
                 raw.generation().get(),
                 range.first_mip,
@@ -481,7 +481,7 @@ fn write_cut(cut: &SyncCut, sink: &mut impl WordSink) {
             let (after_kind, after_raw) = object_word(after);
             let (before_kind, before_raw) = before.map_or((FIELD_MASK, after_raw), object_word);
             for value in [
-                CutKind::Alias as u32,
+                CutKind::Alias.word(),
                 before_kind | after_kind << SECOND_SHIFT,
                 before_raw.index(),
                 before_raw.generation().get(),
@@ -494,7 +494,7 @@ fn write_cut(cut: &SyncCut, sink: &mut impl WordSink) {
         SyncCut::Handoff { object, from, to } => {
             let (kind, raw) = object_word(object);
             for value in [
-                CutKind::Handoff as u32,
+                CutKind::Handoff.word(),
                 kind | queue_word(from) << SECOND_SHIFT | queue_word(to) << THIRD_SHIFT,
                 raw.index(),
                 raw.generation().get(),
@@ -504,7 +504,7 @@ fn write_cut(cut: &SyncCut, sink: &mut impl WordSink) {
         }
         SyncCut::Discard { texture } => {
             let raw = texture.raw();
-            for value in [CutKind::Discard as u32, raw.index(), raw.generation().get()] {
+            for value in [CutKind::Discard.word(), raw.index(), raw.generation().get()] {
                 word(value);
             }
         }

@@ -206,7 +206,7 @@ t3dd_base::define_choice_table!(pub(crate) WaitedAbsence {
     NoThread,
     ClassRefused,
     WaitingForAHigherCreator
-}, read);
+} read);
 
 impl WaitedAbsence {
     /// The reason of a stored value.
@@ -626,12 +626,12 @@ pub(crate) struct Tunables {
     pub(crate) max_blocking: AtomicU32,
     /// `task.max_dedicated_threads`.
     pub(crate) max_dedicated: AtomicU32,
-    /// The class of each family, by its place in `ThreadClass::ALL`.
+    /// The class of each family, by its rank (`ThreadClass::rank`).
     pub(crate) class: [AtomicU8; Family::COUNT],
-    /// `task.conductor_class`, by its place in `ThreadClass::ALL`: the conductor and the
+    /// `task.conductor_class`, by its rank (`ThreadClass::rank`): the conductor and the
     /// attached threads that participate.
     pub(crate) attached_class: AtomicU8,
-    /// `task.timekeeper_class`, by its place in `ThreadClass::ALL`: the thread of the
+    /// `task.timekeeper_class`, by its rank (`ThreadClass::rank`): the thread of the
     /// timekeeper compares it with its own at each wake (`ordonnanceur.md` amendment 38 point 6
     /// (a)).
     pub(crate) timekeeper_class: AtomicU8,
@@ -649,7 +649,7 @@ pub(crate) struct Tunables {
     /// Moved by each change of class: a worker poses its class again at its next rest, an
     /// attached thread at its next call.
     pub(crate) class_epoch: AtomicU64,
-    /// `task.pin_workers`, by `placement_code`.
+    /// `task.pin_workers`, by its rank (`Placement::rank`).
     pub(crate) placement: AtomicU8,
     /// Moved when the placement or the topology changes: each worker places itself again
     /// at its next rest.
@@ -699,7 +699,8 @@ impl Tunables {
 
     /// The placement of the workers.
     pub(crate) fn placement(&self) -> Placement {
-        placement_of(self.placement.load(Ordering::Relaxed))
+        Placement::from_rank(usize::from(self.placement.load(Ordering::Relaxed)))
+            .unwrap_or(Placement::Off)
     }
 
     /// Whether the counters count.
@@ -709,37 +710,9 @@ impl Tunables {
     }
 }
 
-/// The class at place `at` of `ThreadClass::ALL`.
-fn class_at(at: u8) -> ThreadClass {
-    ThreadClass::ALL
-        .get(usize::from(at))
-        .copied()
-        .unwrap_or(ThreadClass::Standard)
-}
-
-/// Fixed (structure): the placements, by their stored value.
-const PLACEMENTS: [Placement; 4] = [
-    Placement::Off,
-    Placement::Level,
-    Placement::LevelSoft,
-    Placement::Core,
-];
-
-/// The stored value of `placement`.
-pub(crate) fn placement_code(placement: Placement) -> u8 {
-    let at = PLACEMENTS
-        .iter()
-        .position(|known| *known == placement)
-        .unwrap_or(0);
-    u8::try_from(at).unwrap_or(0)
-}
-
-/// The placement of a stored value.
-fn placement_of(code: u8) -> Placement {
-    PLACEMENTS
-        .get(usize::from(code))
-        .copied()
-        .unwrap_or(Placement::Off)
+/// The class of rank `rank` (`ThreadClass::rank`, what `class_index` stores).
+fn class_at(rank: u8) -> ThreadClass {
+    ThreadClass::from_rank(usize::from(rank)).unwrap_or(ThreadClass::Standard)
 }
 
 /// Takes `mutex`, which guards nothing a panic could leave half written: a poisoned guard
@@ -778,13 +751,10 @@ pub(crate) fn read_cell<T, R>(cell: &AtomicRefCell<T>, read: impl FnOnce(&T) -> 
     }
 }
 
-/// The place of `class` in `ThreadClass::ALL`.
+/// The rank of `class` (`ThreadClass::rank`), what an atomic of a class stores.
 pub(crate) fn class_index(class: ThreadClass) -> u8 {
-    let at = ThreadClass::ALL
-        .iter()
-        .position(|known| *known == class)
-        .unwrap_or(0);
-    u8::try_from(at).unwrap_or(0)
+    // Seven classes: the rank fits a byte.
+    class.rank() as u8
 }
 
 /// Fixed (structure): the bits of a class in the word of the classes of the waited workers.
@@ -1207,7 +1177,7 @@ pub(crate) struct WaitedTestHooks {
     pub(crate) held_in_take: AtomicBool,
     /// The takes the waited workers tried (test (r)).
     pub(crate) turns: AtomicU64,
-    /// The class a waited worker reads back in place of the system's, by its place in
+    /// The class a waited worker reads back in place of the system's, by its rank in
     /// `ThreadClass::ALL` plus one; 0: the system's (test (p)).
     pub(crate) read_back: AtomicU8,
     /// An application of the waited workers is held between its count of those staying and its
@@ -1255,8 +1225,8 @@ pub(crate) struct WaitedTestHooks {
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct ClassTestHooks {
-    /// The rank of the highest class a pose takes, plus one (`ThreadClass::rank`), from 1 to
-    /// the number of classes (every class taken); 0: the system answers.
+    /// The priority of the highest class a pose takes, plus one (`ThreadClass::priority`), from
+    /// 1 to the number of classes (every class taken); 0: the system answers.
     pub(crate) refuse_above: AtomicU8,
     /// The poses it refused, counted once each was recorded and said, at the end of the pose.
     pub(crate) refusals: AtomicU64,
@@ -1270,13 +1240,13 @@ impl ClassTestHooks {
         if given == 0 {
             return None;
         }
-        let read_back = if class.rank() < given {
+        let read_back = if class.priority() < given {
             ReadBack::Exact(class)
         } else {
             ReadBack::Differs(
                 ThreadClass::ALL
                     .into_iter()
-                    .find(|each| each.rank() + 1 == given)?,
+                    .find(|each| each.priority() + 1 == given)?,
             )
         };
         Some(ClassReport {
@@ -1312,7 +1282,7 @@ pub(crate) fn posed_class_here() -> Option<ThreadClass> {
 /// posed, or, after a refusal, the one the system reads back (amendment 55) — is not under it
 /// (amendment 42 point 5 (g)); a thread the engine never posed may.
 pub(crate) fn creator_reaches(class: ThreadClass) -> bool {
-    posed_class_here().is_none_or(|posed| posed.rank() >= class.rank())
+    posed_class_here().is_none_or(|posed| posed.priority() >= class.priority())
 }
 
 /// Poses `class` on the calling thread, then reads it back (§3.4), and records what
@@ -1560,7 +1530,7 @@ mod class_tests {
                 shared
                     .class_test
                     .refuse_above
-                    .store(ThreadClass::Economy.rank() + 1, Ordering::Release);
+                    .store(ThreadClass::Economy.priority() + 1, Ordering::Release);
                 let (_, refused) = take_class_said(&shared, usize::MAX, ThreadClass::Critical);
                 assert!(refused, "the raise was refused");
                 assert_ne!(
@@ -1632,7 +1602,7 @@ mod class_tests {
         shared
             .class_test
             .refuse_above
-            .store(ThreadClass::Economy.rank() + 1, Ordering::Release);
+            .store(ThreadClass::Economy.priority() + 1, Ordering::Release);
         // A class changed — that of the service, lowered —: the worker of frame poses its class
         // again, refused as Linux refuses it at the start.
         config.service_class = Some(ThreadClass::Idle);
@@ -1746,7 +1716,7 @@ mod class_tests {
         shared
             .class_test
             .refuse_above
-            .store(ThreadClass::Economy.rank() + 1, Ordering::Release);
+            .store(ThreadClass::Economy.priority() + 1, Ordering::Release);
         let before = told(shared);
         let timekeeper = || {
             shared
@@ -1793,7 +1763,7 @@ mod class_tests {
         shared
             .class_test
             .refuse_above
-            .store(ThreadClass::Economy.rank() + 1, Ordering::Release);
+            .store(ThreadClass::Economy.priority() + 1, Ordering::Release);
         let mine = || {
             shared
                 .threads
@@ -1841,7 +1811,7 @@ mod class_tests {
         shared
             .class_test
             .refuse_above
-            .store(ThreadClass::Economy.rank() + 1, Ordering::Release);
+            .store(ThreadClass::Economy.priority() + 1, Ordering::Release);
         let mine = || {
             shared
                 .threads

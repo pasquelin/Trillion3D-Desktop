@@ -120,7 +120,7 @@ t3dd_base::define_choice_table!(pub(crate) RoleWord {
     Mirror,
     Predicting,
     View
-}, read);
+} read);
 
 impl RoleWord {
     /// The text form.
@@ -150,7 +150,7 @@ t3dd_base::define_choice_table!(pub(crate) StateWord {
     Awake,
     Asleep,
     Paused
-}, read);
+} read);
 
 impl StateWord {
     /// The text form.
@@ -182,7 +182,7 @@ t3dd_base::define_choice_table!(pub(crate) DueWord {
     Now,
     NextImage,
     NextBeat
-}, read);
+} read);
 
 impl DueWord {
     /// The text form.
@@ -196,8 +196,8 @@ impl DueWord {
     }
 }
 
-/// The word of a variant of rank `rank`: its rank.
-const fn word_of(rank: usize) -> u64 {
+/// The word of a variant of rank `rank`, in a record of the board or in an event: its rank.
+pub(crate) const fn word_of(rank: usize) -> u64 {
     rank as u64
 }
 

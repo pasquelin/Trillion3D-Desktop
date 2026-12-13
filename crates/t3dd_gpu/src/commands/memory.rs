@@ -76,10 +76,11 @@ pub enum ResourceSort {
     Heap,
 }
 
-impl ResourceSort {
-    /// Fixed (structure): every sort, in the order the list walks them.
-    const ALL: [ResourceSort; 3] = [Self::Buffer, Self::Texture, Self::Heap];
+// Every sort, in the order the list walks them, a cursor holding the rank of the one it
+// stopped in.
+t3dd_base::define_choice_table!(pub(crate) ResourceSort { Buffer, Texture, Heap });
 
+impl ResourceSort {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -255,7 +256,7 @@ impl GpuDevice {
         }
         let first = usize::try_from(cursor >> CURSOR_SORT_SHIFT).unwrap_or(usize::MAX);
         let mut index = u32::try_from(cursor & u64::from(u32::MAX)).unwrap_or(0);
-        for (rank, walked) in ResourceSort::ALL.into_iter().enumerate().skip(first) {
+        for walked in ResourceSort::ALL.into_iter().skip(first) {
             if sort.is_some_and(|sort| sort != walked) {
                 index = 0;
                 continue;
@@ -271,8 +272,7 @@ impl GpuDevice {
             if out.len() == limit
                 && let Some(at) = self.slot_from(walked, index, account)
             {
-                let rank = u64::try_from(rank).unwrap_or(u64::MAX);
-                return Some(rank << CURSOR_SORT_SHIFT | u64::from(at));
+                return Some((walked.rank() as u64) << CURSOR_SORT_SHIFT | u64::from(at));
             }
             index = 0;
         }

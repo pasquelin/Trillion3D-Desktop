@@ -45,7 +45,7 @@ t3dd_base::define_choice_table!(pub(crate) LoanState {
     Returned,
     ToDestroy,
     Orphan
-}, read);
+} read);
 
 impl LoanState {
     /// The state of number `number`.

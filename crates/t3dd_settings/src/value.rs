@@ -432,7 +432,8 @@ fn of_rank<T: Copy>(table: &[T], rank: u16) -> Result<T, KindMismatch> {
 /// of the journal, the choices of the memory, the placement of the frame workers, the choices
 /// of the commands. Each is its rank (`rank`, by `t3dd_base::define_choice_table!`,
 /// `SettingValue::Choice`), read back by `from_rank`, as `#[derive(SettingChoice)]` writes for a
-/// choice of a crate above; a rank past the table is refused. A setting holds the type of its crate itself: none is copied variant by variant.
+/// choice of a crate above; a rank past the table is refused. A setting holds the type of its
+/// crate itself: none is copied variant by variant.
 macro_rules! closed_choice_setting {
     ($($ty:ty),* $(,)?) => {
         $(

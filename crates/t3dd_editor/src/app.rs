@@ -986,13 +986,7 @@ impl Part {
     /// Its place among [`Self::COUNT`]: the parts of the frame first, then the zones.
     fn rank(self) -> usize {
         match self {
-            Self::Zone(zone) => {
-                Self::FRAME.len()
-                    + PanelZone::ALL
-                        .iter()
-                        .position(|one| *one == zone)
-                        .unwrap_or_default()
-            }
+            Self::Zone(zone) => Self::FRAME.len() + zone.rank(),
             frame => Self::FRAME
                 .iter()
                 .position(|one| *one == frame)
@@ -1002,12 +996,10 @@ impl Part {
 
     /// The part of rank `rank`.
     fn of_rank(rank: usize) -> Option<Self> {
-        Self::FRAME.get(rank).copied().or_else(|| {
-            PanelZone::ALL
-                .get(rank.checked_sub(Self::FRAME.len())?)
-                .copied()
-                .map(Self::Zone)
-        })
+        Self::FRAME
+            .get(rank)
+            .copied()
+            .or_else(|| PanelZone::from_rank(rank.checked_sub(Self::FRAME.len())?).map(Self::Zone))
     }
 
     /// Where it lies in the layer of `zones`, `width` pixels wide, the scene shown or not

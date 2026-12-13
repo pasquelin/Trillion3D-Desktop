@@ -13,16 +13,16 @@ use crate::session::{PANEL_COUNT, PanelId, PanelZone};
 /// Where the panels lie.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Layout {
-    /// The zone of each panel, by [`PanelId::index`].
+    /// The zone of each panel, by [`PanelId::rank`].
     zones: [PanelZone; PANEL_COUNT],
     /// Every panel, in the order its rail shows the icons of its zone.
     order: [PanelId; PANEL_COUNT],
-    /// Whether the icon of each panel is on its rail, by [`PanelId::index`]: one taken off is
+    /// Whether the icon of each panel is on its rail, by [`PanelId::rank`]: one taken off is
     /// found again by the menu Window.
     railed: [bool; PANEL_COUNT],
     /// The sizes of the zones.
     pub(crate) sizes: Sizes,
-    /// The window of its own each panel detached shows in, by [`PanelId::index`]: it keeps its
+    /// The window of its own each panel detached shows in, by [`PanelId::rank`]: it keeps its
     /// zone and its rank, where it comes back.
     windows: [Option<Rect>; PANEL_COUNT],
 }

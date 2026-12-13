@@ -283,10 +283,10 @@ pub(crate) struct LoopLink {
     /// Whether a start waits for a display: what the loop reads at each passage, without the
     /// lock.
     display_waiting: AtomicBool,
-    /// The class the loop posed on the main thread, its place in `ThreadClass::ALL` plus one; 0
+    /// The class the loop posed on the main thread, its rank (`ThreadClass::rank`) plus one; 0
     /// before it attached it.
     main_class: AtomicU8,
-    /// The class of the main thread read back from the system, its place plus one; 0 where
+    /// The class of the main thread read back from the system, its rank plus one; 0 where
     /// nothing reads it.
     main_class_read: AtomicU8,
     /// The lines of the main thread registered and not taken by the loop yet
@@ -403,13 +403,8 @@ impl LoopLink {
         posed: t3dd_topology::ThreadClass,
         read: t3dd_topology::ReadBack,
     ) {
-        let number = |class: t3dd_topology::ThreadClass| {
-            t3dd_topology::ThreadClass::ALL
-                .iter()
-                .position(|known| *known == class)
-                .and_then(|at| u8::try_from(at + 1).ok())
-                .unwrap_or(0)
-        };
+        // Seven classes: the rank plus one fits a byte.
+        let number = |class: t3dd_topology::ThreadClass| class.rank() as u8 + 1;
         self.main_class.store(number(posed), Ordering::Relaxed);
         self.main_class_read
             .store(class_read(read).map_or(0, number), Ordering::Relaxed);
@@ -480,11 +475,11 @@ pub(crate) fn class_read(read: t3dd_topology::ReadBack) -> Option<t3dd_topology:
     }
 }
 
-/// The class of its place plus one in `ThreadClass::ALL`; none for 0.
+/// The class of its rank plus one (`ThreadClass::rank`); none for 0.
 fn class_of_number(number: u8) -> Option<t3dd_topology::ThreadClass> {
     usize::from(number)
         .checked_sub(1)
-        .and_then(|at| t3dd_topology::ThreadClass::ALL.get(at).copied())
+        .and_then(t3dd_topology::ThreadClass::from_rank)
 }
 
 /// What the loop and every client of one life share: the table, the displays, the queue of the

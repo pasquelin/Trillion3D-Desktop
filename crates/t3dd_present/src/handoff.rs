@@ -103,7 +103,7 @@ t3dd_base::define_choice_table!(pub(crate) DisplayCard {
     AnotherCard,
     NotSaid,
     NoDisplay
-}, read);
+} read);
 
 impl DisplayCard {
     /// Its name, as `present.status` says it.

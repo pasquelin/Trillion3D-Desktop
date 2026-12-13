@@ -193,7 +193,7 @@ t3dd_base::define_choice_table!(pub(crate) ModeReason {
     NoDisplaySignal,
     NoSignalNorMailbox,
     NotCarried
-}, read);
+} read);
 
 impl ModeReason {
     /// Its name, as `present.status` says it.

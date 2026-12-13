@@ -25,7 +25,7 @@ crate::define_choice_table!(Placement {
     Level,
     LevelSoft,
     Core
-}, read);
+} read);
 
 impl Placement {
     /// The name of the choice.
@@ -44,10 +44,7 @@ mod tests {
     use super::Placement;
 
     #[test]
-    fn each_placement_is_at_its_rank_and_starts_off() {
-        for (rank, placement) in Placement::ALL.into_iter().enumerate() {
-            assert_eq!(placement.rank(), rank, "{placement:?}");
-        }
+    fn each_placement_is_named_and_starts_off() {
         assert_eq!(Placement::default(), Placement::Off);
         assert_eq!(Placement::LevelSoft.name(), "level_soft");
     }

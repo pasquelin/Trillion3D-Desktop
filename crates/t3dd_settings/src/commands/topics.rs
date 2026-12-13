@@ -117,7 +117,7 @@ t3dd_base::define_choice_table!(pub(crate) TargetKind {
     Track,
     Output,
     User
-}, read);
+} read);
 
 impl TargetKind {
     /// The kind whose rank is `rank`, if any.
@@ -214,8 +214,8 @@ impl SettingChangedEvent {
         Some(Self {
             key: SettingKey(u32::try_from(head & u64::from(u32::MAX)).ok()?),
             target: EventTarget::of_word(target),
-            cause: *CAUSES.get(usize::from(byte(CAUSE_SHIFT)))?,
-            source: *Source::ALL.get(usize::from(byte(SOURCE_SHIFT)))?,
+            cause: Cause::from_rank(usize::from(byte(CAUSE_SHIFT)))?,
+            source: Source::from_rank(usize::from(byte(SOURCE_SHIFT)))?,
             version,
             invocation,
             // A mark no table knows loses its value only: the event stays.
@@ -225,32 +225,14 @@ impl SettingChangedEvent {
     }
 }
 
-/// The causes, by the rank their word carries.
-const CAUSES: &[Cause] = &[
-    Cause::Write,
-    Cause::Clear,
-    Cause::File,
-    Cause::Fact,
-    Cause::Reload,
-    Cause::Imposed,
-];
-
 /// The words of `event`, with the word of its target (`EventTarget::word`), made once per
 /// target by the caller.
 pub(crate) fn setting_changed_words(event: &SettingChanged, target: u64) -> Words {
-    let cause = CAUSES
-        .iter()
-        .position(|cause| *cause == event.cause)
-        .unwrap_or_default();
-    let source = Source::ALL
-        .iter()
-        .position(|source| *source == event.position.source())
-        .unwrap_or_default();
     let (old_tag, old) = scalar_word(event.old.as_ref());
     let (new_tag, new) = scalar_word(event.new.as_ref());
     let head = u64::from(event.key.0)
-        | (u64::try_from(cause).unwrap_or_default() << CAUSE_SHIFT)
-        | (u64::try_from(source).unwrap_or_default() << SOURCE_SHIFT)
+        | ((event.cause.rank() as u64) << CAUSE_SHIFT)
+        | ((event.position.source().rank() as u64) << SOURCE_SHIFT)
         | ((old_tag.rank() as u64) << OLD_SHIFT)
         | ((new_tag.rank() as u64) << NEW_SHIFT);
     [head, event.version, event.invocation, old, new, target]
@@ -284,7 +266,7 @@ t3dd_base::define_choice_table!(pub(crate) ScalarTag {
     Float,
     Choice,
     Name
-}, read);
+} read);
 
 impl ScalarTag {
     /// The tag whose rank is `byte`, if any.
@@ -356,13 +338,13 @@ pub(crate) fn pending_words(
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WaitMoment {
     /// A resource is loaded again.
-    Resource = 0,
+    Resource,
     /// The scene is loaded again.
-    Scene = 1,
+    Scene,
     /// The module is loaded again.
-    Module = 2,
+    Module,
     /// The program restarts.
-    Program = 3,
+    Program,
 }
 
 t3dd_base::define_choice_table!(pub(crate) WaitMoment {
@@ -370,7 +352,7 @@ t3dd_base::define_choice_table!(pub(crate) WaitMoment {
     Scene,
     Module,
     Program
-});
+} read);
 
 impl WaitMoment {
     /// The moment of `target`.
@@ -410,7 +392,7 @@ impl PendingChangedEvent {
                 1 => true,
                 _ => return None,
             },
-            moment: *WaitMoment::ALL.get(usize::try_from(moment).ok()?)?,
+            moment: WaitMoment::from_rank(usize::try_from(moment).ok()?)?,
             target: EventTarget::of_word(place),
         })
     }
@@ -423,12 +405,8 @@ pub(crate) fn file_words(
     content: Option<[u8; CONTENT_HEAD_BYTES]>,
     changed: u32,
 ) -> Words {
-    let source = Source::ALL
-        .iter()
-        .position(|source| *source == source_of(layer))
-        .unwrap_or_default();
     [
-        u64::try_from(source).unwrap_or_default(),
+        source_of(layer).rank() as u64,
         content.map_or(0, u64::from_le_bytes),
         u64::from(changed),
         0,
@@ -448,8 +426,8 @@ mod tests {
 
     #[test]
     fn numbers_of_the_words_of_an_event_are_fixed() {
-        // A format: the numbers an event carries never move, and each table of decoding
-        // finds a variant at its number.
+        // A format: the numbers an event carries never move, and each is read back to its
+        // variant.
         let targets = [
             TargetKind::Common,
             TargetKind::Track,
@@ -466,22 +444,16 @@ mod tests {
             ScalarTag::Choice,
             ScalarTag::Name,
         ];
-        assert_eq!(tags.map(|tag| tag as u8), [0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(tags.map(ScalarTag::rank), [0, 1, 2, 3, 4, 5, 6]);
         let moments = [
             WaitMoment::Resource,
             WaitMoment::Scene,
             WaitMoment::Module,
             WaitMoment::Program,
         ];
-        assert_eq!(moments.map(|moment| moment as u8), [0, 1, 2, 3]);
-        for (rank, kind) in TargetKind::ALL.iter().enumerate() {
-            assert_eq!(*kind as usize, rank);
-        }
-        for (rank, tag) in ScalarTag::ALL.iter().enumerate() {
-            assert_eq!(*tag as usize, rank);
-        }
-        for (rank, moment) in WaitMoment::ALL.iter().enumerate() {
-            assert_eq!(*moment as usize, rank);
+        assert_eq!(moments.map(WaitMoment::rank), [0, 1, 2, 3]);
+        for moment in moments {
+            assert_eq!(WaitMoment::from_rank(moment.rank()), Some(moment));
         }
     }
 
@@ -518,10 +490,8 @@ mod tests {
             FileLayer::Session,
         ] {
             let words = file_words(layer, None, 1);
-            let named = usize::try_from(words[0])
-                .ok()
-                .and_then(|rank| Source::ALL.get(rank));
-            assert_eq!(named, Some(&source_of(layer)));
+            let named = usize::try_from(words[0]).ok().and_then(Source::from_rank);
+            assert_eq!(named, Some(source_of(layer)));
         }
     }
 

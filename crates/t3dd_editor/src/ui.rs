@@ -180,7 +180,7 @@ t3dd_base::define_choice_table!(pub(crate) Edge {
     LeftSplit,
     LowStartSplit,
     LowEndSplit
-}, read);
+} read);
 
 /// How a button looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

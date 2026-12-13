@@ -422,7 +422,7 @@ pub enum PersistSync {
     None,
 }
 
-t3dd_base::define_choice_table!(PersistSync { Full, None }, read);
+t3dd_base::define_choice_table!(PersistSync { Full, None } read);
 
 /// How the search folds a word (`command.search.stemming`): the type the setting holds.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_reflect::Reflect)]
@@ -435,7 +435,7 @@ pub enum Stemming {
     None,
 }
 
-t3dd_base::define_choice_table!(Stemming { Plural, None }, read);
+t3dd_base::define_choice_table!(Stemming { Plural, None } read);
 
 /// The settings of the search, read when the catalogue is frozen.
 #[derive(Clone, PartialEq, Debug)]

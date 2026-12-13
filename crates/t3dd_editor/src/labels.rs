@@ -67,7 +67,7 @@ t3dd_base::define_choice_table!(pub(crate) Language {
     Vietnamese,
     Chinese,
     Arabic
-}, read);
+} read);
 
 /// The language when the system says none the table has.
 const FALLBACK: Language = Language::English;
@@ -5201,8 +5201,8 @@ mod tests {
         (Language::Chinese, "2的幂", "power of two"),
     ];
 
-    /// Fixed (structure): the words each language says a unit with, in the order of [`Language::ALL`],
-    /// lower case: the units the fields of the editor are measured in, by name (« metres »,
+    /// Fixed (structure): the words each language says a unit with, in the order of
+    /// [`Language::ALL`], lower case: the units the fields of the editor are measured in, by name (« metres »,
     /// « degrees », « kilograms », « newtons », « MiB », « radians », « kelvin »…). A word that
     /// also says something else is read only in the turn that says the unit of a value: « in
     /// seconds », « in pixels » — a speed « per second » is what a setting does, a pixel the thing
@@ -5509,8 +5509,8 @@ mod tests {
     /// digits: « 1,5 » and « 1.5 » are one number.
     const DECIMAL_SIGNS: [char; 2] = ['.', ','];
 
-    /// Fixed (structure): how each language says « default », in the order of [`Language::ALL`], lower
-    /// case: the stem of the word, which reads its every form (« predeterminado », « predefinita »,
+    /// Fixed (structure): how each language says « default », in the order of
+    /// [`Language::ALL`], lower case: the stem of the word, which reads its every form (« predeterminado », « predefinita »,
     /// « 既定値 »); only the turns that say a default where the word alone also means something
     /// else — « défaut » alone is also « flaw », « bawaan » alone also « built-in », « padrão »
     /// alone also « pattern », and the Arabic adjective « افتراضي » alone also « virtual » (a
@@ -5888,6 +5888,9 @@ mod tests {
 
     #[test]
     fn a_language_is_read_from_its_code_and_numbers_take_its_decimal_sign() {
+        for language in Language::ALL {
+            assert_eq!(Language::from_code(language.code()), Some(language));
+        }
         assert_eq!(Language::from_code("fr_FR.UTF-8"), Some(Language::French));
         assert_eq!(Language::from_code("en-GB"), Some(Language::English));
         assert_eq!(Language::from_code("zz"), None);

@@ -507,13 +507,6 @@ t3dd_base::define_choice_table!(pub(crate) StageEnd {
     ConductorClosed
 });
 
-impl StageEnd {
-    /// The word of the cause in the event: its rank.
-    const fn word(self) -> u64 {
-        self.rank() as u64
-    }
-}
-
 /// The word of the name `name` in an event: its number of name, interned off the frame; the
 /// largest word when it cannot be kept.
 fn name_word(name: NameKey) -> u64 {
@@ -558,7 +551,7 @@ t3dd_base::define_choice_table!(pub(crate) ViewRunState {
     Owing,
     Awaiting,
     Closed
-}, read);
+} read);
 
 impl ViewRunState {
     /// The text form.
@@ -2835,7 +2828,7 @@ impl FrameConductor {
             [
                 u64::try_from(place).unwrap_or(u64::MAX),
                 u64::from(generation),
-                end.word(),
+                crate::commands::word_of(end.rank()),
                 0,
                 0,
                 0,

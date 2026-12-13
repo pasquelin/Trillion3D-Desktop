@@ -89,7 +89,7 @@ t3dd_base::define_choice_table!(pub(crate) OutputState {
     Releasing,
     Failed,
     Ended
-}, read);
+} read);
 
 impl OutputState {
     /// Its name.

@@ -26,7 +26,7 @@ t3dd_base::define_choice_table!(pub(crate) CursorMode {
     Hidden,
     Confined,
     Locked
-}, read);
+} read);
 
 impl CursorMode {
     /// Fixed (format): its name in a command.
@@ -98,7 +98,7 @@ t3dd_base::define_choice_table!(pub(crate) CursorIcon {
     NsResize,
     NeswResize,
     NwseResize
-}, read);
+} read);
 
 impl CursorIcon {
     /// Fixed (format): its name in a command, as the style sheets of the web name it.

@@ -40,8 +40,9 @@ serde = ["dep:serde"]
 [dependencies]
 # The closed choices of the foundation a setting holds (docs/design/ecs.md, amendment 64): the
 # levels of the journal and the choices of the memory, each reflected here, since neither crate
-# depends on the reflection; the placement of the frame workers is a type of t3dd_base. Both
-# were already built under this crate, through t3dd_collections.
+# depends on the reflection; the placement of the frame workers is a type of t3dd_base.
+# t3dd_alloc was already built under this crate, through t3dd_collections; t3dd_journal is one
+# crate more, whose own dependencies (t3dd_base, t3dd_alloc, t3dd_collections) already were.
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }

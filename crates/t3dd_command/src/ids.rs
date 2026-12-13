@@ -176,7 +176,7 @@ t3dd_base::define_choice_table!(CallOrigin {
     PairCopy,
     Network,
     Peer
-}, read);
+} read);
 
 impl CallOrigin {
     /// The text form.

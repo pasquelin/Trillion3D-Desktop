@@ -146,7 +146,7 @@ t3dd_base::define_choice_table!(pub(crate) EntityKind {
     Sun,
     Ambient,
     Camera
-}, read);
+} read);
 
 impl EntityKind {
     /// The kind of `kind`; a box for a number of no kind.
@@ -154,13 +154,11 @@ impl EntityKind {
         Self::from_rank(usize::from(kind.kind)).unwrap_or(Self::Cube)
     }
 
-    /// Its component.
+    /// Its component: its rank, which `of` reads back.
     pub(crate) fn component(self) -> Kind {
-        let place = Self::ALL.iter().position(|kind| *kind == self);
+        // Five kinds: the rank fits a byte.
         Kind {
-            kind: place
-                .and_then(|place| u8::try_from(place).ok())
-                .unwrap_or(1),
+            kind: self.rank() as u8,
         }
     }
 

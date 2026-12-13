@@ -843,7 +843,7 @@ mod tests {
         assert_eq!(outcome, Ok(ReadOutcome::Ready));
         let report = during.unwrap_or_else(|| panic!("the reader ran"));
         assert_eq!(report.commands, 0);
-        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1);
+        assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1);
         assert_eq!(report.first_skip, Some(GpuError::ReadbackInUse));
     }
 

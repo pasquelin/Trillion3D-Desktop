@@ -127,7 +127,7 @@ t3dd_base::define_choice_table!(SurfaceState {
     Presenting,
     Releasing,
     Revoked
-}, read);
+} read);
 
 impl SurfaceState {
     /// Its name, as the commands say it.

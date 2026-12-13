@@ -39,7 +39,7 @@ pub enum PoolLayout {
     Flat,
 }
 
-t3dd_base::define_choice_table!(PoolLayout { Blocks, Flat }, read);
+t3dd_base::define_choice_table!(PoolLayout { Blocks, Flat } read);
 
 impl PoolLayout {
     /// The text form.
@@ -64,7 +64,7 @@ pub enum PoolOverflow {
 t3dd_base::define_choice_table!(PoolOverflow {
     Refuse,
     GrowAndReport
-}, read);
+} read);
 
 impl PoolOverflow {
     /// The text form.

@@ -88,7 +88,7 @@ fn close_policy_rule(view: &FactView<'_>) -> SettingValue {
     } else {
         ClosePolicy::Stop
     };
-    SettingValue::Choice(policy as u16)
+    t3dd_settings::SettingType::to_value(&policy)
 }
 
 /// The settings `window.*`.

@@ -6635,10 +6635,6 @@ mod tests {
 
     #[test]
     fn the_folds_of_the_opening_are_those_of_their_panels() {
-        // The table of the opening is written by the order of declaration of the panels.
-        for panel in PanelId::ALL {
-            assert_eq!(panel as usize, panel.rank());
-        }
         let folds = Folds::OPENING;
         assert!(folds.open(PanelId::GameSetup, 0));
         assert!(folds.open(PanelId::GameSetup, 1));

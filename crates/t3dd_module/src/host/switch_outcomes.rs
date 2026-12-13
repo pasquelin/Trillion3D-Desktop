@@ -47,28 +47,33 @@ const SLICE_SHIFT: u32 = 8;
 /// setting: no combination of settings cuts one — a rule of the ring, not a format.
 const WHOLE_OUTCOMES_KEPT: usize = 2;
 
-/// Fixed (format): the kind of a request, as a place carries it, by the number of its variant.
+/// Fixed (format): the kind of a request, as a place carries it, by its rank (`rank`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
 pub enum SwitchKind {
     /// Switch a module on, with what it requires.
-    Enable = 0,
+    Enable,
     /// Switch a module off.
-    Disable = 1,
+    Disable,
     /// Switch a module off, with the modules asked on that require it.
-    DisableCascade = 2,
+    DisableCascade,
     /// Open again a module and its dependents running.
-    Reopen = 3,
+    Reopen,
 }
 
+t3dd_base::define_choice_table!(pub(crate) SwitchKind {
+    Enable,
+    Disable,
+    DisableCascade,
+    Reopen
+} read);
+
 impl SwitchKind {
-    /// The kind of `byte`; a byte no kind writes reads as a switch-on.
+    /// The kind of `byte`, a byte of a record (`BYTE_MASK`), which a rank holds whole; a byte
+    /// no kind writes reads as a switch-on.
     pub(crate) const fn of(byte: u64) -> Self {
-        match byte {
-            1 => Self::Disable,
-            2 => Self::DisableCascade,
-            3 => Self::Reopen,
-            _ => Self::Enable,
+        match Self::from_rank(byte as usize) {
+            Some(kind) => kind,
+            None => Self::Enable,
         }
     }
 
@@ -111,7 +116,7 @@ impl SwitchRequest {
     /// As one word.
     pub(crate) const fn word(self) -> u64 {
         let admin = if self.admin { ADMIN_BIT } else { 0 };
-        self.module as u64 | ((self.kind as u64) << KIND_SHIFT) | admin
+        self.module as u64 | ((self.kind.rank() as u64) << KIND_SHIFT) | admin
     }
 
     /// From one word.
@@ -192,7 +197,7 @@ impl OutcomeHead {
     /// The head word, with its mark.
     const fn head_word(self) -> u64 {
         HEAD_MARK
-            | ((self.kind as u64) << OUTCOME_KIND_SHIFT)
+            | ((self.kind.rank() as u64) << OUTCOME_KIND_SHIFT)
             | ((self.decision as u64) << DECISION_SHIFT)
             | ((self.cause as u64) << CAUSE_SHIFT)
             | (((self.module as u64) & NAMED_MODULE_MASK) << NAMED_MODULE_SHIFT)

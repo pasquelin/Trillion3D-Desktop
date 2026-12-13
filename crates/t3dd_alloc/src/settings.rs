@@ -111,7 +111,7 @@ pub enum ArenaRetention {
     HighWater,
 }
 
-t3dd_base::define_choice_table!(ArenaRetention { Keep, HighWater }, read);
+t3dd_base::define_choice_table!(ArenaRetention { Keep, HighWater } read);
 
 impl ArenaRetention {
     /// The text form.
@@ -138,7 +138,7 @@ t3dd_base::define_choice_table!(TrimOnPressure {
     Never,
     Warning,
     Critical
-}, read);
+} read);
 
 impl TrimOnPressure {
     /// The text form.
@@ -167,7 +167,7 @@ t3dd_base::define_choice_table!(ReleaseOn {
     Never,
     Trim,
     TrimAndRest
-}, read);
+} read);
 
 impl ReleaseOn {
     /// The text form.
@@ -203,7 +203,7 @@ t3dd_base::define_choice_table!(Prefault {
     Off,
     Arenas,
     ArenasAndPools
-}, read);
+} read);
 
 impl Prefault {
     /// The text form.
@@ -237,7 +237,7 @@ pub enum HugePages {
     On,
 }
 
-t3dd_base::define_choice_table!(HugePages { Off, On }, read);
+t3dd_base::define_choice_table!(HugePages { Off, On } read);
 
 impl HugePages {
     /// The text form.

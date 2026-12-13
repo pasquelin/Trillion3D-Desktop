@@ -73,7 +73,7 @@ t3dd_base::define_choice_table!(pub(crate) TargetSort {
     Window,
     Runtime,
     Offscreen
-}, read);
+} read);
 
 impl TargetSort {
     /// Its name, as `gpu.surface.list` writes it.
@@ -118,7 +118,7 @@ t3dd_base::define_choice_table!(pub(crate) FinalPath {
     Compose,
     Copy,
     Direct
-}, read);
+} read);
 
 impl FinalPath {
     /// Its name, as `gpu.surface.final_copy` and `gpu.surface.list` write it.
@@ -189,7 +189,7 @@ t3dd_base::define_choice_table!(pub(crate) WindowKind {
     Wayland,
     AndroidNdk,
     Other
-}, read);
+} read);
 
 impl WindowKind {
     /// Its name in lower case, as `gpu.surface.list` writes it.
@@ -233,7 +233,7 @@ t3dd_base::define_choice_table!(pub(crate) SurfaceColorSpace {
     ExtendedLinearSrgb,
     Pq,
     Hlg
-}, read);
+} read);
 
 impl SurfaceColorSpace {
     /// Its name, as `gpu.surface.list` writes it.
@@ -277,7 +277,7 @@ t3dd_base::define_choice_table!(PresentMode {
     FifoLatestReady,
     Mailbox,
     Immediate
-}, read);
+} read);
 
 impl PresentMode {
     /// Its name, as `gpu.surface.list` writes it.

@@ -57,6 +57,14 @@ enum SlotState {
     Nulled,
 }
 
+t3dd_base::define_choice_table!(pub(crate) SlotState {
+    Free,
+    Live,
+    Marking,
+    Retiring,
+    Nulled
+} read);
+
 /// What a slot names in the table of a device.
 #[derive(Clone, Copy, Debug)]
 enum Found {
@@ -78,6 +86,15 @@ enum NativeKind {
     TextureView,
     Sampler,
 }
+
+t3dd_base::define_choice_table!(pub(crate) NativeKind {
+    Heap,
+    Buffer,
+    Texture,
+    BufferView,
+    TextureView,
+    Sampler
+} read);
 
 impl NativeKind {
     const fn has_case(self) -> bool {
@@ -103,33 +120,22 @@ impl Word {
     /// The word, its generation held less one: a word at zero is a free slot of generation 1.
     fn pack(self) -> u64 {
         u64::from(self.generation.wrapping_sub(1))
-            | (self.state as u64) << STATE_SHIFT
-            | (self.kind as u64) << KIND_SHIFT
-            | (self.memory as u64) << MEMORY_SHIFT
+            | (self.state.rank() as u64) << STATE_SHIFT
+            | (self.kind.rank() as u64) << KIND_SHIFT
+            | (self.memory.rank() as u64) << MEMORY_SHIFT
     }
 
+    /// The word `pack` wrote; a byte no variant has, which `pack` never writes, reads as the
+    /// first variant.
     fn unpack(word: u64) -> Self {
         let byte = |shift: u32| usize::try_from((word >> shift) & BYTE_MASK).unwrap_or(0);
         Self {
             generation: u32::try_from(word & u64::from(u32::MAX))
                 .unwrap_or(0)
                 .wrapping_add(1),
-            state: [
-                SlotState::Free,
-                SlotState::Live,
-                SlotState::Marking,
-                SlotState::Retiring,
-                SlotState::Nulled,
-            ][byte(STATE_SHIFT)],
-            kind: [
-                NativeKind::Heap,
-                NativeKind::Buffer,
-                NativeKind::Texture,
-                NativeKind::BufferView,
-                NativeKind::TextureView,
-                NativeKind::Sampler,
-            ][byte(KIND_SHIFT)],
-            memory: MemoryKind::ALL[byte(MEMORY_SHIFT)],
+            state: SlotState::from_rank(byte(STATE_SHIFT)).unwrap_or(SlotState::Free),
+            kind: NativeKind::from_rank(byte(KIND_SHIFT)).unwrap_or(NativeKind::Heap),
+            memory: MemoryKind::from_rank(byte(MEMORY_SHIFT)).unwrap_or(MemoryKind::Device),
         }
     }
 }

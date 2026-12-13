@@ -47,17 +47,21 @@ pub enum JobState {
     Finishing,
 }
 
+// The word of a state is its rank, which the table checks is its number (`as u8`).
+t3dd_base::define_choice_table!(pub(crate) JobState {
+    Free,
+    Running,
+    Paused,
+    Finished,
+    Failed,
+    Cancelled,
+    Finishing
+} read);
+
 impl JobState {
+    /// The state of the word `word`; `Free` for a word no state has.
     fn from_word(word: u8) -> Self {
-        match word {
-            1 => Self::Running,
-            2 => Self::Paused,
-            3 => Self::Finished,
-            4 => Self::Failed,
-            5 => Self::Cancelled,
-            6 => Self::Finishing,
-            _ => Self::Free,
-        }
+        Self::from_rank(usize::from(word)).unwrap_or(Self::Free)
     }
 
     /// The text form.

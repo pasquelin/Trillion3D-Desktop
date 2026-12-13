@@ -291,10 +291,7 @@ fn conductor_never_runs_the_probe() {
             // Both facts read, then judged: the bound fails the test, it never excuses one.
             let reached = probe.count_of(track) > played;
             let status = rig.scheduler.status();
-            let probes = Counter::ALL
-                .iter()
-                .position(|counter| *counter == Counter::ProbesRun)
-                .map_or(0, |at| status.counters[at]);
+            let probes = status.counters[Counter::ProbesRun.rank()];
             // What is missing, said before any exit: the probe at the bound, or else the track.
             assert!(
                 probes > 0 || started.elapsed() < limit,

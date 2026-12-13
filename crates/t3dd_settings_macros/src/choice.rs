@@ -168,7 +168,10 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
 /// word read twice and `read` without `table` are refused.
 fn options(attrs: &[Attribute]) -> syn::Result<(bool, bool)> {
     let (mut table, mut read) = (false, false);
-    for attr in attrs.iter().filter(|attr| attr.path().is_ident(CHOICE_ATTRIBUTE)) {
+    for attr in attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident(CHOICE_ATTRIBUTE))
+    {
         attr.parse_nested_meta(|meta| {
             let word = if meta.path.is_ident(TABLE_WORD) {
                 &mut table

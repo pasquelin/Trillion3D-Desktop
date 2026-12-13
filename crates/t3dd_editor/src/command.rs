@@ -4808,11 +4808,11 @@ pub(crate) enum LogLevel {
     Error,
 }
 
-impl LogLevel {
-    /// Fixed (structure): every level, in the order of the menu of the log and of the bits of its
-    /// filter.
-    pub(crate) const ALL: [Self; 3] = [Self::Info, Self::Warning, Self::Error];
+// Every level, in the order of the menu of the log and of the bits of its filter: the bit of a
+// level is its rank.
+t3dd_base::define_choice_table!(pub(crate) LogLevel { Info, Warning, Error });
 
+impl LogLevel {
     /// Its name, as the menu of the log writes it.
     pub(crate) const fn label(self) -> Label {
         match self {
@@ -4844,20 +4844,20 @@ pub(crate) enum LogTopic {
     Shell,
 }
 
-impl LogTopic {
-    /// Fixed (structure): every subject, in the order of the menu of the log and of the bits of its
-    /// filter.
-    pub(crate) const ALL: [Self; 8] = [
-        Self::Document,
-        Self::Library,
-        Self::Import,
-        Self::Project,
-        Self::Generation,
-        Self::Game,
-        Self::Assistant,
-        Self::Shell,
-    ];
+// Every subject, in the order of the menu of the log and of the bits of its filter: the bit of a
+// subject is its rank.
+t3dd_base::define_choice_table!(pub(crate) LogTopic {
+    Document,
+    Library,
+    Import,
+    Project,
+    Generation,
+    Game,
+    Assistant,
+    Shell
+});
 
+impl LogTopic {
     /// Its name, as the menu of the log writes it.
     pub(crate) const fn label(self) -> Label {
         match self {
@@ -4913,10 +4913,10 @@ impl LogLine {
 
     /// Whether the log shows it when it keeps the levels `levels` and the subjects `topics` (a
     /// bit each; none: all) and holds the words `searched` (none: all). The bit of a level or a
-    /// subject is its rank of declaration, the order of its `ALL`.
+    /// subject is its rank (`rank`).
     pub(crate) fn shown(&self, (levels, topics): (u32, u32), searched: &str) -> bool {
-        kept(levels, self.level as usize)
-            && kept(topics, self.topic as usize)
+        kept(levels, self.level.rank())
+            && kept(topics, self.topic.rank())
             && t3dd_controls::widgets::holds(&self.text, searched)
     }
 }
@@ -7553,13 +7553,6 @@ mod tests {
             "the search, trimmed, in any case"
         );
         assert!(!line.shown((0, 0), "folder"));
-        // The bit of a level or a subject is its place in its list.
-        for (place, level) in LogLevel::ALL.into_iter().enumerate() {
-            assert_eq!(level as usize, place, "{level:?}");
-        }
-        for (place, topic) in LogTopic::ALL.into_iter().enumerate() {
-            assert_eq!(topic as usize, place, "{topic:?}");
-        }
     }
 
     #[test]

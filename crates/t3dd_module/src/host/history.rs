@@ -82,7 +82,7 @@ t3dd_base::define_choice_table!(pub(crate) CauseKind {
     Command,
     Failure,
     HostStop
-}, read);
+} read);
 
 /// The states a record holds: a transition or a resting state, never a module absent.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

@@ -29,7 +29,7 @@ use super::worker::spawn_worker;
 use super::{
     AttachedId, Choice, Count, CreationRules, Family, FrameHelpsBackground, Occupant,
     ParticipantSlot, ReserveRule, SchedulerConfig, Shared, StartRules, TaskError, Tunables,
-    WaitedAbsence, WakePolicy, class_index, fraction_of, lock, placement_code, real_of,
+    WaitedAbsence, WakePolicy, class_index, fraction_of, lock, real_of,
 };
 use crate::atomics::Hardware;
 use crate::counters::Counter;
@@ -848,7 +848,7 @@ fn waited_of(
         (0, WaitedAbsence::NoServiceWorker)
     } else if config.waited_workers == 0 {
         (0, WaitedAbsence::NoneAsked)
-    } else if service_class.rank() >= config.waited_class.rank() {
+    } else if service_class.priority() >= config.waited_class.priority() {
         (0, WaitedAbsence::ServiceNotBelow)
     } else {
         (config.waited_workers, WaitedAbsence::None)
@@ -1020,7 +1020,8 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved, appl
     if changed {
         tunables.class_epoch.fetch_add(1, Ordering::AcqRel);
     }
-    let placement = placement_code(resolved.placement);
+    // Four placements: the rank fits a byte.
+    let placement = resolved.placement.rank() as u8;
     if tunables.placement.swap(placement, Ordering::Relaxed) != placement {
         tunables.placement_epoch.fetch_add(1, Ordering::AcqRel);
     }
@@ -1217,7 +1218,7 @@ std::thread_local! {
 
     /// Tests only: the class a test gives the thread that starts its scheduler, which that
     /// scheduler's waited workers read back in place of the system's (`WaitedTestHooks::read_back`,
-    /// by its place in `ThreadClass::ALL` plus one; 0: the system's) — so that one born at it
+    /// by its rank (`ThreadClass::rank`) plus one; 0: the system's) — so that one born at it
     /// leaves before its turns, this start's, never another's.
     pub(crate) static WAITED_READ_BACK_AT_BIRTH: core::cell::Cell<u8> =
         const { core::cell::Cell::new(0) };

@@ -1127,7 +1127,7 @@ fn present_reload_recreates_surfaces_in_kept_windows() {
 #[test]
 fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
     const NAME: &str = "present.layer_images";
-    let three = SettingValue::Choice(crate::settings::LayerImagesChoice::Three as u16);
+    let three = t3dd_settings::SettingType::to_value(&crate::settings::LayerImagesChoice::Three);
     let mut bench = Bench::new(true);
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");

@@ -53,7 +53,7 @@ t3dd_base::define_choice_table!(pub(crate) StateByte {
     On,
     Stopping,
     Blocked
-}, read);
+} read);
 
 impl StateByte {
     /// The byte read back; a byte no state writes reads off.

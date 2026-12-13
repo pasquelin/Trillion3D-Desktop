@@ -25,7 +25,7 @@
 ///     /// Right.
 ///     Right,
 /// }
-/// t3dd_base::define_choice_table!(Side { Left, Right }, read);
+/// t3dd_base::define_choice_table!(Side { Left, Right } read);
 /// assert_eq!(Side::ALL, [Side::Left, Side::Right]);
 /// assert_eq!(Side::Right.rank(), 1);
 /// assert_eq!(Side::from_rank(Side::Left.rank()), Some(Side::Left));
@@ -88,14 +88,14 @@
 /// The type is `Copy`.
 #[macro_export]
 macro_rules! define_choice_table {
-    (pub(crate) $ty:ident { $($variant:ident),+ $(,)? }, read) => {
+    (pub(crate) $ty:ident { $($variant:ident),+ $(,)? } read) => {
         $crate::define_choice_table!(@table [pub(crate)] $ty [$($variant)+]);
         $crate::define_choice_table!(@read [pub(crate)] $ty);
     };
     (pub(crate) $ty:ident { $($variant:ident),+ $(,)? }) => {
         $crate::define_choice_table!(@table [pub(crate)] $ty [$($variant)+]);
     };
-    ($ty:ident { $($variant:ident),+ $(,)? }, read) => {
+    ($ty:ident { $($variant:ident),+ $(,)? } read) => {
         $crate::define_choice_table!(@table [pub] $ty [$($variant)+]);
         $crate::define_choice_table!(@read [pub] $ty);
     };

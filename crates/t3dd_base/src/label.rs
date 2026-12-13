@@ -447,7 +447,7 @@ crate::define_choice_table!(PhotometricUnit {
     Illuminance,
     Luminance,
     Exposure
-}, read);
+} read);
 
 impl PhotometricUnit {
     /// The text form.

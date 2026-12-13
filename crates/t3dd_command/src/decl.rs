@@ -43,7 +43,7 @@ t3dd_base::define_choice_table!(Effect {
     Persist,
     Destroy,
     External
-}, read);
+} read);
 
 impl Effect {
     /// The text form.
@@ -63,9 +63,9 @@ impl Effect {
         Self::ALL.into_iter().find(|effect| effect.as_str() == text)
     }
 
-    /// The bit of the class in a set of scopes.
+    /// The bit of the class in a set of scopes: the bit of its rank.
     pub const fn bit(self) -> u16 {
-        1 << (self as u16)
+        1 << self.rank()
     }
 
     /// Whether `variants` are the classes, rank by rank, each named by its text form, then the
@@ -92,15 +92,8 @@ impl Effect {
     }
 }
 
-// The rank of a class in `Effect::ALL` is its discriminant: what `bit`, and each choice read by
-// rank (`effect as usize`), rely on.
-const _: () = {
-    let mut rank = 0;
-    while rank < Effect::ALL.len() {
-        assert!(Effect::ALL[rank] as usize == rank);
-        rank += 1;
-    }
-};
+// The bit of each class fits a set of scopes.
+const _: () = assert!(Effect::ALL.len() <= u16::BITS as usize);
 
 /// When a command is applied.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]

@@ -624,14 +624,13 @@ mod set {
     fn redraw_text(rank: u64) -> &'static str {
         usize::try_from(rank)
             .ok()
-            .and_then(|rank| OutputRedraw::ALL.get(rank))
-            .map_or("", |redraw| redraw.name())
+            .and_then(OutputRedraw::from_rank)
+            .map_or("", OutputRedraw::name)
     }
 
     /// The text of the reason of rank `rank`.
     fn reason_text(rank: u64) -> Option<&'static str> {
-        let rank = usize::try_from(rank).ok()?;
-        ImageReason::ALL.get(rank).map(|reason| reason.name())
+        ImageReason::from_rank(usize::try_from(rank).ok()?).map(ImageReason::name)
     }
 
     /// The board of the outputs the host published, or why there is none.

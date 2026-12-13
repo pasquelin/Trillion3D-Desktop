@@ -1070,15 +1070,6 @@ pub(crate) const fn link_rank(technique: Technique, family: ApiFamily, path: Pat
     panic!("the path is a link of the cell")
 }
 
-// Each capability stands at its own rank: its state and its row are never another's.
-const _: () = {
-    let mut rank = 0;
-    while rank < Technique::COUNT {
-        assert!(Technique::ALL[rank].rank() == rank);
-        rank += 1;
-    }
-};
-
 /// What the settings force, one value per capability, in the order of the table.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct PathForces([PathForce; Technique::COUNT]);

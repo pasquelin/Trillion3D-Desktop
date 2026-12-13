@@ -502,7 +502,7 @@ pub(crate) fn service_class_floor_of_system(system: SystemKind) -> ThreadClass {
 
 /// The class the service family takes: `class`, lifted to `floor` when it is below it.
 pub(crate) fn lifted_to_floor(class: ThreadClass, floor: ThreadClass) -> ThreadClass {
-    if class.rank() < floor.rank() {
+    if class.priority() < floor.priority() {
         floor
     } else {
         class

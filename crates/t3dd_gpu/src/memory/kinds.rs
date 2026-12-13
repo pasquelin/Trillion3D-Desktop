@@ -29,7 +29,7 @@ t3dd_base::define_choice_table!(pub(crate) MemoryKind {
     Upload,
     Readback,
     DeviceVisible
-});
+} read);
 
 impl MemoryKind {
     /// The text form, for the commands.
@@ -121,9 +121,9 @@ pub enum TextureFormat {
     Depth32Float,
 }
 
-/// Fixed (format): the bytes of one texel of each format, in the order of the variants of
-/// `TextureFormat` (each format's definition).
-const TEXEL_BYTES: [u64; 6] = [4, 4, 8, 16, 4, 4];
+/// Fixed (format): the bytes of one texel of each format, at the rank of the format (each
+/// format's definition): a format added or removed without its line stops the compilation.
+const TEXEL_BYTES: [u64; TextureFormat::ALL.len()] = [4, 4, 8, 16, 4, 4];
 
 t3dd_base::define_choice_table!(TextureFormat {
     Rgba8Unorm,
@@ -132,7 +132,7 @@ t3dd_base::define_choice_table!(TextureFormat {
     Rgba32Float,
     R32Float,
     Depth32Float
-}, read);
+} read);
 
 impl TextureFormat {
     /// The least common multiple of `bytes` and of the bytes of a texel of every format: an
@@ -150,7 +150,7 @@ impl TextureFormat {
 
     /// The bytes of one texel.
     pub const fn texel_bytes(self) -> u64 {
-        TEXEL_BYTES[self as usize]
+        TEXEL_BYTES[self.rank()]
     }
 
     /// The text form, for the commands.

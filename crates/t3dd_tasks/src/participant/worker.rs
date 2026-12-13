@@ -520,7 +520,7 @@ pub(crate) fn spawn_worker(
         thread_place: enlisted.at,
         placed_on,
         published,
-        born_under: super::posed_class_here().filter(|posed| posed.rank() < class.rank()),
+        born_under: super::posed_class_here().filter(|posed| posed.priority() < class.priority()),
     };
     let spawned = shared
         .provider
@@ -549,7 +549,7 @@ fn waited_class_holds(
 ) -> bool {
     match read_back {
         t3dd_topology::ReadBack::Exact(class) | t3dd_topology::ReadBack::Differs(class) => {
-            class.rank() > service.rank()
+            class.priority() > service.priority()
         }
         t3dd_topology::ReadBack::NotReadable => !refused,
     }
@@ -1891,10 +1891,9 @@ pub(super) mod tests {
     ) -> (t3dd_topology::ReadBack, bool) {
         match shared.waited_test.read_back.load(Ordering::Acquire) {
             0 => posed,
-            given => t3dd_topology::ThreadClass::ALL
-                .get(usize::from(given - 1))
+            given => t3dd_topology::ThreadClass::from_rank(usize::from(given - 1))
                 .map_or(posed, |class| {
-                    (t3dd_topology::ReadBack::Exact(*class), posed.1)
+                    (t3dd_topology::ReadBack::Exact(class), posed.1)
                 }),
         }
     }

@@ -32,7 +32,7 @@ t3dd_base::define_choice_table!(JournalLevel {
     Info,
     Warning,
     Error
-}, read);
+} read);
 
 impl JournalLevel {
     /// Its text: `trace`, `debug`, `info`, `warning`, `error`.
