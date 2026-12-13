@@ -961,7 +961,7 @@ fn a_job_ending_at_a_boundary_is_exported_once_with_its_end_line() -> Outcome {
 }
 
 #[test]
-fn a_call_gone_on_as_a_job_at_a_boundary_gets_its_end_line() -> Outcome {
+fn a_call_gone_on_as_a_job_at_a_boundary_is_one_call_line() -> Outcome {
     // A call applied at a boundary that goes on as a job there is recorded at that boundary,
     // once; its job touches no world (no end applied at a boundary), so it has no line of end:
     // never two calls. A job ending at a boundary is ranked by the line of its call, whichever
@@ -1633,6 +1633,87 @@ fn a_replay_as_soon_as_possible_keeps_no_end() -> Outcome {
     assert!(run.is_done());
     assert_eq!(run.ended_capacity(), 0);
     Ok(())
+}
+
+// --- The conformity of the lot ----------------------------------------------------------------
+
+/// A runner that runs a job to its end as it is given, then plays a boundary of the main track:
+/// the end of the job is applied before the gate that started it comes back.
+struct EndsAtOnce {
+    registry: std::sync::Weak<Registry>,
+    main: std::sync::Mutex<Option<Track>>,
+}
+
+impl crate::jobs::BackgroundRunner for EndsAtOnce {
+    fn spawn(&self, mut job: crate::jobs::JobTask) -> Result<(), Box<crate::jobs::SpawnRefused>> {
+        let Some(registry) = self.registry.upgrade() else {
+            return Ok(());
+        };
+        while let crate::jobs::JobPoll::Continue(next) = registry.step_job(job) {
+            job = next;
+        }
+        if let Some(main) = self
+            .main
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            main.step(&registry);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_job_ended_before_its_gate_came_back_is_exported_after_its_start() -> Outcome {
+    let registry = Arc::new(registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&GI_JOBS)
+    })?);
+    let main = Track::open(&registry, TrackId::MAIN)?;
+    let runner = Arc::new(EndsAtOnce {
+        registry: Arc::downgrade(&registry),
+        main: std::sync::Mutex::new(Some(main)),
+    });
+    registry.set_runner(Box::new(SharedRunner(Arc::clone(&runner))));
+    let mut source = interface();
+    let started = registry
+        .call(&mut source, CallRequest::json("gi.generate", &value(4)))
+        .ready()
+        .ok_or("now")?;
+    assert!(started.job.is_some(), "{started:?}");
+    let script = Script::parse(
+        &registry
+            .call(
+                &mut source,
+                CallRequest::json("session.export_script", "{}"),
+            )
+            .ready()
+            .and_then(|envelope| {
+                envelope
+                    .result_as::<crate::scripts::ExportResult>()
+                    .map(|result| result.script.clone())
+            })
+            .ok_or("a script")?,
+    )?;
+    // Its end applied before the gate came back: still after its start, a line of end of it.
+    assert_eq!(lines_of(&script), ["gi.generate", "end of 2"]);
+    let world = runner
+        .main
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .map(|main| main.world.value);
+    assert_eq!(world, Some(4));
+    Ok(())
+}
+
+/// A runner shared with the test.
+struct SharedRunner(Arc<EndsAtOnce>);
+
+impl crate::jobs::BackgroundRunner for SharedRunner {
+    fn spawn(&self, job: crate::jobs::JobTask) -> Result<(), Box<crate::jobs::SpawnRefused>> {
+        self.0.spawn(job)
+    }
 }
 
 // --- The lines of a provider -------------------------------------------------------------------
