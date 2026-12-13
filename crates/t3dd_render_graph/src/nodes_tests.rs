@@ -35,10 +35,10 @@ const CORES: u16 = 4;
 const SIDE: u32 = 8;
 
 /// What the nodes of a test say, in their order.
-type Log = Arc<Mutex<Vec<&'static str>>>;
+pub(crate) type Log = Arc<Mutex<Vec<&'static str>>>;
 
 /// Writes `what` into `log`.
-fn note(log: &Log, what: &'static str) {
+pub(crate) fn note(log: &Log, what: &'static str) {
     log.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(what);
@@ -59,7 +59,7 @@ impl ExclusiveTask for Says {
 }
 
 /// The nodes of the owner of the tests: a head, a lock, a notice, each saying its name.
-struct Hooks(Log);
+pub(crate) struct Hooks(pub(crate) Log);
 
 impl Hooks {
     /// The node `name` that says it.
@@ -87,9 +87,9 @@ impl OutputHooks for Hooks {
 }
 
 /// A clear of the output, stamped by a word of its test, saying it records.
-struct Clear {
-    log: Log,
-    stamp: Arc<AtomicU64>,
+pub(crate) struct Clear {
+    pub(crate) log: Log,
+    pub(crate) stamp: Arc<AtomicU64>,
 }
 
 impl PassRecord for Clear {
@@ -120,7 +120,7 @@ impl FootprintSource for Flat {
 }
 
 /// A target of the reference device, and its view.
-fn target(device: &GpuDevice) -> (TextureId, BindIndex) {
+pub(crate) fn target(device: &GpuDevice) -> (TextureId, BindIndex) {
     let account = t3dd_alloc::declare_account("render_graph.tests")
         .unwrap_or_else(|error| panic!("an account: {error:?}"));
     let name = t3dd_collections::intern("render_graph.tests.output")
@@ -146,6 +146,29 @@ fn target(device: &GpuDevice) -> (TextureId, BindIndex) {
     (texture, view.index())
 }
 
+/// A device of the reference, watched on a scheduler of a machine of the tests.
+pub(crate) fn reference() -> (Scheduler, Arc<GpuDevice>) {
+    let Ok(Some(pair)) = watched_device(
+        &SchedulerConfig::for_tests(1, 1),
+        &one_level_machine(CORES),
+        &|| open_reference().map(Some),
+    ) else {
+        panic!("the device of the reference");
+    };
+    pair
+}
+
+/// Runs the graph installed at `slot` once, to its end, from the thread `me`.
+pub(crate) fn run_once(me: &mut t3dd_tasks::AttachedThread, slot: t3dd_tasks::GraphSlot) {
+    let ticket = me
+        .run_graph(slot, Band::Frame, VersionBase(0))
+        .unwrap_or_else(|error| panic!("a run: {error}"));
+    match me.wait(ticket) {
+        Ok(RunWait::Finished(_)) => {}
+        other => panic!("the image ended: {other:?}"),
+    }
+}
+
 /// One output on the reference device, its graph installed on a scheduler.
 struct Rig {
     image: Arc<OutputImage>,
@@ -160,13 +183,7 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        let Ok(Some((scheduler, device))) = watched_device(
-            &SchedulerConfig::for_tests(1, 1),
-            &one_level_machine(CORES),
-            &|| open_reference().map(Some),
-        ) else {
-            panic!("the device of the reference");
-        };
+        let (scheduler, device) = reference();
         let access = device
             .image_access()
             .unwrap_or_else(|error| panic!("the gate: {error}"));
@@ -260,14 +277,7 @@ impl Rig {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
-        let ticket = self
-            .me
-            .run_graph(self.slot, Band::Frame, VersionBase(0))
-            .unwrap_or_else(|error| panic!("a run: {error}"));
-        match self.me.wait(ticket) {
-            Ok(RunWait::Finished(_)) => {}
-            other => panic!("the image ended: {other:?}"),
-        }
+        run_once(&mut self.me, self.slot);
         self.log
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

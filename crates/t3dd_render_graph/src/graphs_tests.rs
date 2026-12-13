@@ -1,0 +1,315 @@
+//! The tests of the outputs and their point of service on the reference backend
+//! (`docs/design/render-graph.md` §3.3, §3.7, §3.9, §3.10, §12), each named by the fault it
+//! catches.
+
+use core::num::NonZeroUsize;
+use core::sync::atomic::AtomicU64;
+use std::sync::Arc;
+
+use t3dd_base::ModuleName;
+use t3dd_base::test_support::name_key;
+use t3dd_gpu::{GpuDevice, LoadAction, StoreAction, TextureFormat};
+use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
+
+use crate::compile::{Footprint, FootprintSource, OrderMode, ResourceShape};
+use crate::declare::{
+    ContributionId, DeclaredResource, DeclaredTextureDesc, Extent, ImportedTexture, PassSet,
+    PassSetBuilder, ReadStage, Use,
+};
+use crate::graphs::{GraphSettings, RenderGraphs, RenderOutputId};
+use crate::image::PlanSwitches;
+use crate::nodes_tests::{Clear, Hooks, Log, reference, run_once, target};
+use crate::output::OutputDesc;
+use crate::version::VersionCell;
+
+/// Fixed (test): the alignment of the footprints of the tests, past any API's.
+const ALIGN: u64 = 1 << 16;
+/// Fixed (test): the factor of the footprints of the tests over the texels: generous, so that a
+/// resource placed in an arena never meets the next one on any backend.
+const ROOM: u64 = 4;
+
+/// Footprints past what any backend asks.
+struct Generous;
+
+impl FootprintSource for Generous {
+    fn footprint(&self, shape: &ResourceShape) -> Footprint {
+        let bytes = match *shape {
+            ResourceShape::Texture {
+                extent,
+                mips,
+                layers,
+                samples,
+                format,
+                ..
+            } => {
+                u64::from(extent[0])
+                    * u64::from(extent[1])
+                    * u64::from(mips * layers * samples)
+                    * format.texel_bytes()
+            }
+            ResourceShape::Buffer { bytes } => bytes,
+        };
+        Footprint {
+            bytes: (bytes * ROOM).div_ceil(ALIGN) * ALIGN,
+            align: ALIGN,
+        }
+    }
+}
+
+/// The settings of the tests.
+fn settings() -> GraphSettings {
+    GraphSettings {
+        order: OrderMode::Memory,
+        alias: true,
+        cuts: None,
+        arena: None,
+        headroom_permille: 125,
+        warn_permille: 250,
+        switches: PlanSwitches {
+            skip_unchanged: true,
+            kept: true,
+        },
+        limit_passes: 64,
+        limit_resources: 64,
+    }
+}
+
+/// The outputs of the tests, their contributions through a queue of `places`.
+fn graphs(places: usize) -> RenderGraphs {
+    RenderGraphs::new(
+        ModuleName("render_graph"),
+        settings(),
+        NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN),
+        t3dd_alloc::declare_account("render_graph.tests")
+            .unwrap_or_else(|error| panic!("an account: {error:?}")),
+        Some(Box::new(Generous)),
+    )
+}
+
+/// A scene drawn into a transient of the output's extent, copied into the window: two passes.
+fn contribution(device: &GpuDevice, log: &Log, permille: u32) -> PassSet {
+    let (texture, _) = target(device);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: VersionCell::new(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let scene = builder.texture(
+        name_key("scene"),
+        &DeclaredTextureDesc {
+            extent: Extent::OutputScaled { permille },
+            format: TextureFormat::Rgba8Unorm,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+        },
+    );
+    let mut pass = builder.pass(name_key("draw"));
+    pass.color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Clear {
+        log: Arc::clone(log),
+        stamp: Arc::new(AtomicU64::new(1)),
+    }));
+    let mut pass = builder.pass(name_key("show"));
+    pass.copy_from(DeclaredResource::Texture(scene));
+    pass.copy_to(DeclaredResource::Texture(out));
+    pass.record(Box::new(Clear {
+        log: Arc::clone(log),
+        stamp: Arc::new(AtomicU64::new(1)),
+    }));
+    builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"))
+}
+
+/// An output of `name` of `extent` on `device`.
+fn open(
+    graphs: &mut RenderGraphs,
+    device: &Arc<GpuDevice>,
+    name: &str,
+    extent: [u32; 2],
+    log: &Log,
+) -> RenderOutputId {
+    graphs
+        .open_output(
+            OutputDesc {
+                name: name_key(name),
+                access: device
+                    .image_access()
+                    .unwrap_or_else(|error| panic!("the gate: {error}")),
+                images_in_flight: 1,
+                extent,
+                guard_band_permille: 0,
+                views: 1,
+            },
+            Box::new(Hooks(Arc::clone(log))),
+        )
+        .unwrap_or_else(|error| panic!("opened: {error}"))
+}
+
+/// Opened, a contribution deposited, served: a graph of the image ready, which runs and records
+/// both passes; served again without change, nothing compiles. Fault seen failing: the key of
+/// shape made of the number of the service, a form compiled at each service.
+#[test]
+fn shape_unchanged_compiles_nothing() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [32, 32], &log);
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    let compiler = scheduler.graph_compiler();
+    assert_eq!(
+        graphs.serve(&compiler).compiled,
+        1,
+        "{:?}",
+        graphs.failure(id)
+    );
+    assert_eq!(
+        graphs.serve(&compiler).compiled,
+        0,
+        "an unchanged shape compiles nothing"
+    );
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph of the image"));
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    assert_eq!(
+        log.lock().map(|said| said.clone()).unwrap_or_default(),
+        ["head", "record", "record", "lock", "notice"]
+    );
+}
+
+/// An extent that moves under the capacity compiles nothing; one past it compiles a form of a
+/// larger capacity. Fault seen failing: the capacity compared to the extent of the last form,
+/// every glide compiled again.
+#[test]
+fn extent_change_under_capacity_never_recompiles() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [64, 64], &log);
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 500))
+            .is_ok()
+    );
+    let compiler = scheduler.graph_compiler();
+    assert_eq!(graphs.serve(&compiler).compiled, 1);
+    let extent = graphs
+        .extent_handle(id)
+        .unwrap_or_else(|error| panic!("the extent: {error}"));
+    extent.write([40, 70]);
+    assert_eq!(
+        graphs.serve(&compiler).compiled,
+        0,
+        "under the headroom of an eighth"
+    );
+    extent.write([200, 64]);
+    assert_eq!(graphs.serve(&compiler).compiled, 1, "past the capacity");
+    let capacity = graphs
+        .image(id)
+        .map(|image| image.form().capacity())
+        .unwrap_or_default();
+    assert!(
+        capacity[0] >= 200,
+        "the new capacity holds the extent: {capacity:?}"
+    );
+}
+
+/// A full queue gives the contribution back, at once. Fault seen failing: a deposit that waits
+/// for a place.
+#[test]
+fn contributions_never_wait() {
+    let (_scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(1);
+    let id = open(&mut graphs, &device, "window", [8, 8], &log);
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    assert!(
+        sink.deposit(id, contribution(&device, &log, 1_000))
+            .is_err(),
+        "the second comes back"
+    );
+}
+
+/// Without an output, a point of service compiles nothing and allocates nothing. Fault seen
+/// failing: a table of the outputs rebuilt at each service.
+#[test]
+fn render_graph_without_outputs_costs_nothing() {
+    let (scheduler, _device) = reference();
+    let mut graphs = graphs(4);
+    let compiler = scheduler.graph_compiler();
+    let _ = graphs.serve(&compiler);
+    let counted = allocation_counter::measure(|| {
+        let report = graphs.serve(&compiler);
+        assert_eq!(report.compiled, 0);
+    });
+    assert_eq!(counted.count_total, 0);
+}
+
+/// A second output whose transients need more than the arena of the device holds makes it
+/// anew; the first output is bound again on it at the next service, its kept tapes given up
+/// with its old form. Fault seen failing: the first output left on the heap given back.
+#[test]
+fn arena_change_drops_the_kept_tapes_of_its_forms() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let small = open(&mut graphs, &device, "small", [16, 16], &log);
+    let large = open(&mut graphs, &device, "large", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(small, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler).arenas, 1);
+    let before = graphs.image(small).map(|image| Arc::as_ptr(&image));
+    assert!(
+        graphs
+            .sink()
+            .deposit(large, contribution(&device, &log, 4_000))
+            .is_ok()
+    );
+    let report = graphs.serve(&compiler);
+    assert_eq!(report.arenas, 1, "the arena grows for the large output");
+    let report = graphs.serve(&compiler);
+    assert_eq!(
+        report.compiled, 1,
+        "the small output is bound again on the new arena"
+    );
+    let after = graphs.image(small).map(|image| Arc::as_ptr(&image));
+    assert_ne!(
+        before, after,
+        "a new form, without the kept tapes of the old one"
+    );
+}
+
+/// The thread of the test, a participant of `scheduler`.
+fn attach(scheduler: &Scheduler) -> t3dd_tasks::AttachedThread {
+    scheduler
+        .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+        .unwrap_or_else(|error| panic!("attached: {error}"))
+}
+
+/// Installs `graph` on `scheduler`: its slot.
+fn install(scheduler: &Scheduler, graph: t3dd_tasks::BoundGraph) -> t3dd_tasks::GraphSlot {
+    let slot = scheduler
+        .reserve_graph_slot()
+        .unwrap_or_else(|error| panic!("a slot: {error}"));
+    if let Err(refused) = scheduler.install_graph(slot, graph) {
+        panic!("installed: {}", refused.error);
+    }
+    slot
+}

@@ -1,0 +1,846 @@
+//! The outputs of the graph and their point of service (§3.3, §3.7, §3.9, §3.10, §4).
+//!
+//! - **Contributions** come through a bounded queue without a lock (`ContributionSink`): a full
+//!   queue gives the contribution back, never a wait.
+//! - **The point of service** (`RenderGraphs::serve`), off the image: it applies the
+//!   contributions; for each output whose shape key changed (a contribution, a setting of shape,
+//!   an extent past the capacity of its form), it compiles a form, makes the objects of the card
+//!   it asks, binds it, and makes the graph of its image, which the owner of the output takes
+//!   (`take_ready_graph`) to deposit or replace it in its stage. A compilation that fails leaves
+//!   the form in place and is not tried again until something changes (D16).
+//! - **The arena of the transients** is one per device (`render_graph.arena.scope = device`),
+//!   sized at the largest form in place on it; one that must grow is made anew, its generation
+//!   raised, and every output of the device is bound again: their kept tapes do not survive it.
+
+use core::num::NonZeroUsize;
+use core::sync::atomic::AtomicU64;
+use std::sync::Arc;
+
+use t3dd_alloc::MemoryAccount;
+use t3dd_base::{ModuleName, NameKey};
+use t3dd_collections::BoundedQueue;
+use t3dd_gpu::{
+    BindIndex, BufferDesc, BufferUsage, DeviceObject, GpuDevice, HeapDesc, HeapId, MemoryKind,
+    Placement, TextureDesc, ViewDesc, ViewResource,
+};
+use t3dd_tasks::{BoundGraph, GraphCompiler};
+
+use crate::bind::{CardObject, bind};
+use crate::compile::graph::ResourceRole;
+use crate::compile::memory::CLASSES;
+use crate::compile::{
+    CompileInput, CompiledRenderGraph, CutsMode, FootprintSource, OrderMode, ResourceShape, compile,
+};
+use crate::declare::{ContributionId, ImportedBuffer, ImportedTexture, PassSet, ResourceOrigin};
+use crate::error::RenderGraphError;
+use crate::image::PlanSwitches;
+use crate::nodes::{OutputImage, OutputImageParts, image_graph};
+use crate::output::{OutputDesc, OutputExtent, OutputHooks, capacity_for, fits, rendered_extent};
+use crate::policy::{ArenaScope, ByPolicy, MeasuredPolicy};
+
+/// An output of the graph: its slot and the generation of the slot; a stale identifier is
+/// refused (`render_graph.unknown_output`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct RenderOutputId {
+    slot: u32,
+    generation: u32,
+}
+
+/// What comes through the queue of the contributions.
+#[derive(Debug)]
+enum Deposit {
+    Put(RenderOutputId, PassSet),
+    Withdraw(RenderOutputId, ContributionId),
+}
+
+/// Where contributions are deposited from any thread: a clone of the bounded queue of the
+/// module. A deposit never waits.
+#[derive(Clone, Debug)]
+pub struct ContributionSink {
+    queue: Arc<BoundedQueue<Deposit>>,
+}
+
+impl ContributionSink {
+    /// Deposits `set` for `output`, applied at the next point of service.
+    ///
+    /// # Errors
+    ///
+    /// The set itself when the queue is full (`render_graph.contribution_queue_full`): its author
+    /// gives it again at the next point of service; nothing waits, nothing is lost.
+    pub fn deposit(&self, output: RenderOutputId, set: PassSet) -> Result<(), PassSet> {
+        match self.queue.push(Deposit::Put(output, set)) {
+            Ok(()) => Ok(()),
+            Err(Deposit::Put(_, set)) => Err(set),
+            // The queue gives back what it was given: a `Put`, never this.
+            Err(Deposit::Withdraw(..)) => Ok(()),
+        }
+    }
+
+    /// Withdraws the contribution `contribution` from `output`.
+    ///
+    /// # Errors
+    ///
+    /// The identifier itself when the queue is full.
+    pub fn withdraw(
+        &self,
+        output: RenderOutputId,
+        contribution: ContributionId,
+    ) -> Result<(), ContributionId> {
+        self.queue
+            .push(Deposit::Withdraw(output, contribution))
+            .map_err(|_| contribution)
+    }
+}
+
+/// The settings the outputs read, resolved from `render_graph.*` (§9).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct GraphSettings {
+    /// `render_graph.order`.
+    pub order: OrderMode,
+    /// `render_graph.alias.mode`: whether the transients share memory.
+    pub alias: bool,
+    /// `render_graph.cuts.mode`: `None` for `auto`, the table of the device.
+    pub cuts: Option<CutsMode>,
+    /// `render_graph.arena.scope`: `None` for `auto`.
+    pub arena: Option<ArenaScope>,
+    /// `render_graph.extent.headroom_permille`.
+    pub headroom_permille: u32,
+    /// `render_graph.memory.warn_permille`.
+    pub warn_permille: u32,
+    /// `render_graph.kept.enabled` and `render_graph.skip_unchanged`.
+    pub switches: PlanSwitches,
+    /// `render_graph.limits.passes`.
+    pub limit_passes: u32,
+    /// `render_graph.limits.resources`.
+    pub limit_resources: u32,
+}
+
+/// What a point of service did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ServeReport {
+    /// Contributions applied.
+    pub applied: u32,
+    /// Forms compiled.
+    pub compiled: u32,
+    /// Compilations refused.
+    pub failed: u32,
+    /// Arenas made anew.
+    pub arenas: u32,
+}
+
+/// The arena of the transients of one device.
+#[derive(Debug)]
+struct DeviceArena {
+    group: u32,
+    generation: u64,
+    heaps: [Option<(HeapId, u64)>; CLASSES],
+    claims: Arc<AtomicU64>,
+}
+
+/// The objects a form made, given back when another replaces it.
+#[derive(Debug, Default)]
+struct Made {
+    objects: Vec<DeviceObject>,
+}
+
+/// One output.
+struct Output {
+    desc: OutputDesc,
+    hooks: Box<dyn OutputHooks>,
+    extent: OutputExtent,
+    sets: Vec<PassSet>,
+    /// Raised at each change of its contributions.
+    version: u64,
+    /// The shape key of the form in place, or of the last one refused.
+    key: Option<u64>,
+    capacity: [u32; t3dd_gpu::EXTENT_AXES],
+    image: Option<Arc<OutputImage>>,
+    made: Made,
+    ready: Option<BoundGraph>,
+    failed: Option<RenderGraphError>,
+    arena_generation: u64,
+}
+
+/// The outputs of the graph: the state of the module.
+pub struct RenderGraphs {
+    outputs: Vec<Option<Output>>,
+    generations: Vec<u32>,
+    queue: Arc<BoundedQueue<Deposit>>,
+    arenas: Vec<DeviceArena>,
+    policies: Vec<(u32, MeasuredPolicy)>,
+    settings: GraphSettings,
+    footprints: Option<Box<dyn FootprintSource + Send>>,
+    account: MemoryAccount,
+    module: ModuleName,
+    /// The settings changed since the last point of service: every output compiles again.
+    settings_version: u64,
+}
+
+impl core::fmt::Debug for RenderGraphs {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RenderGraphs")
+            .field("outputs", &self.outputs.iter().flatten().count())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Mixes a word into a key.
+const fn mix(state: u64, value: u64) -> u64 {
+    crate::image::mix(state, value)
+}
+
+impl RenderGraphs {
+    /// The outputs of a module `module`, under `settings`, its contributions through a queue of
+    /// `queue` places (`render_graph.contribution_queue`), its objects under `account`. The
+    /// footprints of the device are read by `footprints` (`gpu.md` demand G6); without them, an
+    /// output whose form holds a transient is refused and said.
+    pub fn new(
+        module: ModuleName,
+        settings: GraphSettings,
+        queue: NonZeroUsize,
+        account: MemoryAccount,
+        footprints: Option<Box<dyn FootprintSource + Send>>,
+    ) -> Self {
+        Self {
+            outputs: Vec::new(),
+            generations: Vec::new(),
+            queue: Arc::new(BoundedQueue::new(queue)),
+            arenas: Vec::new(),
+            policies: Vec::new(),
+            settings,
+            footprints,
+            account,
+            module,
+            settings_version: 0,
+        }
+    }
+
+    /// Where contributions are deposited.
+    pub fn sink(&self) -> ContributionSink {
+        ContributionSink {
+            queue: Arc::clone(&self.queue),
+        }
+    }
+
+    /// Applies new settings: every output compiles again at the next point of service, and each
+    /// image reads the new switches at once.
+    pub fn apply_settings(&mut self, settings: GraphSettings) {
+        if settings != self.settings {
+            self.settings = settings;
+            self.settings_version += 1;
+            for output in self.outputs.iter().flatten() {
+                if let Some(image) = &output.image {
+                    image.set_switches(settings.switches);
+                }
+            }
+        }
+    }
+
+    /// The output `id`.
+    fn output(&self, id: RenderOutputId) -> Result<&Output, RenderGraphError> {
+        let slot = usize::try_from(id.slot).map_err(|_| RenderGraphError::UnknownOutput)?;
+        (self.generations.get(slot) == Some(&id.generation))
+            .then(|| self.outputs.get(slot).and_then(Option::as_ref))
+            .flatten()
+            .ok_or(RenderGraphError::UnknownOutput)
+    }
+
+    /// The output `id`, to change.
+    fn output_mut(&mut self, id: RenderOutputId) -> Result<&mut Output, RenderGraphError> {
+        let slot = usize::try_from(id.slot).map_err(|_| RenderGraphError::UnknownOutput)?;
+        if self.generations.get(slot) != Some(&id.generation) {
+            return Err(RenderGraphError::UnknownOutput);
+        }
+        self.outputs
+            .get_mut(slot)
+            .and_then(Option::as_mut)
+            .ok_or(RenderGraphError::UnknownOutput)
+    }
+
+    /// Opens an output of `desc`, its owner's nodes made by `hooks` at each form.
+    ///
+    /// # Errors
+    ///
+    /// `render_graph.name_taken` when an output of that name is open.
+    pub fn open_output(
+        &mut self,
+        desc: OutputDesc,
+        hooks: Box<dyn OutputHooks>,
+    ) -> Result<RenderOutputId, RenderGraphError> {
+        if self
+            .outputs
+            .iter()
+            .flatten()
+            .any(|output| output.desc.name == desc.name)
+        {
+            return Err(RenderGraphError::NameTaken { name: desc.name });
+        }
+        let output = Output {
+            extent: OutputExtent::new(desc.extent),
+            capacity: [0; t3dd_gpu::EXTENT_AXES],
+            desc,
+            hooks,
+            sets: Vec::new(),
+            version: 0,
+            key: None,
+            image: None,
+            made: Made::default(),
+            ready: None,
+            failed: None,
+            arena_generation: 0,
+        };
+        let slot = match self.outputs.iter().position(Option::is_none) {
+            Some(free) => free,
+            None => {
+                self.outputs.push(None);
+                self.generations.push(0);
+                self.outputs.len() - 1
+            }
+        };
+        if let (Some(place), Some(generation)) =
+            (self.outputs.get_mut(slot), self.generations.get_mut(slot))
+        {
+            *generation = generation.wrapping_add(1);
+            *place = Some(output);
+            return Ok(RenderOutputId {
+                slot: t3dd_base::noise::saturated_u32(slot),
+                generation: *generation,
+            });
+        }
+        Err(RenderGraphError::UnknownOutput)
+    }
+
+    /// Closes the output `id`: its form and the objects it made are given back.
+    ///
+    /// # Errors
+    ///
+    /// `render_graph.unknown_output`.
+    pub fn close_output(&mut self, id: RenderOutputId) -> Result<(), RenderGraphError> {
+        self.output(id)?;
+        let slot = usize::try_from(id.slot).map_err(|_| RenderGraphError::UnknownOutput)?;
+        if let Some(output) = self.outputs.get_mut(slot).and_then(Option::take) {
+            give_back(&output.desc, output.made);
+        }
+        Ok(())
+    }
+
+    /// The extent of the output `id`, which its owner writes at any time.
+    ///
+    /// # Errors
+    ///
+    /// `render_graph.unknown_output`.
+    pub fn extent_handle(&self, id: RenderOutputId) -> Result<OutputExtent, RenderGraphError> {
+        Ok(self.output(id)?.extent.clone())
+    }
+
+    /// The graph of the image of the output `id` made at the last point of service, for its
+    /// owner to deposit or replace in its stage.
+    pub fn take_ready_graph(&mut self, id: RenderOutputId) -> Option<BoundGraph> {
+        self.output_mut(id).ok()?.ready.take()
+    }
+
+    /// The image state of the output `id`: its form, its counts.
+    pub fn image(&self, id: RenderOutputId) -> Option<Arc<OutputImage>> {
+        self.output(id).ok()?.image.clone()
+    }
+
+    /// The refusal of the last compilation of the output `id`, while it stands.
+    pub fn failure(&self, id: RenderOutputId) -> Option<RenderGraphError> {
+        self.output(id).ok()?.failed
+    }
+
+    /// The table of policy of the device of `group`.
+    pub fn policy(&self, group: u32) -> MeasuredPolicy {
+        self.policies
+            .iter()
+            .find(|(device, _)| *device == group)
+            .map_or_else(MeasuredPolicy::default, |(_, policy)| *policy)
+    }
+
+    /// Writes the table of policy of the device of `group`: every output compiles again.
+    pub fn set_policy(&mut self, group: u32, policy: MeasuredPolicy) {
+        match self
+            .policies
+            .iter_mut()
+            .find(|(device, _)| *device == group)
+        {
+            Some((_, line)) => *line = policy,
+            None => self.policies.push((group, policy)),
+        }
+        self.settings_version += 1;
+    }
+
+    /// The identifiers of the outputs open.
+    pub fn outputs(&self) -> impl Iterator<Item = (RenderOutputId, NameKey)> + '_ {
+        self.outputs
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, output)| {
+                let output = output.as_ref()?;
+                Some((
+                    RenderOutputId {
+                        slot: t3dd_base::noise::saturated_u32(slot),
+                        generation: self.generations.get(slot).copied().unwrap_or(0),
+                    },
+                    output.desc.name,
+                ))
+            })
+    }
+
+    /// The point of service: applies the contributions, then compiles, makes and binds the form
+    /// of every output whose shape key changed, and makes the graph of its image.
+    pub fn serve(&mut self, compiler: &GraphCompiler) -> ServeReport {
+        let mut report = ServeReport::default();
+        while let Some(deposit) = self.queue.pop() {
+            report.applied += 1;
+            match deposit {
+                Deposit::Put(id, set) => {
+                    if let Ok(output) = self.output_mut(id) {
+                        output
+                            .sets
+                            .retain(|other| other.contribution != set.contribution);
+                        output.sets.push(set);
+                        output.version += 1;
+                    }
+                }
+                Deposit::Withdraw(id, contribution) => {
+                    if let Ok(output) = self.output_mut(id) {
+                        output
+                            .sets
+                            .retain(|other| other.contribution != contribution);
+                        output.version += 1;
+                    }
+                }
+            }
+        }
+        for slot in 0..self.outputs.len() {
+            self.serve_output(slot, compiler, &mut report);
+        }
+        report
+    }
+
+    /// The shape key of the output at `slot` for a capacity `capacity`.
+    fn key(&self, output: &Output, capacity: [u32; t3dd_gpu::EXTENT_AXES]) -> u64 {
+        let words = [
+            output.version,
+            self.settings_version,
+            crate::output::pack(capacity),
+            u64::from(output.desc.images_in_flight),
+        ];
+        words.iter().fold(0, |key, &word| mix(key, word))
+    }
+
+    /// Serves the output at `slot`.
+    fn serve_output(&mut self, slot: usize, compiler: &GraphCompiler, report: &mut ServeReport) {
+        let Some(output) = self.outputs.get(slot).and_then(Option::as_ref) else {
+            return;
+        };
+        let rendered = rendered_extent(output.extent.read(), output.desc.guard_band_permille);
+        let capacity = if output.image.is_some() && fits(rendered, output.capacity) {
+            output.capacity
+        } else {
+            capacity_for(rendered, self.settings.headroom_permille)
+        };
+        let generation = self
+            .arenas
+            .iter()
+            .find(|arena| arena.group == output.desc.access.group())
+            .map_or(0, |arena| arena.generation);
+        let key = self.key(output, capacity);
+        let arena_stale = output.image.is_some() && output.arena_generation != generation;
+        if output.key == Some(key) && !arena_stale {
+            return;
+        }
+        if output.sets.is_empty() {
+            return;
+        }
+        match self.make(slot, capacity, compiler) {
+            Ok(arena_made) => {
+                report.compiled += 1;
+                report.arenas += u32::from(arena_made);
+            }
+            Err(error) => {
+                report.failed += 1;
+                if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+                    output.failed = Some(error);
+                }
+            }
+        }
+        if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+            output.key = Some(key);
+        }
+    }
+
+    /// Compiles, makes, binds the form of the output at `slot` at `capacity`, and makes the
+    /// graph of its image: whether the arena of its device was made anew.
+    fn make(
+        &mut self,
+        slot: usize,
+        capacity: [u32; t3dd_gpu::EXTENT_AXES],
+        compiler: &GraphCompiler,
+    ) -> Result<bool, RenderGraphError> {
+        let Some(output) = self.outputs.get(slot).and_then(Option::as_ref) else {
+            return Err(RenderGraphError::UnknownOutput);
+        };
+        let access = output.desc.access.clone();
+        let extent = output.extent.clone();
+        let images_in_flight = output.desc.images_in_flight;
+        let group = access.group();
+        let device = access.enter().ok_or(RenderGraphError::UnknownOutput)?;
+        let policy = self.policy(group);
+        let input = CompileInput {
+            api: device.capabilities().profile().column,
+            order: self.settings.order,
+            cuts: policy.cuts_under(self.settings.cuts.map_or(ByPolicy::Auto, ByPolicy::Forced)),
+            alias: self.settings.alias,
+            capacity,
+            images_in_flight: output.desc.images_in_flight,
+            budget_bytes: device.capabilities().profile().memory.budget_bytes,
+            warn_permille: self.settings.warn_permille,
+            limit_passes: self.settings.limit_passes,
+            limit_resources: self.settings.limit_resources,
+        };
+        let footprints: &dyn FootprintSource = match &self.footprints {
+            Some(source) => source.as_ref(),
+            None => &NoFootprints,
+        };
+        let form = compile(&output.sets, &input, footprints)?;
+        let scope =
+            policy.arena_under(self.settings.arena.map_or(ByPolicy::Auto, ByPolicy::Forced));
+        let arena_made = self.grow_arena(&device, group, &form, scope)?;
+        let arena = self
+            .arenas
+            .iter()
+            .find(|arena| arena.group == group)
+            .ok_or(RenderGraphError::UnknownOutput)?;
+        let (heaps, claims, generation) =
+            (arena.heaps, Arc::clone(&arena.claims), arena.generation);
+        let (objects, made, neutral) = self.objects(&device, &form, &heaps)?;
+        let bound = bind(&form, &objects)?;
+        let tapes = t3dd_gpu::ImageTapesSlot::new(&access, form.kept_places())
+            .map_err(|_| RenderGraphError::UnknownOutput)?;
+        drop(device);
+        let image = OutputImage::new(OutputImageParts {
+            form,
+            bound,
+            access,
+            slot: tapes,
+            claims,
+            extent,
+            images_in_flight,
+            neutral,
+            switches: self.settings.switches,
+        });
+        let Some(output) = self.outputs.get(slot).and_then(Option::as_ref) else {
+            return Err(RenderGraphError::UnknownOutput);
+        };
+        let graph = image_graph(compiler, &image, output.hooks.as_ref(), self.module)
+            .map_err(|_| RenderGraphError::UnknownOutput)?;
+        let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) else {
+            return Err(RenderGraphError::UnknownOutput);
+        };
+        give_back(&output.desc, core::mem::replace(&mut output.made, made));
+        output.image = Some(image);
+        output.ready = Some(graph);
+        output.failed = None;
+        output.capacity = capacity;
+        output.arena_generation = generation;
+        Ok(arena_made)
+    }
+
+    /// Makes the arena of the device of `group` anew when `form` needs more than it holds:
+    /// whether it was made anew. Its generation raised, every other output of the device is bound
+    /// again at its next service.
+    fn grow_arena(
+        &mut self,
+        device: &GpuDevice,
+        group: u32,
+        form: &CompiledRenderGraph,
+        scope: ArenaScope,
+    ) -> Result<bool, RenderGraphError> {
+        if !self.arenas.iter().any(|arena| arena.group == group) {
+            self.arenas.push(DeviceArena {
+                group,
+                generation: 0,
+                heaps: [None; CLASSES],
+                claims: Arc::default(),
+            });
+        }
+        let account = self.account;
+        let Some(arena) = self.arenas.iter_mut().find(|arena| arena.group == group) else {
+            return Err(RenderGraphError::UnknownOutput);
+        };
+        // A scope per image keeps no arena to share: each form its own heaps, made anew.
+        let shared = scope == ArenaScope::Device;
+        let needs = form
+            .arena
+            .iter()
+            .zip(arena.heaps.iter())
+            .any(|(&bytes, heap)| {
+                bytes > 0 && (!shared || heap.is_none_or(|(_, held)| held < bytes))
+            });
+        if !needs {
+            return Ok(false);
+        }
+        let name = t3dd_collections::intern("render_graph.arena")
+            .map_err(|_| RenderGraphError::UnknownOutput)?;
+        let mut heaps = [None; CLASSES];
+        for (class, &bytes) in form.arena.iter().enumerate() {
+            let held = arena
+                .heaps
+                .get(class)
+                .copied()
+                .flatten()
+                .map_or(0, |(_, held)| held);
+            let size = if shared { bytes.max(held) } else { bytes };
+            if size == 0 {
+                continue;
+            }
+            let heap = device
+                .create_heap(&HeapDesc {
+                    bytes: size,
+                    kind: MemoryKind::Device,
+                    account,
+                    name,
+                })
+                .map_err(|_| RenderGraphError::MemoryOverBudget { bytes: size })?;
+            if let Some(place) = heaps.get_mut(class) {
+                *place = Some((heap, size));
+            }
+        }
+        for (heap, _) in arena.heaps.iter().flatten() {
+            let _ = device.destroy(DeviceObject::Heap(*heap));
+        }
+        arena.heaps = heaps;
+        arena.generation += 1;
+        Ok(true)
+    }
+
+    /// The objects of the card of every resource of `form`, by rank, the objects made to give
+    /// back, and the neutral index.
+    fn objects(
+        &self,
+        device: &GpuDevice,
+        form: &CompiledRenderGraph,
+        heaps: &[Option<(HeapId, u64)>; CLASSES],
+    ) -> Result<(Vec<Vec<CardObject>>, Made, BindIndex), RenderGraphError> {
+        let mut made = Made::default();
+        let mut objects: Vec<Vec<CardObject>> = Vec::with_capacity(form.resources.len());
+        let name = t3dd_collections::intern("render_graph.resource")
+            .map_err(|_| RenderGraphError::UnknownOutput)?;
+        let refuse = |_| RenderGraphError::UnknownResource;
+        // The layers of a history, made with its layer before, given to its layer now.
+        let mut history: Option<Vec<CardObject>> = None;
+        for (rank, resource) in form.resources.iter().enumerate() {
+            let shape = form.shape(rank);
+            let at = resource.placed.and_then(|placed| {
+                heaps
+                    .get(usize::from(placed.class))
+                    .copied()
+                    .flatten()
+                    .map(|(heap, _)| Placement {
+                        heap,
+                        offset: placed.offset,
+                    })
+            });
+            let list = match (&resource.origin, resource.role) {
+                (ResourceOrigin::ImportedTexture(ImportedTexture::Fixed { texture, .. }), _) => {
+                    vec![view_texture(device, *texture, &mut made)?]
+                }
+                (ResourceOrigin::ImportedTexture(ImportedTexture::Varying(textures)), _) => {
+                    textures
+                        .iter()
+                        .map(|texture| view_texture(device, *texture, &mut made))
+                        .collect::<Result<_, _>>()?
+                }
+                (ResourceOrigin::ImportedBuffer(ImportedBuffer::Fixed { buffer, .. }), _) => {
+                    vec![view_buffer(device, *buffer, &mut made)?]
+                }
+                (ResourceOrigin::ImportedBuffer(ImportedBuffer::Varying(buffers)), _) => buffers
+                    .iter()
+                    .map(|buffer| view_buffer(device, *buffer, &mut made))
+                    .collect::<Result<_, _>>()?,
+                (ResourceOrigin::HistoryPrevious(_, layers), _) => {
+                    // Shaped as the layer of this image, declared right after it.
+                    let shape = form.shape(rank + 1);
+                    let list = (0..*layers)
+                        .map(|_| make_one(device, shape, None, self.account, name, &mut made))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(refuse)?;
+                    history = Some(list.clone());
+                    list
+                }
+                (ResourceOrigin::HistoryCurrent(..), _) => history.take().unwrap_or_default(),
+                (
+                    ResourceOrigin::Texture(_) | ResourceOrigin::Buffer(_),
+                    ResourceRole::Transient,
+                ) if at.is_none() => {
+                    // A transient no pass alive touches: never used.
+                    Vec::new()
+                }
+                (ResourceOrigin::Texture(_) | ResourceOrigin::Buffer(_), role) => {
+                    let place = if role == ResourceRole::Transient {
+                        at
+                    } else {
+                        None
+                    };
+                    vec![
+                        make_one(device, shape, place, self.account, name, &mut made)
+                            .map_err(refuse)?,
+                    ]
+                }
+            };
+            objects.push(list);
+        }
+        let neutral = objects
+            .iter()
+            .flatten()
+            .find_map(|object| match object {
+                CardObject::Texture { index, .. } => Some(*index),
+                CardObject::Buffer { .. } => None,
+            })
+            .unwrap_or(BindIndex(u32::MAX));
+        Ok((objects, made, neutral))
+    }
+}
+
+/// A source of footprints that has none: the device does not give them yet (`gpu.md` demand
+/// G6), and a form that holds a resource of its own is refused by its budget.
+struct NoFootprints;
+
+impl FootprintSource for NoFootprints {
+    fn footprint(&self, _shape: &ResourceShape) -> crate::compile::Footprint {
+        crate::compile::Footprint {
+            bytes: u64::MAX,
+            align: 1,
+        }
+    }
+}
+
+/// Gives back the objects `made` of a form of the output of `desc`: retired by the card once the
+/// images that use them ended.
+fn give_back(desc: &OutputDesc, made: Made) {
+    if let Some(device) = desc.access.enter() {
+        for object in made.objects.into_iter().rev() {
+            let _ = device.destroy(object);
+        }
+    }
+}
+
+/// The view of the texture `texture`, made and noted.
+fn view_texture(
+    device: &GpuDevice,
+    texture: t3dd_gpu::TextureId,
+    made: &mut Made,
+) -> Result<CardObject, RenderGraphError> {
+    let view = device
+        .create_view(&ViewDesc {
+            resource: ViewResource::Texture(texture),
+            writable: false,
+        })
+        .map_err(|_| RenderGraphError::UnknownResource)?;
+    made.objects.push(DeviceObject::View(view));
+    Ok(CardObject::Texture {
+        texture,
+        index: view.index(),
+    })
+}
+
+/// The view of the buffer `buffer`, made and noted; its bytes unknown to the graph, its range
+/// the whole buffer as the card reads it.
+fn view_buffer(
+    device: &GpuDevice,
+    buffer: t3dd_gpu::BufferId,
+    made: &mut Made,
+) -> Result<CardObject, RenderGraphError> {
+    let view = device
+        .create_view(&ViewDesc {
+            resource: ViewResource::Buffer(buffer),
+            writable: false,
+        })
+        .map_err(|_| RenderGraphError::UnknownResource)?;
+    made.objects.push(DeviceObject::View(view));
+    Ok(CardObject::Buffer {
+        buffer,
+        index: view.index(),
+        bytes: u64::MAX,
+    })
+}
+
+/// Makes the resource of `shape`, at `at` in the arena or apart, and its view.
+fn make_one(
+    device: &GpuDevice,
+    shape: Option<ResourceShape>,
+    at: Option<Placement>,
+    account: MemoryAccount,
+    name: t3dd_collections::NameId,
+    made: &mut Made,
+) -> Result<CardObject, t3dd_gpu::GpuError> {
+    match shape {
+        Some(ResourceShape::Texture {
+            extent,
+            mips,
+            layers,
+            samples,
+            format,
+            usage,
+        }) => {
+            let texture = device.create_texture(
+                &TextureDesc {
+                    width: extent[0],
+                    height: extent[1],
+                    mips,
+                    layers,
+                    samples,
+                    format,
+                    usage,
+                    kind: MemoryKind::Device,
+                    account,
+                    name,
+                },
+                at,
+            )?;
+            made.objects.push(DeviceObject::Texture(texture));
+            let view = device.create_view(&ViewDesc {
+                resource: ViewResource::Texture(texture),
+                writable: usage.contains(t3dd_gpu::TextureUsage::SHADER_WRITE),
+            })?;
+            made.objects.push(DeviceObject::View(view));
+            Ok(CardObject::Texture {
+                texture,
+                index: view.index(),
+            })
+        }
+        Some(ResourceShape::Buffer { .. }) | None => {
+            let bytes = match shape {
+                Some(ResourceShape::Buffer { bytes }) => bytes,
+                _ => 0,
+            };
+            let buffer = device.create_buffer(
+                &BufferDesc {
+                    bytes,
+                    kind: MemoryKind::Device,
+                    usage: BufferUsage::SHADER_READ
+                        .with(BufferUsage::SHADER_WRITE)
+                        .with(BufferUsage::COPY_SOURCE)
+                        .with(BufferUsage::COPY_DESTINATION)
+                        .with(BufferUsage::INDIRECT),
+                    account,
+                    name,
+                },
+                at,
+            )?;
+            made.objects.push(DeviceObject::Buffer(buffer));
+            let view = device.create_view(&ViewDesc {
+                resource: ViewResource::Buffer(buffer),
+                writable: true,
+            })?;
+            made.objects.push(DeviceObject::View(view));
+            Ok(CardObject::Buffer {
+                buffer,
+                index: view.index(),
+                bytes,
+            })
+        }
+    }
+}

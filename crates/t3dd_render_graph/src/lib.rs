@@ -17,6 +17,9 @@ pub mod bind;
 pub mod compile;
 pub mod declare;
 pub mod error;
+pub mod graphs;
+#[cfg(test)]
+mod graphs_tests;
 pub mod image;
 #[cfg(test)]
 mod image_tests;
@@ -24,6 +27,7 @@ pub mod nodes;
 #[cfg(test)]
 mod nodes_tests;
 pub mod output;
+pub mod policy;
 pub mod record;
 pub mod version;
 
@@ -41,9 +45,11 @@ pub use declare::{
     UseToken,
 };
 pub use error::RenderGraphError;
+pub use graphs::{ContributionSink, GraphSettings, RenderGraphs, RenderOutputId, ServeReport};
 pub use image::{ImageCounts, ImagePlan, PassDecision, PlanSwitches, SkipReason};
 pub use nodes::{OutputCounts, OutputImage, OutputImageParts, image_graph};
 pub use output::{OutputDesc, OutputExtent, OutputHooks, capacity_for, fits, rendered_extent};
+pub use policy::{ArenaScope, MeasuredPolicy, PolicyChoice};
 pub use record::{ImageBlockAddress, ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
 pub use version::VersionCell;
 

@@ -168,6 +168,15 @@ pub fn compile(
     let placement = memory::place(&graph, &lives, &sizes, input)?;
     let cuts = cuts::cuts(&graph, &order, &placement, input)?;
     Ok(form::CompiledRenderGraph::assemble(
-        graph, order, groups, lives, placement, cuts, input,
+        form::Steps {
+            graph,
+            order,
+            groups,
+            lives,
+            sizes,
+            placement,
+            cuts,
+        },
+        input,
     ))
 }

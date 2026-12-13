@@ -19,6 +19,8 @@ public-deps = ["t3dd_base", "t3dd_gpu", "t3dd_tasks"]
 # The names and the codes (t3dd_base); the cuts, the recorder, the handles and the formats of the
 # card (t3dd_gpu).
 [dependencies]
+# The account of the memory of the objects the graph makes.
+t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
 # The queue of one place the exclusive nodes share their tables through.
 t3dd_collections = { path = "../t3dd_collections" }
@@ -36,9 +38,6 @@ t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "reference-backend", "test-support"] }
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
-# The account and the name of a texture of a test.
-t3dd_alloc = { path = "../t3dd_alloc" }
-t3dd_collections = { path = "../t3dd_collections" }
 # The counter of the allocations of one thread, for the tests that prove an image allocates nothing.
 allocation-counter = { workspace = true }
 

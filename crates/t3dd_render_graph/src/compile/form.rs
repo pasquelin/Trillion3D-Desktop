@@ -10,9 +10,9 @@ use t3dd_gpu::{ApiFamily, PipelineId};
 
 use crate::compile::cuts::{Cuts, FormCut};
 use crate::compile::graph::{Graph, Interval, ResourceRole};
-use crate::compile::memory::{CLASSES, Lives, Placed, Placement};
+use crate::compile::memory::{CLASSES, Lives, Placed, Placement, Sizes};
 use crate::compile::order::Order;
-use crate::compile::{BOUNDS, CompileInput, CutsMode};
+use crate::compile::{BOUNDS, CompileInput, CutsMode, ResourceShape};
 use crate::declare::{PassFlags, PassKind, ResourceOrigin, Use, UseAccess, UseKind};
 use crate::record::PassRecord;
 
@@ -90,6 +90,8 @@ pub(crate) struct FormResource {
     pub(crate) enter: Use,
     pub(crate) leave: Option<Use>,
     pub(crate) placed: Option<Placed>,
+    /// Its shape on the card, for a resource the graph makes.
+    pub(crate) shape: Option<ResourceShape>,
     /// Its first and last position, for a transient touched.
     pub(crate) life: Option<[u32; BOUNDS]>,
 }
@@ -124,17 +126,30 @@ impl core::fmt::Debug for CompiledRenderGraph {
     }
 }
 
+/// What the steps of a compilation found, assembled into a form.
+pub(crate) struct Steps {
+    pub(crate) graph: Graph,
+    pub(crate) order: Order,
+    pub(crate) groups: Vec<Vec<u32>>,
+    pub(crate) lives: Lives,
+    pub(crate) sizes: Sizes,
+    pub(crate) placement: Placement,
+    pub(crate) cuts: Cuts,
+}
+
 impl CompiledRenderGraph {
     /// Assembles the form from the results of the steps.
-    pub(crate) fn assemble(
-        graph: Graph,
-        order: Order,
-        groups: Vec<Vec<u32>>,
-        lives: Lives,
-        placement: Placement,
-        cuts: Cuts,
-        input: &CompileInput,
-    ) -> Self {
+    pub(crate) fn assemble(steps: Steps, input: &CompileInput) -> Self {
+        let Steps {
+            graph,
+            order,
+            groups,
+            lives,
+            sizes,
+            placement,
+            cuts,
+        } = steps;
+        let sizes = &sizes;
         let position_of = |pass: u32| -> Option<u32> {
             order
                 .iter()
@@ -167,6 +182,7 @@ impl CompiledRenderGraph {
                 enter: resource.enter,
                 leave: resource.leave,
                 placed: placement.slots.get(index).copied().flatten(),
+                shape: sizes.shapes.get(index).copied().flatten(),
                 life: lives.get(index).copied().flatten(),
             });
         }
@@ -358,6 +374,11 @@ impl CompiledRenderGraph {
         self.pass_at(position)
             .and_then(|pass| self.groups.get(pass.group.clone()))
             .unwrap_or(&[])
+    }
+
+    /// The shape of the resource of rank `rank` on the card.
+    pub(crate) fn shape(&self, rank: usize) -> Option<ResourceShape> {
+        self.resources.get(rank).and_then(|resource| resource.shape)
     }
 
     /// The resource `resource`.
