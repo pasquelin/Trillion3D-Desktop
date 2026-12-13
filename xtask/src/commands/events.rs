@@ -137,6 +137,8 @@ pub struct CheckStepPayload {
 pub struct CoverageStepPayload {
     /// The point: 1 the test, 2 the games, 3 the constants of settings, 4 the report.
     pub point: u64,
+    /// The number of points, 4.
+    pub points: u64,
     /// 1 passed, 0 failed, 2 not run (the point of the games, until a game is read: the
     /// result says why; the point of the report, when the call writes none).
     pub passed: u64,

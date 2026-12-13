@@ -42,7 +42,7 @@ fn process(arguments: &[&str]) -> (u8, String, String) {
 
 /// The envelope of a call of `name` with `args` on `tool`, events dropped.
 fn call(tool: &Tool, name: &str, args: &str) -> Result<Box<Envelope>> {
-    tool.call(name, args, Box::new(io::sink()))
+    tool.call(name, args, false, Box::new(io::sink()))
         .0
         .map_err(|message| Error::Failed { message })
 }
@@ -424,6 +424,158 @@ fn the_text_of_a_field_is_written_alone() -> Result<()> {
     );
     assert!(errors.contains(t3dd_command::RESULT_FORMAT), "{errors}");
     Ok(())
+}
+
+/// An envelope of the tool as JSON, its invocation left out: the one member that differs
+/// between two calls of two registries.
+fn without_invocation(text: &str) -> Result<Value> {
+    let mut envelope = json(text)?;
+    if let Some(members) = envelope.as_object_mut() {
+        members.remove("invocation");
+    }
+    Ok(envelope)
+}
+
+/// `--dry-run` answers as a dry run in a host: the same envelope as the registry of the tool
+/// answers to a dry-run request, its invocation aside: the plan, never the run. That the run
+/// writes nothing is the dry run of the registry, proved by its own tests: every crate of the
+/// table exists in the repository, so no call here could write one.
+#[test]
+fn the_dry_run_option_answers_as_a_dry_run_request() -> Result<()> {
+    // A `persist` command: run, it would answer `unchanged` (the crate exists), without a plan;
+    // its dry run answers its plan, `done`.
+    let name = "dev.crate_skeleton.create";
+    let args = r#"{"crate": "t3dd_base"}"#;
+    let (status, out, errors) = process(&[CALL_ENTRY, name, ARGS_OPTION, args, DRY_RUN_OPTION]);
+    assert_eq!(status, 0, "{out}{errors}");
+    let tool = tool()?;
+    let planned = dry_run(&tool, name, args)?;
+    assert!(planned.dry_run);
+    assert_eq!(
+        without_invocation(&out)?,
+        without_invocation(&planned.to_json(&tool.registry))?
+    );
+    let answer = json(&out)?;
+    assert_eq!(answer["dry_run"], true, "{answer}");
+    assert_eq!(answer["status"], "done", "{answer}");
+    assert!(
+        answer["result"]["summary"]
+            .as_str()
+            .is_some_and(|summary| summary.contains("t3dd_base")),
+        "{answer}"
+    );
+    Ok(())
+}
+
+/// A dry run answers a plan, never the result of the command: asked with the text of a field,
+/// it is refused, before any call.
+#[test]
+fn dry_run_and_result_text_together_are_refused() {
+    let (status, out, errors) = process(&[
+        CALL_ENTRY,
+        "dev.features.list",
+        ARGS_OPTION,
+        r#"{"platform": "linux"}"#,
+        DRY_RUN_OPTION,
+        RESULT_TEXT_OPTION,
+        "argument",
+    ]);
+    assert_eq!(status, EXIT_USAGE, "{errors}");
+    assert!(out.is_empty(), "{out}");
+    assert!(errors.starts_with("error: "), "{errors}");
+    assert!(errors.contains("a dry run answers a plan"), "{errors}");
+}
+
+/// `--dry-run` is a flag given once at most.
+#[test]
+fn dry_run_given_twice_is_refused() {
+    let (status, out, errors) = process(&[
+        CALL_ENTRY,
+        "dev.math_api.check",
+        DRY_RUN_OPTION,
+        DRY_RUN_OPTION,
+    ]);
+    assert_eq!(status, EXIT_USAGE, "{errors}");
+    assert!(out.is_empty(), "{out}");
+    assert!(
+        errors.contains(&format!("`{DRY_RUN_OPTION}` is given twice")),
+        "{errors}"
+    );
+}
+
+/// Each topic of the tool that counts its progress carries its rank, counted from 1, with its
+/// number, under a pair of `PROGRESS_PAIRS`: the federation reads its ratio from them. A pair
+/// is a field and the field of the same name in the plural; one the table does not hold fails,
+/// and so does a pair of the table no topic carries. A topic that says a piece of work ended
+/// (its name ends with `_done`) counts: it carries a pair of the table, unless it is written
+/// among the exceptions below.
+#[test]
+fn every_counted_event_of_the_tool_names_a_progress_pair() {
+    use t3dd_command::grammar::PROGRESS_PAIRS;
+    // Fixed (structure): the end of the name of a topic that says a piece of work ended.
+    const DONE_ENDING: &str = "_done";
+    // The topics ending so that do not count, each with its reason: none today.
+    const UNCOUNTED: &[&str] = &[];
+    let mut carried = Vec::new();
+    for topic in events::topics::SET.topics {
+        let names: Vec<&str> = topic
+            .payload
+            .fields
+            .iter()
+            .map(|field| field.name)
+            .collect();
+        let pairs_carried = carried.len();
+        for rank in &names {
+            let number = format!("{rank}s");
+            if !names.contains(&number.as_str()) {
+                continue;
+            }
+            let pair = PROGRESS_PAIRS
+                .iter()
+                .find(|(known, count)| known == rank && *count == number);
+            assert!(
+                pair.is_some(),
+                "{}: `{rank}` counts under a pair the federation does not read",
+                topic.name
+            );
+            carried.extend(pair);
+        }
+        if topic.name.ends_with(DONE_ENDING) && !UNCOUNTED.contains(&topic.name) {
+            assert!(
+                carried.len() > pairs_carried,
+                "{}: says a piece of work ended and carries no pair of the federation",
+                topic.name
+            );
+        }
+    }
+    for pair in PROGRESS_PAIRS {
+        assert!(
+            carried.contains(&pair),
+            "{pair:?}: no topic of the tool carries it"
+        );
+    }
+}
+
+/// The check before the call takes the fields the envelope reads as text, and those only: a
+/// text, optional or not; never a name, an identifier or a number, which the call would then
+/// fail to read after running for nothing.
+#[test]
+fn only_a_field_the_envelope_reads_as_text_is_taken_before_the_call() {
+    let described = serde_json::json!({"result_schema": {"properties": {
+        "said": {"type": "string", "x-t3dd-kind": "text"},
+        "maybe": {"anyOf": [{"type": "string", "x-t3dd-kind": "text"}, {"type": "null"}]},
+        "who": {"type": "string", "x-t3dd-kind": "name"},
+        "id": {"type": "string", "pattern": "^[0-9a-f]{16}-[0-9a-f]{16}$"},
+        "count": {"type": "integer"},
+    }}});
+    for field in ["said", "maybe"] {
+        assert!(holds_text_field(Some(&described), field), "{field}");
+    }
+    for field in ["who", "id", "count", "absent"] {
+        assert!(!holds_text_field(Some(&described), field), "{field}");
+    }
+    // A command the registry does not know is left to the call.
+    assert!(holds_text_field(None, "who"));
 }
 
 /// A command that fails says why on the error stream too, its envelope on the output.
@@ -1194,6 +1346,7 @@ fn a_bench_run_reaches_the_cargo_of_its_surroundings() -> Result<()> {
     let (ran, _) = tool.call(
         "dev.bench.run",
         r#"{"bench": "prep-pistes", "trial": true, "variables": ["T3DD_GPU_PLAN_HEAD=abc"]}"#,
+        false,
         Box::new(events.clone()),
     );
     let ran = ran.map_err(|message| Error::Failed { message })?;
@@ -1322,14 +1475,13 @@ fn the_machine_settings_of_a_series_carry_their_defaults() -> Result<()> {
     );
     // In the schema of the arguments, each may be absent: the project or the default gives it.
     let tool = tool()?;
-    let described: Value = serde_json::from_slice(
-        tool.registry
-            .describe("dev.build_time.run_series")
-            .map_err(|error| Error::Failed {
-                message: format!("{error:?}"),
-            })?,
-    )
-    .map_err(|error| Error::Failed {
+    let described = tool
+        .registry
+        .describe("dev.build_time.run_series")
+        .map_err(|error| Error::Failed {
+            message: format!("{error:?}"),
+        })?;
+    let described = read_description(described).map_err(|error| Error::Failed {
         message: error.to_string(),
     })?;
     for setting in crate::build_time::series::series_machine_settings() {

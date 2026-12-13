@@ -161,7 +161,7 @@ pub mod commands {
                 registry,
                 invocation,
                 &topics::COVERAGE_STEP_DONE,
-                [point, outcome],
+                [point, coverage::POINTS, outcome],
             );
         };
         let incomplete = |error: &Error| command_error(error, INCOMPLETE);
