@@ -9,7 +9,7 @@ use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::{ClockMode, StepMode};
-use t3dd_frame::conductor::{FrameSettings, LockstepPhase, MAIN_OUTPUT};
+use t3dd_frame::conductor::{FrameSettings, LockstepPhase, MAIN_OUTPUT, TrackClockSettings};
 use t3dd_frame::settings::FrameMailboxSettings;
 use t3dd_frame::track::TrackState;
 
@@ -630,8 +630,11 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
         // Two versions more than the mailbox has places.
         let versions = u64::from(places) + 2;
         let settings = FrameSettings {
+            track_clock: TrackClockSettings {
+                lockstep_substeps: Some(1),
+                ..FrameSettings::default().track_clock
+            },
             clock_mode: ClockMode::Lockstep,
-            lockstep_substeps: Some(1),
             settings_mailbox_slots: usize::from(places),
             ..FrameSettings::default()
         };
@@ -703,8 +706,11 @@ fn a_main_track_held_for_its_service_never_holds_the_image_back() {
         // version on the route behind it.
         let versions = 2 * u64::from(places) + 1;
         let settings = FrameSettings {
+            track_clock: TrackClockSettings {
+                lockstep_substeps: Some(1),
+                ..FrameSettings::default().track_clock
+            },
             clock_mode: ClockMode::Lockstep,
-            lockstep_substeps: Some(1),
             settings_mailbox_slots: usize::from(places),
             ..FrameSettings::default()
         };
@@ -872,8 +878,11 @@ fn a_service_due_at_every_cycle_never_holds_lockstep() {
     within(|| {
         for offset in 1..=6_u64 {
             let settings = FrameSettings {
+                track_clock: TrackClockSettings {
+                    lockstep_substeps: Some(1),
+                    ..FrameSettings::default().track_clock
+                },
                 clock_mode: ClockMode::Lockstep,
-                lockstep_substeps: Some(1),
                 ..FrameSettings::default()
             };
             let mut rig = Rig::new(2, &settings);

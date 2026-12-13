@@ -10,7 +10,9 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{NanoDuration, Nanos, Rate};
-use t3dd_frame::conductor::{ConductorStatus, FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
+use t3dd_frame::conductor::{
+    ConductorStatus, FrameSettings, LotKind, MAIN_OUTPUT, OutputId, TrackClockSettings,
+};
 use t3dd_frame::ring::FrameRing;
 
 use crate::l2_common::scenarios::{
@@ -164,7 +166,10 @@ fn a_stage_of_every_step_skips_nothing_in_simulated_time() {
         let status = every_step_in_simulated_time(&defaults);
         assert_eq!(status.pending_blocked, 0, "{status:?}");
         let settings = FrameSettings {
-            max_pending_ticks: Some(4),
+            track_clock: TrackClockSettings {
+                max_pending_ticks: Some(4),
+                ..defaults.track_clock
+            },
             pipeline_slots: 16,
             ..defaults
         };

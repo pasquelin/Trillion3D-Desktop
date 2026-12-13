@@ -11,7 +11,9 @@ use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until};
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_frame::clock::ClockMode;
-use t3dd_frame::conductor::{ConductorDrive, FrameSettings, LockstepPhase, MAIN_OUTPUT, codes};
+use t3dd_frame::conductor::{
+    ConductorDrive, FrameSettings, LockstepPhase, MAIN_OUTPUT, TrackClockSettings, codes,
+};
 use t3dd_frame::track::TrackState;
 use t3dd_tasks::{
     AttachedRole, Band, Count, Counter, ExclusiveOutcome, TaskContext, TaskKind, TaskPayload,
@@ -60,8 +62,11 @@ fn output_stall_bounded() {
         // Four steps pending at most, eight of lag before time is dropped: a stall of five
         // steps is caught up, one of twenty drops time.
         let settings = FrameSettings {
-            max_backlog_ticks: Some(8),
-            max_pending_ticks: Some(4),
+            track_clock: TrackClockSettings {
+                max_backlog_ticks: Some(8),
+                max_pending_ticks: Some(4),
+                ..FrameSettings::default().track_clock
+            },
             ..FrameSettings::default()
         };
         let mut rig = Rig::new(2, &settings);
@@ -214,8 +219,11 @@ fn refused_run_is_retried() {
 fn lockstep_alternates_steps_and_images() {
     within(|| {
         let settings = FrameSettings {
+            track_clock: TrackClockSettings {
+                lockstep_substeps: Some(2),
+                ..FrameSettings::default().track_clock
+            },
             clock_mode: ClockMode::Lockstep,
-            lockstep_substeps: Some(2),
             ..FrameSettings::default()
         };
         let mut rig = Rig::new(2, &settings);
@@ -366,9 +374,12 @@ fn close_takes_back_its_lots_and_unregisters_its_port() {
 fn lockstep_raise_of_pending_ticks_is_journaled() {
     within(|| {
         let settings = FrameSettings {
+            track_clock: TrackClockSettings {
+                lockstep_substeps: Some(6),
+                max_pending_ticks: Some(3),
+                ..FrameSettings::default().track_clock
+            },
             clock_mode: ClockMode::Lockstep,
-            lockstep_substeps: Some(6),
-            max_pending_ticks: Some(3),
             ..FrameSettings::default()
         };
         let mut rig = Rig::new(2, &settings);
@@ -384,11 +395,14 @@ fn lockstep_raise_of_pending_ticks_is_journaled() {
         assert!(journal_holds("max_pending_ticks raised from 3 to 6"));
         // Without lockstep, nothing is raised.
         let plain = FrameSettings {
-            max_pending_ticks: Some(3),
+            track_clock: TrackClockSettings {
+                max_pending_ticks: Some(3),
+                ..FrameSettings::default().track_clock
+            },
             ..FrameSettings::default()
         };
         let raise = plain
-            .track_clock()
+            .track_clock
             .lockstep_raise(plain.clock_mode, Rate::whole(120), None);
         assert_eq!(raise, None);
     });
@@ -554,8 +568,11 @@ fn a_second_run_starts_again() {
 fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
     within(|| {
         let settings = FrameSettings {
-            max_pending_ticks: Some(4),
-            max_backlog_ticks: Some(64),
+            track_clock: TrackClockSettings {
+                max_pending_ticks: Some(4),
+                max_backlog_ticks: Some(64),
+                ..FrameSettings::default().track_clock
+            },
             ..FrameSettings::default()
         };
         let mut rig = Rig::new(2, &settings);
@@ -854,8 +871,11 @@ fn a_slow_skipping_stage_never_starves_the_master() {
 fn in_lockstep_each_image_shows_its_own_turn() {
     within(|| {
         let settings = FrameSettings {
+            track_clock: TrackClockSettings {
+                lockstep_substeps: Some(2),
+                ..FrameSettings::default().track_clock
+            },
             clock_mode: ClockMode::Lockstep,
-            lockstep_substeps: Some(2),
             ..FrameSettings::default()
         };
         let mut rig = Rig::new(2, &settings);
@@ -917,8 +937,11 @@ fn in_lockstep_each_image_shows_its_own_turn() {
 fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
     within(|| {
         let settings = FrameSettings {
+            track_clock: TrackClockSettings {
+                lockstep_substeps: Some(1),
+                ..FrameSettings::default().track_clock
+            },
             clock_mode: ClockMode::Lockstep,
-            lockstep_substeps: Some(1),
             ..FrameSettings::default()
         };
         let mut rig = Rig::new(2, &settings);
@@ -988,8 +1011,11 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
 fn a_paused_lockstep_track_does_not_pace_its_master() {
     within(|| {
         let settings = FrameSettings {
+            track_clock: TrackClockSettings {
+                lockstep_substeps: Some(1),
+                ..FrameSettings::default().track_clock
+            },
             clock_mode: ClockMode::Lockstep,
-            lockstep_substeps: Some(1),
             ..FrameSettings::default()
         };
         let mut rig = Rig::new(2, &settings);
@@ -1108,8 +1134,11 @@ fn in_lockstep_a_refused_image_gives_a_deadline() {
     within(|| {
         let config = short_queues();
         let settings = FrameSettings {
+            track_clock: TrackClockSettings {
+                lockstep_substeps: Some(1),
+                ..FrameSettings::default().track_clock
+            },
             clock_mode: ClockMode::Lockstep,
-            lockstep_substeps: Some(1),
             ..FrameSettings::default()
         };
         let mut rig = Rig::with(&config, &settings, ConductorDrive::Owned);
@@ -1172,8 +1201,11 @@ fn in_lockstep_a_refused_image_of_a_master_without_cadence_gives_a_deadline() {
     within(|| {
         let config = short_queues();
         let settings = FrameSettings {
+            track_clock: TrackClockSettings {
+                lockstep_substeps: Some(1),
+                ..FrameSettings::default().track_clock
+            },
             clock_mode: ClockMode::Lockstep,
-            lockstep_substeps: Some(1),
             ..FrameSettings::default()
         };
         let mut rig = Rig::with(&config, &settings, ConductorDrive::Owned);
@@ -1317,8 +1349,11 @@ fn a_service_refused_while_its_track_waits_for_a_slot_keeps_a_deadline() {
     within(|| {
         let config = short_queues();
         let settings = FrameSettings {
+            track_clock: TrackClockSettings {
+                lockstep_substeps: Some(1),
+                ..FrameSettings::default().track_clock
+            },
             clock_mode: ClockMode::Lockstep,
-            lockstep_substeps: Some(1),
             ..FrameSettings::default()
         };
         let mut rig = Rig::with(&config, &settings, ConductorDrive::Owned);

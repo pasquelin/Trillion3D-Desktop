@@ -38,7 +38,7 @@ use t3dd_ecs::{
     Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, WakeAt, World, system,
 };
 use t3dd_frame::clock::{ClockMode, SimClock, StepMode, TrackClock};
-use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, TrackGraphs};
+use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, TrackClockSettings, TrackGraphs};
 use t3dd_frame::settings::FrameIdleSettings;
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
 use t3dd_frame::track::TrackState;
@@ -670,8 +670,11 @@ fn no_sleep_in_a_mode_without_the_jump() {
         held_awake(&mut rig, track, start, "external", beat);
         // In lockstep, two steps per image of the output.
         let lockstep = FrameSettings {
+            track_clock: TrackClockSettings {
+                lockstep_substeps: Some(2),
+                ..FrameSettings::default().track_clock
+            },
             clock_mode: ClockMode::Lockstep,
-            lockstep_substeps: Some(2),
             ..FrameSettings::default()
         };
         let mut rig = Rig::new(2, &lockstep);

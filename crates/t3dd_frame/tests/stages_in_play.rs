@@ -26,7 +26,7 @@ use t3dd_frame::commands::{FRAME_SET, FrameStatus, StatusBoard};
 use t3dd_frame::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, ImageGroup, ImageOutcome, ImageReport,
     ImageRequest, NoServices, OutputBoard, OutputId, OutputRedraw, OutputStage, ParkWaiter,
-    StageLease, StageRequest, StageState, WakeHandle, codes,
+    StageLease, StageRequest, StageState, TrackClockSettings, WakeHandle, codes,
 };
 use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_frame::test_support::NeverDueStage;
@@ -1555,8 +1555,11 @@ const STEPS_WATCHED: core::time::Duration = core::time::Duration::from_millis(4 
 /// frame, driven as `drive`; a track at 120 steps a second that plays.
 fn lockstep_rig(drive: ConductorDrive) -> (Rig, OutputBoard, TrackId, Arc<Probe>) {
     let settings = FrameSettings {
+        track_clock: TrackClockSettings {
+            lockstep_substeps: Some(2),
+            ..FrameSettings::default().track_clock
+        },
         clock_mode: ClockMode::Lockstep,
-        lockstep_substeps: Some(2),
         ..FrameSettings::default()
     };
     let (mut rig, board) = board_rig_with(

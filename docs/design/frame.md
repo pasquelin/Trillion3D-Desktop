@@ -4256,6 +4256,12 @@ Ce que cet amendement demande aux autres lots (à écrire par leurs designs) :
 5. **État de l'art (DEC-313)** : sans objet, aucun algorithme ni méthode neufs.
 
 
+**Amendement 52, « Les neuf réglages de l'horloge d'une piste, tenus une fois dans `FrameSettings` »** (2026-12-13 ; écrit par l'implémenteur de `lot/doublons-37-champs`, partie de `develop` à `f2903b7e7`, pour la chasse aux doublons (recompte du 2026-12-13, sujet 8, « Réunir », décidé par le mainteneur) ; numéro vérifié libre le 2026-12-13 sur `develop`, sur toutes les branches locales et dans tous les arbres de travail (51 tenu par `lot/doublons-35-choix`) ; **à valider (relecture en cours)** ; aucune promesse retirée (DEC-264), aucun réglage neuf, aucun code d'erreur neuf, aucune commande neuve, aucun `unsafe`, aucune dépendance neuve ; rien de ce que voient la console, l'éditeur et MCP ne change). Le statut et le bloc « Validation » ne changent pas.
+
+1. **`FrameSettings` tient ses neuf réglages de l'horloge dans un seul champ public, `track_clock: TrackClockSettings`**, au lieu de neuf champs (`time_scale`, `catchup_span_ms`, `max_ticks_per_job`, `max_backlog_ticks`, `backlog_lots`, `max_pending_ticks`, `min_step_fraction`, `max_step_ticks`, `lockstep_substeps`) recopiés un à un dans un `TrackClockSettings` par la méthode `FrameSettings::track_clock()`. Cette méthode est retirée : ses appelants (le conducteur, les essais) lisent le champ, la même valeur (`TrackClockSettings` est `Copy`, neuf champs, aucun coût de plus : la copie que faisait la méthode reste la seule). Les bornes de ces neuf réglages se vérifient toujours dans `FrameSettings::check` et `read`, sur `self.track_clock.*`.
+2. **Coût** : aucun ; aucune allocation, aucun appel de plus sur le chemin d'une image.
+3. **État de l'art (DEC-313)** : la composition (un champ qui porte le sous-ensemble partagé, plutôt que ses champs recopiés et une méthode qui les rassemble) est la forme ordinaire en Rust ; aucun outil de recherche sur le web n'était disponible à l'implémenteur, qui le dit.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
