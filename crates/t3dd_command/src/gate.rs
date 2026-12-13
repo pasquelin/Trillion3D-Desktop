@@ -2198,7 +2198,7 @@ impl Registry {
     /// read before the job is launched, so that its end, applied at a boundary however soon,
     /// never ranks before its start. Nothing for a dry run, which writes nothing, nor for a
     /// source that keeps no start.
-    fn start_date(
+    pub(crate) fn start_date(
         &self,
         envelope: &Envelope,
         decl: &'static CommandDecl,
@@ -2233,7 +2233,11 @@ impl Registry {
 
 /// Writes the start `date` of the job of `envelope` in the ring of `source`, once the job has
 /// started: a copy of nine words. Nothing for a job refused (`busy`, no runner): nothing left.
-fn note_start(mut date: crate::record::JobStart, envelope: &Envelope, source: &mut CallSource) {
+pub(crate) fn note_start(
+    mut date: crate::record::JobStart,
+    envelope: &Envelope,
+    source: &mut CallSource,
+) {
     if let Some(job) = envelope.job {
         date.job = crate::record::job_word(job);
         source.starts.note(date);
