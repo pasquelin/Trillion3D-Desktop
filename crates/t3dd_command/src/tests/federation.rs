@@ -39,13 +39,13 @@ struct ScriptHeld {
 
 /// What the stand-in of the transport holds, shared with the test.
 #[derive(Default)]
-struct Script {
+pub(super) struct Script {
     /// The readings, calls, starts and cancels, under one lock.
     held: Mutex<ScriptHeld>,
     /// The closes heard.
     closes: AtomicUsize,
     /// The calls handed so far.
-    handed: AtomicUsize,
+    pub(super) handed: AtomicUsize,
     /// A cancel is noted but not answered: the test answers the call itself.
     deaf_to_cancels: AtomicBool,
 }
@@ -76,7 +76,7 @@ impl Script {
     }
 
     /// Takes the oldest call of `command` and answers it `done`, with an empty result.
-    fn answer_done(&self, command: &str) -> Outcome {
+    pub(super) fn answer_done(&self, command: &str) -> Outcome {
         let (_, reply) = self.take_call(command).ok_or("no call handed")?;
         reply.answer(ProviderOutcome::Written(written_envelope("done")));
         Ok(())
@@ -142,7 +142,7 @@ impl ProviderTransport for Scripted {
 const DEV: &[&str] = &["dev"];
 
 /// The arguments of `command.provider.enable` and `command.provider.disable` for `dev`.
-const DEV_PROVIDER: &str = "{\"provider\":\"dev\"}";
+pub(super) const DEV_PROVIDER: &str = "{\"provider\":\"dev\"}";
 
 /// A registry of the foundation, the module `demo` and the commands of the federation, of
 /// `values`, its jobs held for the test.
@@ -167,7 +167,7 @@ fn declare_dev_waking(registry: &Registry, wake: Box<dyn ServiceWaker>) -> Outco
 }
 
 /// The provider `dev` declared on `registry`: its script and the count of its wakes.
-fn declare_dev(registry: &Registry) -> Outcome<(Arc<Script>, Arc<AtomicUsize>)> {
+pub(super) fn declare_dev(registry: &Registry) -> Outcome<(Arc<Script>, Arc<AtomicUsize>)> {
     let wakes = Arc::new(AtomicUsize::new(0));
     let script = declare_dev_waking(registry, Box::new(CountingWaker(Arc::clone(&wakes))))?;
     Ok((script, wakes))
@@ -218,7 +218,7 @@ fn catalogue(entries: &[Value]) -> Vec<u8> {
 
 /// The catalogue of the tooling of these tests: `dev.check.run` (observe) and `dev.setting.save`
 /// (persist).
-fn tooling() -> Vec<u8> {
+pub(super) fn tooling() -> Vec<u8> {
     catalogue(&[
         entry("dev.check.run", "observe", "how many steps"),
         entry("dev.setting.save", "persist", "how many steps"),
@@ -275,7 +275,11 @@ fn final_answer_among(
 
 /// Calls `name` with `args` as a person at a terminal (every class, `admin`): the envelope given
 /// at once.
-fn call_as_person(registry: &Registry, name: &str, args: &str) -> Outcome<Box<Envelope>> {
+pub(super) fn call_as_person(
+    registry: &Registry,
+    name: &str,
+    args: &str,
+) -> Outcome<Box<Envelope>> {
     Ok(answered_now(
         registry,
         &mut local_person(true),
@@ -300,7 +304,7 @@ fn enable_with(
 }
 
 /// Inscribes `catalogue` for `dev`: the final envelope of `command.provider.enable`.
-fn enable(
+pub(super) fn enable(
     registry: &Registry,
     jobs: &HeldJobs,
     script: &Script,
@@ -334,7 +338,7 @@ fn job_of(envelope: &Envelope) -> Outcome<JobId> {
 }
 
 /// Takes the answers of the provider up: the pass of service, then the steps of their jobs.
-fn serve(registry: &Registry, jobs: &HeldJobs) {
+pub(super) fn serve(registry: &Registry, jobs: &HeldJobs) {
     registry.service_providers();
     jobs.run_once(registry);
 }

@@ -212,7 +212,17 @@ impl Session {
 
     /// A session of these settings.
     fn with(values: &CommandSettingsValues) -> Outcome<Self> {
-        let registry = registry_with(values, host(true), |builder| builder.add_set(&GI_JOBS))?;
+        Self::of(values, &[&GI_JOBS])
+    }
+
+    /// A session of these settings and of the module `demo` and `sets`.
+    fn of(values: &CommandSettingsValues, sets: &[&'static CommandSet]) -> Outcome<Self> {
+        let registry = registry_with(values, host(true), |builder| {
+            for set in sets {
+                builder.add_set(set)?;
+            }
+            Ok(())
+        })?;
         let jobs = held_jobs(&registry);
         let main = Track::open(&registry, TrackId::MAIN)?;
         let lent = TestWorld::lent(&main.limits);
@@ -1284,5 +1294,297 @@ fn an_exported_session_replays_each_call_once() -> Outcome {
         run.results()
     );
     assert_eq!(again.main.world.value, 7);
+    Ok(())
+}
+
+// --- The lines of a provider -------------------------------------------------------------------
+
+/// The detail `name` of `error`, as a text.
+fn detail_of(error: &CommandError, name: &str) -> Option<String> {
+    let t3dd_base::ErrorMessage::Built(message) = &error.0.message else {
+        return None;
+    };
+    message
+        .details
+        .iter()
+        .find(|(detail, _)| *detail == name)
+        .map(|(_, value)| match value {
+            t3dd_base::BuiltDetail::Text(text) => text.clone(),
+            t3dd_base::BuiltDetail::Unsigned(number) => number.to_string(),
+            other => format!("{other:?}"),
+        })
+}
+
+/// The one refusal the validation of `script` gives: its line and its error.
+fn refusal_of(registry: &Registry, script: &Script) -> Outcome<(usize, CommandError)> {
+    let mut errors = registry.validate_script(script);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    Ok(errors.pop().ok_or("a refusal")?)
+}
+
+#[cfg(feature = "federation")]
+mod federated {
+    use super::super::federation::{
+        DEV_PROVIDER, Script as Provider, call_as_person, declare_dev, enable, serve, tooling,
+    };
+    use super::*;
+    use core::sync::atomic::Ordering;
+
+    /// A session whose provider `dev` inscribed the tooling of the tests of the federation.
+    fn session() -> Outcome<(Session, Arc<Provider>)> {
+        let session = Session::of(&settings(), &[&crate::FEDERATION_SET, &GI_JOBS])?;
+        let (provider, _) = declare_dev(&session.registry)?;
+        let inscribed = enable(&session.registry, &session.jobs, &provider, tooling())?;
+        assert_eq!(inscribed.status, Status::Done, "{inscribed:?}");
+        Ok((session, provider))
+    }
+
+    /// A script of one line of `command`, recorded from `provider` when given.
+    fn provider_line(command: &str, provider: Option<&str>) -> Outcome<Script> {
+        let provider =
+            provider.map_or_else(String::new, |name| format!(",\"provider\":\"{name}\""));
+        script_of(&[&format!(
+            "{{\"call\":\"{command}\",\"args\":{{\"steps\":1}},\"track\":0,\"tick\":0{provider}}}"
+        )])
+    }
+
+    /// Replays `script` on `session` as its host drives it, the provider answering each call
+    /// handed `done`, until it is done.
+    fn replay_answered(
+        session: &mut Session,
+        provider: &Provider,
+        script: Script,
+    ) -> Outcome<ScriptRun> {
+        let mut run = replay_of(script);
+        for _ in 0..16 {
+            if run.is_done() {
+                break;
+            }
+            replay_step(session, &mut run);
+            session.jobs.run_once(&session.registry);
+            while provider.answer_done("dev.check.run").is_ok() {}
+            serve(&session.registry, &session.jobs);
+            for envelope in drain(&session.registry) {
+                run.collect(&session.registry, &envelope);
+            }
+        }
+        assert!(run.is_done(), "{:?}", run.stopped());
+        Ok(run)
+    }
+
+    #[test]
+    fn a_federated_call_enters_the_record_and_replays_through_its_provider() -> Outcome {
+        let (mut session, provider) = session()?;
+        let mut source = interface();
+        let pending = session.start(
+            &mut source,
+            CallRequest::json("dev.check.run", "{\"steps\":2}"),
+        )?;
+        session.jobs.run_once(&session.registry);
+        provider.answer_done("dev.check.run")?;
+        serve(&session.registry, &session.jobs);
+        assert_eq!(
+            session.final_answer(pending.invocation)?.status,
+            Status::Done
+        );
+        let exported = session.export(&mut source)?;
+        let [ScriptLine::Call(line)] = exported.lines.as_slice() else {
+            return Err(format!("{exported:?}").into());
+        };
+        assert_eq!(
+            (
+                line.name.as_str(),
+                line.args.as_str(),
+                line.provider.as_deref()
+            ),
+            ("dev.check.run", "{\"steps\":2}", Some("dev"))
+        );
+        assert!(session.registry.validate_script(&exported).is_empty());
+        // Replayed through the gate, and so through the provider: handed once more.
+        let handed = provider.handed.load(Ordering::Relaxed);
+        let run = replay_answered(&mut session, &provider, exported)?;
+        assert_eq!(provider.handed.load(Ordering::Relaxed), handed + 1);
+        let [result] = run.results() else {
+            return Err(format!("{:?}", run.results()).into());
+        };
+        assert_eq!(result.status, Status::Done, "{result:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_federated_line_takes_its_class_for_the_replay_scopes() -> Outcome {
+        let (session, _provider) = session()?;
+        let mut confirming = interface();
+        confirming
+            .set_grants(crate::endpoint::Grants::interface().under_confirmation(Effect::Persist));
+        let mut replay = |command: &str| -> Outcome<Box<Envelope>> {
+            let line = format!(
+                "{HEADER}\n{{\"call\":\"{command}\",\"args\":{{}},\"track\":0,\"provider\":\"dev\"}}"
+            );
+            let args = serde_json::json!({"script": line}).to_string();
+            Ok(session
+                .registry
+                .call(&mut confirming, CallRequest::json("script.run", &args))
+                .ready()
+                .ok_or("now")?)
+        };
+        // A line of the class `persist`, under confirmation for this caller: the replay asks a
+        // person first, as for a command of the host.
+        let asked = replay("dev.setting.save")?;
+        assert_eq!(
+            asked.error_code(),
+            Some(codes::NEEDS_CONFIRMATION),
+            "{asked:?}"
+        );
+        // A line of the class `observe`: it runs.
+        let started = replay("dev.check.run")?;
+        assert_eq!(started.status, Status::Pending, "{started:?}");
+        Ok(())
+    }
+
+    /// Checks that `script`, of one line of `dev` recorded from it, is refused before anything
+    /// runs on `session`: by `script.validate` and by `script.run`, `command.unavailable` with its
+    /// line and its provider, no job given.
+    fn refused_before_anything_runs(session: &Session, script: &Script) -> Outcome {
+        let (line, error) = refusal_of(&session.registry, script)?;
+        assert_eq!((line, error.code()), (2, codes::UNAVAILABLE), "{error:?}");
+        assert_eq!(detail_of(&error, "provider").as_deref(), Some("dev"));
+        assert_eq!(detail_of(&error, "line").as_deref(), Some("2"));
+        let given = session.jobs.given();
+        let args = serde_json::json!({"script": script.to_text()}).to_string();
+        let refused = session
+            .registry
+            .call(&mut interface(), CallRequest::json("script.run", &args))
+            .ready()
+            .ok_or("now")?;
+        assert_eq!(
+            refused.error_code(),
+            Some(codes::UNAVAILABLE),
+            "{refused:?}"
+        );
+        assert_eq!(session.jobs.given(), given);
+        let validated = session
+            .registry
+            .call(
+                &mut interface(),
+                CallRequest::json(
+                    "script.validate",
+                    &serde_json::json!({"script": script.to_text()}).to_string(),
+                ),
+            )
+            .ready()
+            .and_then(|envelope| {
+                envelope
+                    .result_as::<crate::commands::ScriptErrors>()
+                    .cloned()
+            })
+            .ok_or("the errors")?;
+        assert_eq!(validated.errors.len(), 1, "{validated:?}");
+        assert!(validated.errors[0].contains("dev"), "{validated:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_federated_line_without_its_provider_is_refused_before_anything_runs() -> Outcome {
+        let script = provider_line("dev.check.run", Some("dev"))?;
+        // The provider not declared.
+        let alone = Session::of(&settings(), &[&crate::FEDERATION_SET, &GI_JOBS])?;
+        refused_before_anything_runs(&alone, &script)?;
+        // Declared, then switched off.
+        let (session, _provider) = session()?;
+        assert!(session.registry.validate_script(&script).is_empty());
+        let off = call_as_person(&session.registry, "command.provider.disable", DEV_PROVIDER)?;
+        assert_eq!(off.status, Status::Done, "{off:?}");
+        refused_before_anything_runs(&session, &script)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_provider_line_held_by_the_host_or_another_provider_is_refused() -> Outcome {
+        let (session, _provider) = session()?;
+        // A name the host declares itself.
+        let host_held = script_of(&[
+            "{\"call\":\"demo.set\",\"args\":{\"value\":1},\"track\":0,\"provider\":\"dev\"}",
+        ])?;
+        let (_, error) = refusal_of(&session.registry, &host_held)?;
+        assert_eq!(error.code(), codes::UNAVAILABLE);
+        assert_eq!(detail_of(&error, "held_by").as_deref(), Some("host"));
+        // A name another provider inscribes now.
+        let moved = provider_line("dev.check.run", Some("tool"))?;
+        let (_, error) = refusal_of(&session.registry, &moved)?;
+        assert_eq!(error.code(), codes::UNAVAILABLE);
+        assert_eq!(detail_of(&error, "provider").as_deref(), Some("tool"));
+        assert_eq!(detail_of(&error, "held_by").as_deref(), Some("dev"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_provider_switched_off_during_a_replay_fails_its_line() -> Outcome {
+        let (mut session, provider) = session()?;
+        let script = script_of(&[
+            "{\"call\":\"dev.check.run\",\"args\":{},\"track\":0,\"tick\":0,\"provider\":\"dev\"}",
+            "{\"call\":\"dev.check.run\",\"args\":{},\"track\":0,\"tick\":4,\"provider\":\"dev\"}",
+        ])?;
+        let mut run = replay_of(script);
+        replay_step(&mut session, &mut run);
+        session.jobs.run_once(&session.registry);
+        provider.answer_done("dev.check.run")?;
+        serve(&session.registry, &session.jobs);
+        for envelope in drain(&session.registry) {
+            run.collect(&session.registry, &envelope);
+        }
+        assert_eq!(run.results().len(), 1);
+        let off = call_as_person(&session.registry, "command.provider.disable", DEV_PROVIDER)?;
+        assert_eq!(off.status, Status::Done, "{off:?}");
+        for _ in 0..8 {
+            if run.is_done() {
+                break;
+            }
+            replay_step(&mut session, &mut run);
+        }
+        assert!(run.is_done());
+        let statuses: Vec<_> = run.results().iter().map(|line| line.status).collect();
+        assert_eq!(statuses, [Status::Done, Status::Failed]);
+        assert!(
+            run.results()[1]
+                .envelope
+                .contains("command.unknown_command"),
+            "{:?}",
+            run.results()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_line_without_provider_is_played_by_whoever_inscribes_it() -> Outcome {
+        let (mut session, provider) = session()?;
+        let script = provider_line("dev.check.run", None)?;
+        assert!(session.registry.validate_script(&script).is_empty());
+        let handed = provider.handed.load(Ordering::Relaxed);
+        let run = replay_answered(&mut session, &provider, script)?;
+        assert_eq!(provider.handed.load(Ordering::Relaxed), handed + 1);
+        assert_eq!(run.results().len(), 1);
+        assert_eq!(run.results()[0].status, Status::Done);
+        Ok(())
+    }
+}
+
+#[cfg(not(feature = "federation"))]
+#[test]
+fn a_provider_line_is_refused_without_the_federation() -> Outcome {
+    let session = Session::new()?;
+    let script =
+        script_of(&["{\"call\":\"dev.check.run\",\"args\":{},\"track\":0,\"provider\":\"dev\"}"])?;
+    let (line, error) = refusal_of(&session.registry, &script)?;
+    assert_eq!((line, error.code()), (2, codes::UNAVAILABLE), "{error:?}");
+    assert!(
+        error.to_string().contains("this build has no federation"),
+        "{error}"
+    );
+    assert_eq!(detail_of(&error, "provider").as_deref(), Some("dev"));
+    // Without its provider, an unknown name, as at the gate.
+    let unknown = script_of(&["{\"call\":\"dev.check.run\",\"args\":{},\"track\":0}"])?;
+    let (_, error) = refusal_of(&session.registry, &unknown)?;
+    assert_eq!(error.code(), codes::UNKNOWN_COMMAND);
     Ok(())
 }
