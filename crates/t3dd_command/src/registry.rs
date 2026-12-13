@@ -2794,7 +2794,8 @@ impl Registry {
     /// it awake nor ask for a lot. Its table no longer full: the flag comes down, a barrier
     /// passes, and a call deposited while it was up asks for the next lot
     /// (`wake_for_deposit`). The flag is written only when it changes, and never read here.
-    pub(crate) fn boundary_ended(&self, inbound: &TrackInbound, left: BoundaryLeft) {
+    /// Whether it asks a lot of the track, which its report says (`BoundaryReport::goes_on`).
+    pub(crate) fn boundary_ended(&self, inbound: &TrackInbound, left: BoundaryLeft) -> bool {
         let freed = left.table_full == Some(false);
         if let Some(table_full) = left.table_full {
             inbound.table_full.store(table_full, Ordering::Relaxed);
@@ -2806,12 +2807,14 @@ impl Registry {
         }
         // One wake at most, whatever its reasons.
         let room_came = left.answers_wait && self.want_room_for(inbound);
-        if room_came
+        let goes_on = room_came
             || left.calls_carried
-            || ((freed || (left.read_bounded && !left.answers_wait)) && !inbound.inbound.is_empty())
-        {
+            || ((freed || (left.read_bounded && !left.answers_wait))
+                && !inbound.inbound.is_empty());
+        if goes_on {
             self.wake_service_for(inbound);
         }
+        goes_on
     }
 
     /// Node 2 of `track` ends (`play_boundary_reads`): what it left asks for the service
@@ -2831,21 +2834,26 @@ impl Registry {
     ///
     /// A node 2 that played nothing and left nothing: no atomic read; one that played reads:
     /// one look at its finished table; the track is found in the registry only when something
-    /// is left.
-    pub(crate) fn reads_ended(&self, track: TrackId, reads_left: bool, answers_wait: bool) {
+    /// is left. Whether it asks a lot of the track, which its report says (`ReadReport::goes_on`).
+    pub(crate) fn reads_ended(&self, track: TrackId, reads_left: bool, answers_wait: bool) -> bool {
         if !reads_left && !answers_wait {
-            return;
+            return false;
         }
         match self.tracks.get(usize::from(track.to_raw())) {
             Some(inbound) => {
                 // Past the return above, no read left means answers wait.
-                if reads_left || self.want_room_for(inbound) {
+                let goes_on = reads_left || self.want_room_for(inbound);
+                if goes_on {
                     self.wake_service_for(inbound);
                 }
+                goes_on
             }
             // A track never opened: no table holds answers, no mark gathers the reads left.
-            None if reads_left => self.wake_service_now(),
-            None => {}
+            None if reads_left => {
+                self.wake_service_now();
+                true
+            }
+            None => false,
         }
     }
 

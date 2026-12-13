@@ -392,6 +392,7 @@ impl HostStart {
                     profile: HostProfile::Development,
                     arguments,
                     sets: passed_sets(),
+                    program: t3dd_engine::ProgramCommands::NONE,
                 };
                 let host = match start_declaring(launch, &MODULES, &DIRECTORY) {
                     Ok(host) => host,

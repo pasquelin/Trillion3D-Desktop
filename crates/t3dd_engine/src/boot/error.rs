@@ -40,6 +40,12 @@ error_codes! {
     /// The thread of the conductor, made when a loop of the system takes the main thread, ended
     /// on a panic: the loop was asked to leave, and the host stopped as the panic unwound.
     pub CONDUCTOR_PANICKED = "engine.conductor_panicked";
+    /// The main track of the host is held already: by its conductor, by the facade, or by the
+    /// opener given before (`docs/design/core.md` amendment 68 point 11).
+    pub MAIN_TRACK_HELD = "engine.main_track_held";
+    /// The program holds the main track and has not opened it with its waker yet, or has closed
+    /// it since (the message says which): no server starts then (amendment 68 point 6 (i)).
+    pub MAIN_TRACK_NOT_OPEN = "engine.main_track_not_open";
 }
 
 /// The template of a refusal of the start: its text is made, its hint says what to do.
@@ -75,6 +81,18 @@ refusal!(
     "give the process more memory, or set the fact memory.allowed_bytes on a machine that has it"
 );
 refusal!(SCHEDULER, "correct the setting of the scheduler named");
+refusal!(
+    HELD,
+    "start the host without a conductor with MainTrackHolder::Program, and take the opener once"
+);
+refusal!(
+    NOT_OPEN,
+    "open the main track and set its waker (ProgramTrackOpener::open) before starting a server"
+);
+refusal!(
+    CLOSED,
+    "start every server while the main track is open, before the program closes it"
+);
 refusal!(
     RUNNING,
     "stop the host that runs before starting another in the same process"
@@ -183,6 +201,37 @@ pub fn host_already_running(hold: &JournalError) -> EngineError {
         other => format!("the waker of the journal is not held: {other}"),
     };
     refused(HOST_ALREADY_RUNNING, &RUNNING, text)
+}
+
+/// The main track held already: by the conductor of the host, by its facade, or by the opener
+/// given before.
+pub fn main_track_held() -> EngineError {
+    refused(
+        MAIN_TRACK_HELD,
+        &HELD,
+        String::from(
+            "the main track of this host is held already: by its conductor, by the facade, or by the opener given before",
+        ),
+    )
+}
+
+/// The main track held by the program, not open with its waker yet.
+pub fn main_track_not_open() -> EngineError {
+    refused(
+        MAIN_TRACK_NOT_OPEN,
+        &NOT_OPEN,
+        String::from("the program holds the main track and has not opened it with its waker yet"),
+    )
+}
+
+/// The main track held by the program, closed since it was opened: the code of a track not open,
+/// its own message and hint.
+pub fn main_track_closed() -> EngineError {
+    refused(
+        MAIN_TRACK_NOT_OPEN,
+        &CLOSED,
+        String::from("the program holds the main track and has closed it: no server starts now"),
+    )
 }
 
 /// The text a program writes on its standard error: the code, the message, the hint.

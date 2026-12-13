@@ -16,7 +16,7 @@ mod common;
 use t3dd_base::test_support::write_file;
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_engine::test_support::user_config_folder;
-use t3dd_engine::{HostLaunch, RunningHost, start};
+use t3dd_engine::{HostLaunch, ProgramCommands, RunningHost, start};
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::ALL_PROJECTS_FILE_NAME;
 use t3dd_settings::{SettingSetDecl, Settings};
@@ -67,6 +67,7 @@ fn launching(project: &Project, profile: HostProfile, more: &[&str]) -> HostLaun
         profile,
         arguments: project.arguments(more),
         sets: &PROBE_SETS,
+        program: ProgramCommands::NONE,
     }
 }
 
@@ -142,6 +143,7 @@ fn all_projects_never_read_by_a_shipped_game() {
         profile: HostProfile::ShippedGame,
         arguments,
         sets: &PROBE_SETS,
+        program: ProgramCommands::NONE,
     }));
     assert_eq!(get(&mut host, "probe.count").0, "3");
     assert!(
