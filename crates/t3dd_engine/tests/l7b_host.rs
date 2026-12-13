@@ -2572,15 +2572,36 @@ fn service_held(registry: &Registry) -> Result<ServiceLetGoOnDrop, String> {
     Ok(guard)
 }
 
-/// The count `field` of the main track of the engine of `registry`, as `frame.status` says it.
-fn main_track_count(registry: &Registry, field: &str) -> Result<u64, String> {
+/// The count `field` of the main track of the engine of `registry`, as `frame.status` says it;
+/// `None` before the first cycle of the loop, when it answers `command.unavailable` (`core.md`),
+/// any other failure an error.
+fn main_track_count_yet(registry: &Registry, field: &str) -> Result<Option<u64>, String> {
     let status =
         answer(registry, "frame.status", "{}").ok_or_else(|| String::from("frame.status waits"))?;
+    if status["status"] != "done" {
+        if status["error"]["code"] == "command.unavailable" {
+            return Ok(None);
+        }
+        return Err(format!("frame.status fails: {status}"));
+    }
     status["result"]["tracks"]
         .as_array()
         .and_then(|tracks| tracks.first())
         .and_then(|main| count_of(&main[field]))
+        .map(Some)
         .ok_or_else(|| format!("frame.status says {field}: {status}"))
+}
+
+/// `main_track_count_yet`, the loop past its first cycle.
+fn main_track_count(registry: &Registry, field: &str) -> Result<u64, String> {
+    main_track_count_yet(registry, field)?
+        .ok_or_else(|| String::from("frame.status: the loop has run no cycle yet"))
+}
+
+/// The steps the main track of the engine of `registry` played, as `frame.status` says them;
+/// `None` before the first cycle of the loop.
+fn steps_played_yet(registry: &Registry) -> Result<Option<u64>, String> {
+    main_track_count_yet(registry, "steps_played")
 }
 
 /// The steps the main track of the engine of `registry` played, as `frame.status` says them.
@@ -2625,7 +2646,9 @@ const LAUNCH_ONE_SERVICE_ONE_WAITED: &str = concat!(
 /// noting one: `drive` runs once that one worker of service is held; the main track goes on
 /// playing its steps. A switch of a module answers without a boundary of the track (`core.md`
 /// amendment 62 point 11): the drive may end within one step, so the track is seen playing a step
-/// past the count read before it, within the patience of the driver, never stuck.
+/// past the count read before it, within the patience of the driver, never stuck. The driver
+/// waits for the count first: `frame.status` answers `command.unavailable` before the first cycle
+/// of the loop (`core.md`).
 fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static) {
     let _alone = alone();
     let project = Project::new(Some(ONE_SERVICE_ONE_WAITED));
@@ -2634,6 +2657,11 @@ fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Se
         &NOTING_LIST,
     );
     driven(engine, lent, move |lent| {
+        // A failure ends the wait too, then is given back by the read that follows.
+        wait_until(lent, "the main track counts its steps", |lent| {
+            !matches!(steps_played_yet(lent), Ok(None))
+        })?;
+        steps_played(lent)?;
         let _held = service_held(lent)?;
         let before = steps_played(lent)?;
         drive(lent)?;
@@ -3068,12 +3096,12 @@ fn write_taken(registry: &Registry, write: u32) -> Result<bool, String> {
 /// takes nothing; a queue emptied meanwhile takes the next write (`false`).
 fn refused_past_a_boundary(registry: &Registry, write: u32) -> Result<bool, String> {
     // Before the first cycle of the loop, `frame.status` has no count yet: no step played.
-    let played = || steps_played(registry).unwrap_or_default();
-    let seen = played();
+    let played = || steps_played_yet(registry).map(Option::unwrap_or_default);
+    let seen = played()?;
     let mut first_return = None;
     let mut patience = Patience::new();
     loop {
-        let played = played();
+        let played = played()?;
         let past = match first_return {
             None => {
                 if played > seen {

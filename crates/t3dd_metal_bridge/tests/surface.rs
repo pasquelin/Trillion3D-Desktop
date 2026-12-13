@@ -1823,14 +1823,19 @@ mod apple {
         Ok(inscribed)
     }
 
-    /// The turns that prime a chain of the path `compose`: each image of the layer acquired and
-    /// presented twice, its texture inscribed at the first.
+    /// The turns that prime a chain of the path `compose`: every image of the layer acquired at
+    /// once, then each presented, its texture inscribed; then each acquired and presented once
+    /// more. Core Animation makes the texture of an image the first time it has none free: turns
+    /// that each present before the next acquisition may be given two textures over and over, and
+    /// the last only later, once the compositor holds the others longer (seen under a loaded
+    /// machine). Held at once, the images are given every texture of the layer.
     fn primed(
         device: &BridgeDevice,
         drawn: &mut BridgeSurface,
         presenter: &mut Presenter,
     ) -> Result<(), String> {
-        for _ in 0..drawn.made_images() * 2 {
+        take_all_and_present(device, drawn, presenter)?;
+        for _ in 0..drawn.made_images() {
             compose_turn(device, drawn, presenter)?;
         }
         Ok(())
@@ -1908,8 +1913,8 @@ mod apple {
         primed(device, &mut drawn, &mut presenter)?;
         let fresh = drawn.counters().fresh_images;
         check(
-            fresh <= u64::from(drawn.made_images()),
-            "a chain is inscribed at most once per image of the layer",
+            fresh == u64::from(drawn.made_images()),
+            "a primed chain is inscribed once per image of the layer",
         )?;
         let mut seen: Vec<Option<NativeSlot>> = vec![None; drawn.made_images() as usize];
         for _ in 0..ROUNDS {
