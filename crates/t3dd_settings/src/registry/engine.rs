@@ -2057,93 +2057,98 @@ impl SettingsRegistry {
         ctx: Ctx,
         value: &SettingValue,
     ) -> Outweighing {
-        self.outweighing_among(key, ctx, &[(key, value)])
-    }
-
-    /// What the other settings of the set of `key` do to it in `ctx`, the values `posed`
-    /// standing together in the set (a write of several values of a file of the author,
-    /// `docs/design/reglages.md`, amendment 52): `posed` holds the effective value of `key`, and
-    /// may hold values of other settings, of its set or not; those of its set are posed in one
-    /// copy of the set with it, so that the rule judges them together. The one judgment of
-    /// [`Self::outweighing`], which poses one value.
-    pub(crate) fn outweighing_among<'v>(
-        &self,
-        key: SettingKey,
-        ctx: Ctx,
-        posed: &[(SettingKey, &'v SettingValue)],
-    ) -> Outweighing {
         // The rule first: a set without one, almost every set, looks up nothing more.
-        let Some((info, state, rule)) = self
-            .info(key)
-            .filter(|info| info.key_slot.is_none())
-            .and_then(|info| {
-                let state = self.sets.get(info.set)?;
-                Some((info, state, state.decl.outweighs?))
-            })
-        else {
+        let Some((info, state, rule)) = self.outweighs_rule(key) else {
             return Outweighing::default();
         };
         let Some(reference) = self.reference(info.set, ctx) else {
             return Outweighing::default();
         };
-        // The values of the set among those posed, each with its field.
-        let of_set = |&(other, value): &(SettingKey, &'v SettingValue)| {
-            self.info(other)
-                .filter(|other| other.set == info.set && other.key_slot.is_none())
-                .map(|other| (other.field, value))
-        };
-        if !posed
-            .iter()
-            .filter_map(of_set)
-            .any(|(field, _)| field == info.field)
-        {
-            return Outweighing::default();
-        }
-        let copied;
-        let set = if posed
-            .iter()
-            .filter_map(of_set)
-            .all(|(field, value)| reference.read(field) == *value)
-        {
+        let posed;
+        let set = if reference.read(info.field) == *value {
             reference
         } else {
             let mut copy = reference.clone_set();
-            for (field, value) in posed.iter().filter_map(of_set) {
-                if copy.write(field, value).is_err() {
-                    return Outweighing::default();
-                }
+            if copy.write(info.field, value).is_err() {
+                return Outweighing::default();
             }
-            copied = copy;
-            &*copied
+            posed = copy;
+            &*posed
         };
-        // Each other field of the set, with its key.
-        let fields = state
-            .keys
+        outweighing_on(info, state, rule, set)
+    }
+
+    /// What the other settings of its set do to each value of `posed` in `ctx`, in the order of
+    /// `posed`, the values of one set standing together (a write of several values of a file of
+    /// the author, `docs/design/reglages.md`, amendment 52): the values are grouped by set once,
+    /// each set with a rule posed in one copy, and each value judged on it as
+    /// [`Self::outweighing`] judges one. `posed` names each setting once.
+    pub(crate) fn outweighing_together(
+        &self,
+        ctx: Ctx,
+        posed: &[(SettingKey, &SettingValue)],
+    ) -> Vec<Outweighing> {
+        let mut out: Vec<Outweighing> = core::iter::repeat_with(Outweighing::default)
+            .take(posed.len())
+            .collect();
+        // The values whose set has a rule, grouped by set: one sort, never a search per value.
+        let mut ruled: Vec<(usize, usize)> = posed
             .iter()
             .enumerate()
-            .filter_map(|(at, other)| Some((FieldIndex(u16::try_from(at).ok()?), (*other)?)));
-        let admitted = |field: FieldIndex, by: FieldIndex| {
-            crate::decl::outweighs_admitted(state.decl, field, by)
-        };
-        let by = rule(set, info.field)
-            .filter(|&by| admitted(info.field, by))
-            .and_then(|field| {
-                let other = state.keys.get(field.index()).copied().flatten()?;
-                Some((other, set.read(field)))
-            });
-        Outweighing {
-            by,
-            over: fields
-                .filter(|&(field, _)| {
-                    // The declaration first, a comparison of two scopes: the rule, which reads
-                    // the set, only for a pair it admits.
-                    field != info.field
-                        && admitted(field, info.field)
-                        && rule(set, field) == Some(info.field)
-                })
-                .map(|(field, other)| (other, set.read(field)))
-                .collect(),
+            .filter_map(|(at, (key, _))| Some((self.outweighs_rule(*key)?.0.set, at)))
+            .collect();
+        ruled.sort_unstable();
+        for group in ruled.chunk_by(|a, b| a.0 == b.0) {
+            let Some(&(set_rank, _)) = group.first() else {
+                continue;
+            };
+            let Some(reference) = self.reference(set_rank, ctx) else {
+                continue;
+            };
+            let field_of = |at: usize| -> Option<(FieldIndex, &SettingValue)> {
+                let (key, value) = posed.get(at)?;
+                Some((self.info(*key)?.field, *value))
+            };
+            let copied;
+            let set = if group.iter().all(|&(_, at)| {
+                field_of(at).is_some_and(|(field, value)| reference.read(field) == *value)
+            }) {
+                reference
+            } else {
+                let mut copy = reference.clone_set();
+                let written = group.iter().all(|&(_, at)| {
+                    field_of(at).is_some_and(|(field, value)| copy.write(field, value).is_ok())
+                });
+                if !written {
+                    continue;
+                }
+                copied = copy;
+                &*copied
+            };
+            for &(_, at) in group {
+                if let (Some((key, _)), Some(slot)) = (posed.get(at), out.get_mut(at))
+                    && let Some((info, state, rule)) = self.outweighs_rule(*key)
+                {
+                    *slot = outweighing_on(info, state, rule, set);
+                }
+            }
         }
+        out
+    }
+
+    /// The declaration of `key`, its set and the rule of what outweighs what in it; none for a
+    /// set without a rule, almost every set, or a setting per key.
+    fn outweighs_rule(
+        &self,
+        key: SettingKey,
+    ) -> Option<(
+        &crate::registry::SettingInfo,
+        &crate::registry::SetState,
+        crate::decl::SetOutweighs,
+    )> {
+        let info = self.info(key).filter(|info| info.key_slot.is_none())?;
+        let state = self.sets.get(info.set)?;
+        Some((info, state, state.decl.outweighs?))
     }
 
     /// The reference of `set` for `ctx`, to read: that of the context for a set with fields
@@ -5641,6 +5646,45 @@ impl JudgeScratch {
         if self.noted.insert((set, ctx)) {
             self.pending.push((set, ctx));
         }
+    }
+}
+
+/// What the other settings of the set of the setting `info` do to it, read on `set` (the
+/// reference of its set, or a copy with values posed): the setting whose value outweighs it, and
+/// those whose value it outweighs, by `rule`. A pair the declaration does not admit (two scopes, a
+/// setting per key) is set aside; no list when nothing is outweighed.
+fn outweighing_on(
+    info: &crate::registry::SettingInfo,
+    state: &crate::registry::SetState,
+    rule: crate::decl::SetOutweighs,
+    set: &dyn crate::decl::SettingSetValue,
+) -> Outweighing {
+    // Each other field of the set, with its key.
+    let fields = state
+        .keys
+        .iter()
+        .enumerate()
+        .filter_map(|(at, other)| Some((FieldIndex(u16::try_from(at).ok()?), (*other)?)));
+    let admitted =
+        |field: FieldIndex, by: FieldIndex| crate::decl::outweighs_admitted(state.decl, field, by);
+    let by = rule(set, info.field)
+        .filter(|&by| admitted(info.field, by))
+        .and_then(|field| {
+            let other = state.keys.get(field.index()).copied().flatten()?;
+            Some((other, set.read(field)))
+        });
+    Outweighing {
+        by,
+        over: fields
+            .filter(|&(field, _)| {
+                // The declaration first, a comparison of two scopes: the rule, which reads the
+                // set, only for a pair it admits.
+                field != info.field
+                    && admitted(field, info.field)
+                    && rule(set, field) == Some(info.field)
+            })
+            .map(|(field, other)| (other, set.read(field)))
+            .collect(),
     }
 }
 

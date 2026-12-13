@@ -719,6 +719,15 @@ fn no_value_on_an_absent_file_writes_nothing() -> Outcome {
     assert_eq!(envelope.status, Status::Done, "{envelope:?}");
     assert!(out.read.is_none() && out.text.is_none() && out.written.is_none());
     assert_eq!(tool.file(&path), None);
+    // Nor is a file that is there read: one past the bound of a read is left as it is, where a
+    // read would refuse it. Fault seen failing: the call failed on the bound of the file.
+    let mut tool = Tool::new(&path, Some(COMMENTED));
+    let mut trial = trial_of(&host, AuthorTarget::Project, Vec::new());
+    trial.limits.max_bytes = 8;
+    let (envelope, out) = tool.write(trial);
+    assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+    assert!(out.read.is_none() && out.text.is_none() && out.written.is_none());
+    assert_eq!(tool.file(&path).as_deref(), Some(COMMENTED));
     Ok(())
 }
 
@@ -760,6 +769,18 @@ fn several_values_are_judged_together_in_the_plan() -> Outcome {
         lines(&[named("floor.wanted", "5"), named("floor.least", "8")]),
         ["outweighed by floor.least: 8", "outweighs floor.wanted: 5"]
     );
+    // A setting named twice is written with its last value: only that one is said, once. Fault
+    // seen failing: both values were posed and both said.
+    assert_eq!(
+        lines(&[
+            named("floor.least", "3"),
+            named("floor.least", "8"),
+            named("floor.wanted", "5"),
+        ]),
+        ["outweighs floor.wanted: 5", "outweighed by floor.least: 8"]
+    );
+    // A name with an address, which a file of the author refuses, says nothing.
+    assert!(lines(&[named("floor.wanted@0", "5")]).is_empty());
     Ok(())
 }
 

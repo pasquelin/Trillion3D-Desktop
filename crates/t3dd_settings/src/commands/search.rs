@@ -54,8 +54,9 @@ pub struct SettingsSearch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NameOrder {
     keys: Box<[SettingKey]>,
-    /// The count of the declarations of the index it was made of: a page checks, in a build of
-    /// development, that it walks the order of its own registry.
+    /// The count of the declarations of the index it was made of: a page checks it against its
+    /// registry in a build of development, a rough guard by the count alone (two registries of
+    /// the same count pass it).
     declared: usize,
 }
 

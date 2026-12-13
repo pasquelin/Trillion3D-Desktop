@@ -1421,7 +1421,7 @@ impl AuthorFile {
 /// What [`write_author_values`] read and wrote.
 #[cfg(feature = "author-files")]
 pub struct AuthorValuesWritten {
-    /// The text read, with its hash; none: no file.
+    /// The text read, with its hash; none: no file, or no value to write (nothing is read).
     pub read: Option<SettingsText>,
     /// The text written; none: nothing changed, nothing written.
     pub text: Option<String>,
@@ -1443,24 +1443,27 @@ pub fn write_author_values(
     limits: &FileLimits,
     index: &DeclIndex,
 ) -> Result<AuthorValuesWritten, CommandError> {
+    // No value: nothing read, nothing written, an absent file not made, as the host leaves an
+    // idle file (`FileWork::is_idle`) without reading it.
+    if values.is_empty() {
+        return Ok(AuthorValuesWritten {
+            read: None,
+            text: None,
+            written: None,
+        });
+    }
     let read = read_settings_text(&mut ctx.files()?, &file.path, limits)
         .map_err(|error| settings_file_error(&error))?;
     let new_file = crate::file::NewAuthorFile::Made {
         directive: file.directive.as_deref(),
     };
-    // No value, nothing to write, an absent file not made: as the host leaves an idle file
-    // (`FileWork::is_idle`).
-    let text = if values.is_empty() {
-        None
-    } else {
-        crate::file::author_values_text(
-            read.as_ref().map(|read| read.text.as_str()),
-            values,
-            new_file,
-            index,
-        )
-        .map_err(|error| settings_file_error(&error))?
-    };
+    let text = crate::file::author_values_text(
+        read.as_ref().map(|read| read.text.as_str()),
+        values,
+        new_file,
+        index,
+    )
+    .map_err(|error| settings_file_error(&error))?;
     let written = match &text {
         Some(text) => Some(ctx.replace_files(&[FileWrite {
             path: &file.path,

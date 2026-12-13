@@ -220,7 +220,7 @@ pub(crate) fn write_plan(
             registry,
             &mut texts,
             (key, address),
-            &[(key, &outcome.value)],
+            &outcome.value,
         )),
     }
     let summary = match outcome.status {
@@ -238,47 +238,60 @@ pub(crate) fn write_plan(
 enum Left {
     /// A stronger position than the file keeps its value.
     Masked(Position),
-    /// The value of the setting at the address once written.
-    Leaves(SettingKey, crate::Address, SettingValue),
+    /// The common value of the setting once written.
+    Leaves(SettingKey, SettingValue),
 }
 
 /// What the plan of a write of `given` in the file of the author `source` says of the values it
 /// leaves (`docs/design/reglages.md` §3.8, amendments 45 and 52), nothing posed, in the order of
 /// the call: each masked by a stronger position than the file, or else outweighed by another
-/// setting of its set, or outweighing one, the values written judged together. Nothing for a
-/// value the call refuses: its refusal says it.
+/// setting of its set, or outweighing one, the values written judged together, each set posed
+/// once. A setting named twice is written once, with its last value: only that one is said.
+/// Nothing for a value the call refuses (a name with an address among them, which a file of the
+/// author never holds): its refusal says it.
 pub(crate) fn file_write_lines(
     registry: &SettingsRegistry,
     texts: &mut ValueTexts<'_>,
     given: GivenValues<'_>,
     source: Source,
 ) -> Vec<String> {
-    let left: Vec<Left> = given
+    let mut left: Vec<(SettingKey, Left)> = given
         .pairs()
+        .filter(|(name, _)| !name.contains('@'))
         .filter_map(|(name, value)| {
             let (key, address) = target_of(registry, name).ok()?;
             let row = first_row(registry, key, address)?;
             if let Some(stronger) = stronger_than(&row, source, |_| false) {
-                return Some(Left::Masked(stronger.position));
+                return Some((key, Left::Masked(stronger.position)));
             }
             let after = written_in_file(registry, (key, &row), (name, value), source)?;
-            Some(Left::Leaves(key, address, after))
+            Some((key, Left::Leaves(key, after)))
         })
         .collect();
+    // The last value of each setting named, in the order of the call.
+    let mut seen = HashSet::with_capacity(left.len());
+    left.reverse();
+    left.retain(|(key, _)| seen.insert(*key));
+    left.reverse();
     // The values that act once written, standing together in their sets.
     let posed: Vec<(SettingKey, &SettingValue)> = left
         .iter()
-        .filter_map(|left| match left {
-            Left::Leaves(key, _, value) => Some((*key, value)),
+        .filter_map(|(_, left)| match left {
+            Left::Leaves(key, value) => Some((*key, value)),
             Left::Masked(_) => None,
         })
         .collect();
+    let mut outweighed = registry
+        .outweighing_together(crate::registry::Ctx::Common, &posed)
+        .into_iter();
     let mut lines = Vec::new();
-    for left in &left {
+    for (_, left) in &left {
         match left {
             Left::Masked(position) => lines.push(masked_line(registry, *position)),
-            Left::Leaves(key, address, _) => {
-                lines.extend(left_lines(registry, texts, (*key, *address), &posed));
+            Left::Leaves(..) => {
+                if let Some(outweighing) = outweighed.next() {
+                    lines.extend(outweighing_lines(registry, texts, &outweighing));
+                }
             }
         }
     }
@@ -296,18 +309,17 @@ fn masked_line(registry: &SettingsRegistry, position: Position) -> String {
     format!("{MASKED_PLAN}{}", position_text(registry, position))
 }
 
-/// The lines of a plan that say what other settings of its set do to the value of `key` at
-/// `address` the call leaves, masked by nothing stronger, the values `posed` (that of `key`
-/// among them) standing together (`outweighing_lines`); none for an address that names no live
-/// context.
+/// The lines of a plan that say what other settings of its set do to `value`, the value of
+/// `key` at `address` the call leaves, masked by nothing stronger (`outweighing_lines`); none
+/// for an address that names no live context.
 fn left_lines(
     registry: &SettingsRegistry,
     texts: &mut ValueTexts<'_>,
     (key, address): (SettingKey, crate::Address),
-    posed: &[(SettingKey, &SettingValue)],
+    value: &SettingValue,
 ) -> Vec<String> {
     registry.context_of(address).map_or_else(Vec::new, |ctx| {
-        let outweighing = registry.outweighing_among(key, registry.ctx_for(key, ctx), posed);
+        let outweighing = registry.outweighing(key, registry.ctx_for(key, ctx), value);
         outweighing_lines(registry, texts, &outweighing)
     })
 }
