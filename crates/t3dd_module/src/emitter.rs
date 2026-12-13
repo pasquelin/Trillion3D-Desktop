@@ -17,8 +17,8 @@
 
 use std::sync::Arc;
 
-use t3dd_base::TickIndex;
-use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, MAIN_TRACK, Registry, TopicId};
+use t3dd_base::{TickIndex, TrackId};
+use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, Registry, TopicId};
 
 use crate::host::ModuleBoard;
 
@@ -77,7 +77,13 @@ pub(crate) fn emit_for_module(
     topic: TopicId,
     payload: [u64; EVENT_PAYLOAD_WORDS],
 ) -> bool {
-    registry.emit(topic, MAIN_TRACK, TickIndex(0), InvocationId::NONE, payload)
+    registry.emit(
+        topic,
+        TrackId::MAIN,
+        TickIndex(0),
+        InvocationId::NONE,
+        payload,
+    )
 }
 
 impl core::fmt::Debug for TopicEmitter {

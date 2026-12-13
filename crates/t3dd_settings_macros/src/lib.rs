@@ -51,6 +51,7 @@
 //! | `domain = "shadow"` | the domain of its settings, required: a setting is named `domain.field`; a domain of several segments (`shadow.cascade`) names a nested part |
 //! | `group = "name"` or `group = none` | the group of render levels of its settings, unless one says its own; required when a field does not say one; a name of one segment, no dot |
 //! | `check = function` | a pure check of a combination of fields, `fn(&dyn SettingSetValue) -> Result<(), CombinationError>` |
+//! | `outweighs = function` | which field outweighs the value of another, `fn(&dyn SettingSetValue, FieldIndex) -> Option<FieldIndex>`: a floor that lifts it, a ceiling that lowers it; a write says it (`setting.masked`, `setting.outweighs`) |
 //!
 //! On each field, `#[setting(…)]` (every field of the set is a setting):
 //!
@@ -61,7 +62,7 @@
 //! | `default = derived(rule, reads = ["fact", "domain.setting", "family.*"])` | a pure rule on the facts and on other settings, `fn(&FactView) -> SettingValue`; the `Default` of the set holds the rule's value on a machine that tells nothing, or the `Default` of the field's type when the rule gives a value of another kind (the type implements `Default`); a family, its `*` last, reads every fact and setting whose name starts with what comes before it and a dot, so `frame.family.*` reads each key of `frame.family.*.budget_permille`; a read with a `*` elsewhere (`frame.family.*.budget_permille`) is refused at compile time, as a name outside the grammar |
 //! | `machine = none` | the right value does not depend on the machine (DEC-105) |
 //! | `origin = "<kind>: <text>"` | `measure`, `trillion3d`, `standard`, `fact`, `reasoning` or `to_measure`, required |
-//! | `sources = "project, platform, scene, user, session"` | the sources that may give a value, one at least, required; none, and refused, for a setting fixed by the build (`takes_effect = build(…)`), which no file sets |
+//! | `sources = "project, platform, scene, user, session"` | the sources that may give a value, one at least, required; none, and refused, for a setting fixed by the build (`takes_effect = build(…)`), which no file sets. `all_projects` (the file for all the projects of the person, shown « Global ») is added without being written to a setting that admits `project`, and to the settings `editor.*`, `controls.look.*`, `controls.look_light.*` and `controls.look_compact.*`; never to a setting `simulation`, `setting.*` or `dev.*`, which refuse it written; any other may write it |
 //! | `writer = player` or `writer = author` | who may change it in a shipped game, required |
 //! | `scope = global`, `track`, `output` or `user` | one value for what; `global` when not said |
 //! | `simulation` | the value changes the result of the simulation: `scope = track` (DEC-136) |
@@ -91,7 +92,8 @@
 //! without `scope = track` (DEC-136); a setting `debug.*` marked `simulation` (DEC-144); `admin`
 //! on a setting that is not of `scope = global`, or in a named group (its own or its set's); a
 //! setting `editor.*` with the sources `project`, `platform` or `scene`
-//! (`setting.source_not_allowed`); a reload or a build without its reason; a type with
+//! (`setting.source_not_allowed`); the source `all_projects` written on a setting `simulation`,
+//! `setting.*` or `dev.*`; a reload or a build without its reason; a type with
 //! interior mutability (`Cell`, `RefCell`, an atomic, a lock…); `Option<Option<T>>`,
 //! `Option<SettingList<T>>`, a container in a list or per key, a text per key; a setting per
 //! key without its `keys`, or `keys` on another field; a `name` on a setting without key, or
@@ -134,8 +136,11 @@ pub fn derive_settings(input: TokenStream) -> TokenStream {
 }
 
 /// Derives `t3dd_settings::SettingType` for a closed choice: an enumeration of variants
-/// without fields, a value of which is the rank of its variant.
-#[proc_macro_derive(SettingChoice)]
+/// without fields, a value of which is the rank of its variant. `#[setting_choice(table)]`
+/// also writes its table, `ALL` and `rank`; `#[setting_choice(table, read)]`, `from_rank` too;
+/// the word `byte` adds `byte`, and `from_byte` with `read`; with the word `crate`, the table
+/// stays inside the crate of the type.
+#[proc_macro_derive(SettingChoice, attributes(setting_choice))]
 pub fn derive_setting_choice(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
     choice::derive(&input)

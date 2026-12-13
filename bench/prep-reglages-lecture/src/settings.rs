@@ -52,9 +52,6 @@ const CLOCK_CHANGES: &str = "T3DD_PREP_REGLAGES_LECTURE_CLOCK_CHANGES";
 /// "auto": a count read on the machine (DEC-148).
 const AUTO: &str = "auto";
 
-/// Milliseconds in a second.
-const MS_PER_SECOND: u64 = 1_000;
-
 /// The cores of the machine, read at the start, never assumed (DEC-148).
 pub struct Topology {
     /// Every logical processor.
@@ -210,8 +207,8 @@ pub fn auto_readers(fastest: u64) -> Vec<u64> {
 
 /// The settings, as read.
 pub struct Settings {
-    pub forms: Vec<String>,
-    pub writers: Vec<String>,
+    pub forms: Vec<&'static str>,
+    pub writers: Vec<&'static str>,
     pub readers: Vec<u64>,
     /// `auto` or `set`.
     pub readers_from: String,
@@ -227,26 +224,17 @@ pub struct Settings {
     pub clock_changes: u64,
 }
 
+/// The setting of the counts of readers.
+const READERS: &str = "T3DD_PREP_REGLAGES_LECTURE_READERS";
+
 /// The counts of readers: `auto` (by default) or whole numbers of one at least, sorted, each
 /// once.
 fn readers_in(text: Option<&str>, fastest: u64) -> Result<(Vec<u64>, String), Stop> {
     match text {
         None | Some(AUTO) => Ok((auto_readers(fastest), AUTO.to_owned())),
         Some(list) => {
-            let mut counts = Vec::new();
-            for item in list.split(',').map(str::trim) {
-                match item.parse::<u64>() {
-                    Ok(n) if n >= 1 => counts.push(n),
-                    _ => {
-                        return Err(Stop::Usage(format!(
-                            "T3DD_PREP_REGLAGES_LECTURE_READERS must be '{AUTO}' or whole \
-                             numbers of one at least separated by commas, not '{list}'"
-                        )));
-                    }
-                }
-            }
-            counts.sort_unstable();
-            counts.dedup();
+            let counts = bench_runner::sorted_wholes_from(READERS, list, 1)
+                .map_err(|stop| stop.told(&format!("or '{AUTO}'")))?;
             Ok((counts, "set".to_owned()))
         }
     }
@@ -271,10 +259,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         &WRITERS,
     )?;
     let topology = topology();
-    let (readers, readers_from) = readers_in(
-        setting_text("T3DD_PREP_REGLAGES_LECTURE_READERS")?.as_deref(),
-        topology.fastest,
-    )?;
+    let (readers, readers_from) = readers_in(setting_text(READERS)?.as_deref(), topology.fastest)?;
     let least_passes = if trial { 1 } else { LEAST_PASSES };
     let passes = whole_setting(
         "T3DD_PREP_REGLAGES_LECTURE_PASSES",
@@ -324,8 +309,8 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
 /// times. The step of the clock (`…_CLOCK_CHANGES`) describes the clock, not the measure: it
 /// keeps the published name.
 fn variant_parts(
-    forms: &[String],
-    writers: &[String],
+    forms: &[&str],
+    writers: &[&str],
     readers: Option<&[u64]>,
     measure: &[(&str, u64, u64)],
 ) -> Vec<String> {
@@ -383,7 +368,7 @@ impl Settings {
             "warmup_limit_ms": self.warmup_limit_ms,
             "passes": self.passes,
             "rounds": self.rounds,
-            "series_limit_ms": self.series_limit_s.saturating_mul(MS_PER_SECOND),
+            "series_limit_ms": self.series_limit_s.saturating_mul(bench_runner::MILLIS_PER_SECOND),
             "rate_hz": self.rate_hz,
             "seed": self.seed,
             "clock_changes": self.clock_changes,
@@ -425,7 +410,6 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::owned;
 
     #[test]
     fn the_readers_are_one_half_and_all_of_the_fastest_level() {
@@ -443,6 +427,8 @@ mod tests {
         assert!(matches!(readers_in(Some("8,1,8"), 8), Ok((r, _)) if r == [1, 8]));
         assert!(matches!(readers_in(Some("0"), 8), Err(Stop::Usage(_))));
         assert!(matches!(readers_in(Some("two"), 8), Err(Stop::Usage(_))));
+        // The refusal says the word that the setting also takes.
+        assert!(readers_in(Some("two"), 8).is_err_and(|stop| stop.message().contains("or 'auto'")));
     }
 
     /// One cache of a kind present that gives no line while its size is read is a line unread,
@@ -497,7 +483,7 @@ mod tests {
         let named = |forms: &[&str], writers: &[&str], readers: Option<&[u64]>| {
             bench_runner::variant_name(
                 "bench/resultats/P1/prep-reglages-lecture.json",
-                &variant_parts(&owned(forms), &owned(writers), readers, &[]),
+                &variant_parts(forms, writers, readers, &[]),
             )
         };
         assert_eq!(
@@ -515,7 +501,7 @@ mod tests {
         // A setting of the measure off its default names the result; at its default, not.
         let measure = [("column", 100_000, 1_000_000), ("passes", 100, 100)];
         assert_eq!(
-            variant_parts(&owned(&FORMS), &owned(&WRITERS), None, &measure),
+            variant_parts(&FORMS, &WRITERS, None, &measure),
             ["column-100000"]
         );
     }

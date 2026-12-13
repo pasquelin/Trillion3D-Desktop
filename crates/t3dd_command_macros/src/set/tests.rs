@@ -171,7 +171,7 @@ fn accepted_set_writes_its_parts() -> Result<(), String> {
         "details : \"Answers the step reached;\\none step at least.\"",
         "examples : & [:: t3dd_command :: Example { args : r#\"{\"steps\": 1}\"# , result : :: core :: option :: Option :: Some (r#\"{\"tick\": 1}\"#) }]",
         "errors : & [& codes :: NOT_PAUSED]",
-        "requires : :: t3dd_command :: Capabilities :: NONE . union (:: t3dd_command :: Capabilities :: GPU) . union (:: t3dd_command :: Capabilities :: DOCUMENT_OPEN)",
+        "requires : :: t3dd_command :: Capabilities :: NONE . with (:: t3dd_command :: Capabilities :: GPU) . with (:: t3dd_command :: Capabilities :: DOCUMENT_OPEN)",
         "when_module_off : :: t3dd_command :: WhenModuleOff :: Allow",
         "admin : true",
         "idempotent : true",
@@ -960,6 +960,11 @@ fn keys_stand_in_their_place() -> Result<(), String> {
              command `demo.sim.step` is `control`",
         ),
         (
+            quote!(connection_state),
+            "`connection_state` says that an `observe` command opens or ends a state of its own \
+             connection; the command `demo.sim.step` is `control`",
+        ),
+        (
             quote!(rate = 3 per second),
             "`rate` is the quota of a game action: the command `demo.sim.step` is not `play = input`",
         ),
@@ -1655,8 +1660,8 @@ fn raw_capability_is_read_as_its_word() -> Result<(), String> {
     )?;
     holds(
         &code,
-        "requires : :: t3dd_command :: Capabilities :: NONE . union (:: t3dd_command :: \
-         Capabilities :: GPU) . union (:: t3dd_command :: Capabilities :: WINDOW)",
+        "requires : :: t3dd_command :: Capabilities :: NONE . with (:: t3dd_command :: \
+         Capabilities :: GPU) . with (:: t3dd_command :: Capabilities :: WINDOW)",
     )?;
     Ok(())
 }
@@ -1773,6 +1778,30 @@ fn command_types_pose_the_reflection_only() -> Result<(), String> {
                 }
             },
             "`trusted` says how far a text of a result is to be trusted",
+        ),
+        (
+            Role::Args,
+            TokenStream::new(),
+            quote! {
+                pub struct Drag {
+                    pub x: f64,
+                    #[reflect(skip)]
+                    pub cache: u32,
+                }
+            },
+            "`skip` leaves a field out of the walk; the arguments of `Drag` are kept from one \
+             call to the next",
+        ),
+        (
+            Role::Result,
+            TokenStream::new(),
+            quote! {
+                pub enum Seen {
+                    Value(#[reflect(skip)] u32),
+                }
+            },
+            "`skip` leaves a field out of the walk; the result of `Seen` is kept from one call \
+             to the next",
         ),
     ] {
         let text = typed(role, arguments, item).err().ok_or("accepted")?;

@@ -2,7 +2,7 @@
 
 use crate::error::BaseError;
 use crate::rate::{Rate, VIDEO_RATE_DENOMINATOR, VIDEO_RATE_FACTOR};
-use crate::text::{LeadingZeros, decimal_digits, read_number, write_padded};
+use crate::text::{DECIMAL_BASE, LeadingZeros, decimal_digits, read_number, write_padded};
 use crate::time::{
     HOURS_PER_DAY, MINUTES_PER_HOUR, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
 };
@@ -30,6 +30,19 @@ const DROP_FRAME_RATES: [(u32, u32, u64); 2] = [
 
 /// Fixed (format): the digits of the hours, minutes and seconds fields.
 const FIELD_DIGITS: usize = 2;
+
+/// Fixed (format): the first value of the hours, minutes and seconds fields that takes more
+/// digits than `FIELD_DIGITS`: the base of the decimals to that power, 100, in the type of
+/// the fields.
+const FIELD_PAST: u8 = {
+    let mut past = 1;
+    let mut digits = 0;
+    while digits < FIELD_DIGITS {
+        past *= DECIMAL_BASE;
+        digits += 1;
+    }
+    past
+};
 
 /// Fixed (format): the digits of the image field written at least: two.
 const FRAME_FIELD_MIN_DIGITS: usize = 2;
@@ -245,6 +258,23 @@ impl Timecode {
         )
     }
 
+    /// Whether the text form of this time code reads back (`parse` of `write_text`): the
+    /// hours, the minutes and the seconds take two digits each, below 100; the images any
+    /// count. Refused with the error `parse` gives that text. Without writing it: what a time
+    /// code given typed is checked with, as its text would be read.
+    pub fn check_text_form(self) -> Result<(), BaseError> {
+        if [self.hours, self.minutes, self.seconds]
+            .into_iter()
+            .all(|field| field < FIELD_PAST)
+        {
+            Ok(())
+        } else {
+            Err(BaseError::TextInvalid {
+                expected: TIMECODE_TEXT_FORM,
+            })
+        }
+    }
+
     /// Reads the text form; returns the time code and whether it is written with dropped
     /// frame numbers. The ranges of the fields are checked against a format by `to_index`.
     pub fn parse(text: &str) -> Result<(Timecode, bool), BaseError> {
@@ -297,10 +327,37 @@ mod tests {
     use crate::HasErrorCode;
     use crate::error::codes;
     use crate::test_support::{Outcome, refused};
-    use std::error::Error;
 
     /// Image indices checked from zero at each format.
     const INDICES_CHECKED: u64 = 1_000_000;
+
+    /// The text form of a time code reads back exactly when `check_text_form` accepts it, with
+    /// the same refusal, at the edges of two digits and of a byte.
+    #[test]
+    fn the_text_form_is_checked_as_it_reads_back() {
+        let edges = [0_u8, 99, 100, 255];
+        for hours in edges {
+            for minutes in edges {
+                for seconds in edges {
+                    for frames in [0_u16, 99, 100, u16::MAX] {
+                        let timecode = Timecode {
+                            hours,
+                            minutes,
+                            seconds,
+                            frames,
+                        };
+                        for drop_frame in [false, true] {
+                            let mut out = [0u8; TIMECODE_TEXT_BYTES];
+                            let len = timecode.write_text(drop_frame, &mut out);
+                            let text = core::str::from_utf8(&out[..len]).unwrap_or_default();
+                            let read = Timecode::parse(text).map(|_| ());
+                            assert_eq!(read, timecode.check_text_form(), "{timecode:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// Images checked on each side of the end of a day.
     const AROUND_A_DAY: u64 = 10_000;
@@ -316,7 +373,7 @@ mod tests {
         })
     }
 
-    fn text(timecode: Timecode, drop_frame: bool) -> Result<String, Box<dyn Error>> {
+    fn text(timecode: Timecode, drop_frame: bool) -> Outcome<String> {
         let mut out = [0u8; TIMECODE_TEXT_BYTES];
         let len = timecode.write_text(drop_frame, &mut out);
         Ok(String::from_utf8(out[..len].to_vec())?)
@@ -440,7 +497,7 @@ mod tests {
         days: u64,
         per_second: u64,
         skipped: u64,
-    ) -> Result<u64, Box<dyn Error>> {
+    ) -> Outcome<u64> {
         let fields: Vec<u64> = written
             .split([':', ';'])
             .map(str::parse)

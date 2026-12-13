@@ -4,7 +4,7 @@
 
 use super::{Look, Rect};
 use crate::canvas::{Canvas, Pixel, mix};
-use crate::numbers::{HALF, HALVES, HALVES_F32, TWICE, TWICE_F32};
+use crate::numbers::{HALF, HALVES, TWICE, TWICE_F32};
 
 /// Fixed (math): three of the four corners of a box, walked round clockwise from the start of its
 /// top side.
@@ -50,11 +50,7 @@ pub fn rounded(
     }
     let radius = radius.clamp(0, rect.w.min(rect.h) / HALVES);
     let edge = border.map_or(0, |(_, edge)| edge.max(0));
-    let center = (
-        rect.x as f32 + rect.w as f32 / HALVES_F32,
-        rect.y as f32 + rect.h as f32 / HALVES_F32,
-    );
-    let half = (rect.w as f32 / HALVES_F32, rect.h as f32 / HALVES_F32);
+    let (center, half) = centre_and_half(rect);
     let rows = rect.y.max(0)..rect.bottom().min(i64::from(canvas.height()));
     let columns = rect.x.max(0)..rect.right().min(i64::from(canvas.width()));
     let band = radius.max(edge);
@@ -122,11 +118,7 @@ pub fn dashed(canvas: &mut Canvas, rect: Rect, radius: i64, (ink, edge, dash): (
     let radius = radius.clamp(0, rect.w.min(rect.h) / HALVES);
     let edge = edge.clamp(1, rect.w.min(rect.h));
     let dash = dash.max(1) as f32;
-    let center = (
-        rect.x as f32 + rect.w as f32 / HALVES_F32,
-        rect.y as f32 + rect.h as f32 / HALVES_F32,
-    );
-    let half = (rect.w as f32 / HALVES_F32, rect.h as f32 / HALVES_F32);
+    let (center, half) = centre_and_half(rect);
     let inner_half = (half.0 - edge as f32, half.1 - edge as f32);
     let (r, inner_radius) = (radius as f32, (radius - edge).max(0) as f32);
     // The straight lengths between the corners' circles, and a quarter of a circle.
@@ -294,11 +286,21 @@ pub fn chosen(canvas: &mut Canvas, look: &Look, rect: Rect, radius: i64) {
     rounded(canvas, rect, radius, Some(look.accent_soft), None);
 }
 
+/// The centre of `rect` and its half size, in fractions of a pixel: where a shape drawn by its
+/// distance is measured from. The centre is the rectangle's ([`Rect::centre`]).
+fn centre_and_half(rect: Rect) -> ((f32, f32), (f32, f32)) {
+    let (x, y) = rect.centre();
+    (
+        (x as f32, y as f32),
+        (rect.w as f32 * HALF, rect.h as f32 * HALF),
+    )
+}
+
 /// The ground of a line of a list chosen at `line` (a row of a tree, a line of a table): as
 /// [`chosen`], small corners, a point clear of the lines above and under.
 pub fn chosen_line(canvas: &mut Canvas, look: &Look, line: Rect) {
     let clear = look.row_clear.min(line.h / HALVES);
-    let ground = Rect::new(line.x, line.y + clear, line.w, line.h - TWICE * clear);
+    let ground = line.inset_y(clear);
     chosen(canvas, look, ground, look.radius_small);
 }
 
@@ -343,7 +345,7 @@ pub fn segment(
     width: f32,
     color: Pixel,
 ) {
-    let half = width / HALVES_F32;
+    let half = width * HALF;
     let reach = half + 1.0;
     let rows = ((from.1.min(to.1) - reach).floor() as i64).max(0)
         ..((from.1.max(to.1) + reach).ceil() as i64).min(i64::from(canvas.height()));
@@ -461,7 +463,7 @@ impl Shadow {
         self.spans.clear();
         // Every place below is taken from the top left corner of the box, so that a shadow of
         // the same makings is the same wherever it lies.
-        let half = (w as f32 / HALVES_F32, h as f32 / HALVES_F32);
+        let half = (w as f32 * HALF, h as f32 * HALF);
         let center = (half.0, drop as f32 + half.1);
         let resting = (center.0, center.1 - drop as f32);
         let spread = blur as f32;
@@ -477,7 +479,7 @@ impl Shadow {
                 }
                 let distance = box_distance(point, center, half, radius as f32);
                 // A smooth fall from the edge of the box to the end of the blur.
-                let t = ((distance + spread / HALVES_F32) / spread).clamp(0.0, 1.0);
+                let t = ((distance + spread * HALF) / spread).clamp(0.0, 1.0);
                 let weight = 1.0 - t * t * (SMOOTH_STEP_RISE - TWICE_F32 * t);
                 line[column as usize] = (weight.clamp(0.0, 1.0) * f32::from(alpha)).round() as u8;
             }
@@ -722,11 +724,8 @@ mod tests {
         color: Pixel,
     ) {
         let blur = blur.max(1);
-        let center = (
-            rect.x as f32 + rect.w as f32 / 2.0,
-            (rect.y + drop) as f32 + rect.h as f32 / 2.0,
-        );
-        let half = (rect.w as f32 / 2.0, rect.h as f32 / 2.0);
+        let (centre, half) = centre_and_half(rect);
+        let center = (centre.0, centre.1 + drop as f32);
         let rows = (rect.y + drop - blur).max(0)
             ..(rect.bottom() + drop + blur).min(i64::from(canvas.height()));
         let columns = (rect.x - blur).max(0)..(rect.right() + blur).min(i64::from(canvas.width()));

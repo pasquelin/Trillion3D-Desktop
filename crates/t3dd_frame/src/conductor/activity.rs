@@ -58,7 +58,8 @@ use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::CacheAligned;
 use t3dd_base::{
-    EngineError, ErrorCode, HasErrorCode, ModuleName, MonotonicClock, NameKey, Nanos, message,
+    EngineError, ErrorCode, HasErrorCode, ModuleName, MonotonicClock, NameKey, Nanos, TrackId,
+    message,
 };
 use t3dd_collections::{BoundedQueue, NameId};
 use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, Registry};
@@ -174,25 +175,14 @@ enum ReleaseCause {
     StageRemoved,
 }
 
-impl ReleaseCause {
-    /// Fixed (format): the causes in the order of their words in the event: 0 `key_dropped`, 1
-    /// `module_stopped`, 2 `command`, 3 `stage_removed`.
-    const ALL: [Self; 4] = [
-        Self::KeyDropped,
-        Self::ModuleStopped,
-        Self::Command,
-        Self::StageRemoved,
-    ];
-
-    /// The word of the cause in the event: its rank in `ALL`.
-    fn word(self) -> u64 {
-        Self::ALL
-            .iter()
-            .position(|&cause| cause == self)
-            .and_then(|rank| u64::try_from(rank).ok())
-            .unwrap_or(u64::MAX)
-    }
-}
+// The causes in the order of their words in the event: 0 `key_dropped`, 1 `module_stopped`,
+// 2 `command`, 3 `stage_removed`.
+t3dd_base::define_choice_table!(pub(crate) ReleaseCause {
+    KeyDropped,
+    ModuleStopped,
+    Command,
+    StageRemoved
+});
 
 /// One place of activity of a stage.
 #[derive(Debug)]
@@ -462,7 +452,7 @@ impl Board {
                 u64::from(holder),
                 u64::from(module),
                 holds,
-                cause.word(),
+                crate::commands::word_of(cause.rank()),
                 0,
             ],
         );
@@ -478,7 +468,7 @@ impl Board {
         };
         registry.emit(
             topic,
-            t3dd_command::MAIN_TRACK,
+            TrackId::MAIN,
             t3dd_base::TickIndex(0),
             InvocationId::NONE,
             words,
@@ -1701,6 +1691,7 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_base::test_support::Lift;
 
     fn board(holders: u32) -> OutputBoard {
         let board = OutputBoard::new(
@@ -1897,6 +1888,8 @@ mod tests {
         let releaser = board.activity_releaser();
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| -> Result<(), FrameError> {
+            // Raised as it falls, a failure included: the releaser ends before the scope waits.
+            let releasing = Lift::releasing(&done);
             scope.spawn(|| {
                 while !done.load(Ordering::Acquire) {
                     let _ = releaser.release(ModuleName("frame_test.first"));
@@ -1913,7 +1906,7 @@ mod tests {
                 drop(hold);
                 drop(key);
             }
-            done.store(true, Ordering::Release);
+            drop(releasing);
             Ok(())
         })?;
         assert!(board.board.held_by_module().is_empty());

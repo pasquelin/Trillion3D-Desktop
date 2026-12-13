@@ -32,6 +32,12 @@ rollback = []
 # The in-process shortcut of paired tracks (`PairQueue`; docs/design/commandes.md §3.16).
 # Off by default. Marker: t3dd-option:t3dd_command:paired-tracks.
 paired-tracks = []
+# The federation of a provider outside the host (the tooling, the tool `t3dd`): its commands
+# inscribed after the freeze, in a new generation of the catalogue, each call a job relayed
+# through a transport (`ProviderTransport`, `Registry::declare_provider`; docs/design/
+# commandes.md, amendment 87 part B). Off by default: a shipped game holds nothing of it.
+# Marker: t3dd-option:t3dd_command:federation.
+federation = []
 # The aids the tests of other crates share (`test_support`: the two forms of a world of the
 # tests; docs/design/commandes.md amendment 50 point 2). Asked only by a `[dev-dependencies]`;
 # what it opens is under `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so
@@ -44,6 +50,9 @@ test-support = []
 # `serde_json` (§3.3.1). No derivation of serde: only its traits, through the adapters.
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
+# The alignment of a cache line (`CacheAligned`): the marks of the events that every emitter
+# reads and the sorter writes live alone on their line.
+t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_collections = { path = "../t3dd_collections" }
 t3dd_command_macros = { path = "../t3dd_command_macros" }
 # The journal: the registry writes there itself the panic of the handler of a job it catches
@@ -56,6 +65,9 @@ t3dd_reflect = { path = "../t3dd_reflect", features = ["serde"] }
 t3dd_math = { path = "../t3dd_math" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# The queues and the wake of a place of a local source, read by one load without a lock and
+# made again at an opening only (docs/design/commandes.md, amendment 88).
+arc-swap = { workspace = true }
 
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
 # for the tests that prove the boundary and node 1 allocate nothing.

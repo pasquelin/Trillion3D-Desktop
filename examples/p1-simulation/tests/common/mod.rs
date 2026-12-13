@@ -4,17 +4,17 @@
 //! served at each image of the main track, that hands each service to the test and keeps the
 //! registry of commands its preparation was lent.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::test_support::TestFolder;
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, Nanos};
 use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, Registry};
+use t3dd_engine::test_support::launch_arguments;
 use t3dd_engine::{Engine, EngineBuilder, error_text};
 use t3dd_module::{
-    BuildMark, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    BuildMark, ModuleDefinition, PrepareContext, PreparedModule, PresentModule, RunningModule,
+    ServiceContext, StopContext,
 };
 
 /// Fixed (structure): the instant of a due of service already passed, which makes the host serve
@@ -39,9 +39,7 @@ pub fn nothing_at_stop() {}
 static LENT: Mutex<Option<Arc<Registry>>> = Mutex::new(None);
 
 impl ModuleDefinition for Served {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -66,17 +64,11 @@ struct Running {
 }
 
 impl PreparedModule for Running {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Running {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
         (self.on_service)(&self.commands);
@@ -93,73 +85,30 @@ impl RunningModule for Running {
 
 /// The entry of the module of the tests in a list of present modules, `module` its definition.
 pub const fn present(module: &'static Served) -> PresentModule {
-    PresentModule {
-        name: ModuleName("served"),
-        extra_domains: &[],
-        requires: &[],
-        hosts: HostSet::of(&[HostKind::Game]),
-        switch_needs_admin: false,
-        needs: &[],
-        initial_state: InitialState {
-            development: true,
-            shipped: true,
-        },
+    PresentModule::new(
+        ModuleName("served"),
+        &[],
+        HostSet::of(&[HostKind::Game]),
         module,
-        reloadable: false,
-        fingerprint: LoadFingerprint {
-            toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-            build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-            api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        },
-    }
+    )
 }
 
 /// The directory of the engine of the tests: no module beyond those present.
 static DIRECTORY: [KnownModule; 0] = [];
 
-/// Numbers the folders of the tests of a process apart.
-static FOLDERS: AtomicU64 = AtomicU64::new(0);
-
 /// The folder of a test, removed at its end, failed or not.
-pub struct Folder(PathBuf);
+pub struct Folder(TestFolder);
 
 impl Folder {
     /// A folder of its own.
     pub fn new() -> Self {
-        Self(std::env::temp_dir().join(format!(
-            "t3dd-p1-simulation-{}-{}",
-            std::process::id(),
-            FOLDERS.fetch_add(1, Ordering::Relaxed)
-        )))
+        Self(TestFolder::new("t3dd-p1-simulation"))
     }
 
     /// The arguments of a launch on the project of the example, the folders of the user in this
     /// folder, then `more`.
     fn arguments(&self, more: &[&str]) -> Vec<String> {
-        let mut arguments = vec![
-            String::from("--project"),
-            env!("CARGO_MANIFEST_DIR").to_owned(),
-        ];
-        for (fact, name) in [
-            ("os.user_config_dir", "config"),
-            ("os.user_data_dir", "data"),
-            ("os.user_cache_dir", "cache"),
-        ] {
-            let folder = self.0.join(name);
-            if let Err(error) = std::fs::create_dir_all(&folder) {
-                panic!("the folder of a test is made: {error}");
-            }
-            let quoted = serde_json::Value::from(folder.display().to_string());
-            arguments.push(format!("--fact={fact}={quoted}"));
-        }
-        arguments.extend(more.iter().map(|argument| (*argument).to_owned()));
-        arguments
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
+        launch_arguments(self.0.path(), Path::new(env!("CARGO_MANIFEST_DIR")), more)
     }
 }
 

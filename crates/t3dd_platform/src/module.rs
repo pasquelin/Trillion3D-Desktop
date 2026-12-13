@@ -27,7 +27,6 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode, MonotonicClock};
 use t3dd_ecs::{EcsError, World};
 use t3dd_module::{
@@ -158,7 +157,7 @@ impl ModuleDefinition for WindowModule {
         for set in SETTING_SETS {
             declared.settings(set);
         }
-        declared.error_codes(codes::LIST.codes);
+        declared.error_codes(&codes::LIST);
         declared.resources(&WINDOW_RESOURCES);
         declared.commands(&commands::SET);
         for fact in FACTS {
@@ -429,7 +428,7 @@ struct Running {
 }
 
 impl RunningModule for Running {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_changed(
         &mut self,
@@ -466,16 +465,17 @@ impl RunningModule for Running {
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::{AtomicBool, Ordering};
-    use core::time::Duration;
     use std::sync::{Arc, Mutex, PoisonError};
 
-    use t3dd_base::test_support::until_within;
+    use t3dd_base::test_support::{Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
     use t3dd_base::{
         HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId,
     };
     use t3dd_command::{HostFacts, Registry};
     use t3dd_ecs::test_support::test_world;
-    use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
+    use t3dd_module::test_support::{
+        self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, types_of,
+    };
     use t3dd_module::{
         ChangeCause, EngineEnd, LeaveAsker, MainThreadDoor, MainThreadLoop, ModuleHost,
         ModuleState, PresentModule, ServeLent, ServiceContext, Switch, SwitchSense,
@@ -491,23 +491,8 @@ mod tests {
     use crate::commands::WindowState;
     use crate::conformance::{NativeLog, ReferenceBackend};
 
-    type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
     /// The directory of the tests: no module beyond those present.
     static DIRECTORY: &[KnownModule] = &[];
-
-    /// Fixed (structure): the dedicated threads the scheduler of the tests holds at once.
-    const DEDICATED_THREADS: usize = 8;
-
-    /// The track of the tests.
-    const TRACK: TrackId = TrackId::from_raw(0);
-
-    /// The bound of a wait for a state: long beside any load of the machine, a failure only when
-    /// the state never comes.
-    const STATE_WAIT: Duration = Duration::from_secs(30);
-
-    /// The pause between two looks of a wait.
-    const LOOK_PAUSE: Duration = Duration::from_millis(1);
 
     /// The reference realisation, made on the thread of the loop.
     fn reference() -> Result<Box<dyn WindowBackend>, WindowError> {
@@ -547,26 +532,26 @@ mod tests {
 
     static ON_REFERENCE_BARE: WindowModule = WindowModule::new(reference_bare);
 
-    static P_INPUT: PresentModule = present_module(
-        "input",
+    static P_INPUT: PresentModule = PresentModule::new(
+        ModuleName("input"),
         &[],
         HostSet::of(&[HostKind::Game]),
         &t3dd_input::MODULE,
     );
-    static P_WINDOW: PresentModule = present_module(
-        "window",
+    static P_WINDOW: PresentModule = PresentModule::new(
+        ModuleName("window"),
         &["input"],
         HostSet::of(&[HostKind::Game]),
         &ON_REFERENCE,
     );
-    static P_WINDOW_BARE: PresentModule = present_module(
-        "window",
+    static P_WINDOW_BARE: PresentModule = PresentModule::new(
+        ModuleName("window"),
         &["input"],
         HostSet::of(&[HostKind::Game]),
         &ON_REFERENCE_BARE,
     );
-    static P_WINDOW_NOTED: PresentModule = present_module(
-        "window",
+    static P_WINDOW_NOTED: PresentModule = PresentModule::new(
+        ModuleName("window"),
         &["input"],
         HostSet::of(&[HostKind::Game]),
         &ON_REFERENCE_NOTED,
@@ -652,7 +637,7 @@ mod tests {
         let mut host = ModuleHost::declare(
             &[&P_INPUT, window],
             DIRECTORY,
-            host_values(DEDICATED_THREADS),
+            host_values(TEST_DEDICATED_THREADS),
             clock,
         )?;
         let (commands, given, asker) = commands_of(&host, door)?;
@@ -668,14 +653,14 @@ mod tests {
     }
 
     /// Serves `host` until `name` is in `state`, the graphs of each generation put in force as
-    /// node S3 does: whether it came within `STATE_WAIT`.
+    /// node S3 does: whether it came within `TEST_WAIT_LIMIT`.
     fn serve_until(
         host: &mut ModuleHost,
         ctx: &mut ServiceContext<'_>,
         name: &str,
         state: ModuleState,
     ) -> bool {
-        until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             let wanted = host.board().wanted_generation();
             host.graphs_in_force(wanted);
             host.serve(
@@ -766,7 +751,7 @@ mod tests {
         let (mut host, given, asker, scheduler) = prepared(true, true)?;
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         };
@@ -778,7 +763,7 @@ mod tests {
         // The loop runs before the module is switched off, as in an engine, where it starts with
         // the engine: its waker set.
         let link = std::sync::Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
-        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || link
+        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || link
             .waker
             .get()
             .is_some()));
@@ -806,7 +791,7 @@ mod tests {
         let (mut host, given, asker, scheduler) = prepared(true, true)?;
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         };
@@ -819,7 +804,10 @@ mod tests {
         };
         let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
         assert!(
-            until_within(STATE_WAIT, LOOK_PAUSE, &mut || link.waker.get().is_some()
+            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || link
+                .waker
+                .get()
+                .is_some()
                 || main.is_finished()),
             "the loop runs or leaves"
         );
@@ -875,7 +863,7 @@ mod tests {
         let (mut host, given, _asker, scheduler) = prepared(true, true)?;
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         };
@@ -891,7 +879,10 @@ mod tests {
             let (fillers, full) = take_every_attached_place(scope, &scheduler)?;
             let main = std::thread::spawn(move || run.run(&NoEnd).err().map(|error| error.code));
             assert!(
-                until_within(STATE_WAIT, LOOK_PAUSE, &mut || link.waker.get().is_some()),
+                until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || link
+                    .waker
+                    .get()
+                    .is_some()),
                 "the loop runs without a life"
             );
             switch(&host, "window", true, 2)?;
@@ -912,7 +903,7 @@ mod tests {
                 "a window asked of the life refused is refused"
             );
             drop(fillers);
-            Ok::<(), Box<dyn std::error::Error>>(())
+            Outcome::Ok(())
         })?;
         host.stop_all(&mut ctx, ChangeCause::HostStop);
         scheduler.stop();
@@ -927,7 +918,7 @@ mod tests {
         let (mut host, given, asker, scheduler) = prepared(true, true)?;
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         };
@@ -937,7 +928,7 @@ mod tests {
             return Err("a loop was given".into());
         };
         let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
-        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || link
+        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || link
             .waker
             .get()
             .is_some()));
@@ -950,7 +941,7 @@ mod tests {
         assert!(main.join().unwrap_or(false), "it leaves without an error");
         switch(&host, "window", true, 2)?;
         assert!(
-            until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
                 let wanted = host.board().wanted_generation();
                 host.graphs_in_force(wanted);
                 host.serve(
@@ -984,7 +975,9 @@ mod tests {
         // The loop attaches by a life on its own thread: its class noted once it did.
         let link = Arc::clone(&client.shared.link);
         assert!(
-            until_within(STATE_WAIT, LOOK_PAUSE, &mut || link.main_class().is_some()),
+            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || link
+                .main_class()
+                .is_some()),
             "the loop attached the main thread"
         );
         // The class the loop posed on the main thread, as `window.status` says it.
@@ -1006,7 +999,7 @@ mod tests {
             .request_create(&spec)
             .map_err(|refused| refused.to_string())?;
         assert!(
-            until_within(STATE_WAIT, LOOK_PAUSE, &mut || client
+            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || client
                 .window(id)
                 .is_ok_and(|view| view.created)),
             "the loop serves the life running"
@@ -1028,7 +1021,7 @@ mod tests {
         let (mut host, given, asker, scheduler) = prepared_with(&P_WINDOW_NOTED, true, true)?;
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         };
@@ -1038,7 +1031,7 @@ mod tests {
         let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
         // The loop runs, as in an engine, where it starts with the engine: its thread attached,
         // its realisation made, the module not installed yet.
-        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             CANCELLED_LOOP_MADE.load(Ordering::SeqCst)
         }));
         assert_eq!(host.board().state_of("window"), Some(ModuleState::Starting));
@@ -1064,7 +1057,7 @@ mod tests {
         let (mut host, given, asker, scheduler) = prepared_with(&P_WINDOW_BARE, true, true)?;
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         };
@@ -1073,12 +1066,12 @@ mod tests {
             return Err("a loop was given".into());
         };
         let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
-        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             BARE_LOOP_MADE.load(Ordering::SeqCst)
         }));
         // The loop read the displays at its first passage and found none.
         let client = ctx.world.resource::<WindowState>()?.client.clone();
-        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             client.shared.link.displays_seen() == crate::client::DisplaysSeen::None
         }));
         switch(&host, "window", false, 1)?;
@@ -1097,6 +1090,67 @@ mod tests {
         switch(&host, "window", false, 3)?;
         assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
         assert!(!client.shared.link.awaits_display());
+        let Some(asker) = asker else {
+            return Err("the door is published".into());
+        };
+        asker.ask();
+        assert!(main.join().unwrap_or(false));
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// The module asked on without a display waits blocked: its commands are refused at the gate
+    /// by `module.blocked`, with what it misses, never by a gate that would say it off, nor
+    /// passed to a state the module has not made.
+    #[test]
+    fn a_window_without_a_display_says_blocked_at_the_gate() -> Outcome {
+        let (mut host, given, asker, scheduler, commands) =
+            prepared_listening(&P_WINDOW_BARE, true, true)?;
+        let mut world = test_world(types_of(&host))?;
+        let mut ctx = ServiceContext {
+            track: TrackId::MAIN,
+            world: &mut world,
+            output: None,
+        };
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
+            return Err("a loop was given".into());
+        };
+        let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
+        let client = ctx.world.resource::<WindowState>()?.client.clone();
+        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            client.shared.link.displays_seen() == crate::client::DisplaysSeen::None
+        }));
+        switch(&host, "window", false, 1)?;
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
+        switch(&host, "window", true, 2)?;
+        assert!(serve_until(
+            &mut host,
+            &mut ctx,
+            "window",
+            ModuleState::Blocked {
+                capability: super::DISPLAY_CAPABILITY
+            }
+        ));
+        let status = t3dd_command::test_support::answered_now(
+            &commands,
+            &mut t3dd_command::test_support::local_person(false),
+            t3dd_command::CallRequest::json("window.status", "{}"),
+        )?;
+        assert_eq!(
+            status.error_code(),
+            Some(t3dd_module::codes::BLOCKED),
+            "{status:?}"
+        );
+        let said = status
+            .error
+            .as_ref()
+            .map(|error| error.0.to_string())
+            .unwrap_or_default();
+        assert!(said.contains(super::DISPLAY_CAPABILITY), "{said}");
+        switch(&host, "window", false, 3)?;
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
         let Some(asker) = asker else {
             return Err("the door is published".into());
         };
@@ -1141,6 +1195,7 @@ mod tests {
             _windows: &mut dyn crate::line::LineWindows,
         ) {
         }
+        fn displays_changed(&mut self, _windows: &mut dyn crate::line::LineWindows) {}
         fn release(
             &mut self,
             window: crate::WindowId,
@@ -1170,7 +1225,7 @@ mod tests {
         let mut sorter = commands.event_sorter().ok_or("the sorter")?;
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         };
@@ -1193,7 +1248,7 @@ mod tests {
         let id = client
             .request_create(&spec)
             .map_err(|refused| refused.to_string())?;
-        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || client
+        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || client
             .window(id)
             .is_ok_and(|view| view.created)));
         let before = t3dd_journal::newest_sequence();
@@ -1202,7 +1257,7 @@ mod tests {
             .map_err(|refused| refused.to_string())?;
         let raw = id.raw();
         let mut heard = false;
-        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             client.wake_loop();
             commands.sort_events(&mut sorter);
             heard |= commands
@@ -1216,7 +1271,7 @@ mod tests {
                 });
             heard
         }));
-        assert!(t3dd_journal::test_support::settle_within(STATE_WAIT));
+        assert!(t3dd_journal::test_support::settle_within(TEST_WAIT_LIMIT));
         let said = format!(
             "the surface of the window {}v{} still holds it {SLOW_WAIT_MS} ms",
             raw.index(),

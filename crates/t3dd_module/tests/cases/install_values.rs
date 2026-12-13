@@ -5,17 +5,17 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    Latch, Outcome, TRACK, ask, behind, closed, commands, launched, present, scheduler, serve_with,
+    Latch, ask, behind, closed, commands, launched, present, scheduler, serve_with,
     settings_service, write_setting,
 };
 use super::settings::{TunedSettings, WRITTEN_WIDTH};
-use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::EngineError;
+use t3dd_base::{EngineError, TrackId};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput, StopContext,
+    PresentModule, RunningModule, ServeReport, ServiceContext,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
@@ -58,17 +58,11 @@ impl ModuleDefinition for HeldWidth {
 }
 
 impl PreparedModule for HeldWidth {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for HeldWidth {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_changed(
         &mut self,
@@ -85,7 +79,7 @@ impl RunningModule for HeldWidth {
         }
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static HELD_LATCH: Latch = Latch::new();
@@ -111,7 +105,7 @@ fn a_set_changed_while_its_module_prepares_reaches_it_at_install() -> Outcome {
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
     let (mut host, mut world) = launched(&[&P_HELD], false, &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -130,7 +124,7 @@ fn a_set_changed_while_its_module_prepares_reaches_it_at_install() -> Outcome {
         (0, 0),
         "{report:?}"
     );
-    held_latch.open();
+    drop(held_latch);
     // The preparation ran, its outcome given: the next pass installs it, no set changed.
     assert!(behind(&scheduler)?);
     let report = serve_with(&mut host, &mut ctx, &mut service);
@@ -192,13 +186,13 @@ fn a_set_per_world_is_told_the_same_at_install_and_by_the_pass() -> Outcome {
         SettingValue::Unsigned(TRACK_WIDTH),
     );
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
     ask(&host, "trackwise", true, 4)?;
     serve_with(&mut host, &mut ctx, &mut service);
-    trackwise_latch.open();
+    drop(trackwise_latch);
     assert!(behind(&scheduler)?);
     write_setting(
         &mut service,
@@ -237,17 +231,11 @@ impl ModuleDefinition for QuietTuned {
 }
 
 impl PreparedModule for QuietTuned {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for QuietTuned {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_changed(
         &mut self,
@@ -259,7 +247,7 @@ impl RunningModule for QuietTuned {
         self.told.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static QUIET_TOLD: AtomicUsize = AtomicUsize::new(0);
@@ -277,7 +265,7 @@ fn installing_a_module_allocates_no_field_bits() -> Outcome {
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
     let (mut host, mut world) = launched(&[&P_QUIET], false, &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

@@ -15,13 +15,11 @@ use core::fmt;
 
 use t3dd_base::{EngineError, Nanos};
 use t3dd_input::TouchPhase;
+use t3dd_math::PAIR_PARTS;
 
 use crate::client::{WindowChange, WindowSpec};
 use crate::display::{DisplayKey, DisplaySource};
 use crate::keepalive::WindowKeepAlive;
-
-/// Fixed (math): the two coordinates of a point, or the two sides of a size, of the plane.
-pub const PAIR: usize = 2;
 
 /// What identifies a window of the system for its realisation, as it gives it at its creation:
 /// the shared code never reads into it.
@@ -60,7 +58,7 @@ pub enum PlatformEvent<'a> {
     /// The raw motion of the mouse, in the unit of the device, without acceleration.
     Motion {
         /// The two displacements.
-        delta: [f64; PAIR],
+        delta: [f64; PAIR_PARTS],
     },
     /// The wheel: two displacements, in the unit the system gives; the shared code writes them in
     /// lines (`window.scroll.pixels_per_line`).
@@ -68,7 +66,7 @@ pub enum PlatformEvent<'a> {
         /// The window under the pointer.
         window: NativeWindowId,
         /// The two displacements.
-        delta: [f64; PAIR],
+        delta: [f64; PAIR_PARTS],
         /// Their unit.
         unit: WheelUnit,
     },
@@ -88,7 +86,7 @@ pub enum PlatformEvent<'a> {
         /// Its phase.
         phase: TouchPhase,
         /// Its position in the window, in pixels.
-        position: [f64; PAIR],
+        position: [f64; PAIR_PARTS],
         /// Its pressure, from 0 to 1, when the device gives one.
         pressure: Option<f32>,
     },
@@ -104,7 +102,7 @@ pub enum PlatformEvent<'a> {
         /// The window.
         window: NativeWindowId,
         /// The size, in pixels.
-        size_px: [u32; PAIR],
+        size_px: [u32; PAIR_PARTS],
         /// Whether it is minimised, where the system says it; `None` elsewhere, where a size of
         /// nothing says it.
         minimized: Option<bool>,
@@ -121,7 +119,7 @@ pub enum PlatformEvent<'a> {
         /// The window.
         window: NativeWindowId,
         /// The position of its outer frame, in pixels.
-        position_px: [i32; PAIR],
+        position_px: [i32; PAIR_PARTS],
     },
     /// A window was hidden from sight, or came back.
     Occluded {
@@ -159,9 +157,9 @@ pub struct NativeCreated {
     /// The window of the system.
     pub id: NativeWindowId,
     /// The size of its inner area, in pixels.
-    pub size_px: [u32; PAIR],
+    pub size_px: [u32; PAIR_PARTS],
     /// The position of its outer frame, in pixels.
-    pub position_px: [i32; PAIR],
+    pub position_px: [i32; PAIR_PARTS],
     /// Its scale.
     pub scale: f64,
     /// Whether it is minimised, where the system says it.
@@ -203,6 +201,10 @@ pub trait PumpHost {
     /// again) through `out`; then marks the windows whose asked turn is due, their time taken off,
     /// and lets the lines registered ask their next turn.
     fn take_requests(&mut self, out: &mut dyn NativeWindows);
+
+    /// The system notified a change of the displays (§3.8 point 1: a display plugged or
+    /// unplugged, a mode, a cadence, a range): they are read again at the next `take_requests`.
+    fn displays_notified(&mut self);
 
     /// The nearest time a turn of the loop is asked at, on the clock of the engine: `None` when no
     /// turn is asked, the loop then waits for the next event. One read of a field.

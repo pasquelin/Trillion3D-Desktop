@@ -11,29 +11,28 @@
 //!   `window.create` gets an output of its own, which `present` makes anew; the example is told
 //!   by `present` and shows the test pattern on it.
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, Nanos};
+use p2_image_d_essai::{PATTERN_ACCOUNT, TestPatternSettings};
+use t3dd_base::test_support::TestFolder;
+use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, ModuleName, Nanos};
 use t3dd_command::{
     CallRequest, CallSource, CallTicket, Envelope, Grants, InvocationId, Registry, Status,
 };
 use t3dd_ecs::World;
+use t3dd_engine::test_support::launch_arguments;
 use t3dd_engine::{EngineBuilder, ExitCause, error_text};
 use t3dd_gpu::{MemoryGroup, MemoryGrouping};
 use t3dd_module::{
-    InitialState, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule, PresentModule, RunningModule,
+    ServiceContext,
 };
 use t3dd_platform::conformance::{NativeLog, ReferenceBackend, one_display};
 use t3dd_platform::{WindowBackend, WindowError, WindowModule};
 
-use super::{
-    ALWAYS_ON, DIRECTORY, GPU, INPUT, MARK, NO_FINGERPRINT, PRESENT, TEST_PATTERN_ENTRY, WINDOW,
-};
+use super::{DIRECTORY, GPU, HEADLESS_FORMAT, INPUT, MARK, PRESENT, TEST_PATTERN_ENTRY, WINDOW};
 
 /// The bound of a whole run: a machine loaded by other builds may be slow to prepare the modules.
 const PATIENCE: Duration = Duration::from_secs(300);
@@ -41,22 +40,14 @@ const PATIENCE: Duration = Duration::from_secs(300);
 /// An instant of service already passed.
 const PASSED: Nanos = Nanos(0);
 
-/// The account the textures of the test pattern are counted under.
-const PATTERN_ACCOUNT: &str = "example.test_pattern";
-
-/// The bytes of the test pattern drawn without a window, at the size the test gives its settings
-/// (texels of four bytes): its cleared part given back.
-const HEADLESS_BYTES: u64 = HEADLESS_SIZE[0] as u64 * HEADLESS_SIZE[1] as u64 * 4;
+/// The bytes of the test pattern drawn without a window, at the size the test gives its settings,
+/// in the format it is drawn in without a window: its cleared part given back.
+const HEADLESS_BYTES: u64 =
+    HEADLESS_SIZE[0] as u64 * HEADLESS_SIZE[1] as u64 * HEADLESS_FORMAT.texel_bytes();
 
 /// The size the test without a window gives the test pattern, other than the defaults of its
-/// settings (256 × 256), each side apart.
+/// settings, each side apart.
 const HEADLESS_SIZE: [u32; 2] = [200, 120];
-
-/// `--set test_pattern.headless_width=…`, written from `HEADLESS_SIZE`.
-const HEADLESS_WIDTH: &str = "test_pattern.headless_width=200";
-
-/// `--set test_pattern.headless_height=…`, written from `HEADLESS_SIZE`.
-const HEADLESS_HEIGHT: &str = "test_pattern.headless_height=120";
 
 /// A key pressed, injected.
 const KEY_ARGS: &str = r#"{"events":[{"kind":"key","code":4,"value":[1.0,0.0]}]}"#;
@@ -131,9 +122,7 @@ struct Driver;
 static DRIVER: Driver = Driver;
 
 impl ModuleDefinition for Driver {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -309,17 +298,11 @@ fn pattern_bytes(world: &World) -> u64 {
 }
 
 impl PreparedModule for Driving {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Driving {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         if self.done {
@@ -348,25 +331,16 @@ impl RunningModule for Driving {
         (!self.done).then_some(PASSED)
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// The entry of the module of the test.
-static DRIVER_ENTRY: PresentModule = PresentModule {
-    name: t3dd_base::ModuleName("driver"),
-    extra_domains: &[],
-    requires: &[],
-    hosts: HostSet::of(&[HostKind::Game]),
-    switch_needs_admin: false,
-    needs: &[],
-    initial_state: InitialState {
-        development: true,
-        shipped: true,
-    },
-    module: &DRIVER,
-    reloadable: false,
-    fingerprint: NO_FINGERPRINT,
-};
+static DRIVER_ENTRY: PresentModule = PresentModule::new(
+    ModuleName("driver"),
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &DRIVER,
+);
 
 /// The modules of the example, then the module of the test.
 static WITH_DRIVER: [&PresentModule; 6] = [
@@ -389,18 +363,12 @@ fn reference_loop() -> Result<Box<dyn WindowBackend>, WindowError> {
 static REFERENCE_WINDOWS: WindowModule = WindowModule::new(reference_loop);
 
 /// Its entry, in place of the one on winit.
-static REFERENCE_WINDOW: PresentModule = PresentModule {
-    name: t3dd_platform::MODULE_NAME,
-    extra_domains: &[],
-    requires: &["input"],
-    hosts: HostSet::of(&[HostKind::Game, HostKind::Editor]),
-    switch_needs_admin: false,
-    needs: &[],
-    initial_state: ALWAYS_ON,
-    module: &REFERENCE_WINDOWS,
-    reloadable: false,
-    fingerprint: NO_FINGERPRINT,
-};
+static REFERENCE_WINDOW: PresentModule = PresentModule::new(
+    t3dd_platform::MODULE_NAME,
+    &["input"],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &REFERENCE_WINDOWS,
+);
 
 /// The modules of the example, the module `window` on the reference loop, then the module of the
 /// test.
@@ -413,49 +381,19 @@ static ON_REFERENCE_WINDOWS: [&PresentModule; 6] = [
     &DRIVER_ENTRY,
 ];
 
-/// Numbers the folders of the tests of a process apart.
-static FOLDERS: AtomicU64 = AtomicU64::new(0);
-
 /// The folder of a test, removed at its end, failed or not.
-struct Folder(PathBuf);
+struct Folder(TestFolder);
 
 impl Folder {
     /// A folder of its own.
     fn new() -> Self {
-        Self(std::env::temp_dir().join(format!(
-            "t3dd-p2-fenetre-{}-{}",
-            std::process::id(),
-            FOLDERS.fetch_add(1, Ordering::Relaxed)
-        )))
+        Self(TestFolder::new("t3dd-p2-fenetre"))
     }
 
     /// The arguments of a launch on a project in this folder, the folders of the user in it,
     /// then `more`: nothing of the person running the test is read or written.
     fn arguments(&self, more: &[&str]) -> Vec<String> {
-        let project = self.0.join("project");
-        let mut arguments = vec![String::from("--project"), project.display().to_string()];
-        for (fact, name) in [
-            ("os.user_config_dir", "config"),
-            ("os.user_data_dir", "data"),
-            ("os.user_cache_dir", "cache"),
-        ] {
-            let folder = self.0.join(name);
-            for made in [&folder, &project] {
-                if let Err(error) = std::fs::create_dir_all(made) {
-                    panic!("the folder of a test is made: {error}");
-                }
-            }
-            let quoted = serde_json::Value::from(folder.display().to_string());
-            arguments.push(format!("--fact={fact}={quoted}"));
-        }
-        arguments.extend(more.iter().map(|argument| (*argument).to_owned()));
-        arguments
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
+        launch_arguments(self.0.path(), &self.0.path().join("project"), more)
     }
 }
 
@@ -510,6 +448,12 @@ static WITHOUT_A_WINDOW: [Step; 5] = [
 /// window: the conductor on the calling thread, the device off screen.
 #[test]
 fn the_example_runs_without_a_window_and_answers_its_commands() {
+    // Each side apart from the defaults the declaration of the settings gives.
+    let defaults = TestPatternSettings::default();
+    assert_ne!(HEADLESS_SIZE[0], defaults.headless_width);
+    assert_ne!(HEADLESS_SIZE[1], defaults.headless_height);
+    let width = format!("test_pattern.headless_width={}", HEADLESS_SIZE[0]);
+    let height = format!("test_pattern.headless_height={}", HEADLESS_SIZE[1]);
     let seen = run(
         &WITH_DRIVER,
         HostProfile::Development,
@@ -519,9 +463,9 @@ fn the_example_runs_without_a_window_and_answers_its_commands() {
             "--set",
             "module.window.initial_state=off",
             "--set",
-            HEADLESS_WIDTH,
+            &width,
             "--set",
-            HEADLESS_HEIGHT,
+            &height,
         ],
         &WITHOUT_A_WINDOW,
     );
@@ -620,13 +564,16 @@ const MOST_SERVES: u64 = 5;
 /// The fewest: it keeps looking for a window and for `present`, once per wait.
 const FEWEST_SERVES: u64 = 2;
 
-/// The script of the module `window` switched off under the example.
-static WINDOW_OFF: [Step; 3] = [
+/// The script of the module `window` switched off under the example, then the list of the
+/// modules read once it is watched.
+static WINDOW_OFF: [Step; 5] = [
     Step::Call("module.disable", r#"{"name":"window"}"#),
     Step::Answers,
     Step::Serves {
         over_ms: WATCHED_MS,
     },
+    Step::Call("module.list", "{}"),
+    Step::Answers,
 ];
 
 /// Without a window — the module `window` switched off while the example runs, `present` off —,
@@ -647,8 +594,22 @@ fn without_a_window_the_module_is_served_once_per_wait() {
         ],
         &WINDOW_OFF,
     );
+    // The switch-off answers at the end of its request (`core.md` amendment 25 points 48 and
+    // 265, amendment 62): asked from the point of service of the module, which cannot wait, it
+    // answers `pending` at once and names what reads its outcome; the module is off once watched.
     let disabled = seen.answer("module.disable");
-    assert_eq!(disabled["status"], "done", "{disabled}");
+    assert_eq!(disabled["status"], "pending", "{disabled}");
+    assert_eq!(
+        disabled["hint_command"], "module.get_switch_outcome",
+        "{disabled}"
+    );
+    let listed = seen.answer("module.list");
+    let window = listed["result"]["modules"]
+        .as_array()
+        .and_then(|modules| modules.iter().find(|module| module["name"] == "window"))
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(window["state"], "off", "{listed}");
     assert!(
         (FEWEST_SERVES..=MOST_SERVES).contains(&seen.serves),
         "served {} times in {WATCHED_MS} ms",

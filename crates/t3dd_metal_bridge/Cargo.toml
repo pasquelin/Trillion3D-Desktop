@@ -7,10 +7,16 @@ rust-version.workspace = true
 publish.workspace = true
 # The test binaries are those `[[test]]` names. `tests/common.rs` is the helpers of a device the
 # tests share, included by `#[path]` by those of `src/` and as a module by the binary of the
-# surface; `tests/main_thread_runner.rs` is the runner of the two binaries without the harness,
-# included as a module by each; `tests/fault_delay.rs` is the bound of the waits of the tests,
-# included by `#[path]` by `tests/common.rs` and as a module by the binary of the buttons of a
-# window; none is a binary of its own.
+# surface; `tests/fault_delay.rs` is the bound of the waits of the tests, included by `#[path]` by
+# `tests/common.rs` and as a module by the binary of the buttons of a window;
+# `tests/main_thread_aids.rs` is the check of a fact, the reading of the screens and the binary
+# run again as a child the two binaries without the harness share, included as a module by each;
+# none is a binary of its own. The runner of the two binaries without the harness, on
+# `libtest-mimic`, with how a test ends, is written once in `t3dd_platform`
+# (`tests/common/main_thread_runner.rs`), included by path by each; what a test says without a
+# screen too (`src/test_support/no_screen.rs`, included by `tests/main_thread_aids.rs`), and
+# without an adapter at the floor in `t3dd_gpu` (`src/conformance/no_adapter.rs`, included by
+# `tests/common.rs`) (docs/design/gpu.md amendment 55).
 autotests = false
 
 # Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
@@ -19,6 +25,9 @@ autotests = false
 chantier = "P2"
 couche = 2
 design = "docs/design/gpu.md"
+# The crates whose types its public signatures name: the rectangles of the plane (`t3dd_math`) and
+# the plans of the buttons of a window it is handed (`t3dd_window_buttons_plan`).
+public-deps = ["t3dd_math", "t3dd_window_buttons_plan"]
 
 [features]
 # For the tests of the other crates only (docs/design/gpu.md amendment 30 line 6): opens
@@ -37,9 +46,13 @@ table-measure = []
 
 # A boundary crate (docs/design/gpu.md §10, "Frontières non Rust"; DEC-083, DEC-086): it wraps
 # Metal and the presentation layer of the system, and nothing of the engine. Its library uses
-# two crates of the foundation, of layer 0, for the table of its native objects (amendment 26
-# line 4 (e)): `t3dd_alloc` (its words asked of the allocator at zero) and `t3dd_collections`
-# (its ranks, `RankStock`); its tests use `t3dd_platform` too. Its code exists only on the Apple
+# three crates of the foundation, of layer 0, without state and without `unsafe`: for the table
+# of its native objects (amendment 26 line 4 (e)), `t3dd_alloc` (its words asked of the allocator
+# at zero) and `t3dd_collections` (its ranks, `RankStock`); and `t3dd_math`, the one crate of
+# the maths, for the rectangle of the plane of the frames it reads and writes (amendment 53). It
+# also uses `t3dd_window_buttons_plan`, of layer 2, data and traits only, without state and
+# without `unsafe`, over `t3dd_math` alone: the plans of the buttons of a window (amendment 53);
+# its tests use `t3dd_platform` too. Its code exists only on the Apple
 # systems that have Metal (macOS, iOS and iPadOS, tvOS, visionOS; not watchOS): the crate is
 # behind the same condition, at the root of `src/lib.rs`, and empty on every other system. No
 # Cargo feature is tied to a platform (DEC-117): the target alone chooses.
@@ -51,6 +64,12 @@ arc-swap = { workspace = true }
 # made at zero by the allocator, and its free ranks without a lock.
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_collections = { path = "../t3dd_collections" }
+# The rectangle of the plane of the frames of a window the buttons read and write (`Rect`),
+# written once for every crate (amendment 53).
+t3dd_math = { path = "../t3dd_math" }
+# The readings, writings and plans of the three buttons of a window, written once for the bridge
+# that reads and writes them and for the platform that decides (amendment 53).
+t3dd_window_buttons_plan = { path = "../t3dd_window_buttons_plan" }
 # The bounded queues without a lock of the boundary (docs/design/gpu.md §10):
 # the reservoirs of command pools and the way back of a service point let go (P183). Its default
 # features are `std` alone, the one it needs.
@@ -123,7 +142,7 @@ objc2-foundation = { workspace = true, features = ["NSDate"] }
 # (docs/design/presentation.md 15.6). winit is a dependency of the tests only: the crate's code does
 # not use it. The plan of the place of the buttons the binary drives the bridge with is the real
 # one, of `t3dd_platform` (docs/design/presentation.md 16.16 (c)): a dependency of the tests
-# only, which ships nothing; the library of the crate uses no crate of the engine but the two of
+# only, which ships nothing; the library of the crate uses no crate of the engine but the three of
 # the foundation named above. A click of a person on the head's green is played by two events of
 # the mouse made and posted to the application (`NSEvent`; `NSGraphicsContext` only for the
 # signature of their maker, the context passed empty; docs/design/gpu.md amendment 15 line 13
@@ -132,6 +151,10 @@ objc2-foundation = { workspace = true, features = ["NSDate"] }
 objc2-app-kit = { workspace = true, features = ["NSAlert", "block2", "NSEvent", "NSGraphicsContext"] }
 winit = { workspace = true }
 t3dd_platform = { path = "../t3dd_platform" }
+# The reading of the arguments of the two test binaries without the harness, the choice, the run on
+# the main thread and the report of their tests (the runner they include; docs/design/gpu.md
+# amendment 55).
+libtest-mimic = { workspace = true }
 
 # The tests of the surface, without the harness: the calls of the presentation layer need the
 # main thread, and the harness runs each test on a thread of its own (docs/design/gpu.md §12).

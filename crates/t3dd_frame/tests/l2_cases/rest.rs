@@ -10,8 +10,10 @@ mod asleep;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 
 use t3dd_alloc::{MemoryAccount, declare_account};
+use t3dd_base::test_support::name_key;
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::test_support::{call_now, listen, local_person, result_of, test_registry};
 use t3dd_command::{CallRequest, Registry, SourceId};
@@ -28,10 +30,10 @@ use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_settings::{PublishTarget, PublishedCopies};
 use t3dd_tasks::{AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, Scheduler};
 
-use crate::l2_common::settings::{TrialSettings, key};
+use crate::l2_common::settings::TrialSettings;
 use crate::l2_common::{
-    INNER_LIMIT, MS, Rig, config, graph_of, idle_service, image, images_made, locked, lot,
-    main_graph, spec, wakes, within, within_alone, world,
+    MS, Rig, config, graph_of, idle_service, image, images_made, locked, lot, main_graph, spec,
+    wakes, within, within_alone, world,
 };
 use asleep::put_to_sleep;
 
@@ -227,7 +229,7 @@ fn rest_stage(rig: &mut Rig, name: &str, hz: u64, start: Nanos) -> (OutputId, Ar
         dated: None,
         told: Arc::clone(&told),
     };
-    let (output, _) = rig.add_output(key(name), Box::new(stage), graph);
+    let (output, _) = rig.add_output(name_key(name), Box::new(stage), graph);
     (output, told)
 }
 
@@ -773,6 +775,8 @@ fn activity_total_never_negative() {
         let stop = AtomicBool::new(false);
         let seen_max = AtomicU64::new(0);
         std::thread::scope(|scope| {
+            // The four threads stop as the guard falls, whatever way the test ends.
+            let stopped = Lift::releasing(&stop);
             for _ in 0..4 {
                 scope.spawn(|| {
                     while !stop.load(Ordering::Acquire) {
@@ -787,7 +791,7 @@ fn activity_total_never_negative() {
                 clear();
                 seen_max.fetch_max(holds(&registry, stage), Ordering::AcqRel);
             }
-            stop.store(true, Ordering::Release);
+            drop(stopped);
         });
         assert!(
             seen_max.load(Ordering::Acquire) <= 4,
@@ -838,10 +842,8 @@ fn resting_stage_told_once_and_woken_by_each_news() {
         play(&mut rig, start, 120, 21..40);
         assert_eq!(told.rests().last(), Some(&true));
         // An input for its image.
-        let Some(mut version) = settings.write("trial.output.rate", 120) else {
-            panic!("a version");
-        };
-        let Some(delta) = version.take_delta(PublishTarget::Output(key("main"))) else {
+        let mut version = settings.written("trial.output.rate", 120);
+        let Some(delta) = version.take_delta(PublishTarget::Output(name_key("main"))) else {
             panic!("the buffer of the stage");
         };
         if let Some(input) = rig.conductor.image_input(stage) {
@@ -934,8 +936,10 @@ fn dated_request_served_once_at_its_time() {
         );
         // The far one comes back by its next pose, as a producer poses its next time at each
         // image it prepares; posed while the conductor reads, nothing is lost.
-        let posing = AtomicBool::new(true);
+        let posing = AtomicBool::new(false);
         std::thread::scope(|scope| {
+            // The thread stops posing as the guard falls, whatever way the test ends.
+            let posed = Lift::holding(&posing);
             scope.spawn(|| {
                 while posing.load(Ordering::Acquire) {
                     requests.request_at(stage, far);
@@ -943,7 +947,7 @@ fn dated_request_served_once_at_its_time() {
                 }
             });
             play(&mut rig, start, 120, 40..50);
-            posing.store(false, Ordering::Release);
+            drop(posed);
         });
         requests.request_at(stage, far);
         play(&mut rig, start, 120, 50..70);
@@ -1019,7 +1023,7 @@ fn continuous_stage_draws_each_due_image_at_rest() {
         let told = Arc::new(Told::new());
         let graph = drawing_graph(&rig.scheduler, &told);
         let (stage, _) = rig.add_output(
-            key("main"),
+            name_key("main"),
             Box::new(Untimed {
                 period: 1_000_000_000 / 120,
                 next: start.0,
@@ -1054,7 +1058,7 @@ fn untimed_stage_draws_a_dated_request_at_once_then_rests_without_a_wake() {
         let told = Arc::new(Told::new());
         let graph = drawing_graph(&rig.scheduler, &told);
         let (stage, _) = rig.add_output(
-            key("main"),
+            name_key("main"),
             Box::new(Untimed {
                 period: 1_000_000_000 / 120,
                 next: start.0,
@@ -1131,7 +1135,7 @@ fn dated_request_wakes_a_resting_conductor() {
         let posed = Arc::new(AtomicBool::new(false));
         let watched = Arc::clone(&told);
         let pose = Arc::clone(&posed);
-        rig.run_until(INNER_LIMIT / 2, move || {
+        rig.run_until(TEST_WAIT_LIMIT, move || {
             if !pose.swap(true, Ordering::AcqRel) {
                 // Posed from the watching thread while the loop rests.
                 std::thread::sleep(core::time::Duration::from_millis(20));
@@ -1145,7 +1149,7 @@ fn dated_request_wakes_a_resting_conductor() {
             "the time given to the stage"
         );
         assert!(
-            rig.conductor.status().system_image_wakes >= 1,
+            rig.conductor.status().events.system_image_wakes >= 1,
             "the request woke the loop"
         );
         assert_eq!(told.count(), 0, "nothing drawn before its time");
@@ -1369,7 +1373,7 @@ fn a_module_installed_before_the_conductor_gets_its_handles() {
         let board = OutputBoard::new(wait.wake_handle(), scheduler.clock(), 4, &board_settings);
         let mut installed_world = world();
         let installed = install(&mut ServiceContext {
-            track: TrackId::from_raw(0),
+            track: TrackId::MAIN,
             world: &mut installed_world,
             output: Some(&board),
         });
@@ -1417,7 +1421,7 @@ fn install_without_conductor_gets_no_board() {
     within(|| {
         let mut world = world();
         let installed = install(&mut ServiceContext {
-            track: TrackId::from_raw(0),
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         });

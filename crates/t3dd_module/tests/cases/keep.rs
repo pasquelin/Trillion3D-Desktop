@@ -5,17 +5,17 @@
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    Inert, Latch, Outcome, TRACK, ask, closed, commands, journal_lines_after, open_thread,
-    prepared_host, present, scheduler, serve, serve_until, switch_and_serve, until, world,
+    Inert, Latch, ask, closed, commands, journal_lines_after, open_thread, prepared_host, present,
+    scheduler, serve, serve_until, switch_and_serve, until, world,
 };
-use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::EngineError;
+use t3dd_base::{EngineError, TrackId};
 use t3dd_command::Registry;
 use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, codes,
+    ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule, PresentModule,
+    RunningModule, ServiceContext, codes,
 };
 
 /// A value a module hands the host: the number of the preparation that gave it.
@@ -96,9 +96,7 @@ struct Keeper {
 }
 
 impl ModuleDefinition for Keeper {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -191,7 +189,7 @@ fn kept_after(
     let mut host = prepared_host(&[present], false, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -243,7 +241,7 @@ fn first_preparation_abandoned(
     // The switch-off taken while the preparation waits: the host abandons it, it does not stop
     // a module that ran.
     assert_eq!(host.board().state_of(name), Some(ModuleState::Stopping));
-    latch.open();
+    drop(latch);
     if !serve_until(host, ctx, name, ModuleState::Off) {
         return Err(format!("{name} never went off").into());
     }
@@ -271,9 +269,7 @@ static REPLACED: Mutex<Option<Replaced>> = Mutex::new(None);
 struct Replacer;
 
 impl ModuleDefinition for Replacer {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -331,9 +327,7 @@ impl Drop for Bomb {
 struct BombKeeper;
 
 impl ModuleDefinition for BombKeeper {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -401,19 +395,13 @@ impl Drop for NotedLife {
 }
 
 impl PreparedModule for NotedLife {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for NotedLife {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// A module whose life and whose value handed to the host both note their drop.
@@ -422,9 +410,7 @@ struct OrderedKeeper {
 }
 
 impl ModuleDefinition for OrderedKeeper {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -486,9 +472,7 @@ static WENT_ON: AtomicBool = AtomicBool::new(false);
 struct BombReplacer;
 
 impl ModuleDefinition for BombReplacer {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -539,9 +523,7 @@ static LATE_KEPT: AtomicBool = AtomicBool::new(false);
 struct LateKeeper;
 
 impl ModuleDefinition for LateKeeper {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -569,7 +551,7 @@ fn a_value_kept_after_the_end_of_the_host_drops_caught() -> Outcome {
     let mut host = prepared_host(&[&P_LATE_KEEPER], false, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -582,7 +564,7 @@ fn a_value_kept_after_the_end_of_the_host_drops_caught() -> Outcome {
     let board = Arc::downgrade(&host.board());
     drop(host);
     // The host ended: the value is handed now, to the cell the preparation still holds.
-    latch.open();
+    drop(latch);
     assert!(
         until(|| board.upgrade().is_none()),
         "the outcomes kept the board"
@@ -612,9 +594,7 @@ static HOLDER_LATCH: Latch = Latch::new();
 struct RegistryHolder;
 
 impl ModuleDefinition for RegistryHolder {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -646,7 +626,7 @@ fn a_prepared_module_holds_the_registry_on_its_thread() -> Outcome {
     let commands = commands()?;
     let host = prepared_host(&[&P_REGISTRY_HOLDER], true, &scheduler, &commands)?;
     // The preparation ended: what the thread reads now, it holds by itself.
-    latch.open();
+    drop(latch);
     assert!(until(|| HELD_REGISTRY
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

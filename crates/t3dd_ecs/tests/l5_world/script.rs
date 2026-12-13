@@ -3,6 +3,7 @@
 //! it is applied by the world in the order of the key; applied at once, item after item, it is
 //! the naive model the deferred application must match.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{FieldPath, StableId, TickIndex};
 use t3dd_ecs::{
     AppliedFrom, ComponentKey, DeferredWriter, EcsError, EntityHandle, Random, StableIdentity,
@@ -29,7 +30,7 @@ pub struct Keys {
 
 impl Keys {
     /// The keys of `world`.
-    pub fn of(world: &World) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn of(world: &World) -> Outcome<Self> {
         let mut target = FieldPath::EMPTY;
         target.push(0)?;
         Ok(Self {

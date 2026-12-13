@@ -3,6 +3,10 @@
 //! `setting.platform.*`, `setting.profile.*` that write, `setting.save {to: project|platform}`,
 //! `setting.file.migrate`, `setting.file.reload`.
 //!
+//! The file for all the projects (shown « Global », `setting.all_projects.*`, `setting.save {to:
+//! all_projects}`) goes the same way, under the root `user`, on a host of development alone
+//! (`docs/design/reglages.md`, amendment 26): it names no schema.
+//!
 //! 1. **At S2, the preparation**: the full validation by the registry (§3.8), the list of the
 //!    changes, the hash of the content the registry holds for each file and the settings it
 //!    holds, the settings `setting.*` of the moment. It takes the compiler of the profiles: one
@@ -30,21 +34,33 @@
 //! The files of the author need the build setting `setting.author_files`; the file of the
 //! player and of its profiles (JSON) is read again and migrated in every build.
 
+use std::collections::HashSet;
+
 use t3dd_base::{ErrorCode, NameKey};
 use t3dd_collections::ContentHash;
 use t3dd_command::{
     Applied, CommandError, ControlCtx, EditCtx, FileWrite, InvocationId, JobCtx, JobState, JobStep,
-    Prepared, StoragePath,
+    ObserveCtx, Plan, Prepared, StoragePath,
 };
+#[cfg(feature = "author-files")]
+use t3dd_command::{PersistCtx, WrittenFiles};
 
-use crate::address::UserProfileId;
+use crate::address::{Address, UserProfileId};
 use crate::codes;
+use crate::commands::admin_writes::{MarkedTargets, names};
 use crate::commands::answer::{
-    ValueTexts, author_files_absent, catalog, failure, no_service, settings_file_error,
+    ValueTexts, all_projects_absent, author_files_absent, catalog, failure, no_service, search,
+    settings_file_error,
 };
-use crate::commands::forms::{FileWritten, PATH_BYTES, SettingState};
-use crate::commands::observe::states_of;
+use crate::commands::catalog::SettingsCatalog;
+use crate::commands::declared::FileSettings;
+use crate::commands::forms::{FileWritten, NamedValue, NamesArgs, PATH_BYTES, SettingState};
+use crate::commands::observe::{Aim, Said, written_states_of};
+use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
+use crate::commands::session::{
+    MarkedChange, file_write_lines, many_writes, mark_plan, marked_plan, names_text, one_write,
+};
 use crate::decl::Source;
 use crate::file::{
     FileLimits, MigrationReport, SettingsFileError, SettingsFileFormat, SettingsText,
@@ -52,21 +68,23 @@ use crate::file::{
 };
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
-use crate::registry::ProfileCompiler;
+#[cfg(feature = "author-files")]
+use crate::registry::types::Position;
 use crate::registry::types::{ClearRequest, ClearWhat, ReplyOutcome, SettingTarget, SettingsEntry};
+use crate::registry::{ProfileCompiler, SettingsRegistry};
 use crate::source::{
-    EntryValue, FileError, FileLayer, FilePosition, ParsedSettingsFile, PreparedSource,
-    SourceSnapshot, prepare_source,
+    EntryValue, FileLayer, ParsedSettingsFile, PreparedSource, SourceSnapshot, prepare_source,
 };
 
-/// The extension of a file of the author.
-pub(crate) const AUTHOR_EXTENSION: &str = ".toml";
-/// The file of the project, in the project: a name of format, the one every project has.
-pub(crate) const PROJECT_FILE: &str = "settings/project.toml";
-/// The folder of the platform files, in the project.
-pub(crate) const PLATFORMS_FOLDER: &str = "settings/platforms";
-/// The folder of the files of profiles of the project.
-pub(crate) const PROFILES_FOLDER: &str = "settings/profiles";
+/// Fixed (format): the extension of a file of the author.
+pub const AUTHOR_EXTENSION: &str = ".toml";
+/// Fixed (format): the file of the project, in the project: a name of format, the one every
+/// project has, which the facade and the tooling read from here.
+pub const PROJECT_FILE: &str = "settings/project.toml";
+/// Fixed (format): the folder of the platform files, in the project.
+pub const PLATFORMS_FOLDER: &str = "settings/platforms";
+/// Fixed (format): the folder of the files of profiles of the project.
+pub const PROFILES_FOLDER: &str = "settings/profiles";
 
 /// Whether `path` is a file of profiles of the project: `settings/profiles/<name>.toml`, one
 /// level down. The one rule of the place, for a write of a profile and for a reading.
@@ -90,6 +108,16 @@ pub(crate) enum FileChange {
     Edit {
         /// The edits, in order.
         edits: Vec<crate::file::FileEdit>,
+        /// Whether it is made when it does not exist.
+        create: bool,
+    },
+    /// Writes values to a file of the author, posed or removed, keeping its form
+    /// (`author_values_text`); makes it when it does not exist and `create`
+    /// (`docs/design/reglages.md`, amendment 52, point 7).
+    #[cfg(feature = "author-files")]
+    Values {
+        /// The values, in the order of the call.
+        values: Vec<crate::file::AuthorValue>,
         /// Whether it is made when it does not exist.
         create: bool,
     },
@@ -142,6 +170,15 @@ pub(crate) struct FileWork {
     /// meanwhile, 0 at the start or not, the file is not taken in (`docs/design/reglages.md`,
     /// amendment 18, point 13).
     pub(crate) pending: u64,
+    /// Whether the registry holds the file refused whole, no text of it: read again, it is
+    /// swapped whatever it gives, an absent file included, never taken as unchanged
+    /// (`docs/design/reglages.md`, amendment 49, point 20).
+    pub(crate) held_unreadable: bool,
+    /// The values the registry holds for it, copied at S2 when it holds a file, which a text read
+    /// is compared to rather than taking every setting as changed: the file for all the projects,
+    /// values only, a few dozen lines (`docs/design/reglages.md`, amendments 26 point 12 and
+    /// 49 point 6). Given back to be freed off the frame at the end applied.
+    pub(crate) held_source: Option<SourceSnapshot>,
 }
 
 impl FileWork {
@@ -167,6 +204,34 @@ impl FileWork {
             change,
             swaps: true,
             pending: 0,
+            held_source: None,
+            held_unreadable: false,
+        }
+    }
+
+    /// The file for all the projects at `path`, as the registry holds it: a text changed on the
+    /// disk is compared to that source, so that only the settings whose entry differs are
+    /// changed.
+    pub(crate) fn all_projects(
+        registry: &SettingsRegistry,
+        path: StoragePath,
+        change: FileChange,
+    ) -> Self {
+        let held = &registry.all_projects;
+        // A file refused whole holds no text: never taken as unchanged, never changed on the
+        // disk since its reading.
+        let text_held = !registry.all_projects_unreadable;
+        // Only a file it holds is compared to, and only its values: no profile, no limit.
+        let held_source = (text_held && held.origin.is_some()).then(|| SourceSnapshot {
+            values: held.values.clone(),
+            ..SourceSnapshot::default()
+        });
+        let work = Self::of(FileLayer::AllProjects, path, Some(held), change);
+        Self {
+            held_source,
+            held: work.held.filter(|_| text_held),
+            held_unreadable: !text_held,
+            ..work
         }
     }
 
@@ -181,6 +246,8 @@ impl FileWork {
         match &self.change {
             #[cfg(feature = "author-files")]
             FileChange::Edit { edits, .. } => edits.is_empty(),
+            #[cfg(feature = "author-files")]
+            FileChange::Values { values, .. } => values.is_empty(),
             _ => false,
         }
     }
@@ -231,6 +298,9 @@ pub(crate) struct AuthorWork {
     schema: Option<String>,
     /// The settings whose entries the call writes: refused once written, the answer says so.
     written: Vec<SettingKey>,
+    /// What the call fills of them, for what its answer says (`docs/design/reglages.md`,
+    /// amendment 45).
+    aim: Aim,
     /// The entries of the session to clear once the files are in (`setting.save`), each with
     /// the value written: an entry the session changed meanwhile stays.
     clear_session: Vec<(SettingKey, EntryValue)>,
@@ -264,10 +334,11 @@ impl AuthorWork {
         }
     }
 
-    /// The settings the call writes.
+    /// The settings the call writes, and what it fills of them (`Aim`).
     #[cfg(feature = "author-files")]
-    pub(crate) fn writes(mut self, keys: Vec<SettingKey>) -> Self {
+    pub(crate) fn writes(mut self, keys: Vec<SettingKey>, aim: Aim) -> Self {
         self.written = keys;
+        self.aim = aim;
         self
     }
 
@@ -284,6 +355,34 @@ impl AuthorWork {
         self.warnings.push(code);
         self
     }
+}
+
+/// The text of `setting.all_projects_file` as the registry runs it; empty when its set is not
+/// declared (no such source).
+fn all_projects_text(registry: &SettingsRegistry) -> &str {
+    registry
+        .current(FileSettings::DECL, None)
+        .and_then(|set| t3dd_reflect::value_as::<FileSettings>(set))
+        .map_or("", |settings| &settings.all_projects_file)
+}
+
+/// Whether `path` is the file for all the projects, as `setting.all_projects_file` names it,
+/// whatever the profile of the host: how a path a call names is known as that file.
+pub(crate) fn is_all_projects_path(registry: &SettingsRegistry, path: &StoragePath) -> bool {
+    crate::commands::declared::all_projects_path(all_projects_text(registry)).as_ref() == Some(path)
+}
+
+/// The file for all the projects where this host has that source: a host whose profile reads it
+/// (`Source::read_by`) and whose `setting.all_projects_file` names a file
+/// (`docs/design/reglages.md`, amendment 26, points 5 and 8). A build without the files of the
+/// author refuses first (`setting.author_files_absent`), then a host without the source
+/// (`setting.all_projects_absent`, its profile named): nothing is written, read or swapped.
+pub(crate) fn all_projects_place(registry: &SettingsRegistry) -> Result<StoragePath, CommandError> {
+    if !cfg!(feature = "author-files") {
+        return Err(author_files_absent());
+    }
+    crate::commands::declared::all_projects_file_of(registry.profile, all_projects_text(registry))
+        .ok_or_else(|| all_projects_absent(registry))
 }
 
 /// A path written `root:path` by a call.
@@ -314,7 +413,7 @@ pub(crate) fn path_fits(text: &str) -> Result<(), CommandError> {
 
 /// Refuses `text` when it is no path of the project (`project_path_refusal`), with the bound
 /// of its length when it is too long.
-pub(crate) fn project_path_fits(text: &str) -> Result<(), CommandError> {
+pub fn project_path_fits(text: &str) -> Result<(), CommandError> {
     path_fits(text)?;
     match project_path_refusal(text) {
         Some(reason) => Err(failure(
@@ -466,14 +565,6 @@ pub(crate) fn run(result: &mut FileWritten, ctx: &mut JobCtx<'_>) -> Result<JobS
     run_work(index, result, ctx)
 }
 
-/// The error of a file that does not exist.
-fn no_such_file(path: &StoragePath) -> SettingsFileError {
-    invalid(
-        codes::FILE_INVALID,
-        format!("{}: no such file", path.to_text()),
-    )
-}
-
 /// The edits of a file of the author applied to `read`, or a new file made of them.
 #[cfg(feature = "author-files")]
 fn edited(
@@ -487,12 +578,52 @@ fn edited(
     match read {
         Some(read) => crate::file::edit_settings_file(&read.text, edits, index),
         None if create => {
-            let directive =
-                schema.map(|schema| crate::file::schema_directive(&file.path.relative, schema));
+            let directive = new_file_directive(&file.path, file.layer, schema);
             crate::file::new_settings_file(directive.as_deref(), edits, index)
         }
-        None => Err(no_such_file(&file.path)),
+        None => Err(SettingsFileError::not_found(&file.path)),
     }
+}
+
+/// The directive a new file of the author at `path`, of the source `layer`, names on its first
+/// line: the path of `schema` from the file, when the directive is on (`schema`). The file for
+/// all the projects names none: the schema is a project's, and that file is no project's
+/// (`docs/design/reglages.md`, amendment 26, point 4). The one rule, for an edit and for values.
+#[cfg(feature = "author-files")]
+fn new_file_directive(
+    path: &StoragePath,
+    layer: FileLayer,
+    schema: Option<&str>,
+) -> Option<String> {
+    schema
+        .filter(|_| layer != FileLayer::AllProjects)
+        .map(|schema| crate::file::schema_directive(&path.relative, schema))
+}
+
+/// The values of a file of the author written to `read`, or a new file made of them; `None` when
+/// the text is the one read.
+#[cfg(feature = "author-files")]
+fn valued(
+    file: &FileWork,
+    values: &[crate::file::AuthorValue],
+    create: bool,
+    read: Option<&SettingsText>,
+    schema: Option<&str>,
+    index: &DeclIndex,
+) -> Result<Option<String>, SettingsFileError> {
+    // The directive is made only for a file made.
+    let directive = match read {
+        None if create => new_file_directive(&file.path, file.layer, schema),
+        _ => None,
+    };
+    let new_file = if create {
+        crate::file::NewAuthorFile::Made {
+            directive: directive.as_deref(),
+        }
+    } else {
+        crate::file::NewAuthorFile::Refused { path: &file.path }
+    };
+    crate::file::author_values_text(read.map(|read| read.text.as_str()), values, new_file, index)
 }
 
 /// What a file is read and written with: the settings `setting.*` of the moment, the schema a
@@ -532,10 +663,14 @@ fn new_text(
         FileChange::Edit { edits, create } => {
             edited(file, edits, *create, read, context.schema, index).map(Some)
         }
+        #[cfg(feature = "author-files")]
+        FileChange::Values { values, create } => {
+            valued(file, values, *create, read, context.schema, index)
+        }
         FileChange::Migrate => {
-            let read = read.ok_or_else(|| no_such_file(&file.path))?;
+            let read = read.ok_or_else(|| SettingsFileError::not_found(&file.path))?;
             let format = crate::commands::files::file_format(&file.path.relative, file.layer)
-                .map_err(|error| invalid(error.code, String::from(error.message)))?;
+                .map_err(SettingsFileError::of_argument)?;
             let (text, migrated) = match format {
                 SettingsFileFormat::Json => migrate_player_file(&read.text, index, context.limits)?,
                 #[cfg(feature = "author-files")]
@@ -543,10 +678,7 @@ fn new_text(
                 // Never reached: the preparation refuses a file of the author first.
                 #[cfg(not(feature = "author-files"))]
                 SettingsFileFormat::Toml => {
-                    return Err(invalid(
-                        codes::AUTHOR_FILES_ABSENT,
-                        String::from(crate::commands::answer::AUTHOR_FILES_ABSENT_TEXT),
-                    ));
+                    return Err(SettingsFileError::author_files_absent());
                 }
             };
             *report = migrated;
@@ -554,23 +686,6 @@ fn new_text(
         }
         _ => Ok(None),
     }
-}
-
-/// An error of a file, at its start.
-fn at_start(code: ErrorCode, message: String) -> FileError {
-    FileError {
-        code,
-        at: FilePosition { line: 1, column: 1 },
-        message: message.into_boxed_str(),
-        key: None,
-        element: None,
-        further: Vec::new(),
-    }
-}
-
-/// A refusal of a file, at its start.
-fn invalid(code: ErrorCode, message: String) -> SettingsFileError {
-    SettingsFileError::Invalid(at_start(code, message))
 }
 
 /// The text `text` of `file` read as the source it feeds.
@@ -602,12 +717,28 @@ fn run_work(
     let paths: Vec<StoragePath> = work.files.iter().map(|file| file.path.clone()).collect();
     let limits = work.limits;
     // Every text first: a file that cannot be read writes nothing of the call.
+    // The file for all the projects read again that cannot be read at all is taken in refused
+    // whole, as at the start: the other files of the call are read again all the same
+    // (`docs/design/reglages.md`, amendment 49). Every other fault stops the call.
+    // A call holds one file for all the projects at most: its place, when it is read again.
+    let all_projects_reload = work.files.iter().position(|file| {
+        file.layer == FileLayer::AllProjects && matches!(file.change, FileChange::Reload)
+    });
     let mut reads: Vec<Option<SettingsText>> = Vec::with_capacity(paths.len());
-    for path in &paths {
-        reads.push(
-            read_settings_text(&mut ctx.files(), path, &limits)
-                .map_err(|error| settings_file_error(&error))?,
-        );
+    let mut unread: Option<ParsedSettingsFile> = None;
+    for (at, path) in paths.iter().enumerate() {
+        match read_settings_text(&mut ctx.files(), path, &limits) {
+            Ok(read) => reads.push(read),
+            Err(error) if all_projects_reload == Some(at) && !error.is_waiting() => {
+                reads.push(None);
+                unread = Some(crate::file::unread_file(
+                    FileLayer::AllProjects,
+                    path,
+                    error,
+                ));
+            }
+            Err(error) => return Err(settings_file_error(&error)),
+        }
     }
     let work = handed_work(ctx.handed())?;
     let AuthorWork {
@@ -654,14 +785,27 @@ fn run_work(
     let mut on_disk = false;
     // The faults of a file whose swap is skipped; the swaps of the end applied add theirs.
     let mut refused = Vec::new();
-    for ((file, read), text) in files.iter().zip(&reads).zip(&texts) {
+    for (at, ((file, read), text)) in files.iter().zip(&reads).zip(&texts).enumerate() {
+        // Not read at all: refused whole, every setting it held changed.
+        if all_projects_reload == Some(at)
+            && let Some(parsed) = unread.take()
+        {
+            let mut source = prepare_source(&SourceSnapshot::default(), parsed);
+            widen(&mut source, file);
+            changed = changed.saturating_add(t3dd_base::noise::saturated_u32(source.changed.len()));
+            prepared.push(Some(Box::new(source)));
+            continue;
+        }
         let held = read.as_ref().map(|read| read.content);
         // A file read again unchanged (the hash the registry holds) swaps nothing. A file
         // edited to the same text is not written, but is swapped against the text read: a line
         // the registry refused before and admits now is taken back.
         let edited = !file.change.reads_again() && !file.change.removes();
-        let unchanged =
-            file.change.reads_again() && text.is_none() && held == file.held && file.pending == 0;
+        let unchanged = file.change.reads_again()
+            && text.is_none()
+            && held == file.held
+            && file.pending == 0
+            && !file.held_unreadable;
         if !file.swaps || unchanged {
             prepared.push(None);
             continue;
@@ -672,6 +816,7 @@ fn run_work(
             (None, Some(read)) => Some((read.text.as_str(), read.content)),
             (None, None) => None,
         };
+        let read_text = now.is_some();
         // Against the text read when it is what the registry holds and the call changed it or
         // edited it; otherwise every setting of both is taken as changed.
         // A file of the player with a change not written yet never is: the registry holds
@@ -694,17 +839,22 @@ fn run_work(
             }
             Some((now, content)) => {
                 let parsed = parse(file, now, content, &context, index)?;
+                // The source compared to: the text read before, or the one the registry holds,
+                // borrowed as it is.
+                let read_before;
+                let none = SourceSnapshot::default();
                 let old = match (against_read, read) {
                     (true, Some(read)) => {
-                        prepare_source(
-                            &SourceSnapshot::default(),
+                        read_before = prepare_source(
+                            &none,
                             parse(file, &read.text, read.content, &context, index)?,
                         )
-                        .snapshot
+                        .snapshot;
+                        &read_before
                     }
-                    _ => SourceSnapshot::default(),
+                    _ => file.held_source.as_ref().unwrap_or(&none),
                 };
-                prepare_source(&old, parsed)
+                prepare_source(old, parsed)
             }
             None => PreparedSource::empty(file.layer),
         };
@@ -722,7 +872,11 @@ fn run_work(
                 continue;
             }
         } else {
-            widen(&mut source, file);
+            // A text read compared to the source the registry holds: the changes are those of
+            // its entries. Otherwise, a file gone among them, every setting it held is changed.
+            if file.held_source.is_none() || !read_text {
+                widen(&mut source, file);
+            }
             on_disk |= file.held.is_some()
                 && held != file.held
                 && !matches!(file.change, FileChange::Reload)
@@ -817,7 +971,7 @@ pub(crate) fn apply(
     let compiler = work.compiler.take();
     let held_users = core::mem::take(&mut work.held_users);
     let mut changed_during_read = false;
-    let refused = ctx
+    let (refused, said) = ctx
         .with_module_state::<SettingsService, _>(|service| {
             if let Some(compiler) = compiler {
                 service.give_back_compiler(compiler);
@@ -855,13 +1009,19 @@ pub(crate) fn apply(
                     }
                 }
             }
+            // The values compared to leave to be freed off the frame.
+            for file in &mut work.files {
+                if let Some(held) = file.held_source.take() {
+                    service.release_source(held);
+                }
+            }
             for profile in held_users {
                 service.release_user_file(profile);
             }
             if finished {
                 pose(service, call, &mut work, result)
             } else {
-                Ok(Vec::new())
+                Ok((Vec::new(), Said::default()))
             }
         })
         .map_err(|_| no_service())??;
@@ -874,25 +1034,46 @@ pub(crate) fn apply(
     if changed_during_read {
         ctx.site().warn(codes::warnings::CHANGED_DURING_READ);
     }
+    // A value written that a stronger position masks, or that another setting of its set
+    // outweighs, or that outweighs another (`docs/design/reglages.md` §3.8, amendment 45): never
+    // without effect in silence (REG-14).
+    for code in said.codes() {
+        ctx.site().warn(code);
+    }
     if !refused.is_empty() {
-        return Err(failure(
-            codes::WRITTEN_NOT_APPLIED,
-            format!(
-                "{}: written in the file, then refused by the registry, whose state changed meanwhile; the line stays, read as refused; backup.restore gives the former file back",
-                refused.join(", ")
-            ),
-        ));
+        return Err(written_not_applied(&refused));
     }
     Ok(Some(work))
 }
 
-/// The sources of the work swapped in the pass; the names of the settings written and refused.
+/// The refusal of a write whose values, `refused` by name, are in the file but refused by the
+/// registry once read back (`setting.written_not_applied`): what the host answers, and a tool
+/// that reads its file back (`docs/design/reglages.md`, amendment 54). A name refused by several
+/// entries is said once, in the order of its first refusal.
+pub fn written_not_applied(refused: &[String]) -> CommandError {
+    let mut seen = HashSet::with_capacity(refused.len());
+    let named: Vec<&str> = refused
+        .iter()
+        .map(String::as_str)
+        .filter(|name| seen.insert(*name))
+        .collect();
+    failure(
+        codes::WRITTEN_NOT_APPLIED,
+        format!(
+            "{}: written in the file, then refused by the registry, whose state changed meanwhile; the line stays, read as refused; backup.restore gives the former file back",
+            named.join(", ")
+        ),
+    )
+}
+
+/// The sources of the work swapped in the pass; the names of the settings written and refused,
+/// and what `setting.masked` and `setting.outweighs` say of those not refused (`Said`).
 fn pose(
     service: &mut SettingsService,
     call: InvocationId,
     work: &mut AuthorWork,
     result: &mut FileWritten,
-) -> Result<Vec<String>, CommandError> {
+) -> Result<(Vec<String>, Said), CommandError> {
     let mut refused: Vec<SettingKey> = Vec::new();
     for prepared in work.prepared.drain(..).flatten() {
         // The file written: a line of another file the judgment took out is no value of the
@@ -929,12 +1110,14 @@ fn pose(
                     swapped
                         .refused
                         .iter()
-                        .filter(|(file, _)| *file == path)
-                        .map(|(_, error)| error),
+                        .filter(|(file, _, _)| *file == path)
+                        .map(|(_, _, error)| error),
                 )
                 .filter_map(|error| error.key.filter(|key| work.written.contains(key))),
         );
     }
+    // Looked up once per setting below: a set, never a walk of the list.
+    let refused_set: HashSet<SettingKey> = refused.iter().copied().collect();
     // The session gives up only what was written, not refused, and still as written: an entry
     // the session changed during the job stays (`docs/design/reglages.md`, amendment 18,
     // point 5).
@@ -945,7 +1128,7 @@ fn pose(
             .get(key.index())
             .and_then(Option::as_ref)
             .is_some_and(|entry| entry.value == value);
-        if !still || refused.contains(&key) {
+        if !still || refused_set.contains(&key) {
             continue;
         }
         let name = Box::from(registry.name(key));
@@ -967,24 +1150,348 @@ fn pose(
             );
         }
     }
+    let registry = service.registry();
+    let (states, said) = states_written(registry, work.aim, &work.written, |key| {
+        refused_set.contains(&key)
+    })?;
+    result.states = states;
     let refused: Vec<String> = refused
         .iter()
-        .map(|key| String::from(service.registry().name(*key)))
+        .map(|key| String::from(registry.name(*key)))
         .collect();
-    let registry = service.registry();
+    Ok((refused, said))
+}
+
+/// The states of the settings `written` read back after a write of a file that fills `aim`, and
+/// what they say (`Said`), a setting `refused` (written, then refused once read back) saying
+/// nothing: the end of every write of a file of the host (`pose`) and of a tool
+/// ([`written_states`]; `docs/design/reglages.md`, amendment 52, point 10).
+fn states_written(
+    registry: &SettingsRegistry,
+    aim: Aim,
+    written: &[SettingKey],
+    refused: impl Fn(SettingKey) -> bool,
+) -> Result<(Vec<SettingState>, Said), CommandError> {
     let mut texts = ValueTexts::new(registry.decl_index());
     let mut states: Vec<SettingState> = Vec::new();
-    for key in &work.written {
-        let name = String::from(registry.name(*key));
-        states_of(
+    let mut said = Said::default();
+    for &key in written {
+        let of_key = written_states_of(
             registry,
             &mut texts,
-            *key,
-            crate::address::Address::Common,
-            &name,
+            (key, Address::Common),
+            aim,
             &mut states,
         )?;
+        // A value the registry refused acts nowhere: nothing to say of it but its refusal.
+        if !refused(key) {
+            said = said.and(of_key);
+        }
     }
-    result.states = states;
-    Ok(refused)
+    Ok((states, said))
+}
+
+// ----- the answers of a write of a file of the author, on a registry alone ------------------
+
+/// The files of the author a call writes values to by name, outside the platforms and the
+/// profiles (`docs/design/reglages.md`, amendment 52).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AuthorTarget {
+    /// `settings/project.toml`.
+    Project,
+    /// The file for all the projects of the person (shown « Global »).
+    AllProjects,
+}
+
+impl AuthorTarget {
+    /// The source the file feeds.
+    pub(crate) fn source(self) -> Source {
+        match self {
+            Self::Project => Source::Project,
+            Self::AllProjects => Source::AllProjects,
+        }
+    }
+
+    /// The file, as a plan names it.
+    fn place(self) -> &'static str {
+        match self {
+            Self::Project => PROJECT_FILE,
+            Self::AllProjects => "the all-projects file",
+        }
+    }
+
+    /// What a write of values to the file fills, for what its answer says (amendment 45).
+    #[cfg(feature = "author-files")]
+    pub(crate) fn written_aim(self) -> Aim {
+        Aim::Direct(Position::direct(self.source(), false))
+    }
+
+    /// What a removal of values from the file fills.
+    #[cfg(feature = "author-files")]
+    pub(crate) fn cleared_aim(self) -> Aim {
+        Aim::Cleared(Position::direct(self.source(), false))
+    }
+}
+
+/// A write of a file of the author, as a call gives it.
+#[derive(Clone, Copy, Debug)]
+pub enum AuthorWrite<'a> {
+    /// One value: `setting.project.set`, `setting.all_projects.set`.
+    Set {
+        /// The setting, by its name.
+        name: &'a str,
+        /// Its value, as on the command line.
+        value: &'a str,
+    },
+    /// Several values in one write, in their order.
+    Values(&'a [NamedValue]),
+    /// Values removed: `setting.project.clear`, `setting.all_projects.clear`.
+    Clear(&'a NamesArgs),
+}
+
+impl AuthorWrite<'_> {
+    /// The summary of its plan: the file, then each value written, or the values removed.
+    fn summary(&self, target: AuthorTarget) -> String {
+        let place = target.place();
+        match self {
+            Self::Set { name, value } => format!("{place}: {name} = {value}"),
+            Self::Values(values) => {
+                let written: Vec<String> = values
+                    .iter()
+                    .map(|given| format!("{} = {}", given.name, given.value))
+                    .collect();
+                format!("{place}: {}", written.join("; "))
+            }
+            Self::Clear(args) => format!("{place}: {} removed", names_text(args)),
+        }
+    }
+
+    /// The settings marked `admin` it may touch, and what it does to them.
+    fn marked(&self, source: Source) -> (MarkedTargets<'_>, MarkedChange<'_>) {
+        match *self {
+            Self::Set { name, value } => one_write(name, value, source),
+            Self::Values(values) => many_writes(values, source),
+            Self::Clear(args) => (names(args), MarkedChange::Clear(source)),
+        }
+    }
+
+    /// What it fills, for what its answer says.
+    #[cfg(feature = "author-files")]
+    fn aim(&self, target: AuthorTarget) -> Aim {
+        match self {
+            Self::Set { .. } | Self::Values(_) => target.written_aim(),
+            Self::Clear(_) => target.cleared_aim(),
+        }
+    }
+}
+
+/// The plan of a write of the file `target` (`docs/design/reglages.md`, amendment 52, point 4),
+/// read on `registry`, `catalog` and `search`: the summary, what each value written leaves
+/// (masked, outweighed or outweighing, amendment 45), then the settings marked `admin` it touches
+/// and their value before and after. What the host plans with the service lent, and what a tool
+/// plans on a registry it froze.
+pub fn file_write_plan(
+    registry: &SettingsRegistry,
+    catalog: &SettingsCatalog,
+    search: &SettingsSearch,
+    target: AuthorTarget,
+    write: &AuthorWrite<'_>,
+) -> Plan {
+    plan_on(registry, (Some(catalog), Some(search)), target, write)
+}
+
+/// [`file_write_plan`], the catalogue and the search as published: without the catalogue, no
+/// line of the settings marked `admin`; without the search, their names without what each
+/// decides.
+fn plan_on(
+    registry: &SettingsRegistry,
+    (catalog, search): (Option<&SettingsCatalog>, Option<&SettingsSearch>),
+    target: AuthorTarget,
+    write: &AuthorWrite<'_>,
+) -> Plan {
+    let source = target.source();
+    let mut plan = Plan {
+        summary: write.summary(target),
+        ..Plan::default()
+    };
+    let (targets, change) = write.marked(source);
+    // One writer of the values for every line of the plan.
+    let mut texts = ValueTexts::new(registry.decl_index());
+    if let MarkedChange::Write { values, .. } = change {
+        plan.changes
+            .extend(file_write_lines(registry, &mut texts, values, source));
+    }
+    if let Some(catalog) = catalog {
+        let covered = targets.covered(catalog);
+        if !covered.is_empty() {
+            marked_plan(
+                &mut plan,
+                &covered,
+                (catalog, search),
+                Some((registry, &mut texts)),
+                (change, || None),
+            );
+        }
+    }
+    plan
+}
+
+/// The plan of a write of a file of the author by a command of the host: [`file_write_plan`] on
+/// the registry of the service the lot lends, with the catalogue and the search as published;
+/// at the gate, where none is lent (a call parked for a person), the summary and the names of the
+/// settings marked `admin` alone.
+pub(crate) fn author_plan(
+    ctx: &ObserveCtx<'_>,
+    target: AuthorTarget,
+    write: &AuthorWrite<'_>,
+) -> Plan {
+    let commands = ctx.registry();
+    let published = (catalog(commands).ok(), search(commands).ok());
+    if let Ok(plan) = ctx.with_module_state::<SettingsService, _>(|service| {
+        plan_on(service.registry(), published, target, write)
+    }) {
+        return plan;
+    }
+    let mut plan = Plan {
+        summary: write.summary(target),
+        ..Plan::default()
+    };
+    let (targets, change) = write.marked(target.source());
+    mark_plan(&mut plan, ctx, targets, change);
+    plan
+}
+
+/// The states of the settings `written` read back after a write of the file `target`, and the
+/// warnings of what does not act (`setting.masked`, `setting.outweighs`), a setting `refused`
+/// saying nothing: what the answer of the host says once its write is applied
+/// (`docs/design/reglages.md`, amendment 52, point 10).
+#[cfg(feature = "author-files")]
+pub struct WrittenStates {
+    /// The state of each setting written, read back.
+    pub states: Vec<SettingState>,
+    /// What does not act, as warnings.
+    pub warnings: Vec<ErrorCode>,
+}
+
+/// The states `registry`, read again after a write of the file `target`, gives the settings
+/// `written`, and the warnings of what does not act; `refused`: the settings written whose entry
+/// the registry refused once read back (`docs/design/reglages.md`, amendment 52, point 10).
+#[cfg(feature = "author-files")]
+pub fn written_states(
+    registry: &SettingsRegistry,
+    target: AuthorTarget,
+    write: &AuthorWrite<'_>,
+    written: &[SettingKey],
+    refused: &[SettingKey],
+) -> Result<WrittenStates, CommandError> {
+    // Looked up once per setting written: a set, never a walk of the list, as `pose` does.
+    let refused: HashSet<SettingKey> = refused.iter().copied().collect();
+    let (states, said) = states_written(registry, write.aim(target), written, |key| {
+        refused.contains(&key)
+    })?;
+    Ok(WrittenStates {
+        states,
+        warnings: said.codes().collect(),
+    })
+}
+
+/// A file of the author a tool writes values to: where it lives on a registry, and the directive
+/// a new file names (`docs/design/reglages.md`, amendment 52, point 8).
+#[cfg(feature = "author-files")]
+pub struct AuthorFile {
+    path: StoragePath,
+    /// The directive of the schema a new file names on its first line; none for the file for all
+    /// the projects, or when the directive is off.
+    directive: Option<String>,
+}
+
+#[cfg(feature = "author-files")]
+impl AuthorFile {
+    /// Where `target` lives on this registry, and the directive a new file names (`schema`: the
+    /// path of the schema when `setting.schema_directive` is on; none for the file for all
+    /// projects). The file for all the projects is refused where this host has no such source
+    /// (`setting.all_projects_absent`), as the host refuses it.
+    pub fn of(
+        registry: &SettingsRegistry,
+        target: AuthorTarget,
+        schema: Option<&str>,
+    ) -> Result<Self, CommandError> {
+        let (path, layer) = match target {
+            AuthorTarget::Project => (
+                crate::commands::project::project_path(PROJECT_FILE)?,
+                FileLayer::Project,
+            ),
+            AuthorTarget::AllProjects => (all_projects_place(registry)?, FileLayer::AllProjects),
+        };
+        let directive = new_file_directive(&path, layer, schema);
+        Ok(Self { path, directive })
+    }
+
+    /// Where the file is.
+    pub fn path(&self) -> &StoragePath {
+        &self.path
+    }
+}
+
+/// What [`write_author_values`] read and wrote.
+#[cfg(feature = "author-files")]
+pub struct AuthorValuesWritten {
+    /// The text read, with its hash; none: no file, or no value to write (nothing is read).
+    pub read: Option<SettingsText>,
+    /// The text written; none: nothing changed, nothing written.
+    pub text: Option<String>,
+    /// What the write made (`dry_run` when it is one); none when nothing was written.
+    pub written: Option<WrittenFiles>,
+}
+
+/// Writes `values` to the file of the author `file` from a command `persist` of a tool, which has
+/// nothing to do between the reading and the writing (`docs/design/reglages.md`, amendment 52,
+/// point 8): the bounded reading (`limits`), the text (`author_values_text`), then, when it
+/// changed, one write by the one way of a command (temporary file, kept copy, resume record,
+/// rename). Given a context in a dry run, nothing is touched and the answer says what would be
+/// written (`WrittenFiles::dry_run`); no tool gives it one today: the command of a tool runs at
+/// once, and its dry run answers its plan without running it (`docs/design/reglages.md`,
+/// amendment 56, point 2). The host takes the same three steps in its job, every file read before
+/// one is edited.
+#[cfg(feature = "author-files")]
+pub fn write_author_values(
+    ctx: &mut PersistCtx<'_>,
+    file: &AuthorFile,
+    values: &[crate::file::AuthorValue],
+    limits: &FileLimits,
+    index: &DeclIndex,
+) -> Result<AuthorValuesWritten, CommandError> {
+    // No value: nothing read, nothing written, an absent file not made, as the host leaves an
+    // idle file (`FileWork::is_idle`) without reading it.
+    if values.is_empty() {
+        return Ok(AuthorValuesWritten {
+            read: None,
+            text: None,
+            written: None,
+        });
+    }
+    let read = read_settings_text(&mut ctx.files()?, &file.path, limits)
+        .map_err(|error| settings_file_error(&error))?;
+    let new_file = crate::file::NewAuthorFile::Made {
+        directive: file.directive.as_deref(),
+    };
+    let text = crate::file::author_values_text(
+        read.as_ref().map(|read| read.text.as_str()),
+        values,
+        new_file,
+        index,
+    )
+    .map_err(|error| settings_file_error(&error))?;
+    let written = match &text {
+        Some(text) => Some(ctx.replace_files(&[FileWrite {
+            path: &file.path,
+            bytes: text.as_bytes(),
+        }])?),
+        None => None,
+    };
+    Ok(AuthorValuesWritten {
+        read,
+        text,
+        written,
+    })
 }

@@ -12,6 +12,7 @@ pub mod foundation;
 pub mod memory;
 
 use t3dd_base::{HostProfile, ModuleName};
+use t3dd_frame::step::FRAME_MODULE;
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::commands::SETTING_MODULE;
 use t3dd_settings::{
@@ -30,9 +31,10 @@ use t3dd_tasks::{
 
 use self::build::BUILD_SETS;
 use self::command::{
-    COMMAND_SETS, CommandCoreSettings, CommandEnvelopeSettings, CommandPlaySettings,
-    CommandSearchSettings, CommandSettings, ConfirmationSettings, EventSettings, GestureSettings,
-    HistorySettings, JobSettings, PersistSettings, ScriptSettings, SessionSettings,
+    COMMAND_SETS, CommandCoreSettings, CommandEnvelopeSettings, CommandLocalSettings,
+    CommandPlaySettings, CommandSearchSettings, CommandSettings, ConfirmationSettings,
+    EventSettings, GestureSettings, HistorySettings, JobSettings, PersistSettings, ScriptSettings,
+    SessionSettings,
 };
 use self::foundation::{
     FOUNDATION_SETS, IdSettings, JOURNAL_CHANNELS, ServiceOnlySettings, journal_level_keys,
@@ -49,9 +51,6 @@ pub(crate) const FACADE_MODULE: ModuleName = ModuleName("engine");
 
 /// The module of the world, whose sets the facade inscribes.
 const ECS_MODULE: ModuleName = ModuleName("ecs");
-
-/// The module of the conductor, whose sets the facade inscribes.
-const FRAME_MODULE: ModuleName = ModuleName("frame");
 
 /// The sets `EngineCoreSettings` gathers: the crates of layer 0 and the engine.
 pub(crate) fn engine_core_sets() -> impl Iterator<Item = &'static SettingSetDecl> {
@@ -187,6 +186,7 @@ pub(crate) fn command_sets(registry: &SettingsRegistry) -> CommandCoreSettings {
         search: resolved::<CommandSearchSettings>(registry, CommandSearchSettings::DECL),
         play: resolved::<CommandPlaySettings>(registry, CommandPlaySettings::DECL),
         envelope: resolved::<CommandEnvelopeSettings>(registry, CommandEnvelopeSettings::DECL),
+        local: resolved::<CommandLocalSettings>(registry, CommandLocalSettings::DECL),
         job: resolved::<JobSettings>(registry, JobSettings::DECL),
         event: resolved::<EventSettings>(registry, EventSettings::DECL),
         session: resolved::<SessionSettings>(registry, SessionSettings::DECL),
@@ -195,6 +195,11 @@ pub(crate) fn command_sets(registry: &SettingsRegistry) -> CommandCoreSettings {
         confirmation: resolved::<ConfirmationSettings>(registry, ConfirmationSettings::DECL),
         history: resolved::<HistorySettings>(registry, HistorySettings::DECL),
         persist: resolved::<PersistSettings>(registry, PersistSettings::DECL),
+        #[cfg(feature = "federation")]
+        provider: resolved::<self::command::CommandProviderSettings>(
+            registry,
+            self::command::CommandProviderSettings::DECL,
+        ),
     }
 }
 

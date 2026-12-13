@@ -46,8 +46,8 @@ use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, Predicted, StableIdentity};
 use crate::registry::archetype::{Archetype, ArchetypeGraph, EMPTY_ARCHETYPE};
 use crate::registry::decl::{
-    BundleValue, COMPANION_IN_ARCHETYPE, Component, ComponentDecl, OnTargetDestroyed, Storage,
-    refuse_write_in_place,
+    BundleValue, COMPANION_IN_ARCHETYPE, Component, ComponentDecl, GroupOf, OnTargetDestroyed,
+    Storage, refuse_write_in_place,
 };
 use crate::registry::error::{BorrowNow, EcsError, RekeyRefusal, codes};
 use crate::registry::frozen::FrozenTypes;
@@ -2695,9 +2695,6 @@ fn place_dense(
     added.map(|()| Placed::Added { companion })
 }
 
-/// What reads the group value of a value of a group key behind `Any`.
-type GroupOf = fn(&dyn Any) -> Option<u128>;
-
 /// The function that reads the group value of the group key `key`, its declaration read.
 fn group_of_key(cells: &WorldCells, key: ComponentKey) -> Result<GroupOf, EcsError> {
     group_of_decl(cells.types.decl(key)?)
@@ -4165,7 +4162,6 @@ mod tests {
     use std::sync::Arc;
 
     use crate::change::step::{NodeRewind, next_test_time};
-    use crate::change::{VersionRange, WorldVersion};
     use crate::registry::error::RekeyRefusal;
     use crate::test_support::world_of_sets;
     use crate::{
@@ -4392,11 +4388,8 @@ mod tests {
         let rewind = Arc::new(NodeRewind::new(None, Box::new([])));
         world.cells.run_versions.register(&rewind)?;
         world.rekey(&crate::test_support::types_of(&[&MOVE_TYPES])?)?;
-        let start = world.version().0 + 1;
-        let step = VersionRange {
-            start: WorldVersion(start),
-            end: WorldVersion(start + 1),
-        };
+        let step = crate::change::VersionRange::after(world.version(), 1);
+        let start = step.start.0;
         world.open_step(step, next_test_time(&world))?;
         world.abandon_step();
         assert!(!rewind.abandoned(Some(start)));

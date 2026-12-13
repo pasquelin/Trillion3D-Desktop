@@ -8,9 +8,9 @@ use t3dd_settings::{
 };
 
 use crate::{builder, freeze, key, run, set, write};
-use t3dd_settings::test_support::name_key;
+use t3dd_base::test_support::name_key;
 
-const AUTHORITY: TrackId = TrackId::from_raw(0);
+const AUTHORITY: TrackId = TrackId::MAIN;
 const MIRROR: TrackId = TrackId::from_raw(1);
 
 /// The hook of the frame loop at node S1: when a version reaches the authority, the same
@@ -136,11 +136,7 @@ fn seventy_seven(registry: &SettingsRegistry, authority: TrackId) -> ImposedValu
 #[test]
 fn imposed_values_follow_their_world_when_another_goes() {
     let mut registry = freeze(builder(HostProfile::Development));
-    let worlds = [
-        TrackId::from_raw(0),
-        TrackId::from_raw(1),
-        TrackId::from_raw(2),
-    ];
+    let worlds = [TrackId::MAIN, TrackId::from_raw(1), TrackId::from_raw(2)];
     for world in worlds {
         registry.track_born(world, None, None);
     }

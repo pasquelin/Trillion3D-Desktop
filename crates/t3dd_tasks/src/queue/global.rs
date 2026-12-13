@@ -77,7 +77,7 @@ impl Shelf {
     #[inline]
     fn index(self) -> usize {
         match self {
-            Self::Band(band) => band.index(),
+            Self::Band(band) => band.rank(),
             Self::DeferredForFrame => STEPS_AT,
             Self::Blocking(Band::Deferred) => DEFERRED_BLOCKING_AT,
             Self::Blocking(_) => BLOCKING_AT,

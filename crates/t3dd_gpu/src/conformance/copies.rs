@@ -15,10 +15,10 @@ use crate::queue::QueueRole;
 use crate::readback::ReadSource;
 use crate::tape::cut::Layout;
 use crate::tape::format::{
-    BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, LoadAction, RenderPassDesc,
-    StoreAction, TextureCopy, TextureRegion,
+    BufferCopy, BufferRange, BufferRef, BufferTexels, CHANNELS, ColorAttachment, EXTENT_AXES,
+    LoadAction, RenderPassDesc, StoreAction, TextureCopy, TextureRegion,
 };
-use crate::tape::recorder::PassRecorder;
+use crate::tape::recorder::{CommandTape, PassRecorder};
 
 /// Fixed (format): the bytes of the buffers of the cases of copies and fills.
 const BUFFER_BYTES: u64 = 64;
@@ -39,7 +39,7 @@ const TEXTURE_EXTENT: [u32; 2] = [3, 2];
 const CLEARED_EXTENT: [u32; 2] = [4, 4];
 /// Fixed (format): the colour of a clear, each channel 0 or 1, which every format writes
 /// exactly.
-const CLEAR_COLOUR: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
+const CLEAR_COLOUR: [f32; CHANNELS] = [1.0, 0.0, 1.0, 1.0];
 /// Fixed (format): that colour as texels of `rgba8_unorm`.
 const CLEARED_TEXEL: [u8; 4] = [255, 0, 255, 255];
 /// Fixed (format): the word of the fill of one byte value, its four bytes alike, which a fill
@@ -148,19 +148,52 @@ pub(super) fn buffer_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
     })
 }
 
-/// Texels uploaded into a texture, copied into another, then read back row by row.
-pub(super) fn texture_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+/// Two textures of the cases of texels, copied from and into, their uploads open: their format,
+/// their rows, the bytes of a row taken tight and its step in a reading the profile asks.
+struct CopiedPair {
+    format: TextureFormat,
+    from: TextureId,
+    to: TextureId,
+    width: u32,
+    height: u32,
+    row: u64,
+    pitch: u64,
+}
+
+/// Opens the uploads of `stage` and makes the two textures of a case of texels, of
+/// `TEXTURE_EXTENT` in `Rgba8Unorm`, each a source and a destination of copies.
+fn copied_pair(stage: &mut Stage<'_>) -> Result<CopiedPair, CaseFailure> {
     stage.open_uploads()?;
     let format = TextureFormat::Rgba8Unorm;
     let usage = TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION);
-    let (from, to) = (
-        stage.texture(TEXTURE_EXTENT, format, usage)?,
-        stage.texture(TEXTURE_EXTENT, format, usage)?,
-    );
+    let from = stage.texture(TEXTURE_EXTENT, format, usage)?;
+    let to = stage.texture(TEXTURE_EXTENT, format, usage)?;
     let [width, height] = TEXTURE_EXTENT;
     let row = u64::from(width) * format.texel_bytes();
     // The rows uploaded, each on the step of the rows of a reading the profile asks.
     let pitch = read_rows_step(stage, row);
+    Ok(CopiedPair {
+        format,
+        from,
+        to,
+        width,
+        height,
+        row,
+        pitch,
+    })
+}
+
+/// Texels uploaded into a texture, copied into another, then read back row by row.
+pub(super) fn texture_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    let CopiedPair {
+        format,
+        from,
+        to,
+        height,
+        row,
+        pitch,
+        ..
+    } = copied_pair(stage)?;
     let texels = pattern(row * u64::from(height));
     let mut sent = vec![0; usize::try_from(pitch * u64::from(height)).unwrap_or(0)];
     for (place, each) in sent
@@ -238,7 +271,7 @@ pub(super) fn buffer_fill(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
     // A fill of a word whose bytes differ, skipped by its path where the API fills by bytes
     // until the kernel that writes it: said, and nothing else skipped.
     if let Some(skipped) = report.first_skip {
-        let blocked = report.skipped[SkipReason::PathBlocked as usize];
+        let blocked = report.skipped[SkipReason::PathBlocked.rank()];
         return if matches!(skipped, GpuError::PathBlocked { .. })
             && blocked > 0
             && report.skipped.iter().sum::<u32>() == blocked
@@ -451,16 +484,15 @@ pub(super) fn packed_last_row(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
 /// copy of rows into a texture and its reading back: each passes its checks and writes nothing,
 /// nothing is skipped, and the texels read back are the ones of the first copy.
 pub(super) fn empty_texel_copies(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
-    stage.open_uploads()?;
-    let format = TextureFormat::Rgba8Unorm;
-    let usage = TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION);
-    let (from, to) = (
-        stage.texture(TEXTURE_EXTENT, format, usage)?,
-        stage.texture(TEXTURE_EXTENT, format, usage)?,
-    );
-    let [width, height] = TEXTURE_EXTENT;
-    let row = u64::from(width) * format.texel_bytes();
-    let pitch = read_rows_step(stage, row);
+    let CopiedPair {
+        format,
+        from,
+        to,
+        width,
+        height,
+        row,
+        pitch,
+    } = copied_pair(stage)?;
     // The buffer of the empty copies holds the rows at their step: an empty copy passes the
     // checks of bounds of its extent.
     let rows_bytes = pitch * u64::from(height);
@@ -559,7 +591,7 @@ fn read_rows_step(stage: &Stage<'_>, row: u64) -> u64 {
 
 /// Whether the commands skipped by `report` are `faults` faults of bounds and nothing else.
 fn faults_alone(report: &EncodeReport, faults: u32) -> bool {
-    let faulty = report.skipped[SkipReason::Faulty as usize];
+    let faulty = report.skipped[SkipReason::Faulty.rank()];
     let skipped: u32 = report.skipped.iter().sum();
     faulty == faults
         && skipped == faults
@@ -814,17 +846,21 @@ fn send_off_the_step(stage: &Stage<'_>, ranges: &mut RangeBuffer) -> Result<Vec<
     Ok(read)
 }
 
-/// A colour attachment cleared by its render pass, then read back.
-pub(super) fn texture_clear(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
-    let format = TextureFormat::Rgba8Unorm;
-    let target = stage.texture(
-        CLEARED_EXTENT,
-        format,
-        TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
-    )?;
+/// A texture of `extent`, `format` and `usage`, a target of colour too, and the two tapes of the
+/// main queue that clear it to `colour`, not run: a pass of copies whose cut brings it from
+/// undefined to a target of colour, then the render pass that clears and stores it, which leaves
+/// it in that layout. The cleared target of the cases of copies and of surfaces, written once.
+pub(super) fn cleared_target(
+    stage: &mut Stage<'_>,
+    extent: [u32; EXTENT_AXES],
+    format: TextureFormat,
+    usage: TextureUsage,
+    colour: [f32; CHANNELS],
+) -> Result<(TextureId, CommandTape, CommandTape), CaseFailure> {
+    let target = stage.texture(extent, format, usage.with(TextureUsage::RENDER_TARGET))?;
     let colors = [ColorAttachment {
         target: TextureRegion::corner(target),
-        load: LoadAction::Clear(CLEAR_COLOUR),
+        load: LoadAction::Clear(colour),
         store: StoreAction::Store,
     }];
     let pass = RenderPassDesc {
@@ -833,12 +869,24 @@ pub(super) fn texture_clear(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFa
         resumes: false,
         suspends: false,
     };
-    // Made undefined: a cut brings it to a target of colour before the pass that clears it.
     let prepare = stage.copies(QueueRole::Main, |pass| {
         pass.cuts(&[layout(target, Layout::Undefined, Layout::ColorTarget)]);
         Ok(())
     })?;
     let clear = stage.render(&pass, |_| {})?;
+    Ok((target, prepare, clear))
+}
+
+/// A colour attachment cleared by its render pass, then read back.
+pub(super) fn texture_clear(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    let format = TextureFormat::Rgba8Unorm;
+    let (target, prepare, clear) = cleared_target(
+        stage,
+        CLEARED_EXTENT,
+        format,
+        TextureUsage::COPY_SOURCE,
+        CLEAR_COLOUR,
+    )?;
     let source = ReadSource::Texture {
         from: TextureRegion::corner(target),
         extent: CLEARED_EXTENT,

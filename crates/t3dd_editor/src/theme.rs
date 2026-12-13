@@ -50,19 +50,27 @@ pub(crate) const CAMERA_SPEED_DECIMALS: usize = 1;
 /// Fixed (math): two numbers of the bars closer than this are the same.
 pub(crate) const NUMBER_EPSILON: f64 = 1e-9;
 
-/// The line of the content of the header at `scale` pixels to the point, in pixels: the air over
-/// it from the top of the window, and its height. The line is a control high, centred in the bar
-/// of the title of the window, where the buttons of the window are.
-pub(crate) fn header_line(scale: f64) -> (i64, i64) {
-    let chart = chart();
-    let (bar, line) = (px(chart.title_bar, scale), px(chart.control, scale));
-    ((bar - line) / crate::numbers::HALVES, line)
+/// The band of the header at `scale`, in pixels: the bar of the title of the window, the height of
+/// the head of the main window (`WindowHead::MAIN`, whose height is the same `title_bar` of the
+/// look at the same scale).
+pub(crate) fn header_band(scale: f64) -> i64 {
+    band_of(&chart(), scale)
 }
 
-/// The band of the header at `scale`, in pixels: its line, with as much air under it as over it.
-pub(crate) fn header_band(scale: f64) -> i64 {
-    let (air, line) = header_line(scale);
-    air + line + air
+/// [`header_band`] in `chart`, for a caller that reads the chart once.
+fn band_of(chart: &Chart, scale: f64) -> i64 {
+    px(chart.title_bar, scale)
+}
+
+/// The line of the content of the header at `scale` pixels to the point, in pixels: the air over
+/// it from the top of the window, and its height. The line is a control high, centred in the band
+/// of the header ([`header_band`]), where the buttons of the window are, with as much air under it
+/// as over it: an odd pixel of room goes to the line, which is then a pixel higher than a control.
+pub(crate) fn header_line(scale: f64) -> (i64, i64) {
+    let chart = chart();
+    let bar = band_of(&chart, scale);
+    let air = t3dd_controls::numbers::centred_in(0, bar, px(chart.control, scale));
+    (air, bar - crate::numbers::TWICE * air)
 }
 
 /// Fixed (math): the least gap kept between the two ends of a fade of the floor, in their unit:
@@ -163,6 +171,7 @@ pub(crate) struct Chart {
     pub(crate) low_zone: f64,
     pub(crate) columns_padding: f64,
     pub(crate) column_least: f64,
+    pub(crate) column_most: f64,
     pub(crate) right_split: f64,
     pub(crate) left_split: f64,
     pub(crate) rail_drag_start: f64,
@@ -202,7 +211,7 @@ pub(crate) struct Chart {
     pub(crate) new_document_gaps: (f64, f64, f64, f64, f64),
     pub(crate) library_kinds: (f64, f64, f64),
     pub(crate) library_tile: f64,
-    pub(crate) library_preview: f64,
+    pub(crate) library_chosen: f64,
     pub(crate) min_document_points: f64,
     pub(crate) split_range: (f64, f64),
     pub(crate) modules_window: ((f64, f64), (f64, f64)),
@@ -352,6 +361,8 @@ impl Chart {
             low_zone: v.low_zone,
             columns_padding: v.columns_padding,
             column_least: v.column_least,
+            // Never under the least: a handle always has a width to set.
+            column_most: v.column_most.max(v.column_least),
             right_split: v.right_split,
             left_split: v.left_split,
             rail_drag_start: v.rail_drag_start,
@@ -407,7 +418,7 @@ impl Chart {
                 (v.library_kinds_share, least, most)
             },
             library_tile: v.library_tile,
-            library_preview: v.library_preview,
+            library_chosen: v.library_chosen,
             min_document_points: v.document_least,
             split_range: ordered(v.split_least, v.split_most),
             modules_window: (

@@ -7,28 +7,31 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use t3dd_command::HostFacts;
 
-use t3dd_base::{HostKind, HostProfile, IdSource, ModuleName, Nanos, TickIndex};
+use t3dd_base::test_support::name_key;
+use t3dd_base::{HostKind, HostProfile, IdSource, ModuleName, Nanos, TickIndex, TrackId};
 use t3dd_collections::NameId;
 use t3dd_collections::SequencedRing;
 use t3dd_command::test_support::{HeldJobs, OneResource, ResourceList, test_command_settings};
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRecordEntry, CallRequest, CallSource,
     CallTicket, CommandSettingsChanged, CommandSettingsValues, Envelope, GlobalInput,
-    HistoryBounds, HistoryStore, InvocationId, MAIN_TRACK, MemoryStorage, OpenDocuments,
-    PlayLimits, PlayerTable, Registry, RegistryBuilder, StoragePath, StorageRoot, TrackCommands,
+    HistoryBounds, HistoryStore, InvocationId, MemoryStorage, OpenDocuments, PlayLimits,
+    PlayerTable, Registry, RegistryBuilder, StoragePath, StorageRoot, TrackCommands,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{
     SETTING_COMMANDS, SettingsCatalog, SettingsSearch, SettingsService, declare_sets,
 };
 use t3dd_settings::file::UserFilePlace;
-use t3dd_settings::test_support::{interned, name_key};
+use t3dd_settings::test_support::interned;
 use t3dd_settings::{
-    CombinationError, DeclaredKey, FactView, KeyedSetting, SettingChoice, SettingDecl, SettingList,
+    CombinationError, DeclaredKey, FactView, FieldIndex, KeyedSetting, SettingDecl, SettingList,
     SettingSetDecl, SettingSetValue, SettingValue, Settings, SettingsBuilder,
 };
 
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
+
+use crate::pick_choice::PickChoice;
 
 /// Nanoseconds in a millisecond: a setting in milliseconds turned into the clock of the host.
 pub const NS_PER_MS: u64 = 1_000_000;
@@ -339,16 +342,83 @@ fn trusted_folder(view: &FactView<'_>) -> SettingValue {
     ))
 }
 
-/// A choice without a starting value, as the scopes of the link are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
-#[reflect(name = "pick.choice")]
-pub enum PickChoice {
-    /// The first.
-    Alpha,
-    /// The second.
-    Beta,
-    /// The third.
-    Gamma,
+/// The module of a setting of the simulation.
+pub const SIM_MODULE: ModuleName = ModuleName("sim");
+
+/// The module of a pace imposed by the authority of a world under a cap of the person.
+pub const TILT_MODULE: ModuleName = ModuleName("tilt");
+
+/// A pace of the simulation, which the authority of a world imposes, under a cap the file for all
+/// the projects may give: the check names both.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "tilt.settings", version = 1, default)]
+#[settings(domain = "tilt", group = none, check = tilt_valid)]
+pub struct TiltSettings {
+    /// The pace.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, session", writer = author, simulation)]
+    pub rate: u32,
+    /// The cap.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 4, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, session", writer = author)]
+    pub cap: u32,
+}
+
+/// The pace at most the cap.
+fn tilt_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    match (
+        set.read(TiltSettings::RATE.field).as_unsigned(),
+        set.read(TiltSettings::CAP.field).as_unsigned(),
+    ) {
+        (Some(rate), Some(cap)) if rate > cap => Err(CombinationError {
+            settings: &["tilt.rate", "tilt.cap"],
+            reason: "the pace stays at most the cap",
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// A setting of the simulation, per world: what the file for all the projects never gives
+/// (`docs/design/reglages.md`, amendment 26, point 7).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "sim.settings", version = 1, default)]
+#[settings(domain = "sim", group = none)]
+pub struct SimSettings {
+    /// Whether the worlds fall.
+    #[setting(default = true, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, session", writer = author, simulation)]
+    pub gravity: bool,
+}
+
+/// The module of the value and its floor.
+pub const FLOOR_MODULE: ModuleName = ModuleName("floor");
+
+/// A value and the least value that acts, as `task.service_class` and its floor: a value under
+/// the floor is posed, and the floor acts in its place (`docs/design/reglages.md`,
+/// amendment 45).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "floor.settings", version = 1, default)]
+#[settings(domain = "floor", group = none, outweighs = floor_outweighs)]
+pub struct FloorSettings {
+    /// The value asked.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 4, machine = none, origin = "reasoning: a test",
+              sources = "project, platform, user, session", writer = player)]
+    pub wanted: u32,
+    /// The least value that acts.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a test",
+              sources = "project, platform, user, session", writer = player)]
+    pub least: u32,
+}
+
+/// `floor.least` acts in place of a `floor.wanted` under it.
+fn floor_outweighs(set: &dyn SettingSetValue, field: FieldIndex) -> Option<FieldIndex> {
+    let (wanted, least) = (FloorSettings::WANTED.field, FloorSettings::LEAST.field);
+    let whole = |field| set.read(field).as_unsigned();
+    (field == wanted && whole(wanted)? < whole(least)?).then_some(least)
 }
 
 /// The module of the lists of choices.
@@ -386,10 +456,6 @@ pub struct PickSettings {
               scope = track, sources = "project, scene, session", writer = player)]
     pub marks: SettingList<String>,
 }
-
-/// The file of the project.
-#[cfg(feature = "author-files")]
-pub const PROJECT_FILE: &str = "settings/project.toml";
 
 #[cfg(feature = "author-files")]
 pub use t3dd_settings::test_support::project_path;
@@ -453,6 +519,43 @@ pub struct Start {
     pub marked: bool,
     /// Whether the host declares the lists of choices (`PickSettings`).
     pub choices: bool,
+    /// Whether the host declares a value and its floor (`FloorSettings`).
+    pub floored: bool,
+    /// Whether the host declares a setting of the simulation (`SimSettings`).
+    pub simulated: bool,
+    /// Whether the host declares a pace imposed under a cap (`TiltSettings`).
+    pub tilted: bool,
+    /// The profile of the host; development when not said.
+    pub profile: Option<HostProfile>,
+    /// Whether the system gives a folder of configuration (`os.user_config_dir`): the place of
+    /// the file for all the projects (`setting.all_projects_file`) follows it.
+    pub config_folder: bool,
+    /// The text of the file for all the projects, in that folder: read before the freeze by a
+    /// host of development, as the facade reads it; left unread by any other.
+    pub all_projects: Option<&'static str>,
+}
+
+/// The folder of configuration the system of the tests gives: a folder of the temporary folder
+/// of the system, made at run time, never the one of the person running the tests. The storage of
+/// the tests is in memory: nothing is written there.
+pub fn config_folder() -> String {
+    std::env::temp_dir()
+        .join("t3dd-settings-tests-config")
+        .display()
+        .to_string()
+}
+
+/// The file for all the projects in the storage of the user, where its setting puts it by
+/// default.
+#[cfg(feature = "author-files")]
+pub fn all_projects_path() -> StoragePath {
+    match StoragePath::new(
+        StorageRoot::User,
+        t3dd_settings::commands::ALL_PROJECTS_FILE_NAME,
+    ) {
+        Some(path) => path,
+        None => panic!("the file for all the projects has a path"),
+    }
 }
 
 /// Where the profiles of the engine of the tests are read from.
@@ -468,10 +571,17 @@ impl Host {
         }
     }
 
-    fn try_new(start: Start) -> Result<Self, Box<dyn std::error::Error>> {
+    fn try_new(start: Start) -> Outcome<Self> {
         let storage = Arc::new(MemoryStorage::new());
-        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        let profile = start.profile.unwrap_or(HostProfile::Development);
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, profile);
         declare_sets(&mut builder)?;
+        if start.config_folder || start.all_projects.is_some() {
+            builder.add_facts(t3dd_settings::FactSet::new().with(
+                t3dd_settings::fact_names::USER_CONFIG_DIR,
+                t3dd_settings::FactValue::Text(config_folder().into_boxed_str()),
+            ));
+        }
         builder.add_set(CALLS_MODULE, CallSettings::DECL)?;
         builder.add_set(CALLS_MODULE, TierSettings::DECL)?;
         builder.add_set(DUO_MODULE, DuoSettings::DECL)?;
@@ -487,11 +597,20 @@ impl Host {
         if start.choices {
             builder.add_set(PICK_MODULE, PickSettings::DECL)?;
         }
+        if start.floored {
+            builder.add_set(FLOOR_MODULE, FloorSettings::DECL)?;
+        }
+        if start.simulated {
+            builder.add_set(SIM_MODULE, SimSettings::DECL)?;
+        }
+        if start.tilted {
+            builder.add_set(TILT_MODULE, TiltSettings::DECL)?;
+        }
         // The files of the author, read as the facade reads them at the start; a build
         // without them has none.
         #[cfg(feature = "author-files")]
         {
-            use t3dd_settings::FileLayer;
+            use t3dd_settings::{FileLayer, PROJECT_FILE};
             let mut files: Vec<(FileLayer, &str, &str)> = Vec::new();
             if let Some(text) = start.project {
                 files.push((FileLayer::Project, PROJECT_FILE, text));
@@ -514,8 +633,20 @@ impl Host {
             }
             // The index read once for every file.
             let index = builder.decl_index().clone();
-            for (layer, relative, text) in files {
-                let path = project_path(relative);
+            let mut files: Vec<(FileLayer, StoragePath, &str)> = files
+                .into_iter()
+                .map(|(layer, relative, text)| (layer, project_path(relative), text))
+                .collect();
+            if let Some(text) = start.all_projects {
+                if profile == HostProfile::Development {
+                    files.insert(0, (FileLayer::AllProjects, all_projects_path(), text));
+                } else {
+                    // Written where it lies, never read: the facade reads it for a host of
+                    // development alone.
+                    t3dd_settings::test_support::put_text(&storage, &all_projects_path(), text);
+                }
+            }
+            for (layer, path, text) in files {
                 storage
                     .write(&path, text.as_bytes())
                     .map_err(|error| error.path)?;
@@ -562,7 +693,7 @@ impl Host {
             core::num::NonZeroU32::new(HostFacts::for_tests().steps_per_second)
                 .ok_or("a rate of steps")?,
         );
-        let main = commands.open_track(MAIN_TRACK, &limits)?;
+        let main = commands.open_track(TrackId::MAIN, &limits)?;
         let mut players = PlayerTable::new(&limits)?;
         players.add(true);
         let world = MainWorld {
@@ -615,7 +746,7 @@ impl Host {
         change(&mut after);
         let changed = CommandSettingsChanged::between(&self.command_settings, &after);
         let refused = self.commands.apply_settings(&after, &changed);
-        if refused != CommandSettingsChanged::default() {
+        if refused != CommandSettingsChanged::NONE {
             return Err(format!("the registry refused the fields {refused:?}").into());
         }
         self.command_settings = after;
@@ -660,7 +791,7 @@ impl Host {
                 steps: &mut self.history,
                 tick: TickIndex(self.tick),
                 opens_step: true,
-                track: MAIN_TRACK,
+                track: TrackId::MAIN,
                 budget: self.budget,
                 play_limits: self.limits,
                 commands: &mut self.main,
@@ -797,7 +928,7 @@ impl Host {
             .lent
             .0
             .registry_mut()
-            .track_born(MAIN_TRACK, None, None);
+            .track_born(TrackId::MAIN, None, None);
     }
 
     /// The jobs spawned of `name`.
@@ -816,7 +947,7 @@ impl Host {
 }
 
 /// The value of `name` the registry runs, as text: the first state `setting.get` answers.
-pub fn value(host: &mut Host, name: &str) -> Result<String, Box<dyn std::error::Error>> {
+pub fn value(host: &mut Host, name: &str) -> Outcome<String> {
     let envelope = host.run("setting.get", &format!(r#"{{"names":["{name}"]}}"#));
     let states = envelope
         .result_as::<t3dd_settings::commands::forms::GetResult>()

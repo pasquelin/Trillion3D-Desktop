@@ -12,7 +12,7 @@
 //! for the thread that presents, whose turns are bounded, said past
 //! `window.surface_release_warn_ms`.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,8 +23,8 @@ use raw_window_handle::{
 use t3dd_collections::NameId;
 use t3dd_frame::conductor::{ImageRequestHandle, OutputId};
 use t3dd_gpu::{
-    FinalPath, GpuDevice, GpuError, GpuSurface, ImageAccess, MainThreadToken, SurfaceDesc,
-    SurfaceFormat, SurfaceTarget, SurfaceWindow,
+    GpuDevice, GpuError, GpuSurface, ImageAccess, MainThreadToken, SurfaceDesc, SurfaceFormat,
+    SurfaceTarget, SurfaceWindow,
 };
 use t3dd_module::ServiceRequester;
 use t3dd_platform::{
@@ -97,16 +97,15 @@ pub enum DisplayCard {
     NoDisplay,
 }
 
-impl DisplayCard {
-    /// Fixed (format): every value, in the order of its number.
-    const ALL: [Self; 5] = [
-        Self::Unread,
-        Self::ThisDevice,
-        Self::AnotherCard,
-        Self::NotSaid,
-        Self::NoDisplay,
-    ];
+t3dd_base::define_choice_table!(pub(crate) DisplayCard {
+    Unread,
+    ThisDevice,
+    AnotherCard,
+    NotSaid,
+    NoDisplay
+} read byte);
 
+impl DisplayCard {
     /// Its name, as `present.status` says it.
     pub const fn name(self) -> &'static str {
         match self {
@@ -131,6 +130,10 @@ impl DisplayCard {
         }
     }
 }
+
+/// Fixed (structure): the state written for the commands that no state of a surface is, so that
+/// the next batch writes the state and the holders again (`WindowEntry::holders_changed`).
+const UNWRITTEN: u8 = u8::MAX;
 
 /// What the thread of presentation finds as it takes the case of its window to make a surface.
 pub(crate) enum CaseTake {
@@ -169,6 +172,11 @@ pub struct WindowEntry {
     /// it asks an image of the stage: read by the stage at each image due. It outlives an output:
     /// a new output on a hidden window starts hidden.
     occluded: AtomicBool,
+    /// Whether the range of the display of the window is to be read again: the system gave the
+    /// window another display (set by the line at its notice, beside the ring, so that a full ring
+    /// never loses it), or a surface was made while the window could not be read. Taken by the
+    /// thread of presentation at its turn.
+    other_display: AtomicBool,
     /// The hold of the window the line parks for the thread of presentation to make its surface
     /// on (`SurfaceThread::Presenter`): taken by the thread as it makes the surface, which keeps
     /// it; let go by the line before the window closes. A lock taken on the main thread at a
@@ -192,11 +200,12 @@ impl WindowEntry {
             presenting: Mutex::new((None, None)),
             made: AtomicU64::new(0),
             made_images: AtomicU32::new(0),
-            card: AtomicU8::new(DisplayCard::Unread as u8),
+            card: AtomicU8::new(DisplayCard::Unread.byte()),
             presenter: Mutex::new(None),
             occluded: AtomicBool::new(occluded),
+            other_display: AtomicBool::new(false),
             hold: Mutex::new(None),
-            written: AtomicU8::new(SurfaceState::None as u8),
+            written: AtomicU8::new(SurfaceState::None.byte()),
             closing_since: Mutex::new(None),
         }
     }
@@ -239,9 +248,18 @@ impl WindowEntry {
         self.loan.end_home(None);
     }
 
+    /// The holders of the window changed without a change of the state of its surface: a
+    /// surface made on the thread of presentation holds the window now, the hold it was made from
+    /// let go. A batch that wrote the state while the surface was being made read the holders of
+    /// that moment, the hold taken and its clone counted: the next batch writes them again, read
+    /// then. Called after the hold is let go, so that the read that follows counts it gone.
+    pub(crate) fn holders_changed(&self) {
+        self.written.store(UNWRITTEN, Ordering::Release);
+    }
+
     /// Writes the state `now` of the surface of the window for the commands, when it changed.
     fn write_surface(&self, windows: &mut dyn LineWindows, now: SurfaceState) {
-        if self.written.swap(now as u8, Ordering::AcqRel) != now as u8 {
+        if self.written.swap(now.byte(), Ordering::AcqRel) != now.byte() {
             windows.set_surface(self.loan.window(), now);
         }
     }
@@ -251,7 +269,7 @@ impl WindowEntry {
     pub(crate) fn note_made(&self, images: u32, card: DisplayCard) {
         self.made.fetch_add(1, Ordering::Relaxed);
         self.made_images.store(images, Ordering::Relaxed);
-        self.card.store(card as u8, Ordering::Relaxed);
+        self.card.store(card.byte(), Ordering::Relaxed);
     }
 
     /// The images of the layer its surface was last made with; 0 before any.
@@ -263,6 +281,18 @@ impl WindowEntry {
     /// Whether the window is hidden from sight, as the main thread last wrote it.
     pub(crate) fn occluded(&self) -> bool {
         self.occluded.load(Ordering::Acquire)
+    }
+
+    /// Asks the thread of presentation to read the range of the display of the window again.
+    pub(crate) fn note_other_display(&self) {
+        self.other_display.store(true, Ordering::Release);
+    }
+
+    /// Whether the range of the display of the window is to be read again, the ask lowered.
+    pub(crate) fn take_other_display(&self) -> bool {
+        // A plain load first: the exchange, which writes the line, only when the flag is up.
+        self.other_display.load(Ordering::Relaxed)
+            && self.other_display.swap(false, Ordering::AcqRel)
     }
 
     /// Sets the device of the surface of the window and the stage of its output, by the life
@@ -318,11 +348,7 @@ impl WindowEntry {
 
     /// Which card drives its display, read as its surface was last made.
     pub fn display_card(&self) -> DisplayCard {
-        let raw = usize::from(self.card.load(Ordering::Relaxed));
-        DisplayCard::ALL
-            .get(raw)
-            .copied()
-            .unwrap_or(DisplayCard::Unread)
+        DisplayCard::from_byte(self.card.load(Ordering::Relaxed)).unwrap_or(DisplayCard::Unread)
     }
 
     /// Whether a life presents on the window: its access to the device set, read without a
@@ -368,6 +394,13 @@ pub struct Handoff {
     /// Whether a value of `present.layer_images` waits for the surfaces and is not said yet:
     /// each surface made then asks the service of the module, which looks whether all are.
     layer_awaited: AtomicBool,
+    /// The class the threads of presentation hold (`present.thread_class`, by its rank): the
+    /// value that waits for the threads if one does, else the one that runs; a thread that holds
+    /// another poses it on itself at a turn without an image waiting (amendment 28).
+    thread_class: AtomicU16,
+    /// Whether a value of `present.thread_class` waits for the threads and is not said yet: each
+    /// thread that poses it then asks the service of the module, which looks whether all hold it.
+    class_awaited: AtomicBool,
     /// The name of the surfaces.
     name: NameId,
     /// Whether the line is registered with the loop.
@@ -416,6 +449,10 @@ impl Handoff {
                     .images(crate::settings::InFlightChoice::default().images()),
             ),
             layer_awaited: AtomicBool::new(false),
+            thread_class: AtomicU16::new(crate::settings::class_rank(
+                crate::settings::PresentBaseSettings::default().thread_class,
+            )),
+            class_awaited: AtomicBool::new(false),
             name,
             registered: AtomicBool::new(false),
             slow_releases: AtomicU64::new(0),
@@ -489,6 +526,13 @@ impl Handoff {
         self.layer_awaited.store(awaited, Ordering::Release);
     }
 
+    /// Whether a value of `present.layer_images` waits for the surfaces, not said yet: for the
+    /// tests.
+    #[cfg(test)]
+    pub(crate) fn layer_awaited(&self) -> bool {
+        self.layer_awaited.load(Ordering::Acquire)
+    }
+
     /// A surface was made with `images` images in its layer: when a value of
     /// `present.layer_images` waits for the surfaces and this is its number, the service of the
     /// module is asked through `service`, the requester of the life the thread belongs to, which
@@ -502,6 +546,38 @@ impl Handoff {
         fence(Ordering::SeqCst);
         if self.layer_awaited.load(Ordering::Acquire)
             && images == self.layer_images()
+            && let Some(service) = service
+        {
+            service.request();
+        }
+    }
+
+    /// The class the threads of presentation hold from now on, by its rank (`class_rank`): each
+    /// thread that holds another poses it at its next turn without an image waiting.
+    pub(crate) fn set_thread_class(&self, rank: u16) {
+        self.thread_class.store(rank, Ordering::Release);
+    }
+
+    /// The class the threads of presentation hold, by its rank: one load, at each turn of a
+    /// thread.
+    pub(crate) fn thread_class_rank(&self) -> u16 {
+        self.thread_class.load(Ordering::Acquire)
+    }
+
+    /// Says whether a value of `present.thread_class` waits for the threads, not said yet.
+    pub(crate) fn set_class_awaited(&self, awaited: bool) {
+        self.class_awaited.store(awaited, Ordering::Release);
+    }
+
+    /// A thread posed the class of rank `rank` on itself: when a value of `present.thread_class`
+    /// waits for the threads and this is its class, the service of the module is asked through
+    /// `service`, which looks whether every thread holds it; without a lock, off the image. As
+    /// `surface_made_with`, a fence pairs with the module's (`Life::say_class_if_posed`): the
+    /// thread wrote its class before, reads the wait after; the module the other way round.
+    pub(crate) fn class_posed_with(&self, rank: u16, service: Option<&ServiceRequester>) {
+        fence(Ordering::SeqCst);
+        if self.class_awaited.load(Ordering::Acquire)
+            && rank == self.thread_class_rank()
             && let Some(service) = service
         {
             service.request();
@@ -527,15 +603,9 @@ impl Handoff {
     /// of its layer `present.layer_images` gives, its mode left to the realization, set after.
     pub fn surface_desc(&self, extent: [u32; crate::PAIR], format: SurfaceFormat) -> SurfaceDesc {
         SurfaceDesc {
-            name: self.name,
-            extent,
-            format: format.format,
             color_space: format.color_space,
-            extended_range: false,
-            opaque: true,
-            wants: FinalPath::Copy,
             images: core::num::NonZeroU32::new(self.layer_images.load(Ordering::Relaxed)),
-            present_mode: None,
+            ..SurfaceDesc::copied(self.name, extent, format.format)
         }
     }
 
@@ -769,7 +839,7 @@ impl Handoff {
         };
         // Written again when the hold parked changed too: the holders the commands read follow.
         if held_now != held_before {
-            entry.written.store(now as u8, Ordering::Release);
+            entry.written.store(now.byte(), Ordering::Release);
             windows.set_surface(window, now);
         } else {
             entry.write_surface(windows, now);
@@ -839,8 +909,18 @@ impl SurfaceLine for PresentLine {
         {
             entry.occluded.store(hidden, Ordering::Release);
         }
-        if !matches!(notice, WindowNotice::Occluded { .. })
-            && let Some(ring) = entry.notices.get()
+        // Another display: a flag beside the ring, never lost to a full ring.
+        if matches!(notice, WindowNotice::DisplayChanged { .. }) {
+            entry.note_other_display();
+        }
+        // The ring carries what its thread reads: never a hiding (written above), a move or
+        // another display (the flag).
+        if !matches!(
+            notice,
+            WindowNotice::Occluded { .. }
+                | WindowNotice::Moved { .. }
+                | WindowNotice::DisplayChanged { .. }
+        ) && let Some(ring) = entry.notices.get()
         {
             ring.push(notice);
             // A size, the one notice its thread acts on: read now, never at the end of its sleep.
@@ -865,12 +945,25 @@ impl SurfaceLine for PresentLine {
         {
             requests.request(stage);
         }
+        // A window gone, a surface given back, or another display, whose cadence the period of
+        // its output takes at the next point of service.
         if matches!(
             notice,
-            WindowNotice::Destroyed { .. } | WindowNotice::SurfaceRestored { .. }
+            WindowNotice::Destroyed { .. }
+                | WindowNotice::SurfaceRestored { .. }
+                | WindowNotice::DisplayChanged { .. }
         ) {
             self.handoff.ask_service();
         }
+    }
+
+    /// The displays changed past the brightness (a cadence, a range, a display plugged in or
+    /// out): the module is served, where it reads the list of the displays for the cadence of its
+    /// outputs (`presentation.md` amendment 29). Each thread of presentation sees the version of
+    /// the list move at its next turn, before any image it presents, and reads the high range of
+    /// its display again (`hdr_of`) then.
+    fn displays_changed(&mut self, _windows: &mut dyn LineWindows) {
+        self.handoff.ask_service();
     }
 
     fn release(
@@ -934,7 +1027,7 @@ impl SurfaceLine for PresentLine {
         }
         entry
             .written
-            .store(SurfaceState::None as u8, Ordering::Release);
+            .store(SurfaceState::None.byte(), Ordering::Release);
         windows.set_surface(window, SurfaceState::None);
         self.handoff.ask_service();
         true

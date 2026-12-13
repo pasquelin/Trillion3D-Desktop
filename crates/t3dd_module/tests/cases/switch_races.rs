@@ -4,20 +4,25 @@
 //! Each test is held by a latch, never by a delay.
 
 use core::sync::atomic::{AtomicBool, Ordering};
+use core::time::Duration;
+use t3dd_base::test_support::{Lift, Outcome, TEST_WAIT_LIMIT, until_within};
 
 use super::common::{
     CAUSE_COMMAND, CAUSE_FAILURE, CAUSE_HOST_STOP, Heard, Held, HeldStep, Inert, KeptOpener, Latch,
-    LatchHeld, Latched, Outcome, SPENT_LOT, StepHold, TRACK, UNCHANGED, ask, closed, head_of,
-    history, place, present, rest, result, said_host, scheduler, serve, serve_in, serve_until,
-    switch_of, switch_when_entered, until, world,
+    Latched, SPENT_LOT, StepHold, UNCHANGED, ask, closed, command_settings, head_of, history,
+    host_facts, place, prepare_and_attach, present, rest, result, said_host, scheduler, serve,
+    serve_in, serve_until, switch_of, switch_when_entered, until, values, world,
 };
+use super::endings::{LONG_WAIT_MS, agent};
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::EngineError;
-use t3dd_command::Registry;
+use t3dd_base::{EngineError, ModuleName, TrackId};
+use t3dd_command::{
+    CallRequest, CallTicket, CommandDecl, CommandSet, Registry, RegistryBuilder, Status,
+};
 use t3dd_module::commands::SwitchOutcomeEntry;
 use t3dd_module::{
-    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext,
-    PreparedModule, PresentModule, ServiceContext, Switch, SwitchSense, codes,
+    ChangeCause, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
+    PresentModule, ServiceContext, Switch, SwitchSense, codes,
 };
 
 /// The switch `on` of the module, by `invocation`, without the cascade.
@@ -30,7 +35,7 @@ fn switch(on: bool, invocation: u64) -> Switch {
 fn send_during_a_pass(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
-    held: (&'static Latch, LatchHeld),
+    held: (&'static Latch, Lift<'static>),
     name: &'static str,
     sent: Switch,
 ) -> Outcome {
@@ -86,9 +91,7 @@ struct Blocks {
 }
 
 impl ModuleDefinition for Blocks {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -110,9 +113,7 @@ impl ModuleDefinition for Blocks {
 struct Plain;
 
 impl ModuleDefinition for Plain {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -149,7 +150,7 @@ fn enable_while_a_command_stops_a_module_keeps_its_invocation() -> Outcome {
     let (mut host, commands) = said_host(&[&P_STOP_HELD], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -200,7 +201,7 @@ static P_INSTALL_HELD: PresentModule = present("install_held", &[], &INSTALL_HEL
 fn send_during_the_install(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
-    held: (&'static Latch, LatchHeld),
+    held: (&'static Latch, Lift<'static>),
     name: &'static str,
     sent: &[Switch],
 ) -> Outcome {
@@ -228,7 +229,7 @@ fn disable_while_a_module_installs_keeps_its_invocation() -> Outcome {
     let (mut host, commands) = said_host(&[&P_INSTALL_HELD], false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -275,7 +276,7 @@ fn disable_then_enable_while_a_module_installs_answers_both() -> Outcome {
     let (mut host, commands) = said_host(&[&P_UNDO_HELD], false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -323,7 +324,7 @@ fn enable_disable_enable_during_a_preparation_answers_all_three() -> Outcome {
     let (mut host, commands) = said_host(&[&P_TRIPLE], false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -333,7 +334,7 @@ fn enable_disable_enable_during_a_preparation_answers_all_three() -> Outcome {
     ask(&host, name, false, 92)?;
     ask(&host, name, true, 93)?;
     serve(&mut host, &mut ctx);
-    latch.open();
+    drop(latch);
     assert!(serve_until(&mut host, &mut ctx, name, ModuleState::On));
     let first = outcome(&commands, 91)?;
     assert_eq!(
@@ -382,7 +383,7 @@ fn enable_while_the_host_stops_a_module_starts_it_again() -> Outcome {
     let (mut host, commands) = said_host(&[&P_TRIM_PANICS, &P_DEPENDENT_HELD], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -420,7 +421,7 @@ fn disable_under_an_asked_dependent_is_refused_at_its_pass() -> Outcome {
     let (mut host, commands) = said_host(&[&P_BASE, &P_ABOVE], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -477,7 +478,7 @@ fn the_stop_of_the_host_answers_every_switch_asked() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -617,7 +618,7 @@ fn disable_while_a_dependent_stops_already_is_done() -> Outcome {
     let (mut host, commands) = said_host(&present, false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -707,7 +708,7 @@ fn an_enable_without_admin_never_switches_an_admin_requirement() -> Outcome {
     let (mut host, commands) = said_host(&[&P_LOCKED, &P_ON_LOCKED], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -800,7 +801,7 @@ fn the_final_answer_names_what_the_host_decided() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -926,7 +927,7 @@ fn an_outcome_past_pending_is_read_by_its_invocation() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -942,7 +943,7 @@ fn an_outcome_past_pending_is_read_by_its_invocation() -> Outcome {
         (waiting.status.as_str(), waiting.module.as_str()),
         ("waiting", "pending_read")
     );
-    latch.open();
+    drop(latch);
     assert!(serve_until(
         &mut host,
         &mut ctx,
@@ -1005,7 +1006,7 @@ fn an_outcome_waited_behind_a_blocked_module_stays_whole() -> Outcome {
     let (mut host, commands) = said_host(&[&P_WHOLE_A, &P_WHOLE_B, &P_WHOLE_C], false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1042,45 +1043,152 @@ fn an_outcome_waited_behind_a_blocked_module_stays_whole() -> Outcome {
 
 static P_FROM_THREAD: PresentModule = present("from_another_thread", &[], &PLAIN);
 
-/// A request deposited from another thread than the gate, its outcome written before anyone
-/// reads it, keeps its answer.
-///
-/// No fault of its own makes it fall yet: nobody waits for the answer, so an outcome written
-/// before a wait begins is not played here; only a fault that breaks every switch — a deposit
-/// that wakes nobody — does. It proves that a request deposited from another thread is applied.
+/// A switch asked through the gate from another thread, while the host serves on this one,
+/// keeps its answer, whichever comes first: the outcome written before the wait counts itself
+/// is read at its registration, one written after is said by the event the wait reads.
 #[test]
 fn a_switch_posed_from_another_thread_keeps_its_answer() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_FROM_THREAD], false, &scheduler)?;
+    let mut sorter = commands.event_sorter().ok_or("a sorter")?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
-    let board = host.board();
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                board
-                    .request("from_another_thread", switch(true, 161))
-                    .map(drop)
-                    .map_err(|error| error.to_string())
-            })
-            .join()
+    let mut source = agent();
+    let asked = AtomicBool::new(false);
+    let waiting = std::thread::scope(|scope| {
+        let sender = scope.spawn(|| {
+            let request = CallRequest::json("module.enable", r#"{"name":"from_another_thread"}"#)
+                .wait(LONG_WAIT_MS);
+            let ticket = commands.call(&mut source, request);
+            asked.store(true, Ordering::Release);
+            ticket
+        });
+        // The host serves while the call is made: its answer may come before the wait counts
+        // itself, or after. At most the bound of a wait: a sender that failed is said by its
+        // join.
+        let _asked = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            asked.load(Ordering::Acquire) || {
+                serve(&mut host, &mut ctx);
+                false
+            }
+        });
+        sender.join()
     })
-    .map_err(|_| "the sender panicked")??;
-    drop(board);
-    assert!(serve_until(
-        &mut host,
-        &mut ctx,
-        "from_another_thread",
-        ModuleState::On
-    ));
-    assert_eq!(outcome(&commands, 161)?.status, "done");
+    .map_err(|_| "the sender panicked")?;
+    let CallTicket::Ready(waiting) = waiting else {
+        return Err("a switch is played on the thread of its caller".into());
+    };
+    let mut answers = vec![waiting];
+    assert!(until(|| {
+        if answers.iter().any(|answer| answer.status == Status::Done) {
+            return true;
+        }
+        serve(&mut host, &mut ctx);
+        commands.sort_events(&mut sorter);
+        answers.extend(commands.service_waits(&mut source));
+        false
+    }));
+    assert_eq!(
+        host.board().state_of("from_another_thread"),
+        Some(ModuleState::On)
+    );
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static P_UNDECLARED: PresentModule = present("undeclared_end", &[], &PLAIN);
+
+/// The command of `module.enable` under another name, without its declaration of an end: its
+/// handler deposits, hands its receipt to a wait, and is refused the wait.
+fn undeclared_enable() -> Outcome<&'static CommandSet> {
+    let enable = t3dd_module::commands::SET
+        .commands
+        .iter()
+        .find(|decl| decl.name == "module.enable")
+        .ok_or("module.enable")?;
+    let decl: &'static CommandDecl = Box::leak(Box::new(CommandDecl {
+        name: "undeclared_end.enable",
+        ending: None,
+        ..**enable
+    }));
+    let commands: &'static [&'static CommandDecl] = Box::leak(Box::new([decl]));
+    Ok(Box::leak(Box::new(CommandSet {
+        module: Some(ModuleName("undeclared_end")),
+        commands,
+        topics: &[],
+    })))
+}
+
+/// A wait refused to the handler of a switch (`command.ending_undeclared`) gives the place of
+/// its request back: its reader gone, the host gives it back as it answers. More refusals than
+/// the reserve holds places, the host serving between them, and a switch still finds one.
+#[test]
+fn a_refused_ending_gives_its_place_back() -> Outcome {
+    let scheduler = scheduler()?;
+    let clock = t3dd_base::MonotonicClock::start();
+    let mut host = ModuleHost::declare(&[&P_UNDECLARED], &[], values(), clock)?;
+    let settings = command_settings();
+    let mut builder = RegistryBuilder::new(&[], &settings, host_facts());
+    builder.with_clock(clock);
+    builder.add_set(&t3dd_module::commands::SET)?;
+    builder.add_set(undeclared_enable()?)?;
+    builder.publish(Box::new(host.board()))?;
+    let commands = std::sync::Arc::new(builder.freeze()?);
+    // On from the launch: its own commands pass the gate.
+    prepare_and_attach(&mut host, true, &scheduler, &commands, clock)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TrackId::MAIN,
+        world: &mut world,
+        output: None,
+    };
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "undeclared_end",
+        ModuleState::On
+    ));
+    let mut source = agent();
+    let args = r#"{"name":"undeclared_end"}"#;
+    // The reserve holds twice the bound per module present for the commands.
+    let places = 2 * values().switch_requests_per_module + 1;
+    for _ in 0..places {
+        let CallTicket::Ready(refused) = commands.call(
+            &mut source,
+            CallRequest::json("undeclared_end.enable", args).wait(LONG_WAIT_MS),
+        ) else {
+            return Err("a switch is played on the thread of its caller".into());
+        };
+        assert_eq!(
+            refused.error_code(),
+            Some(t3dd_command::codes::ENDING_UNDECLARED),
+            "{refused:?}"
+        );
+        // The host takes the request and answers it: its reader gone, the place comes back.
+        serve(&mut host, &mut ctx);
+    }
+    let CallTicket::Ready(asked) = commands.call(
+        &mut source,
+        CallRequest::json("module.enable", args).wait(LONG_WAIT_MS),
+    ) else {
+        return Err("a switch is played on the thread of its caller".into());
+    };
+    assert_ne!(
+        asked.error_code(),
+        Some(codes::SWITCHES_BUSY),
+        "a place stayed without its reader: {asked:?}"
+    );
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    drop(commands);
+    drop(source);
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
@@ -1105,7 +1213,7 @@ fn joined_switches_are_bounded_per_module() -> Outcome {
         said_host(&[&P_BOUND_X, &P_BOUND_Y, &P_BOUND_OTHER], false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1165,7 +1273,7 @@ fn a_cascade_without_admin_never_stops_an_admin_dependent() -> Outcome {
     let (mut host, commands) = said_host(&[&P_CASCADED, &P_GUARDED], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1237,7 +1345,7 @@ fn a_host_dropped_with_a_stop_put_off_says_the_switch_off_changed() -> Outcome {
     let (mut host, commands) = said_host(&[&P_PUT_OFF_BASE, &P_PUT_OFF_TOP], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1290,7 +1398,7 @@ fn a_host_dropped_without_its_stop_answers_every_switch() -> Outcome {
     let (mut host, commands) = said_host(&[&P_DROPPED, &P_DROPPED_OTHER], false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1313,7 +1421,7 @@ fn a_host_dropped_without_its_stop_answers_every_switch() -> Outcome {
         .err()
         .map(|error| error.code);
     assert_eq!(after, Some(codes::HOST_STOPPED));
-    latch.open();
+    drop(latch);
     scheduler.stop();
     // Nothing of the host dropped holds its board once the test lets it go: neither the
     // preparation in flight at the drop nor a place answered.
@@ -1337,7 +1445,7 @@ fn a_pass_that_applies_switches_allocates_nothing() -> Outcome {
     let (mut host, commands) = said_host(&[&P_QUIET], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1386,7 +1494,7 @@ fn a_pass_that_answers_a_cascade_by_its_stops_allocates_nothing() -> Outcome {
     let (mut host, commands) = said_host(&[&P_STOPPED_BASE, &P_STOPPED_TOP], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1473,7 +1581,7 @@ fn a_pass_that_walks_requirements_written_out_allocates_nothing() -> Outcome {
     let (mut host, commands) = said_host(&present, false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1538,7 +1646,7 @@ fn a_pass_that_tears_down_a_panic_allocates_nothing() -> Outcome {
     let (mut host, commands) = said_host(&present, false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1612,7 +1720,7 @@ fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
     let (mut host, commands) = said_host(&present, false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1640,7 +1748,7 @@ fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
         host.board().state_of("asked_off_top"),
         Some(ModuleState::Stopping)
     );
-    latch.open();
+    drop(latch);
     assert!(serve_until(
         &mut host,
         &mut ctx,
@@ -1727,7 +1835,7 @@ fn two_switch_ons_of_a_starting_module_say_the_same_instant() -> Outcome {
     let (mut host, commands) = said_host(&[&P_SAME_INSTANT], false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1739,7 +1847,7 @@ fn two_switch_ons_of_a_starting_module_say_the_same_instant() -> Outcome {
     assert!(until(|| SAME_INSTANT_LATCH.prepared() == 1));
     ask(&host, "same_instant", true, 262)?;
     serve(&mut host, &mut ctx);
-    latch.open();
+    drop(latch);
     assert!(serve_until(
         &mut host,
         &mut ctx,
@@ -1790,7 +1898,7 @@ fn a_requirement_asked_by_another_says_its_cancelled_start() -> Outcome {
     let (mut host, commands) = said_host(&[&P_OTHER_BASE, &P_OTHER_TOP], false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1803,7 +1911,7 @@ fn a_requirement_asked_by_another_says_its_cancelled_start() -> Outcome {
     ask(&host, "other_top", false, 11)?;
     ask(&host, "other_base", false, 12)?;
     serve(&mut host, &mut ctx);
-    latch.open();
+    drop(latch);
     assert!(serve_until(
         &mut host,
         &mut ctx,

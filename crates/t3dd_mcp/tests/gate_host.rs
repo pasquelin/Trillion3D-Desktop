@@ -11,19 +11,19 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, TickIndex};
+use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, TickIndex, TrackId};
 use t3dd_command::test_support::{HeldJobs, TestServiceLot, listen};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandSettingsValues, Effect,
-    Grants, HostFacts, MAIN_TRACK, OpenDocuments, OutboundWaker, Registry, RegistryBuilder,
-    command_args, command_result, command_set,
+    Grants, HostFacts, OpenDocuments, OutboundWaker, Registry, RegistryBuilder, command_args,
+    command_result, command_set,
 };
 use t3dd_mcp::{
     GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads, SettingsInbox, StdThreads,
     TextMirror, serve_lines_on,
 };
 
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 #[path = "common/channel_input.rs"]
 mod channel_input;
@@ -183,20 +183,18 @@ fn hold_in_the_gate(held: &Mutex<Option<(Sender<()>, Receiver<()>)>>) {
 static DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName("relay"),
     extra_domains: &[],
-    hosts: HostSet::of(&HostKind::ALL),
+    hosts: HostSet::ALL,
 }];
 
 /// A registry of the foundation and of `relay`, frozen, in its `Arc`; its main track opened.
-fn registry() -> Result<(Arc<Registry>, Boundary), Box<dyn std::error::Error>> {
+fn registry() -> Outcome<(Arc<Registry>, Boundary)> {
     registry_with(&command_settings())
 }
 
 use t3dd_command::test_support::test_command_settings as command_settings;
 
 /// [`registry`] under the settings of the commands `settings`.
-fn registry_with(
-    settings: &CommandSettingsValues,
-) -> Result<(Arc<Registry>, Boundary), Box<dyn std::error::Error>> {
+fn registry_with(settings: &CommandSettingsValues) -> Outcome<(Arc<Registry>, Boundary)> {
     let mut builder = RegistryBuilder::new(
         DIRECTORY,
         settings,
@@ -224,7 +222,7 @@ struct Boundary {
 
 impl Boundary {
     /// The main track of `registry`, opened.
-    fn open(registry: &Registry) -> Result<Self, Box<dyn std::error::Error>> {
+    fn open(registry: &Registry) -> Outcome<Self> {
         Ok(Self {
             lot: TestServiceLot::open_with(registry, vec![Box::new(OpenDocuments::default())])?,
             jobs: Arc::default(),
@@ -721,7 +719,7 @@ fn link_interrupted_reads_as_an_envelope() -> Outcome {
 }
 
 /// The job a call of `relay.value.run` through `gate` launched.
-fn launched(gate: &GateHost) -> Result<String, Box<dyn std::error::Error>> {
+fn launched(gate: &GateHost) -> Outcome<String> {
     let answer = json_of(&gate.call(&HostCall::new("relay.value.run", &value_args(1))))?;
     Ok(answer["job"]
         .as_str()
@@ -731,10 +729,7 @@ fn launched(gate: &GateHost) -> Result<String, Box<dyn std::error::Error>> {
 
 /// One job more than the table of `gate` has `places`, each launched through it: a wait on
 /// each holds every place, and leaves one waiting for a place.
-fn launched_past_the_places(
-    gate: &GateHost,
-    places: usize,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+fn launched_past_the_places(gate: &GateHost, places: usize) -> Outcome<Vec<String>> {
     (0..=places).map(|_| launched(gate)).collect()
 }
 
@@ -862,7 +857,7 @@ fn a_held_read_answers_when_its_event_is_sorted() -> Outcome {
     let publish = |topic, sorter: &mut t3dd_command::EventSorter| {
         registry.emit(
             topic,
-            MAIN_TRACK,
+            TrackId::MAIN,
             TickIndex(0),
             t3dd_command::InvocationId::NONE,
             [0; t3dd_command::EVENT_PAYLOAD_WORDS],
@@ -879,9 +874,10 @@ fn a_held_read_answers_when_its_event_is_sorted() -> Outcome {
     until("the router asleep again, the read held", || {
         gate.router_sleeps() > asleep
     })?;
-    // An event of another topic does not answer it. (That it wakes no one is kept by the test
-    // of the sorter in `t3dd_command`, which counts the wakes on the thread that sorts: a wake
-    // shows here only later, on the router's thread.)
+    // An event of another topic does not answer it. (Read by the subscription of the test, it
+    // wakes the endpoint all the same: a topic numbered that a live reader reads wakes it,
+    // `commandes.md` amendment 71 point 2; the test of the sorter in `t3dd_command` counts those
+    // wakes on the thread that sorts. The router, woken, finds nothing for this read.)
     publish(progress, &mut sorter);
     assert!(!reading.is_finished(), "a read answered by another topic");
     // An event of its topic: the sorter wakes the router, which answers the read with it, long
@@ -990,7 +986,7 @@ fn a_burst_of_cancelled_waits_leaves_nothing() -> Outcome {
     settings.max_waiting_calls = u32::try_from(places + 1)?;
     let (registry, _boundary) = registry_with(&settings)?;
     let gate = gate(&registry)?;
-    let hold_all = |gate: &GateHost| -> Result<_, Box<dyn std::error::Error>> {
+    let hold_all = |gate: &GateHost| -> Outcome<_> {
         // Every job launched first: a launch is a call too, which would wait for a place once
         // the waits hold them all.
         let jobs = launched_past_the_places(gate, places)?;
@@ -1303,14 +1299,40 @@ fn gate_host_source_is_an_agent_without_approve() -> Outcome {
     let waiting = set_on_a_thread(&gate, 1);
     boundary.apply(&registry, 1)?;
     joined(waiting, "the answer of the call at the boundary")?;
-    let record = registry.calls_page(MAIN_TRACK, 0, 16);
+    let record = registry.calls_page(TrackId::MAIN, 0, 16);
     let applied = record.calls.first().ok_or("the call recorded")?;
-    assert_eq!(applied.origin, CallOrigin::Link as u8);
+    assert_eq!(applied.origin, CallOrigin::Link.byte());
     assert_eq!(
         applied.invocation().source,
         agent_source(7, false).id(),
         "the call went by the source given"
     );
+    Ok(())
+}
+
+/// A subscription an agent takes by `tools/call` through the gate is its connection's, and goes
+/// with it: the connection lives while one handle of the gate does (the server's, the host's);
+/// when the last one goes, the connection ends, and the topic it kept keeps nothing more
+/// (docs/design/commandes.md §3.7.3, amendments 4 point 8 and 79). Fault posed: the gate never
+/// ends its source → the subscription outlives the connection, a place of
+/// `event.max_subscriptions` taken for nothing; or it ends it with the first handle that goes →
+/// the subscription is lost while the other handle still serves.
+#[test]
+fn the_end_of_the_gate_gives_its_subscriptions_back() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let finished = registry.topic("job.finished").ok_or("job.finished")?;
+    let server = gate(&registry)?;
+    let host = server.clone();
+    let args = json!({"topics": ["job.finished"]}).to_string();
+    let subscribed = json_of(&server.call(&HostCall::new("event.subscribe", &args)))?;
+    assert_eq!(subscribed["status"], "done", "{subscribed}");
+    assert_eq!(registry.subscribers(finished), 1);
+    // The server's handle goes: the host still holds the connection, and its subscription.
+    drop(server);
+    assert_eq!(registry.subscribers(finished), 1);
+    // The last handle goes: the connection ends, its subscription with it.
+    drop(host);
+    assert_eq!(registry.subscribers(finished), 0);
     Ok(())
 }
 
@@ -1412,7 +1434,7 @@ impl Serving {
     }
 
     /// The messages written up to the answer to `id`, that answer included.
-    fn until_answer(&self, id: u64) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    fn until_answer(&self, id: u64) -> Outcome<Vec<Value>> {
         let mut got = Vec::new();
         loop {
             let line = self
@@ -1435,14 +1457,14 @@ impl Serving {
 
     /// Waits for the server to return: whether the input was dropped by then, and every line
     /// written that the test had not read.
-    fn returned(self) -> Result<(bool, Vec<Value>), Box<dyn std::error::Error>> {
+    fn returned(self) -> Outcome<(bool, Vec<Value>)> {
         let (returned, rest) = self.outcome()?;
         Ok((returned?, rest))
     }
 
     /// Waits for the server to return: what it returned, and every line written that the test
     /// had not read.
-    fn outcome(self) -> Result<(io::Result<bool>, Vec<Value>), Box<dyn std::error::Error>> {
+    fn outcome(self) -> Outcome<(io::Result<bool>, Vec<Value>)> {
         let returned = joined(self.serving, "the end of the server")?;
         let rest = self
             .written
@@ -1631,10 +1653,7 @@ fn server_waits_for_its_threads_before_returning() -> Outcome {
 }
 
 /// A plan B over a gate of `registry`, served on the threads of the tool.
-fn served_gate(
-    registry: &Arc<Registry>,
-    settings: McpSettings,
-) -> Result<(Serving, GateHost), Box<dyn std::error::Error>> {
+fn served_gate(registry: &Arc<Registry>, settings: McpSettings) -> Outcome<(Serving, GateHost)> {
     let (serving, gate, _inbox) = served_gate_on(registry, settings, &StdThreads)?;
     Ok((serving, gate))
 }
@@ -1644,7 +1663,7 @@ fn served_gate_on(
     registry: &Arc<Registry>,
     settings: McpSettings,
     router: &dyn ServeThreads,
-) -> Result<(Serving, GateHost, SettingsInbox), Box<dyn std::error::Error>> {
+) -> Outcome<(Serving, GateHost, SettingsInbox)> {
     // The source of an agent with the scopes of the settings, as the host gives it.
     let source = CallSource::new(
         7,
@@ -1926,7 +1945,7 @@ fn served_on_one_thread_of_calls() -> (Serving, Receiver<()>, Sender<()>, Receiv
 
 /// The end of `serving`, its input ended: the error it returns, and every line written that
 /// the test had not read.
-fn ended_with_an_error(mut serving: Serving) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+fn ended_with_an_error(mut serving: Serving) -> Outcome<Vec<Value>> {
     serving.end();
     let (returned, rest) = serving.outcome()?;
     if returned.is_ok() {
@@ -2286,7 +2305,7 @@ fn gate_host_call_again_with_its_key_runs_once() -> Outcome {
     // nothing queued, the key left in flight.
     let again = called_by_name(&gate, &args)?;
     assert_eq!(again["error"]["code"], "command.busy", "{again}");
-    let advised = format!(" in {} ms ", registry.retry_after_ms(MAIN_TRACK));
+    let advised = format!(" in {} ms ", registry.retry_after_ms(TrackId::MAIN));
     assert!(
         again["error"]["message"]
             .as_str()
@@ -2388,7 +2407,7 @@ fn a_call_again_after_a_cancelled_job_wait_waits_its_own_bound_and_cancels_alone
     )?;
     assert_eq!(again["error"]["code"], "command.timeout", "{again}");
     assert_eq!(again["error"]["retryable"], true, "{again}");
-    let advised = format!(" in {} ms ", registry.retry_after_ms(MAIN_TRACK));
+    let advised = format!(" in {} ms ", registry.retry_after_ms(TrackId::MAIN));
     assert!(
         again["error"]["message"]
             .as_str()
@@ -2533,7 +2552,7 @@ fn a_call_again_waits_its_bound_once_no_key_is_kept_any_more() -> Outcome {
         &none_kept,
         &t3dd_command::CommandSettingsChanged::between(&before, &none_kept),
     );
-    assert_eq!(refused, t3dd_command::CommandSettingsChanged::default());
+    assert_eq!(refused, t3dd_command::CommandSettingsChanged::NONE);
     let started = std::time::Instant::now();
     let again = called_by_name(
         &gate,
@@ -2552,7 +2571,7 @@ const LEAST_KEPT_BYTES: u64 = t3dd_command::settings::bounds::REQUEST_KEYS_BYTES
 type KeepingTheLeast = (Arc<Registry>, Boundary, GateHost);
 
 /// [`KeepingTheLeast`], made.
-fn gate_keeping_the_least_bytes() -> Result<KeepingTheLeast, Box<dyn std::error::Error>> {
+fn gate_keeping_the_least_bytes() -> Outcome<KeepingTheLeast> {
     let (registry, boundary) = registry_with(&CommandSettingsValues {
         request_keys_bytes: LEAST_KEPT_BYTES,
         ..command_settings()

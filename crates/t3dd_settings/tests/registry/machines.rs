@@ -100,6 +100,7 @@ static CYCLE_SET: t3dd_settings::SettingSetDecl = t3dd_settings::SettingSetDecl 
     }],
     new_default: |_| Box::new(CycleSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 crate::sets::settings_set!(CycleSettings, CYCLE_SET, "cyc.settings", CYCLE_FIELDS, [
@@ -178,6 +179,7 @@ static THROTTLE_LOOP_SET: t3dd_settings::SettingSetDecl = t3dd_settings::Setting
     ],
     new_default: |_| Box::new(ThrottleLoop::default()),
     check: None,
+    outweighs: None,
 };
 
 crate::sets::settings_set!(
@@ -253,6 +255,7 @@ static PLATFORM_FOLLOW_SET: t3dd_settings::SettingSetDecl = t3dd_settings::Setti
     ],
     new_default: |_| Box::new(PlatformFollow::default()),
     check: None,
+    outweighs: None,
 };
 
 crate::sets::settings_set!(
@@ -299,7 +302,8 @@ mod on_the_table {
     };
 
     use crate::{all_values, builder, registry_with, run, value};
-    use t3dd_settings::test_support::{memory_facts, name_key, synthetic_facts, user_profile};
+    use t3dd_base::test_support::name_key;
+    use t3dd_settings::test_support::{memory_facts, synthetic_facts, user_profile};
 
     /// Every field of every set of `registry` within its bounds.
     fn all_within_bounds(registry: &SettingsRegistry, machine: &str) {
@@ -391,13 +395,13 @@ mod on_the_table {
         // A world, an output and a user profile, born before the change in the one and after
         // the start in the other: their values must match too.
         let born = |registry: &mut SettingsRegistry| {
-            registry.track_born(TrackId::from_raw(0), None, None);
+            registry.track_born(TrackId::MAIN, None, None);
             registry.output_born(name_key("main"));
             registry.user_born(user_profile("player"), None);
         };
         let addresses = [
             Address::Common,
-            Address::Track(TrackName::Id(TrackId::from_raw(0))),
+            Address::Track(TrackName::Id(TrackId::MAIN)),
             Address::Output(name_key("main")),
             Address::User(user_profile("player")),
         ];

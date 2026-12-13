@@ -11,6 +11,7 @@ use core::ops::RangeInclusive;
 use t3dd_alloc::settings::ArenaRetention;
 use t3dd_base::noise::NoiseRule;
 use t3dd_base::{HostKind, NS_PER_MS, NanoDuration};
+use t3dd_reflect::Reflect;
 use t3dd_topology::{Placement, ThreadClass, WorkerRules};
 
 use crate::commands::TaskThrottleSettings;
@@ -25,8 +26,13 @@ pub enum Count {
     Set(u32),
 }
 
-/// Whether a family helps another, or a rule decides (§3.6, §3.23).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+/// On, off, or left to a rule: whether a family helps another (§3.6, §3.23), whether a thief
+/// steals in its domain first (`task.steal.domain_first`), whether the GPU uses a capability
+/// (`gpu.tile.mode`). The type a setting of three such choices holds.
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_settings::SettingChoice, Reflect,
+)]
+#[reflect(name = "task.auto_on_off_choice", alias("gpu.on_off_choice"))]
 pub enum Choice {
     /// The derived rule decides.
     #[default]
@@ -38,7 +44,10 @@ pub enum Choice {
 }
 
 /// When the frame workers take background steps (`task.frame_helps_background`, §3.13).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_settings::SettingChoice, Reflect,
+)]
+#[reflect(name = "task.frame_helps_background_choice")]
 pub enum FrameHelpsBackground {
     /// Never: the service family alone.
     Never,
@@ -50,7 +59,10 @@ pub enum FrameHelpsBackground {
 }
 
 /// How many sleepers a post wakes (`task.wake_policy`, §3.9).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_settings::SettingChoice, Reflect,
+)]
+#[reflect(name = "task.wake_policy_choice")]
 pub enum WakePolicy {
     /// One, and the one that finds work wakes the next.
     #[default]
@@ -231,8 +243,11 @@ pub struct SchedulerConfig {
     /// `task.timekeeper_class`: the thread of the timekeeper, made with the first worker of
     /// service at the class in force then, and taking a change in play at its next wake.
     pub timekeeper_class: ThreadClass,
-    /// `task.service_class`; `None` (no registry resolved it: a test, a bench): the rule of
-    /// the host (`service_class_of_host`, on `host_kind`), the one the setting derives.
+    /// The class of the service family: `task.service_class` lifted to its floor
+    /// `task.service_class_floor` (`ordonnanceur.md` amendment 64). `None` (no registry resolved
+    /// it: a test, a bench): the rules the settings derive, on `host_kind` —
+    /// `service_class_of_host`, then lifted to `service_class_floor_of_system`. A value set here by
+    /// hand is taken as it is, never lifted.
     pub service_class: Option<ThreadClass>,
     /// `task.waited_workers` (`ordonnanceur.md` amendment 42): the waited workers of the
     /// service family, counted apart from `service_workers`; 0: none, the steps of the commands

@@ -3,12 +3,13 @@
 //! the list again after a dependency added by hand.
 
 use t3dd_base::EngineError;
+use t3dd_base::test_support::Outcome;
 use t3dd_project::{
     BuildMarkSettings, CommandClass, ListFilter, OnlyIn, ProjectSettings, Suggestion, codes,
     command,
 };
 
-use crate::support::{DiskWriter, Fixture, Outcome, TypeLines};
+use crate::support::{DiskWriter, Fixture, TypeLines};
 
 /// The settings of a project whose list holds one build mark.
 fn one_build_mark() -> ProjectSettings {

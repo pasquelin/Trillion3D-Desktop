@@ -2,23 +2,22 @@
 //! its own, in a folder of its own under the temporary folder of the system, and leaves
 //! nothing behind (the endpoint removes its files, the folder goes with the test).
 
-use std::error::Error;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use t3dd_command::HostFacts;
 
-use t3dd_base::{HostKind, HostProfile};
-use t3dd_command::{MAIN_TRACK, Registry, RegistryBuilder};
+use t3dd_base::test_support::{Outcome, TestFolder};
+use t3dd_base::{HostKind, HostProfile, TrackId};
+use t3dd_command::{Registry, RegistryBuilder};
 use t3dd_ecs::test_support::test_world;
 use t3dd_ecs::{TypeRegistry, World};
 use t3dd_module::{RunningModule, ServiceContext};
 use t3dd_settings::FieldBits;
 
-use crate::private::Scratch;
 use crate::wire::{self, Hello, ToClient, WIRE};
 use crate::{
     AnnouncedTransport, ClientCall, ClientIdentity, Endpoint, EndpointHandle, HostAnnouncement,
@@ -37,8 +36,6 @@ mod slow;
 mod tracks;
 mod wire_fuzz;
 
-type Outcome = Result<(), Box<dyn Error>>;
-
 /// Fixed (structure): a read that never waits for ever: a test that fails fails, it does not
 /// hang. Not a measure: every test waits for a fact, this bounds a fact that never comes.
 const READ_GUARD: Duration = Duration::from_secs(30);
@@ -51,11 +48,8 @@ const WAITS_FOR_ITS_JOB_MS: u32 = 60_000;
 /// Fixed (structure): the events one turn of a test takes at most.
 const EVENTS_OF_A_TURN: usize = 16;
 
-/// The number of the next folder of a test.
-static FOLDERS: AtomicU32 = AtomicU32::new(0);
-
 /// A world of the main track, empty.
-fn world() -> Result<World, Box<dyn Error>> {
+fn world() -> Outcome<World> {
     Ok(test_world(TypeRegistry::new())?)
 }
 
@@ -70,7 +64,7 @@ struct Told {
 
 impl Told {
     /// The module running over `endpoint`.
-    fn over(endpoint: &Endpoint) -> Result<Self, Box<dyn Error>> {
+    fn over(endpoint: &Endpoint) -> Outcome<Self> {
         Ok(Self {
             running: crate::module::running_over(endpoint.handle()),
             world: world()?,
@@ -81,7 +75,7 @@ impl Told {
     /// Tells the module that `link.*` holds `settings`, every field marked.
     fn tell(&mut self, settings: &LinkSettings) {
         let mut ctx = ServiceContext {
-            track: MAIN_TRACK,
+            track: TrackId::MAIN,
             world: &mut self.world,
             output: None,
         };
@@ -95,14 +89,12 @@ use t3dd_command::test_support::{
 };
 
 /// A registry of the foundation alone, its waker of the endpoint to install.
-fn registry() -> Result<Arc<Registry>, Box<dyn Error>> {
+fn registry() -> Outcome<Arc<Registry>> {
     registry_built(|_| Ok(()))
 }
 
 /// A registry of the foundation and of what `more` adds, its waker of the endpoint to install.
-fn registry_built(
-    more: impl FnOnce(&mut RegistryBuilder) -> Result<(), Box<dyn Error>>,
-) -> Result<Arc<Registry>, Box<dyn Error>> {
+fn registry_built(more: impl FnOnce(&mut RegistryBuilder) -> Outcome) -> Outcome<Arc<Registry>> {
     let mut builder = test_registry_builder(&[], HostFacts::for_tests());
     builder.add_set(&t3dd_command::CORE_SET)?;
     more(&mut builder)?;
@@ -119,12 +111,12 @@ struct Served {
     /// The doorbell the loop is borrowed from.
     _doorbell: LinkDoorbell,
     // Declared last: the folder goes once the endpoint stopped.
-    _scratch: Scratch,
+    _scratch: TestFolder,
 }
 
 impl Served {
     /// Stops the endpoint and gives what its loop gave back.
-    fn stop(&mut self) -> Result<(), Box<dyn Error>> {
+    fn stop(&mut self) -> Outcome {
         self.handle.stop();
         match self.thread.take() {
             Some(thread) => thread
@@ -146,7 +138,7 @@ impl Served {
     }
 
     /// A raw socket to the host, its reads bounded.
-    fn raw(&self) -> Result<UnixStream, Box<dyn Error>> {
+    fn raw(&self) -> Outcome<UnixStream> {
         raw(&self.announcement)
     }
 }
@@ -158,7 +150,7 @@ impl Drop for Served {
 }
 
 /// A raw socket to the host of `announcement`, its reads bounded.
-fn raw(announcement: &HostAnnouncement) -> Result<UnixStream, Box<dyn Error>> {
+fn raw(announcement: &HostAnnouncement) -> Outcome<UnixStream> {
     let AnnouncedTransport::Unix(path) = &announcement.transport else {
         return Err("the host of the tests listens on a socket of the Unix domain".into());
     };
@@ -177,13 +169,13 @@ fn raw(announcement: &HostAnnouncement) -> Result<UnixStream, Box<dyn Error>> {
 struct Opened {
     endpoint: Endpoint,
     doorbell: LinkDoorbell,
-    scratch: Scratch,
+    scratch: TestFolder,
 }
 
 /// Opens an endpoint of `registry` with `settings`, its folder set to one of the test's own,
 /// its loop borrowed from a doorbell of its own, whose waker the registry holds.
-fn open(registry: Arc<Registry>, settings: LinkSettings) -> Result<Opened, Box<dyn Error>> {
-    let scratch = new_folder("e")?;
+fn open(registry: Arc<Registry>, settings: LinkSettings) -> Outcome<Opened> {
+    let scratch = new_folder("e");
     let doorbell = LinkDoorbell::new()?;
     doorbell.install_in(&registry)?;
     let endpoint = open_in_folder(registry, settings, &doorbell, &scratch)?;
@@ -200,27 +192,25 @@ fn open_in_folder(
     registry: Arc<Registry>,
     settings: LinkSettings,
     doorbell: &LinkDoorbell,
-    scratch: &Scratch,
-) -> Result<Endpoint, Box<dyn Error>> {
+    scratch: &TestFolder,
+) -> Outcome<Endpoint> {
     Ok(Endpoint::open_in(
         registry,
         &settings_in(scratch, settings)?,
         &description(),
         doorbell,
-        &scratch.0,
+        scratch.path(),
     )?)
 }
 
-/// A new folder of a test, named `kind` and a number of its own, which goes with the test.
-fn new_folder(kind: &str) -> Result<Scratch, Box<dyn Error>> {
-    Ok(Scratch::new(&format!(
-        "{kind}{}",
-        FOLDERS.fetch_add(1, Ordering::Relaxed)
-    ))?)
+/// A new folder of a test, named after `kind`, which goes with the test: a short name, so that
+/// the address of a socket in it fits.
+pub(crate) fn new_folder(kind: &str) -> TestFolder {
+    TestFolder::new(&format!("tl{kind}"))
 }
 
 /// `settings`, their folder set to the private folder of the endpoint of a test in `scratch`.
-fn settings_in(scratch: &Scratch, settings: LinkSettings) -> Result<LinkSettings, Box<dyn Error>> {
+fn settings_in(scratch: &TestFolder, settings: LinkSettings) -> Outcome<LinkSettings> {
     Ok(LinkSettings {
         socket_dir: private_dir(scratch)
             .to_str()
@@ -239,8 +229,8 @@ fn description() -> HostDescription {
 }
 
 /// The private folder of the endpoint of a test in `scratch`.
-fn private_dir(scratch: &Scratch) -> PathBuf {
-    scratch.0.join(crate::ENGINE_SUBDIR)
+fn private_dir(scratch: &TestFolder) -> PathBuf {
+    scratch.path().join(crate::ENGINE_SUBDIR)
 }
 
 /// The file of the announcement an endpoint of this process writes in the private folder `dir`.
@@ -249,7 +239,7 @@ fn announcement_file(dir: &std::path::Path) -> PathBuf {
 }
 
 /// The announcement an endpoint wrote in the private folder `dir`, read from its file.
-fn announced_in(dir: &std::path::Path) -> Result<HostAnnouncement, Box<dyn Error>> {
+fn announced_in(dir: &std::path::Path) -> Outcome<HostAnnouncement> {
     Ok(HostAnnouncement::read(&announcement_file(dir))?)
 }
 
@@ -259,7 +249,7 @@ fn serve_with(
     registry: Arc<Registry>,
     settings: LinkSettings,
     adjust: impl FnOnce(&mut Endpoint),
-) -> Result<Served, Box<dyn Error>> {
+) -> Outcome<Served> {
     let Opened {
         mut endpoint,
         doorbell,
@@ -292,17 +282,17 @@ struct Stepped {
     /// the wait of a turn.
     doorbell: LinkDoorbell,
     // Declared last: the folder goes once the endpoint is gone.
-    scratch: Scratch,
+    scratch: TestFolder,
 }
 
 impl Stepped {
     /// An endpoint of a registry of the foundation with `settings`, not served.
-    fn open(settings: LinkSettings) -> Result<Self, Box<dyn Error>> {
+    fn open(settings: LinkSettings) -> Outcome<Self> {
         Self::open_on(registry()?, settings)
     }
 
     /// An endpoint of `registry` with `settings`, not served.
-    fn open_on(registry: Arc<Registry>, settings: LinkSettings) -> Result<Self, Box<dyn Error>> {
+    fn open_on(registry: Arc<Registry>, settings: LinkSettings) -> Outcome<Self> {
         let Opened {
             endpoint,
             doorbell,
@@ -319,22 +309,18 @@ impl Stepped {
     }
 
     /// A raw socket to the endpoint, its reads bounded.
-    fn raw(&self) -> Result<UnixStream, Box<dyn Error>> {
+    fn raw(&self) -> Outcome<UnixStream> {
         raw(self.endpoint.announcement())
     }
 
     /// The announcement its endpoint wrote, read from its file.
-    fn announced(&self) -> Result<HostAnnouncement, Box<dyn Error>> {
+    fn announced(&self) -> Outcome<HostAnnouncement> {
         announced_in(&private_dir(&self.scratch))
     }
 
     /// The endpoint of the next life, as a switch-on after a switch-off makes it: this one
     /// ended, the next opened with `settings` on `registry`, the same doorbell and folder.
-    fn restarted(
-        self,
-        registry: Arc<Registry>,
-        settings: LinkSettings,
-    ) -> Result<Self, Box<dyn Error>> {
+    fn restarted(self, registry: Arc<Registry>, settings: LinkSettings) -> Outcome<Self> {
         let Self {
             endpoint,
             events,
@@ -387,12 +373,12 @@ fn small_buffers(write_timeout_ms: u32) -> LinkSettings {
 }
 
 /// Serves a registry of the foundation with `settings`.
-fn serve(settings: LinkSettings) -> Result<Served, Box<dyn Error>> {
+fn serve(settings: LinkSettings) -> Outcome<Served> {
     serve_with(registry()?, settings, |_| {})
 }
 
 /// The text of an envelope.
-fn text(envelope: &[u8]) -> Result<&str, Box<dyn Error>> {
+fn text(envelope: &[u8]) -> Outcome<&str> {
     Ok(std::str::from_utf8(envelope)?)
 }
 
@@ -466,28 +452,25 @@ const TRACK_PLACES: u32 = t3dd_command::settings::bounds::INBOUND_CAPACITY_LEAST
 /// jobs held for the test, and its main track open with the track `other`: their queues.
 fn two_tracks(
     other: u16,
-) -> Result<
-    (
-        Arc<Registry>,
-        t3dd_command::TrackCommands,
-        t3dd_command::TrackCommands,
-    ),
-    Box<dyn Error>,
-> {
+) -> Outcome<(
+    Arc<Registry>,
+    t3dd_command::TrackCommands,
+    t3dd_command::TrackCommands,
+)> {
     let mut settings = command_settings();
     settings.inbound_capacity = TRACK_PLACES;
     let (registry, _jobs) = probe::registry_with(&settings)?;
     let rate =
         core::num::NonZeroU32::new(HostFacts::for_tests().steps_per_second).ok_or("a rate")?;
     let limits = t3dd_command::PlayLimits::with_rules(rate);
-    let main = registry.open_track(MAIN_TRACK, &limits)?;
+    let main = registry.open_track(TrackId::MAIN, &limits)?;
     let second = registry.open_track(t3dd_base::TrackId::from_raw(other), &limits)?;
     Ok((registry, main, second))
 }
 
 /// How many game actions the inbound queue of `track` still takes: a new connection asks it
 /// `TRACK_PLACES`, and each past the places left is refused `busy` at once.
-fn places_left(stepped: &mut Stepped, start: Instant, track: u16) -> Result<u64, Box<dyn Error>> {
+fn places_left(stepped: &mut Stepped, start: Instant, track: u16) -> Outcome<u64> {
     let asked = u64::from(TRACK_PLACES);
     let mut raw = stepped.raw()?;
     let mut sent = hello(&stepped.token);
@@ -520,14 +503,14 @@ struct PlayedHost {
     announcement: HostAnnouncement,
     token: SessionToken,
     // Declared last: the folder goes once the socket is closed.
-    _scratch: Scratch,
+    _scratch: TestFolder,
 }
 
 impl PlayedHost {
     /// A host whose announcement bounds a message by `most`, in the folder `name`.
-    fn new(name: &str, most: u64) -> Result<Self, Box<dyn Error>> {
-        let scratch = Scratch::new(name)?;
-        let socket = scratch.0.join("h.sock");
+    fn new(name: &str, most: u64) -> Outcome<Self> {
+        let scratch = new_folder(name);
+        let socket = scratch.path().join("h.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket)?;
         let announcement = HostAnnouncement {
             wire: WIRE.to_owned(),
@@ -535,7 +518,7 @@ impl PlayedHost {
             host: "game".to_owned(),
             project: "demo".to_owned(),
             transport: AnnouncedTransport::Unix(socket),
-            token_file: scratch.0.join("h.token"),
+            token_file: scratch.path().join("h.token"),
             max_message_bytes: most,
         };
         Ok(Self {
@@ -621,7 +604,7 @@ fn welcome(stream: &mut UnixStream) -> std::io::Result<()> {
 }
 
 /// Reads the welcome of a raw socket: the number of its source, and whether it was taken back.
-fn welcomed(stream: &mut impl std::io::Read) -> Result<(u32, bool), Box<dyn Error>> {
+fn welcomed(stream: &mut impl std::io::Read) -> Outcome<(u32, bool)> {
     match wire::read_to_client(&read_raw(stream)?)? {
         ToClient::Welcome {
             source, resumed, ..
@@ -632,7 +615,7 @@ fn welcomed(stream: &mut impl std::io::Read) -> Result<(u32, bool), Box<dyn Erro
 
 /// What `message` says: the call it answers, and its envelope, or the code and the text of its
 /// refusal.
-fn answer_of(message: &[u8]) -> Result<(Option<u64>, String), Box<dyn Error>> {
+fn answer_of(message: &[u8]) -> Outcome<(Option<u64>, String)> {
     match wire::read_to_client(message)? {
         ToClient::Answer { id, envelope } => Ok((Some(id), text(envelope)?.to_owned())),
         ToClient::Refused { id, code, message } => Ok((id, format!("{code}: {message}"))),
@@ -649,7 +632,7 @@ fn read_while_turning(
     sent: Vec<u8>,
     answers: u64,
     start: Instant,
-) -> Result<usize, Box<dyn Error>> {
+) -> Outcome<usize> {
     read_while_turning_watched(stepped, raw, sent, answers, start, |_| {})
 }
 
@@ -661,7 +644,7 @@ fn read_while_turning_watched(
     answers: u64,
     start: Instant,
     watch: impl Fn(&Endpoint),
-) -> Result<usize, Box<dyn Error>> {
+) -> Outcome<usize> {
     while_turning_watched(
         stepped,
         raw,
@@ -683,20 +666,18 @@ fn read_while_turning_watched(
 /// itself moves on, on this thread —: an error that says `never` once the guard of a read is
 /// spent.
 fn wait_while(mut still: impl FnMut() -> bool, never: &str) -> Outcome {
-    let give_up = Instant::now() + READ_GUARD;
-    while still() {
-        if Instant::now() >= give_up {
-            return Err(never.into());
-        }
-        std::thread::yield_now();
+    // No pause but a yield of the thread between two looks.
+    if t3dd_base::test_support::until_within(READ_GUARD, Duration::ZERO, &mut || !still()) {
+        Ok(())
+    } else {
+        Err(never.into())
     }
-    Ok(())
 }
 
 /// The messages of the channel of the link numbered past `after`, read once the journal took
 /// every record written so far (other tests of the process write to it too): an error when it
 /// has not within the guard of a read, or when records were lost before the read.
-fn link_messages_after(after: u64) -> Result<Vec<String>, Box<dyn Error>> {
+fn link_messages_after(after: u64) -> Outcome<Vec<String>> {
     wait_while(
         || t3dd_journal::drain().busy || t3dd_journal::any_ring_pending(),
         "the journal never took every record",
@@ -716,7 +697,7 @@ fn while_turning<T: Send + 'static>(
     raw: &UnixStream,
     start: Instant,
     exchange: impl FnOnce(&mut UnixStream) -> std::io::Result<T> + Send + 'static,
-) -> Result<T, Box<dyn Error>> {
+) -> Outcome<T> {
     while_turning_watched(stepped, raw, start, exchange, |_| {})
 }
 
@@ -727,7 +708,7 @@ fn while_turning_watched<T: Send + 'static>(
     start: Instant,
     exchange: impl FnOnce(&mut UnixStream) -> std::io::Result<T> + Send + 'static,
     watch: impl Fn(&Endpoint),
-) -> Result<T, Box<dyn Error>> {
+) -> Outcome<T> {
     let done = Arc::new(AtomicBool::new(false));
     let thread = {
         let done = Arc::clone(&done);
@@ -916,7 +897,7 @@ fn retry_with_same_key_does_not_reapply() -> Outcome {
 }
 
 /// The connection of an attach whose source asked back was refused; an error otherwise.
-fn refused_resume(attached: Result<LinkClient, LinkError>) -> Result<LinkClient, Box<dyn Error>> {
+fn refused_resume(attached: Result<LinkClient, LinkError>) -> Outcome<LinkClient> {
     match attached {
         Err(LinkError::ResumeRefused { client, .. }) => Ok(*client),
         other => Err(format!("{other:?}").into()),
@@ -933,7 +914,7 @@ fn identity_of(number: u32) -> ClientIdentity {
 
 /// An endpoint of one place, taken by a connection that greeted: its socket, and the instant
 /// its test turns at.
-fn one_place_taken() -> Result<(Stepped, UnixStream, Instant), Box<dyn Error>> {
+fn one_place_taken() -> Outcome<(Stepped, UnixStream, Instant)> {
     let settings = LinkSettings {
         max_connections: 1,
         ..LinkSettings::default()
@@ -1089,7 +1070,7 @@ fn a_long_wait_holds_no_call_behind_it() -> Outcome {
 /// A connection whose buffers are the least, cut once its client leaves an answer unread for
 /// `unread`, sent a greeting, then calls whose answers are far larger than the buffers, never
 /// read: its socket and the instant it is blocked at, an answer waiting unread.
-fn blocked_unread(unread: Duration) -> Result<(Stepped, UnixStream, Instant), Box<dyn Error>> {
+fn blocked_unread(unread: Duration) -> Outcome<(Stepped, UnixStream, Instant)> {
     let mut stepped = Stepped::open(small_buffers(u32::try_from(unread.as_millis())?))?;
     let mut raw = stepped.raw()?;
     let mut messages = hello(&stepped.token);

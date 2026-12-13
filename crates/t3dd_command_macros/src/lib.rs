@@ -101,9 +101,10 @@
 //! | `errors(path, …)`, `errors = FAMILY` | the codes it may answer with besides the general ones: statics declared by `error_code!`, one by one, or a constant `&[&ErrorCode]` several commands share |
 //! | `undo = none`, `step` or `recoverable` | `none` when not said |
 //! | `requires(gpu, window, editor, document_open, audio_device)` | the capabilities of the host it needs |
-//! | `when_module_off = refuse` or `allow` | `refuse` when not said |
+//! | `when_module_off = refuse`, `allow` or `answers_blocked` | `refuse` when not said |
 //! | `admin`, `idempotent`, `alloc_free` | flags |
 //! | `destructive` | an `external` command that may lose data outside the engine |
+//! | `connection_state` | an `observe` command that opens or ends a state of its own connection (a subscription): said to MCP as no read only, idempotent only with `idempotent` |
 //! | `play = input`, `rate = <n> per second` | a game action (DEC-136), and its quota per player; the quota of the settings without `rate` |
 //! | `gesture = "drag"` | an `edit` whose argument `phase`, a choice of `begin`, `update`, `end` in this order, opens, feeds and closes one step |
 //! | `priority = interactive`, `normal` or `background`; `resumable = none`, `in_process` or `checkpoint` | a background job: its band, and whether it pauses or resumes from a checkpoint |
@@ -146,7 +147,8 @@
 //! - a context that is not the one of its class; a handler of another shape, generic (a named
 //!   lifetime too) or `async`;
 //! - a key out of its place: `gesture` off an edit, `destructive` off an external command,
-//!   `rate` off a game action, `priority` and `resumable` off a background job,
+//!   `connection_state` off an observe command, `rate` off a game action, `priority` and
+//!   `resumable` off a background job,
 //!   `applied_at_boundary` off a background job of class `edit`, `persist` or `destroy` (or a
 //!   prepared `control`), `prepared_at_boundary` off a global command of class `persist` or
 //!   `destroy` or a global background job, on an `immediate` one, or on a job resumable from

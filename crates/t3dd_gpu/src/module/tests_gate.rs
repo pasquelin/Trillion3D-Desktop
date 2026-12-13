@@ -11,21 +11,23 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::ThreadId;
 use std::time::Instant;
+use t3dd_base::test_support::{Outcome, TEST_PAUSE};
 
-use t3dd_base::ModuleName;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::{ModuleName, TrackId};
 use t3dd_ecs::World;
 use t3dd_module::{ChangeCause, ModuleHost, PresentModule, ServeReport, ServiceContext};
 use t3dd_settings::SettingSetValue;
+use t3dd_tasks::test_support::exclusive_node;
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, ExclusiveOutcome, ExclusiveTask,
-    GraphSlot, GraphSpec, NativeThreads, NodeKind, NodeSpec, RunInput, RunOutcome, RunTicket,
-    RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
+    AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, ExclusiveOutcome, GraphSlot,
+    GraphSpec, NativeThreads, NodeKind, NodeSpec, RunOutcome, RunTicket, RunWait, Scheduler,
+    SchedulerConfig, TaskFault, VersionBase,
 };
 use t3dd_topology::test_support::one_level_machine;
 
 use super::tests::{
-    CORES, Outcome, Start, TRACK, commands, host_of, new_world, present, realization, scheduler,
-    serve_point,
+    CORES, Start, commands, host_of, new_world, present, realization, scheduler, serve_point,
 };
 use super::*;
 use crate::BufferId;
@@ -42,46 +44,23 @@ use crate::settings::watch::IMAGE_EXIT_WARN_MS_HIGHEST;
 use crate::submit::SubmitTask;
 use crate::tape::kept::KeptTape;
 
-/// Fixed (structure): the bound of a wait for something that must come. Only a hang reaches it.
-const WAIT_LIMIT: Duration = Duration::from_secs(30);
-
-/// Fixed (structure): the pause between two looks of a test.
-const PAUSE: Duration = Duration::from_millis(1);
-
 /// Fixed (structure): the name of the module of the nodes of the images: the module `gpu`.
 const MODULE: ModuleName = MODULE_NAME;
 
-/// Whether `done` holds before `WAIT_LIMIT`.
-fn within_limit(mut done: impl FnMut() -> bool) -> bool {
-    t3dd_base::test_support::until_within(WAIT_LIMIT, PAUSE, &mut done)
+/// Waits until `done` holds, at most `TEST_WAIT_LIMIT`: whether it came.
+fn until(mut done: impl FnMut() -> bool) -> bool {
+    t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut done)
 }
 
 // ---------------------------------------------------------------------------------------------
 // The graph of an image, on a scheduler of its own.
-
-/// A node of the tests: an exclusive node that runs its body once per run.
-struct Step(Box<dyn Fn() -> Result<ExclusiveOutcome, TaskFault> + Send + Sync>);
-
-impl ExclusiveTask for Step {
-    fn run(
-        &self,
-        _ctx: &TaskContext<'_>,
-        _input: &mut dyn RunInput,
-    ) -> Result<ExclusiveOutcome, TaskFault> {
-        (self.0)()
-    }
-}
 
 /// A node of the tests named `name`, its body `body`.
 fn step(
     name: &'static str,
     body: impl Fn() -> Result<ExclusiveOutcome, TaskFault> + Send + Sync + 'static,
 ) -> NodeSpec {
-    NodeSpec::new(
-        name,
-        MODULE,
-        NodeKind::Exclusive(Box::new(Step(Box::new(body)))),
-    )
+    exclusive_node(name, MODULE, move |_, _| body())
 }
 
 /// A node of the tests that fails its run.
@@ -211,10 +190,9 @@ impl Holder {
                 *me.thread.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some(std::thread::current().id());
                 me.inside.store(true, Ordering::SeqCst);
-                let start = Instant::now();
-                while !me.release.load(Ordering::SeqCst) && start.elapsed() < WAIT_LIMIT {
-                    std::thread::sleep(PAUSE);
-                }
+                // Let go by the guard of the test (`Holder::releasing`), whatever way it ends;
+                // at most the bound of a whole test, as a last resort.
+                t3dd_base::test_support::held_until(&me.release);
                 drop(device);
             }
             Ok(ExclusiveOutcome::Continue)
@@ -223,12 +201,12 @@ impl Holder {
 
     /// Waits until the node is inside the gate.
     fn wait_inside(&self) -> bool {
-        within_limit(|| self.inside.load(Ordering::SeqCst))
+        until(|| self.inside.load(Ordering::SeqCst))
     }
 
-    /// Lets the node go.
-    fn let_go(&self) {
-        self.release.store(true, Ordering::SeqCst);
+    /// The guard that lets the node go as it falls.
+    fn releasing(&self) -> t3dd_base::test_support::Lift<'_> {
+        t3dd_base::test_support::Lift::releasing(&self.release)
     }
 
     /// The thread the node held the device on.
@@ -372,7 +350,7 @@ impl Hosted {
     /// One service point.
     fn serve(&mut self) -> ServeReport {
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TrackId::MAIN,
             world: &mut self.world,
             output: None,
         };
@@ -394,7 +372,7 @@ impl Hosted {
     fn stop(&mut self) {
         let Self { host, world, .. } = self;
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TrackId::MAIN,
             world,
             output: None,
         };
@@ -448,10 +426,10 @@ impl End {
     }
 }
 
-/// The ends `ENDS` notes, `count` of them, read until `WAIT_LIMIT`.
+/// The ends `ENDS` notes, `count` of them, read until `TEST_WAIT_LIMIT`.
 fn ends_noted_now(count: usize) -> Vec<(&'static str, ThreadId)> {
     let mut ends = Vec::new();
-    within_limit(|| {
+    until(|| {
         ends.extend(ENDS.taken_with_threads());
         ends.len() >= count
     });
@@ -462,7 +440,7 @@ fn ends_noted_now(count: usize) -> Vec<(&'static str, ThreadId)> {
 /// past the bound of the test, so that a loaded machine never makes the watcher abandon.
 fn held_closing() -> GpuDeviceSettings {
     GpuDeviceSettings {
-        close_wait_ms: u32::try_from(WAIT_LIMIT.as_millis()).unwrap_or(u32::MAX),
+        close_wait_ms: u32::try_from(TEST_WAIT_LIMIT.as_millis()).unwrap_or(u32::MAX),
         ..GpuDeviceSettings::default()
     }
 }
@@ -491,6 +469,7 @@ fn ends_off_the_image_worker(end: End) -> Outcome {
         buffer(&device, 1)
     };
     let holder = Arc::new(Holder::default());
+    let released = holder.releasing();
     let hold = images.graph(vec![holder.node(&access)])?;
     let held = images.start(hold)?;
     assert!(
@@ -500,7 +479,7 @@ fn ends_off_the_image_worker(end: End) -> Outcome {
     let rest = end.apply(hosted)?;
     // The watcher closes the gate, then waits for the task inside.
     assert!(
-        within_limit(|| access.gate().reading().closed),
+        until(|| access.gate().reading().closed),
         "the gate closes ({end:?})"
     );
     // A gate taken during the end: given, as the watcher has not written its end, but closed;
@@ -534,7 +513,7 @@ fn ends_off_the_image_worker(end: End) -> Outcome {
     );
     drop(device.take_back_image_tapes());
     drop(device);
-    holder.let_go();
+    drop(released);
     images.finish(held)?;
     let ends = ends_noted_now(2);
     let worker = holder.thread().ok_or("the task noted its thread")?;
@@ -587,10 +566,11 @@ fn a_closed_gate_lets_no_image_in() -> Outcome {
     let slot = ImageTapesSlot::new(&access, 0)?;
     let image = images.graph(card_nodes(&access, &slot).into())?;
     let holder = Arc::new(Holder::default());
+    let released = holder.releasing();
     let held = images.start(images.graph(vec![holder.node(&access)])?)?;
     assert!(holder.wait_inside());
     hosted.stop();
-    assert!(within_limit(|| access.gate().reading().closed));
+    assert!(until(|| access.gate().reading().closed));
     let before = main_submitted(&*weak.upgrade().ok_or("the device waits")?);
     let outcome = images.run(image)?;
     assert!(
@@ -602,7 +582,7 @@ fn a_closed_gate_lets_no_image_in() -> Outcome {
     assert_eq!(main_submitted(&device), before);
     assert_eq!(access.gate().reading().lends_refused, 0);
     drop(device);
-    holder.let_go();
+    drop(released);
     images.finish(held)?;
     assert_eq!(ends_noted_now(2).len(), 2);
     hosted.scheduler.stop();
@@ -851,18 +831,17 @@ fn a_late_image_exit_is_said_once() -> Outcome {
     let mut images = Images::new(1)?;
     let access = hosted.access()?;
     let holder = Arc::new(Holder::default());
+    let released = holder.releasing();
     let held = images.start(images.graph(vec![holder.node(&access)])?)?;
     assert!(holder.wait_inside());
     // Every record written before is in the history: the count starts after them.
-    assert!(t3dd_journal::test_support::settle_within(WAIT_LIMIT));
+    assert!(t3dd_journal::test_support::settle_within(TEST_WAIT_LIMIT));
     let after = t3dd_journal::newest_sequence();
     hosted.stop();
     // Said once the warning passed, then held longer still: never said again.
-    assert!(within_limit(
-        || access.gate().reading().late_image_exits >= 1
-    ));
+    assert!(until(|| access.gate().reading().late_image_exits >= 1));
     std::thread::sleep(LATE_HOLD);
-    holder.let_go();
+    drop(released);
     images.finish(held)?;
     let ends = ends_noted_now(2);
     assert_eq!(ends.len(), 2, "the device ends once the task left");
@@ -902,6 +881,7 @@ fn a_frozen_image_task_never_holds_the_host_stop() -> Outcome {
     let weak = hosted.device()?;
     let kept_before = crate::image_gate::devices_kept();
     let holder = Arc::new(Holder::default());
+    let released = holder.releasing();
     let held = images.start(images.graph(vec![holder.node(&access)])?)?;
     assert!(holder.wait_inside());
     // The host dropped without a stop: the state of the module stays in the world.
@@ -921,7 +901,7 @@ fn a_frozen_image_task_never_holds_the_host_stop() -> Outcome {
     // The watcher ends within the wait of the closing, the task still inside: counted from the
     // end of the drop, never the teardown of the host.
     let abandoning = Instant::now();
-    let ended = t3dd_base::test_support::until_within(ABANDON_BOUND, PAUSE, &mut || {
+    let ended = t3dd_base::test_support::until_within(ABANDON_BOUND, TEST_PAUSE, &mut || {
         weak.upgrade().is_some_and(|device| !device.watch.running())
     });
     assert!(
@@ -933,7 +913,7 @@ fn a_frozen_image_task_never_holds_the_host_stop() -> Outcome {
     let kept = world.resource::<GpuState>()?.status_now().devices_kept;
     assert_eq!(kept, crate::image_gate::devices_kept());
     assert!(kept > kept_before, "the device kept, counted");
-    holder.let_go();
+    drop(released);
     images.finish(held)?;
     std::thread::sleep(LATE_HOLD);
     assert!(weak.upgrade().is_some(), "the device is kept");
@@ -1031,6 +1011,7 @@ fn gpu_status_says_the_image_gate() -> Outcome {
     assert_eq!(gate.inside, 0);
     assert_eq!(kept, crate::image_gate::devices_kept());
     let holder = Arc::new(Holder::default());
+    let released = holder.releasing();
     let held = images.start(images.graph(vec![holder.node(&access)])?)?;
     assert!(holder.wait_inside());
     let (gate, _) = said(&hosted.world)?;
@@ -1042,7 +1023,7 @@ fn gpu_status_says_the_image_gate() -> Outcome {
         scheduler,
     } = hosted;
     drop(host);
-    assert!(within_limit(|| access.gate().reading().closed));
+    assert!(until(|| access.gate().reading().closed));
     let (gate, _) = said(&world)?;
     assert_eq!((gate.closed, gate.inside), (true, 1));
     assert_eq!(
@@ -1053,7 +1034,7 @@ fn gpu_status_says_the_image_gate() -> Outcome {
         ),
         (0, 0, 0)
     );
-    holder.let_go();
+    drop(released);
     images.finish(held)?;
     assert_eq!(ends_noted_now(2).len(), 2);
     let (_, kept) = said(&world)?;

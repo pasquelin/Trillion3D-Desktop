@@ -9,6 +9,9 @@
 //! serves its commands from a loop that sleeps when nothing comes
 //! ([`RunningHost::serve_without_track`]), and gives its server what it serves with
 //! ([`ServedBy`]): the facade links no server of MCP, which never enters a game.
+//! [`start_declaring`] starts the same host given the modules its program links — an editor that
+//! shows their settings —: their sets, their keys and the channels of their journal inscribed,
+//! the modules never prepared nor served, their commands not inscribed.
 //!
 //! A host that runs a conductor — a game, an editor, `p1-simulation` — is started by
 //! [`EngineBuilder`]: the same start, its modules declared before the freeze, then the conductor
@@ -30,6 +33,7 @@
 
 mod boot;
 mod engine_commands;
+mod events;
 mod host;
 mod run;
 mod service_only;
@@ -37,11 +41,20 @@ pub mod settings;
 mod signals;
 mod stop;
 mod tasks;
+// The aids the tests share.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 mod working;
 
 pub use boot::error::{EngineError, said as error_text};
-pub use boot::{BootStep, HostLaunch, MachineReads, RunningHost, start};
-pub use host::{HostState, HostStatus, LaunchGrants, Serve, ServedBy, ServerCounters, SetFollower};
+pub use boot::{
+    BootStep, HostLaunch, MachineReads, MainTrackHolder, ProgramCommands, RunningHost, start,
+    start_declaring,
+};
+pub use host::{
+    HostState, HostStatus, LaunchGrants, ProgramBoundaryReport, ProgramStep, ProgramTrack,
+    ProgramTrackOpener, ProgramTrackRefused, Serve, ServedBy, ServerCounters, SetFollower,
+};
 pub use run::{Engine, EngineBuilder, ExitCause, ExitReport};
 pub use service_only::{LoopWaker, LotReport, ServiceOnlyLoop, journal_drain_on_its_way};
 pub use stop::StopReport;

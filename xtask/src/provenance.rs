@@ -738,6 +738,16 @@ fn recorded_environment(home: Option<&Path>) -> Vec<(String, String)> {
     environment
 }
 
+/// `text` with its personal paths hidden as a result hides them: the system's temporary folder,
+/// the home and the user's name (`bench_runner::hide_personal`), then the home as the system
+/// gives it too, where no variable names it (Windows).
+pub fn hidden_personal(text: &str) -> String {
+    without_home(
+        &bench_runner::hide_personal(text),
+        env::home_dir().as_deref(),
+    )
+}
+
 /// `text` with every mention of the home directory `home` written as [`HOME_LABEL`]: the
 /// home itself, ended by the end of a path (the home of `ann` is not mentioned in the home of
 /// `anne`). The home is first written plainly: no final separator, no separator
@@ -967,13 +977,13 @@ mod tests {
 
     #[test]
     fn fingerprints_each_changed_file_as_it_is() -> Result<()> {
-        let directory = TemporaryDirectory::create("tree-change")?;
-        directory.write("changed.rs", "one")?;
-        directory.write("untracked/inside.rs", "")?;
+        let directory = TemporaryDirectory::create("tree-change");
+        directory.write("changed.rs", "one");
+        directory.write("untracked/inside.rs", "");
         let change = |path: &str| TreeChange::of(directory.path(), path.to_owned());
         assert_eq!(change("changed.rs").fingerprint, Some(fingerprint(b"one")));
         // Another content of the same file is told apart.
-        directory.write("changed.rs", "two")?;
+        directory.write("changed.rs", "two");
         assert_eq!(change("changed.rs").fingerprint, Some(fingerprint(b"two")));
         // A deleted file and a directory have no fingerprint.
         assert_eq!(change("deleted.rs").fingerprint, None);
@@ -1051,11 +1061,11 @@ mod tests {
 
     #[test]
     fn lists_the_configuration_of_the_root_and_of_what_is_above() -> Result<()> {
-        let directory = TemporaryDirectory::create("configuration")?;
-        directory.write(".cargo/config.toml", "a")?;
+        let directory = TemporaryDirectory::create("configuration");
+        directory.write(".cargo/config.toml", "a");
         test_support::commit(&directory)?;
-        directory.write("nested/root/.cargo/config.toml", "")?;
-        directory.write("elsewhere/home/config", "")?;
+        directory.write("nested/root/.cargo/config.toml", "");
+        directory.write("elsewhere/home/config", "");
         let root = directory.path().join("nested/root");
         let repository = Repository::of(&root)?;
         let file = |label: &str, in_commit: bool, content: &[u8]| ConfigurationFile {
@@ -1094,7 +1104,7 @@ mod tests {
 
         // A file the commit holds, changed in the tree: still in the commit, with the
         // fingerprint of what the build reads.
-        directory.write(".cargo/config.toml", "b")?;
+        directory.write(".cargo/config.toml", "b");
         let files = configuration_files(&root, None, &repository)?;
         assert_eq!(
             files.get(1),

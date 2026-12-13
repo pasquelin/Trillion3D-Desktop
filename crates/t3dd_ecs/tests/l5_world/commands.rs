@@ -3,17 +3,15 @@
 //! (`World::drain_sent_commands`) in that order, without serialization and without allocation.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use t3dd_base::test_support::Outcome;
 
-use t3dd_base::{
-    HostKind, HostSet, IdSource, KnownModule, ModuleName, SessionSeed, TickIndex, TrackId,
-};
-use t3dd_command::{
-    CommandId, NoDocuments, Registry, SentCommandSink, Status, StepSink, command_args,
-};
+use t3dd_base::{HostSet, IdSource, KnownModule, ModuleName, SessionSeed};
+use t3dd_command::test_support::CountingSink;
+use t3dd_command::{Registry, command_args};
 use t3dd_ecs::{EcsError, SystemId, World, WriterId};
 use t3dd_tasks::NodeRank;
 
-use crate::support::{Bundle, Outcome, Score, world};
+use crate::support::{Bundle, Score, world};
 
 /// The digit a system adds to the score.
 #[command_args]
@@ -93,7 +91,7 @@ pub mod game {
 static DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName("game"),
     extra_domains: &[],
-    hosts: HostSet::of(&HostKind::ALL),
+    hosts: HostSet::ALL,
 }];
 
 /// A registry of the foundation and of the module `game`.
@@ -105,60 +103,12 @@ fn registry() -> Result<Registry, String> {
     )
 }
 
-/// What the commands of the systems report: counted.
-struct Sink<'r> {
-    registry: &'r Registry,
-    steps: NoDocuments,
-    ids: IdSource,
-    rank: u32,
-    done: u32,
-    failed: u32,
-}
-
-impl SentCommandSink for Sink<'_> {
-    fn registry(&self) -> &Registry {
-        self.registry
-    }
-
-    fn tick(&self) -> TickIndex {
-        TickIndex(1)
-    }
-
-    fn track(&self) -> TrackId {
-        TrackId::from_raw(0)
-    }
-
-    fn steps(&mut self) -> &mut dyn StepSink {
-        &mut self.steps
-    }
-
-    fn ids(&mut self) -> &mut IdSource {
-        &mut self.ids
-    }
-
-    fn next_rank(&mut self) -> u32 {
-        self.rank += 1;
-        self.rank
-    }
-
-    fn record(&mut self, _command: CommandId, status: Status) {
-        match status {
-            Status::Done => self.done += 1,
-            _ => self.failed += 1,
-        }
-    }
-}
-
 /// A sink of `registry`.
-fn sink(registry: &Registry) -> Result<Sink<'_>, Box<dyn std::error::Error>> {
-    Ok(Sink {
+fn sink(registry: &Registry) -> Outcome<CountingSink<'_>> {
+    Ok(CountingSink::new(
         registry,
-        steps: NoDocuments,
-        ids: IdSource::new(SessionSeed(0xa1), 0)?,
-        rank: 0,
-        done: 0,
-        failed: 0,
-    })
+        IdSource::new(SessionSeed(0xa1), 0)?,
+    ))
 }
 
 /// A world with its score and two writers, of the systems of ranks 3 and 5, on two lanes.
@@ -221,7 +171,10 @@ fn sent_commands_keep_key_order() -> Outcome {
     assert!(world.drain_sent_commands(&mut sink)?, "it ran them");
     // System 3: block 0, rows 3 then 9; block 1. Then system 5.
     assert_eq!(world.resource::<Score>()?.points, 12_478);
-    assert_eq!((sink.done, sink.failed), (5, 0));
+    assert_eq!(
+        (sink.done, sink.unchanged, sink.failed, sink.pending),
+        (5, 0, 0, 0)
+    );
     assert!(!world.sent_commands_pending(), "run, none waits");
     // Run once.
     assert!(!world.drain_sent_commands(&mut sink)?, "none left to run");

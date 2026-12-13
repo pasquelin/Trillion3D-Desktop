@@ -1,10 +1,12 @@
 //! One round of the arithmetic a load thread runs to occupy a core: written once for every
 //! bench that loads the machine.
 
-/// Fixed (format): the multiplier of the linear congruential step (Knuth's MMIX).
-const MMIX_MULTIPLIER: u64 = 6_364_136_223_846_793_005;
-/// Fixed (format): the increment of the linear congruential step (Knuth's MMIX).
-const MMIX_INCREMENT: u64 = 1_442_695_040_888_963_407;
+/// Fixed (format): the multiplier of the linear congruential step (Knuth's MMIX), the one of
+/// every bench that runs such a step.
+pub const MMIX_MULTIPLIER: u64 = 6_364_136_223_846_793_005;
+/// Fixed (format): the increment of the linear congruential step (Knuth's MMIX), the one of
+/// every bench that runs such a step.
+pub const MMIX_INCREMENT: u64 = 1_442_695_040_888_963_407;
 /// Fixed (format): the shift of the mix after the step.
 const MIX_SHIFT: u32 = 29;
 

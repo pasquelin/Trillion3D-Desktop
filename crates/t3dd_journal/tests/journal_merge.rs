@@ -16,7 +16,8 @@ use t3dd_journal::{
 };
 
 mod common;
-use common::{DEADLINE, fix_the_budget};
+use common::fix_the_budget;
+use t3dd_base::test_support::{Lift, TEST_RUN_LIMIT};
 
 /// The pairs of threads, and the rounds of each.
 const PAIRS: usize = 8;
@@ -116,7 +117,10 @@ fn wait_for(flag: &AtomicU64, value: u64) {
     let started = Instant::now();
     let mut spins = 0_u32;
     while flag.load(Ordering::Acquire) != value {
-        assert!(started.elapsed() < DEADLINE, "the flag never read {value}");
+        assert!(
+            started.elapsed() < TEST_RUN_LIMIT,
+            "the flag never read {value}"
+        );
         spins += 1;
         if spins.is_multiple_of(64) {
             std::thread::yield_now();
@@ -144,8 +148,11 @@ fn journal_merge_keeps_cross_thread_order() {
     assert!(set_record_observer(Box::new(OrderCheck)).is_ok());
     set_record_subscribers(1);
     let flags: [AtomicU64; PAIRS] = [const { AtomicU64::new(0) }; PAIRS];
-    let draining = AtomicBool::new(true);
+    let draining = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // Lowered as it falls, a failure included: the threads that loop on it end before the
+        // scope waits for them.
+        let draining_on = Lift::holding(&draining);
         scope.spawn(|| {
             while draining.load(Ordering::Acquire) {
                 drain();
@@ -161,7 +168,7 @@ fn journal_merge_keeps_cross_thread_order() {
                     // The first of the pair never runs far ahead of the service.
                     let started = Instant::now();
                     while DELIVERED[pair].load(Ordering::Relaxed) + AHEAD < round {
-                        assert!(started.elapsed() < DEADLINE, "the service stopped");
+                        assert!(started.elapsed() < TEST_RUN_LIMIT, "the service stopped");
                         std::thread::yield_now();
                     }
                     journal!(info, "test.merge", "{} {} {}", pair_number, round, 0_u64);
@@ -183,12 +190,12 @@ fn journal_merge_keeps_cross_thread_order() {
         let joined = pairs.into_iter().all(|writer| writer.join().is_ok());
         let started = Instant::now();
         while joined
-            && started.elapsed() < DEADLINE
+            && started.elapsed() < TEST_RUN_LIMIT
             && (0..PAIRS).any(|pair| DELIVERED[pair].load(Ordering::Relaxed) < ROUNDS)
         {
             std::thread::yield_now();
         }
-        draining.store(false, Ordering::Release);
+        drop(draining_on);
         assert!(joined, "a writer failed");
     });
     let seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);

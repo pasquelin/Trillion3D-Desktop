@@ -2,6 +2,7 @@
 //! identity of generated objects, and the worlds of a process that share nothing.
 
 use std::thread;
+use t3dd_base::test_support::Outcome;
 
 use t3dd_base::StableId;
 use t3dd_ecs::{
@@ -14,8 +15,8 @@ use t3dd_reflect::Reflect;
 
 use crate::support::{
     ALIAS_ON_A_NAME_TYPES, ALIASED_TYPES, EXTRA_TYPES, LAMP_TYPES, Lantern, Mood, NET_TYPES, One,
-    Outcome, Position, TEST_TYPES, TWICE_ALIASED_TYPES, Two, Velocity, Wind, at, position_of,
-    rules, test_types, types_with_extra_first,
+    Position, TEST_TYPES, TWICE_ALIASED_TYPES, Two, Velocity, Wind, at, reflected, rules,
+    test_types, types_with_extra_first,
 };
 
 #[test]
@@ -175,7 +176,7 @@ fn preview_worlds_share_nothing() -> Outcome {
     }
     for ((rank, world), entity) in (0_u8..).zip(&worlds).zip(&entities) {
         assert_eq!(world.find_stable(id), Some(*entity));
-        assert_eq!(position_of(world, *entity)?, at(f32::from(rank)));
+        assert_eq!(reflected::<Position>(world, *entity)?, at(f32::from(rank)));
     }
     let ids: Vec<_> = worlds.iter().map(World::id).collect();
     assert!(ids.windows(2).all(|pair| pair.first() != pair.last()));

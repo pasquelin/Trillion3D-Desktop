@@ -16,13 +16,7 @@ use prep_commandes_probe::Args;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    match run_mode() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("prep-commandes-mcp-liste-timed: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit("prep-commandes-mcp-liste-timed", run_mode())
 }
 
 fn run_mode() -> Result<(), String> {

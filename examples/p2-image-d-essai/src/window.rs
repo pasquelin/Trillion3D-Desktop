@@ -1,23 +1,25 @@
 //! The test pattern shown in a window, under Metal (`docs/design/gpu.md` §3.20; `metal-L1`, the
 //! first window on the path `copy`).
 //!
-//! The main thread runs the loop of the window and serves the host of the modules; it makes the
-//! surface and its display link, then lends the surface to a thread of presentation of its own.
+//! The main thread runs the loop of the window; the conductor of the engine runs on a thread of
+//! its own, and the module of the example draws the test pattern at the size of the window and
+//! lends it. The main thread makes the surface and its display link, then lends the surface to a
+//! thread of presentation of its own.
 //! That thread follows the link: woken by each update, it takes the image of the update (never
 //! waiting: with a link, an acquisition never calls the wait of the layer), presents the test
 //! pattern into it by a copy, and parks until the next update. A window made small, covered or
 //! moved holds no image hostage: the link stops, the thread parks, nothing waits. At the end the
-//! surface comes back to the main thread, which ends it, then the device.
+//! surface comes back to the main thread, which ends it, then gives the test pattern back to the
+//! module, which stops the engine.
 //!
 //! The times of the images are said at the end: how many were presented, the gaps between two
 //! presentations, and the longest wait of an acquisition, while the window is shown, small, and
 //! shown again.
 
 use core::time::Duration;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -26,9 +28,9 @@ use raw_window_handle::{
 };
 use t3dd_base::{FrameIndex, NanoDuration};
 use t3dd_gpu::{
-    AccessMask, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FinalPath, FinalStep,
-    FrameRateRange, GpuDevice, GpuSurface, Layout, MainThreadToken, OutputLastWrite, StageMask,
-    SurfaceColorSpace, SurfaceDesc, SurfaceTarget, SurfaceWindow, TextureFormat, TextureId,
+    DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FinalStep, FrameRateRange, GpuDevice,
+    GpuSurface, MainThreadToken, OutputLastWrite, SurfaceDesc, SurfaceTarget, SurfaceWindow,
+    TextureFormat, TextureId,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -37,7 +39,10 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowId};
 
-use crate::{Extent, Options, Outcome, Session, WindowRun};
+use crate::{
+    Extent, MODULES, Options, Outcome, Then, Told, WindowRun, ask_stop, closed_within,
+    hear_until_over, run_engine,
+};
 
 /// Fixed (standard): the format of the images of the layer, the one of a standard range a layer
 /// of Metal takes, and so of the test pattern copied into them.
@@ -51,15 +56,13 @@ const LINK_LATENCY_FRAMES: u8 = {
     deepest
 };
 
+/// Fixed (structure): the waits of the module before it lends the test pattern beside those of
+/// its leases (one per attempt, `--lease-attempts`), each within the wait of the options: the
+/// opening of the device, then the card reaching the drawing.
+const WAITS_BESIDE_LEASES: u32 = 2;
+
 /// Fixed (format): the millihertz of a hertz.
 const MILLIHERTZ: f32 = 1_000.0;
-
-/// The test pattern was copied into the output by a copy: what the copy into an image waits for.
-const PATTERN_WRITE: OutputLastWrite = OutputLastWrite {
-    layout: Layout::CopyDestination,
-    stages: StageMask::COPY,
-    accesses: AccessMask::COPY_WRITE,
-};
 
 /// Fixed (structure): the phases of a run, in their order.
 const PHASES: [&str; 3] = ["shown", "made small", "shown again"];
@@ -154,6 +157,10 @@ impl WindowReport {
 /// What the thread of presentation gives back at its end: the surface, to end on the main thread.
 type Returned = (GpuSurface, [PhaseTimes; PHASES.len()], Option<String>);
 
+/// What the end of the presentation says: the acquisitions past the bound of the layer, the
+/// times of presentation, the times of each phase and the first refusal.
+type Presented = (u64, usize, [PhaseTimes; PHASES.len()], Option<String>);
+
 /// What the main thread shares with the thread of presentation.
 struct Shared {
     /// Raised to end the thread.
@@ -162,19 +169,28 @@ struct Shared {
     phase: AtomicUsize,
 }
 
-/// The window, the session and the thread of presentation, on the loop of the window.
+/// The engine on a thread of its own: its thread, which says whether the engine stopped well;
+/// what tells its module the window is done; what the module says.
+struct EngineAway {
+    thread: JoinHandle<Result<(), String>>,
+    done: Sender<()>,
+    told: Receiver<Told>,
+}
+
+/// The window, the engine and the thread of presentation, on the loop of the window.
 struct Shown<'o> {
     options: &'o Options,
-    /// Where a file being written is made aside.
-    backup: PathBuf,
+    /// The arguments the engine is launched with.
+    launch: Vec<String>,
     run: WindowRun,
-    session: Option<Session>,
+    engine: Option<EngineAway>,
+    /// The device of the module `gpu`, as the module of the example lent it.
+    device: std::sync::Weak<GpuDevice>,
     window: Option<Arc<Window>>,
     /// The control of the display link, set on the main thread, and the proof of it.
     link: Option<(DisplayLinkControl, MainThreadToken)>,
     /// The screen the window was on when the rate of the link was set.
     screen: Option<MonitorHandle>,
-    output: Option<TextureId>,
     presenter: Option<JoinHandle<()>>,
     back: Option<Receiver<Returned>>,
     shared: Arc<Shared>,
@@ -184,19 +200,23 @@ struct Shown<'o> {
     report: Option<Outcome<WindowReport>>,
 }
 
-/// Shows the test pattern in a window as `options` and `run` say, then ends: the times of its
-/// images.
-pub(crate) fn show(options: &Options, run: WindowRun, backup: PathBuf) -> Outcome<WindowReport> {
+/// Shows the test pattern in a window as `options` and `run` say, the engine launched with the
+/// arguments `launch` first, then ends: the times of its images.
+pub(crate) fn show(
+    options: &Options,
+    run: WindowRun,
+    launch: Vec<String>,
+) -> Outcome<WindowReport> {
     let event_loop = EventLoop::new()?;
     let mut shown = Shown {
         options,
-        backup,
+        launch,
         run,
-        session: None,
+        engine: None,
+        device: std::sync::Weak::new(),
         window: None,
         link: None,
         screen: None,
-        output: None,
         presenter: None,
         back: None,
         shared: Arc::new(Shared {
@@ -208,17 +228,107 @@ pub(crate) fn show(options: &Options, run: WindowRun, backup: PathBuf) -> Outcom
         rate_hz: run.fallback_rate_hz as f32,
         report: None,
     };
-    event_loop.run_app(&mut shown)?;
+    let ran = event_loop.run_app(&mut shown);
+    // The loop ended without the close of the window (the program quit, or the loop refused):
+    // the presentation, the surface and the engine end all the same.
+    if shown.engine.is_some() {
+        let closed = shown.close();
+        shown.report.get_or_insert(closed);
+    }
+    ran?;
     shown
         .report
         .unwrap_or_else(|| Err("the window ended before it was shown".into()))
 }
 
 impl Shown<'_> {
-    /// Opens the session, the window, the test pattern at its size, the surface and its link,
+    /// Starts the engine on a thread of its own, its module asked the test pattern of `extent`
+    /// to lend: the test pattern lent, and the device it is on.
+    fn start_engine(&mut self, extent: Extent) -> Outcome<(Arc<GpuDevice>, TextureId)> {
+        let (told, hear) = channel();
+        let (done, back) = channel();
+        let order = self.options.order(
+            extent,
+            LAYER_FORMAT,
+            Then::Lend(back, Some(done.clone())),
+            told,
+        );
+        let arguments = self.options.engine_arguments(self.launch.clone());
+        let thread = std::thread::Builder::new()
+            .name("p2-engine".into())
+            .spawn(move || run_engine(arguments, MODULES, order))?;
+        let engine = self.engine.insert(EngineAway {
+            thread,
+            done,
+            told: hear,
+        });
+        // The engine starts, then its module waits for the device, for each lease and for the
+        // card: within the wait of each.
+        let waits = self
+            .options
+            .lease_attempts
+            .saturating_add(WAITS_BESIDE_LEASES);
+        let deadline = Instant::now() + self.options.wait().saturating_mul(waits);
+        // The registry of the engine, which the module gives once prepared: no test pattern lent
+        // within the waits, the stop is asked through it before the thread of the engine is
+        // waited for, so that the loop of the window is not held until the module gives up.
+        let mut commands = None;
+        let mut heard = loop {
+            match engine
+                .told
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(Told::Commands(registry)) => commands = Some(registry),
+                heard => break heard,
+            }
+        };
+        // Cut, every sender is gone: the module ended, the engine with it, nothing to ask.
+        if matches!(heard, Err(RecvTimeoutError::Timeout)) {
+            // The registry not given yet, it is waited for one wait more; a word of the module
+            // coming meanwhile is heard as if in time.
+            let late = Instant::now() + self.options.wait();
+            while commands.is_none() {
+                match engine
+                    .told
+                    .recv_timeout(late.saturating_duration_since(Instant::now()))
+                {
+                    Ok(Told::Commands(registry)) => commands = Some(registry),
+                    Ok(word) => {
+                        heard = Ok(word);
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+            if heard.is_err()
+                && let Some(registry) = &commands
+            {
+                ask_stop(registry);
+            }
+        }
+        drop(commands);
+        match heard {
+            Ok(Told::Drawn(device, image)) => {
+                let held = device
+                    .upgrade()
+                    .ok_or("the device closed before the test pattern was shown")?;
+                self.device = device;
+                Ok((held, image))
+            }
+            Ok(Told::Failed(why)) => Err(why.into()),
+            // The engine ended, or is ended now: what it said, when it said why.
+            Ok(Told::Exported(..) | Told::Over(_) | Told::Commands(_)) | Err(_) => {
+                match self.end_engine() {
+                    Err(why) => Err(why),
+                    Ok(_) => Err("the module of the example lent no test pattern".into()),
+                }
+            }
+        }
+    }
+
+    /// Opens the window, the engine and the test pattern at its size, the surface and its link,
     /// and the thread of presentation, which takes the surface.
     fn open(&mut self, event_loop: &ActiveEventLoop) -> Outcome {
-        let mut session = Session::start(self.options, self.backup.clone())?;
         let window = Arc::new(
             event_loop.create_window(
                 Window::default_attributes()
@@ -234,22 +344,14 @@ impl Shown<'_> {
         self.extent = [size.width, size.height];
         self.screen = window.current_monitor();
         self.rate_hz = rate_of(self.screen.as_ref(), self.run.fallback_rate_hz);
-        let output = session.draw(self.extent, LAYER_FORMAT, self.options.wait())?;
-        self.output = Some(output);
-        let device = session.device()?;
+        let (device, output) = self.start_engine(self.extent)?;
         let mut surface = device.create_surface(
             SurfaceTarget::Window(Box::new(ShownWindow(Arc::clone(&window)))),
-            &SurfaceDesc {
-                name: t3dd_collections::intern("p2-image-d-essai")?,
-                extent: self.extent,
-                format: LAYER_FORMAT,
-                color_space: SurfaceColorSpace::Srgb,
-                extended_range: false,
-                opaque: true,
-                wants: FinalPath::Copy,
-                images: None,
-                present_mode: None,
-            },
+            &SurfaceDesc::copied(
+                t3dd_collections::intern("p2-image-d-essai")?,
+                self.extent,
+                LAYER_FORMAT,
+            ),
         )?;
         let (give_back, back) = channel();
         let (lend, lent) = channel::<GpuSurface>();
@@ -263,7 +365,7 @@ impl Shown<'_> {
         let link = surface.display_link(
             &DisplayLinkDesc {
                 latency_frames: LINK_LATENCY_FRAMES,
-                rate: range_of(self.rate_hz),
+                rate: FrameRateRange::exactly(self.rate_hz),
             },
             DisplayLinkSink {
                 wake: presenter.thread().clone(),
@@ -273,10 +375,8 @@ impl Shown<'_> {
         drop(device);
         lend.send(surface)
             .map_err(|_| "the thread of presentation ended before its surface")?;
-        session.serve();
         self.presenter = Some(presenter);
         self.back = Some(back);
-        self.session = Some(session);
         self.window = Some(window);
         self.link = Some((link, main));
         self.began = Some(Instant::now());
@@ -294,15 +394,35 @@ impl Shown<'_> {
             return Ok(());
         }
         let rate_hz = rate_of(screen.as_ref(), self.run.fallback_rate_hz);
-        link.set_rate_range(range_of(rate_hz), *main)?;
+        link.set_rate_range(FrameRateRange::exactly(rate_hz), *main)?;
         self.screen = screen;
         self.rate_hz = rate_hz;
         Ok(())
     }
 
-    /// Ends the thread of presentation, ends the surface on the main thread, gives the test
-    /// pattern back and stops the session: the report.
+    /// Ends the thread of presentation and the surface on the main thread, then gives the test
+    /// pattern back to the module, which stops the engine; once its thread ended, the report.
     fn close(&mut self) -> Outcome<WindowReport> {
+        let presented = self.end_presentation();
+        let ended = self.end_engine();
+        self.window = None;
+        let (counters, presented_times, phases, first_refusal) = presented?;
+        let closed_after_stop = ended?;
+        Ok(WindowReport {
+            extent: self.extent,
+            rate_hz: self.rate_hz,
+            phases,
+            expired_acquisitions: counters,
+            presented_times,
+            first_refusal,
+            closed_after_stop,
+        })
+    }
+
+    /// Ends the thread of presentation, then its surface, on the main thread: the acquisitions
+    /// past the bound of the layer, the times of presentation, the times of each phase and the
+    /// first refusal.
+    fn end_presentation(&mut self) -> Outcome<Presented> {
         self.shared.stop.store(true, Ordering::Release);
         let presenter = self.presenter.take().ok_or("no thread of presentation")?;
         presenter.thread().unpark();
@@ -314,30 +434,55 @@ impl Shown<'_> {
             .recv()
             .map_err(|_| "the thread of presentation gave no surface back")?;
         joined.map_err(|_| "the thread of presentation stopped on a panic")?;
-        let counters = surface.counters();
+        let expired = surface.counters().expired_acquisitions;
         let presented_times = surface.presented_times().len();
         // On the main thread: its layer leaves the view, its link ends.
         self.link = None;
         drop(surface);
-        let mut session = self.session.take().ok_or("no session")?;
-        // The session stops whatever the giving back of the test pattern gave, then its refusal
-        // is said.
-        let destroyed = self
-            .output
-            .take()
-            .map_or(Ok(()), |output| session.destroy(output));
-        let closed_after_stop = session.stop();
-        self.window = None;
-        destroyed?;
-        Ok(WindowReport {
-            extent: self.extent,
-            rate_hz: self.rate_hz,
-            phases,
-            expired_acquisitions: counters.expired_acquisitions,
-            presented_times,
-            first_refusal,
-            closed_after_stop,
-        })
+        Ok((expired, presented_times, phases, first_refusal))
+    }
+
+    /// Tells the module the test pattern is no longer shown, which gives it back and stops the
+    /// engine, then waits for the thread of the engine: whether the device was closed once the
+    /// engine stopped.
+    fn end_engine(&mut self) -> Outcome<bool> {
+        let engine = self.engine.take().ok_or("no engine")?;
+        // The module gone already, nobody hears: it stopped the engine itself.
+        let _ = engine.done.send(());
+        let stopped = engine
+            .thread
+            .join()
+            .map_err(|_| "the thread of the engine stopped on a panic")?;
+        let mut failure = None;
+        let device = &mut self.device;
+        hear_until_over(&engine.told, self.options.wait(), |word| match word {
+            Told::Failed(why) => {
+                failure.get_or_insert(why);
+            }
+            Told::Over(over) => *device = over,
+            Told::Drawn(..) | Told::Exported(..) | Told::Commands(_) => {}
+        });
+        stopped?;
+        if let Some(why) = failure {
+            return Err(why.into());
+        }
+        Ok(closed_within(
+            &self.device,
+            self.options.wait(),
+            self.options.look_pause(),
+        ))
+    }
+
+    /// The next instant the window changes, in milliseconds since it was first shown, after
+    /// `elapsed`: when it is made small, shown again, or the end.
+    fn next_change(&self, elapsed: u64) -> u64 {
+        let end = self.run.shown_ms;
+        self.run
+            .minimize_at_ms
+            .into_iter()
+            .flat_map(|at| [at, at.saturating_add(self.run.minimized_ms)])
+            .filter(|&at| at > elapsed)
+            .fold(end, u64::min)
     }
 
     /// The phase of the run at `elapsed` milliseconds.
@@ -356,6 +501,10 @@ impl ApplicationHandler for Shown<'_> {
             return;
         }
         if let Err(error) = self.open(event_loop) {
+            // An engine started already is stopped, and waited for; the first error is said.
+            if self.engine.is_some() {
+                let _ended = self.end_engine();
+            }
             self.report = Some(Err(error));
             event_loop.exit();
         }
@@ -373,7 +522,7 @@ impl ApplicationHandler for Shown<'_> {
             // A move or a change of scale may put the window on another screen.
             WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 if let Err(error) = self.follow_the_screen() {
-                    // The thread of presentation, the surface and the session end all the same;
+                    // The thread of presentation, the surface and the engine end all the same;
                     // the first error is the one said.
                     let _closed = self.close();
                     self.report = Some(Err(error));
@@ -404,15 +553,10 @@ impl ApplicationHandler for Shown<'_> {
         {
             window.set_minimized(phase == MADE_SMALL);
         }
-        if let Some(session) = &mut self.session {
-            // A tool serves the host on its own; each present armed the service on its value, so
-            // its reserve comes back at the service point the card's progress asks.
-            session.serve();
-        }
-        // The loop of the window wakes for the next service point; the link wakes the thread of
-        // presentation, never this one.
+        // The loop of the window wakes for the next change of phase or the end; the link wakes
+        // the thread of presentation, never this one, and the conductor serves the modules.
         event_loop.set_control_flow(ControlFlow::WaitUntil(
-            Instant::now() + crate::service_period(),
+            began + Duration::from_millis(self.next_change(elapsed)),
         ));
     }
 }
@@ -458,7 +602,7 @@ fn present_by_the_link(
                     output,
                     image,
                     FinalStep::Copy {
-                        last_write: PATTERN_WRITE,
+                        last_write: OutputLastWrite::COPY_WRITE,
                     },
                     None,
                 );
@@ -493,15 +637,6 @@ fn rate_of(screen: Option<&MonitorHandle>, fallback_hz: u32) -> f32 {
         .map_or(fallback_hz as f32, |millihertz| {
             millihertz as f32 / MILLIHERTZ
         })
-}
-
-/// The rates asked of the link for a screen of `rate_hz`: that rate, preferred.
-const fn range_of(rate_hz: f32) -> FrameRateRange {
-    FrameRateRange {
-        minimum_hz: rate_hz,
-        maximum_hz: rate_hz,
-        preferred_hz: Some(rate_hz),
-    }
 }
 
 /// A duration in whole microseconds.

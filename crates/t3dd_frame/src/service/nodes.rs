@@ -63,7 +63,7 @@ impl ExclusiveTask for SettingsIntake {
             entries,
             entries_spare,
             budget,
-            budget_reads,
+            counts,
             budget_step_ns,
             ..
         } = load;
@@ -80,7 +80,7 @@ impl ExclusiveTask for SettingsIntake {
         if boundary.take_budget_moved() || *budget_step_ns != step_ns {
             duration = lot_budget(world, step_ns);
             *budget_step_ns = step_ns;
-            *budget_reads = budget_reads.saturating_add(1);
+            counts.budget_reads = counts.budget_reads.saturating_add(1);
         }
         *budget = LotBudget {
             started: now,
@@ -185,9 +185,9 @@ impl ExclusiveTask for SettingsPublication {
             route,
             first_unplanned,
             budget,
-            s2_ns,
-            overran,
+            counts,
             clock_waits,
+            removed,
             ..
         } = load;
         let Some(service) = settings.as_deref_mut() else {
@@ -222,6 +222,12 @@ impl ExclusiveTask for SettingsPublication {
                 .saturating_add(report.slices)
                 .saturating_add(report.passed_on);
         }
+        // The tracks the conductor removed leave the registry first: a track born in this lot at
+        // the place of one of them takes values of its own, never those of the track before.
+        for gone in removed.drain(..) {
+            service.registry_mut().track_removed(gone);
+            *progress = progress.saturating_add(1);
+        }
         // The tracks to be born, in the order of the bundle, after the global commands: a
         // refusal goes back with the bundle.
         if let Some(bundle) = bundle.as_mut() {
@@ -251,9 +257,9 @@ impl ExclusiveTask for SettingsPublication {
         // A read of its own: the pass, the births and the closing of the pass took a time the
         // read of the budget cannot see.
         let ended = self.clock.now();
-        *s2_ns = ended.0.saturating_sub(budget.started.0);
+        counts.s2_ns = ended.0.saturating_sub(budget.started.0);
         if ended > budget.end() {
-            *overran = overran.saturating_add(1);
+            counts.overran = counts.overran.saturating_add(1);
         }
         let Some(mut version) = version else {
             return Ok(ExclusiveOutcome::Continue);

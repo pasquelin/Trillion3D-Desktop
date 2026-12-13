@@ -7,6 +7,8 @@
 //! A write of the user source marks the file of its profile to write, `setting.user_save_delay_ms`
 //! later; a replayed call marks nothing (`docs/design/frame.md`, amendment 7, point 7).
 
+use std::collections::HashSet;
+
 use t3dd_base::ErrorCode;
 use t3dd_command::{CommandError, InvocationId, ObserveCtx, Plan};
 
@@ -14,14 +16,18 @@ use crate::address::split_address;
 use crate::codes;
 use crate::commands::admin_writes::MarkedTargets;
 use crate::commands::answer::{
-    ValueTexts, failure, named_keys, nothing_named, position_text, read_value, refusal_error,
-    reload_text, target_text,
+    ValueTexts, argument_failure, failure, named_keys, nothing_named, position_text, read_value,
+    refusal_error, reload_text, target_text,
 };
+use crate::commands::catalog::SettingsCatalog;
 use crate::commands::forms::{
-    Cleared, FactArg, FactsResult, NamedValue, NamesArgs, SaveArgs, SaveTarget, SetArgs,
-    SettingState, Written,
+    Cleared, FactArg, FactsResult, NamedValue, NamesArgs, SaveArgs, SetArgs, SettingState, Written,
 };
-use crate::commands::observe::{derived_reads_of, limit_texts, states_of, target_of};
+use crate::commands::observe::{
+    Aim, Said, derived_reads_of, limit_texts, outweighing_lines, outweighing_texts, states_of,
+    target_of, written_states_of,
+};
+use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
 use crate::decl::{DefaultRule, Source, TakesEffect};
 use crate::fact::{FactSet, FactView};
@@ -29,8 +35,8 @@ use crate::file::read_command_line;
 use crate::index::{Lookup, SettingKey};
 use crate::registry::SettingsRegistry;
 use crate::registry::types::{
-    Candidate, ClearOutcome, ClearRequest, ClearWhat, Position, ProvenanceRow, ReplyOutcome,
-    SettingTarget, SettingsEntry, WriteOutcome, WriteRequest, WriteStatus,
+    Candidate, ClearOutcome, ClearRequest, ClearWhat, Outweighing, Position, ProvenanceRow,
+    ReplyOutcome, SettingTarget, SettingsEntry, WriteOutcome, WriteRequest, WriteStatus,
 };
 use crate::source::EntryValue;
 use crate::value::SettingValue;
@@ -79,6 +85,21 @@ pub(crate) fn written(
         Some(DefaultRule::Derived { reads, .. }) => derived_reads_of(reads),
         _ => Vec::new(),
     };
+    // What the other settings of its set do to the value read back (amendment 45).
+    let outweighing = ctx.map_or_else(Outweighing::default, |ctx| {
+        registry.outweighing(key, ctx, &outcome.value)
+    });
+    let (outweighed_by, outweighs) = outweighing_texts(registry, &mut texts, &outweighing);
+    // A stronger position names what masks the value; otherwise, the setting that acts in its
+    // place.
+    let masked_by = match &outcome.masked_by {
+        Some((position, value)) => Some(format!(
+            "{}: {}",
+            position_text(registry, *position),
+            texts.value(key, value)
+        )),
+        None => outweighed_by.clone(),
+    };
     Written {
         state: SettingState {
             name: String::from(registry.name(key)),
@@ -94,15 +115,11 @@ pub(crate) fn written(
             clamped: outcome.clamped,
             derived_reads,
             module_on: !outcome.module_off,
+            outweighed_by,
+            outweighs,
         },
         version: outcome.version,
-        masked_by: outcome.masked_by.as_ref().map(|(position, value)| {
-            format!(
-                "{}: {}",
-                position_text(registry, *position),
-                texts.value(key, value)
-            )
-        }),
+        masked_by,
         refused: outcome
             .refused
             .iter()
@@ -111,17 +128,23 @@ pub(crate) fn written(
     }
 }
 
-/// The typed warnings of a write (`docs/design/reglages.md` §3.8).
-pub(crate) fn warnings_of(outcome: &WriteOutcome) -> impl Iterator<Item = ErrorCode> {
-    [
-        (outcome.masked_by.is_some(), codes::warnings::MASKED),
-        (outcome.pending.is_some(), codes::warnings::PENDING_RELOAD),
-        (outcome.module_off, codes::warnings::MODULE_OFF),
-        (outcome.lost_at_close, codes::warnings::LOST_AT_CLOSE),
-        (outcome.clamped, codes::warnings::CLAMPED),
-    ]
-    .into_iter()
-    .filter_map(|(said, code)| said.then_some(code))
+/// The typed warnings of a write (`docs/design/reglages.md` §3.8), `state` the state it reads
+/// back: masked by a stronger position or by another setting of its set, and acting in place
+/// of another (amendment 45).
+pub(crate) fn warnings_of(
+    outcome: &WriteOutcome,
+    state: &SettingState,
+) -> impl Iterator<Item = ErrorCode> {
+    Said::of(state, outcome.masked_by.is_some()).codes().chain(
+        [
+            (outcome.pending.is_some(), codes::warnings::PENDING_RELOAD),
+            (outcome.module_off, codes::warnings::MODULE_OFF),
+            (outcome.lost_at_close, codes::warnings::LOST_AT_CLOSE),
+            (outcome.clamped, codes::warnings::CLAMPED),
+        ]
+        .into_iter()
+        .filter_map(|(said, code)| said.then_some(code)),
+    )
 }
 
 /// A write of `args` to `source`, in the pass: the outcome, or the refusal.
@@ -191,11 +214,14 @@ pub(crate) fn write_plan(
             ));
         }
     }
-    if let Some((position, _)) = &outcome.masked_by {
-        changes.push(format!(
-            "masked by the {}",
-            position_text(registry, *position)
-        ));
+    match &outcome.masked_by {
+        Some((position, _)) => changes.push(masked_line(registry, *position)),
+        None => changes.extend(left_lines(
+            registry,
+            &mut texts,
+            (key, address),
+            &outcome.value,
+        )),
     }
     let summary = match outcome.status {
         WriteStatus::Unchanged => format!("{}: stays {before}", args.name),
@@ -206,6 +232,145 @@ pub(crate) fn write_plan(
         changes,
         ..Plan::default()
     })
+}
+
+/// What a value written to a file of the author leaves, for the lines of a plan.
+enum Left {
+    /// A stronger position than the file keeps its value.
+    Masked(Position),
+    /// The common value of the setting once written.
+    Leaves(SettingValue),
+}
+
+/// What the plan of a write of `given` in the file of the author `source` says of the values it
+/// leaves (`docs/design/reglages.md` §3.8, amendments 45 and 52), nothing posed, in the order of
+/// the call: each masked by a stronger position than the file, or else outweighed by another
+/// setting of its set, or outweighing one, the values written judged together, each set posed
+/// once. A setting named twice is written once, with its last value: only that one is said.
+/// Nothing for a value the call refuses (a name with an address among them, which a file of the
+/// author never holds): its refusal says it.
+pub(crate) fn file_write_lines(
+    registry: &SettingsRegistry,
+    texts: &mut ValueTexts<'_>,
+    given: GivenValues<'_>,
+    source: Source,
+) -> Vec<String> {
+    // One value, the common case: judged alone, nothing gathered.
+    if let GivenValues::One { name, value } = given {
+        let Some(key) = common_key(registry, name) else {
+            return Vec::new();
+        };
+        return match left_of(registry, key, (name, value), source) {
+            Some(Left::Masked(position)) => vec![masked_line(registry, position)],
+            Some(Left::Leaves(after)) => {
+                left_lines(registry, texts, (key, crate::Address::Common), &after)
+            }
+            None => Vec::new(),
+        };
+    }
+    // Each setting named with its common value, a file of the author holding no other; the
+    // last value of each, in the order of the call, before anything is judged: the plan never
+    // poses a value the write does not leave.
+    let mut named: Vec<(SettingKey, &str, &str)> = given
+        .pairs()
+        .filter_map(|(name, value)| Some((common_key(registry, name)?, name, value)))
+        .collect();
+    let mut seen = HashSet::with_capacity(named.len());
+    named.reverse();
+    named.retain(|(key, _, _)| seen.insert(*key));
+    named.reverse();
+    let left: Vec<(SettingKey, Left)> = named
+        .into_iter()
+        .filter_map(|(key, name, value)| {
+            Some((key, left_of(registry, key, (name, value), source)?))
+        })
+        .collect();
+    // The values that act once written, standing together in their sets.
+    let posed: Vec<(SettingKey, &SettingValue)> = left
+        .iter()
+        .filter_map(|(key, left)| match left {
+            Left::Leaves(value) => Some((*key, value)),
+            Left::Masked(_) => None,
+        })
+        .collect();
+    let mut outweighed = registry
+        .outweighing_together(crate::registry::Ctx::Common, &posed)
+        .into_iter();
+    let mut lines = Vec::new();
+    for (_, left) in &left {
+        match left {
+            Left::Masked(position) => lines.push(masked_line(registry, *position)),
+            Left::Leaves(..) => {
+                if let Some(outweighing) = outweighed.next() {
+                    lines.extend(outweighing_lines(registry, texts, &outweighing));
+                }
+            }
+        }
+    }
+    lines
+}
+
+/// The setting `name` names with its common value, the only one a file of the author holds;
+/// none for a name refused or an address (`target_of`, the one rule of the address).
+fn common_key(registry: &SettingsRegistry, name: &str) -> Option<SettingKey> {
+    let (key, address) = target_of(registry, name).ok()?;
+    (address == crate::Address::Common).then_some(key)
+}
+
+/// What a write of `value` to `name` (the setting `key`) in the file of the author `source`
+/// leaves: masked by a stronger position than the file, or the value once written; none for a
+/// value its kind refuses.
+fn left_of(
+    registry: &SettingsRegistry,
+    key: SettingKey,
+    (name, value): (&str, &str),
+    source: Source,
+) -> Option<Left> {
+    let row = first_row(registry, key, crate::Address::Common)?;
+    if let Some(stronger) = stronger_than(&row, source, |_| false) {
+        return Some(Left::Masked(stronger.position));
+    }
+    Some(Left::Leaves(written_in_file(
+        registry,
+        (key, &row),
+        (name, value),
+        source,
+    )?))
+}
+
+/// The start of the line of a plan that says a stronger position masks the value written: the
+/// position follows it, as the provenance writes it. Public for a client of the dry run until the
+/// plan carries the masking position in a form of its own (`docs/design/reglages.md`, amendment
+/// 50), then private again.
+pub const MASKED_PLAN: &str = "masked by the ";
+
+/// The line of a plan that says a stronger position masks the value written.
+fn masked_line(registry: &SettingsRegistry, position: Position) -> String {
+    format!("{MASKED_PLAN}{}", position_text(registry, position))
+}
+
+/// The lines of a plan that say what other settings of its set do to `value`, the value of
+/// `key` at `address` the call leaves, masked by nothing stronger (`outweighing_lines`); none
+/// for an address that names no live context.
+fn left_lines(
+    registry: &SettingsRegistry,
+    texts: &mut ValueTexts<'_>,
+    (key, address): (SettingKey, crate::Address),
+    value: &SettingValue,
+) -> Vec<String> {
+    registry.context_of(address).map_or_else(Vec::new, |ctx| {
+        let outweighing = registry.outweighing(key, registry.ctx_for(key, ctx), value);
+        outweighing_lines(registry, texts, &outweighing)
+    })
+}
+
+/// The first row of the provenance of `key` at `address`: that of the address itself.
+fn first_row(
+    registry: &SettingsRegistry,
+    key: SettingKey,
+    address: crate::Address,
+) -> Option<ProvenanceRow> {
+    registry.provenance(key, address)?.rows.into_iter().next()
 }
 
 /// Fixed (text): how a plan says that a call writes settings marked `admin`.
@@ -248,7 +413,7 @@ pub(crate) enum GivenValues<'a> {
 
 impl<'a> GivenValues<'a> {
     /// Each name and its value.
-    fn pairs(self) -> impl Iterator<Item = (&'a str, &'a str)> {
+    pub(crate) fn pairs(self) -> impl Iterator<Item = (&'a str, &'a str)> {
         let (one, many) = match self {
             Self::One { name, value } => (Some((name, value)), &[][..]),
             Self::Many(values) => (None, values),
@@ -258,6 +423,46 @@ impl<'a> GivenValues<'a> {
                 .map(|given| (given.name.as_str(), given.value.as_str())),
         )
     }
+}
+
+/// The setting a write of `value` to `name` in `source` names, and what it does to it, for a
+/// plan.
+pub(crate) fn one_write<'a>(
+    name: &'a str,
+    value: &'a str,
+    source: Source,
+) -> (MarkedTargets<'a>, MarkedChange<'a>) {
+    let values = GivenValues::One { name, value };
+    (
+        MarkedTargets::Name(name),
+        MarkedChange::Write { source, values },
+    )
+}
+
+/// The settings a write of `values` in `source` names, and what it does to them, for a plan.
+pub(crate) fn many_writes(
+    values: &[NamedValue],
+    source: Source,
+) -> (MarkedTargets<'_>, MarkedChange<'_>) {
+    (
+        MarkedTargets::Values(values),
+        MarkedChange::Write {
+            source,
+            values: GivenValues::Many(values),
+        },
+    )
+}
+
+/// What a clear names, for a plan.
+pub(crate) fn names_text(args: &NamesArgs) -> String {
+    if args.all {
+        return String::from("every value");
+    }
+    let mut parts = args.names.clone();
+    if let Some(prefix) = &args.prefix {
+        parts.push(format!("{prefix}*"));
+    }
+    parts.join(", ")
 }
 
 /// What a write does to the settings marked `admin` it covers, which its plan says with the
@@ -288,7 +493,8 @@ pub(crate) enum MarkedChange<'a> {
 /// its description, what it decides; so that the person who confirms decides on them, and a
 /// caller can leave them out. With the service the lot lends (a dry run, at S2), one more line
 /// for each: its value before and after `change`, nothing posed. Nothing for a write that
-/// touches none.
+/// touches none. The envelope of [`marked_plan`]: it reads the context, the service lent or
+/// not, and the facts a change of the facts gives.
 pub(crate) fn mark_plan(
     plan: &mut Plan,
     ctx: &ObserveCtx<'_>,
@@ -304,6 +510,35 @@ pub(crate) fn mark_plan(
         return;
     }
     let search = crate::commands::answer::search(commands).ok();
+    let lent = ctx.with_module_state::<SettingsService, _>(|service| {
+        let registry = service.registry();
+        let mut texts = ValueTexts::new(registry.decl_index());
+        marked_plan(
+            plan,
+            &covered,
+            (catalog, search),
+            Some((registry, &mut texts)),
+            (change, || facts_after(service, change)),
+        );
+    });
+    // At the gate no service is lent: the names alone.
+    if lent.is_err() {
+        marked_plan(plan, &covered, (catalog, search), None, (change, || None));
+    }
+}
+
+/// What the plan of a write says of the settings marked `admin` it touches, `covered` (never
+/// empty), read on the catalogue, the search and, when one is given, the registry
+/// (`docs/design/reglages.md`, amendment 52, point 4): their names and what each decides, then,
+/// with the registry, the value of each before and after `change`. `facts`: those after a change
+/// of the facts.
+pub(crate) fn marked_plan(
+    plan: &mut Plan,
+    covered: &[&str],
+    (catalog, search): (&SettingsCatalog, Option<&SettingsSearch>),
+    lent: Option<(&SettingsRegistry, &mut ValueTexts<'_>)>,
+    (change, facts): (MarkedChange<'_>, impl FnOnce() -> Option<FactSet>),
+) {
     let named: Vec<String> = covered
         .iter()
         .map(|&name| {
@@ -325,21 +560,20 @@ pub(crate) fn mark_plan(
     if matches!(change, MarkedChange::Named) {
         return;
     }
-    // At the gate no service is lent: the names alone.
-    let _ = ctx.with_module_state::<SettingsService, _>(|service| {
-        // The facts after the call, made once for every setting it covers.
-        let facts = facts_after(service, change);
-        let mut texts = ValueTexts::new(service.registry().decl_index());
-        for name in covered {
-            plan.changes.extend(before_and_after(
-                service,
-                &mut texts,
-                name,
-                change,
-                facts.as_ref(),
-            ));
-        }
-    });
+    let Some((registry, texts)) = lent else {
+        return;
+    };
+    // The facts after the call, made once for every setting it covers.
+    let facts = facts();
+    for &name in covered {
+        plan.changes.extend(before_and_after(
+            registry,
+            texts,
+            name,
+            change,
+            facts.as_ref(),
+        ));
+    }
 }
 
 /// The facts of the registry once `change` gives facts in place of the machine's, or gives
@@ -373,13 +607,12 @@ fn facts_after(service: &SettingsService, change: MarkedChange<'_>) -> Option<Fa
 /// it as it is. One line per value a write gives it; none for a change with no value to say.
 /// `facts`: those after a change of the facts (`facts_after`).
 fn before_and_after(
-    service: &SettingsService,
+    registry: &SettingsRegistry,
     texts: &mut ValueTexts<'_>,
     name: &str,
     change: MarkedChange<'_>,
     facts: Option<&FactSet>,
 ) -> Vec<String> {
-    let registry = service.registry();
     let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
         return Vec::new();
     };
@@ -405,9 +638,10 @@ fn before_and_after(
                 let before = registry.effective(key, address)?;
                 let after = match source {
                     // The registry poses no entry of a file of the author: resolved here.
-                    Source::Project => {
-                        written_in_file(registry, (key, address), (given, value), source)
-                    }
+                    Source::Project | Source::AllProjects => first_row(registry, key, address)
+                        .and_then(|row| {
+                            written_in_file(registry, (key, &row), (given, value), source)
+                        }),
                     _ => write_request(registry, given, value, source)
                         .ok()
                         .and_then(|request| registry.try_write(&request).ok())
@@ -417,10 +651,7 @@ fn before_and_after(
             })
             .collect();
     }
-    let Some(row) = registry
-        .provenance(key, crate::Address::Common)
-        .and_then(|provenance| provenance.rows.into_iter().next())
-    else {
+    let Some(row) = first_row(registry, key, crate::Address::Common) else {
         return Vec::new();
     };
     let after = match change {
@@ -446,11 +677,7 @@ fn saved_value(row: &ProvenanceRow, args: &SaveArgs) -> Option<SettingValue> {
     if args.keep_in_session {
         return None;
     }
-    let to = match args.to {
-        SaveTarget::User => Source::User,
-        SaveTarget::Project => Source::Project,
-        SaveTarget::Platform => Source::Platform,
-    };
+    let to = args.to.source();
     let of_session = |candidate: &&Candidate| {
         matches!(
             candidate.position,
@@ -473,7 +700,7 @@ fn saved_value(row: &ProvenanceRow, args: &SaveArgs) -> Option<SettingValue> {
 /// refuses too.
 fn written_in_file(
     registry: &SettingsRegistry,
-    (key, address): (SettingKey, crate::Address),
+    (key, row): (SettingKey, &ProvenanceRow),
     (given, value): (&str, &str),
     source: Source,
 ) -> Option<SettingValue> {
@@ -484,8 +711,7 @@ fn written_in_file(
         value,
     )
     .ok()?;
-    let row = registry.provenance(key, address)?.rows.into_iter().next()?;
-    if let Some(stronger) = stronger_than(&row, source, |_| false) {
+    if let Some(stronger) = stronger_than(row, source, |_| false) {
         return Some(stronger.value.clone());
     }
     match entry {
@@ -611,11 +837,22 @@ pub(crate) fn clear(
     call: InvocationId,
     args: &NamesArgs,
     source: Source,
-) -> Result<Cleared, CommandError> {
+) -> Result<(Cleared, Said), CommandError> {
     let requests = clear_requests(service.registry(), args, source)?;
     try_clears(service.registry(), &requests, |_, _| {})?;
+    // The settings the clear removes an entry of, read before it: what it says is said of them
+    // alone (`docs/design/reglages.md`, amendment 45). Each request names each key once; two
+    // requests may meet (a name and its former name), found by a set, never by a walk.
+    let mut cleared: Vec<(SettingKey, crate::Address)> = Vec::new();
+    let mut seen: HashSet<(SettingKey, crate::Address)> = HashSet::new();
+    for request in &requests {
+        let reached = service.registry().cleared_keys(request);
+        cleared.extend(reached.into_iter().filter(|held| seen.insert(*held)));
+    }
     let mut removed = 0;
     let mut refused = Vec::new();
+    // The settings whose lines the judgment of the clear refused: nothing more said of them.
+    let mut refused_keys: HashSet<SettingKey> = HashSet::new();
     for request in requests {
         let name = String::from(clear_name(&request));
         match service.apply_call(call, SettingsEntry::Clear(request)) {
@@ -624,6 +861,7 @@ pub(crate) fn clear(
                 refused: lines,
             })) => {
                 removed += count;
+                refused_keys.extend(lines.iter().filter_map(|(_, _, error)| error.key));
                 let index = service.registry().decl_index();
                 refused.extend(
                     lines
@@ -640,15 +878,39 @@ pub(crate) fn clear(
     let registry = service.registry();
     let mut texts = ValueTexts::new(registry.decl_index());
     let mut states = Vec::new();
+    let mut said = Said::default();
+    let aim = Aim::Cleared(Position::direct(source, false));
+    // The names in their order, then the keys the prefix alone reaches; each row read once. A
+    // name the clear held nothing of still reads back, and says nothing.
+    let mut read: HashSet<(SettingKey, crate::Address)> = HashSet::new();
     for name in &args.names {
-        let (key, address) = target_of(registry, name)?;
-        states_of(registry, &mut texts, key, address, name, &mut states)?;
+        let target = target_of(registry, name)?;
+        if !read.insert(target) {
+            continue;
+        }
+        if seen.contains(&target) {
+            let of_key = written_states_of(registry, &mut texts, target, aim, &mut states)?;
+            if !refused_keys.contains(&target.0) {
+                said = said.and(of_key);
+            }
+        } else {
+            states_of(registry, &mut texts, target.0, target.1, name, &mut states)?;
+        }
     }
-    Ok(Cleared {
-        removed,
-        states,
-        refused,
-    })
+    for held in cleared.into_iter().filter(|held| read.insert(*held)) {
+        let of_key = written_states_of(registry, &mut texts, held, aim, &mut states)?;
+        if !refused_keys.contains(&held.0) {
+            said = said.and(of_key);
+        }
+    }
+    Ok((
+        Cleared {
+            removed,
+            states,
+            refused,
+        },
+        said,
+    ))
 }
 
 /// The entries each of `requests` would remove, nothing removed, the first refusal answered:
@@ -721,7 +983,7 @@ pub(crate) fn facts_of(
         registry.registry_settings(),
     );
     if let Some(error) = read.errors.into_iter().next() {
-        return Err(failure(error.code, String::from(error.message)));
+        return Err(argument_failure(error));
     }
     let mut set = FactSet::new();
     for (name, value) in read.facts {

@@ -492,8 +492,9 @@ mod tests {
             {"name": "cc", "kind": "build", "optional": false}
         ],
         "targets": [
-            {"kind": ["lib"], "src_path": "/w/crates/t3dd_sky/src/lib.rs"},
-            {"kind": ["custom-build"], "src_path": "/w/crates/t3dd_sky/build.rs"}
+            {"name": "t3dd_sky", "kind": ["lib"], "src_path": "/w/crates/t3dd_sky/src/lib.rs"},
+            {"name": "build-script-build", "kind": ["custom-build"],
+             "src_path": "/w/crates/t3dd_sky/build.rs"}
         ],
         "features": {"default": [], "metal": ["maths/simd", "dep:maths"]},
         "metadata": {"t3dd": {

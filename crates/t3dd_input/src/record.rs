@@ -3,6 +3,7 @@
 //! the record of a session read it the same way.
 
 use t3dd_base::Nanos;
+use t3dd_math::PAIR_PARTS;
 
 /// Fixed (format): the bytes of a record, one line of cache of most processors; the shape of
 /// `InputRecord` is checked against it at compile time.
@@ -42,131 +43,102 @@ const TEXT_LENGTH: usize = TEXT_PIECE_BYTES;
 /// Fixed (format): the compact window of a device that belongs to no window (a gamepad).
 pub const NO_WINDOW: u32 = 0;
 
-/// Fixed (format): the two numbers of a motion (across, down), of a position, or of an
-/// injected value.
-pub const PAIR: usize = 2;
-
 /// Fixed (math): the bytes of a number of 32 bits in the payload.
 const WORD32_BYTES: usize = core::mem::size_of::<u32>();
 
 /// Fixed (math): the bytes of a number of 64 bits in the payload.
 const WORD64_BYTES: usize = core::mem::size_of::<u64>();
 
-/// Fixed (format): what a record carries; its number is written in each record.
+/// Fixed (format): what a record carries; its number, its rank, is written in each record.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum InputKind {
     /// A key of a keyboard, by its physical position: pressed or released.
     #[default]
-    Key = 0,
+    Key,
     /// A button of a mouse or a gamepad: pressed or released.
-    Button = 1,
+    Button,
     /// An absolute axis (a stick, a trigger): its value.
-    Axis = 2,
+    Axis,
     /// A relative motion (a mouse): two displacements in the unit of the device.
-    Relative = 3,
+    Relative,
     /// A wheel: two displacements in the unit of the device.
-    Wheel = 4,
+    Wheel,
     /// A finger on a touch surface: its phase, its position and its pressure.
-    Touch = 5,
+    Touch,
     /// A piece of a text: at most `TEXT_PIECE_BYTES` bytes of UTF-8, cut at the bound of a
     /// character; the pieces of one text follow each other in the ring of their producer,
     /// each but the last flagged `TEXT_CONTINUES`.
-    Text = 6,
+    Text,
     /// A device attached.
-    Attach = 7,
+    Attach,
     /// A device detached: the last record of its slot before the slot is freed.
-    Detach = 8,
+    Detach,
 }
 
+t3dd_base::define_choice_table!(pub(crate) InputKind {
+    Key,
+    Button,
+    Axis,
+    Relative,
+    Wheel,
+    Touch,
+    Text,
+    Attach,
+    Detach
+});
+
 impl InputKind {
-    /// Every kind, in the order of their numbers.
-    pub(crate) const ALL: &[Self] = &[
-        Self::Key,
-        Self::Button,
-        Self::Axis,
-        Self::Relative,
-        Self::Wheel,
-        Self::Touch,
-        Self::Text,
-        Self::Attach,
-        Self::Detach,
-    ];
-
-    /// The bit of this kind in a word of kinds (the kinds served natively, read by the other
-    /// producer before it writes).
-    pub const fn bit(self) -> u32 {
-        1 << (self as u32)
-    }
-
     /// Whether a record of this kind presses or releases an element.
     pub const fn is_front(self) -> bool {
         matches!(self, Self::Key | Self::Button)
     }
 }
 
-/// What is known of a record, a word of bits.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct RecordFlags(pub u8);
+t3dd_base::define_flags! {
+    /// A set of kinds of records, a bit per kind at its number: the kinds served natively,
+    /// read by the other producer before it writes.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct InputKinds(pub(crate) u32) of InputKind;
+}
 
-impl RecordFlags {
-    /// No flag: an event dated at its receipt, real, first of its kind.
-    pub const NONE: Self = Self(0);
-    /// The time is the system's, brought to the engine's clock; otherwise the receipt's.
-    pub const SYSTEM_TIME: Self = Self(1);
-    /// Written by the engine, not by a device: a release on a detach, a loss of focus or a
-    /// resynchronisation after an overflow.
-    pub const SYNTHETIC: Self = Self(1 << 1);
-    /// Written by an injection (`input.event.simulate`): kept up to the markers of latency.
-    pub const INJECTED: Self = Self(1 << 2);
-    /// A key held down that the system repeats.
-    pub const REPEAT: Self = Self(1 << 3);
-    /// Written by the resynchronisation that follows an overflow of a ring.
-    pub const OVERFLOW: Self = Self(1 << 4);
-    /// A piece of a text that another piece follows: every piece of a text but its last. A
-    /// reader that wants the whole text knows where it ends, even when a boundary cuts it.
-    pub const TEXT_CONTINUES: Self = Self(1 << 5);
-
-    /// Whether every flag of `other` is set here.
-    #[inline]
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    /// These flags and those of `other`.
-    #[inline]
-    #[must_use]
-    pub const fn with(self, other: Self) -> Self {
-        Self(self.0 | other.0)
+t3dd_base::define_flags! {
+    /// What is known of a record, a word of bits. No flag: an event dated at its receipt,
+    /// real, first of its kind.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct RecordFlags(pub u8) {
+        /// The time is the system's, brought to the engine's clock; otherwise the receipt's.
+        SYSTEM_TIME,
+        /// Written by the engine, not by a device: a release on a detach, a loss of focus or a
+        /// resynchronisation after an overflow.
+        SYNTHETIC,
+        /// Written by an injection (`input.event.simulate`): kept up to the markers of latency.
+        INJECTED,
+        /// A key held down that the system repeats.
+        REPEAT,
+        /// Written by the resynchronisation that follows an overflow of a ring.
+        OVERFLOW,
+        /// A piece of a text that another piece follows: every piece of a text but its last. A
+        /// reader that wants the whole text knows where it ends, even when a boundary cuts it.
+        TEXT_CONTINUES,
     }
 }
 
-/// Fixed (format): the phase of a finger on a touch surface, a byte of the payload of a touch.
-#[repr(u8)]
+/// Fixed (format): the phase of a finger on a touch surface, a byte of the payload of a touch:
+/// its rank.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TouchPhase {
     /// The finger touched.
-    Start = 0,
+    Start,
     /// The finger moved.
-    Move = 1,
+    Move,
     /// The finger left.
-    End = 2,
+    End,
     /// The system took the finger back (a gesture of the system).
-    Cancel = 3,
+    Cancel,
 }
 
-impl TouchPhase {
-    /// The phase of its number.
-    pub const fn from_number(number: u8) -> Option<Self> {
-        match number {
-            0 => Some(Self::Start),
-            1 => Some(Self::Move),
-            2 => Some(Self::End),
-            3 => Some(Self::Cancel),
-            _ => None,
-        }
-    }
-}
+t3dd_base::define_choice_table!(pub(crate) TouchPhase { Start, Move, End, Cancel } read byte);
 
 /// One input event, 64 bytes, aligned on its size.
 ///
@@ -259,7 +231,12 @@ impl InputRecord {
     }
 
     /// A relative motion or a wheel: `kind` is one of the two.
-    pub(crate) fn motion(kind: InputKind, device: u32, window: u32, delta: [f64; PAIR]) -> Self {
+    pub(crate) fn motion(
+        kind: InputKind,
+        device: u32,
+        window: u32,
+        delta: [f64; PAIR_PARTS],
+    ) -> Self {
         let mut record = Self::new(kind, device, window, 0, Nanos(0));
         write_f64(&mut record.payload, 0, delta[0]);
         write_f64(&mut record.payload, SECOND, delta[1]);
@@ -267,7 +244,7 @@ impl InputRecord {
     }
 
     /// The two displacements of a relative motion or a wheel; `None` for another kind.
-    pub fn motion_delta(&self) -> Option<[f64; PAIR]> {
+    pub fn motion_delta(&self) -> Option<[f64; PAIR_PARTS]> {
         matches!(self.kind, InputKind::Relative | InputKind::Wheel)
             .then(|| [read_f64(&self.payload, 0), read_f64(&self.payload, SECOND)])
     }
@@ -278,24 +255,25 @@ impl InputRecord {
         window: u32,
         finger: u16,
         phase: TouchPhase,
-        position: [f64; PAIR],
+        position: [f64; PAIR_PARTS],
         pressure: Option<f32>,
     ) -> Self {
         let mut record = Self::new(InputKind::Touch, device, window, finger, Nanos(0));
         write_f64(&mut record.payload, 0, position[0]);
         write_f64(&mut record.payload, SECOND, position[1]);
         write_f32(&mut record.payload, TOUCH_PRESSURE, pressure.unwrap_or(0.0));
-        record.payload[TOUCH_PHASE] = phase as u8;
+        // Every rank fits a byte (`t3dd_base::CHOICE_RANKS`).
+        record.payload[TOUCH_PHASE] = phase.byte();
         record.payload[TOUCH_PRESSURE_GIVEN] = u8::from(pressure.is_some());
         record
     }
 
     /// The phase, the position and the pressure of a touch; `None` for another kind.
-    pub fn touch_value(&self) -> Option<(TouchPhase, [f64; PAIR], Option<f32>)> {
+    pub fn touch_value(&self) -> Option<(TouchPhase, [f64; PAIR_PARTS], Option<f32>)> {
         if self.kind != InputKind::Touch {
             return None;
         }
-        let phase = TouchPhase::from_number(self.payload[TOUCH_PHASE])?;
+        let phase = TouchPhase::from_byte(self.payload[TOUCH_PHASE])?;
         let position = [read_f64(&self.payload, 0), read_f64(&self.payload, SECOND)];
         let pressure = (self.payload[TOUCH_PRESSURE_GIVEN] != 0)
             .then(|| read_f32(&self.payload, TOUCH_PRESSURE));
@@ -370,6 +348,39 @@ fn read_f64(payload: &[u8; PAYLOAD_BYTES], at: usize) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::{InputKind, InputRecord, RECORD_BYTES, RecordFlags, TouchPhase};
+
+    /// The number of a kind in a record and of a phase in the payload of a touch, formats:
+    /// written out. The number of a kind is also its bit in `InputKinds`.
+    #[test]
+    fn every_kind_and_phase_keeps_its_number() {
+        let kinds = [
+            (InputKind::Key, 0),
+            (InputKind::Button, 1),
+            (InputKind::Axis, 2),
+            (InputKind::Relative, 3),
+            (InputKind::Wheel, 4),
+            (InputKind::Touch, 5),
+            (InputKind::Text, 6),
+            (InputKind::Attach, 7),
+            (InputKind::Detach, 8),
+        ];
+        for (kind, number) in kinds {
+            assert_eq!(kind.rank(), number);
+            assert_eq!(kind as usize, number);
+        }
+        assert_eq!(InputKind::ALL.len(), kinds.len());
+        let phases = [
+            (TouchPhase::Start, 0),
+            (TouchPhase::Move, 1),
+            (TouchPhase::End, 2),
+            (TouchPhase::Cancel, 3),
+        ];
+        for (phase, number) in phases {
+            assert_eq!(phase.rank(), number);
+            assert_eq!(TouchPhase::from_rank(number), Some(phase));
+        }
+        assert_eq!(TouchPhase::from_rank(phases.len()), None);
+    }
 
     #[test]
     fn a_record_is_one_line_of_64_bytes() {

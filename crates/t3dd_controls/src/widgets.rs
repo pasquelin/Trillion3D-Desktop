@@ -35,8 +35,9 @@
 //! | `TextField` | a line of text, a search | `event` → `Edited`, `Submitted`, `Reverted`; `draw` |
 //! | `FileNameField` | the name of a file to create: its name above, the field, its extension after | `event` → the field's intents; `draw`; `height` |
 //! | `FolderColumns` (with `FolderTree`) | the folders in columns, each the content of the one chosen before it; the path above | `event` → `Chosen`; `draw` |
-//! | `NumberField`, `VectorField` | a number dragged or typed; X Y Z | `event` → `Changed`, `Committed` |
-//! | `Slider` | a value on a rail | `event` → `Changed`, `Committed` |
+//! | `NumberField`, `VectorField` | a number dragged or typed, its unit at its end (`NumberSpec::unit`); X Y Z | `event` → `Changed`, `Committed` |
+//! | `Slider` | a value on a rail, on its steps counted from its start or from `step_base`; its readout | `event` → `Changed`, `Committed`; `draw`; `draw_readout` |
+//! | `SliderField` | a slider and the field of its number at its end: dragged or typed exactly, one value, one `NumberSpec` | `event` → `Changed`, `Committed`; `draw`; `parts`; its field as wide as `NumberSpec::width_holding` |
 //! | `Select` | a list to choose from | `event_field` → `Opened`, `Chosen`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `Menu` | the list of a menu, a submenu (`Level`) | `open_under`, `open_beside`; `event_opener`; `surface`, `sub_surface`, `event_surface` → `Chosen`, `ChosenIn` |
 //! | `ColorField` | a swatch, its value, its picker | `event_field` → `ColorIntent`; `draw`; its picker, in a window of its own, one open at a time: `window_size`, `event_window`, `draw_window`, `close_window` |
@@ -53,11 +54,11 @@
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
 //! | `TileCard` | the card of a thing chosen among tiles: its picture, its title, a line, its button | drawn only; gives where its button lies |
 //! | `KeyCapture` (with `KeyWords`) | a shortcut replaced by the next combination pressed, on a button | `event` → `CaptureIntent`; `draw_with_help`; `shortcut_words` writes a combination, `single_key` reads one typed |
-//! | `Chip` | a filter | `ButtonState` |
+//! | `Chip` | a filter; its ground, its space and its style shared with `Tag` | `ButtonState` |
 //! | `Form` (with `FormField`) | a form drawn from a schema: a line of property per field | `event_form` → `FormIntent`; `value`; `draw` |
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
-//! | `SettingLine` | a line of a window of settings | `SettingLine::at`, then its control and reset |
-//! | `AlertLine` | a line of alert with a button that acts on it (a shortcut held: replace it) | under a setting at `SettingLine::alert_row`; `event` → `Pressed`; `draw`; `parts` |
+//! | `SettingLine` (with `SettingWords`) | a line of a window of settings: its name, after it a glyph (the lock) and the tag of the level its value comes from, its words that explain, its technical name in small under them, its note (an `ActionLine`) | `lay` once (its parts and its height, kept until the width or the words change), `at` at each place; then its control, its reset and the line of its note; `draw` |
+//! | `ActionLine` (with `ActionWords`) | a line that acts on what it says: its words, in their ink, wrapped or cut, and its button (an alert under a setting, the note of a setting) | under a setting at `SettingLine::alert_row` or `SettingLine::note`; `event` → `Pressed`; `draw`; `button_at` (where its button lies, no word of the line measured); `parts`, `height` (to lay it out) |
 //! | `SectionHead` | the head of a section that folds | `event` → `Opened`, `Closed`, `Toggled` |
 //! | `TabStrip`, `NavList` | tabs; the categories of a window, two levels, scrolling | `event` → `TabIntent`; `Chosen`; `event_pages` → `NavIntent` |
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
@@ -68,6 +69,9 @@
 //! | `Crumbs` | a trail of folders | `event` → `Chosen` (the last too: shown whole again) |
 //! | `Toolbar` (with `Tool`, `ToolList`) | a bar of tools in its frame: tools (on in the accent, with modes), lists, rules | `event` → `ToolIntent`; `tip` names the item under the pointer; its lists: `surface`, `event_surface`, `draw_surface` |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
+//! | `PaneSplit` (with `PaneLayout`) | a tab split in one to four panes, a handle in each gutter | `lay` (where each pane lies, the caller draws in it); `event` → `SplitIntent`; `set_layout`, `set_share` (a command, an undo); `focus`; `cursor_at`; `stale`; `draw` (the gutters) |
+//! | `ImagePane` | an image received (red, green, blue, alpha), whole in its pane at its proportions; the empty state without one | `show`, `clear`; `prepare` (scaled off the loop); `stale`; `draw` |
+//! | `CountCurve` | a count over the whole life of its pane, in a fixed memory: places joined two by two when full, each keeping its first, least, greatest and last value | `push`, `clear`; `stale`; `draw` |
 //! | `RailDrag` | the icon of a rail carried by the pointer, and where it lands | `draw_slot`, `draw_empty`, `draw_zone`, `draw_ghost`, `draw_carried` |
 //! | `Tooltip` (with `Tip`, `Placement`) | the bubble of help: one sentence and its shortcut, after a delay, in a window of its own | `follow` the control under the pointer and the clock; `event` puts it away; `say`; `surface`, `draw_surface`; `due` |
 //! | `WindowHead` | the head of every window of the editor: the main one's, or the band under the system's bar of title | `MAIN`, `WINDOW`, `DIALOG`; `height`; `draw`; `part_at` (content, pulled, button, edge); `event` → a button |
@@ -77,12 +81,13 @@
 //! | `EmptyState`, `draw_task` | waiting and empty | drawn only |
 //! | `draw_status_task`, `status_task_width` | the face of a task under way in the status bar | drawn only |
 //! | `StatusFlyout` (with `StatusLine`) | the flyout a face of the status bar opens: tasks, activity | `event_face` → `Opened`, `Closed`; `surface`, `event_surface` → `Chosen`, `Closed`; `draw_surface` |
-//! | `draw_readout`, `draw_help`, `draw_block` | words of a line | drawn only |
+//! | `draw_help`, `draw_block` | words of a line | drawn only |
 //! | `draw_field_name` | the name over a field of a form | drawn only |
 //! | `draw_legend`, `legend_height` | the legend of a page, wrapped on its lines | drawn only |
 //! | `draw_about`, `about_height` | the sentence of a section, wrapped on its lines | drawn only |
 //! | `draw_page_title`, `page_title_height`, `draw_value` | the title of a page; a value read only | drawn only |
 //! | `Words`, `Glyph`, `Tagged` | a line of words; a glyph; a glyph with its words | drawn only |
+//! | `Tag` | short words on a ground that say what a thing is (the level a value comes from), read and never played: no state, no event | `width`, `height`; drawn only |
 //! | `Rule`, `Ground` | a rule; the ground of a window, a bar, a card | drawn only |
 //! | `AxisMark` | the mark of the axes over the view, turned with the camera, and the readout of the camera under it | drawn only |
 //! | `ModuleLine` | a line of the list of modules: its name, its sentence, what it needs, its switch, its rule | `height`; `draw` |
@@ -111,6 +116,7 @@ mod chip;
 mod choice;
 mod clipboard;
 mod color;
+mod count_curve;
 mod crumbs;
 mod dialog;
 mod edit;
@@ -120,6 +126,7 @@ mod file_name;
 mod folders;
 mod form;
 mod found;
+mod image_pane;
 mod log_bar;
 mod marks;
 mod menu;
@@ -130,6 +137,7 @@ mod name;
 mod number;
 mod paint;
 mod panel_head;
+mod panes;
 mod pointer;
 mod progress;
 mod property;
@@ -171,17 +179,19 @@ pub use chip::Chip;
 pub use choice::{Answer, RadioList, Round};
 pub use clipboard::{SystemClipboard, kept_units, use_system_clipboard};
 pub use color::{ColorField, ColorIntent};
+pub use count_curve::CountCurve;
 pub use crumbs::Crumbs;
 pub use dialog::DialogWords;
 pub use empty::EmptyState;
 pub use field::{FieldFace, FieldKind, TextField};
 pub use file_name::FileNameField;
 pub use folders::{FolderColumns, FolderTree};
-pub use form::{Form, FormField, FormKind, FormValue};
+pub use form::{Form, FormField, FormIntent, FormKind, FormValue};
 pub use found::holds;
+pub use image_pane::{ImagePane, ImageRefused};
 pub use log_bar::{FACETS, Facet, LogBar, LogIntent, LogWords, bit};
 pub use marks::{
-    Glyph, Ground, Rule, Tagged, Words, draw_page_title, draw_value, page_title_height,
+    Glyph, Ground, Rule, Tag, Tagged, Words, draw_page_title, draw_value, page_title_height,
 };
 pub use menu::{Entries, Level, Lines, Menu, MenuEntry, MenuItem, Pictures};
 pub use menu_button::{MenuButton, OneMenu};
@@ -191,19 +201,20 @@ pub use name::draw_unsaved_mark;
 pub use number::{NumberField, NumberSpec};
 pub use paint::{Shadow, floating};
 pub use panel_head::{PanelHead, ToolPlaces};
+pub use panes::{MOST_PANES, PaneLayout, PaneSplit, PanesLaid, SplitEdge, SplitIntent};
 pub use progress::{draw_status_task, draw_task, status_task_width};
 pub use property::{
-    AlertLine, ChooserColumns, PropertyLine, ResetButton, about_height, draw_about, draw_block,
-    draw_field_name, draw_legend, draw_readout, legend_height,
+    ActionLine, ActionWords, ChooserColumns, PropertyLine, ResetButton, about_height, draw_about,
+    draw_block, draw_field_name, draw_legend, legend_height,
 };
 pub use rail_drag::RailDrag;
 pub use rename::{NameEdit, NameIntent};
 pub use sash::{Sash, SashAxis, SashSpec};
-pub use scroll::{ScrollBar, ScrollShown};
+pub use scroll::{ScrollBar, ScrollShown, bounded as scroll_bounded, most as scroll_most};
 pub use section::{FoldShown, SectionHead, SectionSpec};
 pub use select::Select;
-pub use setting::SettingLine;
-pub use slider::{Slider, SliderSpec};
+pub use setting::{SettingLine, SettingWords};
+pub use slider::{Slider, SliderField, SliderSpec};
 pub use status::{StatusFlyout, StatusLine};
 pub use surface::Surface;
 pub use tab_walk::{TabPlace, tab_target, tab_way};
@@ -211,14 +222,14 @@ pub use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabStrip};
 pub use tick::{Checkbox, Toggle};
 pub use tile::{TileCard, TileIntent, TileLay, TileSpec, Tiles};
-pub use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar};
+pub use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar, ToolbarFace};
 pub use tooltip::{Placement, Tip, Tooltip};
 pub use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec};
 pub use vector::{VectorField, VectorIntent};
 pub use window::{WindowButton, WindowHead, WindowPart};
 
-use crate::canvas::{Pixel, rgb, rgb_word, with_alpha};
-use crate::numbers::{AXES, HALVES, PERMILLE_F64};
+use crate::canvas::{Canvas, Pixel, rgb, rgb_word, with_alpha};
+use crate::numbers::{AXES, HALVES, PERMILLE_F64, SPAN_ENDS, TWICE, centred_in};
 use crate::settings::LookValues;
 use crate::text::Style;
 use crate::theme;
@@ -238,45 +249,219 @@ pub struct Rect {
 
 impl Rect {
     /// The rectangle of corner `x`, `y` and of size `w` by `h`.
+    #[inline]
     pub const fn new(x: i64, y: i64, w: i64, h: i64) -> Self {
         Self { x, y, w, h }
     }
 
-    /// Whether the point `x`, `y` (in pixels) is inside.
+    /// Whether the point `x`, `y` (in pixels, as an event of the controls gives it) is inside:
+    /// [`Rect::contains_exact`], the point widened without loss.
+    #[inline]
     pub fn contains(&self, (x, y): (f32, f32)) -> bool {
-        x >= self.x as f32
-            && x < (self.x + self.w) as f32
-            && y >= self.y as f32
-            && y < (self.y + self.h) as f32
+        self.contains_exact((f64::from(x), f64::from(y)))
     }
 
-    /// Its right edge.
+    /// Its right edge, outside it, saturated at the end of the numbers.
+    #[inline]
     pub const fn right(&self) -> i64 {
-        self.x + self.w
+        self.x.saturating_add(self.w)
     }
 
-    /// Its bottom edge.
+    /// Its bottom edge, outside it, saturated at the end of the numbers.
+    #[inline]
     pub const fn bottom(&self) -> i64 {
-        self.y + self.h
+        self.y.saturating_add(self.h)
+    }
+
+    /// It in the plane of the foundation ([`t3dd_math::Rect`]), in double: the rectangle its
+    /// tests of a point and its centre are written on.
+    #[inline]
+    fn plane(&self) -> t3dd_math::Rect {
+        t3dd_math::Rect::of([self.x as f64, self.y as f64, self.w as f64, self.h as f64])
+    }
+
+    /// Whether the point `x`, `y` (in pixels, in double, as the window gives the pointer) is
+    /// inside, as the plane of the foundation says it ([`t3dd_math::Rect::contains`]); the test
+    /// of a point that every rectangle of the controls and of the editor takes. The edges being
+    /// whole, the point falls in the same pixels as its floor.
+    #[inline]
+    pub fn contains_exact(&self, (x, y): (f64, f64)) -> bool {
+        self.plane().contains([x, y])
+    }
+
+    /// Its centre, exact, in pixels in double, as the plane of the foundation gives it
+    /// ([`t3dd_math::Rect::centre`]; [`Rect::middle`] rounds it down to the grid).
+    #[inline]
+    pub fn centre(&self) -> (f64, f64) {
+        let [x, y] = self.plane().centre();
+        (x, y)
+    }
+
+    /// Whether it holds a pixel and lies wholly in `canvas`.
+    #[inline]
+    pub fn fits(&self, canvas: &Canvas) -> bool {
+        self.w > 0
+            && self.h > 0
+            && self.x >= 0
+            && self.y >= 0
+            && self.right() <= i64::from(canvas.width())
+            && self.bottom() <= i64::from(canvas.height())
+    }
+
+    /// Whether it lies within `outer`.
+    #[inline]
+    pub const fn within(&self, outer: &Self) -> bool {
+        self.x >= outer.x
+            && self.y >= outer.y
+            && self.right() <= outer.right()
+            && self.bottom() <= outer.bottom()
+    }
+
+    /// Whether it and `other` share a pixel.
+    #[inline]
+    pub const fn overlaps(&self, other: &Self) -> bool {
+        self.x < other.right()
+            && other.x < self.right()
+            && self.y < other.bottom()
+            && other.y < self.bottom()
+    }
+
+    /// It, less `inset` pixels at its left and at its right; its width never below zero.
+    #[inline]
+    pub fn inset_x(&self, inset: i64) -> Self {
+        Self {
+            x: self.x + inset,
+            w: (self.w - TWICE * inset).max(0),
+            ..*self
+        }
+    }
+
+    /// It, less `inset` pixels at its top and at its bottom; its height never below zero.
+    #[inline]
+    pub fn inset_y(&self, inset: i64) -> Self {
+        Self {
+            y: self.y + inset,
+            h: (self.h - TWICE * inset).max(0),
+            ..*self
+        }
+    }
+
+    /// It, less `inset` pixels on every side.
+    #[inline]
+    pub fn inset(&self, inset: i64) -> Self {
+        self.inset_x(inset).inset_y(inset)
+    }
+
+    /// Its band of `height` pixels from its top, and the rest under it.
+    #[inline]
+    pub fn split_top(&self, height: i64) -> (Self, Self) {
+        let height = height.clamp(0, self.h);
+        (
+            Self::new(self.x, self.y, self.w, height),
+            Self::new(self.x, self.y + height, self.w, self.h - height),
+        )
+    }
+
+    /// Its two halves side by side, `gap` apart between them: the first from its left, the second
+    /// ending at its right, each half of what the gap leaves (rounded down), never below zero.
+    #[inline]
+    pub const fn halves_apart(&self, gap: i64) -> [Self; SPAN_ENDS] {
+        let half = (self.w - gap) / HALVES;
+        let half = if half > 0 { half } else { 0 };
+        [
+            Self::new(self.x, self.y, half, self.h),
+            Self::new(self.right() - half, self.y, half, self.h),
+        ]
+    }
+
+    /// Its column from `x` across, `w` wide, kept within it: neither its start nor its end past
+    /// its edges, and no width below zero.
+    #[inline]
+    pub fn span_x(&self, x: i64, w: i64) -> Self {
+        let left = x.clamp(self.x, self.right());
+        let right = x.saturating_add(w).clamp(left, self.right());
+        Self::new(left, self.y, right - left, self.h)
+    }
+
+    /// The rest above, and its band of `height` pixels at its bottom: a foot.
+    #[inline]
+    pub fn split_bottom(&self, height: i64) -> (Self, Self) {
+        self.split_top(self.h - height.clamp(0, self.h))
+    }
+
+    /// Its middle on the pixel grid, in whole pixels (half its size rounded down): the one
+    /// writing of it, which [`Rect::middle`] gives in single precision ([`Rect::centre`] is the
+    /// exact one).
+    #[inline]
+    pub const fn middle_px(&self) -> (i64, i64) {
+        (self.x + self.w / HALVES, self.y + self.h / HALVES)
     }
 
     /// Its middle, on the pixel grid (half its size rounded down): where a press, a move or a
     /// turn of the wheel aimed at it falls.
+    #[inline]
     pub fn middle(self) -> (f32, f32) {
-        (
-            (self.x + self.w / HALVES) as f32,
-            (self.y + self.h / HALVES) as f32,
-        )
+        let (x, y) = self.middle_px();
+        (x as f32, y as f32)
+    }
+
+    /// The left of a thing `w` wide centred across it, on the pixel grid (half the room left
+    /// rounded down).
+    #[inline]
+    pub const fn centred_x(&self, w: i64) -> i64 {
+        centred_in(self.x, self.w, w)
+    }
+
+    /// The top of a thing `h` high centred down it, on the pixel grid (half the room left rounded
+    /// down): the one writing of a centring in a rectangle.
+    #[inline]
+    pub const fn centred_y(&self, h: i64) -> i64 {
+        centred_in(self.y, self.h, h)
+    }
+
+    /// The rectangle of `w` by `h` centred in it: a glyph or a button in the middle of its place.
+    #[inline]
+    pub const fn centred(&self, w: i64, h: i64) -> Self {
+        Self::new(self.centred_x(w), self.centred_y(h), w, h)
+    }
+
+    /// The square of side `side` at its start, centred down: a swatch at the start of a field.
+    #[inline]
+    pub const fn square_at_start(&self, side: i64) -> Self {
+        Self::new(self.x, self.centred_y(side), side, side)
     }
 
     /// The square of side `side` at its end, centred down: a button at the end of a field.
+    #[inline]
     pub const fn square_at_end(&self, side: i64) -> Self {
-        Self::new(
-            self.right() - side,
-            self.y + (self.h - side) / HALVES,
-            side,
-            side,
-        )
+        Self::new(self.right() - side, self.centred_y(side), side, side)
+    }
+
+    /// The rectangle that bounds it and `other`, saturated at the ends of the numbers.
+    #[inline]
+    pub fn bounding(&self, other: &Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        let (right, bottom) = (
+            self.right().max(other.right()),
+            self.bottom().max(other.bottom()),
+        );
+        Self::new(x, y, right.saturating_sub(x), bottom.saturating_sub(y))
+    }
+
+    /// Its pixels, saturated; none for a rectangle with no width or no height.
+    #[inline]
+    pub fn pixels(&self) -> u64 {
+        self.w
+            .max(0)
+            .unsigned_abs()
+            .saturating_mul(self.h.max(0).unsigned_abs())
+    }
+
+    /// Its corner, its width and its height, as the canvas takes a rectangle (it lies below the
+    /// controls).
+    #[inline]
+    pub const fn numbers(&self) -> (i64, i64, i64, i64) {
+        (self.x, self.y, self.w, self.h)
     }
 
     /// The part of it inside `bounds`, if it has one.
@@ -301,12 +486,6 @@ impl Rect {
             ..self
         }
     }
-}
-
-/// The middle of `rect` ([`Rect::middle`]), in the pixels of the window the pointer moves in.
-pub fn middle_of(rect: Rect) -> (f64, f64) {
-    let (x, y) = rect.middle();
-    (f64::from(x), f64::from(y))
 }
 
 /// The keys of modification held, and what a press carries besides its point.
@@ -807,6 +986,13 @@ pub struct Look {
     pub empty_width: i64,
     /// The pixels the keys move a bar between two panels.
     pub sash_step: i64,
+    /// A tab split in panes ([`PaneSplit`]): the least side of a pane, and the share of its
+    /// room the first column and the first row take when the split is made.
+    pub panes: (i64, f64),
+    /// A curve of a count ([`CountCurve`]): the values it keeps, and the thickness of its line.
+    pub curve: (usize, i64),
+    /// Whether an image shown larger than it is keeps its pixels square ([`ImagePane`]).
+    pub image_pixels_kept: bool,
     /// The height of the bar of the title of a window.
     pub title_bar: i64,
     /// The height of the head of a panel.
@@ -1066,6 +1252,12 @@ impl Look {
             empty_glyph: (px(v.icon_empty), v.empty_glyph_opacity),
             empty_width: px(v.empty_width),
             sash_step: px(v.sash_step),
+            panes: (px(v.pane_least), v.pane_split),
+            curve: (
+                usize::try_from(v.curve_values).unwrap_or(usize::MAX),
+                px(v.curve_line),
+            ),
+            image_pixels_kept: v.image_pixels_kept,
             title_bar: px(v.title_bar),
             panel_head: px(v.panel_head),
             window_title_room: px(v.window_title_room),

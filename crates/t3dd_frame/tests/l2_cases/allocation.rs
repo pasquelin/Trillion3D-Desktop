@@ -8,8 +8,9 @@ use core::cell::Cell;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Arc;
-use std::time::Instant;
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
 use t3dd_frame::commands::StatusBoard;
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, MAIN_OUTPUT};
@@ -17,7 +18,6 @@ use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
 use t3dd_frame::track::TrackState;
 
 use super::lots::with_refused_track;
-use crate::l2_common::settings::key;
 use crate::l2_common::{
     IMAGE_60, ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service,
     image_graph, images_made, locked, main_service, service_lots, settle_but_held, within,
@@ -126,7 +126,11 @@ fn many_tracks_and_stages_allocate_nothing() {
         let _holding = rig.hold_at_home(waiting, waited);
         let start = rig.conductor.time();
         let mut stages = Vec::new();
-        for (name, hz) in [(MAIN_OUTPUT, 120), (key("wall"), 60), (key("side"), 30)] {
+        for (name, hz) in [
+            (MAIN_OUTPUT, 120),
+            (name_key("wall"), 60),
+            (name_key("side"), 30),
+        ] {
             let images = Arc::new(ImageProbe::default());
             let graph = image_graph(&rig.scheduler, &images);
             stages.push(rig.add_stage(name, TestStage::new(graph, hz, start)));
@@ -201,11 +205,10 @@ fn host_driven_images_allocate_nothing() {
                 {
                     panic!("{error}");
                 }
-                let started = Instant::now();
-                while rig.conductor.lots_back() < rig.conductor.in_flight() {
-                    std::thread::yield_now();
-                    assert!(started.elapsed() < Duration::from_secs(10), "the lots back");
-                }
+                let back = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                    rig.conductor.lots_back() >= rig.conductor.in_flight()
+                });
+                assert!(back, "the lots back");
             }
         };
         play(&mut rig, 200);
@@ -270,14 +273,14 @@ fn two_stages_that_skip_allocate_nothing() {
         let master = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         let wall_images = Arc::new(ImageProbe::default());
         let graph = image_graph(&rig.scheduler, &wall_images);
-        let wall = rig.add_stage(key("wall"), TestStage::new(graph, 30, start));
+        let wall = rig.add_stage(name_key("wall"), TestStage::new(graph, 30, start));
         let mut now = start.0;
         // The images of the second stage held now and then: its slots wait, and are taken back.
         // A phase holds for 30 steps once an image of the second stage is out (it is held when
         // it runs), then lets it go for 10: the same passages whatever the load of the machine.
         let mut play = |rig: &mut Rig, phases: u32| {
             for _ in 0..phases {
-                wall_images.hold.store(true, Ordering::Release);
+                let wall_held = Lift::holding(&wall_images.hold);
                 let mut held = 0;
                 let mut cycles = 0_u32;
                 while held < 30 {
@@ -288,13 +291,10 @@ fn two_stages_that_skip_allocate_nothing() {
                         held += 1;
                     }
                     cycles += 1;
-                    if cycles >= 10_000 {
-                        // Let go before failing: a worker held would never stop.
-                        wall_images.hold.store(false, Ordering::Release);
-                        panic!("the second stage never drew");
-                    }
+                    // Failed, the guard lets the image go as it falls.
+                    assert!(cycles < 10_000, "the second stage never drew");
                 }
-                wall_images.hold.store(false, Ordering::Release);
+                drop(wall_held);
                 for _ in 0..10 {
                     now += STEP_120;
                     settle_but_held(rig, Nanos(now), wall, &wall_images);
@@ -318,7 +318,7 @@ fn two_stages_that_skip_allocate_nothing() {
             "the second stage drew"
         );
         assert_eq!(rig.conductor.steps_skipped(master), Some(0));
-        assert_eq!(rig.conductor.status().slot_blocked, 0);
+        assert_eq!(rig.conductor.status().holds.slot_blocked, 0);
         assert!(probe.count_of(track) > 4_000, "{}", probe.count_of(track));
     });
 }
@@ -343,28 +343,25 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
             rig.settle(Nanos(now));
         }
         // A lot and an image held out.
-        probe.hold.store(true, Ordering::Release);
-        images.hold.store(true, Ordering::Release);
+        let held = (Lift::holding(&probe.hold), Lift::holding(&images.hold));
         now += STEP_120;
-        let started = Instant::now();
-        rig.cycle(Nanos(now));
-        while rig.conductor.in_flight() < 2 {
-            assert!(started.elapsed() < Duration::from_secs(10), "nothing out");
-            std::thread::yield_now();
+        // A cycle at each look, the thread yielded between two (a pause of nothing).
+        let out = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
             rig.cycle(Nanos(now));
-        }
+            rig.conductor.in_flight() >= 2
+        });
+        assert!(out, "nothing out");
         assert!(rig.conductor.in_flight_of(track));
         let slots = rig.conductor.pipeline_slots(track).map(|(_, slots)| slots);
         // A second stage while they are out: one slot more in the ring.
         let wall_images = Arc::new(ImageProbe::default());
         let graph = image_graph(&rig.scheduler, &wall_images);
-        rig.add_stage(key("wall"), TestStage::new(graph, 60, start));
+        rig.add_stage(name_key("wall"), TestStage::new(graph, 60, start));
         let grown = rig.conductor.pipeline_slots(track).map(|(_, slots)| slots);
         assert_eq!(grown, slots.map(|slots| slots + 1));
         let mut paused = false;
         let allocations = allocation_counter::measure(|| {
-            probe.hold.store(false, Ordering::Release);
-            images.hold.store(false, Ordering::Release);
+            drop(held);
             rig.settle(Nanos(now));
             // Paused, the track publishes nothing: both stages read everything, and every slot
             // of the grown ring comes home, free.
@@ -394,7 +391,7 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
 /// of that stage which takes only its newest, point 31) allocates nothing.
 #[test]
 fn ring_passages_allocate_nothing() {
-    let mut ring = match FrameRing::new(TrackId::from_raw(0), 4, 16, RingOrder::new(2, 1)) {
+    let mut ring = match FrameRing::new(TrackId::MAIN, 4, 16, RingOrder::new(2, 1)) {
         Ok(ring) => ring,
         Err(error) => panic!("a ring of 4 slots: {error}"),
     };
@@ -489,26 +486,27 @@ fn a_service_lot_back_after_an_adding_allocates_nothing() {
             rig.settle(Nanos(now));
         }
         // The lot of service held out.
-        script.hold.store(true, Ordering::Release);
+        let held = Lift::holding(&script.hold);
         rig.ask_service(main);
         let before = service_lots(&rig, main);
-        let started = Instant::now();
-        while service_lots(&rig, main) == before || !rig.conductor.in_flight_of(main) {
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "no lot of service"
-            );
-            std::thread::yield_now();
+        // A step further and a cycle after each look that misses it, the thread yielded between
+        // two (a pause of nothing).
+        let out = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            if service_lots(&rig, main) != before && rig.conductor.in_flight_of(main) {
+                return true;
+            }
             now += STEP_120;
             rig.cycle(Nanos(now));
-        }
+            false
+        });
+        assert!(out, "no lot of service");
         assert!(
             rig.conductor.main_service_load().is_none(),
             "the state is out"
         );
         // A stage while it is out: one owner more.
         let graph = image_graph(&rig.scheduler, &Arc::new(ImageProbe::default()));
-        rig.add_stage(key("wall"), TestStage::new(graph, 60, start));
+        rig.add_stage(name_key("wall"), TestStage::new(graph, 60, start));
         // The lot asked does nothing, which the conductor says once in the journal: the ring of
         // this thread in the journal is made before, as at the first write of any thread.
         t3dd_journal::journal!(
@@ -517,7 +515,7 @@ fn a_service_lot_back_after_an_adding_allocates_nothing() {
             "the journal of the conductor of the test opens"
         );
         let allocations = allocation_counter::measure(|| {
-            script.hold.store(false, Ordering::Release);
+            drop(held);
             rig.settle(Nanos(now));
         });
         assert_eq!(
@@ -547,7 +545,7 @@ fn a_service_lot_back_with_its_lists_allocates_nothing() {
         // Three stages that take the settings of the outputs: each fills its list of returns.
         for name in ["main", "wall_a", "wall_b"] {
             let graph = image_graph(&rig.scheduler, &Arc::new(ImageProbe::default()));
-            let output = rig.add_stage(key(name), TestStage::new(graph, 120, start));
+            let output = rig.add_stage(name_key(name), TestStage::new(graph, 120, start));
             let copies = locked(&script.settings).output_born(name);
             if let Some(input) = rig.conductor.image_input(output) {
                 input.copies = copies;
@@ -561,27 +559,28 @@ fn a_service_lot_back_with_its_lists_allocates_nothing() {
             rig.settle(Nanos(now));
         }
         // The lot of service held out, with the three lists of returns.
-        script.hold.store(true, Ordering::Release);
+        let held = Lift::holding(&script.hold);
         rig.ask_service(main);
         let before = service_lots(&rig, main);
-        let started = Instant::now();
-        while service_lots(&rig, main) == before || !rig.conductor.in_flight_of(main) {
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "no lot of service"
-            );
-            std::thread::yield_now();
+        // A step further and a cycle after each look that misses it, the thread yielded between
+        // two (a pause of nothing).
+        let out = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            if service_lots(&rig, main) != before && rig.conductor.in_flight_of(main) {
+                return true;
+            }
             now += STEP_120;
             rig.cycle(Nanos(now));
-        }
+            false
+        });
+        assert!(out, "no lot of service");
         // Stages while it is out, past the first room of the spare lists.
         for name in ["late_a", "late_b", "late_c", "late_d"] {
             let graph = image_graph(&rig.scheduler, &Arc::new(ImageProbe::default()));
-            rig.add_stage(key(name), TestStage::new(graph, 60, start));
+            rig.add_stage(name_key(name), TestStage::new(graph, 60, start));
         }
         let given_back = script.given_back.load(Ordering::Acquire);
         let allocations = allocation_counter::measure(|| {
-            script.hold.store(false, Ordering::Release);
+            drop(held);
             rig.settle(Nanos(now));
         });
         assert_eq!(

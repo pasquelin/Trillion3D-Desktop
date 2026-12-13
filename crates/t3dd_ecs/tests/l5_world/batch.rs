@@ -2,6 +2,7 @@
 //! content of a cell cut by counts, the same on any machine, never inside a group; a batch of a
 //! service by the clock; the origin and the births given to the observers.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{ModuleName, StableId};
 use t3dd_collections::ContentHash;
 use t3dd_ecs::deferred::SectionId;
@@ -13,7 +14,7 @@ use t3dd_ecs::{
 
 use crate::machine;
 use crate::support::{
-    Aims, CHUNK_SIZES, Health, Heavy, Outcome, PartOf, Position, Recorder, Velocity, layout, read,
+    Aims, CHUNK_SIZES, Health, Heavy, PartOf, Position, Recorder, Velocity, layout, reflected,
     type_key, types,
 };
 
@@ -45,7 +46,7 @@ fn world_with(rules: EcsRules) -> Result<World, EcsError> {
 
 /// The length of one step on the test machine, read from its facts rather than written here.
 fn machine_step() -> u64 {
-    machine::facts(None).step_nanos
+    t3dd_ecs::test_support::test_facts().step_nanos
 }
 
 /// Rules of chunks of `chunk` bytes, a batch of the game cut at `rows` rows and `bytes`
@@ -328,7 +329,7 @@ fn batch_origin_reaches_observer() -> Outcome {
 }
 
 /// The origin of the content of the cell (3, 4, 5) at level 2.
-fn cell_origin(version: u8) -> Result<BatchOrigin, Box<dyn std::error::Error>> {
+fn cell_origin(version: u8) -> Outcome<BatchOrigin> {
     Ok(BatchOrigin::Cell {
         cell: CellKey::new(2, 3, 4, 5)?,
         version: ContentHash::of(&[version]),
@@ -428,7 +429,7 @@ fn batch_rows_reference_each_other_and_link() -> Outcome {
     world.for_each_source(part_of, whole_entity, &mut |source, _| sources.push(source))?;
     assert_eq!(sources.len(), 3);
     for source in sources {
-        assert_eq!(read::<Aims>(&world, source)?.target, whole_entity);
+        assert_eq!(reflected::<Aims>(&world, source)?.target, whole_entity);
     }
     // Destroying the whole destroys its parts.
     world.destroy_now(whole_entity)?;

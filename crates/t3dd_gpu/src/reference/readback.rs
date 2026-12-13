@@ -843,7 +843,7 @@ mod tests {
         assert_eq!(outcome, Ok(ReadOutcome::Ready));
         let report = during.unwrap_or_else(|| panic!("the reader ran"));
         assert_eq!(report.commands, 0);
-        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1);
+        assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1);
         assert_eq!(report.first_skip, Some(GpuError::ReadbackInUse));
     }
 
@@ -1006,10 +1006,6 @@ mod tests {
         );
     }
 
-    /// Fixed (test): how long a reading may take before the test says it waited; a reading
-    /// that waited for the card would never answer, its queue being held.
-    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
-
     #[test]
     fn readback_never_waits() {
         let device = device(&DeviceOptions::default());
@@ -1028,7 +1024,9 @@ mod tests {
                 // The receiver lives until the scope ends: the send cannot fail.
                 let _sent = answer.send((outcome, calls));
             });
-            match answers.recv_timeout(PATIENCE) {
+            // A reading that waited for the card would never answer, its queue being held: past
+            // the bound of a wait of the tests, the test says it waited.
+            match answers.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT) {
                 Ok((Ok(ReadOutcome::NotYet(ticket)), 0)) => ticket,
                 other => {
                     // The queue let go first, so that a reading that waits ends with the scope.

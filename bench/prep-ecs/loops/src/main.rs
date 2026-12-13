@@ -38,7 +38,7 @@ mod t1;
 mod t1b;
 mod worlds;
 
-use bench_runner::timing;
+use bench_runner::{ParamsReader, timing};
 use data::{Population, Rng};
 use kernel::Case;
 use serde_json::{Value, json};
@@ -49,138 +49,77 @@ use t1::ChunkRule;
 use worlds::Shape;
 
 fn main() -> ExitCode {
-    match launch() {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => {
-            eprintln!("prep-ecs-loops: a load failed its check; see `check_failed` in the output");
-            ExitCode::FAILURE
-        }
-        Err(message) => {
-            eprintln!("prep-ecs-loops: {message}");
-            ExitCode::from(2)
-        }
-    }
+    bench_runner::checked_program_exit(
+        "prep-ecs-loops",
+        "a load failed its check; see `check_failed` in the output",
+        launch(),
+    )
 }
 
 /// What this build was compiled for: proof of the variant asked for.
 fn compiled() -> Value {
-    json!({
-        "target_features": {
-            "neon": cfg!(target_feature = "neon"),
-            "bf16": cfg!(target_feature = "bf16"),
-            "i8mm": cfg!(target_feature = "i8mm"),
-        },
-        "bevy_multi_threaded": cfg!(feature = "bevy-multi-threaded"),
-        "count_allocations": alloc_count::COUNTS,
-        "debug_assertions": cfg!(debug_assertions),
-    })
+    let mut compiled = bench_runner::build_description();
+    compiled["bevy_multi_threaded"] = json!(cfg!(feature = "bevy-multi-threaded"));
+    compiled["count_allocations"] = json!(alloc_count::COUNTS);
+    compiled
 }
 
 fn launch() -> Result<bool, String> {
-    let mut args = std::env::args().skip(1);
-    let (mut params, mut output) = (None, None);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--describe" => {
-                println!("{}", compiled());
-                return Ok(true);
-            }
-            "--params" => params = Some(PathBuf::from(args.next().ok_or("--params needs a file")?)),
-            "--output" => output = Some(PathBuf::from(args.next().ok_or("--output needs a file")?)),
-            other => {
-                return Err(format!(
-                    "unknown argument '{other}'; see the head of src/main.rs"
-                ));
-            }
-        }
+    let line = bench_runner::TimedLaunch::read(&["--params", "--output"])?;
+    if line.describes() {
+        println!("{}", compiled());
+        return Ok(true);
     }
-    let params_file = params.ok_or("--params is required")?;
-    let output = output.ok_or("--output is required")?;
-    let text = std::fs::read_to_string(&params_file)
-        .map_err(|e| format!("{}: {e}", params_file.display()))?;
-    let p: Value =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", params_file.display()))?;
-    let (result, passed) = match p["mode"].as_str() {
-        Some("timed") => timed(&p)?,
-        Some("allocations") => allocations(&p)?,
-        Some("memory") => {
-            let candidate = text_of(&p["memory"]["candidate"], "memory.candidate")?;
-            let n = whole(&p["memory"]["n"], "memory.n")?;
+    let output = PathBuf::from(line.text("--output")?);
+    let (values, source) = line.params_file("--params")?;
+    let p = ParamsReader::from_source(&values, &source);
+    let (result, passed) = match p.text("mode")? {
+        "timed" => timed(&p)?,
+        "allocations" => allocations(&p)?,
+        "memory" => {
+            let memory = p.section("memory")?;
             let memory = part_a::memory(
-                candidate,
-                n,
-                whole(&p["seed"], "seed")? as u64,
-                rule(&p, &p["chunk"]["target_bytes"])?,
+                memory.text("candidate")?,
+                memory.count("n")?,
+                p.whole("seed")?,
+                chunk_rule(&p)?,
             )?;
             (
                 json!({ "mode": "memory", "compiled": compiled(), "memory": memory }),
                 true,
             )
         }
-        other => return Err(format!("unknown mode {other:?}")),
+        other => return Err(format!("unknown mode '{other}'")),
     };
     bench_runner::write_json(&output, &result)?;
     Ok(passed)
 }
 
-fn whole(v: &Value, name: &str) -> Result<usize, String> {
-    v.as_u64()
-        .map(|x| x as usize)
-        .ok_or_else(|| format!("{name}: a whole number is required, not {v}"))
-}
-
-fn real(v: &Value, name: &str) -> Result<f64, String> {
-    v.as_f64()
-        .ok_or_else(|| format!("{name}: a number is required, not {v}"))
-}
-
-fn text_of<'a>(v: &'a Value, name: &str) -> Result<&'a str, String> {
-    v.as_str()
-        .ok_or_else(|| format!("{name}: a text is required, not {v}"))
-}
-
-fn wholes(v: &Value, name: &str) -> Result<Vec<usize>, String> {
-    v.as_array()
-        .ok_or(format!("{name}: a list is required"))?
-        .iter()
-        .map(|x| whole(x, name))
-        .collect()
-}
-
-fn reals(v: &Value, name: &str) -> Result<Vec<f64>, String> {
-    v.as_array()
-        .ok_or(format!("{name}: a list is required"))?
-        .iter()
-        .map(|x| real(x, name))
-        .collect()
-}
-
-/// The chunk rule of the parameters, its target size taken from `target` (bytes, or `null`
+/// The chunk rule of the parameters (`chunk`), its target size in bytes (`target_bytes`, `null`
 /// for no chunks).
-fn rule(p: &Value, target: &Value) -> Result<ChunkRule, String> {
+fn chunk_rule(p: &ParamsReader) -> Result<ChunkRule, String> {
+    let chunk = p.section("chunk")?;
     Ok(ChunkRule {
-        target_bytes: if target.is_null() {
-            None
-        } else {
-            Some(whole(target, "target_bytes")?)
-        },
-        min_rows: whole(&p["chunk"]["min_rows"], "chunk.min_rows")?,
-        max_rows: whole(&p["chunk"]["max_rows"], "chunk.max_rows")?,
-        spare_per_column: whole(&p["chunk"]["spare_per_column"], "chunk.spare_per_column")?,
-        segment_blocks: whole(&p["chunk"]["segment_blocks"], "chunk.segment_blocks")?,
+        target_bytes: chunk.count_or_null("target_bytes")?,
+        min_rows: chunk.count("min_rows")?,
+        max_rows: chunk.count("max_rows")?,
+        spare_per_column: chunk.count("spare_per_column")?,
+        segment_blocks: chunk.count("segment_blocks")?,
     })
 }
 
 /// The chunk sizes of a list `[{label, target_bytes}]`.
-fn chunk_sizes(p: &Value, key: &str) -> Result<Vec<part_b::ChunkSize>, String> {
-    p[key]
-        .as_array()
-        .ok_or(format!("{key}: a list is required"))?
+fn chunk_sizes(p: &ParamsReader, key: &str) -> Result<Vec<part_b::ChunkSize>, String> {
+    let base = chunk_rule(p)?;
+    p.sections(key)?
         .iter()
         .map(|c| {
             Ok(part_b::ChunkSize {
-                label: text_of(&c["label"], key)?.to_owned(),
-                rule: rule(p, &c["target_bytes"])?,
+                label: c.text("label")?.to_owned(),
+                rule: ChunkRule {
+                    target_bytes: c.count_or_null("target_bytes")?,
+                    ..base
+                },
             })
         })
         .collect()
@@ -190,16 +129,11 @@ fn chunk_sizes(p: &Value, key: &str) -> Result<Vec<part_b::ChunkSize>, String> {
 type Group = (String, Box<dyn FnOnce() -> Result<Vec<Case>, String>>);
 
 /// The groups of the parts asked, in the order of the parts.
-fn groups(p: &Value) -> Result<Vec<Group>, String> {
-    let seed = whole(&p["seed"], "seed")? as u64;
-    let default_rule = rule(p, &p["chunk"]["target_bytes"])?;
-    let sizes = wholes(&p["sizes"], "sizes")?;
-    let parts: Vec<String> = p["parts"]
-        .as_array()
-        .ok_or("parts: a list is required")?
-        .iter()
-        .map(|x| text_of(x, "parts").map(str::to_owned))
-        .collect::<Result<_, _>>()?;
+fn groups(p: &ParamsReader) -> Result<Vec<Group>, String> {
+    let seed = p.whole("seed")?;
+    let default_rule = chunk_rule(p)?;
+    let sizes = p.counts("sizes")?;
+    let parts = p.texts("parts")?;
     let mut out: Vec<Group> = Vec::new();
     for part in &parts {
         match part.as_str() {
@@ -254,7 +188,7 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
                 }
             }
             "A4" => {
-                let fraction = real(&p["a4_fraction"], "a4_fraction")?;
+                let fraction = p.number("a4_fraction")?;
                 for &n in &sizes {
                     out.push((
                         format!("A4 n={n}"),
@@ -273,7 +207,7 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
                 }
             }
             "A5" => {
-                let churn = whole(&p["a5_churn"], "a5_churn")?;
+                let churn = p.count("a5_churn")?;
                 for &n in &sizes {
                     out.push((
                         format!("A5 n={n}"),
@@ -289,8 +223,8 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
                 }
             }
             "A6" => {
-                let n = whole(&p["a6_n"], "a6_n")?;
-                for fraction in reals(&p["a6_fractions"], "a6_fractions")? {
+                let n = p.count("a6_n")?;
+                for fraction in p.numbers("a6_fractions")? {
                     out.push((
                         format!("A6 n={n} written={fraction}"),
                         Box::new(move || {
@@ -305,9 +239,9 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
                 }
             }
             "A7" => {
-                let threads = whole(&p["threads"], "threads")?;
+                let threads = p.count("threads")?;
                 let bevy_classes = part_a7::size_bevy_pool(threads)?;
-                for n in wholes(&p["a7_sizes"], "a7_sizes")? {
+                for n in p.counts("a7_sizes")? {
                     let bevy_classes = std::sync::Arc::clone(&bevy_classes);
                     out.push((
                         format!("A7 n={n} threads={threads}"),
@@ -323,8 +257,8 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
                 }
             }
             "B1" => {
-                let n = whole(&p["b_n"], "b_n")?;
-                let fraction = real(&p["a4_fraction"], "a4_fraction")?;
+                let n = p.count("b_n")?;
+                let fraction = p.number("a4_fraction")?;
                 let b1_sizes = chunk_sizes(p, "b1_chunks")?;
                 for op in ["A1", "A2", "A3", "A4"] {
                     let sizes = b1_sizes.clone();
@@ -335,8 +269,8 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
                 }
             }
             "B2" => {
-                let n = whole(&p["b_n"], "b_n")?;
-                for fraction in reals(&p["b2_fractions"], "b2_fractions")? {
+                let n = p.count("b_n")?;
+                for fraction in p.numbers("b2_fractions")? {
                     out.push((
                         format!("B2 n={n} changed={fraction}"),
                         Box::new(move || part_b::marking_cases(n, fraction, seed, default_rule)),
@@ -344,12 +278,12 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
                 }
             }
             "C" => {
-                let c_sizes = wholes(&p["c_sizes"], "c_sizes")?;
-                let point = reals(&p["c2_point"], "c2_point")?;
+                let c_sizes = p.counts("c_sizes")?;
+                let point = p.numbers("c2_point")?;
                 let near = part_c::Near {
                     point: <[f64; 3]>::try_from(point.as_slice())
                         .map_err(|_| "c2_point: three coordinates are required")?,
-                    radius: real(&p["c2_radius"], "c2_radius")?,
+                    radius: p.number("c2_radius")?,
                 };
                 for op in ["C1", "C2", "C3"] {
                     for &n in &c_sizes {
@@ -361,9 +295,9 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
                 }
             }
             "E" => {
-                let n = whole(&p["b_n"], "b_n")?;
-                let threads = whole(&p["e_threads"], "e_threads")?;
-                let batches = wholes(&p["e_batches"], "e_batches")?;
+                let n = p.count("b_n")?;
+                let threads = p.count("e_threads")?;
+                let batches = p.counts("e_batches")?;
                 for size in chunk_sizes(p, "e_chunks")? {
                     let batches = batches.clone();
                     out.push((
@@ -376,9 +310,9 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
             }
             "F" => {
                 // One thread, then the threads asked (once when they are one).
-                let mut threads = vec![1, whole(&p["f_threads"], "f_threads")?];
+                let mut threads = vec![1, p.count("f_threads")?];
                 threads.dedup();
-                let exponent = real(&p["f_exponent"], "f_exponent")?;
+                let exponent = p.number("f_exponent")?;
                 // A bare column of `f32`, not an archetype: the target size in rows of 4 bytes,
                 // the bounds of an archetype's rows left out (the label says the bytes used).
                 let rows: Vec<(usize, String)> = chunk_sizes(p, "f_chunks")?
@@ -389,7 +323,7 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
                         Ok(((bytes / size_of::<f32>()).max(1), s.label))
                     })
                     .collect::<Result<_, String>>()?;
-                for n in wholes(&p["f_sizes"], "f_sizes")? {
+                for n in p.counts("f_sizes")? {
                     let (rows, threads) = (rows.clone(), threads.clone());
                     out.push((
                         format!("F n={n}"),
@@ -410,43 +344,33 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
     Ok(out)
 }
 
-/// Passes per sample. The warm-up runs a first, cold pass, then batches of passes, doubling,
-/// each batch cut so that it ends near the end of the warm-up at the pace measured so far on
-/// the wall clock: the warm-up lasts its setting plus at most one pass. A sample then runs as
-/// many passes as make its timed part (what the case says the clock read, [`Kernel::timed`]:
-/// the sum of its metrics, or in B2 `writer+reader` alone, which contains the two others) last
-/// its least duration, at the timed pace of the passes after the cold one; the wall pace
-/// stands in when nothing was timed.
+/// Passes per sample. The warm-up (`timing::warm_up_runs`, the cold pass apart then one warm
+/// batch at least) runs a first, cold pass, then batches of 1, 2, 4… passes, each batch cut so
+/// that it ends near the end of the warm-up at the pace measured so far on the wall clock: the
+/// warm-up lasts the longer of its setting and the cold pass, plus one warm pass at most. A
+/// sample then runs as many passes as make its timed part (what the case says the clock read,
+/// [`Kernel::timed`]: the sum of its metrics, or in B2 `writer+reader` alone, which contains the
+/// two others) last its least duration, at the timed pace of the passes after the cold one; the
+/// wall pace stands in when nothing was timed.
 ///
 /// [`Kernel::timed`]: kernel::Kernel::timed
 fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration) -> u64 {
     let mut timed = vec![Duration::ZERO; kernel.metrics().len()];
-    let start = Instant::now();
-    kernel.run(1, &mut timed);
-    let cold = start.elapsed();
-    timed.fill(Duration::ZERO);
-    // No batch before the first: the first is one pass.
-    let (mut done, mut batch) = (0u64, 0u64);
-    loop {
-        let elapsed = start.elapsed();
-        if elapsed >= warmup && done > 0 {
-            break;
-        }
-        // The wall pace of the passes after the cold one (the cold one while it is alone).
-        let pace = if done > 0 {
-            elapsed.saturating_sub(cold).as_secs_f64() / done as f64
-        } else {
-            cold.as_secs_f64()
-        };
-        batch = timing::next_batch(batch, warmup.saturating_sub(elapsed), pace);
+    let mut cold = true;
+    let mut run = |batch: u64| {
         kernel.run(batch, &mut timed);
-        done += batch;
-    }
-    let timed_pace = kernel.timed(&timed).as_secs_f64() / done as f64;
+        // What the cold pass timed is left out of the timed pace.
+        if cold {
+            timed.fill(Duration::ZERO);
+            cold = false;
+        }
+    };
+    let warmed = timing::warm_up_runs(&mut run, warmup, timing::ColdPass::ApartThenWarm);
+    let timed_pace = kernel.timed(&timed).as_secs_f64() / warmed.paced as f64;
     let pace = if timed_pace > 0.0 {
         timed_pace
     } else {
-        start.elapsed().saturating_sub(cold).as_secs_f64() / done as f64
+        warmed.pace
     };
     // A sample's timed part lasts at least its setting.
     timing::passes_per_sample(sample, pace)
@@ -455,11 +379,11 @@ fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration
 /// Measures one group: every case calibrated, then sampled in shuffled rounds. The threads a
 /// case makes at each pass read their class back in one untimed pass before its warm-up only:
 /// the calibration, which sets the passes of a sample, does not pay the read.
-fn measure(name: &str, cases: &mut [Case], p: &Value) -> Result<Vec<Value>, String> {
-    let samples = whole(&p["samples"], "samples")?;
-    let warmup = Duration::from_millis(whole(&p["warmup_ms"], "warmup_ms")? as u64);
-    let sample = Duration::from_millis(whole(&p["sample_ms"], "sample_ms")? as u64);
-    let order_seed = whole(&p["order_seed"], "order_seed")? as u64;
+fn measure(name: &str, cases: &mut [Case], p: &ParamsReader) -> Result<Vec<Value>, String> {
+    let samples = p.count("samples")?;
+    let warmup = p.millis("warmup_ms")?;
+    let sample = p.millis("sample_ms")?;
+    let order_seed = p.whole("order_seed")?;
     let passes: Vec<u64> = cases
         .iter_mut()
         .map(|c| {
@@ -562,11 +486,9 @@ const ABSENT: &[(&str, &str, &str)] = &[
     ),
 ];
 
-fn timed(p: &Value) -> Result<(Value, bool), String> {
+fn timed(p: &ParamsReader) -> Result<(Value, bool), String> {
     // In A7, the calling thread poses the class before any thread is made.
-    let parallel = p["parts"]
-        .as_array()
-        .is_some_and(|parts| parts.iter().any(|x| x == "A7"));
+    let parallel = p.texts("parts")?.iter().any(|x| x == "A7");
     let calling_thread = class::calling_thread(parallel);
     let mut records = Vec::new();
     let mut passed = true;
@@ -587,7 +509,7 @@ fn timed(p: &Value) -> Result<(Value, bool), String> {
         json!({
             "mode": "timed",
             "compiled": compiled(),
-            "params": p,
+            "params": p.value(),
             "protocol": data::protocol(),
             "calling_thread_class": calling_thread,
             "absent": ABSENT.iter().map(|(op, c, why)| json!({ "op": op, "candidate": c, "why": why })).collect::<Vec<_>>(),
@@ -598,12 +520,12 @@ fn timed(p: &Value) -> Result<(Value, bool), String> {
 }
 
 /// The allocations of a pass of A4 and A5, after a warm-up, in the build that counts them.
-fn allocations(p: &Value) -> Result<(Value, bool), String> {
+fn allocations(p: &ParamsReader) -> Result<(Value, bool), String> {
     if !alloc_count::COUNTS {
         return Err("this build does not count allocations (feature count-allocations)".into());
     }
-    let warmup = whole(&p["allocation_warmup_passes"], "allocation_warmup_passes")? as u64;
-    let passes = whole(&p["allocation_passes"], "allocation_passes")? as u64;
+    let warmup = p.whole("allocation_warmup_passes")?;
+    let passes = p.whole("allocation_passes")?;
     let mut records = Vec::new();
     let mut passed = true;
     for (name, build) in groups(p)? {
@@ -633,7 +555,7 @@ fn allocations(p: &Value) -> Result<(Value, bool), String> {
         }
     }
     Ok((
-        json!({ "mode": "allocations", "compiled": compiled(), "params": p, "cases": records }),
+        json!({ "mode": "allocations", "compiled": compiled(), "params": p.value(), "cases": records }),
         passed,
     ))
 }
@@ -678,7 +600,7 @@ mod tests {
         let p = params(&[
             "A1", "A2", "A3", "A4", "A5", "A6", "B1", "B2", "C", "E", "F",
         ]);
-        let done = timed(&p);
+        let done = timed(&ParamsReader::new(&p));
         assert!(done.is_ok(), "{:?}", done.as_ref().err());
         let Ok((result, passed)) = done else { return };
         let failed: Vec<&Value> = result["cases"]
@@ -695,7 +617,7 @@ mod tests {
     fn a_wrong_parameter_is_refused() {
         let mut p = params(&["A1"]);
         p["samples"] = json!("ten");
-        assert!(timed(&p).is_err());
-        assert!(timed(&params(&["Z"])).is_err());
+        assert!(timed(&ParamsReader::new(&p)).is_err());
+        assert!(timed(&ParamsReader::new(&params(&["Z"]))).is_err());
     }
 }

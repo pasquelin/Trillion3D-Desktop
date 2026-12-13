@@ -5,7 +5,7 @@
 //! From the root of the repository:
 //!
 //! ```text
-//! cargo run --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
@@ -25,7 +25,7 @@ mod settings;
 #[path = "../timed/src/span.rs"]
 mod span;
 
-use bench_runner::{Bench, Context, Stop, TimedBuild, TimedProgram, VariantOutput, output_of};
+use bench_runner::{Bench, Context, Stop, TimedBuild, TimedProgram, VariantOutput};
 use serde_json::{Map, Value, json};
 use settings::Settings;
 use std::path::Path;
@@ -105,7 +105,7 @@ fn designed_not_measured_here(arch: &str, os: &str) -> Vec<Value> {
 
 impl PrepTime {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        bench_runner::read_before(&self.settings)
+        bench_runner::read_before(&self.settings, "the settings")
     }
 }
 
@@ -116,17 +116,15 @@ fn run_part(context: &Context, part: &str, params: &Value) -> Result<Value, Stop
         return Err(Stop::Failed(format!("unknown part '{part}'")));
     };
     eprintln!("prep-temps-rationnel: part {part}");
-    let printed = output_of(
-        TIMED_PROGRAM,
+    let read = bench_runner::printed_json(
+        &format!("{TIMED_PROGRAM} part {part}"),
         Command::new(TIMED_BUILD.program_path(&context.root)).args([
             "--part",
             timed_part,
             "--params",
             &params.to_string(),
         ]),
-    )
-    .map_err(Stop::Failed)?;
-    let read = bench_runner::json_of(&format!("part {part}"), &printed)?;
+    )?;
     Ok(json!({
         "part": part,
         "result": read["result"],
@@ -141,10 +139,6 @@ impl Bench for PrepTime {
 
     fn default_output(&self) -> &'static str {
         OUTPUT.get()
-    }
-
-    fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel --"
     }
 
     fn manifest_dir(&self) -> &'static str {
@@ -182,16 +176,12 @@ impl Bench for PrepTime {
         }
         let result_of = |part: &str| ran.get(part).map(|r| &r["result"]);
         let rules = rules::read(result_of("t1"), result_of("t2"), result_of("t3"));
-        let cpu = self
-            .built
-            .cpu
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
+        let cpu = bench_runner::read_before(&self.built.cpu, "the CPU level")?;
         Ok(json!({
             "toolchain": self.built.toolchain,
             "resolved_versions": self.built.versions,
             "cpu_level": cpu.written_with_default_check(&self.built.compiled, CPU_READ_IN),
-            "build": TIMED_BUILD.replay(cpu),
+            "build": self.built.replay,
             "compiled": self.built.compiled,
             "noise_rule": rules::noise_rule(),
             "rules": rules,
@@ -207,7 +197,7 @@ impl Bench for PrepTime {
 mod tests {
     use super::*;
     use bench_runner::PINNED_RELEASE;
-    use bench_runner::test_support::{cpu_level, pinned_profile_mismatch};
+    use bench_runner::test_support::{aarch64_level, pinned_profile_mismatch};
 
     #[test]
     fn the_pinned_profile_is_the_one_of_the_timed_program() {
@@ -233,10 +223,9 @@ mod tests {
     /// (the level of the line, `bench_runner::release_build_args`).
     #[test]
     fn the_build_line_is_made_in_the_folder_of_the_timed_program() {
-        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let m2 = aarch64_level("apple-m2", &["neon"]);
         assert!(
-            TIMED_BUILD
-                .replay(&m2)
+            bench_runner::replay_in(TIMED, TIMED_BUILD.build_args(&m2))
                 .starts_with("(cd bench/prep-temps-rationnel/timed && cargo build")
         );
     }

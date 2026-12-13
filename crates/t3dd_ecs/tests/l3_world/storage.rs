@@ -2,13 +2,14 @@
 //! trim, and what a frame never allocates.
 
 use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::test_support::log_held;
 use t3dd_ecs::{ArchetypeId, EcsError, EntityHandle, GroupKey, World};
 
 use crate::support::{
-    Follows, Holds, Leash, Mood, Nothing, One, Outcome, Position, Rank, Two, Velocity, Visible,
-    Zone, at, facts, position_of, rules_with_chunk, test_types, test_world,
+    Follows, Holds, Leash, Mood, Nothing, One, Position, Rank, Two, Velocity, Visible, Zone, at,
+    reflected, rules_with_chunk, test_types, test_world,
 };
 
 /// The size of a row of `Position`.
@@ -78,7 +79,10 @@ fn chunks_grow_by_one_and_removal_by_swap_keeps_rows_dense() -> Outcome {
     assert_eq!(ranks, expected);
     for (rank, entity) in &kept {
         let value = u16::try_from(*rank)?;
-        assert_eq!(position_of(&world, *entity)?, at(f32::from(value)));
+        assert_eq!(
+            reflected::<Position>(&world, *entity)?,
+            at(f32::from(value))
+        );
     }
     // The emptied chunks are kept in reserve: the count of chunks does not drop.
     assert_eq!(world.status()?.chunks, 4);
@@ -155,7 +159,10 @@ fn groups_order_the_rows_by_their_key() -> Outcome {
     world.insert_now(*entities.get(1).ok_or("six")?, Zone(9))?;
     assert_eq!(rank_of(&world, entities.get(1).ok_or("six")?)?, 5);
     for (zone, entity) in zones.iter().zip(&entities) {
-        assert_eq!(position_of(&world, *entity)?, at(f32::from(*zone)));
+        assert_eq!(
+            reflected::<Position>(&world, *entity)?,
+            at(f32::from(*zone))
+        );
     }
     Ok(())
 }
@@ -375,7 +382,7 @@ fn trim_gives_back_the_spare_chunks_past_the_reserve() -> Outcome {
 /// A world of 4 KiB chunks where memory never returns to the system, under `budget`, whose
 /// 1024 entities were all destroyed: its chunks emptied, still held.
 fn emptied_world(budget: u64) -> Result<World, EcsError> {
-    let mut facts = facts(Some(128 * 1024));
+    let mut facts = t3dd_ecs::test_support::test_facts();
     facts.returns_to_system = false;
     facts.memory_budget_bytes = budget;
     let mut rules = t3dd_ecs::EcsRules::with_rules(facts);

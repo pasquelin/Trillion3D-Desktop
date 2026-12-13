@@ -6,19 +6,54 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::{FactView, SettingValue, Settings};
 use t3dd_tasks::DedicatedClass;
 
-/// How a new window takes the screen.
+use crate::client::WindowMode;
+use crate::display::DisplayKey;
+
+/// How a window takes the screen, without the display it names: the mode a new window takes
+/// (`window.initial_mode`), and the mode of a window on the board, kept as its rank (`rank`,
+/// written by `SettingChoice`), read back by `from_rank`.
 #[derive(
-    Clone, Copy, PartialEq, Eq, Hash, Debug, t3dd_settings::SettingChoice, t3dd_reflect::Reflect,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Debug,
+    Default,
+    t3dd_settings::SettingChoice,
+    t3dd_reflect::Reflect,
 )]
 #[reflect(name = "window.initial_mode_choice")]
-pub enum InitialMode {
+#[setting_choice(table, read, byte, crate)]
+pub enum WindowModeKind {
     /// A window of the desktop, with its frame.
+    #[default]
     Windowed,
     /// The whole display, without a frame, the mode of the display kept.
     Borderless,
     /// The whole display, in a video mode of its own: the size of the display at its highest
     /// cadence.
     Exclusive,
+}
+
+impl WindowModeKind {
+    /// The kind of `mode`.
+    pub(crate) const fn of_mode(mode: WindowMode) -> Self {
+        match mode {
+            WindowMode::Windowed => Self::Windowed,
+            WindowMode::Borderless { .. } => Self::Borderless,
+            WindowMode::Exclusive { .. } => Self::Exclusive,
+        }
+    }
+
+    /// The mode of this kind on `display`; a window of the desktop names none.
+    pub(crate) const fn on(self, display: Option<DisplayKey>) -> WindowMode {
+        match self {
+            Self::Windowed => WindowMode::Windowed,
+            Self::Borderless => WindowMode::Borderless { display },
+            Self::Exclusive => WindowMode::Exclusive { display },
+        }
+    }
 }
 
 /// What a window the player asks to close does.
@@ -53,7 +88,7 @@ fn close_policy_rule(view: &FactView<'_>) -> SettingValue {
     } else {
         ClosePolicy::Stop
     };
-    SettingValue::Choice(policy as u16)
+    t3dd_settings::SettingType::to_value(&policy)
 }
 
 /// The settings `window.*`.
@@ -86,10 +121,10 @@ pub struct WindowBaseSettings {
     pub request_capacity: u32,
 
     /// How a new window takes the screen.
-    #[setting(default = InitialMode::Windowed, machine = none,
+    #[setting(default = WindowModeKind::Windowed, machine = none,
               origin = "reasoning: the player's choice, kept",
               sources = "project, platform, user, session", writer = player)]
-    pub initial_mode: InitialMode,
+    pub initial_mode: WindowModeKind,
 
     /// The share of the display a new window takes, when no size is given.
     #[reflect(range(100..=1_000), unit = "count(permille)")]

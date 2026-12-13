@@ -904,7 +904,7 @@ impl DeviceObjects {
         let ring = BufferDesc {
             bytes: 0,
             kind: MemoryKind::Upload,
-            usage: BufferUsage::default(),
+            usage: BufferUsage::NONE,
             account,
             name,
         };

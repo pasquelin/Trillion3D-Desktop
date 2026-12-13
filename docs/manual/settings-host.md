@@ -154,7 +154,7 @@ a person, never from the engine itself.
 | Settings | In this host |
 |----------|--------------|
 | the settings of `memory.*`, `journal.*`, `name.*`, of the commands and `setting.*` that take effect at once (`setting.describe` says it of each) | at the lot of the loop that applies the write: the call wakes the loop, which runs that lot at once; `name.max_bytes` holds for the names interned after it |
-| `engine.service_only.lot_budget_us`, `command.boundary_budget_permille`, `command.busy_retry_permille`, `command.play.*` | at the same lot: the budget of a lot, of the boundary and the bounds of the main track of this host |
+| `engine.service_only.lot_budget_us`, `event.sort_interval_us`, `command.boundary_budget_permille`, `command.busy_retry_permille`, `command.play.*` | at the same lot: the budget of a lot, the interval between two numberings of events at rest, the budget of the boundary and the bounds of the main track of this host |
 | `engine.post_retry_us` (formerly `engine.service_only.drain_retry_us`, a name still read: a value written under it, in a file, a session or a `setting.set`, goes to the new one) | at the next refusal: the delay after which work the scheduler refused is posted again — in this host, a drain of the journal, read the next time the loop goes to sleep; in a host with a simulation, a compilation of the graphs of the modules or an application of `task.*`. By default it follows the budget of a lot, never under 100 µs |
 | `memory.pressure.*` | at the same lot; turning the reading on (`memory.pressure.poll_interval_ms` from 0) reads the pressure at once. A critical threshold above the threshold of the warning, however it comes (written, or by a rule that follows a share, a ceiling or the memory allowed), is refused at the write |
 | `task.*` that take effect at once | at the same lot, by the scheduler |
@@ -166,8 +166,11 @@ a person, never from the engine itself.
 
 `engine.host.status` answers what the host's loop and its server did: the lots run, those that
 changed a set, the times the loop slept (each counted once it woke to work) and the times the
-registry called its wake, the times the journal woke it (`journal_wakes`) and the drains of
-the journal the loop posted (`drains_posted`), whether it serves, and the counters of the
+registry called its wake, the times the journal woke it (`journal_wakes`), the times the boundary
+of a program that holds the main track woke it to read a new due of a held stop, without a lot
+(`due_wakes`, always 0 for this program, which leaves that track to the host), and the drains of
+the journal the loop posted (`drains_posted`), the times an emitter of events on another
+thread woke it (`event_wakes`) and the numberings it made at rest, without a lot (`event_sorts`), whether it serves, and the counters of the
 server's gate (envelopes no call waited for, rounds and sleeps of its router, calls waiting for
 a place). At rest, each lot follows a sleep: a wake of the journal runs no lot and counts no
 sleep, the loop posts the drain on its way back to sleep; nor does a drain posted again after a
@@ -178,6 +181,30 @@ The host also serves the commands of the engine core, as every host does: the jo
 `memory.info`, `memory.tag.list`, `memory.pressure.get`), the error codes and their descriptions
 (`error.list`), the names (`name.status`, `name.get`), `profiling.status`, `engine.info`, and
 `engine.stop`, which stops the host in order once the lot that served it ends.
+
+## Following what changes
+
+The host numbers the events of its topics itself, at the end of each lot of its loop: an event
+emitted during a lot (`setting.changed` after a write, the topics of the scheduler) is readable
+when that lot ends, whoever made the change — an agent, a file read again, a person. An event
+emitted between two lots, by a job that tells its progress or by a request for a confirmation,
+wakes the loop at rest, which numbers it and sleeps again, without running a lot; two such
+numberings are at least `event.sort_interval_us` apart (a millisecond by
+default), so a read waiting for such an event is answered within that interval. To follow a
+topic, subscribe to it, then read it:
+
+```json
+{"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+ "params": {"name": "event.subscribe", "arguments": {"topics": ["setting.changed"]}}}
+{"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+ "params": {"name": "event.read", "arguments": {"topics": ["setting.changed"], "after": 0, "wait_ms": 10000}}}
+```
+
+A read with `wait_ms` is answered as soon as an event of its topics is numbered — at the end of the
+lot that emitted it, or when an event from elsewhere wakes the loop —, not at its deadline. A topic
+nobody reads keeps nothing: its events are kept from the first subscription on. The events told by
+the stop itself (`engine.stopped_on_panic`, read at its last look) are numbered too, before the host
+lets its registry go.
 
 ## What it costs
 
@@ -200,9 +227,19 @@ The host also serves the commands of the engine core, as every host does: the jo
   next fact or the next outcome of a preparation: any command unblocks it, and the error the
   journal writes names the table to enlarge, `task.max_timers`.
 - **A call that goes through the queue of the commands** (most `setting.*` commands) is answered
-  at the lot the call wakes, within a lot of the loop.
+  at the lot the call wakes, within a lot of the loop. This program leaves the main track to the
+  host (`ProgramCommands::NONE`), whereas a program that brings its own commands and holds that
+  track on a thread of its own (`MainTrackHolder::Program`, as the editor will once it serves its
+  own commands through the host) opens it before any server and has its calls applied there,
+  without waking this loop.
 - **The workers of the service** of this host take the class `economy` where the machine has
   slower cores: a host that draws no image has no image to keep fast.
+- **Numbering the events**, when nothing was emitted, costs a lot one atomic read; it writes
+  nothing and wakes no one. An event of a followed topic costs its emitter one more read, and the
+  first one since the last numbering a write and, from another thread, a wake of the loop, which
+  only numbers: a job that tells its progress without end runs no lot, and costs the loop at
+  most one wake and one numbering per `event.sort_interval_us`. Once a topic has its ring
+  (made at its first event), numbering its events allocates nothing.
 - **A lot where nothing changes** allocates nothing and recomputes nothing. On macOS, the
   reading of the memory pressure of the system, at its due, allocates in the allocator.
 - **A lot that changes a setting** puts in force only the parts of the engine the changed sets

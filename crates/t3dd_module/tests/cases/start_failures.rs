@@ -3,16 +3,16 @@
 //! scheduler refuses ends a life that keeps saying the facts of the life before it absent.
 
 use super::common::{
-    Outcome, TRACK, ask, closed, commands, hold_job_places, prepared_host, present, scheduler,
-    serve, serve_until, serve_with, settings_service, world,
+    HeldPlaces, ask, closed, commands, prepared_host, present, scheduler, serve, serve_until,
+    serve_with, settings_service, world,
 };
 use super::facts::{GIVEN, P_SILENT};
 use super::settings::TunedSettings;
-use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::EngineError;
+use t3dd_base::test_support::{Lift, Outcome};
+use t3dd_base::{EngineError, TrackId};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    PresentModule, RunningModule, ServiceContext,
 };
 use t3dd_settings::{FactSet, FactValue, FieldBits, SettingSetDecl, SettingSetValue};
 
@@ -35,17 +35,11 @@ impl ModuleDefinition for Touchy {
 }
 
 impl PreparedModule for Touchy {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Touchy {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_changed(
         &mut self,
@@ -57,7 +51,7 @@ impl RunningModule for Touchy {
         panic!("the notice of the settings panics on purpose");
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static TOUCHY: Touchy = Touchy;
@@ -74,7 +68,7 @@ fn an_installation_whose_first_notice_panics_is_a_failure() -> Outcome {
     let mut host = prepared_host(&[&P_TOUCHY], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -96,7 +90,7 @@ fn a_refused_preparation_keeps_the_absences_of_the_life_before() -> Outcome {
     let mut host = prepared_host(&[&P_SILENT], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -108,7 +102,9 @@ fn a_refused_preparation_keeps_the_absences_of_the_life_before() -> Outcome {
     assert!(serve_until(&mut host, &mut ctx, "facade", ModuleState::Off));
     ask(&host, "facade", true, 72)?;
     // Every place of the table of the jobs held: the next preparation is refused.
-    let held = hold_job_places(&scheduler, scheduler.status().jobs.stepped_places)?;
+    let places = HeldPlaces::default();
+    let held = Lift::releasing(places.let_go());
+    places.hold(&scheduler, scheduler.status().jobs.stepped_places)?;
     let report = serve(&mut host, &mut ctx);
     drop(held);
     assert_eq!(report.failed, 1, "{report:?}");

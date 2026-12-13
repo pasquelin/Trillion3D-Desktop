@@ -1,9 +1,11 @@
 //! The provided types: integers, floats, booleans, texts, optional values, lists, arrays;
 //! the identities, names, rates and time codes of the foundation; the vectors, matrices and
-//! world positions of the maths. Each is reflected here, the one crate that may: neither the
-//! foundation nor the maths depend on the reflection.
+//! world positions of the maths; the unit of light, and the closed choices of the journal, the
+//! memory and the placement of the workers that a setting holds. Each is reflected here, the one
+//! crate that may: neither the foundation nor the maths depend on the reflection.
 
 mod base;
+mod choice;
 mod container;
 mod math;
 mod primitive;

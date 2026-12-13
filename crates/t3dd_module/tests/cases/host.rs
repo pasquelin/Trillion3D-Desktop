@@ -4,22 +4,24 @@
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Fault, Heard, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, ask, behind,
-    closed, commands, head_of, history, install_launch, prepared_host, present, present_now,
-    said_host, scheduler, scheduler_of_two_services, scheduler_refusing_preparations, serve,
-    serve_with, settings_service, switch_and_serve, switch_of, until, values, witness, world,
+    DIRECTORY, Fault, Heard, Log, Step, WITNESS_SYSTEM, Witness, ask, behind, closed,
+    command_settings, commands, head_of, history, host_facts, install_launch, prepared_host,
+    present, present_now, said_host, scheduler, scheduler_of_two_services,
+    scheduler_refusing_preparations, serve, serve_with, settings_service, switch_and_serve,
+    switch_of, until, values, witness, world,
 };
 use super::offers::{Keeps, Offerer, Seen, Taker};
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, MonotonicClock};
-use t3dd_command::{JobPriority, JobStep};
+use t3dd_base::{EngineError, MonotonicClock, TrackId};
+use t3dd_command::{Capabilities, JobPriority, JobStep, RegistryBuilder};
 use t3dd_ecs::World;
 use t3dd_module::{
     ChangeCause, LeftOver, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
     PrepareContext, PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext,
-    StartOutput, StopContext, codes,
+    StartOutput, codes,
 };
 use t3dd_tasks::{Band, JobTraits, LaneSpec, SteppedJob, TaskContext, TaskError, TaskOpener};
 
@@ -46,7 +48,7 @@ fn start_order_holds_over_a_hundred_launches() -> Outcome {
         let mut host = prepared_host(&ORDER_SET, true, &scheduler, &commands)?;
         let mut world = world()?;
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         };
@@ -113,7 +115,7 @@ fn installation_follows_the_order_not_the_end_of_the_preparations() -> Outcome {
     let mut host = prepared_host(&[&P_LEADING, &P_TRAILING], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -158,7 +160,7 @@ fn a_failed_installation_turns_only_its_module_off() -> Outcome {
     let mut heard = Heard::of(&commands, &["module.start_failed"])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -305,7 +307,7 @@ fn a_queued_preparation_falls_at_scheduler_stop() -> Outcome {
     );
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -361,6 +363,41 @@ fn requirements_unknown_or_looping_refused() {
     assert!(text.contains("missing") && text.contains("alone"), "{text}");
 }
 
+/// A module given twice in the modules present is refused at the declaration, by its own
+/// message: never as a name its declarations would give twice.
+#[test]
+fn a_module_given_twice_is_refused() {
+    let refused = ModuleHost::declare(
+        &[&P_BASE, &P_AUDIO, &P_BASE],
+        DIRECTORY,
+        values(),
+        MonotonicClock::start(),
+    );
+    let Err(error) = refused else {
+        panic!("a module given twice was declared");
+    };
+    assert_eq!(error.code, codes::DECLARED_TWICE);
+    assert!(
+        error
+            .to_string()
+            .contains("the module base is given twice in the modules present"),
+        "{error}"
+    );
+}
+
+/// A module present whose name is empty is refused at the declaration: the empty name means
+/// no module, and the host is not born.
+#[test]
+fn an_empty_module_name_is_refused() {
+    static P_NAMELESS: PresentModule = present("", &[], &BASE);
+    let refused = ModuleHost::declare(&[&P_NAMELESS], DIRECTORY, values(), MonotonicClock::start());
+    let Err(error) = refused else {
+        panic!("a module with an empty name was declared");
+    };
+    assert_eq!(error.code, codes::NAME_EMPTY);
+    assert!(error.to_string().contains("empty name"), "{error}");
+}
+
 static RESTART_LOG: Log = Log::new();
 /// The resources of the pulse witness taken out of the world.
 static PULSE_REMOVED: AtomicUsize = AtomicUsize::new(0);
@@ -400,7 +437,7 @@ fn module_restart_leaves_nothing() -> Outcome {
     let mut host = prepared_host(&[&P_PULSE, &P_LEAKY], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -449,7 +486,7 @@ fn switches_follow_requirements() -> Outcome {
     let mut host = prepared_host(&[&P_ROOT, &P_LEAF], false, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -530,7 +567,7 @@ fn serving_at_rest_allocates_nothing() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -583,7 +620,7 @@ fn a_failed_requirement_leaves_its_dependents_off() -> Outcome {
     let mut host = prepared_host(&[&P_BRITTLE, &P_CHILD], false, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -640,9 +677,9 @@ impl PreparedModule for Capable {
 }
 
 impl RunningModule for Capable {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// The capabilities the capable modules of the tests give.
@@ -669,7 +706,7 @@ fn a_withheld_capability_is_absent() -> Outcome {
     let mut host = prepared_host(&[&P_WITHHOLDING], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -689,6 +726,43 @@ fn a_withheld_capability_is_absent() -> Outcome {
         host.board().state_of("overreaching"),
         Some(ModuleState::Off)
     );
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// The capabilities in force at the gate of the commands follow the modules installed: those
+/// of the kind of host, plus those each module installed gives, less those its installation
+/// withheld; written by node S3 at each installation and each stop.
+#[test]
+fn capabilities_follow_the_installed_modules() -> Outcome {
+    let scheduler = scheduler()?;
+    let settings = command_settings();
+    let host_kind = t3dd_command::HostFacts {
+        capabilities: Capabilities::WINDOW,
+        ..host_facts()
+    };
+    let commands = Arc::new(RegistryBuilder::new(DIRECTORY, &settings, host_kind).freeze()?);
+    let mut host = prepared_host(&[&P_WITHHOLDING], false, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TrackId::MAIN,
+        world: &mut world,
+        output: None,
+    };
+    assert_eq!(commands.capabilities(), Capabilities::WINDOW);
+    switch_and_serve(&mut host, &mut ctx, "withholding", true)?;
+    // `gpu` withheld by its installation: `audio_device` alone joins the kind of host.
+    assert_eq!(
+        commands.capabilities(),
+        Capabilities::WINDOW.with(Capabilities::AUDIO_DEVICE)
+    );
+    switch_and_serve(&mut host, &mut ctx, "withholding", false)?;
+    assert_eq!(commands.capabilities(), Capabilities::WINDOW);
+    // Switched on again, then the stop of the host: what the module gave goes with it.
+    switch_and_serve(&mut host, &mut ctx, "withholding", true)?;
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    assert_eq!(commands.capabilities(), Capabilities::WINDOW);
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())
@@ -730,7 +804,7 @@ fn a_refused_preparation_job_leaves_no_stray_outcome() -> Outcome {
     let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

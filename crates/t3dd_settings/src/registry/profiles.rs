@@ -11,7 +11,7 @@ use crate::decl::{GroupName, Selects};
 use crate::index::SettingKey;
 use crate::registry::types::Note;
 use crate::registry::{SettingsRegistry, sorted_get};
-use crate::source::{EntryValue, FileLayer, ProfileDef, ValueOrigin};
+use crate::source::{EntryValue, FileLayer, FilePosition, ProfileDef, SourceSnapshot, ValueOrigin};
 
 /// A value of a profile.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,8 +29,9 @@ pub(crate) struct CompiledProfile {
     pub(crate) name: NameKey,
     pub(crate) id: Option<NameId>,
     pub(crate) values: Vec<(SettingKey, ProfileEntry)>,
-    /// The paths of the files of the profile and its parents, which its values name.
-    pub(crate) files: Vec<Box<str>>,
+    /// The paths of the files of the profile and its parents, which its values name, each with
+    /// its layer.
+    pub(crate) files: Vec<(Box<str>, FileLayer)>,
 }
 
 impl CompiledProfile {
@@ -55,15 +56,19 @@ impl CompiledProfile {
             .map(|at| self.values.remove(at).1)
     }
 
-    /// The path of the file of `entry`, a value of this profile.
-    pub(crate) fn file_of(&self, entry: &ProfileEntry) -> Box<str> {
-        self.files.get(entry.file).cloned().unwrap_or_default()
-    }
-
     /// The settings it sets.
     pub(crate) fn keys(&self) -> impl Iterator<Item = SettingKey> + '_ {
         self.values.iter().map(|(key, _)| *key)
     }
+}
+
+/// The file `at` of `files` (`CompiledProfile::files`) and its layer, as a value of a profile
+/// names it: an empty path of the project for a place no file holds.
+pub(crate) fn profile_file(files: &[(Box<str>, FileLayer)], at: usize) -> (Box<str>, FileLayer) {
+    files
+        .get(at)
+        .cloned()
+        .unwrap_or((Box::default(), FileLayer::Project))
 }
 
 /// Every profile, by selector and name.
@@ -120,12 +125,55 @@ impl ProfileBook {
     }
 }
 
-/// A profile as read, with whether it ships with the engine and the path of its file:
-/// borrowed from its file, never copied.
+/// A profile as read, with the layer and the path of its file: borrowed from its file, never
+/// copied.
 struct Written<'d> {
     def: &'d ProfileDef,
-    engine: bool,
+    layer: FileLayer,
     path: &'d str,
+}
+
+impl Written<'_> {
+    /// Whether it ships with the engine.
+    fn engine(&self) -> bool {
+        self.layer == FileLayer::EngineProfiles
+    }
+}
+
+/// The rank of one writing of a profile among the writings of the same profile, the first
+/// kept (`docs/design/reglages.md`, amendment 48): a profile of the project before one of the
+/// engine, which it replaces; in a layer, `settings/project.toml` before the files of profiles,
+/// those by their path; then the line in the file. The reader keeps the first and says the
+/// others `setting.profile_exists`; the edit writes in the first. One rule, read by both.
+pub(crate) fn written_rank(
+    layer: FileLayer,
+    path: &str,
+    at: FilePosition,
+) -> (bool, bool, &str, FilePosition) {
+    (
+        layer == FileLayer::EngineProfiles,
+        layer != FileLayer::Project,
+        path,
+        at,
+    )
+}
+
+/// The path of a file as the registry read it, the one `written_rank` orders by; empty for a
+/// source without one.
+pub(crate) fn file_path(snapshot: &SourceSnapshot) -> &str {
+    snapshot.origin.as_ref().map_or("", |origin| &*origin.path)
+}
+
+/// Every file that writes profiles, with its layer: the project, then the files of profiles.
+pub(crate) fn profile_sources(
+    registry: &SettingsRegistry,
+) -> impl Iterator<Item = (FileLayer, &SourceSnapshot)> {
+    core::iter::once((FileLayer::Project, &registry.project)).chain(
+        registry
+            .profile_files
+            .iter()
+            .map(|(layer, snapshot)| (*layer, snapshot)),
+    )
 }
 
 impl SettingsRegistry {
@@ -150,60 +198,70 @@ impl SettingsRegistry {
     fn compile_from(
         &mut self,
         (project, project_path): (&[ProfileDef], &str),
-        files: &[(FileLayer, crate::source::SourceSnapshot)],
+        files: &[(FileLayer, SourceSnapshot)],
     ) -> Vec<Note> {
         let mut notes = Vec::new();
         let mut written: Vec<Written<'_>> = project
             .iter()
             .map(|def| Written {
                 def,
-                engine: false,
+                layer: FileLayer::Project,
                 path: project_path,
             })
             .collect();
         for (layer, snapshot) in files {
-            let engine = *layer == FileLayer::EngineProfiles;
-            let path = snapshot.origin.as_ref().map_or("", |origin| &*origin.path);
-            written.extend(
-                snapshot
-                    .profiles
-                    .iter()
-                    .map(|def| Written { def, engine, path }),
-            );
+            let path = file_path(snapshot);
+            written.extend(snapshot.profiles.iter().map(|def| Written {
+                def,
+                layer: *layer,
+                path,
+            }));
         }
-        // One profile per selector and name: the project's replaces the engine's; two of one
-        // layer keep the first written.
+        // One profile per selector and name, the first by `written_rank`: the project's
+        // replaces the engine's; of two writings in one layer, the first file, then the first
+        // line, is kept and the other said, with its file.
         written.sort_by(|a, b| {
-            (a.def.selector, a.def.name.as_str(), !a.engine, a.def.at).cmp(&(
-                b.def.selector,
-                b.def.name.as_str(),
-                !b.engine,
-                b.def.at,
-            ))
+            (a.def.selector, a.def.name.as_str())
+                .cmp(&(b.def.selector, b.def.name.as_str()))
+                .then_with(|| {
+                    written_rank(a.layer, a.path, a.def.at)
+                        .cmp(&written_rank(b.layer, b.path, b.def.at))
+                })
         });
         let mut chosen: Vec<Written<'_>> = Vec::with_capacity(written.len());
+        // The writing before, in the order: an engine's after the project's is replaced, said
+        // once; any other after the first is said written again.
+        let mut before: Option<(SettingKey, NameKey, bool)> = None;
         for profile in written {
-            match chosen.last_mut() {
-                Some(last)
-                    if last.def.selector == profile.def.selector
-                        && last.def.name == profile.def.name =>
-                {
-                    if last.engine && !profile.engine {
-                        notes.push(note(
-                            codes::warnings::PROFILE_REPLACED,
-                            profile.def.selector,
-                            &profile.def.name,
-                        ));
-                        *last = profile;
-                    } else {
-                        notes.push(note(
-                            codes::PROFILE_EXISTS,
-                            profile.def.selector,
-                            &profile.def.name,
-                        ));
-                    }
-                }
-                _ => chosen.push(profile),
+            let same = before.is_some_and(|(selector, name, _)| {
+                selector == profile.def.selector && name == profile.def.name
+            });
+            let engine_before = before.is_some_and(|(_, _, engine)| engine);
+            before = Some((profile.def.selector, profile.def.name, profile.engine()));
+            if !same {
+                chosen.push(profile);
+                continue;
+            }
+            if profile.engine() && !engine_before {
+                notes.push(note(
+                    codes::warnings::PROFILE_REPLACED,
+                    profile.def.selector,
+                    &profile.def.name,
+                ));
+            } else if let Some(kept) = chosen.last() {
+                notes.push(Note {
+                    code: codes::PROFILE_EXISTS,
+                    key: Some(profile.def.selector),
+                    message: format!(
+                        "{}: written again in {}, line {}; the one of {}, line {}, is kept",
+                        profile.def.name.as_str(),
+                        profile.path,
+                        profile.def.at.line,
+                        kept.path,
+                        kept.def.at.line
+                    )
+                    .into_boxed_str(),
+                });
             }
         }
         let max_depth = usize::try_from(self.own.max_profile_depth).unwrap_or(usize::MAX);
@@ -264,12 +322,12 @@ impl SettingsRegistry {
         }
         // From the root down: a child's value replaces its parent's. Each names its file.
         let mut values: Vec<(SettingKey, ProfileEntry)> = Vec::new();
-        let mut files: Vec<Box<str>> = Vec::new();
+        let mut files: Vec<(Box<str>, FileLayer)> = Vec::new();
         for link in chain.iter().rev() {
-            let file = match files.iter().position(|held| **held == *link.path) {
+            let file = match files.iter().position(|(held, _)| **held == *link.path) {
                 Some(at) => at,
                 None => {
-                    files.push(Box::from(link.path));
+                    files.push((Box::from(link.path), link.layer));
                     files.len() - 1
                 }
             };

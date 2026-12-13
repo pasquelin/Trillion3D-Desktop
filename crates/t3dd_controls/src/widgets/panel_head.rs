@@ -8,7 +8,6 @@ use super::toolbar::Tool;
 use super::{ButtonState, Event, Look, Mods, Rect, ToolButton, ToolHost};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
-use crate::numbers::HALVES;
 use crate::text::{Cut, Style, Text};
 
 /// The head of a panel.
@@ -56,12 +55,12 @@ impl PanelHead {
         let (side, _) = ToolButton::sizes(look, ToolHost::Header);
         let (_, end) = look.panel_head_inset;
         let (rule_height, rule_margin) = look.panel_head_rule;
-        let y = rect.y + (rect.h - side) / HALVES;
+        let y = rect.centred_y(side);
         let close = Rect::new(rect.right() - end - side, y, side, side);
         let rule = (count > 0).then(|| {
             Rect::new(
                 close.x - rule_margin - look.edge,
-                rect.y + (rect.h - rule_height) / HALVES,
+                rect.centred_y(rule_height),
                 look.edge,
                 rule_height,
             )
@@ -147,7 +146,7 @@ impl PanelHead {
         let (places, rule, close) = Self::places(look, rect, tools.len());
         for (index, (place, tool)) in places.zip(tools).enumerate() {
             let mut state = state(index, place);
-            state.disabled = tool.disabled;
+            state.set_disabled(tool.disabled);
             ToolButton::draw_kept(
                 canvas,
                 (text, look),

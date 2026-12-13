@@ -7,9 +7,10 @@
 
 use std::sync::Arc;
 
-use t3dd_base::ModuleName;
-use t3dd_collections::{ContentHash, Ones, WORD_BITS};
-use t3dd_command::{CommandError, EVENT_PAYLOAD_WORDS, Registry};
+use t3dd_base::TickIndex;
+use t3dd_base::{EngineError, ErrorCode, ModuleName, TrackId};
+use t3dd_collections::{Ones, WORD_BITS, name_head};
+use t3dd_command::{CommandError, EVENT_PAYLOAD_WORDS, InvocationId, Registry, SourceId};
 
 use crate::host::{
     ChangeCause, Direction, ModuleBoard, ModuleChange, RecordedState, SwitchDecision, SwitchFound,
@@ -44,31 +45,49 @@ fn invocation_of(cause: ChangeCause) -> u64 {
     }
 }
 
-/// The first eight bytes of the hash of `text`: how a name travels in an event.
-pub(crate) fn name_head(text: &str) -> u64 {
-    ContentHash::of(text.as_bytes()).head_word()
-}
-
 /// The place of a module, as the first word of an event carries it.
 fn place_word(place: usize) -> u64 {
     u64::try_from(place).unwrap_or(u64::MAX)
 }
 
-/// Emits `topic` for the module `name` at `place`, with `more` after its place and the head of
-/// its name.
-fn emit(registry: &Registry, topic: &str, place: u64, name: ModuleName, more: (u64, u64)) {
-    emit_words(registry, topic, &[place, name_head(name.0), more.0, more.1]);
+/// What an event of the host says beyond its words: a change alone, or the end of the request of
+/// a command, whose wait it may end.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Ends {
+    /// A change of state, or a switch-on failed that no request answers: for no invocation.
+    Nothing,
+    /// The answer of the request of the invocation the event carries, from this source — its
+    /// turn of replay included —, its outcome written in its place just before: emitted for that
+    /// invocation, past the fence that lets a wait that counts itself meanwhile read the
+    /// outcome, or be read here and get this event.
+    Request(SourceId),
 }
 
-/// Emits `topic` with `given` as the first words of its payload, the others 0: a lookup of
-/// the topic, at a change of state only.
-fn emit_words(registry: &Registry, topic: &str, given: &[u64]) {
+/// Emits `topic` with `given` as the first words of its payload, the others 0, for what `ends`
+/// says of the request of `invocation`: a lookup of the topic, at a change of state or an
+/// answer only.
+fn emit_words(registry: &Registry, topic: &str, given: &[u64], (invocation, ends): (u64, Ends)) {
     if let Some(topic) = registry.topic(topic) {
         let mut words = [0; EVENT_PAYLOAD_WORDS];
         for (slot, word) in words.iter_mut().zip(given) {
             *slot = *word;
         }
-        crate::emitter::emit_for_module(registry, topic, words);
+        match ends {
+            Ends::Nothing => {
+                crate::emitter::emit_for_module(registry, topic, words);
+            }
+            Ends::Request(source) => {
+                // The rank of the call is the low half of its number (`InvocationId::number`); 0
+                // is no call — the launch —, which no wait reads.
+                let called = if invocation == 0 {
+                    InvocationId::NONE
+                } else {
+                    let seq = t3dd_base::noise::saturated_u32_of(invocation & u64::from(u32::MAX));
+                    InvocationId { source, seq }
+                };
+                registry.emit_after_outcome(topic, TrackId::MAIN, TickIndex(0), called, words);
+            }
+        }
     }
 }
 
@@ -87,12 +106,12 @@ pub(crate) struct ChangeSaid {
 
 /// Says a change of state of the module `name` at `place`: `module.started` or
 /// `module.stopped`, with `invocation`, the instant, the kind of its cause with the bit
-/// « unchanged », and the head of the hash of its code, 0 for none.
+/// « unchanged », and the head of the hash of its code, 0 for none; for what `ends` says.
 pub(crate) fn say_change(
     registry: &Registry,
     name: ModuleName,
     change: &ModuleChange,
-    invocation: u64,
+    (invocation, ends): (u64, Ends),
     said: ChangeSaid,
 ) {
     let topic = match change.state {
@@ -111,6 +130,7 @@ pub(crate) fn say_change(
             change.cause.kind_number() | unchanged,
             said.code,
         ],
+        (invocation, ends),
     );
 }
 
@@ -123,22 +143,31 @@ pub(crate) fn change_invocation(change: &ModuleChange) -> u64 {
 /// Says the module at `place` waits, blocked, missing the capability the head of whose name
 /// is `head`: `module.blocked`.
 pub(crate) fn say_blocked(registry: &Registry, place: usize, head: u64) {
-    emit_words(registry, BLOCKED.name, &[place_word(place), head]);
+    emit_words(
+        registry,
+        BLOCKED.name,
+        &[place_word(place), head],
+        (0, Ends::Nothing),
+    );
 }
 
 /// Says the module at `place`, blocked, was prepared again: `module.unblocked`.
 pub(crate) fn say_unblocked(registry: &Registry, place: usize) {
-    emit_words(registry, UNBLOCKED.name, &[place_word(place)]);
+    emit_words(
+        registry,
+        UNBLOCKED.name,
+        &[place_word(place)],
+        (0, Ends::Nothing),
+    );
 }
 
 /// Says the switch-on of the module `name` at `place`, asked by `invocation` (0 for the
 /// launch), failed with the code of head `code`: `module.start_failed`, with the head of the
-/// capability a blocked module misses, 0 for none.
+/// capability a blocked module misses, 0 for none; for what `ends` says.
 pub(crate) fn say_start_failed(
     registry: &Registry,
-    place: usize,
-    name: ModuleName,
-    invocation: u64,
+    (place, name): (usize, ModuleName),
+    (invocation, ends): (u64, Ends),
     (code, capability): (u64, u64),
 ) {
     emit_words(
@@ -151,47 +180,54 @@ pub(crate) fn say_start_failed(
             code,
             capability,
         ],
+        (invocation, ends),
     );
 }
 
 /// Says the switch-off of the module `name` at `place`, asked by `invocation`, was refused or
 /// undone by a switch-on before it was done, with the code of head `code`:
-/// `module.stop_cancelled`.
+/// `module.stop_cancelled`, which answers the request of `invocation`.
 pub(crate) fn say_stop_cancelled(
     registry: &Registry,
-    place: usize,
-    name: ModuleName,
-    invocation: u64,
+    (place, name): (usize, ModuleName),
+    (invocation, ends): (u64, Ends),
     code: u64,
 ) {
-    emit(
+    emit_words(
         registry,
         STOP_CANCELLED.name,
-        place_word(place),
-        name,
-        (invocation, code),
+        &[place_word(place), name_head(name.0), invocation, code],
+        (invocation, ends),
     );
 }
 
 /// The code the head of whose hash is `head`, among the codes the registry knows: those of the
-/// domain `module`, then those each command declares it answers, then those of the graphs and
+/// domain `module`, then those each command declares it answers, then those each module present
+/// declares on `board`, then those of the graphs and
 /// of the participants of the scheduler, where a refusal of graphs most often comes from. A
 /// walk of lists, at a command only; `None` for 0 or a code none of them holds.
-fn code_named(registry: &Registry, head: u64) -> Option<&'static str> {
+fn code_named(board: &ModuleBoard, registry: &Registry, head: u64) -> Option<ErrorCode> {
     if head == 0 {
         return None;
     }
     let declared = registry
         .decls()
         .flat_map(|decl| decl.errors.iter().copied());
+    // The codes each module present declares: a step of a module fails with one of its own.
+    let of_modules = board
+        .entries
+        .iter()
+        .flat_map(|entry| entry.declared.codes.iter().copied());
     crate::codes::ALL
         .iter()
         .copied()
+        .chain(t3dd_command::codes::MODULE_CODES.codes.iter().copied())
         .chain(declared)
+        .chain(of_modules)
         .chain(t3dd_tasks::graph_codes::ALL.iter().copied())
         .chain(t3dd_tasks::codes::ALL.iter().copied())
-        .map(|code| code.as_str())
-        .find(|code| name_head(code) == head)
+        .copied()
+        .find(|code| name_head(code.as_str()) == head)
 }
 
 /// What `module.status` reads on `board`, the codes named from `registry`.
@@ -243,8 +279,8 @@ pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus 
         in_flight: recipe > in_force && recipe > refused,
         recipe_generation: recipe,
         refused_generation: refused,
-        refused_code: code_named(registry, refused_head)
-            .unwrap_or_default()
+        refused_code: code_named(board, registry, refused_head)
+            .map_or("", ErrorCode::as_str)
             .to_owned(),
         refused_code_head: refused_head,
         authority_waited: board
@@ -307,17 +343,19 @@ pub(crate) fn outcome_of(
             ..SwitchOutcomeEntry::default()
         };
     };
-    outcome_entry(board, registry, (module, outcome), &named)
+    outcome_entry(board, registry, (module, outcome), &named).0
 }
 
 /// The answer of the outcome `outcome` of a request naming the module at `named_module`
-/// (`u32::MAX` when unknown), the modules it names in the bits `named`.
+/// (`u32::MAX` when unknown), the modules it names in the bits `named`; and, for a refusal or a
+/// failure, its error, with its code and its message. The one builder of what a switch answers:
+/// the final answer of its wait and `module.get_switch_outcome` read it alike.
 fn outcome_entry(
     board: &ModuleBoard,
     registry: &Registry,
     (named_module, outcome): (u32, SwitchOutcome),
     named: &[u64],
-) -> SwitchOutcomeEntry {
+) -> (SwitchOutcomeEntry, Option<EngineError>) {
     let head = outcome.head;
     let off = head.kind.sense() == Direction::Off;
     // One step per module named, never one per module of the board.
@@ -353,7 +391,8 @@ fn outcome_entry(
         }
         SwitchDecision::Failed => {
             entry.status = "failed".to_owned();
-            let code = code_named(registry, head.code).unwrap_or_default();
+            let found = code_named(board, registry, head.code);
+            let code = found.map_or("", ErrorCode::as_str);
             entry.code = code.to_owned();
             let first = names.first().cloned().unwrap_or_default();
             let error = if code == crate::codes::REQUIRED.as_str() {
@@ -385,10 +424,103 @@ fn outcome_entry(
             } else {
                 None
             };
-            entry.message = error.map_or_else(String::new, |error| error.to_string());
+            entry.message = error.as_ref().map_or_else(String::new, ToString::to_string);
+            let failure = error.unwrap_or_else(|| switch_failed(&entry, (found, head.code)));
+            return (entry, Some(failure));
         }
     }
-    entry
+    (entry, None)
+}
+
+/// The error of a switch whose outcome is `entry`, failed with the code of head `head`, without
+/// a message of its own: the module and the code named. A code none of the lists the registry
+/// knows holds — a code of the step of a module that failed — is said `module.step_failed`, with
+/// the head of its hash, which `module.start_failed` carries and the journal names.
+fn switch_failed(
+    entry: &SwitchOutcomeEntry,
+    (code, head): (Option<ErrorCode>, u64),
+) -> EngineError {
+    match code {
+        Some(code) => EngineError::new(
+            code,
+            t3dd_base::message!(
+                "the switch {sense} of the module {module} failed: {code}",
+                sense = entry.sense.as_str(),
+                module = entry.module.as_str(),
+                code = code.as_str()
+            ),
+        ),
+        None => EngineError::new(
+            crate::codes::STEP_FAILED,
+            t3dd_base::message!(
+                "the switch {sense} of the module {module} failed with a code of its own, the head of whose hash is {head}",
+                sense = entry.sense.as_str(),
+                module = entry.module.as_str(),
+                head = head;
+                hint = "the journal names the code and why"
+            ),
+        ),
+    }
+}
+
+/// How the wait of `module.enable` and `module.disable` reads the outcome of its request and
+/// builds the final answer (`EndingAnswer`): in the place of the request, which the wait holds
+/// until it ends; the answer by the builder of `module.get_switch_outcome`.
+pub(crate) struct SwitchAnswer;
+
+/// The one value of `SwitchAnswer`, which the declarations of the switches name.
+pub(crate) static SWITCH_ANSWER: SwitchAnswer = SwitchAnswer;
+
+impl t3dd_command::EndingAnswer for SwitchAnswer {
+    fn answered(&self, registry: &Registry, ending: &t3dd_command::Ending) -> bool {
+        board_of(registry).is_ok_and(|board| board.switch_answered(ending.noted))
+    }
+
+    fn answer(
+        &self,
+        registry: &Registry,
+        ending: &t3dd_command::Ending,
+        _event: Option<&t3dd_command::EventRecord>,
+        result: &mut dyn t3dd_reflect::Reflect,
+    ) -> t3dd_command::HandlerResult {
+        let board = board_of(registry)?;
+        let mut named = vec![0_u64; board.entries.len().div_ceil(WORD_BITS)];
+        // The place is held until the wait ends: the outcome is read there, whatever woke it.
+        let outcome = board
+            .switch_outcome(ending.noted, &mut named)
+            .and_then(SwitchOutcome::of_held)
+            .ok_or_else(engine_defect)?;
+        let module = u32::try_from(ending.subject).unwrap_or(u32::MAX);
+        let (entry, failure) = outcome_entry(board, registry, (module, outcome), &named);
+        if let Some(failure) = failure {
+            return Err(failure.into());
+        }
+        let switched = t3dd_reflect::value_as_mut::<Switched>(result).ok_or_else(engine_defect)?;
+        switched.invocation = ending.invocation.number();
+        switched.modules = entry.modules;
+        switched.states = entry.states;
+        Ok(if outcome.head.decision == SwitchDecision::Unchanged {
+            t3dd_command::Applied::Unchanged
+        } else {
+            t3dd_command::Applied::Done
+        })
+    }
+
+    fn ended(&self, registry: &Registry, ending: &t3dd_command::Ending) {
+        if let Ok(board) = board_of(registry) {
+            board.reader_gone(ending.noted);
+        }
+    }
+}
+
+/// A defect of the engine: the outcome of a switch answered is not in its place.
+fn engine_defect() -> CommandError {
+    CommandError::new(
+        t3dd_command::codes::INTERNAL,
+        t3dd_base::message!(
+            "a defect of the engine: the outcome of a switch answered is not in its place"
+        ),
+    )
 }
 
 /// The name of the module at `place` on `board`; empty for a place no module holds.
@@ -404,30 +536,24 @@ pub(crate) fn say_left_over(registry: &Registry, place: usize, name: ModuleName,
     let place = place_word(place);
     for (kind, count) in left.kinds() {
         let count = u64::try_from(count).unwrap_or(u64::MAX);
-        emit(
+        emit_words(
             registry,
             STOP_LEFT_OVER.name,
-            place,
-            name,
-            (name_head(kind), count),
+            &[place, name_head(name.0), name_head(kind), count],
+            (0, Ends::Nothing),
         );
     }
 }
-
-/// Fixed (format): the hexadecimal digits that write one byte of a load fingerprint.
-const HEX_DIGITS_PER_BYTE: usize = 2;
 
 #[t3dd_command::command_set]
 mod set {
     use core::fmt::Write as _;
 
-    use t3dd_base::ModuleName;
+    use t3dd_base::{HEX_DIGITS_PER_BYTE, ModuleName};
     use t3dd_command::codes::PERMISSION_DENIED;
-    use t3dd_command::{
-        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
-    };
+    use t3dd_command::{CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan};
 
-    use super::{HEX_DIGITS_PER_BYTE, board_of, invocation_of};
+    use super::{SWITCH_ANSWER, board_of, invocation_of};
     use crate::codes::BLOCKED as MODULE_BLOCKED;
     use crate::codes::{ABSENT, HOST_STOPPED, REQUIRED, SWITCHES_BUSY, UNKNOWN};
     use crate::host::{Switch, SwitchSense};
@@ -805,24 +931,30 @@ mod set {
     }
 
     /// Deposits the switch `sense` of the module `name` for the invocation of `ctx`, with the
-    /// scope `admin` of its caller; nobody waits for its answer yet: the receipt drops at once,
-    /// and `module.get_switch_outcome` reads the answer by the invocation `result` carries.
+    /// scope `admin` of its caller, and hands its receipt to the wait of the gate: the module
+    /// named is the subject of the events that end it. A wait refused gives the place back at
+    /// once: no place stays without its reader. `result` carries the number of the invocation
+    /// from the first answer on: an answer `pending` gives it to `module.get_switch_outcome`.
     fn deposit(
         name: &str,
         sense: SwitchSense,
         result: &mut Switched,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let invocation = ctx.site().invocation().number();
-        let board = board_of(ctx.registry())?;
+        let called = ctx.site().invocation();
+        let invocation = called.number();
         let switch = Switch {
             sense,
             admin: ctx.caller_grants().admin(),
             invocation,
         };
-        drop(board.request(name, switch)?);
+        let board = board_of(ctx.registry())?;
+        let deposit = board.request_from(name, switch, called.source)?;
         result.invocation = invocation;
-        Ok(Applied::Done)
+        let subject = u64::from(deposit.subject());
+        let noted = deposit.hand_to_wait();
+        ctx.end_on_event(subject, noted)
+            .inspect_err(|_| board.reader_gone(noted))
     }
 
     /// The plan of the switch `sense` of the module `name`, on the state published last.
@@ -844,15 +976,24 @@ mod set {
     ///
     /// The request is deposited, and the host decides it at its next service point, with the
     /// view of every module: each module is prepared in the background, then installed, in the
-    /// order of the start; `module.started` says each. Answers done with the number of the
-    /// invocation; `module.get_switch_outcome` gives what the host decided — the modules
-    /// switched on, in order, or the refusal. A module whose switch needs the scope `admin`, or
-    /// that requires one, is refused to a caller without it, dry run included.
+    /// order of the start; `module.started` says each. The answer comes once the module named
+    /// is installed — the modules switched on, in order, with the state of each read again —,
+    /// or with the refusal or the failure; past the wait asked, `pending`, and
+    /// `module.get_switch_outcome` gives it by the number of the invocation. A module whose
+    /// switch needs the scope `admin`, or that requires one, is refused to a caller without it,
+    /// dry run included.
     #[command(
         name = "module.enable",
         effect = control,
+        phase = immediate,
         scope = global,
         switches_module = "name",
+        ending(
+            done = "module.started",
+            failed = "module.start_failed",
+            answer = SWITCH_ANSWER,
+            after_pending = "module.get_switch_outcome"
+        ),
         errors(ABSENT, UNKNOWN, PERMISSION_DENIED, MODULE_BLOCKED, SWITCHES_BUSY, HOST_STOPPED),
         example(args = "{\"name\":\"scene\"}"),
     )]
@@ -893,15 +1034,24 @@ mod set {
     /// The request is deposited, and the host decides it at its next service point, with the
     /// view of every module: each module stops, in the reverse order of the start; what a stop
     /// leaves, the host removes and says (`module.stop_left_over`); `module.stopped` says each.
-    /// Answers done with the number of the invocation; `module.get_switch_outcome` gives what
-    /// the host decided — the modules switched off, in order, or the refusal, which names the
-    /// modules that require it. A module whose switch needs the scope `admin`, or one of the
-    /// modules it switches off with it, is refused to a caller without it, dry run included.
+    /// The answer comes once the module named is stopped — the modules switched off, in order,
+    /// with the state of each read again —, or with the refusal, which names the modules that
+    /// require it, or the switch-on that undid it; past the wait asked, `pending`, and
+    /// `module.get_switch_outcome` gives it by the number of the invocation. A module whose
+    /// switch needs the scope `admin`, or one of the modules it switches off with it, is refused
+    /// to a caller without it, dry run included.
     #[command(
         name = "module.disable",
         effect = control,
+        phase = immediate,
         scope = global,
         switches_module = "name",
+        ending(
+            done = "module.stopped",
+            failed = "module.stop_cancelled",
+            answer = SWITCH_ANSWER,
+            after_pending = "module.get_switch_outcome"
+        ),
         errors(ABSENT, UNKNOWN, REQUIRED, PERMISSION_DENIED, SWITCHES_BUSY, HOST_STOPPED),
         example(args = "{\"name\":\"scene\",\"cascade\":false}"),
     )]

@@ -18,8 +18,7 @@ use t3dd_scene::format::{ParseProblem, SceneError, Unwritable, codes};
 use t3dd_scene::scan_types;
 use t3dd_scene::test_support::tree_of;
 
-/// The outcome of a test: a failure says what went wrong.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// The file of the design (§3.4), in the canonical form the writer gives.
 const CANONICAL: &str = r#"#:schema ../.t3dd/schema/scene.schema.json

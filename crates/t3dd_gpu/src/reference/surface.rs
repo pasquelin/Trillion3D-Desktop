@@ -89,13 +89,6 @@ const IN_BATCH: u8 = 3;
 /// Fixed (structure): the steps of a present on `copy`: the two cuts of the entry of the
 /// output, the copy, the two cuts of its return.
 pub(crate) const COPY_STEPS: usize = 5;
-/// Fixed (structure): the output entire, one level and one layer, as the output is made.
-const WHOLE_OUTPUT: SubresourceRange = SubresourceRange {
-    first_mip: 0,
-    mips: 1,
-    first_layer: 0,
-    layers: 1,
-};
 
 /// A step a present of the reference notes in the case of its batch, in its order: a cut on its
 /// output, or the copy of the output into the image.
@@ -137,7 +130,7 @@ fn copy_steps(last_write: OutputLastWrite) -> [CopyStep; COPY_STEPS] {
             after_access: AccessMask::COPY_READ,
         },
         CopyStep::Layout {
-            range: WHOLE_OUTPUT,
+            range: SubresourceRange::FIRST_LEVEL,
             from: last_write.layout,
             to: Layout::CopySource,
         },
@@ -145,11 +138,11 @@ fn copy_steps(last_write: OutputLastWrite) -> [CopyStep; COPY_STEPS] {
         CopyStep::Stages {
             before: StageMask::COPY,
             after: StageMask::COPY,
-            before_access: AccessMask(0),
-            after_access: AccessMask(0),
+            before_access: AccessMask::NONE,
+            after_access: AccessMask::NONE,
         },
         CopyStep::Layout {
-            range: WHOLE_OUTPUT,
+            range: SubresourceRange::FIRST_LEVEL,
             from: Layout::CopySource,
             to: last_write.layout,
         },
@@ -705,7 +698,7 @@ mod tests {
     use crate::handle_table::Resolved;
     use crate::queue::QueueRole;
     use crate::retire::tests::{device, reference};
-    use crate::surface::tests::{COLOR_WRITTEN, SIDE, desc, output};
+    use crate::surface::tests::{SIDE, desc, output};
     use crate::tape::format::{HandleKind, HandleWord};
 
     #[test]
@@ -744,7 +737,7 @@ mod tests {
             image,
             Some(CopiedOutput {
                 slot,
-                last_write: COLOR_WRITTEN,
+                last_write: OutputLastWrite::COLOR_WRITE,
             }),
             None,
         );

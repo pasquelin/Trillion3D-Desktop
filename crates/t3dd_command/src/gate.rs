@@ -5,6 +5,7 @@
 //! context of a handler carries neither the surface nor the client.
 
 use core::fmt::Write as _;
+use core::ops::ControlFlow;
 use core::sync::atomic::{Ordering, fence};
 
 use serde::de::DeserializeSeed;
@@ -23,7 +24,7 @@ use crate::envelope::{Envelope, Status, Warnings};
 use crate::error::{BUILT, CommandError, built};
 use crate::ids::{CallOrigin, InvocationId, SourceId, StepGroup};
 use crate::play::{DateKind, DateTarget, PlayStamp, StampTarget, TimeBaseIndex};
-use crate::registry::{Registry, TrackInbound};
+use crate::registry::{Registry, Standing, TrackInbound};
 use crate::settings::LiveSettings;
 
 /// The template of the refusal of a class of effect the session is not granted: what to call.
@@ -43,12 +44,16 @@ static CONFIRMATION_EXPIRED: t3dd_base::MessageTemplate = t3dd_base::MessageTemp
 );
 
 /// The arguments of a call: JSON read by the reflection, or a value already typed (the
-/// interface, the code of the game).
+/// interface, the code of the game), given or lent.
 pub enum CallArgs<'a> {
     /// A JSON text.
     Json(&'a str),
     /// A value of the type of the arguments.
     Value(Box<dyn Reflect>),
+    /// A value of the type of the arguments, lent by its caller, which keeps it from one call
+    /// to the next: the gate copies it into a box its source keeps (docs/design/commandes.md,
+    /// amendment 82 point 2).
+    Lent(&'a dyn Reflect),
 }
 
 /// The stamp a script line or a remote client brings: reimposed by the gate.
@@ -104,6 +109,15 @@ impl<'a> CallRequest<'a> {
     pub fn value(name: &'a str, args: Box<dyn Reflect>) -> Self {
         Self {
             args: CallArgs::Value(args),
+            ..Self::json(name, "")
+        }
+    }
+
+    /// A call of `name` with typed arguments its caller lends: with a source that gives its
+    /// envelopes back, a call that allocates nothing once its command has its envelope kept.
+    pub fn lent(name: &'a str, args: &'a dyn Reflect) -> Self {
+        Self {
+            args: CallArgs::Lent(args),
             ..Self::json(name, "")
         }
     }
@@ -174,8 +188,9 @@ enum Checked {
     Joined(InvocationId),
 }
 
-/// The main track: the one that accepts the global commands.
-pub const MAIN_TRACK: TrackId = TrackId::from_raw(0);
+/// What the reading of a key of request gives: the call runs, with its key and the hash to note
+/// it in flight under (`Continue`), or is answered by its first call (`Break`).
+type KeyRead<'r> = ControlFlow<Checked, Option<(u64, &'r str)>>;
 
 /// Fixed (format): the longest key of request, in bytes, on every route. A field of the
 /// format a client makes without reading the settings of its host: a bound that changed from
@@ -681,13 +696,23 @@ impl Registry {
             return self.call_by_name(source, &request);
         }
         let invocation = source.next_invocation();
-        let track = request.track.unwrap_or(MAIN_TRACK);
-        let mut envelope = Box::new(Envelope::new(
-            invocation,
-            track,
-            source.origin,
-            source.author,
-        ));
+        let track = request.track.unwrap_or(TrackId::MAIN);
+        // 1. The name, looked up in the index before the envelope is born: an envelope its
+        // source keeps for that command, made new, or a new one (amendment 82 point 3).
+        let found = self.find(request.name);
+        // A name the host does not know, looked up among the commands its providers inscribed,
+        // under the option and once a provider is declared only: a call of a command of the host
+        // reads nothing more (docs/design/commandes.md, amendment 87 point B5).
+        #[cfg(feature = "federation")]
+        if found.is_none()
+            && let Some(federated) = self.find_federated_call(request.name)
+        {
+            return self.call_federated(source, &request, invocation, track, federated);
+        }
+        let mut envelope = self.reserved_envelope(source, found, invocation, track);
+        // Its command from the start: whatever refuses the call, the envelope given back is
+        // kept for that command, with its boxes.
+        envelope.command = found;
         // A key out of its bounds is refused before it is copied, noted or kept anywhere.
         if request.request_key.is_some_and(|key| !key_in_bounds(key)) {
             envelope.fail(key_out_of_bounds());
@@ -696,29 +721,40 @@ impl Registry {
         envelope.request_key = request.request_key.map(str::to_owned);
         envelope.dry_run = request.dry_run;
         envelope.group = request.group;
-        match self.check(source, &request, &mut envelope) {
+        match self.check(source, &request, found, &mut envelope) {
             Ok(Checked::Run(decl)) => self.dispatch(envelope, decl, Some(source), request.wait_ms),
-            Ok(Checked::Kept(kept)) => CallTicket::Ready(kept),
-            Ok(Checked::Joined(first)) => CallTicket::Queued(first),
+            Ok(Checked::Kept(kept)) => {
+                give_back_unused(source, envelope);
+                CallTicket::Ready(kept)
+            }
+            Ok(Checked::Joined(first)) => {
+                give_back_unused(source, envelope);
+                CallTicket::Queued(first)
+            }
             Err(error) => {
+                // Refused once its arguments were read: their box goes back to the boxes the
+                // envelope keeps, for the next call of its command (amendment 85 point 11).
+                if let Some(boxes) = envelope.kept.as_deref_mut()
+                    && let Some(args) = envelope.args.take()
+                {
+                    boxes.args = Some(args);
+                }
                 envelope.fail(error);
                 CallTicket::Ready(envelope)
             }
         }
     }
 
-    /// The steps 1 to 6 of the gate.
+    /// The steps 1 to 6 of the gate, the command `found` by its name already.
     fn check(
         &self,
         source: &mut CallSource,
         request: &CallRequest<'_>,
+        found: Option<CommandId>,
         envelope: &mut Envelope,
     ) -> Result<Checked, CommandError> {
         // 1. The name.
-        let id = self
-            .find(request.name)
-            .ok_or_else(|| self.unknown(request.name))?;
-        envelope.command = Some(id);
+        let id = found.ok_or_else(|| self.unknown(request.name))?;
         let decl = self.decl(id).ok_or_else(|| self.unknown(request.name))?;
         // 2. The scopes, 3. the availability; a command whose class follows from its
         // arguments (a batch, a script) checks its scopes once they are read.
@@ -730,27 +766,173 @@ impl Registry {
         }
         let mut confirm = self.admit(id, decl, source.grants, decl.gate_check.is_none())?;
         self.check_available(decl, envelope.track, envelope.invocation)?;
-        // 4. The arguments, then the stamp of a game action.
-        let args = match &request.args {
-            CallArgs::Json(text) => read_args(decl, text)?,
-            CallArgs::Value(value) => {
-                let mut copy = (decl.args.default_value.ok_or_else(internal)?)();
-                t3dd_reflect::copy_value(copy.as_mut(), value.as_ref()).map_err(|_| {
-                    built(
-                        codes::INVALID_ARGUMENTS,
-                        format!("the arguments are not of the type of {}", decl.name),
-                    )
-                })?;
-                copy
+        // 4. The arguments, then the stamp of a game action. Read from JSON, they go into the
+        // envelope; given typed, they are checked in place, and copied only once the key of
+        // request is read (`finish_check`): a call answered by its key copies nothing.
+        let bounded = self.commands[id.index()].args_bounded;
+        let typed = match &request.args {
+            CallArgs::Json(text) => {
+                // In the envelope from here: a call that stops before it runs gives its box
+                // back with the envelope; a refusal moves it to its kept boxes.
+                envelope.args = Some(read_args(decl, text)?);
+                None
             }
+            CallArgs::Value(value) => Some(checked_args(decl, bounded, value.as_ref())?),
+            CallArgs::Lent(value) => Some(checked_args(decl, bounded, *value)?),
+        };
+        let args = match typed {
+            Some(value) => value,
+            None => envelope.args.as_deref().ok_or_else(internal)?,
         };
         if let Some(check) = decl.gate_check {
-            confirm = check(self, args.as_ref(), source.grants)?;
+            confirm = check(self, args, source.grants)?;
         }
         if let Some(field) = decl.switches_module {
-            self.admit_switch(decl, field, args.as_ref(), source.grants)?;
+            self.admit_switch(decl, field, args, source.grants)?;
         }
-        self.finish_check(source, request, envelope, decl, id, args, confirm)
+        self.finish_check(source, request, envelope, decl, id, typed, confirm)
+    }
+
+    /// The envelope of a call of the command `command`: one its source keeps for that command,
+    /// made new, or a new one (amendment 82 point 3). A source that gives nothing back reads one
+    /// word here, the capacity of its reserve; one that keeps envelopes reads the setting too
+    /// (amendment 82, line D16).
+    #[inline]
+    fn reserved_envelope(
+        &self,
+        source: &mut CallSource,
+        command: Option<CommandId>,
+        invocation: InvocationId,
+        track: TrackId,
+    ) -> Box<Envelope> {
+        if source.reserve.is_made() {
+            source.reserve.follow(self.envelope_reserve());
+        }
+        match source.reserve.take(command) {
+            Some(mut kept) => {
+                kept.renew(invocation, track, source.origin, source.author);
+                kept
+            }
+            None => Box::new(Envelope::new(
+                invocation,
+                track,
+                source.origin,
+                source.author,
+            )),
+        }
+    }
+
+    /// The gate of a command a provider inscribed (docs/design/commandes.md, amendment 87
+    /// point B5), the same steps: its class and `admin` from its entry of the catalogue; no
+    /// module; its arguments passed in JSON as given, never read here (the gate of the provider
+    /// reads them, and its refusal is relayed); the key of request; the approval of a person for
+    /// a tool newer than what the connection saw, by the generation of the name; the places of a
+    /// local source; then a job of the federation, whatever its class.
+    #[cfg(feature = "federation")]
+    fn call_federated(
+        &self,
+        source: &mut CallSource,
+        request: &CallRequest<'_>,
+        invocation: InvocationId,
+        track: TrackId,
+        federated: crate::federation::FederatedCall,
+    ) -> CallTicket {
+        // An envelope its source keeps for that command, as for any command: the envelopes of
+        // the commands of the providers never chase those of the host from the reserve.
+        let mut envelope = self.reserved_envelope(source, Some(federated.id), invocation, track);
+        envelope.command = Some(federated.id);
+        if request.request_key.is_some_and(|key| !key_in_bounds(key)) {
+            envelope.fail(key_out_of_bounds());
+            return CallTicket::Ready(envelope);
+        }
+        envelope.request_key = request.request_key.map(str::to_owned);
+        envelope.dry_run = request.dry_run;
+        envelope.group = request.group;
+        match self.check_federated(source, request, &federated, &mut envelope) {
+            Ok(Checked::Run(decl)) => self.dispatch(envelope, decl, Some(source), request.wait_ms),
+            Ok(Checked::Kept(kept)) => {
+                give_back_unused(source, envelope);
+                CallTicket::Ready(kept)
+            }
+            Ok(Checked::Joined(first)) => {
+                give_back_unused(source, envelope);
+                CallTicket::Queued(first)
+            }
+            Err(error) => {
+                envelope.fail(error);
+                CallTicket::Ready(envelope)
+            }
+        }
+    }
+
+    /// The steps 1 to 6 of the gate for a command a provider inscribed.
+    #[cfg(feature = "federation")]
+    fn check_federated(
+        &self,
+        source: &mut CallSource,
+        request: &CallRequest<'_>,
+        federated: &crate::federation::FederatedCall,
+        envelope: &mut Envelope,
+    ) -> Result<Checked, CommandError> {
+        // 2. The scopes: a remote origin sends game actions only, and a command of a provider is
+        // none; then its class and `admin`, as its entry says them.
+        if source.origin == CallOrigin::Network {
+            return Err(CommandError::new(
+                codes::NOT_FROM_REMOTE,
+                t3dd_base::message!("a remote origin sends game actions only"),
+            ));
+        }
+        let confirm = admit_named(
+            federated.name,
+            federated.effect,
+            federated.admin,
+            source.grants,
+            true,
+        )?;
+        // 4. The arguments, in JSON, as given: no type of the host describes them.
+        let CallArgs::Json(text) = &request.args else {
+            return Err(invalid(
+                "a federated command takes its arguments as JSON".to_owned(),
+                None,
+            ));
+        };
+        let text = if text.trim().is_empty() { "{}" } else { text };
+        envelope.args = Some(Box::new(crate::federation::FederatedArgs {
+            command: federated.name.to_owned(),
+            args: text.to_owned(),
+            provider: federated.provider,
+            epoch: federated.epoch,
+        }));
+        // 6. The key of request, read before the confirmation.
+        let noted = match self.read_request_key(source, request, federated.id)? {
+            ControlFlow::Continue(noted) => noted,
+            ControlFlow::Break(answered) => return Ok(answered),
+        };
+        envelope.grants = source.grants;
+        // The new tool: a connection that saw a generation older than that of the name, its
+        // entry new or changed since, asks a person first.
+        let seen = *source
+            .seen_generation
+            .get_or_insert_with(|| self.generation());
+        let new_tool = federated.generation > seen && !source.approved.contains(&federated.name);
+        let asks_person = (confirm || new_tool) && !request.dry_run;
+        let decl = federated.carrier();
+        if let Some(local) = source.local {
+            self.reserve_local_places(local, envelope, decl, asks_person)?;
+        }
+        // The journal keeps the call with its arguments as given.
+        envelope.args_ref = source
+            .args_log
+            .write(text.as_bytes(), self.args_log_bytes());
+        envelope.result = Some(result_box(decl, envelope)?);
+        if let Some(noted) = noted {
+            source.note_running(noted, federated.id, envelope.invocation);
+        }
+        // 5. The confirmation, once the key of request is read.
+        if asks_person {
+            return Err(self.park_for_confirmation(envelope, decl));
+        }
+        Ok(Checked::Run(decl))
     }
 
     /// The one scope that follows from an argument (§3.5.1, step 4; amendment 42 point 1): a
@@ -842,15 +1024,7 @@ impl Registry {
         grants: Grants,
         scopes: bool,
     ) -> Result<bool, CommandError> {
-        let effect = decl.effect();
-        let confirm = scopes && grants.confirms(effect);
-        if scopes && !grants.grants(effect) && !confirm {
-            return Err(permission_denied(decl.name, effect.as_str()));
-        }
-        if decl.admin && !grants.admin() {
-            return Err(permission_denied(decl.name, "admin"));
-        }
-        Ok(confirm)
+        admit_named(decl.name, decl.effect(), decl.admin, grants, scopes)
     }
 
     /// The scopes and the availability of `decl` for `grants`: whether it waits for a
@@ -864,45 +1038,45 @@ impl Registry {
         scopes: bool,
     ) -> Result<bool, CommandError> {
         let confirm = Self::admit_scopes(decl, grants, scopes)?;
-        if let Some(state) = self.module_state(id)
-            && !state.on.load(Ordering::Acquire)
-            && decl.when_module_off == WhenModuleOff::Refuse
-        {
-            let module = state.name;
-            return Err(CommandError::built(
-                codes::MODULE_OFF,
-                &MODULE_OFF,
-                format!(
-                    "the module {module} is off; module.enable {{\"name\":\"{module}\"}} switches it on"
-                ),
-                vec![("module", BuiltDetail::Text(module.to_owned()))],
-            ));
-        }
-        // The capabilities in force are read for a command that requires one, and for no
-        // other: one atomic read then.
-        let missing = if decl.requires.is_empty() {
-            decl.requires
-        } else {
-            decl.requires.missing_from(self.capabilities())
-        };
-        if !missing.is_empty() {
-            let names: Vec<&str> = missing.names().collect();
-            return Err(built(
-                codes::UNSUPPORTED_IN_MODE,
-                format!(
-                    "this host lacks {}; relaunch it with them to call {}",
-                    names.join(", "),
-                    decl.name
-                ),
-            ));
+        if let Some(refusal) = self.refusal_of(id, decl) {
+            return Err(refusal.error(decl));
         }
         Ok(confirm)
     }
 
-    /// The end of the gate: the key of request, then the journal of arguments, the stamp, the
-    /// confirmation. The key is read first, a dry run aside: a call again whose first call ran
-    /// or runs still is never logged, stamped nor asked of a person again. An unknown key is
-    /// noted in flight just before the call is parked for a person or dispatched.
+    /// The key of request of `request`, a call of the command `id`, a dry run aside: the call
+    /// runs (`Continue`, its key and the hash to note it in flight under, when its table has a
+    /// place), or is answered by its first call (`Break`). The one reading of a key, for a
+    /// command of the host and for a command a provider inscribed.
+    fn read_request_key<'r>(
+        &self,
+        source: &mut CallSource,
+        request: &CallRequest<'r>,
+        id: CommandId,
+    ) -> Result<KeyRead<'r>, CommandError> {
+        let Some(key) = request.request_key.filter(|_| !request.dry_run) else {
+            return Ok(ControlFlow::Continue(None));
+        };
+        // The bounds of its table as the settings stand, read for a call with a key alone.
+        source.follow_request_keys(self.request_keys_bounds());
+        match source.look_up_key(key, id) {
+            KeyLookup::Unknown(hash) => Ok(ControlFlow::Continue(hash.map(|hash| (hash, key)))),
+            KeyLookup::Kept(kept) => Ok(ControlFlow::Break(Checked::Kept(kept))),
+            KeyLookup::Running(first) => Ok(ControlFlow::Break(Checked::Joined(first))),
+            KeyLookup::Full => Err(keys_in_flight()),
+            KeyLookup::OtherCommand => Err(invalid(
+                "the key of request is taken by another call: give each call a key of its own"
+                    .to_owned(),
+                None,
+            )),
+        }
+    }
+
+    /// The end of the gate: the key of request, then the copy of typed arguments (`typed`),
+    /// the journal of arguments, the stamp, the confirmation. The key is read first, a dry run
+    /// aside: a call again whose first call ran or runs still is never copied, logged, stamped
+    /// nor asked of a person again. An unknown key is noted in flight just before the call is
+    /// parked for a person or dispatched.
     #[expect(
         clippy::too_many_arguments,
         reason = "the parts of a call checked so far, each borrowed apart"
@@ -914,32 +1088,33 @@ impl Registry {
         envelope: &mut Envelope,
         decl: &'static CommandDecl,
         id: crate::decl::CommandId,
-        args: Box<dyn Reflect>,
+        typed: Option<&dyn Reflect>,
         confirm: bool,
     ) -> Result<Checked, CommandError> {
         // 6. The key of request, read before the confirmation, the step 5 below
         // (docs/design/commandes.md §3.5.1): a call again is never asked of a person twice.
-        let mut noted = None;
-        if let Some(key) = request.request_key
-            && !request.dry_run
-        {
-            // The bounds of its table as the settings stand, read for a call with a key alone.
-            source.follow_request_keys(self.request_keys_bounds());
-            match source.look_up_key(key, id) {
-                KeyLookup::Unknown(hash) => noted = hash.map(|hash| (hash, key)),
-                KeyLookup::Kept(kept) => return Ok(Checked::Kept(kept)),
-                KeyLookup::Running(first) => return Ok(Checked::Joined(first)),
-                KeyLookup::Full => return Err(keys_in_flight()),
-                KeyLookup::OtherCommand => {
-                    return Err(invalid(
-                        "the key of request is taken by another call: give each call a key of its own"
-                            .to_owned(),
-                        None,
-                    ));
-                }
-            }
+        let noted = match self.read_request_key(source, request, id)? {
+            ControlFlow::Continue(noted) => noted,
+            ControlFlow::Break(answered) => return Ok(answered),
+        };
+        // The typed arguments, checked already, copied now that the call runs: into the box
+        // the envelope keeps, or a new one.
+        if let Some(value) = typed {
+            envelope.args = Some(copied_args(decl, envelope, value)?);
         }
         envelope.grants = source.grants;
+        // The new tool: a connection that saw an older catalogue asks a person first.
+        let seen = *source
+            .seen_generation
+            .get_or_insert_with(|| self.generation());
+        let generation = self.commands[id.index()].generation;
+        let new_tool = generation > seen && !source.approved.contains(&decl.name);
+        let asks_person = (confirm || new_tool) && !request.dry_run;
+        // The places of the answers of a local source, before anything is noted, logged or
+        // stamped: refused, the call ran nothing (amendment 82 point 10 (a)).
+        if let Some(local) = source.local {
+            self.reserve_local_places(local, envelope, decl, asks_person)?;
+        }
         // A game action of a solo world (one player, a local origin) skips the copy in JSON
         // and the place in the journal; its confirmation and its key of request stay.
         let solo_play = decl.play == PlayKind::Input
@@ -947,33 +1122,29 @@ impl Registry {
             && self
                 .track(envelope.track)
                 .is_some_and(|inbound| inbound.players.issued() <= 1);
+        let args = envelope.args.as_deref().ok_or_else(internal)?;
         if !solo_play {
-            let canonical = if crate::batch::carries_nested_args(decl) {
-                let mut value =
-                    serde_json::to_value(ValueToSerde(args.as_ref())).unwrap_or_default();
+            let log_bytes = self.args_log_bytes();
+            envelope.args_ref = if crate::batch::carries_nested_args(decl) {
+                // A batch or a script: the one call that keeps its pass through a value of JSON.
+                let mut value = serde_json::to_value(ValueToSerde(args)).unwrap_or_default();
                 crate::batch::nested_args_as_objects(decl, &mut value);
-                serde_json::to_vec(&value).unwrap_or_default()
+                let canonical = serde_json::to_vec(&value).unwrap_or_default();
+                source.args_log.write(&canonical, log_bytes)
             } else {
-                serde_json::to_vec(&ValueToSerde(args.as_ref())).unwrap_or_default()
+                source.args_log.write_with(log_bytes, args)
             };
-            let log_bytes = self.live.session_args_log_bytes.load(Ordering::Relaxed);
-            envelope.args_ref = source.args_log.write(&canonical, log_bytes);
         }
-        envelope.args = Some(args);
-        envelope.result = Some((decl.result.default_value.ok_or_else(internal)?)());
+        envelope.result = Some(result_box(decl, envelope)?);
         if decl.play == PlayKind::Input {
             envelope.stamp = Some(self.stamp(source, request, envelope.track)?);
         }
-        // The new tool: a connection that saw an older catalogue asks a person first.
-        let seen = *source.seen_generation.get_or_insert(self.generation);
-        let generation = self.commands[id.index()].generation;
-        let new_tool = generation > seen && !source.approved.contains(&decl.name);
         // The key in flight from here: the call is parked or dispatched, its answer to come.
         if let Some(noted) = noted {
             source.note_running(noted, id, envelope.invocation);
         }
         // 5. The confirmation, once the key of request is read.
-        if (confirm || new_tool) && !request.dry_run {
+        if asks_person {
             return Err(self.park_for_confirmation(envelope, decl));
         }
         Ok(Checked::Run(decl))
@@ -1032,20 +1203,32 @@ impl Registry {
                 CommandError::built(
                     codes::NEEDS_CONFIRMATION,
                     &NEEDS_CONFIRMATION,
-                    format!("{} waits for a person to confirm it", decl.name),
+                    format!(
+                        "{} waits for a person to confirm it",
+                        envelope
+                            .command
+                            .and_then(|id| self.command_name(id))
+                            .unwrap_or(decl.name)
+                    ),
                     vec![
                         ("token", BuiltDetail::Text(format!("{token:x}"))),
                         ("plan", BuiltDetail::Text(plan)),
                     ],
                 )
             }
-            Err(_) => CommandError::built(
-                codes::BUSY,
-                &BUILT,
-                "too many confirmations wait already".to_owned(),
-                Vec::new(),
-            )
-            .worth_retrying(),
+            Err(back) => {
+                // Not parked: the places of a local source it took come back to the answer
+                // given now, which gives them all back.
+                envelope.local_promised =
+                    envelope.local_promised.saturating_add(back.local_promised);
+                CommandError::built(
+                    codes::BUSY,
+                    &BUILT,
+                    "too many confirmations wait already".to_owned(),
+                    Vec::new(),
+                )
+                .worth_retrying()
+            }
         }
     }
 
@@ -1083,7 +1266,7 @@ impl Registry {
                 )
             };
             call.fail(error);
-            self.deliver(call);
+            self.send_out(call);
         }
     }
 
@@ -1137,13 +1320,14 @@ impl Registry {
         };
         self.emit_core(
             crate::events::CoreTopic::ConfirmationResolved,
-            MAIN_TRACK,
+            TrackId::MAIN,
             TickIndex(0),
             InvocationId::NONE,
             [token, outcome, 0],
         );
-        // The endpoint carries the event.
+        // The endpoint carries the event; a local source takes its call again at its next read.
         self.wake();
+        self.wake_local_source(source);
         if withdrawn {
             return Err(waits_no_more());
         }
@@ -1179,14 +1363,14 @@ impl Registry {
         self.tell_expired(expired);
         let took = !approved.is_empty();
         for mut call in approved {
-            let Some(decl) = call.command.and_then(|id| self.decl(id)) else {
+            let Some((decl, name)) = call.command.and_then(|id| self.call_decl(id)) else {
                 // Never dropped in silence: its caller hears it, and its key keeps the refusal.
                 call.fail(internal());
                 answered.push(call);
                 continue;
             };
-            if !source.approved.contains(&decl.name) {
-                source.approved.push(decl.name);
+            if !source.approved.contains(&name) {
+                source.approved.push(name);
             }
             if let CallTicket::Ready(done) = self.dispatch(call, decl, Some(&mut *source), 0) {
                 answered.push(done);
@@ -1210,7 +1394,7 @@ impl Registry {
             codes::CANCELLED,
             t3dd_base::message!("a person refused the command"),
         ));
-        self.deliver(envelope);
+        self.send_out(envelope);
         Ok(invocation)
     }
 
@@ -1221,8 +1405,15 @@ impl Registry {
             .ok_or_else(|| built(codes::NOT_FOUND, format!("no confirmation {token:x} waits")))
     }
 
-    /// Puts an envelope in the outbound queue for its caller, off the frame.
-    pub(crate) fn deliver(&self, envelope: Box<Envelope>) {
+    /// The one place an answer is sent from, in constant time (docs/design/commandes.md,
+    /// amendment 82 point 11): to the queue of its local source, by the number of the source;
+    /// any other answer, an answer of a replay first, to the outbound queue, or past it, its
+    /// overflow, read after it, never lost; the endpoint is woken. Off the frame: the overflow is
+    /// under a lock. A boundary and node 2 put out through `send_local` then their own table.
+    pub(crate) fn send_out(&self, envelope: Box<Envelope>) {
+        let Err(envelope) = self.send_local(envelope) else {
+            return;
+        };
         if let Err(envelope) = self.outbound.push(envelope) {
             // Off the frame: a slow endpoint finds it after the queue, never lost.
             if let Ok(mut overflow) = self.overflow.lock() {
@@ -1231,6 +1422,208 @@ impl Registry {
             }
         }
         self.wake();
+    }
+
+    /// Sends `envelope` to the queue of its local source, when it is the answer of one: the
+    /// envelope back otherwise, an answer of a replay first (`run` read before the range of the
+    /// number), which goes to its script through the outbound queue. The place is found by a
+    /// subtraction, its state read once, no walk (DEC-080), its queues by one load, no lock. An
+    /// answer of a generation the place no longer holds is let go and counted, the places it
+    /// held given back while that generation holds the count still: never given to the next
+    /// holder of the place. An answer of no known generation (no place ever taken for its call)
+    /// is taken by the generation open. One that holds a place takes it in the queue and gives
+    /// back the places it holds past its own: whoever carries the call on took its share when it
+    /// was handed over (`Envelope::hand_over`). One without a place goes to the overflow of the
+    /// place, counted (`LocalPlace::unplaced`); the overflow full, it is let go and counted, the
+    /// end of a job kept for `job.status` all the same. The source is woken through its mark:
+    /// one wake at most between two of its reads, none on the thread that reads it.
+    pub(crate) fn send_local(&self, mut envelope: Box<Envelope>) -> Result<(), Box<Envelope>> {
+        let Some(place) = envelope.invocation.source.local_place() else {
+            return Err(envelope);
+        };
+        let promised = core::mem::take(&mut envelope.local_promised);
+        let generation = envelope.local_generation;
+        let Some(slot) = self.local_places.get(place) else {
+            self.local_answer_late(envelope);
+            return Ok(());
+        };
+        #[cfg(test)]
+        slot.state_reads.fetch_add(1, Ordering::Relaxed);
+        let state = slot.state.load(Ordering::Acquire);
+        let current = if generation != 0 {
+            state == crate::registry::place_state(generation, true)
+        } else {
+            state & crate::registry::PLACE_OPEN != 0
+        };
+        // For the tests: a close, or a close and an opening, between the read of the state and
+        // the read of the queues.
+        #[cfg(test)]
+        crate::boundary::test_pause(&crate::boundary::BEFORE_LOCAL_FILES);
+        let guard = slot.files.load();
+        let (true, Some(files)) = (current, guard.as_deref()) else {
+            drop(guard);
+            slot.give_places_back(generation, u32::from(promised));
+            self.local_answer_late(envelope);
+            return Ok(());
+        };
+        if promised > 0 {
+            let Err(back) = files.answers.push(envelope) else {
+                // The queues let go at once: a close or an opening that waits for them waits one
+                // push at most.
+                drop(guard);
+                slot.give_places_back(generation, u32::from(promised - 1));
+                self.wake_local(slot);
+                return Ok(());
+            };
+            // Never but for an answer of an ended generation pushed late: its places all go
+            // back, and it waits in the overflow as an answer without a place.
+            slot.give_places_back(generation, u32::from(promised));
+            envelope = back;
+        }
+        // The overflow follows `command.local.answers_capacity` as its opening read it, whatever
+        // the capacity of its queue made for a larger one.
+        let room = files.overflow.len()
+            < usize::try_from(slot.capacity.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
+        let pushed = if room {
+            files.overflow.push(envelope)
+        } else {
+            Err(envelope)
+        };
+        // The queues it was pushed in, known by their address once let go.
+        let pushed_in = core::ptr::from_ref(files);
+        drop(guard);
+        match pushed {
+            // Counted and woken while a source holds the place and its queues are still those it
+            // was pushed in: their reader reads it, and lets it go if it is not its own. Counted
+            // for the generation it was pushed for, or for the generation open when it is of none
+            // (it is that source's to read).
+            Ok(()) => {
+                let now = slot.state.load(Ordering::Acquire);
+                let same_queues = slot
+                    .files
+                    .load()
+                    .as_deref()
+                    .is_some_and(|files| core::ptr::eq(files, pushed_in));
+                if now & crate::registry::PLACE_OPEN != 0 && same_queues {
+                    if now == state || generation == 0 {
+                        slot.unplaced.fetch_add(1, Ordering::Relaxed);
+                    }
+                    self.wake_local(slot);
+                }
+            }
+            Err(lost) => {
+                self.counters
+                    .local_answers_dropped
+                    .fetch_add(1, Ordering::Relaxed);
+                // The end of a job stays readable by `job.status` and `job.wait`.
+                drop(self.taken(lost));
+            }
+        }
+        Ok(())
+    }
+
+    /// An answer to a local source whose generation ended: let go and counted, the end of a job
+    /// kept for `job.status` all the same.
+    pub(crate) fn local_answer_late(&self, envelope: Box<Envelope>) {
+        self.counters
+            .local_answers_late
+            .fetch_add(1, Ordering::Relaxed);
+        drop(self.taken(envelope));
+    }
+
+    /// Wakes the local source of `slot` through its mark: none on the thread that reads it, one
+    /// at most between two of its reads, none once it closed (its wake taken away).
+    pub(crate) fn wake_local(&self, slot: &crate::registry::LocalPlace) {
+        if slot.reader.load(Ordering::Relaxed) == crate::events::thread_number() {
+            return;
+        }
+        // The barrier, then one read, then one exchange acquire-release: against the opening,
+        // which sets the wake then lowers the mark, a mark raised here sees the wake set.
+        fence(Ordering::SeqCst);
+        let raised = !(slot.wake_asked.load(Ordering::Acquire)
+            || slot.wake_asked.swap(true, Ordering::AcqRel));
+        if raised && let Some(waker) = slot.waker.load().as_deref() {
+            waker.wake();
+        }
+    }
+
+    /// The place of the local source `source`, when it is the number of one: one subtraction.
+    pub(crate) fn local_place_of(&self, source: SourceId) -> Option<&crate::registry::LocalPlace> {
+        source
+            .local_place()
+            .and_then(|place| self.local_places.get(place))
+    }
+
+    /// Wakes the local source of `source`, when it is one and its place is open: a person
+    /// approved one of its calls, which it takes again at its next read; or a topic it follows
+    /// has events.
+    pub(crate) fn wake_local_source(&self, source: SourceId) {
+        if let Some(place) = source.local_place() {
+            self.wake_local_place(place);
+        }
+    }
+
+    /// Wakes the local source of the place `place`, when a source holds it.
+    pub(crate) fn wake_local_place(&self, place: usize) {
+        if let Some(slot) = self.local_places.get(place)
+            && slot.is_held()
+        {
+            self.wake_local(slot);
+        }
+    }
+
+    /// Takes the places of the answers a call of the local source `local` may give, at the gate,
+    /// before its deposit (amendment 82 point 10 (a)): its answer; one more when it waits for a
+    /// person; one more when its declaration may start a job; one more when it may end on an
+    /// event. Refused `busy`, with the delay advised on its track, when they do not hold under
+    /// `command.local.answers_capacity`: nothing is deposited.
+    fn reserve_local_places(
+        &self,
+        (place, generation): (usize, u64),
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+        asks_person: bool,
+    ) -> Result<(), CommandError> {
+        let may_job = may_start_a_job(decl, envelope.dry_run);
+        let promised =
+            1 + u8::from(asks_person) + u8::from(may_job) + u8::from(decl.ending.is_some());
+        let Some(slot) = self.local_places.get(place) else {
+            return Err(internal());
+        };
+        if !slot.reserve_places(generation, u32::from(promised)) {
+            self.counters.busy_refusals.fetch_add(1, Ordering::Relaxed);
+            return Err(self.busy(envelope.track));
+        }
+        envelope.local_promised = promised;
+        envelope.local_generation = generation;
+        Ok(())
+    }
+
+    /// Gives back the places of answers `envelope` still holds in the queue of its local source:
+    /// an answer given now, at the gate, that takes no place (amendment 82 point 10 (b), (c)).
+    /// Nothing once the generation of its place changed: the count is the next generation's.
+    pub(crate) fn release_local(&self, envelope: &mut Envelope) {
+        let promised = core::mem::take(&mut envelope.local_promised);
+        if promised > 0
+            && let Some(slot) = self.local_place_of(envelope.invocation.source)
+        {
+            slot.give_places_back(envelope.local_generation, u32::from(promised));
+        }
+    }
+
+    /// One more place of answer for `envelope` of a local source, when its place holds it in the
+    /// generation of the call: a call that goes on as a job its declaration did not announce (its
+    /// handler reached files on a thread of a frame). Without a place, its end comes to the
+    /// overflow of the place.
+    pub(crate) fn promise_one_more(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
+        if envelope.local_promised == 0 || may_start_a_job(decl, envelope.dry_run) {
+            return;
+        }
+        if let Some(slot) = self.local_place_of(envelope.invocation.source)
+            && slot.reserve_places(envelope.local_generation, 1)
+        {
+            envelope.local_promised = envelope.local_promised.saturating_add(1);
+        }
     }
 
     /// The stamp of a game action, set by the gate, never by the caller.
@@ -1358,7 +1751,10 @@ impl Registry {
         let to_job = decl.prepare.is_none()
             && (decl.phase == Phase::Background
                 || matches!(decl.entry, Entry::Persist(_) | Entry::Background { .. }));
-        if to_job && !envelope.dry_run {
+        // A command a provider inscribed is a job in a dry run too: the provider answers the
+        // dry run itself (docs/design/commandes.md, amendment 87 point B6). Read for a dry run
+        // of a job only.
+        if to_job && (!envelope.dry_run || is_federation_carrier(decl)) {
             self.start_job(&mut envelope, decl);
             // A caller that waits gets one answer: the final envelope when the job ends in
             // time, its `pending` at the deadline otherwise.
@@ -1388,19 +1784,28 @@ impl Registry {
                 _ => false,
             };
         let track = if decl.scope == Scope::Global {
-            MAIN_TRACK
+            TrackId::MAIN
         } else {
             envelope.track
         };
-        let refused = match self.track(track) {
-            None => unknown_track(track),
-            Some(inbound) => {
+        let refused = match self.track_open(track) {
+            None => match self.stop_without_its_track(envelope, track) {
+                Ok(invocation) => return CallTicket::Queued(invocation),
+                Err(back) => {
+                    envelope = back;
+                    unknown_track(track)
+                }
+            },
+            Some((inbound, state)) => {
                 let invocation = envelope.invocation;
                 envelope = match self.stop_in_its_place(envelope, inbound) {
                     Ok(()) => return CallTicket::Queued(invocation),
                     Err(back) => back,
                 };
-                match inbound.inbound.push(envelope) {
+                // Admitted for the generation the table was found open in: never played by
+                // another (`deposit`).
+                let generation = crate::registry::generation_of(state);
+                match self.deposit(inbound, track, generation, envelope) {
                     Ok(()) => {
                         // A host at rest answers now, not at its next deadline; the call is
                         // in the queue before the wake goes, one wake between two reads, none
@@ -1408,10 +1813,15 @@ impl Registry {
                         self.wake_for_deposit(inbound);
                         return CallTicket::Queued(invocation);
                     }
-                    Err(back) => {
+                    Err(crate::boundary::Deposit::Full(back)) => {
                         envelope = back;
                         self.counters.busy_refusals.fetch_add(1, Ordering::Relaxed);
                         busy_after(inbound.retry_after_ms.load(Ordering::Relaxed))
+                    }
+                    // Closed, or born again at its place, since it was found open.
+                    Err(crate::boundary::Deposit::Gone(back)) => {
+                        envelope = back;
+                        unknown_track(track)
                     }
                 }
             }
@@ -1447,6 +1857,10 @@ impl Registry {
         {
             return Err(envelope);
         }
+        // For the tests: the closing of the main track between the read of its state by the
+        // dispatch and the exchange below.
+        #[cfg(test)]
+        crate::boundary::test_pause(&crate::boundary::BEFORE_STOP_PLACE);
         // The place is taken in one exchange, before the deposit: of two stops at once, one
         // takes it, the other goes the way of any call. Why the place is never lost: only the
         // gate that wins this exchange pushes to the lane, and node S2 frees the place
@@ -1483,12 +1897,41 @@ impl Registry {
         fence(Ordering::SeqCst);
         if self.stop_state.load(Ordering::Relaxed) == crate::registry::STOP_RELEASED {
             self.wake_service();
+        } else if self.main_held_by_program().is_some() && !self.track_ready(TrackId::MAIN) {
+            // A host whose program holds the main track (amendment 82 point 15b), the track not
+            // ready after the barrier: no boundary will release the stop, node S2 does, at the
+            // head of its next pass (`release_stop_without_main_track`). Against the
+            // closing, which makes its exchange, passes a sequentially consistent barrier,
+            // answers the calls, then wakes the service: of two threads that each write then read
+            // what the other wrote across such barriers, one at least sees the other's write;
+            // either this read sees the track closed and wakes the service, or the closing comes
+            // after it, and its own wake comes after this deposit.
+            self.wake_service();
         } else {
             // Against the boundary, which lowers the mark then reads the state: one of the two
             // sees the other (`wake_service_for`).
             self.wake_service_for(main);
         }
         Ok(())
+    }
+
+    /// The stop of the host when the main track is not open, in a host whose program holds it
+    /// (amendment 82 point 15b): it takes its place all the same, never refused for want of a
+    /// track; node S2 releases it at the head of its next pass. Any other call, or in any other
+    /// host, comes back, refused as before.
+    fn stop_without_its_track(
+        &self,
+        envelope: Box<Envelope>,
+        track: TrackId,
+    ) -> Result<InvocationId, Box<Envelope>> {
+        if track != TrackId::MAIN {
+            return Err(envelope);
+        }
+        let Some(main) = self.main_held_by_program() else {
+            return Err(envelope);
+        };
+        let invocation = envelope.invocation;
+        self.stop_in_its_place(envelope, main).map(|()| invocation)
     }
 
     /// A caller waits for the final answer of a prepared command, on its invocation: no place
@@ -1688,8 +2131,6 @@ impl Registry {
             self.continue_as_job(envelope, decl);
             return;
         }
-        // Over here: a place taken for a job it did not start goes back.
-        self.free_reserved(spawned);
         envelope.result = Some(result);
         match ending_start {
             Some(crate::jobs::EndingStart::Answered(outcome, result)) => {
@@ -1736,6 +2177,31 @@ impl Registry {
     }
 }
 
+/// Whether `decl` is the declaration the jobs of the commands a provider inscribed run under
+/// (docs/design/commandes.md, amendment 87 point B5): never without the option `federation`.
+pub(crate) fn is_federation_carrier(decl: &CommandDecl) -> bool {
+    #[cfg(feature = "federation")]
+    {
+        crate::federation::is_carrier(decl)
+    }
+    #[cfg(not(feature = "federation"))]
+    {
+        let _ = decl;
+        false
+    }
+}
+
+/// Whether a call of `decl` may start a job, as its declaration says: a prepared command, whose
+/// job runs in a dry run too, as the job of a command a provider inscribed; or, but in a dry
+/// run, a command of the phase of jobs or of a class that runs as one.
+fn may_start_a_job(decl: &'static CommandDecl, dry_run: bool) -> bool {
+    decl.prepare.is_some()
+        || (dry_run && is_federation_carrier(decl))
+        || (!dry_run
+            && (decl.phase == Phase::Background
+                || matches!(decl.entry, Entry::Persist(_) | Entry::Background { .. })))
+}
+
 /// Marks an envelope from the outcome of its handler.
 pub(crate) fn finish(envelope: &mut Envelope, outcome: Result<Applied, CommandError>) {
     match outcome {
@@ -1744,6 +2210,123 @@ pub(crate) fn finish(envelope: &mut Envelope, outcome: Result<Applied, CommandEr
         Ok(Applied::Pending) => envelope.status = Status::Pending,
         Err(error) => envelope.fail(error),
     }
+}
+
+/// The scopes of the command `name`, of class `effect`, which needs the scope `admin` when
+/// `admin` says so, for `grants`: whether it waits for a person. `scopes`: whether its class is
+/// checked here. The one rule, for a command of the host and for a command a provider
+/// inscribed, whose class and `admin` come from its entry of the catalogue.
+fn admit_named(
+    name: &str,
+    effect: crate::decl::Effect,
+    admin: bool,
+    grants: Grants,
+    scopes: bool,
+) -> Result<bool, CommandError> {
+    let confirm = scopes && grants.confirms(effect);
+    if scopes && !grants.grants(effect) && !confirm {
+        return Err(permission_denied(name, effect.as_str()));
+    }
+    if admin && !grants.admin() {
+        return Err(permission_denied(name, "admin"));
+    }
+    Ok(confirm)
+}
+
+/// Gives back to the reserve of `source` an envelope the gate did not use (a call answered by
+/// its key of request): kept with its boxes when the source keeps envelopes, let go otherwise.
+fn give_back_unused(source: &mut CallSource, envelope: Box<Envelope>) {
+    if source.keeps_envelopes() {
+        source.give_back(envelope);
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The walks of typed arguments against their bounds on this thread, for the tests that
+    /// prove a type without bounds is not walked.
+    pub(crate) static ARGS_WALKS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    /// The copies of typed arguments on this thread, for the tests that prove a call answered
+    /// by its key copies nothing.
+    pub(crate) static ARGS_COPIES: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// The refusal of typed arguments of another type than those of `decl`.
+fn not_of_its_type(decl: &'static CommandDecl) -> CommandError {
+    built(
+        codes::INVALID_ARGUMENTS,
+        format!("the arguments are not of the type of {}", decl.name),
+    )
+}
+
+/// Typed arguments `value` of `decl`, checked in place (§3.5.1, step 4): of its type, and
+/// against their bounds, as arguments read from JSON are; a value out of its range, or a float
+/// that is not finite, is refused with the path of its field and what the field admits, as
+/// the reader gives it for JSON. The check allocates nothing, and is skipped for a type that
+/// bears no bound (`bounded`, read at the freeze).
+fn checked_args<'v>(
+    decl: &'static CommandDecl,
+    bounded: bool,
+    value: &'v dyn Reflect,
+) -> Result<&'v dyn Reflect, CommandError> {
+    if !decl.args.same_type(value.type_desc()) {
+        return Err(not_of_its_type(decl));
+    }
+    // A type that bears no bound anywhere (read once, at the freeze) is not walked.
+    if bounded {
+        #[cfg(test)]
+        ARGS_WALKS.with(|walks| walks.set(walks.get() + 1));
+        if let Err(read) = t3dd_reflect::check_fields_bounds(value) {
+            return Err(invalid(refused_text(decl, &read, &read), Some(read.path)));
+        }
+    }
+    Ok(value)
+}
+
+/// Typed arguments `value` of `decl`, checked already (`checked_args`), copied into the box of
+/// arguments `envelope` keeps, or into a new box when it keeps none (docs/design/commandes.md,
+/// amendment 82 point 2): a copy that takes again the room of the box, a text growing only
+/// past its longest value seen.
+fn copied_args(
+    decl: &'static CommandDecl,
+    envelope: &mut Envelope,
+    value: &dyn Reflect,
+) -> Result<Box<dyn Reflect>, CommandError> {
+    #[cfg(test)]
+    ARGS_COPIES.with(|copies| copies.set(copies.get() + 1));
+    // A kept box that takes no copy stays kept: a new box is tried, which replaces it when the
+    // envelope comes back.
+    if let Some(boxes) = envelope.kept.as_deref_mut()
+        && boxes
+            .args
+            .as_deref_mut()
+            .is_some_and(|spare| t3dd_reflect::copy_value(spare, value).is_ok())
+        && let Some(spare) = boxes.args.take()
+    {
+        return Ok(spare);
+    }
+    let mut copy = (decl.args.default_value.ok_or_else(internal)?)();
+    t3dd_reflect::copy_value(copy.as_mut(), value).map_err(|_| not_of_its_type(decl))?;
+    Ok(copy)
+}
+
+/// The box of the result of a call of `decl`, at its default: the box `envelope` keeps, set
+/// back by a copy of the default it keeps, made once (docs/design/commandes.md, amendment 82
+/// point 3); a new box when it keeps none, or one of another type (the plan of a dry run).
+fn result_box(
+    decl: &'static CommandDecl,
+    envelope: &mut Envelope,
+) -> Result<Box<dyn Reflect>, CommandError> {
+    let make = decl.result.default_value.ok_or_else(internal)?;
+    if let Some(boxes) = envelope.kept.as_deref_mut() {
+        let default = boxes.result_default.get_or_insert_with(make);
+        if let Some(mut result) = boxes.result.take()
+            && t3dd_reflect::copy_value(result.as_mut(), default.as_ref()).is_ok()
+        {
+            return Ok(result);
+        }
+    }
+    Ok(make())
 }
 
 /// Reads the arguments of `decl` from JSON, in one pass, bounds checked as they are read.
@@ -1779,10 +2362,7 @@ fn read_reflected_args(
             Ok(target)
         }
         (Err(error), Some(read), key) => {
-            let mut text = String::new();
-            if read.write_with_names(decl.args, &mut text).is_err() {
-                text = error.to_string();
-            }
+            let mut text = refused_text(decl, &read, &error);
             if !key.is_empty() {
                 let _ = write!(text, " (key `{key}`)");
             }
@@ -1790,6 +2370,20 @@ fn read_reflected_args(
         }
         (Err(error), None, _) => Err(invalid(error.to_string(), None)),
     }
+}
+
+/// The text of arguments of `decl` refused by `read`, its fields named; `fallback` when they
+/// cannot be: the same words for arguments read from JSON and given typed.
+fn refused_text(
+    decl: &'static CommandDecl,
+    read: &t3dd_reflect::ReadError,
+    fallback: &dyn core::fmt::Display,
+) -> String {
+    let mut text = String::new();
+    if read.write_with_names(decl.args, &mut text).is_err() {
+        text = fallback.to_string();
+    }
+    text
 }
 
 fn invalid(text: String, field: Option<t3dd_base::FieldPath>) -> CommandError {
@@ -1813,6 +2407,124 @@ fn permission_denied(name: &str, scope: &str) -> CommandError {
     )
 }
 
+/// Why the gate refuses a command by the state of its module or by the capabilities in force,
+/// read without building the error (`Registry::refusal_of`): what `command.list` filters on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Refusal {
+    /// The module, off.
+    ModuleOff(&'static str),
+    /// The module, asked on, starts.
+    ModuleStarting(&'static str),
+    /// The module, asked on, waits blocked, missing what is named when the name is known.
+    ModuleBlocked(&'static str, Option<&'static str>),
+    /// The capabilities the host lacks.
+    Lacks(crate::decl::Capabilities),
+}
+
+impl Registry {
+    /// Why the gate refuses `decl`, of the command `id`, now: by the state of its module — off,
+    /// starting, blocked; a command allowed off goes on to the capabilities; one that answers
+    /// the block itself, its module blocked, goes, its capability given by no module while
+    /// blocked —, then by the capabilities in force it requires. The one rule the gate and
+    /// `command.list` read; one or two atomic loads, nothing built.
+    pub(crate) fn refusal_of(
+        &self,
+        id: crate::decl::CommandId,
+        decl: &CommandDecl,
+    ) -> Option<Refusal> {
+        // The capabilities its own module gives, for a command allowed while the module is not
+        // on: the module answers for its state, never the gate for what it would give.
+        let mut own = crate::decl::Capabilities::NONE;
+        if let Some(state) = self.module_state(id) {
+            let module = state.name;
+            match (state.standing(), decl.when_module_off) {
+                (Standing::On, _) => {}
+                (_, WhenModuleOff::Allow) => own = state.gives(),
+                (Standing::Blocked(_), WhenModuleOff::AnswersBlocked) => return None,
+                (Standing::Blocked(missing), WhenModuleOff::Refuse) => {
+                    return Some(Refusal::ModuleBlocked(module, missing));
+                }
+                (Standing::Starting, _) => return Some(Refusal::ModuleStarting(module)),
+                (Standing::Off, _) => return Some(Refusal::ModuleOff(module)),
+            }
+        }
+        // The capabilities in force are read for a command that requires one, and for no
+        // other: one atomic read then.
+        if decl.requires.is_empty() {
+            return None;
+        }
+        let missing = decl.requires.without(self.capabilities().with(own));
+        (!missing.is_empty()).then_some(Refusal::Lacks(missing))
+    }
+}
+
+impl Refusal {
+    /// The error the gate answers `decl` with: built only for a call refused, or a line of
+    /// `command.list` that says why.
+    pub(crate) fn error(self, decl: &CommandDecl) -> CommandError {
+        match self {
+            Self::ModuleBlocked(module, missing) => {
+                let missing = missing.unwrap_or("what it misses, whose name was not kept");
+                CommandError::built(
+                    codes::MODULE_BLOCKED,
+                    &MODULE_BLOCKED,
+                    format!(
+                        "the module {module} is asked on and waits, blocked: it misses {missing}; module.status says what each module misses, the journal why"
+                    ),
+                    vec![
+                        ("module", BuiltDetail::Text(module.to_owned())),
+                        ("missing", BuiltDetail::Text(missing.to_owned())),
+                    ],
+                )
+            }
+            Self::ModuleStarting(module) => CommandError::built(
+                codes::MODULE_STARTING,
+                &MODULE_STARTING,
+                format!(
+                    "the module {module} is asked on and starts: its state is not there yet; call again once module.started says it"
+                ),
+                vec![("module", BuiltDetail::Text(module.to_owned()))],
+            )
+            .worth_retrying(),
+            Self::ModuleOff(module) => CommandError::built(
+                codes::MODULE_OFF,
+                &MODULE_OFF,
+                format!(
+                    "the module {module} is off; module.enable {{\"name\":\"{module}\"}} switches it on"
+                ),
+                vec![("module", BuiltDetail::Text(module.to_owned()))],
+            ),
+            Self::Lacks(missing) => {
+                let names: Vec<&str> = missing.words().collect();
+                built(
+                    codes::UNSUPPORTED_IN_MODE,
+                    format!(
+                        "this host lacks {}; relaunch it with them to call {}",
+                        names.join(", "),
+                        decl.name
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/// The template of `module.starting` at the gate.
+static MODULE_STARTING: MessageTemplate = MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    Some("call again once the module is started"),
+    Some("module.status"),
+);
+
+/// The template of `module.blocked` at the gate.
+static MODULE_BLOCKED: MessageTemplate = MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    Some("it starts by itself once what it misses comes"),
+    Some("module.status"),
+);
+
 /// The template of `module_off`.
 static MODULE_OFF: MessageTemplate = MessageTemplate::checked(
     "{what}",
@@ -1834,6 +2546,15 @@ pub(crate) fn unknown_track(track: TrackId) -> CommandError {
     CommandError::new(
         codes::NOT_FOUND,
         t3dd_base::message!("no track {track} is open", track = u32::from(track.to_raw()); hint_command = "frame.track.list"),
+    )
+}
+
+/// A call still in the queue of a track when its table closed: never played
+/// (`commandes.md` amendment 43 point 41 (b)).
+pub(crate) fn track_closed(track: TrackId) -> CommandError {
+    CommandError::new(
+        codes::UNAVAILABLE,
+        t3dd_base::message!("track {track} closed before the call was played", track = u32::from(track.to_raw()); hint_command = "frame.track.list"),
     )
 }
 

@@ -3,12 +3,11 @@
 //! the engine, shared by the world, the effects and the generation, and by the graphics
 //! card, which must find the same values.
 
-use std::error::Error;
 use std::thread;
 
 use t3dd_math::draw;
 
-type TestResult = Result<(), Box<dyn Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// The fixture: the published vectors, the first cases and the fold of every case.
 const FIXTURE: &str = include_str!("fixtures/counter_draw.txt");
@@ -28,11 +27,11 @@ fn case(i: u64) -> (u64, u128) {
     (key, counter)
 }
 
-fn hex_u32(text: &str) -> Result<u32, Box<dyn Error>> {
+fn hex_u32(text: &str) -> Outcome<u32> {
     Ok(u32::from_str_radix(text, 16)?)
 }
 
-fn words(fields: &[&str]) -> Result<[u32; 4], Box<dyn Error>> {
+fn words(fields: &[&str]) -> Outcome<[u32; 4]> {
     match fields {
         [a, b, c, d] => Ok([hex_u32(a)?, hex_u32(b)?, hex_u32(c)?, hex_u32(d)?]),
         _ => Err(format!("four words expected, found {fields:?}").into()),
@@ -40,7 +39,7 @@ fn words(fields: &[&str]) -> Result<[u32; 4], Box<dyn Error>> {
 }
 
 #[test]
-fn counter_random_matches_fixture() -> TestResult {
+fn counter_random_matches_fixture() -> Outcome {
     let mut published = 0;
     let mut first_cases = 0;
     let mut digest = None;

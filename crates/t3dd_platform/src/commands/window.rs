@@ -7,15 +7,16 @@ use core::sync::atomic::Ordering;
 
 use t3dd_command::CommandError;
 use t3dd_ecs::{Resource, ResourceSet};
+use t3dd_math::PAIR_PARTS;
 use t3dd_reflect::Reflect;
 
-use crate::backend::{PAIR, WindowError};
+use crate::backend::WindowError;
 use crate::client::{
     AttentionKind, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec, WindowView,
 };
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::DisplayKey;
-use crate::settings::{InitialMode, WindowBaseSettings};
+use crate::settings::{WindowBaseSettings, WindowModeKind};
 
 /// The name of the state of the module, as its installation registers it: its stable name.
 pub(crate) const STATE_RESOURCE: &str = <WindowState as Resource>::DECL.desc.stable_name;
@@ -29,7 +30,7 @@ pub(crate) struct WindowState {
     pub(crate) client: WindowClient,
     /// `window.initial_mode`.
     #[reflect(skip)]
-    pub(crate) initial_mode: InitialMode,
+    pub(crate) initial_mode: WindowModeKind,
     /// `window.ime_default`.
     pub(crate) ime_default: bool,
     /// `window.decorations_default`.
@@ -208,7 +209,10 @@ impl WindowEntry {
 pub(crate) struct WindowList {
     /// The windows, in the order of their slots.
     pub windows: Vec<WindowEntry>,
-    /// The slot to read from next (`cursor`) when `limit` stopped the list; absent at its end.
+    /// The slot to read from next (`cursor`): when `limit` stopped the list, or when the page
+    /// stopped before a window the loop was writing as it was read; a page empty whose
+    /// `next_cursor` equals the `cursor` asked means "retry after the next turn of the loop".
+    /// Absent at the end of the list.
     pub next_cursor: Option<u32>,
 }
 
@@ -445,7 +449,8 @@ impl WindowState {
     pub(crate) fn status(&self) -> WindowStatus {
         let shared = &self.client.shared;
         let mut windows = Vec::new();
-        self.client.windows(&mut windows);
+        // A window the loop was writing as it was read is a window still: counted.
+        let skipped = self.client.windows(&mut windows);
         let mut displays = Vec::new();
         let view = self.client.displays();
         view.read(&mut displays);
@@ -454,7 +459,7 @@ impl WindowState {
             .saturating_sub(shared.requests.len());
         let count = |counter: &core::sync::atomic::AtomicU64| counter.load(Ordering::Relaxed);
         WindowStatus {
-            windows: u32::try_from(windows.len()).unwrap_or(u32::MAX),
+            windows: u32::try_from(windows.len() + skipped).unwrap_or(u32::MAX),
             slots: u32::try_from(shared.board.len()).unwrap_or(u32::MAX),
             displays: u32::try_from(displays.len()).unwrap_or(u32::MAX),
             displays_past_capacity: shared.displays.past_capacity(),
@@ -588,11 +593,7 @@ impl WindowState {
 
     /// The mode a new window takes when none is given.
     pub(crate) fn initial_mode(&self) -> WindowMode {
-        match self.initial_mode {
-            InitialMode::Windowed => WindowMode::Windowed,
-            InitialMode::Borderless => WindowMode::Borderless { display: None },
-            InitialMode::Exclusive => WindowMode::Exclusive { display: None },
-        }
+        self.initial_mode.on(None)
     }
 
     /// A title checked against `window.title_max_bytes`, nothing interned.
@@ -626,7 +627,7 @@ pub(crate) fn mode_arg(
 pub(crate) fn pair_of<T: Copy>(
     values: &[T],
     what: &'static str,
-) -> Result<[T; PAIR], CommandError> {
+) -> Result<[T; PAIR_PARTS], CommandError> {
     match values {
         [first, second] => Ok([*first, *second]),
         _ => Err(bad_argument(what)),

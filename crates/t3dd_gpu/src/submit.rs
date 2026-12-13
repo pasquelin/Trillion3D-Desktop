@@ -2776,11 +2776,9 @@ pub(crate) mod tests {
     #[test]
     fn a_background_upload_reaches_the_reference() {
         use crate::handle_table::Resolved;
-        use crate::memory::kinds::{TextureDesc, TextureUsage};
+        use crate::memory::kinds::{TextureDesc, TextureFormat, TextureUsage};
         use crate::retire::tests::texture_desc;
-        use crate::tape::format::{
-            BufferTexels, HandleKind, HandleWord, TextureCopy, TextureRegion,
-        };
+        use crate::tape::format::{HandleKind, HandleWord};
 
         let (device, _images) = opened();
         service_point(&device);
@@ -2800,17 +2798,8 @@ pub(crate) mod tests {
         let pattern: Vec<u8> = (1..=24).collect();
         let header = PassHeader::main(1, leased.pass_region());
         let tape = copy_tape(&device, &header, |pass| {
-            let range = pass
-                .upload(24, &mut |bytes| assert!(bytes.write(0, &pattern).is_ok()))
+            pass.upload_texels(&pattern, texture, [3, 2], TextureFormat::Rgba8Unorm)
                 .unwrap_or_else(|error| panic!("an upload into the lease: {error}"));
-            pass.copy_texture(&TextureCopy::BufferToTexture {
-                from: BufferTexels {
-                    range,
-                    row_bytes: 12,
-                },
-                to: TextureRegion::corner(texture),
-                extent: [3, 2],
-            });
         });
         let submitted = device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut leased));
         assert!(matches!(submitted, Ok(BackgroundSubmit::Submitted(_))));

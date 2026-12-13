@@ -54,6 +54,18 @@ pub struct ArgumentError {
     pub message: Box<str>,
 }
 
+impl ArgumentError {
+    /// The refusal of a file of the author by a build without them (`setting.author_files =
+    /// false`), at the argument `argument`: the one writing of its code and its text.
+    pub(crate) fn author_files_absent(argument: u32) -> Self {
+        Self {
+            code: codes::AUTHOR_FILES_ABSENT,
+            argument,
+            message: Box::from(codes::AUTHOR_FILES_ABSENT_TEXT),
+        }
+    }
+}
+
 /// A file of settings named on the command line.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SettingsFileArgument {
@@ -97,13 +109,7 @@ pub fn settings_file_format(
             if cfg!(feature = "author-files") {
                 Ok(SettingsFileFormat::Toml)
             } else {
-                Err(ArgumentError {
-                    code: codes::AUTHOR_FILES_ABSENT,
-                    argument,
-                    message: Box::from(
-                        "this build reads no author file (setting.author_files = false); the player file is the only settings file",
-                    ),
-                })
+                Err(ArgumentError::author_files_absent(argument))
             }
         }
         _ => Err(ArgumentError {
@@ -667,9 +673,7 @@ mod tests {
         // absent, a text that looks like a number or holds what JSON escapes, a real that is
         // a whole number, the levels of cores with every key; a text with a backslash, an accent
         // that combines, a line break and quotes.
-        let Ok(big) = NameKey::new("big") else {
-            panic!("a valid level name");
-        };
+        let big = t3dd_base::test_support::name_key("big");
         let levels = FactValue::Levels(Box::new([CpuLevel {
             name: big,
             available: 3,

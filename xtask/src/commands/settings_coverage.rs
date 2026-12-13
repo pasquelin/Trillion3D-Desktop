@@ -161,7 +161,7 @@ pub mod commands {
                 registry,
                 invocation,
                 &topics::COVERAGE_STEP_DONE,
-                [point, outcome],
+                [point, coverage::POINTS, outcome],
             );
         };
         let incomplete = |error: &Error| command_error(error, INCOMPLETE);
@@ -263,9 +263,10 @@ pub mod commands {
 mod tests {
     use super::CoverageArgs;
     use super::commands::{games_checked, not_whole};
-    use crate::settings::{PROJECT_FILE, Session, resolve};
+    use crate::settings::{Session, resolve};
     use crate::settings_coverage::TEST_NAME;
     use crate::test_support::TemporaryDirectory;
+    use t3dd_settings::PROJECT_FILE;
 
     /// The result holds what the report holds, so that a call that writes none loses nothing.
     #[test]
@@ -321,11 +322,11 @@ mod tests {
     /// may change.
     #[test]
     fn the_games_checked_follow_the_games_of_the_workspace() -> crate::error::Result<()> {
-        let root = TemporaryDirectory::create("coverage-games")?;
+        let root = TemporaryDirectory::create("coverage-games");
         root.write(
             PROJECT_FILE,
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.crate_graph.game_workspaces\" = [\"examples/other\"]\n",
-        )?;
+        );
         let resolved =
             resolve(root.path(), &Session::new()).map_err(|error| crate::error::Error::Failed {
                 message: error.to_string(),

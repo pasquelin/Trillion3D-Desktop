@@ -16,6 +16,7 @@ use crate::settings::timing::GpuTimingSettings;
 /// How the output image enters the acquired image (`gpu.surface.final_copy`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
 #[reflect(name = "gpu.final_copy_choice")]
+#[setting_choice(table, read, byte, crate)]
 pub enum FinalCopyChoice {
     /// What the caller says it will do (`SurfaceDesc::wants`), then `copy`, then `compose`,
     /// each tried once.
@@ -27,11 +28,6 @@ pub enum FinalCopyChoice {
     Copy,
     /// The rendering into the acquired image itself.
     Direct,
-}
-
-impl FinalCopyChoice {
-    /// Fixed (structure): every choice, in the order of the variants.
-    pub(crate) const ALL: [Self; 4] = [Self::Auto, Self::Compose, Self::Copy, Self::Direct];
 }
 
 /// Setting default (gpu.surface.max): the windows the rule counts while no set declares

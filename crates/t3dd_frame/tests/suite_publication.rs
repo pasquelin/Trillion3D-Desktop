@@ -29,7 +29,9 @@ mod trial;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::CallRequest;
 use t3dd_command::test_support::{local_person, result_of, test_registry};
@@ -51,10 +53,8 @@ use t3dd_settings::SettingSetDecl;
 use t3dd_settings::SettingValue;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot};
 
-use l2_common::settings::{TRIAL_TRACK_SET, TrialSettings, key};
-use l2_common::{
-    ImageProbe, Lift, MS, Rig, STEP_120, TestStage, graph_of, idle_service, locked, within,
-};
+use l2_common::settings::{TrialSettings, TrialTrack};
+use l2_common::{ImageProbe, MS, Rig, STEP_120, TestStage, graph_of, idle_service, locked, within};
 use trial::{TestSettings, add_track_in, core, idle};
 
 /// The step an entity jumps at, once, by `HOP_METRES` on the first axis.
@@ -226,9 +226,7 @@ fn add_view_drawn(
     let probe = Arc::new(ImageProbe::default());
     let holds = Arc::clone(&probe);
     let graph = graph_of(&rig.scheduler, "suite.view", move |_, input| {
-        while holds.hold.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
+        held_while(&holds.hold);
         let image = l2_common::image(input);
         image.apply_settings();
         let mut state = locked(&held);
@@ -255,7 +253,7 @@ fn add_view_drawn(
     stage.every_step = every_step;
     stage.rule = rule;
     let stalled = Arc::clone(&stage.stalled);
-    let output = rig.add_stage(key(name), stage);
+    let output = rig.add_stage(name_key(name), stage);
     // The graph went to the conductor, in a slot it holds.
     let Some(graph) = rig.conductor.output_graph(output) else {
         panic!("the view holds its graph");
@@ -299,7 +297,7 @@ fn scene_from(hops: u32, first: u64) -> (World, BTreeMap<u32, f64>, Vec<EntityHa
     // sets of the publication gives it.
     let sets: Vec<(&'static str, &'static SettingSetDecl)> =
         PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
-    let copies = TrialSettings::of(&sets).track_born(TrackId::from_raw(0), "suite_world");
+    let copies = TrialSettings::of(&sets).track_born(TrackId::MAIN, "suite_world");
     assert!(world.install_settings(copies).is_ok());
     let mut truth = BTreeMap::new();
     let mut entities = Vec::new();
@@ -413,7 +411,7 @@ fn a_skipping_stage_gets_what_it_skipped() {
         }
         let skipped = rig.conductor.steps_skipped(skipping.output).unwrap_or(0);
         assert!(skipped > 0, "the stage skipped steps");
-        assert_eq!(rig.conductor.status().slot_blocked, 0);
+        assert_eq!(rig.conductor.status().holds.slot_blocked, 0);
         assert_eq!(master.rows(), truth, "the master saw every step");
         assert_eq!(
             skipping.rows(),
@@ -479,7 +477,7 @@ fn a_new_step_graph_publishes_no_complete_state() {
         lot.service.next_step_graph = Some(graph);
         rig.ask_service(track);
         play(&mut rig, start, swap_at, FIRST_HOP + u64::from(hops) + 30);
-        assert_eq!(rig.conductor.status().step_graphs_refused, 0);
+        assert_eq!(rig.conductor.status().events.step_graphs_refused, 0);
         assert_eq!(
             view.rows(),
             truth,
@@ -558,7 +556,7 @@ fn a_resume_lost_to_a_fault_is_sent_again() {
         lot.service.next_step_graph = Some(graph);
         rig.ask_service(track);
         play(&mut rig, start, 12, 14);
-        assert_eq!(rig.conductor.status().step_graphs_refused, 0);
+        assert_eq!(rig.conductor.status().events.step_graphs_refused, 0);
         let now = start.saturating_add(NanoDuration(14 * STEP_120));
         rig.sim_mut(track).resume(now);
         play(&mut rig, start, 14, 40);
@@ -872,7 +870,7 @@ fn a_resume_kept_by_a_lot_without_a_step_is_sent_again_after_a_fault() {
         // The sets of the publication and a set of each track, born again in the world.
         let mut sets: Vec<(&'static str, &'static SettingSetDecl)> =
             PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
-        sets.push(("trial", &TRIAL_TRACK_SET));
+        sets.push(("trial", TrialTrack::DECL));
         let mut settings = TestSettings::new(&sets);
         settings.born(&mut rig, track, "suite_world");
         settings.write(
@@ -883,7 +881,7 @@ fn a_resume_kept_by_a_lot_without_a_step_is_sent_again_after_a_fault() {
         );
         play(&mut rig, start, 10, 12);
         assert!(
-            rig.conductor.status().settings_only_lots > 0,
+            rig.conductor.status().holds.settings_only_lots > 0,
             "a lot without a step left"
         );
         // The next lot carries it to node 1, and fails.
@@ -1208,7 +1206,7 @@ fn a_view_added_never_holds_the_slots_of_the_master() {
         let end = FIRST_HOP + u64::from(hops) + 20;
         play(&mut rig, start, held_until, end);
         assert_eq!(
-            rig.conductor.status().slot_blocked,
+            rig.conductor.status().holds.slot_blocked,
             0,
             "no lot waited for a slot"
         );
@@ -1682,9 +1680,9 @@ fn at(start: Nanos, step: u64) -> Nanos {
 
 /// Cycles at `now` until every lot and image is back but the held images of `held`.
 fn settle_but_held_by(rig: &mut Rig, now: Nanos, held: &[&View]) {
-    let started = std::time::Instant::now();
     rig.cycle(now);
-    loop {
+    // A cycle between two looks, kept in the fact waited for.
+    let back = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
         let out: u64 = held
             .iter()
             .map(|view| {
@@ -1692,16 +1690,13 @@ fn settle_but_held_by(rig: &mut Rig, now: Nanos, held: &[&View]) {
                     .saturating_sub(view.probe.done.load(Ordering::Acquire))
             })
             .sum();
-        if rig.conductor.in_flight() as u64 <= out {
-            return;
+        let back = rig.conductor.in_flight() as u64 <= out;
+        if !back {
+            rig.cycle(now);
         }
-        assert!(
-            started.elapsed() < l2_common::INNER_LIMIT,
-            "lots never back"
-        );
-        std::thread::yield_now();
-        rig.cycle(now);
-    }
+        back
+    });
+    assert!(back, "lots never back");
 }
 
 #[test]

@@ -7,7 +7,7 @@
 //! From the root of the repository:
 //!
 //! ```text
-//! cargo run --manifest-path bench/prep-commandes-mcp-liste/Cargo.toml --target-dir target/bench/prep-commandes-mcp-liste -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/prep-commandes-mcp-liste/Cargo.toml --target-dir target/bench/prep-commandes-mcp-liste -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side is `bench-runner`'s. This command builds the measured program twice (timed;
@@ -183,7 +183,7 @@ fn order_warning(runs: u64, servers: usize) -> Option<String> {
 
 impl PrepCommandesMcpListe {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params)
+        bench_runner::read_before(&self.params, "the settings")
     }
 }
 
@@ -217,10 +217,6 @@ impl Bench for PrepCommandesMcpListe {
 
     fn default_output(&self) -> &'static str {
         "bench/resultats/P1/prep-commandes-mcp-liste.json"
-    }
-
-    fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/prep-commandes-mcp-liste/Cargo.toml --target-dir target/bench/prep-commandes-mcp-liste --"
     }
 
     fn manifest_dir(&self) -> &'static str {
@@ -257,7 +253,8 @@ impl Bench for PrepCommandesMcpListe {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        self.toolchain = common::toolchain(&context.root)?;
+        let level = bench_runner::read_before(&self.level, "the CPU level")?;
+        self.toolchain = level.cpu.toolchain()?;
         self.versions = common::resolved_versions(
             &context.root,
             COUNTING.manifest,
@@ -277,7 +274,6 @@ impl Bench for PrepCommandesMcpListe {
                 "stats_alloc",
             ],
         )?;
-        let level = bench_runner::read_before(&self.level)?;
         self.builds = vec![TIMED.run(context, level)?, COUNTING.run(context, level)?];
         Ok(())
     }
@@ -307,9 +303,7 @@ impl Bench for PrepCommandesMcpListe {
         let counted_series = counted.summarised();
         let list = list_rule(&series);
         let plan_b = list["takes_plan_b"].clone();
-        let socket = std::fs::read_to_string(context.root.join(SOCKET_RESULT))
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let socket = bench_runner::read_json(&context.root.join(SOCKET_RESULT)).ok();
         Ok(json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,

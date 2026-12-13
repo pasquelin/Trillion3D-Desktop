@@ -44,7 +44,7 @@ use parley::{
 use crate::canvas::{CHANNELS, Canvas, Pixel};
 use crate::font;
 use crate::icons::{Icon, IconCache};
-use crate::numbers::{HALVES, HALVES_F32, TWICE};
+use crate::numbers::{HALF, TWICE};
 use crate::settings::TextValues;
 use direct::{CharGlyph, Chars, is_direct};
 use glyphs::{GlyphKey, Glyphs, MAX_COORDS, digest_coords};
@@ -92,6 +92,26 @@ pub enum Style {
     /// 11 points, medium: the title of the column a list is ordered by.
     LabelStrong,
 }
+
+t3dd_base::define_choice_table!(pub(crate) Style {
+    Mini,
+    Label,
+    Section,
+    Row,
+    Button,
+    Body,
+    Title,
+    Value,
+    Readout,
+    Figures,
+    Group,
+    Caption,
+    Shortcut,
+    Gauge,
+    PageTitle,
+    Strong,
+    LabelStrong
+});
 
 /// The weights of the chart; none beyond semibold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +166,7 @@ const WEIGHT_SEMIBOLD: f32 = 600.0;
 pub const TRACKING_WIDE: f32 = 0.025;
 
 /// Fixed (structure): the styles of the chart, one per [`Style`].
-const STYLE_COUNT: usize = 17;
+const STYLE_COUNT: usize = Style::ALL.len();
 
 /// Fixed (structure): the pieces of a text cut to fit: the text kept and the ellipsis, in their
 /// order.
@@ -1092,7 +1112,7 @@ impl Text {
 
     /// The top of a line of `style` set in the middle of a box from `top`, `height` pixels high.
     pub fn centred(&self, style: Style, top: i64, height: i64) -> i64 {
-        top + (height - self.line_height(style)) / HALVES
+        crate::numbers::centred_in(top, height, self.line_height(style))
     }
 
     /// The ellipsis drawn: the one sign of a text cut or of what gives way, whatever the font.
@@ -1445,7 +1465,7 @@ impl Smooth {
                 .get(style, character)
                 .map_or(0.0, |held| held.advance);
             // Past the middle of the character, the boundary after it is the nearer.
-            if reach + advance / HALVES_F32 > x {
+            if reach + advance * HALF > x {
                 return at;
             }
             reach += advance;
@@ -1763,7 +1783,7 @@ fn nearest_cluster(layout: &Layout<()>, x: f32) -> usize {
     while let Some(current) = cluster {
         let advance = current.advance();
         // Past the middle of the cluster, the boundary after it is the nearer.
-        if reach + advance / HALVES_F32 > x {
+        if reach + advance * HALF > x {
             return current.text_range().start;
         }
         reach += advance;
@@ -1800,9 +1820,10 @@ fn left_out(character: char) -> bool {
     character.is_control() || matches!(character, '\u{2028}' | '\u{2029}')
 }
 
-/// The place of `style` in [`STYLES`], which holds the styles in the order they are declared.
+/// The place of `style` in [`STYLES`], which holds the styles in the order they are declared:
+/// its rank.
 const fn place(style: Style) -> usize {
-    style as usize
+    style.rank()
 }
 
 // Each look of [`STYLES`] is at the place of its style, checked when the program is built.
@@ -1810,7 +1831,7 @@ const _: () = {
     let mut at = 0;
     while at < STYLES.len() {
         assert!(
-            STYLES[at].style as usize == at,
+            STYLES[at].style.rank() == at,
             "STYLES lists the styles in the order they are declared"
         );
         at += 1;

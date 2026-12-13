@@ -298,12 +298,13 @@ pub(crate) fn types_reload(
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::test_support::Outcome;
     use t3dd_reflect::{FieldDesc, NumericRange, Reflect, Reflected, TypeDesc};
 
     use crate::registry::decl::{Component, ComponentDecl, ComponentSet};
     use crate::registry::frozen::TypeRegistry;
-    use crate::test_support::test_rules;
-    use crate::{ReflectedValues, World};
+
+    use crate::ReflectedValues;
 
     /// A count of life.
     #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, crate::Component)]
@@ -348,10 +349,10 @@ mod tests {
     /// A range changed at the same name and the same shape is no reload of nothing: the world
     /// takes the new freeze, and its description says the new range.
     #[test]
-    fn a_range_changed_is_a_reload_of_something() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_range_changed_is_a_reload_of_something() -> Outcome {
         let mut before = TypeRegistry::new();
         before.declare(&GAUGED);
-        let mut world = World::new(&before.freeze()?, &test_rules())?;
+        let mut world = crate::test_support::test_world(before)?;
         world.create_now(&mut ReflectedValues(&[(Gauge::DECL, &Gauge { level: 50 })]))?;
         let mut after = TypeRegistry::new();
         after.declare(&WIDER);
@@ -393,10 +394,10 @@ mod tests {
     /// A type renamed keeps its rank and its declaration: the key map of the new freeze is the
     /// identity, yet the world takes the new freeze, and knows the new name.
     #[test]
-    fn a_type_renamed_is_a_reload_of_something() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_type_renamed_is_a_reload_of_something() -> Outcome {
         let mut before = TypeRegistry::new();
         before.declare(&NAMED);
-        let mut world = World::new(&before.freeze()?, &test_rules())?;
+        let mut world = crate::test_support::test_world(before)?;
         world.create_now(&mut ReflectedValues(&[(Health::DECL, &Health(3))]))?;
         let mut after = TypeRegistry::new();
         after.declare(&RENAMED);

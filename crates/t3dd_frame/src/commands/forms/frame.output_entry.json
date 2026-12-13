@@ -1,0 +1,392 @@
+{
+  "name": "frame.output_entry",
+  "fingerprint": 10115469146152199258,
+  "schema": {
+    "type": "object",
+    "properties": {
+      "output": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "generation": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "leaving": {
+        "type": "boolean"
+      },
+      "group": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "phase_master": {
+        "type": "boolean"
+      },
+      "images": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "images_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "steps_skipped": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "cpu_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "gpu_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "period_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "redraw": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "last_image_reason": {
+        "anyOf": [
+          {
+            "type": "string",
+            "x-t3dd-kind": "text"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "last_image_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "resting_since_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "activity_holders": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "module": {
+              "type": "string",
+              "x-t3dd-kind": "text",
+              "x-t3dd-untrusted": true
+            },
+            "holder": {
+              "type": "string",
+              "x-t3dd-kind": "text",
+              "x-t3dd-untrusted": true
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "hidden": {
+        "type": "boolean"
+      },
+      "runs": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "track": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "run": {
+              "type": "string",
+              "x-t3dd-kind": "text"
+            },
+            "complete_publications": {
+              "type": "string",
+              "pattern": "^[0-9]{1,20}$",
+              "x-t3dd-int": "u64"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "additionalProperties": false,
+    "$schema": "https://json-schema.org/draft/2020-12/schema"
+  },
+  "schema_with_texts": {
+    "type": "object",
+    "properties": {
+      "output": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "Its number: its place, which a stage added after it was removed may take again."
+      },
+      "generation": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The generation of its place: one higher for each stage that held it before."
+      },
+      "leaving": {
+        "type": "boolean",
+        "description": "Whether it leaves: the lease of its module dropped, and it goes once its image is\nhome."
+      },
+      "group": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Its group of images, if it has one: the outputs of one graphics card, whose images\nare never out together and leave in turn."
+      },
+      "phase_master": {
+        "type": "boolean",
+        "description": "Whether it sets the phase of the simulation."
+      },
+      "images": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "Its images launched."
+      },
+      "images_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "Its images the scheduler refused, tried again."
+      },
+      "steps_skipped": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The steps it skipped to show newer ones (`frame.output.steps_skipped`)."
+      },
+      "cpu_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The time of its last image on the processor, in nanoseconds."
+      },
+      "gpu_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The time of its last image on the graphics card, when the stage reported it."
+      },
+      "period_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The time between the starts of its last two images, in nanoseconds."
+      },
+      "redraw": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "How it draws (`frame.output.redraw`): `on_demand`, `continuous`, or `while_awake`, the\nrule of transition until the presentation gives each stage its setting."
+      },
+      "last_image_reason": {
+        "anyOf": [
+          {
+            "type": "string",
+            "x-t3dd-kind": "text"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Why its last image left: `changed_step`, `interpolating`, `input`, `activity`,\n`request`, `dated_request` or `continuous`; none before its first image."
+      },
+      "last_image_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "When its last image left, on the clock of the engine, in nanoseconds."
+      },
+      "resting_since_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Since when it rests, on the clock of the engine, in nanoseconds: none while it draws."
+      },
+      "activity_holders": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "module": {
+              "type": "string",
+              "x-t3dd-kind": "text",
+              "x-t3dd-untrusted": true,
+              "description": "The module of the place."
+            },
+            "holder": {
+              "type": "string",
+              "x-t3dd-kind": "text",
+              "x-t3dd-untrusted": true,
+              "description": "Its holder, as the module named it."
+            }
+          },
+          "additionalProperties": false
+        },
+        "description": "Who holds its activity now: the places with a hold out, each with its module\n(`frame.output.activity.list` says each place taken)."
+      },
+      "hidden": {
+        "type": "boolean",
+        "description": "A stage that may skip: whether it counts as hidden now, not resting and shown by no\nimage for longer than `frame.output.hidden_after_ms` and\n`frame.output.hidden_after_periods` of its periods; a hidden stage costs nothing more."
+      },
+      "runs": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "track": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295,
+              "description": "The track, by its number."
+            },
+            "run": {
+              "type": "string",
+              "x-t3dd-kind": "text",
+              "description": "Its run: `open` (it holds every change of the track), `owing` (it lost something,\nwhich every lot of steps of the track carries until it reads it), `awaiting` (a\ncomplete publication is on its way to it) or `closed` (hidden, it holds nothing sure\nand asks the scene again when it draws)."
+            },
+            "complete_publications": {
+              "type": "string",
+              "pattern": "^[0-9]{1,20}$",
+              "x-t3dd-int": "u64",
+              "description": "The complete publications its run opened on: one when the view is added, one more\neach time it comes back from hidden or was taken back."
+            }
+          },
+          "additionalProperties": false
+        },
+        "description": "A stage that may skip: its run of publications on each track."
+      }
+    },
+    "additionalProperties": false,
+    "$schema": "https://json-schema.org/draft/2020-12/schema"
+  },
+  "values": [
+    {
+      "output": 1,
+      "generation": 2,
+      "leaving": true,
+      "group": 3,
+      "phase_master": true,
+      "images": "4",
+      "images_refused": "5",
+      "steps_skipped": "6",
+      "cpu_ns": "7",
+      "gpu_ns": "8",
+      "period_ns": "9",
+      "redraw": "while_awake",
+      "last_image_reason": "input",
+      "last_image_ns": "10",
+      "resting_since_ns": "11",
+      "activity_holders": [
+        {
+          "module": "editor",
+          "holder": "drag"
+        }
+      ],
+      "hidden": true,
+      "runs": [
+        {
+          "track": 12,
+          "run": "owing",
+          "complete_publications": "13"
+        }
+      ]
+    },
+    {
+      "output": 0,
+      "generation": 0,
+      "leaving": false,
+      "group": null,
+      "phase_master": false,
+      "images": "0",
+      "images_refused": "0",
+      "steps_skipped": "0",
+      "cpu_ns": "0",
+      "gpu_ns": null,
+      "period_ns": "0",
+      "redraw": "",
+      "last_image_reason": null,
+      "last_image_ns": null,
+      "resting_since_ns": null,
+      "activity_holders": [],
+      "hidden": false,
+      "runs": []
+    }
+  ]
+}

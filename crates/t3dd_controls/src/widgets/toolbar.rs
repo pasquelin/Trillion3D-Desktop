@@ -16,7 +16,7 @@ use super::tooltip::Placement;
 use super::{ButtonState, Event, Intent, Look, MenuButton, Rect, ToolButton, ToolHost, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
-use crate::numbers::{HALVES, TWICE};
+use crate::numbers::TWICE;
 use crate::text::{Cut, Text};
 
 /// A tool of a bar.
@@ -134,6 +134,17 @@ pub enum ToolIntent {
     ChosenIn(usize, usize, usize),
     /// The list open closed with no choice.
     Closed,
+}
+
+/// What is seen of a bar of tools ([`Toolbar::face`]): two equal faces draw the same.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ToolbarFace {
+    /// The item whose list is open.
+    pub open: Option<usize>,
+    /// The item lit under the pointer.
+    pub lit: Option<usize>,
+    /// The item the main button is down on.
+    pub pressed: Option<usize>,
 }
 
 /// The state of a bar of tools, kept by the caller.
@@ -283,6 +294,27 @@ impl Toolbar {
         self.items.iter().position(MenuButton::is_open)
     }
 
+    /// What is seen of the bar: two equal faces draw the same (the item whose list is open, the
+    /// item lit under the pointer, the item pressed). For the caller that draws the bar again only
+    /// when it changed.
+    ///
+    /// Cost: one pass over its items. No allocation.
+    pub fn face(&self) -> ToolbarFace {
+        let mut face = ToolbarFace::default();
+        for (index, item) in self.items.iter().enumerate() {
+            let button = item.button();
+            let first = |found: &mut Option<usize>, is: bool| {
+                if is && found.is_none() {
+                    *found = Some(index);
+                }
+            };
+            first(&mut face.open, item.is_open());
+            first(&mut face.lit, button.lit());
+            first(&mut face.pressed, button.pressed());
+        }
+        face
+    }
+
     /// The instant of the clock the list open waits for, if it waits: a submenu to open, or itself
     /// to close (the window reads it on each menu, [`MenuButton::due`]).
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
@@ -410,7 +442,7 @@ impl Toolbar {
             let Some(state) = self.items.get_mut(index) else {
                 break;
             };
-            state.button_mut().disabled = item.disabled();
+            state.button_mut().set_disabled(item.disabled());
             // The pointer coming over an item opens its list; a list opens at the press on it, as
             // a desktop does; the modes of a tool armed at the press of the second button.
             let hovers = matches!(event, Event::Move(point, _) if rect.contains(point))
@@ -572,7 +604,7 @@ impl Toolbar {
         {
             let state = self.items.get(index).copied().unwrap_or_default();
             let mut button = *state.button();
-            button.disabled = items[index].disabled();
+            button.set_disabled(items[index].disabled());
             let open = state.is_open();
             match items[index] {
                 ToolItem::Tool(tool) => ToolButton::draw_kept(
@@ -618,14 +650,7 @@ impl Toolbar {
         let (room, gap) = look.bar_list;
         let mut x = rect.x + room;
         if let Some(icon) = list.icon {
-            text.icon(
-                canvas,
-                icon,
-                x,
-                rect.y + (rect.h - glyph) / HALVES,
-                glyph,
-                ink,
-            );
+            text.icon(canvas, icon, x, rect.centred_y(glyph), glyph, ink);
             x += glyph + gap;
         }
         let side = look.glyph_small;
@@ -644,7 +669,7 @@ impl Toolbar {
             canvas,
             Icon::ChevronDown,
             chevron,
-            rect.y + (rect.h - side) / HALVES,
+            rect.centred_y(side),
             side,
             ink,
         );

@@ -30,6 +30,10 @@ pub const MAX_TICKS_PER_JOB_MOST: u32 = 64;
 /// `max_backlog_ticks`: one bound for both. Seen by the crate only, as the bound above.
 pub const MAX_BACKLOG_TICKS_MOST: u32 = 4096;
 
+/// Fixed (format): the name of `frame.sim.rate_hz`, which the rules of the settings of other
+/// modules read: written once.
+pub const SIM_RATE_SETTING: &str = "frame.sim.rate_hz";
+
 /// Setting bound (frame.sim.rate_hz): the fewest steps per second of a track, one.
 pub const SIM_RATE_LOWEST: Rate = Rate::whole(1);
 
@@ -250,8 +254,10 @@ fn sim_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     }
 }
 
-/// Whether `rate` lies within `SIM_RATE_LOWEST` and `SIM_RATE_HIGHEST`, by exact products.
-fn rate_within_bounds(rate: Rate) -> bool {
+/// Whether `rate` lies within `SIM_RATE_LOWEST` and `SIM_RATE_HIGHEST`, the bounds the
+/// declaration of `frame.sim.rate_hz` gives, by exact products: what a track asked at another rate
+/// than the main track's is held to (`docs/design/core.md` amendment 59).
+pub fn rate_within_bounds(rate: Rate) -> bool {
     // `a.num × b.den`: `a ≤ b` exactly when `cross(a, b) ≤ cross(b, a)`, the denominators
     // positive.
     let cross = |a: Rate, b: Rate| u64::from(a.num()) * u64::from(b.den());
@@ -528,7 +534,7 @@ mod tests {
     /// of the ring, and when each takes effect (§9): eight at the next boundary, five with the
     /// ring of the track, two with a new anchor of its clock.
     const OF_THE_CLOCK: [(&str, TakesEffectAt); 15] = [
-        ("frame.sim.rate_hz", TakesEffectAt::Reload(TRACK_CLOCK)),
+        (SIM_RATE_SETTING, TakesEffectAt::Reload(TRACK_CLOCK)),
         ("frame.sim.step_mode", TakesEffectAt::Boundary),
         ("frame.wait.method", TakesEffectAt::Boundary),
         ("frame.wait.spin_margin_us", TakesEffectAt::Boundary),

@@ -6,7 +6,9 @@ use core::num::NonZeroU32;
 use core::ops::RangeInclusive;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
+use t3dd_settings::test_support::project_file;
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{FrameIndex, HostKind, HostProfile, ModuleName, NanoDuration, Rate};
 use t3dd_frame::clock::SimSpeed;
 use t3dd_frame::conductor::{
@@ -167,20 +169,21 @@ fn every_line() -> [(SettingRef, Outside, bool); 19] {
         ),
         (
             FrameTimeSettings::TIME_SCALE,
-            |s, above| s.time_scale = outside_speed(above),
+            |s, above| s.track_clock.time_scale = outside_speed(above),
             true,
         ),
         (
             FrameSimSettings::CATCHUP_SPAN_MS,
             |s, above| {
-                s.catchup_span_ms = outside_u32(&FrameSimSettings::CATCHUP_SPAN_MS_RANGE, above)
+                s.track_clock.catchup_span_ms =
+                    outside_u32(&FrameSimSettings::CATCHUP_SPAN_MS_RANGE, above)
             },
             true,
         ),
         (
             FrameSimSettings::MAX_TICKS_PER_JOB,
             |s, above| {
-                s.max_ticks_per_job = Some(outside_u32(
+                s.track_clock.max_ticks_per_job = Some(outside_u32(
                     &FrameSimSettings::MAX_TICKS_PER_JOB_RANGE,
                     above,
                 ))
@@ -190,7 +193,7 @@ fn every_line() -> [(SettingRef, Outside, bool); 19] {
         (
             FrameSimSettings::MAX_BACKLOG_TICKS,
             |s, above| {
-                s.max_backlog_ticks = Some(outside_u32(
+                s.track_clock.max_backlog_ticks = Some(outside_u32(
                     &FrameSimSettings::MAX_BACKLOG_TICKS_RANGE,
                     above,
                 ))
@@ -199,13 +202,16 @@ fn every_line() -> [(SettingRef, Outside, bool); 19] {
         ),
         (
             FrameSimSettings::BACKLOG_LOTS,
-            |s, above| s.backlog_lots = outside_u32(&FrameSimSettings::BACKLOG_LOTS_RANGE, above),
+            |s, above| {
+                s.track_clock.backlog_lots =
+                    outside_u32(&FrameSimSettings::BACKLOG_LOTS_RANGE, above)
+            },
             true,
         ),
         (
             FramePipelineSettings::MAX_PENDING_TICKS,
             |s, above| {
-                s.max_pending_ticks = Some(outside_u32(
+                s.track_clock.max_pending_ticks = Some(outside_u32(
                     &FramePipelineSettings::MAX_PENDING_TICKS_RANGE,
                     above,
                 ))
@@ -220,7 +226,7 @@ fn every_line() -> [(SettingRef, Outside, bool); 19] {
                 let Some(fraction) = NonZeroU32::new(outside) else {
                     panic!("a divisor outside its bounds is written only when not zero");
                 };
-                s.min_step_fraction = fraction;
+                s.track_clock.min_step_fraction = fraction;
             },
             NonZeroU32::new(outside_u32(
                 &FrameVariableStepSettings::MIN_STEP_FRACTION_RANGE,
@@ -231,7 +237,7 @@ fn every_line() -> [(SettingRef, Outside, bool); 19] {
         (
             FrameVariableStepSettings::MAX_STEP_TICKS,
             |s, above| {
-                s.max_step_ticks = Some(outside_u32(
+                s.track_clock.max_step_ticks = Some(outside_u32(
                     &FrameVariableStepSettings::MAX_STEP_TICKS_RANGE,
                     above,
                 ))
@@ -241,7 +247,7 @@ fn every_line() -> [(SettingRef, Outside, bool); 19] {
         (
             FrameLockstepSettings::SUBSTEPS,
             |s, above| {
-                s.lockstep_substeps =
+                s.track_clock.lockstep_substeps =
                     Some(outside_u32(&FrameLockstepSettings::SUBSTEPS_RANGE, above))
             },
             true,
@@ -434,14 +440,13 @@ fn initial_above_limit_is_refused() {
 
 /// A registry that holds the set `frame.output`.
 fn output_registry() -> SettingsRegistry {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    if let Err(error) = builder.add_set(ModuleName("frame"), FrameOutputSettings::DECL) {
-        panic!("the set frame.output is taken: {error}");
-    }
-    match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
+    t3dd_settings::test_support::registry_of_sets(
+        HostKind::Game,
+        &[("frame", FrameOutputSettings::DECL)],
+        t3dd_settings::FactSet::new(),
+        None,
+    )
+    .unwrap_or_else(|error| panic!("the registry of the set frame.output: {error}"))
 }
 
 /// `frame.output.phase_master` is a name key (`frame.md` amendment 11 point 51 (c)): a text
@@ -471,7 +476,7 @@ fn phase_master_refuses_a_text_that_is_no_key() {
 #[test]
 fn phase_master_chooses_the_master_stage() {
     within(|| {
-        let side = crate::l2_common::settings::key("side");
+        let side = name_key("side");
         for (named, side_leads) in [(MAIN_OUTPUT, false), (side, true)] {
             let sets = FrameConductorSettings {
                 output: FrameOutputSettings {
@@ -556,30 +561,25 @@ fn tracks_refusals(initial: u16, limit: u16) -> Vec<t3dd_settings::FileError> {
         Some(decl) => decl.name,
         None => panic!("a setting of the conductor is declared"),
     };
-    let path = "settings/project.toml";
-    let mut file = t3dd_settings::ParsedSettingsFile::new(t3dd_settings::FileOrigin {
-        layer: t3dd_settings::FileLayer::Project,
-        path: Box::from(path),
-        content: t3dd_collections::ContentHash::of(path.as_bytes()),
-    });
-    let lines = [
-        (FrameTracksSettings::INITIAL, initial),
-        (FrameTracksSettings::LIMIT, limit),
-    ];
-    for (line, (setting, value)) in (1..).zip(lines) {
-        file.push_value(
-            builder.decl_index(),
-            name(setting),
-            t3dd_settings::EntryValue::Value(t3dd_settings::SettingType::to_value(&value)),
-            t3dd_settings::FilePosition { line, column: 1 },
-        );
-    }
+    let file = project_file(
+        builder.decl_index(),
+        &[
+            (
+                name(FrameTracksSettings::INITIAL),
+                t3dd_settings::SettingType::to_value(&initial),
+            ),
+            (
+                name(FrameTracksSettings::LIMIT),
+                t3dd_settings::SettingType::to_value(&limit),
+            ),
+        ],
+    );
     builder.add_source_file(file);
     match builder.freeze() {
         Ok((_, report)) => report
             .file_errors
             .into_iter()
-            .map(|(_, error)| error)
+            .map(|(_, _, error)| error)
             .filter(|error| error.code == t3dd_settings::codes::INVALID_COMBINATION)
             .collect(),
         Err(error) => panic!("the registry freezes: {error}"),

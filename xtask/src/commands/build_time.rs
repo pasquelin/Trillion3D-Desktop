@@ -14,8 +14,7 @@ use crate::build_time::{
 use crate::commands::events::{self, topics};
 use crate::error::{Error, Result};
 use crate::provenance::HOME_LABEL;
-use crate::settings::{BenchSettings, BuildTimeSettings, Resolved, Session};
-use t3dd_settings::SettingList;
+use crate::settings::{BuildTimeSettings, MachineWaitArgs, MachineWatchArgs, Resolved, Session};
 
 /// The measures, as the argument `mode` names them.
 #[command_args]
@@ -153,7 +152,7 @@ fn refuse_empty_or_home(argument: &str, value: &str) -> Result<()> {
 }
 
 /// A path an argument names, not empty, the home label refused.
-fn path_of(argument: &str, value: &str) -> Result<PathBuf> {
+pub(crate) fn path_of(argument: &str, value: &str) -> Result<PathBuf> {
     refuse_empty_or_home(argument, value)?;
     Ok(PathBuf::from(value))
 }
@@ -272,6 +271,11 @@ impl MeasureArgs {
             cargo_arguments: self.cargo_args.clone(),
             failed_log_lines: settings.shown_log_lines(),
             log_read_chunk_bytes,
+            stop_reads: settings.stop_tries()?,
+            stop_read_pause: settings.stop_read_pause(),
+            stop_rounds: settings.stop_round_count()?,
+            #[cfg(unix)]
+            frozen_poll: settings.frozen_poll()?,
         })
     }
 }
@@ -281,37 +285,13 @@ impl MeasureArgs {
 /// (`dev.bench.<key>`) and taking the default of the setting when absent.
 #[command_args]
 #[reflect(name = "dev.build_time_series_args", default)]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SeriesArgs {
     /// The name of the series: the name of its files, without a separator; required.
     pub name: String,
-    /// The measure: `cold`, `incremental`, `no_change` or `fresh_tree`; required.
-    pub mode: Option<MeasureMode>,
-    /// The number of timed builds (the setting `dev.build_time.trials`): the value
-    /// of the project, or the default of the setting, when absent.
-    #[reflect(unit = "count(trials)")]
-    pub trials: Option<u32>,
-    /// The Cargo profile of the measured build.
-    pub profile: String,
-    /// The crate changed before each incremental trial (incremental only).
-    pub modified_crate: Option<String>,
-    /// Accept a modified crate that other crates depend on (incremental only).
-    pub allow_dependents: bool,
-    /// Where the measure copies and builds the workspace.
-    #[reflect(path)]
-    pub build_dir: Option<String>,
-    /// Keep the directory of the measure when it ends.
-    pub keep_build_dir: bool,
-    /// The color of the timed builds (`dev.build_time.cargo_color`).
-    pub cargo_color: Option<ColorChoice>,
-    /// The longest time of a timed build, 0 for none (`dev.build_time.trial_timeout_seconds`).
-    #[reflect(unit = "s")]
-    pub trial_timeout_seconds: Option<u32>,
-    /// What prepares each tree of `fresh_tree`, untimed (fresh_tree only).
-    #[reflect(path)]
-    pub seed: Option<String>,
-    /// More arguments for the measured `cargo build`.
-    pub cargo_args: Vec<String>,
+    /// The arguments of its measure, their fields among those of the series.
+    #[reflect(flatten)]
+    pub measure: MeasureArgs,
     /// The folder of the files of the series, outside what git sees, `<date>` standing for the
     /// date of the series (the setting `dev.build_time.results_dir`), relative to the folder of
     /// the call: the value of the project, or the default of the setting, relative to the root,
@@ -321,122 +301,23 @@ pub struct SeriesArgs {
     /// A trial: no wait, a tree with changes and a compiler accepted; it proves the series
     /// runs, it is not a measure.
     pub trial: bool,
-    /// The load the other programs may take, in percent of one core, or `auto`, the rule on
-    /// the levels of cores read on the machine (`dev.bench.load_limit_percent`: 100 % for each
-    /// logical core of every level but the fastest, 100 % on a machine of one level).
-    pub load_limit_percent: Option<String>,
-    /// The longest wait for a quiet machine (`dev.bench.wait_limit_seconds`).
-    #[reflect(unit = "s")]
-    pub wait_limit_seconds: Option<u32>,
-    /// The pause between two looks at the load (`dev.bench.poll_seconds`).
-    #[reflect(unit = "s")]
-    pub poll_seconds: Option<u32>,
-    /// Whether a compiler may run beside the measure (`dev.bench.allow_compilers`).
-    pub allow_compilers: Option<bool>,
-    /// The programs that compile (`dev.bench.compilers`).
-    pub compilers: Option<Vec<String>>,
-    /// The programs that are another bench (`dev.bench.tools`).
-    pub tools: Option<Vec<String>>,
-    /// The busiest programs written in the conditions (`dev.bench.listed_processes`).
-    pub listed_processes: Option<u32>,
-    /// The highest thermal pressure of a machine at rest (`dev.bench.thermal_pressure_limit`).
-    pub thermal_pressure_limit: Option<u32>,
-    /// How close, in percent, a value read for a core must be to the greatest of a level to be
-    /// of it (`dev.bench.same_level_percent`).
-    #[reflect(unit = "percent")]
-    pub same_level_percent: Option<u32>,
-}
-
-impl Default for SeriesArgs {
-    fn default() -> Self {
-        let measure = MeasureArgs::default();
-        Self {
-            name: String::new(),
-            mode: measure.mode,
-            trials: measure.trials,
-            profile: measure.profile,
-            modified_crate: measure.modified_crate,
-            allow_dependents: measure.allow_dependents,
-            build_dir: measure.build_dir,
-            keep_build_dir: measure.keep_build_dir,
-            cargo_color: measure.cargo_color,
-            trial_timeout_seconds: measure.trial_timeout_seconds,
-            seed: measure.seed,
-            cargo_args: measure.cargo_args,
-            results_dir: None,
-            trial: false,
-            load_limit_percent: None,
-            wait_limit_seconds: None,
-            poll_seconds: None,
-            allow_compilers: None,
-            compilers: None,
-            tools: None,
-            listed_processes: None,
-            thermal_pressure_limit: None,
-            same_level_percent: None,
-        }
-    }
+    /// The wait for a quiet machine.
+    #[reflect(flatten)]
+    pub wait: MachineWaitArgs,
+    /// What the machine side watches beside the measure.
+    #[reflect(flatten)]
+    pub watch: MachineWatchArgs,
 }
 
 impl SeriesArgs {
-    /// The arguments of its measure.
-    fn measure(&self) -> MeasureArgs {
-        MeasureArgs {
-            mode: self.mode,
-            trials: self.trials,
-            profile: self.profile.clone(),
-            modified_crate: self.modified_crate.clone(),
-            allow_dependents: self.allow_dependents,
-            build_dir: self.build_dir.clone(),
-            keep_build_dir: self.keep_build_dir,
-            cargo_color: self.cargo_color,
-            trial_timeout_seconds: self.trial_timeout_seconds,
-            seed: self.seed.clone(),
-            cargo_args: self.cargo_args.clone(),
-        }
-    }
-
     /// The values these arguments give the settings of the series and of its machine side;
     /// refused (2) a load limit that is neither `auto` nor a whole number.
     pub fn session(&self) -> Result<Session> {
         let mut session = Session::new();
-        self.measure().give(&mut session);
+        self.measure.give(&mut session);
         session.give(BuildTimeSettings::RESULTS_DIR, self.results_dir.clone());
-        match self.load_limit_percent.as_deref() {
-            None => {}
-            Some(bench_runner::DERIVED) => session.rule(BenchSettings::LOAD_LIMIT_PERCENT),
-            Some(text) => session.give(
-                BenchSettings::LOAD_LIMIT_PERCENT,
-                Some(text.parse::<u32>().map_err(|_| {
-                    Error::Usage(format!(
-                        "`{}` is `{}` or a whole number of percent that holds in 32 bits: `{text}` \
-                         is not (the setting {} then holds a number to its bounds)",
-                        bench_runner::LOAD_LIMIT.key,
-                        bench_runner::DERIVED,
-                        BenchSettings::LOAD_LIMIT_PERCENT
-                            .decl()
-                            .map_or(bench_runner::LOAD_LIMIT.key, |decl| decl.name)
-                    ))
-                })?),
-            ),
-        }
-        session.give(BenchSettings::WAIT_LIMIT_SECONDS, self.wait_limit_seconds);
-        session.give(BenchSettings::POLL_SECONDS, self.poll_seconds);
-        session.give(BenchSettings::ALLOW_COMPILERS, self.allow_compilers);
-        session.give(
-            BenchSettings::COMPILERS,
-            self.compilers.as_deref().map(SettingList::of),
-        );
-        session.give(
-            BenchSettings::TOOLS,
-            self.tools.as_deref().map(SettingList::of),
-        );
-        session.give(BenchSettings::LISTED_PROCESSES, self.listed_processes);
-        session.give(
-            BenchSettings::THERMAL_PRESSURE_LIMIT,
-            self.thermal_pressure_limit,
-        );
-        session.give(BenchSettings::SAME_LEVEL_PERCENT, self.same_level_percent);
+        self.wait.give(&mut session)?;
+        self.watch.give(&mut session);
         Ok(session)
     }
 
@@ -461,27 +342,13 @@ impl SeriesArgs {
         }
         Ok(SeriesOptions {
             name: name.clone(),
-            measure: self.measure().options(&build_time)?,
+            measure: self.measure.options(&build_time)?,
             results_dir: build_time.results_dir.clone(),
             results_dir_given: self.results_dir.is_some(),
             trial: self.trial,
-            machine: machine(resolved)?,
+            machine: crate::settings::machine_values(resolved, series_machine_settings())?,
         })
     }
-}
-
-/// The settings of the machine side of a series, as their variables would hold them, by the
-/// variable of each: every one the series reads, as the settings `resolved` for the call give
-/// it; the load limit as the rule `auto` when the rule gives it, so that the machine side
-/// derives it on the machine that runs the series and writes how it read the levels.
-pub fn machine(resolved: &Resolved) -> Result<Vec<(&'static str, String)>> {
-    let bench: BenchSettings = resolved.set();
-    series_machine_settings()
-        .map(|setting| {
-            crate::settings::machine_value(resolved, &bench, setting)
-                .map(|value| (setting.variable, value))
-        })
-        .collect()
 }
 
 /// The result of `dev.build_time.measure`.
@@ -588,10 +455,11 @@ pub mod commands {
     use t3dd_command::{CommandError, ControlCtx, ObserveCtx, PersistCtx, Plan};
 
     use super::{MeasureArgs, MeasureResult, SeriesArgs, SeriesResult, announce, measure_summary};
-    use crate::build_time::series::{self, Seat, SeriesOptions};
+    use crate::build_time::series::{self, SeriesOptions};
     use crate::build_time::{self, Progress};
-    use crate::commands::{command_error, repository_root, start_directory, start_root};
-    use crate::process;
+    use crate::commands::{
+        command_error, repository_root, start_directory, start_root, surroundings,
+    };
     use crate::settings::{self, PROJECT_FILE_INVALID, Session};
 
     t3dd_base::error_code!(
@@ -605,7 +473,19 @@ pub mod commands {
 
     /// The series `args` ask for in the repository at `root`, its settings resolved: what the
     /// call and its dry run refuse alike.
-    fn series_of(args: &SeriesArgs, root: &std::path::Path) -> Result<SeriesOptions, CommandError> {
+    /// A variable of the machine side the series reads, set in the environment (`is_set` says
+    /// whether one is), is refused first.
+    pub(crate) fn series_of(
+        args: &SeriesArgs,
+        root: &std::path::Path,
+        is_set: &dyn Fn(&str) -> bool,
+    ) -> Result<SeriesOptions, CommandError> {
+        settings::refuse_machine_variables(
+            series::series_machine_settings(),
+            series::SERIES_COMMAND,
+            is_set,
+        )
+        .map_err(|error| command_error(&error, SERIES_FAILED))?;
         let session = args
             .session()
             .map_err(|error| command_error(&error, SERIES_FAILED))?;
@@ -684,24 +564,18 @@ pub mod commands {
     ) -> Result<SeriesResult, CommandError> {
         let start = start_directory()?;
         let root = repository_root(&start)?;
-        let asked = series_of(args, &root)?;
+        let around = surroundings();
+        let asked = series_of(args, &root, &around.is_set)?;
         let site = ctx.site();
         let invocation = site.invocation();
         let registry = site.registry();
-        let lock = bench_runner::machine_lock();
-        let cargo = process::cargo_program();
-        let seat = Seat {
-            lock: &lock,
-            cargo: &cargo,
-            is_set: &|name| std::env::var_os(name).is_some(),
-        };
         let mut lines = io::stderr();
         let mut events = |event| announce(registry, invocation, event);
         let mut progress = Progress {
             lines: &mut lines,
             events: &mut events,
         };
-        let written = series::run(&asked, &start, &root, &seat, &mut progress)
+        let written = series::run(&asked, &start, &root, &around, &mut progress)
             .map_err(|error| command_error(&error, SERIES_FAILED))?;
         Ok(SeriesResult {
             result: series::shown_result(&written, &root),
@@ -711,7 +585,7 @@ pub mod commands {
     /// What `dev.build_time.run_series` would do.
     #[plan]
     pub fn run_series_plan(args: &SeriesArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let asked = series_of(args, &start_root()?)?;
+        let asked = series_of(args, &start_root()?, &surroundings().is_set)?;
         Ok(Plan {
             summary: format!(
                 "holds the machine, waits for it to be quiet, runs the measure {} and writes \

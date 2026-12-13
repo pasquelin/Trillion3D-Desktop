@@ -4,23 +4,26 @@
 //! for the check of the constants, and free after the freeze.
 
 use serde_json::json;
+use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::name_key;
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::Status;
 use t3dd_reflect::{Reflect, Reflected};
+use t3dd_settings::PROJECT_FILE;
 use t3dd_settings::commands::forms::{CoverageResult, Description, GetResult, ProvenanceResult};
 use t3dd_settings::commands::{SettingsCatalog, SettingsSearch, settings_manual};
-use t3dd_settings::test_support::name_key;
+use t3dd_settings::test_support::{file_origin, named_write};
 use t3dd_settings::{
     ClearRequest, ClearWhat, CommandLineSetting, DeclaredKey, DefaultRule, EntryValue, FactView,
-    FileLayer, FileLimit, FileOrigin, FilePosition, KeyDefault, KeySetFault, Lookup,
-    ParsedSettingsFile, SettingChoice, SettingDecl, SettingSetDecl, SettingTarget, SettingType,
-    SettingValue, Settings, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsError,
-    SettingsRegistry, Source, VersionOut, WriteRequest, codes,
+    FileLayer, FileLimit, FilePosition, KeyDefault, KeySetFault, Lookup, ParsedSettingsFile,
+    SettingChoice, SettingDecl, SettingSetDecl, SettingTarget, SettingType, SettingValue, Settings,
+    SettingsBatch, SettingsBuilder, SettingsEntry, SettingsError, SettingsRegistry, Source,
+    VersionOut, codes,
 };
 
 use crate::host::{
-    FAST_LANE_WEIGHT, Host, LANE_KINDS, LANE_MODULE, LANE_SET, LaneSettings, Outcome, SWIFT_MODULE,
-    Start, lane_keys, value,
+    FAST_LANE_WEIGHT, Host, LANE_KINDS, LANE_MODULE, LANE_SET, LaneSettings, SWIFT_MODULE, Start,
+    lane_keys, value,
 };
 
 /// The name of the fast lane, whose default the module `swift` gives.
@@ -80,15 +83,9 @@ fn launch_lanes(
     if !launch.device_max.is_empty() {
         // The project lists the platform of the device, which applies on every machine.
         let device = name_key("device");
-        let origin = |layer, path: &str| FileOrigin {
-            layer,
-            path: Box::from(path),
-            content: t3dd_collections::ContentHash::of(path.as_bytes()),
-        };
-        let mut project =
-            ParsedSettingsFile::new(origin(FileLayer::Project, "settings/project.toml"));
+        let mut project = ParsedSettingsFile::new(file_origin(FileLayer::Project, PROJECT_FILE));
         project.platform_order = Some(vec![device]);
-        let mut platform = ParsedSettingsFile::new(origin(
+        let mut platform = ParsedSettingsFile::new(file_origin(
             FileLayer::Platform(device),
             "settings/platforms/device.toml",
         ));
@@ -122,10 +119,7 @@ fn launch_lanes(
 
 /// The default of `name`, the module that gives it and its origin, as `setting.describe` says
 /// them.
-fn described(
-    host: &mut Host,
-    name: &str,
-) -> Result<(String, String, String), Box<dyn std::error::Error>> {
+fn described(host: &mut Host, name: &str) -> Outcome<(String, String, String)> {
     let envelope = host.run("setting.describe", &json!({ "name": name }).to_string());
     let description = envelope.result_as::<Description>().ok_or("a description")?;
     Ok((
@@ -137,10 +131,7 @@ fn described(
 
 /// The origin of the default of `name` and its kind, as the schema of the catalogue says them,
 /// then the reason the manual drawn from that schema gives.
-fn schema_and_manual_origin(
-    host: &mut Host,
-    name: &str,
-) -> Result<(String, String, String), Box<dyn std::error::Error>> {
+fn schema_and_manual_origin(host: &mut Host, name: &str) -> Outcome<(String, String, String)> {
     let catalog = SettingsCatalog::freeze(host.lent.0.registry());
     let schema: serde_json::Value = serde_json::from_slice(&catalog.schema().full)?;
     let def = schema
@@ -171,10 +162,7 @@ fn schema_and_manual_origin(
 
 /// The value and the origin of the position of the default of `name`, as
 /// `setting.source.list` gives it for the common value.
-fn default_row(
-    host: &mut Host,
-    name: &str,
-) -> Result<(String, String), Box<dyn std::error::Error>> {
+fn default_row(host: &mut Host, name: &str) -> Outcome<(String, String)> {
     let envelope = host.run("setting.source.list", &json!({ "name": name }).to_string());
     let provenance = envelope
         .result_as::<ProvenanceResult>()
@@ -255,14 +243,13 @@ fn keyed_default_costs_nothing_after_the_freeze() -> Outcome {
         // A write of the key, then its clear: back to the default its module gives.
         batch.push(
             step,
-            SettingsEntry::Write(WriteRequest {
-                target: fast(),
-                value: EntryValue::Value(SettingValue::Unsigned(
+            named_write(
+                Source::Session,
+                FAST,
+                EntryValue::Value(SettingValue::Unsigned(
                     u64::from(FAST_LANE_WEIGHT) + 1 + step % 2,
                 )),
-                source: Source::Session,
-                dry_run: false,
-            }),
+            ),
         );
         batch.push(
             step,

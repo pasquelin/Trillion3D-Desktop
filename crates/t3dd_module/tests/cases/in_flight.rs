@@ -3,9 +3,11 @@
 //! undone afterwards still takes the shortcut, with no recipe built.
 
 use super::common::{
-    Log, Outcome, Step, TRACK, Witness, ask, closed, commands, launch_in_force, prepared_host,
-    present, scheduler, serve, serve_only, until, witness, world,
+    Log, Step, Witness, ask, closed, commands, launch_in_force, prepared_host, present, scheduler,
+    serve, serve_only, until, witness, world,
 };
+use t3dd_base::TrackId;
+use t3dd_base::test_support::Outcome;
 use t3dd_module::{ModuleState, PresentModule, ServiceContext, codes};
 
 static STAYING_LOG: Log = Log::new();
@@ -26,7 +28,7 @@ fn a_refusal_that_fails_nothing_leaves_no_recipe_in_flight() -> Outcome {
     let mut world = world()?;
     launch_in_force(&mut host, &world)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

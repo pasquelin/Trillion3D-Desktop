@@ -15,8 +15,8 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_collections::BoundedQueue;
+use t3dd_math::PAIR_PARTS;
 
-use crate::backend::PAIR;
 use crate::client::WindowId;
 use crate::display::DisplayKey;
 use crate::keepalive::WindowKeepAlive;
@@ -34,7 +34,7 @@ pub enum WindowNotice {
         /// The window.
         id: WindowId,
         /// The inner size, in pixels.
-        size_px: [u32; PAIR],
+        size_px: [u32; PAIR_PARTS],
         /// The scale.
         scale: f64,
     },
@@ -121,16 +121,15 @@ pub enum SurfaceState {
     Revoked,
 }
 
-impl SurfaceState {
-    /// Fixed (format): every state, in the order of its number on the board.
-    pub const ALL: [Self; 5] = [
-        Self::None,
-        Self::Creating,
-        Self::Presenting,
-        Self::Releasing,
-        Self::Revoked,
-    ];
+t3dd_base::define_choice_table!(SurfaceState {
+    None,
+    Creating,
+    Presenting,
+    Releasing,
+    Revoked
+} read byte);
 
+impl SurfaceState {
     /// Its name, as the commands say it.
     pub const fn name(self) -> &'static str {
         match self {
@@ -141,19 +140,6 @@ impl SurfaceState {
             Self::Revoked => "revoked",
         }
     }
-
-    /// Its number on the board.
-    pub(crate) const fn number(self) -> u8 {
-        self as u8
-    }
-
-    /// The state of number `number`; `None` for an unknown one.
-    pub(crate) fn of(number: u8) -> Self {
-        Self::ALL
-            .get(usize::from(number))
-            .copied()
-            .unwrap_or_default()
-    }
 }
 
 /// What the loop lends a line on the main thread: the windows, their sizes, and what it says.
@@ -161,7 +147,7 @@ pub trait LineWindows {
     /// The hold of the native window of `window`, cloned: `None` when it is not open.
     fn keep_alive(&mut self, window: WindowId) -> Option<WindowKeepAlive>;
     /// Its inner size and its scale, as the table keeps them.
-    fn size_of(&self, window: WindowId) -> Option<([u32; PAIR], f64)>;
+    fn size_of(&self, window: WindowId) -> Option<([u32; PAIR_PARTS], f64)>;
     /// The display the system gives `window`, by the identifier the system gives the display,
     /// as the table keeps it; `None` when it is on none of the list, or not open.
     fn display_of(&self, window: WindowId) -> Option<DisplayKey>;
@@ -205,8 +191,18 @@ pub enum ReleaseWait {
 pub trait SurfaceLine: Send {
     /// At each batch of requests, before they are applied: the loans of the surfaces.
     fn serve(&mut self, windows: &mut dyn LineWindows);
-    /// A notice of a window, as the loop writes it.
+    /// A notice of a window, as the loop writes it. At its taking by the loop, a line is first
+    /// told the state of the windows open (`Created`, then `SurfaceRevoked` for a surface the
+    /// system holds back); a `Created` may so come twice for one window, without effect.
     fn notice(&mut self, notice: WindowNotice, windows: &mut dyn LineWindows);
+    /// The list of the displays changed: a display added or removed, or one whose place, size,
+    /// scale, cadence, range or high range changed (a cadence the person changed, a display that
+    /// moves to another mode), its new version written first (`DisplayListView::version`), and
+    /// the windows that the system gives another display told before (`DisplayChanged`). Called
+    /// once per read of the loop that found a change past the headroom of the high range now; a
+    /// change of that headroom alone raises the version without telling the lines (the threads
+    /// that present follow the version themselves); never at rest.
+    fn displays_changed(&mut self, windows: &mut dyn LineWindows);
     /// The window `window` is about to close, or the system takes its surface: its surface goes
     /// first, as `wait` says. Whether no surface of the line holds the window now; always under
     /// `ReleaseWait::UntilReleased`.

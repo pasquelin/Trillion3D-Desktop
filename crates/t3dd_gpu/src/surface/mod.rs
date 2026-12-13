@@ -21,8 +21,8 @@ use crate::model::error::GpuError;
 
 use crate::backend::submit::BatchList;
 use crate::backend::surface::{
-    ChainImage, FinalPath, HdrMetadata, PresentMode, SurfaceBackend, SurfaceDesc, SurfaceFormat,
-    SurfaceMaking, SurfaceTarget,
+    ChainImage, FinalPath, HdrMetadata, PresentMode, PresentModes, SurfaceBackend, SurfaceDesc,
+    SurfaceFormat, SurfaceMaking, SurfaceTarget,
 };
 use crate::device::GpuDevice;
 use crate::retire::widen;
@@ -269,10 +269,7 @@ fn record_shape(
         path,
         cases: backend.case_bound(),
         images: backend.images(),
-        modes: backend
-            .present_modes()
-            .iter()
-            .fold(0, |mask, mode| mask | mode.bit()),
+        modes: PresentModes::of(backend.present_modes()),
         mode: backend.present_mode(),
     }
 }
@@ -615,6 +612,7 @@ pub(crate) mod tests {
     use core::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, mpsc};
     use std::thread;
+    use t3dd_base::test_support::Outcome;
 
     use raw_window_handle::{
         DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
@@ -637,9 +635,8 @@ pub(crate) mod tests {
     use crate::retire::tests::{SurfaceProbe, device, device_probing_surfaces, reference};
     use crate::settings::metal::PresentedTimes;
     use crate::submit::tests::service_point;
-    use crate::surface::present::tests::BOUND;
-    use crate::tape::cut::{AccessMask, Layout, StageMask};
-    use crate::watch::tests::{Outcome, scheduler};
+    use crate::watch::tests::scheduler;
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// Fixed (test): the side of the surfaces and outputs of the tests, in pixels.
     pub(crate) const SIDE: u32 = 4;
@@ -647,22 +644,17 @@ pub(crate) mod tests {
     pub(crate) const NO_WAIT: NanoDuration = NanoDuration(0);
     /// Fixed (test): the steps of the sequence of a record at one write: odd, then even again.
     const ONE_WRITE: u32 = 2;
-    /// Fixed (test): the last write of the outputs of the tests, a colour attachment written.
-    pub(crate) const COLOR_WRITTEN: OutputLastWrite = OutputLastWrite {
-        layout: Layout::ColorTarget,
-        stages: StageMask::COLOR_OUTPUT,
-        accesses: AccessMask::COLOR_WRITE,
-    };
-    /// Fixed (test): the final step of the presents of the tests, on `copy`.
+    /// Fixed (test): the final step of the presents of the tests, on `copy`, from an output
+    /// written as a colour attachment.
     pub(crate) const COPIED: FinalStep<'static> = FinalStep::Copy {
-        last_write: COLOR_WRITTEN,
+        last_write: OutputLastWrite::COLOR_WRITE,
     };
 
     /// The description of a surface of the tests: `rgba8_unorm` in sRGB, on `copy`.
     pub(crate) fn desc() -> SurfaceDesc {
-        crate::conformance::surface::square_desc(
+        SurfaceDesc::copied(
             intern("test surface").unwrap_or_else(|error| panic!("{error}")),
-            SIDE,
+            [SIDE, SIDE],
             TextureFormat::Rgba8Unorm,
         )
     }
@@ -1173,7 +1165,7 @@ pub(crate) mod tests {
                 let _ = sender.send((recreated.map_err(|error| error.code()), surface));
             }),
         )?;
-        let (recreated, mut surface) = receiver.recv_timeout(BOUND)?;
+        let (recreated, mut surface) = receiver.recv_timeout(TEST_WAIT_LIMIT)?;
         assert_eq!(recreated, Ok(()), "a recreation on a frame worker");
         assert_eq!(surface.extent(), [SIDE, SIDE]);
         // The image of the former chain still taken is retired: refused, never presented.

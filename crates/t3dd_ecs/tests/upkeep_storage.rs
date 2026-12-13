@@ -18,8 +18,7 @@ use t3dd_ecs::{
 use t3dd_reflect::Reflect;
 use t3dd_tasks::{FrameTask, NodeKind, PlanInput};
 
-/// The result of a test that may fail on an error of the world.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// A heap of sand: a value with a column.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
@@ -50,7 +49,7 @@ fn emptied_world() -> Result<World, EcsError> {
 }
 
 /// The tasks of the nodes of the step `trim` of `world`, bound to it.
-fn bound_trim_tasks(world: &World) -> Result<Vec<Box<dyn FrameTask>>, Box<dyn std::error::Error>> {
+fn bound_trim_tasks(world: &World) -> Outcome<Vec<Box<dyn FrameTask>>> {
     let mut binding = world.storage_binding()?;
     let mut tasks = Vec::new();
     for node in trim_nodes(world.id(), world.types()).take_nodes() {

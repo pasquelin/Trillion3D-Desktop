@@ -16,7 +16,6 @@ mod evaluate;
 mod params;
 mod roundtrip;
 
-use params::Params;
 use serde_json::{Value, json};
 use std::process::ExitCode;
 
@@ -29,44 +28,18 @@ fn compiled() -> Value {
 }
 
 fn run() -> Result<(), String> {
-    let given =
-        bench_runner::timed_arguments(std::env::args(), &["--part", "--params", "--output"])?;
-    let get = |name: &str| {
-        given
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.clone())
-            .ok_or(format!("{name} is required"))
-    };
-    if given.iter().any(|(k, _)| k == "--describe") {
-        println!("{}", compiled());
-        return Ok(());
-    }
-    let part = get("--part")?;
-    let params: Value =
-        serde_json::from_str(&get("--params")?).map_err(|e| format!("--params: {e}"))?;
-    let reader = Params(&params);
-    let result = match part.as_str() {
-        "evaluate" => evaluate::run(&reader)?,
-        "roundtrip" => roundtrip::run(&reader)?,
-        _ => return Err(format!("unknown part '{part}'")),
-    };
-    let text = json!({ "compiled": compiled(), "params": params, "result": result }).to_string();
-    match get("--output")?.as_str() {
-        "-" => {
-            println!("{text}");
-            Ok(())
-        }
-        path => std::fs::write(path, text).map_err(|e| format!("{path}: {e}")),
-    }
+    let launch = bench_runner::TimedLaunch::read(&["--part", "--params", "--output"])?;
+    launch.answer(
+        &compiled,
+        Some("--output"),
+        &|reader| match launch.text("--part")? {
+            "evaluate" => evaluate::run(reader),
+            "roundtrip" => roundtrip::run(reader),
+            part => Err(format!("unknown part '{part}'")),
+        },
+    )
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("prep-pistes-timed: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit("prep-pistes-timed", run())
 }

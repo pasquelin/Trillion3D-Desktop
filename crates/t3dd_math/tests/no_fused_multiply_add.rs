@@ -10,10 +10,9 @@
 //! guarantee comes from `deterministic_values_match_fixture`, whose values, written on
 //! aarch64, the continuous integration compares bit for bit on x86-64.
 
-use std::error::Error;
 use std::path::Path;
 
-type TestResult = Result<(), Box<dyn Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// The names of the fused operations of the standard library and of the packed types.
 const FUSED: [&str; 6] = [
@@ -36,7 +35,7 @@ fn names(code: &str, word: &str) -> bool {
 }
 
 #[test]
-fn deterministic_has_no_mul_add() -> TestResult {
+fn deterministic_has_no_mul_add() -> Outcome {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let paths = t3dd_base::test_support::rust_files(&source)?;
     let mut files = 0;

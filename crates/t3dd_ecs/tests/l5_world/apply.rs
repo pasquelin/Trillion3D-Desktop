@@ -2,14 +2,14 @@
 //! naive model, the same changes applied at once; the pending entities; the refusals; the
 //! lanes a step abandoned; and the application that allocates nothing once warm.
 
-use t3dd_ecs::change::{VersionRange, WorldVersion};
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::deferred::SystemId;
 use t3dd_ecs::{EcsError, EntityHandle, FingerprintForm, World, WriterId};
 use t3dd_tasks::NodeRank;
 
 use crate::script::{Act, Census, Keys, Mix, act, apply_now, creations, drawn, record};
 use crate::support::{
-    Aims, Bundle, CHUNK_SIZES, Outcome, Position, Velocity, layout, read, type_key, world,
+    Aims, Bundle, CHUNK_SIZES, Position, Velocity, layout, reflected, type_key, world,
 };
 
 /// The shape of a step of a script: the kinds of its changes, its items, the rows of a block,
@@ -234,7 +234,7 @@ fn a_change_is_seen_only_after_its_application() -> Outcome {
     assert_eq!(report.created, 1);
     assert_eq!(report.refused, 0);
     assert!(world.has(kept, velocity)?);
-    assert_eq!(read::<Velocity>(&world, kept)?, Velocity { x: 2.0 });
+    assert_eq!(reflected::<Velocity>(&world, kept)?, Velocity { x: 2.0 });
     assert_eq!(world.status()?.entities, 2);
     // Applied once: a second application has nothing to do.
     assert_eq!(world.write_queued_now()?.created, 0);
@@ -265,10 +265,10 @@ fn pending_entities_take_their_handles_in_order() -> Outcome {
     let live = census.live();
     assert_eq!(live.len(), 3);
     let (first, second) = (live[1], live[2]);
-    assert_eq!(read::<Position>(&world, first)?.x, 1.0);
-    assert_eq!(read::<Position>(&world, second)?.x, 2.0);
-    assert_eq!(read::<Velocity>(&world, first)?, Velocity { x: 5.0 });
-    assert_eq!(read::<Aims>(&world, aimer)?.target, first);
+    assert_eq!(reflected::<Position>(&world, first)?.x, 1.0);
+    assert_eq!(reflected::<Position>(&world, second)?.x, 2.0);
+    assert_eq!(reflected::<Velocity>(&world, first)?, Velocity { x: 5.0 });
+    assert_eq!(reflected::<Aims>(&world, aimer)?.target, first);
     Ok(())
 }
 
@@ -293,7 +293,7 @@ fn a_block_extended_below_its_highest_row_is_sorted_whole() -> Outcome {
     let order: Vec<f32> = census
         .live()
         .into_iter()
-        .map(|entity| read::<Position>(&world, entity).map(|position| position.x))
+        .map(|entity| reflected::<Position>(&world, entity).map(|position| position.x))
         .collect::<Result<_, _>>()?;
     assert_eq!(order, [1.0, 3.0, 5.0]);
     Ok(())
@@ -325,11 +325,11 @@ fn a_block_written_in_two_calls_keeps_the_order_of_its_rows() -> Outcome {
     let order: Vec<f32> = census
         .live()
         .into_iter()
-        .map(|entity| read::<Position>(&world, entity).map(|position| position.x))
+        .map(|entity| reflected::<Position>(&world, entity).map(|position| position.x))
         .collect::<Result<_, _>>()?;
     assert_eq!(order, [1.0, 2.0, 3.0]);
     let made = *census.live().last().ok_or("made")?;
-    assert_eq!(read::<Velocity>(&world, made)?, Velocity { x: 9.0 });
+    assert_eq!(reflected::<Velocity>(&world, made)?, Velocity { x: 9.0 });
     Ok(())
 }
 
@@ -368,7 +368,7 @@ fn a_block_refused_leaves_nothing_in_its_lane() -> Outcome {
     let mut seen: Vec<f32> = census
         .live()
         .into_iter()
-        .map(|entity| read::<Position>(&world, entity).map(|position| position.x))
+        .map(|entity| reflected::<Position>(&world, entity).map(|position| position.x))
         .collect::<Result<_, _>>()?;
     seen.sort_by(f32::total_cmp);
     assert_eq!(seen, [1.0, 2.0, 3.0]);
@@ -460,10 +460,7 @@ fn abandon_step_empties_the_lanes() -> Outcome {
     let (mut world, census, writers) = deferred_world(4096, 1, 2)?;
     let writer = writers[0];
     world.open_step(
-        VersionRange {
-            start: WorldVersion(10),
-            end: WorldVersion(14),
-        },
+        t3dd_ecs::test_support::step_versions(10, 4),
         crate::track::next(&world),
     )?;
     world.begin_writes(writer, 2)?;
@@ -526,7 +523,7 @@ fn cycle(
 /// plugged; and what it applied.
 pub fn warm_application(
     check: Option<Box<dyn t3dd_ecs::deferred::RecordCheck>>,
-) -> Result<(u64, t3dd_ecs::ApplyReport), Box<dyn std::error::Error>> {
+) -> Outcome<(u64, t3dd_ecs::ApplyReport)> {
     let (mut world, census, writers) = deferred_world(4096, 1, 2)?;
     world.set_record_check(check);
     let keys = Keys::of(&world)?;

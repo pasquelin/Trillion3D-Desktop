@@ -12,35 +12,39 @@
 //! second replacement (three).
 //!
 //! It opens a window: it runs only when asked, by `T3DD_WINDOW_LOOP_TESTS=1`, on a machine with a
-//! screen and an adapter of Metal at the floor; otherwise it says « skipped » and passes. Off the
-//! systems of Apple, the binary does nothing.
+//! screen and an adapter of Metal at the floor; otherwise it is said ignored, with the reason,
+//! and passes. Off the systems of Apple, or without the debug assertions (the barrier of the aids
+//! of the tests it runs on), the binary says the test ignored, and passes.
 
-#[cfg(target_os = "macos")]
+/// The `main` of a program of one test of a window, shared by such programs.
+#[macro_use]
+#[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
+mod one_test_on_main;
+
+/// The name of the one test of the binary.
+const NAME: &str = "stale_layer_image_is_replaced_once";
+
+#[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
     use std::sync::Arc;
 
-    use raw_window_handle::{
-        DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
-    };
     use t3dd_base::{FrameIndex, NanoDuration};
+    use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device};
+    use t3dd_gpu::test_support::{watched_device, window_surface};
     use t3dd_gpu::{
-        AdapterChoice, BackendOptions, DeviceOptions, FinalPath, GpuDevice, GpuError, GpuSurface,
-        GpuSystem, MainThreadToken, MemoryKind, SurfaceColorSpace, SurfaceDesc, SurfaceTarget,
-        SurfaceWindow, TextureDesc, TextureFormat, TextureId, TextureUsage,
+        DeviceOptions, GpuDevice, GpuSurface, MainThreadToken, TextureDesc, TextureFormat,
+        TextureId, TextureUsage,
     };
+    use t3dd_platform::test_support::outcome::Ran;
+    use t3dd_platform::test_support::run_once_on_main;
     use t3dd_present::test_support::{OutputPresenter, SDR_FORMAT};
-    use t3dd_tasks::{NativeThreads, Scheduler, SchedulerConfig};
+    use t3dd_tasks::SchedulerConfig;
     use t3dd_topology::test_support::one_level_machine;
-    use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
-    use winit::event::WindowEvent;
-    use winit::event_loop::{ActiveEventLoop, EventLoop};
-    use winit::window::{Window, WindowId};
+    use winit::event_loop::ActiveEventLoop;
+    use winit::window::Window;
 
-    /// The name of the one test of the binary.
-    const NAME: &str = "stale_layer_image_is_replaced_once";
-    /// The variable that asks the tests that open a window.
-    const ASKED_BY: &str = "T3DD_WINDOW_LOOP_TESTS";
+    use super::NAME;
     /// The side of the window, in pixels.
     const SIDE: u32 = 160;
     /// What the layer is resized by, on each side, in pixels.
@@ -55,73 +59,19 @@ mod apple {
     /// The images of the layer a turn lets go at most: the first, and its one replacement.
     const LET_GO_IN_A_TURN: u64 = 2;
 
-    /// The window of the surface, lent to the layer.
-    struct ShownWindow(Arc<Window>);
-
-    impl HasWindowHandle for ShownWindow {
-        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-            self.0.window_handle()
-        }
-    }
-
-    impl HasDisplayHandle for ShownWindow {
-        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
-            self.0.display_handle()
-        }
-    }
-
-    impl SurfaceWindow for ShownWindow {}
-
-    /// What the test gives.
-    enum Outcome {
-        Passed,
-        Skipped(&'static str),
-    }
-
-    /// The test on the main thread.
-    struct OnMain {
-        ran: Option<Result<Outcome, String>>,
-    }
-
-    /// `Ok` when `holds`, else the failure `what`.
-    fn check(holds: bool, what: &str) -> Result<(), String> {
-        if holds { Ok(()) } else { Err(what.to_owned()) }
-    }
-
-    /// A device of Metal; `None` without an adapter at the floor.
-    fn device() -> Result<Option<GpuDevice>, String> {
-        let mut system = (t3dd_gpu_metal::REALIZATION.make)(&BackendOptions::default())
-            .and_then(|backend| GpuSystem::new(backend, None))
-            .map_err(|error| format!("the adapters of Metal: {error:?}"))?;
-        let adapter = match system.choose(AdapterChoice::Auto, false, None) {
-            Ok(adapter) => adapter,
-            Err(GpuError::NoUsableAdapter { .. }) => return Ok(None),
-            Err(error) => return Err(format!("an adapter: {error:?}")),
-        };
-        system
-            .open(adapter, &DeviceOptions::default())
-            .map(Some)
-            .map_err(|error| format!("a device: {error:?}"))
-    }
-
     /// An output of `extent`, as the thread of presentation makes it.
     fn output(device: &GpuDevice, extent: [u32; 2]) -> Result<TextureId, String> {
         device
             .create_texture(
-                &TextureDesc {
-                    width: extent[0],
-                    height: extent[1],
-                    mips: 1,
-                    layers: 1,
-                    samples: 1,
-                    format: FORMAT,
-                    usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
-                    kind: MemoryKind::Device,
-                    account: t3dd_alloc::declare_account("present.test")
+                &TextureDesc::one_level(
+                    extent,
+                    FORMAT,
+                    TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+                    t3dd_alloc::declare_account("present.test")
                         .map_err(|error| format!("{error}"))?,
-                    name: t3dd_collections::intern("present.test")
+                    t3dd_collections::intern("present.test")
                         .map_err(|error| format!("{error:?}"))?,
-                },
+                ),
                 None,
             )
             .map_err(|error| format!("an output: {error:?}"))
@@ -142,22 +92,16 @@ mod apple {
     }
 
     /// The test, on the main thread.
-    fn run_on_main(event_loop: &ActiveEventLoop) -> Result<Outcome, String> {
-        // The scheduler first, the device after: on any early return the device, whose watcher
-        // runs on the scheduler, goes before it.
-        let scheduler = Scheduler::start_with(
+    fn run_on_main(event_loop: &ActiveEventLoop) -> Ran {
+        let Some((scheduler, device)) = watched_device(
             &SchedulerConfig::for_tests(1, 1),
             &one_level_machine(CORES),
-            Box::new(NativeThreads),
+            &|| open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default()),
         )
-        .map_err(|error| format!("a scheduler: {error}"))?;
-        let Some(device) = device()? else {
-            return Ok(Outcome::Skipped("no adapter of Metal at the floor"));
+        .map_err(|error| error.to_string())?
+        else {
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let device = Arc::new(device);
-        device
-            .start_watch_on(&scheduler)
-            .map_err(|error| format!("the watcher: {error:?}"))?;
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -169,33 +113,22 @@ mod apple {
         );
         let size = window.inner_size();
         let before = [size.width, size.height];
-        let mut surface = device
-            .create_surface(
-                SurfaceTarget::Window(Box::new(ShownWindow(Arc::clone(&window)))),
-                &SurfaceDesc {
-                    name: t3dd_collections::intern("present.test")
-                        .map_err(|error| format!("{error:?}"))?,
-                    extent: before,
-                    format: FORMAT,
-                    color_space: SurfaceColorSpace::Srgb,
-                    extended_range: false,
-                    opaque: true,
-                    wants: FinalPath::Copy,
-                    images: None,
-                    present_mode: None,
-                },
-            )
-            .map_err(|error| format!("the surface: {error:?}"))?;
+        let mut surface = window_surface(
+            &device,
+            Arc::<Window>::clone(&window),
+            t3dd_collections::intern("present.test").map_err(|error| format!("{error:?}"))?,
+            before,
+            FORMAT,
+        )
+        .map_err(|error| format!("the surface: {error:?}"))?;
         let counters = OutputPresenter::default();
         let first = output(&device, before)?;
-        check(
-            present(&mut surface, &device, 1, first, &counters).is_some(),
-            "an image fitting its layer is presented",
-        )?;
-        check(
-            counters.stale_images() == 0,
-            "no image let go while the layer fits",
-        )?;
+        if present(&mut surface, &device, 1, first, &counters).is_none() {
+            return Err("an image fitting its layer is presented".to_owned());
+        }
+        if counters.stale_images() != 0 {
+            return Err("no image let go while the layer fits".to_owned());
+        }
         // The layer resized by the system before the thread reads its notice: the chain is not
         // made again yet, and no image of the layer fits the surface any more.
         let after = before.map(|side| side + GROWTH);
@@ -203,32 +136,32 @@ mod apple {
         surface
             .resize_layer(after, token)
             .map_err(|error| format!("the layer resized: {error:?}"))?;
-        check(
-            present(&mut surface, &device, 2, first, &counters).is_none(),
-            "no image of a layer resized is presented before its chain is made again",
-        )?;
+        if present(&mut surface, &device, 2, first, &counters).is_some() {
+            return Err(
+                "no image of a layer resized is presented before its chain is made again"
+                    .to_owned(),
+            );
+        }
         let let_go = counters.stale_images();
-        check(
-            let_go == LET_GO_IN_A_TURN,
-            &format!("the image let go and replaced once in the turn: {let_go} let go"),
-        )?;
-        check(
-            counters.lost_recreating() == 1,
-            "the image lost while the chain is made again",
-        )?;
+        if let_go != LET_GO_IN_A_TURN {
+            return Err(format!(
+                "the image let go and replaced once in the turn: {let_go} let go"
+            ));
+        }
+        if counters.lost_recreating() != 1 {
+            return Err("the image lost while the chain is made again".to_owned());
+        }
         // The chain made again at the new size, with an output of that size: presented.
         surface
             .recreate(&device, after)
             .map_err(|error| format!("the chain made again: {error:?}"))?;
         let second = output(&device, surface.extent())?;
-        check(
-            present(&mut surface, &device, 3, second, &counters).is_some(),
-            "the next image presented once the chain fits the layer",
-        )?;
-        check(
-            counters.stale_images() == LET_GO_IN_A_TURN,
-            "nothing let go once the chain fits",
-        )?;
+        if present(&mut surface, &device, 3, second, &counters).is_none() {
+            return Err("the next image presented once the chain fits the layer".to_owned());
+        }
+        if counters.stale_images() != LET_GO_IN_A_TURN {
+            return Err("nothing let go once the chain fits".to_owned());
+        }
         for made in [first, second] {
             let _ = device.destroy(t3dd_gpu::DeviceObject::Texture(made));
         }
@@ -236,67 +169,13 @@ mod apple {
         drop(window);
         drop(device);
         drop(scheduler);
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
-    impl ApplicationHandler for OnMain {
-        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-            if self.ran.is_none() {
-                self.ran = Some(run_on_main(event_loop));
-                event_loop.exit();
-            }
-        }
-
-        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
-    }
-
-    /// Runs the test; the code of the process.
-    pub(crate) fn run() -> i32 {
-        if std::env::args().any(|argument| argument == "--list") {
-            println!("{NAME}: test");
-            return 0;
-        }
-        if std::env::var(ASKED_BY).as_deref() != Ok("1") {
-            println!("test {NAME} ... skipped: it opens a window; {ASKED_BY}=1 asks it");
-            println!("test result: ok. 0 passed; 1 skipped");
-            return 0;
-        }
-        let event_loop = match EventLoop::new() {
-            Ok(event_loop) => event_loop,
-            Err(error) => {
-                println!("test {NAME} ... skipped: no loop of windows here ({error})");
-                return 0;
-            }
-        };
-        let mut on_main = OnMain { ran: None };
-        if let Err(error) = event_loop.run_app(&mut on_main) {
-            eprintln!("test {NAME} ... FAILED: the event loop: {error}");
-            return 1;
-        }
-        match on_main.ran {
-            Some(Ok(Outcome::Passed)) => {
-                println!("test {NAME} ... ok");
-                println!("test result: ok. 1 passed; 0 skipped");
-                0
-            }
-            Some(Ok(Outcome::Skipped(reason))) => {
-                println!("test {NAME} ... skipped: {reason}");
-                println!("test result: ok. 0 passed; 1 skipped");
-                0
-            }
-            Some(Err(error)) => {
-                eprintln!("test {NAME} ... FAILED: {error}");
-                1
-            }
-            None => {
-                eprintln!("test {NAME} ... FAILED: the loop ended before the test");
-                1
-            }
-        }
+    /// Runs the test.
+    pub(crate) fn run() -> Ran {
+        run_once_on_main(true, run_on_main)
     }
 }
 
-fn main() {
-    #[cfg(target_os = "macos")]
-    std::process::exit(apple::run());
-}
+one_test_on_main!(NAME, all(debug_assertions, target_os = "macos"), apple::run);

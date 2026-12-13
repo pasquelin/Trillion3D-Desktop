@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::io::Read as _;
+use t3dd_base::test_support::Outcome;
 
 use super::*;
 

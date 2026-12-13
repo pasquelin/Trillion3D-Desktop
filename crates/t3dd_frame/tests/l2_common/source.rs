@@ -5,15 +5,16 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{MonotonicClock, Rate, TimecodeFormat};
 use t3dd_collections::SpscRing;
 use t3dd_frame::clock::ClockMode;
 use t3dd_frame::clock_source::{ClockSourceKind, ExternalClockSource, ExternalTick};
-use t3dd_frame::conductor::{FrameSettings, WakeHandle};
+use t3dd_frame::conductor::{FrameSettings, TrackClockSettings, WakeHandle};
 use t3dd_tasks::DedicatedContext;
 
-use super::{INNER_LIMIT, Rig};
+use super::Rig;
 
 /// The film's rate.
 pub const FILM: Rate = Rate::new_const(24_000, 1_001);
@@ -80,8 +81,24 @@ impl ExternalClockSource for TestSource {
 pub fn external() -> FrameSettings {
     FrameSettings {
         clock_mode: ClockMode::External,
-        max_ticks_per_job: Some(64),
-        max_backlog_ticks: Some(4_096),
+        track_clock: TrackClockSettings {
+            max_ticks_per_job: Some(64),
+            max_backlog_ticks: Some(4_096),
+            ..FrameSettings::default().track_clock
+        },
+        ..FrameSettings::default()
+    }
+}
+
+/// The settings of a loop in lockstep, `substeps` steps per image of the output, all else at
+/// its default.
+pub fn lockstep(substeps: u32) -> FrameSettings {
+    FrameSettings {
+        clock_mode: ClockMode::Lockstep,
+        track_clock: TrackClockSettings {
+            lockstep_substeps: Some(substeps),
+            ..FrameSettings::default().track_clock
+        },
         ..FrameSettings::default()
     }
 }
@@ -91,7 +108,7 @@ const CYCLE_GAP: Duration = Duration::from_micros(300);
 
 /// Cycles at real time until `done`, `CYCLE_GAP` apart.
 pub fn cycle_until(rig: &mut Rig, mut done: impl FnMut(&Rig) -> bool) {
-    let came = t3dd_base::test_support::until_within(INNER_LIMIT, CYCLE_GAP, &mut || {
+    let came = t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, CYCLE_GAP, &mut || {
         if done(rig) {
             return true;
         }

@@ -6,9 +6,9 @@
 
 use crate::command::{Action, panel_title};
 use crate::labels::{Label, Language};
-use crate::layout::Frame;
 use crate::session::{Editor, PanelId, PanelZone, ZONE_COUNT};
 use t3dd_controls::widgets::{MenuEntry, MenuItem};
+use t3dd_math::Rect;
 
 /// The words of each place, in the order of [`PanelZone::ALL`].
 const PLACES: [Label; ZONE_COUNT] = [
@@ -54,10 +54,11 @@ pub(crate) fn places(
 /// The place `panel` lies at on its rail, the one « Move To » ticks: none while it is detached.
 fn here(editor: &Editor, panel: PanelId) -> Option<PanelZone> {
     editor
+        .kept()
         .layout
         .window(panel)
         .is_none()
-        .then(|| editor.layout.zone(panel))
+        .then(|| editor.kept().layout.zone(panel))
 }
 
 /// The lines of the menu of `panel`, « Move To » holding `places`: « Hide » greyed while it is
@@ -81,7 +82,7 @@ pub(crate) fn lines<'a>(
         MenuEntry::Item(MenuItem {
             tip,
             ..MenuItem::new(
-                if editor.layout.window(panel).is_some() {
+                if editor.kept().layout.window(panel).is_some() {
                     Label::PanelAttach
                 } else {
                     Label::PanelDetach
@@ -108,16 +109,16 @@ pub(crate) fn ask(
     (editor, panel): (&Editor, PanelId),
     line: usize,
     place: Option<usize>,
-    frame: Frame,
+    frame: Rect,
 ) -> Option<Action> {
     match (line, place) {
         (MOVE_LINE, Some(place)) => {
-            let zone = *PanelZone::ALL.get(place)?;
+            let zone = PanelZone::from_rank(place)?;
             // Its own place, ticked, leaves it where it is; another, last among its icons.
             (here(editor, panel) != Some(zone)).then_some(Action::PanelMove(panel, zone, u32::MAX))
         }
-        (DETACH_LINE, None) if editor.layout.window(panel).is_some() => {
-            let (zone, rank) = crate::shell::rail_origin(&editor.layout, panel);
+        (DETACH_LINE, None) if editor.kept().layout.window(panel).is_some() => {
+            let (zone, rank) = crate::shell::rail_origin(&editor.kept().layout, panel);
             let rank = t3dd_base::noise::saturated_u32(rank);
             Some(Action::PanelMove(panel, zone, rank))
         }
@@ -163,12 +164,12 @@ mod tests {
         );
         // Closed, « Hide » is greyed; open, it plays.
         assert!(matches!(lines[HIDE_LINE], MenuEntry::Item(item) if item.disabled));
-        editor.set_open(PanelId::Quality, true);
+        editor.set_open(crate::command::Writ::for_tests(), PanelId::Quality, true);
         let lines = super::lines(Language::French, &editor, PanelId::Quality, &places);
         assert!(matches!(lines[HIDE_LINE], MenuEntry::Item(item) if !item.disabled));
-        let frame = Frame {
-            x: 100.0,
-            y: 80.0,
+        let frame = Rect {
+            left: 100.0,
+            top: 80.0,
             width: 360.0,
             height: 400.0,
         };
@@ -213,7 +214,10 @@ mod tests {
         assert_eq!(ask(&editor, MOVE_LINE, Some(5)), None, "where it is");
         // In a window of its own: no place ticked; « Attach » moves it back where its icon
         // stands, the second of the right column's second half.
-        editor.layout.detach(PanelId::Quality, frame);
+        editor
+            .kept_mut(crate::command::Writ::for_tests())
+            .layout
+            .detach(PanelId::Quality, frame);
         let places = super::places(Language::French, &editor, PanelId::Quality);
         assert!(
             places

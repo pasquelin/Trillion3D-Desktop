@@ -4,9 +4,12 @@
 //! tests, each written once; the host of the tests, one service lot and the gate of the commands
 //! of a module (amendment 50 point 2 (a) and (d), amendment 51), the source of a person at a
 //! terminal and of one at the interface, a call answered at once and one that waits (`call_now`,
-//! `queued`), an answer read as JSON, a registry of the tests, the topics a test hears with their
-//! sorter and what it hears of them (`Heard`), the result an answer carries and the runner that
-//! holds the background jobs for the test to step (amendment 50 point 2 (c)), each written once;
+//! `queued`), an answer read as JSON, the form of a type and its comparison with the form kept
+//! of it (`form_of`, `written_as_kept`, amendment 93), a value written as JSON and read back
+//! (`read_back`), a registry of the tests, the topics a test hears with their sorter and what it
+//! hears of them (`Heard`), the result an answer carries and the runner
+//! that holds the background jobs for the test to step (amendment 50 point 2 (c)), each written
+//! once;
 //! and the three modules the tests of the surfaces declare with the macros (`surface_modules`,
 //! amendment 64), written once.
 
@@ -18,40 +21,42 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use t3dd_base::{EngineError, HostKind, HostProfile, KnownModule, SessionSeed, TickIndex};
+use t3dd_base::{
+    EngineError, HostKind, HostProfile, IdSource, KnownModule, SessionSeed, TickIndex, TrackId,
+};
 use t3dd_reflect::Reflect;
 
 use crate::context::{WorldAccess, WorldRead};
 use crate::settings::bounds;
 use crate::{
     BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource,
-    CallTicket, Capabilities, CommandSet, CommandSettingsValues, Envelope, EventSorter,
+    CallTicket, Capabilities, CommandId, CommandSet, CommandSettingsValues, Envelope, EventSorter,
     GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts, JobId, JobPoll, JobPriority,
-    JobTask, MAIN_TRACK, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput,
-    SourceId, SpawnRefused, Status, TopicId, TrackCommands, apply_global_writes,
-    apply_surface_writes,
+    JobTask, NoDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, SentCommandSink,
+    ShippedOutput, SourceId, SpawnRefused, Status, StepSink, TopicId, TrackCommands,
+    apply_global_writes, apply_surface_writes,
 };
 
 pub mod surface_modules;
 
 /// Fixed (test): the number of the person at a terminal whose calls the tests make
-/// ([`local_person`]). The sources of the aids take the last numbers below the reserved ones
-/// (`SourceId::ENGINE`, `SourceId::SYSTEM`): `Registry::take_source_number` counts up from 1 and
-/// goes up to `SourceId::ENGINE.number - 1`, so it reaches them, but only after about four
-/// billion sources, which no test takes (the one test of its last numbers brings a registry of
-/// its own near them, and calls no aid): short of that, a source of an aid is not one the
-/// registry gave (a host takes 1 for its saves and 2 for the agent of its server). Each aid has
-/// its own number.
-const TERMINAL_PERSON: u32 = SourceId::ENGINE.number - 1;
+/// ([`local_person`]). The sources of the aids take the last numbers below the range of the
+/// local sources (`crate::ids::LOCAL_SOURCE_FIRST`, just under the reserved ones):
+/// `Registry::take_source_number` counts up from 1 and goes up to that range, so it reaches them,
+/// but only after about four billion sources, which no test takes (the one test of its last
+/// numbers brings a registry of its own near them, and calls no aid): short of that, a source of
+/// an aid is not one the registry gave (a host takes 1 for its saves and 2 for the agent of its
+/// server), nor is it read as a local source. Each aid has its own number.
+const TERMINAL_PERSON: u32 = crate::ids::LOCAL_SOURCE_FIRST - 1;
 
 /// Fixed (test): the number of the person at the interface whose calls the tests make
 /// ([`interface_person`]), below [`TERMINAL_PERSON`] for the same reason.
-const INTERFACE_PERSON: u32 = SourceId::ENGINE.number - 2;
+const INTERFACE_PERSON: u32 = crate::ids::LOCAL_SOURCE_FIRST - 2;
 
 /// Fixed (test): the source a test subscribes to the topics it hears ([`Heard::of`], and the
 /// [`listen`] of a test on the registry of a host), below `INTERFACE_PERSON` for the same
 /// reason.
-pub const TEST_LISTENER: SourceId = SourceId::live(SourceId::ENGINE.number - 3);
+pub const TEST_LISTENER: SourceId = SourceId::live(crate::ids::LOCAL_SOURCE_FIRST - 3);
 
 /// The phrases of the refusals the keys of request make that a copy, even reworded, keeps: one
 /// per refusal, in the order of [`refusals_written_again`], each checked against its text.
@@ -255,12 +260,216 @@ pub fn answer_json(
     }
 }
 
+/// The form `values`, all of one type (refused otherwise), are written in: the stable name of
+/// their type, the fingerprint of its shape, its schema without the texts and, when the build
+/// holds them (the level "texts" of the reflection, `descriptions`), with them, and the JSON each
+/// value is written as in an answer (`ValueToSerde`, as the envelope). What [`written_as_kept`]
+/// compares, and what a test keeps of a type to prove later that its form did not change.
+fn form_of(values: &[&dyn Reflect]) -> Result<serde_json::Value, String> {
+    let desc = values.first().ok_or("no value to write")?.type_desc();
+    if let Some(other) = values
+        .iter()
+        .find(|value| !value.type_desc().same_type(desc))
+    {
+        return Err(format!(
+            "the values are of one type: `{}` beside `{}`",
+            other.type_desc().stable_name,
+            desc.stable_name
+        ));
+    }
+    let mut form = serde_json::Map::new();
+    form.insert("name".to_owned(), desc.stable_name.into());
+    form.insert("fingerprint".to_owned(), desc.shape_hash.into());
+    form.insert(
+        "schema".to_owned(),
+        crate::schema_of(desc, crate::SchemaStyle { texts: false }),
+    );
+    if t3dd_reflect::DESCRIPTIONS_BUILT {
+        form.insert(
+            "schema_with_texts".to_owned(),
+            crate::schema_of(desc, crate::SchemaStyle { texts: true }),
+        );
+    }
+    let written = values
+        .iter()
+        .map(|value| {
+            serde_json::to_value(t3dd_reflect::ValueToSerde(*value))
+                .map_err(|error| error.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    form.insert("values".to_owned(), written.into());
+    Ok(form.into())
+}
+
+/// Whether `values` are written in `kept`, the form (`form_of`) a test took of their type and of
+/// the same values before a change that should leave it as it was: the name, the fingerprint,
+/// the schema and each value, compared as written, the order of their fields included; and, when
+/// the build holds the texts, the schema with them, but for the fields of `texts_changed`, whose
+/// documentation must differ from the one kept, said each time, and still be written (each of
+/// them a field of the type, checked with or without the texts). What a type that flattens part
+/// of its fields (docs/design/ecs.md, amendment 66) proves against the form it had when it wrote
+/// each field itself; the failure says what differs, both forms written out.
+pub fn written_as_kept(
+    values: &[&dyn Reflect],
+    kept: &str,
+    texts_changed: &[&str],
+) -> Result<(), String> {
+    let mut kept: serde_json::Value =
+        serde_json::from_str(kept).map_err(|error| error.to_string())?;
+    let now = form_of(values)?;
+    // The name as text, not as the JSON it is written in.
+    let name = now["name"].as_str().ok_or("the form names no type")?;
+    // Each field said changed is a field of the type, whether the build holds the texts or not.
+    if let Some(field) = texts_changed.iter().find(|field| {
+        now.pointer(&format!("/schema/properties/{field}"))
+            .is_none()
+    }) {
+        return Err(format!("`{field}` is not a field of `{name}`"));
+    }
+    let mut parts = vec!["name", "fingerprint", "schema", "values"];
+    if t3dd_reflect::DESCRIPTIONS_BUILT {
+        parts.push("schema_with_texts");
+        for field in texts_changed {
+            let path = format!("/schema_with_texts/properties/{field}");
+            let text = now
+                .pointer(&format!("{path}/description"))
+                .cloned()
+                .ok_or_else(|| format!("the field `{field}` is no longer documented"))?;
+            let slot = kept
+                .pointer_mut(&format!("{path}/description"))
+                .ok_or_else(|| format!("the kept form documents no field `{field}`"))?;
+            if text == *slot {
+                return Err(format!("the documentation of `{field}` did not change"));
+            }
+            *slot = text;
+        }
+    }
+    for part in parts {
+        let (written, written_before) = (&now[part], &kept[part]);
+        // Written out, so that the order of the fields counts.
+        let (written, written_before) = (written.to_string(), written_before.to_string());
+        if written != written_before {
+            return Err(format!(
+                "`{name}`: the {part} changed:\n{written}\nagainst\n{written_before}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `value` written as JSON as an answer writes it (`ValueToSerde`), then read back as the
+/// arguments of a command are read (`ReflectSeed`, an unknown field refused, the names looked up
+/// only), into the starting value of its type: the way a value of arguments goes to a caller and
+/// comes back. A test compares what comes back with `value`.
+pub fn read_back<T: t3dd_reflect::Reflected>(value: &T) -> Result<T, String> {
+    use serde::de::DeserializeSeed;
+    let text = serde_json::to_string(&t3dd_reflect::ValueToSerde(value))
+        .map_err(|error| error.to_string())?;
+    let mut target = T::starting().ok_or("the type has no starting value to read into")?;
+    let mut deserializer = serde_json::Deserializer::from_str(&text);
+    let mut seed = t3dd_reflect::ReflectSeed::new(
+        &mut target,
+        t3dd_reflect::UnknownFields::Refuse,
+        t3dd_reflect::NameRule::LookupOnly,
+    );
+    (&mut seed)
+        .deserialize(&mut deserializer)
+        .and_then(|()| deserializer.end())
+        .map_err(|error| format!("{text} is not read back: {error}"))?;
+    Ok(target)
+}
+
 /// The invocation of a call that waits: an answer at once fails the test, with its envelope.
 #[track_caller]
 pub fn queued(ticket: CallTicket) -> crate::InvocationId {
     match ticket {
         CallTicket::Queued(invocation) => invocation,
         CallTicket::Ready(envelope) => panic!("answered at once: {envelope:?}"),
+    }
+}
+
+/// The answers a test took from the outbound queue of a registry, each kept until its caller asks
+/// for it (docs/design/commandes.md amendment 84): the reads of a boundary are played in parallel,
+/// so their answers come out in any order, and the answer to one call met while looking for
+/// another is kept, as long as the same `KeptAnswers` is asked again: an aid that makes one for a
+/// single look lets go of the others when it ends.
+#[derive(Default)]
+pub struct KeptAnswers {
+    /// The answers taken out and not asked for yet, in the order they came out.
+    #[expect(
+        clippy::vec_box,
+        reason = "the boxes come from the outbound queue and go to the test as they are"
+    )]
+    kept: Vec<Box<Envelope>>,
+}
+
+impl KeptAnswers {
+    /// The first answer to `invocation`, kept or still in the outbound queue of `registry`, if it
+    /// came out; the answers to other calls taken on the way are kept.
+    pub fn take(
+        &mut self,
+        registry: &Registry,
+        invocation: crate::InvocationId,
+    ) -> Option<Box<Envelope>> {
+        self.take_first(registry, invocation, false)
+    }
+
+    /// The final answer to `invocation`, its `pending` answers passed and let go, if it came out;
+    /// the answers to other calls taken on the way are kept.
+    pub fn take_final(
+        &mut self,
+        registry: &Registry,
+        invocation: crate::InvocationId,
+    ) -> Option<Box<Envelope>> {
+        self.take_first(registry, invocation, true)
+    }
+
+    /// The first answer kept, else the next one in the outbound queue of `registry`, whichever
+    /// call it answers: one answer taken, so at most one place of the queue freed.
+    pub fn take_next(&mut self, registry: &Registry) -> Option<Box<Envelope>> {
+        if self.kept.is_empty() {
+            registry.take_outbound()
+        } else {
+            Some(self.kept.remove(0))
+        }
+    }
+
+    /// Every answer kept, then every one left in the outbound queue of `registry`, in the order
+    /// they came out.
+    pub fn take_all(&mut self, registry: &Registry) -> Vec<Box<Envelope>> {
+        let mut all = core::mem::take(&mut self.kept);
+        all.extend(core::iter::from_fn(|| registry.take_outbound()));
+        all
+    }
+
+    /// The first answer to `invocation` among the kept ones, then the queue, the `pending` ones
+    /// passed and let go when `only_final`.
+    fn take_first(
+        &mut self,
+        registry: &Registry,
+        invocation: crate::InvocationId,
+        only_final: bool,
+    ) -> Option<Box<Envelope>> {
+        let wanted = |envelope: &Envelope| {
+            envelope.invocation == invocation && !(only_final && envelope.status == Status::Pending)
+        };
+        if only_final {
+            self.kept.retain(|envelope| {
+                envelope.invocation != invocation || envelope.status != Status::Pending
+            });
+        }
+        if let Some(at) = self.kept.iter().position(|envelope| wanted(envelope)) {
+            return Some(self.kept.remove(at));
+        }
+        while let Some(envelope) = registry.take_outbound() {
+            if wanted(&envelope) {
+                return Some(envelope);
+            }
+            if envelope.invocation != invocation {
+                self.kept.push(envelope);
+            }
+        }
+        None
     }
 }
 
@@ -487,7 +696,7 @@ impl TestServiceLot {
         let rate = NonZeroU32::new(registry.host().steps_per_second).ok_or("a rate of steps")?;
         let limits = PlayLimits::with_rules(rate);
         let main = registry
-            .open_track(MAIN_TRACK, &limits)
+            .open_track(TrackId::MAIN, &limits)
             .map_err(|error| format!("the main track opens: {error:?}"))?;
         let mut players = PlayerTable::new(&limits)
             .map_err(|error| format!("the table of the players: {error:?}"))?;
@@ -547,7 +756,7 @@ impl TestServiceLot {
                 steps: &mut self.history,
                 tick: TickIndex(self.tick),
                 opens_step: true,
-                track: MAIN_TRACK,
+                track: TrackId::MAIN,
                 budget: BoundaryBudget::with_defaults(self.step_ns),
                 play_limits: self.limits,
                 commands: &mut self.main,
@@ -565,6 +774,7 @@ pub struct CommandGate {
     registry: Arc<Registry>,
     lot: TestServiceLot,
     source: CallSource,
+    answers: KeptAnswers,
 }
 
 impl CommandGate {
@@ -574,6 +784,7 @@ impl CommandGate {
             registry: Arc::clone(registry),
             lot: TestServiceLot::open(registry)?,
             source: interface_person(),
+            answers: KeptAnswers::default(),
         })
     }
 
@@ -591,10 +802,8 @@ impl CommandGate {
         };
         for _ in 0..ANSWER_LOTS {
             self.lot.run(&self.registry, lent);
-            while let Some(envelope) = self.registry.take_outbound() {
-                if envelope.invocation == invocation {
-                    return Ok(envelope);
-                }
+            if let Some(envelope) = self.answers.take(&self.registry, invocation) {
+                return Ok(envelope);
             }
         }
         Err(format!("{name} answers after {ANSWER_LOTS} service lots"))
@@ -629,10 +838,8 @@ impl CommandGate {
             }
             std::thread::yield_now();
             self.lot.run(&self.registry, lent);
-            while let Some(out) = self.registry.take_outbound() {
-                if out.invocation == envelope.invocation {
-                    envelope = out;
-                }
+            if let Some(out) = self.answers.take_final(&self.registry, envelope.invocation) {
+                envelope = out;
             }
         }
         result_of(name, &envelope)
@@ -671,6 +878,18 @@ pub fn listen(
     names: &[&str],
     listener: SourceId,
 ) -> Result<(Vec<TopicId>, EventSorter), String> {
+    let topics = subscribed(registry, names, listener)?;
+    let sorter = registry.event_sorter().ok_or("the sorter was taken")?;
+    Ok((topics, sorter))
+}
+
+/// The topics named `names` of `registry`, subscribed by `listener`. Refused, said by a text,
+/// when a topic is not declared or the subscription refused.
+fn subscribed(
+    registry: &Registry,
+    names: &[&str],
+    listener: SourceId,
+) -> Result<Vec<TopicId>, String> {
     let topics = names
         .iter()
         .map(|name| {
@@ -682,8 +901,7 @@ pub fn listen(
     registry
         .subscribe(listener, &topics)
         .ok_or("the subscription was refused")?;
-    let sorter = registry.event_sorter().ok_or("the sorter was taken")?;
-    Ok((topics, sorter))
+    Ok(topics)
 }
 
 /// The result of `name` its answer `envelope` carries, read as `T`; an error when it was not
@@ -836,11 +1054,13 @@ fn ranked_events(
         .collect()
 }
 
-/// The events of some topics of a registry a test hears from the moment of [`Heard::of`]: each
-/// reading gives those emitted since the one before.
+/// The events of some topics of a registry a test hears from the moment of [`Heard::of`], or of
+/// [`Heard::sorted_by_the_host`]: each reading gives those emitted since the one before.
 pub struct Heard {
     topics: Vec<TopicId>,
-    sorter: EventSorter,
+    /// The one sorter of the registry, taken by the test; `None` when the host holds it and
+    /// sorts at its lots: the test then reads what the host numbered.
+    sorter: Option<EventSorter>,
     after: u64,
 }
 
@@ -855,14 +1075,32 @@ impl Heard {
         let (topics, sorter) = listen(registry, names, TEST_LISTENER)?;
         Ok(Self {
             topics,
-            sorter,
+            sorter: Some(sorter),
             after: 0,
         })
     }
 
-    /// Every event heard since [`Heard::of`], in order: the rank of its topic among the names
-    /// heard, and its words. An event lost (by the queue or the ring) fails the test, and so do
-    /// more than `at_most`: never cut in silence.
+    /// Subscribes to the topics `names` of `registry`, whose host holds the one sorter and sorts
+    /// at its lots (every host, docs/design/core.md amendments 64 and 66): each reading gives what
+    /// the host numbered, the test never sorts.
+    ///
+    /// # Errors
+    ///
+    /// A topic not declared, or the subscription refused, said by a text.
+    pub fn sorted_by_the_host(registry: &Registry, names: &[&str]) -> Result<Self, String> {
+        Ok(Self {
+            topics: subscribed(registry, names, TEST_LISTENER)?,
+            sorter: None,
+            after: 0,
+        })
+    }
+
+    /// Every event heard since [`Heard::of`] or [`Heard::sorted_by_the_host`], in order: the rank
+    /// of its topic among the names heard, and its words. Built by `sorted_by_the_host`, it reads
+    /// only what the host numbered: a host without a track sorts at each lot and at rest, a host
+    /// with a conductor at the return of each lot of service and at the end of its cycles
+    /// (`docs/design/core.md` amendments 64 to 66). An event lost (by the queue or the ring)
+    /// fails the test, and so do more than `at_most`: never cut in silence.
     pub fn all(
         &mut self,
         registry: &Registry,
@@ -885,12 +1123,15 @@ impl Heard {
         ranked_events(&self.topics, &read)
     }
 
-    /// The events sorted, then those after `after`: an event lost fails the test, named by its
-    /// topic and count, and so do more than `at_most`. The losses are looked at first: the
-    /// marks of losses take places of the `at_most + 1` records read, then leave the events,
-    /// so only a read without a loss counts its events exactly against `at_most`.
+    /// The events sorted (by the test, when it holds the sorter), then those after `after`: an
+    /// event lost fails the test, named by its topic and count, and so do more than `at_most`.
+    /// The losses are looked at first: the marks of losses take places of the `at_most + 1`
+    /// records read, then leave the events, so only a read without a loss counts its events
+    /// exactly against `at_most`.
     fn read_from(&mut self, registry: &Registry, after: u64, at_most: usize) -> crate::EventsRead {
-        registry.sort_events(&mut self.sorter);
+        if let Some(sorter) = &mut self.sorter {
+            registry.sort_events(sorter);
+        }
         let read = registry.read_events(&self.topics, after, at_most.saturating_add(1));
         if !read.gaps.is_empty() {
             // One total per topic, in the order the topics were first met: a loss is told in
@@ -925,6 +1166,80 @@ impl Heard {
     }
 }
 
+/// A sink of the commands the systems send, for a test: it counts what they report, never
+/// stores it, so that a test of the sends allocates nothing; its tick is 1 and its track the
+/// first. The one sink of the tests that send commands (commandes.md amendment 76).
+pub struct CountingSink<'r> {
+    /// The registry the commands are run against.
+    pub registry: &'r Registry,
+    /// No document: a send records no step.
+    pub steps: NoDocuments,
+    /// The identities the commands make.
+    pub ids: IdSource,
+    /// The rank of the last send.
+    pub rank: u32,
+    /// The sends that changed something.
+    pub done: u32,
+    /// The sends that found their value there already.
+    pub unchanged: u32,
+    /// The sends refused or failed.
+    pub failed: u32,
+    /// The sends left pending: a job running, or the application deferred.
+    pub pending: u32,
+}
+
+impl<'r> CountingSink<'r> {
+    /// A sink of `registry`, its identities from `ids`, nothing counted yet.
+    pub fn new(registry: &'r Registry, ids: IdSource) -> Self {
+        Self {
+            registry,
+            steps: NoDocuments,
+            ids,
+            rank: 0,
+            done: 0,
+            unchanged: 0,
+            failed: 0,
+            pending: 0,
+        }
+    }
+}
+
+impl SentCommandSink for CountingSink<'_> {
+    fn registry(&self) -> &Registry {
+        self.registry
+    }
+
+    fn tick(&self) -> TickIndex {
+        TickIndex(1)
+    }
+
+    fn track(&self) -> TrackId {
+        TrackId::MAIN
+    }
+
+    fn steps(&mut self) -> &mut dyn StepSink {
+        &mut self.steps
+    }
+
+    fn ids(&mut self) -> &mut IdSource {
+        &mut self.ids
+    }
+
+    fn next_rank(&mut self) -> u32 {
+        self.rank += 1;
+        self.rank
+    }
+
+    fn record(&mut self, _command: CommandId, status: Status) {
+        match status {
+            Status::Done => self.done += 1,
+            Status::Unchanged => self.unchanged += 1,
+            Status::Failed => self.failed += 1,
+            Status::Pending => self.pending += 1,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -944,7 +1259,7 @@ mod tests {
         for word in 0..count {
             registry.emit(
                 topic,
-                crate::tests::MAIN,
+                TrackId::MAIN,
                 TickIndex(word),
                 crate::InvocationId::NONE,
                 [word; crate::EVENT_PAYLOAD_WORDS],

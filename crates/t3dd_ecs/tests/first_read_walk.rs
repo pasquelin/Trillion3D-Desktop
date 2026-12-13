@@ -21,8 +21,7 @@ use t3dd_ecs::{
 };
 use t3dd_reflect::Reflect;
 
-/// The result of a test that may fail on an error of the world.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// A seed: a value every entity of the trial holds, marked row by row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
@@ -79,10 +78,7 @@ fn world() -> Result<World, EcsError> {
 
 /// The versions of the step of base `base`.
 fn steps(base: u64) -> VersionRange {
-    VersionRange {
-        start: WorldVersion(base),
-        end: WorldVersion(base + u64::from(NODES)),
-    }
+    t3dd_ecs::test_support::step_versions(base, u64::from(NODES))
 }
 
 /// Opens the step of base `base`, then enters its first node.

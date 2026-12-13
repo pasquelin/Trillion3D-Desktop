@@ -3,15 +3,14 @@
 //! and at the boundaries, gives the same fingerprint `layout` at every step, and its system
 //! that reacts to changes sees the same rows at every step.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_collections::ContentHash;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{QueryState, RowsChanged};
 use t3dd_ecs::{ComponentKey, EcsError, EntityHandle, FingerprintForm, World};
 use t3dd_tasks::NodeRank;
 
-use crate::support::{
-    Bundle, Outcome, Position, STRIDE, Velocity, changed, executed, nodes, world,
-};
+use crate::support::{Bundle, Position, STRIDE, Velocity, changed, executed, nodes, world};
 
 /// What one game gives: the fingerprint of each step, and the rows the reacting system saw
 /// at each step (none when it slept).
@@ -42,7 +41,7 @@ impl Observer {
 /// Plays 200 steps, a command at the boundary every seventh; with `observers`, three
 /// observers read every type after node 1, after node 3, and at the boundary after its
 /// commands.
-fn play(observers: bool) -> Result<Played, Box<dyn std::error::Error>> {
+fn play(observers: bool) -> Outcome<Played> {
     let mut world = world(4096)?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
     let velocity = world.types().key_of::<Velocity>().ok_or("velocity")?;

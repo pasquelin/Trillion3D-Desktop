@@ -8,20 +8,20 @@
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+use t3dd_base::test_support::{Outcome, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT};
 
 use super::common::{
-    Outcome, TRACK, ask, closed, commands, grace_service, install_launch, journal_lines_after,
-    long_grace_ms, open_thread, prepared_host, present, result, said_host, scheduler, serve,
-    serve_until_with, serve_with, short_grace_ms, switch_and_serve_with, world,
+    ask, closed, commands, grace_service, install_launch, journal_lines_after, long_grace_ms,
+    open_thread, prepared_host, present, result, said_host, scheduler, serve, serve_until_with,
+    serve_with, short_grace_ms, switch_and_serve_with, world,
 };
 use super::offers::{Keeps, Offerer, Seen, Taker};
 use super::service_due::{DueRule, DueSeen, Timed};
-use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, NanoDuration};
+use t3dd_base::{EngineError, NanoDuration, TrackId};
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput, StopContext,
+    ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule, PresentModule,
+    RunningModule, ServeReport, ServiceContext,
 };
 use t3dd_settings::commands::SettingsService;
 
@@ -50,7 +50,7 @@ fn a_due_in_the_past_is_served_once_per_gap() -> Outcome {
     host.set_main_step(STEP);
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -102,7 +102,7 @@ fn a_due_still_to_come_is_kept() -> Outcome {
     host.set_main_step(STEP);
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -151,9 +151,6 @@ fn conduct(
 /// Fixed (structure): how long the thread of an earlier life runs after the stop of its module.
 const THREAD_LINGERS: Duration = Duration::from_millis(50);
 
-/// Fixed (structure): how long the thread of the lingering module waits for its module to drop.
-const CLOSE_LIMIT: Duration = Duration::from_secs(60);
-
 /// The threads of the lingering module that ended.
 static LINGER_ENDED: AtomicUsize = AtomicUsize::new(0);
 
@@ -166,9 +163,7 @@ static LINGER_END: Mutex<Option<Instant>> = Mutex::new(None);
 struct Lingering;
 
 impl ModuleDefinition for Lingering {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -180,9 +175,10 @@ impl ModuleDefinition for Lingering {
             context.opener(),
             "test-idle-linger",
             Box::new(move |_thread| {
-                // Its module dropped, looked at closely: the 50 ms count from the stop.
+                // Its module dropped, looked at closely: the 50 ms count from the stop. The
+                // bound of an inner wait: the test's own wait around it ends after.
                 let _closed = t3dd_base::test_support::until_within(
-                    CLOSE_LIMIT,
+                    TEST_INNER_WAIT_LIMIT,
                     Duration::from_micros(100),
                     &mut || watched.load(Ordering::Acquire),
                 );
@@ -207,19 +203,13 @@ impl Drop for Lingers {
 }
 
 impl PreparedModule for Lingers {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Lingers {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static LINGERING: Lingering = Lingering;
@@ -236,7 +226,7 @@ fn a_switch_on_waiting_for_an_earlier_thread_costs_no_spin() -> Outcome {
     let mut service = grace_service(long_grace_ms()?, &[])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -258,7 +248,7 @@ fn a_switch_on_waiting_for_an_earlier_thread_costs_no_spin() -> Outcome {
         &mut host,
         &mut ctx,
         &mut service,
-        Duration::from_secs(5),
+        TEST_WAIT_LIMIT,
         &mut |host, _| host.board().state_of(name) == Some(ModuleState::On),
     );
     assert_eq!(host.board().state_of(name), Some(ModuleState::On));
@@ -307,7 +297,7 @@ fn a_held_offer_past_its_wait_is_refused_on_time() -> Outcome {
     let mut service = grace_service(grace_ms, &[])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -329,7 +319,7 @@ fn a_held_offer_past_its_wait_is_refused_on_time() -> Outcome {
         &mut host,
         &mut ctx,
         &mut service,
-        Duration::from_secs(5),
+        TEST_WAIT_LIMIT,
         &mut |_, report| report.failed > 0,
     );
     let took = waited.elapsed();

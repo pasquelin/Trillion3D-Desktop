@@ -6,7 +6,7 @@
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement, PropagationCosts};
-use t3dd_ecs::test_support::type_key;
+use t3dd_ecs::test_support::{placement_from_root, type_key};
 use t3dd_ecs::{Component, EcsError, EntityHandle, ReflectedValues, SameBits, World};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 
@@ -14,9 +14,6 @@ use t3dd_math::{Quat, Vec3, WorldPosition};
 /// (`page_rules.rs`, which every includer of this file declares beside it): chunks of a page, the
 /// least a world takes, so that a forest fills several.
 pub use super::page_rules::page_rules;
-
-/// The outcome of a test.
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 /// The costs that make the propagation go in series whatever moves.
 pub const DIRTY_TREES: PropagationCosts = PropagationCosts {
@@ -123,16 +120,6 @@ pub fn read<T: Component + Copy>(
     ))
 }
 
-/// The global placement of `entity` computed recursively from the root, parent before child,
-/// by the one composition; a node without `Placement` has the neutral one.
-pub fn recursive(world: &mut World, entity: EntityHandle) -> Result<GlobalPlacement, EcsError> {
-    let own = read::<Placement>(world, entity)?.unwrap_or_default();
-    match world.parent_of(entity)? {
-        None => Ok(GlobalPlacement::of_root(&own)),
-        Some(parent) => Ok(recursive(world, parent)?.then_local(&own)),
-    }
-}
-
 /// Whether every entity of `entities` holds the global placement of the recursive
 /// computation, to the bit.
 pub fn is_exact(world: &mut World, entities: &[EntityHandle]) -> Result<bool, EcsError> {
@@ -147,7 +134,7 @@ pub fn first_inexact(
 ) -> Result<Option<EntityHandle>, EcsError> {
     for &entity in entities {
         let held = read::<GlobalPlacement>(world, entity)?.ok_or(EcsError::NoComponent)?;
-        if !held.same_bits(&recursive(world, entity)?) {
+        if !held.same_bits(&placement_from_root(world, entity)?) {
             return Ok(Some(entity));
         }
     }

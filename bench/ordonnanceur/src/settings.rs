@@ -83,9 +83,6 @@ const DEFAULT_CYCLE_CHIP: &str = "Apple M2 Max";
 /// The system's name of the chip, where it gives one.
 const CHIP_NAME_KEY: &str = "machdep.cpu.brand_string";
 
-/// Fixed (math): the nanoseconds of a microsecond, to read a cycle from a frequency in MHz.
-const NS_PER_US: f64 = 1000.0;
-
 /// The settings, as read.
 pub struct Settings {
     /// What the frame uses.
@@ -100,7 +97,8 @@ pub struct Settings {
 /// divided by N, which must stay under the cycle for one instruction of gap to be seen.
 pub fn resolution(path: &str, units: u64, step: f64, cycle_mhz: u64) -> Value {
     let per_unit = ONE_STEP_FACTOR * step / units as f64;
-    let cycle = NS_PER_US / cycle_mhz as f64;
+    // The nanoseconds of a microsecond over the cycles of a microsecond (MHz).
+    let cycle = bench_runner::NANOS_PER_MICRO as f64 / cycle_mhz as f64;
     json!({
         "path": path,
         "units_per_lot": units,

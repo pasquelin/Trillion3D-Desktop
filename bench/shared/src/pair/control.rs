@@ -6,10 +6,9 @@
 //! worst a session played again, never a wrong verdict.
 
 use serde_json::{Value, json};
-use std::path::Path;
 
 use super::Frame;
-use crate::{MachineSettings, Stop, hide_personal, machine_facts, utc_now};
+use crate::{MachineSettings, Stop, hide_personal, machine_facts, read_json, utc_now};
 
 /// Fixed (format): the characters of a date (`2026-12-03`) at the head of an RFC 3339 text.
 const DAY_CHARS: usize = 10;
@@ -309,14 +308,6 @@ fn read(
         now: &utc_now()?,
     };
     Ok(Control::judged(frame, named, &envelope, &measure))
-}
-
-/// The JSON of `file`, or why it is not read.
-fn read_json(file: &Path) -> Result<Value, String> {
-    std::fs::read_to_string(file)
-        .map_err(|e| e.to_string())
-        .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
-        .map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// The control of a run of `frame`: this run when its two builds hold the same crates, every

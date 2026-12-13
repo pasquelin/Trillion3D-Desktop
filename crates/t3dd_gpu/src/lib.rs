@@ -81,8 +81,10 @@ mod tape {
     pub(crate) mod kept;
     pub(crate) mod recorder;
 }
-#[cfg(test)]
-mod test_support;
+// The aids of the tests of the crate (`cfg(test)`), and the device and the surface of a test of a
+// window for the programs of tests, under the two barriers of the rule of the test aids.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 // The graph of the images the tests of the crate and of its backends run (exception (4) of the
 // rule of the test aids: the option `test-support` alone, see the head of the module).
 #[cfg(any(test, feature = "test-support"))]
@@ -91,16 +93,21 @@ mod watch;
 
 pub use backend::objects::{EpochHold, GrowthRefusal, NativeTableReading, ServiceNote};
 pub use backend::{
-    BackendOptions, BatchKind, BatchList, ChainImage, CopiedOutput, CreateRequest, DeviceBackend,
-    DeviceOptions, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink,
-    EncodeReport, FinalPath, FinalStep, Footprint, FrameRateRange, GpuBackend, HdrMetadata,
-    HeadCuts, KeptBatch, KeptEntry, KeptStale, LinkUpdate, MemoryReading, NativeBatch,
-    NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, OutputLastWrite,
-    PresentMode, PresentedKind, PresentedTime, ReadRingId, Realization, RegionOutcome, Released,
-    ResourceDesc, RuntimeConstraints, RuntimeImages, SkipReason, SlotRead, SubmitBackend,
+    ATTACHMENT_WITHOUT_TARGET_USE, BackendOptions, BatchKind, BatchList, COPY_ACROSS_FORMATS,
+    COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, ChainImage,
+    CopiedOutput, CreateRequest, DeviceBackend, DeviceOptions, DeviceSurfaceBackend,
+    DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink, EncodeReport, FinalPath, FinalStep,
+    Footprint, FrameRateRange, GpuBackend, HdrMetadata, HeadCuts, KeptBatch, KeptEntry, KeptStale,
+    LinkUpdate, MemoryReading, NativeBatch, NativePlacement, NativeQueue, NativeSlot, NativeWait,
+    NotYet, OUTSIDE_ITS_RESOURCE, ObjectBackend, OutputLastWrite, PASS_COMMAND_REFUSED,
+    PresentMode, PresentModes, PresentedKind, PresentedTime, READ_OF_ANOTHER_FORMAT, ReadRingId,
+    Realization, RegionOutcome, Released, ResourceDesc, RuntimeConstraints, RuntimeImages,
+    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead, SubmitBackend,
     SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking,
-    SurfaceTarget, SurfaceWindow, TargetTime, WaitOutcome, WindowKind, presented_history,
-    presented_window, push_presented_time,
+    SurfaceTarget, SurfaceWindow, TargetTime, WaitOutcome, WindowKind, check_apart,
+    check_copy_destination, check_copy_source, check_fill, check_inside, check_rows_hold,
+    check_rows_steps, faulty_command, misused_command, presented_history, presented_window,
+    push_presented_time,
 };
 pub use binding::{
     SamplerAddress, SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource,
@@ -148,7 +155,7 @@ pub use settings::base::{
     GpuIndirectSettings, GpuMeshSettings, GpuMetalSettings, GpuPathSettings, GpuQueueSettings,
     GpuRaysSettings, GpuSettings, GpuTileSettings, GpuVulkanSettings, HeadlessChoice,
     INDIRECT_MAX_LEVEL_HIGHEST, INDIRECT_MAX_LEVEL_LOWEST, INDIRECT_MAX_LEVEL_RULE_CAP, MetalApi,
-    OnOffChoice, PATH_FORCE_KEYS, PathForceChoice, PathSettingValues, QueueChoice, VulkanBinding,
+    PATH_FORCE_KEYS, PathForceChoice, PathSettingValues, QueueChoice, VulkanBinding,
 };
 pub use settings::memory::{
     BLOCKS_PER_BUDGET_DEFAULT, CardLimited, DEDICATED_PERMILLE_DEFAULT, GpuBindSettings,
@@ -177,6 +184,7 @@ pub use tape::format::{
     CommandWords, CopyKind, DepthAttachment, DrawArgs, EXTENT_AXES, FILL_ALIGN, GROUP_AXES,
     HandleKind, HandleWord, IndirectBatch, LoadAction, Opcode, PLACE_FIELDS, ReadKind,
     RenderPassDesc, StoreAction, TextureCopy, TextureRegion, TimingLabel, places_overlap,
+    ranges_overlap,
 };
 pub use tape::kept::KeptTape;
 pub use tape::recorder::{

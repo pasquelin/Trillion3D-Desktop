@@ -44,19 +44,18 @@ mod wait;
 mod wake_model;
 
 pub use commands::{
-    AudioFallback, AutoOff, AutoOnOff, CODE_LISTS, DedicatedClass, EditorClass, FrameClass,
-    FrameHelps, GraphTableSettings, KEPT_PLACES, OnPanic, PauseAtThermal, PinWorkers,
-    SYSTEM_RESUMED, ServiceClass, ServiceHelps, SimulateArgs, SimulatedLevel, TASK_MODULE,
-    TASK_SET, TASK_SETS, THROTTLED, TaskBackgroundSettings, TaskDedicatedClassSettings,
-    TaskDedicatedStackSettings, TaskEditorSettings, TaskEventWords, TaskEvents,
-    TaskFixedTaskSlotsSettings, TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings,
-    TaskNoiseSettings, TaskPanicSettings, TaskPerfHintSettings, TaskPortsSettings,
-    TaskPrimingSettings, TaskRuleSettings, TaskServiceSettings, TaskSettingSets, TaskSettings,
-    TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskSpinSettings, TaskStackSettings,
-    TaskStealSettings, TaskTestSettings, TaskThreadsSettings, TaskThrottleSettings,
-    TaskTimerSettings, TaskTopologySettings, ThrottleEvents, UNTHROTTLED, WORKER_PANIC_FAMILY,
-    WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE, WakeChoice, declare_sets,
-    service_class_rule, task_codes,
+    AudioFallback, AutoOff, CODE_LISTS, DedicatedClass, EditorClass, FrameClass,
+    GraphTableSettings, KEPT_PLACES, OnPanic, PauseAtThermal, SYSTEM_RESUMED, ServiceClass,
+    ServiceHelps, SimulateArgs, SimulatedLevel, TASK_MODULE, TASK_SET, TASK_SETS, THROTTLED,
+    TaskBackgroundSettings, TaskDedicatedClassSettings, TaskDedicatedStackSettings,
+    TaskEditorSettings, TaskEventWords, TaskEvents, TaskFixedTaskSlotsSettings,
+    TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings, TaskNoiseSettings, TaskPanicSettings,
+    TaskPerfHintSettings, TaskPortsSettings, TaskPrimingSettings, TaskRuleSettings,
+    TaskServiceSettings, TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings,
+    TaskSpinRatioSettings, TaskSpinSettings, TaskStackSettings, TaskStealSettings,
+    TaskTestSettings, TaskThreadsSettings, TaskThrottleSettings, TaskTimerSettings,
+    TaskTopologySettings, ThrottleEvents, UNTHROTTLED, WORKER_PANIC_FAMILY, WORKER_PANIC_HEAD,
+    WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE, declare_sets, service_class_rule, task_codes,
 };
 pub use counters::Counter;
 pub use diagnostics::{
@@ -70,14 +69,15 @@ pub use graph::{
     AccessKey, AccessSet, BindError, BindRefused, BoundGraph, CompiledGraph, CompletionPort,
     Determinism, ExclusiveOutcome, ExclusiveTask, FrameTask, GpuVariantId, GraphCompiler,
     GraphConfig, GraphError, GraphSlot, GraphSpec, InstallRefused, MOST_BLOCKS, MOST_GRAPHS,
-    MOST_NODES, MOST_ROWS, MilestoneRef, ModulePresence, NodeId, NodeKind, NodeOrigin, NodeReading,
-    NodeSpec, OrderConstraint, PanicPolicy, PlanInput, PortId, RunInput, RunOutcome, RunRefused,
-    RunReport, RunTicket, SuspendedSystem, TaskFault, VersionBase, WorkPlan, codes as graph_codes,
+    MOST_NODES, MOST_ROWS, MilestoneRef, ModulePresence, NodeActivity, NodeId, NodeKind,
+    NodeOrigin, NodeReading, NodeSpec, OrderConstraint, PanicPolicy, PlanInput, PortId, RunInput,
+    RunOutcome, RunRefused, RunReport, RunTicket, SuspendedSystem, TaskFault, VersionBase,
+    WorkPlan, codes as graph_codes,
 };
 pub use job::{
     JobConfig, JobHandle, JobRunner, JobSpawner, JobStatus, JobTraits, SteppedJob, SteppedJobState,
 };
-pub use lane::{Lane, LaneClosed, LaneConfig, LaneReading, LaneSpec};
+pub use lane::{Lane, LaneActivity, LaneClosed, LaneConfig, LaneReading, LaneSpec};
 pub use local::WorkerLocal;
 pub use opener::{OwnedReport, TaskOpener};
 pub use output::{BlockCase, BlockOutput, OutputError};

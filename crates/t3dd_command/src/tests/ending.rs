@@ -5,6 +5,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT};
 
 use super::*;
 use crate::codes;
@@ -22,9 +23,6 @@ const LONG_WAIT_MS: u32 = crate::settings::defaults::JOB_WAIT_MAX_MS;
 
 /// A wait whose deadline a test meets.
 const SHORT_WAIT_MS: u32 = 1;
-
-/// How long a test looks for a fact before it fails: wide, it never decides a success.
-const FACT_WAIT: Duration = Duration::from_secs(30);
 
 /// Fixed (format): what the outcome of a place says, in its word.
 const NOT_WRITTEN: u64 = 0;
@@ -276,15 +274,12 @@ static ENDER_SET: CommandSet = CommandSet {
 static ENDER_DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName("ender"),
     extra_domains: &[],
-    hosts: HostSet::of(&HostKind::ALL),
+    hosts: HostSet::ALL,
 }];
 
 /// A registry of the foundation and the module of test, its ring published, of `values`, for a
 /// host whose caller may wait or not.
-fn ender_registry_of(
-    values: &CommandSettingsValues,
-    caller_may_wait: bool,
-) -> Result<Registry, Box<dyn std::error::Error>> {
+fn ender_registry_of(values: &CommandSettingsValues, caller_may_wait: bool) -> Outcome<Registry> {
     let mut builder = RegistryBuilder::new(ENDER_DIRECTORY, values, host(caller_may_wait));
     builder.add_set(&crate::commands::CORE_SET)?;
     builder.add_set(&ENDER_SET)?;
@@ -293,7 +288,7 @@ fn ender_registry_of(
 }
 
 /// A registry of the module of test, at the settings of the tests.
-fn ender_registry() -> Result<Registry, Box<dyn std::error::Error>> {
+fn ender_registry() -> Outcome<Registry> {
     ender_registry_of(&settings(), true)
 }
 
@@ -303,8 +298,8 @@ fn start(
     source: &mut CallSource,
     (place, subject): (u64, u64),
     wait_ms: u32,
-) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
-    start_on(registry, source, (place, subject), (MAIN, wait_ms))
+) -> Outcome<Box<Envelope>> {
+    start_on(registry, source, (place, subject), (TrackId::MAIN, wait_ms))
 }
 
 /// The same, called on `track`.
@@ -313,7 +308,7 @@ fn start_on(
     source: &mut CallSource,
     (place, subject): (u64, u64),
     (track, wait_ms): (TrackId, u32),
-) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+) -> Outcome<Box<Envelope>> {
     let args = format!("{{\"place\":{place},\"subject\":{subject}}}");
     let request = CallRequest::json("ender.run", &args)
         .on(track)
@@ -331,12 +326,12 @@ fn apply(
     topic: &str,
     (place, outcome): (u64, u64),
     (invocation, subject): (InvocationId, u64),
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Outcome<bool> {
     write(registry, place, outcome)?;
     let topic = registry.topic(topic).ok_or("the topic")?;
     Ok(registry.emit_after_outcome(
         topic,
-        MAIN,
+        TrackId::MAIN,
         TickIndex(0),
         invocation,
         [subject, 0, 0, 0, 0, 0],
@@ -344,7 +339,7 @@ fn apply(
 }
 
 /// The module writes the outcome of `place`, without an event.
-fn write(registry: &Registry, place: u64, outcome: u64) -> Result<(), Box<dyn std::error::Error>> {
+fn write(registry: &Registry, place: u64, outcome: u64) -> Outcome {
     Outcomes::of(registry)?
         .place(place)
         .ok_or("a place")?
@@ -354,7 +349,7 @@ fn write(registry: &Registry, place: u64, outcome: u64) -> Result<(), Box<dyn st
 }
 
 /// How many times the module was told the end of the request of `place`.
-fn ended(registry: &Registry, place: u64) -> Result<u32, Box<dyn std::error::Error>> {
+fn ended(registry: &Registry, place: u64) -> Outcome<u32> {
     Ok(Outcomes::of(registry)?
         .place(place)
         .ok_or("a place")?
@@ -364,16 +359,16 @@ fn ended(registry: &Registry, place: u64) -> Result<u32, Box<dyn std::error::Err
 
 /// Waits until the deadline of a wait of `SHORT_WAIT_MS` begun now has passed on the clock of
 /// `registry`.
-fn past_a_short_wait(registry: &Registry) -> Result<(), Box<dyn std::error::Error>> {
+fn past_a_short_wait(registry: &Registry) -> Outcome {
     let until = registry.clock().now().0 + u64::from(SHORT_WAIT_MS) * t3dd_base::NS_PER_MS;
-    let given_up = std::time::Instant::now() + FACT_WAIT;
-    while registry.clock().now().0 <= until {
-        if std::time::Instant::now() > given_up {
-            return Err("the clock of the registry never moved".into());
-        }
-        std::thread::yield_now();
+    // No pause but a yield of the thread between two looks.
+    if t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+        registry.clock().now().0 > until
+    }) {
+        Ok(())
+    } else {
+        Err("the clock of the registry never moved".into())
     }
-    Ok(())
 }
 
 #[test]
@@ -608,7 +603,7 @@ fn an_ending_wait_ignores_another_subject() -> Outcome {
     let done = registry.topic("ender.done").ok_or("the topic")?;
     registry.emit_after_outcome(
         done,
-        MAIN,
+        TrackId::MAIN,
         TickIndex(0),
         waiting.invocation,
         [5, 0, 0, 0, 0, 0],
@@ -616,7 +611,7 @@ fn an_ending_wait_ignores_another_subject() -> Outcome {
     // Another call, its subject.
     registry.emit_after_outcome(
         done,
-        MAIN,
+        TrackId::MAIN,
         TickIndex(0),
         InvocationId::NONE,
         [2, 0, 0, 0, 0, 0],
@@ -939,20 +934,10 @@ fn ending_wait_never_loses_an_answer() {
     }
 }
 
-/// A waker of the service that counts its wakes.
-struct CountingWaker(std::sync::Arc<AtomicU32>);
-
-impl crate::registry::ServiceWaker for CountingWaker {
-    fn wake(&self) {
-        self.0.fetch_add(1, Ordering::AcqRel);
-    }
-}
-
 #[test]
 fn a_cancelled_ending_wait_is_told_at_the_next_pass_of_the_service() -> Outcome {
     let registry = ender_registry()?;
-    let woken = std::sync::Arc::new(AtomicU32::new(0));
-    assert!(registry.set_service_waker(Box::new(CountingWaker(std::sync::Arc::clone(&woken)))));
+    let woken = super::count_service_wakes(&registry);
     let mut lot = crate::test_support::TestServiceLot::open(&registry)?;
     let mut lent = crate::test_support::ResourceList::default();
     let mut source = linked_agent(2);
@@ -960,7 +945,7 @@ fn a_cancelled_ending_wait_is_told_at_the_next_pass_of_the_service() -> Outcome 
     assert!(waiting.answer_follows);
     // The call cancelled as the gate of MCP does: the wait leaves its source, the registry not
     // at hand. The service is woken for it, as for any work of node S2.
-    let before = woken.load(Ordering::Acquire);
+    let before = super::global_service::wakes_of(&woken);
     // A wait the registry lets go itself tells its module at once and wakes nothing: one
     // answered at its registration, one whose source ends.
     write(&registry, 4, DONE)?;
@@ -969,9 +954,9 @@ fn a_cancelled_ending_wait_is_told_at_the_next_pass_of_the_service() -> Outcome 
     start(&registry, &mut ended_source, (5, 0), LONG_WAIT_MS)?;
     registry.end_source(&mut ended_source);
     assert_eq!((ended(&registry, 4)?, ended(&registry, 5)?), (1, 1));
-    assert_eq!(woken.load(Ordering::Acquire), before);
+    assert_eq!(super::global_service::wakes_of(&woken), before);
     source.drop_wait(waiting.invocation);
-    assert_eq!(woken.load(Ordering::Acquire), before + 1);
+    assert_eq!(super::global_service::wakes_of(&woken), before + 1);
     assert!(registry.global_wake_taken());
     assert_eq!(ended(&registry, 3)?, 0);
     // The pass the wake brings tells the module, with no other call nor service of the waits.
@@ -1002,13 +987,19 @@ fn an_ending_wait_reads_past_a_page_that_holds_a_mark_of_losses() -> Outcome {
     let failed = registry.topic("ender.failed").ok_or("the topic")?;
     // One more than a queue holds: one is lost, and its mark ends the page.
     for _ in 0..=page {
-        registry.emit(failed, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+        registry.emit(
+            failed,
+            TrackId::MAIN,
+            TickIndex(0),
+            InvocationId::NONE,
+            [0; 6],
+        );
     }
     registry.sort_events(&mut sorter);
     let done = registry.topic("ender.done").ok_or("the topic")?;
     registry.emit_after_outcome(
         done,
-        MAIN,
+        TrackId::MAIN,
         TickIndex(0),
         waiting.invocation,
         [6, 0, 0, 0, 0, 0],

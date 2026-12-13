@@ -76,6 +76,7 @@ pub const VERBS: &[&str] = &[
     "unload",
     "merge",
     "move",
+    "copy",
 ];
 
 /// The domains of the foundation: owned by the crates of the foundation, never by a module.
@@ -116,6 +117,38 @@ pub const TOOL_DOMAINS: &[&str] = &["project", "host", "mcp", "utcp", "http", "c
 
 /// The domain of the repository's tooling (`cargo xtask`).
 pub const DEV_DOMAIN: &str = "dev";
+
+/// Fixed (structure): what follows `cargo` to call the repository's tooling, the alias the
+/// Cargo configuration of the workspace declares: a word of the protocol between the tooling
+/// and the programs that run it (the tool `t3dd`, the editor).
+pub const TOOL_ALIAS: &str = "xtask";
+
+/// Fixed (structure): the entry point of the tooling that writes its catalogue.
+pub const CATALOG_ENTRY: &str = "catalog";
+
+/// Fixed (structure): the entry point of the tooling that runs one command.
+pub const CALL_ENTRY: &str = "call";
+
+/// Fixed (structure): the option of a call that carries the arguments, as one JSON object.
+pub const ARGS_OPTION: &str = "--args";
+
+/// Fixed (structure): the option of a call that carries one value of an argument, followed by
+/// the name of the argument and the value, repeated for each value of a list.
+pub const ARG_OPTION: &str = "--arg";
+
+/// Fixed (structure): the option of a call that asks for its dry run: the plan, nothing done.
+/// A flag, without a value.
+pub const DRY_RUN_OPTION: &str = "--dry-run";
+
+/// Fixed (structure): the pairs of fields an event of the tooling carries to say its progress,
+/// each a rank counted from 1 (a step ended) and the number of them: the ratio of a progress
+/// is the rank over the number.
+pub const PROGRESS_PAIRS: &[(&str, &str)] = &[
+    ("step", "steps"),
+    ("trial", "trials"),
+    ("project", "projects"),
+    ("point", "points"),
+];
 
 /// The reserved domains and the module each belongs to, word for word and in the order of
 /// the modules of docs/design/core.md §3.2. A reserved domain is taken by its module only.

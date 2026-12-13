@@ -5,6 +5,7 @@
 //! is said reloaded once its graphs are in force (amendment 55).
 
 use std::sync::Arc;
+use t3dd_base::test_support::Outcome;
 
 use t3dd_base::TrackId;
 use t3dd_ecs::settings::{EcsAuthoritySettings, EcsSpatialSettings};
@@ -19,17 +20,16 @@ use t3dd_module::{
     RecipeId, ServeLent, ServeReport, ServiceContext, codes,
 };
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::test_support::{project_file, session_write, setting_key};
+use t3dd_settings::test_support::{project_swap, session_write, setting_key};
 use t3dd_settings::{
-    Address, FactSet, SettingRef, SettingType, SettingValue, SettingsEntry, SourceSnapshot,
-    TrackName, prepare_source,
+    Address, FactSet, SettingRef, SettingType, SettingValue, SettingsEntry, TrackName,
 };
 use t3dd_tasks::{GraphSpec, Scheduler};
 
 use super::common::{
-    Log, Outcome, TRACK, Witness, ask, closed, commands, launch_in_force, prepared_host, present,
-    scheduler, scheduler_refusing_preparations, serve_only, serve_with, settings_lot,
-    settings_service, until, witness, world,
+    Log, Witness, ask, closed, commands, launch_in_force, prepared_host, present, scheduler,
+    scheduler_refusing_preparations, serve_only, serve_with, settings_lot, settings_service, until,
+    witness, world,
 };
 
 /// The log of the module of the tests that shapes no graph.
@@ -104,7 +104,7 @@ fn propagation_nodes(
         &scheduler.graph_compiler(),
         StepTemplate::ordinary(),
         ServiceTemplate::main(Arc::clone(commands)),
-        Some((TRACK, &mut hook)),
+        Some((TrackId::MAIN, &mut hook)),
     )?;
     Ok(hook.0.unwrap_or(0))
 }
@@ -127,7 +127,7 @@ fn launched_with(
     service: &mut SettingsService,
 ) -> Outcome<(ModuleHost, World, usize)> {
     let mut world = world()?;
-    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
+    world.install_settings(service.registry_mut().track_born(TrackId::MAIN, None, None))?;
     let mut host = prepared_host(present, false, scheduler, commands)?;
     let target = launch_target(&world, service);
     let launch = host.launch_recipe(target, service.registry().set_count())?;
@@ -150,7 +150,7 @@ fn a_second_recipe_keeps_the_passes_of_the_propagation() -> Outcome {
     assert_eq!(launched, declared);
     let types = Arc::new(world.types().clone());
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -190,7 +190,7 @@ fn running_and_effective(
     service: &SettingsService,
     setting: SettingRef,
 ) -> Outcome<(Option<SettingValue>, Option<SettingValue>)> {
-    running_and_effective_in(service, setting, TRACK)
+    running_and_effective_in(service, setting, TrackId::MAIN)
 }
 
 /// The value of `setting` that runs in the world of `track`, and the one that would.
@@ -247,14 +247,11 @@ fn passes_written(service: &SettingsService, written: u32) -> Outcome<SettingsEn
         .decl()
         .ok_or("the setting is declared")?
         .name;
-    let file = project_file(
+    Ok(project_swap(
         service.registry().decl_index(),
         &[(name, SettingValue::Unsigned(u64::from(written)))],
-    );
-    Ok(SettingsEntry::SwapSource(Box::new(prepare_source(
-        &SourceSnapshot::default(),
-        file,
-    ))))
+        u64::from(written),
+    ))
 }
 
 /// A recipe of the same generation already out to be compiled when a count of passes is
@@ -272,7 +269,7 @@ fn only_the_graphs_of_the_recipe_that_holds_the_waits_say_them_reloaded() -> Out
     let setting = EcsSpatialSettings::DEPTH_PASSES;
     let types = Arc::new(world.types().clone());
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -340,7 +337,7 @@ fn a_count_of_passes_written_on_a_running_host_compiles_the_graph_again() -> Out
     let setting = EcsSpatialSettings::DEPTH_PASSES;
     let swap = passes_written(&service, written)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -392,11 +389,11 @@ fn a_mode_of_authority_written_on_a_running_host_compiles_the_graph_again() -> O
     assert_ne!(written, declared);
     let write = session_write(
         setting,
-        Address::Track(TrackName::Id(TRACK)),
+        Address::Track(TrackName::Id(TrackId::MAIN)),
         written.to_value(),
     );
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -497,7 +494,7 @@ fn a_recipe_holding_the_waits_is_not_lost_behind_a_switch() -> Outcome {
     let written = other_passes();
     let types = Arc::new(world.types().clone());
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -544,7 +541,7 @@ fn a_dropped_recipe_that_held_the_waits_makes_another_due() -> Outcome {
     let setting = EcsSpatialSettings::DEPTH_PASSES;
     let written = other_passes();
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -586,7 +583,7 @@ fn only_the_recipe_built_for_a_mode_reaches_it() -> Outcome {
     let written = AuthorityCheck::Remote;
     let types = Arc::new(world.types().clone());
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -600,7 +597,7 @@ fn only_the_recipe_built_for_a_mode_reaches_it() -> Outcome {
     assert_eq!(older.authority(), None);
     let write = session_write(
         setting,
-        Address::Track(TrackName::Id(TRACK)),
+        Address::Track(TrackName::Id(TrackId::MAIN)),
         written.to_value(),
     );
     assert!(settings_lot(&mut service, &commands, 2, Some(write)).is_empty());
@@ -658,7 +655,7 @@ fn a_refused_recipe_of_a_lower_generation_fails_its_starts() -> Outcome {
     let mut world = world()?;
     launch_in_force(&mut host, &world)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -709,7 +706,7 @@ fn the_set_in_force_follows_an_older_recipe_of_its_generation() -> Outcome {
     launch_in_force(&mut host, &world)?;
     let types = Arc::new(world.types().clone());
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -760,7 +757,7 @@ fn a_switch_on_failed_at_its_post_wants_another_set() -> Outcome {
     launch_in_force(&mut host, &world)?;
     let types = Arc::new(world.types().clone());
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -840,7 +837,7 @@ fn a_wait_of_another_world_compiles_its_graph_again() -> Outcome {
     let written = AuthorityCheck::Remote;
     assert_ne!(written, declared);
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -897,7 +894,7 @@ fn a_common_value_is_in_force_once_every_world_is_compiled_again() -> Outcome {
     let setting = EcsSpatialSettings::DEPTH_PASSES;
     let swap = passes_written(&service, written)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -956,7 +953,7 @@ fn a_common_value_said_without_the_host_waits_for_every_world() -> Outcome {
     assert!(settings_lot(&mut service, &commands, 1, Some(swap)).is_empty());
     t3dd_module::test_support::lot_without_host(&host.board(), &mut service);
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1001,7 +998,7 @@ fn the_mode_of_a_world_follows_the_recipe_installed() -> Outcome {
     let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
     let _other = held_world(&mut host, &mut service)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1054,7 +1051,7 @@ fn an_end_of_another_world_beside_a_reloaded_moves_it() -> Outcome {
     let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
     let _other = held_world(&mut host, &mut service)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1062,7 +1059,7 @@ fn an_end_of_another_world_beside_a_reloaded_moves_it() -> Outcome {
     assert!(settings_lot(&mut service, &commands, 1, Some(remote)).is_empty());
     let _report = node_s3(&mut host, &mut ctx, &mut service);
     host.board().give_recipe_back(taken(&host, Some(OTHER))?);
-    let remote = mode_written(TRACK, AuthorityCheck::Remote);
+    let remote = mode_written(TrackId::MAIN, AuthorityCheck::Remote);
     assert!(settings_lot(&mut service, &commands, 2, Some(remote)).is_empty());
     assert!(node_s3(&mut host, &mut ctx, &mut service).recipe_built);
     let main = taken(&host, None)?;
@@ -1095,7 +1092,7 @@ fn a_world_let_go_holds_back_no_reloaded() -> Outcome {
     let _other = held_world(&mut host, &mut service)?;
     let swap = passes_written(&service, other_passes())?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1149,7 +1146,7 @@ fn building_a_world_recipe_allocates_nothing() -> Outcome {
     let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
     let _other = held_world(&mut host, &mut service)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1184,7 +1181,7 @@ fn a_value_of_the_main_world_is_not_held_back_by_another_world() -> Outcome {
     let setting = EcsAuthoritySettings::CHECK;
     let written = AuthorityCheck::Remote;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1193,7 +1190,7 @@ fn a_value_of_the_main_world_is_not_held_back_by_another_world() -> Outcome {
     let report = node_s3(&mut host, &mut ctx, &mut service);
     assert_eq!(report.world_recipes_built, 1, "{report:?}");
     let other = taken(&host, Some(OTHER))?;
-    let write = mode_written(TRACK, written);
+    let write = mode_written(TrackId::MAIN, written);
     assert!(settings_lot(&mut service, &commands, 2, Some(write)).is_empty());
     assert!(node_s3(&mut host, &mut ctx, &mut service).recipe_built);
     let main = taken(&host, None)?;
@@ -1232,7 +1229,7 @@ fn a_common_value_rebuilds_no_world_whose_counts_hold() -> Outcome {
     // Born after the write: the target of its graphs reads the count that waits.
     let _other = held_world(&mut host, &mut service)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1261,9 +1258,9 @@ fn a_recipe_after_a_mode_reached_is_built_for_it() -> Outcome {
     let mut service = spatial_service()?;
     let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
     let written = AuthorityCheck::Remote;
-    let write = mode_written(TRACK, written);
+    let write = mode_written(TrackId::MAIN, written);
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1312,7 +1309,7 @@ fn replaced_recipes_never_hide_the_recipe_out() -> Outcome {
     let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
     let _other = held_world(&mut host, &mut service)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1362,14 +1359,14 @@ fn the_main_world_is_never_held_as_another() -> Outcome {
     let mut service = spatial_service()?;
     let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
     // Node S3 lent once: the host knows the track of the main world.
     let _report = node_s3(&mut host, &mut ctx, &mut service);
     let other = held_world(&mut host, &mut service)?;
-    let refused = host.hold_world_graph(TRACK, launch_target(&other, &service));
+    let refused = host.hold_world_graph(TrackId::MAIN, launch_target(&other, &service));
     assert_eq!(
         refused.err().map(|error| error.code),
         Some(codes::WORLD_NOT_HELD)

@@ -45,7 +45,7 @@ impl FileNameField {
     /// The parts at `rect` with `extension` (empty for none) after the field.
     pub fn parts(text: &Text, look: &Look, rect: Rect, extension: &str) -> FileNameParts {
         let line = text.line_height(look.form_style);
-        let label = Rect::new(rect.x, rect.y, rect.w, line);
+        let (label, _) = rect.split_top(line);
         let y = label.bottom() + look.field_label_gap;
         let wide = if extension.is_empty() {
             0

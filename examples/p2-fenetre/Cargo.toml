@@ -37,6 +37,11 @@ t3dd_tasks = { path = "../../crates/t3dd_tasks" }
 # For the tests only: the reference backend of the card, on which the example runs on a machine
 # without a graphics card (the CI); the reader of the envelopes the test calls commands through.
 [dev-dependencies]
+# The folder of a test, removed at its end (`t3dd_base::test_support::TestFolder`), and the
+# launch of the engine with the folders of the user given as facts
+# (`t3dd_engine::test_support::launch_arguments`).
+t3dd_base = { path = "../../crates/t3dd_base", features = ["test-support"] }
+t3dd_engine = { path = "../../crates/t3dd_engine", features = ["test-support"] }
 serde_json = { workspace = true }
 # The world the module of the test reads the device of the module `gpu` in.
 t3dd_ecs = { path = "../../crates/t3dd_ecs" }

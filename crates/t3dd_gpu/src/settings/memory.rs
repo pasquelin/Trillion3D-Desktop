@@ -62,6 +62,10 @@ pub struct GpuFlightSettings {
     pub images_in_flight_capacity: u32,
 }
 
+/// Fixed (format): the name of `gpu.images_in_flight_capacity`, which the rules of other settings
+/// read and a refusal names: written once.
+pub(crate) const IMAGES_IN_FLIGHT_SETTING: &str = "gpu.images_in_flight_capacity";
+
 /// Setting bound (gpu.table.resource_slots): the fewest cases of the resource table.
 pub(crate) const RESOURCE_SLOTS_LOWEST: u32 = 1_024;
 /// Setting bound (gpu.table.resource_slots): the most cases of the resource table.

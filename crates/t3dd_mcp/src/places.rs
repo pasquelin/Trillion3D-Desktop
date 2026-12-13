@@ -274,12 +274,15 @@ mod tests {
             })
         };
         // Once in line, cancelled and woken, it leaves without the place.
-        while places.state().waiters.is_empty() {
-            std::thread::yield_now();
-        }
+        let in_line = t3dd_base::test_support::until_within(
+            t3dd_base::test_support::TEST_WAIT_LIMIT,
+            core::time::Duration::ZERO,
+            &mut || !places.state().waiters.is_empty(),
+        );
         cancelled.store(true, Ordering::Release);
         places.wake_waiters();
         assert!(waiting.join().is_ok_and(|left| left));
+        assert!(in_line, "the thread never stood in line");
         drop(held);
         assert!(places.try_take().is_some());
     }

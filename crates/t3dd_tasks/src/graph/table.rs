@@ -738,14 +738,14 @@ impl GraphRuntime {
                 .and_then(|inbox| {
                     inbox
                         .as_ref()
-                        .and_then(|queues| queues.get(band.index()).map(BoundedQueue::capacity))
+                        .and_then(|queues| queues.get(band.rank()).map(BoundedQueue::capacity))
                 });
             let Some(capacity) = capacity else {
                 return false;
             };
             let kept = self
                 .kept_inbox
-                .get(place * Band::COUNT + band.index())
+                .get(place * Band::COUNT + band.rank())
                 .map_or(0, |kept| kept.load(Ordering::Acquire));
             let wanted = kept.saturating_sub(held(place, band)).saturating_add(count);
             if wanted as usize > capacity {
@@ -753,7 +753,7 @@ impl GraphRuntime {
             }
         }
         for &(place, band, count) in new.bound.iter() {
-            if let Some(kept) = self.kept_inbox.get(place * Band::COUNT + band.index()) {
+            if let Some(kept) = self.kept_inbox.get(place * Band::COUNT + band.rank()) {
                 kept.fetch_add(count, Ordering::AcqRel);
             }
         }
@@ -763,7 +763,7 @@ impl GraphRuntime {
     /// Gives back the places the bound nodes of `old` kept.
     fn unkeep_inbox(&self, old: &GraphBody) {
         for &(place, band, count) in old.bound.iter() {
-            if let Some(kept) = self.kept_inbox.get(place * Band::COUNT + band.index()) {
+            if let Some(kept) = self.kept_inbox.get(place * Band::COUNT + band.rank()) {
                 let _ = kept.try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
                     Some(held.saturating_sub(count))
                 });
@@ -1284,7 +1284,6 @@ pub(crate) fn run_retirement(shared: &Shared) {
 
 #[cfg(test)]
 mod tests {
-    use core::ops::Range;
     use core::sync::atomic::Ordering;
     use t3dd_topology::CpuTopology;
 
@@ -1293,15 +1292,15 @@ mod tests {
     use super::{GraphSlot, locate, segment_size};
     use crate::fixed::TaskPayload;
     use crate::graph::{
-        ExclusiveOutcome, ExclusiveTask, FrameTask, GraphError, GraphSpec, MOST_GRAPHS, NodeKind,
-        NodeSpec, PlanInput, RunInput, RunOutcome, TaskFault, VersionBase, WorkPlan,
+        ExclusiveOutcome, ExclusiveTask, GraphError, GraphSpec, MOST_GRAPHS, NodeKind, NodeSpec,
+        RunInput, RunOutcome, TaskFault, VersionBase,
     };
     use crate::participant::{
         AttachedRole, AttachedThread, Count, RunWait, Scheduler, SchedulerConfig, TaskContext,
         TaskError, until,
     };
     use crate::queue::Band;
-    use crate::test_support::{FinishingNode, start_without_workers};
+    use crate::test_support::{FinishingNode, IdleBlocks, start_without_workers};
     use crate::threads::{CoreOccupancy, NoThreads};
 
     /// A scheduler without workers nor threads, on `SchedulerConfig::for_tests(0, 0)`, its
@@ -1430,8 +1429,10 @@ mod tests {
                 Some(GraphError::UnknownGraph)
             );
         };
-        graphs.hold_put_back.store(true, Ordering::Release);
         std::thread::scope(|scope| {
+            // Inside the scope, so that a failure lets the runner go before the scope joins it.
+            let hold_put_back_raised =
+                t3dd_base::test_support::Lift::holding(&graphs.hold_put_back);
             let runner = scope.spawn(|| {
                 let mut runner = attach("test.runner");
                 rest(&mut runner);
@@ -1445,7 +1446,7 @@ mod tests {
             );
             // The other participant rests then: every cache is clean, the body out of the list.
             rest(&mut resting);
-            graphs.hold_put_back.store(false, Ordering::Release);
+            drop(hold_put_back_raised);
             assert!(runner.join().is_ok());
         });
         assert!(
@@ -1454,16 +1455,16 @@ mod tests {
         );
     }
 
-    /// An exclusive node that finishes and notes its drop.
+    /// An exclusive node that finishes and raises its flag when it is dropped.
     struct Sentinel(std::sync::Arc<core::sync::atomic::AtomicBool>);
 
     impl ExclusiveTask for Sentinel {
         fn run(
             &self,
-            _: &TaskContext<'_>,
-            _: &mut dyn RunInput,
+            ctx: &TaskContext<'_>,
+            input: &mut dyn RunInput,
         ) -> Result<ExclusiveOutcome, TaskFault> {
-            Ok(ExclusiveOutcome::Finish)
+            FinishingNode.run(ctx, input)
         }
     }
 
@@ -1577,7 +1578,7 @@ mod tests {
         let Some(worker) = worker else {
             panic!("a worker of service");
         };
-        let service = &scheduler.shared.sleep.sleepers[crate::participant::Family::Service.index()];
+        let service = &scheduler.shared.sleep.sleepers[crate::participant::Family::Service.rank()];
         assert!(
             until(|| scheduler.shared.slots[worker]
                 .state
@@ -1624,13 +1625,16 @@ mod tests {
         let (scheduler, worker, dropped) = service_worker_behind();
         let shared = &scheduler.shared;
         let slot = &shared.slots[worker];
-        slot.state.hold_at_rest.store(true, Ordering::Release);
         let (came, kept, stopped_first) = std::thread::scope(|scope| {
+            // Inside the scope, so that a failure lets the worker go before the scope joins the
+            // stop.
+            let hold_at_rest_raised =
+                t3dd_base::test_support::Lift::holding(&slot.state.hold_at_rest);
             let stop = scope.spawn(|| scheduler.stop_here());
             let came = until(|| slot.state.held_at_rest.load(Ordering::Acquire));
             let stopped_first = shared.stopping.load(Ordering::Acquire);
             let kept = slot.life_held();
-            slot.state.hold_at_rest.store(false, Ordering::Release);
+            drop(hold_at_rest_raised);
             assert!(stop.join().is_ok());
             (came, kept, stopped_first)
         });
@@ -1739,23 +1743,6 @@ mod tests {
         assert_eq!(overflowed, 0);
     }
 
-    /// A parallel node of eight blocks that does nothing: its batches are tasks another
-    /// participant may take.
-    struct Blocks;
-
-    impl FrameTask for Blocks {
-        fn plan(&self, _: &PlanInput) -> WorkPlan {
-            WorkPlan {
-                blocks: 8,
-                rows: None,
-            }
-        }
-
-        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-            Ok(())
-        }
-    }
-
     /// Installs in `slot` a graph of a parallel node of eight blocks: whether it was installed.
     fn install_blocks(scheduler: &Scheduler, slot: GraphSlot) -> bool {
         scheduler
@@ -1764,7 +1751,7 @@ mod tests {
                 vec![NodeSpec::new(
                     "blocks",
                     t3dd_base::ModuleName("test"),
-                    NodeKind::Parallel(Box::new(Blocks)),
+                    NodeKind::Parallel(Box::new(IdleBlocks::new(8))),
                 )],
             ))
             .ok()

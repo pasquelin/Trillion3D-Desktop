@@ -37,7 +37,10 @@ use crate::platform::{self, Class};
 use crate::stats::{clock_overhead, clock_step, summary, to_u64, two_groups};
 use crate::wake;
 use bench_runner::arguments::Args;
-use bench_runner::{Gap, ONE_STEP_FACTOR, noise_gap, noise_iqrs, noise_threshold, quantile};
+use bench_runner::{
+    Gap, MMIX_INCREMENT, MMIX_MULTIPLIER, ONE_STEP_FACTOR, noise_gap, noise_iqrs, noise_threshold,
+    quantile,
+};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::num::NonZeroU64;
@@ -45,10 +48,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Barrier, OnceLock};
 use std::time::{Duration, Instant};
 
-/// The constants of the integer loop (a step of a linear congruential sequence): they define the
-/// loop, not settings (README.md, « Ce qui n'est pas un réglage »).
-const LOOP_MULTIPLIER: u64 = 6_364_136_223_846_793_005;
-const LOOP_INCREMENT: u64 = 1_442_695_040_888_963_407;
 /// The pieces a probe is cut in, to read the clock between them and stop past the threshold: part
 /// of the probe's definition, not a setting.
 const PROBE_PIECES: u64 = 16;
@@ -63,12 +62,14 @@ const WARM_STEPS: u64 = 1024;
 /// un réglage »).
 const LEVEL_ROOM_FACTOR: f64 = 4.0;
 
-/// `iterations` dependent steps of the integer loop from `value`.
+/// `iterations` dependent steps of the integer loop from `value`: a step of the linear congruential
+/// sequence of the benches (`bench_runner::MMIX_*`), which defines the loop, not a setting
+/// (README.md, « Ce qui n'est pas un réglage »).
 fn integer_loop(mut value: u64, iterations: u64) -> u64 {
     for _ in 0..iterations {
         value = value
-            .wrapping_mul(LOOP_MULTIPLIER)
-            .wrapping_add(LOOP_INCREMENT);
+            .wrapping_mul(MMIX_MULTIPLIER)
+            .wrapping_add(MMIX_INCREMENT);
     }
     value
 }
@@ -622,7 +623,7 @@ fn measure_level_ratio(
                     let posed = platform::pose(Class::Interactive);
                     let mut kept = Vec::with_capacity(room);
                     let mut not_kept = 0_u64;
-                    let mut seed = black_box(LOOP_INCREMENT ^ u64::try_from(index).unwrap_or(0));
+                    let mut seed = black_box(MMIX_INCREMENT ^ u64::try_from(index).unwrap_or(0));
                     let mut played = 0_u64;
                     // Every participant starts together and stops at the same time: every core
                     // busy at once, to the end.
@@ -1105,7 +1106,7 @@ fn play_with(
                 let posed = platform::pose(Class::Interactive);
                 // What a read of the clock costs here, beside the pieces of a probe that read it.
                 let clock_read = clock_overhead();
-                let mut seed = black_box(LOOP_INCREMENT);
+                let mut seed = black_box(MMIX_INCREMENT);
                 let (iterations, tries, holds) = match given {
                     Some(g) => (g.iterations, Vec::new(), true),
                     None => calibrate(settings, resolution, &mut seed),

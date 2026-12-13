@@ -9,8 +9,9 @@ use crate::envelope::Status;
 use crate::events::{SubscriptionId, TopicId};
 use crate::gate::CallRequest;
 use crate::ids::{AuthorKind, CallOrigin, InvocationId, SourceId};
+use t3dd_base::test_support::Outcome;
 
-fn topic(registry: &Registry, name: &str) -> Result<TopicId, Box<dyn std::error::Error>> {
+fn topic(registry: &Registry, name: &str) -> Outcome<TopicId> {
     registry.topic(name).ok_or_else(|| name.into())
 }
 
@@ -61,7 +62,13 @@ fn subscriptions_given_back_at_the_end_of_their_connection() -> Outcome {
         registry.end_source(source);
     }
     assert!(
-        !registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]),
+        !registry.emit(
+            finished,
+            TrackId::MAIN,
+            TickIndex(0),
+            InvocationId::NONE,
+            [0; 6]
+        ),
         "nobody reads: nothing built"
     );
     let again = registry
@@ -72,7 +79,7 @@ fn subscriptions_given_back_at_the_end_of_their_connection() -> Outcome {
     registry.unsubscribe(SourceId::live(999), again)?;
     // In a batch, played at once on the caller's thread and with no connection to bind a
     // subscription to: refused before any step.
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     let batch = call_on_track(
         &registry,
@@ -90,7 +97,13 @@ fn subscriptions_given_back_at_the_end_of_their_connection() -> Outcome {
     );
     assert!(source.subscriptions.is_empty());
     assert!(
-        !registry.emit(finished, MAIN, TickIndex(1), InvocationId::NONE, [0; 6]),
+        !registry.emit(
+            finished,
+            TrackId::MAIN,
+            TickIndex(1),
+            InvocationId::NONE,
+            [0; 6]
+        ),
         "the batch left no reader: nothing built"
     );
     Ok(())
@@ -105,7 +118,13 @@ fn emit_sorted(
     every: u64,
 ) {
     for word in 0..count {
-        registry.emit(topic, MAIN, TickIndex(word), InvocationId::NONE, [word; 6]);
+        registry.emit(
+            topic,
+            TrackId::MAIN,
+            TickIndex(word),
+            InvocationId::NONE,
+            [word; 6],
+        );
         if (word + 1) % every == 0 {
             registry.sort_events(sorter);
         }
@@ -204,7 +223,7 @@ fn command_applied_emitted() -> Outcome {
         .subscribe(SourceId::live(1), &[applied])
         .ok_or("subscribed")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     call_on_track(
         &registry,
@@ -253,7 +272,7 @@ fn confirmation_requested_and_resolved_emitted() -> Outcome {
         .subscribe(SourceId::live(1), &[requested, resolved])
         .ok_or("subscribed")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, TrackId::MAIN)?;
     let mut agent = CallSource::new(
         2,
         CallOrigin::Link,
@@ -301,7 +320,7 @@ fn gesture_closed_emitted() -> Outcome {
         .subscribe(SourceId::live(1), &[closed])
         .ok_or("subscribed")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     let opened = call_on_track(
         &registry,
@@ -339,7 +358,7 @@ fn players_added_and_removed_emitted() -> Outcome {
         .subscribe(SourceId::live(1), &[added, removed])
         .ok_or("subscribed")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     let player = call_on_track(
         &registry,
@@ -385,7 +404,7 @@ fn event_gap_emitted() -> Outcome {
     for word in 0..200 {
         registry.emit(
             finished,
-            MAIN,
+            TrackId::MAIN,
             TickIndex(word),
             InvocationId::NONE,
             [word; 6],
@@ -419,7 +438,7 @@ fn last_given_back_to_event_read_is_accepted() -> Outcome {
     for word in 0..3 {
         registry.emit(
             finished,
-            MAIN,
+            TrackId::MAIN,
             TickIndex(word),
             InvocationId::NONE,
             [word; 6],
@@ -477,7 +496,7 @@ fn a_loss_is_told_once_and_a_wait_sleeps_until_something_comes() -> Outcome {
     for word in 0..200 {
         registry.emit(
             finished,
-            MAIN,
+            TrackId::MAIN,
             TickIndex(word),
             InvocationId::NONE,
             [word; 6],
@@ -513,7 +532,13 @@ fn a_loss_is_told_once_and_a_wait_sleeps_until_something_comes() -> Outcome {
     assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
     assert!(registry.service_waits(&mut source).is_empty());
     // An event comes: the wait answers it, alone, without the old gap.
-    registry.emit(finished, MAIN, TickIndex(500), InvocationId::NONE, [7; 6]);
+    registry.emit(
+        finished,
+        TrackId::MAIN,
+        TickIndex(500),
+        InvocationId::NONE,
+        [7; 6],
+    );
     registry.sort_events(&mut sorter);
     let answers = registry.service_waits(&mut source);
     assert_eq!(answers.len(), 1);
@@ -535,7 +560,7 @@ fn a_burst_past_the_ring_between_two_reads_is_counted_exactly() -> Outcome {
         for word in 0..count {
             registry.emit(
                 finished,
-                MAIN,
+                TrackId::MAIN,
                 TickIndex(word),
                 InvocationId::NONE,
                 [word; 6],
@@ -588,7 +613,7 @@ fn end_of_a_connection_takes_its_confirmations_away_approved_ones_too() -> Outco
             false,
         )
     };
-    let park = |agent: &mut CallSource| -> Result<(), Box<dyn std::error::Error>> {
+    let park = |agent: &mut CallSource| -> Outcome {
         let asked = registry
             .call(agent, CallRequest::json("demo.remove", "{}"))
             .ready()
@@ -648,7 +673,7 @@ fn a_mark_of_losses_pushed_out_of_the_ring_is_never_an_event_lost() -> Outcome {
         for word in 0..count {
             registry.emit(
                 finished,
-                MAIN,
+                TrackId::MAIN,
                 TickIndex(word),
                 InvocationId::NONE,
                 [word; 6],
@@ -698,7 +723,13 @@ fn event_read_newest_gives_the_last_events() -> Outcome {
     // publication, so that the numbers alternate between the topics).
     for word in 0..10 {
         let topic = if word % 2 == 0 { finished } else { progress };
-        registry.emit(topic, MAIN, TickIndex(word), InvocationId::NONE, [word; 6]);
+        registry.emit(
+            topic,
+            TrackId::MAIN,
+            TickIndex(word),
+            InvocationId::NONE,
+            [word; 6],
+        );
         registry.sort_events(&mut sorter);
     }
     let both = r#"{"topics":["job.finished","job.progress"],"newest":true,"limit":4}"#;
@@ -748,5 +779,320 @@ fn event_read_newest_counts_no_mark_of_losses() -> Outcome {
     let read = registry.read_newest(&[finished], limit);
     assert_eq!(read.events.len(), limit, "{:?}", read.events);
     assert_eq!(read.events.last().map(|event| event.seq), Some(read.last));
+    Ok(())
+}
+
+/// The source `number` of an agent of the link granted `observe` alone, as MCP grants one by
+/// default: every other class waits for a person.
+fn observer(number: u32) -> CallSource {
+    CallSource::new(
+        number,
+        CallOrigin::Link,
+        Grants::NONE
+            .grant(Effect::Observe)
+            .under_confirmation(Effect::Control),
+        (AuthorKind::Agent, number),
+        false,
+    )
+}
+
+/// The answer of `name` with `args`, called by `source` and answered at once.
+fn called_at_once(
+    registry: &Registry,
+    source: &mut CallSource,
+    name: &str,
+    args: &str,
+) -> Outcome<Box<crate::envelope::Envelope>> {
+    Ok(registry
+        .call(source, CallRequest::json(name, args))
+        .ready()
+        .ok_or("at once")?)
+}
+
+/// The number of the subscription `envelope` answers.
+fn subscription_of(envelope: &crate::envelope::Envelope) -> Outcome<u64> {
+    Ok(envelope
+        .result_as::<crate::commands::SubscriptionResult>()
+        .ok_or("a subscription")?
+        .subscription)
+}
+
+/// `event.subscribe` and `event.unsubscribe` are of the class `observe` (docs/design/
+/// commandes.md, amendment 36 point 1, DEC-244), as `command.list` says: an agent granted
+/// `observe` alone subscribes for its own reading without a person, and ends its subscription.
+/// Fault posed: either declared `control` → `command.list` says `control`, and the call waits for
+/// a person (`command.needs_confirmation`).
+#[test]
+fn an_observe_connection_subscribes_for_itself() -> Outcome {
+    let registry = registry()?;
+    let finished = topic(&registry, "job.finished")?;
+    let mut agent = observer(2);
+    let listed = called_at_once(
+        &registry,
+        &mut agent,
+        "command.list",
+        r#"{"domain":"event"}"#,
+    )?;
+    let page = listed
+        .result_as::<crate::commands::ListResult>()
+        .ok_or("a page of the index")?;
+    for name in ["event.subscribe", "event.unsubscribe"] {
+        let entry = page
+            .commands
+            .iter()
+            .find(|entry| entry.name == name)
+            .ok_or(name)?;
+        assert_eq!(entry.effect, "observe", "{name}: {entry:?}");
+    }
+    let subscribed = called_at_once(
+        &registry,
+        &mut agent,
+        "event.subscribe",
+        r#"{"topics":["job.finished"]}"#,
+    )?;
+    assert_eq!(subscribed.status, Status::Done, "{subscribed:?}");
+    let number = subscription_of(&subscribed)?;
+    assert_eq!(agent.subscriptions, [SubscriptionId(number)]);
+    assert!(
+        registry.emit(
+            finished,
+            TrackId::MAIN,
+            TickIndex(0),
+            InvocationId::NONE,
+            [0; 6]
+        ),
+        "the subscribed topic keeps its events"
+    );
+    let ended = called_at_once(
+        &registry,
+        &mut agent,
+        "event.unsubscribe",
+        &format!("{{\"subscription\":{number}}}"),
+    )?;
+    assert_eq!(ended.status, Status::Done, "{ended:?}");
+    assert!(agent.subscriptions.is_empty());
+    assert!(
+        !registry.emit(
+            finished,
+            TrackId::MAIN,
+            TickIndex(1),
+            InvocationId::NONE,
+            [0; 6]
+        ),
+        "nobody reads: nothing built"
+    );
+    Ok(())
+}
+
+/// A connection of `observe` ends only its own subscriptions: the number of another one is
+/// refused as an unknown one, and the subscription stays (amendment 36 point 1). Fault posed:
+/// `event.unsubscribe` ends any number → the other connection's subscription goes.
+#[test]
+fn unsubscribe_of_another_connection_is_refused() -> Outcome {
+    let registry = registry()?;
+    let finished = topic(&registry, "job.finished")?;
+    let (mut owner, mut other) = (observer(2), observer(3));
+    let subscribed = called_at_once(
+        &registry,
+        &mut owner,
+        "event.subscribe",
+        r#"{"topics":["job.finished"]}"#,
+    )?;
+    let number = subscription_of(&subscribed)?;
+    let of_owner = format!("{{\"subscription\":{number}}}");
+    let unknown = format!("{{\"subscription\":{}}}", number.saturating_add(1000));
+    for args in [of_owner, unknown] {
+        let refused = called_at_once(&registry, &mut other, "event.unsubscribe", &args)?;
+        assert_eq!(
+            refused.error_code(),
+            Some(codes::NOT_FOUND),
+            "{args}: {refused:?}"
+        );
+    }
+    assert_eq!(owner.subscriptions, [SubscriptionId(number)]);
+    assert!(
+        registry.emit(
+            finished,
+            TrackId::MAIN,
+            TickIndex(0),
+            InvocationId::NONE,
+            [0; 6]
+        ),
+        "the owner's subscription stays"
+    );
+    Ok(())
+}
+
+/// The hints of MCP of the two commands say what each does, whatever their class `observe`:
+/// a subscription opens a state of its connection, so neither is read only; `event.subscribe`
+/// opens one more at each call, `event.unsubscribe` ends only the state its connection opened,
+/// once, and is never destructive, as no observation is (docs/design/commandes.md, amendment 79
+/// point 1, after amendment 43, points 62 and 69 (b)). Fault posed: hints read from the class
+/// alone → both `readOnlyHint: true`, `idempotentHint: true`.
+#[test]
+fn the_hints_of_a_subscription_say_what_it_does() -> Outcome {
+    let registry = registry()?;
+    for (name, read_only, destructive, idempotent) in [
+        ("event.subscribe", false, false, false),
+        ("event.unsubscribe", false, false, true),
+        ("event.read", true, false, true),
+    ] {
+        let described: serde_json::Value = serde_json::from_slice(&registry.describe(name)?)?;
+        assert_eq!(
+            described["hints"],
+            serde_json::json!({
+                "readOnlyHint": read_only,
+                "destructiveHint": destructive,
+                "idempotentHint": idempotent,
+                "openWorldHint": false,
+            }),
+            "{name}"
+        );
+        assert_eq!(described["effect"], "observe", "{name}");
+    }
+    Ok(())
+}
+
+/// One connection holds `event.max_source_subscriptions` subscriptions at most: one more is
+/// refused `command.limit_exceeded`, naming the setting and its value; another connection still
+/// subscribes, and a place given back is taken again (amendment 79). Fault posed: no bound by
+/// connection → one connection of `observe` fills every place of a topic alone.
+#[test]
+fn a_connection_holds_its_own_bound_of_subscriptions() -> Outcome {
+    let mut values = settings();
+    values.event_max_source_subscriptions = 2;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let finished = topic(&registry, "job.finished")?;
+    let topics = r#"{"topics":["job.finished"]}"#;
+    let (mut greedy, mut other) = (observer(2), observer(3));
+    let mut numbers = Vec::new();
+    for _ in 0..2 {
+        let subscribed = called_at_once(&registry, &mut greedy, "event.subscribe", topics)?;
+        numbers.push(subscription_of(&subscribed)?);
+    }
+    let refused = called_at_once(&registry, &mut greedy, "event.subscribe", topics)?;
+    let said = refused.error.as_ref().ok_or("an error")?.0.to_string();
+    assert_eq!(refused.error_code(), Some(codes::LIMIT_EXCEEDED), "{said}");
+    assert!(
+        said.contains("holds 2 subscriptions")
+            && said.contains("event.max_source_subscriptions allows 2"),
+        "{said}"
+    );
+    assert_eq!(registry.subscribers(finished), 2);
+    let beside = called_at_once(&registry, &mut other, "event.subscribe", topics)?;
+    assert_eq!(beside.status, Status::Done, "{beside:?}");
+    let ended = called_at_once(
+        &registry,
+        &mut greedy,
+        "event.unsubscribe",
+        &format!("{{\"subscription\":{}}}", numbers[0]),
+    )?;
+    assert_eq!(ended.status, Status::Done, "{ended:?}");
+    let again = called_at_once(&registry, &mut greedy, "event.subscribe", topics)?;
+    assert_eq!(again.status, Status::Done, "{again:?}");
+    Ok(())
+}
+
+/// A subscription names one topic at least: `topics: []` is refused, by the call and by its dry
+/// run, and nothing is taken (amendment 79). Fault posed: an empty list accepted → a
+/// subscription of no topic, which no bound of a topic counts.
+#[test]
+fn a_subscription_of_no_topic_is_refused() -> Outcome {
+    let registry = registry()?;
+    let mut agent = observer(2);
+    let refused = called_at_once(&registry, &mut agent, "event.subscribe", r#"{"topics":[]}"#)?;
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_ARGUMENTS),
+        "{refused:?}"
+    );
+    assert!(agent.subscriptions.is_empty());
+    // Its dry run refuses it alike.
+    let planned = registry
+        .call(
+            &mut agent,
+            CallRequest::json("event.subscribe", r#"{"topics":[]}"#).dry_run(),
+        )
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(
+        planned.error_code(),
+        Some(codes::INVALID_ARGUMENTS),
+        "{planned:?}"
+    );
+    Ok(())
+}
+
+/// A topic named twice in one call is checked and counted once (amendment 79). Fault posed:
+/// each name counted → one subscription takes two places of its topic.
+#[test]
+fn a_topic_named_twice_is_counted_once() -> Outcome {
+    let registry = registry()?;
+    let finished = topic(&registry, "job.finished")?;
+    let mut agent = observer(2);
+    let subscribed = called_at_once(
+        &registry,
+        &mut agent,
+        "event.subscribe",
+        r#"{"topics":["job.finished","job.finished"]}"#,
+    )?;
+    assert_eq!(subscribed.status, Status::Done, "{subscribed:?}");
+    assert_eq!(registry.subscribers(finished), 1);
+    let number = subscription_of(&subscribed)?;
+    let ended = called_at_once(
+        &registry,
+        &mut agent,
+        "event.unsubscribe",
+        &format!("{{\"subscription\":{number}}}"),
+    )?;
+    assert_eq!(ended.status, Status::Done, "{ended:?}");
+    assert_eq!(registry.subscribers(finished), 0);
+    Ok(())
+}
+
+/// A subscription refused at a bound names the setting that refused it and its value in the
+/// details of its envelope, for the places of a topic (`event.max_subscriptions`) as for those
+/// of a connection (`event.max_source_subscriptions`): a surface says which bound to raise
+/// without reading a text (MCP refuses it `-32602`, amendment 36 point 2). Fault posed: the
+/// refusal of a full topic says no setting → the server of MCP cannot name it.
+#[test]
+fn a_subscription_refused_at_a_bound_names_its_setting() -> Outcome {
+    let details = |registry: &Registry, refused: &crate::envelope::Envelope| {
+        let json: serde_json::Value = serde_json::from_str(&refused.to_json(registry))?;
+        Outcome::<serde_json::Value>::Ok(json["error"]["details"].clone())
+    };
+    let registry = registry()?;
+    let finished = topic(&registry, "job.finished")?;
+    let max = settings().event_max_subscriptions;
+    for _ in 0..max {
+        registry
+            .subscribe(SourceId::live(999), &[finished])
+            .ok_or("a place")?;
+    }
+    let mut agent = observer(2);
+    let topics = r#"{"topics":["job.finished"]}"#;
+    let refused = called_at_once(&registry, &mut agent, "event.subscribe", topics)?;
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::LIMIT_EXCEEDED),
+        "{refused:?}"
+    );
+    let said = details(&registry, &refused)?;
+    assert_eq!(said["setting"], "event.max_subscriptions", "{said}");
+    assert_eq!(said["most"], max, "{said}");
+    assert_eq!(said["topic"], "job.finished", "{said}");
+    let text = refused.error.as_ref().ok_or("an error")?.0.to_string();
+    assert!(text.contains("job.finished"), "{text}");
+    let mut values = settings();
+    values.event_max_source_subscriptions = 1;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let mut agent = observer(2);
+    let subscribed = called_at_once(&registry, &mut agent, "event.subscribe", topics)?;
+    assert_eq!(subscribed.status, Status::Done, "{subscribed:?}");
+    let refused = called_at_once(&registry, &mut agent, "event.subscribe", topics)?;
+    let said = details(&registry, &refused)?;
+    assert_eq!(said["setting"], "event.max_source_subscriptions", "{said}");
+    assert_eq!(said["most"], 1, "{said}");
+    assert_eq!(said["held"], 1, "{said}");
     Ok(())
 }

@@ -1,0 +1,428 @@
+{
+  "name": "dev.bench_run_args",
+  "fingerprint": 10376261083812339183,
+  "schema": {
+    "type": "object",
+    "properties": {
+      "bench": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "trial": {
+        "type": "boolean"
+      },
+      "output": {
+        "anyOf": [
+          {
+            "type": "string",
+            "x-t3dd-kind": "text"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "variables": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "x-t3dd-kind": "text"
+        }
+      },
+      "load_limit_percent": {
+        "anyOf": [
+          {
+            "type": "string",
+            "x-t3dd-kind": "text"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "wait_limit_seconds": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "s"
+      },
+      "poll_seconds": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "s"
+      },
+      "cooldown_seconds": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "s"
+      },
+      "allow_compilers": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "compilers": {
+        "anyOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "x-t3dd-kind": "text"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "tools": {
+        "anyOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "x-t3dd-kind": "text"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "listed_processes": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "thermal_pressure_limit": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "same_level_percent": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "percent"
+      },
+      "clock_step_changes": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "count(changes)"
+      },
+      "noise_iqr_permille": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "count(thousandths)"
+      }
+    },
+    "additionalProperties": false,
+    "$schema": "https://json-schema.org/draft/2020-12/schema"
+  },
+  "schema_with_texts": {
+    "type": "object",
+    "properties": {
+      "bench": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "The bench: the name of its folder under `bench/`, whose program runs through the machine\nside of the benches; required."
+      },
+      "trial": {
+        "type": "boolean",
+        "description": "A trial: no pause nor wait, a tree with changes and a compiler accepted; it proves the\nbench runs, it is not a measure."
+      },
+      "output": {
+        "anyOf": [
+          {
+            "type": "string",
+            "x-t3dd-kind": "text"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The file of the result, relative to the folder of the call; the bench's own when absent\n(a trial writes under `bench/resultats/brut/`)."
+      },
+      "variables": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "x-t3dd-kind": "text"
+        },
+        "description": "Variables of the bench's own, `NAME=value` each (the revision a bench measures, the part\nit runs: its fiche names them); never a `T3DD_BENCH_*` variable, which is a setting with\nits argument, nor a value with a line break."
+      },
+      "load_limit_percent": {
+        "anyOf": [
+          {
+            "type": "string",
+            "x-t3dd-kind": "text"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The load the other programs may take, in percent of one core, or `auto`, the rule on\nthe levels of cores read on the machine (`dev.bench.load_limit_percent`)."
+      },
+      "wait_limit_seconds": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "s",
+        "description": "The longest wait for a quiet machine (`dev.bench.wait_limit_seconds`)."
+      },
+      "poll_seconds": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "s",
+        "description": "The pause between two looks at the load (`dev.bench.poll_seconds`)."
+      },
+      "cooldown_seconds": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "s",
+        "description": "The pause for the chip to cool after the builds of the bench\n(`dev.bench.cooldown_seconds`)."
+      },
+      "allow_compilers": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Whether a compiler may run beside the measure (`dev.bench.allow_compilers`)."
+      },
+      "compilers": {
+        "anyOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "x-t3dd-kind": "text"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The programs that compile (`dev.bench.compilers`)."
+      },
+      "tools": {
+        "anyOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "x-t3dd-kind": "text"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The programs that are another bench (`dev.bench.tools`)."
+      },
+      "listed_processes": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The busiest programs written in the conditions (`dev.bench.listed_processes`)."
+      },
+      "thermal_pressure_limit": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The highest thermal pressure of a machine at rest (`dev.bench.thermal_pressure_limit`)."
+      },
+      "same_level_percent": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "percent",
+        "description": "How close, in percent, a value read for a core must be to the greatest of a level to be\nof it (`dev.bench.same_level_percent`)."
+      },
+      "clock_step_changes": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "count(changes)",
+        "description": "The changes of the clock the bench reads for its step (`dev.bench.clock_step_changes`)."
+      },
+      "noise_iqr_permille": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "count(thousandths)",
+        "description": "The factor of the noise rule, in thousandths of the larger interquartile range\n(`dev.bench.noise_iqr_permille`)."
+      }
+    },
+    "additionalProperties": false,
+    "$schema": "https://json-schema.org/draft/2020-12/schema"
+  },
+  "values": [
+    {
+      "bench": "prep-ecs",
+      "trial": true,
+      "output": "out.json",
+      "variables": [
+        "PART=a"
+      ],
+      "load_limit_percent": "auto",
+      "wait_limit_seconds": 1,
+      "poll_seconds": 2,
+      "cooldown_seconds": 3,
+      "allow_compilers": true,
+      "compilers": [
+        "rustc"
+      ],
+      "tools": [],
+      "listed_processes": 4,
+      "thermal_pressure_limit": 0,
+      "same_level_percent": 5,
+      "clock_step_changes": 6,
+      "noise_iqr_permille": 7
+    },
+    {
+      "bench": "",
+      "trial": false,
+      "output": null,
+      "variables": [],
+      "load_limit_percent": null,
+      "wait_limit_seconds": null,
+      "poll_seconds": null,
+      "cooldown_seconds": null,
+      "allow_compilers": null,
+      "compilers": null,
+      "tools": null,
+      "listed_processes": null,
+      "thermal_pressure_limit": null,
+      "same_level_percent": null,
+      "clock_step_changes": null,
+      "noise_iqr_permille": null
+    }
+  ]
+}

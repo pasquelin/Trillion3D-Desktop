@@ -8,6 +8,7 @@ use t3dd_collections::NameId;
 use crate::binding::{SamplerId, ViewId};
 use crate::model::capability::least_common_multiple;
 use crate::model::handles::{BufferId, HeapId, TextureId};
+use crate::tape::format::EXTENT_AXES;
 
 /// The kind of memory of a resource.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -23,20 +24,14 @@ pub enum MemoryKind {
     DeviceVisible,
 }
 
+t3dd_base::define_choice_table!(pub(crate) MemoryKind {
+    Device,
+    Upload,
+    Readback,
+    DeviceVisible
+} read);
+
 impl MemoryKind {
-    /// Fixed (structure): every kind, in the order of its rank.
-    pub const ALL: [MemoryKind; 4] = [
-        MemoryKind::Device,
-        MemoryKind::Upload,
-        MemoryKind::Readback,
-        MemoryKind::DeviceVisible,
-    ];
-
-    /// Its rank in `ALL`.
-    pub const fn rank(self) -> usize {
-        self as usize
-    }
-
     /// The text form, for the commands.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -48,119 +43,54 @@ impl MemoryKind {
     }
 }
 
-/// What a buffer is used for, compared with each use.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct BufferUsage(u32);
+t3dd_base::define_flags! {
+    /// What a buffer is used for, compared with each use; each use has its word, as the
+    /// commands say it.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct BufferUsage(u32) {
+        /// The source of a copy.
+        COPY_SOURCE => "copy_source",
+        /// The destination of a copy.
+        COPY_DESTINATION => "copy_destination",
+        /// Read by a shader, through its case in the table.
+        SHADER_READ => "shader_read",
+        /// Written by a shader, through its case in the table.
+        SHADER_WRITE => "shader_write",
+        /// Read by the GPU as the arguments or the count of an indirect batch.
+        INDIRECT => "indirect",
+    }
+}
 
 impl BufferUsage {
-    /// The source of a copy.
-    pub const COPY_SOURCE: Self = Self(1);
-    /// The destination of a copy.
-    pub const COPY_DESTINATION: Self = Self(1 << 1);
-    /// Read by a shader, through its case in the table.
-    pub const SHADER_READ: Self = Self(1 << 2);
-    /// Written by a shader, through its case in the table.
-    pub const SHADER_WRITE: Self = Self(1 << 3);
-    /// Read by the GPU as the arguments or the count of an indirect batch.
-    pub const INDIRECT: Self = Self(1 << 4);
-
-    /// Both sets of uses.
-    #[must_use]
-    pub const fn with(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    /// Whether every use of `other` is in this set.
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    /// Its bits, as a realization keeps them.
-    pub const fn bits(self) -> u32 {
-        self.0
-    }
-
     /// Whether the GPU writes the buffer by one of these uses.
     pub const fn gpu_writes(self) -> bool {
-        self.0 & (Self::COPY_DESTINATION.0 | Self::SHADER_WRITE.0) != 0
-    }
-
-    /// Fixed (format): the bits of each use and its name, as the commands say it.
-    const NAMED: [(u32, &'static str); 5] = [
-        (Self::COPY_SOURCE.0, "copy_source"),
-        (Self::COPY_DESTINATION.0, "copy_destination"),
-        (Self::SHADER_READ.0, "shader_read"),
-        (Self::SHADER_WRITE.0, "shader_write"),
-        (Self::INDIRECT.0, "indirect"),
-    ];
-
-    /// The names of the uses of this set, in the order of their bits.
-    pub(crate) fn names(self) -> impl Iterator<Item = &'static str> {
-        names_in(self.0, &Self::NAMED)
+        self.intersects(Self::COPY_DESTINATION.with(Self::SHADER_WRITE))
     }
 }
 
-/// The names of `named` whose bits are all in `bits`, in the order of `named`.
-fn names_in(
-    bits: u32,
-    named: &'static [(u32, &'static str)],
-) -> impl Iterator<Item = &'static str> {
-    named
-        .iter()
-        .filter(move |(usage, _)| bits & usage == *usage)
-        .map(|(_, name)| *name)
+t3dd_base::define_flags! {
+    /// What a texture is used for, compared with each use; each use has its word, as the
+    /// commands say it.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct TextureUsage(u32) {
+        /// The source of a copy.
+        COPY_SOURCE => "copy_source",
+        /// The destination of a copy.
+        COPY_DESTINATION => "copy_destination",
+        /// Read by a shader.
+        SHADER_READ => "shader_read",
+        /// Written by a shader.
+        SHADER_WRITE => "shader_write",
+        /// A target of a render pass.
+        RENDER_TARGET => "render_target",
+        /// A target that lives only through its render pass: cleared or not loaded at its
+        /// start, thrown away at its end; with `RENDER_TARGET` alone, in `Device` memory
+        /// (§3.16).
+        TRANSIENT => "transient",
+    }
 }
-
-/// What a texture is used for, compared with each use.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct TextureUsage(u32);
 
 impl TextureUsage {
-    /// The source of a copy.
-    pub const COPY_SOURCE: Self = Self(1);
-    /// The destination of a copy.
-    pub const COPY_DESTINATION: Self = Self(1 << 1);
-    /// Read by a shader.
-    pub const SHADER_READ: Self = Self(1 << 2);
-    /// Written by a shader.
-    pub const SHADER_WRITE: Self = Self(1 << 3);
-    /// A target of a render pass.
-    pub const RENDER_TARGET: Self = Self(1 << 4);
-    /// A target that lives only through its render pass: cleared or not loaded at its start,
-    /// thrown away at its end; with `RENDER_TARGET` alone, in `Device` memory (§3.16).
-    pub const TRANSIENT: Self = Self(1 << 5);
-
-    /// Both sets of uses.
-    #[must_use]
-    pub const fn with(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    /// Whether every use of `other` is in this set.
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    /// Its bits, as a realization keeps them.
-    pub const fn bits(self) -> u32 {
-        self.0
-    }
-
-    /// Fixed (format): the bits of each use and its name, as the commands say it.
-    const NAMED: [(u32, &'static str); 6] = [
-        (Self::COPY_SOURCE.0, "copy_source"),
-        (Self::COPY_DESTINATION.0, "copy_destination"),
-        (Self::SHADER_READ.0, "shader_read"),
-        (Self::SHADER_WRITE.0, "shader_write"),
-        (Self::RENDER_TARGET.0, "render_target"),
-        (Self::TRANSIENT.0, "transient"),
-    ];
-
-    /// The names of the uses of this set, in the order of their bits.
-    pub(crate) fn names(self) -> impl Iterator<Item = &'static str> {
-        names_in(self.0, &Self::NAMED)
-    }
-
     /// Why a texture of these uses in `kind` memory cannot be made, when it is transient: a
     /// transient target is a render target alone, in `Device` memory. `None` otherwise.
     pub(crate) fn transient_refusal(self, kind: MemoryKind) -> Option<&'static str> {
@@ -191,21 +121,22 @@ pub enum TextureFormat {
     Depth32Float,
 }
 
-/// Fixed (format): the bytes of one texel of each format, in the order of the variants of
-/// `TextureFormat` (each format's definition).
-const TEXEL_BYTES: [u64; 6] = [4, 4, 8, 16, 4, 4];
+/// Fixed (format): the bytes of one texel of each format, at the rank of the format (each
+/// format's definition): a format added or removed without its line stops the compilation.
+const TEXEL_BYTES: [u64; TextureFormat::ALL.len()] = [4, 4, 8, 16, 4, 4];
+
+t3dd_base::define_choice_table!(TextureFormat {
+    Rgba8Unorm,
+    Bgra8Unorm,
+    Rgba16Float,
+    Rgba32Float,
+    R32Float,
+    Depth32Float
+} read byte);
+
+crate::tape::format::tape_word!(pub(crate) TextureFormat, read pub);
 
 impl TextureFormat {
-    /// Every format, in the order of the variants.
-    pub const ALL: [TextureFormat; TEXEL_BYTES.len()] = [
-        Self::Rgba8Unorm,
-        Self::Bgra8Unorm,
-        Self::Rgba16Float,
-        Self::Rgba32Float,
-        Self::R32Float,
-        Self::Depth32Float,
-    ];
-
     /// The least common multiple of `bytes` and of the bytes of a texel of every format: an
     /// offset that is a multiple of it suits a copy of `bytes`' alignment and a copy from a
     /// buffer to a texture of any format. No power of two is assumed; `bytes` is not zero.
@@ -221,7 +152,7 @@ impl TextureFormat {
 
     /// The bytes of one texel.
     pub const fn texel_bytes(self) -> u64 {
-        TEXEL_BYTES[self as usize]
+        TEXEL_BYTES[self.rank()]
     }
 
     /// The text form, for the commands.
@@ -278,6 +209,29 @@ pub struct TextureDesc {
 }
 
 impl TextureDesc {
+    /// The texture of `width` × `height` texels of `format` and `usage`, one level, one layer
+    /// and one sample, in the memory of the device, under `account` and `name`.
+    pub const fn one_level(
+        [width, height]: [u32; EXTENT_AXES],
+        format: TextureFormat,
+        usage: TextureUsage,
+        account: MemoryAccount,
+        name: NameId,
+    ) -> Self {
+        Self {
+            width,
+            height,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+            format,
+            usage,
+            kind: MemoryKind::Device,
+            account,
+            name,
+        }
+    }
+
     /// The bytes of its texels packed without padding, every level, layer and sample: what it
     /// holds, not what an API lays it out in.
     pub fn packed_bytes(&self) -> u64 {

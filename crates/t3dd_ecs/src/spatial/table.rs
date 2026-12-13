@@ -34,7 +34,7 @@ use crate::entity::EntityHandle;
 use crate::entity::table::Location;
 use crate::registry::ArchetypeId;
 use crate::resource::{Resource, ResourceDecl};
-use crate::settings::SpatialRules;
+use crate::settings::EcsSpatialSettings;
 use crate::spatial::keeper::KeeperWork;
 use crate::spatial::placement::ParentFrame;
 use crate::spatial::propagate::{DirtyNodes, HeldRoom, StepWork};
@@ -306,7 +306,7 @@ pub struct HierarchyTable {
     pub(crate) costs: Option<PropagationCosts>,
     /// The rules of `ecs.spatial.*` the propagation and the keeper read, applied by
     /// `World::apply_spatial_rules`.
-    pub(crate) rules: SpatialRules,
+    pub(crate) rules: EcsSpatialSettings,
     /// The place among its siblings asked for the next attachment of an entity
     /// (`World::set_parent_now`).
     pub(crate) placing: Option<(EntityHandle, crate::spatial::links::ChildPlace)>,
@@ -418,7 +418,7 @@ impl HierarchyTable {
             depth_counts: Vec::new(),
             live_nodes: 0,
             costs: None,
-            rules: SpatialRules::default(),
+            rules: EcsSpatialSettings::default(),
             placing: None,
             links_refused: 0,
             deepest: DEEPEST,

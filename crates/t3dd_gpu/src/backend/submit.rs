@@ -15,6 +15,7 @@ use crate::handle_table::HandleTable;
 use crate::model::error::{GpuError, codes};
 use crate::queue::QueueRole;
 use crate::tape::cut::PassKinds;
+use crate::tape::format::{EXTENT_AXES, FILL_ALIGN};
 use crate::tape::recorder::CommandTape;
 use crate::watch::ReserveCount;
 
@@ -242,6 +243,196 @@ impl BatchList {
     }
 }
 
+/// A command skipped at the encoding: why, and its refusal (the error `EncodeReport::first_skip`
+/// keeps when it is the first fault).
+pub type SkippedCommand = (SkipReason, GpuError);
+
+/// A command at fault, skipped with its refusal `error`.
+#[inline]
+pub const fn faulty_command(error: GpuError) -> SkippedCommand {
+    (SkipReason::Faulty, error)
+}
+
+/// A command at fault for a use its resource lacks or a misuse of the layer, named by `what`
+/// (`gpu.usage_mismatch`).
+#[inline]
+pub const fn misused_command(what: &'static str) -> SkippedCommand {
+    faulty_command(GpuError::UsageMismatch { what })
+}
+
+/// The refusal of a command whose words do not hold its format, of a range or a place outside
+/// its resource, or of a handle of another sort than the command names: the same on every
+/// realization.
+pub const OUTSIDE_ITS_RESOURCE: GpuError = GpuError::OutOfBounds {
+    what: "a range or a place outside its resource",
+};
+
+/// A command skipped for `OUTSIDE_ITS_RESOURCE`, written once: a constant, so that a check
+/// that passes builds no refusal.
+pub const SKIPPED_OUTSIDE_ITS_RESOURCE: SkippedCommand = faulty_command(OUTSIDE_ITS_RESOURCE);
+
+/// The refusal of a copy from a resource without `COPY_SOURCE`, the same on every realization.
+pub const COPY_WITHOUT_SOURCE_USE: GpuError = GpuError::UsageMismatch {
+    what: "a copy from a resource without copy_source",
+};
+
+/// The refusal of a copy into a resource without `COPY_DESTINATION`.
+pub const COPY_WITHOUT_DESTINATION_USE: GpuError = GpuError::UsageMismatch {
+    what: "a copy into a resource without copy_destination",
+};
+
+/// The refusal of a fill whose offset or length is not on its word (`FILL_ALIGN`).
+pub(crate) const FILL_OFF_THE_WORD: GpuError = GpuError::OutOfBounds {
+    what: "a fill not aligned on its word",
+};
+
+/// The refusal of a fill into a buffer without `COPY_DESTINATION`.
+pub(crate) const FILL_WITHOUT_DESTINATION_USE: GpuError = GpuError::UsageMismatch {
+    what: "a fill into a buffer without copy_destination",
+};
+
+/// The refusal of an offset of rows off the step of a copy from a texture to a buffer.
+pub(crate) const COPY_OFF_THE_STEP_FROM_TEXTURE: GpuError = GpuError::OutOfBounds {
+    what: "an offset of rows off the step of a copy from a texture",
+};
+
+/// The refusal of an offset of rows off the step of a copy from a buffer to a texture.
+pub(crate) const COPY_OFF_THE_STEP_TO_TEXTURE: GpuError = GpuError::OutOfBounds {
+    what: "an offset of rows off the step of a copy to a texture",
+};
+
+/// The refusal of a step of rows off the step of the rows of a copy between a buffer and a
+/// texture.
+pub(crate) const COPY_OFF_THE_PITCH: GpuError = GpuError::OutOfBounds {
+    what: "a step of rows off the pitch of a copy",
+};
+
+/// The refusal of a copy within one resource whose source and destination share a byte or a
+/// texel.
+pub const COPY_OVERLAPPING: GpuError = GpuError::OutOfBounds {
+    what: "a copy within one resource whose source and destination overlap",
+};
+
+/// The refusal of a copy between two textures of different formats.
+pub const COPY_ACROSS_FORMATS: GpuError = GpuError::InvalidDescription {
+    reason: "a copy between textures of one format",
+};
+
+/// The refusal of a read that declares another format than its texture's.
+pub const READ_OF_ANOTHER_FORMAT: GpuError = GpuError::InvalidDescription {
+    reason: "a read of another format than its texture's",
+};
+
+/// The refusal of an attachment of a render pass without `RENDER_TARGET`.
+pub const ATTACHMENT_WITHOUT_TARGET_USE: GpuError = GpuError::UsageMismatch {
+    what: "an attachment without render_target",
+};
+
+/// The refusal of a command inside a render pass whose opening was refused.
+pub const PASS_COMMAND_REFUSED: GpuError = GpuError::UsageMismatch {
+    what: "a command of a render pass refused",
+};
+
+/// The checks every realization makes of a command before it encodes it, written once: each
+/// reads plain values (offsets, lengths, steps, whether a use is held), so that the reference and
+/// every native realization call it on their own shapes, in the order of the reference. None
+/// allocates nor calls through a pointer.
+///
+/// A fill: its offset and its length on the word of a fill, then its buffer writable by a copy.
+#[inline]
+pub fn check_fill(offset: u64, bytes: u64, copies_into: bool) -> Result<(), SkippedCommand> {
+    if !offset.is_multiple_of(FILL_ALIGN) || !bytes.is_multiple_of(FILL_ALIGN) {
+        return Err(faulty_command(FILL_OFF_THE_WORD));
+    }
+    if !copies_into {
+        return Err(faulty_command(FILL_WITHOUT_DESTINATION_USE));
+    }
+    Ok(())
+}
+
+/// The source of a copy or of a read back: readable by a copy.
+#[inline]
+pub fn check_copy_source(copies_from: bool) -> Result<(), SkippedCommand> {
+    if copies_from {
+        Ok(())
+    } else {
+        Err(faulty_command(COPY_WITHOUT_SOURCE_USE))
+    }
+}
+
+/// The target of a copy: writable by a copy.
+#[inline]
+pub fn check_copy_destination(copies_into: bool) -> Result<(), SkippedCommand> {
+    if copies_into {
+        Ok(())
+    } else {
+        Err(faulty_command(COPY_WITHOUT_DESTINATION_USE))
+    }
+}
+
+/// The rows of a buffer a copy to or from a texture names: their offset on the step of the way
+/// of the copy (`offset_step`, to a texture if `to_texture`), then their step on the step of the
+/// rows (`rows_step`); each step as the realization reads it from its device.
+#[inline]
+pub fn check_rows_steps(
+    (offset, row_bytes): (u64, u64),
+    (offset_step, rows_step): (u64, u64),
+    to_texture: bool,
+) -> Result<(), SkippedCommand> {
+    if !offset.is_multiple_of(offset_step) {
+        return Err(faulty_command(if to_texture {
+            COPY_OFF_THE_STEP_TO_TEXTURE
+        } else {
+            COPY_OFF_THE_STEP_FROM_TEXTURE
+        }));
+    }
+    if !row_bytes.is_multiple_of(rows_step) {
+        return Err(faulty_command(COPY_OFF_THE_PITCH));
+    }
+    Ok(())
+}
+
+/// A range of `bytes` bytes from `offset`: inside a resource of `length` bytes.
+#[inline]
+pub fn check_inside(offset: u64, bytes: u64, length: u64) -> Result<(), SkippedCommand> {
+    if offset.checked_add(bytes).is_some_and(|end| end <= length) {
+        Ok(())
+    } else {
+        Err(SKIPPED_OUTSIDE_ITS_RESOURCE)
+    }
+}
+
+/// The rows of a buffer a copy to or from a texture names, `bytes` bytes from `offset`, read
+/// `row_bytes` apart, for `extent` texels of `texel` bytes: each row as long as a row of the
+/// region, the rows inside the range (the last one whole, no step after it), their start and
+/// their step on a texel.
+#[inline]
+pub fn check_rows_hold(
+    (offset, bytes, row_bytes): (u64, u64, u64),
+    (extent, texel): ([u32; EXTENT_AXES], u64),
+) -> Result<(), SkippedCommand> {
+    let row = u64::from(extent[0]).saturating_mul(texel);
+    let needed = u64::from(extent[1].saturating_sub(1))
+        .saturating_mul(row_bytes)
+        .saturating_add(row);
+    let texel = texel.max(1);
+    let on_texel = offset.is_multiple_of(texel) && row_bytes.is_multiple_of(texel);
+    if row_bytes < row || bytes < needed || !on_texel {
+        return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
+    }
+    Ok(())
+}
+
+/// A copy within one resource: refused when its source and its destination overlap.
+#[inline]
+pub fn check_apart(overlapping: bool) -> Result<(), SkippedCommand> {
+    if overlapping {
+        Err(faulty_command(COPY_OVERLAPPING))
+    } else {
+        Ok(())
+    }
+}
+
 /// Why a command was skipped at the encoding.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SkipReason {
@@ -260,16 +451,16 @@ pub enum SkipReason {
     PathBlocked,
 }
 
-impl SkipReason {
-    /// Fixed (structure): every reason, in the order of the counts of `EncodeReport::skipped`.
-    pub const ALL: [Self; 5] = [
-        Self::StaleHandle,
-        Self::UseAfterDestroy,
-        Self::NotResidentYet,
-        Self::Faulty,
-        Self::PathBlocked,
-    ];
+// Every reason, in the order of the counts of `EncodeReport::skipped`, each at its rank.
+t3dd_base::define_choice_table!(SkipReason {
+    StaleHandle,
+    UseAfterDestroy,
+    NotResidentYet,
+    Faulty,
+    PathBlocked
+});
 
+impl SkipReason {
     /// Fixed (structure): the number of reasons.
     pub const COUNT: usize = Self::ALL.len();
 
@@ -292,7 +483,7 @@ impl SkipReason {
 pub struct EncodeReport {
     /// The commands encoded.
     pub commands: u32,
-    /// The commands skipped, by reason (`SkipReason as usize`).
+    /// The commands skipped, by reason (`SkipReason::rank`).
     pub skipped: [u32; SkipReason::COUNT],
     /// The refusal of the first command skipped: what the layer says in the journal, channel
     /// `gpu`, one line per image at most, with the count of the image.
@@ -301,6 +492,24 @@ pub struct EncodeReport {
     /// empty, `gpu.pool_exhausted`; no free case, `gpu.table_full`, which names
     /// `gpu.pools.max_per_queue`).
     pub refused: Option<GpuError>,
+}
+
+impl EncodeReport {
+    /// Counts a command skipped, by its reason; the refusal of the first is kept.
+    #[inline]
+    pub fn count_skip(&mut self, (reason, error): SkippedCommand) {
+        self.count_skips(reason, 1, error);
+    }
+
+    /// Counts `commands` commands skipped for `reason`; `error`, the refusal of the first, is
+    /// kept when none was before.
+    #[inline]
+    pub fn count_skips(&mut self, reason: SkipReason, commands: u32, error: GpuError) {
+        if let Some(count) = self.skipped.get_mut(reason.rank()) {
+            *count = count.saturating_add(commands);
+        }
+        self.first_skip.get_or_insert(error);
+    }
 }
 
 /// The native form of a kept tape, resubmitted image after image: a native object of the
@@ -775,5 +984,99 @@ mod tests {
             *case = batch.take().map_or(0, |(case, ..)| case);
         }
         assert_eq!(cases, [1, 2]);
+    }
+
+    /// The refusals both realizations give, each pinned to the variant and the words, to the
+    /// character, that the reference and Metal wrote each on its own before they were written
+    /// once (`docs/design/gpu.md` amendment 56 line 2): a change of their text is seen here.
+    #[test]
+    fn the_shared_refusals_keep_their_words() {
+        let pinned = [
+            (
+                OUTSIDE_ITS_RESOURCE,
+                GpuError::OutOfBounds {
+                    what: "a range or a place outside its resource",
+                },
+            ),
+            (
+                COPY_WITHOUT_SOURCE_USE,
+                GpuError::UsageMismatch {
+                    what: "a copy from a resource without copy_source",
+                },
+            ),
+            (
+                COPY_WITHOUT_DESTINATION_USE,
+                GpuError::UsageMismatch {
+                    what: "a copy into a resource without copy_destination",
+                },
+            ),
+            (
+                FILL_OFF_THE_WORD,
+                GpuError::OutOfBounds {
+                    what: "a fill not aligned on its word",
+                },
+            ),
+            (
+                FILL_WITHOUT_DESTINATION_USE,
+                GpuError::UsageMismatch {
+                    what: "a fill into a buffer without copy_destination",
+                },
+            ),
+            (
+                COPY_OFF_THE_STEP_FROM_TEXTURE,
+                GpuError::OutOfBounds {
+                    what: "an offset of rows off the step of a copy from a texture",
+                },
+            ),
+            (
+                COPY_OFF_THE_STEP_TO_TEXTURE,
+                GpuError::OutOfBounds {
+                    what: "an offset of rows off the step of a copy to a texture",
+                },
+            ),
+            (
+                COPY_OFF_THE_PITCH,
+                GpuError::OutOfBounds {
+                    what: "a step of rows off the pitch of a copy",
+                },
+            ),
+            (
+                COPY_OVERLAPPING,
+                GpuError::OutOfBounds {
+                    what: "a copy within one resource whose source and destination overlap",
+                },
+            ),
+            (
+                COPY_ACROSS_FORMATS,
+                GpuError::InvalidDescription {
+                    reason: "a copy between textures of one format",
+                },
+            ),
+            (
+                READ_OF_ANOTHER_FORMAT,
+                GpuError::InvalidDescription {
+                    reason: "a read of another format than its texture's",
+                },
+            ),
+            (
+                ATTACHMENT_WITHOUT_TARGET_USE,
+                GpuError::UsageMismatch {
+                    what: "an attachment without render_target",
+                },
+            ),
+            (
+                PASS_COMMAND_REFUSED,
+                GpuError::UsageMismatch {
+                    what: "a command of a render pass refused",
+                },
+            ),
+        ];
+        for (at, (refusal, words)) in pinned.iter().enumerate() {
+            assert_eq!(refusal, words, "{at}");
+        }
+        assert_eq!(
+            SKIPPED_OUTSIDE_ITS_RESOURCE,
+            (SkipReason::Faulty, OUTSIDE_ITS_RESOURCE)
+        );
     }
 }

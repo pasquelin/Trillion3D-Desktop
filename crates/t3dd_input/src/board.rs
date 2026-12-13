@@ -27,8 +27,9 @@ use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering, 
 
 use t3dd_alloc::{CACHE_ALIGNMENT_BYTES, CacheAligned};
 use t3dd_base::Nanos;
+use t3dd_math::PAIR_PARTS;
 
-use crate::record::{AXIS_CODES, BUTTON_CODES, InputKind, PAIR};
+use crate::record::{AXIS_CODES, BUTTON_CODES, InputKind, InputKinds};
 
 /// Fixed (format): the bits of the fraction of the sums of motion. A step of a sum is 2⁻¹⁶ of
 /// the unit of the device; on 64 bits, 2⁴⁷ units of the device fit before the sum turns,
@@ -57,26 +58,33 @@ const AXIS_WORDS: usize = 2;
 /// open, even again once it is whole.
 const WRITE_SPAN: u64 = 2;
 
-/// Fixed (format): the four sums of motion of a device, two per kind of motion.
-#[repr(u8)]
+/// Fixed (format): the four sums of motion of a device, two per kind of motion, each at its
+/// rank in a slot.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum MotionSum {
     /// The relative motion, across.
-    RelativeX = 0,
+    RelativeX,
     /// The relative motion, down.
-    RelativeY = 1,
+    RelativeY,
     /// The wheel, across.
-    WheelX = 2,
+    WheelX,
     /// The wheel, down.
-    WheelY = 3,
+    WheelY,
 }
+
+t3dd_base::define_choice_table!(pub(crate) MotionSum {
+    RelativeX,
+    RelativeY,
+    WheelX,
+    WheelY
+});
 
 impl MotionSum {
     /// Fixed (format): the sums of a slot, two per kind of motion (relative, wheel).
-    pub const COUNT: usize = 4;
+    pub const COUNT: usize = Self::ALL.len();
 
     /// The two sums of `kind`: `None` unless it is a relative motion or a wheel.
-    pub const fn of_kind(kind: InputKind) -> Option<[Self; PAIR]> {
+    pub const fn of_kind(kind: InputKind) -> Option<[Self; PAIR_PARTS]> {
         match kind {
             InputKind::Relative => Some([Self::RelativeX, Self::RelativeY]),
             InputKind::Wheel => Some([Self::WheelX, Self::WheelY]),
@@ -320,12 +328,12 @@ impl InputStateBoard {
     /// Adds a motion of `kind` (relative or wheel) to the sums of `slot`: an atomic addition,
     /// right whatever the order of the writers.
     #[inline]
-    pub(crate) fn add_motion(&self, slot: usize, kind: InputKind, delta: [f64; PAIR]) {
+    pub(crate) fn add_motion(&self, slot: usize, kind: InputKind, delta: [f64; PAIR_PARTS]) {
         let (Some(header), Some(sums)) = (self.headers.get(slot), MotionSum::of_kind(kind)) else {
             return;
         };
         for (sum, delta) in sums.into_iter().zip(delta) {
-            header.sums[sum as usize].fetch_add(to_sum_steps(delta), Ordering::Relaxed);
+            header.sums[sum.rank()].fetch_add(to_sum_steps(delta), Ordering::Relaxed);
         }
     }
 
@@ -446,16 +454,16 @@ impl InputStateBoard {
 
     /// The kinds served natively now: the other producer writes no record of them.
     #[inline]
-    pub fn native_kinds(&self) -> u32 {
-        self.native_kinds.load(Ordering::Acquire)
+    pub fn native_kinds(&self) -> InputKinds {
+        InputKinds(self.native_kinds.load(Ordering::Acquire))
     }
 
     /// A sum of motion of `slot`, in steps of `MOTION_SUM_SCALE`.
     #[inline]
     pub fn motion_sum(&self, slot: usize, sum: MotionSum) -> i64 {
-        self.headers.get(slot).map_or(0, |header| {
-            header.sums[sum as usize].load(Ordering::Relaxed)
-        })
+        self.headers
+            .get(slot)
+            .map_or(0, |header| header.sums[sum.rank()].load(Ordering::Relaxed))
     }
 
     /// Whether button `code` of `slot` is held.

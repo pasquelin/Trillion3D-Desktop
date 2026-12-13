@@ -18,9 +18,12 @@ mod topology_probe;
 #[path = "../../t3dd_topology/src/fixture/values/workers.rs"]
 mod topology_workers;
 
-use t3dd_base::{HostKind, HostProfile, NameKey, NanoDuration};
+use t3dd_base::{HostKind, HostProfile, NanoDuration};
 use t3dd_reflect::{NumericRange, Reflected};
-use t3dd_settings::test_support::{effective_value as value, file_origin, file_with_values};
+use t3dd_settings::PROJECT_FILE;
+use t3dd_settings::test_support::{
+    effective_value as value, file_origin, file_with_values, named_write,
+};
 use t3dd_settings::{
     CombinationError, EntryValue, FactSet, FactValue, FileLayer, Lookup, ParsedSettingsFile,
     SettingSetDecl, SettingSetValue, SettingType, SettingValue, SettingsBuilder, SettingsRegistry,
@@ -62,12 +65,8 @@ fn registry_and_report_with(
     }
     builder.add_facts(facts);
     if !values.is_empty() {
-        let platform = match NameKey::new("test") {
-            Ok(platform) => platform,
-            Err(error) => panic!("a name of platform: {error:?}"),
-        };
-        let mut project =
-            ParsedSettingsFile::new(file_origin(FileLayer::Project, "settings/project.toml"));
+        let platform = t3dd_base::test_support::name_key("test");
+        let mut project = ParsedSettingsFile::new(file_origin(FileLayer::Project, PROJECT_FILE));
         project.platform_order = Some(vec![platform]);
         let file = file_with_values(
             builder.decl_index(),
@@ -663,10 +662,7 @@ fn the_values_of_the_tests_of_the_topology_are_the_defaults() {
 
 /// The facts of a machine of one level of `units` units.
 fn machine_of(units: u32) -> FactSet {
-    let name = match NameKey::new("performance") {
-        Ok(name) => name,
-        Err(error) => panic!("a name of level: {error:?}"),
-    };
+    let name = t3dd_base::test_support::name_key("performance");
     FactSet::new().with(
         "cpu.levels",
         FactValue::Levels(Box::new([t3dd_settings::CpuLevel {
@@ -772,7 +768,7 @@ fn frame_workers_written_past_the_places_left_are_refused() {
         machine_of(units),
         &[("task.frame_workers", SettingValue::Unsigned(written))],
     );
-    let Some((_, refused)) = report.file_errors.first() else {
+    let Some((_, _, refused)) = report.file_errors.first() else {
         panic!("frame workers past the places left were taken");
     };
     for key in [
@@ -923,9 +919,7 @@ fn reserved(registry: &SettingsRegistry) -> u64 {
 #[test]
 fn a_write_of_the_participants_moves_the_reserves_shown() {
     use t3dd_base::Nanos;
-    use t3dd_settings::{
-        ReplyOutcome, SettingTarget, SettingsEntry, Source, VersionOut, WriteRequest,
-    };
+    use t3dd_settings::{ReplyOutcome, Source, VersionOut};
 
     let per = 1_000;
     let mut registry = registry_with(
@@ -943,12 +937,11 @@ fn a_write_of_the_participants_moves_the_reserves_shown() {
     registry.open_pass(Nanos(1), false, &mut out);
     let outcome = registry.apply_entry(
         1,
-        SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Name(Box::from("task.max_participants")),
-            value: EntryValue::Value(SettingValue::Unsigned(written)),
-            source: Source::Session,
-            dry_run: false,
-        }),
+        named_write(
+            Source::Session,
+            "task.max_participants",
+            EntryValue::Value(SettingValue::Unsigned(written)),
+        ),
         &mut out,
     );
     assert!(

@@ -15,7 +15,6 @@
 use core::num::{NonZeroU16, NonZeroUsize};
 use std::sync::Arc;
 
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode, MonotonicClock, NS_PER_MS, NanoDuration, Nanos};
 use t3dd_collections::{NameError, intern};
 use t3dd_ecs::{EcsError, World};
@@ -266,7 +265,7 @@ impl ModuleDefinition for InputModule {
         for set in SETTING_SETS {
             declared.settings(set);
         }
-        declared.error_codes(codes::ALL);
+        declared.error_codes(&codes::LIST);
         declared.resources(&INPUT_RESOURCES);
         declared.commands(&commands::SET);
         declared.offers(WINDOW_RING);
@@ -608,7 +607,7 @@ struct Running {
 }
 
 impl RunningModule for Running {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn settings_changed(
         &mut self,

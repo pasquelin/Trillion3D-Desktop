@@ -16,7 +16,8 @@ use t3dd_settings::SettingValue;
 
 use super::commands::test_commands;
 use super::trial::{SECOND, TestSettings, add_served_track, core, ran, service_graph};
-use crate::l2_common::{Lift, Rig, STEP_120, locked, wait_for, within, within_alone};
+use crate::l2_common::{Rig, STEP_120, locked, wait_for, within, within_alone};
+use t3dd_base::test_support::Lift;
 
 /// A double of the reloader. Its look says `pending`, after it waits while `hold` is set: the
 /// work of the lot before the swap, as long as the test wants. Its swap says, at each call,
@@ -53,9 +54,11 @@ impl Reloader {
 impl CodeSwap for Reloader {
     fn has_pending(&self) -> bool {
         self.entered.store(true, Ordering::Release);
-        while self.hold.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
+        // Held until the guard of the test (`Lift`) falls, whatever way the test ends. A hold
+        // spans several waits of the test in a row (the look begun, the cap passed): at most the
+        // bound of a whole test, as a last resort, never by itself before the test saw what it
+        // must.
+        t3dd_base::test_support::held_while(&self.hold);
         self.pending.load(Ordering::Acquire)
     }
 
@@ -97,9 +100,9 @@ fn main_rig() -> (Rig, TrackId, t3dd_ecs::WorldId, TestSettings) {
 
 /// The swaps of the main service, and those past a cap.
 fn swaps(rig: &mut Rig) -> (u64, u64) {
-    rig.conductor
-        .main_service_load()
-        .map_or((0, 0), |load| (load.swaps, load.swaps_overran))
+    rig.conductor.main_service_load().map_or((0, 0), |load| {
+        (load.counts.swaps, load.counts.swaps_overran)
+    })
 }
 
 #[test]
@@ -277,7 +280,11 @@ fn swap_counted_only_when_code_swapped() {
 /// The swaps made, failed and past a cap.
 fn counts(rig: &mut Rig) -> (u64, u64, u64) {
     rig.conductor.main_service_load().map_or((0, 0, 0), |load| {
-        (load.swaps, load.swaps_failed, load.swaps_overran)
+        (
+            load.counts.swaps,
+            load.counts.swaps_failed,
+            load.counts.swaps_overran,
+        )
     })
 }
 
