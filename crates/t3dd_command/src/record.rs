@@ -924,18 +924,15 @@ impl Registry {
         // The steps count from the first line exported.
         let first = items.first().map_or(0, |item| item.tick);
         // The line of the call of each invocation exported, for the end of its job.
-        let mut lines_of: Vec<(InvocationId, usize)> = Vec::new();
+        let mut lines_of: t3dd_collections::FastMap<InvocationId, usize> =
+            t3dd_collections::FastMap::default();
         for item in &items {
             let line = script.lines.len() + FIRST_CALL_LINE;
             let tick = item.tick.saturating_sub(first);
             let (invocation, command, track, args) = match item.what {
                 What::End(end) => {
                     // A line of end only for a call exported above.
-                    if let Some(&(_, of)) = lines_of
-                        .iter()
-                        .rev()
-                        .find(|(invocation, _)| *invocation == end.invocation())
-                    {
+                    if let Some(&of) = lines_of.get(&end.invocation()) {
                         script
                             .lines
                             .push(ScriptLine::JobEnd(ScriptJobEnd { of, at: tick, line }));
@@ -982,7 +979,7 @@ impl Registry {
                 }),
                 _ => None,
             };
-            lines_of.push((invocation, line));
+            lines_of.insert(invocation, line);
             script.lines.push(ScriptLine::Call(ScriptCall {
                 name: name.to_owned(),
                 args: String::from_utf8_lossy(args).into_owned(),
