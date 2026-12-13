@@ -6,13 +6,16 @@
 //! - the graph Cargo resolves for its build, normal and build dependencies only, every target,
 //!   holds no option of the tests the list names, but for its exceptions: what the build turns on,
 //!   after the unification of the features, not what one manifest writes;
-//! - its own build in the release profile, `cargo build --release --locked --package <program>`,
-//!   compiles no file of a module of aids the list names: the files the compiler read, as the file
-//!   of dependencies Cargo writes beside the program lists them. An aid inlined or renamed still
-//!   sits in a file listed. The build of the whole workspace is not read: Cargo joins there the
-//!   features of every member, so that an exception of the test pattern would enter the editor.
-//!   The symbols are not read: the release profile strips them (`strip = "symbols"`, DEC-067),
-//!   and a second build that kept them would cost a whole optimised build more and prove less.
+//! - its own analysis in the release profile, `cargo check --locked --release --package
+//!   <program>`, in a build directory of its own, reads no file of a module of aids the list
+//!   names: the files the compiler read for each unit of the program, as the file of dependencies
+//!   beside the metadata of each unit lists them. The release profile sets the debug assertions,
+//!   the features are those of the program alone, the target that of the machine, and every `cfg`
+//!   is resolved before any code is made: the files read are those of the shipped build, without
+//!   making code nor linking. An aid inlined or renamed still sits in a file listed. The build of
+//!   the whole workspace is not read: Cargo joins there the features of every member, so that an
+//!   exception of the test pattern would enter the editor. The symbols are not read: the release
+//!   profile strips them (`strip = "symbols"`, DEC-067).
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -26,7 +29,22 @@ use crate::crate_graph::test_modules::SOURCE_FOLDER;
 use crate::crate_graph::test_options::TestOptionList;
 use crate::error::{Error, Result};
 use crate::process;
-use crate::workspace::{Member, Workspace};
+use crate::workspace::{BINARY_KIND, Member, Workspace};
+
+/// The build directory of the analysis of the shipped programs, under the target directory of
+/// the workspace: apart from the build of the step `release`, which it never touches.
+const SHIPPED_CHECK_FOLDER: &str = "shipped-check";
+
+/// The extension of the metadata a unit's analysis makes, beside which its file of dependencies
+/// lies.
+const METADATA_EXTENSION: &str = "rmeta";
+
+/// What starts the name of a file of metadata, and not that of its file of dependencies.
+const METADATA_PREFIX: &str = "lib";
+
+/// The kinds of a unit whose code never enters the program: a build script, a procedural macro,
+/// run while building.
+const BUILD_TIME_KINDS: &[&str] = &["custom-build", "proc-macro"];
 
 /// What separates, in the format given to `cargo tree`, a package from its features, and the
 /// features from the ` (*)` Cargo writes after a package already shown.
@@ -38,7 +56,7 @@ const TREE_FORMAT: &str = "{p}\t{f}\t";
 /// What separates the features of a package in a line of `cargo tree`.
 const FEATURE_SEPARATOR: char = ',';
 
-/// The extension of the file of dependencies Cargo writes beside a program.
+/// The extension of the file of dependencies the compiler writes beside the metadata of a unit.
 const DEPENDENCY_FILE_EXTENSION: &str = "d";
 
 /// What separates, in the file of dependencies, the program from the files it was built from:
@@ -108,16 +126,18 @@ struct Sources {
     folder: PathBuf,
 }
 
-/// An executable a build made: its package's manifest, its name, its path.
+/// A unit the analysis of a program read: its package's manifest, its target's name and kinds,
+/// and its files of dependencies.
 #[derive(Debug, PartialEq, Eq)]
-struct Built {
+struct Unit {
     manifest: PathBuf,
     target: String,
-    executable: PathBuf,
+    kinds: Vec<String>,
+    dependency_files: Vec<PathBuf>,
 }
 
 /// Checks the shipped programs of the workspace at `root`: for each, its graph, then its own
-/// build in the release profile.
+/// analysis in the release profile.
 pub fn check(root: &Path) -> Result<ShippedReport> {
     let list = TestOptionList::read(root)?;
     let workspace = Workspace::load(root)?;
@@ -164,41 +184,49 @@ pub fn check(root: &Path) -> Result<ShippedReport> {
         report
             .options
             .extend(options_in_graph(name, &graph, &list)?);
-        let built = build_program(root, name)?;
+        let target_directory = workspace.target_directory.join(SHIPPED_CHECK_FOLDER);
+        let units = check_program(root, &target_directory, name)?;
         for target in program.programs() {
-            let executable = built
+            let read = units.iter().any(|unit| {
+                unit.manifest == program.manifest
+                    && unit.target == target.name
+                    && unit.kinds.iter().any(|kind| kind == BINARY_KIND)
+            });
+            if read {
+                continue;
+            }
+            if target.required_features.is_empty() {
+                return Err(Error::Failed {
+                    message: format!(
+                        "the analysis of `{name}` in the release profile read no program `{}`: \
+                         nothing could be read of it",
+                        target.name
+                    ),
+                });
+            }
+            report.skipped.push(SkippedTarget {
+                program: name.to_owned(),
+                target: target.name.clone(),
+                required_features: target.required_features.clone(),
+            });
+        }
+        for unit in units.iter().filter(|unit| {
+            !unit
+                .kinds
                 .iter()
-                .find(|built| built.manifest == program.manifest && built.target == target.name);
-            match executable {
-                Some(built) => {
-                    let dependencies = built.executable.with_extension(DEPENDENCY_FILE_EXTENSION);
-                    let text = fs::read_to_string(&dependencies)
-                        .map_err(Error::io("read", &dependencies))?;
-                    report.files.extend(files_of_aids(
-                        name,
-                        &text,
-                        &dependencies,
-                        &workspace.root,
-                        &sources,
-                        &list,
-                    )?);
-                }
-                None if !target.required_features.is_empty() => {
-                    report.skipped.push(SkippedTarget {
-                        program: name.to_owned(),
-                        target: target.name.clone(),
-                        required_features: target.required_features.clone(),
-                    });
-                }
-                None => {
-                    return Err(Error::Failed {
-                        message: format!(
-                            "the release build of `{name}` gave no executable `{}`: nothing \
-                             could be read of it",
-                            target.name
-                        ),
-                    });
-                }
+                .any(|kind| BUILD_TIME_KINDS.contains(&kind.as_str()))
+        }) {
+            for dependencies in &unit.dependency_files {
+                let text =
+                    fs::read_to_string(dependencies).map_err(Error::io("read", dependencies))?;
+                report.files.extend(files_of_aids(
+                    name,
+                    &text,
+                    dependencies,
+                    &workspace.root,
+                    &sources,
+                    &list,
+                )?);
             }
         }
     }
@@ -207,7 +235,7 @@ pub fn check(root: &Path) -> Result<ShippedReport> {
         .map(|program| program.name.clone())
         .collect();
     // The options of a program are each found once (`options_in_graph`); a file, once for each
-    // executable of its program.
+    // file of dependencies that names it.
     report.options.sort();
     report.files.sort();
     report.files.dedup();
@@ -253,19 +281,23 @@ fn options_in_graph(program: &str, graph: &str, list: &TestOptionList) -> Result
     Ok(found.into_iter().collect())
 }
 
-/// Builds `program` alone in the release profile, as it is shipped, in the build directory of
-/// the step `release`, so that what is already built is taken again: each executable it made.
-fn build_program(root: &Path, program: &str) -> Result<Vec<Built>> {
+/// Analyses `program` alone in the release profile, as it is shipped, in the build directory
+/// `target_directory`, so that what is already analysed is taken again: each unit it read.
+fn check_program(root: &Path, target_directory: &Path, program: &str) -> Result<Vec<Unit>> {
     let mut command = process::cargo();
-    command.current_dir(root).args([
-        "build",
-        "--release",
-        "--locked",
-        "--package",
-        program,
-        MESSAGE_FORMAT,
-    ]);
-    let (built, status) = process::run_reading(&mut command, read_built)?;
+    command
+        .current_dir(root)
+        .args([
+            "check",
+            "--locked",
+            "--release",
+            "--package",
+            program,
+            MESSAGE_FORMAT,
+            "--target-dir",
+        ])
+        .arg(target_directory);
+    let (units, status) = process::run_reading(&mut command, read_units)?;
     if !status.success() {
         return Err(Error::Failed {
             message: format!(
@@ -274,12 +306,14 @@ fn build_program(root: &Path, program: &str) -> Result<Vec<Built>> {
             ),
         });
     }
-    Ok(built)
+    Ok(units)
 }
 
-/// Reads the messages of Cargo, one JSON object a line: each executable built.
-fn read_built(lines: impl BufRead) -> Result<Vec<Built>> {
-    let mut built = Vec::new();
+/// Reads the messages of Cargo, one JSON object a line: each unit analysed or taken again, with
+/// the file of dependencies beside each file of metadata it names (`lib<name>-<hash>.rmeta`,
+/// beside `<name>-<hash>.d`).
+fn read_units(lines: impl BufRead) -> Result<Vec<Unit>> {
+    let mut units = Vec::new();
     for line in lines.lines() {
         let line = line.map_err(Error::io("read", "the messages of Cargo"))?;
         // A line that is not a message (none is expected) has nothing to say.
@@ -290,27 +324,59 @@ fn read_built(lines: impl BufRead) -> Result<Vec<Built>> {
             continue;
         }
         let manifest = message.get("manifest_path").and_then(Value::as_str);
-        let target = message
-            .get("target")
+        let target = message.get("target");
+        let name = target
             .and_then(|target| target.get("name"))
             .and_then(Value::as_str);
-        let executable = message.get("executable").and_then(Value::as_str);
-        if let (Some(manifest), Some(target), Some(executable)) = (manifest, target, executable) {
-            built.push(Built {
-                manifest: PathBuf::from(manifest),
-                target: target.to_owned(),
-                executable: PathBuf::from(executable),
-            });
-        }
+        let (Some(manifest), Some(name)) = (manifest, name) else {
+            continue;
+        };
+        let texts = |key: &str| -> Vec<String> {
+            message
+                .get(key)
+                .or_else(|| target.and_then(|target| target.get(key)))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        };
+        let dependency_files = texts("filenames")
+            .iter()
+            .map(PathBuf::from)
+            .filter_map(|file| dependency_file(&file))
+            .collect();
+        units.push(Unit {
+            manifest: PathBuf::from(manifest),
+            target: name.to_owned(),
+            kinds: texts("kind"),
+            dependency_files,
+        });
     }
-    Ok(built)
+    Ok(units)
+}
+
+/// The file of dependencies beside the file of metadata `file`; `None` for a file that is not of
+/// metadata.
+fn dependency_file(file: &Path) -> Option<PathBuf> {
+    if file.extension()? != METADATA_EXTENSION {
+        return None;
+    }
+    let stem = file.file_stem()?.to_str()?;
+    let stem = stem.strip_prefix(METADATA_PREFIX).unwrap_or(stem);
+    Some(
+        file.with_file_name(stem)
+            .with_extension(DEPENDENCY_FILE_EXTENSION),
+    )
 }
 
 /// The files of modules of aids of `list` that the file of dependencies `text`, read at `path`,
 /// of `program` names: each under the folder of the sources of a member, `sources`, relative to
-/// `root`, a module of that member. A file elsewhere tells nothing: a folder above the root, or outside the sources of a
-/// member, is never read as a module. A text with no rule, or a rule with no source, is an error:
-/// it was not read.
+/// `root`, a module of that member. A path the compiler was given relative is relative to `root`,
+/// where Cargo runs it for the members. A file elsewhere tells nothing: a folder above the root,
+/// or outside the sources of a member, is never read as a module. A text with no rule, or a rule
+/// with no source, is an error: it was not read.
 fn files_of_aids(
     program: &str,
     text: &str,
@@ -344,7 +410,8 @@ fn files_of_aids(
     Ok(files
         .iter()
         .filter_map(|file| {
-            let relative = file.strip_prefix(root).ok()?;
+            let absolute = root.join(file);
+            let relative = absolute.strip_prefix(root).ok()?;
             let module = sources.iter().find_map(|sources| {
                 let inside = relative.strip_prefix(&sources.folder).ok()?;
                 list.module_of(&sources.package, inside)
@@ -474,6 +541,51 @@ mod tests {
         let aid = "/x/test_support/w/target/release/editor: \
                    /x/test_support/w/crates/a/src/test_support.rs\n";
         assert_eq!(files(aid, root)?.len(), 1);
+        Ok(())
+    }
+
+    /// The file of dependencies lies beside the metadata of each unit, and a path the compiler
+    /// was given relative is read under the root.
+    #[test]
+    fn the_units_of_an_analysis_are_read() -> Result<()> {
+        let messages = concat!(
+            r#"{"reason":"compiler-artifact","manifest_path":"/w/crates/a/Cargo.toml","#,
+            r#""target":{"name":"a","kind":["lib"]},"#,
+            r#""filenames":["/w/target/shipped-check/release/build/a/1/out/liba-1.rmeta"]}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","manifest_path":"/w/editor/Cargo.toml","#,
+            r#""target":{"name":"editor","kind":["bin"]},"#,
+            r#""filenames":["/w/target/shipped-check/release/deps/libeditor-2.rmeta"]}"#,
+            "\n",
+            r#"{"reason":"build-finished","success":true}"#,
+            "\nnot a message\n"
+        );
+        let units = read_units(messages.as_bytes())?;
+        assert_eq!(
+            units,
+            [
+                Unit {
+                    manifest: PathBuf::from("/w/crates/a/Cargo.toml"),
+                    target: "a".to_owned(),
+                    kinds: vec!["lib".to_owned()],
+                    dependency_files: vec![PathBuf::from(
+                        "/w/target/shipped-check/release/build/a/1/out/a-1.d"
+                    )],
+                },
+                Unit {
+                    manifest: PathBuf::from("/w/editor/Cargo.toml"),
+                    target: "editor".to_owned(),
+                    kinds: vec!["bin".to_owned()],
+                    dependency_files: vec![PathBuf::from(
+                        "/w/target/shipped-check/release/deps/editor-2.d"
+                    )],
+                },
+            ]
+        );
+        assert_eq!(dependency_file(Path::new("/w/libproc.dylib")), None);
+        let relative = "/w/target/shipped-check/release/build/a/1/out/a-1.d: \
+                        crates/a/src/lib.rs crates/a/src/test_support.rs\n";
+        assert_eq!(files(relative, "/w")?.len(), 1);
         Ok(())
     }
 

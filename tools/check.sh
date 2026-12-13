@@ -388,10 +388,10 @@ step() {
             description="the release profile compiles"
             set -- cargo build --workspace --release ;;
         shipped-build)
-            # After `release`, in its build directory: the proof that the aids of the tests stay
-            # out of what is shipped, each program built alone, as it is shipped
+            # The proof that the aids of the tests stay out of what is shipped, each program
+            # analysed alone in the release profile, in a build directory of its own
             # (docs/design/workspace.md, amendment 46).
-            description="no shipped program holds a test or an aid of the tests, the test pattern excepted (tools/hors-livre.tsv): the graph Cargo resolves for each, then the files its own release build compiled"
+            description="no shipped program holds a test or an aid of the tests, the test pattern excepted (tools/hors-livre.tsv): the graph Cargo resolves for each, then the files its own analysis in the release profile read"
             set -- cargo xtask call dev.shipped_build.check ;;
         test-optimized)
             # The tests of every crate built in an optimised build with the debug assertions,

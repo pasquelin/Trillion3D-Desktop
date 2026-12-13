@@ -85,11 +85,11 @@ pub mod commands {
     /// For each program of the workspace that is not of the tooling (`tools/hors-livre.tsv`),
     /// read alone, as it is shipped: the graph `cargo tree --locked --package <program> --edges
     /// normal,build --target all` holds no option of the tests the list names, but for its
-    /// exceptions; then, after its own build `cargo build --release --locked --package
-    /// <program>`, in the build directory of the step `release`, the file of dependencies Cargo
-    /// writes beside each of its executables names no file of a module of aids the list names.
-    /// An executable that asks features its build by default does not turn on is not built: it
-    /// is named in `skipped`. Fails with `dev.shipped_build.tests_shipped` when a program holds
+    /// exceptions; then, after its own analysis `cargo check --locked --release --package
+    /// <program>`, in the build directory `target/shipped-check`, the files of dependencies
+    /// beside the metadata of each of its units name no file of a module of aids the list names:
+    /// the files of its shipped build, without making code nor linking. An executable that asks
+    /// features its build by default does not turn on is not read: it is named in `skipped`. Fails with `dev.shipped_build.tests_shipped` when a program holds
     /// one, each in the result; with `dev.shipped_build.check_failed` when a graph, a build or a
     /// file of dependencies cannot be read, or reads empty.
     #[command(name = "dev.shipped_build.check", effect = control, phase = immediate,
@@ -118,9 +118,9 @@ pub mod commands {
     #[plan]
     pub fn check_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         Ok(Plan {
-            summary: "reads the graph of each shipped program with `cargo tree`, builds each \
-                      alone in the release profile and reads the files it was built from; \
-                      changes nothing but the build directory"
+            summary: "reads the graph of each shipped program with `cargo tree`, analyses each \
+                      alone in the release profile with `cargo check` and reads the files it was \
+                      read from; changes nothing but the build directory `target/shipped-check`"
                 .to_owned(),
             ..Plan::default()
         })

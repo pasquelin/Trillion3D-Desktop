@@ -1614,20 +1614,23 @@ proofs:
   normal,build --target all`, holds no option of the tests the list names, but for an exception
   whose crate that asks is in the graph: what the build turns on once Cargo has joined the
   features of every crate of the program, not what one manifest writes;
-- its own build in the release profile compiles no file of a module of aids the list names. The
-  command builds the program alone, `cargo build --release --locked --package <program>`, in the
-  build directory of the step `release`, then reads the file of dependencies Cargo writes beside
-  each of its executables (`target/release/<executable>.d`): every source file the compiler read
-  for it. Only a file under the `src/` of a member is told, a module of that member: a folder
+- its own analysis in the release profile reads no file of a module of aids the list names. The
+  command analyses the program alone, `cargo check --locked --release --package <program>`, in a
+  build directory of its own, `target/shipped-check`, then reads the file of dependencies beside
+  the metadata of each unit of the program: every source file the compiler read for it. The
+  release profile sets the debug assertions, the features are those of the program alone, and
+  every `cfg` is resolved before any code is made: these are the files of the shipped build,
+  without making code nor linking. Build scripts and procedural macros, run while building, are
+  not read. Only a file under the `src/` of a member is told, a module of that member: a folder
   above the workspace that bears the name of a module tells nothing. An aid inlined or renamed
   still sits in a file listed. The symbols are not read: the release profile strips them.
 
 The build of the whole workspace, that of the step `release`, is not read: Cargo joins there the
 features of every member, so that the reference backend the test pattern asks would be in the
 editor too. An executable that asks features (`required-features`) its build by default does not
-turn on is not built: it is named in `skipped`, and does not fail the command.
+turn on is not read: it is named in `skipped`, and does not fail the command.
 
-The second proof reads the build for the machine that runs it only; the graph covers every
+The second proof reads the analysis for the machine that runs it only; the graph covers every
 target.
 
 Its result:
@@ -1646,10 +1649,10 @@ This is the shape only; the values are placeholders.
 
 The command fails (`dev.shipped_build.tests_shipped`, status `1`) when a program holds an option
 of the tests or a file of a module of aids, each named in the result;
-`dev.shipped_build.check_failed` when a graph, a build or a file of dependencies cannot be read,
-or reads empty: a graph without its program, a file of dependencies without its rule or without
-a source. Run after the step `release`, it builds again only what the program alone turns on
-differently; alone, it makes each release build first.
+`dev.shipped_build.check_failed` when a graph, an analysis or a file of dependencies cannot be
+read, or reads empty: a graph without its program, a file of dependencies without its rule or
+without a source. It never touches the build of the step `release`; what it analysed is taken
+again on the next run.
 
 ## Run steps of the checks: `dev.check.run`
 
@@ -1940,7 +1943,7 @@ Without an argument, the script runs these steps in this order:
 | `bridge-alloc` | the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line `host:` of `rustc -vV` names `apple`), none elsewhere, where the library of the realization of Metal is empty | `cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1`; then `cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::`, which must say "3 passed" on a host of Apple's systems and "0 passed" elsewhere |
 | `hardcoded` | no value of behaviour written as a literal in the code of the engine, of the tooling, of the examples and of the benches but the sixteen preparatory ones, blocking | `cargo xtask call dev.hardcoded.check` |
 | `release` | the release profile compiles | `cargo build --workspace --release` |
-| `shipped-build` | no shipped program holds a test or an aid of the tests, the test pattern excepted: the graph Cargo resolves for each, then the files its own release build compiled | `cargo xtask call dev.shipped_build.check` |
+| `shipped-build` | no shipped program holds a test or an aid of the tests, the test pattern excepted: the graph Cargo resolves for each, then the files its own analysis in the release profile read | `cargo xtask call dev.shipped_build.check` |
 | `test-optimized` | the tests of the workspace compile in the optimised profile that keeps the debug assertions, behind which the test aids sit (`cargo test --profile test-optimized` runs them) | `cargo check --workspace --tests --profile test-optimized` |
 
 `deny` needs `cargo-deny`. If it is missing, the step fails and prints the command that
