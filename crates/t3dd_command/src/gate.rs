@@ -1331,11 +1331,12 @@ impl Registry {
         // the capacity of its queue made for a larger one.
         let room = files.overflow.len()
             < usize::try_from(slot.capacity.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
-        match if room {
+        let pushed = if room {
             files.overflow.push(envelope)
         } else {
             Err(envelope)
-        } {
+        };
+        match pushed {
             // Counted and woken only while the place is still the one it was pushed for: closed
             // or opened again meanwhile, the answer is let go with what the place holds.
             Ok(()) => {

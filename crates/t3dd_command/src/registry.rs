@@ -646,7 +646,8 @@ pub(crate) struct Counters {
     /// The answers to a local source let go because the generation of its place ended: its
     /// source closed before they came.
     pub(crate) local_answers_late: AtomicU64,
-    /// The answers a local source never read, let go at its close.
+    /// The answers a local source never read, let go at its close, or at the next opening of its
+    /// place once it was let go without its close.
     pub(crate) local_answers_unread: AtomicU64,
     /// The answers to a local source let go, the overflow of its place full.
     pub(crate) local_answers_dropped: AtomicU64,

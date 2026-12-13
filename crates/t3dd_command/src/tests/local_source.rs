@@ -1176,6 +1176,43 @@ fn a_place_closed_and_opened_again_while_answers_come_loses_none() -> Outcome {
 }
 
 #[test]
+fn a_late_sender_waking_during_an_opening_never_leaves_the_next_source_unwoken() -> Outcome {
+    const ROUNDS: u32 = 400;
+    let registry = local_registry(&values_with(|values| values.local_sources_max = 1))?;
+    let slot = registry.local_places.first().ok_or("its place")?;
+    for round in 0..ROUNDS {
+        let (before, _) = open_local(&registry)?;
+        before.close(&registry);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        // A sender of the generation before, past its read of the state, wakes the place while
+        // it opens again: it may wake the next source, never raise its mark without a wake.
+        let (next, wakes) = std::thread::scope(|scope| {
+            let _stops = StopOnDrop(&stop);
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    registry.wake_local(slot);
+                }
+            });
+            open_local(&registry)
+        })?;
+        // Nobody read: an answer sent now finds the mark down, or a wake given already.
+        let number = next.id();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| registry.send_out(unplaced(number, 1)))
+                .join()
+        })
+        .map_err(|_| "the sender panicked")?;
+        assert!(
+            wakes.load(Ordering::SeqCst) >= 1,
+            "round {round}: the next source is woken"
+        );
+        next.close(&registry);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_source_let_go_leaves_nothing_to_the_next() -> Outcome {
     let registry = local_registry(&values_with(|values| values.local_sources_max = 1))?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
@@ -1215,7 +1252,8 @@ fn a_source_let_go_leaves_nothing_to_the_next() -> Outcome {
         .ok_or("at once")?;
     let page: serde_json::Value = serde_json::from_str(&page.to_json(&registry))?;
     assert!(
-        page.pointer("/result/local_answers_late").is_some(),
+        page.pointer("/result/local_answers_late").is_some()
+            && page.pointer("/result/local_answers_dropped").is_some(),
         "{page}"
     );
     Ok(())
