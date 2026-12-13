@@ -2057,6 +2057,21 @@ impl SettingsRegistry {
         ctx: Ctx,
         value: &SettingValue,
     ) -> Outweighing {
+        self.outweighing_among(key, ctx, &[(key, value)])
+    }
+
+    /// What the other settings of the set of `key` do to it in `ctx`, the values `posed`
+    /// standing together in the set (a write of several values of a file of the author,
+    /// `docs/design/reglages.md`, amendment 52): `posed` holds the effective value of `key`, and
+    /// may hold values of other settings, of its set or not; those of its set are posed in one
+    /// copy of the set with it, so that the rule judges them together. The one judgment of
+    /// [`Self::outweighing`], which poses one value.
+    pub(crate) fn outweighing_among<'v>(
+        &self,
+        key: SettingKey,
+        ctx: Ctx,
+        posed: &[(SettingKey, &'v SettingValue)],
+    ) -> Outweighing {
         // The rule first: a set without one, almost every set, looks up nothing more.
         let Some((info, state, rule)) = self
             .info(key)
@@ -2071,16 +2086,35 @@ impl SettingsRegistry {
         let Some(reference) = self.reference(info.set, ctx) else {
             return Outweighing::default();
         };
-        let posed;
-        let set = if reference.read(info.field) == *value {
+        // The values of the set among those posed, each with its field.
+        let of_set = |&(other, value): &(SettingKey, &'v SettingValue)| {
+            self.info(other)
+                .filter(|other| other.set == info.set && other.key_slot.is_none())
+                .map(|other| (other.field, value))
+        };
+        if !posed
+            .iter()
+            .filter_map(of_set)
+            .any(|(field, _)| field == info.field)
+        {
+            return Outweighing::default();
+        }
+        let copied;
+        let set = if posed
+            .iter()
+            .filter_map(of_set)
+            .all(|(field, value)| reference.read(field) == *value)
+        {
             reference
         } else {
             let mut copy = reference.clone_set();
-            if copy.write(info.field, value).is_err() {
-                return Outweighing::default();
+            for (field, value) in posed.iter().filter_map(of_set) {
+                if copy.write(field, value).is_err() {
+                    return Outweighing::default();
+                }
             }
-            posed = copy;
-            &*posed
+            copied = copy;
+            &*copied
         };
         // Each other field of the set, with its key.
         let fields = state

@@ -114,7 +114,7 @@ pub mod commands {
         UserList, UserSaved, Written,
     };
     use crate::commands::service::SettingsService;
-    use crate::commands::session::{GivenValues, MarkedChange, names_text, one_write};
+    use crate::commands::session::{MarkedChange, many_writes, names_text, one_write};
     use crate::commands::{files, observe, player, session};
     use crate::decl::Source;
 
@@ -1824,15 +1824,8 @@ pub mod commands {
             },
             ..Plan::default()
         };
-        session::mark_plan(
-            &mut plan,
-            ctx,
-            MarkedTargets::Values(&args.values),
-            MarkedChange::Write {
-                source: Source::Session,
-                values: GivenValues::Many(&args.values),
-            },
-        );
+        let (targets, change) = many_writes(&args.values, Source::Session);
+        session::mark_plan(&mut plan, ctx, targets, change);
         Ok(plan)
     }
 

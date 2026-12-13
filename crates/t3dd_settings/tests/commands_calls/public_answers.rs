@@ -709,6 +709,62 @@ fn write_author_values_keeps_a_copy_and_writes_once() -> Outcome {
 
 #[cfg(feature = "author-files")]
 #[test]
+fn no_value_on_an_absent_file_writes_nothing() -> Outcome {
+    // The host leaves a file idle when a call has no value for it: the tool does too, an absent
+    // file not made. Fault seen failing: the minimal file was made.
+    let host = Host::new(Start::default());
+    let path = project_path(PROJECT_FILE);
+    let mut tool = Tool::new(&path, None);
+    let (envelope, out) = tool.write(trial_of(&host, AuthorTarget::Project, Vec::new()));
+    assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+    assert!(out.read.is_none() && out.text.is_none() && out.written.is_none());
+    assert_eq!(tool.file(&path), None);
+    Ok(())
+}
+
+/// A file of the project that holds the floor of a value high.
+#[cfg(feature = "author-files")]
+const FLOORED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"floor.least\" = 10\n";
+
+#[cfg(feature = "author-files")]
+#[test]
+fn several_values_are_judged_together_in_the_plan() -> Outcome {
+    let host = Host::new(Start {
+        project: Some(FLOORED),
+        floored: true,
+        ..Start::default()
+    });
+    let (catalog, search) = published_answers(&host);
+    let registry = host.lent.0.registry();
+    let lines = |values: &[NamedValue]| {
+        file_write_plan(
+            registry,
+            catalog,
+            search,
+            AuthorTarget::Project,
+            &AuthorWrite::Values(values),
+        )
+        .changes
+    };
+    // The value asked alone, under the floor of the file: the floor acts in its place.
+    let alone = lines(&[named("floor.wanted", "5")]);
+    assert_eq!(alone, ["outweighed by floor.least: 10"]);
+    // With a floor under it written in the same call: nothing outweighs it. Fault seen failing:
+    // each value was judged against the file alone, and the plan said the floor of the file.
+    assert!(
+        lines(&[named("floor.wanted", "5"), named("floor.least", "3")]).is_empty(),
+        "judged together"
+    );
+    // With a floor over it written in the same call: the new floor, said by both.
+    assert_eq!(
+        lines(&[named("floor.wanted", "5"), named("floor.least", "8")]),
+        ["outweighed by floor.least: 8", "outweighs floor.wanted: 5"]
+    );
+    Ok(())
+}
+
+#[cfg(feature = "author-files")]
+#[test]
 fn author_values_that_change_nothing_write_nothing() -> Outcome {
     let mut host = Host::new(Start {
         project: Some(COMMENTED),

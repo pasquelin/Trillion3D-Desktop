@@ -220,7 +220,7 @@ pub(crate) fn write_plan(
             registry,
             &mut texts,
             (key, address),
-            &outcome.value,
+            &[(key, &outcome.value)],
         )),
     }
     let summary = match outcome.status {
@@ -234,34 +234,55 @@ pub(crate) fn write_plan(
     })
 }
 
-/// What the plan of a write of `value` to `name` in the file of the author `source` says of
-/// the value it leaves (`docs/design/reglages.md` §3.8, amendment 45), nothing posed: masked by
-/// a stronger position than the file, or else outweighed by another setting of its set, or
-/// outweighing one. Nothing for a value the call refuses: its refusal says it.
+/// What a value written to a file of the author leaves, for the lines of a plan.
+enum Left {
+    /// A stronger position than the file keeps its value.
+    Masked(Position),
+    /// The value of the setting at the address once written.
+    Leaves(SettingKey, crate::Address, SettingValue),
+}
+
+/// What the plan of a write of `given` in the file of the author `source` says of the values it
+/// leaves (`docs/design/reglages.md` §3.8, amendments 45 and 52), nothing posed, in the order of
+/// the call: each masked by a stronger position than the file, or else outweighed by another
+/// setting of its set, or outweighing one, the values written judged together. Nothing for a
+/// value the call refuses: its refusal says it.
 pub(crate) fn file_write_lines(
     registry: &SettingsRegistry,
-    name: &str,
-    value: &str,
+    texts: &mut ValueTexts<'_>,
+    given: GivenValues<'_>,
     source: Source,
 ) -> Vec<String> {
-    let Ok((key, address)) = target_of(registry, name) else {
-        return Vec::new();
-    };
-    let Some(row) = first_row(registry, key, address) else {
-        return Vec::new();
-    };
-    if let Some(stronger) = stronger_than(&row, source, |_| false) {
-        return vec![masked_line(registry, stronger.position)];
+    let left: Vec<Left> = given
+        .pairs()
+        .filter_map(|(name, value)| {
+            let (key, address) = target_of(registry, name).ok()?;
+            let row = first_row(registry, key, address)?;
+            if let Some(stronger) = stronger_than(&row, source, |_| false) {
+                return Some(Left::Masked(stronger.position));
+            }
+            let after = written_in_file(registry, (key, &row), (name, value), source)?;
+            Some(Left::Leaves(key, address, after))
+        })
+        .collect();
+    // The values that act once written, standing together in their sets.
+    let posed: Vec<(SettingKey, &SettingValue)> = left
+        .iter()
+        .filter_map(|left| match left {
+            Left::Leaves(key, _, value) => Some((*key, value)),
+            Left::Masked(_) => None,
+        })
+        .collect();
+    let mut lines = Vec::new();
+    for left in &left {
+        match left {
+            Left::Masked(position) => lines.push(masked_line(registry, *position)),
+            Left::Leaves(key, address, _) => {
+                lines.extend(left_lines(registry, texts, (*key, *address), &posed));
+            }
+        }
     }
-    let Some(after) = written_in_file(registry, (key, &row), (name, value), source) else {
-        return Vec::new();
-    };
-    left_lines(
-        registry,
-        &mut ValueTexts::new(registry.decl_index()),
-        (key, address),
-        &after,
-    )
+    lines
 }
 
 /// The start of the line of a plan that says a stronger position masks the value written: the
@@ -275,17 +296,18 @@ fn masked_line(registry: &SettingsRegistry, position: Position) -> String {
     format!("{MASKED_PLAN}{}", position_text(registry, position))
 }
 
-/// The lines of a plan that say what other settings of its set do to `value`, the value of
-/// `key` at `address` the call leaves, masked by nothing stronger (`outweighing_lines`); none
-/// for an address that names no live context.
+/// The lines of a plan that say what other settings of its set do to the value of `key` at
+/// `address` the call leaves, masked by nothing stronger, the values `posed` (that of `key`
+/// among them) standing together (`outweighing_lines`); none for an address that names no live
+/// context.
 fn left_lines(
     registry: &SettingsRegistry,
     texts: &mut ValueTexts<'_>,
     (key, address): (SettingKey, crate::Address),
-    value: &SettingValue,
+    posed: &[(SettingKey, &SettingValue)],
 ) -> Vec<String> {
     registry.context_of(address).map_or_else(Vec::new, |ctx| {
-        let outweighing = registry.outweighing(key, registry.ctx_for(key, ctx), value);
+        let outweighing = registry.outweighing_among(key, registry.ctx_for(key, ctx), posed);
         outweighing_lines(registry, texts, &outweighing)
     })
 }
@@ -339,7 +361,7 @@ pub(crate) enum GivenValues<'a> {
 
 impl<'a> GivenValues<'a> {
     /// Each name and its value.
-    fn pairs(self) -> impl Iterator<Item = (&'a str, &'a str)> {
+    pub(crate) fn pairs(self) -> impl Iterator<Item = (&'a str, &'a str)> {
         let (one, many) = match self {
             Self::One { name, value } => (Some((name, value)), &[][..]),
             Self::Many(values) => (None, values),
@@ -362,6 +384,20 @@ pub(crate) fn one_write<'a>(
     (
         MarkedTargets::Name(name),
         MarkedChange::Write { source, values },
+    )
+}
+
+/// The settings a write of `values` in `source` names, and what it does to them, for a plan.
+pub(crate) fn many_writes(
+    values: &[NamedValue],
+    source: Source,
+) -> (MarkedTargets<'_>, MarkedChange<'_>) {
+    (
+        MarkedTargets::Values(values),
+        MarkedChange::Write {
+            source,
+            values: GivenValues::Many(values),
+        },
     )
 }
 
@@ -417,38 +453,40 @@ pub(crate) fn mark_plan(
     let Ok(catalog) = crate::commands::answer::catalog(commands) else {
         return;
     };
-    let search = crate::commands::answer::search(commands).ok();
-    let lent = ctx.with_module_state::<SettingsService, _>(|service| {
-        marked_plan(
-            plan,
-            (catalog, search),
-            Some(service.registry()),
-            (targets, change),
-            || facts_after(service, change),
-        );
-    });
-    // At the gate no service is lent: the names alone.
-    if lent.is_err() {
-        marked_plan(plan, (catalog, search), None, (targets, change), || None);
-    }
-}
-
-/// What the plan of a write says of the settings marked `admin` it touches, read on the
-/// catalogue, the search and, when one is given, the registry (`docs/design/reglages.md`,
-/// amendment 52, point 4): their names and what each decides, then, with the registry, the value
-/// of each before and after `change`. `facts`: those after a change of the facts, asked only
-/// when the call touches a setting marked `admin`.
-pub(crate) fn marked_plan(
-    plan: &mut Plan,
-    (catalog, search): (&SettingsCatalog, Option<&SettingsSearch>),
-    registry: Option<&SettingsRegistry>,
-    (targets, change): (MarkedTargets<'_>, MarkedChange<'_>),
-    facts: impl FnOnce() -> Option<FactSet>,
-) {
     let covered = targets.covered(catalog);
     if covered.is_empty() {
         return;
     }
+    let search = crate::commands::answer::search(commands).ok();
+    let lent = ctx.with_module_state::<SettingsService, _>(|service| {
+        let registry = service.registry();
+        let mut texts = ValueTexts::new(registry.decl_index());
+        marked_plan(
+            plan,
+            &covered,
+            (catalog, search),
+            Some((registry, &mut texts)),
+            (change, || facts_after(service, change)),
+        );
+    });
+    // At the gate no service is lent: the names alone.
+    if lent.is_err() {
+        marked_plan(plan, &covered, (catalog, search), None, (change, || None));
+    }
+}
+
+/// What the plan of a write says of the settings marked `admin` it touches, `covered` (never
+/// empty), read on the catalogue, the search and, when one is given, the registry
+/// (`docs/design/reglages.md`, amendment 52, point 4): their names and what each decides, then,
+/// with the registry, the value of each before and after `change`. `facts`: those after a change
+/// of the facts.
+pub(crate) fn marked_plan(
+    plan: &mut Plan,
+    covered: &[&str],
+    (catalog, search): (&SettingsCatalog, Option<&SettingsSearch>),
+    lent: Option<(&SettingsRegistry, &mut ValueTexts<'_>)>,
+    (change, facts): (MarkedChange<'_>, impl FnOnce() -> Option<FactSet>),
+) {
     let named: Vec<String> = covered
         .iter()
         .map(|&name| {
@@ -470,16 +508,15 @@ pub(crate) fn marked_plan(
     if matches!(change, MarkedChange::Named) {
         return;
     }
-    let Some(registry) = registry else {
+    let Some((registry, texts)) = lent else {
         return;
     };
     // The facts after the call, made once for every setting it covers.
     let facts = facts();
-    let mut texts = ValueTexts::new(registry.decl_index());
-    for name in covered {
+    for &name in covered {
         plan.changes.extend(before_and_after(
             registry,
-            &mut texts,
+            texts,
             name,
             change,
             facts.as_ref(),

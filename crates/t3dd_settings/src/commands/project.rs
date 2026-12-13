@@ -71,17 +71,37 @@ pub(crate) fn checked_value(
     source: Source,
     posed: Posed,
 ) -> Result<(SettingKey, EntryValue), CommandError> {
-    checked_values(registry, source, [(name, text)], posed)?
-        .pop()
-        .ok_or_else(crate::commands::session::internal)
+    let mut entries = [checked_given(registry, name, text, source)?];
+    checked_entries(registry, source, &mut entries, posed)?;
+    let [entry] = entries;
+    Ok(entry)
+}
+
+/// The value `text` of `name` for a file of `source`, alone: the name (`writable_key`), then
+/// the value read by its kind and its bounds; its set is judged by the caller
+/// (`checked_entries`).
+fn checked_given(
+    registry: &SettingsRegistry,
+    name: &str,
+    text: &str,
+    source: Source,
+) -> Result<(SettingKey, EntryValue), CommandError> {
+    let key = writable_key(registry, name, source)?;
+    let value = read_value(
+        registry.decl_index(),
+        registry.registry_settings(),
+        name,
+        text,
+    )?;
+    Ok((key, value))
 }
 
 /// The values `given` (each a name and its value as text) checked by the registry for a file of
 /// `source`, in the order given: each name (`writable_key`) and each value (its kind and its
 /// bounds), then one judgment of their sets together (`checked_entries`, amendment 19, point 57
-/// (b)). The one check of values given by name for a file of the author: one value
-/// (`checked_value`) or several (`author_values_to_set`, `docs/design/reglages.md`, amendment 52,
-/// point 5).
+/// (b)). The check of several values given by name for a file of the author
+/// (`author_values_to_set`, `docs/design/reglages.md`, amendment 52, point 5); one value is
+/// `checked_value`, by the same `checked_given`.
 fn checked_values<'a>(
     registry: &mut SettingsRegistry,
     source: Source,
@@ -91,14 +111,7 @@ fn checked_values<'a>(
     let given = given.into_iter();
     let mut entries = Vec::with_capacity(given.size_hint().0);
     for (name, text) in given {
-        let key = writable_key(registry, name, source)?;
-        let value = read_value(
-            registry.decl_index(),
-            registry.registry_settings(),
-            name,
-            text,
-        )?;
-        entries.push((key, value));
+        entries.push(checked_given(registry, name, text, source)?);
     }
     checked_entries(registry, source, &mut entries, posed)?;
     Ok(entries)

@@ -553,6 +553,11 @@ pub fn settings_page(
     page_size: u32,
 ) -> Result<ListResult, CommandError> {
     let index = registry.decl_index();
+    debug_assert_eq!(
+        order.declared(),
+        index.len(),
+        "the order of the names of another registry"
+    );
     // The source whose values alone are listed: named, and, for the file for all the projects,
     // a source this host has (`docs/design/reglages.md`, amendment 26, point 8).
     let winning = args.winning_source.map(WinningSource::source);

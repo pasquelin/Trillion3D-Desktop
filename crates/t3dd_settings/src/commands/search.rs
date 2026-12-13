@@ -54,6 +54,9 @@ pub struct SettingsSearch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NameOrder {
     keys: Box<[SettingKey]>,
+    /// The count of the declarations of the index it was made of: a page checks, in a build of
+    /// development, that it walks the order of its own registry.
+    declared: usize,
 }
 
 impl NameOrder {
@@ -63,7 +66,15 @@ impl NameOrder {
             .filter_map(crate::registry::key_at)
             .collect();
         keys.sort_unstable_by(|a, b| index.name(*a).cmp(index.name(*b)));
-        Self { keys }
+        Self {
+            keys,
+            declared: index.len(),
+        }
+    }
+
+    /// The count of the declarations of the index it was made of.
+    pub(crate) fn declared(&self) -> usize {
+        self.declared
     }
 
     /// The keys, in the order of their names.

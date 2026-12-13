@@ -59,7 +59,7 @@ use crate::commands::observe::{Aim, Said, written_states_of};
 use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
 use crate::commands::session::{
-    GivenValues, MarkedChange, file_write_lines, mark_plan, marked_plan, names_text, one_write,
+    MarkedChange, file_write_lines, many_writes, mark_plan, marked_plan, names_text, one_write,
 };
 use crate::decl::Source;
 use crate::file::{
@@ -1255,13 +1255,7 @@ impl AuthorWrite<'_> {
     fn marked(&self, source: Source) -> (MarkedTargets<'_>, MarkedChange<'_>) {
         match *self {
             Self::Set { name, value } => one_write(name, value, source),
-            Self::Values(values) => (
-                MarkedTargets::Values(values),
-                MarkedChange::Write {
-                    source,
-                    values: GivenValues::Many(values),
-                },
-            ),
+            Self::Values(values) => many_writes(values, source),
             Self::Clear(args) => (names(args), MarkedChange::Clear(source)),
         }
     }
@@ -1288,52 +1282,59 @@ pub fn file_write_plan(
     target: AuthorTarget,
     write: &AuthorWrite<'_>,
 ) -> Plan {
+    plan_on(registry, (Some(catalog), Some(search)), target, write)
+}
+
+/// [`file_write_plan`], the catalogue and the search as published: without the catalogue, no
+/// line of the settings marked `admin`; without the search, their names without what each
+/// decides.
+fn plan_on(
+    registry: &SettingsRegistry,
+    (catalog, search): (Option<&SettingsCatalog>, Option<&SettingsSearch>),
+    target: AuthorTarget,
+    write: &AuthorWrite<'_>,
+) -> Plan {
     let source = target.source();
     let mut plan = Plan {
         summary: write.summary(target),
         ..Plan::default()
     };
-    match write {
-        AuthorWrite::Set { name, value } => {
-            plan.changes
-                .extend(file_write_lines(registry, name, value, source));
-        }
-        AuthorWrite::Values(values) => {
-            for given in *values {
-                plan.changes.extend(file_write_lines(
-                    registry,
-                    &given.name,
-                    &given.value,
-                    source,
-                ));
-            }
-        }
-        AuthorWrite::Clear(_) => {}
+    let (targets, change) = write.marked(source);
+    // One writer of the values for every line of the plan.
+    let mut texts = ValueTexts::new(registry.decl_index());
+    if let MarkedChange::Write { values, .. } = change {
+        plan.changes
+            .extend(file_write_lines(registry, &mut texts, values, source));
     }
-    marked_plan(
-        &mut plan,
-        (catalog, Some(search)),
-        Some(registry),
-        write.marked(source),
-        || None,
-    );
+    if let Some(catalog) = catalog {
+        let covered = targets.covered(catalog);
+        if !covered.is_empty() {
+            marked_plan(
+                &mut plan,
+                &covered,
+                (catalog, search),
+                Some((registry, &mut texts)),
+                (change, || None),
+            );
+        }
+    }
     plan
 }
 
 /// The plan of a write of a file of the author by a command of the host: [`file_write_plan`] on
-/// the registry of the service the lot lends; at the gate, where none is lent (a call parked for a
-/// person), the summary and the names of the settings marked `admin` alone.
+/// the registry of the service the lot lends, with the catalogue and the search as published;
+/// at the gate, where none is lent (a call parked for a person), the summary and the names of the
+/// settings marked `admin` alone.
 pub(crate) fn author_plan(
     ctx: &ObserveCtx<'_>,
     target: AuthorTarget,
     write: &AuthorWrite<'_>,
 ) -> Plan {
     let commands = ctx.registry();
-    if let (Ok(catalog), Ok(search)) = (catalog(commands), search(commands))
-        && let Ok(plan) = ctx.with_module_state::<SettingsService, _>(|service| {
-            file_write_plan(service.registry(), catalog, search, target, write)
-        })
-    {
+    let published = (catalog(commands).ok(), search(commands).ok());
+    if let Ok(plan) = ctx.with_module_state::<SettingsService, _>(|service| {
+        plan_on(service.registry(), published, target, write)
+    }) {
         return plan;
     }
     let mut plan = Plan {
@@ -1368,6 +1369,8 @@ pub fn written_states(
     written: &[SettingKey],
     refused: &[SettingKey],
 ) -> Result<WrittenStates, CommandError> {
+    // Looked up once per setting written: a set, never a walk of the list, as `pose` does.
+    let refused: HashSet<SettingKey> = refused.iter().copied().collect();
     let (states, said) = states_written(registry, write.aim(target), written, |key| {
         refused.contains(&key)
     })?;
@@ -1445,13 +1448,19 @@ pub fn write_author_values(
     let new_file = crate::file::NewAuthorFile::Made {
         directive: file.directive.as_deref(),
     };
-    let text = crate::file::author_values_text(
-        read.as_ref().map(|read| read.text.as_str()),
-        values,
-        new_file,
-        index,
-    )
-    .map_err(|error| settings_file_error(&error))?;
+    // No value, nothing to write, an absent file not made: as the host leaves an idle file
+    // (`FileWork::is_idle`).
+    let text = if values.is_empty() {
+        None
+    } else {
+        crate::file::author_values_text(
+            read.as_ref().map(|read| read.text.as_str()),
+            values,
+            new_file,
+            index,
+        )
+        .map_err(|error| settings_file_error(&error))?
+    };
     let written = match &text {
         Some(text) => Some(ctx.replace_files(&[FileWrite {
             path: &file.path,
