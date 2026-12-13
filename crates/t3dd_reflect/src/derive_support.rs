@@ -385,16 +385,12 @@ pub const fn names_a_field(fields: &[FieldDesc], name: &str) -> bool {
 pub const fn share_a_name(first: &[FieldDesc], second: &[FieldDesc]) -> bool {
     let mut at = 0;
     while at < first.len() {
-        let field = &first[at];
-        if names_a_field(second, field.name) {
-            return true;
-        }
-        let mut alias = 0;
-        while alias < field.aliases.len() {
-            if names_a_field(second, field.aliases[alias]) {
+        let mut rank = 0;
+        while let Some(name) = name_at(&first[at], rank) {
+            if names_a_field(second, name) {
                 return true;
             }
-            alias += 1;
+            rank += 1;
         }
         at += 1;
     }
@@ -403,17 +399,24 @@ pub const fn share_a_name(first: &[FieldDesc], second: &[FieldDesc]) -> bool {
 
 /// Whether `name` is the name or a former name of `field`.
 const fn is_named(field: &FieldDesc, name: &str) -> bool {
-    if same_text(field.name.as_bytes(), name.as_bytes()) {
-        return true;
-    }
-    let mut alias = 0;
-    while alias < field.aliases.len() {
-        if same_text(field.aliases[alias].as_bytes(), name.as_bytes()) {
+    let mut rank = 0;
+    while let Some(own) = name_at(field, rank) {
+        if same_text(own.as_bytes(), name.as_bytes()) {
             return true;
         }
-        alias += 1;
+        rank += 1;
     }
     false
+}
+
+/// The names of `field`, by `rank`: its name first, then its former names in their order; none
+/// past the last.
+const fn name_at(field: &FieldDesc, rank: usize) -> Option<&'static str> {
+    match rank.checked_sub(1) {
+        None => Some(field.name),
+        Some(former) if former < field.aliases.len() => Some(field.aliases[former]),
+        Some(_) => None,
+    }
 }
 
 #[cfg(test)]
