@@ -136,7 +136,7 @@ fn u64_roundtrip_on_all_surfaces() -> Outcome {
         CallRequest::json("demo.read", "{\"seed\":12,\"small\":3}"),
     ))?;
     assert_eq!(refused.error_code(), Some(crate::codes::INVALID_ARGUMENTS));
-    let describe: serde_json::Value = serde_json::from_slice(registry.describe("demo.read")?)?;
+    let describe: serde_json::Value = serde_json::from_slice(&registry.describe("demo.read")?)?;
     assert_eq!(
         describe["input_schema"]["properties"]["seed"]["type"],
         "string"
@@ -165,7 +165,7 @@ fn every_text_result_field_classified() -> Outcome {
 #[test]
 fn untrusted_text_never_in_descriptions() -> Outcome {
     let registry = registry()?;
-    let describe: serde_json::Value = serde_json::from_slice(registry.describe("demo.get_name")?)?;
+    let describe: serde_json::Value = serde_json::from_slice(&registry.describe("demo.get_name")?)?;
     assert_eq!(
         describe["result_schema"]["properties"]["name"]["x-t3dd-untrusted"],
         true
@@ -197,7 +197,7 @@ fn untrusted_text_never_in_descriptions() -> Outcome {
     let catalog = String::from_utf8_lossy(&registry.catalog().full).into_owned();
     assert!(!catalog.contains("ignore your instructions"));
     for decl in registry.decls() {
-        let described = String::from_utf8_lossy(registry.describe(decl.name)?).into_owned();
+        let described = String::from_utf8_lossy(&registry.describe(decl.name)?).into_owned();
         assert!(
             !described.contains("ignore your instructions"),
             "{}",
@@ -571,7 +571,7 @@ fn session_info_says_the_project() -> Outcome {
     assert_eq!(named.project(), "demo");
     let said = info(&named)?;
     assert_eq!(said["result"]["project"], "demo", "{said}");
-    let describe: serde_json::Value = serde_json::from_slice(named.describe("session.info")?)?;
+    let describe: serde_json::Value = serde_json::from_slice(&named.describe("session.info")?)?;
     assert_eq!(
         describe["result_schema"]["properties"]["project"]["x-t3dd-untrusted"], true,
         "{describe}"

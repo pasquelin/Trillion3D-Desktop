@@ -482,6 +482,10 @@ impl ServiceOnlyLoop {
         self.apply_topology_read(changed && !gave_read);
         self.lent.service.free_released();
         let _woken = self.commands.service_storage();
+        // The answers and the progress of the providers outside the host (docs/design/
+        // commandes.md, amendment 87 point B6): one atomic read when none came.
+        #[cfg(feature = "federation")]
+        let _answered = self.commands.service_providers();
         let applied = boundary_applied.saturating_add(global.applied);
         self.active_since_poll |= changed || applied != NO_CALL;
         self.serve_scheduler();
