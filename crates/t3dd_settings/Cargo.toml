@@ -49,10 +49,15 @@ test-support = []
 # derived defaults brought within their bounds and the slow freezes. The lots that read the
 # files and declare the commands add what they use (DEC-234).
 [dependencies]
+# The closed choices of the memory and the placement of the frame workers a setting holds
+# (docs/design/reglages.md, amendment 57), whose `SettingType` this crate writes, since neither
+# crate depends on the settings.
+t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
 t3dd_journal = { path = "../t3dd_journal" }
 t3dd_math = { path = "../t3dd_math" }
+t3dd_topology = { path = "../t3dd_topology" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings_macros = { path = "../t3dd_settings_macros" }
 # The files (lot L3, DEC-234): the storage, its logical paths and the one way of writing a file

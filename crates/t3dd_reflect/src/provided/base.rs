@@ -290,7 +290,7 @@ fn photometric_unit_first() -> Box<dyn Reflect> {
 
 /// A value of a foundation enumeration made from `value`: the variant of `table` at the rank a
 /// `ChosenVariant` gives, or a copy of `value` when it is one.
-fn chosen_or_copied<T: Reflect + Copy>(value: &dyn Reflect, table: &[T]) -> Option<T> {
+pub(super) fn chosen_or_copied<T: Reflect + Copy>(value: &dyn Reflect, table: &[T]) -> Option<T> {
     match value_as::<ChosenVariant>(value) {
         Some(chosen) => table.get(chosen.rank).copied(),
         None => value_as::<T>(value).copied(),

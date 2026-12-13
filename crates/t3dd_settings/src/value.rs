@@ -6,9 +6,15 @@
 
 use core::fmt;
 
+use t3dd_alloc::settings::{ArenaRetention, HugePages, Prefault, ReleaseOn, TrimOnPressure};
+use t3dd_alloc::{AllocatorChoice, PoolLayout, PoolOverflow};
 use t3dd_base::{ColorSpace, NameKey, Rate};
 use t3dd_collections::{NameId, name_text};
+use t3dd_command::LatePolicy;
+use t3dd_command::settings::{PersistSync, Stemming};
+use t3dd_journal::JournalLevel;
 use t3dd_math::{Vec3, Vec4};
+use t3dd_topology::Placement;
 
 /// A value of a setting. A scalar (every variant but `Text` and `List`) is copied without
 /// allocation; a text or a list is allocated by the thread that reads it, off the frame.
@@ -416,6 +422,51 @@ impl SettingType for ColorSpace {
     }
 }
 
+/// Implements `SettingType` for the closed choices of the crates under the settings: the level
+/// of the journal, the choices of the memory, the placement of the frame workers, the choices
+/// of the commands. Each is the rank of its variant in its table `ALL` (`SettingValue::Choice`),
+/// as `#[derive(SettingChoice)]` writes for a choice of a crate above; a rank past the table is
+/// refused. A setting holds the type of its crate itself: none is copied variant by variant.
+macro_rules! closed_choice_setting {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl SettingType for $ty {
+                fn to_value(&self) -> SettingValue {
+                    <$ty>::ALL
+                        .iter()
+                        .position(|choice| choice == self)
+                        .map_or(SettingValue::Empty, choice_value)
+                }
+                fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+                    match value {
+                        SettingValue::Choice(rank) => <$ty>::ALL
+                            .get(usize::from(*rank))
+                            .copied()
+                            .ok_or(KindMismatch),
+                        _ => Err(KindMismatch),
+                    }
+                }
+            }
+        )*
+    };
+}
+
+closed_choice_setting!(
+    JournalLevel,
+    ArenaRetention,
+    PoolOverflow,
+    PoolLayout,
+    TrimOnPressure,
+    ReleaseOn,
+    Prefault,
+    HugePages,
+    AllocatorChoice,
+    Placement,
+    PersistSync,
+    Stemming,
+    LatePolicy,
+);
+
 /// A `NameKey` packed in 22 bytes, so that a value stays within `SETTING_VALUE_BYTES`: its
 /// length, then its letters as one number in base 37 (`a`–`z`, `0`–`9`, `_`), 31 of them at
 /// most, which fits 21 bytes. Packed and unpacked without allocation.
@@ -781,6 +832,35 @@ mod tests {
         let rate = Rate::new_const(24000, 1001);
         assert_eq!(field.assign(&SettingValue::Rate(rate)), Ok(()));
         assert_eq!(field, Some(rate));
+    }
+
+    /// Each choice of `all` is the rank of its variant, and comes back from it; a rank past
+    /// the table and a value of another kind are refused.
+    fn ranks_round_trip<T: SettingType + Copy + PartialEq + fmt::Debug>(all: &[T]) {
+        for (rank, choice) in all.iter().enumerate() {
+            let value = choice.to_value();
+            assert_eq!(value, choice_value(rank), "{choice:?}");
+            assert_eq!(T::from_value(&value), Ok(*choice));
+        }
+        assert!(T::from_value(&choice_value(all.len())).is_err());
+        assert!(T::from_value(&SettingValue::Unsigned(0)).is_err());
+    }
+
+    #[test]
+    fn the_choices_of_the_crates_under_the_settings_are_their_ranks() {
+        ranks_round_trip(&JournalLevel::ALL);
+        ranks_round_trip(&ArenaRetention::ALL);
+        ranks_round_trip(&PoolOverflow::ALL);
+        ranks_round_trip(&PoolLayout::ALL);
+        ranks_round_trip(&TrimOnPressure::ALL);
+        ranks_round_trip(&ReleaseOn::ALL);
+        ranks_round_trip(&Prefault::ALL);
+        ranks_round_trip(&HugePages::ALL);
+        ranks_round_trip(&AllocatorChoice::ALL);
+        ranks_round_trip(&Placement::ALL);
+        ranks_round_trip(&PersistSync::ALL);
+        ranks_round_trip(&Stemming::ALL);
+        ranks_round_trip(&LatePolicy::ALL);
     }
 
     #[test]
