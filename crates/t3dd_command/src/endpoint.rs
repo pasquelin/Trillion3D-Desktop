@@ -13,6 +13,7 @@ use t3dd_reflect::{Reflect, ValueToSerde};
 use crate::codes;
 use crate::decl::{CommandId, Effect};
 use crate::envelope::{ArgsRef, ByteCounter, Envelope, Status};
+use crate::error::CommandError;
 use crate::gate::{CallRequest, CallTicket};
 use crate::ids::{Author, AuthorId, AuthorKind, CallOrigin, InvocationId, SourceId};
 use crate::play::PlayBindings;
@@ -1218,7 +1219,7 @@ pub struct LocalSource {
     /// The number of the registry it was opened in.
     pub(crate) registry: u64,
     /// The places of the registry it was opened in: what its drop closes its own in.
-    places: std::sync::Arc<[crate::registry::LocalPlace]>,
+    places: std::sync::Arc<crate::registry::LocalPlaces>,
 }
 
 impl LocalSource {
@@ -1242,11 +1243,11 @@ impl LocalSource {
     /// The next answer of this source: its queue, then its overflow, each through
     /// `Registry::taken` (the end of a job kept for `job.status`); an answer of another
     /// generation of its place, pushed late, is let go and counted. The calls a person approved
-    /// are taken again first, their answers given to its queue. `None` when none waits, or for a
-    /// registry that is not the one it opened in.
+    /// are taken again first, their answers given to its queue. `None` when none waits. A
+    /// registry that is not the one it opened in gives the refusal `command.invalid_state`.
     pub fn next_answer(&mut self, registry: &Registry) -> Option<Box<Envelope>> {
         if registry.number != self.registry {
-            return None;
+            return Some(self.foreign());
         }
         let (place, generation) = self.source.local?;
         let slot = registry.local_places.get(place)?;
@@ -1278,7 +1279,14 @@ impl LocalSource {
             if placed {
                 slot.give_places_back(generation, 1);
             }
-            if let Some(envelope) = registry.taken(envelope) {
+            // The end of a job, kept now for `job.status` and `job.wait`: the endpoint is woken,
+            // whose sources may wait for it, the end never passing through its queue.
+            let job_ended = envelope.job.is_some() && envelope.status != Status::Pending;
+            let taken = registry.taken(envelope);
+            if job_ended {
+                registry.wake();
+            }
+            if let Some(envelope) = taken {
                 return Some(envelope);
             }
         }
@@ -1291,12 +1299,16 @@ impl LocalSource {
     }
 
     /// Makes the reserve of envelopes of this source ahead of its first give back
-    /// (`CallSource::reserve_envelopes`): what a window calls when it opens its source.
-    pub fn reserve_envelopes(&mut self, registry: &Registry) {
-        self.source.reserve_envelopes(registry);
-        if registry.number == self.registry {
-            self.publish(registry);
+    /// (`CallSource::reserve_envelopes`): what a window calls when it opens its source. Refused
+    /// `command.invalid_state`, before any setting is read, with a registry that is not the one
+    /// it opened in.
+    pub fn reserve_envelopes(&mut self, registry: &Registry) -> Result<(), CommandError> {
+        if registry.number != self.registry {
+            return Err(foreign_registry());
         }
+        self.source.reserve_envelopes(registry);
+        self.publish(registry);
+        Ok(())
     }
 
     /// The number of this source.
@@ -1313,18 +1325,18 @@ impl LocalSource {
     /// its wake goes, an answer still on its way to it is let go and counted, and the answers its
     /// queues hold, never read, go, each through `Registry::taken`, counted
     /// (`command.status`, `local_answers_unread`). It waits, at most, for a sender to end one push
-    /// in its queues. With a registry that is not the one it opened in, only its place is given
-    /// back (its drop).
-    pub fn close(mut self, registry: &Registry) {
+    /// in its queues. A registry that is not the one it opened in is refused
+    /// `command.invalid_state`; the place is given back all the same, as at its drop.
+    pub fn close(mut self, registry: &Registry) -> Result<(), CommandError> {
         if registry.number != self.registry {
-            return;
+            return Err(foreign_registry());
         }
         registry.end_source(&mut self.source);
         let Some((place, generation)) = self.source.local else {
-            return;
+            return Ok(());
         };
         let Some(slot) = registry.local_places.get(place) else {
-            return;
+            return Ok(());
         };
         // Its queues taken away while the place is still its own: a sender that finds none lets
         // its answer go as late, through `taken`, the end of a job kept for `job.status`. Once no
@@ -1343,6 +1355,7 @@ impl LocalSource {
         if held.is_some() {
             slot.spare.store(held);
         }
+        Ok(())
     }
 
     /// The calls of this source a person approved, dispatched with it, their answers given to its
@@ -1388,26 +1401,33 @@ impl LocalSource {
             self.source.origin,
             self.source.author,
         ));
-        envelope.fail(crate::error::built(
-            codes::INVALID_STATE,
-            "this local source was opened in another registry".to_owned(),
-        ));
+        envelope.fail(foreign_registry());
         envelope
     }
+}
+
+/// The refusal of a registry that is not the one a local source opened in.
+fn foreign_registry() -> CommandError {
+    crate::error::built(
+        codes::INVALID_STATE,
+        "this local source was opened in another registry".to_owned(),
+    )
 }
 
 impl Drop for LocalSource {
     /// A source let go without its close gives its place back, by one exchange on its state: its
     /// generation ends, its wake goes; what its queues hold is let go at the next opening of the
-    /// place, counted as never read, and the next opening ends what it left in the registry
-    /// (its subscriptions, its calls waiting for a person). Nothing once `close` closed it.
+    /// place, counted as never read; what it left in the registry (its subscriptions, its calls
+    /// waiting for a person) is ended at the next sorting of events, or at the next opening of the
+    /// place if it comes first. Nothing once `close` closed it.
     fn drop(&mut self) {
         if let Some((place, generation)) = self.source.local
             && let Some(slot) = self.places.get(place)
             && slot.state.load(Ordering::Acquire) == crate::registry::place_state(generation, true)
         {
-            // Raised before the place is given back: the opening that takes it sees it.
+            // Raised before the place is given back: the opening that takes it sees them.
             slot.abandoned.store(true, Ordering::Release);
+            self.places.left.fetch_or(1 << place, Ordering::AcqRel);
             slot.close_in(generation);
         }
     }
@@ -1424,6 +1444,53 @@ fn wait_for_the_last_holder(files: &std::sync::Arc<crate::registry::LocalFiles>)
 }
 
 impl crate::Registry {
+    /// Ends what the source of `place`, let go without its close, left in the registry: its
+    /// subscriptions and its calls waiting for a person; nothing when its bit of
+    /// `LocalPlaces::left` is down. The caller holds the place (`PLACE_OPENING`), so that no
+    /// source of a next generation subscribes meanwhile. Off every frame: two locks.
+    fn end_left_by(&self, place: usize) {
+        let bit = 1_u64 << place;
+        if self.local_places.left.fetch_and(!bit, Ordering::AcqRel) & bit == 0 {
+            return;
+        }
+        let number = SourceId::live(crate::ids::local_source_number(place));
+        self.end_subscriptions(number);
+        self.confirmations.drop_source(number, None);
+    }
+
+    /// Ends what the local sources let go without their close left in the registry, at the
+    /// sorting of events (amendment 88): one atomic read when none was let go. Each place is held
+    /// by an exchange on its state (`PLACE_OPENING`) while it is ended; a place an opening holds
+    /// is left to that opening, which ends it itself.
+    pub(crate) fn end_local_sources_let_go(&self) {
+        let left = self.local_places.left.load(Ordering::Acquire);
+        if left == 0 {
+            return;
+        }
+        for place in t3dd_collections::WordOnes::new(left, 0) {
+            let Some(slot) = self.local_places.get(place) else {
+                continue;
+            };
+            let state = slot.state.load(Ordering::Acquire);
+            let busy = crate::registry::PLACE_OPEN | crate::registry::PLACE_OPENING;
+            if state & busy != 0
+                || slot
+                    .state
+                    .compare_exchange(
+                        state,
+                        state | crate::registry::PLACE_OPENING,
+                        Ordering::AcqRel,
+                        Ordering::Relaxed,
+                    )
+                    .is_err()
+            {
+                continue;
+            }
+            self.end_left_by(place);
+            slot.state.store(state, Ordering::Release);
+        }
+    }
+
     /// Lets go what `files` hold, each answer through `taken` (the end of a job kept for
     /// `job.status`): counted never read when `unread` and it is of the generation `generation`
     /// or of none; counted late otherwise.
@@ -1517,14 +1584,11 @@ impl crate::Registry {
             // (its subscriptions, its calls waiting for a person) is ended now, and what its
             // queues hold is counted never read; what came after a close, late.
             let abandoned = slot.abandoned.swap(false, Ordering::AcqRel);
-            if abandoned {
-                self.end_subscriptions(SourceId::live(number));
-                self.confirmations.drop_source(SourceId::live(number), None);
-            }
+            self.end_left_by(place);
             // The queues a source let go without its close left in the place, and those a close
             // kept: no sender holds them once this opening waited for the last one; what is in
-            // them goes, counted. The first whose capacity holds the setting is kept, the other
-            // let go; none holding it, queues are made again.
+            // them goes, counted. The first whose capacity is the setting is kept, the other let
+            // go; none of it, queues are made again, larger or smaller.
             let mut kept = None;
             for old in [slot.files.swap(None), slot.spare.swap(None)]
                 .into_iter()
@@ -1532,7 +1596,7 @@ impl crate::Registry {
             {
                 wait_for_the_last_holder(&old);
                 self.let_go_answers(&old, before, abandoned);
-                if kept.is_none() && old.answers.capacity() >= places.get() {
+                if kept.is_none() && old.answers.capacity() == places.get() {
                     kept = Some(old);
                 }
             }

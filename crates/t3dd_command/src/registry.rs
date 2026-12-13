@@ -12,6 +12,7 @@ use core::sync::atomic::{
 use std::sync::OnceLock;
 
 use arc_swap::ArcSwapOption;
+use t3dd_alloc::CacheAligned;
 
 use t3dd_base::{
     HostKind, HostProfile, KnownModule, ModuleName, MonotonicClock, NS_PER_MS, Nanos, SessionSeed,
@@ -528,9 +529,9 @@ impl LocalPlace {
     }
 
     /// Closes the place in the generation `generation`, by one exchange: its wake taken away, so
-    /// that nothing wakes a source gone. Whether this call closed it.
-    pub(crate) fn close_in(&self, generation: u64) -> bool {
-        let closed = self
+    /// that nothing wakes a source gone. Nothing when the place is no longer of that generation.
+    pub(crate) fn close_in(&self, generation: u64) {
+        if self
             .state
             .compare_exchange(
                 place_state(generation, true),
@@ -538,11 +539,50 @@ impl LocalPlace {
                 Ordering::AcqRel,
                 Ordering::Relaxed,
             )
-            .is_ok();
-        if closed {
+            .is_ok()
+        {
             self.waker.store(None);
         }
-        closed
+    }
+}
+
+/// The places of the local sources (docs/design/commandes.md, amendment 82 point 9), each alone
+/// on its line of cache (a sender of one never writes the line of another), and the places a
+/// source let go without its close left with things to end (`left`, a bit per place): the next
+/// sorting of events, or the next opening of the place, ends them. Shared with each local source,
+/// whose drop gives its place back.
+pub(crate) struct LocalPlaces {
+    places: Box<[CacheAligned<LocalPlace>]>,
+    /// A bit per place whose source was let go without its close: its subscriptions and its calls
+    /// waiting for a person are still to end. Raised by the drop, before the place is given back;
+    /// lowered by the one that ends them, holding the place (`PLACE_OPENING`).
+    pub(crate) left: AtomicU64,
+}
+
+impl LocalPlaces {
+    /// `count` places of no source.
+    fn new(count: u32) -> Self {
+        Self {
+            places: (0..count)
+                .map(|_| CacheAligned(LocalPlace::new()))
+                .collect(),
+            left: AtomicU64::new(0),
+        }
+    }
+
+    /// The place `place`.
+    pub(crate) fn get(&self, place: usize) -> Option<&LocalPlace> {
+        self.places.get(place).map(|aligned| &aligned.0)
+    }
+
+    /// Every place, in the order of their numbers.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &LocalPlace> {
+        self.places.iter().map(|aligned| &aligned.0)
+    }
+
+    /// The count of places.
+    pub(crate) fn len(&self) -> usize {
+        self.places.len()
     }
 }
 
@@ -844,7 +884,7 @@ pub struct Registry {
     source_numbers: AtomicU32,
     /// The places of the local sources, `command.local.sources_max` of them, made at the freeze
     /// (amendment 82 point 9).
-    pub(crate) local_places: std::sync::Arc<[LocalPlace]>,
+    pub(crate) local_places: std::sync::Arc<LocalPlaces>,
     /// The number of this registry in the process, drawn at the freeze: what a local source
     /// compares to refuse a registry that is not the one it opened in.
     pub(crate) number: u64,
@@ -1455,12 +1495,11 @@ impl RegistryBuilder {
                     .map_err(|error| refused(codes::DECLARATION_INVALID, error.to_string()))?,
             ),
             source_numbers: AtomicU32::new(0),
-            local_places: (0..self
-                .settings
-                .local_sources_max
-                .min(crate::settings::bounds::LOCAL_SOURCES_MAX_MOST))
-                .map(|_| LocalPlace::new())
-                .collect(),
+            local_places: std::sync::Arc::new(LocalPlaces::new(
+                self.settings
+                    .local_sources_max
+                    .min(crate::settings::bounds::LOCAL_SOURCES_MAX_MOST),
+            )),
             number: REGISTRY_NUMBERS.fetch_add(1, Ordering::Relaxed),
             node1_reads,
             by_decl,
@@ -2867,17 +2906,16 @@ impl Registry {
     /// the two sees the other: either node S2 and `global_work` find the stop in the lane, or
     /// the gate reads `STOP_RELEASED` and wakes node S2 itself. Until then, a lane found empty
     /// is no global work, and no pass asks for another.
-    pub(crate) fn release_stop(&self) -> bool {
-        let released = self.release_stop_quietly();
-        if released {
+    pub(crate) fn release_stop(&self) {
+        if self.release_stop_quietly() {
             self.wake_service();
         }
-        released
     }
 
     /// `release_stop` without the wake of node S2: for the head of a pass of node S2 itself,
     /// which runs the stop at its end (`release_stop_without_main_track`), no lot more asked for
-    /// it (DEC-080). The barrier against the deposit of the gate stays.
+    /// it (DEC-080). The barrier against the deposit of the gate stays. Whether it released the
+    /// stop: `release_stop` wakes node S2 then.
     fn release_stop_quietly(&self) -> bool {
         self.stop_ahead.store(
             self.global_queue.len() + self.global_front.len(),
@@ -2899,26 +2937,27 @@ impl Registry {
         released
     }
 
-    /// Releases the stop of the host held in its place when the main track is closed: no
-    /// boundary of it will ever release it (docs/design/commandes.md, amendment 82 point 15b;
-    /// `core.md` amendment 68 points 5 and 6 (iv)). **The one rule**: node S2 calls it at the head
-    /// of each of its passes (`apply_global_writes`), in the lot of the service, once the mark of
-    /// the global work is down (amendment 88): a gate that deposits the stop after this read
-    /// finds the mark down and wakes the service again, so that the stop is never left for a lot
-    /// nobody asks for. The gate and the closing of the track only wake the service. Never during
-    /// a pass, as `release_stop`: at its head, before it takes anything. The calls before the
-    /// stop were all answered by the closing (`close_track_for_good`, `close_track`), and the
-    /// global calls they handed on are in the global queue already, counted before the stop: the
-    /// order is kept. The pass that releases it runs it at its end: it raises no mark and wakes
-    /// nobody (DEC-080). Whether it released one; one atomic read when no stop is held.
-    pub fn release_stop_without_main_track(&self) -> bool {
-        if self.stop_state.load(Ordering::Acquire) != STOP_HELD {
-            return false;
+    /// Releases the stop of the host held in its place when the main track is closed, in a host
+    /// whose program holds the main track (`core.md` amendment 68): no boundary of it will ever
+    /// release it (docs/design/commandes.md, amendment 82 point 15b, amendment 88). **The one
+    /// rule, the one call**: node S2 calls it, at the head of each of its passes
+    /// (`apply_global_writes`), in the lot of the service, once the mark of the global work is
+    /// down, so that a gate that deposits the stop after this read finds the mark down and wakes
+    /// the service again; no loop of a host calls it besides. In any other host (the facade or a
+    /// conductor holds the main track) it reads one atomic word, and does nothing. The gate and
+    /// the closing of the track only wake the service. Never during a pass, as `release_stop`: at
+    /// its head, before it takes anything. The calls before the stop were all answered by the
+    /// closing (`close_track_for_good`, `close_track`), and the global calls they handed on are in
+    /// the global queue already, counted before the stop: the order is kept. The pass that
+    /// releases it runs it at its end: it raises no mark and wakes nobody (DEC-080).
+    pub(crate) fn release_stop_without_main_track(&self) {
+        if self.stop_state.load(Ordering::Acquire) != STOP_HELD
+            || self.main_held_by_program().is_none()
+            || self.track(TrackId::MAIN).is_some()
+        {
+            return;
         }
-        if self.track(TrackId::MAIN).is_some() {
-            return false;
-        }
-        self.release_stop_quietly()
+        self.release_stop_quietly();
     }
 
     /// Whether calls wait for the boundary of `track`: its mark of wake raised, or calls in its
@@ -3236,7 +3275,7 @@ impl Registry {
     /// What a take of an answer does, whatever queue it comes from (amendment 82 point 12): the
     /// end of a job is kept for `job.status` and `job.wait`; the answer to a call of a replay of
     /// `script.run` goes to its script, which it wakes (`None`). Off every frame.
-    pub fn taken(&self, envelope: Box<Envelope>) -> Option<Box<Envelope>> {
+    pub(crate) fn taken(&self, envelope: Box<Envelope>) -> Option<Box<Envelope>> {
         // The end of a job: kept for `job.status`, here, off every frame.
         if envelope.job.is_some() {
             self.keep_job_outcome(&envelope);

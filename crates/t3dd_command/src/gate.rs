@@ -1258,7 +1258,7 @@ impl Registry {
     /// any other answer, an answer of a replay first, to the outbound queue, or past it, its
     /// overflow, read after it, never lost; the endpoint is woken. Off the frame: the overflow is
     /// under a lock. A boundary and node 2 put out through `send_local` then their own table.
-    pub fn send_out(&self, envelope: Box<Envelope>) {
+    pub(crate) fn send_out(&self, envelope: Box<Envelope>) {
         let Err(envelope) = self.send_local(envelope) else {
             return;
         };

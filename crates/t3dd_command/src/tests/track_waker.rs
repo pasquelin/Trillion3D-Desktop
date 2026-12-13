@@ -396,6 +396,25 @@ fn the_pass_that_releases_the_stop_wakes_nobody() -> Outcome {
 }
 
 #[test]
+fn the_head_of_a_pass_releases_no_stop_where_the_facade_holds_the_main_track() -> Outcome {
+    // No own wake on the main track: the facade holds it, its boundary releases the stop.
+    let registry = waker_registry(&settings())?;
+    let track = Track::open(&registry, TrackId::MAIN)?;
+    let mut lot = Service::open(&registry)?;
+    queue(&registry, &mut interface(), "gi.stop", HALTED)?;
+    registry.close_track_for_good(track.commands, None);
+    assert!(
+        !lot.lot(&registry),
+        "only a host whose program holds the track releases it here"
+    );
+    assert_eq!(
+        registry.stop_state.load(Ordering::Acquire),
+        crate::registry::STOP_HELD
+    );
+    Ok(())
+}
+
+#[test]
 fn global_calls_before_the_stop_keep_their_place_during_a_pass() -> Outcome {
     let (registry, track, _own, _service) = fresh()?;
     let registry = Arc::new(registry);

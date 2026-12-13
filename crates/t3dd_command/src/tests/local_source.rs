@@ -227,7 +227,7 @@ fn a_local_source_gets_its_answers_while_the_link_reads_the_shared_queue() -> Ou
             .all(|envelope| envelope.status == Status::Done)
     );
     assert_eq!(places_held(&registry, &local), 0);
-    local.close(&registry);
+    local.close(&registry)?;
     Ok(())
 }
 
@@ -257,7 +257,7 @@ fn a_local_source_past_its_answer_places_is_busy() -> Outcome {
     assert!(local.next_answer(&registry).is_some());
     assert_eq!(places_held(&registry, &local), capacity - 1);
     queued_set(&registry, &mut local, 10)?;
-    local.close(&registry);
+    local.close(&registry)?;
     Ok(())
 }
 
@@ -278,7 +278,7 @@ fn a_refused_deposit_gives_its_places_back() -> Outcome {
     };
     assert_eq!(refused.error_code(), Some(codes::BUSY), "{refused:?}");
     assert_eq!(places_held(&registry, &local), 0, "the places came back");
-    local.close(&registry);
+    local.close(&registry)?;
     Ok(())
 }
 
@@ -306,7 +306,7 @@ fn a_joined_call_holds_no_place() -> Outcome {
     let answers = answers_of(&registry, &mut local);
     assert_eq!(answers.len(), 1);
     assert_eq!(places_held(&registry, &local), 0);
-    local.close(&registry);
+    local.close(&registry)?;
     Ok(())
 }
 
@@ -334,7 +334,7 @@ fn a_job_end_has_its_place() -> Outcome {
         0,
         "two places taken, two given back"
     );
-    local.close(&registry);
+    local.close(&registry)?;
     Ok(())
 }
 
@@ -342,25 +342,47 @@ fn a_job_end_has_its_place() -> Outcome {
 fn a_local_job_end_is_kept_for_job_status() -> Outcome {
     let registry = local_registry(&settings())?;
     let runner = held_jobs(&registry);
+    let endpoint = Arc::new(AtomicU32::new(0));
+    assert!(registry.set_waker(Box::new(CountedWakes(Arc::clone(&endpoint)))));
     let (mut local, _) = open_local(&registry)?;
     let pending = local
         .call(&registry, CallRequest::json("demo.run", "{}"))
         .ready()
         .ok_or("at once")?;
     let job = pending.job.ok_or("the job of the call")?;
+    // Another source, served by the endpoint, waits for the end of the job.
+    let mut other = interface();
+    let waiting = registry
+        .call(
+            &mut other,
+            CallRequest::json("job.wait", &format!("{{\"id\":\"{job}\",\"wait_ms\":500}}")),
+        )
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
+    assert_eq!(other.waits.len(), 1, "its wait is registered");
     runner.finish(&registry);
     assert!(
         registry.job_outcome(job).is_none(),
         "kept when its source takes it"
     );
+    assert!(registry.service_waits(&mut other).is_empty(), "nothing yet");
+    let woken = endpoint.load(Ordering::SeqCst);
     let end = local.next_answer(&registry).ok_or("the end of the job")?;
     assert_eq!(end.job, Some(job));
     assert!(
         registry.job_outcome(job).is_some(),
         "kept for job.status and job.wait"
     );
-    // Another source reads it by `job.status`.
-    let mut other = interface();
+    assert!(
+        endpoint.load(Ordering::SeqCst) > woken,
+        "the endpoint is woken for the waits of its sources"
+    );
+    // The wait of the other source is answered by the end the local source took.
+    let answered = registry.service_waits(&mut other);
+    assert_eq!(answered.len(), 1, "the wait answered");
+    assert!(other.waits.is_empty());
+    // And `job.status` reads it.
     let status = registry
         .call(
             &mut other,
@@ -369,7 +391,7 @@ fn a_local_job_end_is_kept_for_job_status() -> Outcome {
         .ready()
         .ok_or("at once")?;
     assert_eq!(status.status, Status::Done, "{status:?}");
-    local.close(&registry);
+    local.close(&registry)?;
     Ok(())
 }
 
@@ -421,7 +443,7 @@ fn a_refused_or_expired_confirmation_has_its_place() -> Outcome {
         };
         assert_eq!(late.error_code(), Some(code), "{late:?}");
         assert_eq!(places_held(&registry, &local), 0);
-        local.close(&registry);
+        local.close(&registry)?;
     }
     Ok(())
 }
@@ -441,7 +463,7 @@ fn a_command_that_may_end_on_an_event_takes_its_place() -> Outcome {
         "its answer and the second one its end may give"
     );
     assert_eq!(places_held(&registry, &local), 0, "both given back at once");
-    local.close(&registry);
+    local.close(&registry)?;
     Ok(())
 }
 
@@ -468,7 +490,7 @@ fn an_unplaced_answer_is_kept_and_counted() -> Outcome {
             .load(Ordering::Relaxed),
         0
     );
-    local.close(&registry);
+    local.close(&registry)?;
     Ok(())
 }
 
@@ -479,7 +501,7 @@ fn a_closed_local_source_drops_its_late_answers() -> Outcome {
     let (mut local, _) = open_local(&registry)?;
     queued_set(&registry, &mut local, 1)?;
     let number = local.id();
-    local.close(&registry);
+    local.close(&registry)?;
     // The place serves another source, of the next generation.
     let (mut next, _) = open_local(&registry)?;
     assert_eq!(next.id(), number);
@@ -494,7 +516,7 @@ fn a_closed_local_source_drops_its_late_answers() -> Outcome {
     );
     assert!(drain(&registry).is_empty());
     assert_eq!(places_held(&registry, &next), 0);
-    next.close(&registry);
+    next.close(&registry)?;
     Ok(())
 }
 
@@ -519,10 +541,10 @@ fn the_local_sources_are_full_at_sources_max() -> Outcome {
         "{details}"
     );
     // A place given back lets another open.
-    first.close(&registry);
+    first.close(&registry)?;
     let (third, _) = open_local(&registry)?;
-    second.close(&registry);
-    third.close(&registry);
+    second.close(&registry)?;
+    third.close(&registry)?;
     Ok(())
 }
 
@@ -533,9 +555,9 @@ fn command_status_lists_each_local_source() -> Outcome {
     let (kept, _) = open_local(&registry)?;
     let (mut gone, _) = open_local(&registry)?;
     queued_set(&registry, &mut gone, 1)?;
-    gone.close(&registry);
+    gone.close(&registry)?;
     let (mut busy, _) = open_local(&registry)?;
-    busy.reserve_envelopes(&registry);
+    busy.reserve_envelopes(&registry)?;
     queued_set(&registry, &mut busy, 2)?;
     let page = registry
         .call(&mut interface(), CallRequest::json("command.status", "{}"))
@@ -570,8 +592,8 @@ fn command_status_lists_each_local_source() -> Outcome {
     assert_eq!(number("answers_in_flight"), Some(1), "{last:?}");
     assert_eq!(number("answers_unplaced"), Some(0), "{last:?}");
     assert_eq!(number("reserve_misses"), Some(1), "{last:?}");
-    kept.close(&registry);
-    busy.close(&registry);
+    kept.close(&registry)?;
+    busy.close(&registry)?;
     Ok(())
 }
 
@@ -584,7 +606,7 @@ fn the_whole_local_path_allocates_nothing() -> Outcome {
     let own = Arc::new(AtomicUsize::new(0));
     assert!(registry.set_track_waker(TrackId::MAIN, Box::new(CountingWaker(Arc::clone(&own)))));
     let (mut local, wakes) = open_local(&registry)?;
-    local.reserve_envelopes(&registry);
+    local.reserve_envelopes(&registry)?;
     // Its first read says which thread reads it.
     assert!(local.next_answer(&registry).is_none());
     let mut args = ValueArgs { value: 0 };
@@ -611,23 +633,87 @@ fn the_whole_local_path_allocates_nothing() -> Outcome {
     assert_eq!(wakes.load(Ordering::SeqCst), 0);
     assert_eq!(wakes_of(&service), 0);
     assert_eq!(places_held(&registry, &local), 0);
-    local.close(&registry);
+    local.close(&registry)?;
     Ok(())
 }
 
 #[test]
 fn a_replay_answer_goes_to_its_script_not_to_a_local_place() -> Outcome {
     let registry = local_registry(&settings())?;
+    let runner = held_jobs(&registry);
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let (mut local, _) = open_local(&registry)?;
-    // A replay of a call of the local source keeps its number, in a run of its own.
-    let replayed = SourceId::replay(5, local.id());
-    assert_eq!(replayed.number, local.id().number);
-    registry.send_out(unplaced(replayed, 1));
-    assert!(local.next_answer(&registry).is_none());
-    let shared = drain(&registry);
-    assert_eq!(shared.len(), 1, "through the queue its script is fed from");
-    assert_eq!(shared[0].invocation.source, replayed);
-    local.close(&registry);
+    for value in 1..=3 {
+        queued_set(&registry, &mut local, value)?;
+        track.step(&registry);
+        assert!(local.next_answer(&registry).is_some());
+    }
+    let script = local
+        .call(&registry, CallRequest::json("session.export_script", "{}"))
+        .ready()
+        .and_then(|envelope| {
+            envelope
+                .result_as::<crate::scripts::ExportResult>()
+                .map(|result| result.script.clone())
+        })
+        .ok_or("a script")?;
+    track.world.value = 0;
+    // A replay by `script.run`: its calls keep the number of the local source, in a run of
+    // their own; their answers go to the box of the script, never to the local place.
+    let replay = serde_json::json!({"script": script, "timing": "asap"}).to_string();
+    let pending = registry
+        .call(&mut interface(), CallRequest::json("script.run", &replay))
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    let (report, _) =
+        super::lot::run_until_answered(&registry, &runner, &mut track, pending.invocation, 400);
+    let report = report.ok_or("a report")?;
+    let lines = report
+        .result_as::<crate::scripts::ScriptReport>()
+        .ok_or("the report")?;
+    assert_eq!(lines.status, "done", "{report:?}");
+    assert_eq!(lines.lines.len(), 3);
+    assert_eq!(track.world.value, 3, "the replay ran");
+    assert!(
+        local.next_answer(&registry).is_none(),
+        "nothing came to the local place"
+    );
+    let slot = registry.local_place_of(local.id()).ok_or("its place")?;
+    assert_eq!(slot.unplaced.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        registry.counters.local_answers_late.load(Ordering::Relaxed),
+        0
+    );
+    local.close(&registry)?;
+    Ok(())
+}
+
+#[test]
+fn a_source_let_go_has_its_leftovers_ended_at_the_next_sorting() -> Outcome {
+    let registry = local_registry(&settings())?;
+    let _track = Track::open(&registry, TrackId::MAIN)?;
+    let mut sorter = registry.event_sorter().ok_or("the sorter")?;
+    let topic = registry.topic("job.finished").ok_or("the topic")?;
+    let (mut local, _) = open_local(&registry)?;
+    registry
+        .subscribe(local.id(), &[topic])
+        .ok_or("a subscription")?;
+    let CallTicket::Ready(asked) = local.call(&registry, CallRequest::json("demo.remove", "{}"))
+    else {
+        return Err("a person is asked".into());
+    };
+    assert_eq!(asked.error_code(), Some(codes::NEEDS_CONFIRMATION));
+    drop(local);
+    // No opening of the place: the next sorting of events ends what it left.
+    registry.sort_events(&mut sorter);
+    assert_eq!(registry.subscribers(topic), 0, "its subscription ended");
+    assert_eq!(
+        registry.confirmations.count(registry.clock.now().0),
+        0,
+        "its call waiting for a person ended"
+    );
+    assert_eq!(registry.local_places.left.load(Ordering::Acquire), 0);
     Ok(())
 }
 
@@ -653,7 +739,7 @@ fn send_out_finds_a_local_place_without_a_walk() -> Outcome {
     assert_eq!(reads, expected, "one generation read, of its place only");
     assert!(last.next_answer(&registry).is_some());
     for source in sources {
-        source.close(&registry);
+        source.close(&registry)?;
     }
     Ok(())
 }
@@ -696,7 +782,7 @@ fn an_event_of_a_local_subscription_wakes_its_source() -> Outcome {
         .ok_or("a subscription")?;
     sort(&registry, &mut sorter)?;
     assert_eq!(endpoint.load(Ordering::SeqCst), 1);
-    local.close(&registry);
+    local.close(&registry)?;
     // Its subscriptions went with it: it is woken no more.
     sort(&registry, &mut sorter)?;
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
@@ -713,8 +799,18 @@ fn a_local_source_of_another_registry_is_refused() -> Outcome {
         .ready()
         .ok_or("refused at once")?;
     assert_eq!(refused.error_code(), Some(codes::INVALID_STATE));
-    assert!(local.next_answer(&other).is_none());
-    local.close(&registry);
+    let read = local.next_answer(&other).ok_or("refused")?;
+    assert_eq!(read.error_code(), Some(codes::INVALID_STATE));
+    let made = local
+        .reserve_envelopes(&other)
+        .err()
+        .ok_or("refused before the setting is read")?;
+    assert_eq!(made.code(), codes::INVALID_STATE);
+    // Refused with the other registry, the place is given back all the same, at its drop.
+    let closed = local.close(&other).err().ok_or("refused")?;
+    assert_eq!(closed.code(), codes::INVALID_STATE);
+    let (again, _) = open_local(&registry)?;
+    again.close(&registry)?;
     Ok(())
 }
 
@@ -789,7 +885,7 @@ fn a_prepared_job_of_a_local_source_never_waits_for_the_link_s_queue() -> Outcom
     );
     let pending = local.next_answer(&registry).ok_or("its `pending` came")?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
-    local.close(&registry);
+    local.close(&registry)?;
     Ok(())
 }
 
@@ -800,7 +896,7 @@ fn an_unplaced_answer_of_an_ended_generation_is_not_the_next_holder_s() -> Outco
     let (_, generation) = first.source.local.ok_or("its place")?;
     let mut late = unplaced(first.id(), 7);
     late.local_generation = generation;
-    first.close(&registry);
+    first.close(&registry)?;
     let (mut next, wakes) = open_local(&registry)?;
     registry.send_out(late);
     assert_eq!(
@@ -822,7 +918,7 @@ fn an_unplaced_answer_of_an_ended_generation_is_not_the_next_holder_s() -> Outco
         registry.counters.local_answers_late.load(Ordering::Relaxed),
         1
     );
-    next.close(&registry);
+    next.close(&registry)?;
     Ok(())
 }
 
@@ -837,7 +933,8 @@ fn a_late_answer_gives_its_places_back_to_its_generation() -> Outcome {
     registry.end_source(&mut local.source);
     let (index, generation) = local.source.local.ok_or("its place")?;
     let slot = registry.local_places.get(index).ok_or("its place")?;
-    assert!(slot.close_in(generation));
+    slot.close_in(generation);
+    assert!(!slot.is_held());
     track.step(&registry);
     let slot = registry.local_place_of(place).ok_or("its place")?;
     assert_eq!(slot.held(), 0, "the late answer gave its place back");
@@ -866,7 +963,7 @@ fn the_first_answer_sent_on_the_opening_thread_wakes_its_reader() -> Outcome {
         1,
         "the reader, another thread, is woken"
     );
-    local.close(&registry);
+    local.close(&registry)?;
     Ok(())
 }
 
@@ -881,7 +978,7 @@ fn a_local_source_let_go_gives_its_place_back() -> Outcome {
     assert_eq!(wakes.load(Ordering::SeqCst), 0);
     let (again, _) = open_local(&registry)?;
     assert_eq!(again.id(), number, "the place serves again");
-    again.close(&registry);
+    again.close(&registry)?;
     Ok(())
 }
 
@@ -894,7 +991,7 @@ fn a_close_counts_the_answers_never_read() -> Outcome {
         queued_set(&registry, &mut local, value)?;
     }
     track.step(&registry);
-    local.close(&registry);
+    local.close(&registry)?;
     let page = registry
         .call(&mut interface(), CallRequest::json("command.status", "{}"))
         .ready()
@@ -924,7 +1021,7 @@ fn answers_are_never_lost_while_other_places_open() -> Outcome {
             scope.spawn(|| {
                 while !stop.load(Ordering::Relaxed) {
                     if let Ok((other, _)) = open_local(&registry) {
-                        other.close(&registry);
+                        let _ = other.close(&registry);
                     }
                 }
             });
@@ -942,7 +1039,7 @@ fn answers_are_never_lost_while_other_places_open() -> Outcome {
         registry.counters.local_answers_late.load(Ordering::Relaxed),
         0
     );
-    reader.close(&registry);
+    reader.close(&registry)?;
     Ok(())
 }
 
@@ -989,7 +1086,7 @@ fn a_late_answer_read_gives_no_place_of_the_next_generation_back() -> Outcome {
     let _track = Track::open(&registry, TrackId::MAIN)?;
     let (first, _) = open_local(&registry)?;
     let (_, before) = first.source.local.ok_or("its place")?;
-    first.close(&registry);
+    first.close(&registry)?;
     let (mut next, _) = open_local(&registry)?;
     queued_set(&registry, &mut next, 1)?;
     pushed_late(&registry, next.id(), before, 9)?;
@@ -1003,7 +1100,7 @@ fn a_late_answer_read_gives_no_place_of_the_next_generation_back() -> Outcome {
         1,
         "the place of its call in flight stays taken"
     );
-    next.close(&registry);
+    next.close(&registry)?;
     Ok(())
 }
 
@@ -1014,7 +1111,7 @@ fn a_close_lets_go_only_its_own_answers_as_never_read() -> Outcome {
     let (_, generation) = local.source.local.ok_or("its place")?;
     pushed_late(&registry, local.id(), generation, 1)?;
     pushed_late(&registry, local.id(), generation + 1, 2)?;
-    local.close(&registry);
+    local.close(&registry)?;
     assert_eq!(
         registry
             .counters
@@ -1089,7 +1186,7 @@ fn queues_a_source_let_go_left_lose_no_answer_pushed_while_an_opening_takes_them
     );
     assert_eq!(made.answers.capacity(), usize::try_from(least * 2)?);
     drop(made);
-    next.close(&registry);
+    next.close(&registry)?;
     Ok(())
 }
 
@@ -1120,7 +1217,7 @@ fn the_end_of_a_job_sent_while_its_source_closes_is_kept_for_job_status() -> Out
             let _ = files.answers.push(end);
             drop(files);
         });
-        local.close(&registry);
+        local.close(&registry).map_err(|_| "the close refused")?;
         sender.join().map_err(|_| "the sender panicked")
     })?;
     assert!(
@@ -1181,7 +1278,7 @@ fn a_close_never_waits_for_the_wake_of_a_sender() -> Outcome {
             entered.load(Ordering::SeqCst),
             "the sender wakes its source"
         );
-        local.close(&registry);
+        local.close(&registry).map_err(|_| "the close refused")?;
         released.store(true, Ordering::SeqCst);
         sender.join().map_err(|_| "the sender panicked")
     })?;
@@ -1198,7 +1295,7 @@ fn an_opening_after_a_close_ends_nothing_of_the_number() -> Outcome {
     let topic = registry.topic("job.finished").ok_or("the topic")?;
     let (first, _) = open_local(&registry)?;
     let number = first.id();
-    first.close(&registry);
+    first.close(&registry)?;
     // A subscription made under the number once the source closed is no subscription of it.
     registry
         .subscribe(number, &[topic])
@@ -1209,7 +1306,7 @@ fn an_opening_after_a_close_ends_nothing_of_the_number() -> Outcome {
         1,
         "only a source let go has its leftovers ended"
     );
-    next.close(&registry);
+    next.close(&registry)?;
     Ok(())
 }
 
@@ -1242,7 +1339,7 @@ fn a_source_let_go_while_its_place_reopens_leaves_no_subscription() -> Outcome {
             0,
             "round {round}: no subscription inherited"
         );
-        next.close(&registry);
+        next.close(&registry)?;
     }
     Ok(())
 }
@@ -1263,7 +1360,7 @@ fn an_unplaced_answer_crossing_an_opening_wakes_the_next_source() -> Outcome {
         let mut before = Some(before);
         move || {
             if let Some(before) = before.take() {
-                before.close(&registry);
+                let _ = before.close(&registry);
                 *next.borrow_mut() = open_local(&registry).ok();
             }
         }
@@ -1287,7 +1384,7 @@ fn an_unplaced_answer_crossing_an_opening_wakes_the_next_source() -> Outcome {
         .next_answer(&registry)
         .ok_or("the answer is in its queues")?;
     assert_eq!(answer.invocation.seq, 1);
-    next.close(&registry);
+    next.close(&registry)?;
     Ok(())
 }
 
@@ -1305,7 +1402,7 @@ fn a_sender_that_reads_the_queues_after_a_close_finds_none() -> Outcome {
         let mut local = Some(local);
         move || {
             if let Some(local) = local.take() {
-                local.close(&registry);
+                let _ = local.close(&registry);
             }
         }
     };
@@ -1354,7 +1451,7 @@ fn a_close_late_in_its_end_never_gives_its_queues_to_the_next_generation() -> Ou
         }
     };
     crate::boundary::AFTER_LOCAL_CLOSE.with(|pause| *pause.borrow_mut() = Some(Box::new(reopen)));
-    local.close(&registry);
+    local.close(&registry)?;
     crate::boundary::AFTER_LOCAL_CLOSE.with(|pause| pause.borrow_mut().take());
     let (next, _) = next.borrow_mut().take().ok_or("the place opened again")?;
     let (_, generation) = next.source.local.ok_or("its place")?;
@@ -1371,7 +1468,7 @@ fn a_close_late_in_its_end_never_gives_its_queues_to_the_next_generation() -> Ou
         registry.counters.local_answers_late.load(Ordering::Relaxed),
         1
     );
-    next.close(&registry);
+    next.close(&registry)?;
     Ok(())
 }
 
@@ -1389,11 +1486,11 @@ fn a_mark_left_raised_by_the_source_before_wakes_the_next() -> Outcome {
     let (first, _) = open_local(&registry)?;
     // Its answer raises the mark, never read: it stays raised.
     send_elsewhere(first.id())?;
-    first.close(&registry);
+    first.close(&registry)?;
     let (next, wakes) = open_local(&registry)?;
     send_elsewhere(next.id())?;
     assert_eq!(wakes.load(Ordering::SeqCst), 1, "the next source is woken");
-    next.close(&registry);
+    next.close(&registry)?;
     Ok(())
 }
 
@@ -1415,7 +1512,7 @@ fn a_place_closed_and_opened_again_while_answers_come_loses_none() -> Outcome {
             let mut seq = 0_u32;
             while !stop.load(Ordering::Relaxed) {
                 let generation = current.load(Ordering::Acquire);
-                let Some(slot) = registry.local_places.first() else {
+                let Some(slot) = registry.local_places.get(0) else {
                     return;
                 };
                 if generation == 0 {
@@ -1460,13 +1557,13 @@ fn a_place_closed_and_opened_again_while_answers_come_loses_none() -> Outcome {
             }
             current.store(0, Ordering::Release);
             received += got;
-            local.close(&registry);
+            local.close(&registry)?;
         }
         Ok(())
     })?;
     // What came after the last close goes at the next opening.
     let (last, _) = open_local(&registry)?;
-    last.close(&registry);
+    last.close(&registry)?;
     assert_eq!(
         received + let_go(&registry),
         sent.load(Ordering::Acquire),
@@ -1479,10 +1576,10 @@ fn a_place_closed_and_opened_again_while_answers_come_loses_none() -> Outcome {
 fn a_late_sender_waking_during_an_opening_never_leaves_the_next_source_unwoken() -> Outcome {
     const ROUNDS: u32 = 400;
     let registry = local_registry(&values_with(|values| values.local_sources_max = 1))?;
-    let slot = registry.local_places.first().ok_or("its place")?;
+    let slot = registry.local_places.get(0).ok_or("its place")?;
     for round in 0..ROUNDS {
         let (before, _) = open_local(&registry)?;
-        before.close(&registry);
+        before.close(&registry)?;
         let stop = std::sync::atomic::AtomicBool::new(false);
         // A sender of the generation before, past its read of the state, wakes the place while
         // it opens again: it may wake the next source, never raise its mark without a wake.
@@ -1507,7 +1604,7 @@ fn a_late_sender_waking_during_an_opening_never_leaves_the_next_source_unwoken()
             wakes.load(Ordering::SeqCst) >= 1,
             "round {round}: the next source is woken"
         );
-        next.close(&registry);
+        next.close(&registry)?;
     }
     Ok(())
 }
@@ -1545,7 +1642,7 @@ fn a_source_let_go_leaves_nothing_to_the_next() -> Outcome {
         2,
         "its answers counted never read"
     );
-    next.close(&registry);
+    next.close(&registry)?;
     let page = registry
         .call(&mut interface(), CallRequest::json("command.status", "{}"))
         .ready()
@@ -1567,13 +1664,20 @@ fn the_overflow_follows_a_smaller_capacity() -> Outcome {
         values.local_answers_capacity = least * 2;
     }))?;
     let (first, _) = open_local(&registry)?;
-    first.close(&registry);
+    first.close(&registry)?;
     let smaller = values_with(|values| {
         values.local_sources_max = 1;
         values.local_answers_capacity = least;
     });
     registry.apply_settings(&smaller, &CommandSettingsChanged::ALL);
     let (local, _) = open_local(&registry)?;
+    // The queues are made again at the smaller capacity, as the setting says.
+    let made = registry
+        .local_place_of(local.id())
+        .and_then(|slot| slot.files.load_full())
+        .ok_or("its queues")?;
+    assert_eq!(made.answers.capacity(), usize::try_from(least)?);
+    drop(made);
     for seq in 0..=least {
         registry.send_out(unplaced(local.id(), seq));
     }
@@ -1586,7 +1690,7 @@ fn the_overflow_follows_a_smaller_capacity() -> Outcome {
             .load(Ordering::Relaxed),
         1
     );
-    local.close(&registry);
+    local.close(&registry)?;
     Ok(())
 }
 
@@ -1630,7 +1734,7 @@ fn the_endpoint_is_woken_for_the_subscriptions_of_the_other_sources_only() -> Ou
         registry.events.remote_subscriptions[usize::from(topic.0)].load(Ordering::SeqCst),
         0
     );
-    local.close(&registry);
+    local.close(&registry)?;
     Ok(())
 }
 

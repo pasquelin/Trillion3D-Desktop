@@ -1124,6 +1124,8 @@ impl Registry {
     /// at most two atomic reads per topic the pass numbered, none for a topic it did not, none
     /// once the wake is decided; no wake when no one reads them.
     pub fn sort_events(&self, sorter: &mut EventSorter) -> u64 {
+        // What the local sources let go without their close left: one atomic read when none was.
+        self.end_local_sources_let_go();
         // Nothing emitted since the last pass: one read, nothing else.
         let pending = &self.events.pending.0;
         if !pending.load(Ordering::SeqCst) || !pending.swap(false, Ordering::SeqCst) {
