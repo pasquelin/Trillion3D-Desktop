@@ -9,22 +9,9 @@ use crate::backend::objects::NativeWait;
 use crate::memory::kinds::TextureDesc;
 use crate::memory::upload_ring::BackgroundRegion;
 use crate::retire::tests::{buffer_with, device, reference, texture_desc};
-use crate::settings::watch::{GpuReadbackSettings, GpuWaitSettings, WatchOptions};
+use crate::settings::watch::{GpuReadbackSettings, WatchOptions};
 use crate::submit::tests::service_point;
 use crate::tape::format::{BufferTexels, TextureCopy};
-
-/// Fixed (structure): how long a read of the tests may wait; the reference reaches its values
-/// at the end of each submission. The deadline a read hands to the device: under
-/// `gpu.wait.max_ms`, which refuses a longer wait, so not the bound of a wait of the tests
-/// (`TEST_WAIT_LIMIT`, core.md amendment 71).
-const TEST_WAIT: Duration = Duration::from_secs(5);
-
-/// The deadline a read of the tests hands to the device stays under the default of
-/// `gpu.wait.max_ms`: above it, the read is refused (`gpu.out_of_bounds`), never waited.
-#[test]
-fn the_wait_of_a_read_of_the_tests_stays_under_the_longest_wait() {
-    assert!(TEST_WAIT.as_millis() < u128::from(GpuWaitSettings::default().max_ms));
-}
 
 /// A texture of `width` × `height` texels of `rgba8_unorm` made with `usage`, holding `texels`,
 /// sent through a background region of `device` and copied off the image.
@@ -85,9 +72,11 @@ pub(crate) fn texture_sent(
     texture
 }
 
-/// The instant a read of the tests waits until.
+/// The instant a read of the tests waits until: the deadline of a step of the tests of the
+/// watcher, which the reference reaches at the end of each submission, and which stays under
+/// `gpu.wait.max_ms`.
 fn later() -> Instant {
-    Instant::now() + TEST_WAIT
+    Instant::now() + crate::watch::tests::BOUND
 }
 
 #[test]

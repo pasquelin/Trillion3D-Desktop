@@ -2311,7 +2311,7 @@ mod tests {
         assert!(closer.join().is_ok());
         assert!(given_back.is_ok(), "the closing waited for the folder");
         assert!(
-            until(|| { HELD_THREAD_ENDED.load(Ordering::SeqCst) }),
+            until(|| HELD_THREAD_ENDED.load(Ordering::SeqCst)),
             "the end of the thread that read the held folder never came"
         );
     }

@@ -1679,8 +1679,9 @@ pub(crate) mod tests {
 
     /// Fixed (structure): the bound of time of a step of a test, and the deadline its waits hand
     /// to the device: under `gpu.wait.max_ms`, which refuses a longer wait, so not the bound of a
-    /// wait of the tests (`TEST_WAIT_LIMIT`, core.md amendment 71).
-    const BOUND: Duration = Duration::from_secs(5);
+    /// wait of the tests (`TEST_WAIT_LIMIT`, core.md amendment 71). The reads of the tests
+    /// (`commands/read/tests.rs`) hand it too.
+    pub(crate) const BOUND: Duration = Duration::from_secs(5);
 
     /// The deadline the tests hand to the device stays under the default of `gpu.wait.max_ms`:
     /// above it, their waits are refused (`gpu.out_of_bounds`), never waited.

@@ -2555,8 +2555,6 @@ mod objects_served {
         Ok(())
     }
 
-    use t3dd_base::test_support::TEST_PAUSE;
-
     /// The ends `log` notes, `count` of them, read until the closing wait of a device of the
     /// default settings passed: what a watcher that closes a device notes after the stop.
     fn ends_in_time(log: &EndLog, count: usize) -> Vec<(&'static str, std::thread::ThreadId)> {
