@@ -105,7 +105,7 @@ pub mod commands {
     /// The root of the repository the surroundings of the call give; outside a repository, the
     /// file of the settings has no place.
     fn repository() -> Result<PathBuf, CommandError> {
-        surroundings().repository.ok_or_else(|| {
+        surroundings().repository.read().ok_or_else(|| {
             project_error(
                 "no repository holds the folder the tool was started from: the settings of the \
                  tooling have no file to read or write"
@@ -449,14 +449,7 @@ pub mod commands {
         let held = match ctx.files()?.read(&file.path) {
             Ok(bytes) => bytes == file.bytes,
             Err(error) if error.not_found => false,
-            Err(error) => {
-                return Err(CommandError::built(
-                    codes::IO_FAILED,
-                    &BUILT,
-                    format!("input or output failed on {}: {}", error.path, error.cause),
-                    Vec::new(),
-                ));
-            }
+            Err(error) => return Err(error.into_command()),
         };
         if held {
             return Ok(Applied::Unchanged);
@@ -504,7 +497,7 @@ mod tests {
     };
 
     use crate::commands::{TOOLING_RESERVE, Tool};
-    use crate::process::Surroundings;
+    use crate::process::{RepositoryRoot, Surroundings};
     use crate::settings::{PROJECT_FILE_INVALID, Resolved, SETS, Session, resolve};
 
     /// A file of the repository as its author keeps it: a head comment, a comment over each
@@ -545,7 +538,7 @@ format = "t3dd.settings.v1"
                 is_set: |_| false,
                 cargo: OsString::from("cargo"),
                 machine_lock: folder.path().join("machine.flock"),
-                repository: Some(repository),
+                repository: RepositoryRoot::given(Some(repository)),
                 data_folder: data.then(|| folder.path().join("data")),
             };
             let tool = match Tool::with_surroundings(surroundings) {
@@ -1100,6 +1093,29 @@ format = "t3dd.settings.v1"
         once.sort();
         once.dedup();
         assert_eq!(once.len(), held);
+    }
+
+    #[test]
+    fn the_catalogue_and_the_help_never_read_the_root_of_the_repository() {
+        let tool = match Tool::new() {
+            Ok(tool) => tool,
+            Err(error) => panic!("the tool is made: {error}"),
+        };
+        // What the entry points `catalog` and `help` do: the registry made and frozen, its
+        // storage with it, then the catalogue or the help written.
+        assert!(!tool.registry.catalog().full.is_empty());
+        assert!(!crate::commands::help(&tool.registry).is_empty());
+        assert!(!tool.surroundings.repository.was_read());
+        // A command of the repository reads it, once, for the copies of the surroundings too.
+        let envelope = match tool
+            .call("dev.setting.list", "{}", false, Box::new(io::sink()))
+            .0
+        {
+            Ok(envelope) => envelope,
+            Err(message) => panic!("dev.setting.list ends in the call: {message}"),
+        };
+        assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+        assert!(tool.surroundings.repository.was_read());
     }
 
     #[test]

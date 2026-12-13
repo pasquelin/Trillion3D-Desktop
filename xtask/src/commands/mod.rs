@@ -43,6 +43,7 @@ use std::env;
 use std::io::Write;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use serde_json::Value;
@@ -50,15 +51,17 @@ use t3dd_base::{BuiltDetail, HostKind, HostProfile, MessageTemplate, SessionSeed
 use t3dd_command::grammar::{
     ARG_OPTION, ARGS_OPTION, CALL_ENTRY, CATALOG_ENTRY, DRY_RUN_OPTION, TOOL_ALIAS,
 };
+use t3dd_command::persist::{PendingNames, StorageLock};
 use t3dd_command::{
     AuthorKind, BackgroundRunner, CallOrigin, CallRequest, CallSource, CallTicket, Capabilities,
     CommandError, CommandSet, CommandSettingsValues, Envelope, Grants, HostFacts, JobPoll, JobTask,
     NativeFiles, RegistrationError, Registry, RegistryBuilder, ShippedOutput, SpawnRefused, Status,
-    StorageRoot, codes,
+    StorageBackend, StorageError, StorageOp, StoragePath, StorageResult, StorageRoot, StorageStart,
+    StorageTicket, StorageWake, codes,
 };
 
 use crate::error::{Answer, EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE, Error};
-use crate::process::Surroundings;
+use crate::process::{RepositoryRoot, Surroundings};
 
 /// The entry point that writes the help.
 pub const HELP_ENTRY: &str = "help";
@@ -170,6 +173,112 @@ impl Drop for Unseat {
     }
 }
 
+/// The native storage of the engine for the tool, its roots made at the first operation of a
+/// command: the repository (the root `project`) is read then, never by a start that runs no
+/// command of the repository (the catalogue, the help); the reserve of the tooling is the root
+/// `backup`. A root the surroundings do not give refuses its paths.
+struct ToolFiles {
+    /// The root of the repository, read at the first operation.
+    repository: RepositoryRoot,
+    /// The reserve of the tooling, under the folder of data.
+    reserve: Option<PathBuf>,
+    /// The storage with its roots, made at the first operation.
+    native: OnceLock<NativeFiles>,
+    /// The storage without a root: what answers the registry when it looks at the root of the
+    /// checkpoints (at its freeze, their lock and those left), which the tool never keeps.
+    unplaced: NativeFiles,
+}
+
+impl ToolFiles {
+    /// The storage with its roots, made once.
+    fn native(&self) -> &NativeFiles {
+        self.native.get_or_init(|| {
+            let roots = self
+                .repository
+                .read()
+                .map(|repository| (StorageRoot::Project, repository))
+                .into_iter()
+                .chain(
+                    self.reserve
+                        .clone()
+                        .map(|reserve| (StorageRoot::Backup, reserve)),
+                )
+                .collect();
+            NativeFiles::new(roots)
+        })
+    }
+}
+
+/// The root `op` works in: that of its path, of the first of its two paths, or the one it names.
+fn root_of(op: &StorageOp<'_>) -> StorageRoot {
+    match op {
+        StorageOp::Read(path)
+        | StorageOp::Exists(path)
+        | StorageOp::Remove(path)
+        | StorageOp::List(path)
+        | StorageOp::ListFolders(path)
+        | StorageOp::RemoveFolder(path)
+        | StorageOp::SyncFolder(path)
+        | StorageOp::ReadAtMost { path, .. }
+        | StorageOp::Write { path, .. }
+        | StorageOp::Rename { from: path, .. }
+        | StorageOp::LinkOrCopy { from: path, .. } => path.root,
+        StorageOp::RootExists(root) => *root,
+    }
+}
+
+impl StorageBackend for ToolFiles {
+    fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
+        if root_of(&op) == StorageRoot::Checkpoint {
+            return self.unplaced.begin(op, wake);
+        }
+        self.native().begin(op, wake)
+    }
+
+    fn take(&self, ticket: StorageTicket) -> Option<StorageResult> {
+        self.native.get().and_then(|native| native.take(ticket))
+    }
+
+    fn woken(&self, out: &mut dyn FnMut(StorageWake)) {
+        if let Some(native) = self.native.get() {
+            native.woken(out);
+        }
+    }
+
+    fn answers_at_once(&self) -> bool {
+        // The same kind of storage, with or without its roots.
+        self.unplaced.answers_at_once()
+    }
+
+    fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
+        self.native().try_lock(path)
+    }
+
+    fn write_locked(
+        &self,
+        path: &StoragePath,
+        bytes: &[u8],
+        sync: bool,
+    ) -> Result<Option<StorageLock>, StorageError> {
+        self.native().write_locked(path, bytes, sync)
+    }
+
+    fn create_locked(
+        &self,
+        path: &StoragePath,
+        attempts: u32,
+    ) -> Result<StorageLock, StorageError> {
+        if path.root == StorageRoot::Checkpoint {
+            return self.unplaced.create_locked(path, attempts);
+        }
+        self.native().create_locked(path, attempts)
+    }
+
+    fn pending_names(&self) -> Option<&PendingNames> {
+        self.native().pending_names()
+    }
+}
+
 /// The registry of the tool.
 pub struct Tool {
     /// The registry: the commands of [`SETS`].
@@ -199,18 +308,17 @@ impl Tool {
             .map(|folder| folder.join(TOOLING_RESERVE));
         let mut settings = CommandSettingsValues::with_rules(None, MEMORY_ALLOWED_BYTES);
         settings.persist_backup_dir.clone_from(&reserve);
-        let roots = surroundings
-            .repository
-            .clone()
-            .map(|repository| (StorageRoot::Project, repository))
-            .into_iter()
-            .chain(reserve.map(|reserve| (StorageRoot::Backup, reserve)))
-            .collect();
+        let files = ToolFiles {
+            repository: surroundings.repository.clone(),
+            reserve,
+            native: OnceLock::new(),
+            unplaced: NativeFiles::new(Vec::new()),
+        };
         let mut builder = RegistryBuilder::new(&[], &settings, HOST);
         for set in SETS {
             builder.add_set(set)?;
         }
-        builder.with_storage(Box::new(NativeFiles::new(roots)));
+        builder.with_storage(Box::new(files));
         let registry = builder.freeze()?;
         let (sender, jobs) = mpsc::channel();
         // A registry just frozen has no runner yet: this one is always installed.

@@ -307,7 +307,7 @@ pub fn surroundings(
         is_set,
         cargo: cargo.as_os_str().to_owned(),
         machine_lock: machine_lock(tools),
-        repository: None,
+        repository: tool_process::RepositoryRoot::given(None),
         data_folder: None,
     }
 }

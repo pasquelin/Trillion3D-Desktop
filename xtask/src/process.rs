@@ -7,9 +7,9 @@ use std::hash::{BuildHasher, RandomState};
 use std::io::{self, BufRead, BufReader, PipeWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, FailureOutput, Result};
@@ -563,8 +563,8 @@ pub struct Surroundings {
     pub machine_lock: PathBuf,
     /// The root of the repository that holds the folder the tool was started from: the root
     /// `project` of the storage of the tool, and the repository whose settings the commands
-    /// `dev.setting.*` read and write; none outside a repository.
-    pub repository: Option<PathBuf>,
+    /// `dev.setting.*` read and write; none outside a repository. Read at its first use only.
+    pub repository: RepositoryRoot,
     /// The folder of data of the person, as the one reading of the folders of the person gives
     /// it (`t3dd_user_folders`), never guessed: the reserve of the kept copies of the tool lies
     /// under it; none when the system gives none.
@@ -572,18 +572,47 @@ pub struct Surroundings {
 }
 
 impl Surroundings {
-    /// Those of the process: the repository read once, by the rule of the root of the workspace
-    /// (the top of the git repository of the current folder).
+    /// Those of the process: the repository read at its first use, never before.
     pub fn of_the_process() -> Self {
         Self {
             is_set: crate::settings::set_in_environment,
             cargo: cargo_program(),
             machine_lock: bench_runner::machine_lock(),
-            repository: std::env::current_dir()
-                .ok()
-                .and_then(|folder| repository_root(&folder).ok()),
+            repository: RepositoryRoot::default(),
             data_folder: t3dd_user_folders::read_user_folders().data,
         }
+    }
+}
+
+/// The root of the repository the tool works on, read once, at its first use, so that a start
+/// that runs no command of the repository (the catalogue, the help) never reads it: that of the
+/// folder the process was started from, by the rule of the root of the workspace (the top of the
+/// git repository of the current folder), kept once read for every copy of the surroundings.
+#[derive(Clone, Debug, Default)]
+pub struct RepositoryRoot(Arc<OnceLock<Option<PathBuf>>>);
+
+impl RepositoryRoot {
+    /// A root given, never read from the process: that of a test, or none.
+    #[cfg(test)]
+    pub fn given(root: Option<PathBuf>) -> Self {
+        Self(Arc::new(OnceLock::from(root)))
+    }
+
+    /// The root; none outside a repository.
+    pub fn read(&self) -> Option<PathBuf> {
+        self.0
+            .get_or_init(|| {
+                env::current_dir()
+                    .ok()
+                    .and_then(|folder| repository_root(&folder).ok())
+            })
+            .clone()
+    }
+
+    /// Whether the root was read, or given, already.
+    #[cfg(test)]
+    pub fn was_read(&self) -> bool {
+        self.0.get().is_some()
     }
 }
 
