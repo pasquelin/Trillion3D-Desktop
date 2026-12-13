@@ -137,7 +137,7 @@ fn derived_declaration_reads_as_written() {
     assert!(matches!(
         atlas.default,
         DefaultRule::Derived {
-            reads: ["memory.allowed_bytes"],
+            reads: [t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES],
             ..
         }
     ));

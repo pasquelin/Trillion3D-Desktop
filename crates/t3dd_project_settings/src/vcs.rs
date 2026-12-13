@@ -5,8 +5,6 @@
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{CombinationError, SettingList, SettingSetValue, Settings};
 
-use crate::sets::setting_name;
-
 /// The list of patterns `patterns`, as a setting holds it.
 pub fn pattern_list(patterns: &[&str]) -> SettingList<String> {
     let owned: Vec<String> = patterns
@@ -17,10 +15,10 @@ pub fn pattern_list(patterns: &[&str]) -> SettingList<String> {
 }
 
 /// `project.vcs.lfs_patterns`, as a refusal of the check of the set names it.
-const LFS_PATTERNS_SETTING: &[&str] = &[setting_name(VcsSettings::LFS_PATTERNS)];
+const LFS_PATTERNS_SETTING: &[&str] = &[VcsSettings::LFS_PATTERNS_NAME];
 
 /// `project.vcs.ignore_patterns`, as a refusal of the check of the set names it.
-const IGNORE_PATTERNS_SETTING: &[&str] = &[setting_name(VcsSettings::IGNORE_PATTERNS)];
+const IGNORE_PATTERNS_SETTING: &[&str] = &[VcsSettings::IGNORE_PATTERNS_NAME];
 
 /// The form of a heavy pattern, said by its refusals.
 const PATTERN_FORM: &str = "each pattern holds on one line, without a control character, and is \
@@ -189,9 +187,6 @@ impl VcsSettings {
 mod tests {
     use super::*;
 
-    const LFS: &str = VcsSettings::LFS_PATTERNS_NAME;
-    const IGNORE: &str = VcsSettings::IGNORE_PATTERNS_NAME;
-
     /// The settings of today with the heavy patterns `patterns`.
     fn heavy(patterns: &[&str]) -> VcsSettings {
         VcsSettings {
@@ -238,11 +233,17 @@ mod tests {
     fn an_empty_pattern_is_refused_with_the_reason_of_its_file() {
         assert_eq!(
             fault_of(&heavy(&["*.png", ""])),
-            Some((&[LFS][..], PATTERN_FORM))
+            Some((&[VcsSettings::LFS_PATTERNS_NAME][..], PATTERN_FORM))
         );
         // An empty path is refused with the reason of .gitignore, not that of the attributes.
         let empty = fault_of(&ignored(&[""]));
-        assert_eq!(empty, Some((&[IGNORE][..], IGNORE_PATTERN_FORM)));
+        assert_eq!(
+            empty,
+            Some((
+                &[VcsSettings::IGNORE_PATTERNS_NAME][..],
+                IGNORE_PATTERN_FORM
+            ))
+        );
         assert!(empty.is_some_and(|(_, reason)| {
             reason.contains(".gitignore") && !reason.contains("attributes")
         }));
@@ -254,7 +255,11 @@ mod tests {
         // saying why and how to mean the character itself.
         for (pattern, said) in [("!draft.bin", "negative"), ("[attr]heavy", "macro")] {
             let fault = fault_of(&heavy(&["*.png", pattern]));
-            assert_eq!(fault, Some((&[LFS][..], HEAVY_PATTERN_MARKS)), "{pattern}");
+            assert_eq!(
+                fault,
+                Some((&[VcsSettings::LFS_PATTERNS_NAME][..], HEAVY_PATTERN_MARKS)),
+                "{pattern}"
+            );
             assert!(HEAVY_PATTERN_MARKS.contains(said), "{said}");
         }
         // Escaped, they are patterns of the character itself.
@@ -274,7 +279,10 @@ mod tests {
         for pattern in ["#notes", "   ", "a b ", "a\\\\ "] {
             assert_eq!(
                 fault_of(&ignored(&[pattern])),
-                Some((&[IGNORE][..], IGNORE_PATTERN_MARKS)),
+                Some((
+                    &[VcsSettings::IGNORE_PATTERNS_NAME][..],
+                    IGNORE_PATTERN_MARKS
+                )),
                 "{pattern:?}"
             );
         }
@@ -287,10 +295,14 @@ mod tests {
         for (settings, named, reason) in [
             (
                 heavy(&["*.png", "*.rs merge=binary\n*.toml"]),
-                LFS,
+                VcsSettings::LFS_PATTERNS_NAME,
                 PATTERN_FORM,
             ),
-            (ignored(&["target/\r"]), IGNORE, IGNORE_PATTERN_FORM),
+            (
+                ignored(&["target/\r"]),
+                VcsSettings::IGNORE_PATTERNS_NAME,
+                IGNORE_PATTERN_FORM,
+            ),
         ] {
             let fault = patterns_hold_on_one_line(&settings).err();
             assert_eq!(

@@ -1126,7 +1126,7 @@ fn present_reload_recreates_surfaces_in_kept_windows() {
 /// learns the value (it runs on the surface made with two).
 #[test]
 fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
-    const NAME: &str = "present.layer_images";
+    const NAME: &str = crate::settings::PresentBaseSettings::LAYER_IMAGES_NAME;
     let three = t3dd_settings::SettingType::to_value(&crate::settings::LayerImagesChoice::Three);
     let mut bench = Bench::new(true);
     let window = bench.window();
@@ -1505,7 +1505,7 @@ fn a_window_on_another_display_takes_its_cadence() {
 /// times out of three).
 #[test]
 fn a_new_thread_class_is_said_in_force_once_the_threads_pose_it() {
-    const NAME: &str = "present.thread_class";
+    const NAME: &str = crate::settings::PresentBaseSettings::THREAD_CLASS_NAME;
     let economy = t3dd_tasks::DedicatedClass::Economy;
     let value = SettingValue::Choice(crate::settings::class_rank(economy));
     let mut bench = Bench::new(true);
@@ -1594,7 +1594,7 @@ fn a_new_thread_class_is_said_in_force_once_the_threads_pose_it() {
 /// before); the module said reloaded with the period of the stage left as it was added.
 #[test]
 fn a_new_fallback_refresh_hz_is_said_in_force_once_the_periods_are_posed() {
-    const NAME: &str = "present.fallback_refresh_hz";
+    const NAME: &str = crate::settings::PresentBaseSettings::FALLBACK_REFRESH_HZ_NAME;
     const SLOWER_HZ: u32 = 30;
     let value = SettingValue::Unsigned(u64::from(SLOWER_HZ));
     let mut bench = Bench::of(&Setup {
@@ -2167,7 +2167,7 @@ fn the_mode_follows_the_setting_and_is_said() {
     assert_eq!(status.surface_mode.as_deref(), Some("mailbox"));
     let mut listener = bench.listen(&["present.mode_changed"]);
     bench.change_setting(
-        "present.mode",
+        crate::settings::PresentBaseSettings::MODE_NAME,
         t3dd_settings::SettingType::to_value(&crate::settings::ModeChoice::Fifo),
     );
     // Waited for by the event the test reads, said after the mode is set on the surface.
@@ -2228,7 +2228,7 @@ fn the_images_in_flight_are_said_and_held_under_the_device() {
             "{capacity:?}"
         );
         bench.change_setting(
-            "present.images_in_flight",
+            crate::settings::PresentBaseSettings::IMAGES_IN_FLIGHT_NAME,
             t3dd_settings::SettingType::to_value(&crate::settings::InFlightChoice::Two),
         );
         // Kept once the surface is made again with the images of the layer the setting asks:

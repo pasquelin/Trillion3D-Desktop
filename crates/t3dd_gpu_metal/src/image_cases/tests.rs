@@ -402,7 +402,7 @@ fn a_refused_growth_is_said_and_not_retried() {
     assert!(
         matches!(
             refused.map(|refused| refused.error),
-            Some(GpuError::TableFull { capacity, setting: "gpu.pools.max_per_queue", .. })
+            Some(GpuError::TableFull { capacity, setting: t3dd_gpu::GpuPoolSettings::MAX_PER_QUEUE_NAME, .. })
                 if capacity == metal.pools_per_queue.get()
         ),
         "{refused:?}"

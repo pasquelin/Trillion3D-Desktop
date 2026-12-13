@@ -99,24 +99,24 @@ fn reference_facts() -> FactSet {
 fn every_task_set_enters_the_registry() {
     let registry = registry(HostProfile::Development, reference_facts());
     for name in [
-        "task.frame_workers",
-        "task.perf_hint",
-        "task.perf_hint.queue_slots",
-        "task.service.max_blocking",
-        "task.spin_before_sleep_ratio.service",
-        "task.stack_bytes.dedicated.link",
-        "task.dedicated_class.peripheral_clock",
-        "task.graphs.limit",
-        "task.ports.max",
-        "task.throttle.release_factor",
-        "task.topology.reread_interval_ms",
-        "task.editor.class_while_playing",
-        "task.panic.on_system",
-        "task.test.shuffle_seed",
-        "task.job_slots",
-        "task.max_lanes",
-        "task.max_lane_capacity",
-        "task.boxed_task_slots",
+        t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME,
+        t3dd_tasks::TaskSettings::PERF_HINT_NAME,
+        t3dd_tasks::TaskPerfHintSettings::QUEUE_SLOTS_NAME,
+        t3dd_tasks::TaskServiceSettings::MAX_BLOCKING_NAME,
+        t3dd_tasks::TaskSpinRatioSettings::SERVICE_NAME,
+        t3dd_tasks::TaskDedicatedStackSettings::LINK_NAME,
+        t3dd_tasks::TaskDedicatedClassSettings::PERIPHERAL_CLOCK_NAME,
+        t3dd_tasks::GraphTableSettings::LIMIT_NAME,
+        t3dd_tasks::TaskPortsSettings::MAX_NAME,
+        t3dd_tasks::TaskThrottleSettings::RELEASE_FACTOR_NAME,
+        t3dd_tasks::TaskTopologySettings::REREAD_INTERVAL_MS_NAME,
+        t3dd_tasks::TaskEditorSettings::CLASS_WHILE_PLAYING_NAME,
+        t3dd_tasks::TaskPanicSettings::ON_SYSTEM_NAME,
+        t3dd_tasks::TaskTestSettings::SHUFFLE_SEED_NAME,
+        t3dd_tasks::TaskSettings::JOB_SLOTS_NAME,
+        t3dd_tasks::TaskSettings::MAX_LANES_NAME,
+        t3dd_tasks::TaskSettings::MAX_LANE_CAPACITY_NAME,
+        t3dd_tasks::TaskSettings::BOXED_TASK_SLOTS_NAME,
     ] {
         assert!(declared(&registry, name), "{name} is declared");
     }
@@ -129,20 +129,20 @@ fn derived_defaults_follow_the_rule_of_the_workers() {
     let measure = registry(HostProfile::Development, reference_facts());
     let plan = plan_workers(&eight_and_four(), 0, &TaskRuleSettings::default().rules());
     assert_eq!(
-        value(&measure, "task.frame_workers"),
+        value(&measure, t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME),
         SettingValue::Unsigned(u64::from(plan.frame))
     );
     assert_eq!(
-        value(&measure, "task.service_workers"),
+        value(&measure, t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME),
         SettingValue::Unsigned(u64::from(plan.service))
     );
     assert_eq!(
-        value(&measure, "task.max_participants"),
+        value(&measure, t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME),
         SettingValue::Unsigned(12)
     );
     // Two levels: the service sleeps at once there.
     assert_eq!(
-        value(&measure, "task.spin_before_sleep_ratio.service"),
+        value(&measure, t3dd_tasks::TaskSpinRatioSettings::SERVICE_NAME),
         SettingValue::Float(0.0)
     );
     // Two levels, without their capacity: the service goes below the default class, and does
@@ -155,55 +155,83 @@ fn derived_defaults_follow_the_rule_of_the_workers() {
     ] {
         let on = registry(
             HostProfile::Development,
-            reference_facts().with("os", FactValue::Text(os.into())),
+            reference_facts().with(t3dd_settings::fact_names::OS, FactValue::Text(os.into())),
         );
         assert_eq!(
-            ServiceClass::from_value(&value(&on, "task.service_class")).map(ServiceClass::class),
+            ServiceClass::from_value(&value(&on, t3dd_tasks::TaskSettings::SERVICE_CLASS_NAME))
+                .map(ServiceClass::class),
             Ok(service_class_rule(system, 2)),
             "{os}"
         );
     }
     assert_eq!(
-        value(&measure, "task.service_helps_frame"),
+        value(&measure, t3dd_tasks::TaskSettings::SERVICE_HELPS_FRAME_NAME),
         ServiceHelps::Never.to_value()
     );
     // Levels without capacity and no measure: no ratio, no factor, no threshold of return.
     let unmeasured = registry(
         HostProfile::Development,
-        reference_facts().with("cpu.level_ratio", FactValue::Absent),
+        reference_facts().with(
+            t3dd_settings::fact_names::CPU_LEVEL_RATIO,
+            FactValue::Absent,
+        ),
     );
     assert_eq!(
-        value(&unmeasured, "task.throttle.level_ratio"),
+        value(
+            &unmeasured,
+            t3dd_tasks::TaskThrottleSettings::LEVEL_RATIO_NAME
+        ),
         SettingValue::Empty
     );
     assert_eq!(
-        value(&unmeasured, "task.throttle.slowdown_factor"),
+        value(
+            &unmeasured,
+            t3dd_tasks::TaskThrottleSettings::SLOWDOWN_FACTOR_NAME
+        ),
         SettingValue::Empty
     );
     assert_eq!(
-        value(&unmeasured, "task.throttle.release_factor"),
+        value(
+            &unmeasured,
+            t3dd_tasks::TaskThrottleSettings::RELEASE_FACTOR_NAME
+        ),
         SettingValue::Empty
     );
     // Ten intervals of rereading.
     assert_eq!(
-        value(&measure, "task.throttle.max_probe_age_ms"),
+        value(
+            &measure,
+            t3dd_tasks::TaskThrottleSettings::MAX_PROBE_AGE_MS_NAME
+        ),
         SettingValue::Unsigned(20_000)
     );
 }
 
 #[test]
 fn a_measured_ratio_gives_the_factor_and_its_return() {
-    let facts = reference_facts().with("cpu.level_ratio", FactValue::Float(1.36));
+    let facts = reference_facts().with(
+        t3dd_settings::fact_names::CPU_LEVEL_RATIO,
+        FactValue::Float(1.36),
+    );
     let registry = registry(HostProfile::Development, facts);
     assert_eq!(
-        value(&registry, "task.throttle.level_ratio"),
+        value(
+            &registry,
+            t3dd_tasks::TaskThrottleSettings::LEVEL_RATIO_NAME
+        ),
         SettingValue::Float(1.36)
     );
-    let SettingValue::Float(factor) = value(&registry, "task.throttle.slowdown_factor") else {
+    let SettingValue::Float(factor) = value(
+        &registry,
+        t3dd_tasks::TaskThrottleSettings::SLOWDOWN_FACTOR_NAME,
+    ) else {
         panic!("a factor");
     };
     assert!((factor - 1.36 * 1.25).abs() < 1e-9, "{factor}");
-    let SettingValue::Float(release) = value(&registry, "task.throttle.release_factor") else {
+    let SettingValue::Float(release) = value(
+        &registry,
+        t3dd_tasks::TaskThrottleSettings::RELEASE_FACTOR_NAME,
+    ) else {
         panic!("a threshold of return");
     };
     assert!(
@@ -216,12 +244,12 @@ fn a_measured_ratio_gives_the_factor_and_its_return() {
 fn node_timing_follows_the_host() {
     let development = registry(HostProfile::Development, FactSet::new());
     assert_eq!(
-        value(&development, "task.node_timing"),
+        value(&development, t3dd_tasks::TaskSettings::NODE_TIMING_NAME),
         SettingValue::Bool(true)
     );
     let shipped = registry(HostProfile::ShippedGame, FactSet::new());
     assert_eq!(
-        value(&shipped, "task.node_timing"),
+        value(&shipped, t3dd_tasks::TaskSettings::NODE_TIMING_NAME),
         SettingValue::Bool(false)
     );
 }
@@ -246,8 +274,16 @@ fn release_not_below_slowdown_refused() {
     let Err(error) = check(TaskThrottleSettings::DECL, &throttle) else {
         panic!("refused");
     };
-    assert!(error.settings.contains(&"task.throttle.slowdown_factor"));
-    assert!(error.settings.contains(&"task.throttle.release_factor"));
+    assert!(
+        error
+            .settings
+            .contains(&t3dd_tasks::TaskThrottleSettings::SLOWDOWN_FACTOR_NAME)
+    );
+    assert!(
+        error
+            .settings
+            .contains(&t3dd_tasks::TaskThrottleSettings::RELEASE_FACTOR_NAME)
+    );
     throttle.release_factor = Some(1.75);
     assert!(check(TaskThrottleSettings::DECL, &throttle).is_ok());
     // The check applies to two values present only: a blocked probe has neither.
@@ -258,14 +294,23 @@ fn release_not_below_slowdown_refused() {
     throttle.level_interrupt_factor = 1.0;
     assert!(check(TaskThrottleSettings::DECL, &throttle).is_err());
     // The registry derives the threshold of return under the factor it derives.
-    let facts = reference_facts().with("cpu.level_ratio", FactValue::Float(2.0));
+    let facts = reference_facts().with(
+        t3dd_settings::fact_names::CPU_LEVEL_RATIO,
+        FactValue::Float(2.0),
+    );
     let registry = registry(HostProfile::Development, facts);
     assert_eq!(
-        value(&registry, "task.throttle.slowdown_factor"),
+        value(
+            &registry,
+            t3dd_tasks::TaskThrottleSettings::SLOWDOWN_FACTOR_NAME
+        ),
         SettingValue::Float(2.5)
     );
     assert_eq!(
-        value(&registry, "task.throttle.release_factor"),
+        value(
+            &registry,
+            t3dd_tasks::TaskThrottleSettings::RELEASE_FACTOR_NAME
+        ),
         SettingValue::Float(1.75)
     );
 }
@@ -300,7 +345,9 @@ fn an_authored_value_reaches_the_scheduler_and_a_rule_does_not() {
     sets.apply_to(&mut config, &|name| {
         matches!(
             name,
-            "task.frame_workers" | "task.throttle.level_ratio" | "task.throttle.release_factor"
+            t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME
+                | t3dd_tasks::TaskThrottleSettings::LEVEL_RATIO_NAME
+                | t3dd_tasks::TaskThrottleSettings::RELEASE_FACTOR_NAME
         )
     });
     assert_eq!(config.frame_workers, Count::Set(3));
@@ -327,9 +374,15 @@ fn an_authored_value_reaches_the_scheduler_and_a_rule_does_not() {
 #[test]
 fn editor_class_while_playing_is_absent_from_a_shipped_game() {
     let shipped = registry(HostProfile::ShippedGame, FactSet::new());
-    assert!(!declared(&shipped, "task.editor.class_while_playing"));
+    assert!(!declared(
+        &shipped,
+        t3dd_tasks::TaskEditorSettings::CLASS_WHILE_PLAYING_NAME
+    ));
     let development = registry(HostProfile::Development, FactSet::new());
-    assert!(declared(&development, "task.editor.class_while_playing"));
+    assert!(declared(
+        &development,
+        t3dd_tasks::TaskEditorSettings::CLASS_WHILE_PLAYING_NAME
+    ));
 }
 
 #[test]
@@ -354,12 +407,15 @@ fn the_age_of_the_probe_stays_within_its_bounds() {
             HostProfile::Development,
             reference_facts(),
             &[(
-                "task.topology.reread_interval_ms",
+                t3dd_tasks::TaskTopologySettings::REREAD_INTERVAL_MS_NAME,
                 SettingValue::Unsigned(interval),
             )],
         );
         assert_eq!(
-            value(&registry, "task.throttle.max_probe_age_ms"),
+            value(
+                &registry,
+                t3dd_tasks::TaskThrottleSettings::MAX_PROBE_AGE_MS_NAME
+            ),
             SettingValue::Unsigned(age),
             "{interval}"
         );
@@ -412,10 +468,13 @@ fn the_values_of_the_rule_change_the_numbers_of_workers() {
     let authored = registry_with(
         HostProfile::Development,
         reference_facts(),
-        &[("task.rule.frame_min_share", SettingValue::Float(1.0))],
+        &[(
+            t3dd_tasks::TaskRuleSettings::FRAME_MIN_SHARE_NAME,
+            SettingValue::Float(1.0),
+        )],
     );
     assert_eq!(
-        value(&authored, "task.frame_workers"),
+        value(&authored, t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME),
         SettingValue::Unsigned(u64::from(after.frame))
     );
     let mut sets = TaskSettingSets::default();
@@ -445,12 +504,12 @@ fn the_shares_of_the_rule_change_what_it_gives() {
         HostProfile::Development,
         reference_facts(),
         &[(
-            "task.rule.service_min_share",
+            t3dd_tasks::TaskRuleSettings::SERVICE_MIN_SHARE_NAME,
             SettingValue::Float(*TaskRuleSettings::SERVICE_MIN_SHARE_RANGE.end()),
         )],
     );
     assert_eq!(
-        value(&authored, "task.service_workers"),
+        value(&authored, t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME),
         SettingValue::Unsigned(u64::from(service.service))
     );
     // Every worker of service may block.
@@ -497,9 +556,9 @@ fn the_shares_of_the_rule_change_what_it_gives() {
 fn the_rules_of_the_reserves_change_their_places() {
     let defaults = registry(HostProfile::Development, reference_facts());
     for (reserve, least) in [
-        ("task.job_slots", 1_024_u64),
-        ("task.global_queue_slots", 2_048),
-        ("task.fixed_task_slots", 8_192),
+        (t3dd_tasks::TaskSettings::JOB_SLOTS_NAME, 1_024_u64),
+        (t3dd_tasks::TaskSettings::GLOBAL_QUEUE_SLOTS_NAME, 2_048),
+        (t3dd_tasks::TaskSettings::FIXED_TASK_SLOTS_NAME, 8_192),
     ] {
         let name = format!("{reserve}.least");
         let authored = registry_with(
@@ -520,12 +579,12 @@ fn the_rules_of_the_reserves_change_their_places() {
         HostProfile::Development,
         reference_facts(),
         &[(
-            "task.fixed_task_slots.per_participant",
+            t3dd_tasks::TaskFixedTaskSlotsSettings::PER_PARTICIPANT_NAME,
             SettingValue::Unsigned(1_000),
         )],
     );
     assert_eq!(
-        count_of(&per, "task.fixed_task_slots"),
+        count_of(&per, t3dd_tasks::TaskSettings::FIXED_TASK_SLOTS_NAME),
         1_000 * reserved(&per)
     );
     let mut sets = TaskSettingSets::default();
@@ -572,16 +631,22 @@ fn the_new_settings_reach_the_scheduler() {
         HostProfile::Development,
         reference_facts(),
         &[(
-            "task.throttle.max_probe_age_intervals",
+            t3dd_tasks::TaskThrottleSettings::MAX_PROBE_AGE_INTERVALS_NAME,
             SettingValue::Unsigned(20),
         )],
     );
-    let interval = match value(&authored, "task.topology.reread_interval_ms") {
+    let interval = match value(
+        &authored,
+        t3dd_tasks::TaskTopologySettings::REREAD_INTERVAL_MS_NAME,
+    ) {
         SettingValue::Unsigned(interval) => interval,
         other => panic!("{other:?}"),
     };
     assert_eq!(
-        value(&authored, "task.throttle.max_probe_age_ms"),
+        value(
+            &authored,
+            t3dd_tasks::TaskThrottleSettings::MAX_PROBE_AGE_MS_NAME
+        ),
         SettingValue::Unsigned(interval * 20)
     );
 }
@@ -664,7 +729,7 @@ fn the_values_of_the_tests_of_the_topology_are_the_defaults() {
 fn machine_of(units: u32) -> FactSet {
     let name = t3dd_base::test_support::name_key("performance");
     FactSet::new().with(
-        "cpu.levels",
+        t3dd_settings::fact_names::CPU_LEVELS,
         FactValue::Levels(Box::new([t3dd_settings::CpuLevel {
             name,
             available: units,
@@ -695,15 +760,18 @@ fn written_frame_workers_raise_the_participants() {
         let registry = registry_with(
             HostProfile::Development,
             facts,
-            &[("task.frame_workers", SettingValue::Unsigned(written))],
+            &[(
+                t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME,
+                SettingValue::Unsigned(written),
+            )],
         );
         assert_eq!(
-            count_of(&registry, "task.frame_workers"),
+            count_of(&registry, t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME),
             written,
             "{units}"
         );
         assert_eq!(
-            count_of(&registry, "task.max_participants"),
+            count_of(&registry, t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME),
             written + 1,
             "{units}"
         );
@@ -713,13 +781,19 @@ fn written_frame_workers_raise_the_participants() {
         HostProfile::Development,
         machine_of(4),
         &[
-            ("task.frame_workers", SettingValue::Unsigned(8)),
-            ("task.max_participants", SettingValue::Unsigned(8)),
+            (
+                t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME,
+                SettingValue::Unsigned(8),
+            ),
+            (
+                t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME,
+                SettingValue::Unsigned(8),
+            ),
         ],
     );
     let (frame, participants) = (
-        count_of(&registry, "task.frame_workers"),
-        count_of(&registry, "task.max_participants"),
+        count_of(&registry, t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME),
+        count_of(&registry, t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME),
     );
     // The registry takes off the line of `task.max_participants`, which falls back to its
     // rule: one more than the frame workers written (zone 2 T2 of the second review).
@@ -735,18 +809,21 @@ fn a_written_service_past_the_most_places_is_taken() {
     let most = u64::from(*TaskSettings::MAX_PARTICIPANTS_RANGE.end());
     let rule = count_of(
         &registry(HostProfile::Development, machine_of(units)),
-        "task.service_workers",
+        t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME,
     );
     assert!(written > rule, "{rule}");
     let registry = registry_with(
         HostProfile::Development,
         machine_of(units),
-        &[("task.service_workers", SettingValue::Unsigned(written))],
+        &[(
+            t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME,
+            SettingValue::Unsigned(written),
+        )],
     );
     let (frame, service, participants) = (
-        count_of(&registry, "task.frame_workers"),
-        count_of(&registry, "task.service_workers"),
-        count_of(&registry, "task.max_participants"),
+        count_of(&registry, t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME),
+        count_of(&registry, t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME),
+        count_of(&registry, t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME),
     );
     assert_eq!(service, written);
     assert_eq!(frame + service, most);
@@ -761,26 +838,29 @@ fn frame_workers_written_past_the_places_left_are_refused() {
     let (units, written) = (8_192, 3_700);
     let most = u64::from(*TaskSettings::MAX_PARTICIPANTS_RANGE.end());
     let rule = registry(HostProfile::Development, machine_of(units));
-    let service = count_of(&rule, "task.service_workers");
+    let service = count_of(&rule, t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME);
     assert!(written + service > most, "{service}");
     let (registry, report) = registry_and_report_with(
         HostProfile::Development,
         machine_of(units),
-        &[("task.frame_workers", SettingValue::Unsigned(written))],
+        &[(
+            t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME,
+            SettingValue::Unsigned(written),
+        )],
     );
     let Some((_, _, refused)) = report.file_errors.first() else {
         panic!("frame workers past the places left were taken");
     };
     for key in [
-        "task.frame_workers",
-        "task.service_workers",
-        "task.max_participants",
+        t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME,
+        t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME,
+        t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME,
     ] {
         assert!(refused.message.contains(key), "{}", refused.message);
     }
     assert_eq!(
-        count_of(&registry, "task.frame_workers"),
-        count_of(&rule, "task.frame_workers")
+        count_of(&registry, t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME),
+        count_of(&rule, t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME)
     );
 }
 
@@ -804,12 +884,15 @@ fn a_combination_left_to_a_rule_is_judged_at_start() {
         max_participants: Count::Set(*TaskSettings::MAX_PARTICIPANTS_RANGE.start()),
         ..SchedulerConfig::default()
     };
-    refused_naming(&config, "task.max_participants");
+    refused_naming(&config, t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME);
     // The factor of the rule against a threshold of return written above it.
     let mut config = SchedulerConfig::default();
     config.throttle.level_ratio = ProbeValue::Set(2.0);
     config.throttle.release_factor = ProbeValue::Set(3.0);
-    refused_naming(&config, "task.throttle.release_factor");
+    refused_naming(
+        &config,
+        t3dd_tasks::TaskThrottleSettings::RELEASE_FACTOR_NAME,
+    );
     // The workers of service of the rule past the places written, the frame workers leaving
     // one (amendment 26 point 22 (g)): refused, not raised.
     let plan = plan_workers(&eight_and_four(), 0, &TaskRuleSettings::default().rules());
@@ -818,7 +901,7 @@ fn a_combination_left_to_a_rule_is_judged_at_start() {
         max_participants: Count::Set(plan.service),
         ..SchedulerConfig::default()
     };
-    refused_naming(&config, "task.service_workers");
+    refused_naming(&config, t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME);
 }
 
 /// On a machine that tells nothing of its cores, the registry at its defaults passes the
@@ -828,8 +911,8 @@ fn a_combination_left_to_a_rule_is_judged_at_start() {
 fn the_defaults_on_a_mute_machine_pass_the_checks() {
     let registry = registry(HostProfile::Development, FactSet::new());
     let (frame, participants) = (
-        count_of(&registry, "task.frame_workers"),
-        count_of(&registry, "task.max_participants"),
+        count_of(&registry, t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME),
+        count_of(&registry, t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME),
     );
     assert_eq!((frame, participants), (1, 2));
     let task = TaskSettings {
@@ -853,25 +936,28 @@ fn a_derived_reserve_stays_within_its_range() {
         machine_of(512),
         &[
             (
-                "task.global_queue_slots.per_participant",
+                t3dd_tasks::TaskGlobalQueueSlotsSettings::PER_PARTICIPANT_NAME,
                 most(t3dd_tasks::TaskGlobalQueueSlotsSettings::PER_PARTICIPANT_RANGE),
             ),
             (
-                "task.job_slots.per_participant",
+                t3dd_tasks::TaskJobSlotsSettings::PER_PARTICIPANT_NAME,
                 most(t3dd_tasks::TaskJobSlotsSettings::PER_PARTICIPANT_RANGE),
             ),
         ],
     );
     for (name, range) in [
         (
-            "task.global_queue_slots",
+            t3dd_tasks::TaskSettings::GLOBAL_QUEUE_SLOTS_NAME,
             TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE,
         ),
         (
-            "task.boxed_task_slots",
+            t3dd_tasks::TaskSettings::BOXED_TASK_SLOTS_NAME,
             TaskSettings::BOXED_TASK_SLOTS_RANGE,
         ),
-        ("task.job_slots", TaskSettings::JOB_SLOTS_RANGE),
+        (
+            t3dd_tasks::TaskSettings::JOB_SLOTS_NAME,
+            TaskSettings::JOB_SLOTS_RANGE,
+        ),
     ] {
         assert_eq!(value(&wide, name), most(range), "{name}");
     }
@@ -891,10 +977,13 @@ fn a_derived_reserve_stays_within_its_range() {
     // Per participant the reserves count, past the least: a thousand places each.
     for (rule, reserve) in [
         (
-            "task.global_queue_slots.per_participant",
-            "task.global_queue_slots",
+            t3dd_tasks::TaskGlobalQueueSlotsSettings::PER_PARTICIPANT_NAME,
+            t3dd_tasks::TaskSettings::GLOBAL_QUEUE_SLOTS_NAME,
         ),
-        ("task.job_slots.per_participant", "task.job_slots"),
+        (
+            t3dd_tasks::TaskJobSlotsSettings::PER_PARTICIPANT_NAME,
+            t3dd_tasks::TaskSettings::JOB_SLOTS_NAME,
+        ),
     ] {
         let per = registry_with(
             HostProfile::Development,
@@ -909,8 +998,11 @@ fn a_derived_reserve_stays_within_its_range() {
 /// `task.attached_participants_max` and the places kept (the conductor's player, the
 /// timekeeper), as the scheduler counts them.
 fn reserved(registry: &SettingsRegistry) -> u64 {
-    count_of(registry, "task.max_participants")
-        + count_of(registry, "task.attached_participants_max")
+    count_of(registry, t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME)
+        + count_of(
+            registry,
+            t3dd_tasks::TaskSettings::ATTACHED_PARTICIPANTS_MAX_NAME,
+        )
         + u64::from(t3dd_tasks::KEPT_PLACES)
 }
 
@@ -926,20 +1018,20 @@ fn a_write_of_the_participants_moves_the_reserves_shown() {
         HostProfile::Development,
         reference_facts(),
         &[(
-            "task.global_queue_slots.per_participant",
+            t3dd_tasks::TaskGlobalQueueSlotsSettings::PER_PARTICIPANT_NAME,
             SettingValue::Unsigned(per),
         )],
     );
-    let before = count_of(&registry, "task.global_queue_slots");
+    let before = count_of(&registry, t3dd_tasks::TaskSettings::GLOBAL_QUEUE_SLOTS_NAME);
     assert_eq!(before, per * reserved(&registry));
-    let written = count_of(&registry, "task.max_participants") * 2;
+    let written = count_of(&registry, t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME) * 2;
     let mut out = VersionOut::new();
     registry.open_pass(Nanos(1), false, &mut out);
     let outcome = registry.apply_entry(
         1,
         named_write(
             Source::Session,
-            "task.max_participants",
+            t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME,
             EntryValue::Value(SettingValue::Unsigned(written)),
         ),
         &mut out,
@@ -949,8 +1041,11 @@ fn a_write_of_the_participants_moves_the_reserves_shown() {
         "{outcome:?}"
     );
     let _ = registry.close_pass(&mut out);
-    assert_eq!(count_of(&registry, "task.max_participants"), written);
-    let after = count_of(&registry, "task.global_queue_slots");
+    assert_eq!(
+        count_of(&registry, t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME),
+        written
+    );
+    let after = count_of(&registry, t3dd_tasks::TaskSettings::GLOBAL_QUEUE_SLOTS_NAME);
     assert_eq!(after, per * reserved(&registry));
     assert!(after > before, "{before} then {after}");
 }
@@ -967,18 +1062,24 @@ fn the_registry_and_the_scheduler_reserve_the_same_places() {
         HostProfile::Development,
         machine_of(u32::from(units)),
         &[
-            ("task.frame_workers", SettingValue::Unsigned(1)),
-            ("task.service_workers", SettingValue::Unsigned(1)),
             (
-                "task.max_participants",
+                t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME,
+                SettingValue::Unsigned(1),
+            ),
+            (
+                t3dd_tasks::TaskSettings::SERVICE_WORKERS_NAME,
+                SettingValue::Unsigned(1),
+            ),
+            (
+                t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_NAME,
                 SettingValue::Unsigned(u64::from(participants)),
             ),
             (
-                "task.global_queue_slots.per_participant",
+                t3dd_tasks::TaskGlobalQueueSlotsSettings::PER_PARTICIPANT_NAME,
                 SettingValue::Unsigned(u64::from(per)),
             ),
             (
-                "task.job_slots.per_participant",
+                t3dd_tasks::TaskJobSlotsSettings::PER_PARTICIPANT_NAME,
                 SettingValue::Unsigned(u64::from(per)),
             ),
         ],
@@ -1013,10 +1114,13 @@ fn the_registry_and_the_scheduler_reserve_the_same_places() {
     );
     assert_eq!(
         u64::try_from(status.global_queue_slots).ok(),
-        Some(count_of(&registry, "task.global_queue_slots"))
+        Some(count_of(
+            &registry,
+            t3dd_tasks::TaskSettings::GLOBAL_QUEUE_SLOTS_NAME
+        ))
     );
     assert_eq!(
         u64::from(status.jobs.stepped_places),
-        count_of(&registry, "task.job_slots")
+        count_of(&registry, t3dd_tasks::TaskSettings::JOB_SLOTS_NAME)
     );
 }

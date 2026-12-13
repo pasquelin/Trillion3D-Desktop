@@ -1198,8 +1198,11 @@ static EXCLUSIVE_IN_PASSES: t3dd_ecs::SystemDecl = by_hand("hold.passes", true, 
 static MEMBER_IN_PASSES: t3dd_ecs::SystemDecl = by_hand("hold.passes", false, Some("hold_team"));
 static KEY_REFUSED: t3dd_ecs::SystemDecl = by_hand("Hold Passes", false, None);
 static UNKNOWN_SETTING: t3dd_ecs::SystemDecl = by_hand("hold.no_such_setting", false, None);
-static FLOAT_SETTING: t3dd_ecs::SystemDecl =
-    by_hand("ecs.archetype.warn_tail_fraction", false, None);
+static FLOAT_SETTING: t3dd_ecs::SystemDecl = by_hand(
+    t3dd_ecs::settings::EcsArchetypeSettings::WARN_TAIL_FRACTION_NAME,
+    false,
+    None,
+);
 
 #[test]
 fn a_system_in_passes_is_refused_where_it_cannot_be() -> Outcome {
@@ -1207,7 +1210,10 @@ fn a_system_in_passes_is_refused_where_it_cannot_be() -> Outcome {
     let types = world.types().clone();
     let setup = t3dd_ecs::SystemSetup::new(world.id(), &types, NodeRank(0));
     // Declared by the attribute: built, its setting said.
-    assert_eq!(SPREAD.passes, Some("ecs.spatial.depth_passes"));
+    assert_eq!(
+        SPREAD.passes,
+        Some(t3dd_ecs::settings::EcsSpatialSettings::DEPTH_PASSES_NAME)
+    );
     assert_eq!(GATHER.passes, None);
     SPREAD.build_for(&setup)?;
     // Written by hand: what the attribute refuses when it compiles is refused when it is
@@ -1248,7 +1254,7 @@ fn the_setting_of_passes_is_judged_in_the_index() -> Outcome {
     // An integer with bounds: its key, for the compiler of the graph to read the count.
     let key = SPREAD.passes_setting(index)?.ok_or("a key")?;
     assert!(matches!(
-        index.lookup("ecs.spatial.depth_passes"),
+        index.lookup(t3dd_ecs::settings::EcsSpatialSettings::DEPTH_PASSES_NAME),
         t3dd_settings::Lookup::Found { key: found, .. } if found == key
     ));
     // No passes: nothing to judge.

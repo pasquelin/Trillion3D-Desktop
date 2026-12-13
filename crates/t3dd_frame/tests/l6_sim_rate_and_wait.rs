@@ -79,7 +79,11 @@ fn waiter_made_from_its_settings() {
             Ok(_) => panic!("a margin of {above} us is outside its bounds"),
             Err(error) => {
                 assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
-                assert!(error.to_string().contains("frame.wait.spin_margin_us"));
+                assert!(
+                    error
+                        .to_string()
+                        .contains(t3dd_frame::settings::FrameWaitSettings::SPIN_MARGIN_US_NAME)
+                );
             }
         }
         // A window past its bounds, the same way, is refused with them, never reserved.
@@ -91,7 +95,11 @@ fn waiter_made_from_its_settings() {
             Ok(_) => panic!("a window past its bounds is refused"),
             Err(error) => {
                 assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
-                assert!(error.to_string().contains("frame.wait.precision_window"));
+                assert!(
+                    error
+                        .to_string()
+                        .contains(t3dd_frame::settings::FrameWaitSettings::PRECISION_WINDOW_NAME)
+                );
             }
         }
         scheduler.stop();
@@ -142,10 +150,13 @@ fn registry_on(os: &str, rate: Option<Rate>) -> Result<SettingsRegistry, String>
             .add_set(ModuleName("frame"), set)
             .map_err(|error| error.to_string())?;
     }
-    builder.add_facts(FactSet::new().with("os", FactValue::Text(Box::from(os))));
+    builder.add_facts(FactSet::new().with(
+        t3dd_settings::fact_names::OS,
+        FactValue::Text(Box::from(os)),
+    ));
     if let Some(rate) = rate {
         builder.add_command_line(&[CommandLineSetting {
-            target: Box::from("frame.sim.rate_hz"),
+            target: Box::from(t3dd_frame::settings::FrameSimSettings::RATE_HZ_NAME),
             value: EntryValue::Value(SettingValue::Rate(rate)),
             argument: 0,
         }]);
@@ -170,21 +181,33 @@ fn the_rule_of_the_wait_follows_the_system() {
             Err(error) => panic!("{error}"),
         };
         assert_eq!(
-            value(&registry, "frame.wait.method"),
+            value(
+                &registry,
+                t3dd_frame::settings::FrameWaitSettings::METHOD_NAME
+            ),
             Some(method.to_value()),
             "{os}"
         );
         assert_eq!(
-            value(&registry, "frame.wait.spin_margin_us"),
+            value(
+                &registry,
+                t3dd_frame::settings::FrameWaitSettings::SPIN_MARGIN_US_NAME
+            ),
             Some(SettingValue::Unsigned(0)),
             "{os}"
         );
         assert_eq!(
-            value(&registry, "frame.sim.rate_hz"),
+            value(
+                &registry,
+                t3dd_frame::settings::FrameSimSettings::RATE_HZ_NAME
+            ),
             Some(SettingValue::Rate(FrameSimSettings::default().rate_hz))
         );
         assert_eq!(
-            value(&registry, "frame.sim.step_mode"),
+            value(
+                &registry,
+                t3dd_frame::settings::FrameSimSettings::STEP_MODE_NAME
+            ),
             Some(StepMode::Fixed.to_value())
         );
     }
@@ -203,7 +226,10 @@ fn the_rate_is_held_within_its_bounds() {
             Err(error) => panic!("{rate} is within the bounds: {error}"),
         };
         assert_eq!(
-            value(&registry, "frame.sim.rate_hz"),
+            value(
+                &registry,
+                t3dd_frame::settings::FrameSimSettings::RATE_HZ_NAME
+            ),
             Some(SettingValue::Rate(rate))
         );
     }
@@ -211,6 +237,9 @@ fn the_rate_is_held_within_its_bounds() {
         let Err(error) = registry_on("macos", Some(rate)) else {
             panic!("{rate} is outside the bounds, and refused");
         };
-        assert!(error.contains("frame.sim.rate_hz"), "{error}");
+        assert!(
+            error.contains(t3dd_frame::settings::FrameSimSettings::RATE_HZ_NAME),
+            "{error}"
+        );
     }
 }

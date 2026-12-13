@@ -63,7 +63,7 @@ pub struct CallSettings {
 
     /// Workers, a rule on the machine: half its units.
     #[reflect(range(1..=256), unit = "count(threads)")]
-    #[setting(default = derived(half_units, reads = ["cpu.allowed_units"]),
+    #[setting(default = derived(half_units, reads = [t3dd_settings::fact_names::CPU_ALLOWED_UNITS]),
               origin = "fact: cpu.allowed_units", sources = "project, session", writer = author)]
     pub workers: u32,
 
@@ -83,7 +83,7 @@ pub struct CallSettings {
 /// Whether a machine runs the profile `turbo`: with two units or more.
 fn turbo_of(view: &FactView<'_>) -> SettingValue {
     SettingValue::Bool(
-        view.unsigned("cpu.allowed_units")
+        view.unsigned(t3dd_settings::fact_names::CPU_ALLOWED_UNITS)
             .is_some_and(|units| units >= 2),
     )
 }
@@ -112,7 +112,7 @@ pub struct TierSettings {
     pub budget: NameId,
 
     /// A free choice by a rule on the machine, which a tier may leave to its rule (`auto`).
-    #[setting(default = derived(turbo_of, reads = ["cpu.allowed_units"]),
+    #[setting(default = derived(turbo_of, reads = [t3dd_settings::fact_names::CPU_ALLOWED_UNITS]),
               origin = "fact: cpu.allowed_units", sources = "project, platform, user, session",
               writer = player, selects = free("turbo"))]
     pub turbo: bool,
@@ -121,7 +121,7 @@ pub struct TierSettings {
 /// Half the units the machine allows, one at least.
 fn half_units(view: &FactView<'_>) -> SettingValue {
     SettingValue::Unsigned(
-        view.unsigned("cpu.allowed_units")
+        view.unsigned(t3dd_settings::fact_names::CPU_ALLOWED_UNITS)
             .map_or(1, |units| (units / 2).max(1)),
     )
 }
@@ -329,7 +329,7 @@ pub struct GateSettings {
 
     /// A folder the engine of the tests reads back and believes.
     #[reflect(length(0..=256))]
-    #[setting(default = derived(trusted_folder, reads = ["os.user_config_dir"]),
+    #[setting(default = derived(trusted_folder, reads = [t3dd_settings::fact_names::USER_CONFIG_DIR]),
               origin = "fact: os.user_config_dir", sources = "project, session",
               writer = author, admin)]
     pub folder: String,
@@ -338,7 +338,8 @@ pub struct GateSettings {
 /// `"gate"` when the machine has a folder of configuration, whatever it is; empty without one.
 fn trusted_folder(view: &FactView<'_>) -> SettingValue {
     SettingValue::Text(Box::from(
-        view.text("os.user_config_dir").map_or("", |_| "gate"),
+        view.text(t3dd_settings::fact_names::USER_CONFIG_DIR)
+            .map_or("", |_| "gate"),
     ))
 }
 

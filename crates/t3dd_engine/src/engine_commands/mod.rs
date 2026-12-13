@@ -312,7 +312,9 @@ mod set {
     use t3dd_journal::{
         JournalEntry, JournalFilter, JournalGap, JournalLevel, JournalSink, SubjectFilter,
     };
-    use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES, MEMORY_TOTAL_BYTES};
+    use t3dd_settings::fact_names::{
+        CPU_CACHE_LINE_BYTES, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES, MEMORY_TOTAL_BYTES,
+    };
 
     use super::codes::CodeTable;
     use super::forms::{
@@ -657,7 +659,7 @@ mod set {
                     machine.how_read.page,
                 ),
                 fact(
-                    "memory.cache_line_bytes",
+                    CPU_CACHE_LINE_BYTES,
                     machine.cache_line_bytes.map(u64::from),
                     machine.how_read.cache_line,
                 ),

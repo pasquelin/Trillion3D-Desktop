@@ -342,7 +342,7 @@ struct Bench {
 pub struct RipeSettings {
     /// The units the process may use, as the facts say.
     #[reflect(range(0..=4096), unit = "count(units)")]
-    #[setting(default = derived(units_of, reads = ["cpu.available_total"]),
+    #[setting(default = derived(units_of, reads = [t3dd_settings::fact_names::CPU_AVAILABLE_TOTAL]),
               origin = "fact: cpu.available_total", sources = "project, session",
               writer = author)]
     pub units: u32,
@@ -350,7 +350,10 @@ pub struct RipeSettings {
 
 /// The units of `idle.ripe`: the fact, none while it is unknown.
 fn units_of(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Unsigned(view.unsigned("cpu.available_total").unwrap_or(0))
+    SettingValue::Unsigned(
+        view.unsigned(t3dd_settings::fact_names::CPU_AVAILABLE_TOTAL)
+            .unwrap_or(0),
+    )
 }
 
 /// The sets of the settings of the tests: the boundary of the tally, the files of the settings
@@ -740,7 +743,10 @@ fn paused() -> Bench {
 
 /// An entry that sets the page of the lists of the settings service, `value`.
 fn page_write(value: u64) -> SettingsEntry {
-    named_session_write("setting.list_page_size", SettingValue::Unsigned(value))
+    named_session_write(
+        t3dd_settings::commands::FileSettings::LIST_PAGE_SIZE_NAME,
+        SettingValue::Unsigned(value),
+    )
 }
 
 /// The clock of the engine, now.
@@ -968,16 +974,25 @@ fn a_fact_that_matured_is_not_idle() {
     within(|| {
         // The facts that give means back settle a short time, which the test waits for.
         let mut bench = Bench::new(true, TALLY_READER, |service| {
-            let entry = named_session_write("setting.fact_settle_ms", SettingValue::Unsigned(1));
+            let entry = named_session_write(
+                t3dd_settings::RegistrySettings::FACT_SETTLE_MS_NAME,
+                SettingValue::Unsigned(1),
+            );
             assert!(service.push(entry).is_ok());
-            let cores = FactSet::new().with("cpu.available_total", FactValue::Unsigned(4));
+            let cores = FactSet::new().with(
+                t3dd_settings::fact_names::CPU_AVAILABLE_TOTAL,
+                FactValue::Unsigned(4),
+            );
             assert!(service.push(SettingsEntry::Facts(cores)).is_ok());
         });
         let mut lent = Lent::default();
         lot_with_an_entry(&mut bench, &mut lent, 5);
         // A fact that gives cores back: it matures at a later lot, which only its version
         // makes something.
-        let more = FactSet::new().with("cpu.available_total", FactValue::Unsigned(8));
+        let more = FactSet::new().with(
+            t3dd_settings::fact_names::CPU_AVAILABLE_TOTAL,
+            FactValue::Unsigned(8),
+        );
         lent.entries.push(SettingsEntry::Facts(more));
         lent.armed.store(true, Ordering::Release);
         let at = now(&bench);

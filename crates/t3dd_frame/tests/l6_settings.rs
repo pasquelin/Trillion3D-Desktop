@@ -74,24 +74,78 @@ fn frame_settings_declared() {
     };
     // A setting of each set the crate declares, with the scope it takes effect in.
     for (name, scope) in [
-        ("frame.clock_mode", Scope::Global),
-        ("frame.time_scale", Scope::Track),
-        ("frame.tracks.limit", Scope::Global),
-        ("frame.pipeline.slots", Scope::Global),
-        ("frame.sim.catchup_span_ms", Scope::Track),
-        ("frame.sim.variable.min_step_fraction", Scope::Track),
-        ("frame.lockstep.substeps", Scope::Track),
-        ("frame.settings.mailbox_slots", Scope::Global),
-        ("frame.clock.external_timeout_periods", Scope::Global),
-        ("frame.output.phase_master", Scope::Global),
-        ("frame.pacing.markers", Scope::Global),
-        ("frame.wait.precision_window", Scope::Global),
-        ("frame.wait.helper_threads", Scope::Global),
-        ("frame.family.quota_weight", Scope::Global),
-        ("frame.reload.max_pause_steps", Scope::Global),
-        ("frame.idle.sleep", Scope::Track),
-        ("frame.interpolation.blend_span_ms", Scope::Output),
-        ("frame.interpolation.blend_ticks", Scope::Output),
+        (
+            t3dd_frame::settings::FrameTimeSettings::CLOCK_MODE_NAME,
+            Scope::Global,
+        ),
+        (
+            t3dd_frame::settings::FrameTimeSettings::TIME_SCALE_NAME,
+            Scope::Track,
+        ),
+        (
+            t3dd_frame::settings::FrameTracksSettings::LIMIT_NAME,
+            Scope::Global,
+        ),
+        (
+            t3dd_frame::settings::FramePipelineSettings::SLOTS_NAME,
+            Scope::Global,
+        ),
+        (
+            t3dd_frame::settings::FrameSimSettings::CATCHUP_SPAN_MS_NAME,
+            Scope::Track,
+        ),
+        (
+            t3dd_frame::settings::FrameVariableStepSettings::MIN_STEP_FRACTION_NAME,
+            Scope::Track,
+        ),
+        (
+            t3dd_frame::settings::FrameLockstepSettings::SUBSTEPS_NAME,
+            Scope::Track,
+        ),
+        (
+            t3dd_frame::settings::FrameMailboxSettings::MAILBOX_SLOTS_NAME,
+            Scope::Global,
+        ),
+        (
+            t3dd_frame::settings::FrameClockSourceSettings::EXTERNAL_TIMEOUT_PERIODS_NAME,
+            Scope::Global,
+        ),
+        (
+            t3dd_frame::settings::FrameOutputSettings::PHASE_MASTER_NAME,
+            Scope::Global,
+        ),
+        (
+            t3dd_frame::settings::FramePacingSettings::MARKERS_NAME,
+            Scope::Global,
+        ),
+        (
+            t3dd_frame::settings::FrameWaitSettings::PRECISION_WINDOW_NAME,
+            Scope::Global,
+        ),
+        (
+            t3dd_frame::settings::FrameWaitHelperSettings::HELPER_THREADS_NAME,
+            Scope::Global,
+        ),
+        (
+            t3dd_frame::settings::FrameFamilySettings::QUOTA_WEIGHT_NAME,
+            Scope::Global,
+        ),
+        (
+            t3dd_frame::settings::FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
+            Scope::Global,
+        ),
+        (
+            t3dd_frame::settings::FrameIdleSettings::SLEEP_NAME,
+            Scope::Track,
+        ),
+        (
+            t3dd_frame::settings::FrameInterpolationBlendSettings::BLEND_SPAN_MS_NAME,
+            Scope::Output,
+        ),
+        (
+            t3dd_frame::settings::FrameInterpolationBlendSettings::BLEND_TICKS_NAME,
+            Scope::Output,
+        ),
     ] {
         let decl = index
             .decl(key(name))
@@ -113,7 +167,7 @@ fn frame_settings_declared() {
     let value = |name: &str| registry.effective(key(name), Address::Common).cloned();
     let interpolation = FrameInterpolationBlendSettings::default();
     assert_eq!(
-        value("frame.interpolation.blend_span_ms"),
+        value(t3dd_frame::settings::FrameInterpolationBlendSettings::BLEND_SPAN_MS_NAME),
         Some(SettingValue::Unsigned(u64::from(
             interpolation.blend_span_ms
         )))

@@ -148,7 +148,7 @@ fn reload_caps_read_at_each_swap() {
         settings.write(
             &mut rig,
             main,
-            "frame.reload.max_pause_steps",
+            t3dd_frame::settings::FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(10_000),
         );
         let start = rig.conductor.time();
@@ -161,7 +161,7 @@ fn reload_caps_read_at_each_swap() {
         settings.write(
             &mut rig,
             main,
-            "frame.reload.max_pause_steps",
+            t3dd_frame::settings::FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(1),
         );
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
@@ -190,7 +190,7 @@ fn snapshot_over_its_cap_is_told() {
         settings.write(
             &mut rig,
             main,
-            "frame.reload.snapshot_max_permille",
+            t3dd_frame::settings::FrameReloadSettings::SNAPSHOT_MAX_PERMILLE_NAME,
             SettingValue::Unsigned(100),
         );
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
@@ -298,7 +298,7 @@ fn failed_swap_compared_with_its_caps() {
         settings.write(
             &mut rig,
             main,
-            "frame.reload.max_pause_steps",
+            t3dd_frame::settings::FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(1),
         );
         let start = rig.conductor.time();
@@ -330,7 +330,7 @@ fn swap_pause_leaves_out_the_work_of_the_lot_before_it() {
         settings.write(
             &mut rig,
             main,
-            "frame.reload.max_pause_steps",
+            t3dd_frame::settings::FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(HELD_STEPS),
         );
         let start = rig.conductor.time();

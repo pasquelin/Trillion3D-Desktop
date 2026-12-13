@@ -40,7 +40,10 @@ fn helper_count_outside_its_bounds_is_refused() {
             };
             assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
             let text = error.to_string();
-            assert!(text.contains("frame.wait.helper_threads"), "{text}");
+            assert!(
+                text.contains(t3dd_frame::settings::FrameWaitHelperSettings::HELPER_THREADS_NAME),
+                "{text}"
+            );
             assert!(
                 text.contains(&format!("{} to {}", counts.start(), counts.end())),
                 "{text}"

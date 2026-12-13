@@ -40,7 +40,11 @@ fn the_margin_of_the_levels_changes_the_form() -> Outcome {
     for (margin, by_levels) in [(1.0, false), (2.0, true)] {
         let mut world = world()?;
         world.set_propagation_costs(CHEAPER_BY_LEVELS)?;
-        set(&mut world, "ecs.spatial.level_pass_margin", margin)?;
+        set(
+            &mut world,
+            t3dd_ecs::settings::EcsSpatialSettings::LEVEL_PASS_MARGIN_NAME,
+            margin,
+        )?;
         assert_eq!(world.spatial_rules()?.level_pass_margin, margin);
         let mut roots = Vec::new();
         for tree in 0..10 {
@@ -85,7 +89,11 @@ fn the_shear_tolerance_changes_what_is_sheared() -> Outcome {
     for (tolerance, sheared) in [(None, true), (Some(0.01), false)] {
         let mut world = world()?;
         if let Some(tolerance) = tolerance {
-            set(&mut world, "ecs.spatial.shear_tolerance", tolerance)?;
+            set(
+                &mut world,
+                t3dd_ecs::settings::EcsSpatialSettings::SHEAR_TOLERANCE_NAME,
+                tolerance,
+            )?;
         }
         let rules = world.spatial_rules()?;
         assert_eq!(slanted.is_sheared(rules.shear_tolerance), sheared);
@@ -103,7 +111,7 @@ fn the_passes_by_depths_follow_their_setting() -> Outcome {
         world.set_propagation_costs(LEVELS)?;
         set_value(
             &mut world,
-            "ecs.spatial.depth_passes",
+            t3dd_ecs::settings::EcsSpatialSettings::DEPTH_PASSES_NAME,
             SettingValue::Unsigned(u64::from(passes)),
         )?;
         assert_eq!(world.spatial_rules()?.depth_passes, passes);
@@ -135,11 +143,11 @@ fn the_coverage_lists_the_spatial_settings_to_measure() -> Outcome {
     )?;
     let coverage = SettingsSearch::coverage_of(&registry);
     for name in [
-        "ecs.spatial.shear_tolerance",
-        "ecs.spatial.calibration_nodes",
-        "ecs.spatial.depth_passes",
-        "ecs.spatial.calibration_min_ticks",
-        "ecs.spatial.page_merge_fill",
+        t3dd_ecs::settings::EcsSpatialSettings::SHEAR_TOLERANCE_NAME,
+        t3dd_ecs::settings::EcsSpatialSettings::CALIBRATION_NODES_NAME,
+        t3dd_ecs::settings::EcsSpatialSettings::DEPTH_PASSES_NAME,
+        t3dd_ecs::settings::EcsSpatialSettings::CALIBRATION_MIN_TICKS_NAME,
+        t3dd_ecs::settings::EcsSpatialSettings::PAGE_MERGE_FILL_NAME,
     ] {
         let prefix = format!("{name}: ");
         assert!(

@@ -9,9 +9,6 @@ use t3dd_settings::SettingValue;
 
 use crate::test_kit::host_turn;
 
-/// Fixed (test): the setting the values are given, a whole number of the engine's own.
-const DRAGGED: &str = "history.max_steps";
-
 /// Fixed (test): the values given it, one after the other, each answered before the next (one
 /// call in flight a line, §3.3), and the first of them sent before the count, while the reserve
 /// of the window takes its envelope.
@@ -39,8 +36,12 @@ fn a_settings_drag_allocates_nothing_per_value() {
     let mut turn = host_turn();
     let (mut settings, mut link) = turn.settings();
     assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
-    let Some(key) = settings.key(DRAGGED) else {
-        panic!("{DRAGGED} has a line");
+    let Some(key) = settings.key(t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME)
+    else {
+        panic!(
+            "{} has a line",
+            t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME
+        );
     };
     let mut words = String::with_capacity(8);
     for value in VALUES {
@@ -51,7 +52,13 @@ fn a_settings_drag_allocates_nothing_per_value() {
         words.clear();
         let _ = write!(words, "{value}");
         let sent = allocation_counter::measure(|| {
-            assert_eq!(settings.set(DRAGGED, &words), Ok(()));
+            assert_eq!(
+                settings.set(
+                    t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
+                    &words
+                ),
+                Ok(())
+            );
             settings.send_calls(&mut link);
         })
         .count_total;

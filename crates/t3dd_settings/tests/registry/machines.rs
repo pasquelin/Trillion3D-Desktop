@@ -67,11 +67,13 @@ fn a_fact_that_gives_means_back_waits() {
 
 /// A setting whose rule reads the derived fact `cpu.throttled`.
 fn reads_throttled(view: &t3dd_settings::FactView<'_>) -> SettingValue {
-    SettingValue::Float(if view.boolean("cpu.throttled") == Some(true) {
-        2.0
-    } else {
-        1.0
-    })
+    SettingValue::Float(
+        if view.boolean(t3dd_settings::fact_names::CPU_THROTTLED) == Some(true) {
+            2.0
+        } else {
+            1.0
+        },
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -93,7 +95,7 @@ static CYCLE_SET: t3dd_settings::SettingSetDecl = t3dd_settings::SettingSetDecl 
     settings: &[t3dd_settings::SettingDecl {
         default: t3dd_settings::DefaultRule::Derived {
             rule: reads_throttled,
-            reads: &["cpu.throttled"],
+            reads: &[t3dd_settings::fact_names::CPU_THROTTLED],
         },
         machine: t3dd_settings::MachineRule::Unstated,
         ..base("cyc.factor", &[0])
@@ -112,14 +114,14 @@ fn derived_fact_cycle_refused() {
     let cyclic = |reads: &'static [&'static str]| {
         let mut second = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
         assert!(second.add_set(ModuleName("cyc"), &CYCLE_SET).is_ok());
-        second.declare_derived_fact("cpu.throttled", reads);
+        second.declare_derived_fact(t3dd_settings::fact_names::CPU_THROTTLED, reads);
         second.freeze()
     };
     let Err(SettingsError::FactCycle(names)) = cyclic(&["cyc.factor"]) else {
         panic!("a cycle is refused");
     };
     assert!(
-        names.contains(&"cpu.throttled") && names.contains(&"cyc.factor"),
+        names.contains(&t3dd_settings::fact_names::CPU_THROTTLED) && names.contains(&"cyc.factor"),
         "{names:?}"
     );
     assert_eq!(
@@ -127,7 +129,7 @@ fn derived_fact_cycle_refused() {
         Some(codes::FACT_CYCLE)
     );
     // A derived fact that reads another setting is no cycle.
-    assert!(cyclic(&["setting.fact_settle_ms"]).is_ok());
+    assert!(cyclic(&[t3dd_settings::RegistrySettings::FACT_SETTLE_MS_NAME]).is_ok());
 }
 
 /// The base of the throttle: the limit, doubled.
@@ -170,7 +172,7 @@ static THROTTLE_LOOP_SET: t3dd_settings::SettingSetDecl = t3dd_settings::Setting
         t3dd_settings::SettingDecl {
             default: t3dd_settings::DefaultRule::Derived {
                 rule: reads_throttled,
-                reads: &["cpu.throttled"],
+                reads: &[t3dd_settings::fact_names::CPU_THROTTLED],
             },
             machine: t3dd_settings::MachineRule::Unstated,
             ..base("thr.limit", &[1])
@@ -199,7 +201,7 @@ fn a_cycle_through_a_fact_is_followed_through_what_settings_read() {
                 .add_set(ModuleName("thr"), &THROTTLE_LOOP_SET)
                 .is_ok()
         );
-        second.declare_derived_fact("cpu.throttled", reads);
+        second.declare_derived_fact(t3dd_settings::fact_names::CPU_THROTTLED, reads);
         second.freeze()
     };
     // The fact reads the family `thr.*`, of which `thr.limit` reads the fact.
@@ -214,7 +216,12 @@ fn a_cycle_through_a_fact_is_followed_through_what_settings_read() {
     };
     assert_eq!(
         names,
-        ["cpu.throttled", "thr.base", "thr.limit", "cpu.throttled"]
+        [
+            t3dd_settings::fact_names::CPU_THROTTLED,
+            "thr.base",
+            "thr.limit",
+            t3dd_settings::fact_names::CPU_THROTTLED
+        ]
     );
     // A fact that reads a setting reading nothing makes no cycle.
     assert!(freeze_with(&["thr.free"]).is_ok());

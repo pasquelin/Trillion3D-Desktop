@@ -1306,13 +1306,17 @@ fn link_settings_are_declared_whole() -> Outcome {
         socket_buffer_bytes: 1,
         ..LinkSettings::default()
     };
-    assert!(check(&hole).is_err_and(|refused| refused.settings == ["link.socket_buffer_bytes"]));
+    assert!(
+        check(&hole).is_err_and(
+            |refused| refused.settings == [crate::LinkSettings::SOCKET_BUFFER_BYTES_NAME]
+        )
+    );
     assert!(check(&LinkSettings::default()).is_ok());
     // Three settings wait for the module to start again; the others take effect while it serves.
     let reloads = [
-        "link.socket_dir",
-        "link.local_transport",
-        "link.max_message_bytes",
+        crate::LinkSettings::SOCKET_DIR_NAME,
+        crate::LinkSettings::LOCAL_TRANSPORT_NAME,
+        crate::LinkSettings::MAX_MESSAGE_BYTES_NAME,
     ];
     for setting in decl.settings {
         let reload = matches!(
@@ -1328,7 +1332,7 @@ fn link_settings_are_declared_whole() -> Outcome {
     let socket_dir = decl
         .settings
         .iter()
-        .find(|setting| setting.name == "link.socket_dir")
+        .find(|setting| setting.name == crate::LinkSettings::SOCKET_DIR_NAME)
         .ok_or("link.socket_dir is declared")?;
     let DefaultRule::Derived { rule, reads } = socket_dir.default else {
         return Err("the default of link.socket_dir is derived".into());

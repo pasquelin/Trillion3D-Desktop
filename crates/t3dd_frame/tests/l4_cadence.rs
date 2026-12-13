@@ -627,7 +627,7 @@ fn cadence_allocates_nothing_once_warm() {
     let mut still = registry.output_born("hall");
     still.clear_changed();
     let quantile = (
-        "frame.interpolation.delay_quantile_permille",
+        t3dd_frame::settings::FrameInterpolationSettings::DELAY_QUANTILE_PERMILLE_NAME,
         SettingValue::Unsigned(900),
     );
     let mut version = project(&mut registry, &[quantile]);
@@ -700,39 +700,39 @@ fn stage_rules_read_their_output_copies() {
     // version for each stage, read at its next image, each setting under its own name.
     let nine = [
         (
-            "frame.interpolation.mode",
+            t3dd_frame::settings::FrameInterpolationSettings::MODE_NAME,
             SettingValue::Choice(InterpolationMode::Extrapolate as u16),
         ),
         (
-            "frame.interpolation.delay_window_ticks",
+            t3dd_frame::settings::FrameInterpolationSettings::DELAY_WINDOW_TICKS_NAME,
             SettingValue::Unsigned(64),
         ),
         (
-            "frame.interpolation.delay_quantile_permille",
+            t3dd_frame::settings::FrameInterpolationSettings::DELAY_QUANTILE_PERMILLE_NAME,
             SettingValue::Unsigned(900),
         ),
         (
-            "frame.interpolation.delay_margin_fraction",
+            t3dd_frame::settings::FrameInterpolationSettings::DELAY_MARGIN_FRACTION_NAME,
             SettingValue::Unsigned(8),
         ),
         (
-            "frame.interpolation.delay_slew_fraction",
+            t3dd_frame::settings::FrameInterpolationSettings::DELAY_SLEW_FRACTION_NAME,
             SettingValue::Unsigned(32),
         ),
         (
-            "frame.interpolation.starved_raise_fraction",
+            t3dd_frame::settings::FrameInterpolationSettings::STARVED_RAISE_FRACTION_NAME,
             SettingValue::Unsigned(4),
         ),
         (
-            "frame.interpolation.extrapolate_max_ticks",
+            t3dd_frame::settings::FrameInterpolationSettings::EXTRAPOLATE_MAX_TICKS_NAME,
             SettingValue::Unsigned(3),
         ),
         (
-            "frame.cadence.lock",
+            t3dd_frame::settings::FrameCadenceSettings::LOCK_NAME,
             SettingValue::Choice(CadenceLock::Off as u16),
         ),
         (
-            "frame.cadence.lock_tolerance_ppm",
+            t3dd_frame::settings::FrameCadenceSettings::LOCK_TOLERANCE_PPM_NAME,
             SettingValue::Unsigned(500),
         ),
     ];

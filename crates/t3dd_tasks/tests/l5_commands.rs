@@ -233,7 +233,7 @@ fn absent_facts_are_reported() {
             named("cpu.units_allocated_elsewhere").as_deref(),
             Some("the system gives no allocation flags: every unit counts as free")
         );
-        assert!(named("power.low_power_mode").is_some());
+        assert!(named(t3dd_settings::fact_names::POWER_LOW_POWER_MODE).is_some());
         // The participants of the measure of the ratio are counted by logical processor, and
         // it is said.
         assert!(!topology.hardware_threads_told);

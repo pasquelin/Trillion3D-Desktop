@@ -12,7 +12,7 @@ use t3dd_base::{NameKey, Rate};
 use t3dd_reflect::Reflect;
 use t3dd_settings::fact_names;
 use t3dd_settings::{
-    CombinationError, FactView, SettingRef, SettingSetValue, SettingType, SettingValue, Settings,
+    CombinationError, FactView, SettingSetValue, SettingType, SettingValue, Settings,
 };
 
 use crate::clock::{ClockMode, StepMode};
@@ -118,15 +118,10 @@ pub struct FrameTracksSettings {
     pub limit: u16,
 }
 
-/// The full name of `setting`, at compile time.
-const fn setting_name(setting: SettingRef) -> &'static str {
-    setting.set.settings[setting.field.index()].name
-}
-
 /// The settings a room at start above the most tracks puts in cause.
 const TRACKS_IN_CAUSE: &[&str] = &[
-    setting_name(FrameTracksSettings::INITIAL),
-    setting_name(FrameTracksSettings::LIMIT),
+    FrameTracksSettings::INITIAL_NAME,
+    FrameTracksSettings::LIMIT_NAME,
 ];
 
 /// The check of the set `frame.tracks`: the room at start within the most tracks, judged by
@@ -241,7 +236,7 @@ pub struct FrameSimSettings {
 }
 
 /// The settings a rate outside its bounds puts in cause.
-const RATE_IN_CAUSE: &[&str] = &[setting_name(FrameSimSettings::RATE_HZ)];
+const RATE_IN_CAUSE: &[&str] = &[FrameSimSettings::RATE_HZ_NAME];
 
 /// The check of the set `frame.sim`: the rate within its bounds, which a `Rate` holds in the
 /// check of its set.

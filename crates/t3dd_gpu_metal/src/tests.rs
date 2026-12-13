@@ -1466,7 +1466,7 @@ fn a_placement_into_a_full_table_names_its_kind() {
         Some(GpuError::TableFull {
             table: "buffers",
             capacity: buffers,
-            setting: "gpu.objects.max_buffers",
+            setting: t3dd_gpu::GpuHandleSettings::MAX_BUFFERS_NAME,
         })
     );
 }
@@ -1609,7 +1609,7 @@ fn refusals_say_what_only_their_caller_knows() {
         Some(GpuError::TableFull {
             table: "textures",
             capacity: textures,
-            setting: "gpu.objects.max_textures",
+            setting: t3dd_gpu::GpuHandleSettings::MAX_TEXTURES_NAME,
         })
     );
 }
@@ -1646,7 +1646,7 @@ fn a_refusal_without_its_caller_names_no_value() {
         GpuError::TableFull {
             table: "command pools of a native queue",
             capacity: metal.pools_per_queue.get(),
-            setting: "gpu.pools.max_per_queue",
+            setting: t3dd_gpu::GpuPoolSettings::MAX_PER_QUEUE_NAME,
         }
     );
     assert_eq!(

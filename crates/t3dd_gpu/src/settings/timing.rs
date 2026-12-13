@@ -51,7 +51,7 @@ pub struct GpuTimingSettings {
     /// taken at its creation; full, the oldest time is replaced and counted.
     #[reflect(range(HISTORY_IMAGES_LOWEST..=HISTORY_IMAGES_HIGHEST), unit = "count(images)")]
     #[setting(default = derived(history_images_setting_rule,
-                                reads = [DISPLAY_MAX_REFRESH_HZ, "frame.history.image_rate_ceiling_hz",
+                                reads = [DISPLAY_MAX_REFRESH_HZ, IMAGE_RATE_CEILING,
                                          GpuTimingSettings::HISTORY_MS_NAME]),
               origin = "reasoning: the history in milliseconds at the highest rate the images may take, never a rate assumed",
               sources = "project, platform, user, session", writer = author,

@@ -549,7 +549,10 @@ fn a_hot_link_setting_takes_effect_without_a_restart() -> Outcome {
     open.call(&ClientCall::new("command.status", "{}"))?;
     // One place written by the session while it serves: the next connection is refused at the
     // new bound, the open one is still served.
-    hosted.write("link.max_connections", SettingValue::Unsigned(1))?;
+    hosted.write(
+        crate::LinkSettings::MAX_CONNECTIONS_NAME,
+        SettingValue::Unsigned(1),
+    )?;
     let mut next = raw(&hosted.announcement()?)?;
     assert!(matches!(
         wire::read_to_client(&read_raw(&mut next)?)?,

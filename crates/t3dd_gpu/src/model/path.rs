@@ -352,9 +352,7 @@ impl PathRow {
 }
 
 /// Fixed (format): the keyed setting that forces the rows without a setting of their own.
-pub(crate) const PATH_FORCE_SETTING: &str = crate::GpuPathSettings::FORCE_NAME;
-/// Fixed (format): the setting that bounds the levels of driving by the GPU.
-const INDIRECT_LEVEL_SETTING: &str = crate::GpuIndirectSettings::MAX_LEVEL_NAME;
+pub(crate) const PATH_FORCE_SETTING: &str = "gpu.path.force";
 /// Fixed (format): what joins the setting and the capability, its key, in the refusal of a
 /// value of `gpu.path.force` outside its row.
 const REFUSAL_KEY_DOT: &str = ".";
@@ -651,7 +649,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "indirect_level1",
-        forced_by: INDIRECT_LEVEL_SETTING,
+        forced_by: crate::GpuIndirectSettings::MAX_LEVEL_NAME,
         cells: [
             &[
                 metal4(PathId::ICB_RANGE_ADDRESS),
@@ -673,7 +671,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "indirect_level2",
-        forced_by: INDIRECT_LEVEL_SETTING,
+        forced_by: crate::GpuIndirectSettings::MAX_LEVEL_NAME,
         cells: [
             &[link(PathId::INDIRECT_PIPELINE_COMMANDS)],
             &[link(PathId::GENERATED_COMMANDS)],
@@ -689,7 +687,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "indirect_level3",
-        forced_by: INDIRECT_LEVEL_SETTING,
+        forced_by: crate::GpuIndirectSettings::MAX_LEVEL_NAME,
         cells: [
             NONE,
             &[link(PathId::SHADER_ENQUEUE)],

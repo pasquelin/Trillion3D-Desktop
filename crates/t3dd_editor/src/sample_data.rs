@@ -302,7 +302,7 @@ const HEX_DIGITS: usize = 6;
 pub(crate) const LANGUAGE_ROW: &str = "general.language";
 
 /// The setting of the language of the window, the one the line of the language writes.
-pub(crate) const LANGUAGE_SETTING: &str = "editor.language";
+pub(crate) const LANGUAGE_SETTING: &str = crate::settings::EditorSettings::LANGUAGE_NAME;
 
 /// How a line shows the value of the setting it writes.
 #[derive(Debug, Clone, Copy)]
@@ -325,17 +325,29 @@ pub(crate) enum Mirror {
 /// `Samples::mirror`).
 pub(crate) const MIRRORED: &[(&str, &str, Mirror)] = &[
     (LANGUAGE_ROW, LANGUAGE_SETTING, Mirror::Language),
-    ("appearance.theme", "editor.look.theme", Mirror::Choice),
-    ("appearance.density", "editor.look.density", Mirror::Choice),
-    ("appearance.accent", "controls.look.accent", Mirror::Color),
+    (
+        "appearance.theme",
+        crate::settings::LookSettings::THEME_NAME,
+        Mirror::Choice,
+    ),
+    (
+        "appearance.density",
+        crate::settings::LookSettings::DENSITY_NAME,
+        Mirror::Choice,
+    ),
+    (
+        "appearance.accent",
+        t3dd_controls::settings::LookValues::ACCENT_NAME,
+        Mirror::Color,
+    ),
     (
         "appearance.reduce_motion",
-        "editor.look.reduce_motion",
+        crate::settings::LookSettings::REDUCE_MOTION_NAME,
         Mirror::Motion,
     ),
     (
         "view.handle_size",
-        "editor.chart.handle_size",
+        crate::settings::ChartValues::HANDLE_SIZE_NAME,
         Mirror::Number,
     ),
 ];

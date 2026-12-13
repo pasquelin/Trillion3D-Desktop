@@ -126,9 +126,9 @@ fn the_scope_settings_of_the_link_are_marked_admin() {
     assert_eq!(
         marked,
         [
-            "link.grants",
-            "link.terminal_grants",
-            "link.confirm_classes"
+            crate::LinkSettings::GRANTS_NAME,
+            crate::LinkSettings::TERMINAL_GRANTS_NAME,
+            crate::LinkSettings::CONFIRM_CLASSES_NAME
         ]
     );
 }
@@ -144,10 +144,18 @@ fn an_agent_raising_its_scopes_waits_for_a_person() -> Outcome {
     let mut agent = attach(&hosted, false)?;
     let raised = r#"["observe","control","edit","persist","destroy","external","admin"]"#;
     let writes = [
-        ("setting.set", "link.grants", raised),
-        ("setting.set", "link.confirm_classes", "[]"),
-        ("setting.user.set", "link.grants", raised),
-        ("setting.user.set", "link.terminal_grants", raised),
+        ("setting.set", crate::LinkSettings::GRANTS_NAME, raised),
+        (
+            "setting.set",
+            crate::LinkSettings::CONFIRM_CLASSES_NAME,
+            "[]",
+        ),
+        ("setting.user.set", crate::LinkSettings::GRANTS_NAME, raised),
+        (
+            "setting.user.set",
+            crate::LinkSettings::TERMINAL_GRANTS_NAME,
+            raised,
+        ),
     ];
     let mut tokens = Vec::new();
     for (command, setting, value) in writes {
@@ -188,7 +196,7 @@ fn an_agent_raising_its_scopes_waits_for_a_person() -> Outcome {
     let mut after = attach(&hosted, false)?;
     let (granted, _) = applied_in_a_lot(&mut after, destroy, &mut hosted, &mut lot)?;
     assert_eq!(granted["status"], "done", "{granted}");
-    let args = write_args("link.confirm_classes", "[]");
+    let args = write_args(crate::LinkSettings::CONFIRM_CLASSES_NAME, "[]");
     let marked = ClientCall::new("setting.set", &args);
     let (written, _) = applied_in_a_lot(&mut after, marked, &mut hosted, &mut lot)?;
     assert_eq!(written["status"], "done", "{written}");

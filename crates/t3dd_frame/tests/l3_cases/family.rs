@@ -324,7 +324,7 @@ fn quota_weight_changes_at_the_next_boundary() {
         settings.write_project(
             &mut rig,
             track,
-            "frame.family.quota_weight",
+            t3dd_frame::settings::FrameFamilySettings::QUOTA_WEIGHT_NAME,
             SettingValue::Float(0.5),
         );
         // Deposited, not yet applied: the weight before holds until the next boundary.

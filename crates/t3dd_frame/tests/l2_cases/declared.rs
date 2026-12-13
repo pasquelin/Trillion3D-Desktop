@@ -73,7 +73,10 @@ fn conductor_refuses_a_value_out_of_its_bounds() {
         };
         assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
         let text = error.to_string();
-        assert!(text.contains("frame.settings.mailbox_slots"), "{text}");
+        assert!(
+            text.contains(t3dd_frame::settings::FrameMailboxSettings::MAILBOX_SLOTS_NAME),
+            "{text}"
+        );
         assert!(
             text.contains(&format!("{} to {}", mailbox.start(), mailbox.end())),
             "{text}"
@@ -87,7 +90,11 @@ fn conductor_refuses_a_value_out_of_its_bounds() {
         let Some(error) = made(&settings) else {
             panic!("a slice past its bounds is refused");
         };
-        assert!(error.to_string().contains("frame.wait.helper_slice_ms"));
+        assert!(
+            error
+                .to_string()
+                .contains(t3dd_frame::settings::FrameWaitSettings::HELPER_SLICE_MS_NAME)
+        );
         assert!(made(&FrameSettings::default()).is_none());
     });
 }
@@ -366,10 +373,10 @@ fn declared() -> [(&'static SettingSetDecl, &'static [SettingTexts]); 11] {
 /// The bounded settings of the sets of the conductor that the conductor does not check.
 const NOT_CHECKED_BY_THE_CONDUCTOR: [&str; 2] = [
     // The wait checks it when it is made (`FrameWaitSettings::make_waiter`).
-    "frame.wait.spin_margin_us",
+    t3dd_frame::settings::FrameWaitSettings::SPIN_MARGIN_US_NAME,
     // Node S5 reads it in the copies of the world of its track, which the settings service
     // bounds (`frame.md` amendment 21 point 5 (d)).
-    "frame.pipeline.trim_keep_permille",
+    t3dd_frame::settings::FramePipelineSettings::TRIM_KEEP_PERMILLE_NAME,
 ];
 
 /// The table of the lines of the check holds every setting of the conductor that declares

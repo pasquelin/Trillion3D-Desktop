@@ -405,7 +405,10 @@ fn spatial_rules_follow_a_settings_version() -> Outcome {
         1,
         project_swap(
             registry.decl_index(),
-            &[("ecs.spatial.level_pass_margin", SettingValue::Float(2.0))],
+            &[(
+                t3dd_ecs::settings::EcsSpatialSettings::LEVEL_PASS_MARGIN_NAME,
+                SettingValue::Float(2.0),
+            )],
             1,
         ),
     );

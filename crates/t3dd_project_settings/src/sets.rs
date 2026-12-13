@@ -174,7 +174,7 @@ mod tests {
             SETTING_SETS.iter().map(|set| (MODULE, *set)).collect();
         let mut registry = registry_of_sets(HostKind::Editor, &sets, FactSet::new(), None)
             .map_err(|error| format!("{error:?}"))?;
-        let program = setting_name(CargoSettings::PROGRAM);
+        let program = CargoSettings::PROGRAM_NAME;
         assert_eq!(
             effective_value(&registry, program),
             SettingValue::Text(Box::from("cargo"))

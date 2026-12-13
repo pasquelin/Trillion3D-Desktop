@@ -729,7 +729,7 @@ fn priming_table_full_is_refused() {
         assert!(matches!(
             Scheduler::start(&past, &topology),
             Err(TaskError::SettingOutOfRange {
-                setting: "task.priming.max_entries",
+                setting: t3dd_tasks::TaskPrimingSettings::MAX_ENTRIES_NAME,
                 ..
             })
         ));

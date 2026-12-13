@@ -15,13 +15,13 @@ use t3dd_settings::SettingKey;
 const HEAD: &str = "format = \"t3dd.settings.v1\"\n[values]\n";
 
 /// A setting of the engine the session, the player's file and the project all take: a number.
-const PAGE_SIZE: &str = "setting.list_page_size";
+const PAGE_SIZE: &str = t3dd_settings::commands::FileSettings::LIST_PAGE_SIZE_NAME;
 
 /// A setting of the engine the session and the project take: a number.
-const STEPS: &str = "history.max_steps";
+const STEPS: &str = t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME;
 
 /// A preference of the editor: the player's file and the session take it, never the project.
-const LOG_LINES: &str = "editor.log_lines";
+const LOG_LINES: &str = crate::settings::EditorSettings::LOG_LINES_NAME;
 
 /// A host of its own on a folder of its own, the window's settings on it: the link goes first
 /// (the host stops), then the folder, then the turn.
