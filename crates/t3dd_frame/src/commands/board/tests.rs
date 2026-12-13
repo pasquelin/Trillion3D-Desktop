@@ -18,9 +18,9 @@ use t3dd_tasks::{
 use t3dd_topology::CpuTopology;
 
 use super::{
-    BOARD_RECORDS, CLOCK_MODES, ClockMode, ClockSourceKind, ConductorRecord, DueWord, OutputRecord,
-    RoleWord, SOURCE_KINDS, STEP_MODES, StateWord, StatusBoard, StatusReader, StepMode,
-    TrackRecord, ViewRecord, ViewRunState, ViewTable, WAIT_METHODS, WaitMethod,
+    BOARD_RECORDS, ClockMode, ClockSourceKind, ConductorRecord, DueWord, OutputRecord, RoleWord,
+    StateWord, StatusBoard, StatusReader, StepMode, TrackRecord, ViewRecord, ViewRunState,
+    ViewTable, WaitMethod,
 };
 use crate::clock::SimSpeed;
 use crate::conductor::{
@@ -450,8 +450,8 @@ fn records_read_back_as_written() {
     read_back([track]);
     read_back(RoleWord::ALL.map(|role| TrackRecord { role, ..track }));
     read_back(StateWord::ALL.map(|state| TrackRecord { state, ..track }));
-    read_back(STEP_MODES.map(|step_mode| TrackRecord { step_mode, ..track }));
-    read_back(CLOCK_MODES.map(|clock_mode| TrackRecord {
+    read_back(StepMode::ALL.map(|step_mode| TrackRecord { step_mode, ..track }));
+    read_back(ClockMode::ALL.map(|clock_mode| TrackRecord {
         clock_mode,
         ..track
     }));
@@ -555,11 +555,11 @@ fn records_read_back_as_written() {
         group_waits: 141,
     };
     read_back([conductor]);
-    read_back(WAIT_METHODS.map(|wait_method| ConductorRecord {
+    read_back(WaitMethod::ALL.map(|wait_method| ConductorRecord {
         wait_method,
         ..conductor
     }));
-    read_back(SOURCE_KINDS.map(|kind| ConductorRecord {
+    read_back(ClockSourceKind::ALL.map(|kind| ConductorRecord {
         source: Some(kind),
         ..conductor
     }));

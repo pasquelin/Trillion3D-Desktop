@@ -2081,7 +2081,7 @@ mod tests {
         // The page that asks it is the sequence's.
         assert_eq!(NEW_KINDS[NEW_SEQUENCE].name, Label::DocumentSequence);
         for rank in 0..15 {
-            let Some(language) = Language::of_rank(rank) else {
+            let Some(language) = Language::from_rank(rank) else {
                 panic!("15 languages");
             };
             let linked = linked_words(language);

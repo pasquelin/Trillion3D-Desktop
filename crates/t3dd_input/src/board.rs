@@ -58,23 +58,30 @@ const AXIS_WORDS: usize = 2;
 /// open, even again once it is whole.
 const WRITE_SPAN: u64 = 2;
 
-/// Fixed (format): the four sums of motion of a device, two per kind of motion.
-#[repr(u8)]
+/// Fixed (format): the four sums of motion of a device, two per kind of motion, each at its
+/// rank in a slot.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum MotionSum {
     /// The relative motion, across.
-    RelativeX = 0,
+    RelativeX,
     /// The relative motion, down.
-    RelativeY = 1,
+    RelativeY,
     /// The wheel, across.
-    WheelX = 2,
+    WheelX,
     /// The wheel, down.
-    WheelY = 3,
+    WheelY,
 }
+
+t3dd_base::define_choice_table!(pub(crate) MotionSum {
+    RelativeX,
+    RelativeY,
+    WheelX,
+    WheelY
+});
 
 impl MotionSum {
     /// Fixed (format): the sums of a slot, two per kind of motion (relative, wheel).
-    pub const COUNT: usize = 4;
+    pub const COUNT: usize = Self::ALL.len();
 
     /// The two sums of `kind`: `None` unless it is a relative motion or a wheel.
     pub const fn of_kind(kind: InputKind) -> Option<[Self; PAIR_PARTS]> {
@@ -326,7 +333,7 @@ impl InputStateBoard {
             return;
         };
         for (sum, delta) in sums.into_iter().zip(delta) {
-            header.sums[sum as usize].fetch_add(to_sum_steps(delta), Ordering::Relaxed);
+            header.sums[sum.rank()].fetch_add(to_sum_steps(delta), Ordering::Relaxed);
         }
     }
 
@@ -454,9 +461,9 @@ impl InputStateBoard {
     /// A sum of motion of `slot`, in steps of `MOTION_SUM_SCALE`.
     #[inline]
     pub fn motion_sum(&self, slot: usize, sum: MotionSum) -> i64 {
-        self.headers.get(slot).map_or(0, |header| {
-            header.sums[sum as usize].load(Ordering::Relaxed)
-        })
+        self.headers
+            .get(slot)
+            .map_or(0, |header| header.sums[sum.rank()].load(Ordering::Relaxed))
     }
 
     /// Whether button `code` of `slot` is held.

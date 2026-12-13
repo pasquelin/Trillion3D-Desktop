@@ -159,23 +159,22 @@ impl Sleep {
     /// The workers of `family` searching now.
     #[inline]
     pub(crate) fn searching(&self, family: Family) -> u32 {
-        self.searching[family.index()].load(Ordering::SeqCst)
+        self.searching[family.rank()].load(Ordering::SeqCst)
     }
 
     /// One more searches.
     #[inline]
     pub(crate) fn begin_search(&self, family: Family) {
-        self.searching[family.index()].fetch_add(1, Ordering::SeqCst);
+        self.searching[family.rank()].fetch_add(1, Ordering::SeqCst);
     }
 
     /// One searcher stops; whether it was the last.
     #[inline]
     pub(crate) fn end_search(&self, family: Family) -> bool {
-        let before = self.searching[family.index()].try_update(
-            Ordering::SeqCst,
-            Ordering::SeqCst,
-            |count| Some(count.saturating_sub(1)),
-        );
+        let before =
+            self.searching[family.rank()].try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                Some(count.saturating_sub(1))
+            });
         debug_assert!(
             before != Ok(0),
             "a search ended that nobody counted: every end of a search follows its start, and a \
@@ -211,7 +210,7 @@ impl Sleep {
 /// it: when it gives back the last count and a sleeper came meanwhile, it tries again, so
 /// that no wake is lost.
 pub(crate) fn wake_one(shared: &Shared, family: Family, start: usize) -> bool {
-    let sleepers = &shared.sleep.sleepers[family.index()];
+    let sleepers = &shared.sleep.sleepers[family.rank()];
     if sleepers.is_empty(Ordering::SeqCst) {
         return false;
     }
@@ -249,7 +248,7 @@ pub(crate) fn wake_one_after_write(shared: &Shared, family: Family, start: usize
 /// take (the shelf of the frame workers). Counted as searching before its bit is taken, as
 /// in `wake_one`; whether one was woken.
 pub(crate) fn wake_worker(shared: &Shared, family: Family, start: usize) -> bool {
-    let sleepers = &shared.sleep.sleepers[family.index()];
+    let sleepers = &shared.sleep.sleepers[family.rank()];
     let worker_asleep = || {
         let mut asleep = false;
         sleepers.each_from(0, usize::MAX, Within::All, |place| {
@@ -515,7 +514,7 @@ pub(crate) fn spawn_timekeeper(shared: &std::sync::Arc<Shared>) {
     let (stack, class) = {
         let creation = crate::participant::lock(&shared.creation);
         (
-            creation.stack_bytes[Family::Service.index()],
+            creation.stack_bytes[Family::Service.rank()],
             creation.timekeeper_class,
         )
     };
@@ -681,9 +680,9 @@ pub(crate) fn refresh_spin(shared: &Shared) {
     let period = NanoDuration(shared.tunables.frame_period_ns.load(Ordering::Relaxed));
     let cap = fraction_of(period, real_of(&shared.tunables.spin_max_fraction));
     for family in Family::ALL {
-        let ratio = real_of(&shared.tunables.spin_ratio[family.index()]);
+        let ratio = real_of(&shared.tunables.spin_ratio[family.rank()]);
         let wanted = fraction_of(cost, ratio);
-        shared.tunables.spin_ns[family.index()].store(wanted.min(cap), Ordering::Relaxed);
+        shared.tunables.spin_ns[family.rank()].store(wanted.min(cap), Ordering::Relaxed);
     }
 }
 
@@ -1025,7 +1024,7 @@ pub(crate) fn calibrate_on_threads_of_its_own(shared: &std::sync::Arc<Shared>) {
         return;
     }
     let class = shared.tunables.class_of(Family::Frame);
-    let stack = crate::participant::lock(&shared.creation).stack_bytes[Family::Frame.index()];
+    let stack = crate::participant::lock(&shared.creation).stack_bytes[Family::Frame.rank()];
     let (ended, joined) = std::sync::mpsc::channel::<()>();
     let pinger_thread = std::sync::Arc::new(std::sync::OnceLock::<std::thread::Thread>::new());
     let (given, ponger_thread) = std::sync::mpsc::channel::<std::thread::Thread>();
@@ -1416,7 +1415,7 @@ mod rule_tests {
             &CpuTopology::given_one_level(4)?,
             Box::new(NoThreads),
         )?;
-        scheduler.shared.tunables.wanted[Family::Frame.index()].store(2, Ordering::Relaxed);
+        scheduler.shared.tunables.wanted[Family::Frame.rank()].store(2, Ordering::Relaxed);
         Ok(scheduler)
     }
 
@@ -1446,7 +1445,7 @@ mod rule_tests {
         if bands {
             waiting_on(shared, Shelf::Band(Band::Frame))?;
         }
-        let sleepers = &shared.sleep.sleepers[Family::Frame.index()];
+        let sleepers = &shared.sleep.sleepers[Family::Frame.rank()];
         sleepers.insert(1, Ordering::SeqCst);
         sleepers.insert(5, Ordering::SeqCst);
         shared.sleep.begin_search(Family::Frame);
@@ -1480,7 +1479,7 @@ mod rule_tests {
         let scheduler = by_hand()?;
         let shared = &scheduler.shared;
         waiting_on(shared, Shelf::Band(Band::Frame))?;
-        let sleepers = &shared.sleep.sleepers[Family::Frame.index()];
+        let sleepers = &shared.sleep.sleepers[Family::Frame.rank()];
         sleepers.insert(5, Ordering::SeqCst);
         // Bands only: work it takes itself; nobody woken.
         shared.sleep.begin_search(Family::Frame);
@@ -1520,7 +1519,7 @@ mod rule_tests {
     fn wake_worker_starts_where_told_and_wakes_workers_only() -> Result<(), TaskError> {
         let scheduler = by_hand()?;
         let shared = &scheduler.shared;
-        let sleepers = &shared.sleep.sleepers[Family::Frame.index()];
+        let sleepers = &shared.sleep.sleepers[Family::Frame.rank()];
         for place in [0, 2, 5] {
             sleepers.insert(place, Ordering::SeqCst);
         }
@@ -1544,9 +1543,9 @@ mod rule_tests {
     fn leaving_wakes_an_attached_for_the_shelf_without_service_workers() -> Result<(), TaskError> {
         let scheduler = by_hand()?;
         let shared = &scheduler.shared;
-        shared.tunables.wanted[Family::Service.index()].store(0, Ordering::Relaxed);
+        shared.tunables.wanted[Family::Service.rank()].store(0, Ordering::Relaxed);
         waiting_on(shared, Shelf::DeferredForFrame)?;
-        let sleepers = &shared.sleep.sleepers[Family::Service.index()];
+        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
         sleepers.insert(5, Ordering::SeqCst);
         shared.sleep.begin_search(Family::Service);
         stop_searching(shared, Family::Service, 4, StopSearch::Leaving);
@@ -1569,7 +1568,7 @@ mod rule_tests {
             .frame_helps_background
             .store(false, Ordering::Relaxed);
         waiting_on(shared, Shelf::DeferredForFrame)?;
-        let sleepers = &shared.sleep.sleepers[Family::Service.index()];
+        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
         sleepers.insert(1, Ordering::SeqCst);
         shared.sleep.begin_search(Family::Service);
         stop_searching(shared, Family::Service, 0, StopSearch::Leaving);
@@ -1585,7 +1584,7 @@ mod rule_tests {
     fn found_by_the_last_searcher_wakes_a_sleeper() -> Result<(), TaskError> {
         let scheduler = by_hand()?;
         let shared = &scheduler.shared;
-        let sleepers = &shared.sleep.sleepers[Family::Frame.index()];
+        let sleepers = &shared.sleep.sleepers[Family::Frame.rank()];
         sleepers.insert(1, Ordering::SeqCst);
         shared.sleep.begin_search(Family::Frame);
         stop_searching(shared, Family::Frame, 0, StopSearch::Found);
@@ -1609,7 +1608,7 @@ mod rule_tests {
             &crate::test_support::DOES_NOTHING,
             TaskPayload::default(),
         )));
-        let sleepers = &shared.sleep.sleepers[Family::Service.index()];
+        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
         sleepers.insert(1, Ordering::SeqCst);
         shared.sleep.begin_search(Family::Service);
         stop_searching(shared, Family::Service, 0, StopSearch::Leaving);
@@ -1632,7 +1631,7 @@ mod rule_tests {
             TaskPayload::default(),
         )));
         assert!(shared.sleep.become_keeper(2).is_some());
-        let sleepers = &shared.sleep.sleepers[Family::Service.index()];
+        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
         sleepers.insert(1, Ordering::SeqCst);
         shared.sleep.begin_search(Family::Service);
         stop_searching(shared, Family::Service, 0, StopSearch::Leaving);
@@ -1651,7 +1650,7 @@ mod rule_tests {
             &crate::test_support::DOES_NOTHING,
             TaskPayload::default(),
         ));
-        let sleepers = &shared.sleep.sleepers[Family::Service.index()];
+        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
         sleepers.insert(1, Ordering::SeqCst);
         shared.sleep.mark_returning_keeper(Some(0));
         Sleep::set_deadline_from(shared, at, 0);
@@ -1688,7 +1687,7 @@ mod rule_tests {
             .store(true, Ordering::Relaxed);
         waiting_on(shared, Shelf::Band(Band::Frame))?;
         waiting_on(shared, Shelf::Band(Band::Frame))?;
-        let sleepers = &shared.sleep.sleepers[Family::Service.index()];
+        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
         sleepers.insert(1, Ordering::SeqCst);
         shared.sleep.begin_search(Family::Service);
         stop_searching(shared, Family::Service, 0, StopSearch::Leaving);

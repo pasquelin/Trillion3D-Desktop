@@ -406,22 +406,22 @@ impl Folds {
     pub(crate) const OPENING: Self = Self {
         folded: {
             let mut folded = [0; FOLD_PLACES];
-            folded[PanelId::Properties as usize] = PROPERTIES_FOLDED;
-            folded[PanelId::GameSetup as usize] = GAME_SETUP_FOLDED;
-            folded[PanelId::Quality as usize] = 1 << QUALITY_DIAGNOSTIC;
+            folded[PanelId::Properties.rank()] = PROPERTIES_FOLDED;
+            folded[PanelId::GameSetup.rank()] = GAME_SETUP_FOLDED;
+            folded[PanelId::Quality.rank()] = 1 << QUALITY_DIAGNOSTIC;
             folded
         },
     };
 
     /// Whether the section `section` of `panel` is open.
     pub(crate) fn open(&self, panel: PanelId, section: u8) -> bool {
-        self.folded[panel.index()] & (1 << section) == 0
+        self.folded[panel.rank()] & (1 << section) == 0
     }
 
     /// Folds or unfolds `fold`.
     #[cfg(test)]
     pub(crate) fn toggle(&mut self, fold: Fold) {
-        self.folded[fold.panel.index()] ^= 1 << fold.section;
+        self.folded[fold.panel.rank()] ^= 1 << fold.section;
     }
 
     /// Whether the section `section` of the place `place` ([`FOLD_PLACES`]) is open; none past
@@ -454,7 +454,7 @@ impl Folds {
     /// What the sections `shown` (a bit each) of `panel` show as a whole: folded when none is
     /// open, none shown included (the button of a panel of sections is never greyed).
     fn shown(&self, panel: PanelId, shown: u32) -> FoldShown {
-        if self.folded[panel.index()] & shown == shown {
+        if self.folded[panel.rank()] & shown == shown {
             FoldShown::Folded
         } else {
             FoldShown::Open
@@ -575,12 +575,12 @@ impl FoldPlaces<'_> {
             PanelId::SceneTree if shown == FoldShown::Bare => FoldAsk::None,
             PanelId::SceneTree => FoldAsk::SceneOpen(open),
             PanelId::Palette => FoldAsk::Sections {
-                place: panel.index(),
+                place: panel.rank(),
                 sections: sections(0, self.shelves.categories().min(u32::BITS as usize)),
                 open: shown != FoldShown::Open,
             },
             _ => FoldAsk::Sections {
-                place: panel.index(),
+                place: panel.rank(),
                 sections: sections_of(panel, self.editor.kept().chosen.is_some()),
                 open,
             },
@@ -1037,7 +1037,7 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
     );
     if done + undone == 0 {
         // Nothing to scroll: its end is its top.
-        paint.inputs.scroll_ends[PanelId::History.index()] = 0.0;
+        paint.inputs.scroll_ends[PanelId::History.rank()] = 0.0;
         empty(paint, body, Icon::History, Label::HistoryEmpty);
         return;
     }
@@ -1064,9 +1064,9 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
     }));
     // Scrolled back from its end by the lines kept (`editor.scroll.move`), no further than its
     // first row.
-    let back = editor.kept().scrolls[PanelId::History.index()].round() as usize;
+    let back = editor.kept().scrolls[PanelId::History.rank()].round() as usize;
     let most = (done + undone + 1).saturating_sub(shown);
-    paint.inputs.scroll_ends[PanelId::History.index()] = most as f32;
+    paint.inputs.scroll_ends[PanelId::History.rank()] = most as f32;
     let skip = most.saturating_sub(back);
     let look = paint.inputs.look;
     for (rank, (label, is_done)) in (0..).zip(rows.skip(skip)) {
@@ -2372,7 +2372,7 @@ fn note_end(paint: &mut Paint<'_>, place: usize, pixels: i64) {
 /// The place among the places that scroll of the library shown at `place`.
 fn library_scroll(place: LibraryPlace) -> usize {
     match place {
-        LibraryPlace::Band => PanelId::Library.index(),
+        LibraryPlace::Band => PanelId::Library.rank(),
         LibraryPlace::Start => crate::session::WELCOME_SCROLL,
     }
 }
@@ -3131,7 +3131,7 @@ pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
         (&catalog, all),
         placeholder,
     );
-    note_end(paint, PanelId::Palette.index(), end);
+    note_end(paint, PanelId::Palette.rank(), end);
 }
 
 /// The icon and the tint of an entity of `kind`: a shape in the tint of 3D, a light in the
@@ -3910,7 +3910,7 @@ impl<'f> Lines<'f> {
         offset: i64,
         filter: &'f str,
     ) -> Self {
-        paint.inputs.scroll_ends[panel.index()] = f32::INFINITY;
+        paint.inputs.scroll_ends[panel.rank()] = f32::INFINITY;
         Self {
             panel,
             area,
@@ -3945,7 +3945,7 @@ impl Lines<'_> {
     /// its end ([`crate::session::scroll_shown`]).
     fn finish(&self, scroll: &mut Scroll, ends: &mut [f32; crate::session::SCROLL_PLACES]) {
         scroll.end_seen = !self.cut;
-        ends[self.panel.index()] = if self.cut {
+        ends[self.panel.rank()] = if self.cut {
             f32::INFINITY
         } else {
             crate::session::pixels_to_lines(
@@ -4745,7 +4745,7 @@ fn files_as_tiles(
     let look = paint.inputs.look;
     let side = paint.inputs.files_tile.unwrap_or(look.tile.0);
     let wanted = paint.inputs.files_tiles_offset;
-    let offset = tiles_within(paint, (list, side), (count, PanelId::Files.index()), wanted);
+    let offset = tiles_within(paint, (list, side), (count, PanelId::Files.rank()), wanted);
     paint.inputs.files_tiles_offset = offset;
     paint.inputs.files_tiles.draw(
         paint.canvas,
@@ -5131,7 +5131,7 @@ pub(crate) fn files(
             &branches,
             (&columns, &spans),
         );
-        note_end(paint, PanelId::Files.index(), end);
+        note_end(paint, PanelId::Files.rank(), end);
     }
     // The foot: where the browser is (the trail of its folders: the project's alone, the folder
     // shown), and how many items.
@@ -5276,7 +5276,7 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
     let search = searched(editor, PanelId::Log);
     let filter = (editor.kept().log_levels, editor.kept().log_topics);
     // Empty, or nothing kept by its filter: nothing to scroll, its end is its top.
-    paint.inputs.scroll_ends[PanelId::Log.index()] = 0.0;
+    paint.inputs.scroll_ends[PanelId::Log.rank()] = 0.0;
     if log.last().is_none() {
         empty(paint, area, Icon::History, Label::LogEmpty);
         return;
@@ -5315,8 +5315,8 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
     // Scrolled down to older lines by the lines kept (`editor.scroll.move`), the oldest last,
     // no further than its end (the oldest at the foot).
     let most = kept.saturating_sub(shown);
-    paint.inputs.scroll_ends[PanelId::Log.index()] = most as f32;
-    let down = (editor.kept().scrolls[PanelId::Log.index()].round() as usize).min(most);
+    paint.inputs.scroll_ends[PanelId::Log.rank()] = most as f32;
+    let down = (editor.kept().scrolls[PanelId::Log.rank()].round() as usize).min(most);
     for (rank, line) in (0..).zip(newest.skip(down).take(shown)) {
         let y = area.y + rank * row;
         let x = area.x + inset;
@@ -6287,7 +6287,7 @@ mod tests {
                             self.folds.set(place, section, open);
                         }
                     }
-                    if place == PanelId::Palette.index() {
+                    if place == PanelId::Palette.rank() {
                         self.inputs.shelves.set_folded(self.folds.folded_at(place));
                     }
                 }
@@ -6635,10 +6635,6 @@ mod tests {
 
     #[test]
     fn the_folds_of_the_opening_are_those_of_their_panels() {
-        // The table of the opening is written by the order of declaration of the panels.
-        for panel in PanelId::ALL {
-            assert_eq!(panel as usize, panel.index());
-        }
         let folds = Folds::OPENING;
         assert!(folds.open(PanelId::GameSetup, 0));
         assert!(folds.open(PanelId::GameSetup, 1));
@@ -6937,7 +6933,7 @@ mod tests {
                 .any(|run| run == wanted.as_slice()),
             "{helps:?}"
         );
-        for language in (0..).map_while(Language::of_rank) {
+        for language in (0..).map_while(Language::from_rank) {
             for help in &wanted {
                 assert!(!help.text(language).is_empty(), "{help:?} in {language:?}");
             }
@@ -6980,7 +6976,7 @@ mod tests {
                 0
             )
         );
-        for language in (0..).map_while(Language::of_rank) {
+        for language in (0..).map_while(Language::from_rank) {
             let names = form_rows(FORM_PLAYBACK)
                 .iter()
                 .chain(form_rows(FORM_WHILE_PLAYING))
@@ -7037,7 +7033,7 @@ mod tests {
                 (Label::SetupSimulation, 4),
             ]
         );
-        for language in (0..).map_while(Language::of_rank) {
+        for language in (0..).map_while(Language::from_rank) {
             for (title, help, _, fields) in &CHARACTER_GROUPS {
                 let mut names: Vec<_> = fields.iter().map(|field| field.0.text(language)).collect();
                 assert!(names.iter().all(|name| !name.is_empty()), "{title:?}");
@@ -7311,7 +7307,7 @@ mod tests {
                 .session
                 .editor
                 .kept_mut(crate::command::Writ::for_tests())
-                .scrolls[panel.index()] = lines;
+                .scrolls[panel.rank()] = lines;
             // On a clean ground: a corner laid over what was there mixes with it.
             let (width, height) = (bench.canvas.width(), bench.canvas.height());
             bench
@@ -7353,9 +7349,9 @@ mod tests {
     fn every_place_that_scrolls_notes_its_end_as_drawn() {
         let mut bench = FoldBench::new();
         let unknown = 99.0;
-        let files = PanelId::Files.index();
+        let files = PanelId::Files.rank();
         let folders = crate::session::FOLDERS_SCROLL;
-        let palette = PanelId::Palette.index();
+        let palette = PanelId::Palette.rank();
         for place in [files, folders, palette] {
             bench.inputs.scroll_ends[place] = unknown;
         }
@@ -7370,7 +7366,7 @@ mod tests {
         assert_eq!(bench.inputs.scroll_ends[files], 0.0);
         assert_eq!(bench.inputs.scroll_ends[folders], 0.0);
         // The generation fits whole: drawn scrolled down, its end is still its top.
-        let generation = PanelId::Generation.index();
+        let generation = PanelId::Generation.rank();
         bench.scroll.offset = 3 * bench.inputs.look.control;
         bench.paint(PanelId::Generation);
         assert_eq!(bench.inputs.scroll_ends[generation], 0.0);
@@ -7572,7 +7568,7 @@ mod tests {
             .iter()
             .flat_map(|(_, groups)| groups.iter().map(|(_, help)| *help))
             .collect();
-        for language in (0..).map_while(Language::of_rank) {
+        for language in (0..).map_while(Language::from_rank) {
             for help in &helps {
                 assert!(!help.text(language).is_empty(), "{help:?} in {language:?}");
             }
@@ -7679,7 +7675,7 @@ mod tests {
             names.len()
         );
         for name in names {
-            for language in (0..crate::labels::LANGUAGE_COUNT).filter_map(Language::of_rank) {
+            for language in (0..crate::labels::LANGUAGE_COUNT).filter_map(Language::from_rank) {
                 let words = name.text(language);
                 assert!(
                     ABOUT.iter().any(|about| words.ends_with(about))
@@ -7704,7 +7700,7 @@ mod tests {
             for (name, ..) in form_rows(place) {
                 let help = form_help(place, *name);
                 assert!(help.is_some(), "{place} {name:?}");
-                for language in (0..).map_while(Language::of_rank) {
+                for language in (0..).map_while(Language::from_rank) {
                     let words = help.map_or("", |help| help.text(language));
                     assert!(!words.is_empty(), "{place} {name:?} {language:?}");
                 }
@@ -7737,7 +7733,7 @@ mod tests {
             Label::QualityDynamicHelp,
         ];
         assert_eq!(helps, wanted);
-        for language in (0..).map_while(Language::of_rank) {
+        for language in (0..).map_while(Language::from_rank) {
             for help in wanted {
                 assert!(!help.text(language).is_empty(), "{help:?} in {language:?}");
             }

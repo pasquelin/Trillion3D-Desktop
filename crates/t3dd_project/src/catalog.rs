@@ -674,7 +674,7 @@ fn read_module(fields: &dyn Fields, identity: Identity) -> Result<CatalogModule,
             hosts.push(host);
         }
     }
-    hosts.sort_by_key(|host| HostKind::ALL.iter().position(|known| known == host));
+    hosts.sort_by_key(|host| host.rank());
     let default_only_in = match fields.text(key::DEFAULT_ONLY_IN)? {
         Some(mark) => OnlyIn::parse(&mark).map_err(|_| {
             fields.refused(&format!(

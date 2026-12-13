@@ -176,32 +176,36 @@ const RANK_MASK: u64 = (1 << RANK_BITS) - 1;
 /// The most places a reserve holds.
 pub(crate) const MOST_PLACES: usize = 1 << RANK_BITS;
 
-/// Fixed (format): the state of a place, in the low byte of its word, by the number of its
-/// variant.
+/// Fixed (format): the state of a place, in the low byte of its word, by its rank (`rank`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
 pub(crate) enum PlaceState {
     /// In the list of the free places, or taken by a command that writes its request.
-    Free = 0,
+    Free,
     /// Its request is deposited, in the queue.
-    Deposited = 1,
+    Deposited,
     /// The host took its request.
-    Taken = 2,
+    Taken,
     /// The host answered it: its outcome is in the place.
-    Answered = 3,
+    Answered,
     /// Its command refused it, the host being closed.
-    Refused = 4,
+    Refused,
 }
 
+t3dd_base::define_choice_table!(pub(crate) PlaceState {
+    Free,
+    Deposited,
+    Taken,
+    Answered,
+    Refused
+} read);
+
 impl PlaceState {
-    /// The state of `byte`; a byte no state writes reads free.
+    /// The state of `byte`, the low byte of a word (`STATE_MASK`), which a rank holds whole; a
+    /// byte no state writes reads free.
     const fn of(byte: u64) -> Self {
-        match byte {
-            1 => Self::Deposited,
-            2 => Self::Taken,
-            3 => Self::Answered,
-            4 => Self::Refused,
-            _ => Self::Free,
+        match Self::from_rank(byte as usize) {
+            Some(state) => state,
+            None => Self::Free,
         }
     }
 }
@@ -213,7 +217,7 @@ pub(crate) struct PlaceWord(u64);
 impl PlaceWord {
     /// The word of use `count` in `state`, the reader not gone.
     pub(crate) const fn new(count: u64, state: PlaceState) -> Self {
-        Self(((count & COUNT_MASK) << COUNT_SHIFT) | state as u64)
+        Self(((count & COUNT_MASK) << COUNT_SHIFT) | state.rank() as u64)
     }
 
     /// The use count.
@@ -234,7 +238,7 @@ impl PlaceWord {
     /// The same word in `state`, the bit « reader gone » kept.
     #[must_use]
     pub(crate) const fn with_state(self, state: PlaceState) -> Self {
-        Self((self.0 & !STATE_MASK) | state as u64)
+        Self((self.0 & !STATE_MASK) | state.rank() as u64)
     }
 
     /// The same word with the bit « reader gone » set.
@@ -244,8 +248,8 @@ impl PlaceWord {
     }
 
     /// Whether it is the word of use `count` in `state`, whatever the bit « reader gone ».
-    pub(crate) const fn is(self, count: u64, state: PlaceState) -> bool {
-        self.count() == count & COUNT_MASK && self.state() as u8 == state as u8
+    pub(crate) fn is(self, count: u64, state: PlaceState) -> bool {
+        self.count() == count & COUNT_MASK && self.state() == state
     }
 }
 
@@ -770,6 +774,23 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use super::{Deposit, Hardware, PlaceRead, PlaceState, PlaceUse, PlaceWord, SwitchQueue};
+
+    /// The number of each state of a place is a format, kept in the low byte of its word: it
+    /// never changes.
+    #[test]
+    fn every_state_of_a_place_keeps_its_number() {
+        assert_eq!(PlaceState::ALL.map(PlaceState::rank), [0, 1, 2, 3, 4]);
+        assert_eq!(
+            PlaceState::ALL,
+            [
+                PlaceState::Free,
+                PlaceState::Deposited,
+                PlaceState::Taken,
+                PlaceState::Answered,
+                PlaceState::Refused
+            ]
+        );
+    }
 
     /// The word of a place packs its state, the bit « reader gone » and its count apart; a
     /// receipt packs the rank and the count apart.

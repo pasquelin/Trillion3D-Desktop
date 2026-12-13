@@ -54,44 +54,43 @@ pub(crate) const OPENING_BRACE_TWICE: &str = "{{";
 /// Fixed (format): a closing brace written twice in a template, which writes one.
 const CLOSING_BRACE_TWICE: &str = "}}";
 
-/// Fixed (format): the kind of a slot, on 4 bits, by its number, which the word of the
-/// kinds and the history of the journal keep: a number never changes, and a retired one is
+/// Fixed (format): the kind of a slot, on 4 bits, by its number (`rank`), which the word of
+/// the kinds and the history of the journal keep: a number never changes, and a retired one is
 /// never reused. A value of 128 bits takes two slots, a text one slot for its length and
 /// first bytes and as many as its bytes need; the slots after the first are
 /// `Continuation`.
-#[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ArgKind {
     /// No value: the values end here.
-    Empty = 0,
+    Empty,
     /// An unsigned integer.
-    Unsigned = 1,
+    Unsigned,
     /// A signed integer.
-    Signed = 2,
+    Signed,
     /// A real number, `f64`.
-    Float = 3,
+    Float,
     /// A boolean.
-    Bool = 4,
+    Bool,
     /// A generational handle, written `17v3`.
-    Handle = 5,
+    Handle,
     /// An interned name, by its number; its text comes from the reader's lookup.
-    Name = 6,
+    Name,
     /// A value of 128 bits, written as an `AssetId`: two slots.
-    Wide = 7,
+    Wide,
     /// A duration in nanoseconds.
-    Duration = 8,
+    Duration,
     /// An instant of the engine in nanoseconds.
-    Instant = 9,
+    Instant,
     /// The index of a step.
-    Tick = 10,
+    Tick,
     /// A text, copied.
-    Text = 11,
+    Text,
     /// The rest of the value of an earlier slot.
-    Continuation = 12,
+    Continuation,
     /// A `StableId`, written with its dash: two slots.
-    StableId = 13,
+    StableId,
     /// A real number, `f32`, kept in its own bits and written as an `f32`.
-    Float32 = 14,
+    Float32,
 }
 
 // Every kind fits the bits of a kind, and the kinds of every slot leave the bit that says
@@ -103,43 +102,23 @@ const _: () = assert!(
         && MESSAGE_ARGS_SLOTS * KIND_BITS < u32::BITS as usize
 );
 
-// The rank of each kind in `ALL` is its number, which `from_nibble` reads.
-const _: () = {
-    let mut at = 0;
-    while at < ArgKind::ALL.len() {
-        assert!(ArgKind::ALL[at] as usize == at);
-        at += 1;
-    }
-};
-
-impl ArgKind {
-    /// Fixed (structure): every kind, by its number.
-    const ALL: [ArgKind; 15] = [
-        Self::Empty,
-        Self::Unsigned,
-        Self::Signed,
-        Self::Float,
-        Self::Bool,
-        Self::Handle,
-        Self::Name,
-        Self::Wide,
-        Self::Duration,
-        Self::Instant,
-        Self::Tick,
-        Self::Text,
-        Self::Continuation,
-        Self::StableId,
-        Self::Float32,
-    ];
-
-    /// The kind of a 4-bit number, read at its rank in `ALL`; `None` for an unused number.
-    fn from_nibble(nibble: u64) -> Option<Self> {
-        usize::try_from(nibble)
-            .ok()
-            .and_then(|at| Self::ALL.get(at))
-            .copied()
-    }
-}
+crate::define_choice_table!(pub(crate) ArgKind {
+    Empty,
+    Unsigned,
+    Signed,
+    Float,
+    Bool,
+    Handle,
+    Name,
+    Wide,
+    Duration,
+    Instant,
+    Tick,
+    Text,
+    Continuation,
+    StableId,
+    Float32
+} read);
 
 /// The bit of the word of the kinds, past the kinds of the slots, that says values were
 /// dropped for want of room.
@@ -218,7 +197,7 @@ impl EncodedArgs {
     /// dropped stays. Used to read a record of the journal without its subject.
     pub fn without_leading(&self, count: usize) -> Self {
         let kind_of = |slot: usize| (self.kinds >> (KIND_BITS * slot)) & KIND_MASK;
-        let continuation = ArgKind::Continuation as u64;
+        let continuation = ArgKind::Continuation.rank() as u64;
         // The slots the first `count` values take: one each, and the continuations after
         // them.
         let mut skip = 0;
@@ -377,7 +356,7 @@ impl<'a> ArgWriter<'a> {
         if kind != ArgKind::Continuation {
             self.values += 1;
         }
-        self.mark(u64::from(kind as u8) << (KIND_BITS * slot));
+        self.mark((kind.rank() as u64) << (KIND_BITS * slot));
     }
 
     /// Says that a value was dropped, counts it, and writes nothing more.
@@ -601,7 +580,9 @@ impl<'a> ArgValues<'a> {
         if slot >= self.capacity() {
             return None;
         }
-        ArgKind::from_nibble((self.kinds >> (KIND_BITS * slot)) & KIND_MASK)
+        usize::try_from((self.kinds >> (KIND_BITS * slot)) & KIND_MASK)
+            .ok()
+            .and_then(ArgKind::from_rank)
     }
 
     /// The word of `slot`.
@@ -1102,7 +1083,8 @@ mod tests {
         ];
         assert_eq!(numbers.len(), ArgKind::ALL.len());
         for (kind, number) in numbers {
-            assert_eq!(kind as u8, number, "{kind:?}");
+            assert_eq!(kind.rank(), number, "{kind:?}");
+            assert_eq!(ArgKind::from_rank(number), Some(kind));
         }
         assert_eq!(
             (SLOT_BYTES, WIDE_SLOTS, KIND_BITS, KIND_MASK),

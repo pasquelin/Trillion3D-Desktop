@@ -48,26 +48,26 @@ pub(crate) enum Language {
 
 /// Fixed (structure): the languages of the style, fifteen (docs/references/trillion3d-interface.md
 /// §6.1): the columns of the table of the words.
-pub(crate) const LANGUAGE_COUNT: usize = 15;
+pub(crate) const LANGUAGE_COUNT: usize = Language::ALL.len();
 
-/// The languages, in the order of the columns of the table, and their codes.
-const LANGUAGES: [(Language, &str); LANGUAGE_COUNT] = [
-    (Language::French, "fr"),
-    (Language::English, "en"),
-    (Language::German, "de"),
-    (Language::Spanish, "es"),
-    (Language::Hindi, "hi"),
-    (Language::Indonesian, "id"),
-    (Language::Italian, "it"),
-    (Language::Japanese, "ja"),
-    (Language::Korean, "ko"),
-    (Language::Portuguese, "pt"),
-    (Language::Russian, "ru"),
-    (Language::Turkish, "tr"),
-    (Language::Vietnamese, "vi"),
-    (Language::Chinese, "zh"),
-    (Language::Arabic, "ar"),
-];
+// The languages, in the order of the columns of the table.
+t3dd_base::define_choice_table!(pub(crate) Language {
+    French,
+    English,
+    German,
+    Spanish,
+    Hindi,
+    Indonesian,
+    Italian,
+    Japanese,
+    Korean,
+    Portuguese,
+    Russian,
+    Turkish,
+    Vietnamese,
+    Chinese,
+    Arabic
+} read);
 
 /// The language when the system says none the table has.
 const FALLBACK: Language = Language::English;
@@ -82,20 +82,6 @@ impl Language {
         self == Self::Arabic
     }
 
-    /// Its rank in the order of the table, its column in the table of the words: the one
-    /// [`Self::of_rank`] reads.
-    pub(crate) fn rank(self) -> usize {
-        LANGUAGES
-            .iter()
-            .position(|(language, _)| *language == self)
-            .unwrap_or_default()
-    }
-
-    /// The language at `rank` in the order of the table (the order of the list of languages).
-    pub(crate) fn of_rank(rank: usize) -> Option<Self> {
-        LANGUAGES.get(rank).map(|(language, _)| *language)
-    }
-
     /// The language of `code` (`fr`, `fr_FR.UTF-8`, `fr-FR`…), if the table has it.
     pub(crate) fn from_code(code: &str) -> Option<Self> {
         let head = code
@@ -103,10 +89,9 @@ impl Language {
             .next()
             .unwrap_or_default()
             .to_ascii_lowercase();
-        LANGUAGES
-            .iter()
-            .find(|(_, known)| *known == head)
-            .map(|(language, _)| *language)
+        Self::ALL
+            .into_iter()
+            .find(|language| language.code() == head)
     }
 
     /// The language of the system: the variables of the environment, else the language the
@@ -125,8 +110,24 @@ impl Language {
     }
 
     /// Its code.
-    pub(crate) fn code(self) -> &'static str {
-        LANGUAGES[self.rank()].1
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Self::French => "fr",
+            Self::English => "en",
+            Self::German => "de",
+            Self::Spanish => "es",
+            Self::Hindi => "hi",
+            Self::Indonesian => "id",
+            Self::Italian => "it",
+            Self::Japanese => "ja",
+            Self::Korean => "ko",
+            Self::Portuguese => "pt",
+            Self::Russian => "ru",
+            Self::Turkish => "tr",
+            Self::Vietnamese => "vi",
+            Self::Chinese => "zh",
+            Self::Arabic => "ar",
+        }
     }
 
     /// The sign that parts the whole of a number from its decimals where it is spoken: taken when
@@ -1699,7 +1700,7 @@ impl Label {
         self.row()[language.rank()]
     }
 
-    /// The words of this label in every language, in the order of [`LANGUAGES`].
+    /// The words of this label in every language, in the order of [`Language::ALL`].
     #[rustfmt::skip]
     fn row(self) -> [&'static str; LANGUAGE_COUNT] {
         use Label as L;
@@ -5200,13 +5201,13 @@ mod tests {
         (Language::Chinese, "2的幂", "power of two"),
     ];
 
-    /// Fixed (structure): the words each language says a unit with, in the order of [`LANGUAGES`],
-    /// lower case: the units the fields of the editor are measured in, by name (« metres »,
-    /// « degrees », « kilograms », « newtons », « MiB », « radians », « kelvin »…). A word that
-    /// also says something else is read only in the turn that says the unit of a value: « in
-    /// seconds », « in pixels » — a speed « per second » is what a setting does, a pixel the thing
-    /// an image is made of. A word is read whole, where no letter stands right before or after it;
-    /// in Japanese and Chinese, which part no words, as it is written.
+    /// Fixed (structure): the words each language says a unit with, in the order of
+    /// [`Language::ALL`], lower case: the units the fields of the editor are measured in, by
+    /// name (« metres », « degrees », « kilograms », « newtons », « MiB », « radians »,
+    /// « kelvin »…). A word that also says something else is read only in the turn that says the
+    /// unit of a value: « in seconds », « in pixels » — a speed « per second » is what a setting
+    /// does, a pixel the thing an image is made of. A word is read whole, where no letter stands
+    /// right before or after it; in Japanese and Chinese, which part no words, as it is written.
     const UNIT_WORDS: [&[&str]; LANGUAGE_COUNT] = [
         &[
             "mètre",
@@ -5508,12 +5509,13 @@ mod tests {
     /// digits: « 1,5 » and « 1.5 » are one number.
     const DECIMAL_SIGNS: [char; 2] = ['.', ','];
 
-    /// Fixed (structure): how each language says « default », in the order of [`LANGUAGES`], lower
-    /// case: the stem of the word, which reads its every form (« predeterminado », « predefinita »,
-    /// « 既定値 »); only the turns that say a default where the word alone also means something
-    /// else — « défaut » alone is also « flaw », « bawaan » alone also « built-in », « padrão »
-    /// alone also « pattern », and the Arabic adjective « افتراضي » alone also « virtual » (a
-    /// virtual texture): its turns that say a default are read, the word alone is not.
+    /// Fixed (structure): how each language says « default », in the order of
+    /// [`Language::ALL`], lower case: the stem of the word, which reads its every form
+    /// (« predeterminado », « predefinita », « 既定値 »); only the turns that say a default where
+    /// the word alone also means something else — « défaut » alone is also « flaw », « bawaan »
+    /// alone also « built-in », « padrão » alone also « pattern », and the Arabic adjective
+    /// « افتراضي » alone also « virtual » (a virtual texture): its turns that say a default are
+    /// read, the word alone is not.
     const DEFAULT_WORDS: [&[&str]; LANGUAGE_COUNT] = [
         &["par défaut", "défaut :"],
         &["default"],
@@ -5790,24 +5792,24 @@ mod tests {
             let unit_said = UNITS_IN_WORDS
                 .iter()
                 .any(|(label, _)| format!("{label:?}") == *name);
-            for (language, translated) in LANGUAGES.iter().zip(words) {
-                if let Some(word) = default_word(translated, language.0) {
+            for (language, translated) in Language::ALL.into_iter().zip(words) {
+                if let Some(word) = default_word(translated, language) {
                     panic!(
                         "{name} in {:?} speaks of its default ({word}): {translated}",
-                        language.0
+                        language
                     );
                 }
-                if let Some(word) = unit_word(translated, language.0)
+                if let Some(word) = unit_word(translated, language)
                     && !unit_said
                 {
                     panic!(
                         "{name} in {:?} says its unit ({word}): {translated}",
-                        language.0
+                        language
                     );
                 }
                 let mut left = figures.clone();
                 let mut spelled = spelled_numbers(said);
-                for figure in numbers(&without_count_forms(translated, language.0, said)) {
+                for figure in numbers(&without_count_forms(translated, language, said)) {
                     if let Some(at) = left.iter().position(|kept| *kept == figure) {
                         left.swap_remove(at);
                     } else if let Some(at) = spelled.iter().position(|kept| *kept == figure) {
@@ -5815,7 +5817,7 @@ mod tests {
                     } else {
                         panic!(
                             "{name} in {:?} writes {figure} the English does not: {translated}",
-                            language.0
+                            language
                         );
                     }
                 }
@@ -5887,12 +5889,12 @@ mod tests {
 
     #[test]
     fn a_language_is_read_from_its_code_and_numbers_take_its_decimal_sign() {
+        for language in Language::ALL {
+            assert_eq!(Language::from_code(language.code()), Some(language));
+        }
         assert_eq!(Language::from_code("fr_FR.UTF-8"), Some(Language::French));
         assert_eq!(Language::from_code("en-GB"), Some(Language::English));
         assert_eq!(Language::from_code("zz"), None);
-        for (language, code) in LANGUAGES {
-            assert_eq!(language.code(), code);
-        }
         let mut out = String::with_capacity(32);
         let sign = |language: Language| language.decimal_sign();
         let _ = t3dd_controls::widgets::write_number(&mut out, 2.614, 2, sign(Language::French));
@@ -5927,7 +5929,7 @@ mod tests {
     #[test]
     fn the_program_names_itself_by_its_one_name_in_every_language() {
         for label in [Label::Brand, Label::MenuAbout, Label::LicencesIntro] {
-            for (language, _) in LANGUAGES {
+            for language in Language::ALL {
                 let words = label.text(language);
                 assert!(
                     words.contains(PROGRAM_NAME),
@@ -5945,7 +5947,7 @@ mod tests {
             Label::LogEmpty,
             Label::Items,
         ] {
-            for (language, _) in LANGUAGES {
+            for language in Language::ALL {
                 assert!(!label.text(language).is_empty());
             }
         }
@@ -5964,7 +5966,7 @@ mod tests {
             Label::MenuRemoveFromPlatform,
         ] {
             let holes = label.text(Language::French).matches("{}").count();
-            for (language, _) in LANGUAGES {
+            for language in Language::ALL {
                 assert_eq!(
                     label.text(language).matches("{}").count(),
                     holes,

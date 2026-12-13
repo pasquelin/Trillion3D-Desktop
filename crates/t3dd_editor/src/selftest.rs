@@ -1819,7 +1819,7 @@ impl SelfTest {
                 }
                 seen.paused == paused
             }
-            Expect::Panel(panel, shown) => seen.panels[panel.index()] == shown,
+            Expect::Panel(panel, shown) => seen.panels[panel.rank()] == shown,
             Expect::Tool(moving) => seen.tool_moves == moving,
             Expect::Chosen => self.to_choose.is_some() && seen.chosen == self.to_choose,
             Expect::Calm => {
@@ -1838,7 +1838,7 @@ impl SelfTest {
             Expect::Rows(rows) => seen.rows == rows,
             Expect::Settings(open) => seen.settings == open,
             Expect::Dialog(open) => seen.dialog == open,
-            Expect::Window(kind, open) => seen.windows[kind.index()] == open,
+            Expect::Window(kind, open) => seen.windows[kind.rank()] == open,
             Expect::Module(place, on) => seen.modules.get(place) == Some(&on),
             Expect::Kind(kind) => seen.kind == Some(kind),
             Expect::Folder(folder) => seen.folder == Some(folder),

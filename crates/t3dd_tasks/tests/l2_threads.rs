@@ -776,10 +776,7 @@ fn hand_over_once(deadline_ns: u64) -> Result<String, TaskError> {
         let asleep = until(|| scheduler.status().counter(Counter::BlockingWaits) >= 1);
         config.service_workers = Count::Set(1);
         let applied = scheduler.apply(config, topology).map(drop);
-        let service = Family::ALL
-            .iter()
-            .position(|family| *family == Family::Service)
-            .unwrap_or(1);
+        let service = Family::Service.rank();
         let both_asleep = until(|| scheduler.status().asleep[service] >= 2);
         // The wait ends: the waiter gives the role back, and wakes the worker of service.
         drop(released);
@@ -1158,10 +1155,7 @@ fn wakes_for_one_task(deadline: bool) -> Result<u64, TaskError> {
     config.frame_workers = Count::Set(1);
     config.service_workers = Count::Set(2);
     let scheduler = Scheduler::start(&config, &one_level(4))?;
-    let service = Family::ALL
-        .iter()
-        .position(|family| *family == Family::Service)
-        .unwrap_or(1);
+    let service = Family::Service.rank();
     assert!(until(|| scheduler.status().asleep[service] >= 2));
     if deadline {
         let at = scheduler
@@ -1253,10 +1247,7 @@ fn a_single_frame_task_wakes_no_slow_helper() {
         let released = Lift::releasing(&release);
         // The frame worker busy, the worker of service asleep.
         let busy = hold(&scheduler, Band::Frame, &release)?;
-        let service = Family::ALL
-            .iter()
-            .position(|family| *family == Family::Service)
-            .unwrap_or(1);
+        let service = Family::Service.rank();
         let asleep = until(|| scheduler.status().asleep[service] >= 1);
         let before = scheduler.status().counter(Counter::WakesReceived);
         // One task of a frame: the slow helper leaves the last task to the fast family, so
@@ -1305,10 +1296,7 @@ fn two_frame_tasks_wake_the_helper(own_queue: bool) -> Result<(), TaskError> {
     let release = Arc::new(AtomicBool::new(false));
     let released = Lift::releasing(&release);
     let busy = hold(&scheduler, Band::Frame, &release)?;
-    let service = Family::ALL
-        .iter()
-        .position(|family| *family == Family::Service)
-        .unwrap_or(1);
+    let service = Family::Service.rank();
     let asleep = until(|| scheduler.status().asleep[service] >= 1);
     let before = scheduler.status().counter(Counter::WakesReceived);
     let payload = TaskPayload([u64::from(own_queue), 0, 0, 0]);
@@ -1383,10 +1371,7 @@ fn a_keeper_that_leaves_on_a_reduction_gives_its_timer_back() {
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
         let scheduler = Scheduler::start(&config, &topology)?;
-        let service = Family::ALL
-            .iter()
-            .position(|family| *family == Family::Service)
-            .unwrap_or(1);
+        let service = Family::Service.rank();
         // The first worker of service busy; a second comes, at the higher place, and sleeps.
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);

@@ -17,6 +17,7 @@ use crate::settings::FrameLockstepSettings;
     Clone, Copy, PartialEq, Eq, Hash, Debug, t3dd_settings::SettingChoice, t3dd_reflect::Reflect,
 )]
 #[reflect(name = "frame.clock_mode_choice")]
+#[setting_choice(table, read, crate)]
 pub enum ClockMode {
     /// Each step is due at the start of its interval in real time, at the track's speed.
     Realtime,
@@ -36,6 +37,7 @@ pub enum ClockMode {
     Clone, Copy, PartialEq, Eq, Hash, Debug, t3dd_settings::SettingChoice, t3dd_reflect::Reflect,
 )]
 #[reflect(name = "frame.step_mode_choice")]
+#[setting_choice(table, read, crate)]
 pub enum StepMode {
     /// Every step lasts the nominal step of the rate; a replay records only commands and
     /// inputs.

@@ -113,7 +113,7 @@ pub(crate) fn ask(
 ) -> Option<Action> {
     match (line, place) {
         (MOVE_LINE, Some(place)) => {
-            let zone = *PanelZone::ALL.get(place)?;
+            let zone = PanelZone::from_rank(place)?;
             // Its own place, ticked, leaves it where it is; another, last among its icons.
             (here(editor, panel) != Some(zone)).then_some(Action::PanelMove(panel, zone, u32::MAX))
         }

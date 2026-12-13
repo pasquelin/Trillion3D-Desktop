@@ -20,7 +20,9 @@ kind = "socle"
 # the frozen registry and a source of calls, and the boundary reader gives its budget and its
 # bounds. t3dd_reflect is public: the resolved values of a set are a reflected value.
 # t3dd_module is public: the builder of an engine takes the modules present and the build mark.
-public-deps = ["t3dd_base", "t3dd_settings", "t3dd_command", "t3dd_reflect", "t3dd_module"]
+# t3dd_alloc and t3dd_journal are public: the sets of settings of the memory and of the journal
+# hold their closed choices themselves (core.md amendment 78), as t3dd_command's do its own.
+public-deps = ["t3dd_base", "t3dd_settings", "t3dd_command", "t3dd_reflect", "t3dd_module", "t3dd_alloc", "t3dd_journal"]
 
 # The texts of the reflection (DEC-234): the descriptions of every command, setting and type, for a
 # development or test output; a shipped game is built without them. The marks of the build read it

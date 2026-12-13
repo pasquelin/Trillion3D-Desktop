@@ -29,7 +29,7 @@ use super::worker::spawn_worker;
 use super::{
     AttachedId, Choice, Count, CreationRules, Family, FrameHelpsBackground, Occupant,
     ParticipantSlot, ReserveRule, SchedulerConfig, Shared, StartRules, TaskError, Tunables,
-    WaitedAbsence, WakePolicy, class_index, fraction_of, lock, placement_code, real_of,
+    WaitedAbsence, WakePolicy, fraction_of, lock, real_of,
 };
 use crate::atomics::Hardware;
 use crate::counters::Counter;
@@ -157,7 +157,7 @@ pub struct SchedulerStatus {
 impl SchedulerStatus {
     /// The count of `which`, summed over the participants.
     pub fn counter(&self, which: Counter) -> u64 {
-        self.counters.get(which.index()).copied().unwrap_or(0)
+        self.counters.get(which.rank()).copied().unwrap_or(0)
     }
 }
 
@@ -213,8 +213,8 @@ impl core::fmt::Debug for SchedulerControl {
 fn counts_of(shared: &Shared) -> WorkerCounts {
     let tunables = &shared.tunables;
     WorkerCounts {
-        frame: tunables.wanted[Family::Frame.index()].load(Ordering::Relaxed),
-        service: tunables.wanted[Family::Service.index()].load(Ordering::Relaxed),
+        frame: tunables.wanted[Family::Frame.rank()].load(Ordering::Relaxed),
+        service: tunables.wanted[Family::Service.rank()].load(Ordering::Relaxed),
         blocking_allowed: tunables.max_blocking.load(Ordering::Relaxed),
         waited: tunables.wanted_waited.load(Ordering::Relaxed),
     }
@@ -667,7 +667,7 @@ impl SchedulerControl {
         self.apply_waited(&resolved, application);
         for family in Family::ALL {
             let now = sleeper_work(shared, family);
-            if now != work_before[family.index()] && now != SleeperWork::Nothing {
+            if now != work_before[family.rank()] && now != SleeperWork::Nothing {
                 notify(shared, family, 0);
             }
         }
@@ -848,7 +848,7 @@ fn waited_of(
         (0, WaitedAbsence::NoServiceWorker)
     } else if config.waited_workers == 0 {
         (0, WaitedAbsence::NoneAsked)
-    } else if service_class.rank() >= config.waited_class.rank() {
+    } else if service_class.priority() >= config.waited_class.priority() {
         (0, WaitedAbsence::ServiceNotBelow)
     } else {
         (config.waited_workers, WaitedAbsence::None)
@@ -917,9 +917,9 @@ fn waited_places_held(shared: &Shared) -> usize {
 /// waited workers (amendment 58).
 fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved, application: u64) {
     let counts = resolved.counts;
-    tunables.spin_ratio[Family::Frame.index()]
+    tunables.spin_ratio[Family::Frame.rank()]
         .store(config.spin_ratio_frame.to_bits(), Ordering::Relaxed);
-    tunables.spin_ratio[Family::Service.index()]
+    tunables.spin_ratio[Family::Service.rank()]
         .store(resolved.spin_ratio_service.to_bits(), Ordering::Relaxed);
     tunables
         .spin_max_fraction
@@ -973,8 +973,8 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved, appl
     let classes = [config.frame_class, resolved.service_class];
     let mut changed = false;
     for family in Family::ALL {
-        let class = class_index(classes[family.index()]);
-        changed |= tunables.class[family.index()].swap(class, Ordering::Relaxed) != class;
+        let class = classes[family.rank()].byte();
+        changed |= tunables.class[family.rank()].swap(class, Ordering::Relaxed) != class;
     }
     // The class of the waited workers: each poses it again at its next wake, as the workers of
     // the two families at their rest (amendment 42 point 10). Written whole with the class of
@@ -1012,15 +1012,16 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved, appl
     // the workers are not asked to pose theirs again.
     tunables
         .attached_class
-        .store(class_index(config.conductor_class), Ordering::Relaxed);
+        .store(config.conductor_class.byte(), Ordering::Relaxed);
     // The class of the thread of the timekeeper: it compares it with its own at each wake.
     tunables
         .timekeeper_class
-        .store(class_index(config.timekeeper_class), Ordering::Relaxed);
+        .store(config.timekeeper_class.byte(), Ordering::Relaxed);
     if changed {
         tunables.class_epoch.fetch_add(1, Ordering::AcqRel);
     }
-    let placement = placement_code(resolved.placement);
+    // Four placements: the rank fits a byte.
+    let placement = resolved.placement.byte();
     if tunables.placement.swap(placement, Ordering::Relaxed) != placement {
         tunables.placement_epoch.fetch_add(1, Ordering::AcqRel);
     }
@@ -1029,8 +1030,8 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved, appl
 /// The workers of `family` applied, and the searchers they allow: written only once they
 /// run.
 fn set_wanted(tunables: &Tunables, family: Family, size: u32, config: &SchedulerConfig) {
-    tunables.wanted[family.index()].store(size, Ordering::Relaxed);
-    tunables.max_searching[family.index()].store(
+    tunables.wanted[family.rank()].store(size, Ordering::Relaxed);
+    tunables.max_searching[family.rank()].store(
         searchers_of(size, config.max_searching_ratio),
         Ordering::Relaxed,
     );
@@ -1217,7 +1218,7 @@ std::thread_local! {
 
     /// Tests only: the class a test gives the thread that starts its scheduler, which that
     /// scheduler's waited workers read back in place of the system's (`WaitedTestHooks::read_back`,
-    /// by its place in `ThreadClass::ALL` plus one; 0: the system's) — so that one born at it
+    /// by its rank (`ThreadClass::rank`) plus one; 0: the system's) — so that one born at it
     /// leaves before its turns, this start's, never another's.
     pub(crate) static WAITED_READ_BACK_AT_BIRTH: core::cell::Cell<u8> =
         const { core::cell::Cell::new(0) };
@@ -1334,7 +1335,7 @@ pub(crate) fn calibrate(shared: &Shared, ponger: usize) {
 /// Whether a session of the performance hint is active: one read.
 #[inline]
 fn perf_hint_live(shared: &Shared) -> bool {
-    shared.perf_hint_state.load(Ordering::Acquire) == PerfHintState::Active.to_u8()
+    shared.perf_hint_state.load(Ordering::Acquire) == PerfHintState::Active.byte()
 }
 
 #[cfg(test)]
@@ -1524,7 +1525,7 @@ impl Scheduler {
             ),
             perf_hint_sink: BoundedQueue::new(NonZeroUsize::MIN),
             perf_hint_switch: AtomicBool::new(false),
-            perf_hint_state: AtomicU8::new(PerfHintState::Absent.to_u8()),
+            perf_hint_state: AtomicU8::new(PerfHintState::Absent.byte()),
             stage_epoch: CacheAligned(AtomicU64::new(0)),
             runs_open: CacheAligned(AtomicU32::new(0)),
             running_blocking: CacheAligned(AtomicU32::new(0)),
@@ -1534,7 +1535,7 @@ impl Scheduler {
             waited_blocking_first: CacheAligned(AtomicBool::new(false)),
             waited_live: AtomicU32::new(0),
             waited_entered: AtomicU32::new(0),
-            waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked as u8),
+            waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked.byte()),
             applications: AtomicU64::new(0),
             waited_refused_in: AtomicU64::new(0),
             waited_growth_waits: AtomicBool::new(false),
@@ -1797,7 +1798,7 @@ impl Scheduler {
 
     /// The spinning of each family before sleep now.
     pub fn spin_before_sleep(&self, family: Family) -> NanoDuration {
-        NanoDuration(self.shared.tunables.spin_ns[family.index()].load(Ordering::Relaxed))
+        NanoDuration(self.shared.tunables.spin_ns[family.rank()].load(Ordering::Relaxed))
     }
 
     /// The numbers of workers applied.
@@ -2128,7 +2129,7 @@ impl Scheduler {
         SchedulerStatus {
             counts: self.worker_counts(),
             live_workers: shared.live_workers.load(Ordering::Acquire),
-            asleep: Family::ALL.map(|family| shared.sleep.sleepers[family.index()].count()),
+            asleep: Family::ALL.map(|family| shared.sleep.sleepers[family.rank()].count()),
             searching: Family::ALL.map(|family| shared.sleep.searching(family)),
             counters,
             pool_in_use: shared.pool.in_use(),
@@ -2468,7 +2469,7 @@ mod tests {
         assert_eq!(tunables.frame_period_ns.load(Ordering::Relaxed), 0);
         assert_eq!(tunables.batch_budget_ns.load(Ordering::Relaxed), 0);
         assert_eq!(tunables.step_budget_ns.load(Ordering::Relaxed), 0);
-        let spin = |family: Family| tunables.spin_ns[family.index()].load(Ordering::Relaxed);
+        let spin = |family: Family| tunables.spin_ns[family.rank()].load(Ordering::Relaxed);
         for family in Family::ALL {
             assert_eq!(spin(family), 0);
         }
@@ -2925,7 +2926,7 @@ mod tests {
         };
         slot.state
             .occupant
-            .store(Occupant::ServiceWorker as u8, Ordering::Release);
+            .store(Occupant::ServiceWorker.byte(), Ordering::Release);
         let mut left = vec![false; shared.worker_places];
         // At work: waited for.
         slot.state.resting.store(false, Ordering::Release);
@@ -2938,7 +2939,7 @@ mod tests {
         assert!(look_at_workers(shared, &mut left));
         slot.state
             .occupant
-            .store(Occupant::Free as u8, Ordering::Release);
+            .store(Occupant::Free.byte(), Ordering::Release);
     }
 
     /// On a machine past the most workers of service and blocking
@@ -3297,7 +3298,7 @@ mod tests {
         };
         let shared = &scheduler.shared;
         assert!(
-            until(|| shared.sleep.sleepers[Family::Frame.index()].count() == 1),
+            until(|| shared.sleep.sleepers[Family::Frame.rank()].count() == 1),
             "the worker of frame never slept"
         );
         scheduler.stopped.store(true, Ordering::Release);

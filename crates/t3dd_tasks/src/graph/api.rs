@@ -838,7 +838,7 @@ mod tests {
             install_in(&scheduler, slot, halves(band));
             run_once(&mut me, slot, band);
             assert!(
-                scheduler.shared.band_masks[band.index()].is_empty(Ordering::Acquire),
+                scheduler.shared.band_masks[band.rank()].is_empty(Ordering::Acquire),
                 "the bit of its queue left the mask: {band:?}"
             );
             assert!(!scheduler.shared.frame_queued(), "{band:?}");
@@ -870,7 +870,7 @@ mod tests {
             );
         }
         assert!(
-            scheduler.shared.band_masks[Band::Frame.index()].is_empty(Ordering::Acquire),
+            scheduler.shared.band_masks[Band::Frame.rank()].is_empty(Ordering::Acquire),
             "the bit of its queue left the mask"
         );
     }
@@ -969,14 +969,14 @@ mod tests {
 
     /// Whether the bit of `place` is posed in the mask of `band`.
     fn posed(scheduler: &Scheduler, band: Band, place: usize) -> bool {
-        holds(&scheduler.shared.band_masks[band.index()], place)
+        holds(&scheduler.shared.band_masks[band.rank()], place)
     }
 
     /// Whether `place` sleeps among the frame family: an attached thread whose wait is
     /// registered and whose sleeper bit is posed, about to park.
     fn asleep(scheduler: &Scheduler, place: usize) -> bool {
         holds(
-            &scheduler.shared.sleep.sleepers[crate::participant::Family::Frame.index()],
+            &scheduler.shared.sleep.sleepers[crate::participant::Family::Frame.rank()],
             place,
         )
     }
@@ -989,7 +989,7 @@ mod tests {
         let Some(place) = me.id().map(|id| id.0) else {
             panic!("a participant");
         };
-        scheduler.shared.band_masks[Band::Frame.index()].insert_owned(place);
+        scheduler.shared.band_masks[Band::Frame.rank()].insert_owned(place);
         assert!(posed(&scheduler, Band::Frame, place));
         assert!(
             !scheduler.shared.frame_queued(),

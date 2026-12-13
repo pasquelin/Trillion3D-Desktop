@@ -786,7 +786,7 @@ impl<'d> PassRecorder<'d> {
             TextureCopy::TextureToTexture { .. } => REGION_WORDS + REGION_WORDS,
         };
         self.command(Opcode::CopyTexture, 1 + ends + EXTENT_WORDS, |sink| {
-            sink.word(copy.kind() as u32);
+            sink.word(copy.kind().word());
             let extent = match copy {
                 TextureCopy::BufferToTexture { from, to, extent } => {
                     sink.texels(from);
@@ -952,7 +952,7 @@ impl<'d> PassRecorder<'d> {
             sink.word(slot);
             match from {
                 ReadSource::Buffer(range) => {
-                    sink.word(ReadKind::Buffer as u32);
+                    sink.word(ReadKind::Buffer.word());
                     sink.range(&range);
                 }
                 ReadSource::Texture {
@@ -960,12 +960,12 @@ impl<'d> PassRecorder<'d> {
                     extent,
                     format,
                 } => {
-                    sink.word(ReadKind::Texture as u32);
+                    sink.word(ReadKind::Texture.word());
                     sink.region(&from);
                     for axis in extent {
                         sink.word(axis);
                     }
-                    sink.word(format as u32);
+                    sink.word(format.word());
                     sink.wide(row_bytes);
                 }
             }
@@ -2062,7 +2062,7 @@ mod tests {
         );
         assert_eq!(report.refused, None);
         assert_eq!(report.commands, 0);
-        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1);
+        assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1);
         assert!(matches!(
             report.first_skip,
             Some(GpuError::UsageMismatch { .. })

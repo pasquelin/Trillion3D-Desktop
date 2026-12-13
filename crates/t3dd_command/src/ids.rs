@@ -168,18 +168,17 @@ pub enum CallOrigin {
     Peer,
 }
 
-impl CallOrigin {
-    /// Fixed (structure): every origin.
-    pub const ALL: [CallOrigin; 7] = [
-        Self::Local,
-        Self::Link,
-        Self::Script,
-        Self::System,
-        Self::PairCopy,
-        Self::Network,
-        Self::Peer,
-    ];
+t3dd_base::define_choice_table!(CallOrigin {
+    Local,
+    Link,
+    Script,
+    System,
+    PairCopy,
+    Network,
+    Peer
+} read byte);
 
+impl CallOrigin {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -196,11 +195,6 @@ impl CallOrigin {
     /// Whether this origin may send an action again, so that duplicates are looked for.
     pub const fn may_resend(self) -> bool {
         matches!(self, Self::Network | Self::Script)
-    }
-
-    /// The origin of its rank.
-    pub fn from_rank(rank: u8) -> Option<Self> {
-        Self::ALL.get(usize::from(rank)).copied()
     }
 }
 
@@ -313,7 +307,7 @@ mod tests {
         assert!(live < replayed && replayed < SourceId::replay(4, SourceId::live(1)));
         assert!(CallOrigin::Script.may_resend() && !CallOrigin::Local.may_resend());
         for origin in CallOrigin::ALL {
-            assert_eq!(CallOrigin::from_rank(origin as u8), Some(origin));
+            assert_eq!(CallOrigin::from_rank(origin.rank()), Some(origin));
         }
     }
 }

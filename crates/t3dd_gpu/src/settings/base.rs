@@ -7,11 +7,14 @@ use t3dd_settings::{
     CombinationError, KeyedSetting, SettingChoice, SettingSetValue, SettingType, Settings,
 };
 
+use t3dd_tasks::Choice;
+
 use crate::model::path::{INDIRECT_LEVELS, PATH_FORCE_SETTING, PathForce, PathForces, Technique};
 
 /// Which realization opens the devices (`gpu.backend`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
 #[reflect(name = "gpu.backend_choice")]
+#[setting_choice(table, crate)]
 pub enum BackendChoice {
     /// The realization of the platform: Metal under Apple, Direct3D 12 under Windows, Vulkan
     /// elsewhere.
@@ -34,7 +37,7 @@ impl BackendChoice {
     /// The text form: the name the reflection publishes for the value, the one `gpu.backend`
     /// takes.
     pub const fn as_str(self) -> &'static str {
-        <Self as Reflected>::TYPE_DESC.variants[self as usize].name
+        <Self as Reflected>::TYPE_DESC.variants[self.rank()].name
     }
 }
 
@@ -105,19 +108,6 @@ pub enum BackgroundQueueChoice {
     Off,
 }
 
-/// A capability on or off (`gpu.tile.mode`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
-#[reflect(name = "gpu.on_off_choice")]
-pub enum OnOffChoice {
-    /// As the device carries it.
-    #[default]
-    Auto,
-    /// On, or blocked where the device does not carry it.
-    On,
-    /// Off.
-    Off,
-}
-
 /// A capability that may only be turned off (`gpu.mesh.mode`, `gpu.rays.mode`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
 #[reflect(name = "gpu.auto_off_choice")]
@@ -132,6 +122,7 @@ pub enum AutoOffChoice {
 /// The value of `gpu.path.force` for one capability: one of the paths of its row, or `off`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
 #[reflect(name = "gpu.path_force_choice")]
+#[setting_choice(table, read, crate)]
 pub enum PathForceChoice {
     /// Follow what the device carries.
     #[default]
@@ -152,7 +143,7 @@ impl PathForceChoice {
     /// The text form: the name the reflection publishes for the value, the one a row of the
     /// table of paths names its forces by.
     pub(crate) const fn as_str(self) -> &'static str {
-        <Self as Reflected>::TYPE_DESC.variants[self as usize].name
+        <Self as Reflected>::TYPE_DESC.variants[self.rank()].name
     }
 }
 
@@ -276,11 +267,11 @@ pub struct GpuQueueSettings {
 #[settings(domain = "gpu.tile", group = none)]
 pub struct GpuTileSettings {
     /// The tile memory: as read, on, or off.
-    #[setting(default = OnOffChoice::Auto, machine = none,
+    #[setting(default = Choice::Auto, machine = none,
               origin = "reasoning: the capability read",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the paths are chosen at the opening"))]
-    pub mode: OnOffChoice,
+    pub mode: Choice,
 }
 
 /// The setting `gpu.mesh.mode`.
@@ -374,7 +365,7 @@ pub struct PathSettingValues<'a> {
     /// `gpu.queue.*`.
     pub queue: &'a GpuQueueSettings,
     /// `gpu.tile.mode`.
-    pub tile: OnOffChoice,
+    pub tile: Choice,
     /// `gpu.mesh.mode`.
     pub mesh: AutoOffChoice,
     /// `gpu.rays.mode`.
@@ -410,9 +401,9 @@ impl PathSettingValues<'_> {
         forces.set(
             Technique::TileMemory,
             match self.tile {
-                OnOffChoice::Auto => PathForce::Follow,
-                OnOffChoice::On => PathForce::Native,
-                OnOffChoice::Off => PathForce::Off,
+                Choice::Auto => PathForce::Follow,
+                Choice::On => PathForce::Native,
+                Choice::Off => PathForce::Off,
             },
         )?;
         let auto_off = |choice| match choice {
@@ -529,7 +520,7 @@ mod tests {
         );
         let values = PathSettingValues {
             queue: &GpuQueueSettings::default(),
-            tile: OnOffChoice::Auto,
+            tile: Choice::Auto,
             mesh: AutoOffChoice::Auto,
             rays: AutoOffChoice::Auto,
             indirect_max_level: None,

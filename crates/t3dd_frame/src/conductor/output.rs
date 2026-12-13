@@ -191,11 +191,14 @@ pub enum OutputRedraw {
     WhileAwake,
 }
 
-impl OutputRedraw {
-    /// Fixed (format): every rule, in the order of their ranks, as the board of the state keeps
-    /// them.
-    pub const ALL: [Self; 3] = [Self::OnDemand, Self::Continuous, Self::WhileAwake];
+// Every rule at its rank, as the board of the state keeps it.
+t3dd_base::define_choice_table!(pub(crate) OutputRedraw {
+    OnDemand,
+    Continuous,
+    WhileAwake
+} read);
 
+impl OutputRedraw {
     /// The name of the rule, as `frame.status` says it.
     pub const fn name(self) -> &'static str {
         match self {
@@ -203,11 +206,6 @@ impl OutputRedraw {
             Self::Continuous => "continuous",
             Self::WhileAwake => "while_awake",
         }
-    }
-
-    /// The rank of the rule in `ALL`, as the board of the state keeps it.
-    pub fn rank(self) -> u64 {
-        super::rank_in(&Self::ALL, self)
     }
 }
 
@@ -246,25 +244,19 @@ impl ImageReason {
             Self::Awake => "awake",
         }
     }
-
-    /// Fixed (format): every reason, in the order of their ranks, as the board of the state keeps
-    /// them.
-    pub const ALL: [Self; 8] = [
-        Self::ChangedStep,
-        Self::Interpolating,
-        Self::Input,
-        Self::Activity,
-        Self::Request,
-        Self::DatedRequest,
-        Self::Continuous,
-        Self::Awake,
-    ];
-
-    /// The rank of the reason in `ALL`, as the board of the state keeps it.
-    pub fn rank(self) -> u64 {
-        super::rank_in(&Self::ALL, self)
-    }
 }
+
+// Every reason at its rank, as the board of the state keeps it.
+t3dd_base::define_choice_table!(pub(crate) ImageReason {
+    ChangedStep,
+    Interpolating,
+    Input,
+    Activity,
+    Request,
+    DatedRequest,
+    Continuous,
+    Awake
+} read);
 
 /// Which side limits a stage's images.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

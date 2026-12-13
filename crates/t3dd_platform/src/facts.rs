@@ -72,12 +72,25 @@ pub(crate) enum Topic {
     SurfaceReleaseSlow,
 }
 
-impl Topic {
-    /// Its rank among the emitters.
-    pub(crate) const fn rank(self) -> usize {
-        self as usize
-    }
-}
+// Its rank among the emitters (`rank`).
+t3dd_base::define_choice_table!(pub(crate) Topic {
+    Created,
+    Destroyed,
+    Resized,
+    Moved,
+    FocusChanged,
+    OcclusionChanged,
+    VisibilityChanged,
+    ModeChanged,
+    CloseRequested,
+    DisplayAdded,
+    DisplayRemoved,
+    DisplayChanged,
+    WindowDisplayChanged,
+    SurfaceRevoked,
+    SurfaceRestored,
+    SurfaceReleaseSlow
+});
 
 /// The words of an event of the domain.
 pub(crate) type Words = [u64; EVENT_PAYLOAD_WORDS];

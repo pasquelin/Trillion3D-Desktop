@@ -21,8 +21,10 @@ web-target = true
 # through the reflection of its vectors, matrices and world positions. serde is public
 # under the option of the same name: its two adapters implement its traits.
 # t3dd_reflect_macros is public: `#[derive(Reflect)]` is re-exported, so that a crate that
-# derives depends on this crate alone (docs/design/ecs.md, amendment 6, point 6).
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_math", "t3dd_reflect_macros", "serde"]
+# derives depends on this crate alone (docs/design/ecs.md, amendment 6, point 6). t3dd_alloc
+# and t3dd_journal are public: the choices of the memory and the level of the journal are
+# reflected here, their types implementing `Reflect` and `Reflected` (amendment 64).
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_math", "t3dd_reflect_macros", "serde", "t3dd_alloc", "t3dd_journal"]
 
 [features]
 # The level "texts" of the reflection (the build setting `reflect.descriptions`): the
@@ -36,8 +38,15 @@ descriptions = []
 serde = ["dep:serde"]
 
 [dependencies]
+# The closed choices of the foundation a setting holds (docs/design/ecs.md, amendment 64): the
+# levels of the journal and the choices of the memory, each reflected here, since neither crate
+# depends on the reflection; the placement of the frame workers is a type of t3dd_base.
+# t3dd_alloc was already built under this crate, through t3dd_collections; t3dd_journal is one
+# crate more, whose own dependencies (t3dd_base, t3dd_alloc, t3dd_collections) already were.
+t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
+t3dd_journal = { path = "../t3dd_journal" }
 t3dd_math = { path = "../t3dd_math" }
 t3dd_reflect_macros = { path = "../t3dd_reflect_macros" }
 serde = { workspace = true, optional = true }
