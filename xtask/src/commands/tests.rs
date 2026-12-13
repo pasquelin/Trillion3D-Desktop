@@ -554,6 +554,28 @@ fn every_counted_event_of_the_tool_names_a_progress_pair() {
     }
 }
 
+/// The check before the call takes the fields the envelope reads as text, and those only: a
+/// text, optional or not; never a name, an identifier or a number, which the call would then
+/// fail to read after running for nothing.
+#[test]
+fn only_a_field_the_envelope_reads_as_text_is_taken_before_the_call() {
+    let described = serde_json::json!({"result_schema": {"properties": {
+        "said": {"type": "string", "x-t3dd-kind": "text"},
+        "maybe": {"anyOf": [{"type": "string", "x-t3dd-kind": "text"}, {"type": "null"}]},
+        "who": {"type": "string", "x-t3dd-kind": "name"},
+        "id": {"type": "string", "pattern": "^[0-9a-f]{16}-[0-9a-f]{16}$"},
+        "count": {"type": "integer"},
+    }}});
+    for field in ["said", "maybe"] {
+        assert!(holds_text_field(Some(&described), field), "{field}");
+    }
+    for field in ["who", "id", "count", "absent"] {
+        assert!(!holds_text_field(Some(&described), field), "{field}");
+    }
+    // A command the registry does not know is left to the call.
+    assert!(holds_text_field(None, "who"));
+}
+
 /// A command that fails says why on the error stream too, its envelope on the output.
 #[test]
 fn a_failed_command_says_why_on_the_error_stream() -> Result<()> {

@@ -577,22 +577,24 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
     })
 }
 
-/// Whether the result of a command declares a text field `field`, as its description in the
-/// catalogue (`described`, [`described_command`]) says. A command the registry does not know
-/// (`None`) is left to the call, which answers it.
+/// Whether the result of a command declares a text field `field`, optional or not, as its
+/// description in the catalogue (`described`, [`described_command`]) says: a field of the kind
+/// text, the one [`Envelope::result_text`] reads (a name or an identifier written as a string
+/// is not one). A command the registry does not know (`None`) is left to the call, which
+/// answers it.
 fn holds_text_field(described: Option<&Value>, field: &str) -> bool {
     let Some(described) = described else {
         return true;
     };
-    let kind = &described["result_schema"]["properties"][field]["type"];
-    kind.as_str() == Some(TEXT_TYPE)
-        || kind
-            .as_array()
-            .is_some_and(|kinds| kinds.iter().any(|kind| kind.as_str() == Some(TEXT_TYPE)))
+    let schema = value_schema(&described["result_schema"]["properties"][field]);
+    schema[VALUE_KIND_KEY].as_str() == Some(TEXT_KIND)
 }
 
-/// The type of a text in the schemas of the catalogue.
-const TEXT_TYPE: &str = "string";
+/// The key of the kind of a value written as a string, in the schemas of the catalogue.
+const VALUE_KIND_KEY: &str = "x-t3dd-kind";
+
+/// The kind of a text, in the schemas of the catalogue.
+const TEXT_KIND: &str = "text";
 
 /// The description of the command `name` in the catalogue, read as JSON; `None` when the
 /// registry does not know it (the call answers that). A description that does not read holds

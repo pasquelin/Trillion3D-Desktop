@@ -62,24 +62,37 @@ pub enum Status {
     Pending,
 }
 
+/// Fixed (format): the text of [`Status::Done`], written by [`Status::as_str`] and read by
+/// [`Status::of_text`], as each text below: a status is spelt once.
+const DONE_TEXT: &str = "done";
+
+/// Fixed (format): the text of [`Status::Unchanged`].
+const UNCHANGED_TEXT: &str = "unchanged";
+
+/// Fixed (format): the text of [`Status::Failed`].
+const FAILED_TEXT: &str = "failed";
+
+/// Fixed (format): the text of [`Status::Pending`].
+const PENDING_TEXT: &str = "pending";
+
 impl Status {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Done => "done",
-            Self::Unchanged => "unchanged",
-            Self::Failed => "failed",
-            Self::Pending => "pending",
+            Self::Done => DONE_TEXT,
+            Self::Unchanged => UNCHANGED_TEXT,
+            Self::Failed => FAILED_TEXT,
+            Self::Pending => PENDING_TEXT,
         }
     }
 
     /// The status a text names, as [`Status::as_str`] writes it; `None` for any other text.
     fn of_text(text: &str) -> Option<Self> {
         match text {
-            "done" => Some(Self::Done),
-            "unchanged" => Some(Self::Unchanged),
-            "failed" => Some(Self::Failed),
-            "pending" => Some(Self::Pending),
+            DONE_TEXT => Some(Self::Done),
+            UNCHANGED_TEXT => Some(Self::Unchanged),
+            FAILED_TEXT => Some(Self::Failed),
+            PENDING_TEXT => Some(Self::Pending),
             _ => None,
         }
     }
@@ -747,9 +760,13 @@ impl Envelope {
     }
 
     /// The message of the error, when failed: the text the envelope writes in `message`, its
-    /// names written by their text. Off the frame.
+    /// names written by their text; `None` when it holds no text, so that a reader says what
+    /// stands for it. Off the frame.
     pub fn error_text(&self) -> Option<String> {
-        self.error.as_ref().map(message_text)
+        self.error
+            .as_ref()
+            .map(message_text)
+            .filter(|text| !text.is_empty())
     }
 
     /// The text of the field `field` of the result, as the envelope writes it; `None` when the
@@ -995,6 +1012,9 @@ const DRY_RUN_KEY: &str = "dry_run";
 /// Fixed (format): the key of the warnings of an envelope.
 const WARNINGS_KEY: &str = "warnings";
 
+/// Fixed (format): the key of the number of warnings past those an envelope carries in full.
+const WARNINGS_DROPPED_KEY: &str = "warnings_dropped";
+
 /// An envelope (`t3dd.result.v1`) another process wrote, read once, for the program that
 /// receives it: its status, whether it answers a dry run, its result, its error and its
 /// warnings. Read in one pass over the text: the other members of the envelope are skipped as
@@ -1010,6 +1030,8 @@ pub struct WrittenEnvelope {
     error: serde_json::Value,
     /// The codes of the warnings, as written.
     warnings: Vec<String>,
+    /// The number of warnings past those written in full.
+    warnings_dropped: u32,
 }
 
 impl WrittenEnvelope {
@@ -1052,6 +1074,12 @@ impl WrittenEnvelope {
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
+
+    /// The number of warnings past those written in full ([`WrittenEnvelope::warnings`]):
+    /// counted by the writer, so that none is lost unsaid.
+    pub fn warnings_dropped(&self) -> u32 {
+        self.warnings_dropped
+    }
 }
 
 /// The reader of the members of an envelope, in one pass: the envelope, or `None` when its
@@ -1072,11 +1100,13 @@ impl<'de> Visitor<'de> for WrittenVisitor {
         let mut result = serde_json::Value::Null;
         let mut error = serde_json::Value::Null;
         let mut warnings = Vec::new();
+        let mut warnings_dropped = 0;
         while let Some(key) = map.next_key::<WrittenKey>()? {
             match key {
                 WrittenKey::Format => format = map.next_value::<FormatText>()?.0,
                 WrittenKey::Status => status = map.next_value::<StatusText>()?.0,
                 WrittenKey::Warnings => warnings = map.next_value()?,
+                WrittenKey::WarningsDropped => warnings_dropped = map.next_value()?,
                 WrittenKey::DryRun => dry_run = map.next_value()?,
                 WrittenKey::Result => result = map.next_value()?,
                 WrittenKey::Error => error = map.next_value()?,
@@ -1091,6 +1121,7 @@ impl<'de> Visitor<'de> for WrittenVisitor {
             result,
             error,
             warnings,
+            warnings_dropped,
         }))
     }
 }
@@ -1100,6 +1131,7 @@ enum WrittenKey {
     Format,
     Status,
     Warnings,
+    WarningsDropped,
     DryRun,
     Result,
     Error,
@@ -1131,6 +1163,7 @@ impl Visitor<'_> for WrittenKeyVisitor {
             RESULT_KEY => WrittenKey::Result,
             ERROR_KEY => WrittenKey::Error,
             WARNINGS_KEY => WrittenKey::Warnings,
+            WARNINGS_DROPPED_KEY => WrittenKey::WarningsDropped,
             _ => WrittenKey::Other,
         })
     }
@@ -1230,7 +1263,7 @@ impl Serialize for EnvelopeJson<'_> {
         map.serialize_entry(DRY_RUN_KEY, &envelope.dry_run)?;
         map.serialize_entry(WARNINGS_KEY, &WarningsJson(&envelope.warnings))?;
         // The warnings past `WARNINGS_MAX`: counted, so that none is lost unsaid.
-        map.serialize_entry("warnings_dropped", &envelope.warnings.dropped())?;
+        map.serialize_entry(WARNINGS_DROPPED_KEY, &envelope.warnings.dropped())?;
         map.serialize_entry("events_after", &envelope.events_after)?;
         if envelope.answer_follows {
             map.serialize_entry("answer_follows", &true)?;
@@ -1805,7 +1838,10 @@ mod tests {
         const NAMED: &str = "test.written_envelope_name";
         let registry = crate::tests::registry()?;
         let mut done = measured("its text", 1.5);
-        done.warnings.push(crate::codes::INTERNAL);
+        // One warning past those written in full: written counted.
+        for code in crate::codes::ALL.iter().take(WARNINGS_MAX + 1) {
+            done.warnings.push(**code);
+        }
         let mut refused = measured("", 0.0);
         refused.fail(CommandError::new(
             crate::codes::NOT_FOUND,
@@ -1849,13 +1885,33 @@ mod tests {
                 .map(|code| code.as_str())
                 .collect();
             assert_eq!(read.warnings(), warnings.as_slice());
+            assert_eq!(read.warnings_dropped(), envelope.warnings.dropped());
         }
+        assert_eq!(done.warnings.dropped(), 1);
         assert_eq!(
             refused.error_text(),
             Some(format!("nothing is named {NAMED}"))
         );
         assert_eq!(done.error_text(), None);
         Ok(())
+    }
+
+    /// The template of an error whose text is built: an empty text in the test below.
+    static BUILT_TEXT: MessageTemplate = MessageTemplate::checked("{what}", &["what"], None, None);
+
+    /// An error whose message holds no text has no text of error: the reader says what stands
+    /// for it.
+    #[test]
+    fn an_empty_message_is_no_text_of_error() {
+        let mut refused = measured("", 0.0);
+        refused.fail(CommandError::built(
+            crate::codes::INTERNAL,
+            &BUILT_TEXT,
+            String::new(),
+            Vec::new(),
+        ));
+        assert!(refused.error.is_some());
+        assert_eq!(refused.error_text(), None);
     }
 
     /// Every status reads back from the text the writer gives it, and no other text does.
