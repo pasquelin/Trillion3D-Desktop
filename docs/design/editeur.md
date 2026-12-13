@@ -2658,6 +2658,15 @@ listés. **Non vérifié** : la page de Godot n'a été lue que par les extraits
 1. **La demande du point 9** (`Registry::wake_service` publique, au lot `commandes-federation`) acceptée, versée par une note brouillon au point B2 de `commandes.md` amendement 87.
 2. **Le constat du point 8 (c)** (les dépendances de `t3dd_editor` après la table de la cible macOS ne valent que pour macOS) : inscrit par l'agent qui conduit dans `docs/plan/ETAT.md` comme écart suivi, à fermer au pas 8, non à L3c.
 
+**Amendement 22, « Les tables des panneaux, des zones, des fenêtres et des langues, écrites une fois »** (2026-12-13 ; écrit par l'implémenteur de `lot/doublons-35-choix`, parti de `develop` à `d1995d189`, pour la chasse aux doublons (recompte du 2026-12-13, sujet 11 ; demande de la session des doublons après le tour 1 de la relecture : « zéro doublon », reprendre `WaitMethod` et toutes les tables `ALL` de la même forme) ; numéro vérifié libre le 2026-12-13 sur `develop`, sur toutes les branches locales et dans tous les arbres de travail ; **à valider par le mainteneur (questionnaire)** ; jumeau de `core.md` amendement 78 (points 10, 12 et 13) ; **aucune promesse retirée** (DEC-264), aucun réglage neuf, aucun code d'erreur neuf, aucune commande neuve, aucun `unsafe`, aucune dépendance neuve ; aucun nombre écrit dans un mot, un octet, un événement ou un fichier ne change ; **État de l'art (DEC-313) : sans objet**, aucun algorithme neuf). Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | **`t3dd_base::define_choice_table!`** (`core.md` amendement 78 point 10) écrit `ALL`, `rank` et `from_rank` de `PanelId`, `WindowKind`, `PanelZone` (`crates/t3dd_editor/src/session.rs`), `Edge` (`ui.rs`), `Bar` (`view_tools.rs`), `EntityKind` (`swarm.rs`) et `Language` (`labels.rs`). Retirés : leurs `ALL` écrits à la main, `index` (le rang, que 110 appels lisent désormais par `rank`), les trois `of(index: u32)` (une seule aide, `session::by_place(from_rank, index)`, convertit un numéro de commande), `Edge::rank` et `Bar::index` écrits à la main ; `PANEL_COUNT`, `WINDOW_KINDS`, `ZONE_COUNT` et `LANGUAGE_COUNT` valent la longueur de `ALL` | §4 |
+| 2 | **Les langues** : la table `LANGUAGES` (une langue et son code par ligne) devient `Language::ALL` et `Language::code`, un `match` ; le script de construction (`crates/t3dd_editor/build.rs`) lit la liste des langues dans les bras de `code`, dans le même ordre : la liste déclarée à macOS ne change pas | §4 |
+| 3 | **Ce qui change de visible** : rien | — |
+| 4 | **Essais** : `every_panel_zone_and_window_is_at_its_place_in_its_list` (`session.rs`) est retiré, la compilation vérifiant ces tables | §12 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

@@ -4256,6 +4256,17 @@ Ce que cet amendement demande aux autres lots (à écrire par leurs designs) :
 5. **État de l'art (DEC-313)** : sans objet, aucun algorithme ni méthode neufs.
 
 
+**Amendement 51, « Les tables des choix de la cadence, écrites une fois et vérifiées par le compilateur »** (2026-12-13 ; écrit par l'implémenteur de `lot/doublons-35-choix`, parti de `develop` à `d1995d189`, pour la chasse aux doublons (recompte du 2026-12-13, sujet 11 ; demande de la session des doublons après le tour 1 de la relecture : « zéro doublon », reprendre `WaitMethod` et toutes les tables `ALL` de la même forme) ; numéro vérifié libre le 2026-12-13 sur `develop`, sur toutes les branches locales et dans tous les arbres de travail ; **à valider par le mainteneur (questionnaire)** ; jumeau de `core.md` amendement 78 (points 10, 12 et 13) ; **aucune promesse retirée** (DEC-264), aucun réglage neuf, aucun code d'erreur neuf, aucune commande neuve, aucun `unsafe`, aucune dépendance neuve ; aucun nombre écrit dans un mot, un octet, un événement ou un fichier ne change ; **État de l'art (DEC-313) : sans objet**, aucun algorithme neuf). Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | **`WaitMethod`, `ClockMode` et `StepMode`**, qui dérivent `SettingChoice`, prennent de la dérivation `ALL`, `rank` et `from_rank` (`reglages.md` amendement 57 point 8). Retirés : `WaitMethod::ALL`, `WaitMethod::rank` et `WaitMethod::of_rank`, écrits à la main (`crates/t3dd_frame/src/conductor/waiter.rs`), et les tables `WAIT_METHODS`, `CLOCK_MODES`, `STEP_MODES` et `SOURCE_KINDS` du tableau de l'état (`commands/board.rs`), qui recopiaient ces variantes une seconde fois. La fenêtre de retard écrit le rang de la méthode (`rank() as u8`) et le relit par `from_rank` | §4, §9 |
+| 2 | **`t3dd_base::define_choice_table!`** (`core.md` amendement 78 point 10) écrit la table de `RoleWord`, `StateWord`, `DueWord` (`commands/board.rs`), `ClockSourceKind` (`clock_source/mod.rs`), `ViewRunState`, `StageEnd` (`conductor/cycle.rs`), `OutputRedraw`, `ImageReason` (`conductor/output.rs`), `LotKind` (`conductor/port.rs`) et `ReleaseCause` (`conductor/activity.rs`) : `ALL`, `rank`, `from_rank`. `rank_in` (`conductor/mod.rs`), qui cherchait une valeur dans une table, est retiré : un mot du tableau ou d'un événement est le rang (`word_of(x.rank())`, `ReleaseCause::word`, `StageEnd::word`), relu par `from_rank` (`variant` prend la fonction `from_rank` du type) | §4 |
+| 3 | **API** : `OutputRedraw::rank` et `ImageReason::rank` rendent un `usize` (un `u64` avant) ; `RoleWord`, `StateWord`, `DueWord`, `ClockSourceKind`, `WaitMethod`, `ClockMode`, `StepMode`, `ViewRunState`, `OutputRedraw`, `ImageReason` et `LotKind` ont `pub const ALL`, `pub const fn rank` et `pub const fn from_rank` | §4 |
+| 4 | **Ce qui change de visible** : rien ; les mots du tableau, des événements et de la fenêtre de retard sont les mêmes nombres | — |
+| 5 | **Coût** : un gain ; `rank` est un `match` que le compilateur réduit au numéro de la variante, là où `rank_in` parcourait la table à chaque écriture du tableau | §6 |
+| 6 | **Essais** : `every_kind_of_lot_is_listed` (`conductor/port.rs`) est retiré, la compilation vérifiant désormais la table ; les essais de lecture du tableau (`commands/board/tests.rs`) parcourent `StepMode::ALL`, `ClockMode::ALL`, `WaitMethod::ALL` et `ClockSourceKind::ALL` | §12 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
