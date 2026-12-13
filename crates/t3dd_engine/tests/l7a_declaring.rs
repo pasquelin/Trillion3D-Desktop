@@ -93,7 +93,7 @@ impl ModuleDefinition for Lanes {
     }
 }
 
-/// The module of the tests, as the generated list of a program names it: off at the launch of a
+/// The module of the tests, written by hand (`PresentModule::new`): off at the launch of a
 /// host in development, so that its key of `module.*.initial_state` differs from the declared
 /// default of the setting.
 static LANES: PresentModule = PresentModule {
@@ -145,7 +145,7 @@ impl ModuleDefinition for Hasty {
     }
 }
 
-/// The module whose time of the end is not in milliseconds, as the generated list names it.
+/// The module whose time of the end is not in milliseconds, written by hand (`PresentModule::new`).
 static HASTY: PresentModule = PresentModule::new(
     ModuleName("hasty"),
     &[],

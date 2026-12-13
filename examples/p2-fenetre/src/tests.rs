@@ -373,7 +373,7 @@ static REFERENCE_WINDOWS: WindowModule = WindowModule::new(reference_loop);
 
 /// Its entry, in place of the one on winit.
 static REFERENCE_WINDOW: PresentModule = PresentModule::new(
-    ModuleName(t3dd_platform::MODULE_NAME.0),
+    t3dd_platform::MODULE_NAME,
     &["input"],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &REFERENCE_WINDOWS,

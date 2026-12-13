@@ -20,7 +20,7 @@ use t3dd_topology::test_support::one_level_machine;
 /// The directory of the test: no module beyond the one present.
 static DIRECTORY: &[KnownModule] = &[];
 
-/// The module `gpu` of the platform, as the generated list of a game names it.
+/// The module `gpu` of the platform, written by hand (`PresentModule::new`).
 static PRESENT: PresentModule = PresentModule::new(
     ModuleName("gpu"),
     &[],

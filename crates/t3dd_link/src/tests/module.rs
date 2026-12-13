@@ -37,7 +37,7 @@ static DIRECTORY: &[KnownModule] = &[];
 /// Fixed (structure): the invocation that asks the switches of the tests.
 const SWITCH_INVOCATION: u64 = 7;
 
-/// The module `link` of the game, as the generated list names it.
+/// The module `link` of the game, written by hand (`PresentModule::new`).
 static P_LINK: PresentModule = PresentModule {
     switch_needs_admin: true,
     initial_state: InitialState {

@@ -183,7 +183,7 @@ impl RunningModule for Watcher {
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
-/// The module of the tests, as the generated list of a program names it.
+/// The module of the tests, written by hand (`PresentModule::new`).
 static WATCHER: PresentModule = PresentModule::new(
     ModuleName("watcher"),
     &[],
@@ -500,7 +500,7 @@ impl ModuleDefinition for Coded {
     }
 }
 
-/// The module that declares codes, as the generated list of a program names it.
+/// The module that declares codes, written by hand (`PresentModule::new`).
 static CODED: PresentModule = PresentModule {
     name: ModuleName("coded"),
     module: &Coded,
@@ -810,7 +810,7 @@ impl ModuleDefinition for Budgeted {
     }
 }
 
-/// The module that declares a family, as the generated list of a program names it.
+/// The module that declares a family, written by hand (`PresentModule::new`).
 static BUDGETED: PresentModule = PresentModule {
     name: ModuleName("budgeted"),
     module: &Budgeted,
@@ -1077,7 +1077,7 @@ impl RunningModule for RuledRunning {
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
-/// The module that reads the rules of its world, as the generated list of a program names it.
+/// The module that reads the rules of its world, written by hand (`PresentModule::new`).
 static RULED: PresentModule = PresentModule {
     name: ModuleName("ruled"),
     module: &Ruled,
@@ -1542,7 +1542,7 @@ static SLOW_BEGAN: AtomicU64 = AtomicU64::new(0);
 /// The instant it ended.
 static SLOW_ENDED: AtomicU64 = AtomicU64::new(0);
 
-/// The module whose preparation is slow, as the generated list of a program names it.
+/// The module whose preparation is slow, written by hand (`PresentModule::new`).
 static SLOW: PresentModule = PresentModule {
     name: ModuleName("slow"),
     module: &Slow,
@@ -1987,7 +1987,7 @@ impl RunningModule for TickingRunning {
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
-/// The module that ticks, as the generated list of a program names it.
+/// The module that ticks, written by hand (`PresentModule::new`).
 static TICKING: PresentModule = PresentModule {
     name: ModuleName("ticking"),
     module: &Ticking,
@@ -2486,7 +2486,7 @@ impl ModuleDefinition for Noting {
     }
 }
 
-/// The module whose preparation notes its thread, as the generated list of a program names it.
+/// The module whose preparation notes its thread, written by hand (`PresentModule::new`).
 static NOTING: PresentModule = PresentModule {
     name: ModuleName("noting"),
     module: &Noting,
@@ -3546,7 +3546,7 @@ impl RunningModule for PanicsAtStopRunning {
 /// What came of the panic the stop of `PanicsAtStop` made, once it stopped.
 static PANICKED_AT_STOP: Mutex<Option<Result<(), String>>> = Mutex::new(None);
 
-/// The module whose stop makes a worker panic, as the generated list of a program names it.
+/// The module whose stop makes a worker panic, written by hand (`PresentModule::new`).
 static PANICS_AT_STOP: PresentModule = PresentModule {
     name: ModuleName("panics_at_stop"),
     module: &PanicsAtStop,
@@ -3648,7 +3648,7 @@ impl ModuleDefinition for Crashing {
     }
 }
 
-/// The module whose system panics, as the generated list of a program names it.
+/// The module whose system panics, written by hand (`PresentModule::new`).
 static CRASHING: PresentModule = PresentModule {
     name: ModuleName("crashing"),
     module: &Crashing,
@@ -3885,7 +3885,7 @@ impl RunningModule for PlacerRunning {
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
-/// The module that places one, as the generated list of a program names it.
+/// The module that places one, written by hand (`PresentModule::new`).
 static PLACER: PresentModule = PresentModule {
     name: ModuleName("placer"),
     module: &Placer,

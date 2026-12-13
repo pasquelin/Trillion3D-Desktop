@@ -37,7 +37,8 @@ use crate::prepare::PrepareContext;
 pub use t3dd_frame::service::ServiceContext;
 
 /// A module linked into this game: one entry of the list the game generates
-/// (`project.module.generate`), in the order of the sort.
+/// (`project.module.generate`), in the order of the sort. An entry may also be written by hand
+/// (`PresentModule::new`), its load fingerprint then empty.
 pub struct PresentModule {
     /// Its name, which is also its domain of commands.
     pub name: ModuleName,
