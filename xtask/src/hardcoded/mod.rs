@@ -42,7 +42,7 @@ const PATHS_SETTING: &str = "dev.hardcoded.paths";
 const EXCLUDED_SETTING: &str = "dev.hardcoded.excluded_paths";
 
 /// The file of a module whose own modules lie in its folder.
-const MODULE_FILE: &str = "mod.rs";
+pub(crate) const MODULE_FILE: &str = "mod.rs";
 
 /// The root of a library, in `src`.
 const LIBRARY_ROOT: &str = "lib.rs";
@@ -227,79 +227,19 @@ fn module_parts(root: &Path, file: &Path) -> Vec<String> {
 }
 
 /// Checks the files of the repository at `root` that `options` name. The files are read in
-/// waves along the tree of the modules: a file once the file that declares it is read, so that
-/// a module of tests in a file of its own, and every file below it, is never opened.
+/// waves along the tree of the modules ([`walk_modules`]), so that a module of tests in a file of
+/// its own, and every file below it, is never opened.
 pub fn check(root: &Path, options: &Options) -> Result<Report> {
     let files = listed_files(root, &options.paths, &options.excluded_paths)?;
-    // A path given by hand inside a crate: the files that declare its modules, above it, say
-    // which of them are tests, as when the whole crate is read.
-    let declaring = declaring_files(&files);
-    let all: Vec<&Path> = files
-        .iter()
-        .chain(&declaring)
-        .map(PathBuf::as_path)
-        .collect();
-    let places: HashMap<&Path, usize> = all
-        .iter()
-        .enumerate()
-        .map(|(at, file)| (*file, at))
-        .collect();
-    let declarers: Vec<Option<usize>> = all
-        .iter()
-        .map(|file| declarer(file).and_then(|by| places.get(by.as_path()).copied()))
-        .collect();
-    let mut outcomes: Vec<Option<reader::Read>> = vec![None; all.len()];
-    let mut settled = vec![false; all.len()];
-    let mut left_out: HashSet<PathBuf> = HashSet::new();
-    loop {
-        let waiting: Vec<usize> = (0..all.len())
-            .filter(|&at| !settled.get(at).copied().unwrap_or(true))
-            .collect();
-        if waiting.is_empty() {
-            break;
-        }
-        let ready: Vec<usize> = waiting
-            .iter()
-            .copied()
-            .filter(|&at| {
-                declarers
-                    .get(at)
-                    .copied()
-                    .flatten()
-                    .is_none_or(|by| settled.get(by).copied().unwrap_or(true))
-            })
-            .collect();
-        // A file whose declarer never settles (a loop of `#[path]`) is read with the rest.
-        let ready = if ready.is_empty() { waiting } else { ready };
-        let mut wave: Vec<usize> = Vec::new();
-        for at in ready {
-            if let Some(slot) = settled.get_mut(at) {
-                *slot = true;
-            }
-            if all.get(at).is_some_and(|file| !lies_in(&left_out, file)) {
-                wave.push(at);
-            }
-        }
-        let wave_files: Vec<&Path> = wave.iter().filter_map(|&at| all.get(at).copied()).collect();
-        let read = read_all(
-            &wave_files,
-            &options.allowed_literals,
-            options.bounds,
-            options.threads,
-        )?;
-        for ((&at, file), outcome) in wave.iter().zip(&wave_files).zip(read) {
-            for module in &outcome.test_modules {
-                left_out.extend(module_places(file, module));
-            }
-            if let Some(slot) = outcomes.get_mut(at) {
-                *slot = Some(outcome);
-            }
-        }
-    }
+    let outcomes = walk_modules(&files, options.threads, &|file| {
+        let mut outcome = read_file(file, &options.allowed_literals, options.bounds)?;
+        let modules = std::mem::take(&mut outcome.test_modules);
+        Ok((outcome, modules))
+    })?;
     let mut report = Report::default();
     let mut crates: Vec<(String, checks::Read)> = Vec::new();
     for (file, outcome) in files.iter().zip(outcomes) {
-        let Some(outcome) = outcome.filter(|_| !lies_in(&left_out, file)) else {
+        let Some(outcome) = outcome else {
             report.test_files += 1;
             continue;
         };
@@ -346,11 +286,96 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
     Ok(report)
 }
 
+/// What the reader of [`walk_modules`] draws from one file: its own outcome, and the modules of
+/// tests the file declares in other files, which the walk leaves out.
+pub(crate) type FileRead<U> = (U, Vec<TestModule>);
+
+/// What `read` draws from each of `files`, in their order, read on `threads` threads (one per
+/// core of the machine when 0) in waves along the tree of the modules: a file once the file that
+/// declares it is read, so that a module of tests declared in another file
+/// (`#[cfg(test)] mod tests;`, the modules of tests `read` gives with each file), and every file
+/// below it, is never opened; `None` for such a file. A file given inside a crate is read after
+/// the files that declare its modules, above it, read for their modules of tests only, as when
+/// the whole crate is read. A file that does not read stops the walk, and fails it with the first
+/// such file of a wave ([`in_parallel`]). The one walk of the modules of the tooling: this check,
+/// and the rule of the sources of the crate graph.
+pub(crate) fn walk_modules<U: Send>(
+    files: &[PathBuf],
+    threads: usize,
+    read: &(dyn Fn(&Path) -> Result<FileRead<U>> + Sync),
+) -> Result<Vec<Option<U>>> {
+    let declaring = declaring_files(files);
+    let all: Vec<&Path> = files
+        .iter()
+        .chain(&declaring)
+        .map(PathBuf::as_path)
+        .collect();
+    let places: HashMap<&Path, usize> = all
+        .iter()
+        .enumerate()
+        .map(|(at, file)| (*file, at))
+        .collect();
+    let declarers: Vec<Option<usize>> = all
+        .iter()
+        .map(|file| declarer(file).and_then(|by| places.get(by.as_path()).copied()))
+        .collect();
+    let mut outcomes: Vec<Option<U>> = std::iter::repeat_with(|| None).take(all.len()).collect();
+    let mut settled = vec![false; all.len()];
+    let mut left_out: HashSet<PathBuf> = HashSet::new();
+    loop {
+        let waiting: Vec<usize> = (0..all.len())
+            .filter(|&at| !settled.get(at).copied().unwrap_or(true))
+            .collect();
+        if waiting.is_empty() {
+            break;
+        }
+        let ready: Vec<usize> = waiting
+            .iter()
+            .copied()
+            .filter(|&at| {
+                declarers
+                    .get(at)
+                    .copied()
+                    .flatten()
+                    .is_none_or(|by| settled.get(by).copied().unwrap_or(true))
+            })
+            .collect();
+        // A file whose declarer never settles (a loop of `#[path]`) is read with the rest.
+        let ready = if ready.is_empty() { waiting } else { ready };
+        let mut wave: Vec<usize> = Vec::new();
+        for at in ready {
+            if let Some(slot) = settled.get_mut(at) {
+                *slot = true;
+            }
+            if all.get(at).is_some_and(|file| !lies_in(&left_out, file)) {
+                wave.push(at);
+            }
+        }
+        let wave_files: Vec<&Path> = wave.iter().filter_map(|&at| all.get(at).copied()).collect();
+        let read = in_parallel(&wave_files, threads, &|file: &&Path| read(file))?;
+        for ((&at, file), (outcome, modules)) in wave.iter().zip(&wave_files).zip(read) {
+            for module in &modules {
+                left_out.extend(module_places(file, module));
+            }
+            if let Some(slot) = outcomes.get_mut(at) {
+                *slot = Some(outcome);
+            }
+        }
+    }
+    // A file read before the module of tests above it was known (a loop of `#[path]`) is left
+    // out all the same.
+    Ok(files
+        .iter()
+        .zip(outcomes)
+        .map(|(file, outcome)| outcome.filter(|_| !lies_in(&left_out, file)))
+        .collect())
+}
+
 /// Whether `file` is the root of a crate, as Cargo finds it: the `lib.rs` or the `main.rs` of a
 /// `src`; a file directly in `src/bin`, or directly in the `tests`, `benches` or `examples` of a
 /// package (the folder beside its manifest); the `main.rs` of a folder directly in one of them;
 /// the `build.rs` beside a manifest.
-fn crate_root(file: &Path) -> bool {
+pub(crate) fn crate_root(file: &Path) -> bool {
     let (Some(name), Some(folder)) = (file.file_name(), file.parent()) else {
         return false;
     };
@@ -459,7 +484,7 @@ fn declaring_files(files: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// The file `file` as a report names it: relative to `root`, its parts separated by `/`.
-fn shown(root: &Path, file: &Path) -> String {
+pub(crate) fn shown(root: &Path, file: &Path) -> String {
     crate::math_api::joined(file.strip_prefix(root).unwrap_or(file))
 }
 
@@ -473,19 +498,6 @@ type WorkerOutcome<U> = std::result::Result<Vec<(usize, U)>, (usize, Error)>;
 fn worker_count(threads: usize, cores: usize, files: usize) -> usize {
     let asked = if threads == 0 { cores } else { threads };
     asked.min(cores).min(files)
-}
-
-/// Reads every file of `files` against `allowed`, in parallel on `threads` threads, one per core
-/// of the machine when 0; the outcome of each in the order of `files`, the sets and the
-/// functions with it when `bounds` asks for them. A file that does not read stops the reading,
-/// and fails it with the first such file in the order of `files` ([`in_parallel`]).
-fn read_all(
-    files: &[&Path],
-    allowed: &[i64],
-    bounds: bool,
-    threads: usize,
-) -> Result<Vec<reader::Read>> {
-    in_parallel(files, threads, &|file| read_file(file, allowed, bounds))
 }
 
 /// `read` of each of `items`, in their order, on `threads` threads, one per core of the machine

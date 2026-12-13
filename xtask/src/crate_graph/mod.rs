@@ -51,16 +51,25 @@ pub use self::violation::Violation;
 pub struct Settings {
     /// The games whose graph is checked, relative to the workspace root.
     pub game_workspaces: Vec<PathBuf>,
+    /// How many threads read the sources of the members, one per core of the machine when 0: the
+    /// threads of the walk of the modules of `dev.hardcoded.check`, whose setting it takes
+    /// (`dev.hardcoded.threads`).
+    pub threads: usize,
 }
 
 impl Settings {
-    /// The settings of the check, from the values `held` of its settings.
-    pub fn of(held: &crate::settings::CrateGraphSettings) -> Self {
+    /// The settings of the check, from the values `held` of its settings and `reading` of the
+    /// settings of the walk of the modules it shares.
+    pub fn of(
+        held: &crate::settings::CrateGraphSettings,
+        reading: &crate::settings::HardcodedSettings,
+    ) -> Self {
         Self {
             game_workspaces: crate::settings::texts(&held.game_workspaces)
                 .into_iter()
                 .map(PathBuf::from)
                 .collect(),
+            threads: reading.thread_count(),
         }
     }
 }
@@ -69,7 +78,10 @@ impl Default for Settings {
     /// The defaults of the settings, read from their declaration
     /// (`crate::settings::CrateGraphSettings`).
     fn default() -> Self {
-        Self::of(&crate::settings::CrateGraphSettings::default())
+        Self::of(
+            &crate::settings::CrateGraphSettings::default(),
+            &crate::settings::HardcodedSettings::default(),
+        )
     }
 }
 
@@ -111,7 +123,13 @@ fn verify(workspace: &Workspace, packages: &[Package], settings: &Settings) -> R
     dependencies::check_refused_and_reserved(packages, &mut violations);
     test_support::check(packages, &test_options, &mut violations);
     test_options::check(&test_options, packages, &mut violations);
-    test_modules::check(root, &test_options, packages, &mut violations)?;
+    test_modules::check(
+        root,
+        &test_options,
+        packages,
+        settings.threads,
+        &mut violations,
+    )?;
     dependencies::check_citations(root, &mut violations)?;
     cargo_paths::check(root, &mut violations)?;
     toolchain::check(root, packages, &mut violations)?;
@@ -168,6 +186,7 @@ mod tests {
     fn no_games() -> Settings {
         Settings {
             game_workspaces: Vec::new(),
+            ..Settings::default()
         }
     }
 

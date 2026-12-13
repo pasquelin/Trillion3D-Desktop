@@ -873,7 +873,7 @@ name, its reason.
 | Kind | Name | What it says |
 |------|------|--------------|
 | `option` | `<crate>/<option>`, or `*/<option>` for every crate | an option of the tests: only a declaration of `[dev-dependencies]` turns it on, or another option of the tests, of the same crate (`conformance = ["reference-backend"]`) or of a crate that depends on it (`allocation-probe = ["t3dd_alloc/counting"]`); never a declaration of `[dependencies]` or `[build-dependencies]`, nor another feature, `default` among them |
-| `module` | `<crate>/<name>`, or `*/<name>` for every crate | a module of aids: a file `<name>.rs`, or a file under a folder `<name>/`, under the `src/` of that crate, compiled into a shipped program is refused by `dev.shipped_build.check` |
+| `module` | `<crate>/<name>`, or `*/<name>` for every crate | a module of aids: a file `<name>.rs`, or a file under a folder `<name>/`, under the folder of that crate (or, for a file under no crate, such as one a build script made, of any crate), compiled into a shipped program is refused by `dev.shipped_build.check` |
 | `allowed` | `<crate that asks>><crate>/<option>` | an exception: that crate may turn the option on outside the tests; today only the test pattern, shipped on purpose, drawn on the reference backend |
 | `tool` | `<crate>` | a program of the tooling, never shipped |
 
@@ -888,14 +888,20 @@ longer turns the option on outside the tests, by a declaration that is not of
 
 The list cannot be left short of a module either. The check reads the sources under the `src/`
 of every member that is not of the tooling, and refuses every module placed behind a barrier of
-the tests that the list does not name (`test-module-unlisted`), or that is written within its
+the tests that the list does not name (`test-module-unlisted`), that is written within its
 parent's file, `mod name { … }`, where no file of a module of aids holds it
-(`test-module-inline`). A barrier of the tests is a condition true only with an option of the
-tests of the crate that no exception admits: `#[cfg(feature = "conformance")]`,
-`#[cfg(any(test, all(feature = "test-support", debug_assertions)))]`. A module under
-`#[cfg(test)]` alone is not read: it is never compiled outside the tests; nor is one behind an
-option an exception admits (the reference backend the test pattern ships), which the graph of
-each program holds instead.
+(`test-module-inline`), or that is placed in a file a `#[path = "…"]` names, whose name may be
+another than the module's (`test-module-path`). A link under the `src/` of such a member is
+never followed, and is told (`test-source-link`). A barrier of the tests is a condition true only
+with an option of the tests of the crate that no exception admits:
+`#[cfg(feature = "conformance")]`,
+`#[cfg(any(test, all(feature = "test-support", debug_assertions)))]`. A module behind an option an
+exception admits (the reference backend the test pattern ships) is not refused: the graph of each
+program holds it instead. The code of tests is not read: a module under `#[cfg(test)]`,
+`#[cfg(all(test, unix))]` or any condition true only in the tests, and every file below it, is
+never opened, as it is never compiled outside the tests. The sources are read as
+`dev.hardcoded.check` reads them, along the tree of the modules, in parallel on the threads of
+`dev.hardcoded.threads`.
 
 One exception: one aid of `t3dd_base::test_support`, the bound of a wait of the tests
 (`TEST_WAIT_LIMIT`), is opened by the option alone, without the debug assertions, as the profile
@@ -994,6 +1000,8 @@ list for the engine and for this check.
 | `test-list-unknown` | a line of `tools/hors-livre.tsv` names nothing of the workspace | remove the line or correct it |
 | `test-module-unlisted` | a source of a shipped crate places a module behind a barrier of the tests, and `tools/hors-livre.tsv` does not name it | name it there: kind `module`, name `<crate>/<name>`, with its reason |
 | `test-module-inline` | a source of a shipped crate writes a module behind a barrier of the tests within its own file, `mod name { … }` | move it to a file of its own, and name it in the list |
+| `test-module-path` | a source of a shipped crate places a module behind a barrier of the tests in a file a `#[path = "…"]` names | remove the `#[path]`, so that the file bears the name of the module, and name it in the list |
+| `test-source-link` | a link lies under the `src/` of a shipped crate: the check never follows it | replace it with the files themselves |
 | `test-support-turns-on` | the option `test-support` of a crate turns on a dependency or a feature | declare it `test-support = []` |
 
 The command needs `Cargo.lock`, `tools/crates.tsv`, `docs/architecture/crates.md`,
@@ -1620,9 +1628,16 @@ proofs:
   the metadata of each unit of the program: every source file the compiler read for it. The
   release profile sets the debug assertions, the features are those of the program alone, and
   every `cfg` is resolved before any code is made: these are the files of the shipped build,
-  without making code nor linking. Build scripts and procedural macros, run while building, are
-  not read. Only a file under the `src/` of a member is told, a module of that member: a folder
-  above the workspace that bears the name of a module tells nothing. An aid inlined or renamed
+  without making code nor linking. The files of build scripts and procedural macros, run while
+  building, are not read; a library that only they take is read all the same, and an aid in it
+  refused, on the side of caution: Cargo says which units they alone take only by an unstable
+  option. Every file under the root of the workspace that bears the name of a module of the list,
+  in the name of a folder or of the file, is told, wherever it lies: under the `src/` of a member,
+  in another folder of a member (`build/`), in a folder beside the members, or in the build
+  directory, a file a build script made (`target/…/out/`). A file under the folder of a member
+  is a module of that member; any other, a module of any crate. Only a folder above the root of
+  the workspace that bears the name of a module tells nothing. A unit of the program with no
+  file of dependencies to read fails the command, never passes it. An aid inlined or renamed
   still sits in a file listed. The symbols are not read: the release profile strips them.
 
 The build of the whole workspace, that of the step `release`, is not read: Cargo joins there the
@@ -1645,14 +1660,22 @@ Its result:
 }
 ```
 
-This is the shape only; the values are placeholders.
+This is the shape only; the values are placeholders. `programs` names each program of which at
+least one executable was read.
 
 The command fails (`dev.shipped_build.tests_shipped`, status `1`) when a program holds an option
 of the tests or a file of a module of aids, each named in the result;
 `dev.shipped_build.check_failed` when a graph, an analysis or a file of dependencies cannot be
-read, or reads empty: a graph without its program, a file of dependencies without its rule or
-without a source. It never touches the build of the step `release`; what it analysed is taken
-again on the next run.
+read, or reads empty: a graph without its program, a unit of a program without a file of
+dependencies, a file of dependencies without its rule or without a source. It never touches the
+build of the step `release`; what it analysed is taken again on the next run.
+
+`target/shipped-check` keeps the analysis of each unit for each set of sources and features it has
+read: Cargo never removes an older one, so the folder grows as the features of the programs
+change. It goes with `target/` (`cargo clean`), or alone with
+`cargo clean --target-dir target/shipped-check`; the next run then analyses everything again, at
+the cost of a cold run. Cargo has no stable way yet to keep only the last analysis of each unit
+(its collection of unused files, `-Z gc`, is unstable), so the command does not prune it itself.
 
 ## Run steps of the checks: `dev.check.run`
 

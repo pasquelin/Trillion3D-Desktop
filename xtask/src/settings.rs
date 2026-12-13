@@ -714,6 +714,14 @@ pub const STOP_ROUNDS_LEAST: u32 = 1;
 /// stop of a timed build, one: no try would read nothing.
 pub const STOP_READS_LEAST: u32 = 1;
 
+impl HardcodedSettings {
+    /// How many threads read the files, one per core of the machine when 0: the setting, as a
+    /// count of threads, a value past `usize` taken as the most.
+    pub fn thread_count(&self) -> usize {
+        usize::try_from(self.threads).unwrap_or(usize::MAX)
+    }
+}
+
 /// The settings of `dev.conformity.check`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "dev.conformity_settings", version = 1, default)]

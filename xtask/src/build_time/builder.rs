@@ -90,7 +90,7 @@ pub(crate) fn silences_cargo(argument: &str) -> bool {
 pub(crate) const ARTIFACT_MESSAGE: &str = "compiler-artifact";
 
 /// Kind of Cargo target of a build script.
-const BUILD_SCRIPT_KIND: &str = "custom-build";
+pub(crate) const BUILD_SCRIPT_KIND: &str = "custom-build";
 
 /// What a label says of a test.
 const TEST_QUALIFIER: &str = "test";
@@ -104,7 +104,7 @@ pub(super) const LIBRARY_KINDS: &[&str] = &["lib", "rlib", "dylib", "cdylib", "s
 
 /// Kind of Cargo target of a procedural-macro crate: a library too, built for the machine
 /// that builds.
-const PROC_MACRO_KIND: &str = "proc-macro";
+pub(crate) const PROC_MACRO_KIND: &str = "proc-macro";
 
 /// What starts the identifier of a package that lives at a path, as Cargo writes it. Any
 /// other package comes from a registry or a repository, where two versions of it can be

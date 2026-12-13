@@ -541,6 +541,7 @@ mod tests {
         directory.generate_lock_file()?;
         let settings = Settings {
             game_workspaces: Vec::new(),
+            ..Settings::default()
         };
         let report = verify_at(directory.path(), &settings)?;
         assert_eq!(

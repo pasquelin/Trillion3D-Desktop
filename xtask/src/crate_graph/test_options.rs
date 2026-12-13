@@ -237,20 +237,34 @@ impl TestOptionList {
         self.tools.iter().any(|tool| tool == package)
     }
 
-    /// The module of aids of `package` the source file `path`, relative to the `src/` of that
-    /// member, belongs to: a file `<module>.rs`, or a file under a folder `<module>`. Only the
-    /// folders of `path` are read: a folder above the sources of a member tells nothing.
+    /// The module of aids of `package` the source file `path`, relative to the folder of that
+    /// member or to its `src/`, belongs to: a file `<module>.rs`, or a file under a folder
+    /// `<module>`. Only the folders of `path` are read: a folder above it tells nothing.
     pub fn module_of(&self, package: &str, path: &Path) -> Option<&str> {
+        self.module_where(path, |module| {
+            module.package.as_deref().is_none_or(|own| own == package)
+        })
+    }
+
+    /// The module of aids of any crate the file `path`, relative to the root of the workspace and
+    /// under the folder of no member, belongs to, as [`Self::module_of`] tells it: a file the
+    /// build directory holds, or a folder beside the members.
+    pub fn module_of_any_crate(&self, path: &Path) -> Option<&str> {
+        self.module_where(path, |_| true)
+    }
+
+    /// The module of aids among those `scoped` accepts that the file `path` belongs to.
+    fn module_where(&self, path: &Path, scoped: impl Fn(&Scoped) -> bool) -> Option<&str> {
         self.modules
             .iter()
-            .filter(|module| module.package.as_deref().is_none_or(|own| own == package))
+            .filter(|module| scoped(module))
             .map(|module| module.name.as_str())
             .find(|module| module_names(path).any(|name| name == *module))
     }
 }
 
-/// The names a module of aids could bear in the source file `path`, relative to the `src/` of its
-/// member: the stem of a file of Rust, then the name of each folder above it.
+/// The names a module of aids could bear in the source file `path`, relative to the folder that
+/// holds it: the stem of a file of Rust, then the name of each folder above it.
 pub(super) fn module_names(path: &Path) -> impl Iterator<Item = &OsStr> {
     let stem = path
         .extension()
@@ -308,7 +322,7 @@ pub fn check(list: &TestOptionList, packages: &[Package], violations: &mut Vec<V
         }
     }
     for allowance in &list.allowed {
-        let asks = member(&allowance.asker).is_some_and(|asker| turns_on(asker, allowance));
+        let asks = member(&allowance.asker).is_some_and(|asker| turns_on(list, asker, allowance));
         if !asks || !list.is_test_option(&allowance.package, &allowance.feature) {
             unknown(format!(
                 "{KIND_ALLOWED} {}{ASKER_SEPARATOR}{}{DEPENDENCY_FEATURE_SEPARATOR}{}",
@@ -324,19 +338,21 @@ pub fn check(list: &TestOptionList, packages: &[Package], violations: &mut Vec<V
 }
 
 /// Whether `asker` turns on the option of `allowance` outside the tests: by a declaration that is
-/// not of `[dev-dependencies]`, or by one of its features.
-fn turns_on(asker: &Package, allowance: &Allowance) -> bool {
+/// not of `[dev-dependencies]`, or by one of its features that is not an option of the tests of
+/// `list` (one that is is itself turned on only in the tests).
+fn turns_on(list: &TestOptionList, asker: &Package, allowance: &Allowance) -> bool {
     let by_declaration = asker.dependencies.iter().any(|dependency| {
         dependency.kind != DependencyKind::Development
             && dependency.name == allowance.package
             && dependency.features.contains(&allowance.feature)
     });
     by_declaration
-        || asker.features.iter().any(|(_, turned_on)| {
-            turned_on.iter().any(|value| {
-                option_turned_on(asker, value)
-                    == Some((allowance.package.as_str(), allowance.feature.as_str()))
-            })
+        || asker.features.iter().any(|(feature, turned_on)| {
+            !list.is_test_option(&asker.name, feature)
+                && turned_on.iter().any(|value| {
+                    option_turned_on(asker, value)
+                        == Some((allowance.package.as_str(), allowance.feature.as_str()))
+                })
         })
 }
 
@@ -526,7 +542,8 @@ mod tests {
 
     /// An exception holds while its crate turns the option on outside the tests: by a declaration
     /// of `[dependencies]` or `[build-dependencies]`, or by a feature; a crate that only depends
-    /// on the option's crate, or asks the option from its tests, leaves it dead.
+    /// on the option's crate, or asks the option from its tests or from one of its own options of
+    /// the tests, leaves it dead.
     #[test]
     fn an_exception_no_longer_asked_is_refused() -> Result<()> {
         let list = with_test_support("option\towner/probe\tb\nallowed\tuser>owner/probe\tc\n")?;
@@ -558,6 +575,10 @@ mod tests {
         optional.optional = true;
         assert!(!dead(&[("shown", &["owner?/probe"])], vec![optional]));
         assert!(dead(&[], vec![on_owner(DependencyKind::Normal, &[])]));
+        // Asked by an option of the tests of the crate that asks, the exception is dead too.
+        let mut optional = on_owner(DependencyKind::Normal, &[]);
+        optional.optional = true;
+        assert!(dead(&[("test-support", &["owner?/probe"])], vec![optional]));
         assert!(dead(
             &[],
             vec![on_owner(DependencyKind::Development, &["probe"])]

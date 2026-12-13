@@ -248,6 +248,28 @@ pub fn rust_files_except(
     folder: &Path,
     left_out: &dyn Fn(&Path, &Path) -> bool,
 ) -> Result<Vec<PathBuf>> {
+    walk_rust_files(folder, left_out, &mut |path| Err(linked(&path)))
+}
+
+/// The files of Rust under `folder`, sorted, and the links met under it, sorted, never followed:
+/// for a check that tells a link as one of its findings rather than stopping on it.
+pub fn rust_files_and_links(folder: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let mut links = Vec::new();
+    let files = walk_rust_files(folder, &|_, _| false, &mut |path| {
+        links.push(path);
+        Ok(())
+    })?;
+    links.sort();
+    Ok((files, links))
+}
+
+/// The files of Rust under `folder`, sorted, without the folders `left_out` names; each link met
+/// given to `link`, never followed, which may stop the walk.
+fn walk_rust_files(
+    folder: &Path,
+    left_out: &dyn Fn(&Path, &Path) -> bool,
+    link: &mut dyn FnMut(PathBuf) -> Result<()>,
+) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut pending = vec![folder.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -258,9 +280,8 @@ pub fn rust_files_except(
                 .file_type()
                 .map_err(Error::io("read the kind of", &path))?;
             if kind.is_symlink() {
-                return Err(linked(&path));
-            }
-            if kind.is_dir() {
+                link(path)?;
+            } else if kind.is_dir() {
                 if !left_out(&directory, &path) {
                     pending.push(path);
                 }

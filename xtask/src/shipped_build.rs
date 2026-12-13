@@ -24,10 +24,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::build_time::builder::{ARTIFACT_MESSAGE, MESSAGE_FORMAT};
+use crate::build_time::builder::{
+    ARTIFACT_MESSAGE, BUILD_SCRIPT_KIND, MESSAGE_FORMAT, PROC_MACRO_KIND,
+};
 use crate::crate_graph::test_options::TestOptionList;
 use crate::error::{Error, Result};
-use crate::math_api::SOURCE_FOLDER;
 use crate::process;
 use crate::workspace::{BINARY_KIND, Member, Workspace};
 
@@ -43,8 +44,11 @@ const METADATA_EXTENSION: &str = "rmeta";
 const METADATA_PREFIX: &str = "lib";
 
 /// The kinds of a unit whose code never enters the program: a build script, a procedural macro,
-/// run while building.
-const BUILD_TIME_KINDS: &[&str] = &["custom-build", "proc-macro"];
+/// run while building: their own files are not read. A library that only they take is read all
+/// the same, and an aid in it refused, a refusal on the side of caution (amendment 46, point 5):
+/// only `--unit-graph`, unstable, says which units a build script or a procedural macro alone
+/// takes.
+const BUILD_TIME_KINDS: &[&str] = &[BUILD_SCRIPT_KIND, PROC_MACRO_KIND];
 
 /// What separates, in the format given to `cargo tree`, a package from its features, and the
 /// features from the ` (*)` Cargo writes after a package already shown.
@@ -119,11 +123,19 @@ impl ShippedReport {
     }
 }
 
-/// The folder of the sources of a member, relative to the root of the workspace.
+/// The folder of a member, relative to the root of the workspace.
 #[derive(Debug)]
-struct Sources {
+struct MemberFolder {
     package: String,
     folder: PathBuf,
+}
+
+/// Where the files a build reads are told: the folders of the members, and the build directory
+/// of the workspace, all relative to its root.
+#[derive(Debug)]
+struct Places {
+    members: Vec<MemberFolder>,
+    target: PathBuf,
 }
 
 /// A unit the analysis of a program read: its package's manifest, its target's name and kinds,
@@ -141,24 +153,30 @@ struct Unit {
 pub fn check(root: &Path) -> Result<ShippedReport> {
     let list = TestOptionList::read(root)?;
     let workspace = Workspace::load(root)?;
-    // The folders of the sources of the members, relative to the root, each with its member: a
-    // file of aids is told under one of them, never by a folder above the root.
-    let sources: Vec<Sources> = workspace
-        .members()
-        .iter()
-        .filter_map(|member| {
-            let folder = member
-                .directory()
-                .join(SOURCE_FOLDER)
-                .strip_prefix(&workspace.root)
-                .ok()?
-                .to_path_buf();
-            Some(Sources {
-                package: member.name.clone(),
-                folder,
+    // The folders of the members, relative to the root, each with its member, and the build
+    // directory: a file of aids is told under the root, never by a folder above it.
+    let places = Places {
+        members: workspace
+            .members()
+            .iter()
+            .filter_map(|member| {
+                let folder = member
+                    .directory()
+                    .strip_prefix(&workspace.root)
+                    .ok()?
+                    .to_path_buf();
+                Some(MemberFolder {
+                    package: member.name.clone(),
+                    folder,
+                })
             })
-        })
-        .collect();
+            .collect(),
+        target: workspace
+            .target_directory
+            .strip_prefix(&workspace.root)
+            .map(Path::to_path_buf)
+            .unwrap_or_default(),
+    };
     let programs: Vec<&Member> = workspace
         .members()
         .iter()
@@ -186,6 +204,7 @@ pub fn check(root: &Path) -> Result<ShippedReport> {
             .options
             .extend(options_in_graph(name, &graph, &list)?);
         let units = check_program(root, &target_directory, name)?;
+        let mut read_one = false;
         for target in program.programs() {
             let read = units.iter().any(|unit| {
                 unit.manifest == program.manifest
@@ -193,6 +212,7 @@ pub fn check(root: &Path) -> Result<ShippedReport> {
                     && unit.kinds.iter().any(|kind| kind == BINARY_KIND)
             });
             if read {
+                read_one = true;
                 continue;
             }
             if target.required_features.is_empty() {
@@ -210,30 +230,21 @@ pub fn check(root: &Path) -> Result<ShippedReport> {
                 required_features: target.required_features.clone(),
             });
         }
-        for unit in units.iter().filter(|unit| {
-            !unit
-                .kinds
-                .iter()
-                .any(|kind| BUILD_TIME_KINDS.contains(&kind.as_str()))
-        }) {
-            for dependencies in &unit.dependency_files {
-                let text =
-                    fs::read_to_string(dependencies).map_err(Error::io("read", dependencies))?;
-                report.files.extend(files_of_aids(
-                    name,
-                    &text,
-                    dependencies,
-                    &workspace.root,
-                    &sources,
-                    &list,
-                )?);
-            }
+        if read_one {
+            report.programs.push(name.to_owned());
+        }
+        for dependencies in dependency_files(name, &units)? {
+            let text = fs::read_to_string(dependencies).map_err(Error::io("read", dependencies))?;
+            report.files.extend(files_of_aids(
+                name,
+                &text,
+                dependencies,
+                &workspace.root,
+                &places,
+                &list,
+            )?);
         }
     }
-    report.programs = programs
-        .into_iter()
-        .map(|program| program.name.clone())
-        .collect();
     // The options of a program are each found once (`options_in_graph`); a file, once for each
     // file of dependencies that names it.
     report.options.sort();
@@ -279,6 +290,34 @@ fn options_in_graph(program: &str, graph: &str, list: &TestOptionList) -> Result
         }
     }
     Ok(found.into_iter().collect())
+}
+
+/// The files of dependencies of the units of the analysis of `program`, `units`, but those of the
+/// build scripts and of the procedural macros. A unit of the program with no file of
+/// dependencies is an error: it would read nothing, and the check never passes on what it did not
+/// read.
+fn dependency_files<'u>(program: &str, units: &'u [Unit]) -> Result<Vec<&'u Path>> {
+    let mut files = Vec::new();
+    for unit in units.iter().filter(|unit| {
+        !unit
+            .kinds
+            .iter()
+            .any(|kind| BUILD_TIME_KINDS.contains(&kind.as_str()))
+    }) {
+        if unit.dependency_files.is_empty() {
+            return Err(Error::Failed {
+                message: format!(
+                    "the analysis of `{program}` in the release profile gave no file of metadata \
+                     for the unit `{}` of `{}`: no file of dependencies lies beside one, nothing \
+                     could be read of it",
+                    unit.target,
+                    unit.manifest.display()
+                ),
+            });
+        }
+        files.extend(unit.dependency_files.iter().map(PathBuf::as_path));
+    }
+    Ok(files)
 }
 
 /// Analyses `program` alone in the release profile, as it is shipped, in the build directory
@@ -369,17 +408,19 @@ fn dependency_file(file: &Path) -> Option<PathBuf> {
 }
 
 /// The files of modules of aids of `list` that the file of dependencies `text`, read at `path`,
-/// of `program` names: each under the folder of the sources of a member, `sources`, relative to
-/// `root`, a module of that member. A path the compiler was given relative is relative to `root`,
-/// where Cargo runs it for the members. A file elsewhere tells nothing: a folder above the root,
-/// or outside the sources of a member, is never read as a module. A text with no rule, or a rule
-/// with no source, is an error: it was not read.
+/// of `program` names. A path the compiler was given relative is relative to `root`, where Cargo
+/// runs it for the members. Every file under the root is read, wherever it lies (a `src/`, a
+/// `build/` or a folder beside the sources, a file a build script made in the build directory):
+/// a file under the folder of a member, `places`, and not in the build directory, as a module of
+/// that member, its path taken from that folder; any other file under the root as a module of
+/// any crate, whose name no file of the build may bear. A folder above the root is never read as
+/// a module. A text with no rule, or a rule with no source, is an error: it was not read.
 fn files_of_aids(
     program: &str,
     text: &str,
     path: &Path,
     root: &Path,
-    sources: &[Sources],
+    places: &Places,
     list: &TestOptionList,
 ) -> Result<Vec<FileFound>> {
     let unread = || Error::Failed {
@@ -409,10 +450,19 @@ fn files_of_aids(
         .filter_map(|file| {
             let absolute = root.join(file);
             let relative = absolute.strip_prefix(root).ok()?;
-            let module = sources.iter().find_map(|sources| {
-                let inside = relative.strip_prefix(&sources.folder).ok()?;
-                list.module_of(&sources.package, inside)
-            })?;
+            let built =
+                !places.target.as_os_str().is_empty() && relative.starts_with(&places.target);
+            let member = places
+                .members
+                .iter()
+                .filter(|member| !built && relative.starts_with(&member.folder))
+                .max_by_key(|member| member.folder.components().count());
+            let module = match member {
+                Some(member) => {
+                    list.module_of(&member.package, relative.strip_prefix(&member.folder).ok()?)
+                }
+                None => list.module_of_any_crate(relative),
+            }?;
             Some(FileFound {
                 program: program.to_owned(),
                 file: relative.display().to_string(),
@@ -428,7 +478,8 @@ mod tests {
 
     fn list() -> TestOptionList {
         let text = "option\t*/test-support\ta\noption\towner/probe\tb\n\
-                    module\t*/test_support\tc\nallowed\tpattern>owner/probe\td\n";
+                    module\t*/test_support\tc\nmodule\towner/built\te\n\
+                    allowed\tpattern>owner/probe\td\n";
         match TestOptionList::parse(text, Path::new("tools/list.tsv")) {
             Ok(list) => list,
             Err(error) => panic!("{error}"),
@@ -477,14 +528,17 @@ mod tests {
         Ok(())
     }
 
-    fn sources() -> Vec<Sources> {
-        [("a", "crates/a/src"), ("spaced", "my folder/src")]
-            .into_iter()
-            .map(|(package, folder)| Sources {
-                package: package.to_owned(),
-                folder: PathBuf::from(folder),
-            })
-            .collect()
+    fn places() -> Places {
+        Places {
+            members: [("a", "crates/a"), ("spaced", "my folder")]
+                .into_iter()
+                .map(|(package, folder)| MemberFolder {
+                    package: package.to_owned(),
+                    folder: PathBuf::from(folder),
+                })
+                .collect(),
+            target: PathBuf::from("target"),
+        }
     }
 
     fn files(text: &str, root: &str) -> Result<Vec<FileFound>> {
@@ -493,7 +547,7 @@ mod tests {
             text,
             Path::new("editor.d"),
             Path::new(root),
-            &sources(),
+            &places(),
             &list(),
         )
     }
@@ -523,19 +577,69 @@ mod tests {
         Ok(())
     }
 
-    /// A folder above the root, or outside the sources of a member, that bears the name of a
-    /// module of aids tells nothing.
+    /// A folder above the root that bears the name of a module of aids tells nothing; every file
+    /// under the root that bears one is told: in a folder of a member beside its sources, in a
+    /// folder beside the members, in the build directory (a file a build script made), the last
+    /// two whatever crate the module belongs to.
     #[test]
-    fn a_folder_outside_the_sources_tells_nothing() -> Result<()> {
+    fn a_file_under_the_root_is_told_wherever_it_lies() -> Result<()> {
         let root = "/x/test_support/w";
-        let text = "/x/test_support/w/target/release/editor: \
-                    /x/test_support/w/crates/a/src/lib.rs \
-                    /x/test_support/w/crates/a/build/test_support.rs \
-                    /other/test_support.rs\n";
-        assert_eq!(files(text, root)?, []);
-        let aid = "/x/test_support/w/target/release/editor: \
-                   /x/test_support/w/crates/a/src/test_support.rs\n";
-        assert_eq!(files(aid, root)?.len(), 1);
+        let above = "/x/test_support/w/target/release/editor: \
+                     /x/test_support/w/crates/a/src/lib.rs /other/test_support.rs\n";
+        assert_eq!(files(above, root)?, []);
+        let under = "/x/test_support/w/target/release/editor: \
+                     /x/test_support/w/crates/a/src/test_support.rs \
+                     /x/test_support/w/crates/a/build/test_support.rs \
+                     /x/test_support/w/beside/test_support/aids.rs \
+                     /x/test_support/w/target/release/build/a-1/out/test_support.rs \
+                     /x/test_support/w/target/release/build/a-1/out/probe/built.rs \
+                     /x/test_support/w/crates/a/src/probe/built.rs \
+                     /x/test_support/w/my\\ folder/src/probe/built.rs\n";
+        let found = files(under, root)?;
+        let named: Vec<(&str, &str)> = found
+            .iter()
+            .map(|found| (found.file.as_str(), found.module.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("crates/a/src/test_support.rs", "test_support"),
+                ("crates/a/build/test_support.rs", "test_support"),
+                ("beside/test_support/aids.rs", "test_support"),
+                (
+                    "target/release/build/a-1/out/test_support.rs",
+                    "test_support"
+                ),
+                ("target/release/build/a-1/out/probe/built.rs", "built"),
+            ]
+        );
+        Ok(())
+    }
+
+    /// A unit of the program with no file of metadata is an error; a build script or a
+    /// procedural macro has none to read.
+    #[test]
+    fn a_unit_without_a_file_of_dependencies_is_an_error() -> Result<()> {
+        let unit = |kind: &str, dependency_files: Vec<PathBuf>| Unit {
+            manifest: PathBuf::from("/w/crates/a/Cargo.toml"),
+            target: "a".to_owned(),
+            kinds: vec![kind.to_owned()],
+            dependency_files,
+        };
+        let read = [
+            unit("lib", vec![PathBuf::from("/w/a-1.d")]),
+            unit(BUILD_SCRIPT_KIND, Vec::new()),
+            unit(PROC_MACRO_KIND, Vec::new()),
+        ];
+        assert_eq!(dependency_files("editor", &read)?, [Path::new("/w/a-1.d")]);
+        let unread = [
+            unit("lib", vec![PathBuf::from("/w/a-1.d")]),
+            unit("bin", Vec::new()),
+        ];
+        assert!(matches!(
+            dependency_files("editor", &unread),
+            Err(Error::Failed { .. })
+        ));
         Ok(())
     }
 

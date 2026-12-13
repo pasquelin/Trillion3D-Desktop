@@ -358,6 +358,24 @@ pub enum Violation {
         /// The module.
         module: String,
     },
+    /// A source of a shipped crate places a module under a barrier of the tests in a file a
+    /// `#[path = "…"]` names: the name of that file may be another than the module's, so no
+    /// module of aids of the list would tell it.
+    TestModulePath {
+        /// The member.
+        package: String,
+        /// The source file that declares the module, relative to the root of the workspace.
+        file: String,
+        /// The module.
+        module: String,
+    },
+    /// A link under the `src/` of a shipped crate: never followed, its files could not be told.
+    TestSourceLink {
+        /// The member.
+        package: String,
+        /// The link, relative to the root of the workspace.
+        file: String,
+    },
     /// The option `test-support` of a member turns on a dependency or a feature.
     TestSupportTurnsOn {
         /// The member.
@@ -414,6 +432,8 @@ impl Violation {
             Self::TestListUnknown { .. } => "test-list-unknown",
             Self::TestModuleUnlisted { .. } => "test-module-unlisted",
             Self::TestModuleInline { .. } => "test-module-inline",
+            Self::TestModulePath { .. } => "test-module-path",
+            Self::TestSourceLink { .. } => "test-source-link",
             Self::TestSupportTurnsOn { .. } => "test-support-turns-on",
         }
     }
@@ -647,11 +667,19 @@ impl Violation {
                 package,
                 file,
                 module,
+            }
+            | Self::TestModulePath {
+                package,
+                file,
+                module,
             } => vec![
                 ("crate", text(package)),
                 ("file", text(file)),
                 ("module", text(module)),
             ],
+            Self::TestSourceLink { package, file } => {
+                vec![("crate", text(package)), ("file", text(file))]
+            }
             Self::TestSupportTurnsOn { package, turned_on } => vec![
                 ("crate", text(package)),
                 (
@@ -989,6 +1017,25 @@ impl fmt::Display for Violation {
                  condition true only with an option of the tests: no file of a module of aids \
                  holds it, so no check can tell it in a shipped program; move it to a file of its \
                  own and name it in `{TEST_OPTION_LIST}`"
+            ),
+            Self::TestModulePath {
+                package,
+                file,
+                module,
+            } => write!(
+                formatter,
+                "`{file}` of `{package}` places the module `{module}` under a condition true only \
+                 with an option of the tests, in a file a `#[path]` names: that file may bear \
+                 another name than the module, so no module of aids of `{TEST_OPTION_LIST}` would \
+                 tell it in a shipped program; remove the `#[path]` so that the file bears the \
+                 name of the module, and name it in the list"
+            ),
+            Self::TestSourceLink { package, file } => write!(
+                formatter,
+                "`{file}` under the sources of `{package}` is a link: the check of the modules of \
+                 aids never follows a link, which could lead out of the repository or around in \
+                 a loop, so the files it reaches could not be told; replace it with the files \
+                 themselves"
             ),
             Self::TestSupportTurnsOn { package, turned_on } => write!(
                 formatter,
