@@ -9,12 +9,10 @@
 //! `bin.0.name`. Every table the document opens, by a header, a dotted key or an inline table,
 //! is kept too, with its path.
 
+use bench_runner::BYTE_ORDER_MARK;
 use toml_parser::decoder::{IntegerRadix, ScalarKind};
 use toml_parser::parser::{Event, EventKind, parse_document};
 use toml_parser::{ParseError, Source, Span};
-
-/// The byte order mark of UTF-8, as the first character of a text.
-pub const BYTE_ORDER_MARK: char = '\u{feff}';
 
 /// A value of a document.
 #[derive(Clone, Debug, PartialEq)]

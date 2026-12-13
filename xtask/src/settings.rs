@@ -23,16 +23,12 @@ use t3dd_command::{CommandError, codes};
 use t3dd_reflect::{Reflect, Reflected, value_as};
 use t3dd_settings::file::{FileLimits, parse_settings_file};
 use t3dd_settings::{
-    Address, CommandLineSetting, EntryValue, FactView, FileLayer, FileOrigin, Lookup, Position,
-    RegistrySettings, SettingList, SettingRef, SettingSetDecl, SettingSetValue, SettingType,
-    SettingValue, Settings, SettingsBuilder, SettingsRegistry,
+    Address, CommandLineSetting, EntryValue, FactView, FileLayer, FileOrigin, Lookup, PROJECT_FILE,
+    Position, RegistrySettings, SettingList, SettingRef, SettingSetDecl, SettingSetValue,
+    SettingType, SettingValue, Settings, SettingsBuilder, SettingsRegistry,
 };
 
 use crate::commands::build_time::ColorChoice;
-
-/// The project file of the repository, relative to its root: the project of the tool
-/// (docs/design/reglages.md §9).
-pub const PROJECT_FILE: &str = "settings/project.toml";
 
 /// The module that declares the settings of the tooling, by its domain.
 const MODULE: ModuleName = ModuleName("dev");
@@ -324,7 +320,7 @@ pub struct BuildTimeSettings {
 /// §15.12, §15.19). The rule of `bench_runner`, written once there.
 fn bench_load_limit_rule(view: &FactView<'_>) -> SettingValue {
     let cores: Vec<u64> = view
-        .levels("cpu.levels")
+        .levels(t3dd_settings::fact_names::CPU_LEVELS)
         .iter()
         .map(|level| u64::from(level.max))
         .collect();

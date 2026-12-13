@@ -19,7 +19,9 @@ use crate::model::handles::{BindIndex, BufferId, TextureId};
 use crate::queue::QueueRole;
 use crate::readback::{ReadOutcome, ReadSource};
 use crate::retire::tests::{buffer_desc, buffer_with, device, heap_desc, reference, texture_desc};
-use crate::settings::memory::{OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST};
+use crate::settings::memory::{
+    IMAGES_IN_FLIGHT_SETTING, OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST,
+};
 use crate::tape::format::{
     BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, IndirectBatch,
     RenderPassDesc, StoreAction, TextureCopy, TextureRegion,
@@ -560,7 +562,7 @@ fn the_cases_of_the_images_refused_say_their_own_capacity() {
         matches!(
             refused,
             GpuError::TableFull { capacity, setting, .. }
-                if capacity == taken && setting.contains("gpu.images_in_flight_capacity")
+                if capacity == taken && setting.contains(IMAGES_IN_FLIGHT_SETTING)
         ),
         "{refused:?}"
     );

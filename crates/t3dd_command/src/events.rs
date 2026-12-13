@@ -75,7 +75,7 @@ thread_local! {
 
 /// The number of this thread: given once, at its first ask, kept in a constant thread-local
 /// (no allocation, no handle of the thread made).
-fn thread_number() -> u64 {
+pub(crate) fn thread_number() -> u64 {
     THIS_THREAD.with(|number| {
         if number.get() == UNKNOWN_THREAD {
             number.set(NEXT_THREAD.fetch_add(1, Ordering::Relaxed));
@@ -221,6 +221,15 @@ pub(crate) struct EventHub {
     /// while each lives (`crate::jobs::Waiting`): a pass of the sorter that numbers a record
     /// of a topic one waits on wakes the endpoint, which serves those waits.
     pub(crate) waited: std::sync::Arc<[AtomicU32]>,
+    /// The places of the local sources that hold a subscription to each topic, by rank, one bit
+    /// per place (`command.local.sources_max` is at most 64): a pass of the sorter that numbers a
+    /// record of a topic wakes each of them, once (docs/design/commandes.md, amendment 82 point
+    /// 13). Written under the lock of the subscriptions.
+    pub(crate) local_readers: Box<[AtomicU64]>,
+    /// The subscriptions of the other sources (those the endpoint serves) to each topic, by rank:
+    /// with the waits of events and of an end (`waited`), what wakes the endpoint, one count
+    /// read alone (amendment 88).
+    pub(crate) remote_subscriptions: Box<[AtomicU32]>,
     /// The reads of events after a number made so far (`read_events`): what the tests of the
     /// waits count.
     #[cfg(test)]
@@ -375,6 +384,8 @@ impl EventHub {
             subscriptions: Mutex::new(Vec::new()),
             level: AtomicU64::new(0),
             waited: (0..topics_len).map(|_| AtomicU32::new(0)).collect(),
+            local_readers: (0..topics_len).map(|_| AtomicU64::new(0)).collect(),
+            remote_subscriptions: (0..topics_len).map(|_| AtomicU32::new(0)).collect(),
             #[cfg(test)]
             reads_after: AtomicU64::new(0),
         }
@@ -853,6 +864,7 @@ impl Registry {
                 if let Some(count) = self.events.readers_of(*topic) {
                     count.fetch_add(1, Ordering::AcqRel);
                 }
+                self.subscription_made(source, *topic);
                 // From now on: what came before is not this subscription's, its losses
                 // neither.
                 cursors.push(state.reader.get().map_or(0, RingReader::newest));
@@ -888,8 +900,8 @@ impl Registry {
             .position(|subscription| subscription.id == id && subscription.source == source)
             .ok_or_else(no_subscription)?;
         let subscription = table.swap_remove(rank);
+        self.release_topics(source, &subscription.topics, &table);
         drop(table);
-        self.release_topics(&subscription.topics);
         Ok(())
     }
 
@@ -922,28 +934,64 @@ impl Registry {
 
     /// Ends every subscription of `source`: what the end of a connection does.
     pub fn end_subscriptions(&self, source: SourceId) {
-        let ended: Vec<Subscription> = match self.events.subscriptions.lock() {
-            Ok(mut table) => {
-                let (ended, kept) = core::mem::take(&mut *table)
-                    .into_iter()
-                    .partition(|subscription| subscription.source == source);
-                *table = kept;
-                ended
-            }
-            Err(_) => Vec::new(),
+        let Ok(mut table) = self.events.subscriptions.lock() else {
+            return;
         };
+        let (ended, kept): (Vec<Subscription>, Vec<Subscription>) = core::mem::take(&mut *table)
+            .into_iter()
+            .partition(|subscription| subscription.source == source);
+        *table = kept;
         for subscription in ended {
-            self.release_topics(&subscription.topics);
+            self.release_topics(source, &subscription.topics, &table);
         }
     }
 
-    fn release_topics(&self, topics: &[TopicId]) {
+    /// The readers of `topics` given back, of a subscription of `source` gone; under the lock of
+    /// the subscriptions, `table` what it holds now. A local source that holds no other
+    /// subscription to a topic is no longer woken for it.
+    fn release_topics(&self, source: SourceId, topics: &[TopicId], table: &[Subscription]) {
+        let local = source.local_place();
         for topic in topics {
-            if let Some(state) = self.events.topics.get(usize::from(topic.0)) {
+            let rank = usize::from(topic.0);
+            if let Some(state) = self.events.topics.get(rank) {
                 release_count(&state.subscriptions);
+            }
+            match local {
+                Some(place) => {
+                    let still = table
+                        .iter()
+                        .any(|held| held.source == source && held.topics.contains(topic));
+                    if !still && let Some(bits) = self.events.local_readers.get(rank) {
+                        bits.fetch_and(!(1 << place), Ordering::AcqRel);
+                    }
+                }
+                None => {
+                    if let Some(count) = self.events.remote_subscriptions.get(rank) {
+                        release_count(count);
+                    }
+                }
             }
             if let Some(count) = self.events.readers_of(*topic) {
                 release_count(count);
+            }
+        }
+    }
+
+    /// A subscription of `source` to `topic` is made: a local source is woken for it, apart
+    /// from the endpoint (amendment 82 point 13); another source counts among those the endpoint
+    /// is woken for. Under the lock of the subscriptions.
+    fn subscription_made(&self, source: SourceId, topic: TopicId) {
+        let rank = usize::from(topic.0);
+        match source.local_place() {
+            Some(place) => {
+                if let Some(bits) = self.events.local_readers.get(rank) {
+                    bits.fetch_or(1 << place, Ordering::AcqRel);
+                }
+            }
+            None => {
+                if let Some(count) = self.events.remote_subscriptions.get(rank) {
+                    count.fetch_add(1, Ordering::AcqRel);
+                }
             }
         }
     }
@@ -1076,6 +1124,8 @@ impl Registry {
     /// at most two atomic reads per topic the pass numbered, none for a topic it did not, none
     /// once the wake is decided; no wake when no one reads them.
     pub fn sort_events(&self, sorter: &mut EventSorter) -> u64 {
+        // What the local sources let go without their close left: one atomic read when none was.
+        self.end_local_sources_let_go();
         // Nothing emitted since the last pass: one read, nothing else.
         let pending = &self.events.pending.0;
         if !pending.load(Ordering::SeqCst) || !pending.swap(false, Ordering::SeqCst) {
@@ -1142,18 +1192,31 @@ impl Registry {
         // The counts are read only until the wake is decided, then every mark is cleared. A
         // reader counted before its event was emitted is seen here: the record popped carries
         // the emitter's read of that count (`emit` reads it, then pushes).
-        let read = sorter
+        // The endpoint for the readers of the other sources; each local source that follows a
+        // topic numbered, once, through its own wake (amendment 82 point 13).
+        let mut read = false;
+        let mut locals = 0_u64;
+        let topics = sorter
             .numbered
             .iter()
             .zip(self.events.waited.iter())
-            .zip(self.events.readers.iter())
-            .any(|((numbered, waits), readers)| {
-                *numbered
-                    && (waits.load(Ordering::SeqCst) > 0 || readers.load(Ordering::Acquire) > 0)
-            });
+            .zip(self.events.remote_subscriptions.iter())
+            .zip(self.events.local_readers.iter());
+        for (((numbered, waits), remote), bits) in topics {
+            if !*numbered {
+                continue;
+            }
+            // The waits (of events, and of an end) and the subscriptions of the other sources,
+            // each one count read alone: nothing a local subscription does changes them.
+            read = read || waits.load(Ordering::SeqCst) > 0 || remote.load(Ordering::Acquire) > 0;
+            locals |= bits.load(Ordering::Acquire);
+        }
         sorter.numbered.fill(false);
         if read {
             self.wake();
+        }
+        for place in t3dd_collections::WordOnes::new(locals, 0) {
+            self.wake_local_place(place);
         }
         sorted
     }

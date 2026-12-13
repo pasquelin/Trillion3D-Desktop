@@ -7,9 +7,10 @@ use core::sync::atomic::Ordering;
 
 use t3dd_command::CommandError;
 use t3dd_ecs::{Resource, ResourceSet};
+use t3dd_math::PAIR_PARTS;
 use t3dd_reflect::Reflect;
 
-use crate::backend::{PAIR, WindowError};
+use crate::backend::WindowError;
 use crate::client::{
     AttentionKind, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec, WindowView,
 };
@@ -630,7 +631,7 @@ pub(crate) fn mode_arg(
 pub(crate) fn pair_of<T: Copy>(
     values: &[T],
     what: &'static str,
-) -> Result<[T; PAIR], CommandError> {
+) -> Result<[T; PAIR_PARTS], CommandError> {
     match values {
         [first, second] => Ok([*first, *second]),
         _ => Err(bad_argument(what)),

@@ -30,6 +30,10 @@ pub const MAX_TICKS_PER_JOB_MOST: u32 = 64;
 /// `max_backlog_ticks`: one bound for both. Seen by the crate only, as the bound above.
 pub const MAX_BACKLOG_TICKS_MOST: u32 = 4096;
 
+/// Fixed (format): the name of `frame.sim.rate_hz`, which the rules of the settings of other
+/// modules read: written once.
+pub const SIM_RATE_SETTING: &str = "frame.sim.rate_hz";
+
 /// Setting bound (frame.sim.rate_hz): the fewest steps per second of a track, one.
 pub const SIM_RATE_LOWEST: Rate = Rate::whole(1);
 
@@ -530,7 +534,7 @@ mod tests {
     /// of the ring, and when each takes effect (§9): eight at the next boundary, five with the
     /// ring of the track, two with a new anchor of its clock.
     const OF_THE_CLOCK: [(&str, TakesEffectAt); 15] = [
-        ("frame.sim.rate_hz", TakesEffectAt::Reload(TRACK_CLOCK)),
+        (SIM_RATE_SETTING, TakesEffectAt::Reload(TRACK_CLOCK)),
         ("frame.sim.step_mode", TakesEffectAt::Boundary),
         ("frame.wait.method", TakesEffectAt::Boundary),
         ("frame.wait.spin_margin_us", TakesEffectAt::Boundary),

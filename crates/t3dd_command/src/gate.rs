@@ -959,6 +959,16 @@ impl Registry {
             envelope.args = Some(copied_args(decl, envelope, value)?);
         }
         envelope.grants = source.grants;
+        // The new tool: a connection that saw an older catalogue asks a person first.
+        let seen = *source.seen_generation.get_or_insert(self.generation);
+        let generation = self.commands[id.index()].generation;
+        let new_tool = generation > seen && !source.approved.contains(&decl.name);
+        let asks_person = (confirm || new_tool) && !request.dry_run;
+        // The places of the answers of a local source, before anything is noted, logged or
+        // stamped: refused, the call ran nothing (amendment 82 point 10 (a)).
+        if let Some(local) = source.local {
+            self.reserve_local_places(local, envelope, decl, asks_person)?;
+        }
         // A game action of a solo world (one player, a local origin) skips the copy in JSON
         // and the place in the journal; its confirmation and its key of request stay.
         let solo_play = decl.play == PlayKind::Input
@@ -983,16 +993,12 @@ impl Registry {
         if decl.play == PlayKind::Input {
             envelope.stamp = Some(self.stamp(source, request, envelope.track)?);
         }
-        // The new tool: a connection that saw an older catalogue asks a person first.
-        let seen = *source.seen_generation.get_or_insert(self.generation);
-        let generation = self.commands[id.index()].generation;
-        let new_tool = generation > seen && !source.approved.contains(&decl.name);
         // The key in flight from here: the call is parked or dispatched, its answer to come.
         if let Some(noted) = noted {
             source.note_running(noted, id, envelope.invocation);
         }
         // 5. The confirmation, once the key of request is read.
-        if (confirm || new_tool) && !request.dry_run {
+        if asks_person {
             return Err(self.park_for_confirmation(envelope, decl));
         }
         Ok(Checked::Run(decl))
@@ -1058,13 +1064,19 @@ impl Registry {
                     ],
                 )
             }
-            Err(_) => CommandError::built(
-                codes::BUSY,
-                &BUILT,
-                "too many confirmations wait already".to_owned(),
-                Vec::new(),
-            )
-            .worth_retrying(),
+            Err(back) => {
+                // Not parked: the places of a local source it took come back to the answer
+                // given now, which gives them all back.
+                envelope.local_promised =
+                    envelope.local_promised.saturating_add(back.local_promised);
+                CommandError::built(
+                    codes::BUSY,
+                    &BUILT,
+                    "too many confirmations wait already".to_owned(),
+                    Vec::new(),
+                )
+                .worth_retrying()
+            }
         }
     }
 
@@ -1102,7 +1114,7 @@ impl Registry {
                 )
             };
             call.fail(error);
-            self.deliver(call);
+            self.send_out(call);
         }
     }
 
@@ -1161,8 +1173,9 @@ impl Registry {
             InvocationId::NONE,
             [token, outcome, 0],
         );
-        // The endpoint carries the event.
+        // The endpoint carries the event; a local source takes its call again at its next read.
         self.wake();
+        self.wake_local_source(source);
         if withdrawn {
             return Err(waits_no_more());
         }
@@ -1229,7 +1242,7 @@ impl Registry {
             codes::CANCELLED,
             t3dd_base::message!("a person refused the command"),
         ));
-        self.deliver(envelope);
+        self.send_out(envelope);
         Ok(invocation)
     }
 
@@ -1240,8 +1253,15 @@ impl Registry {
             .ok_or_else(|| built(codes::NOT_FOUND, format!("no confirmation {token:x} waits")))
     }
 
-    /// Puts an envelope in the outbound queue for its caller, off the frame.
-    pub(crate) fn deliver(&self, envelope: Box<Envelope>) {
+    /// The one place an answer is sent from, in constant time (docs/design/commandes.md,
+    /// amendment 82 point 11): to the queue of its local source, by the number of the source;
+    /// any other answer, an answer of a replay first, to the outbound queue, or past it, its
+    /// overflow, read after it, never lost; the endpoint is woken. Off the frame: the overflow is
+    /// under a lock. A boundary and node 2 put out through `send_local` then their own table.
+    pub(crate) fn send_out(&self, envelope: Box<Envelope>) {
+        let Err(envelope) = self.send_local(envelope) else {
+            return;
+        };
         if let Err(envelope) = self.outbound.push(envelope) {
             // Off the frame: a slow endpoint finds it after the queue, never lost.
             if let Ok(mut overflow) = self.overflow.lock() {
@@ -1250,6 +1270,208 @@ impl Registry {
             }
         }
         self.wake();
+    }
+
+    /// Sends `envelope` to the queue of its local source, when it is the answer of one: the
+    /// envelope back otherwise, an answer of a replay first (`run` read before the range of the
+    /// number), which goes to its script through the outbound queue. The place is found by a
+    /// subtraction, its state read once, no walk (DEC-080), its queues by one load, no lock. An
+    /// answer of a generation the place no longer holds is let go and counted, the places it
+    /// held given back while that generation holds the count still: never given to the next
+    /// holder of the place. An answer of no known generation (no place ever taken for its call)
+    /// is taken by the generation open. One that holds a place takes it in the queue and gives
+    /// back the places it holds past its own: whoever carries the call on took its share when it
+    /// was handed over (`Envelope::hand_over`). One without a place goes to the overflow of the
+    /// place, counted (`LocalPlace::unplaced`); the overflow full, it is let go and counted, the
+    /// end of a job kept for `job.status` all the same. The source is woken through its mark:
+    /// one wake at most between two of its reads, none on the thread that reads it.
+    pub(crate) fn send_local(&self, mut envelope: Box<Envelope>) -> Result<(), Box<Envelope>> {
+        let Some(place) = envelope.invocation.source.local_place() else {
+            return Err(envelope);
+        };
+        let promised = core::mem::take(&mut envelope.local_promised);
+        let generation = envelope.local_generation;
+        let Some(slot) = self.local_places.get(place) else {
+            self.local_answer_late(envelope);
+            return Ok(());
+        };
+        #[cfg(test)]
+        slot.state_reads.fetch_add(1, Ordering::Relaxed);
+        let state = slot.state.load(Ordering::Acquire);
+        let current = if generation != 0 {
+            state == crate::registry::place_state(generation, true)
+        } else {
+            state & crate::registry::PLACE_OPEN != 0
+        };
+        // For the tests: a close, or a close and an opening, between the read of the state and
+        // the read of the queues.
+        #[cfg(test)]
+        crate::boundary::test_pause(&crate::boundary::BEFORE_LOCAL_FILES);
+        let guard = slot.files.load();
+        let (true, Some(files)) = (current, guard.as_deref()) else {
+            drop(guard);
+            slot.give_places_back(generation, u32::from(promised));
+            self.local_answer_late(envelope);
+            return Ok(());
+        };
+        if promised > 0 {
+            let Err(back) = files.answers.push(envelope) else {
+                // The queues let go at once: a close or an opening that waits for them waits one
+                // push at most.
+                drop(guard);
+                slot.give_places_back(generation, u32::from(promised - 1));
+                self.wake_local(slot);
+                return Ok(());
+            };
+            // Never but for an answer of an ended generation pushed late: its places all go
+            // back, and it waits in the overflow as an answer without a place.
+            slot.give_places_back(generation, u32::from(promised));
+            envelope = back;
+        }
+        // The overflow follows `command.local.answers_capacity` as its opening read it, whatever
+        // the capacity of its queue made for a larger one.
+        let room = files.overflow.len()
+            < usize::try_from(slot.capacity.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
+        let pushed = if room {
+            files.overflow.push(envelope)
+        } else {
+            Err(envelope)
+        };
+        // The queues it was pushed in, known by their address once let go.
+        let pushed_in = core::ptr::from_ref(files);
+        drop(guard);
+        match pushed {
+            // Counted and woken while a source holds the place and its queues are still those it
+            // was pushed in: their reader reads it, and lets it go if it is not its own. Counted
+            // for the generation it was pushed for, or for the generation open when it is of none
+            // (it is that source's to read).
+            Ok(()) => {
+                let now = slot.state.load(Ordering::Acquire);
+                let same_queues = slot
+                    .files
+                    .load()
+                    .as_deref()
+                    .is_some_and(|files| core::ptr::eq(files, pushed_in));
+                if now & crate::registry::PLACE_OPEN != 0 && same_queues {
+                    if now == state || generation == 0 {
+                        slot.unplaced.fetch_add(1, Ordering::Relaxed);
+                    }
+                    self.wake_local(slot);
+                }
+            }
+            Err(lost) => {
+                self.counters
+                    .local_answers_dropped
+                    .fetch_add(1, Ordering::Relaxed);
+                // The end of a job stays readable by `job.status` and `job.wait`.
+                drop(self.taken(lost));
+            }
+        }
+        Ok(())
+    }
+
+    /// An answer to a local source whose generation ended: let go and counted, the end of a job
+    /// kept for `job.status` all the same.
+    pub(crate) fn local_answer_late(&self, envelope: Box<Envelope>) {
+        self.counters
+            .local_answers_late
+            .fetch_add(1, Ordering::Relaxed);
+        drop(self.taken(envelope));
+    }
+
+    /// Wakes the local source of `slot` through its mark: none on the thread that reads it, one
+    /// at most between two of its reads, none once it closed (its wake taken away).
+    pub(crate) fn wake_local(&self, slot: &crate::registry::LocalPlace) {
+        if slot.reader.load(Ordering::Relaxed) == crate::events::thread_number() {
+            return;
+        }
+        // The barrier, then one read, then one exchange acquire-release: against the opening,
+        // which sets the wake then lowers the mark, a mark raised here sees the wake set.
+        fence(Ordering::SeqCst);
+        let raised = !(slot.wake_asked.load(Ordering::Acquire)
+            || slot.wake_asked.swap(true, Ordering::AcqRel));
+        if raised && let Some(waker) = slot.waker.load().as_deref() {
+            waker.wake();
+        }
+    }
+
+    /// The place of the local source `source`, when it is the number of one: one subtraction.
+    pub(crate) fn local_place_of(&self, source: SourceId) -> Option<&crate::registry::LocalPlace> {
+        source
+            .local_place()
+            .and_then(|place| self.local_places.get(place))
+    }
+
+    /// Wakes the local source of `source`, when it is one and its place is open: a person
+    /// approved one of its calls, which it takes again at its next read; or a topic it follows
+    /// has events.
+    pub(crate) fn wake_local_source(&self, source: SourceId) {
+        if let Some(place) = source.local_place() {
+            self.wake_local_place(place);
+        }
+    }
+
+    /// Wakes the local source of the place `place`, when a source holds it.
+    pub(crate) fn wake_local_place(&self, place: usize) {
+        if let Some(slot) = self.local_places.get(place)
+            && slot.is_held()
+        {
+            self.wake_local(slot);
+        }
+    }
+
+    /// Takes the places of the answers a call of the local source `local` may give, at the gate,
+    /// before its deposit (amendment 82 point 10 (a)): its answer; one more when it waits for a
+    /// person; one more when its declaration may start a job; one more when it may end on an
+    /// event. Refused `busy`, with the delay advised on its track, when they do not hold under
+    /// `command.local.answers_capacity`: nothing is deposited.
+    fn reserve_local_places(
+        &self,
+        (place, generation): (usize, u64),
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+        asks_person: bool,
+    ) -> Result<(), CommandError> {
+        let may_job = may_start_a_job(decl, envelope.dry_run);
+        let promised =
+            1 + u8::from(asks_person) + u8::from(may_job) + u8::from(decl.ending.is_some());
+        let Some(slot) = self.local_places.get(place) else {
+            return Err(internal());
+        };
+        if !slot.reserve_places(generation, u32::from(promised)) {
+            self.counters.busy_refusals.fetch_add(1, Ordering::Relaxed);
+            return Err(self.busy(envelope.track));
+        }
+        envelope.local_promised = promised;
+        envelope.local_generation = generation;
+        Ok(())
+    }
+
+    /// Gives back the places of answers `envelope` still holds in the queue of its local source:
+    /// an answer given now, at the gate, that takes no place (amendment 82 point 10 (b), (c)).
+    /// Nothing once the generation of its place changed: the count is the next generation's.
+    pub(crate) fn release_local(&self, envelope: &mut Envelope) {
+        let promised = core::mem::take(&mut envelope.local_promised);
+        if promised > 0
+            && let Some(slot) = self.local_place_of(envelope.invocation.source)
+        {
+            slot.give_places_back(envelope.local_generation, u32::from(promised));
+        }
+    }
+
+    /// One more place of answer for `envelope` of a local source, when its place holds it in the
+    /// generation of the call: a call that goes on as a job its declaration did not announce (its
+    /// handler reached files on a thread of a frame). Without a place, its end comes to the
+    /// overflow of the place.
+    pub(crate) fn promise_one_more(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
+        if envelope.local_promised == 0 || may_start_a_job(decl, envelope.dry_run) {
+            return;
+        }
+        if let Some(slot) = self.local_place_of(envelope.invocation.source)
+            && slot.reserve_places(envelope.local_generation, 1)
+        {
+            envelope.local_promised = envelope.local_promised.saturating_add(1);
+        }
     }
 
     /// The stamp of a game action, set by the gate, never by the caller.
@@ -1412,7 +1634,13 @@ impl Registry {
             envelope.track
         };
         let refused = match self.track_open(track) {
-            None => unknown_track(track),
+            None => match self.stop_without_its_track(envelope, track) {
+                Ok(invocation) => return CallTicket::Queued(invocation),
+                Err(back) => {
+                    envelope = back;
+                    unknown_track(track)
+                }
+            },
             Some((inbound, state)) => {
                 let invocation = envelope.invocation;
                 envelope = match self.stop_in_its_place(envelope, inbound) {
@@ -1474,6 +1702,10 @@ impl Registry {
         {
             return Err(envelope);
         }
+        // For the tests: the closing of the main track between the read of its state by the
+        // dispatch and the exchange below.
+        #[cfg(test)]
+        crate::boundary::test_pause(&crate::boundary::BEFORE_STOP_PLACE);
         // The place is taken in one exchange, before the deposit: of two stops at once, one
         // takes it, the other goes the way of any call. Why the place is never lost: only the
         // gate that wins this exchange pushes to the lane, and node S2 frees the place
@@ -1510,12 +1742,41 @@ impl Registry {
         fence(Ordering::SeqCst);
         if self.stop_state.load(Ordering::Relaxed) == crate::registry::STOP_RELEASED {
             self.wake_service();
+        } else if self.main_held_by_program().is_some() && !self.track_ready(TrackId::MAIN) {
+            // A host whose program holds the main track (amendment 82 point 15b), the track not
+            // ready after the barrier: no boundary will release the stop, node S2 does, at the
+            // head of its next pass (`release_stop_without_main_track`). Against the
+            // closing, which makes its exchange, passes a sequentially consistent barrier,
+            // answers the calls, then wakes the service: of two threads that each write then read
+            // what the other wrote across such barriers, one at least sees the other's write;
+            // either this read sees the track closed and wakes the service, or the closing comes
+            // after it, and its own wake comes after this deposit.
+            self.wake_service();
         } else {
             // Against the boundary, which lowers the mark then reads the state: one of the two
             // sees the other (`wake_service_for`).
             self.wake_service_for(main);
         }
         Ok(())
+    }
+
+    /// The stop of the host when the main track is not open, in a host whose program holds it
+    /// (amendment 82 point 15b): it takes its place all the same, never refused for want of a
+    /// track; node S2 releases it at the head of its next pass. Any other call, or in any other
+    /// host, comes back, refused as before.
+    fn stop_without_its_track(
+        &self,
+        envelope: Box<Envelope>,
+        track: TrackId,
+    ) -> Result<InvocationId, Box<Envelope>> {
+        if track != TrackId::MAIN {
+            return Err(envelope);
+        }
+        let Some(main) = self.main_held_by_program() else {
+            return Err(envelope);
+        };
+        let invocation = envelope.invocation;
+        self.stop_in_its_place(envelope, main).map(|()| invocation)
     }
 
     /// A caller waits for the final answer of a prepared command, on its invocation: no place
@@ -1759,6 +2020,16 @@ impl Registry {
         }
         None
     }
+}
+
+/// Whether a call of `decl` may start a job, as its declaration says: a prepared command, whose
+/// job runs in a dry run too; or, but in a dry run, a command of the phase of jobs or of a class
+/// that runs as one.
+fn may_start_a_job(decl: &'static CommandDecl, dry_run: bool) -> bool {
+    decl.prepare.is_some()
+        || (!dry_run
+            && (decl.phase == Phase::Background
+                || matches!(decl.entry, Entry::Persist(_) | Entry::Background { .. })))
 }
 
 /// Marks an envelope from the outcome of its handler.

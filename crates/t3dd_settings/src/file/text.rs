@@ -286,7 +286,7 @@ pub(crate) fn float_text(value: f64, bits: u8, out: &mut String) {
 /// Writes `text` as a JSON string (RFC 8259), which is also a basic string of TOML 1.0: `"`,
 /// `\`, the control characters and DEL escaped, by the escapes the two formats share only
 /// (never `\e` nor `\x`, which are of TOML 1.1).
-pub(crate) fn json_string(text: &str, out: &mut String) {
+pub fn json_string(text: &str, out: &mut String) {
     out.push('"');
     for letter in text.chars() {
         match letter {
