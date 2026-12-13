@@ -3390,6 +3390,11 @@ version = "0.0.0"
 [[package]]
 name = "t3dd_geometry"
 version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "t3dd_base",
+ "t3dd_math",
+]
 
 [[package]]
 name = "t3dd_gi"

@@ -2392,7 +2392,64 @@ chiffrée avec le moteur étudié.
 
 ## 15. Amendements
 
-Aucun.
+### Amendement 1 (2026-12-14 ; **brouillon, à valider, DEC-233** ; écrit par l'implémenteur de `geometrie-L1` sur la branche `lot/geometrie-L1`, partie de `develop` à `a1f655b80` ; ce que le lot a dû fixer que le §3.7 et le §4 laissaient ouvert ; **aucune promesse retirée** (DEC-264) ; aucun réglage neuf ; aucune dépendance neuve ; aucun `unsafe`)
+
+1. **Les mots de l'en-tête de paquet** (§3.7, `shaders/meshlet.slang`). Chaque champ est un mot de
+   32 bits ou un vecteur de tels mots, pour que les trois API le lisent de même (aucune n'est tenue
+   d'avoir des types de 8 ou 16 bits dans un tampon : DXIL n'a pas de type de 8 bits). Les 4 octets
+   « cône et drapeaux » sont un mot : axe octaédrique 2 × 8 bits (bits 0 à 15), borne du sinus du
+   cône sur 8 bits (code sur 255, arrondi vers le haut ; 255 : jamais éliminé en bloc ; bits 16 à
+   23), drapeaux (bits 24 à 31). Les 4 octets « nombres et emplacement » sont un mot : nombre de
+   sommets **moins un** (8 bits, 1 à 256), nombre de triangles moins un (8 bits), emplacement de
+   matière (16 bits). La borne de déplacement est un demi-flottant dans la moitié basse de son mot.
+2. **Le test du cône**, écrit avec le format : un paquet est vu de dos en entier depuis la caméra
+   `c` quand `dot(d, axe) > |d|·s + r·(1 + s)`, `d = centre − c`, `r` le rayon de la sphère, `s` la
+   borne du sinus. L'axe est la moyenne des normales unitaires ; `s` est mesuré depuis l'axe **tel
+   que la carte le décode** (8 bits), donc l'arrondi de l'axe est compris. Un triangle d'aire nulle
+   ne compte pas (il n'est jamais vu). Essai `bounds_and_cones_are_conservative`.
+3. **Les drapeaux** : le bit 0 dit « découpé » (le paquet a été fermé par l'étendue de 16 bits, un
+   triangle qui tenait les nombres refusé pour elle seule) ; « déformé après coup » et « deux
+   faces » n'ont pas encore de bit : rien ne les écrit en `geometrie-L1` ; le lot qui les écrit
+   (`rendu-mobiles` ou celui de la déformation, et la matière à deux faces) prend les bits 1 et 2.
+4. **L'enregistrement d'un sommet**, en mots de 32 bits : deux mots de position (trois décalages de
+   16 bits, puis 16 bits de drapeaux du sommet, dont le **signe de la tangente**, bit 0) ; un mot de
+   normale, un mot de tangente (octaédriques 2 × 16 bits, codage **précis** : des quatre codes
+   voisins, celui dont la direction décodée est la plus proche) ; un mot par jeu de coordonnées de
+   texture ; deux mots de couleur. `AttributeSet` dit les attributs présents, `VertexLayout` la
+   place de chacun.
+5. **Les couleurs de sommet**, que le §3.7 ne dit pas : quatre demi-flottants linéaires (rouge,
+   vert, bleu, alpha), au-delà du plus grand demi-flottant ramenées à lui.
+6. **Les coordonnées de texture « relatives à la plage du paquet »** : la plage ne tient pas dans
+   les 64 octets de l'en-tête. Elle vit dans un tableau à part du maillage construit, `uv_ranges`
+   (`UvRange { min: [f32; 2], scale: [f32; 2] }`, une par paquet et par jeu ainsi rangé ; la valeur
+   est `min + code × scale`). Le choix, que le §3.7 laisse à « quand elle dépasse la précision d'un
+   demi-flottant », est fait **jeu par jeu, pour tout le maillage, par la plus petite erreur
+   maximale** mesurée sur ses sommets : demi-flottants, ou 16 bits sur la plage du paquet (égalité :
+   demi-flottants, sans tableau). Aucun réglage : la règle compare deux erreurs. Essai
+   `texture_coordinates_take_the_storage_that_loses_least`. Au plus huit jeux (`MAX_UV_SETS`, le
+   masque des jeux rangés sur un octet).
+7. **Les erreurs au premier niveau** : erreur propre 0, erreur du parent `+∞` (aucun niveau plus
+   grossier) ; `geometrie-niveaux` les écrit ensuite.
+8. **La couture de `geometrie-niveaux`** : `LodParams` et le champ `lod` de `BuildParams` (§4) ne
+   sont pas écrits par `geometrie-L1` (ils seraient sans effet, donc du code mort) ; `geometrie-niveaux`
+   les ajoute. La table des coutures du §14 doit donc nommer, pour ce lot, **`G/src/input.rs`** (le
+   champ `lod` de `BuildParams`) et **`G/src/build.rs`** (l'appel de la chaîne de niveaux après le
+   premier niveau), en plus de `G/src/lib.rs`.
+9. **Le sens des faces** : aucun design ne le fixait ; `MeshData` le dit : la face avant est celle
+   d'où les trois coins tournent dans le sens inverse des aiguilles d'une montre, normale
+   `(b − a) × (c − a)` ; les formes de base le suivent (essai `each_basic_shape_builds_outward`).
+10. **Ce que la construction refuse ou écarte** : les codes `geometry.*` du §9 sont complétés
+    (`indices_not_triangles`, `index_out_of_range`, `attribute_length_mismatch`, `too_many_uv_sets`,
+    `part_out_of_range`, `not_finite`, `direction_zero`, `precision_out_of_range`, `shape_invalid`,
+    `too_large`) ; un triangle dont deux coins sont le même sommet est écarté et compté au rapport ;
+    un tore dont le tube est aussi large que l'anneau est refusé.
+11. **La grille relevée** a deux causes, dites au rapport (`CoarseningCause`) : un triangle de plus
+    de 65 535 pas (§3.7), et un maillage qui s'étend à plus de 2³¹ − 1 pas de son origine (l'origine
+    du paquet est sur 32 bits) ; essai `oversized_meshlet_is_split_or_its_grid_coarsened`.
+12. **La structure générée** : `src/shaders/generated.rs` est écrit à la main en attendant
+    `shader-build-L1` (sans `LAYOUT_HASH`, que le générateur calcule) ; l'essai
+    `meshlet_header_follows_its_slang_source` compare d'ici là les noms, l'ordre et les décalages des
+    champs avec la source ; `shared_structs_match_their_slang_source` reste en attente.
 
 ## 16. Validation
 
