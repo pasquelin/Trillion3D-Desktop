@@ -4,12 +4,12 @@
 use t3dd_base::{Nanos, Rate, Timecode};
 use t3dd_math::{Mat3, Mat4, Quat, Vec3, Vec4, WorldPosition};
 use t3dd_reflect::{
-    FieldFlags, Reflect, ReflectError, Reflected, TypeKind, Unit, ValueKind, check_bounds,
-    copy_value, value_as, value_as_mut,
+    Admitted, FieldFlags, NumericRange, Reflect, ReflectError, Reflected, TypeKind, Unit,
+    ValueKind, check_bounds, check_fields_bounds, copy_value, value_as, value_as_mut,
 };
 
 use crate::Outcome;
-use crate::reader::spawn_expected;
+use crate::reader::{path, spawn_expected};
 use crate::types::{Item, Meters, SPAWN_FIELDS, Shape, Spawn};
 
 /// A second description of `Spawn`, at an address of its own: what the compiler may give a
@@ -203,7 +203,99 @@ fn bounds_checked_on_a_value() -> Outcome {
         Err(ReflectError::OutOfRange)
     );
     assert_eq!(check_bounds(lift, &None::<f64>), Ok(()));
+    // The rules of a value read from JSON stay with `check_fields_bounds`: here, the count of
+    // a list before its items, and a time code without a text unchecked.
+    let four_wrong: Vec<String> = ["a", "B", "c", "d"].map(String::from).to_vec();
+    assert_eq!(check_bounds(tags, &four_wrong), Err(ReflectError::TooLong));
+    let marks = t3dd_reflect::FieldDesc::of::<Vec<Timecode>>("marks");
+    let unreadable = vec![Timecode {
+        hours: 100,
+        minutes: 0,
+        seconds: 0,
+        frames: 0,
+    }];
+    assert_eq!(check_bounds(&marks, &unreadable), Ok(()));
     Ok(())
+}
+
+#[test]
+fn every_field_of_a_value_checked_with_its_path() -> Outcome {
+    assert!(check_fields_bounds(&spawn_expected()).is_ok());
+    // The first field refused, its path from the value, what it admits.
+    let mut fast = spawn_expected();
+    fast.speed = 11.0;
+    let refused = check_fields_bounds(&fast).err().ok_or("refused")?;
+    assert_eq!(refused.error, ReflectError::OutOfRange);
+    assert_eq!(refused.path, path(&[2])?);
+    assert_eq!(
+        refused.admitted,
+        Admitted::Range(NumericRange::Float {
+            min: 0.0,
+            max: 10.0
+        })
+    );
+    // A float that is not finite is refused, as in JSON.
+    fast.speed = f32::NAN;
+    let refused = check_fields_bounds(&fast).err().ok_or("refused")?;
+    assert_eq!(refused.path, path(&[2])?);
+    // Inside an optional value, which takes no step, and in an item of a list, which takes one.
+    let mut high = spawn_expected();
+    high.lift = Some(20.0);
+    let refused = check_fields_bounds(&high).err().ok_or("refused")?;
+    assert_eq!(refused.path, path(&[5])?);
+    let mut tagged = spawn_expected();
+    tagged.tags[1] = String::from("A");
+    let refused = check_fields_bounds(&tagged).err().ok_or("refused")?;
+    assert_eq!(refused.error, ReflectError::PatternMismatch);
+    // The rank of the item refused is a step, as the reader gives it.
+    assert_eq!(refused.path, path(&[4, 1])?);
+    Ok(())
+}
+
+#[test]
+fn a_list_given_to_a_walk_alone_is_refused_by_its_walk() -> Outcome {
+    use crate::types::{WALKED_FIELDS, Walked, WalkedList};
+
+    let field = WALKED_FIELDS.first().ok_or("the field of the list")?;
+    let within = WalkedList(vec![1, 10]);
+    let past = WalkedList(vec![1, 50]);
+    // Its items reach no check by rank: the refusal of the walk is the one given.
+    assert_eq!(check_bounds(field, &within), Ok(()));
+    assert_eq!(check_bounds(field, &past), Err(ReflectError::OutOfRange));
+    assert!(check_fields_bounds(&Walked { list: within }).is_ok());
+    let refused = check_fields_bounds(&Walked { list: past })
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(refused.error, ReflectError::OutOfRange);
+    assert_eq!(refused.path, path(&[0])?);
+    Ok(())
+}
+
+#[test]
+fn a_type_without_bounds_is_known_ahead() {
+    use t3dd_reflect::holds_bounds;
+
+    // Nothing to refuse: integers and texts without bounds, lists and wrappers of them.
+    for desc in [
+        crate::types::Item::TYPE_DESC,
+        crate::types::Ticks::TYPE_DESC,
+        <Vec<crate::types::Item>>::TYPE_DESC,
+        <Option<String>>::TYPE_DESC,
+    ] {
+        assert!(!holds_bounds(desc), "{}", desc.stable_name);
+    }
+    // A range, a length, a pattern, a float, a position, a recursion: something to check.
+    for desc in [
+        crate::types::Spawn::TYPE_DESC,
+        crate::types::Meters::TYPE_DESC,
+        crate::types::Track::TYPE_DESC,
+        crate::types::Node::TYPE_DESC,
+        crate::types::Shape::TYPE_DESC,
+        <Option<f64>>::TYPE_DESC,
+        WorldPosition::TYPE_DESC,
+    ] {
+        assert!(holds_bounds(desc), "{}", desc.stable_name);
+    }
 }
 
 #[test]

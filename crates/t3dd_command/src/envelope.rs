@@ -205,6 +205,25 @@ pub struct Envelope {
     /// its job, the plan of its dry run. Travels with the call, never in its result; boxed,
     /// so that a call not prepared carries one empty word.
     pub(crate) prepared: Option<Box<PreparedCall>>,
+    /// The boxes the envelope keeps for its next call of the same command while it rests in the
+    /// reserve of its source (docs/design/commandes.md, amendment 82 points 2 and 3): made at the
+    /// first give back, only for a source that keeps envelopes; boxed, so that any other envelope
+    /// carries one empty word.
+    pub(crate) kept: Option<Box<KeptBoxes>>,
+}
+
+/// The boxes of the last command of an envelope a source keeps (docs/design/commandes.md,
+/// amendment 82 point 3): its arguments and its result, out of the envelope while it rests, so
+/// that a refusal of the gate answers without them as before; and the default of its result,
+/// made once, at the first take for that command, which the result is set back to by a copy.
+#[derive(Default)]
+pub(crate) struct KeptBoxes {
+    /// The box of the arguments, written over by the copy of those of the next call.
+    pub(crate) args: Option<Box<dyn Reflect>>,
+    /// The box of the result, set back to its default before the next call.
+    pub(crate) result: Option<Box<dyn Reflect>>,
+    /// The default of the result of the command of the envelope.
+    pub(crate) result_default: Option<Box<dyn Reflect>>,
 }
 
 /// What a prepared command carries from its preparation to its job, then to the end applied
@@ -397,7 +416,23 @@ impl Envelope {
             spawned: None,
             args_ref: ArgsRef::default(),
             prepared: None,
+            kept: None,
         }
+    }
+
+    /// The envelope made new for the call `invocation`, without an allocation (docs/design/
+    /// commandes.md, amendment 82 point 3): every field takes the value [`Envelope::new`] gives
+    /// it; what it held goes; its kept boxes stay.
+    pub(crate) fn renew(
+        &mut self,
+        invocation: InvocationId,
+        track: TrackId,
+        origin: CallOrigin,
+        author: Author,
+    ) {
+        let kept = self.kept.take();
+        *self = Self::new(invocation, track, origin, author);
+        self.kept = kept;
     }
 
     /// The envelope of a call of `invocation` its endpoint will not answer, its link to the
@@ -593,6 +628,8 @@ impl Envelope {
             spawned: self.spawned.take(),
             args_ref: self.args_ref,
             prepared: self.prepared.take(),
+            // The kept boxes stay with this envelope, which its caller gives back.
+            kept: None,
         })
     }
 
@@ -667,6 +704,7 @@ impl Envelope {
             spawned: None,
             args_ref: self.args_ref,
             prepared: None,
+            kept: None,
         }
     }
 
@@ -809,10 +847,22 @@ pub enum JsonMeasure {
     Unwritable,
 }
 
-/// A writer that keeps nothing: it counts the bytes, and refuses once they pass `most`.
-struct ByteCounter {
-    bytes: u64,
+/// A writer that keeps nothing: it counts the bytes, and refuses once they pass `most`; with
+/// `most` at `u64::MAX`, it never refuses, so that the serializer that writes into it never
+/// makes its error (the journal of the arguments, docs/design/commandes.md, amendment 82 point 5).
+pub(crate) struct ByteCounter {
+    pub(crate) bytes: u64,
     most: u64,
+}
+
+impl ByteCounter {
+    /// A counter that never refuses.
+    pub(crate) const fn unbounded() -> Self {
+        Self {
+            bytes: 0,
+            most: u64::MAX,
+        }
+    }
 }
 
 impl io::Write for ByteCounter {

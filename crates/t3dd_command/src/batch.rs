@@ -351,6 +351,7 @@ impl Registry {
                 read.as_ref()
             }
             crate::gate::CallArgs::Value(value) => value.as_ref(),
+            crate::gate::CallArgs::Lent(value) => *value,
         };
         let inner = match named_call(args) {
             Ok(inner) => inner,

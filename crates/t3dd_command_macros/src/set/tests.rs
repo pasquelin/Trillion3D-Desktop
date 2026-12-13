@@ -1779,6 +1779,30 @@ fn command_types_pose_the_reflection_only() -> Result<(), String> {
             },
             "`trusted` says how far a text of a result is to be trusted",
         ),
+        (
+            Role::Args,
+            TokenStream::new(),
+            quote! {
+                pub struct Drag {
+                    pub x: f64,
+                    #[reflect(skip)]
+                    pub cache: u32,
+                }
+            },
+            "`skip` leaves a field out of the walk; the arguments of `Drag` are kept from one \
+             call to the next",
+        ),
+        (
+            Role::Result,
+            TokenStream::new(),
+            quote! {
+                pub enum Seen {
+                    Value(#[reflect(skip)] u32),
+                }
+            },
+            "`skip` leaves a field out of the walk; the result of `Seen` is kept from one call \
+             to the next",
+        ),
     ] {
         let text = typed(role, arguments, item).err().ok_or("accepted")?;
         holds(&text, rule)?;
