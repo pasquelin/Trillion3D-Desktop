@@ -2657,22 +2657,11 @@ fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Se
         &NOTING_LIST,
     );
     driven(engine, lent, move |lent| {
-        let mut failed = None;
-        wait_until(
-            lent,
-            "the main track counts its steps",
-            |lent| match steps_played_yet(lent) {
-                Ok(count) => count.is_some(),
-                // Not a loop yet to come: the wait ends, the failure given back.
-                Err(said) => {
-                    failed = Some(said);
-                    true
-                }
-            },
-        )?;
-        if let Some(said) = failed {
-            return Err(said);
-        }
+        // A failure ends the wait too, then is given back by the read that follows.
+        wait_until(lent, "the main track counts its steps", |lent| {
+            !matches!(steps_played_yet(lent), Ok(None))
+        })?;
+        steps_played(lent)?;
         let _held = service_held(lent)?;
         let before = steps_played(lent)?;
         drive(lent)?;

@@ -1834,15 +1834,7 @@ mod apple {
         drawn: &mut BridgeSurface,
         presenter: &mut Presenter,
     ) -> Result<(), String> {
-        let held = (0..drawn.made_images())
-            .map(|_| some(drawn.acquire(), "an image to draw"))
-            .collect::<Result<Vec<_>, _>>()?;
-        for image in held {
-            must(
-                compose_present(device, drawn, presenter, image)?,
-                "a composition",
-            )?;
-        }
+        take_all_and_present(device, drawn, presenter)?;
         for _ in 0..drawn.made_images() {
             compose_turn(device, drawn, presenter)?;
         }
