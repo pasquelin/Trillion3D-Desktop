@@ -15,8 +15,9 @@ use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 
 use t3dd_base::{Nanos, RawHandle};
+use t3dd_math::PAIR_PARTS;
 
-use crate::backend::{NativeWindowId, PAIR};
+use crate::backend::NativeWindowId;
 use crate::client::{WindowId, WindowMode, WindowView};
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayInfo, DisplayKey, pack, split};
@@ -179,8 +180,8 @@ impl BoardSlot {
 /// What the commands read of a window, written by the main thread under the sequence number.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub(crate) struct Described {
-    pub(crate) size_px: [u32; PAIR],
-    pub(crate) position_px: [i32; PAIR],
+    pub(crate) size_px: [u32; PAIR_PARTS],
+    pub(crate) position_px: [i32; PAIR_PARTS],
     pub(crate) scale: f64,
     pub(crate) flags: u32,
     pub(crate) mode: ModeNumber,
@@ -589,8 +590,8 @@ impl WindowBoard {
 /// moves, without a call to the system.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct DisplayBounds {
-    origin: [i32; PAIR],
-    size: [u32; PAIR],
+    origin: [i32; PAIR_PARTS],
+    size: [u32; PAIR_PARTS],
 }
 
 impl DisplayBounds {
@@ -603,8 +604,8 @@ impl DisplayBounds {
     }
 
     /// Whether the point `at` lies within.
-    pub(crate) fn holds(self, at: [i64; PAIR]) -> bool {
-        (0..PAIR).all(|axis| {
+    pub(crate) fn holds(self, at: [i64; PAIR_PARTS]) -> bool {
+        (0..PAIR_PARTS).all(|axis| {
             let low = i64::from(self.origin[axis]);
             at[axis] >= low && at[axis] < low + i64::from(self.size[axis])
         })
@@ -612,7 +613,7 @@ impl DisplayBounds {
 }
 
 /// The centre of a window of `position` and `size`, in pixels of the desktop.
-pub(crate) fn centre_of(position: [i32; PAIR], size: [u32; PAIR]) -> [i64; PAIR] {
+pub(crate) fn centre_of(position: [i32; PAIR_PARTS], size: [u32; PAIR_PARTS]) -> [i64; PAIR_PARTS] {
     [
         i64::from(position[0]) + i64::from(size[0] >> 1),
         i64::from(position[1]) + i64::from(size[1] >> 1),
@@ -620,7 +621,7 @@ pub(crate) fn centre_of(position: [i32; PAIR], size: [u32; PAIR]) -> [i64; PAIR]
 }
 
 /// The bounds of the display of `displays` that holds `centre`, when one does.
-fn display_holding(displays: &[DisplayInfo], centre: [i64; PAIR]) -> Option<DisplayBounds> {
+fn display_holding(displays: &[DisplayInfo], centre: [i64; PAIR_PARTS]) -> Option<DisplayBounds> {
     displays
         .iter()
         .map(DisplayBounds::of)

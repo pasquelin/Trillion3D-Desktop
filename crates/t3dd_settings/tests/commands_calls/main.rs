@@ -19,4 +19,5 @@ mod pick_choice;
 mod player;
 #[cfg(feature = "author-files")]
 mod profile_tables;
+mod public_answers;
 mod surface;

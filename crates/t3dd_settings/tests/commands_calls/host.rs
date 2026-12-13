@@ -457,10 +457,6 @@ pub struct PickSettings {
     pub marks: SettingList<String>,
 }
 
-/// The file of the project.
-#[cfg(feature = "author-files")]
-pub const PROJECT_FILE: &str = t3dd_settings::test_support::PROJECT_FILE_PATH;
-
 #[cfg(feature = "author-files")]
 pub use t3dd_settings::test_support::project_path;
 
@@ -614,7 +610,7 @@ impl Host {
         // without them has none.
         #[cfg(feature = "author-files")]
         {
-            use t3dd_settings::FileLayer;
+            use t3dd_settings::{FileLayer, PROJECT_FILE};
             let mut files: Vec<(FileLayer, &str, &str)> = Vec::new();
             if let Some(text) = start.project {
                 files.push((FileLayer::Project, PROJECT_FILE, text));

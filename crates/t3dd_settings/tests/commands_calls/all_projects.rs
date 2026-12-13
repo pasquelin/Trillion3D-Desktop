@@ -506,7 +506,7 @@ mod with_files {
         assert_eq!(host.kept_copies(), kept + 1);
         assert!(global_text(&host)?.contains("\"calls.count\" = 6"));
         assert!(
-            host.file(&crate::host::project_path(crate::host::PROJECT_FILE))
+            host.file(&crate::host::project_path(t3dd_settings::PROJECT_FILE))
                 .is_none(),
             "nothing written to the project"
         );
@@ -848,7 +848,7 @@ mod with_files {
             return Err(format!("{error:?}").into());
         }
         host.put(
-            &crate::host::project_path(crate::host::PROJECT_FILE),
+            &crate::host::project_path(t3dd_settings::PROJECT_FILE),
             &PROJECT.replace("= 7", "= 6"),
         );
         let reloaded = host.run("setting.file.reload", "{}");

@@ -5,11 +5,12 @@
 
 use t3dd_base::{HasErrorCode, NanoDuration, Nanos};
 use t3dd_command::CommandError;
+use t3dd_math::PAIR_PARTS;
 
 use super::status::{InputState, kind_name};
 use crate::devices::AttachedDevice;
 use crate::inject::{CheckedInjection, InjectedEvent, InputError, QueueFull};
-use crate::record::{AXIS_VALUE_MOST, InputKind, NO_WINDOW, PAIR, TouchPhase, text_pieces};
+use crate::record::{AXIS_VALUE_MOST, InputKind, NO_WINDOW, TouchPhase, text_pieces};
 
 /// One event to inject, as a call writes it.
 #[t3dd_command::command_args]
@@ -24,7 +25,7 @@ pub(crate) struct SimulatedEvent {
     pub code: u16,
     /// For a key or a button, pressed when the first is not zero; for an axis, the first;
     /// for a motion or a wheel, both displacements; for a touch, its position.
-    pub value: [f64; PAIR],
+    pub value: [f64; PAIR_PARTS],
     /// The injected device, as `input.device.list` writes it; the first when absent.
     #[reflect(length(1..=super::DEVICE_ARG_MAX_BYTES))]
     pub device: Option<String>,
@@ -302,7 +303,7 @@ pub(crate) fn outside_window(given: u64, now: Nanos, window: u64) -> bool {
 /// position. Anything for a key, a button or a text, which read no number. JSON carries no
 /// infinity nor « not a number »: only a caller in the process that makes its arguments itself
 /// meets the check of a touch, which keeps the record sound.
-pub(crate) fn value_fits(kind: InputKind, value: [f64; PAIR], max_motion: u32) -> bool {
+pub(crate) fn value_fits(kind: InputKind, value: [f64; PAIR_PARTS], max_motion: u32) -> bool {
     let within = |most: f64| value.iter().all(|number| number.abs() <= most);
     match kind {
         InputKind::Axis => value[0].abs() <= AXIS_VALUE_MOST,

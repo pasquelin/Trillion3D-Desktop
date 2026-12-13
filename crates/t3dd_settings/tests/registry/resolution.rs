@@ -2,7 +2,7 @@
 //! platforms in the order the project writes, the limits of the device.
 
 use t3dd_base::HostProfile;
-use t3dd_settings::test_support::PROJECT_FILE_PATH;
+use t3dd_settings::PROJECT_FILE;
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, ConditionTest, DeclIndex, EntryValue, FactValue,
     FileCondition, FileLayer, FileLimit, Note, ParsedSettingsFile, Position, ProfileDef,
@@ -132,7 +132,7 @@ fn six_sources_from_the_weakest_to_the_strongest() {
     let mut project = file(
         &probe,
         FileLayer::Project,
-        PROJECT_FILE_PATH,
+        PROJECT_FILE,
         &[("shadow.softness", SettingValue::Float(0.25))],
     );
     project.platform_order = Some(vec![name_key("big")]);
@@ -213,7 +213,7 @@ fn source_list_shows_what_comes_back() {
     let project = file(
         &probe,
         FileLayer::Project,
-        PROJECT_FILE_PATH,
+        PROJECT_FILE,
         &[("shadow.softness", SettingValue::Float(0.25))],
     );
     let mut second = builder(HostProfile::Development);
@@ -260,7 +260,7 @@ fn same_inputs_same_result() {
         let mut project = file(
             &probe,
             FileLayer::Project,
-            PROJECT_FILE_PATH,
+            PROJECT_FILE,
             &[("shadow.softness", SettingValue::Float(0.25))],
         );
         project.platform_order = Some(vec![name_key("a"), name_key("b")]);
@@ -319,8 +319,7 @@ fn same_inputs_same_result() {
 fn platform_order_is_written_order() {
     let probe = names();
     let make = |order: [&str; 2]| {
-        let mut project =
-            ParsedSettingsFile::new(file_origin(FileLayer::Project, PROJECT_FILE_PATH));
+        let mut project = ParsedSettingsFile::new(file_origin(FileLayer::Project, PROJECT_FILE));
         project.platform_order = Some(order.iter().map(|platform| name_key(platform)).collect());
         let mut second = builder(HostProfile::Development);
         second.add_source_file(project);
@@ -351,7 +350,7 @@ fn platform_order_is_written_order() {
 #[test]
 fn a_platform_applies_when_its_conditions_hold() {
     let probe = names();
-    let mut project = ParsedSettingsFile::new(file_origin(FileLayer::Project, PROJECT_FILE_PATH));
+    let mut project = ParsedSettingsFile::new(file_origin(FileLayer::Project, PROJECT_FILE));
     project.platform_order = Some(vec![name_key("small")]);
     let mut small = file(
         &probe,
@@ -389,7 +388,7 @@ fn name_only_platform_reported() {
     // A platform whose conditions only name a machine (its model) is said at the freeze, by
     // its name; one that describes the machine (its memory) is not.
     let probe = names();
-    let mut project = ParsedSettingsFile::new(file_origin(FileLayer::Project, PROJECT_FILE_PATH));
+    let mut project = ParsedSettingsFile::new(file_origin(FileLayer::Project, PROJECT_FILE));
     project.platform_order = Some(vec![name_key("named"), name_key("described")]);
     let platform = |name: &str, fact: &str, test: ConditionTest| {
         let mut parsed = file(
@@ -506,7 +505,7 @@ fn selecting_level_keeps_direct_values() {
         vec![file(
             probe,
             FileLayer::Project,
-            PROJECT_FILE_PATH,
+            PROJECT_FILE,
             &[
                 ("shadow.softness", SettingValue::Float(0.25)),
                 ("render.shadow_budget", SettingValue::Name(interned("low"))),
@@ -772,7 +771,7 @@ fn limited_with(
     more: impl FnOnce(&DeclIndex, &mut SettingsBuilder),
 ) -> (SettingsRegistry, Vec<Note>) {
     let probe = names();
-    let mut project = ParsedSettingsFile::new(file_origin(FileLayer::Project, PROJECT_FILE_PATH));
+    let mut project = ParsedSettingsFile::new(file_origin(FileLayer::Project, PROJECT_FILE));
     project.platform_order = Some(vec![name_key("handheld")]);
     if policy_refuse {
         project.values.push(entry(
@@ -859,7 +858,7 @@ fn reload_of_a_file_applies_without_restart() {
     let parsed = file(
         &index,
         FileLayer::Project,
-        PROJECT_FILE_PATH,
+        PROJECT_FILE,
         &[("shadow.softness", SettingValue::Float(0.25))],
     );
     let (replies, version, _) = run(
@@ -888,7 +887,7 @@ fn file_value_refused_by_its_set_check() {
         ("task.throttle.release_factor", SettingValue::Float(3.0)),
     ];
     let mut start = builder(HostProfile::Development);
-    start.add_source_file(file(&probe, FileLayer::Project, PROJECT_FILE_PATH, &lines));
+    start.add_source_file(file(&probe, FileLayer::Project, PROJECT_FILE, &lines));
     let Ok((mut registry, report)) = start.freeze() else {
         panic!("the registry freezes");
     };
@@ -897,10 +896,7 @@ fn file_value_refused_by_its_set_check() {
         .iter()
         .map(|(path, _, error)| (&**path, error.code, error.at.line))
         .collect();
-    assert_eq!(
-        refused,
-        [(PROJECT_FILE_PATH, codes::INVALID_COMBINATION, 2)]
-    );
+    assert_eq!(refused, [(PROJECT_FILE, codes::INVALID_COMBINATION, 2)]);
     assert_eq!(
         value(&registry, "task.throttle.slowdown_factor"),
         SettingValue::Float(2.0)
@@ -911,7 +907,7 @@ fn file_value_refused_by_its_set_check() {
     );
     // The same file read again while the registry runs: refused the same, at its place.
     let index = registry.decl_index().clone();
-    let again = file(&index, FileLayer::Project, PROJECT_FILE_PATH, &lines);
+    let again = file(&index, FileLayer::Project, PROJECT_FILE, &lines);
     assert_eq!(
         swap_in(&mut registry, again),
         [(codes::INVALID_COMBINATION, 2)]
@@ -924,7 +920,7 @@ fn file_value_refused_by_its_set_check() {
     let together = file(
         &index,
         FileLayer::Project,
-        PROJECT_FILE_PATH,
+        PROJECT_FILE,
         &[
             ("task.throttle.slowdown_factor", SettingValue::Float(10.0)),
             ("task.throttle.release_factor", SettingValue::Float(5.0)),
@@ -1041,7 +1037,7 @@ fn command_line_beats_reloaded_file() {
     let parsed = file(
         &index,
         FileLayer::Project,
-        PROJECT_FILE_PATH,
+        PROJECT_FILE,
         &[("shadow.softness", SettingValue::Float(0.25))],
     );
     // The file is taken whole: no line of it refused.
@@ -1318,7 +1314,7 @@ fn the_depth_of_profiles_given_at_each_compilation_applies() {
     let project = file(
         &probe,
         FileLayer::Project,
-        PROJECT_FILE_PATH,
+        PROJECT_FILE,
         &[("setting.max_profile_depth", SettingValue::Unsigned(1))],
     );
     let mut project =
@@ -1404,7 +1400,7 @@ fn limits_that_only_moved_resolve_nothing_again() {
 #[test]
 fn an_argument_for_an_output_beyond_the_device_fails_the_freeze() {
     let probe = names();
-    let mut project = ParsedSettingsFile::new(file_origin(FileLayer::Project, PROJECT_FILE_PATH));
+    let mut project = ParsedSettingsFile::new(file_origin(FileLayer::Project, PROJECT_FILE));
     project.platform_order = Some(vec![name_key("handheld")]);
     let mut platform = ParsedSettingsFile::new(file_origin(
         FileLayer::Platform(name_key("handheld")),

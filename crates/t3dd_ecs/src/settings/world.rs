@@ -17,6 +17,7 @@
 
 use t3dd_base::{BuildSetting, build_setting};
 use t3dd_reflect::{Reflect, ReflectError};
+use t3dd_settings::fact_names::{CPU_LEVELS, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES};
 use t3dd_settings::{
     CombinationError, FactView, FieldIndex, KindMismatch, SettingSetDecl, SettingSetValue,
     SettingValue, Settings,
@@ -110,12 +111,6 @@ pub(crate) const CACHED_TYPES_SETTING: BuildSetting = build_setting!(
 
 // ----- the facts and the settings the rules read --------------------------------------------
 
-/// The levels of cores, from the fastest.
-const LEVELS: &str = "cpu.levels";
-/// The memory page of the machine.
-const PAGE: &str = "memory.page_bytes";
-/// The memory allowed to the process.
-const ALLOWED: &str = "memory.allowed_bytes";
 /// The share of the first-level cache a chunk aims at.
 const L1_FRACTION: &str = "ecs.chunk.l1_fraction";
 /// The first-level cache taken when it is not read.
@@ -146,7 +141,7 @@ fn setting_float(view: &FactView<'_>, name: &str) -> Option<f64> {
 /// are known the scheduler puts its frame workers on the fastest level in use alone,
 /// docs/design/ordonnanceur.md §3.3); `None` when the system does not say it.
 fn frame_level_l1d(view: &FactView<'_>) -> Option<u32> {
-    view.levels(LEVELS)
+    view.levels(CPU_LEVELS)
         .iter()
         .find(|level| level.units_in_use() > 0)
         .and_then(|level| u32::try_from(level.l1d_bytes).ok())
@@ -163,7 +158,7 @@ fn chunk_target_bytes_setting_rule(view: &FactView<'_>) -> SettingValue {
     // A page the system does not say: the smallest page of the systems aimed at, the lower
     // bound of the setting.
     let page = view
-        .unsigned(PAGE)
+        .unsigned(MEMORY_PAGE_BYTES)
         .and_then(|bytes| u32::try_from(bytes).ok())
         .unwrap_or(*EcsChunkSettings::TARGET_BYTES_RANGE.start());
     SettingValue::Unsigned(u64::from(chunk_target_bytes_rule(
@@ -180,7 +175,7 @@ fn log_max_bytes_setting_rule(view: &FactView<'_>) -> SettingValue {
     let fraction =
         setting_float(view, MEMORY_FRACTION).unwrap_or(EcsLogSettings::MEMORY_FRACTION_DEFAULT);
     SettingValue::Unsigned(log_max_bytes_rule(
-        view.unsigned(ALLOWED).unwrap_or(0),
+        view.unsigned(MEMORY_ALLOWED_BYTES).unwrap_or(0),
         fraction,
         setting_unsigned(view, DERIVED_FLOOR)
             .unwrap_or(EcsLogSettings::DERIVED_FLOOR_BYTES_DEFAULT),
@@ -697,11 +692,11 @@ mod tests {
     use t3dd_base::{GIB, HostKind, KIB, MIB, NameKey, TrackId};
     use t3dd_collections::ContentHash;
     use t3dd_settings::test_support::{
-        PROJECT_FILE_PATH, common_value as value, file_origin, file_with_values, registry_of_sets,
+        common_value as value, file_origin, file_with_values, registry_of_sets,
     };
     use t3dd_settings::{
-        CpuLevel, DefaultRule, FactSet, FactValue, FileLayer, FileOrigin, PublishTarget,
-        SettingRef, SettingsBatch, SettingsEntry, SettingsError, SettingsPublisher,
+        CpuLevel, DefaultRule, FactSet, FactValue, FileLayer, FileOrigin, PROJECT_FILE,
+        PublishTarget, SettingRef, SettingsBatch, SettingsEntry, SettingsError, SettingsPublisher,
         SettingsRegistry, SourceSnapshot, TrackDelta, VersionOut, prepare_source,
     };
 
@@ -888,14 +883,14 @@ mod tests {
     fn the_rules_of_the_machine_follow_the_facts() -> Outcome {
         let facts = FactSet::new()
             .with(
-                "cpu.levels",
+                CPU_LEVELS,
                 FactValue::Levels(Box::new([
                     level("performance", 8, 128 * KIB)?,
                     level("efficiency", 4, 64 * KIB)?,
                 ])),
             )
-            .with("memory.page_bytes", FactValue::Unsigned(16 * KIB))
-            .with("memory.allowed_bytes", FactValue::Unsigned(16 * GIB));
+            .with(MEMORY_PAGE_BYTES, FactValue::Unsigned(16 * KIB))
+            .with(MEMORY_ALLOWED_BYTES, FactValue::Unsigned(16 * GIB));
         let machine = registry(facts)?;
         // One half of the cache of the fastest level; 1/1 024 of 16 GiB.
         assert_eq!(
@@ -908,7 +903,7 @@ mod tests {
         );
         // The fastest level has no unit in use: the frame workers are on the next one.
         let facts = FactSet::new().with(
-            "cpu.levels",
+            CPU_LEVELS,
             FactValue::Levels(Box::new([
                 level("performance", 0, 128 * KIB)?,
                 level("efficiency", 4, 64 * KIB)?,
@@ -925,10 +920,10 @@ mod tests {
     fn machine_facts() -> Outcome<FactSet> {
         Ok(FactSet::new()
             .with(
-                "cpu.levels",
+                CPU_LEVELS,
                 FactValue::Levels(Box::new([level("performance", 8, 128 * KIB)?])),
             )
-            .with("memory.page_bytes", FactValue::Unsigned(16 * KIB)))
+            .with(MEMORY_PAGE_BYTES, FactValue::Unsigned(16 * KIB)))
     }
 
     /// A set resolved where an author wrote `ecs.chunk.target_bytes` gives that value to the
@@ -981,7 +976,7 @@ mod tests {
             Some(SettingValue::Unsigned(64 * KIB))
         );
         // 16 GiB allowed: 16 MiB at the defaults; each factor set moves it.
-        let allowed = || FactSet::new().with(ALLOWED, FactValue::Unsigned(16 * GIB));
+        let allowed = || FactSet::new().with(MEMORY_ALLOWED_BYTES, FactValue::Unsigned(16 * GIB));
         let log = "ecs.log.max_bytes";
         assert_eq!(
             value(&registry(allowed())?, log),
@@ -1027,8 +1022,8 @@ mod tests {
             assert_eq!(name(setting), Some(read));
             assert!(list.contains(&read), "{read}");
         }
-        assert!(target.contains(&LEVELS) && target.contains(&PAGE));
-        assert!(log.contains(&ALLOWED));
+        assert!(target.contains(&CPU_LEVELS) && target.contains(&MEMORY_PAGE_BYTES));
+        assert!(log.contains(&MEMORY_ALLOWED_BYTES));
         // Nothing listed that the rules do not read.
         assert_eq!((target.len(), log.len()), (4, 4));
     }
@@ -2058,7 +2053,7 @@ mod tests {
     ) -> Outcome<TrackDelta> {
         let origin = FileOrigin {
             content: ContentHash::of(format!("{values:?}").as_bytes()),
-            ..file_origin(FileLayer::Project, PROJECT_FILE_PATH)
+            ..file_origin(FileLayer::Project, PROJECT_FILE)
         };
         let parsed = file_with_values(registry.decl_index(), origin, values);
         let prepared = prepare_source(held, parsed);
