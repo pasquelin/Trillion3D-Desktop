@@ -68,6 +68,8 @@ t3dd_base = { path = "../crates/t3dd_base", features = ["test-support"] }
 # The examples of each command validated against the schema of its arguments in the
 # catalogue, by a validator that is not ours.
 jsonschema = { workspace = true }
+# The arguments compared with their form written before (`test_support::written_as_before`).
+t3dd_command = { path = "../crates/t3dd_command", features = ["test-support"] }
 
 [lints]
 workspace = true
