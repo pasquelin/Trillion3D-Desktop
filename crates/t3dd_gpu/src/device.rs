@@ -274,7 +274,7 @@ impl GpuDevice {
     /// `GpuLimits::copy_row_pitch_align_bytes`, and of the texel, that holds the row), and the
     /// bytes taken, the last row without its padding. The one writing of that layout, which
     /// `texels_upload_bytes` and `PassRecorder::upload_texels` read. `None` for an extent of no
-    /// width or no height, or a row or a whole past 32 bits for the row, 64 for the whole.
+    /// width or no height, or a row past 32 bits, or a whole past 64 bits or past `usize`.
     pub(crate) fn texels_staging(
         &self,
         [width, height]: [u32; EXTENT_AXES],
@@ -299,6 +299,8 @@ impl GpuDevice {
         let staged = pitch
             .checked_mul(u64::from(height - 1))?
             .checked_add(packed)?;
+        // What the ring is asked is counted in `usize`: a whole past it is refused here too.
+        usize::try_from(staged).ok()?;
         Some(TexelsStaging {
             packed,
             pitch,
