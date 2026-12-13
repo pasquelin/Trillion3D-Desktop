@@ -120,7 +120,7 @@ impl KeyCapture {
         (shortcut, words): (Option<(Key, Mods)>, &KeyWords<'_>),
         (prompt, help): (&str, &str),
     ) {
-        let disabled = self.button.disabled;
+        let disabled = self.button.disabled();
         let lit = self.button.lit();
         let (ground, ink, edge) = match (self.waiting, clashing, lit) {
             (true, _, _) => (look.accent, look.accent_content, None),

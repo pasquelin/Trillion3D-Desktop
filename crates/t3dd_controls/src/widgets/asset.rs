@@ -12,9 +12,9 @@
 //! the host gives its words, a line that asks the box of files of the system: the search never
 //! hides it.
 
+use super::button::PRESSING_KEYS;
 use super::found::{Finds, Found};
 use super::menu::{Entries, Lines, Menu, MenuEntry, MenuItem};
-use super::pointer::Pointer;
 use super::surface::Surface;
 use super::{
     ButtonState, ChooserColumns, Event, FieldKind, Intent, Key, Look, Rect, Select, TextField,
@@ -116,8 +116,9 @@ impl Lines for Footed<'_> {
 /// The state of the field of a file, kept by the caller.
 #[derive(Clone, Debug)]
 pub struct AssetField {
-    /// The pointer over the field.
-    pointer: Pointer,
+    /// The field itself, as a control that is pressed: a click on it, or Enter or Space, opens
+    /// its list. Never greyed: the field greyed as a whole takes no event.
+    opener: ButtonState,
     /// The three buttons: take, show, open.
     buttons: [ButtonState; ASSET_TOOLS],
     /// The list, when open.
@@ -163,7 +164,7 @@ impl AssetField {
     /// A field. Off the images: it allocates the storage of its search.
     pub fn new() -> Self {
         Self {
-            pointer: Pointer::AT_REST,
+            opener: ButtonState::AT_REST,
             buttons: [ButtonState::default(); ASSET_TOOLS],
             list: Menu::default(),
             search: TextField::new(FieldKind::Search, "", SEARCH_BYTES),
@@ -232,7 +233,7 @@ impl AssetField {
         match self.button_over() {
             // « ⋯ » plays while the field does: its lines say what cannot.
             Some(index) if !self.folded => {
-                super::Cursor::hand(self.disabled || self.buttons[index].disabled)
+                super::Cursor::hand(self.disabled || self.buttons[index].disabled())
             }
             _ => super::Cursor::hand(self.disabled),
         }
@@ -477,7 +478,7 @@ impl AssetField {
         if event.is_pointer() && self.folded {
             // « ⋯ » opens the menu of the three tools under it.
             let more = &mut self.buttons[0];
-            more.disabled = false;
+            more.set_disabled(false);
             if more.event(event, buttons[0]) == Intent::Pressed {
                 self.playable = spec.playable;
                 self.tools_open = true;
@@ -486,15 +487,13 @@ impl AssetField {
             }
         } else if event.is_pointer() {
             for (index, button) in self.buttons.iter_mut().enumerate() {
-                button.disabled = !spec.playable[index];
+                button.set_disabled(!spec.playable[index]);
                 if button.event(event, buttons[index]) == Intent::Pressed {
                     return TOOL_INTENTS[index];
                 }
             }
         }
-        if self.pointer.click(event, field)
-            || matches!(event, Event::Key(Key::Enter | Key::Space, _))
-        {
+        if self.opener.played(event, field, PRESSING_KEYS) {
             self.tools_open = false;
             self.search.replace("");
             self.search.start(search, look, text, search.x as f32);
@@ -571,13 +570,13 @@ impl AssetField {
         }
         if self.folded {
             let mut state = self.buttons[0];
-            state.disabled = disabled;
+            state.set_disabled(disabled);
             ToolButton::draw_boxed(canvas, (text, look), (Icon::More, buttons[0]), &state);
             return;
         }
         for (index, button) in self.buttons.iter().enumerate() {
             let mut state = *button;
-            state.disabled = disabled || !spec.playable[index];
+            state.set_disabled(disabled || !spec.playable[index]);
             ToolButton::draw_boxed(
                 canvas,
                 (text, look),

@@ -429,7 +429,7 @@ impl ModelChoice {
         (models, chosen): (&dyn Models, Option<usize>),
         none: &str,
     ) {
-        paint::field_frame(canvas, look, rect, self.button.disabled, None);
+        paint::field_frame(canvas, look, rect, self.button.disabled(), None);
         let spec = chosen.filter(|index| *index < models.count()).map_or(
             TileSpec {
                 kind: (Icon::Bot, look.muted),

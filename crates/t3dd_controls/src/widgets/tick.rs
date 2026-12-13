@@ -3,58 +3,73 @@
 //! A switch acts where it stands; a box to check holds a value something else acts on (a line of a
 //! form, a line picked out of a list), as the web editor tells them apart.
 
-use super::pointer::Pointer;
-use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
+use super::{ButtonState, Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
 use crate::numbers::{HALF, HALVES, TWICE};
 use crate::text::Text;
 
-/// Takes `event` for a control that turns at `rect`, on if `on`, unless `disabled`: gives
-/// [`Intent::Toggled`] with its new state when it turns (a click on it, or Space when the caller
-/// gives it the key).
-fn turned(pointer: &mut Pointer, disabled: bool, event: Event<'_>, rect: Rect, on: bool) -> Intent {
-    let turns = !disabled
-        && match event {
-            Event::Key(Key::Space, _) => true,
-            _ => pointer.click(event, rect),
-        };
-    if turns {
-        Intent::Toggled(!on)
-    } else {
-        Intent::None
-    }
+/// Fixed (standard): the key that turns a switch or a box to check when the caller gives it the
+/// keys.
+const TURNING_KEYS: &[Key] = &[Key::Space];
+
+/// A control that turns, kept by the caller with whether it is on: its state, and what every
+/// such control does the same way (made, played, its pointer, greyed). Written once for the
+/// switch and the box to check, which differ only by their place and their drawing.
+macro_rules! turning_control {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub struct $name {
+            /// The state of a control that is pressed: the pointer over it, and whether it
+            /// cannot be played.
+            state: ButtonState,
+        }
+
+        impl $name {
+            /// One that can be played, at rest.
+            pub const fn new() -> Self {
+                Self {
+                    state: ButtonState::AT_REST,
+                }
+            }
+
+            /// Takes `event` for it at `rect`, on if `on`; gives [`Intent::Toggled`] with its new
+            /// state when it turns (a click on it, or Space when the caller gives it the key),
+            /// never when it cannot be played.
+            pub fn event(&mut self, event: Event<'_>, rect: Rect, on: bool) -> Intent {
+                if self.state.played(event, rect, TURNING_KEYS) {
+                    Intent::Toggled(!on)
+                } else {
+                    Intent::None
+                }
+            }
+
+            /// What the pointer looks like over it: the hand, not allowed when it cannot be
+            /// played.
+            pub fn cursor(&self) -> Cursor {
+                self.state.cursor()
+            }
+
+            /// Makes it playable or not.
+            pub fn set_disabled(&mut self, disabled: bool) {
+                self.state.set_disabled(disabled);
+            }
+        }
+    };
 }
 
-/// The state of a switch, kept by the caller with whether it is on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Toggle {
-    /// The pointer over it.
-    pointer: Pointer,
-    /// Whether it cannot be played.
-    pub disabled: bool,
+turning_control! {
+    /// The state of a switch, kept by the caller with whether it is on.
+    Toggle
+}
+
+turning_control! {
+    /// The state of a box to check, kept by the caller with whether it is ticked.
+    Checkbox
 }
 
 impl Toggle {
-    /// A switch that can be played, at rest.
-    pub const fn new() -> Self {
-        Self {
-            pointer: Pointer::AT_REST,
-            disabled: false,
-        }
-    }
-
-    /// Takes `event` for the switch at `rect`, on if `on`; gives [`Intent::Toggled`] with its new
-    /// state when it turns.
-    pub fn event(&mut self, event: Event<'_>, rect: Rect, on: bool) -> Intent {
-        turned(&mut self.pointer, self.disabled, event, rect, on)
-    }
-
-    /// What the pointer looks like over it.
-    pub fn cursor(&self) -> Cursor {
-        Cursor::hand(self.disabled)
-    }
-
     /// The rectangle of a switch set at the end of `row`, centered across it.
     pub fn at_end(look: &Look, row: Rect, padding: i64) -> Rect {
         let (width, height) = look.toggle;
@@ -69,7 +84,7 @@ impl Toggle {
     /// Draws the switch in `rect`, on if `on`: a rounded track with its edge, its knob at the end
     /// when on (in the color of text), at the start when off (muted).
     pub fn draw(&self, canvas: &mut Canvas, look: &Look, rect: Rect, on: bool) {
-        let disabled = self.disabled;
+        let disabled = self.state.disabled();
         let ink = if on { look.text } else { look.muted };
         let ink = look.faded(ink, disabled);
         paint::rounded(
@@ -91,35 +106,7 @@ impl Toggle {
     }
 }
 
-/// The state of a box to check, kept by the caller with whether it is ticked.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Checkbox {
-    /// The pointer over it.
-    pointer: Pointer,
-    /// Whether it cannot be played.
-    pub disabled: bool,
-}
-
 impl Checkbox {
-    /// A box that can be played, at rest.
-    pub const fn new() -> Self {
-        Self {
-            pointer: Pointer::AT_REST,
-            disabled: false,
-        }
-    }
-
-    /// Takes `event` for the box at `rect`, ticked if `on`; gives [`Intent::Toggled`] with its new
-    /// state when it turns.
-    pub fn event(&mut self, event: Event<'_>, rect: Rect, on: bool) -> Intent {
-        turned(&mut self.pointer, self.disabled, event, rect, on)
-    }
-
-    /// What the pointer looks like over it: the hand, not allowed when it cannot be played.
-    pub fn cursor(&self) -> Cursor {
-        Cursor::hand(self.disabled)
-    }
-
     /// The box at the start of `row`, centred across it: the side of a box to check.
     pub fn at_start(look: &Look, row: Rect) -> Rect {
         let side = look.tick;
@@ -131,7 +118,7 @@ impl Checkbox {
     /// at its middle, of the side of a mark of the look ([`Look::tick_mark`]); greyed when
     /// it cannot be played. Nothing changes under the pointer, and no ring shows the focus.
     pub fn draw(&self, canvas: &mut Canvas, (text, look): (&Text, &Look), rect: Rect, on: bool) {
-        let disabled = self.disabled;
+        let disabled = self.state.disabled();
         paint::rounded(
             canvas,
             rect,
@@ -175,10 +162,31 @@ mod tests {
             box_.event(Event::Up((90.0, 90.0), NONE), rect, false),
             Intent::None
         );
-        box_.disabled = true;
+        box_.set_disabled(true);
         box_.event(down, rect, false);
         assert_eq!(box_.event(up, rect, false), Intent::None);
         assert_eq!(box_.cursor(), Cursor::NotAllowed);
+    }
+
+    /// A greyed box takes no press: a press on it is not held, and the release once it can be
+    /// played again turns nothing; a press held before it greyed is let go as it greys.
+    #[test]
+    fn a_greyed_box_to_check_holds_no_press() {
+        let rect = Rect::new(10, 10, 16, 16);
+        let [down, up] = click((18.0, 18.0));
+        let mut box_ = Checkbox::new();
+        box_.set_disabled(true);
+        assert_eq!(box_.event(down, rect, false), Intent::None);
+        box_.set_disabled(false);
+        assert_eq!(box_.event(up, rect, false), Intent::None, "nothing turns");
+        assert_eq!(box_.event(down, rect, false), Intent::None);
+        box_.set_disabled(true);
+        box_.set_disabled(false);
+        assert_eq!(
+            box_.event(up, rect, false),
+            Intent::None,
+            "the press held was let go"
+        );
     }
 
     #[test]
@@ -188,10 +196,8 @@ mod tests {
         assert_eq!((rect.w, rect.h), (look.tick, look.tick));
         let drawn = |on: bool, disabled: bool| {
             let mut canvas = test_kit::canvas(80, look.control as u32);
-            let box_ = Checkbox {
-                disabled,
-                ..Checkbox::new()
-            };
+            let mut box_ = Checkbox::new();
+            box_.set_disabled(disabled);
             box_.draw(&mut canvas, (&text, &look), rect, on);
             canvas
         };

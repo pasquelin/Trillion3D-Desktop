@@ -1748,10 +1748,7 @@ const LEASE_IN_IMAGE: GpuError = GpuError::UsageMismatch {
 
 /// Counts in `sum` the commands of `tape`, refused before the encoding by `refusal`: at fault.
 fn skip_faulty(sum: &mut EncodeReport, tape: &CommandTape, refusal: GpuError) {
-    if let Some(count) = sum.skipped.get_mut(SkipReason::Faulty as usize) {
-        *count = count.saturating_add(tape.commands());
-    }
-    sum.first_skip.get_or_insert(refusal);
+    sum.count_skips(SkipReason::Faulty, tape.commands(), refusal);
 }
 
 /// Adds what an encoding did to `sum`: the counts added, the first skip and the first refusal

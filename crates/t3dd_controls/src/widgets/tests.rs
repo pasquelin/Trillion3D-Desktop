@@ -13,7 +13,7 @@ fn a_chip_cuts_its_word_within_its_rectangle_and_fades_its_ground_when_it_cannot
     let mut canvas = canvas(200, look.control as u32);
     let ground = canvas.pixel(0, 0);
     let mut state = ButtonState::default();
-    state.disabled = true;
+    state.set_disabled(true);
     Chip::draw(
         &mut canvas,
         (&text, &look),
@@ -59,12 +59,8 @@ fn the_controls_pressed_or_dragged_show_the_one_hand_or_not_allowed() {
     let look = crate::widgets::test_kit::look(1.0);
     let swatch = (Rect::new(0, 0, 220, look.control), (2.0, 2.0));
     for disabled in [false, true] {
-        (
-            slider.disabled,
-            toggle.disabled,
-            select.disabled,
-            color.disabled,
-        ) = (disabled, disabled, disabled, disabled);
+        (slider.disabled, select.disabled, color.disabled) = (disabled, disabled, disabled);
+        toggle.set_disabled(disabled);
         let wanted = Cursor::hand(disabled);
         assert_eq!(
             [
@@ -1721,7 +1717,7 @@ fn a_button_is_pressed_by_a_click_on_it_and_not_when_it_cannot_be() {
         Intent::None,
         "released away"
     );
-    state.disabled = true;
+    state.set_disabled(true);
     state.event(Event::Down(inside, NONE), rect);
     assert_eq!(state.event(Event::Up(inside, NONE), rect), Intent::None);
     assert_eq!(state.cursor(), Cursor::NotAllowed);
@@ -2000,7 +1996,7 @@ fn sheet(
         Rect::new(left + at(36.0), ticks_y, look.toggle.0, look.toggle.1),
         false,
     );
-    toggle.disabled = true;
+    toggle.set_disabled(true);
     toggle.draw(
         canvas,
         look,
@@ -2036,7 +2032,7 @@ fn sheet(
         ("Grisé", ButtonKind::Primary, false, true),
     ] {
         let mut button = ButtonState::default();
-        button.disabled = disabled;
+        button.set_disabled(disabled);
         let rect = Rect::new(
             button_x,
             row(9.0),
@@ -2128,7 +2124,7 @@ fn sheet(
         ),
     ] {
         let mut button = ButtonState::default();
-        button.disabled = disabled;
+        button.set_disabled(disabled);
         let (side, _) = ToolButton::sizes(look, host);
         let top = row(10.0) + (look.control - side) / 2;
         if hover {
@@ -2303,7 +2299,7 @@ fn every_button_shows_the_hand_over_it_and_not_allowed_when_it_cannot_play() {
     let mut button = ButtonState::default();
     assert_eq!(button.cursor(), Cursor::Pointer, "a button that plays");
     assert_eq!(Toggle::new().cursor(), Cursor::Pointer);
-    button.disabled = true;
+    button.set_disabled(true);
     assert_eq!(button.cursor(), Cursor::NotAllowed, "one that cannot");
 }
 

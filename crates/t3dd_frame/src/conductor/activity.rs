@@ -186,11 +186,7 @@ impl ReleaseCause {
 
     /// The word of the cause in the event: its rank in `ALL`.
     fn word(self) -> u64 {
-        Self::ALL
-            .iter()
-            .position(|&cause| cause == self)
-            .and_then(|rank| u64::try_from(rank).ok())
-            .unwrap_or(u64::MAX)
+        super::rank_in(&Self::ALL, self)
     }
 }
 
