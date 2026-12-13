@@ -4,6 +4,8 @@
 
 #[cfg(feature = "author-files")]
 mod author_read;
+#[cfg(feature = "author-files")]
+mod author_values;
 mod choice_lists;
 mod common;
 #[path = "../choices/edge_filter.rs"]
