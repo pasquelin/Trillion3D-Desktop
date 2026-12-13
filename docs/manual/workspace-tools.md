@@ -28,6 +28,13 @@ of the workspace in one go.
 | `dev.conformity.check` | check the rules of the project: provenance, languages, documentation, structure, validation gate, vocabulary, clean code |
 | `dev.crate_map.generate` | write the map of the crates, `docs/architecture/crates.md`, from `tools/crates.tsv` |
 | `dev.spec_index.generate` | write the index of the specs and the head of the specs of P1 from the specs |
+| `dev.setting.describe` | give the schema of the settings of the tooling, or its fingerprint |
+| `dev.setting.list` | list the settings of the tooling, a page at a time, each with its value and where it comes from |
+| `dev.setting.source.list` | give each source of a value of a setting of the tooling, and the one that wins |
+| `dev.setting.set` | write one value of the tooling in `settings/project.toml`, keeping its comments and its order |
+| `dev.setting.clear` | remove values of the tooling from `settings/project.toml` |
+| `dev.setting.save` | write several values of the tooling in `settings/project.toml` at once |
+| `dev.setting.schema.generate` | write the schema of the settings of the tooling in the repository, for the editors of TOML |
 | `conformity-check` | the same check of the rules as `dev.conformity.check`, as a program that runs without Cargo |
 | `tools/check.sh` | run every check of the workspace: format, lints, tests, documentation, rules, licences, crate graph, maths interface, hard-coded values, coverage of the settings, parity of the commands, release build, nothing of the tests in a shipped program |
 
@@ -43,7 +50,7 @@ same commands, from the catalogue the tool writes.
 
 ```
 cargo xtask catalog
-cargo xtask call <name> [--args '<json>' | --arg <argument> <value>...] [--result-text <field>]
+cargo xtask call <name> [--args '<json>' | --arg <argument> <value>...] [--dry-run] [--result-text <field>]
 cargo xtask help
 ```
 
@@ -52,6 +59,7 @@ cargo xtask help
 | `catalog` | writes the catalogue of the commands on standard output: format `t3dd.catalog.v1`, each command with its class, the JSON schema of its arguments and of its result, its examples, its error codes. The format is described by the JSON schema `crates/t3dd_command/schema/catalog-v1.schema.json` |
 | `call <name>` | runs one command. Its arguments are one JSON object, given with `--args` (none: every argument takes its default), or value by value, `--arg <argument> <value>`, repeated for each item of a list: the tool forms the JSON as the schema of each argument says (a whole number, `true` or `false`, a text), so that a script passes values and never writes JSON; a value its schema refuses is said before the call (status `2`), and the two ways at once are refused. It writes its envelope on standard output, format `t3dd.result.v1`: `status`, `result`, `error` (`code`, `message`, `details`). What the command says while it runs goes to standard error: lines of progress, and its events, one line each |
 | `call <name> --result-text <field>` | the same, but writes only the text of one field of the result, for a script that passes it on (`tools/check.sh` reads `argument` of `dev.features.list` this way). A field the result of the command does not declare as text is refused (status `2`) before the command runs. When the command does not end well, nothing goes to standard output: its envelope goes to standard error, where a person reads it |
+| `call <name> --dry-run` | answers what the call would do, its plan, and changes nothing; a command that only reads answers as without it. Refused (status `2`) with `--result-text`, and when given twice |
 | `help` (or `--help`, `-h`) | lists the commands with their class and their summary |
 
 Every command runs without interaction. A command that takes a path, or any argument a
@@ -83,7 +91,7 @@ each, `<topic> <field>=<value>…`:
 | `dev.bench.started` | `trial` (1 a trial, 0 a measure) | a bench run saw the machine free: the bench is built and runs |
 | `dev.bench.ended` | `status` (the exit status of the bench, read unsigned on 32 bits: a negative status of Windows, such as an exception, is its unsigned value; 18446744073709551615 when a signal stopped it; 18446744073709551614 when its end is not known: Cargo did not start, its output could not be read or passed on, or it could not be waited for) | the run of a bench ended, however it ended: every `dev.bench.started` has its `dev.bench.ended` |
 | `dev.check.step_done` | `step`, `steps` (the steps of the run, the default ones counted when none is named), `passed` (1 or 0), `milliseconds` | a step of `tools/check.sh` ended |
-| `dev.settings_coverage.step_done` | `point` (1 the test, 2 the games, 3 the constants of settings, 4 the report), `passed` (1 passed, 0 failed, 2 not run: the point of the games, until a game is read; the point of the report, when the call writes none) | a point of the coverage of the settings ended |
+| `dev.settings_coverage.step_done` | `point` (1 the test, 2 the games, 3 the constants of settings, 4 the report), `points` (the number of the points, 4), `passed` (1 passed, 0 failed, 2 not run: the point of the games, until a game is read; the point of the report, when the call writes none) | a point of the coverage of the settings ended |
 
 ## The settings of the tooling
 
@@ -150,6 +158,72 @@ format = "t3dd.settings.v1"
 of its own. `dev.bench.load_limit_percent` takes `auto`, in any source, for its rule. The
 program `conformity-check` does not read the project file: it depends on nothing of the engine;
 give it `--threads`.
+
+## Read and write the settings of the tooling: `dev.setting.*`
+
+The settings of the tooling are read and written by commands of the tool itself, with the same
+arguments and the same answers as the commands `setting.*` of the engine: the same functions
+answer both. A value written takes effect at the next call of the command that reads it.
+
+```
+cargo xtask call dev.setting.list
+cargo xtask call dev.setting.set --args '{"name": "dev.check.tail_lines", "value": "40"}'
+cargo xtask call dev.setting.set --args '{"name": "dev.check.tail_lines", "value": "40"}' --dry-run
+```
+
+| Command | Arguments | What it answers |
+|---------|-----------|-----------------|
+| `dev.setting.describe` | `format` (`index`, the default, or `full`), `fingerprint_only` | the JSON schema (2020-12) of the settings of the tooling and its fingerprint, as `setting.get_schema` answers it |
+| `dev.setting.list` | `prefix`, `module`, `group`, `changed_only`, `pending_only`, `winning_source`, `cursor`, `limit` | a page of rows, each with its value and its source (`default`, `project` or `session`), and `next`, the cursor of the next page; without `limit`, a page holds up to 100 rows, every setting of the tooling. `pending_only` always answers an empty page: the tool reloads nothing |
+| `dev.setting.source.list` | `name` | every source that gives the setting a value, the one that wins, and what would come back without it |
+| `dev.setting.set` | `name`, `value` | the files written, the number of settings whose line changed, the state of each value read back; `unchanged` when the file holds the value already |
+| `dev.setting.clear` | `names`, `prefix` or `all` | the same; it speaks only of the settings the file held |
+| `dev.setting.save` | `values`, a list of `{name, value}` | the same, for every value in one write of the file and one kept copy; a name given twice is refused (status `2`, the name in `details.name`); no value answers `unchanged` |
+| `dev.setting.schema.generate` | `path` (by default `.t3dd/schema/settings.schema.json`), a path of the repository judged as `setting.schema.generate` judges it (relative, folders separated by `/` alone, none empty nor `.` nor `..`, 4 096 bytes at most) | the file written and the fingerprint of the schema; `unchanged` when the file holds it already. The schema is that of the settings as declared: a `settings/project.toml` that does not read never stops it |
+
+**Where a value is written.** Only in `settings/project.toml` at the root of the repository,
+the file every command of the tooling reads: never in the file for all your projects, nor in a
+file of the player. A value is judged before anything is written, as `setting.project.set`
+judges it, with its code and its message: an unknown name, a value out of its bounds, a setting
+the project file may not give (such as `dev.conformity.header_stem_chars`, given by the session
+alone). The line written keeps its place and the comment at its end; a new value goes at the
+end of `[values]`; a value removed goes with the comment above it; every other line, comment
+and blank line is kept. The file is read back after the write: an entry the settings refuse there
+is said in `refused`; when it is an entry the call wrote and the registry refused it, the call
+fails with `setting.written_not_applied`, the line kept in the file, as `setting.project.set`
+answers. A file the tool makes starts with the line `#:schema` that names the
+schema at `.t3dd/schema/settings.schema.json`, so that an editor of TOML colours, completes and
+checks it once `dev.setting.schema.generate` wrote it there; write that schema again after a
+change of the settings of the tooling.
+
+**The former versions.** Each write keeps the version it replaces, in the reserve of the
+tooling: `t3dd/tooling-backup` under your folder of data (`~/Library/Application Support` on
+macOS, `%LOCALAPPDATA%` on Windows, `$XDG_DATA_HOME` or `~/.local/share` on Linux), apart from the
+copies the engine keeps of your projects. A write cut short leaves a record there and is
+finished or undone at the next write. Without a folder of data, `dev.setting.set`, `.clear`,
+`.save` and `.schema.generate`, and their dry runs, answer `persist.no_data_dir` first (the
+reason in `details.reason`): before a value or a path is judged and before anything is read.
+Only `dev.setting.save` judges its list before: a name given twice is refused, and
+`{"values": []}` writes nothing and answers `unchanged`. The tool keeps the
+defaults of the engine for how it writes: 5 former versions kept per file
+(`persist.backups_kept`), every write synced to the disk (`persist.sync`, `full`), 4 attempts to
+take the lock of a temporary file (`persist.lock_attempts`); the tool does not declare these
+settings, so they are not changed here.
+
+**A dry run.** `--dry-run` on `dev.setting.set`, `.clear` and `.save` answers the plan of the
+engine for the same write: the line that would be written or removed, what the value would not
+change because a stronger source or another setting of its set wins, and the settings marked
+`admin` it touches. A value refused is refused by the dry run too. Nothing is written.
+
+**Outside a repository**, every command fails with `dev.settings.project_file_invalid`, which
+says why; the writes say it after `persist.no_data_dir`. When the root of the repository cannot
+be read (the current folder unread, git absent or refusing the repository), it fails with
+`command.internal`, with the reason. The root is that of the folder the tool runs in: the
+variables `GIT_DIR` and `GIT_WORK_TREE` are ignored, as by every git command of the tooling. It
+is read only by the first command that needs it: `cargo xtask catalog` and `cargo xtask help`
+never read it.
+
+The page « Development » of the window of the settings of the editor uses these same commands.
 
 ## Time a build: `dev.build_time.measure`
 
