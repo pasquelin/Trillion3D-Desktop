@@ -453,12 +453,17 @@ impl PreparedModule for Held {
 
 impl RunningModule for Held {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
-        assert!(!self.trim_panics, "the trim panics on purpose");
+        trim_panics_if(self.trim_panics);
     }
 
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
         self.pass(HeldStep::Stop);
     }
+}
+
+/// The trim of a module of the tests that panics on purpose when `panics`.
+pub fn trim_panics_if(panics: bool) {
+    assert!(!panics, "the trim panics on purpose");
 }
 
 /// Deposits, from a thread of `scope`, the switches `sent` of the module `name` on `board`, in
