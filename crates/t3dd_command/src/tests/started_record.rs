@@ -1411,6 +1411,22 @@ mod federated {
         Ok(())
     }
 
+    /// The federated part of `a_dry_run_or_a_refused_job_is_not_recorded`: the dry run of a
+    /// command a provider inscribed is a job, its provider answers it, and it writes nothing.
+    #[test]
+    fn a_federated_dry_run_is_not_recorded() -> Outcome {
+        let (session, _provider) = session()?;
+        let mut source = interface();
+        let planned = session.start(
+            &mut source,
+            CallRequest::json("dev.check.run", "{}").dry_run(),
+        )?;
+        assert!(planned.dry_run, "{planned:?}");
+        let started = session.list(&mut source, "{\"scope\":\"started\"}")?;
+        assert!(started.calls.is_empty(), "{started:?}");
+        Ok(())
+    }
+
     #[test]
     fn a_federated_line_takes_its_class_for_the_replay_scopes() -> Outcome {
         let (session, _provider) = session()?;
@@ -1560,6 +1576,10 @@ mod federated {
         let (mut session, provider) = session()?;
         let script = provider_line("dev.check.run", None)?;
         assert!(session.registry.validate_script(&script).is_empty());
+        // Its arguments are read by the gate of the provider: here, an object of JSON only.
+        let listed = script_of(&["{\"call\":\"dev.check.run\",\"args\":[1],\"track\":0}"])?;
+        let (_, error) = refusal_of(&session.registry, &listed)?;
+        assert_eq!(error.code(), codes::INVALID_ARGUMENTS);
         let handed = provider.handed.load(Ordering::Relaxed);
         let run = replay_answered(&mut session, &provider, script)?;
         assert_eq!(provider.handed.load(Ordering::Relaxed), handed + 1);
