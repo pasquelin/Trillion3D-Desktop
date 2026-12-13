@@ -100,9 +100,9 @@ fn main_rig() -> (Rig, TrackId, t3dd_ecs::WorldId, TestSettings) {
 
 /// The swaps of the main service, and those past a cap.
 fn swaps(rig: &mut Rig) -> (u64, u64) {
-    rig.conductor
-        .main_service_load()
-        .map_or((0, 0), |load| (load.swaps, load.swaps_overran))
+    rig.conductor.main_service_load().map_or((0, 0), |load| {
+        (load.counts.swaps, load.counts.swaps_overran)
+    })
 }
 
 #[test]
@@ -280,7 +280,11 @@ fn swap_counted_only_when_code_swapped() {
 /// The swaps made, failed and past a cap.
 fn counts(rig: &mut Rig) -> (u64, u64, u64) {
     rig.conductor.main_service_load().map_or((0, 0, 0), |load| {
-        (load.swaps, load.swaps_failed, load.swaps_overran)
+        (
+            load.counts.swaps,
+            load.counts.swaps_failed,
+            load.counts.swaps_overran,
+        )
     })
 }
 

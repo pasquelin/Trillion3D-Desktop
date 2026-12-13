@@ -41,7 +41,7 @@ type Pair = (TypeId, TypeId);
 /// Compares two descriptors, down to the descriptors of their fields; a pair of types met
 /// again (a recursive one) is compared once. Kept by identity, never by name: every list is
 /// `std.list`, and a second list must be compared too.
-fn same_desc(
+pub(crate) fn same_desc(
     derived: &'static TypeDesc,
     by_hand: &'static TypeDesc,
     seen: &mut Vec<Pair>,

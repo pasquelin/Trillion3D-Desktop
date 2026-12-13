@@ -392,7 +392,7 @@ fn service_graph_installed_at_the_return() {
         );
         assert_eq!(rig.conductor.main_track(), Some(main));
         assert!(rig.conductor.set_main_track(other).is_err());
-        let refused_before = rig.conductor.status().service_graphs_refused;
+        let refused_before = rig.conductor.status().holds.service_graphs_refused;
         // The main track is given a graph that is not the main one: refused, the one before
         // stays and the count says it.
         let idle = ServiceGraph {
@@ -406,7 +406,7 @@ fn service_graph_installed_at_the_return() {
         rig.settle(start);
         assert!(locked(&NEXT_GRAPHS).is_empty(), "the lot of service ran");
         assert_eq!(
-            rig.conductor.status().service_graphs_refused,
+            rig.conductor.status().holds.service_graphs_refused,
             refused_before + 1
         );
         assert!(rig.conductor.set_main_track(main).is_ok());
@@ -421,7 +421,7 @@ fn service_graph_installed_at_the_return() {
         rig.settle(start);
         assert!(locked(&NEXT_GRAPHS).is_empty(), "the lot of service ran");
         assert_eq!(
-            rig.conductor.status().service_graphs_refused,
+            rig.conductor.status().holds.service_graphs_refused,
             refused_before + 1
         );
         assert!(rig.conductor.set_main_track(other).is_ok());

@@ -142,7 +142,11 @@ fn service_at_rest_allocates_nothing() -> Outcome {
     assert!(load.route.is_empty());
     assert_eq!(load.due.0, None);
     assert_eq!(
-        (load.swaps, load.swaps_failed, load.swaps_overran),
+        (
+            load.counts.swaps,
+            load.counts.swaps_failed,
+            load.counts.swaps_overran
+        ),
         (0, 0, 0)
     );
     assert_eq!(lot.plan.first, TickIndex(0));

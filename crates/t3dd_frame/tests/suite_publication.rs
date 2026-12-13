@@ -411,7 +411,7 @@ fn a_skipping_stage_gets_what_it_skipped() {
         }
         let skipped = rig.conductor.steps_skipped(skipping.output).unwrap_or(0);
         assert!(skipped > 0, "the stage skipped steps");
-        assert_eq!(rig.conductor.status().slot_blocked, 0);
+        assert_eq!(rig.conductor.status().holds.slot_blocked, 0);
         assert_eq!(master.rows(), truth, "the master saw every step");
         assert_eq!(
             skipping.rows(),
@@ -477,7 +477,7 @@ fn a_new_step_graph_publishes_no_complete_state() {
         lot.service.next_step_graph = Some(graph);
         rig.ask_service(track);
         play(&mut rig, start, swap_at, FIRST_HOP + u64::from(hops) + 30);
-        assert_eq!(rig.conductor.status().step_graphs_refused, 0);
+        assert_eq!(rig.conductor.status().events.step_graphs_refused, 0);
         assert_eq!(
             view.rows(),
             truth,
@@ -556,7 +556,7 @@ fn a_resume_lost_to_a_fault_is_sent_again() {
         lot.service.next_step_graph = Some(graph);
         rig.ask_service(track);
         play(&mut rig, start, 12, 14);
-        assert_eq!(rig.conductor.status().step_graphs_refused, 0);
+        assert_eq!(rig.conductor.status().events.step_graphs_refused, 0);
         let now = start.saturating_add(NanoDuration(14 * STEP_120));
         rig.sim_mut(track).resume(now);
         play(&mut rig, start, 14, 40);
@@ -881,7 +881,7 @@ fn a_resume_kept_by_a_lot_without_a_step_is_sent_again_after_a_fault() {
         );
         play(&mut rig, start, 10, 12);
         assert!(
-            rig.conductor.status().settings_only_lots > 0,
+            rig.conductor.status().holds.settings_only_lots > 0,
             "a lot without a step left"
         );
         // The next lot carries it to node 1, and fails.
@@ -1206,7 +1206,7 @@ fn a_view_added_never_holds_the_slots_of_the_master() {
         let end = FIRST_HOP + u64::from(hops) + 20;
         play(&mut rig, start, held_until, end);
         assert_eq!(
-            rig.conductor.status().slot_blocked,
+            rig.conductor.status().holds.slot_blocked,
             0,
             "no lot waited for a slot"
         );
