@@ -55,7 +55,7 @@ pub const EVENT_UNSUBSCRIBE: &str = "event.unsubscribe";
 /// The name of `confirmation.list`, which a surface names to a person who must confirm.
 pub const CONFIRMATION_LIST: &str = "confirmation.list";
 
-pub(crate) use declared::page_limit;
+pub(crate) use declared::{LocalSourceStatus, page_limit};
 
 #[crate::command_set]
 mod declared {
@@ -488,6 +488,33 @@ mod declared {
         pub outbound: u64,
         /// Confirmations waiting.
         pub confirmations: u64,
+        /// Each local source open, with its counts (docs/design/commandes.md, amendment 82
+        /// point 7).
+        pub local_sources: Vec<LocalSourceStatus>,
+    }
+
+    /// What `command.status` says of one local source open.
+    #[crate::command_result]
+    #[reflect(name = "command.local_source_status", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct LocalSourceStatus {
+        /// Its number.
+        pub source: u32,
+        /// Its origin.
+        #[reflect(trusted)]
+        pub origin: String,
+        /// The envelopes its reserve keeps.
+        pub reserve_kept: u64,
+        /// The calls that took an envelope of their own command.
+        pub reserve_hits: u64,
+        /// The calls that took none of their command.
+        pub reserve_misses: u64,
+        /// The envelopes given back and let go.
+        pub reserve_dropped: u64,
+        /// The places of answers it holds: answers promised, and answers waiting to be read.
+        pub answers_in_flight: u64,
+        /// The answers that came to it without a place, kept in its overflow.
+        pub answers_unplaced: u64,
     }
 
     /// Count the queues, the deferred and slow commands, the builds of the catalogue.
@@ -507,6 +534,7 @@ mod declared {
         page.busy_refusals = registry.counters.busy_refusals.load(Ordering::Relaxed);
         page.outbound = u64::try_from(registry.outbound.len()).unwrap_or(u64::MAX);
         page.confirmations = u64::try_from(registry.confirmations.count(now)).unwrap_or(u64::MAX);
+        page.local_sources = registry.local_source_statuses();
         Ok(Applied::Done)
     }
 

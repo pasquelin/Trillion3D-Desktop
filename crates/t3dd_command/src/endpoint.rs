@@ -5,6 +5,7 @@
 //! generation of the catalogue it saw first.
 
 use core::hash::BuildHasher as _;
+use core::sync::atomic::Ordering;
 
 use t3dd_base::{SessionCounter, TrackId};
 use t3dd_reflect::{Reflect, ValueToSerde};
@@ -12,8 +13,10 @@ use t3dd_reflect::{Reflect, ValueToSerde};
 use crate::codes;
 use crate::decl::{CommandId, Effect};
 use crate::envelope::{ArgsRef, ByteCounter, Envelope, Status};
+use crate::gate::{CallRequest, CallTicket};
 use crate::ids::{Author, AuthorId, AuthorKind, CallOrigin, InvocationId, SourceId};
 use crate::play::PlayBindings;
+use crate::registry::Registry;
 
 /// The bit of the scope `admin`: the commands that touch the piloting itself.
 const ADMIN_BIT: u16 = 1 << 8;
@@ -600,6 +603,10 @@ pub struct CallSource {
     pub(crate) stamped_play: bool,
     /// The envelopes it keeps for its next calls, once it gives them back.
     pub(crate) reserve: EnvelopeReserve,
+    /// The place of a local source and its generation, for a source opened as one
+    /// (`Registry::open_local_source`): the gate takes there the places of the answers of its
+    /// calls. `None` for any other source.
+    pub(crate) local: Option<(usize, u64)>,
 }
 
 impl CallSource {
@@ -643,6 +650,7 @@ impl CallSource {
             nearest_advanced: false,
             stamped_play: false,
             reserve: EnvelopeReserve::default(),
+            local: None,
         }
     }
 
@@ -1195,6 +1203,305 @@ impl crate::Registry {
                     .load(core::sync::atomic::Ordering::Relaxed)
             },
         )
+    }
+}
+
+/// A local source (docs/design/commandes.md, amendment 82 point 9): the calls of a window of the
+/// program, made on its own thread, whose answers come to it apart, in the queue of its place,
+/// never through the outbound queue the link reads. Its number says its place
+/// (`LOCAL_SOURCE_FIRST` plus its place). It holds its `CallSource`, with its reserve of
+/// envelopes, its place and the generation of its place. Closed by `close`, which gives the
+/// place back; a source let go without its close keeps its place until the registry goes.
+pub struct LocalSource {
+    pub(crate) source: CallSource,
+    pub(crate) place: usize,
+    pub(crate) generation: u64,
+    /// The number of the registry it was opened in.
+    pub(crate) registry: u64,
+}
+
+impl LocalSource {
+    /// Calls the gate, with the places of the answers the call may give taken first (amendment
+    /// 82 point 10): past `command.local.answers_capacity`, `command.busy`, nothing deposited. A
+    /// local source never waits (`wait_ms` read 0): an answer given now gives back every place
+    /// but those whoever carries the call on took. Refused `command.invalid_state` by a registry
+    /// that is not the one it opened in.
+    pub fn call(&mut self, registry: &Registry, request: CallRequest<'_>) -> CallTicket {
+        if registry.number != self.registry {
+            return CallTicket::Ready(self.foreign());
+        }
+        let mut ticket = registry.call(&mut self.source, request.wait(0));
+        if let CallTicket::Ready(envelope) = &mut ticket {
+            registry.release_local(envelope);
+        }
+        self.publish(registry);
+        ticket
+    }
+
+    /// The next answer of this source: its queue, then its overflow, each through
+    /// `Registry::taken` (the end of a job kept for `job.status`). The calls a person approved
+    /// are taken again first, their answers given to its queue. `None` when none waits, or for a
+    /// registry that is not the one it opened in.
+    pub fn next_answer(&mut self, registry: &Registry) -> Option<Box<Envelope>> {
+        if registry.number != self.registry {
+            return None;
+        }
+        if registry.approved_calls_to_take() > 0 {
+            self.take_approved(registry);
+        }
+        self.publish(registry);
+        let slot = registry.local_places.get(self.place)?;
+        let thread = crate::events::thread_number();
+        if slot.reader.load(Ordering::Relaxed) != thread {
+            slot.reader.store(thread, Ordering::Relaxed);
+        }
+        // The wake asked is spent, and the next answer asks a new one; then the queues are read.
+        crate::registry::lower_mark(&slot.wake_asked);
+        let files = slot.files.try_read().ok()?;
+        let files = files.as_ref()?;
+        loop {
+            let envelope = match files.answers.pop() {
+                Some(envelope) => {
+                    slot.give_places_back(1);
+                    envelope
+                }
+                None => files.overflow.pop()?,
+            };
+            if let Some(envelope) = registry.taken(envelope) {
+                return Some(envelope);
+            }
+        }
+    }
+
+    /// Gives back `envelope`, read, to the reserve of envelopes of this source (amendment 82
+    /// point 4); its counts are published at the next call or read.
+    pub fn give_back(&mut self, envelope: Box<Envelope>) {
+        self.source.give_back(envelope);
+    }
+
+    /// Makes the reserve of envelopes of this source ahead of its first give back
+    /// (`CallSource::reserve_envelopes`): what a window calls when it opens its source.
+    pub fn reserve_envelopes(&mut self, registry: &Registry) {
+        self.source.reserve_envelopes(registry);
+        if registry.number == self.registry {
+            self.publish(registry);
+        }
+    }
+
+    /// The number of this source.
+    pub fn id(&self) -> SourceId {
+        self.source.id()
+    }
+
+    /// What its reserve of envelopes counted (`CallSource::reserve_counts`).
+    pub fn reserve_counts(&self) -> ReserveCounts {
+        self.source.reserve_counts()
+    }
+
+    /// Ends this source (`Registry::end_source`) and gives its place back: its generation ends,
+    /// an answer still on its way to it is let go and counted, and the answers its queues hold
+    /// go, each through `Registry::taken`. Nothing for a registry that is not the one it opened
+    /// in.
+    pub fn close(mut self, registry: &Registry) {
+        if registry.number != self.registry {
+            return;
+        }
+        registry.end_source(&mut self.source);
+        let Some(slot) = registry.local_places.get(self.place) else {
+            return;
+        };
+        let open = crate::registry::state_of(self.generation, true);
+        if slot
+            .state
+            .compare_exchange(
+                open,
+                crate::registry::state_of(self.generation, false),
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            return;
+        }
+        if let Ok(files) = slot.files.try_read()
+            && let Some(files) = files.as_ref()
+        {
+            while let Some(left) = files.answers.pop().or_else(|| files.overflow.pop()) {
+                drop(registry.taken(left));
+            }
+        }
+    }
+
+    /// The calls of this source a person approved, dispatched with it, their answers given to its
+    /// queue; the calls past their time told.
+    fn take_approved(&mut self, registry: &Registry) {
+        let mut answered = Vec::new();
+        registry.service_confirmations(&mut self.source, &mut answered);
+        for envelope in answered {
+            registry.send_out(envelope);
+        }
+    }
+
+    /// Publishes the counts of its reserve of envelopes in its place, for `command.status`:
+    /// four relaxed writes, of numbers this source writes alone.
+    fn publish(&self, registry: &Registry) {
+        let Some(slot) = registry.local_places.get(self.place) else {
+            return;
+        };
+        let counts = self.source.reserve_counts();
+        for (cell, value) in slot.reserve.iter().zip([
+            u64::from(counts.kept),
+            counts.hits,
+            counts.misses,
+            counts.dropped,
+        ]) {
+            cell.store(value, Ordering::Relaxed);
+        }
+    }
+
+    /// The refusal of a call made with a registry that is not the one this source opened in.
+    fn foreign(&self) -> Box<Envelope> {
+        let mut envelope = Box::new(Envelope::new(
+            InvocationId {
+                source: self.source.id(),
+                seq: 0,
+            },
+            TrackId::MAIN,
+            self.source.origin,
+            self.source.author,
+        ));
+        envelope.fail(crate::error::built(
+            codes::INVALID_STATE,
+            "this local source was opened in another registry".to_owned(),
+        ));
+        envelope
+    }
+}
+
+impl crate::Registry {
+    /// Each local source open and its counts, read in its place, none kept elsewhere: what
+    /// `command.status` says (amendment 82 point 7). Off every frame.
+    pub(crate) fn local_source_statuses(&self) -> Vec<crate::commands::LocalSourceStatus> {
+        self.local_places
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| crate::registry::is_open(slot.state.load(Ordering::Acquire)))
+            .map(|(place, slot)| {
+                let [kept, hits, misses, dropped] = slot
+                    .reserve
+                    .each_ref()
+                    .map(|count| count.load(Ordering::Relaxed));
+                crate::commands::LocalSourceStatus {
+                    source: crate::ids::LOCAL_SOURCE_FIRST
+                        .saturating_add(u32::try_from(place).unwrap_or(u32::MAX)),
+                    origin: CallOrigin::from_rank(slot.origin.load(Ordering::Relaxed))
+                        .map_or("", CallOrigin::as_str)
+                        .to_owned(),
+                    reserve_kept: kept,
+                    reserve_hits: hits,
+                    reserve_misses: misses,
+                    reserve_dropped: dropped,
+                    answers_in_flight: u64::from(slot.taken.load(Ordering::Relaxed)),
+                    answers_unplaced: slot.unplaced.load(Ordering::Relaxed),
+                }
+            })
+            .collect()
+    }
+
+    /// Opens a local source of `origin`, with these scopes, made by `author`, woken by `wake`
+    /// when an answer comes to it (docs/design/commandes.md, amendment 82 point 9): a free place
+    /// of the index made at the freeze receives, now and not before, its queue and its overflow
+    /// of `command.local.answers_capacity` envelopes, kept from its last source when their
+    /// capacity is still that one; what its last source left there goes. Refused
+    /// `command.limit_exceeded`, the setting and its value in the details, when no place is free.
+    /// Off every frame: it may allocate, and waits, at most, for an answer of an ended
+    /// generation being sent to the place.
+    pub fn open_local_source(
+        &self,
+        origin: CallOrigin,
+        grants: Grants,
+        author: (AuthorKind, u32),
+        wake: Box<dyn crate::registry::ServiceWaker>,
+    ) -> Result<LocalSource, crate::error::CommandError> {
+        let capacity = crate::settings::LiveSettings::get(&self.live.local_answers_capacity);
+        let places = core::num::NonZeroUsize::new(usize::try_from(capacity).unwrap_or(usize::MAX))
+            .ok_or_else(crate::gate::internal)?;
+        for (place, slot) in self.local_places.iter().enumerate() {
+            if crate::registry::is_open(slot.state.load(Ordering::Acquire)) {
+                continue;
+            }
+            // Under the write, the place is this opening's: a sender of an ended generation
+            // that holds a read is waited for, it sends nothing more.
+            let mut files = slot
+                .files
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let state = slot.state.load(Ordering::Acquire);
+            if crate::registry::is_open(state) {
+                // Another opening took it meanwhile.
+                continue;
+            }
+            let generation = crate::registry::generation_of(state).saturating_add(1);
+            // What came after the close of its last source goes, each through `taken`.
+            if let Some(old) = files.as_ref() {
+                while let Some(left) = old.answers.pop().or_else(|| old.overflow.pop()) {
+                    self.local_answer_late(left);
+                }
+            }
+            let kept = files
+                .take()
+                .filter(|kept| kept.answers.capacity() == places.get());
+            let made = match kept {
+                Some(mut kept) => {
+                    kept.waker = wake;
+                    kept
+                }
+                None => crate::registry::LocalFiles {
+                    answers: t3dd_collections::BoundedQueue::new(places),
+                    overflow: t3dd_collections::BoundedQueue::new(places),
+                    waker: wake,
+                },
+            };
+            *files = Some(made);
+            slot.capacity.store(capacity, Ordering::Relaxed);
+            slot.taken.store(0, Ordering::Relaxed);
+            slot.wake_asked.store(false, Ordering::Relaxed);
+            slot.reader
+                .store(crate::events::thread_number(), Ordering::Relaxed);
+            slot.origin.store(origin as u8, Ordering::Relaxed);
+            slot.unplaced.store(0, Ordering::Relaxed);
+            slot.dropped.store(0, Ordering::Relaxed);
+            for count in &slot.reserve {
+                count.store(0, Ordering::Relaxed);
+            }
+            // Published last, with all the above.
+            slot.state.store(
+                crate::registry::state_of(generation, true),
+                Ordering::Release,
+            );
+            drop(files);
+            let number = crate::ids::LOCAL_SOURCE_FIRST
+                + u32::try_from(place).map_err(|_| crate::gate::internal())?;
+            let mut source = CallSource::new(number, origin, grants, author, false);
+            source.local = Some((place, generation));
+            return Ok(LocalSource {
+                source,
+                place,
+                generation,
+                registry: self.number,
+            });
+        }
+        let most = u64::try_from(self.local_places.len()).unwrap_or(u64::MAX);
+        let setting = "command.local.sources_max";
+        Err(crate::error::CommandError::built(
+            codes::LIMIT_EXCEEDED,
+            &crate::error::BUILT,
+            format!("every place of a local source is held: {most}, the most {setting} allows"),
+            vec![
+                ("setting", t3dd_base::BuiltDetail::Text(setting.to_owned())),
+                ("most", t3dd_base::BuiltDetail::Unsigned(most)),
+            ],
+        ))
     }
 }
 

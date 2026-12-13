@@ -150,7 +150,7 @@ impl ScriptInboxes {
 
 impl Registry {
     /// The next envelope for the endpoint: the answers to the calls of a replay of
-    /// `script.run` go to its job instead, and wake it.
+    /// `script.run` go to its job instead, and wake it; what each take does is `taken`.
     pub fn take_outbound(&self) -> Option<Box<Envelope>> {
         loop {
             let envelope = match self.outbound.pop() {
@@ -167,37 +167,43 @@ impl Registry {
                 }
                 None => return None,
             };
-            // The end of a job: kept for `job.status`, here, off every frame.
-            if envelope.job.is_some() {
-                self.keep_job_outcome(&envelope);
+            if let Some(envelope) = self.taken(envelope) {
+                return Some(envelope);
             }
-            let run = envelope.invocation.source.run;
-            // The answer to a game action of a replay ended may be the last its track waited
-            // for before the mark of that end.
-            let plays = run != 0 && envelope.stamp.is_some();
-            if run < SCRIPT_RUN_BASE || self.scripts.active.load(Ordering::Acquire) == 0 {
+        }
+    }
+
+    /// The half of a take that follows the end of a job kept (`Registry::taken`): the answer
+    /// to a call of a replay of `script.run` goes to its script, which it wakes, and `None`; any
+    /// other answer comes back.
+    pub(crate) fn to_its_script(&self, envelope: Box<Envelope>) -> Option<Box<Envelope>> {
+        let run = envelope.invocation.source.run;
+        // The answer to a game action of a replay ended may be the last its track waited
+        // for before the mark of that end.
+        let plays = run != 0 && envelope.stamp.is_some();
+        if run < SCRIPT_RUN_BASE || self.scripts.active.load(Ordering::Acquire) == 0 {
+            if plays {
+                self.answered_after_end(run, envelope.track, envelope.invocation);
+            }
+            return Some(envelope);
+        }
+        let job = {
+            let Ok(mut inboxes) = self.scripts.inboxes.lock() else {
+                return Some(envelope);
+            };
+            let Some(inbox) = inboxes.iter_mut().find(|inbox| inbox.run == run) else {
+                // Under the lock of the inboxes: the end of its replay handed its marks over
+                // already, each with the calls it awaits, this one among them if it is one.
                 if plays {
                     self.answered_after_end(run, envelope.track, envelope.invocation);
                 }
                 return Some(envelope);
-            }
-            let job = {
-                let Ok(mut inboxes) = self.scripts.inboxes.lock() else {
-                    return Some(envelope);
-                };
-                let Some(inbox) = inboxes.iter_mut().find(|inbox| inbox.run == run) else {
-                    // Under the lock of the inboxes: the end of its replay handed its marks over
-                    // already, each with the calls it awaits, this one among them if it is one.
-                    if plays {
-                        self.answered_after_end(run, envelope.track, envelope.invocation);
-                    }
-                    return Some(envelope);
-                };
-                inbox.answers.push(envelope);
-                inbox.job
             };
-            self.wake_job(job);
-        }
+            inbox.answers.push(envelope);
+            inbox.job
+        };
+        self.wake_job(job);
+        None
     }
 
     /// Wakes the replay of `script.run` whose source is `source`: a person approved one of

@@ -466,6 +466,26 @@ pub struct CommandLocalSettings {
               origin = "reasoning: a continuous gesture sends a call per image, read at most an image later; four images in flight make four calls in flight; twice that lets two gestures pass at once without a miss; to_measure: bench/editeur-interface-locale",
               sources = "project, user, session", writer = author)]
     pub envelope_reserve: u32,
+
+    /// The local sources the host may hold open at once: the calls of a window of the program
+    /// whose answers come to it apart, never through the queue the link reads. The index of
+    /// their places costs a word each; the queue of a place is made at its opening only. At 0,
+    /// no local source opens.
+    #[reflect(range(b::LOCAL_SOURCES_MAX_LEAST..=b::LOCAL_SOURCES_MAX_MOST), unit = "count(sources)")]
+    #[setting(default = d::LOCAL_SOURCES_MAX, machine = none,
+              origin = "reasoning: the editor opens three local sources (its window, the window of the settings, the reader of the schema), and one more for a tool in the same process",
+              sources = "project", writer = author,
+              takes_effect = reload(resource("command_registry"), reason = "the index of the places is made when the registry freezes"))]
+    pub sources_max: u32,
+
+    /// The answers a local source holds in flight: a call that would pass them is refused
+    /// `command.busy`, nothing lost. Its queue and its overflow take two words a place.
+    #[reflect(range(b::LOCAL_ANSWERS_CAPACITY_LEAST..=b::LOCAL_ANSWERS_CAPACITY_MOST), unit = "count(envelopes)")]
+    #[setting(default = d::LOCAL_ANSWERS_CAPACITY, machine = none,
+              origin = "reasoning: a call holds at most four places; 64 leave sixteen calls in flight at worst, more than the reserve of envelopes and a burst of a window",
+              sources = "project", writer = author,
+              takes_effect = reload(resource("local_source_queue"), reason = "the queue of a place is made again at its next opening when its capacity differs"))]
+    pub answers_capacity: u32,
 }
 
 /// The settings `job.*`: the background jobs of the commands.
@@ -854,6 +874,8 @@ impl CommandCoreSettings {
             event_read_wait_max_ms: self.event.read_wait_max_ms,
             event_sort_interval_us: self.event.sort_interval_us,
             local_envelope_reserve: self.local.envelope_reserve,
+            local_sources_max: self.local.sources_max,
+            local_answers_capacity: self.local.answers_capacity,
             confirmation_ttl_ms: self.confirmation.ttl_ms,
             confirmation_max_pending: self.confirmation.max_pending,
             gesture_max_duration_ms: self.gesture.max_duration_ms,

@@ -19,10 +19,12 @@ mod history;
 mod idle;
 mod jobs;
 mod local;
+mod local_source;
 mod lot;
 mod play;
 mod replay_confirmation;
 mod replay_ends;
+mod track_waker;
 
 use core::any::{Any, TypeId};
 use std::collections::VecDeque;

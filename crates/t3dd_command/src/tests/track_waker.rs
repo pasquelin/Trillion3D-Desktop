@@ -1,0 +1,477 @@
+//! A track with its own wake, and the stop of a host whose program holds the main track
+//! (docs/design/commandes.md, amendment 82 points 14, 15 and 15b): what touches the track wakes
+//! its holder, never the service, and nothing on the holder's own thread; the stop passes a main
+//! track closed for good.
+
+use core::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use t3dd_base::test_support::Outcome;
+
+use super::global_service::{CountingWaker, count_service_wakes, wakes_of};
+use super::*;
+use crate::boundary::{GlobalCommands, apply_global_writes};
+use crate::codes;
+use crate::envelope::Status;
+use crate::gate::{CallRequest, CallTicket};
+
+/// The value the stop of the tests sets on what the lot lends: it ran.
+const HALTED: i64 = 4242;
+
+/// A global command of test that stands for the stop of the host.
+static GI_HALT: CommandDecl = CommandDecl::new(
+    "gi.stop",
+    "Stop the host of the tests.",
+    desc!(ValueArgs),
+    desc!(ValueResult),
+    Entry::Control(gi_set),
+)
+.examples(&[Example {
+    args: "{\"value\":1}",
+    result: None,
+}])
+.plan(gi_set_plan)
+.global();
+
+static WAKER_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&GI_SET, &GI_HALT],
+    topics: &[],
+};
+
+/// A registry of the foundation, the module `demo`, `gi.set` and the stop of the tests, of
+/// `values`.
+fn waker_registry(values: &CommandSettingsValues) -> Outcome<Registry> {
+    Ok(registry_with(values, host(true), |builder| {
+        builder.add_set(&WAKER_SET)?;
+        builder.stop_command(&GI_HALT);
+        Ok(())
+    })?)
+}
+
+/// A count of wakes, and a waker that counts in it.
+fn counted() -> (Arc<AtomicUsize>, Box<dyn crate::registry::ServiceWaker>) {
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let waker = Box::new(CountingWaker(Arc::clone(&wakes)));
+    (wakes, waker)
+}
+
+/// Sets the own wake of `track` from another thread, which becomes its holder: this thread is
+/// not. Its count of wakes.
+fn held_elsewhere(registry: &Registry, track: TrackId) -> Outcome<Arc<AtomicUsize>> {
+    let (wakes, waker) = counted();
+    let set = std::thread::scope(|scope| {
+        scope
+            .spawn(|| registry.set_track_waker(track, waker))
+            .join()
+    })
+    .map_err(|_| "the holder panicked")?;
+    assert!(set, "the own wake is set once");
+    Ok(wakes)
+}
+
+/// A call of `name` to `value` by `source`, queued.
+fn queue(registry: &Registry, source: &mut CallSource, name: &str, value: i64) -> Outcome {
+    match registry.call(
+        source,
+        CallRequest::json(name, &format!("{{\"value\":{value}}}")),
+    ) {
+        CallTicket::Queued(_) => Ok(()),
+        CallTicket::Ready(envelope) => Err(format!("refused at once: {envelope:?}").into()),
+    }
+}
+
+/// A fresh registry, its main track open with its own wake held elsewhere, the wake of the
+/// service counted: the counts of the own wake and of the service.
+fn fresh() -> Outcome<(Registry, Track, Arc<AtomicUsize>, Arc<AtomicUsize>)> {
+    let registry = waker_registry(&settings())?;
+    let service = count_service_wakes(&registry);
+    let track = Track::open(&registry, TrackId::MAIN)?;
+    let own = held_elsewhere(&registry, TrackId::MAIN)?;
+    Ok((registry, track, own, service))
+}
+
+#[test]
+fn a_track_waker_wakes_the_holder_and_not_the_service() -> Outcome {
+    // A deposit.
+    let (registry, _track, own, service) = fresh()?;
+    queue(&registry, &mut interface(), "demo.set", 1)?;
+    assert_eq!((wakes_of(&own), wakes_of(&service)), (1, 0));
+    assert!(registry.track_ready(TrackId::MAIN));
+
+    // A boundary that leaves calls the budget cut.
+    let (registry, mut track, own, service) = fresh()?;
+    for value in 0..3 {
+        queue(&registry, &mut interface(), "demo.set", value)?;
+    }
+    track.step(&registry);
+    track.budget.budget_permille = 1;
+    registry
+        .boundary_clock_advance
+        .store(track.budget.step_ns, Ordering::Relaxed);
+    for value in 0..3 {
+        queue(&registry, &mut interface(), "demo.set", value)?;
+    }
+    let before = wakes_of(&own);
+    let report = track.step_leaving_reads(&registry);
+    assert!(report.deferred_by_budget > 0, "{report:?}");
+    assert_eq!((wakes_of(&own), wakes_of(&service)), (before + 1, 0));
+
+    // Node 2 that leaves reads.
+    let (registry, mut track, own, service) = fresh()?;
+    for _ in 0..2 {
+        let CallTicket::Queued(_) =
+            registry.call(&mut interface(), CallRequest::json("demo.get", "{}"))
+        else {
+            return Err("a read is queued".into());
+        };
+    }
+    track.step_leaving_reads(&registry);
+    let before = wakes_of(&own);
+    let reads = crate::boundary::boundary_read_count(&track.world);
+    let report = crate::boundary::play_boundary_reads(&registry, &track.world, 1..reads, Nanos(0));
+    assert!(report.left > 0, "{report:?}");
+    assert_eq!((wakes_of(&own), wakes_of(&service)), (before + 1, 0));
+
+    // Room made for the answers the boundary left waiting.
+    let values = {
+        let mut values = settings();
+        least_queues(&mut values);
+        values
+    };
+    let registry = waker_registry(&values)?;
+    let service = count_service_wakes(&registry);
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let own = held_elsewhere(&registry, TrackId::MAIN)?;
+    while registry.outbound.push(filler()).is_ok() {}
+    queue(&registry, &mut interface(), "demo.set", 1)?;
+    track.step(&registry);
+    let before = wakes_of(&own);
+    assert!(registry.take_outbound().is_some());
+    assert_eq!((wakes_of(&own), wakes_of(&service)), (before + 1, 0));
+
+    // A track without its own wake wakes the service, as before.
+    let registry = waker_registry(&settings())?;
+    let service = count_service_wakes(&registry);
+    let _track = Track::open(&registry, TrackId::MAIN)?;
+    queue(&registry, &mut interface(), "demo.set", 1)?;
+    assert_eq!(wakes_of(&service), 1);
+    assert!(!registry.track_ready(TrackId::MAIN));
+    Ok(())
+}
+
+#[test]
+fn a_boundary_with_its_own_waker_wakes_the_global_service() -> Outcome {
+    let (registry, mut track, own, service) = fresh()?;
+    queue(&registry, &mut interface(), "gi.set", 5)?;
+    assert_eq!(wakes_of(&service), 0, "the deposit wakes the holder only");
+    let report = track.step(&registry);
+    assert_eq!(report.global, 1);
+    assert_eq!(wakes_of(&service), 1, "node S2 is woken once");
+    assert!(registry.global_wake_asked.load(Ordering::Acquire));
+    assert!(registry.global_work());
+    assert_eq!(wakes_of(&own), 1);
+    Ok(())
+}
+
+#[test]
+fn a_budget_cut_on_the_holder_thread_calls_no_waker() -> Outcome {
+    let registry = waker_registry(&settings())?;
+    let service = count_service_wakes(&registry);
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    // This thread holds the track.
+    let (own, waker) = counted();
+    assert!(registry.set_track_waker(TrackId::MAIN, waker));
+    track.budget.budget_permille = 1;
+    registry
+        .boundary_clock_advance
+        .store(track.budget.step_ns, Ordering::Relaxed);
+    for value in 0..3 {
+        queue(&registry, &mut interface(), "demo.set", value)?;
+    }
+    for _ in 0..2 {
+        let CallTicket::Queued(_) =
+            registry.call(&mut interface(), CallRequest::json("demo.get", "{}"))
+        else {
+            return Err("a read is queued".into());
+        };
+    }
+    let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
+    assert!(
+        !inbound.wake_asked.load(Ordering::Acquire),
+        "its deposits raise nothing"
+    );
+    let report = track.step_leaving_reads(&registry);
+    let goes_on = report.deferred_by_budget > 0;
+    assert!(goes_on, "{report:?}");
+    let reads = crate::boundary::boundary_read_count(&track.world);
+    crate::boundary::play_boundary_reads(&registry, &track.world, 1..reads.max(2), Nanos(0));
+    assert_eq!((wakes_of(&own), wakes_of(&service)), (0, 0));
+    assert!(
+        !inbound.wake_asked.load(Ordering::Acquire),
+        "the mark stays down"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_track_with_its_own_waker_opens_again_on_its_holder_only() -> Outcome {
+    let (registry, _track, _own, _service) = fresh()?;
+    let limits = PlayLimits::with_rules(STEPS_NONZERO);
+    let refused = registry
+        .open_track(TrackId::MAIN, &limits)
+        .err()
+        .ok_or("another thread is refused")?;
+    assert_eq!(refused.code(), codes::INVALID_STATE);
+    assert!(
+        registry.track_ready(TrackId::MAIN),
+        "the track stays as it was"
+    );
+    Ok(())
+}
+
+/// What the lot of the service lends and holds for node S2.
+struct Service {
+    global: GlobalCommands,
+    lent: TestWorld,
+    steps: HistoryStore,
+}
+
+impl Service {
+    fn open(registry: &Registry) -> Outcome<Self> {
+        let limits = PlayLimits::with_rules(STEPS_NONZERO);
+        Ok(Self {
+            global: registry.open_global().ok_or("a range of identities")?,
+            lent: TestWorld::lent(&limits),
+            steps: HistoryStore::new(HistoryBounds {
+                max_steps: 1000,
+                max_bytes: 1 << 20,
+            }),
+        })
+    }
+
+    /// A lot of the loop of the service of a host whose program holds the main track: the stop
+    /// released when the main track is closed, then node S2.
+    fn lot(&mut self, registry: &Registry) -> bool {
+        let released = registry.release_stop_without_main_track();
+        apply_global_writes(
+            registry,
+            self.global
+                .input(&mut self.lent, &mut self.steps, TickIndex(0), None, None),
+        );
+        released
+    }
+}
+
+/// The stop of the tests, asked by `source`.
+fn ask_the_stop(registry: &Registry, source: &mut CallSource) -> Outcome {
+    match registry.call(
+        source,
+        CallRequest::json("gi.stop", &format!("{{\"value\":{HALTED}}}")),
+    ) {
+        CallTicket::Queued(_) => Ok(()),
+        CallTicket::Ready(envelope) => Err(format!("the stop refused: {envelope:?}").into()),
+    }
+}
+
+#[test]
+fn a_stop_after_the_main_track_closed_passes() -> Outcome {
+    // A stop asked once the main track closed for good.
+    let (registry, track, _own, service) = fresh()?;
+    let mut lot = Service::open(&registry)?;
+    registry.close_track_for_good(track.commands, None);
+    assert!(!registry.track_ready(TrackId::MAIN));
+    // The lot the closing woke: nothing to release yet.
+    assert!(!lot.lot(&registry));
+    let woken = wakes_of(&service);
+    ask_the_stop(&registry, &mut interface())?;
+    assert_eq!(wakes_of(&service), woken + 1, "the gate wakes the service");
+    assert!(lot.lot(&registry), "the next lot releases it");
+    assert_eq!(lot.lent.value, HALTED, "node S2 ran it");
+
+    // A stop held when the main track closes: released by the lot the closing wakes.
+    let (registry, track, _own, service) = fresh()?;
+    let mut lot = Service::open(&registry)?;
+    ask_the_stop(&registry, &mut interface())?;
+    assert!(!lot.lot(&registry), "held while the track is open");
+    assert_ne!(lot.lent.value, HALTED);
+    let woken = wakes_of(&service);
+    registry.close_track_for_good(track.commands, None);
+    assert_eq!(
+        wakes_of(&service),
+        woken + 1,
+        "the closing wakes the service"
+    );
+    assert!(lot.lot(&registry));
+    assert_eq!(lot.lent.value, HALTED);
+    Ok(())
+}
+
+#[test]
+fn a_stop_racing_the_closing_of_the_main_track_passes() -> Outcome {
+    // The closing at each place of the gate: before its read of the track, between that read and
+    // the exchange of the place of the stop, and after its deposit.
+    for when in 0..3 {
+        let (registry, track, _own, service) = fresh()?;
+        let registry = Arc::new(registry);
+        let mut lot = Service::open(&registry)?;
+        let commands = Rc::new(RefCell::new(Some(track.commands)));
+        let close = {
+            let (registry, commands) = (Arc::clone(&registry), Rc::clone(&commands));
+            move || {
+                if let Some(commands) = commands.borrow_mut().take() {
+                    registry.close_track_for_good(commands, None);
+                }
+            }
+        };
+        match when {
+            0 => close(),
+            1 => crate::boundary::BEFORE_STOP_PLACE.with(|pause| {
+                *pause.borrow_mut() = Some(Box::new(close.clone()));
+            }),
+            _ => {}
+        }
+        ask_the_stop(&registry, &mut interface())?;
+        crate::boundary::BEFORE_STOP_PLACE.with(|pause| pause.borrow_mut().take());
+        if when == 2 {
+            close();
+        }
+        assert!(wakes_of(&service) >= 1, "case {when}: the service is woken");
+        assert!(lot.lot(&registry), "case {when}: the lot releases the stop");
+        assert_eq!(lot.lent.value, HALTED, "case {when}: node S2 ran it");
+    }
+    Ok(())
+}
+
+#[test]
+fn global_calls_before_the_stop_keep_their_place_during_a_pass() -> Outcome {
+    let (registry, track, _own, _service) = fresh()?;
+    let registry = Arc::new(registry);
+    let mut lot = Service::open(&registry)?;
+    let track = Rc::new(RefCell::new(Some(track)));
+    let mut first = interface();
+    // Two global calls the pass begins with.
+    queue(&registry, &mut first, "gi.set", 1)?;
+    queue(&registry, &mut first, "gi.set", 2)?;
+    if let Some(track) = track.borrow_mut().as_mut() {
+        track.step(&registry);
+    }
+    // During the pass: two more global calls, handed on by the last boundary of the main track;
+    // the track closed for good; then the stop.
+    let during = {
+        let (registry, track) = (Arc::clone(&registry), Rc::clone(&track));
+        let mut source = interface();
+        move || {
+            let Some(mut held) = track.borrow_mut().take() else {
+                return;
+            };
+            for value in [3, 4] {
+                let _ = registry.call(
+                    &mut source,
+                    CallRequest::json("gi.set", &format!("{{\"value\":{value}}}")),
+                );
+            }
+            held.step(&registry);
+            registry.close_track_for_good(held.commands, None);
+            let _ = registry.call(
+                &mut source,
+                CallRequest::json("gi.stop", &format!("{{\"value\":{HALTED}}}")),
+            );
+        }
+    };
+    crate::boundary::IN_GLOBAL_PASS.with(|pause| *pause.borrow_mut() = Some(Box::new(during)));
+    assert!(!lot.lot(&registry), "no stop is held before the pass");
+    crate::boundary::IN_GLOBAL_PASS.with(|pause| pause.borrow_mut().take());
+    assert_eq!(
+        registry.stop_state.load(Ordering::Acquire),
+        crate::registry::STOP_HELD,
+        "never released during the pass"
+    );
+    assert_eq!(
+        registry.global_queue.len(),
+        2,
+        "the two calls before the stop wait"
+    );
+    // The next lot releases it after them, and node S2 plays them all before it.
+    assert!(lot.lot(&registry));
+    assert_eq!(lot.lent.value, HALTED, "the stop ran last");
+    let order: Vec<i64> = drain(&registry)
+        .iter()
+        .filter(|envelope| envelope.status == Status::Done)
+        .filter_map(|envelope| {
+            envelope
+                .result_as::<ValueResult>()
+                .map(|result| result.value)
+        })
+        .collect();
+    assert_eq!(order, [1, 2, 3, 4, HALTED]);
+    Ok(())
+}
+
+// --- The model of the mark of a track with its own wake ---------------------------------------
+
+impl crate::registry::Mark for loom::sync::atomic::AtomicBool {
+    fn load(&self, order: Ordering) -> bool {
+        loom::sync::atomic::AtomicBool::load(self, order)
+    }
+
+    fn swap(&self, value: bool, order: Ordering) -> bool {
+        loom::sync::atomic::AtomicBool::swap(self, value, order)
+    }
+
+    fn store(&self, value: bool, order: Ordering) {
+        loom::sync::atomic::AtomicBool::store(self, value, order);
+    }
+
+    fn fence(order: Ordering) {
+        loom::sync::atomic::fence(order);
+    }
+}
+
+#[test]
+fn loom_track_waker_loses_no_wake() {
+    loom::model(|| {
+        use loom::sync::Arc as ModelArc;
+        use loom::sync::atomic::{AtomicBool as ModelBool, AtomicUsize as ModelUsize};
+        let mark = ModelArc::new(ModelBool::new(false));
+        let queue = ModelArc::new(ModelUsize::new(0));
+        let wakes = ModelArc::new(ModelUsize::new(0));
+        // A deposit of another thread: the call in the queue, then the mark, the own wake for
+        // whoever raised it.
+        let deposit = {
+            let (mark, queue, wakes) = (
+                ModelArc::clone(&mark),
+                ModelArc::clone(&queue),
+                ModelArc::clone(&wakes),
+            );
+            loom::thread::spawn(move || {
+                queue.fetch_add(1, Ordering::SeqCst);
+                if crate::registry::raise_mark(&*mark) {
+                    wakes.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        };
+        // The boundary of the holder: the mark lowered, then the queue read.
+        let read = queue_read(&mark, &queue);
+        deposit.join().unwrap_or(());
+        // A call the boundary did not see has woken the holder.
+        if read == 0 {
+            assert_eq!(
+                wakes.load(Ordering::SeqCst),
+                1,
+                "a deposit left without a wake"
+            );
+        }
+    });
+}
+
+/// The boundary of the model: lowers the mark, then reads what the queue holds.
+fn queue_read(
+    mark: &loom::sync::atomic::AtomicBool,
+    queue: &loom::sync::atomic::AtomicUsize,
+) -> usize {
+    crate::registry::lower_mark(mark);
+    queue.load(Ordering::SeqCst)
+}

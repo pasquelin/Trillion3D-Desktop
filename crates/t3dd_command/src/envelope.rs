@@ -210,6 +210,15 @@ pub struct Envelope {
     /// first give back, only for a source that keeps envelopes; boxed, so that any other envelope
     /// carries one empty word.
     pub(crate) kept: Option<Box<KeptBoxes>>,
+    /// The places of answers this call still holds in the queue of its local source
+    /// (docs/design/commandes.md, amendment 82 point 10): taken at the gate, one for each answer
+    /// the call may still give; 0 for a call of any other source. It travels with the call from
+    /// one path to the next; a hand over leaves one with the answer given now and moves the rest
+    /// to who carries the call on (`hand_over`).
+    pub(crate) local_promised: u8,
+    /// The generation of the place of the local source these places were taken in: an answer
+    /// of a generation ended is let go, never given to the next holder of the place.
+    pub(crate) local_generation: u64,
 }
 
 /// The boxes of the last command of an envelope a source keeps (docs/design/commandes.md,
@@ -417,6 +426,8 @@ impl Envelope {
             args_ref: ArgsRef::default(),
             prepared: None,
             kept: None,
+            local_promised: 0,
+            local_generation: 0,
         }
     }
 
@@ -597,7 +608,12 @@ impl Envelope {
 
     /// The call handed over to who carries it on (a job, a confirmation): its arguments
     /// and its result move into a pending envelope of the same call; this one keeps the rest.
+    /// Of the places of answers of a local source the call holds, this one keeps the place of
+    /// the answer it gives now, and the call carried on takes the others (amendment 82 point 10).
     pub(crate) fn hand_over(&mut self) -> Box<Envelope> {
+        let kept_here = self.local_promised.min(1);
+        let handed = self.local_promised - kept_here;
+        self.local_promised = kept_here;
         Box::new(Envelope {
             invocation: self.invocation,
             command: self.command,
@@ -630,6 +646,8 @@ impl Envelope {
             prepared: self.prepared.take(),
             // The kept boxes stay with this envelope, which its caller gives back.
             kept: None,
+            local_promised: handed,
+            local_generation: self.local_generation,
         })
     }
 
@@ -705,6 +723,9 @@ impl Envelope {
             args_ref: self.args_ref,
             prepared: None,
             kept: None,
+            // A copy holds no place of answer: only the call does.
+            local_promised: 0,
+            local_generation: 0,
         }
     }
 

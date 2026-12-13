@@ -140,7 +140,7 @@ pub use decl::{
     PrepareFn, Prepared, Resumable, Scope, SystemSendable, TopicDecl, TypedCommand, UndoKind,
     WhenModuleOff,
 };
-pub use endpoint::{CallSource, Grants, KeyTaking, ReserveCounts};
+pub use endpoint::{CallSource, Grants, KeyTaking, LocalSource, ReserveCounts};
 pub use envelope::{
     Envelope, InPlace, JsonMeasure, MAX_WARNINGS_DEFAULT, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST,
     MAX_WARNINGS_SETTING, RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings,

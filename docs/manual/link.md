@@ -34,7 +34,10 @@ The entry point serves every connection on **one thread**, `t3dd-link`, listed b
 stack are the settings `task.dedicated_class.link` and `task.stack_bytes.dedicated.link` (see
 [The scheduler](scheduler.md)). At rest the thread sleeps in the wait of the system: a host
 nobody talks to pays nothing per image. When answers wait for a client, the frame rings the
-thread once, by one call to the system, without a lock and without an allocation.
+thread once, by one call to the system, without a lock and without an allocation. The queue
+the link reads carries the answers of its connections only: a window of the program that calls
+the host on its own thread has a local source, whose answers come to it apart, never through
+the link.
 
 ## Where it listens, and who may connect
 

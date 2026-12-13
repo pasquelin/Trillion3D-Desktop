@@ -1778,7 +1778,7 @@ fn conduct(host: &mut Prepared3) -> bool {
 }
 
 /// A waker of the conductor that counts its wakes.
-struct CountingWaker(std::sync::Arc<core::sync::atomic::AtomicUsize>);
+pub(super) struct CountingWaker(pub(super) std::sync::Arc<core::sync::atomic::AtomicUsize>);
 
 impl crate::registry::ServiceWaker for CountingWaker {
     fn wake(&self) {

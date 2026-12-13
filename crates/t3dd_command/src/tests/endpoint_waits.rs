@@ -198,7 +198,7 @@ fn a_dropped_wait_leaves_its_source_and_its_deadline() -> Outcome {
 }
 
 /// Counts the wakes of the endpoint of a registry.
-struct CountedWakes(std::sync::Arc<core::sync::atomic::AtomicU32>);
+pub(super) struct CountedWakes(pub(super) std::sync::Arc<core::sync::atomic::AtomicU32>);
 
 impl crate::OutboundWaker for CountedWakes {
     fn wake(&self) {

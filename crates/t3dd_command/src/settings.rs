@@ -123,6 +123,16 @@ pub mod defaults {
     /// later; four images in flight make at most four calls in flight; twice that lets two
     /// gestures pass at once (the camera and a slider) without a miss.
     pub const LOCAL_ENVELOPE_RESERVE: u32 = 8;
+    /// Setting default (command.local.sources_max): the editor opens three local sources (its
+    /// window, the window of the settings, the reader of the schema), and one more for a tool in
+    /// the same process; the index costs a word per place, the queue is made at an opening only.
+    pub const LOCAL_SOURCES_MAX: u32 = 4;
+    /// Setting default (command.local.answers_capacity): a call holds at most four places (its
+    /// answer, a confirmation, a job, an end on an event); 64 leave sixteen calls in flight at
+    /// worst, more than the reserve and than a burst of a window, which reads a page of settings
+    /// in a few tens of calls answered mostly at once; the queue and its overflow make 1 KiB per
+    /// local source open.
+    pub const LOCAL_ANSWERS_CAPACITY: u32 = 64;
     /// Setting default (confirmation.ttl_ms): the time a person reads a plan and answers.
     pub const CONFIRMATION_TTL_MS: u32 = 300_000;
     /// Setting default (confirmation.max_pending): a person decides a few requests at a time.
@@ -334,6 +344,18 @@ pub mod bounds {
     /// boxes, small beside the journal of its arguments (docs/design/commandes.md, amendment
     /// 85 point 17).
     pub const LOCAL_ENVELOPE_RESERVE_MOST: u32 = 64;
+    /// Setting bound (command.local.sources_max): no local source, `open_local_source` refused.
+    pub const LOCAL_SOURCES_MAX_LEAST: u32 = 0;
+    /// Setting bound (command.local.sources_max): the numbers of the local sources are a range of
+    /// their own, just under the reserved sources, fixed at compilation
+    /// (`crate::ids::LOCAL_SOURCE_FIRST`): it holds this many.
+    pub const LOCAL_SOURCES_MAX_MOST: u32 = 64;
+    /// Setting bound (command.local.answers_capacity): the four places one call may hold.
+    pub const LOCAL_ANSWERS_CAPACITY_LEAST: u32 = 4;
+    /// Setting bound (command.local.answers_capacity): 64 KiB per source, 4 MiB for 64 sources,
+    /// as much as one ring of the journal at its default; past it, a source would hold more
+    /// answers in flight than its track reads at one boundary (`command.inbound_capacity`).
+    pub const LOCAL_ANSWERS_CAPACITY_MOST: u32 = 4096;
     /// Setting bound (job.finished_kept): no end kept.
     pub const JOB_FINISHED_KEPT_LEAST: u32 = 0;
     /// Setting bound (job.finished_kept): the most ends kept.
@@ -512,6 +534,11 @@ pub struct CommandSettingsValues {
     /// its next calls; 0 keeps none. Read by the gate at each call, taken at the next give back
     /// for a smaller reserve, at the next `CallSource::reserve_envelopes` for a greater.
     pub local_envelope_reserve: u32,
+    /// `command.local.sources_max`: the places of local sources, the index made at the freeze.
+    pub local_sources_max: u32,
+    /// `command.local.answers_capacity`: the answers a local source holds in flight, read at each
+    /// opening of a place.
+    pub local_answers_capacity: u32,
     /// `confirmation.ttl_ms`.
     pub confirmation_ttl_ms: u32,
     /// `confirmation.max_pending`.
@@ -580,6 +607,8 @@ impl CommandSettingsValues {
             event_read_wait_max_ms: defaults::EVENT_READ_WAIT_MAX_MS,
             event_sort_interval_us: defaults::EVENT_SORT_INTERVAL_US,
             local_envelope_reserve: defaults::LOCAL_ENVELOPE_RESERVE,
+            local_sources_max: defaults::LOCAL_SOURCES_MAX,
+            local_answers_capacity: defaults::LOCAL_ANSWERS_CAPACITY,
             confirmation_ttl_ms: defaults::CONFIRMATION_TTL_MS,
             confirmation_max_pending: defaults::CONFIRMATION_MAX_PENDING,
             gesture_max_duration_ms: defaults::GESTURE_MAX_DURATION_MS,
@@ -745,6 +774,18 @@ impl CommandSettingsValues {
                 wide(self.local_envelope_reserve),
                 wide(b::LOCAL_ENVELOPE_RESERVE_LEAST),
                 wide(b::LOCAL_ENVELOPE_RESERVE_MOST),
+            ),
+            (
+                "command.local.sources_max",
+                wide(self.local_sources_max),
+                wide(b::LOCAL_SOURCES_MAX_LEAST),
+                wide(b::LOCAL_SOURCES_MAX_MOST),
+            ),
+            (
+                "command.local.answers_capacity",
+                wide(self.local_answers_capacity),
+                wide(b::LOCAL_ANSWERS_CAPACITY_LEAST),
+                wide(b::LOCAL_ANSWERS_CAPACITY_MOST),
             ),
             (
                 "confirmation.ttl_ms",
@@ -963,6 +1004,8 @@ impl CommandSettingsChanged {
             event_read_wait_max_ms,
             event_sort_interval_us,
             local_envelope_reserve,
+            local_sources_max,
+            local_answers_capacity,
             confirmation_ttl_ms,
             confirmation_max_pending,
             gesture_max_duration_ms,
@@ -1051,6 +1094,14 @@ impl CommandSettingsChanged {
             (
                 *local_envelope_reserve != after.local_envelope_reserve,
                 F::LocalEnvelopeReserve,
+            ),
+            (
+                *local_sources_max != after.local_sources_max,
+                F::LocalSourcesMax,
+            ),
+            (
+                *local_answers_capacity != after.local_answers_capacity,
+                F::LocalAnswersCapacity,
             ),
             (
                 *confirmation_ttl_ms != after.confirmation_ttl_ms,
@@ -1205,12 +1256,16 @@ pub enum SettingField {
     EventSortIntervalUs,
     /// `command.local.envelope_reserve`.
     LocalEnvelopeReserve,
+    /// `command.local.sources_max`.
+    LocalSourcesMax,
+    /// `command.local.answers_capacity`.
+    LocalAnswersCapacity,
 }
 
 impl SettingField {
     /// Fixed (structure): every field, in the order of its rank, one bit each in
     /// `CommandSettingsChanged`: the bits of `CommandSettingsChanged::ALL`.
-    pub const ALL: [SettingField; 39] = [
+    pub const ALL: [SettingField; 41] = [
         Self::InboundCapacity,
         Self::OutboundCapacity,
         Self::Suggestions,
@@ -1250,6 +1305,8 @@ impl SettingField {
         Self::EventMaxSourceSubscriptions,
         Self::EventSortIntervalUs,
         Self::LocalEnvelopeReserve,
+        Self::LocalSourcesMax,
+        Self::LocalAnswersCapacity,
     ];
 }
 
@@ -1413,6 +1470,7 @@ pub(crate) struct LiveSettings {
     pub(crate) event_read_wait_max_ms: AtomicU32,
     pub(crate) event_sort_interval_us: AtomicU32,
     pub(crate) local_envelope_reserve: AtomicU32,
+    pub(crate) local_answers_capacity: AtomicU32,
     pub(crate) confirmation_ttl_ms: AtomicU32,
     pub(crate) confirmation_max_pending: AtomicU32,
     pub(crate) gesture_max_duration_ms: AtomicU32,
@@ -1456,6 +1514,7 @@ impl LiveSettings {
             event_read_wait_max_ms: AtomicU32::new(0),
             event_sort_interval_us: AtomicU32::new(0),
             local_envelope_reserve: AtomicU32::new(0),
+            local_answers_capacity: AtomicU32::new(0),
             confirmation_ttl_ms: AtomicU32::new(0),
             confirmation_max_pending: AtomicU32::new(0),
             gesture_max_duration_ms: AtomicU32::new(0),
@@ -1566,6 +1625,11 @@ impl LiveSettings {
                 F::LocalEnvelopeReserve,
                 &self.local_envelope_reserve,
                 values.local_envelope_reserve,
+            ),
+            (
+                F::LocalAnswersCapacity,
+                &self.local_answers_capacity,
+                values.local_answers_capacity,
             ),
             (
                 F::ConfirmationTtlMs,
@@ -1795,6 +1859,10 @@ mod tests {
         (SettingField::LocalEnvelopeReserve, |v| {
             v.local_envelope_reserve += 1
         }),
+        (SettingField::LocalSourcesMax, |v| v.local_sources_max += 1),
+        (SettingField::LocalAnswersCapacity, |v| {
+            v.local_answers_capacity += 1
+        }),
         (SettingField::ConfirmationTtlMs, |v| {
             v.confirmation_ttl_ms += 1
         }),
@@ -1883,7 +1951,9 @@ mod tests {
             F::StopWaitMaxMs => F::EventMaxSourceSubscriptions,
             F::EventMaxSourceSubscriptions => F::EventSortIntervalUs,
             F::EventSortIntervalUs => F::LocalEnvelopeReserve,
-            F::LocalEnvelopeReserve => return None,
+            F::LocalEnvelopeReserve => F::LocalSourcesMax,
+            F::LocalSourcesMax => F::LocalAnswersCapacity,
+            F::LocalAnswersCapacity => return None,
         })
     }
 

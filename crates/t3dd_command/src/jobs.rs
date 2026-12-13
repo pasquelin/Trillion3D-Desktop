@@ -2505,6 +2505,9 @@ impl Registry {
     pub(crate) fn continue_as_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
         envelope.result = decl.result.default_value.map(|make| make());
         envelope.warnings = Warnings::default();
+        // A call of a local source whose declaration announced no job: the place of the end of
+        // its job, when its source has one (amendment 82 point 10).
+        self.promise_one_more(envelope, decl);
         self.start_job(envelope, decl);
     }
 
@@ -2553,11 +2556,13 @@ impl Registry {
             // It reran a call whose answer (`pending`) its caller has already, and whose
             // result comes by the job it started: kept for `job.status`, never sent twice.
             slot.keep_outcome(task.control.id, Box::new(task.envelope.duplicate()));
+            // Never sent: the places of a local source it holds go back now.
+            self.release_local(&mut task.envelope);
             self.end_job(slot, state);
             return;
         }
         self.end_job(slot, state);
-        self.deliver(task.envelope);
+        self.send_out(task.envelope);
     }
 
     /// What `job.status` reads.
