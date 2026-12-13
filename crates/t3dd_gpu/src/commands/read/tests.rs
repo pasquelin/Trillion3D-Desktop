@@ -161,6 +161,68 @@ fn texels_sent_follow_the_step_of_the_rows() {
     assert_eq!(read, pattern, "the rows sent apart, read back as given");
 }
 
+/// `PassRecorder::upload_texels` (`docs/design/gpu.md` amendment 59 line 4): texels short of
+/// their extent, past it, or an extent of no width or no height, are refused by
+/// `gpu.out_of_bounds` before anything is taken from the ring; the bytes the extent asks
+/// (`GpuDevice::texels_upload_bytes`) are those an upload of the right length takes.
+#[test]
+fn texels_refused_take_nothing_from_the_ring() {
+    let device = device(&DeviceOptions::default());
+    service_point(&device);
+    let leased = device
+        .begin_background_region()
+        .unwrap_or_else(|error| panic!("a lease: {error}"));
+    let texture = device
+        .create_texture(
+            &TextureDesc {
+                width: 3,
+                height: 2,
+                usage: TextureUsage::COPY_DESTINATION,
+                ..texture_desc(1)
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let header = PassHeader::main(1, leased.pass_region());
+    let (region, _) = header.region.parts();
+    let taken = || {
+        device
+            .backend_ref()
+            .upload_taken(region)
+            .unwrap_or_else(|error| panic!("the bytes taken: {error}"))
+    };
+    let format = TextureFormat::Rgba8Unorm;
+    let whole: Vec<u8> = (1..=25).collect();
+    let before = taken();
+    let _tape = copy_tape(&device, &header, |pass| {
+        for (case, texels, extent) in [
+            ("short", &whole[..23], [3, 2]),
+            ("long", &whole[..], [3, 2]),
+            ("no width", &whole[..0], [0, 2]),
+            ("no height", &whole[..0], [3, 0]),
+        ] {
+            assert!(
+                matches!(
+                    pass.upload_texels(texels, texture, extent, format),
+                    Err(GpuError::OutOfBounds { .. })
+                ),
+                "{case}"
+            );
+        }
+        assert_eq!(taken(), before, "nothing taken for a refusal");
+        assert_eq!(
+            pass.upload_texels(&whole[..24], texture, [3, 2], format),
+            Ok(())
+        );
+    });
+    assert_eq!(
+        Some(taken() - before),
+        device.texels_upload_bytes([3, 2], format),
+        "the bytes of the extent taken"
+    );
+    assert_eq!(device.texels_upload_bytes([0, 2], format), None);
+}
+
 #[test]
 fn a_read_without_copy_source_is_refused_by_name() {
     // One place of ring, held: a read that made a ring would be refused for the table instead.

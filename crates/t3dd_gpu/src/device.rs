@@ -15,6 +15,7 @@ use crate::backend::submit::ReadRingId;
 use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::encode::ImageWork;
 use crate::image_gate::ImageGate;
+use crate::memory::kinds::TextureFormat;
 use crate::model::capability::{GpuCapabilities, least_common_multiple, widen_limit};
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
@@ -24,7 +25,20 @@ use crate::submit::BackgroundWork;
 use crate::surface::table::SurfaceTable;
 use crate::system::GpuSystem;
 use crate::tape::chunk_pool::Tapes;
+use crate::tape::format::EXTENT_AXES;
 use crate::watch::DeviceWatch;
+
+/// How texels sent from the processor lie in the upload ring (`GpuDevice::texels_staging`), in
+/// bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TexelsStaging {
+    /// A row of texels, packed.
+    pub(crate) packed: u64,
+    /// The step from a row to the next, at most what 32 bits count.
+    pub(crate) pitch: u64,
+    /// The bytes taken: every row on its step, the last one without its padding.
+    pub(crate) staged: u64,
+}
 
 /// A device opened on one adapter by `GpuSystem::open`. Its fields drop in the order they are
 /// declared: the realization (`backend`) comes after the parts of the layer, so that they drop
@@ -239,6 +253,57 @@ impl GpuDevice {
             widen_limit(limits.upload_align_bytes),
             widen_limit(limits.copy_row_pitch_align_bytes),
         )
+    }
+
+    /// The bytes `PassRecorder::upload_texels` takes from the upload ring for texels of
+    /// `extent` in `format`: each row on the step of the rows of a copy, the last one without
+    /// its padding. `None` for an extent of no width or no height, or past what the copy counts:
+    /// what `upload_texels` refuses. A few integer operations, no lock: a caller checks a size
+    /// before it makes its texels.
+    pub fn texels_upload_bytes(
+        &self,
+        extent: [u32; EXTENT_AXES],
+        format: TextureFormat,
+    ) -> Option<u64> {
+        self.texels_staging(extent, format)
+            .map(|staging| staging.staged)
+    }
+
+    /// How texels of `extent` in `format` lie in the upload ring: the bytes of a packed row, the
+    /// step of a row (the least multiple of the step of the rows of a copy,
+    /// `GpuLimits::copy_row_pitch_align_bytes`, and of the texel, that holds the row), and the
+    /// bytes taken, the last row without its padding. The one writing of that layout, which
+    /// `texels_upload_bytes` and `PassRecorder::upload_texels` read. `None` for an extent of no
+    /// width or no height, or a row or a whole past 32 bits for the row, 64 for the whole.
+    pub(crate) fn texels_staging(
+        &self,
+        [width, height]: [u32; EXTENT_AXES],
+        format: TextureFormat,
+    ) -> Option<TexelsStaging> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let texel = format.texel_bytes().max(1);
+        let step = least_common_multiple(
+            widen_limit(
+                self.capabilities
+                    .profile()
+                    .limits
+                    .copy_row_pitch_align_bytes,
+            ),
+            texel,
+        );
+        let packed = u64::from(width).checked_mul(texel)?;
+        let pitch = packed.checked_next_multiple_of(step)?;
+        u32::try_from(pitch).ok()?;
+        let staged = pitch
+            .checked_mul(u64::from(height - 1))?
+            .checked_add(packed)?;
+        Some(TexelsStaging {
+            packed,
+            pitch,
+            staged,
+        })
     }
 
     /// The table of the native objects of its realization now (`native_table` of `gpu.status`):

@@ -39,8 +39,8 @@ use t3dd_frame::conductor::{
 use t3dd_frame::test_support::OnDemandStage;
 use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
 use t3dd_gpu::{
-    GpuDevice, GpuHeapSettings, GpuModule, ImageAccess, MemoryKind, ResourceState, TextureDesc,
-    TextureFormat, TextureId, TextureUsage, module_device,
+    GpuDevice, GpuHeapSettings, GpuModule, ImageAccess, ResourceState, TextureDesc, TextureFormat,
+    TextureId, TextureUsage, module_device,
 };
 use t3dd_module::test_support::{
     self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, present_module, types_of,
@@ -266,19 +266,13 @@ fn readiness_requests_the_next_image() {
     let maker = weak.clone();
     let texture = std::thread::spawn(move || {
         let device = maker.upgrade().unwrap_or_else(|| panic!("the device"));
-        let desc = TextureDesc {
-            width: SIDE,
-            height: SIDE,
-            mips: 1,
-            layers: 1,
-            samples: 1,
-            format: TextureFormat::Rgba8Unorm,
-            usage: TextureUsage::COPY_DESTINATION,
-            kind: MemoryKind::Device,
-            account: t3dd_alloc::declare_account("test.readiness")
-                .unwrap_or_else(|_| panic!("an account")),
-            name: t3dd_collections::intern("readiness").unwrap_or_else(|_| panic!("a name")),
-        };
+        let desc = TextureDesc::one_level(
+            [SIDE, SIDE],
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::COPY_DESTINATION,
+            t3dd_alloc::declare_account("test.readiness").unwrap_or_else(|_| panic!("an account")),
+            t3dd_collections::intern("readiness").unwrap_or_else(|_| panic!("a name")),
+        );
         device
             .create_texture(&desc, None)
             .unwrap_or_else(|error| panic!("a texture: {error:?}"))

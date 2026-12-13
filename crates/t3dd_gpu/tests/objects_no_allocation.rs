@@ -106,18 +106,13 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
         .unwrap_or_else(|error| panic!("a buffer of its own: {error}"));
     let texture = device
         .create_texture(
-            &TextureDesc {
-                width: 64,
-                height: 64,
-                mips: 1,
-                layers: 1,
-                samples: 1,
-                format: TextureFormat::Rgba8Unorm,
-                usage: TextureUsage::SHADER_READ,
-                kind: MemoryKind::Device,
-                account: setup.account,
-                name: setup.name,
-            },
+            &TextureDesc::one_level(
+                [64, 64],
+                TextureFormat::Rgba8Unorm,
+                TextureUsage::SHADER_READ,
+                setup.account,
+                setup.name,
+            ),
             None,
         )
         .unwrap_or_else(|error| panic!("a texture: {error}"));
