@@ -32,7 +32,7 @@ pub enum Count {
 #[derive(
     Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_settings::SettingChoice, Reflect,
 )]
-#[reflect(name = "task.auto_on_off_choice")]
+#[reflect(name = "task.auto_on_off_choice", alias("gpu.on_off_choice"))]
 pub enum Choice {
     /// The derived rule decides.
     #[default]

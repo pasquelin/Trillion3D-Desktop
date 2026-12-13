@@ -3715,7 +3715,6 @@ dependencies = [
  "t3dd_journal",
  "t3dd_math",
  "t3dd_reflect_macros",
- "t3dd_topology",
  "toml_edit",
  "toml_parser",
 ]
@@ -3786,7 +3785,6 @@ dependencies = [
  "t3dd_reflect",
  "t3dd_settings",
  "t3dd_settings_macros",
- "t3dd_topology",
  "toml_edit",
  "zmij",
 ]

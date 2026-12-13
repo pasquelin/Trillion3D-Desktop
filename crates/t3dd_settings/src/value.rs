@@ -8,13 +8,12 @@ use core::fmt;
 
 use t3dd_alloc::settings::{ArenaRetention, HugePages, Prefault, ReleaseOn, TrimOnPressure};
 use t3dd_alloc::{AllocatorChoice, PoolLayout, PoolOverflow};
-use t3dd_base::{ColorSpace, NameKey, Rate};
+use t3dd_base::{ColorSpace, NameKey, Placement, Rate};
 use t3dd_collections::{NameId, name_text};
 use t3dd_command::LatePolicy;
 use t3dd_command::settings::{PersistSync, Stemming};
 use t3dd_journal::JournalLevel;
 use t3dd_math::{Vec3, Vec4};
-use t3dd_topology::Placement;
 
 /// A value of a setting. A scalar (every variant but `Text` and `List`) is copied without
 /// allocation; a text or a list is allocated by the thread that reads it, off the frame.
