@@ -1306,26 +1306,29 @@ impl Registry {
         } else {
             state & crate::registry::PLACE_OPEN != 0
         };
-        let files = slot.files.load();
-        let (true, Some(files)) = (current, files.as_deref()) else {
+        let guard = slot.files.load();
+        let (true, Some(files)) = (current, guard.as_deref()) else {
+            drop(guard);
             slot.give_places_back(generation, u32::from(promised));
             self.local_answer_late(envelope);
             return Ok(());
         };
         if promised > 0 {
-            match files.answers.push(envelope) {
-                Ok(()) => {
-                    slot.give_places_back(generation, u32::from(promised - 1));
-                    self.wake_local(slot);
-                    return Ok(());
-                }
-                // Never but for an answer of an ended generation pushed late: its places all go
-                // back, and it waits in the overflow as an answer without a place.
-                Err(back) => {
-                    slot.give_places_back(generation, u32::from(promised));
-                    envelope = back;
-                }
+            let placed = files.answers.push(envelope);
+            // The queues let go at once: an opening that waits for them waits one push at most.
+            if placed.is_ok() {
+                drop(guard);
+                slot.give_places_back(generation, u32::from(promised - 1));
+                self.wake_local(slot);
+                return Ok(());
             }
+            // Never but for an answer of an ended generation pushed late: its places all go
+            // back, and it waits in the overflow as an answer without a place.
+            slot.give_places_back(generation, u32::from(promised));
+            envelope = match placed {
+                Ok(()) => return Ok(()),
+                Err(back) => back,
+            };
         }
         // The overflow follows `command.local.answers_capacity` as its opening read it, whatever
         // the capacity of its queue made for a larger one.
@@ -1336,12 +1339,17 @@ impl Registry {
         } else {
             Err(envelope)
         };
+        drop(guard);
         match pushed {
-            // Counted and woken only while the place is still the one it was pushed for: closed
-            // or opened again meanwhile, the answer is let go with what the place holds.
+            // Counted while the place is still the generation it was pushed for. Woken while a
+            // source holds the place, whatever its generation: the answer sits in the queues its
+            // reader reads, which lets it go if it is not its own.
             Ok(()) => {
-                if slot.state.load(Ordering::Acquire) == state {
+                let now = slot.state.load(Ordering::Acquire);
+                if now == state {
                     slot.unplaced.fetch_add(1, Ordering::Relaxed);
+                }
+                if now & crate::registry::PLACE_OPEN != 0 {
                     self.wake_local(slot);
                 }
             }

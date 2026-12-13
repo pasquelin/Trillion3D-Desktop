@@ -1049,14 +1049,18 @@ fn queues_made_again_lose_no_answer_pushed_in_the_old_ones() -> Outcome {
         }),
         &CommandSettingsChanged::ALL,
     );
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let stopped = &stop;
     let (next, _) = std::thread::scope(|scope| {
+        let _stops = StopOnDrop(stopped);
         // A sender of the generation before holds the old queues across the opening: it pushes
         // once they are replaced, then lets them go.
         scope.spawn(move || {
-            while slot
-                .files
-                .load_full()
-                .is_some_and(|now| std::sync::Arc::ptr_eq(&now, &old))
+            while !stopped.load(Ordering::Relaxed)
+                && slot
+                    .files
+                    .load_full()
+                    .is_some_and(|now| std::sync::Arc::ptr_eq(&now, &old))
             {
                 std::thread::yield_now();
             }
@@ -1072,6 +1076,186 @@ fn queues_made_again_lose_no_answer_pushed_in_the_old_ones() -> Outcome {
         "the answer pushed in the old queues counted"
     );
     next.close(&registry);
+    Ok(())
+}
+
+#[test]
+fn the_end_of_a_job_sent_while_its_source_closes_is_kept_for_job_status() -> Outcome {
+    let registry = local_registry(&settings())?;
+    let runner = held_jobs(&registry);
+    let (mut local, _) = open_local(&registry)?;
+    let pending = local
+        .call(&registry, CallRequest::json("demo.run", "{}"))
+        .ready()
+        .ok_or("at once")?;
+    let job = pending.job.ok_or("the job of the call")?;
+    runner.finish(&registry);
+    let slot = registry.local_place_of(local.id()).ok_or("its place")?;
+    let files = slot.files.load_full().ok_or("its queues")?;
+    // The end of the job taken back out of its queue, never read: a sender about to push it.
+    let end = files.answers.pop().ok_or("the end of the job")?;
+    assert!(registry.job_outcome(job).is_none());
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let _stops = StopOnDrop(&stop);
+        // It holds the queues across the close, and pushes once the close took them, or closed.
+        let sender = scope.spawn(|| {
+            while !stop.load(Ordering::Relaxed) && slot.files.load().is_some() && slot.is_held() {
+                std::thread::yield_now();
+            }
+            let _ = files.answers.push(end);
+            drop(files);
+        });
+        local.close(&registry);
+        sender.join().map_err(|_| "the sender panicked")
+    })?;
+    assert!(
+        registry.job_outcome(job).is_some(),
+        "the end of the job is kept, never left in a queue nobody reads"
+    );
+    Ok(())
+}
+
+/// A wake that blocks until it is let go, or until the bound of a wait of the tests: whether it
+/// was let go in time.
+struct BlockingWaker {
+    entered: Arc<std::sync::atomic::AtomicBool>,
+    released: Arc<std::sync::atomic::AtomicBool>,
+    in_time: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl crate::registry::ServiceWaker for BlockingWaker {
+    fn wake(&self) {
+        self.entered.store(true, Ordering::SeqCst);
+        let began = std::time::Instant::now();
+        while !self.released.load(Ordering::SeqCst)
+            && began.elapsed() < t3dd_base::test_support::TEST_WAIT_LIMIT
+        {
+            std::thread::yield_now();
+        }
+        self.in_time
+            .store(self.released.load(Ordering::SeqCst), Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn a_close_never_waits_for_the_wake_of_a_sender() -> Outcome {
+    let registry = local_registry(&settings())?;
+    let flag = || Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (entered, released, in_time) = (flag(), flag(), flag());
+    let local = registry.open_local_source(
+        CallOrigin::Local,
+        Grants::interface(),
+        (AuthorKind::Person, 0),
+        Box::new(BlockingWaker {
+            entered: Arc::clone(&entered),
+            released: Arc::clone(&released),
+            in_time: Arc::clone(&in_time),
+        }),
+    )?;
+    let number = local.id();
+    std::thread::scope(|scope| {
+        // A sender whose wake blocks: the close goes on all the same.
+        let sender = scope.spawn(|| registry.send_out(unplaced(number, 1)));
+        while !entered.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        local.close(&registry);
+        released.store(true, Ordering::SeqCst);
+        sender.join().map_err(|_| "the sender panicked")
+    })?;
+    assert!(
+        in_time.load(Ordering::SeqCst),
+        "the close waited for a wake in progress"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_opening_after_a_close_ends_nothing_of_the_number() -> Outcome {
+    let registry = local_registry(&values_with(|values| values.local_sources_max = 1))?;
+    let topic = registry.topic("job.finished").ok_or("the topic")?;
+    let (first, _) = open_local(&registry)?;
+    let number = first.id();
+    first.close(&registry);
+    // A subscription made under the number once the source closed is no subscription of it.
+    registry
+        .subscribe(number, &[topic])
+        .ok_or("a subscription")?;
+    let (next, _) = open_local(&registry)?;
+    assert_eq!(
+        registry.subscribers(topic),
+        1,
+        "only a source let go has its leftovers ended"
+    );
+    next.close(&registry);
+    Ok(())
+}
+
+#[test]
+fn a_source_let_go_while_its_place_reopens_leaves_no_subscription() -> Outcome {
+    const ROUNDS: u32 = 400;
+    let registry = local_registry(&values_with(|values| values.local_sources_max = 1))?;
+    let topic = registry.topic("job.finished").ok_or("the topic")?;
+    for round in 0..ROUNDS {
+        let (local, _) = open_local(&registry)?;
+        registry
+            .subscribe(local.id(), &[topic])
+            .ok_or("a subscription")?;
+        // Let go on another thread while this one opens the place again as soon as it can.
+        let next = std::thread::scope(|scope| {
+            scope.spawn(move || drop(local));
+            loop {
+                if let Ok((next, _)) = open_local(&registry) {
+                    return next;
+                }
+                std::thread::yield_now();
+            }
+        });
+        assert_eq!(
+            registry.subscribers(topic),
+            0,
+            "round {round}: no subscription inherited"
+        );
+        next.close(&registry);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unplaced_answer_crossing_an_opening_wakes_the_next_source() -> Outcome {
+    const ROUNDS: u32 = 400;
+    let registry = local_registry(&values_with(|values| values.local_sources_max = 1))?;
+    let slot = registry.local_places.first().ok_or("its place")?;
+    let number = SourceId::live(crate::ids::local_source_number(0));
+    for round in 0..ROUNDS {
+        let (before, _) = open_local(&registry)?;
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let (next, wakes) = std::thread::scope(|scope| {
+            let _stops = StopOnDrop(&stop);
+            // A sender of answers of no generation: its last send crosses the opening.
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    let state = slot.state.load(Ordering::Acquire);
+                    registry.send_out(unplaced(number, 1));
+                    if slot.state.load(Ordering::Acquire) != state {
+                        return;
+                    }
+                }
+            });
+            before.close(&registry);
+            open_local(&registry)
+        })?;
+        let files = slot.files.load_full().ok_or("its queues")?;
+        if !files.overflow.is_empty() {
+            assert!(
+                wakes.load(Ordering::SeqCst) >= 1,
+                "round {round}: an answer waits for the next source, unwoken"
+            );
+        }
+        drop(files);
+        next.close(&registry);
+    }
     Ok(())
 }
 

@@ -1325,12 +1325,20 @@ impl LocalSource {
         let Some(slot) = registry.local_places.get(place) else {
             return;
         };
-        // Emptied while it is still its own, then closed: what comes between goes at the next
-        // opening, never an answer of a next generation taken here.
-        if let Some(files) = slot.files.load().as_deref() {
+        // Its queues taken away while the place is still its own: a sender that finds none lets
+        // its answer go as late, through `taken`, the end of a job kept for `job.status`. Once no
+        // sender holds them, they are emptied, the place closed, and the queues put back for the
+        // next opening, unless an opening made its own meanwhile.
+        let held = slot.files.swap(None);
+        if let Some(files) = held.as_ref() {
+            wait_for_the_last_holder(files);
             registry.let_go_answers(files, generation, true);
         }
         slot.close_in(generation);
+        if held.is_some() {
+            let none: Option<std::sync::Arc<crate::registry::LocalFiles>> = None;
+            drop(slot.files.compare_and_swap(&none, held));
+        }
     }
 
     /// The calls of this source a person approved, dispatched with it, their answers given to its
@@ -1392,11 +1400,23 @@ impl Drop for LocalSource {
     fn drop(&mut self) {
         if let Some((place, generation)) = self.source.local
             && let Some(slot) = self.places.get(place)
-            && slot.close_in(generation)
+            && slot.state.load(Ordering::Acquire) == crate::registry::place_state(generation, true)
         {
+            // Raised before the place is given back: the opening that takes it sees it.
             slot.abandoned.store(true, Ordering::Release);
+            slot.close_in(generation);
         }
     }
+}
+
+/// Waits until no thread but this one holds `files`, taken out of their place: the exchange of
+/// `arc-swap` counted every reader holding them, and each holds them for one push at most; then
+/// a barrier, so that what they pushed is seen. Off every frame.
+fn wait_for_the_last_holder(files: &std::sync::Arc<crate::registry::LocalFiles>) {
+    while std::sync::Arc::strong_count(files) > 1 {
+        std::thread::yield_now();
+    }
+    core::sync::atomic::fence(Ordering::Acquire);
 }
 
 impl crate::Registry {
@@ -1492,7 +1512,7 @@ impl crate::Registry {
             // (its subscriptions, its calls waiting for a person) is ended now, and what its
             // queues hold is counted never read; what came after a close, late.
             let abandoned = slot.abandoned.swap(false, Ordering::AcqRel);
-            if before > 0 {
+            if abandoned {
                 self.end_subscriptions(SourceId::live(number));
                 self.confirmations.drop_source(SourceId::live(number), None);
             }
@@ -1512,10 +1532,7 @@ impl crate::Registry {
                     drop(held);
                     // A sender of an ended generation may hold the old queues still: once it
                     // let them go, what it pushed goes as the rest, never lost in silence.
-                    // The swap counted every reader holding them; each holds them for one push.
-                    while std::sync::Arc::strong_count(&old) > 1 {
-                        std::thread::yield_now();
-                    }
+                    wait_for_the_last_holder(&old);
                     self.let_go_answers(&old, before, abandoned);
                 }
             }
