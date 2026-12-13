@@ -151,7 +151,7 @@ pub enum PathForceChoice {
 impl PathForceChoice {
     /// The text form: the name the reflection publishes for the value, the one a row of the
     /// table of paths names its forces by.
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         <Self as Reflected>::TYPE_DESC.variants[self as usize].name
     }
 }
