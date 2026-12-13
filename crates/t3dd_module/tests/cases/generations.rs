@@ -571,7 +571,7 @@ fn a_request_during_preparation_is_in_the_next_recipe() -> Outcome {
     assert!(report.recipe_built);
     let with = compile_posted(&host)?;
     assert!(with > without);
-    held_latch.open();
+    drop(held_latch);
     host.graphs_in_force(without);
     assert!(until(|| {
         serve_only(&mut host, &mut ctx);

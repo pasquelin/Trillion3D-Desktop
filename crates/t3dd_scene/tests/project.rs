@@ -56,7 +56,7 @@ use t3dd_topology::CpuTopology;
 
 use documents::open_document;
 
-use t3dd_base::test_support::{Outcome, TEST_PAUSE, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{Lift, Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, held_until};
 
 // ---- the types of the tests ----
 
@@ -1768,7 +1768,7 @@ static RELEASED: AtomicBool = AtomicBool::new(false);
 /// cancellation the test sends meanwhile comes between two stages of the same step.
 fn hold_the_reading(_: &mut BlockValue<'_>) -> Result<(), MigrationError> {
     HELD.store(true, Ordering::Release);
-    wait_until(|| RELEASED.load(Ordering::Acquire));
+    held_until(&RELEASED);
     Ok(())
 }
 
@@ -1788,12 +1788,12 @@ fn wait_until(mut done: impl FnMut() -> bool) -> bool {
 
 #[test]
 fn a_loading_cancelled_between_two_stages_says_it_ended() -> Outcome {
-    HELD.store(false, Ordering::Release);
-    RELEASED.store(false, Ordering::Release);
     let scheduler = Scheduler::start(
         &SchedulerConfig::for_tests(1, 1),
         &CpuTopology::given_one_level(4)?,
     )?;
+    // Raised as it falls, the test failed or not, before the scheduler: the reading goes on.
+    let release = Lift::releasing(&RELEASED);
     let spawner = scheduler.job_spawner();
     let world = world()?;
     let kept = Kept::default();
@@ -1824,7 +1824,7 @@ fn a_loading_cancelled_between_two_stages_says_it_ended() -> Outcome {
         "the reading held"
     );
     assert!(spawner.cancel_job(handle));
-    RELEASED.store(true, Ordering::Release);
+    drop(release);
     assert!(wait_until(|| !kept.running()), "its end said");
     assert!(
         matches!(lock(&kept.failed).as_slice(), [None]),

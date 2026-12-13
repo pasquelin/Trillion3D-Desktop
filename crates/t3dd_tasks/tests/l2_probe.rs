@@ -19,7 +19,7 @@ use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, held
 
 use l2_common::{one_level, quiet_config, until, within};
 use t3dd_base::{NS_PER_MS, NanoDuration};
-use t3dd_tasks::test_support::{WorkerRole, worker_role_of};
+use t3dd_tasks::test_support::{TEST_POLL, WorkerRole, worker_role_of};
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Counter, Family, NativeThreads, Scheduler,
     SchedulerConfig, SchedulerStatus, TaskContext, TaskError, TaskKind, TaskPayload,
@@ -150,6 +150,17 @@ fn throttle_probe_off_costs_nothing() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// Fixed (test): the least the main thread of `main_thread_class_reread_at_probe_rhythm` pumps
+/// before the test reads its rereads: many turns of its service point, each nudged, so that the
+/// rereads counted are those of several probes rather than of the first alone. Not a bound: the
+/// wait goes on past it until a reread came.
+const PUMPED_AT_LEAST: Duration = Duration::from_millis(200);
+
+/// Fixed (test): the budget of one turn of the service point of the main thread between two looks
+/// of that test: as long as the pause between them, so that the thread serves while the test
+/// waits.
+const PUMP_TURN: NanoDuration = NanoDuration::from_millis(1);
+
 #[test]
 fn main_thread_class_reread_at_probe_rhythm() {
     within(|| {
@@ -157,22 +168,18 @@ fn main_thread_class_reread_at_probe_rhythm() {
         let mut main =
             scheduler.attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)?;
         let started = Instant::now();
-        // Two hundred milliseconds at least, and until a reread came, at most `TEST_WAIT_LIMIT`: on
-        // a loaded machine the first probe may come late. A nudge and a pump between two looks,
+        // `PUMPED_AT_LEAST` at least, and until a reread came, at most `TEST_WAIT_LIMIT`: on a
+        // loaded machine the first probe may come late. A nudge and a pump between two looks,
         // kept in the fact waited for.
-        let reread = t3dd_base::test_support::until_within(
-            TEST_WAIT_LIMIT,
-            Duration::from_millis(1),
-            &mut || {
-                let done = started.elapsed() >= Duration::from_millis(200)
-                    && scheduler.throttle_reading().main_thread_rereads > 0;
-                if !done {
-                    nudge(&scheduler);
-                    assert!(main.pump(NanoDuration(1_000_000)).is_ok());
-                }
-                done
-            },
-        );
+        let reread = t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, TEST_POLL, &mut || {
+            let done = started.elapsed() >= PUMPED_AT_LEAST
+                && scheduler.throttle_reading().main_thread_rereads > 0;
+            if !done {
+                nudge(&scheduler);
+                assert!(main.pump(PUMP_TURN).is_ok());
+            }
+            done
+        });
         assert!(reread, "the main thread never reread its class");
         assert!(main.pump(NanoDuration(u64::MAX)).is_ok());
         let reading = scheduler.throttle_reading();

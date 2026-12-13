@@ -100,7 +100,7 @@ fn disable_during_preparation_says_both() -> Outcome {
     assert!(until(|| CROSSED_LATCH.prepared() == 1));
     ask(&host, "crossed", false, CROSSED_OFF)?;
     serve(&mut host, &mut ctx);
-    crossed_latch.open();
+    drop(crossed_latch);
     assert!(until(|| {
         serve(&mut host, &mut ctx);
         heard.said(&commands).len() >= 2
@@ -155,7 +155,7 @@ fn preparation_is_posted_at_the_next_service() -> Outcome {
     assert_eq!(NEXT_LATCH.prepared(), 0, "prepared before node S3");
     serve(&mut host, &mut ctx);
     assert!(until(|| NEXT_LATCH.prepared() == 1));
-    next_latch.open();
+    drop(next_latch);
     assert!(serve_until(
         &mut host,
         &mut ctx,
@@ -198,7 +198,7 @@ fn a_second_enable_posts_no_second_preparation() -> Outcome {
     ask(&host, "twice", false, 35)?;
     ask(&host, "twice", true, 36)?;
     serve(&mut host, &mut ctx);
-    twice_latch.open();
+    drop(twice_latch);
     // A job posted after anything this pass posted, as a preparation is: once it ran, any
     // second preparation would have run before it.
     assert!(behind(&scheduler)?);
@@ -258,7 +258,7 @@ fn a_failed_requirement_fails_its_dependents() -> Outcome {
     // The preparation of the kid runs behind its latch: once open, its outcome comes and one
     // pass takes it.
     assert!(until(|| KID_LATCH.prepared() == 1));
-    kid_latch.open();
+    drop(kid_latch);
     assert!(until(|| host.board().pending()));
     serve(&mut host, &mut ctx);
     assert!(off(&host, "kid"));

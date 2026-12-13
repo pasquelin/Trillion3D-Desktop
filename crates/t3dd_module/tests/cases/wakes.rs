@@ -65,7 +65,7 @@ fn an_ordinary_switch_on_runs_two_lots() -> Outcome {
     host.graphs_in_force(recipe.generation());
     host.board().give_recipe_back(recipe);
     let between = lot(&mut host, &mut ctx);
-    ordinary_latch.open();
+    drop(ordinary_latch);
     assert!(between.is_none(), "a lot with nothing to do: {between:?}");
     // The preparation ran, its outcome given.
     assert!(behind(&scheduler)?);

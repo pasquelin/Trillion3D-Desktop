@@ -4,13 +4,14 @@
 //! Each test is held by a latch, never by a delay.
 
 use core::sync::atomic::{AtomicBool, Ordering};
-use t3dd_base::test_support::Outcome;
+use core::time::Duration;
+use t3dd_base::test_support::{Lift, Outcome, TEST_WAIT_LIMIT, until_within};
 
 use super::common::{
     CAUSE_COMMAND, CAUSE_FAILURE, CAUSE_HOST_STOP, Heard, Held, HeldStep, Inert, KeptOpener, Latch,
-    LatchHeld, Latched, SPENT_LOT, StepHold, UNCHANGED, ask, closed, command_settings, head_of,
-    history, host_facts, place, prepare_and_attach, present, rest, result, said_host, scheduler,
-    serve, serve_in, serve_until, switch_of, switch_when_entered, until, values, world,
+    Latched, SPENT_LOT, StepHold, UNCHANGED, ask, closed, command_settings, head_of, history,
+    host_facts, place, prepare_and_attach, present, rest, result, said_host, scheduler, serve,
+    serve_in, serve_until, switch_of, switch_when_entered, until, values, world,
 };
 use super::endings::{LONG_WAIT_MS, agent};
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -34,7 +35,7 @@ fn switch(on: bool, invocation: u64) -> Switch {
 fn send_during_a_pass(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
-    held: (&'static Latch, LatchHeld),
+    held: (&'static Latch, Lift<'static>),
     name: &'static str,
     sent: Switch,
 ) -> Outcome {
@@ -204,7 +205,7 @@ static P_INSTALL_HELD: PresentModule = present("install_held", &[], &INSTALL_HEL
 fn send_during_the_install(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
-    held: (&'static Latch, LatchHeld),
+    held: (&'static Latch, Lift<'static>),
     name: &'static str,
     sent: &[Switch],
 ) -> Outcome {
@@ -337,7 +338,7 @@ fn enable_disable_enable_during_a_preparation_answers_all_three() -> Outcome {
     ask(&host, name, false, 92)?;
     ask(&host, name, true, 93)?;
     serve(&mut host, &mut ctx);
-    latch.open();
+    drop(latch);
     assert!(serve_until(&mut host, &mut ctx, name, ModuleState::On));
     let first = outcome(&commands, 91)?;
     assert_eq!(
@@ -946,7 +947,7 @@ fn an_outcome_past_pending_is_read_by_its_invocation() -> Outcome {
         (waiting.status.as_str(), waiting.module.as_str()),
         ("waiting", "pending_read")
     );
-    latch.open();
+    drop(latch);
     assert!(serve_until(
         &mut host,
         &mut ctx,
@@ -1071,10 +1072,14 @@ fn a_switch_posed_from_another_thread_keeps_its_answer() -> Outcome {
             ticket
         });
         // The host serves while the call is made: its answer may come before the wait counts
-        // itself, or after.
-        while !asked.load(Ordering::Acquire) {
-            serve(&mut host, &mut ctx);
-        }
+        // itself, or after. At most the bound of a wait: a sender that failed is said by its
+        // join.
+        let _asked = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            asked.load(Ordering::Acquire) || {
+                serve(&mut host, &mut ctx);
+                false
+            }
+        });
         sender.join()
     })
     .map_err(|_| "the sender panicked")?;
@@ -1420,7 +1425,7 @@ fn a_host_dropped_without_its_stop_answers_every_switch() -> Outcome {
         .err()
         .map(|error| error.code);
     assert_eq!(after, Some(codes::HOST_STOPPED));
-    latch.open();
+    drop(latch);
     scheduler.stop();
     // Nothing of the host dropped holds its board once the test lets it go: neither the
     // preparation in flight at the drop nor a place answered.
@@ -1747,7 +1752,7 @@ fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
         host.board().state_of("asked_off_top"),
         Some(ModuleState::Stopping)
     );
-    latch.open();
+    drop(latch);
     assert!(serve_until(
         &mut host,
         &mut ctx,
@@ -1846,7 +1851,7 @@ fn two_switch_ons_of_a_starting_module_say_the_same_instant() -> Outcome {
     assert!(until(|| SAME_INSTANT_LATCH.prepared() == 1));
     ask(&host, "same_instant", true, 262)?;
     serve(&mut host, &mut ctx);
-    latch.open();
+    drop(latch);
     assert!(serve_until(
         &mut host,
         &mut ctx,
@@ -1910,7 +1915,7 @@ fn a_requirement_asked_by_another_says_its_cancelled_start() -> Outcome {
     ask(&host, "other_top", false, 11)?;
     ask(&host, "other_base", false, 12)?;
     serve(&mut host, &mut ctx);
-    latch.open();
+    drop(latch);
     assert!(serve_until(
         &mut host,
         &mut ctx,

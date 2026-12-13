@@ -36,7 +36,7 @@ use crate::devices::{AttachedDevice, DeviceKind, InputPath};
 use crate::record::{InputKind, NO_WINDOW};
 use crate::ring::{EventTime, ProducerRing, Written};
 use crate::settings::RING_RECORDS_LEAST;
-use crate::test_support::LOOKS;
+use crate::test_support::until;
 use t3dd_command::CommandError;
 use t3dd_topology::CpuTopology;
 
@@ -1051,11 +1051,7 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     assert_eq!(kit.path, "console_pads");
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     // Its thread is asked to stop with the module, and ends.
-    let mut looks = 0;
-    while scheduler.thread_list().len() > threads && looks < LOOKS {
-        std::thread::yield_now();
-        looks += 1;
-    }
+    let _ = until(|| scheduler.thread_list().len() <= threads);
     assert_eq!(scheduler.thread_list().len(), threads);
     // A host that gives more producers than a byte numbers is refused by name.
     let clock = MonotonicClock::start();
@@ -1437,11 +1433,7 @@ fn injected_time_outside_the_window_is_refused() -> Outcome {
         window
     ));
     // The clock of the trial past two windows, so that a date in microseconds lies outside.
-    let mut looks = 0;
-    while state.clock.now().0 <= 2 * window && looks < LOOKS {
-        std::thread::yield_now();
-        looks += 1;
-    }
+    let _ = until(|| state.clock.now().0 > 2 * window);
     let before = state.clock.now().0;
     assert!(before > 2 * window, "the clock of the trial moves");
     for at_ns in [
@@ -2030,17 +2022,15 @@ static DEFERRED_INPUT: InputGivingRings = InputGivingRings {
 static P_DEFERRED_INPUT: PresentModule = present("input", &[], &DEFERRED_INPUT);
 
 /// Waits until the clock of the module, which its state in `world` holds, reaches `due`,
-/// sleeping at each look what is left of it, within `LOOKS` looks: whether it did.
+/// sleeping at each look what is left of it, at most `TEST_WAIT_LIMIT`: whether it did.
 fn clock_reaches(world: &World, due: t3dd_base::Nanos) -> Outcome<bool> {
     let clock = world.resource::<InputState>()?.clock;
-    let mut looks = 0;
-    while clock.now() < due && looks < LOOKS {
+    Ok(until(|| {
         std::thread::sleep(std::time::Duration::from_nanos(
             due.saturating_since(clock.now()).0,
         ));
-        looks += 1;
-    }
-    Ok(clock.now() >= due)
+        clock.now() >= due
+    }))
 }
 
 /// Fixed (structure): the tries of the test at a second overflow served within the interval of

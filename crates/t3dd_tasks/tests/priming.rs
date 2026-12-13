@@ -8,11 +8,12 @@ mod l5_calls;
 mod l5_common;
 mod l5_events;
 mod poll;
+mod wait;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
-use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, held_until};
+use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, held_until};
 
 use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
 use t3dd_command::test_support::{TEST_LISTENER, listen};
@@ -28,6 +29,7 @@ use l5_common::bound::within;
 use l5_common::{one_level, registry, start};
 use l5_events::{name_head, payloads};
 use t3dd_tasks::test_support::{growing, test_config};
+use wait::until;
 
 t3dd_base::error_code!(
     /// The fault the failing priming task of the tests gives.
@@ -36,12 +38,6 @@ t3dd_base::error_code!(
 
 /// The module of the enlistments of the tests.
 const MODULE: ModuleName = ModuleName("test.priming");
-
-/// Waits until `done`, at most `TEST_WAIT_LIMIT` (`poll`), below the bound of the whole test, so
-/// that a fact that never comes fails with the message of its own assertion: whether it came.
-fn until(done: impl FnMut() -> bool) -> bool {
-    poll::until_within(TEST_WAIT_LIMIT, done)
-}
 
 /// Takes `mutex`, a panic of another test left aside.
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

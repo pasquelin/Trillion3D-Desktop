@@ -131,7 +131,7 @@ fn a_set_changed_while_its_module_prepares_reaches_it_at_install() -> Outcome {
         (0, 0),
         "{report:?}"
     );
-    held_latch.open();
+    drop(held_latch);
     // The preparation ran, its outcome given: the next pass installs it, no set changed.
     assert!(behind(&scheduler)?);
     let report = serve_with(&mut host, &mut ctx, &mut service);
@@ -199,7 +199,7 @@ fn a_set_per_world_is_told_the_same_at_install_and_by_the_pass() -> Outcome {
     };
     ask(&host, "trackwise", true, 4)?;
     serve_with(&mut host, &mut ctx, &mut service);
-    trackwise_latch.open();
+    drop(trackwise_latch);
     assert!(behind(&scheduler)?);
     write_setting(
         &mut service,

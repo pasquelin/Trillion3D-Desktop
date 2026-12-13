@@ -5,7 +5,7 @@
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Lift, Outcome, held_until};
 
 use super::common::{
     Inert, KeptOpener, ask, closed, commands, install_launch, prepared_host, prepared_host_on,
@@ -538,7 +538,8 @@ impl ThreadProvider for HoldingProvider {
     ) -> Result<(), TaskError> {
         if name == RACING {
             self.gate.entered.store(true, Ordering::Release);
-            if !until(|| self.gate.go.load(Ordering::Acquire)) {
+            held_until(&self.gate.go);
+            if !self.gate.go.load(Ordering::Acquire) {
                 return Err(TaskError::ThreadSpawnFailed {
                     reason: "the test never let the racing thread go",
                 });
@@ -572,6 +573,8 @@ fn an_opening_racing_the_stop_is_closed() -> Outcome {
     let scheduler = scheduler_with(Box::new(HoldingProvider {
         gate: Arc::clone(&gate),
     }))?;
+    // Raised as it falls, the test failed or not, before the scheduler: the racing thread goes.
+    let go = Lift::releasing(&gate.go);
     let commands = commands()?;
     let mut host = prepared_host(&[&P_RACER], true, &scheduler, &commands)?;
     let mut world = world()?;
@@ -589,7 +592,7 @@ fn an_opening_racing_the_stop_is_closed() -> Outcome {
     });
     assert!(until(|| gate.entered.load(Ordering::Acquire)));
     host.stop_all(&mut ctx, ChangeCause::HostStop);
-    gate.go.store(true, Ordering::Release);
+    drop(go);
     let opened = racer
         .join()
         .map_err(|_| "the thread that opened panicked")?;

@@ -3879,7 +3879,7 @@ pub fn source_ended(registry: &Registry, source: SourceId, track: TrackId) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use t3dd_base::test_support::Outcome;
+    use t3dd_base::test_support::{Lift, Outcome};
 
     #[test]
     fn published_gestures_never_read_torn() -> Outcome {
@@ -3887,6 +3887,8 @@ mod tests {
         let published = PublishedGestures::new();
         let done = core::sync::atomic::AtomicBool::new(false);
         let torn = std::thread::scope(|scope| {
+            // Raised as it falls, a failure included: the reader ends before the scope waits.
+            let writing_done = Lift::releasing(&done);
             let reader = scope.spawn(|| {
                 let mut torn = 0_u32;
                 while !done.load(Ordering::Acquire) {
@@ -3919,7 +3921,7 @@ mod tests {
                 }
                 published.publish(&registry, &table);
             }
-            done.store(true, Ordering::Release);
+            drop(writing_done);
             reader.join().unwrap_or(u32::MAX)
         });
         assert_eq!(torn, 0);

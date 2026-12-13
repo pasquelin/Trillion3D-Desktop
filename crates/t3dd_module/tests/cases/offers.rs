@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, TEST_RUN_LIMIT};
 
 use super::common::{
     DIRECTORY, Heard, Inert, ask, behind, closed, commands, grace_service, head_of, install_launch,
@@ -182,7 +182,7 @@ impl ModuleDefinition for Taker {
             .unwrap_or_else(PoisonError::into_inner) = Some(release);
         // The lease stays on the thread until `released` closes.
         let hold = move || {
-            let _ = released.recv();
+            let _ = released.recv_timeout(TEST_RUN_LIMIT);
             drop(lease);
         };
         if self.keeps == Keeps::OutsideThread {

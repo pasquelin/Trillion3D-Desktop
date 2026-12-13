@@ -1,6 +1,6 @@
 //! The background jobs: band, pause and resume, checkpoints, waits.
 
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Lift, Outcome};
 
 use super::*;
 use crate::envelope::Status;
@@ -1584,8 +1584,9 @@ fn disk_a_living_owner_is_never_adopted() -> Outcome {
         // The owner writes its first checkpoint while the other lists the folders.
         std::thread::scope(|scope| {
             scope.spawn(|| {
+                // Raised as the owner's run ends, or panics: the reader stops.
+                let _done = Lift::releasing(&done);
                 owner_runner.run_once(&owner);
-                done.store(true, std::sync::atomic::Ordering::Release);
             });
             scope.spawn(|| {
                 while !done.load(std::sync::atomic::Ordering::Acquire) {
@@ -2235,6 +2236,9 @@ fn disk_an_owner_frozen_while_others_list_and_resume_is_never_adopted() -> Outco
         let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| -> Outcome {
             let owner_side = scope.spawn(|| -> Result<Registry, String> {
+                // Raised as the owner's side ends, by its end, a failure or a panic: the other
+                // side stops listing.
+                let owner_done = Lift::releasing(&done);
                 let owner = on_disk(&roots, &[&DEMO_SET_OF]).map_err(|error| error.to_string())?;
                 let owner_runner = held_jobs(&owner);
                 let job = start(&owner).map_err(|error| error.to_string())?;
@@ -2242,7 +2246,7 @@ fn disk_an_owner_frozen_while_others_list_and_resume_is_never_adopted() -> Outco
                 owner.cancel_job(job).map_err(|error| error.to_string())?;
                 while owner_runner.run_once(&owner) > 0 {}
                 let _ = drain(&owner);
-                done.store(true, std::sync::atomic::Ordering::Release);
+                drop(owner_done);
                 Ok(owner)
             });
             // Meanwhile the other lists the folders and resumes what it finds.

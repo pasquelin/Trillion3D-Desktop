@@ -8,11 +8,14 @@ use t3dd_topology::test_support::one_level_machine;
 use crate::record::InputRecord;
 use crate::ring::InputRings;
 
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
 
-/// Fixed (structure): the looks a test gives a thread to end. Only a thread that never ends
-/// reaches it: a slow machine does not change the result.
-pub(crate) const LOOKS: usize = 100_000_000;
+/// Waits until `done` says true, the thread yielding between two looks, at most
+/// `TEST_WAIT_LIMIT`: whether it came. Only a fact that never comes reaches the bound: a slow
+/// machine does not change the result.
+pub(crate) fn until(mut done: impl FnMut() -> bool) -> bool {
+    until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut done)
+}
 
 /// Fixed (structure): the cores of the machine given to a trial of the producers.
 const PRODUCER_TRIAL_CORES: u16 = 2;

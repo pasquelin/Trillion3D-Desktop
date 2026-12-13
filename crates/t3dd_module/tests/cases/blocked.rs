@@ -842,7 +842,7 @@ fn the_gate_says_a_module_starting() -> Outcome {
         Some(t3dd_command::codes::MODULE_STARTING),
         "{starting:?}"
     );
-    held.open();
+    drop(held);
     assert!(serve_until(&mut host, &mut ctx, "pinged", ModuleState::On));
     assert_eq!(state(&commands)?, None);
     host.stop_all(&mut ctx, ChangeCause::HostStop);

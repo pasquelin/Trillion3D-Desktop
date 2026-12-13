@@ -7,12 +7,12 @@
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Lift, Outcome};
 
 use super::common::{
-    DIRECTORY, Fault, Inert, Latch, Log, Witness, ask, board_registry, closed, commands,
-    hold_job_places, install_launch, journal_lines_after, prepare_on, prepared_host, present,
-    result, said_host, scheduler, serve, serve_only, serve_until, until, values, witness, world,
+    DIRECTORY, Fault, HeldPlaces, Inert, Latch, Log, Witness, ask, board_registry, closed,
+    commands, install_launch, journal_lines_after, prepare_on, prepared_host, present, result,
+    said_host, scheduler, serve, serve_only, serve_until, until, values, witness, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock, TrackId};
@@ -119,7 +119,7 @@ fn a_drop_that_panics_at_an_outcome_is_caught() -> Outcome {
     assert!(until(|| LATE_BEGAN.load(Ordering::Acquire)));
     ask(&host, "fused_late", false, 52)?;
     serve(&mut host, &mut ctx);
-    late_gate.open();
+    drop(late_gate);
     assert!(serve_until(
         &mut host,
         &mut ctx,
@@ -412,7 +412,9 @@ fn kept_inputs_dropped_at_a_refused_job_leave_the_host_up() -> Outcome {
         .take()
         .ok_or("the blocked module handed no requester")?;
     // Every place of the table of the jobs held: its next preparation is refused.
-    let held = hold_job_places(&scheduler, scheduler.status().jobs.stepped_places)?;
+    let places = HeldPlaces::default();
+    let held = Lift::releasing(places.let_go());
+    places.hold(&scheduler, scheduler.status().jobs.stepped_places)?;
     requester.request();
     let report = serve(&mut host, &mut ctx);
     drop(held);

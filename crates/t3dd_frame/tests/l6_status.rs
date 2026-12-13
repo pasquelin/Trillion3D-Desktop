@@ -15,7 +15,7 @@ mod rest;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
@@ -748,14 +748,15 @@ fn status_board_sees_every_change() {
         let images = Arc::new(ImageProbe::default());
         let graph = image_graph(&scene.rig.scheduler, &images);
         let stage = TestStage::new(graph, 60, now);
-        let held = Arc::clone(&stage.stalled);
-        held.store(true, Ordering::Release);
+        let stalled = Arc::clone(&stage.stalled);
+        // Lowered as the guard falls, at its place or as a failed test unwinds.
+        let held = Lift::holding(&stalled);
         stages.push(scene.rig.add_stage(MAIN_OUTPUT, stage));
         scene.rig.settle(now);
         says_what_the_conductor_holds(&scene, &registry, &stages, "stage added");
         // Its first image out, then back a millisecond later: its count, then its load; then
         // its second image, one period later.
-        held.store(false, Ordering::Release);
+        drop(held);
         let start = now;
         scene.rig.cycle(start);
         says_what_the_conductor_holds(&scene, &registry, &stages, "image launched");

@@ -2,7 +2,7 @@
 //! clock, no walk of a table; and what comes is still taken at its step.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Lift, Outcome};
 
 use super::*;
 use crate::envelope::Status;
@@ -980,15 +980,6 @@ impl Load {
     }
 }
 
-/// Lowers a flag of a track when dropped: its thread stops, or panics.
-struct Stepping<'a>(&'a AtomicBool);
-
-impl Drop for Stepping<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
 /// Raises `LoadEnd::Panic` when dropped during a panic: a thread of a sleeper or of a track
 /// that panics ends the rounds, and says so.
 struct EndOnPanic<'a>(&'a Load);
@@ -1048,10 +1039,14 @@ fn sleepers_of_two_tracks_wake(plan: LoadPlan) -> Outcome {
     let load = Load::new(plan.time_limit);
     let sleepers = jobs.len();
     std::thread::scope(|scope| {
+        // Raised as the scope's body ends, the test failed or not: the tracks stop before the
+        // scope waits for them.
+        let _stop = Lift::releasing(&stop);
         for ((track, steps), up) in stepping.iter_mut().zip(&steps).zip(&load.up) {
             let (registry, stop, load) = (&registry, &stop, &load);
             scope.spawn(move || {
-                let _up = Stepping(up);
+                // Lowered as the thread of the track ends, by its stop or its panic.
+                let _up = Lift::holding(up);
                 // Dropped first: a panic is raised before the track is seen stopped.
                 let _panic = EndOnPanic(load);
                 while !stop.load(Ordering::Acquire) {
@@ -1086,7 +1081,6 @@ fn sleepers_of_two_tracks_wake(plan: LoadPlan) -> Outcome {
                 load.raise(LoadEnd::Panic);
             }
         }
-        stop.store(true, Ordering::Release);
     });
     let end = load.end.get();
     assert!(

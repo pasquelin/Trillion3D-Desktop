@@ -184,7 +184,7 @@ fn enable_while_a_failed_start_ends_is_played_at_its_outcome() -> Outcome {
     assert!(until(|| AGAIN_LATCH.prepared() == 1));
     host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
     ask(&host, "fallen_again", true, ON_AGAIN)?;
-    again_latch.open();
+    drop(again_latch);
     assert!(serve_until(
         &mut host,
         &mut ctx,
@@ -275,7 +275,7 @@ fn a_start_taken_again_forgets_the_cause_of_its_fall() -> Outcome {
     assert!(until(|| REBOUND_PREPARED.load(Ordering::Acquire) == 1));
     host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
     ask(&host, "rebound", true, 34)?;
-    rebound_first.open();
+    drop(rebound_first);
     assert!(
         until(|| {
             serve(&mut host, &mut ctx);
@@ -286,7 +286,7 @@ fn a_start_taken_again_forgets_the_cause_of_its_fall() -> Outcome {
     let mut heard = Heard::of(&commands, &["module.stopped"])?;
     ask(&host, "rebound", false, OFF_AT_LAST)?;
     serve(&mut host, &mut ctx);
-    rebound_second.open();
+    drop(rebound_second);
     assert!(serve_until(
         &mut host,
         &mut ctx,
@@ -352,7 +352,7 @@ fn disable_while_a_failed_start_ends_says_its_stop() -> Outcome {
     let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
     host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
     ask(&host, "fallen_off", false, OFF_ASKED)?;
-    off_latch.open();
+    drop(off_latch);
     assert!(behind(&scheduler)?);
     assert!(rest(&mut host, &mut ctx));
     assert_eq!(history(&host).last(), Some(&(place, ChangeCause::Failure)));
@@ -404,7 +404,7 @@ fn a_module_whose_start_fell_is_listed_stopping() -> Outcome {
         host.board().state_of("fallen_listed"),
         Some(ModuleState::Stopping)
     );
-    latch.open();
+    drop(latch);
     assert!(behind(&scheduler)?);
     assert!(rest(&mut host, &mut ctx));
     assert_eq!(
@@ -460,7 +460,7 @@ fn enable_then_disable_while_a_failed_start_ends_says_the_start_cancelled() -> O
     host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
     ask(&host, "fallen_on_then_off", true, 34)?;
     ask(&host, "fallen_on_then_off", false, 35)?;
-    latch.open();
+    drop(latch);
     assert!(behind(&scheduler)?);
     assert!(rest(&mut host, &mut ctx));
     let refused = head_of(codes::GRAPHS_REFUSED.as_str());
@@ -549,7 +549,7 @@ fn the_stop_of_the_host_says_a_start_asked_after_a_fall_cancelled() -> Outcome {
     ]
     .concat();
     assert_eq!(at_stop, expected);
-    latch.open();
+    drop(latch);
     assert!(until(|| STOPPED_FALLEN_LATCH.prepared() == 2));
     assert!(behind(&scheduler)?);
     serve(&mut host, &mut ctx);

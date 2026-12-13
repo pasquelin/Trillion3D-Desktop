@@ -1701,7 +1701,7 @@ mod tests {
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::num::NonZeroUsize;
 
-    use t3dd_base::test_support::Outcome;
+    use t3dd_base::test_support::{Lift, Outcome};
     use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
     use t3dd_collections::SequencedRing;
 
@@ -2237,18 +2237,9 @@ mod tests {
     /// of the engine.
     const READS: u64 = 2_000;
 
-    /// Sets its flag as it drops: the reader is done, even when an assertion failed.
-    struct DoneOnDrop<'a>(&'a AtomicBool);
-
-    impl Drop for DoneOnDrop<'_> {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
-        }
-    }
-
     /// One thread writes, in a loop, what a blocked module misses and the last refusal of the
-    /// graphs, without a lock or an allocation, from the moment the reader started until it has
-    /// read `module.status` `READS` times: no read gives a capability whose name and head are
+    /// graphs, without a lock or an allocation, until the reader has read `module.status`
+    /// `READS` times, or is done: no read gives a capability whose name and head are
     /// not of the same one written, nor a code with the generation of another refusal.
     #[test]
     fn blocked_capability_and_last_refusal_read_while_they_change() -> Outcome {
@@ -2289,7 +2280,6 @@ mod tests {
             (3_u64, crate::codes::GRAPHS_REFUSED.as_str()),
             (8_u64, crate::codes::PANICKED.as_str()),
         ];
-        let started = AtomicBool::new(false);
         let done = AtomicBool::new(false);
         let reads = AtomicU64::new(0);
         std::thread::scope(|scope| {
@@ -2297,9 +2287,6 @@ mod tests {
                 let Some(entry) = board.entries.first() else {
                     return 1;
                 };
-                while !started.load(Ordering::Acquire) && !done.load(Ordering::Acquire) {
-                    std::thread::yield_now();
-                }
                 let counted = allocation_counter::measure(|| {
                     let mut turn = 0_u64;
                     while reads.load(Ordering::Acquire) < READS && !done.load(Ordering::Acquire) {
@@ -2313,8 +2300,8 @@ mod tests {
                 });
                 counted.count_total
             });
-            let reader_done = DoneOnDrop(&done);
-            started.store(true, Ordering::Release);
+            // Raised as the reader ends, an assertion failed or not: the writer stops.
+            let reader_done = Lift::releasing(&done);
             while reads.load(Ordering::Acquire) < READS {
                 let status = status_of(&board, &registry);
                 for blocked in &status.blocked {

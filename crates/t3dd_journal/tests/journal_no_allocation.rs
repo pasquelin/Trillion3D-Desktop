@@ -16,7 +16,7 @@ use t3dd_journal::{
 
 mod common;
 use common::fix_the_budget;
-use t3dd_base::test_support::{TEST_RUN_LIMIT, until_within};
+use t3dd_base::test_support::{Lift, TEST_RUN_LIMIT, until_within};
 
 /// The records written by every thread together.
 const RECORDS: u64 = 1_000_000;
@@ -85,8 +85,11 @@ fn journal_writes_and_drains_allocate_nothing() {
     // A burst fills half a ring, then waits for the service: nothing is lost.
     let burst = u64::from(DEFAULT_THREAD_RING_RECORDS / 2);
     let warmed = Barrier::new(writers + 1);
-    let draining = AtomicBool::new(true);
+    let draining = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // Lowered as it falls, a failure included: the threads that loop on it end before the
+        // scope waits for them.
+        let draining_on = Lift::holding(&draining);
         let drainer = scope.spawn(|| {
             // Warming up: the history, the site's rank, every ring adopted.
             warmed.wait();
@@ -137,7 +140,7 @@ fn journal_writes_and_drains_allocate_nothing() {
             .into_iter()
             .map(|handle| handle.join().unwrap_or(u64::MAX))
             .collect();
-        draining.store(false, Ordering::Release);
+        drop(draining_on);
         let drained = drainer.join().unwrap_or(u64::MAX);
         for (writer, allocations) in allocations.into_iter().enumerate() {
             assert_eq!(allocations, 0, "writer {writer} allocated");

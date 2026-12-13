@@ -40,7 +40,7 @@ fn the_stop_of_the_host_records_the_failure_kept_for_a_preparation() -> Outcome 
     host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
     let mut heard = Heard::of(&commands, &["module.stopped"])?;
     host.stop_all(&mut ctx, ChangeCause::HostStop);
-    stopped_latch.open();
+    drop(stopped_latch);
     assert_eq!(history(&host).last(), Some(&(place, ChangeCause::Failure)));
     let said: Vec<[u64; 2]> = heard
         .said(&commands)

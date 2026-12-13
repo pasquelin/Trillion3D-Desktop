@@ -3,7 +3,7 @@
 //! ranks, what node S2 holds of its own.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
 
 use t3dd_base::{NanoDuration, StableId};
 
@@ -1784,13 +1784,18 @@ fn stops_asked_at_once_are_each_answered() -> Outcome {
                 })
             })
             .collect();
-        // The service turns while they ask.
-        while asked_done.load(Ordering::Acquire) < callers.len() {
+        // The service turns while they ask, at most the bound of a wait: a caller that failed is
+        // said by its join.
+        let _asked = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
+            if asked_done.load(Ordering::Acquire) >= callers.len() {
+                return true;
+            }
             main.step(&registry);
             let played = TickIndex(main.tick);
             reported_pass(&registry, &mut global, &mut main, &mut lent, played);
             answered.extend(drain(&registry).iter().map(|envelope| envelope.invocation));
-        }
+            false
+        });
         callers
             .into_iter()
             .flat_map(|caller| caller.join().unwrap_or_else(|_| panic!("a caller ends")))

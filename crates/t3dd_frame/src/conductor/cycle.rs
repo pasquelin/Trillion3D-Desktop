@@ -7189,7 +7189,7 @@ impl Drop for FrameConductor {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::test_support::Outcome;
+    use t3dd_base::test_support::{Lift, Outcome};
 
     use super::*;
     use crate::conductor::{NoServices, ParkWaiter, StageState};
@@ -7656,6 +7656,8 @@ mod tests {
     /// The play of the test, on its own thread: a conductor alone (`conductor_alone`).
     fn plays_under_a_flow() -> Outcome<Plays> {
         let (scheduler, mut conductor) = conductor_alone()?;
+        // Raised as it falls, a play that fails included: the flow ends.
+        let flow_ends = Lift::releasing(&FLOW_ENDS);
         scheduler.spawn_fixed(&FLOW, t3dd_tasks::TaskPayload::default(), Band::Service)?;
         // Without a deadline: one slice, the flow left for the next cycle.
         let began = std::time::Instant::now();
@@ -7690,7 +7692,7 @@ mod tests {
         let _left = conductor.play_alone(&scheduler, Some(until))?;
         let to_the_return = began.elapsed();
         let back = conductor.port.take().is_some();
-        FLOW_ENDS.store(true, Ordering::Release);
+        drop(flow_ends);
         let _none_left = conductor.play_service_left(&scheduler)?;
         scheduler.release_graph_slot(slot)?;
         let mut services = NoServices;
@@ -7705,14 +7707,15 @@ mod tests {
     /// `task.attached_participants_max = 0`. Bounded: a play held fails the test.
     #[test]
     fn a_flow_of_service_tasks_delays_no_return() {
+        // Whatever happens, the flow ends, so that a play held lets its thread go.
+        let flow_ends = Lift::releasing(&FLOW_ENDS);
         let (sent, got) = std::sync::mpsc::channel();
         let _player = std::thread::spawn(move || {
             let played = plays_under_a_flow().map_err(|error| error.to_string());
             let _sent = sent.send(played);
         });
         let played = got.recv_timeout(BOUND);
-        // Whatever happened, the flow ends, so that a play held lets its thread go.
-        FLOW_ENDS.store(true, Ordering::Release);
+        drop(flow_ends);
         let (alone, to_the_return, back) = match played {
             Ok(Ok(plays)) => plays,
             Ok(Err(error)) => panic!("the play: {error}"),
@@ -7813,10 +7816,12 @@ mod tests {
     /// left under an endless flow; whether it said that none was left.
     fn plays_the_service_left_on_a_stop() -> Outcome<bool> {
         let (scheduler, mut conductor) = conductor_alone()?;
+        // Raised as it falls, a play that fails included: the flow ends.
+        let endless_ends = Lift::releasing(&ENDLESS_ENDS);
         scheduler.spawn_fixed(&ENDLESS, t3dd_tasks::TaskPayload::default(), Band::Service)?;
         conductor.stop_handle().request();
         let none_left = conductor.play_service_left(&scheduler)?;
-        ENDLESS_ENDS.store(true, Ordering::Release);
+        drop(endless_ends);
         let _rest = conductor.play_service_left(&scheduler)?;
         let mut services = NoServices;
         conductor.close(&scheduler, &mut services)?;
@@ -7828,13 +7833,15 @@ mod tests {
     /// amendment 34). Bounded: a play held fails the test, and the flow then ends.
     #[test]
     fn a_stop_ends_the_play_of_the_service_left() {
+        // Whatever happens, the flow ends, so that a play held lets its thread go.
+        let endless_ends = Lift::releasing(&ENDLESS_ENDS);
         let (sent, got) = std::sync::mpsc::channel();
         let _player = std::thread::spawn(move || {
             let played = plays_the_service_left_on_a_stop().map_err(|error| error.to_string());
             let _sent = sent.send(played);
         });
         let played = got.recv_timeout(BOUND);
-        ENDLESS_ENDS.store(true, Ordering::Release);
+        drop(endless_ends);
         match played {
             Ok(Ok(none_left)) => assert!(!none_left, "a play the stop ended said none was left"),
             Ok(Err(error)) => panic!("the play: {error}"),

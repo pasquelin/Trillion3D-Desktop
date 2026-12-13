@@ -7,7 +7,7 @@ use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::thread::ThreadId;
 
-use t3dd_base::test_support::TestFolder;
+use t3dd_base::test_support::{Lift, TestFolder};
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule};
 use t3dd_command::Registry;
 use t3dd_module::{
@@ -52,24 +52,6 @@ pub(super) fn end_awaited() {
 /// Counts a last word sent by a thread of the conductor.
 pub(super) fn last_word_sent() {
     LAST_WORDS.fetch_add(1, Ordering::SeqCst);
-}
-
-/// Arms the panic of the thread of the conductor for one test: lowered at its drop, the test
-/// failed or not, so that no later test inherits it.
-struct PanicArmed;
-
-impl PanicArmed {
-    /// The panic armed.
-    fn arm() -> Self {
-        PANIC_ON_RUN.store(true, Ordering::SeqCst);
-        Self
-    }
-}
-
-impl Drop for PanicArmed {
-    fn drop(&mut self) {
-        PANIC_ON_RUN.store(false, Ordering::SeqCst);
-    }
 }
 
 /// Panics when a test asked it: a panic of the thread of the conductor, which no module can make
@@ -524,7 +506,9 @@ fn a_panic_of_the_loop_gives_the_hand_back() {
 #[test]
 fn a_panic_of_the_conductor_makes_the_loop_leave() {
     let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-    let armed = PanicArmed::arm();
+    // The panic armed for this test alone: lowered as the guard falls, the test failed or not,
+    // so that no later test inherits it.
+    let armed = Lift::holding(&PANIC_ON_RUN);
     let (engine, run, _folder) = ran("panic", Leaving::WhenAsked);
     drop(armed);
     let refused = run

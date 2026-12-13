@@ -2964,12 +2964,14 @@ fn driven_on_tight_queues(
         let (driven, ended) = (Arc::clone(&driven), Arc::clone(&ended));
         std::thread::spawn(move || run_held(&registry, &driven, &ended))
     };
+    // Raised as it falls, a run that fails included: the watch of the run ends.
+    let run_ended = Lift::releasing(&ended);
     let (found, run, engine) = run_driven(engine, lent, move |lent| {
         let found = drive(lent);
         driven.store(true, Ordering::Release);
         found
     });
-    ended.store(true, Ordering::Release);
+    drop(run_ended);
     let held = watch
         .join()
         .unwrap_or_else(|_| panic!("the watch of the run ends"));
