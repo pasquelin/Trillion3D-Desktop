@@ -1760,7 +1760,7 @@ mod tests {
     /// unit written as the schemas write it (« m/s2 ») and read back into words at each image and
     /// each move of the pointer; the sun's height and heading, whose unit only their names said.
     #[test]
-    fn a_field_of_the_character_holds_the_symbol_of_its_unit() {
+    fn a_field_of_an_example_holds_the_symbol_of_its_unit() {
         let unit_of = |name: Label| {
             CHARACTER_GROUPS
                 .iter()

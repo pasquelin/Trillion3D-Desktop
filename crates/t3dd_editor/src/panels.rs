@@ -7651,7 +7651,7 @@ mod tests {
     /// A field that writes its unit after its value (`sample_data::measured`, a span, a line of
     /// example of a unit) has no unit in its name, in any language: the unit is said at one place,
     /// the field (editeur.md amendment 18). A name that ends between brackets is refused, but for
-    /// the words that say what the line is about, not its unit (« Erreur en pixels (LOD) »).
+    /// the words that say what the line is about, not its unit (« Erreur à l’écran (LOD) »).
     /// Fault caught: « Walk (m/s) » beside a field that writes « m/s », « RAM Budget (MB) »
     /// beside one that writes « MiB ».
     #[test]
