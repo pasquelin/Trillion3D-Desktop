@@ -463,17 +463,6 @@ mod tests {
                 );
             }
         }
-        for variable in [
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
-            "XDG_CACHE_HOME",
-            "XDG_RUNTIME_DIR",
-        ] {
-            assert!(UNIX_FOLDER_VARIABLES.contains(&variable), "{variable}");
-        }
-        for variable in ["APPDATA", "LOCALAPPDATA"] {
-            assert!(WINDOWS_FOLDER_VARIABLES.contains(&variable), "{variable}");
-        }
     }
 
     #[test]

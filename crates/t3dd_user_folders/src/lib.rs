@@ -110,11 +110,11 @@ impl FolderRule {
     }
 }
 
-/// The folder `parts` name under `home`, one part after the other.
+/// The folder `parts` name under `home`, one part after the other, grown in one buffer.
 fn under(home: &Path, parts: &[&str]) -> PathBuf {
-    parts
-        .iter()
-        .fold(home.to_path_buf(), |path, part| path.join(part))
+    let mut path = home.to_path_buf();
+    path.extend(parts);
+    path
 }
 
 /// The folders `rule` gives, reading the environment by `variable` alone and the record of the
