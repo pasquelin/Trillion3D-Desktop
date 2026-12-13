@@ -848,45 +848,44 @@ fn says_the_counts_of_the_rest() {
         })
     };
     images.hold.store(true, Ordering::Release);
-    let drawn = Arc::clone(&images);
     rig.run_until(TEST_WAIT_LIMIT, move || {
-        let (_let_go, seen) = (&let_go, &waits);
+        let _let_go = &let_go;
         match said.load(Ordering::Acquire) {
             // At rest, and held there until the request is raised, whatever else wakes the
             // loop: the gate closed before the rest is read, so that a loop seen resting has
             // not left the rest when the request comes, and the request wakes it.
             0 => {
-                seen.gate.store(true, Ordering::SeqCst);
-                if seen.resting.load(Ordering::SeqCst) {
+                waits.gate.store(true, Ordering::SeqCst);
+                if waits.resting.load(Ordering::SeqCst) {
                     before.store(skipped_and_out(&watched).0, Ordering::Release);
                     requests.request_all();
                     said.store(1, Ordering::Release);
                 }
-                seen.gate.store(false, Ordering::SeqCst);
+                waits.gate.store(false, Ordering::SeqCst);
             }
             // The image it asked drawn and held, the loop waiting for it: the relay armed, the
             // gate closed so that the loop holds once the image wakes it, the image let go.
-            1 if drawn.images_count() >= 1 && seen.resting.load(Ordering::SeqCst) => {
+            1 if images.images_count() >= 1 && waits.resting.load(Ordering::SeqCst) => {
                 armed.store(true, Ordering::Release);
-                seen.gate.store(true, Ordering::SeqCst);
-                drawn.hold.store(false, Ordering::Release);
+                waits.gate.store(true, Ordering::SeqCst);
+                images.hold.store(false, Ordering::Release);
                 said.store(2, Ordering::Release);
             }
             // The image ended and the loop held at the end of its wait: the next image held
             // too, then the loop let go. Its cycle takes the image back and the relay asks for
             // an image: the sleep after that cycle is skipped, and the next cycle draws it.
-            2 if drawn.done.load(Ordering::Acquire) >= 1 && seen.held.load(Ordering::Acquire) => {
-                drawn.hold.store(true, Ordering::Release);
-                seen.gate.store(false, Ordering::SeqCst);
+            2 if images.done.load(Ordering::Acquire) >= 1 && waits.held.load(Ordering::Acquire) => {
+                images.hold.store(true, Ordering::Release);
+                waits.gate.store(false, Ordering::SeqCst);
                 said.store(3, Ordering::Release);
             }
             // The image the relay asked drawn and held, the loop waiting for it: let go.
-            3 if drawn.images_count() >= 2 && seen.resting.load(Ordering::SeqCst) => {
-                drawn.hold.store(false, Ordering::Release);
+            3 if images.images_count() >= 2 && waits.resting.load(Ordering::SeqCst) => {
+                images.hold.store(false, Ordering::Release);
                 said.store(4, Ordering::Release);
             }
             // That image taken back by a cycle of the loop: nothing out when it stops.
-            4 if drawn.done.load(Ordering::Acquire) >= 2 && skipped_and_out(&watched).1 == 0 => {
+            4 if images.done.load(Ordering::Acquire) >= 2 && skipped_and_out(&watched).1 == 0 => {
                 said.store(5, Ordering::Release);
             }
             _ => {}

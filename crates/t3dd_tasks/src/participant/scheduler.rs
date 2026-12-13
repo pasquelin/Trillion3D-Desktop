@@ -2387,6 +2387,7 @@ mod tests {
     use t3dd_topology::CpuTopology;
 
     use t3dd_alloc::settings::ArenaRetention;
+    use t3dd_base::test_support::{Lift, held_until};
     use t3dd_base::{ModuleName, NanoDuration};
     use t3dd_topology::ThreadClass;
 
@@ -3182,7 +3183,7 @@ mod tests {
         let (scheduler, place) = one_worker_of_service(config);
         let shared = Arc::clone(&scheduler.shared);
         let slot = &shared.slots[place];
-        let hold_at_rest_raised = t3dd_base::test_support::Lift::holding(&slot.state.hold_at_rest);
+        let hold_at_rest_raised = Lift::holding(&slot.state.hold_at_rest);
         assert!(
             scheduler
                 .spawn_boxed(Band::Service, TaskTraits::default(), Box::new(|_| {}))
@@ -3355,8 +3356,7 @@ mod tests {
         );
         let shared = Arc::clone(&scheduler.shared);
         let slot = &shared.slots[place];
-        let hold_after_sleep_raised =
-            t3dd_base::test_support::Lift::holding(&slot.state.hold_after_sleep);
+        let hold_after_sleep_raised = Lift::holding(&slot.state.hold_after_sleep);
         // Due now, without tolerance: the worker, the keeper of time, sleeps to it at once,
         // wherever it was, and is held as it wakes, before it takes what is due.
         let armed = scheduler.arm_timer(TimerSpec {
@@ -3419,8 +3419,7 @@ mod tests {
             "the timekeeper runs"
         );
         let slot = &shared.slots[shared.timekeeper_slot()];
-        let hold_after_sleep_raised =
-            t3dd_base::test_support::Lift::holding(&slot.state.hold_after_sleep);
+        let hold_after_sleep_raised = Lift::holding(&slot.state.hold_after_sleep);
         let armed = scheduler.arm_timer(TimerSpec {
             name: "test.due_at_the_stop_kept",
             module: ModuleName("test"),
@@ -3483,18 +3482,18 @@ mod tests {
                     TaskTraits::default(),
                     Box::new(move |_| {
                         begun.store(true, Ordering::Release);
-                        t3dd_base::test_support::held_until(&let_go);
+                        held_until(&let_go);
                     }),
                 )
                 .is_ok()
         );
         // The task let go as the guard falls, whatever way the test ends.
-        let released = t3dd_base::test_support::Lift::releasing(&go);
+        let released = Lift::releasing(&go);
         assert!(
             until(|| began.load(Ordering::Acquire)),
             "the worker of service never took the task"
         );
-        let hold_at_rest_raised = t3dd_base::test_support::Lift::holding(&slot.state.hold_at_rest);
+        let hold_at_rest_raised = Lift::holding(&slot.state.hold_at_rest);
         std::thread::scope(|scope| {
             let stop = scope.spawn(|| scheduler.stop_here());
             assert!(until(|| shared.stopping.load(Ordering::Acquire)));

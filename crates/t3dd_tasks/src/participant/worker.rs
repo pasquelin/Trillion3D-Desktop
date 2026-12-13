@@ -1844,6 +1844,7 @@ pub(super) mod tests {
     use t3dd_topology::CpuTopology;
 
     use t3dd_base::NanoDuration;
+    use t3dd_base::test_support::{Lift, held_until};
 
     use crate::fixed::{PooledTask, TaskKind, TaskPayload};
     use crate::participant::{
@@ -1881,7 +1882,7 @@ pub(super) mod tests {
         }
         HOLDING.fetch_add(1, Ordering::AcqRel);
         // Let go by the guard of the test, whatever way it ends.
-        t3dd_base::test_support::held_until(&RELEASE);
+        held_until(&RELEASE);
     }
 
     static HOLD: TaskKind = TaskKind {
@@ -1928,7 +1929,7 @@ pub(super) mod tests {
         let topology = CpuTopology::given_one_level(4)?;
         let mut config = SchedulerConfig::for_tests(2, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
-        let released = t3dd_base::test_support::Lift::releasing(&RELEASE);
+        let released = Lift::releasing(&RELEASE);
         for _ in 0..2 {
             scheduler.spawn_fixed(&HOLD, TaskPayload::default(), Band::Frame)?;
         }
@@ -2307,7 +2308,7 @@ pub(super) mod tests {
     fn chain_hold(ctx: &TaskContext<'_>, payload: TaskPayload) {
         let _ = ctx.spawn_fixed(&CHAIN_KIND, payload, Band::Frame);
         CHAIN_HOLDING.store(true, Ordering::Release);
-        t3dd_base::test_support::held_until(&CHAIN_GO);
+        held_until(&CHAIN_GO);
     }
 
     static CHAIN_HOLD: TaskKind = TaskKind {
@@ -2323,7 +2324,7 @@ pub(super) mod tests {
         let topology = CpuTopology::given_one_level(4)?;
         let config = SchedulerConfig::for_tests(1, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
-        let go = t3dd_base::test_support::Lift::releasing(&CHAIN_GO);
+        let go = Lift::releasing(&CHAIN_GO);
         CHAIN_LEFT.store(CHAIN, Ordering::Release);
         scheduler.open_frame_run();
         scheduler.spawn_fixed(&CHAIN_HOLD, TaskPayload::default(), Band::Frame)?;
@@ -2735,10 +2736,10 @@ pub(super) mod tests {
             crate::fixed::TaskTraits::default(),
             Box::new(move |_| {
                 running.store(true, Ordering::Release);
-                t3dd_base::test_support::held_until(&held);
+                held_until(&held);
             }),
         )?;
-        let released = t3dd_base::test_support::Lift::releasing(&release);
+        let released = Lift::releasing(&release);
         assert!(
             until(|| began.load(Ordering::Acquire)),
             "the worker is busy"
@@ -2873,7 +2874,7 @@ pub(super) mod tests {
                 Box::new(move || {
                     waiting.fetch_add(1, Ordering::AcqRel);
                     // Let go by a guard of the test, whatever way it ends.
-                    t3dd_base::test_support::held_until(&let_go);
+                    held_until(&let_go);
                     body();
                 })
             } else {
@@ -2917,7 +2918,7 @@ pub(super) mod tests {
         let held = HeldThreads::new(holds_the_timekeeper);
         let let_go = std::sync::Arc::clone(&held.let_go);
         let scheduler = Scheduler::start_with(&config, &topology, Box::new(held))?;
-        let released = t3dd_base::test_support::Lift::releasing(&let_go);
+        let released = Lift::releasing(&let_go);
         let control = scheduler.control();
         let mut grown = config;
         grown.service_workers = Count::Set(1);
@@ -2986,7 +2987,7 @@ pub(super) mod tests {
         crate::participant::scheduler::START_WAIT_MARK.set(Some(std::sync::Arc::clone(&waits)));
         let releaser = std::thread::spawn(move || {
             // The workers let go as the guard falls, whatever way the wait ends.
-            let released = t3dd_base::test_support::Lift::releasing(&let_go);
+            let released = Lift::releasing(&let_go);
             let both =
                 until(|| waiting.load(Ordering::Acquire) == 2 && waits.load(Ordering::Acquire));
             drop(released);
@@ -3033,7 +3034,7 @@ pub(super) mod tests {
         let held = HeldThreads::new(holds_a_worker_of_service);
         let let_go = std::sync::Arc::clone(&held.let_go);
         let scheduler = Scheduler::start_with(&config, &topology, Box::new(held))?;
-        let released = t3dd_base::test_support::Lift::releasing(&let_go);
+        let released = Lift::releasing(&let_go);
         let provisioned = || scheduler.shared.service_provisioned.load(Ordering::Acquire);
         assert_eq!(provisioned(), 0, "the held worker of service made nothing");
         assert!(until(|| said() > 0), "the start did not say it went on");
@@ -3107,7 +3108,7 @@ pub(super) mod tests {
         t3dd_journal::test_support::settle();
         let after = t3dd_journal::newest_sequence();
         let hold = std::sync::Arc::new(AtomicBool::new(false));
-        let held = t3dd_base::test_support::Lift::holding(&hold);
+        let held = Lift::holding(&hold);
         let started = start_waited(WAITED_SAID_WAIT, &hold, 0, HeldThreads::new(holds_nothing));
         let line = waited_went_on(WAITED_SAID_WAIT);
         let seen = until(|| said_after(after, &line) > 0);
@@ -3144,7 +3145,7 @@ pub(super) mod tests {
             let began = std::sync::Arc::clone(&began);
             std::thread::spawn(move || {
                 // The worker let go as the guard falls, whatever way the wait ends.
-                let released = t3dd_base::test_support::Lift::releasing(&let_go);
+                let released = Lift::releasing(&let_go);
                 let waiting = until(|| waits.load(Ordering::Acquire));
                 *began
                     .lock()
@@ -3155,7 +3156,7 @@ pub(super) mod tests {
             })
         };
         let hold = std::sync::Arc::new(AtomicBool::new(false));
-        let held = t3dd_base::test_support::Lift::holding(&hold);
+        let held = Lift::holding(&hold);
         let started = start_waited(SHARED_BOUND, &hold, 0, threads);
         let returned = Instant::now();
         crate::participant::scheduler::START_WAIT_MARK.set(None);
@@ -3194,10 +3195,7 @@ pub(super) mod tests {
         let threads = HeldThreads::new(holds_a_worker_of_service);
         let let_go = std::sync::Arc::clone(&threads.let_go);
         let hold = std::sync::Arc::new(AtomicBool::new(false));
-        let held = (
-            t3dd_base::test_support::Lift::releasing(&let_go),
-            t3dd_base::test_support::Lift::holding(&hold),
-        );
+        let held = (Lift::releasing(&let_go), Lift::holding(&hold));
         let started = start_waited(SERVICE_PAST_WAIT, &hold, 0, threads);
         let service_said = until(|| said_after(after, &service_went_on(SERVICE_PAST_WAIT)) > 0);
         let waited_said = said_after(after, &waited_went_on(SERVICE_PAST_WAIT));
@@ -3599,6 +3597,7 @@ mod waited_tests {
     use core::time::Duration;
     use std::sync::{Arc, Mutex, PoisonError};
 
+    use t3dd_base::test_support::{Lift, held_until, held_while};
     use t3dd_command::{JobPriority, JobStep};
     use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
@@ -3681,7 +3680,7 @@ mod waited_tests {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push((self.name, role_of_thread()));
             if let Some(latch) = self.latch.take() {
-                t3dd_base::test_support::held_until(&latch);
+                held_until(&latch);
             }
             if let Some(kind) = self.then_post.take() {
                 let posted =
@@ -3893,7 +3892,7 @@ mod waited_tests {
             TaskTraits::default(),
             Box::new(move |ctx| {
                 note(ctx);
-                t3dd_base::test_support::held_until(&latch);
+                held_until(&latch);
             }),
         );
         shared.sleep.end_search(Family::Service);
@@ -3958,8 +3957,7 @@ mod waited_tests {
         };
         let state = &shared.slots[place].state;
         let hooks = &shared.waited_test;
-        let hold_before_last_look_raised =
-            t3dd_base::test_support::Lift::holding(&state.hold_before_last_look);
+        let hold_before_last_look_raised = Lift::holding(&state.hold_before_last_look);
         let log = Log::default();
         // Woken by a task of its band, it runs it and goes back to sleep, held before its last
         // look: held there once the task ran, never in a sleep it had not ended, whose last look
@@ -3979,7 +3977,7 @@ mod waited_tests {
             && shared.sleep.waited_sleepers.count() == scheduler.worker_counts().waited;
         assert!(bits_alone, "the bits say everyone asleep");
         assert!(!everyone_asleep_now(&scheduler));
-        let hold_in_take_raised = t3dd_base::test_support::Lift::holding(&hooks.hold_in_take);
+        let hold_in_take_raised = Lift::holding(&hooks.hold_in_take);
         let job = spawn_command_steps(
             &scheduler,
             Box::new(Probe::new("test.window", 1, &log)),
@@ -4064,10 +4062,10 @@ mod waited_tests {
             TaskTraits::default(),
             Box::new(move |_ctx| {
                 holding.store(true, Ordering::Release);
-                t3dd_base::test_support::held_until(&freed);
+                held_until(&freed);
             }),
         )?;
-        let released = t3dd_base::test_support::Lift::releasing(&release);
+        let released = Lift::releasing(&release);
         assert!(until(|| held.load(Ordering::Acquire)), "the service held");
         let log = Log::default();
         let job = scheduler.job_spawner().spawn_job(
@@ -4108,8 +4106,8 @@ mod waited_tests {
         let log = Log::default();
         let latch = Arc::new(AtomicBool::new(false));
         let busy = Arc::new(AtomicBool::new(false));
-        let latch_released = t3dd_base::test_support::Lift::releasing(&latch);
-        let _busy_released = t3dd_base::test_support::Lift::releasing(&busy);
+        let latch_released = Lift::releasing(&latch);
+        let _busy_released = Lift::releasing(&busy);
         let held = hold_the_cap(&scheduler, &log, &latch)?;
         keep_the_releaser_busy(&scheduler, &log, &busy)?;
         let blocking = TaskTraits {
@@ -4241,7 +4239,7 @@ mod waited_tests {
         })?;
         let log = Log::default();
         let latch = Arc::new(AtomicBool::new(false));
-        let latch_released = t3dd_base::test_support::Lift::releasing(&latch);
+        let latch_released = Lift::releasing(&latch);
         let held = hold_the_cap(&scheduler, &log, &latch)?;
         let blocking = TaskTraits {
             blocking: true,
@@ -4314,7 +4312,7 @@ mod waited_tests {
         let hold = Arc::new(AtomicBool::new(false));
         // Raised now, lowered `LATE_BIRTH` later as the guard falls on the thread that lets it
         // go, whatever way the test ends.
-        let held = t3dd_base::test_support::Lift::holding(&hold);
+        let held = Lift::holding(&hold);
         held_at_birth.set(Some(Arc::clone(&hold)));
         let (started, value) = std::thread::scope(|scope| {
             let letting_go = scope.spawn(move || {
@@ -4375,7 +4373,7 @@ mod waited_tests {
             panic!("no waited worker");
         };
         let slot = &scheduler.shared.slots[place];
-        let hold_at_rest_raised = t3dd_base::test_support::Lift::holding(&slot.state.hold_at_rest);
+        let hold_at_rest_raised = Lift::holding(&slot.state.hold_at_rest);
         let log = Log::default();
         let waited = TaskTraits {
             blocking: true,
@@ -4551,7 +4549,7 @@ mod waited_tests {
         let (scheduler, _, _) = waited_scheduler(1, |config| config.max_blocking = Count::Set(1))?;
         let log = Log::default();
         let latch = Arc::new(AtomicBool::new(false));
-        let latch_released = t3dd_base::test_support::Lift::releasing(&latch);
+        let latch_released = Lift::releasing(&latch);
         let running = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
         let mut holder = Probe::new("test.holder", 1, &log);
         holder.latch = Some(Arc::clone(&latch));
@@ -4731,7 +4729,7 @@ mod waited_tests {
         let (scheduler, _, _) = waited_scheduler(1, |config| config.max_blocking = Count::Set(2))?;
         let log = Log::default();
         let latch = Arc::new(AtomicBool::new(false));
-        let latch_released = t3dd_base::test_support::Lift::releasing(&latch);
+        let latch_released = Lift::releasing(&latch);
         let mut first = Probe::new("test.first", 1, &log);
         first.latch = Some(Arc::clone(&latch));
         let first = spawn_command_steps(&scheduler, Box::new(first), JobPriority::Interactive)?;
@@ -4787,8 +4785,8 @@ mod waited_tests {
         let log = Log::default();
         let latch = Arc::new(AtomicBool::new(false));
         let busy = Arc::new(AtomicBool::new(false));
-        let latch_released = t3dd_base::test_support::Lift::releasing(&latch);
-        let _busy_released = t3dd_base::test_support::Lift::releasing(&busy);
+        let latch_released = Lift::releasing(&latch);
+        let _busy_released = Lift::releasing(&busy);
         let held = hold_the_cap(&scheduler, &log, &latch)?;
         keep_the_releaser_busy(&scheduler, &log, &busy)?;
         let before = scheduler.status().jobs.overflowed;
@@ -4847,10 +4845,10 @@ mod waited_tests {
         // Everyone asleep: only the wakes of the order of the takes and posts move the steps.
         assert!(everyone_asleep(&scheduler));
         let hooks = &scheduler.shared.waited_test;
-        let hold_in_take_raised = t3dd_base::test_support::Lift::holding(&hooks.hold_in_take);
+        let hold_in_take_raised = Lift::holding(&hooks.hold_in_take);
         let log = Log::default();
         let latch = Arc::new(AtomicBool::new(false));
-        let latch_released = t3dd_base::test_support::Lift::releasing(&latch);
+        let latch_released = Lift::releasing(&latch);
         let mut first = Probe::new("test.first", 1, &log);
         first.latch = Some(Arc::clone(&latch));
         let first = spawn_command_steps(&scheduler, Box::new(first), JobPriority::Interactive)?;
@@ -4883,7 +4881,7 @@ mod waited_tests {
         let shared = &scheduler.shared;
         let log = Log::default();
         let latch = Arc::new(AtomicBool::new(false));
-        let latch_released = t3dd_base::test_support::Lift::releasing(&latch);
+        let latch_released = Lift::releasing(&latch);
         let held = hold_the_cap(&scheduler, &log, &latch)?;
         assert!(until(|| waited_asleep(&scheduler)));
         let (turns, wakes) = (
@@ -4943,7 +4941,7 @@ mod waited_tests {
     static FRAME_TASK_DONE: AtomicBool = AtomicBool::new(false);
 
     fn held_frame_task(_: &TaskContext<'_>, _: crate::fixed::TaskPayload) {
-        t3dd_base::test_support::held_while(&FRAME_TASK_HELD);
+        held_while(&FRAME_TASK_HELD);
         FRAME_TASK_DONE.store(true, Ordering::Release);
     }
 
@@ -4974,13 +4972,13 @@ mod waited_tests {
         let log = Log::default();
         let held_waited = Arc::new(AtomicBool::new(false));
         // Each held step let go as its guard falls, whatever way the test ends.
-        let waited_released = t3dd_base::test_support::Lift::releasing(&held_waited);
+        let waited_released = Lift::releasing(&held_waited);
         let mut first = Probe::new("test.first", 1, &log);
         first.latch = Some(Arc::clone(&held_waited));
         let first = spawn_command_steps(&scheduler, Box::new(first), JobPriority::Interactive)?;
         assert!(until(|| roles(&log, "test.first") == ["waited"]));
         let held_cap = Arc::new(AtomicBool::new(false));
-        let cap_released = t3dd_base::test_support::Lift::releasing(&held_cap);
+        let cap_released = Lift::releasing(&held_cap);
         let mut holder = Probe::new("test.holder", 1, &log);
         holder.latch = Some(Arc::clone(&held_cap));
         holder.then_post = Some(&HELD_FRAME_TASK);
@@ -4999,7 +4997,7 @@ mod waited_tests {
         )?;
         // The worker of service that does not hold the cap asleep.
         assert!(until(|| one_service_asleep(&scheduler)));
-        let frame_task_held = t3dd_base::test_support::Lift::holding(&FRAME_TASK_HELD);
+        let frame_task_held = Lift::holding(&FRAME_TASK_HELD);
         drop(cap_released);
         // Ended while the task of a frame still held its worker, never after it.
         let ran_meanwhile =
@@ -5032,13 +5030,13 @@ mod waited_tests {
             panic!("a waited worker runs");
         };
         let rest = &shared.slots[place].state;
-        let hold_at_rest_raised = t3dd_base::test_support::Lift::holding(&rest.hold_at_rest);
+        let hold_at_rest_raised = Lift::holding(&rest.hold_at_rest);
         // The class the system would read back: that of the workers of service.
         hooks.read_back.store(
             crate::participant::class_index(SERVICE_CLASS) + 1,
             Ordering::Release,
         );
-        let hold_in_apply_raised = t3dd_base::test_support::Lift::holding(&hooks.hold_in_apply);
+        let hold_in_apply_raised = Lift::holding(&hooks.hold_in_apply);
         config.waited_workers = 2;
         config.waited_class = ThreadClass::Standard;
         let control = scheduler.control();
@@ -5075,8 +5073,7 @@ mod waited_tests {
             crate::participant::class_index(SERVICE_CLASS) + 1,
             Ordering::Release,
         );
-        let hold_before_count_raised =
-            t3dd_base::test_support::Lift::holding(&hooks.hold_before_count);
+        let hold_before_count_raised = Lift::holding(&hooks.hold_before_count);
         config.waited_class = ThreadClass::Standard;
         let control = scheduler.control();
         let (asked, given) = (config, topology.clone());
@@ -5118,16 +5115,14 @@ mod waited_tests {
             crate::participant::class_index(SERVICE_CLASS) + 1,
             Ordering::Release,
         );
-        let hold_before_refusal_raised =
-            t3dd_base::test_support::Lift::holding(&hooks.hold_before_refusal);
+        let hold_before_refusal_raised = Lift::holding(&hooks.hold_before_refusal);
         let first = config.waited_class;
         config.waited_class = ThreadClass::Standard;
         scheduler.apply(&config, &topology)?;
         assert!(until(|| hooks.held_before_refusal.load(Ordering::Acquire)));
         // The next application writes classes that hold, and is held before its count.
         hooks.read_back.store(0, Ordering::Release);
-        let hold_before_count_raised =
-            t3dd_base::test_support::Lift::holding(&hooks.hold_before_count);
+        let hold_before_count_raised = Lift::holding(&hooks.hold_before_count);
         config.waited_class = first;
         let control = scheduler.control();
         let (asked, given) = (config, topology.clone());
@@ -5160,7 +5155,7 @@ mod waited_tests {
         };
         let rest = &shared.slots[place].state;
         // Woken by the change of class, it is held at its rest before it reads it.
-        let hold_at_rest_raised = t3dd_base::test_support::Lift::holding(&rest.hold_at_rest);
+        let hold_at_rest_raised = Lift::holding(&rest.hold_at_rest);
         hooks.read_back.store(
             crate::participant::class_index(SERVICE_CLASS) + 1,
             Ordering::Release,
@@ -5169,8 +5164,7 @@ mod waited_tests {
         scheduler.apply(&config, &topology)?;
         assert!(until(|| rest.held_at_rest.load(Ordering::Acquire)));
         // The next application writes the same classes, held before its count.
-        let hold_before_count_raised =
-            t3dd_base::test_support::Lift::holding(&hooks.hold_before_count);
+        let hold_before_count_raised = Lift::holding(&hooks.hold_before_count);
         let control = scheduler.control();
         let (asked, given) = (config, topology.clone());
         let applying = std::thread::spawn(move || control.apply(&asked, &given).map(drop));
@@ -5226,8 +5220,7 @@ mod waited_tests {
             crate::participant::class_index(SERVICE_CLASS) + 1,
             Ordering::Release,
         );
-        let hold_before_count_raised =
-            t3dd_base::test_support::Lift::holding(&hooks.hold_before_count);
+        let hold_before_count_raised = Lift::holding(&hooks.hold_before_count);
         // Raised above the class of the task of service that applies it.
         config.waited_class = ThreadClass::Standard;
         let applied = apply_from_service(&scheduler, config, &topology)?;
@@ -5277,8 +5270,7 @@ mod waited_tests {
         let hooks = &shared.waited_test;
         let first = shared.applications.load(Ordering::Acquire) + 1;
         hooks.tune_held_for.store(first, Ordering::Release);
-        let hold_before_tune_raised =
-            t3dd_base::test_support::Lift::holding(&hooks.hold_before_tune);
+        let hold_before_tune_raised = Lift::holding(&hooks.hold_before_tune);
         // The first keeps the classes of the start; held before it writes them.
         let control = scheduler.control();
         let (asked, given) = (config, topology.clone());
@@ -5398,7 +5390,7 @@ mod waited_tests {
         let (scheduler, _, _) = waited_scheduler(1, |config| config.max_blocking = Count::Set(1))?;
         let log = Log::default();
         let latch = Arc::new(AtomicBool::new(false));
-        let opens = t3dd_base::test_support::Lift::releasing(&latch);
+        let opens = Lift::releasing(&latch);
         let held = hold_the_cap(&scheduler, &log, &latch)?;
         let helped = scheduler.job_spawner().spawn_job(
             Box::new(Probe::new("test.helped", 1, &log)),
@@ -5438,7 +5430,7 @@ mod waited_tests {
         let (scheduler, _, _) = waited_scheduler(1, |config| config.max_blocking = Count::Set(1))?;
         let log = Log::default();
         let latch = Arc::new(AtomicBool::new(false));
-        let opens = t3dd_base::test_support::Lift::releasing(&latch);
+        let opens = Lift::releasing(&latch);
         let held = hold_the_cap(&scheduler, &log, &latch)?;
         assert!(
             until(|| waited_asleep(&scheduler)),
@@ -5496,8 +5488,7 @@ mod waited_tests {
         let slot = service_slot(&scheduler);
         let held = || slot.life_held();
         assert!(until(held), "the hold of life of a worker is taken");
-        let hold_after_leave_raised =
-            t3dd_base::test_support::Lift::holding(&slot.state.hold_after_leave);
+        let hold_after_leave_raised = Lift::holding(&slot.state.hold_after_leave);
         config.service_workers = Count::Set(0);
         scheduler.apply(&config, &topology)?;
         assert!(
@@ -5542,8 +5533,7 @@ mod waited_tests {
         let slot = service_slot(&scheduler);
         let held = || slot.life_held();
         assert!(until(held), "the hold of life of a worker is taken");
-        let hold_giving_back_raised =
-            t3dd_base::test_support::Lift::holding(&slot.state.hold_giving_back);
+        let hold_giving_back_raised = Lift::holding(&slot.state.hold_giving_back);
         config.service_workers = Count::Set(0);
         scheduler.apply(&config, &topology)?;
         let came = until(|| slot.state.held_giving_back.load(Ordering::Acquire));

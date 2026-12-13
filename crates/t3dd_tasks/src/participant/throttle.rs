@@ -1213,7 +1213,7 @@ mod measure_tests {
     use t3dd_topology::CpuTopology;
 
     use t3dd_base::NanoDuration;
-    use t3dd_base::test_support::TEST_WAIT_LIMIT;
+    use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until};
 
     use super::{LENGTH_ASKED, LENGTH_SETTLED, lock};
     use crate::fixed::TaskTraits;
@@ -1327,7 +1327,7 @@ mod measure_tests {
         let throttle = &shared.throttle;
         let level = &throttle.level;
         // (a) Every wait is bounded and nothing fails inside the scope: it always ends.
-        let hold_launch_raised = t3dd_base::test_support::Lift::holding(&level.hold_launch);
+        let hold_launch_raised = Lift::holding(&level.hold_launch);
         let (launched, held, read_half) = std::thread::scope(|scope| {
             let launcher = scope.spawn(|| throttle.launch_measure(shared, 2));
             let held = until(|| level.held_launch.load(Ordering::Acquire));
@@ -1348,7 +1348,7 @@ mod measure_tests {
         };
         // (b) The old measure is due; a closer finds it so, and is held before it closes.
         level.deadline.store(0, Ordering::Release);
-        let hold_close_raised = t3dd_base::test_support::Lift::holding(&level.hold_close);
+        let hold_close_raised = Lift::holding(&level.hold_close);
         let (relaunched, held, closer_ended) = std::thread::scope(|scope| {
             let closer = scope.spawn(|| throttle.close_if_due(shared));
             let held = until(|| level.held_close.load(Ordering::Acquire));
@@ -1557,7 +1557,7 @@ mod measure_tests {
                 Box::new(move || {
                     // Let go by a guard of the test; past the bound of a whole test, the body
                     // runs anyway: a worker held for good would hold the stop that ends the test.
-                    t3dd_base::test_support::held_until(&go);
+                    held_until(&go);
                     body();
                 }),
             )
@@ -1616,7 +1616,7 @@ mod measure_tests {
         };
         let second = second?;
         // The held threads let go as the guard falls, whatever way the test ends.
-        let go_released = t3dd_base::test_support::Lift::releasing(&go);
+        let go_released = Lift::releasing(&go);
         let report = crate::diagnostics::topology_of(&second).level_measure;
         drop(go_released);
         assert!(report.remeasure_pending, "{report:?}");
@@ -1645,13 +1645,12 @@ mod measure_tests {
         };
         let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
         // The held threads let go as the guard falls, whatever way the test ends.
-        let go_released = t3dd_base::test_support::Lift::releasing(&go);
+        let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         let level = &throttle.level;
         assert!(throttle.remeasure_pending(), "the start asked no measure");
-        let hold_calibration_raised =
-            t3dd_base::test_support::Lift::holding(&level.hold_calibration);
+        let hold_calibration_raised = Lift::holding(&level.hold_calibration);
         drop(go_released);
         let held = until(|| level.held_calibration.load(Ordering::Acquire));
         throttle.maybe_launch(shared);
@@ -1682,13 +1681,12 @@ mod measure_tests {
         };
         let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
         // The held threads let go as the guard falls, whatever way the test ends.
-        let go_released = t3dd_base::test_support::Lift::releasing(&go);
+        let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         let level = &throttle.level;
         let calibrated_at_start = throttle.reference().is_some();
-        let hold_calibration_raised =
-            t3dd_base::test_support::Lift::holding(&level.hold_calibration);
+        let hold_calibration_raised = Lift::holding(&level.hold_calibration);
         drop(go_released);
         let held = until(|| level.held_calibration.load(Ordering::Acquire));
         throttle.maybe_probe(shared, 0);
@@ -1724,7 +1722,7 @@ mod measure_tests {
         };
         let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
         // The held threads let go as the guard falls, whatever way the test ends.
-        let go_released = t3dd_base::test_support::Lift::releasing(&go);
+        let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         shared.runs_open.fetch_add(1, Ordering::AcqRel);
@@ -1810,15 +1808,14 @@ mod measure_tests {
         let scheduler =
             Scheduler::start_with(&probe_off(two_of_frame()), &topology, Box::new(provider))?;
         // The held threads let go as the guard falls, whatever way the test ends.
-        let go_released = t3dd_base::test_support::Lift::releasing(&go);
+        let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         let level = &throttle.level;
         throttle.configure(shared, probe_on(throttle));
         let calibrated_at_return = throttle.reference().is_some();
         let asked = loop_is(throttle, LENGTH_ASKED);
-        let hold_calibration_raised =
-            t3dd_base::test_support::Lift::holding(&level.hold_calibration);
+        let hold_calibration_raised = Lift::holding(&level.hold_calibration);
         drop(go_released);
         let held = until(|| level.held_calibration.load(Ordering::Acquire));
         throttle.maybe_probe(shared, 0);
@@ -1863,7 +1860,7 @@ mod measure_tests {
         };
         let scheduler = Scheduler::start_with(&config, &topology, Box::new(provider))?;
         // The held threads let go as the guard falls, whatever way the test ends.
-        let go_released = t3dd_base::test_support::Lift::releasing(&go);
+        let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         let asked_at_start = loop_is(throttle, LENGTH_ASKED);
