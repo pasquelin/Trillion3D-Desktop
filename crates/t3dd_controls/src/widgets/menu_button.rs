@@ -376,6 +376,7 @@ impl MenuButton {
     }
 
     /// Where the line `index` of its open menu of `lines` lies in its surface, `size` large.
+    #[cfg(feature = "self-test")]
     pub fn line_rect(
         &self,
         look: &Look,

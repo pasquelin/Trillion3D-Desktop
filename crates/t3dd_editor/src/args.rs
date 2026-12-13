@@ -33,7 +33,8 @@ pub(crate) enum Sweep {
     Type,
 }
 
-/// What a measured run (the self-test, `--spin`) holds the images it asks to.
+/// What a measured run (`--spin`, `--sweep` (the self-test, in its build)) holds the images it
+/// asks to.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CadenceRules {
     /// The share of the images asked that must be presented at least, between 0 and 1.

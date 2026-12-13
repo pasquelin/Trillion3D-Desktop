@@ -627,6 +627,11 @@ impl Menu {
 
     /// Where the line `index` of the list of `lines` lies in its surface, `size` large, if it is
     /// seen there (the self-test points at it).
+    #[cfg(any(
+        test,
+        all(feature = "test-support", debug_assertions),
+        feature = "self-test"
+    ))]
     pub fn line_rect(
         &self,
         look: &Look,

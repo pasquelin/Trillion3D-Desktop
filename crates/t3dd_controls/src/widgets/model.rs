@@ -193,6 +193,7 @@ impl ModelChoice {
 
     /// Where the line `place` among the models found lies in the surface of its open list, `size`
     /// large, if it is seen there (the self-test points at it).
+    #[cfg(any(test, feature = "self-test"))]
     pub fn line_rect(
         &self,
         look: &Look,

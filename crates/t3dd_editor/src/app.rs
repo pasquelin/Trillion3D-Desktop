@@ -578,9 +578,10 @@ impl Stats {
     }
 }
 
-/// What a measured run (the self-test, `--spin`) checks at its end of the images it asked: that
-/// those composed on the screen were presented, that `--spin` had them presented near the rate of
-/// the screen, and that the loop never turned by its time again and again without an image.
+/// What a measured run (`--spin`, `--sweep` (the self-test, in its build)) checks at its end of the
+/// images it asked: that those composed on the screen were presented, that `--spin` had them
+/// presented near the rate of the screen, and that the loop never turned by its time again and
+/// again without an image.
 #[derive(Debug, Default)]
 struct Cadence {
     /// The images composed while the window was on the screen.

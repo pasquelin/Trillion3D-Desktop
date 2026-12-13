@@ -677,6 +677,8 @@ mod tests {
     /// A menu and a submenu each lie in a window that holds the margins of their shadow around
     /// them: the pointer over the middle of a line, in the pixels of that window, falls on that
     /// line of the surface, at 1 and 2 pixels a point.
+    // It reads an aid of the tests of the controls, held only with the debug assertions.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_click_on_a_line_of_a_menu_or_a_submenu_falls_on_that_line_past_the_margin_of_the_shadow() {
         let lines = &crate::shell::project_lines(crate::labels::Language::French, "sample-project");
