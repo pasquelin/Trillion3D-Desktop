@@ -187,8 +187,8 @@ pub use registry::{
     HostFacts, ModuleWait, OutboundWaker, Registry, RegistryBuilder, ServiceWaker, ShippedOutput,
 };
 pub use schema::{
-    SCHEMA_DIALECT, SchemaStyle, UNTRUSTED_MARK, envelope_schema, nested_schema, schema_of,
-    unclassified_text_fields,
+    SCHEMA_DIALECT, SchemaStyle, UNTRUSTED_MARK, VALUE_KIND_MARK, envelope_schema, nested_schema,
+    schema_of, unclassified_text_fields,
 };
 pub use scripts::{ExportArgs, ExportResult, ScriptReport, ScriptRunArgs, ScriptTiming};
 pub use search::{FIELDS, Hit, SHIPPED_SYNONYMS, SearchIndex, SynonymError, parse_synonyms};

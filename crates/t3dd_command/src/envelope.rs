@@ -63,7 +63,8 @@ pub enum Status {
 }
 
 /// Fixed (format): the text of [`Status::Done`], written by [`Status::as_str`] and read by
-/// [`Status::of_text`], as each text below: a status is spelt once.
+/// [`Status::of_text`], as each text below: a status is spelt once in this module; the schema of
+/// the envelope (`schema.rs`) still spells them, a debt left to the lot of the federation.
 const DONE_TEXT: &str = "done";
 
 /// Fixed (format): the text of [`Status::Unchanged`].
@@ -988,7 +989,9 @@ fn message_text(error: &CommandError) -> String {
 }
 
 /// Fixed (format): the key of the format of an envelope, written by [`EnvelopeJson`] and read
-/// by [`WrittenEnvelope`], as each key below: the name of a field is written once.
+/// by [`WrittenEnvelope`], as each key below: the name of a field is written once in this
+/// module; the schema of the envelope (`schema.rs`) still spells them, a debt left to the lot of
+/// the federation.
 const FORMAT_KEY: &str = "format";
 
 /// Fixed (format): the key of the status of an envelope.

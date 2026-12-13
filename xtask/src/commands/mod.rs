@@ -587,14 +587,8 @@ fn holds_text_field(described: Option<&Value>, field: &str) -> bool {
         return true;
     };
     let schema = value_schema(&described["result_schema"]["properties"][field]);
-    schema[VALUE_KIND_KEY].as_str() == Some(TEXT_KIND)
+    schema[t3dd_command::VALUE_KIND_MARK].as_str() == Some(t3dd_reflect::ValueKind::Text.label())
 }
-
-/// The key of the kind of a value written as a string, in the schemas of the catalogue.
-const VALUE_KIND_KEY: &str = "x-t3dd-kind";
-
-/// The kind of a text, in the schemas of the catalogue.
-const TEXT_KIND: &str = "text";
 
 /// The description of the command `name` in the catalogue, read as JSON; `None` when the
 /// registry does not know it (the call answers that). A description that does not read holds

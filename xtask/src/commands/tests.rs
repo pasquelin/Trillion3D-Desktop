@@ -437,11 +437,13 @@ fn without_invocation(text: &str) -> Result<Value> {
 }
 
 /// `--dry-run` answers as a dry run in a host: the same envelope as the registry of the tool
-/// answers to a dry-run request, its invocation aside; the plan, nothing done.
+/// answers to a dry-run request, its invocation aside: the plan, never the run. That the run
+/// writes nothing is the dry run of the registry, proved by its own tests: every crate of the
+/// table exists in the repository, so no call here could write one.
 #[test]
 fn the_dry_run_option_answers_as_a_dry_run_request() -> Result<()> {
-    // A `persist` command: run, it would answer `unchanged` (the crate exists); its dry run
-    // answers its plan, `done`.
+    // A `persist` command: run, it would answer `unchanged` (the crate exists), without a plan;
+    // its dry run answers its plan, `done`.
     let name = "dev.crate_skeleton.create";
     let args = r#"{"crate": "t3dd_base"}"#;
     let (status, out, errors) = process(&[CALL_ENTRY, name, ARGS_OPTION, args, DRY_RUN_OPTION]);
