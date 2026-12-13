@@ -4251,7 +4251,7 @@ Ce que cet amendement demande aux autres lots (à écrire par leurs designs) :
 
 1. **`t3dd_frame::step::FRAME_MODULE`** (`ModuleName("frame")`), interne jusque-là, devient public : la façade le prend au lieu de sa propre constante (`crates/t3dd_engine/src/settings/mod.rs`).
 2. **`t3dd_frame::settings::SIM_RATE_SETTING`** (neuf, `"frame.sim.rate_hz"`) : le nom du réglage que lisent les règles de réglages d'autres modules ; la façade (`engine/settings/foundation.rs`) et la couche GPU (`gpu/settings/tape.rs`) le prennent au lieu de leurs deux `RATE_SETTING`.
-3. **`COPY_SATURATION_FACT`** (promis au §4 et à l'amendement 47) reste public, à la même valeur : il vaut désormais `t3dd_settings::fact_names::MEMORY_COPY_SATURATION_THREADS`, le nom que déclarent les faits, et non plus une copie du texte. Le nom du fait `cpu.levels` que lit la règle de `frame.publish.threads` vient aussi de `fact_names`.
+3. **`COPY_SATURATION_FACT`** (promis au §4 et à l'amendement 21, point 47 (f)) reste public, à la même valeur : il vaut désormais `t3dd_settings::fact_names::MEMORY_COPY_SATURATION_THREADS`, le nom que déclarent les faits, et non plus une copie du texte. Le nom du fait `cpu.levels` que lit la règle de `frame.publish.threads` vient aussi de `fact_names`.
 4. **Coût** : aucun.
 
 
