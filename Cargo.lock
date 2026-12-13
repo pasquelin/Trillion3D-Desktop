@@ -3473,6 +3473,7 @@ dependencies = [
  "t3dd_collections",
  "t3dd_command",
  "t3dd_ecs",
+ "t3dd_math",
  "t3dd_module",
  "t3dd_reflect",
  "t3dd_settings",

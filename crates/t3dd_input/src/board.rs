@@ -27,8 +27,9 @@ use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering, 
 
 use t3dd_alloc::{CACHE_ALIGNMENT_BYTES, CacheAligned};
 use t3dd_base::Nanos;
+use t3dd_math::PAIR_PARTS;
 
-use crate::record::{AXIS_CODES, BUTTON_CODES, InputKind, InputKinds, PAIR};
+use crate::record::{AXIS_CODES, BUTTON_CODES, InputKind, InputKinds};
 
 /// Fixed (format): the bits of the fraction of the sums of motion. A step of a sum is 2⁻¹⁶ of
 /// the unit of the device; on 64 bits, 2⁴⁷ units of the device fit before the sum turns,
@@ -76,7 +77,7 @@ impl MotionSum {
     pub const COUNT: usize = 4;
 
     /// The two sums of `kind`: `None` unless it is a relative motion or a wheel.
-    pub const fn of_kind(kind: InputKind) -> Option<[Self; PAIR]> {
+    pub const fn of_kind(kind: InputKind) -> Option<[Self; PAIR_PARTS]> {
         match kind {
             InputKind::Relative => Some([Self::RelativeX, Self::RelativeY]),
             InputKind::Wheel => Some([Self::WheelX, Self::WheelY]),
@@ -320,7 +321,7 @@ impl InputStateBoard {
     /// Adds a motion of `kind` (relative or wheel) to the sums of `slot`: an atomic addition,
     /// right whatever the order of the writers.
     #[inline]
-    pub(crate) fn add_motion(&self, slot: usize, kind: InputKind, delta: [f64; PAIR]) {
+    pub(crate) fn add_motion(&self, slot: usize, kind: InputKind, delta: [f64; PAIR_PARTS]) {
         let (Some(header), Some(sums)) = (self.headers.get(slot), MotionSum::of_kind(kind)) else {
             return;
         };
