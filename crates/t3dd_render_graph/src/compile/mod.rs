@@ -29,6 +29,18 @@ mod tests;
 /// sides of a cut, before and after.
 pub(crate) const BOUNDS: usize = 2;
 
+/// The rank `value` as an index of a table: every table of the compilation is bounded by
+/// `render_graph.limits.*`, far under `usize::MAX`, the index past every table.
+pub(crate) fn to_index(value: u32) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
+}
+
+/// The index `value` as a rank: every table of the compilation is bounded by
+/// `render_graph.limits.*`, far under `u32::MAX`.
+pub(crate) fn rank(value: usize) -> u32 {
+    t3dd_base::noise::saturated_u32(value)
+}
+
 use t3dd_gpu::{ApiFamily, TextureFormat, TextureUsage};
 
 pub use form::{CompiledRenderGraph, PassSummary};
@@ -165,7 +177,7 @@ pub fn compile(
 ) -> Result<CompiledRenderGraph, RenderGraphError> {
     let mut graph = graph::Graph::gather(sets, input)?;
     graph.find_edges()?;
-    graph.cull()?;
+    graph.cull();
     let groups = graph.skip_groups()?;
     let sizes = memory::footprints(&graph, input, footprints);
     let order = order::order(&graph, &sizes, input.order)?;

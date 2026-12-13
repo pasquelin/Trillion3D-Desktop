@@ -10,9 +10,9 @@ use t3dd_gpu::{ApiFamily, PipelineId};
 
 use crate::compile::cuts::{Cuts, FormCut};
 use crate::compile::graph::{Graph, Interval, ResourceRole};
-use crate::compile::memory::{CLASSES, Lives, Placed, Placement, Sizes};
+use crate::compile::memory::{CLASSES, Lives, Placed, Placement, Sizes, align_up};
 use crate::compile::order::Order;
-use crate::compile::{BOUNDS, CompileInput, CutsMode, ResourceShape};
+use crate::compile::{BOUNDS, CompileInput, CutsMode, ResourceShape, rank, to_index};
 use crate::declare::{PassFlags, PassKind, ResourceOrigin, Use, UseAccess, UseKind};
 use crate::record::PassRecord;
 
@@ -151,7 +151,7 @@ impl CompiledRenderGraph {
     /// Assembles the form from the results of the steps.
     pub(crate) fn assemble(steps: Steps, input: &CompileInput) -> Self {
         let Steps {
-            graph,
+            mut graph,
             order,
             groups,
             lives,
@@ -159,13 +159,14 @@ impl CompiledRenderGraph {
             placement,
             cuts,
         } = steps;
-        let sizes = &sizes;
-        let position_of = |pass: u32| -> Option<u32> {
-            order
-                .iter()
-                .position(|&placed| placed == pass)
-                .map(t3dd_base::noise::saturated_u32)
-        };
+        // The position of each pass in the order, once: `None` for a pass culled.
+        let mut positions: Vec<Option<u32>> = vec![None; graph.passes.len()];
+        for (position, &pass) in order.iter().enumerate() {
+            if let Some(slot) = positions.get_mut(to_index(pass)) {
+                *slot = Some(rank(position));
+            }
+        }
+        let position_of = |pass: u32| positions.get(to_index(pass)).copied().flatten();
         let mut form = Self {
             api: input.api,
             cuts_mode: input.cuts,
@@ -181,32 +182,25 @@ impl CompiledRenderGraph {
             kept_bytes: placement.kept,
             warns: placement.warns,
             kept_places: 0,
-            culled: graph.culled.clone(),
+            culled: core::mem::take(&mut graph.culled),
             capacity: input.capacity,
             blocks: Vec::with_capacity(graph.blocks.len()),
             block_bytes: 0,
         };
         // The blocks one after the other in one slice, each at an offset aligned for a read by
         // a shader.
-        let align = input.block_align.max(1);
         for &(name, bytes) in &graph.blocks {
-            let offset = form.block_bytes.div_ceil(align).saturating_mul(align);
+            let offset = align_up(form.block_bytes, input.block_align);
             form.blocks.push((name, offset, bytes));
             form.block_bytes = offset.saturating_add(u64::from(bytes));
         }
-        for (index, resource) in graph.resources.iter().enumerate() {
-            form.resources.push(FormResource {
-                name: resource.name,
-                role: resource.role,
-                origin: resource.origin.clone(),
-                enter: resource.enter,
-                leave: resource.leave,
-                placed: placement.slots.get(index).copied().flatten(),
-                shape: sizes.shapes.get(index).copied().flatten(),
-                life: lives.get(index).copied().flatten(),
-            });
-        }
         for (position, &pass) in order.iter().enumerate() {
+            // Its pipelines move to the form: the graph is spent once assembled.
+            let pipelines = graph
+                .passes
+                .get_mut(to_index(pass))
+                .map(|entry| core::mem::take(&mut entry.pipelines))
+                .unwrap_or_default();
             let Some(entry) = graph.pass(pass) else {
                 continue;
             };
@@ -228,22 +222,16 @@ impl CompiledRenderGraph {
             let consumers_start = form.consumers.len();
             let readers = graph
                 .readers
-                .get(usize::try_from(pass).unwrap_or(usize::MAX))
+                .get(to_index(pass))
                 .map_or(&[][..], Vec::as_slice);
             form.consumers
                 .extend(readers.iter().filter_map(|&reader| position_of(reader)));
             let groups_start = form.groups.len();
-            let group = groups
-                .get(usize::try_from(pass).unwrap_or(usize::MAX))
-                .map_or(&[][..], Vec::as_slice);
+            let group = groups.get(to_index(pass)).map_or(&[][..], Vec::as_slice);
             form.groups
                 .extend(group.iter().filter_map(|&member| position_of(member)));
             let kept_places = Self::places_of(&graph, pass, input.images_in_flight);
-            let max_units = if entry.items > 1 {
-                entry.items.min(input.max_units.max(1))
-            } else {
-                1
-            };
+            let max_units = entry.items.clamp(1, input.max_units.max(1));
             form.passes.push(FormPass {
                 name: entry.name,
                 local: entry.local,
@@ -259,13 +247,29 @@ impl CompiledRenderGraph {
                 kept_place: form.kept_places,
                 kept_places,
                 max_units,
-                pipelines: entry.pipelines.clone(),
+                pipelines,
                 record: Arc::clone(&entry.record),
                 blocks: entry.blocks.clone(),
             });
             form.kept_places = form
                 .kept_places
                 .saturating_add(kept_places.saturating_mul(max_units));
+        }
+        // The resources last: the passes above read them in the graph, which then gives them up.
+        for (index, resource) in core::mem::take(&mut graph.resources)
+            .into_iter()
+            .enumerate()
+        {
+            form.resources.push(FormResource {
+                name: resource.name,
+                role: resource.role,
+                origin: resource.origin,
+                enter: resource.enter,
+                leave: resource.leave,
+                placed: placement.slots.get(index).copied().flatten(),
+                shape: sizes.shapes.get(index).copied().flatten(),
+                life: lives.get(index).copied().flatten(),
+            });
         }
         form
     }

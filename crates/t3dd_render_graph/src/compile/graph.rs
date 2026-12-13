@@ -6,7 +6,7 @@ use std::sync::Arc;
 use t3dd_base::NameKey;
 use t3dd_gpu::{PipelineId, SubresourceRange};
 
-use crate::compile::{BOUNDS, CompileInput};
+use crate::compile::{BOUNDS, CompileInput, rank, to_index};
 use crate::declare::{PassFlags, PassKind, PassSet, ResourceOrigin, Use, UseAccess, UseKind};
 use crate::error::RenderGraphError;
 use crate::record::PassRecord;
@@ -159,7 +159,7 @@ impl core::fmt::Debug for GraphPass {
 }
 
 /// The graph of an output, as the steps of the compilation read and refine it.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Graph {
     pub(crate) resources: Vec<GraphResource>,
     pub(crate) passes: Vec<GraphPass>,
@@ -176,12 +176,6 @@ pub(crate) struct Graph {
     pub(crate) blocks: Vec<(NameKey, u32)>,
 }
 
-/// The rank `index` as a `u32`: every table of the graph is bounded by `render_graph.limits.*`,
-/// far under it.
-fn rank(index: usize) -> u32 {
-    t3dd_base::noise::saturated_u32(index)
-}
-
 /// Adds `value` to `list` when it is not there yet.
 fn push_once(list: &mut Vec<u32>, value: u32) {
     if !list.contains(&value) {
@@ -195,16 +189,7 @@ impl Graph {
     pub(crate) fn gather(sets: &[PassSet], input: &CompileInput) -> Result<Self, RenderGraphError> {
         let mut order: Vec<&PassSet> = sets.iter().collect();
         order.sort_by_key(|set| (set.rank, set.contribution));
-        let mut graph = Self {
-            resources: Vec::new(),
-            passes: Vec::new(),
-            uses: Vec::new(),
-            before: Vec::new(),
-            readers: Vec::new(),
-            transient_readers: Vec::new(),
-            culled: Vec::new(),
-            blocks: Vec::new(),
-        };
+        let mut graph = Self::default();
         let mut anchors: Vec<(u32, NameKey)> = Vec::new();
         let mut concurrent: Vec<(u32, NameKey)> = Vec::new();
         for set in order {
@@ -292,8 +277,8 @@ impl Graph {
                 });
             }
         }
-        if graph.passes.len() > usize::try_from(input.limit_passes).unwrap_or(usize::MAX)
-            || graph.resources.len() > usize::try_from(input.limit_resources).unwrap_or(usize::MAX)
+        if graph.passes.len() > to_index(input.limit_passes)
+            || graph.resources.len() > to_index(input.limit_resources)
         {
             return Err(RenderGraphError::OverLimits);
         }
@@ -321,13 +306,11 @@ impl Graph {
         for used in &graph.uses {
             let keeps = graph
                 .passes
-                .get(usize::try_from(used.pass).unwrap_or(usize::MAX))
+                .get(to_index(used.pass))
                 .is_some_and(|pass| pass.flags.keeps_output);
             if keeps
                 && used.access.writes
-                && let Some(resource) = graph
-                    .resources
-                    .get_mut(usize::try_from(used.resource).unwrap_or(usize::MAX))
+                && let Some(resource) = graph.resources.get_mut(to_index(used.resource))
                 && resource.role == ResourceRole::Transient
             {
                 resource.role = ResourceRole::Kept;
@@ -416,9 +399,7 @@ impl Graph {
         }
         let mut by_resource: Vec<Vec<usize>> = vec![Vec::new(); self.resources.len()];
         for (index, used) in self.uses.iter().enumerate() {
-            if let Some(list) =
-                by_resource.get_mut(usize::try_from(used.resource).unwrap_or(usize::MAX))
-            {
+            if let Some(list) = by_resource.get_mut(to_index(used.resource)) {
                 list.push(index);
             }
         }
@@ -435,16 +416,18 @@ impl Graph {
                 let Some(used) = self.uses.get(later).copied() else {
                     continue;
                 };
-                let earlier: Vec<GraphUse> = list
-                    .iter()
-                    .take(at)
-                    .filter_map(|&index| self.uses.get(index).copied())
-                    .filter(|other| {
-                        other.pass != used.pass && other.interval.overlaps(used.interval)
-                    })
-                    .collect();
-                let produced =
-                    made && !empty_import || earlier.iter().any(|other| other.access.writes);
+                // The uses before it on the same levels and layers, by another pass: walked in
+                // place, never gathered in a list per use.
+                let uses = &self.uses;
+                let earlier = || {
+                    list.iter()
+                        .take(at)
+                        .filter_map(|&index| uses.get(index).copied())
+                        .filter(|other| {
+                            other.pass != used.pass && other.interval.overlaps(used.interval)
+                        })
+                };
+                let produced = made && !empty_import || earlier().any(|other| other.access.writes);
                 if used.access.reads && !produced {
                     let pass = self.name_of(used.pass);
                     let resource = entry.name;
@@ -456,30 +439,22 @@ impl Graph {
                         RenderGraphError::ReadBeforeWrite { pass, resource }
                     });
                 }
-                for other in earlier {
+                for other in earlier() {
                     let hazard = other.access.writes || used.access.writes;
                     let both_write = other.access.writes && used.access.writes;
                     if !hazard || (both_write && self.concurrent(other.pass, used.pass)) {
                         continue;
                     }
                     let (from, to) = (other.pass, used.pass);
-                    if let Some(list) = self
-                        .before
-                        .get_mut(usize::try_from(to).unwrap_or(usize::MAX))
-                    {
+                    if let Some(list) = self.before.get_mut(to_index(to)) {
                         push_once(list, from);
                     }
                     if other.access.writes && used.access.reads {
-                        if let Some(list) = self
-                            .readers
-                            .get_mut(usize::try_from(from).unwrap_or(usize::MAX))
-                        {
+                        if let Some(list) = self.readers.get_mut(to_index(from)) {
                             push_once(list, to);
                         }
                         if transient
-                            && let Some(list) = self
-                                .transient_readers
-                                .get_mut(usize::try_from(from).unwrap_or(usize::MAX))
+                            && let Some(list) = self.transient_readers.get_mut(to_index(from))
                         {
                             push_once(list, to);
                         }
@@ -487,18 +462,14 @@ impl Graph {
                 }
                 written |= used.access.writes;
             }
+            // A kept resource comes only from a texture or a buffer of the graph, the layer of
+            // this image only from a history: the role says it all.
             if !written
                 && matches!(
                     entry.role,
                     ResourceRole::Kept | ResourceRole::HistoryCurrent
                 )
                 && entry.leave.is_some()
-                && matches!(
-                    entry.origin,
-                    ResourceOrigin::Texture(_)
-                        | ResourceOrigin::Buffer(_)
-                        | ResourceOrigin::HistoryCurrent(..)
-                )
             {
                 return Err(RenderGraphError::ExportNeverWritten {
                     resource: entry.name,
@@ -528,15 +499,25 @@ impl Graph {
 
     /// Step 3: the passes whose results reach no root are culled, and said with the first
     /// resource they write (CL-16: never in silence).
-    pub(crate) fn cull(&mut self) -> Result<(), RenderGraphError> {
+    pub(crate) fn cull(&mut self) {
         let passes = self.passes.len();
+        // The writers each pass reads from: the edges `readers` turned around once, rather than
+        // every list searched for each pass reached.
+        let mut writers: Vec<Vec<u32>> = vec![Vec::new(); passes];
+        for (writer, readers) in self.readers.iter().enumerate() {
+            for &reader in readers {
+                if let Some(list) = writers.get_mut(to_index(reader)) {
+                    list.push(rank(writer));
+                }
+            }
+        }
         let mut alive = vec![false; passes];
         let mut stack: Vec<u32> = (0..passes)
             .map(rank)
             .filter(|&pass| self.writes_root(pass))
             .collect();
         while let Some(pass) = stack.pop() {
-            let Some(slot) = alive.get_mut(usize::try_from(pass).unwrap_or(usize::MAX)) else {
+            let Some(slot) = alive.get_mut(to_index(pass)) else {
                 continue;
             };
             if *slot {
@@ -545,13 +526,7 @@ impl Graph {
             *slot = true;
             // Only what a live pass reads keeps its writer alive: never an anchor, never an
             // order between two writes.
-            stack.extend(
-                self.readers
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, readers)| readers.contains(&pass))
-                    .map(|(writer, _)| rank(writer)),
-            );
+            stack.extend(writers.get(to_index(pass)).into_iter().flatten().copied());
         }
         for (index, keep) in alive.iter().enumerate() {
             if *keep {
@@ -570,19 +545,14 @@ impl Graph {
             }
         }
         // A culled pass is no longer waited for, nor read by a live one.
-        let dead: Vec<u32> = (0..passes)
-            .map(rank)
-            .filter(|&pass| self.pass(pass).is_some_and(|entry| !entry.alive))
-            .collect();
         for list in self
             .before
             .iter_mut()
             .chain(self.readers.iter_mut())
             .chain(self.transient_readers.iter_mut())
         {
-            list.retain(|pass| !dead.contains(pass));
+            list.retain(|&pass| alive.get(to_index(pass)).copied().unwrap_or(false));
         }
-        Ok(())
     }
 
     /// Step 4: for each optional pass, the closure of the passes that read its transients, from
@@ -602,7 +572,7 @@ impl Graph {
                 at += 1;
                 for &reader in self
                     .transient_readers
-                    .get(usize::try_from(member).unwrap_or(usize::MAX))
+                    .get(to_index(member))
                     .map_or(&[][..], Vec::as_slice)
                 {
                     push_once(&mut group, reader);

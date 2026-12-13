@@ -20,10 +20,10 @@
 use t3dd_gpu::{AccessMask, ApiFamily, Layout, StageMask, SubresourceRange};
 
 use crate::compile::graph::{Graph, Interval, ResourceRole};
-use crate::compile::memory::Placement;
+use crate::compile::memory::{Lives, Placement, spans};
 use crate::compile::order::Order;
-use crate::compile::{BOUNDS, CompileInput, CutsMode};
-use crate::declare::{ResourceOrigin, UseAccess};
+use crate::compile::{BOUNDS, CompileInput, CutsMode, rank, to_index};
+use crate::declare::{ResourceOrigin, Use, UseAccess};
 use crate::error::RenderGraphError;
 
 /// A cut of a compiled form, its resources by their rank in the form: resolved to the handles of
@@ -76,6 +76,8 @@ const fn discards_at_exit(api: ApiFamily) -> bool {
 #[derive(Clone, Debug)]
 pub(crate) struct LayoutMap {
     parts: Vec<(Interval, Layout)>,
+    /// The parts being rebuilt by `set`, swapped with `parts`: no list made per change.
+    spare: Vec<(Interval, Layout)>,
 }
 
 impl LayoutMap {
@@ -83,16 +85,23 @@ impl LayoutMap {
     pub(crate) fn new(layout: Layout) -> Self {
         Self {
             parts: vec![(Interval::WHOLE, layout)],
+            spare: Vec::new(),
         }
     }
 
-    /// Sets `interval` to `layout`: the parts it took, with their layout before.
-    pub(crate) fn set(&mut self, interval: Interval, layout: Layout) -> Vec<(Interval, Layout)> {
-        let mut taken = Vec::new();
-        let mut kept = Vec::with_capacity(self.parts.len() + 1);
+    /// Sets `interval` to `layout`; `taken`, emptied first, receives the parts it took, with
+    /// their layout before.
+    pub(crate) fn set(
+        &mut self,
+        interval: Interval,
+        layout: Layout,
+        taken: &mut Vec<(Interval, Layout)>,
+    ) {
+        taken.clear();
+        self.spare.clear();
         for (part, before) in self.parts.drain(..) {
             let Some(shared) = part.intersection(interval) else {
-                kept.push((part, before));
+                self.spare.push((part, before));
                 continue;
             };
             taken.push((shared, before));
@@ -116,7 +125,7 @@ impl LayoutMap {
                     layers: [shared.layers[1], part.layers[1]],
                 },
             ];
-            kept.extend(
+            self.spare.extend(
                 pieces
                     .into_iter()
                     .filter(|piece| {
@@ -125,9 +134,8 @@ impl LayoutMap {
                     .map(|piece| (piece, before)),
             );
         }
-        kept.push((interval, layout));
-        self.parts = kept;
-        taken
+        self.spare.push((interval, layout));
+        core::mem::swap(&mut self.parts, &mut self.spare);
     }
 
     /// The parts that meet `interval`, with their layout.
@@ -149,42 +157,75 @@ struct Past {
     access: UseAccess,
 }
 
-/// The levels and layers of a resource of `graph`, for the ranges of its cuts: those of its
-/// description; one each for an import, whose description the graph does not hold.
-pub(crate) fn levels_of(graph: &Graph, resource: u32) -> (u32, u32) {
-    match graph.resource(resource).map(|resource| &resource.origin) {
-        Some(
-            ResourceOrigin::Texture(desc)
-            | ResourceOrigin::HistoryCurrent(desc, _)
-            | ResourceOrigin::HistoryPrevious(desc, _),
-        ) => (desc.mips.max(1), desc.layers.max(1)),
+/// The levels and layers of a resource of origin `origin`, for the ranges of its cuts: those of
+/// its description; one each for an import, whose description the graph does not hold.
+pub(crate) fn origin_levels(origin: &ResourceOrigin) -> (u32, u32) {
+    match origin {
+        ResourceOrigin::Texture(desc)
+        | ResourceOrigin::HistoryCurrent(desc, _)
+        | ResourceOrigin::HistoryPrevious(desc, _) => (desc.mips.max(1), desc.layers.max(1)),
         _ => (1, 1),
     }
 }
 
-/// How a resource enters each image: what touched it last, before the image.
-pub(crate) fn entering(graph: &Graph, resource: u32) -> UseAccess {
-    let Some(entry) = graph.resource(resource) else {
-        return crate::declare::Use::Undefined.access();
-    };
-    match entry.role {
+/// How a resource of role `role`, entering by `enter` and leaving by `leave`, enters each
+/// image: what touched it last, before the image; `None` for a transient, which nothing touched.
+pub(crate) fn entering_access(
+    role: ResourceRole,
+    enter: Use,
+    leave: Option<Use>,
+) -> Option<UseAccess> {
+    Some(match role {
         // Made outside, by the use it enters with.
         ResourceRole::Imported => UseAccess {
             writes: true,
-            ..entry.enter.access()
+            ..enter.access()
         },
         // Written at the image before, then read by its leave.
         ResourceRole::HistoryPrevious => UseAccess {
             writes: true,
-            ..entry.leave.unwrap_or(entry.enter).access()
+            ..leave.unwrap_or(enter).access()
         },
         // Read outside by its leave since the image before.
-        ResourceRole::Kept | ResourceRole::HistoryCurrent => entry
-            .leave
-            .unwrap_or(crate::declare::Use::Undefined)
-            .access(),
-        ResourceRole::Transient => crate::declare::Use::Undefined.access(),
-    }
+        ResourceRole::Kept | ResourceRole::HistoryCurrent => {
+            leave.unwrap_or(Use::Undefined).access()
+        }
+        ResourceRole::Transient => return None,
+    })
+}
+
+/// How the resource `resource` of `graph` enters each image.
+fn entering(graph: &Graph, resource: u32) -> UseAccess {
+    graph
+        .resource(resource)
+        .and_then(|entry| entering_access(entry.role, entry.enter, entry.leave))
+        .unwrap_or_else(|| Use::Undefined.access())
+}
+
+/// Sets the range `interval` of the texture `resource`, of `levels` levels and layers, to `to` in
+/// `map`, and pushes on `out` a cut of layout for each part that was in another; `taken` is a
+/// scratch list.
+fn push_layout_cuts(
+    map: &mut LayoutMap,
+    resource: u32,
+    levels: (u32, u32),
+    interval: Interval,
+    to: Layout,
+    taken: &mut Vec<(Interval, Layout)>,
+    out: &mut Vec<FormCut>,
+) {
+    map.set(interval, to, taken);
+    out.extend(
+        taken
+            .iter()
+            .filter(|&&(_, from)| from != to)
+            .map(|&(part, from)| FormCut::Layout {
+                resource,
+                range: part.range(levels.0, levels.1),
+                from,
+                to,
+            }),
+    );
 }
 
 /// Step 10: the cuts of `graph` in `order`, its transients placed by `placement`, under `input`.
@@ -205,70 +246,50 @@ pub(crate) fn cuts(
         exit: vec![Vec::new(); order.len()],
     };
     let resources = graph.resources.len();
-    let mut pasts: Vec<Vec<Past>> = vec![Vec::new(); resources];
-    let mut maps: Vec<Option<LayoutMap>> = (0..resources)
-        .map(|resource| {
-            let resource = t3dd_base::noise::saturated_u32(resource);
-            let texture = graph
-                .resource(resource)
-                .is_some_and(|entry| entry.origin.is_texture());
-            (layouts && texture).then(|| LayoutMap::new(entering(graph, resource).layout))
-        })
-        .collect();
-    for (resource, list) in pasts.iter_mut().enumerate() {
-        let resource = t3dd_base::noise::saturated_u32(resource);
-        let access = entering(graph, resource);
-        if access.writes || access.reads {
-            list.push(Past {
+    let mut pasts: Vec<Vec<Past>> = Vec::with_capacity(resources);
+    let mut maps: Vec<Option<LayoutMap>> = Vec::with_capacity(resources);
+    let mut levels: Vec<(u32, u32)> = Vec::with_capacity(resources);
+    for (resource, entry) in graph.resources.iter().enumerate() {
+        let access = entering(graph, rank(resource));
+        pasts.push(if access.writes || access.reads {
+            vec![Past {
                 position: u32::MAX,
                 interval: Interval::WHOLE,
                 access,
-            });
-        }
+            }]
+        } else {
+            Vec::new()
+        });
+        maps.push((layouts && entry.origin.is_texture()).then(|| LayoutMap::new(access.layout)));
+        levels.push(origin_levels(&entry.origin));
     }
-    let first_of = |resource: u32| -> Option<u32> {
-        placement
-            .slots
-            .get(usize::try_from(resource).ok()?)
-            .copied()
-            .flatten()?;
-        order
-            .iter()
-            .position(|&pass| {
-                graph
-                    .uses_of(pass)
-                    .iter()
-                    .any(|used| used.resource == resource)
-            })
-            .map(t3dd_base::noise::saturated_u32)
-    };
-    let last_of = |resource: u32| -> Option<u32> {
-        order
-            .iter()
-            .rposition(|&pass| {
-                graph
-                    .uses_of(pass)
-                    .iter()
-                    .any(|used| used.resource == resource)
-            })
-            .map(t3dd_base::noise::saturated_u32)
-    };
+    // The first and the last position of every resource, once: what the cuts of alias, of
+    // discard and of leave read at each use.
+    let spans = spans(graph, order, |_| true);
+    let span_of = |resource: u32| spans.get(to_index(resource)).copied().flatten();
+    let placed = |resource: u32| placement.slots.get(to_index(resource)).copied().flatten();
+    let mut entry: Vec<FormCut> = Vec::new();
+    let mut exit: Vec<FormCut> = Vec::new();
+    let mut seen: Vec<u32> = Vec::new();
+    let mut taken: Vec<(Interval, Layout)> = Vec::new();
     for (position, &pass) in order.iter().enumerate() {
-        let here = t3dd_base::noise::saturated_u32(position);
+        let here = rank(position);
         let mut stages = [StageMask::NONE; BOUNDS];
         let mut accesses = [AccessMask::NONE; BOUNDS];
-        let mut entry: Vec<FormCut> = Vec::new();
+        entry.clear();
         let uses = graph.uses_of(pass);
         for used in uses {
-            let index = usize::try_from(used.resource).unwrap_or(usize::MAX);
+            let index = to_index(used.resource);
+            let span = span_of(used.resource);
             // The first pass of a transient: its range of the arena changes of occupant.
-            if first_of(used.resource) == Some(here)
+            if placed(used.resource).is_some()
+                && span.map(|span| span[0]) == Some(here)
                 && !entry.iter().any(
                     |cut| matches!(cut, FormCut::Alias { after, .. } if *after == used.resource),
                 )
             {
                 entry.push(FormCut::Alias {
-                    before: occupant_before(graph, order, placement, used.resource, here),
+                    before: occupant_before(&spans, placement, used.resource, here),
                     after: used.resource,
                 });
                 let first_uses = uses.iter().filter(|other| other.resource == used.resource);
@@ -299,23 +320,20 @@ pub(crate) fn cuts(
                     }
                 }
             }
-            if let Some(Some(map)) = maps.get_mut(index) {
-                let (mips, layers) = levels_of(graph, used.resource);
-                for (part, from) in map.set(used.interval, used.access.layout) {
-                    if from != used.access.layout {
-                        entry.push(FormCut::Layout {
-                            resource: used.resource,
-                            range: part.range(mips, layers),
-                            from,
-                            to: used.access.layout,
-                        });
-                    }
-                }
+            if let (Some(Some(map)), Some(&levels)) = (maps.get_mut(index), levels.get(index)) {
+                push_layout_cuts(
+                    map,
+                    used.resource,
+                    levels,
+                    used.interval,
+                    used.access.layout,
+                    &mut taken,
+                    &mut entry,
+                );
             }
         }
         for used in uses {
-            if let Some(list) = pasts.get_mut(usize::try_from(used.resource).unwrap_or(usize::MAX))
-            {
+            if let Some(list) = pasts.get_mut(to_index(used.resource)) {
                 list.push(Past {
                     position: here,
                     interval: used.interval,
@@ -340,18 +358,20 @@ pub(crate) fn cuts(
             }),
         };
         // The cut of stages first, then the layouts and the aliases: one write of the group.
-        let list = cuts.entry.get_mut(position);
-        if let Some(list) = list {
+        if let Some(list) = cuts.entry.get_mut(position) {
+            list.reserve_exact(usize::from(stage_cut.is_some()) + entry.len());
             list.extend(stage_cut);
-            list.extend(entry);
+            list.extend_from_slice(&entry);
         }
         // The exit of the resources whose last pass this is.
-        let mut exit: Vec<FormCut> = Vec::new();
-        let mut leave = [StageMask::NONE, StageMask::NONE];
-        let mut leave_access = [AccessMask::NONE, AccessMask::NONE];
-        let mut seen: Vec<u32> = Vec::new();
+        exit.clear();
+        seen.clear();
+        let mut leave = [StageMask::NONE; BOUNDS];
+        let mut leave_access = [AccessMask::NONE; BOUNDS];
         for used in uses {
-            if seen.contains(&used.resource) || last_of(used.resource) != Some(here) {
+            if seen.contains(&used.resource)
+                || span_of(used.resource).map(|span| span[1]) != Some(here)
+            {
                 continue;
             }
             seen.push(used.resource);
@@ -383,44 +403,45 @@ pub(crate) fn cuts(
                             }));
                         leave_access[1] = leave_access[1].with(to.accesses);
                     }
-                    let index = usize::try_from(used.resource).unwrap_or(usize::MAX);
-                    if let Some(Some(map)) = maps.get_mut(index) {
-                        let (mips, layers) = levels_of(graph, used.resource);
-                        for (part, from) in map.set(Interval::WHOLE, to.layout) {
-                            if from != to.layout {
-                                exit.push(FormCut::Layout {
-                                    resource: used.resource,
-                                    range: part.range(mips, layers),
-                                    from,
-                                    to: to.layout,
-                                });
-                            }
-                        }
+                    let index = to_index(used.resource);
+                    if let (Some(Some(map)), Some(&levels)) =
+                        (maps.get_mut(index), levels.get(index))
+                    {
+                        push_layout_cuts(
+                            map,
+                            used.resource,
+                            levels,
+                            Interval::WHOLE,
+                            to.layout,
+                            &mut taken,
+                            &mut exit,
+                        );
                     }
                 }
                 (_, None) => {}
             }
         }
         if let Some(list) = cuts.exit.get_mut(position) {
-            if !leave[0].is_empty() && !leave[1].is_empty() {
-                list.push(FormCut::Stages {
+            let stage_cut =
+                (!leave[0].is_empty() && !leave[1].is_empty()).then_some(FormCut::Stages {
                     before: leave[0],
                     after: leave[1],
                     before_access: leave_access[0],
                     after_access: leave_access[1],
                 });
-            }
-            list.extend(exit);
+            list.reserve_exact(usize::from(stage_cut.is_some()) + exit.len());
+            list.extend(stage_cut);
+            list.extend_from_slice(&exit);
         }
     }
     // Every first occupant carries its cut of alias, by construction: checked, never assumed.
     for (resource, slot) in placement.slots.iter().enumerate() {
-        let resource = t3dd_base::noise::saturated_u32(resource);
+        let resource = rank(resource);
         if slot.is_none() {
             continue;
         }
-        let carried = first_of(resource)
-            .and_then(|position| cuts.entry.get(usize::try_from(position).ok()?))
+        let carried = span_of(resource)
+            .and_then(|span| cuts.entry.get(to_index(span[0])))
             .is_some_and(|list| {
                 list.iter()
                     .any(|cut| matches!(cut, FormCut::Alias { after, .. } if *after == resource))
@@ -435,39 +456,19 @@ pub(crate) fn cuts(
 }
 
 /// The transient that held the range of `resource` last before the position `first`: the one
-/// whose bytes meet its own and whose life ended last before it; none, the range comes from an
-/// image before.
-fn occupant_before(
-    graph: &Graph,
-    order: &Order,
-    placement: &Placement,
-    resource: u32,
-    first: u32,
-) -> Option<u32> {
-    let mine = placement
-        .slots
-        .get(usize::try_from(resource).ok()?)
-        .copied()
-        .flatten()?;
+/// whose bytes meet its own and whose life, by `spans`, ended last before it; none, the range
+/// comes from an image before.
+fn occupant_before(spans: &Lives, placement: &Placement, resource: u32, first: u32) -> Option<u32> {
+    let mine = placement.slots.get(to_index(resource)).copied().flatten()?;
     let mut best: Option<(u32, u32)> = None;
-    for (other, slot) in placement.slots.iter().enumerate() {
-        let other = t3dd_base::noise::saturated_u32(other);
-        let Some(at) = slot else {
+    for (other, (slot, span)) in placement.slots.iter().zip(spans).enumerate() {
+        let other = rank(other);
+        let (Some(at), Some(span)) = (slot, span) else {
             continue;
         };
-        if other == resource || !at.overlaps(mine) {
-            continue;
-        }
-        let last = order
-            .iter()
-            .rposition(|&pass| {
-                graph
-                    .uses_of(pass)
-                    .iter()
-                    .any(|used| used.resource == other)
-            })
-            .map(t3dd_base::noise::saturated_u32);
-        if let Some(last) = last
+        let last = span[1];
+        if other != resource
+            && at.overlaps(mine)
             && last < first
             && best.is_none_or(|(_, before)| last > before)
         {

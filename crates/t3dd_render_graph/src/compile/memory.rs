@@ -9,12 +9,13 @@
 //! ASPLOS 2023) is a tool of the bench only, which measures the gap to it. The lower bound, the
 //! sum of the sizes live at the worst pass, is published beside the arena.
 
+use t3dd_base::PERMILLE;
 use t3dd_gpu::TextureUsage;
 
-use crate::compile::graph::{Graph, ResourceRole};
+use crate::compile::graph::{Graph, GraphResource, ResourceRole};
 use crate::compile::order::Order;
 use crate::compile::{
-    BOUNDS, CompileInput, Footprint, FootprintSource, HeapClasses, ResourceShape,
+    BOUNDS, CompileInput, Footprint, FootprintSource, HeapClasses, ResourceShape, rank, to_index,
 };
 use crate::declare::{DeclaredTextureDesc, Extent, ResourceOrigin, UseKind};
 use crate::error::RenderGraphError;
@@ -29,9 +30,6 @@ const CLASS_BUFFERS: u8 = 0;
 const CLASS_TARGETS: u8 = 1;
 /// Fixed (structure): the class of the other textures, under three classes.
 const CLASS_TEXTURES: u8 = 2;
-
-/// Fixed (math): a thousand, the unit of the fractions in thousandths.
-const PERMILLE: u64 = 1_000;
 
 /// The shape and the footprint of each resource of the graph sized here (graph textures and
 /// buffers, histories); `None` for an import.
@@ -72,27 +70,29 @@ pub(crate) fn extent_at(
     }
 }
 
-/// The uses of the card a texture needs, from the uses its passes declare.
-fn texture_usage(graph: &Graph, resource: u32) -> TextureUsage {
-    graph
-        .uses
-        .iter()
-        .filter(|used| used.resource == resource)
-        .fold(TextureUsage::NONE, |usage, used| {
-            usage.with(match used.kind {
-                UseKind::Sample(_) | UseKind::StorageRead(_) | UseKind::LocalRead => {
-                    TextureUsage::SHADER_READ
-                }
-                UseKind::StorageWrite(_) => TextureUsage::SHADER_WRITE,
-                UseKind::StorageReadWrite(_) => {
-                    TextureUsage::SHADER_READ.with(TextureUsage::SHADER_WRITE)
-                }
-                UseKind::Color { .. } | UseKind::Depth { .. } => TextureUsage::RENDER_TARGET,
-                UseKind::CopyFrom => TextureUsage::COPY_SOURCE,
-                UseKind::CopyTo => TextureUsage::COPY_DESTINATION,
-                UseKind::IndirectArgs | UseKind::VertexIndex => TextureUsage::NONE,
-            })
-        })
+/// The uses of the card each resource needs, from the uses its passes declare: one pass over
+/// the uses.
+fn texture_usages(graph: &Graph) -> Vec<TextureUsage> {
+    let mut usages = vec![TextureUsage::NONE; graph.resources.len()];
+    for used in &graph.uses {
+        let Some(usage) = usages.get_mut(to_index(used.resource)) else {
+            continue;
+        };
+        *usage = usage.with(match used.kind {
+            UseKind::Sample(_) | UseKind::StorageRead(_) | UseKind::LocalRead => {
+                TextureUsage::SHADER_READ
+            }
+            UseKind::StorageWrite(_) => TextureUsage::SHADER_WRITE,
+            UseKind::StorageReadWrite(_) => {
+                TextureUsage::SHADER_READ.with(TextureUsage::SHADER_WRITE)
+            }
+            UseKind::Color { .. } | UseKind::Depth { .. } => TextureUsage::RENDER_TARGET,
+            UseKind::CopyFrom => TextureUsage::COPY_SOURCE,
+            UseKind::CopyTo => TextureUsage::COPY_DESTINATION,
+            UseKind::IndirectArgs | UseKind::VertexIndex => TextureUsage::NONE,
+        });
+    }
+    usages
 }
 
 /// The shapes and the footprints of the resources of `graph`, sized at the capacity of `input`
@@ -103,15 +103,15 @@ pub(crate) fn footprints(
     source: &dyn FootprintSource,
 ) -> Sizes {
     let mut sizes = Sizes::default();
-    for (index, resource) in graph.resources.iter().enumerate() {
-        let rank = t3dd_base::noise::saturated_u32(index);
+    let usages = texture_usages(graph);
+    for (resource, &usage) in graph.resources.iter().zip(&usages) {
         let texture = |desc: &DeclaredTextureDesc| ResourceShape::Texture {
             extent: extent_at(desc, input.capacity),
             mips: desc.mips.max(1),
             layers: desc.layers.max(1),
             samples: desc.samples.max(1),
             format: desc.format,
-            usage: texture_usage(graph, rank),
+            usage,
         };
         let shape = match &resource.origin {
             ResourceOrigin::Texture(desc) | ResourceOrigin::HistoryCurrent(desc, _) => {
@@ -133,27 +133,30 @@ pub(crate) fn footprints(
 /// The first and the last position in the order of each transient its passes alive touch.
 pub(crate) type Lives = Vec<Option<[u32; BOUNDS]>>;
 
-/// Step 8: the life of each transient, first and last position in `order`.
-pub(crate) fn lives(graph: &Graph, order: &Order) -> Lives {
-    let mut lives: Lives = vec![None; graph.resources.len()];
+/// The first and the last position in `order` of each resource `kept` keeps, in one pass over
+/// the uses; `None` for the others and for those no pass of the order touches.
+pub(crate) fn spans(graph: &Graph, order: &Order, kept: impl Fn(&GraphResource) -> bool) -> Lives {
+    let mut spans: Lives = vec![None; graph.resources.len()];
     for (position, &pass) in order.iter().enumerate() {
-        let position = t3dd_base::noise::saturated_u32(position);
+        let position = rank(position);
         for used in graph.uses_of(pass) {
-            let transient = graph
-                .resource(used.resource)
-                .is_some_and(|resource| resource.role == ResourceRole::Transient);
-            if !transient {
+            if !graph.resource(used.resource).is_some_and(&kept) {
                 continue;
             }
-            if let Some(life) = lives.get_mut(usize::try_from(used.resource).unwrap_or(usize::MAX))
-            {
-                let [first, last] = life.get_or_insert([position, position]);
-                *first = (*first).min(position);
-                *last = (*last).max(position);
+            if let Some(span) = spans.get_mut(to_index(used.resource)) {
+                // The order is walked forward: the first position is the one met first.
+                span.get_or_insert([position, position])[1] = position;
             }
         }
     }
-    lives
+    spans
+}
+
+/// Step 8: the life of each transient, first and last position in `order`.
+pub(crate) fn lives(graph: &Graph, order: &Order) -> Lives {
+    spans(graph, order, |resource| {
+        resource.role == ResourceRole::Transient
+    })
 }
 
 /// Where a transient lives in the arena.
@@ -213,7 +216,7 @@ fn class_of(classes: HeapClasses, shape: Option<&ResourceShape>) -> u8 {
 }
 
 /// `value` rounded up to a multiple of `align`, a power of two; `value` for an alignment of 0.
-const fn align_up(value: u64, align: u64) -> u64 {
+pub(crate) const fn align_up(value: u64, align: u64) -> u64 {
     if align <= 1 {
         value
     } else {
@@ -222,7 +225,7 @@ const fn align_up(value: u64, align: u64) -> u64 {
 }
 
 /// Whether the two lives share a position.
-const fn meet(one: [u32; BOUNDS], other: [u32; BOUNDS]) -> bool {
+pub(crate) const fn meet(one: [u32; BOUNDS], other: [u32; BOUNDS]) -> bool {
     one[0] <= other[1] && other[0] <= one[1]
 }
 
@@ -245,7 +248,7 @@ pub(crate) fn place(
     };
     let mut items: Vec<(u32, [u32; BOUNDS], Footprint, u8)> = Vec::new();
     for (index, resource) in graph.resources.iter().enumerate() {
-        let rank = t3dd_base::noise::saturated_u32(index);
+        let rank = rank(index);
         let Some(footprint) = sizes.footprint(rank) else {
             continue;
         };
@@ -276,10 +279,11 @@ pub(crate) fn place(
         (core::cmp::Reverse(footprint.bytes), life[0], rank)
     });
     let mut placed: Vec<([u32; BOUNDS], Placed)> = Vec::with_capacity(items.len());
+    let mut busy: Vec<Placed> = Vec::with_capacity(items.len());
     for &(rank, life, footprint, class) in &items {
         placement.sum = placement.sum.saturating_add(footprint.bytes);
         let offset = if input.alias {
-            smallest_hole(&placed, life, footprint, class)
+            smallest_hole(&placed, life, footprint, class, &mut busy)
         } else {
             let top = placed
                 .iter()
@@ -295,32 +299,39 @@ pub(crate) fn place(
             bytes: footprint.bytes,
         };
         placed.push((life, at));
-        if let Some(slot) = placement
-            .slots
-            .get_mut(usize::try_from(rank).unwrap_or(usize::MAX))
-        {
+        if let Some(slot) = placement.slots.get_mut(to_index(rank)) {
             *slot = Some(at);
         }
         if let Some(arena) = placement.arena.get_mut(usize::from(class)) {
             *arena = (*arena).max(at.end());
         }
     }
+    // The worst pass by one sweep over the positions: each life adds its bytes at its first
+    // position and takes them back past its last (a difference array, O(T + P) rather than a sum
+    // per position; the sweep of « Restaurant Customers », usaco.guide/solutions/cses-1619).
     let positions = lives
         .iter()
         .flatten()
         .map(|life| life[1])
         .max()
-        .map_or(0, |last| last + 1);
-    placement.lower_bound = (0..positions)
-        .map(|position| {
-            placed
-                .iter()
-                .filter(|(life, _)| meet(*life, [position, position]))
-                .map(|(_, at)| at.bytes)
-                .sum::<u64>()
-        })
-        .max()
-        .unwrap_or(0);
+        .map_or(0, |last| to_index(last).saturating_add(1));
+    let mut deltas = vec![0i128; positions.saturating_add(1)];
+    for (life, at) in &placed {
+        let bytes = i128::from(at.bytes);
+        if let Some(delta) = deltas.get_mut(to_index(life[0])) {
+            *delta += bytes;
+        }
+        if let Some(delta) = deltas.get_mut(to_index(life[1]).saturating_add(1)) {
+            *delta -= bytes;
+        }
+    }
+    let mut live = 0i128;
+    let mut worst = 0i128;
+    for delta in deltas.iter().take(positions) {
+        live += delta;
+        worst = worst.max(live);
+    }
+    placement.lower_bound = u64::try_from(worst).unwrap_or(u64::MAX);
     let total = placement
         .arena
         .iter()
@@ -335,22 +346,26 @@ pub(crate) fn place(
 
 /// The offset of a transient of `life` and `footprint` in the class `class`, among `placed`: the
 /// smallest aligned hole that holds it between the transients whose lives meet its own, else the
-/// place above the highest of them.
+/// place above the highest of them. `busy` is a scratch list, reused from one transient to the
+/// next.
 fn smallest_hole(
     placed: &[([u32; BOUNDS], Placed)],
     life: [u32; BOUNDS],
     footprint: Footprint,
     class: u8,
+    busy: &mut Vec<Placed>,
 ) -> u64 {
-    let mut busy: Vec<Placed> = placed
-        .iter()
-        .filter(|(other, at)| at.class == class && meet(*other, life))
-        .map(|(_, at)| *at)
-        .collect();
-    busy.sort_by_key(|at| at.offset);
+    busy.clear();
+    busy.extend(
+        placed
+            .iter()
+            .filter(|(other, at)| at.class == class && meet(*other, life))
+            .map(|(_, at)| *at),
+    );
+    busy.sort_unstable_by_key(|at| at.offset);
     let mut cursor = 0u64;
     let mut best: Option<(u64, u64)> = None;
-    for at in &busy {
+    for at in busy.iter() {
         let start = align_up(cursor, footprint.align);
         if start.saturating_add(footprint.bytes) <= at.offset {
             let hole = at.offset - cursor;
