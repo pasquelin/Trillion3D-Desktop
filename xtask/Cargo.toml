@@ -35,9 +35,15 @@ syn = { workspace = true, features = ["visit"] }
 # The settings of the tooling, `dev.*`, declared with the derivation of the settings registry
 # and resolved by it, the repository being the project (docs/design/workspace.md §15.4, §15.13):
 # the registry, the reflection the derivation names, and the hash of the content of the
-# project file that the registry keeps with it.
+# project file that the registry keeps with it. The reflection with its texts (`descriptions`),
+# as the editor takes it: the schema `dev.setting.describe` answers gives a title and a sentence
+# to each setting (docs/design/workspace.md, amendment 45, point 11).
 t3dd_settings = { path = "../crates/t3dd_settings" }
-t3dd_reflect = { path = "../crates/t3dd_reflect" }
+t3dd_reflect = { path = "../crates/t3dd_reflect", features = ["descriptions"] }
+# The one reading of the folders of the person, without the facade: the folder of data under
+# which the tool keeps the copies of what it writes (docs/design/workspace.md, amendment 45,
+# point 5; docs/design/core.md, amendment 79).
+t3dd_user_folders = { path = "../crates/t3dd_user_folders" }
 t3dd_collections = { path = "../crates/t3dd_collections" }
 # The tokens of the source of the crates that use the maths crate, for the identifiers they
 # name (`dev.math_usage.measure`): the reader `syn` stands on, never a second one written here.

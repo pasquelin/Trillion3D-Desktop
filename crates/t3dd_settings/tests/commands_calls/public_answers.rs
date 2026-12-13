@@ -20,17 +20,22 @@ use t3dd_command::{
 use t3dd_command::{Envelope, published};
 use t3dd_reflect::Reflect;
 #[cfg(feature = "author-files")]
-use t3dd_reflect::{ValueToSerde, value_as};
+use t3dd_reflect::ValueToSerde;
+use t3dd_reflect::value_as;
 use t3dd_settings::commands::forms::ListArgs;
 #[cfg(feature = "author-files")]
 use t3dd_settings::commands::forms::{FileWritten, NameArgs, NamedValue, NamesArgs, WinningSource};
+use t3dd_settings::commands::forms::{SchemaArgs, SchemaFormat, SchemaResult};
+use t3dd_settings::commands::{
+    AUTHOR_ERRORS, FILE_WRITE_ERRORS, FileSettings, LIST_ERRORS, NameOrder, READ_ERRORS,
+    SCHEMA_DIRECTIVE_DEFAULT, SCHEMA_PATH_DEFAULT, SettingsCatalog, SettingsSearch, schema_answer,
+    settings_page,
+};
 #[cfg(feature = "author-files")]
 use t3dd_settings::commands::{
-    AuthorFile, AuthorTarget, AuthorValuesWritten, AuthorWrite, FileSettings,
-    author_values_to_clear, author_values_to_set, file_write_plan, setting_provenance,
-    written_states,
+    AuthorFile, AuthorTarget, AuthorValuesWritten, AuthorWrite, author_values_to_clear,
+    author_values_to_set, file_write_plan, setting_provenance, written_states,
 };
-use t3dd_settings::commands::{NameOrder, SettingsCatalog, SettingsSearch, settings_page};
 #[cfg(feature = "author-files")]
 use t3dd_settings::file::{AuthorValue, FileLimits, NewAuthorFile, author_values_text};
 #[cfg(feature = "author-files")]
@@ -865,6 +870,80 @@ fn name_order_is_made_once_per_freeze() -> Outcome {
     let here = names(&here).ok_or("a read")?;
     assert!(here.1.is_some(), "{here:?}");
     assert_eq!(Some(here), names(&there));
+    Ok(())
+}
+
+// ----- the answer of the schema and the codes, as a tool takes them ----------------------------
+
+/// The codes the command `name` of the host declares.
+fn declared_codes(name: &str) -> Vec<t3dd_base::ErrorCode> {
+    match t3dd_settings::commands::SETTING_COMMANDS
+        .commands
+        .iter()
+        .find(|decl| decl.name == name)
+    {
+        Some(decl) => decl.errors.iter().map(|code| **code).collect(),
+        None => panic!("the host declares {name}"),
+    }
+}
+
+/// The codes of a list.
+fn listed(list: &[&t3dd_base::ErrorCode]) -> Vec<t3dd_base::ErrorCode> {
+    list.iter().map(|code| **code).collect()
+}
+
+#[test]
+fn the_answers_and_codes_of_the_tool_are_those_of_the_host() -> Outcome {
+    let mut host = Host::new(Start::default());
+    // `setting.get_schema`, in each of its forms, is `schema_answer` on the catalogue the host
+    // published, byte for byte.
+    for (text, args) in [
+        (r#"{"format":"index"}"#, SchemaArgs::default()),
+        (
+            r#"{"format":"full"}"#,
+            SchemaArgs {
+                format: SchemaFormat::Full,
+                ..SchemaArgs::default()
+            },
+        ),
+        (
+            r#"{"format":"full","fingerprint_only":true}"#,
+            SchemaArgs {
+                format: SchemaFormat::Full,
+                fingerprint_only: true,
+            },
+        ),
+    ] {
+        let envelope = host.run("setting.get_schema", text);
+        let answer = envelope
+            .result_as::<SchemaResult>()
+            .ok_or("the answer of the schema")?;
+        let (catalog, _) = published_answers(&host);
+        assert_eq!(*answer, schema_answer(catalog, &args), "{text}");
+    }
+    // The codes the commands of the host declare are those of the four lists a tool takes.
+    assert_eq!(declared_codes("setting.list"), listed(LIST_ERRORS));
+    assert_eq!(declared_codes("setting.source.list"), listed(READ_ERRORS));
+    assert_eq!(
+        declared_codes("setting.project.clear"),
+        listed(AUTHOR_ERRORS)
+    );
+    assert_eq!(
+        declared_codes("setting.schema.generate"),
+        listed(FILE_WRITE_ERRORS)
+    );
+    // `setting.project.set` chooses a profile too: its codes are those of a write of the author,
+    // then those of a profile.
+    let project_set = declared_codes("setting.project.set");
+    assert!(project_set.starts_with(&listed(AUTHOR_ERRORS)));
+    // The defaults of the schema a new file names, read in the registry, are the two constants.
+    let registry = host.lent.0.registry();
+    let settings = registry
+        .current(FileSettings::DECL, None)
+        .and_then(|set| value_as::<FileSettings>(set))
+        .ok_or("the host declares the settings of the files")?;
+    assert_eq!(settings.schema_directive, SCHEMA_DIRECTIVE_DEFAULT);
+    assert_eq!(settings.schema_path, SCHEMA_PATH_DEFAULT);
     Ok(())
 }
 

@@ -548,10 +548,11 @@ fn mark_start_at_end(bytes: &[u8], mark: &[u8]) -> usize {
         .map_or(0, |at| bytes.len() - at)
 }
 
-/// What the commands that run on the machine of a bench read of it: whether a variable is set
-/// in the environment, the Cargo that builds, the lock of the machine. Those of the process, but
-/// for a test, which replaces them so that neither the environment nor the lock of its machine
-/// is read.
+/// What the commands read of the machine: whether a variable is set in the environment, the
+/// Cargo that builds, the lock of the machine, the root of the repository and the folder of data
+/// of the person. Those of the process, but for a test, which replaces them so that neither the
+/// environment, the lock of its machine, the repository it runs in nor the folders of its person
+/// are read.
 #[derive(Clone, Debug)]
 pub struct Surroundings {
     /// Whether a variable is set in the environment.
@@ -560,15 +561,28 @@ pub struct Surroundings {
     pub cargo: OsString,
     /// The lock of the machine (`bench_runner::machine_lock()`).
     pub machine_lock: PathBuf,
+    /// The root of the repository that holds the folder the tool was started from: the root
+    /// `project` of the storage of the tool, and the repository whose settings the commands
+    /// `dev.setting.*` read and write; none outside a repository.
+    pub repository: Option<PathBuf>,
+    /// The folder of data of the person, as the one reading of the folders of the person gives
+    /// it (`t3dd_user_folders`), never guessed: the reserve of the kept copies of the tool lies
+    /// under it; none when the system gives none.
+    pub data_folder: Option<PathBuf>,
 }
 
 impl Surroundings {
-    /// Those of the process.
+    /// Those of the process: the repository read once, by the rule of the root of the workspace
+    /// (the top of the git repository of the current folder).
     pub fn of_the_process() -> Self {
         Self {
             is_set: crate::settings::set_in_environment,
             cargo: cargo_program(),
             machine_lock: bench_runner::machine_lock(),
+            repository: std::env::current_dir()
+                .ok()
+                .and_then(|folder| repository_root(&folder).ok()),
+            data_folder: t3dd_user_folders::read_user_folders().data,
         }
     }
 }

@@ -971,10 +971,15 @@ impl Resolved {
         }
     }
 
-    /// The registry, for the test of the coverage of the declarations.
-    #[cfg(test)]
+    /// The registry: what the commands `dev.setting.*` answer from, by the functions of the host.
     pub fn registry(&self) -> &SettingsRegistry {
         &self.registry
+    }
+
+    /// The registry, lent to judge values for a file of the author (`author_values_to_set`),
+    /// which gives it back as it was.
+    pub fn registry_mut(&mut self) -> &mut SettingsRegistry {
+        &mut self.registry
     }
 }
 
@@ -1070,7 +1075,7 @@ fn project_file(
 }
 
 /// The error of a project file that does not read.
-fn project_error(text: String) -> CommandError {
+pub fn project_error(text: String) -> CommandError {
     CommandError::built(
         PROJECT_FILE_INVALID,
         &crate::commands::BUILT,

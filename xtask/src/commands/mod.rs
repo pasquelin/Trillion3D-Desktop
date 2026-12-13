@@ -31,6 +31,7 @@ mod events;
 mod features;
 mod hardcoded;
 mod math;
+mod settings;
 mod settings_coverage;
 mod shipped_build;
 mod skeleton;
@@ -52,7 +53,8 @@ use t3dd_command::grammar::{
 use t3dd_command::{
     AuthorKind, BackgroundRunner, CallOrigin, CallRequest, CallSource, CallTicket, Capabilities,
     CommandError, CommandSet, CommandSettingsValues, Envelope, Grants, HostFacts, JobPoll, JobTask,
-    RegistrationError, Registry, RegistryBuilder, ShippedOutput, SpawnRefused, Status, codes,
+    NativeFiles, RegistrationError, Registry, RegistryBuilder, ShippedOutput, SpawnRefused, Status,
+    StorageRoot, codes,
 };
 
 use crate::error::{Answer, EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE, Error};
@@ -80,6 +82,7 @@ pub static SETS: &[&CommandSet] = &[
     &features::commands::SET,
     &hardcoded::commands::SET,
     &math::commands::SET,
+    &settings::commands::SET,
     &settings_coverage::commands::SET,
     &shipped_build::commands::SET,
     &skeleton::commands::SET,
@@ -95,8 +98,14 @@ const SESSION_SEED: u64 = 0;
 const STEPS_PER_SECOND: u32 = 1;
 
 /// Fixed (structure): the fingerprint of the project a checkpoint belongs to: the tool writes
-/// no checkpoint (its storage is in memory), so it resumes none.
+/// no checkpoint (its jobs end in the call, and its storage has no root of checkpoints), so it
+/// resumes none.
 const PROJECT_FINGERPRINT: u64 = 0;
+
+/// Fixed (structure): the reserve of the kept copies of the tooling, under the folder of data of
+/// the person: apart from the reserve of the engine, whose settings `persist.*` the tool does not
+/// declare (docs/design/workspace.md, amendment 45, points 5 and 10).
+const TOOLING_RESERVE: &str = "t3dd/tooling-backup";
 
 /// Fixed (structure): the memory allowed to the process, from which the registry bounds its
 /// history of undo: the tool keeps no document, hence no history; the registry takes its lower
@@ -172,13 +181,36 @@ pub struct Tool {
 }
 
 impl Tool {
-    /// The registry of the tool.
+    /// The registry of the tool, on the surroundings of the process.
     pub fn new() -> Result<Self, RegistrationError> {
-        let settings = CommandSettingsValues::with_rules(None, MEMORY_ALLOWED_BYTES);
+        Self::with_surroundings(Surroundings::of_the_process())
+    }
+
+    /// The registry of the tool on `surroundings`: those of the process, or those a test gives.
+    /// Its storage is the native one of the engine, with two roots: `project`, the repository,
+    /// and `backup`, the reserve of the tooling under the folder of data; a root the
+    /// surroundings do not give refuses its paths. Of the settings `persist.*`, the tool poses
+    /// the folder of its reserve and keeps the defaults of the engine for the others; it writes
+    /// no checkpoint (docs/design/workspace.md, amendment 45, points 5 and 10).
+    pub fn with_surroundings(surroundings: Surroundings) -> Result<Self, RegistrationError> {
+        let reserve = surroundings
+            .data_folder
+            .as_ref()
+            .map(|folder| folder.join(TOOLING_RESERVE));
+        let mut settings = CommandSettingsValues::with_rules(None, MEMORY_ALLOWED_BYTES);
+        settings.persist_backup_dir.clone_from(&reserve);
+        let roots = surroundings
+            .repository
+            .clone()
+            .map(|repository| (StorageRoot::Project, repository))
+            .into_iter()
+            .chain(reserve.map(|reserve| (StorageRoot::Backup, reserve)))
+            .collect();
         let mut builder = RegistryBuilder::new(&[], &settings, HOST);
         for set in SETS {
             builder.add_set(set)?;
         }
+        builder.with_storage(Box::new(NativeFiles::new(roots)));
         let registry = builder.freeze()?;
         let (sender, jobs) = mpsc::channel();
         // A registry just frozen has no runner yet: this one is always installed.
@@ -186,7 +218,7 @@ impl Tool {
         Ok(Self {
             registry,
             jobs,
-            surroundings: Surroundings::of_the_process(),
+            surroundings,
         })
     }
 
@@ -304,6 +336,16 @@ static REFUSED: MessageTemplate = MessageTemplate::checked(
 /// The name of the detail that carries the reason of a refusal.
 const REASON_DETAIL: &str = "reason";
 
+/// A refusal of `code` whose text the tool built, `reason` in the details.
+pub fn refusal(code: t3dd_base::ErrorCode, what: String, reason: &str) -> CommandError {
+    CommandError::built(
+        code,
+        &REFUSED,
+        what,
+        vec![(REASON_DETAIL, BuiltDetail::Text(reason.to_owned()))],
+    )
+}
+
 /// An error of `code` whose text the tool built.
 fn built(code: t3dd_base::ErrorCode, text: String) -> CommandError {
     CommandError::built(code, &BUILT, text, Vec::new())
@@ -314,12 +356,7 @@ fn built(code: t3dd_base::ErrorCode, text: String) -> CommandError {
 pub fn command_error(error: &Error, failed: t3dd_base::ErrorCode) -> CommandError {
     match error.answer() {
         Answer::Invalid => built(codes::INVALID_ARGUMENTS, error.to_string()),
-        Answer::Refused { reason } => CommandError::built(
-            codes::UNAVAILABLE,
-            &REFUSED,
-            error.to_string(),
-            vec![(REASON_DETAIL, BuiltDetail::Text(reason.to_owned()))],
-        ),
+        Answer::Refused { reason } => refusal(codes::UNAVAILABLE, error.to_string(), reason),
         Answer::Failed => built(failed, error.to_string()),
     }
 }

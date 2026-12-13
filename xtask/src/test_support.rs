@@ -295,8 +295,9 @@ pub fn within<T: Send>(
     })
 }
 
-/// The surroundings of a test: no variable set but those `is_set` names, the Cargo `cargo`, and
-/// a lock of the machine in `tools`, never that of the machine the test runs on.
+/// The surroundings of a test: no variable set but those `is_set` names, the Cargo `cargo`, a
+/// lock of the machine in `tools`, never that of the machine the test runs on, and neither a
+/// repository nor a folder of data.
 pub fn surroundings(
     tools: &TemporaryDirectory,
     cargo: &Path,
@@ -306,6 +307,8 @@ pub fn surroundings(
         is_set,
         cargo: cargo.as_os_str().to_owned(),
         machine_lock: machine_lock(tools),
+        repository: None,
+        data_folder: None,
     }
 }
 
