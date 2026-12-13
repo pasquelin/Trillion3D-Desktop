@@ -267,16 +267,26 @@ pub enum LoadLimit {
     Gpu,
 }
 
-/// The load of a stage at its last image (DEC-173): the processor's time, the graphics card's
-/// when known, and the period of the stage. Read without a lock by the dispatcher of P2.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct FrameLoad {
-    /// The time of the image lot on the processor, from launch to return.
-    pub cpu_ns: u64,
-    /// The time on the graphics card, when the stage reported it.
-    pub gpu_ns: Option<u64>,
-    /// The time from the start of the previous image to the start of this one.
-    pub period_ns: u64,
+crate::commands::in_words! {
+    /// The load of a stage at its last image (DEC-173): the processor's time, the graphics
+    /// card's when known, and the period of the stage. Read without a lock by the dispatcher of
+    /// P2; kept in the record of the stage on the board, and flattened into the outputs of
+    /// `frame.status`.
+    ///
+    /// The processor's time (`cpu_ns`) runs from the launch of the image lot to its return, not
+    /// the time it computed; the period (`period_ns`) runs from the start of the previous image
+    /// to the start of this one.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.frame_load", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub struct FrameLoad {
+        /// The time of its last image on the processor, in nanoseconds.
+        pub cpu_ns: u64,
+        /// The time of its last image on the graphics card, when the stage reported it.
+        pub gpu_ns: Option<u64>,
+        /// The time between the starts of its last two images, in nanoseconds.
+        pub period_ns: u64,
+    }
 }
 
 impl FrameLoad {

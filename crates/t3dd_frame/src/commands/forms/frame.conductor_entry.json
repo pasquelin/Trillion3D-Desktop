@@ -1,0 +1,805 @@
+{
+  "name": "frame.conductor_entry",
+  "fingerprint": 13969196488303216312,
+  "schema": {
+    "type": "object",
+    "properties": {
+      "now_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "deadline_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "cycles": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "wakes_at_deadline": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "wakes_woken": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "sleeps_skipped": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "in_flight": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "step_lots_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "service_lots_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "image_lots_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "step_lots_failed": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "service_lots_failed": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "image_lots_failed": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "settings_held_back": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "settings_only_lots": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "woken_by_settings": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "slot_blocked": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "pending_blocked": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "service_graphs_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "main_track": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "phase_master": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "phase_master_fallback": {
+        "type": "boolean"
+      },
+      "wait_p99_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "wait_p999_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "wait_method": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "wait_samples": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "frame_period_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "clock_source": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "x-t3dd-kind": "text"
+              },
+              "rate": {
+                "type": "string",
+                "x-t3dd-kind": "text"
+              },
+              "lost": {
+                "type": "boolean"
+              },
+              "beats": {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$",
+                "x-t3dd-int": "u64"
+              },
+              "losses": {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$",
+                "x-t3dd-int": "u64"
+              },
+              "restorations": {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$",
+                "x-t3dd-int": "u64"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "drains_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "swaps": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "swaps_failed": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "swaps_overran": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "overran": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "s2_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "budget_reads": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "births": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "births_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "step_graphs_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "clock_reloads": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "clock_reloads_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "system_image_requests": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "system_image_wakes": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "service_lots_idle": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "stages_added": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "stages_removed": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "stage_requests_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "stage_requests_cancelled": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "stage_requests_in_flight": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "stage_requests_max": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "group_waits": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      }
+    },
+    "additionalProperties": false,
+    "$schema": "https://json-schema.org/draft/2020-12/schema"
+  },
+  "schema_with_texts": {
+    "type": "object",
+    "properties": {
+      "now_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The instant of its last cycle, in nanoseconds."
+      },
+      "deadline_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The instant it sleeps until, in nanoseconds; none: until something wakes it."
+      },
+      "cycles": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "Its cycles."
+      },
+      "wakes_at_deadline": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "Its wakes at a deadline."
+      },
+      "wakes_woken": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "Its wakes before a deadline, by a lot that came back or a command."
+      },
+      "sleeps_skipped": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The sleeps it skipped because a lot was already back, or, at rest, because the\nsystem had asked for an image already: a cycle followed at once."
+      },
+      "in_flight": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The lots in flight."
+      },
+      "step_lots_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The lots of steps the scheduler refused, tried again (`frame.run_refused`)."
+      },
+      "service_lots_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The lots of service the scheduler refused, tried again."
+      },
+      "image_lots_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The images the scheduler refused, tried again."
+      },
+      "step_lots_failed": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The lots of steps that failed (`frame.stage_failed`): their track paused."
+      },
+      "service_lots_failed": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The lots of service that failed: their track paused."
+      },
+      "image_lots_failed": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The images that failed."
+      },
+      "settings_held_back": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The cycles the main track's lot of service was held back by a mailbox\n(`frame.settings.held_back`)."
+      },
+      "settings_only_lots": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The lots of no step launched for a paused track with settings to apply."
+      },
+      "woken_by_settings": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The sleeping tracks woken by settings."
+      },
+      "slot_blocked": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The lots that found no slot of their track to write in."
+      },
+      "pending_blocked": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The lots held back by `frame.pipeline.max_pending_ticks`."
+      },
+      "service_graphs_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The graphs of service the scheduler refused to install."
+      },
+      "main_track": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The main track, if any."
+      },
+      "phase_master": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The output stage that sets the phase of the simulation, if any."
+      },
+      "phase_master_fallback": {
+        "type": "boolean",
+        "description": "Whether `frame.output.phase_master` named no stage and the loop took `main`, or\nthe first stage (`frame.phase_master_fallback`)."
+      },
+      "wait_p99_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The lateness of its wakes at the 99th centile, in nanoseconds, computed when read."
+      },
+      "wait_p999_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The lateness of its wakes at the 99.9th centile, in nanoseconds."
+      },
+      "wait_method": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "How it waits: `park`, `park_then_spin`, `helper_sleep` or `futex_deadline`."
+      },
+      "wait_samples": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The wakes at a deadline its precision is measured on."
+      },
+      "frame_period_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The period of an image it aims at, in nanoseconds, if any."
+      },
+      "clock_source": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "x-t3dd-kind": "text",
+                "description": "What it is: `test`, `genlock`, `timecode`, `ptp`, `xr_runtime` or `audio`."
+              },
+              "rate": {
+                "type": "string",
+                "x-t3dd-kind": "text",
+                "description": "The rate of its beats."
+              },
+              "lost": {
+                "type": "boolean",
+                "description": "Whether it is lost: the tracks it drove run in real time."
+              },
+              "beats": {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$",
+                "x-t3dd-int": "u64",
+                "description": "The beats it sent."
+              },
+              "losses": {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$",
+                "x-t3dd-int": "u64",
+                "description": "The times it was lost (`frame.clock_source_lost`)."
+              },
+              "restorations": {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$",
+                "x-t3dd-int": "u64",
+                "description": "The times it came back (`frame.clock_source_restored`)."
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The external source that drives the loop, if one does."
+      },
+      "drains_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The drains of the journal refused at rest, in the process: each woke the loop."
+      },
+      "swaps": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The swaps of the game code done."
+      },
+      "swaps_failed": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The swaps of the game code that failed."
+      },
+      "swaps_overran": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The swaps whose pause or photo passed its cap (`frame.reload_overran`)."
+      },
+      "overran": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The lots of service of the main track whose node S2 ended past the budget of the\nlot."
+      },
+      "s2_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "What the last lot of service of the main track took up to the end of node S2, in\nnanoseconds."
+      },
+      "budget_reads": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The times node S1 read the budget of the lot again in the copies of the main track:\nat its first lot, then only after a version was applied to them."
+      },
+      "births": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The tracks born at node S2 and added."
+      },
+      "births_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The births refused: by the table, by node S2, or when added."
+      },
+      "step_graphs_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The graphs of steps a lot of service bound that the scheduler refused to install:\nthe graph before stays."
+      },
+      "clock_reloads": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The reloads of the clock of a track put in place: its bounds, its steps per image\nand the ring they ask, back with its lot of service."
+      },
+      "clock_reloads_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The reloads of the clock of a track its world refused, waiting for its next lot of\nservice."
+      },
+      "system_image_requests": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The cycles that found an image asked by the system: a request, an image asked again\nafter the scheduler refused it, or an empty pass. Never a cycle without a request."
+      },
+      "system_image_wakes": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The requests of an image by the system that woke it at rest; in play, a request\nwakes nothing."
+      },
+      "service_lots_idle": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The lots of service of the main track that came back having done nothing: a source\nof lots for nothing, the first of each series said in the journal."
+      },
+      "stages_added": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The output stages added: before the loop, or at the request of a module through the\nboard of the outputs."
+      },
+      "stages_removed": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The output stages removed: the lease of their module dropped, or the conductor\nclosed."
+      },
+      "stage_requests_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The requests of stages given back to their module: every case of answer or place of\nthe queue taken, or the conductor closed. The module asks again."
+      },
+      "stage_requests_cancelled": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The requests of stages whose lease dropped before the conductor applied them."
+      },
+      "stage_requests_in_flight": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The requests of stages in flight: deposited, and whose answer their module has not\nread yet."
+      },
+      "stage_requests_max": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The bound of the requests in flight (`frame.output.stage_requests_max`)."
+      },
+      "group_waits": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The cycles at which a stage due waited for the image of its group out: two outputs of\none graphics card, whose images leave in turn."
+      }
+    },
+    "additionalProperties": false,
+    "$schema": "https://json-schema.org/draft/2020-12/schema"
+  },
+  "values": [
+    {
+      "now_ns": "1",
+      "deadline_ns": "2",
+      "cycles": "3",
+      "wakes_at_deadline": "4",
+      "wakes_woken": "5",
+      "sleeps_skipped": "6",
+      "in_flight": "7",
+      "step_lots_refused": "8",
+      "service_lots_refused": "9",
+      "image_lots_refused": "10",
+      "step_lots_failed": "11",
+      "service_lots_failed": "12",
+      "image_lots_failed": "13",
+      "settings_held_back": "14",
+      "settings_only_lots": "15",
+      "woken_by_settings": "16",
+      "slot_blocked": "17",
+      "pending_blocked": "18",
+      "service_graphs_refused": "19",
+      "main_track": 20,
+      "phase_master": 21,
+      "phase_master_fallback": true,
+      "wait_p99_ns": "22",
+      "wait_p999_ns": "23",
+      "wait_method": "futex_deadline",
+      "wait_samples": 24,
+      "frame_period_ns": "25",
+      "clock_source": {
+        "kind": "genlock",
+        "rate": "60000/1001",
+        "lost": true,
+        "beats": "70",
+        "losses": "71",
+        "restorations": "72"
+      },
+      "drains_refused": "26",
+      "swaps": "27",
+      "swaps_failed": "28",
+      "swaps_overran": "29",
+      "overran": "30",
+      "s2_ns": "31",
+      "budget_reads": "32",
+      "births": "33",
+      "births_refused": "34",
+      "step_graphs_refused": "35",
+      "clock_reloads": "36",
+      "clock_reloads_refused": "37",
+      "system_image_requests": "38",
+      "system_image_wakes": "39",
+      "service_lots_idle": "40",
+      "stages_added": "41",
+      "stages_removed": "42",
+      "stage_requests_refused": "43",
+      "stage_requests_cancelled": "44",
+      "stage_requests_in_flight": 45,
+      "stage_requests_max": 46,
+      "group_waits": "47"
+    },
+    {
+      "now_ns": "0",
+      "deadline_ns": null,
+      "cycles": "0",
+      "wakes_at_deadline": "0",
+      "wakes_woken": "0",
+      "sleeps_skipped": "0",
+      "in_flight": "0",
+      "step_lots_refused": "0",
+      "service_lots_refused": "0",
+      "image_lots_refused": "0",
+      "step_lots_failed": "0",
+      "service_lots_failed": "0",
+      "image_lots_failed": "0",
+      "settings_held_back": "0",
+      "settings_only_lots": "0",
+      "woken_by_settings": "0",
+      "slot_blocked": "0",
+      "pending_blocked": "0",
+      "service_graphs_refused": "0",
+      "main_track": null,
+      "phase_master": null,
+      "phase_master_fallback": false,
+      "wait_p99_ns": "0",
+      "wait_p999_ns": "0",
+      "wait_method": "",
+      "wait_samples": 0,
+      "frame_period_ns": null,
+      "clock_source": null,
+      "drains_refused": "0",
+      "swaps": "0",
+      "swaps_failed": "0",
+      "swaps_overran": "0",
+      "overran": "0",
+      "s2_ns": "0",
+      "budget_reads": "0",
+      "births": "0",
+      "births_refused": "0",
+      "step_graphs_refused": "0",
+      "clock_reloads": "0",
+      "clock_reloads_refused": "0",
+      "system_image_requests": "0",
+      "system_image_wakes": "0",
+      "service_lots_idle": "0",
+      "stages_added": "0",
+      "stages_removed": "0",
+      "stage_requests_refused": "0",
+      "stage_requests_cancelled": "0",
+      "stage_requests_in_flight": 0,
+      "stage_requests_max": 0,
+      "group_waits": "0"
+    }
+  ]
+}

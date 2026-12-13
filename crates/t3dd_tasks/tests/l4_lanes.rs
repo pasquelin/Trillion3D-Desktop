@@ -21,7 +21,7 @@ use l4_runs::{held_run, held_run_config};
 use t3dd_base::NanoDuration;
 use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, held_until};
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Counter, LaneReading, LaneSpec, NoThreads, Scheduler,
+    AttachedRole, Band, CoreOccupancy, Counter, LaneActivity, LaneSpec, NoThreads, Scheduler,
     SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits,
 };
 
@@ -79,7 +79,7 @@ fn a_sequencer_never_runs_two_at_once_and_keeps_the_order() {
         let listed = scheduler.lane_list();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].name, "test.sequencer");
-        assert_eq!(listed[0].waiting, 0);
+        assert_eq!(listed[0].activity.waiting, 0);
         assert_eq!(lane.close().dropped, 0);
         assert!(until(|| scheduler.lane_list().is_empty()));
         Ok::<(), TaskError>(())
@@ -171,7 +171,7 @@ fn stopped_head(max: u32, test: usize) -> Result<(), TaskError> {
     assert!(until(|| scheduler
         .lane_list()
         .iter()
-        .any(|lane| lane.stopped)));
+        .any(|lane| lane.activity.stopped)));
     // Nothing started, the head included: an element that overtook it and still runs counts.
     assert_eq!(
         STARTS[test].load(Ordering::Acquire),
@@ -232,7 +232,7 @@ fn lane_resumes_when_its_run_closes() {
         assert!(until(|| scheduler
             .lane_list()
             .iter()
-            .any(|lane| lane.stopped)));
+            .any(|lane| lane.activity.stopped)));
         let read = || {
             let status = scheduler.status();
             (
@@ -260,7 +260,12 @@ fn lane_resumes_when_its_run_closes() {
             until(|| RESUMED.load(Ordering::Acquire) == 1),
             "the lane never resumed"
         );
-        assert!(scheduler.lane_list().iter().all(|lane| !lane.stopped));
+        assert!(
+            scheduler
+                .lane_list()
+                .iter()
+                .all(|lane| !lane.activity.stopped)
+        );
         drop(lane);
         Ok::<(), TaskError>(())
     })
@@ -295,7 +300,7 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
         assert!(until(|| scheduler
             .lane_list()
             .iter()
-            .any(|lane| lane.stopped)));
+            .any(|lane| lane.activity.stopped)));
         for _ in 0..4 {
             lane.push(&NEVER_KIND, TaskPayload::default(), None)?;
         }
@@ -317,7 +322,10 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
             again.is_some()
         }));
         assert_eq!(
-            scheduler.lane_list().first().map(|lane| lane.dropped),
+            scheduler
+                .lane_list()
+                .first()
+                .map(|lane| lane.activity.dropped),
             Some(5)
         );
         drop(again);
@@ -522,9 +530,9 @@ fn run_after_panic(test: usize) -> Vec<u64> {
         .clone()
 }
 
-/// The one lane open on `scheduler`, as `task.lane.list` reads it.
-fn the_lane(scheduler: &Scheduler) -> Option<LaneReading> {
-    scheduler.lane_list().first().copied()
+/// What the one lane open on `scheduler` kept, as `task.lane.list` reads it.
+fn the_lane(scheduler: &Scheduler) -> Option<LaneActivity> {
+    scheduler.lane_list().first().map(|lane| lane.activity)
 }
 
 /// A sequencer of the band `Service` with one worker of service: its first element panics —

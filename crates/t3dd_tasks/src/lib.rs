@@ -69,14 +69,15 @@ pub use graph::{
     AccessKey, AccessSet, BindError, BindRefused, BoundGraph, CompiledGraph, CompletionPort,
     Determinism, ExclusiveOutcome, ExclusiveTask, FrameTask, GpuVariantId, GraphCompiler,
     GraphConfig, GraphError, GraphSlot, GraphSpec, InstallRefused, MOST_BLOCKS, MOST_GRAPHS,
-    MOST_NODES, MOST_ROWS, MilestoneRef, ModulePresence, NodeId, NodeKind, NodeOrigin, NodeReading,
-    NodeSpec, OrderConstraint, PanicPolicy, PlanInput, PortId, RunInput, RunOutcome, RunRefused,
-    RunReport, RunTicket, SuspendedSystem, TaskFault, VersionBase, WorkPlan, codes as graph_codes,
+    MOST_NODES, MOST_ROWS, MilestoneRef, ModulePresence, NodeActivity, NodeId, NodeKind,
+    NodeOrigin, NodeReading, NodeSpec, OrderConstraint, PanicPolicy, PlanInput, PortId, RunInput,
+    RunOutcome, RunRefused, RunReport, RunTicket, SuspendedSystem, TaskFault, VersionBase,
+    WorkPlan, codes as graph_codes,
 };
 pub use job::{
     JobConfig, JobHandle, JobRunner, JobSpawner, JobStatus, JobTraits, SteppedJob, SteppedJobState,
 };
-pub use lane::{Lane, LaneClosed, LaneConfig, LaneReading, LaneSpec};
+pub use lane::{Lane, LaneActivity, LaneClosed, LaneConfig, LaneReading, LaneSpec};
 pub use local::WorkerLocal;
 pub use opener::{OwnedReport, TaskOpener};
 pub use output::{BlockCase, BlockOutput, OutputError};

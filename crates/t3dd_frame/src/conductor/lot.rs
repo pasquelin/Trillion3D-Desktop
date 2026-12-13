@@ -24,6 +24,7 @@ use super::output::{ImageRequest, OutputId};
 use super::port::LotKind;
 use super::service::ServiceBundle;
 use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimClock, SimStep};
+use crate::commands::MainServiceCounts;
 use crate::publish::PublishCursor;
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceHook, SettingsFanout};
@@ -282,12 +283,11 @@ pub struct MainServiceLoad {
     /// The board of the outputs of the conductor, lent to the modules installed in the lot
     /// (`ServiceContext::output`, `frame.md` amendment 24 point 4).
     pub output: Option<OutputBoard>,
-    /// The swaps of the game code the hook made (for `frame.status`).
-    pub swaps: u64,
-    /// The swaps of the game code that failed (for `frame.status`).
-    pub swaps_failed: u64,
-    /// The swaps whose pause or photo passed its cap (for `frame.status`).
-    pub swaps_overran: u64,
+    /// The counts of the main service, read by `frame.status`: the swaps of the game code the
+    /// hook made, failed or let pass their cap, written by the hook; the lots whose node S2
+    /// ended past the budget, what the last one took up to node S2 and the readings of the
+    /// budget, written by nodes S1 and S2.
+    pub counts: MainServiceCounts,
     /// The entries of the settings service that come from no command, as the facade gives
     /// them (`ServiceSource::settings_entries`): node S1 pushes them; one the full queue
     /// refuses waits for the next lot.
@@ -301,14 +301,6 @@ pub struct MainServiceLoad {
     /// When the lot began, as node S1 read it, and its budget: the nominal step of the main
     /// track divided by `frame.service.budget_fraction`.
     pub budget: LotBudget,
-    /// What the lot took up to the end of node S2, in nanoseconds, at its last lot (for
-    /// `frame.status`).
-    pub s2_ns: u64,
-    /// The lots whose node S2 ended past the budget of the lot (read by `frame.status`).
-    pub overran: u64,
-    /// The times node S1 read the budget of the lot again in the copies of the main track: at
-    /// the first lot, then only after a version was applied to them (read by `frame.status`).
-    pub budget_reads: u64,
     /// The nominal step the budget was last read for, in nanoseconds: another step reads it
     /// again.
     pub(crate) budget_step_ns: u64,
@@ -355,16 +347,11 @@ impl MainServiceLoad {
             modules_due: None,
             hook: None,
             output: None,
-            swaps: 0,
-            swaps_failed: 0,
-            swaps_overran: 0,
+            counts: MainServiceCounts::default(),
             entries: Vec::new(),
             entries_spare: Vec::new(),
             reloaded: Vec::with_capacity(reloads_for(tracks)),
             budget: LotBudget::default(),
-            s2_ns: 0,
-            overran: 0,
-            budget_reads: 0,
             budget_step_ns: 0,
             clock_waits: Vec::with_capacity(tracks),
             removed: Vec::with_capacity(tracks),
