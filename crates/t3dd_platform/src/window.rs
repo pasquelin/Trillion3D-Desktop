@@ -80,6 +80,9 @@ pub(crate) mod flag {
 /// Fixed (math): the generation a slot starts at, and the one after the last.
 const FIRST_GENERATION: NonZeroU32 = NonZeroU32::MIN;
 
+// The rank of every mode fits the byte of a slot.
+const _: () = assert!(WindowModeKind::ALL.len() <= u8::MAX as usize);
+
 /// One slot of the board.
 struct BoardSlot {
     /// Its life, changed by exchange.
@@ -99,7 +102,7 @@ struct BoardSlot {
     scale: AtomicU64,
     /// Its flags (`flag`).
     flags: AtomicU32,
-    /// The number of its mode (`WindowModeKind`).
+    /// The rank of its mode (`WindowModeKind::rank`).
     mode: AtomicU8,
     /// The display its mode names, when `flag::NAMES_DISPLAY` says one.
     display: AtomicU64,
@@ -362,7 +365,8 @@ impl WindowBoard {
             flags |= flag::ON_DISPLAY;
         }
         cell.flags.store(flags, Ordering::Relaxed);
-        cell.mode.store(described.mode as u8, Ordering::Relaxed);
+        cell.mode
+            .store(described.mode.rank() as u8, Ordering::Relaxed);
         cell.display
             .store(described.display.map_or(0, |key| key.0), Ordering::Relaxed);
         cell.on_display.store(
@@ -510,7 +514,9 @@ impl WindowBoard {
             cursor_icon: CursorIcon::of_number(raw.cursor_icon),
             on_display,
             ime: flags & flag::IME != 0,
-            mode: WindowModeKind::from_rank(usize::from(raw.mode))
+            mode: WindowModeKind::ALL
+                .get(usize::from(raw.mode))
+                .copied()
                 .unwrap_or_default()
                 .on(display),
             decorations: flags & flag::DECORATED != 0,
@@ -879,6 +885,7 @@ mod tests {
         BoardRead, Described, SlotState, WindowBoard, WindowTable, bounded_title, compact, flag,
     };
     use crate::backend::NativeWindowId;
+    use crate::client::WindowMode;
     use crate::display::DisplayKey;
 
     fn sized(count: usize) -> NonZeroUsize {
@@ -947,6 +954,30 @@ mod tests {
         assert_eq!(view.title, "");
         assert_eq!(view.size_px, [0, 0]);
         assert!(!view.visible && !view.focused);
+    }
+
+    /// The mode of a window is written by its rank and read back by it: `borderless` is read
+    /// `borderless`, on the display it names, and so is each other mode.
+    #[test]
+    fn each_mode_of_a_window_is_read_back_as_written() {
+        let board = board();
+        let Some(id) = board.claim() else {
+            panic!("a free slot is claimed");
+        };
+        let display = Some(DisplayKey(7));
+        for mode in [
+            WindowMode::Borderless { display },
+            WindowMode::Exclusive { display },
+            WindowMode::Windowed,
+        ] {
+            let mut described = Described::default();
+            described.set_mode(mode);
+            board.describe(0, &described, None);
+            let BoardRead::Read(view) = board.view(id, 1) else {
+                panic!("the window is read");
+            };
+            assert_eq!(view.mode, mode);
+        }
     }
 
     #[test]
