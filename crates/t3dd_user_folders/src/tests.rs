@@ -366,6 +366,18 @@ fn this_machine_follows_the_rule_of_its_target() {
         /// without `HOME`.
         const WITHOUT_HOME_CHILD: &str = "T3DD_USER_FOLDERS_WITHOUT_HOME_CHILD";
         if std::env::var_os(WITHOUT_HOME_CHILD).is_some() {
+            assert!(
+                std::env::var_os(super::HOME).is_none(),
+                "the copy runs without HOME"
+            );
+            // A Mac always holds the record of its account: the check is not between two
+            // absences there.
+            if cfg!(target_os = "macos") {
+                assert!(
+                    expected_on_this_machine().cache.is_some(),
+                    "the record gives a folder"
+                );
+            }
             return;
         }
         let Ok(program) = std::env::current_exe() else {
@@ -377,7 +389,10 @@ fn this_machine_follows_the_rule_of_its_target() {
                 "--exact",
                 "--test-threads=1",
             ])
-            .env_remove("HOME")
+            .env_remove(super::HOME)
+            .env_remove(super::XDG_CONFIG_HOME)
+            .env_remove(super::XDG_DATA_HOME)
+            .env_remove(super::XDG_CACHE_HOME)
             .env(WITHOUT_HOME_CHILD, "1")
             .output();
         let Ok(output) = output else {
