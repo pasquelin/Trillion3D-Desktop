@@ -19,6 +19,7 @@ use crate::commands::answer::{
     ValueTexts, argument_failure, failure, named_keys, nothing_named, position_text, read_value,
     refusal_error, reload_text, target_text,
 };
+use crate::commands::catalog::SettingsCatalog;
 use crate::commands::forms::{
     Cleared, FactArg, FactsResult, NamedValue, NamesArgs, SaveArgs, SetArgs, SettingState, Written,
 };
@@ -26,6 +27,7 @@ use crate::commands::observe::{
     Aim, Said, derived_reads_of, limit_texts, outweighing_lines, outweighing_texts, states_of,
     target_of, written_states_of,
 };
+use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
 use crate::decl::{DefaultRule, Source, TakesEffect};
 use crate::fact::{FactSet, FactView};
@@ -349,6 +351,32 @@ impl<'a> GivenValues<'a> {
     }
 }
 
+/// The setting a write of `value` to `name` in `source` names, and what it does to it, for a
+/// plan.
+pub(crate) fn one_write<'a>(
+    name: &'a str,
+    value: &'a str,
+    source: Source,
+) -> (MarkedTargets<'a>, MarkedChange<'a>) {
+    let values = GivenValues::One { name, value };
+    (
+        MarkedTargets::Name(name),
+        MarkedChange::Write { source, values },
+    )
+}
+
+/// What a clear names, for a plan.
+pub(crate) fn names_text(args: &NamesArgs) -> String {
+    if args.all {
+        return String::from("every value");
+    }
+    let mut parts = args.names.clone();
+    if let Some(prefix) = &args.prefix {
+        parts.push(format!("{prefix}*"));
+    }
+    parts.join(", ")
+}
+
 /// What a write does to the settings marked `admin` it covers, which its plan says with the
 /// value before and after (`docs/design/commandes.md` §3.9.2).
 #[derive(Clone, Copy)]
@@ -377,7 +405,8 @@ pub(crate) enum MarkedChange<'a> {
 /// its description, what it decides; so that the person who confirms decides on them, and a
 /// caller can leave them out. With the service the lot lends (a dry run, at S2), one more line
 /// for each: its value before and after `change`, nothing posed. Nothing for a write that
-/// touches none.
+/// touches none. The envelope of [`marked_plan`]: it reads the context, the service lent or
+/// not, and the facts a change of the facts gives.
 pub(crate) fn mark_plan(
     plan: &mut Plan,
     ctx: &ObserveCtx<'_>,
@@ -388,11 +417,38 @@ pub(crate) fn mark_plan(
     let Ok(catalog) = crate::commands::answer::catalog(commands) else {
         return;
     };
+    let search = crate::commands::answer::search(commands).ok();
+    let lent = ctx.with_module_state::<SettingsService, _>(|service| {
+        marked_plan(
+            plan,
+            (catalog, search),
+            Some(service.registry()),
+            (targets, change),
+            || facts_after(service, change),
+        );
+    });
+    // At the gate no service is lent: the names alone.
+    if lent.is_err() {
+        marked_plan(plan, (catalog, search), None, (targets, change), || None);
+    }
+}
+
+/// What the plan of a write says of the settings marked `admin` it touches, read on the
+/// catalogue, the search and, when one is given, the registry (`docs/design/reglages.md`,
+/// amendment 52, point 4): their names and what each decides, then, with the registry, the value
+/// of each before and after `change`. `facts`: those after a change of the facts, asked only
+/// when the call touches a setting marked `admin`.
+pub(crate) fn marked_plan(
+    plan: &mut Plan,
+    (catalog, search): (&SettingsCatalog, Option<&SettingsSearch>),
+    registry: Option<&SettingsRegistry>,
+    (targets, change): (MarkedTargets<'_>, MarkedChange<'_>),
+    facts: impl FnOnce() -> Option<FactSet>,
+) {
     let covered = targets.covered(catalog);
     if covered.is_empty() {
         return;
     }
-    let search = crate::commands::answer::search(commands).ok();
     let named: Vec<String> = covered
         .iter()
         .map(|&name| {
@@ -414,21 +470,21 @@ pub(crate) fn mark_plan(
     if matches!(change, MarkedChange::Named) {
         return;
     }
-    // At the gate no service is lent: the names alone.
-    let _ = ctx.with_module_state::<SettingsService, _>(|service| {
-        // The facts after the call, made once for every setting it covers.
-        let facts = facts_after(service, change);
-        let mut texts = ValueTexts::new(service.registry().decl_index());
-        for name in covered {
-            plan.changes.extend(before_and_after(
-                service,
-                &mut texts,
-                name,
-                change,
-                facts.as_ref(),
-            ));
-        }
-    });
+    let Some(registry) = registry else {
+        return;
+    };
+    // The facts after the call, made once for every setting it covers.
+    let facts = facts();
+    let mut texts = ValueTexts::new(registry.decl_index());
+    for name in covered {
+        plan.changes.extend(before_and_after(
+            registry,
+            &mut texts,
+            name,
+            change,
+            facts.as_ref(),
+        ));
+    }
 }
 
 /// The facts of the registry once `change` gives facts in place of the machine's, or gives
@@ -462,13 +518,12 @@ fn facts_after(service: &SettingsService, change: MarkedChange<'_>) -> Option<Fa
 /// it as it is. One line per value a write gives it; none for a change with no value to say.
 /// `facts`: those after a change of the facts (`facts_after`).
 fn before_and_after(
-    service: &SettingsService,
+    registry: &SettingsRegistry,
     texts: &mut ValueTexts<'_>,
     name: &str,
     change: MarkedChange<'_>,
     facts: Option<&FactSet>,
 ) -> Vec<String> {
-    let registry = service.registry();
     let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
         return Vec::new();
     };

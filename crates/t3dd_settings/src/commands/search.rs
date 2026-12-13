@@ -21,7 +21,7 @@ use crate::commands::forms::{CoverageResult, CoverageRow, SearchHit, SearchResul
 use crate::decl::{
     DefaultOrigin, DefaultRule, GroupName, MachineRule, SettingSetValue, SettingTexts, TakesEffect,
 };
-use crate::index::SettingKey;
+use crate::index::{DeclIndex, SettingKey};
 use crate::registry::kind::ScalarKind;
 use crate::registry::{Ctx, SettingsRegistry, write_at};
 use crate::value::SettingValue;
@@ -45,7 +45,31 @@ pub struct SettingsSearch {
     page_size: u32,
     /// Every key, in the order of the names: what `setting.list`, `setting.get {prefix}` and
     /// `setting.export` walk, never sorted again.
-    by_name: Vec<SettingKey>,
+    name_order: NameOrder,
+}
+
+/// Every key of a registry in the order of its names, made once (`docs/design/reglages.md`,
+/// amendment 52, point 1): at the freeze of the search, in the job of a preview, or once per call
+/// of a tool. Made only by [`NameOrder::of`], so that an order a page walks is always sorted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameOrder {
+    keys: Box<[SettingKey]>,
+}
+
+impl NameOrder {
+    /// Every key of `index`, sorted by name.
+    pub fn of(index: &DeclIndex) -> Self {
+        let mut keys: Box<[SettingKey]> = (0..index.len())
+            .filter_map(crate::registry::key_at)
+            .collect();
+        keys.sort_unstable_by(|a, b| index.name(*a).cmp(index.name(*b)));
+        Self { keys }
+    }
+
+    /// The keys, in the order of their names.
+    pub(crate) fn keys(&self) -> &[SettingKey] {
+        &self.keys
+    }
 }
 
 impl SettingsSearch {
@@ -103,21 +127,18 @@ impl SettingsSearch {
                 || FileSettings::SEARCH_PAGE_SIZE_DEFAULT,
                 |held| held.search_page_size,
             );
-        let mut by_name: Vec<SettingKey> = (0..index.len())
-            .filter_map(crate::registry::key_at)
-            .collect();
-        by_name.sort_unstable_by(|a, b| index.name(*a).cmp(index.name(*b)));
         Self {
             index: SearchIndex::build(&documents, settings),
             entries,
             page_size,
-            by_name,
+            name_order: NameOrder::of(index),
         }
     }
 
-    /// Every key, in the order of the names, frozen.
-    pub(crate) fn by_name(&self) -> &[SettingKey] {
-        &self.by_name
+    /// Every key, in the order of the names, frozen with the search: what a page of
+    /// `setting.list`, `setting.get {prefix}` and `setting.export` walks.
+    pub fn name_order(&self) -> &NameOrder {
+        &self.name_order
     }
 
     /// The settings that match `query`, best first, at most `limit` (the page frozen with

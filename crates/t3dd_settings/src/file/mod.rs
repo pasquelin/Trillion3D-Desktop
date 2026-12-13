@@ -51,8 +51,9 @@ use crate::source::{FileError, FilePosition};
 
 #[cfg(feature = "author-files")]
 pub use author::{
-    FileEdit, FileSection, edit_settings_file, merge_conflicts, migrate_settings_file,
-    new_settings_file, parse_settings_file, schema_directive,
+    AuthorValue, FileEdit, FileSection, NewAuthorFile, author_values_text, edit_settings_file,
+    merge_conflicts, migrate_settings_file, new_settings_file, parse_settings_file,
+    schema_directive,
 };
 #[cfg(feature = "author-files")]
 pub(crate) use author::{new_profile_table_key, written_inline};
