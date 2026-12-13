@@ -958,12 +958,9 @@ fn write_engine_words(
             out.write_str(&settings_origin::said_value(text, sign, language))
         }
         SettingValue::List(items) => {
-            for (rank, item) in items.iter().enumerate() {
-                if rank > 0 {
-                    out.push_str(crate::labels::list_sign(sign));
-                }
+            settings_origin::write_list(out, items, sign, |out, item| {
                 write_engine_words(out, item, choices, language);
-            }
+            });
             Ok(())
         }
         other => write!(out, "{other:?}"),
