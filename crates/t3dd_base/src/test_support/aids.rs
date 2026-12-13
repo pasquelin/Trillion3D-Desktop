@@ -230,20 +230,15 @@ pub struct Lift<'a> {
 }
 
 impl<'a> Lift<'a> {
-    /// Sets `flag` to `value` when the guard falls.
-    pub fn new(flag: &'a AtomicBool, value: bool) -> Self {
-        Self { flag, value }
-    }
-
     /// Raises the hold `flag` now, and lowers it when the guard falls.
     pub fn holding(flag: &'a AtomicBool) -> Self {
         flag.store(true, Ordering::SeqCst);
-        Self::new(flag, false)
+        Self { flag, value: false }
     }
 
     /// Raises the release `flag` when the guard falls: what waits for it is let go.
     pub fn releasing(flag: &'a AtomicBool) -> Self {
-        Self::new(flag, true)
+        Self { flag, value: true }
     }
 }
 

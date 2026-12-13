@@ -4,7 +4,7 @@
 
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
@@ -17,7 +17,6 @@ use crate::l2_common::{
     ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
     locked, main_service, service_lots, spec, wait_for, within,
 };
-use t3dd_base::test_support::Lift;
 
 #[test]
 fn settings_mailbox_moves_allocate_nothing() {

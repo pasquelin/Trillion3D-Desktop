@@ -23,8 +23,7 @@ use t3dd_command::test_support::local_person;
 use journal_lines::journal_lines;
 use l4_common::{one_level, until, within};
 use l4_holds::{family_of_thread, hold};
-use t3dd_base::test_support::Lift;
-use t3dd_base::test_support::TEST_RUN_LIMIT;
+use t3dd_base::test_support::{Lift, TEST_RUN_LIMIT};
 use t3dd_base::{HasErrorCode, HostSet, KnownModule, ModuleName, NanoDuration};
 use t3dd_command::{
     CallRequest, CallSource, CommandSettingsValues, JobPriority, JobReport, JobStep, Registry,

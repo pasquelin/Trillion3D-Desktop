@@ -15,10 +15,9 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
-use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_RUN_LIMIT, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_RUN_LIMIT, TEST_WAIT_LIMIT};
 
 use l2_common::{one_level, quiet_config, until, within};
-use t3dd_base::test_support::Lift;
 use t3dd_base::{NS_PER_MS, NanoDuration};
 use t3dd_tasks::test_support::{WorkerRole, worker_role_of};
 use t3dd_tasks::{

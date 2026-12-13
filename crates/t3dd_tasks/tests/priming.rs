@@ -784,7 +784,7 @@ fn a_dedicated_thread_is_not_primed() {
         with_holds(|| {
             static DEDICATED: Mutex<Option<ThreadId>> = Mutex::new(None);
             let scheduler = start(&SchedulerConfig::for_tests(1, 1), &one_level(4));
-            let _released = Lift::releasing(&RELEASE);
+            let released = Lift::releasing(&RELEASE);
             // One enlistment before the thread is made, one while it runs.
             let before = tag();
             let first = enlist(&scheduler, &RECORD, before);
@@ -809,7 +809,7 @@ fn a_dedicated_thread_is_not_primed() {
                     "a dedicated thread played"
                 );
             }
-            RELEASE.store(true, Ordering::Release);
+            drop(released);
             assert!(until(|| thread.is_finished()));
         });
     });

@@ -7,7 +7,7 @@
 //! (`docs/design/frame.md` amendment 46), once its lot is home, its place free for a birth.
 
 use std::sync::Arc;
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
 
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, PlayerId, Rate, TrackId};
@@ -37,7 +37,6 @@ use crate::l2_common::facts::{named_session_write, registry_of, test_rules};
 use crate::l2_common::{
     Rig, STEP_120, cycle_with, service_lots, spec, wait_for, within, within_alone,
 };
-use t3dd_base::test_support::Lift;
 
 /// The sets of the settings the tracks of these tests read.
 const SETS: [(&str, &SettingSetDecl); 2] = [

@@ -19,8 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use l4_common::{one_level, until, within};
 use l4_runs::{held_run, held_run_config};
 use t3dd_base::NanoDuration;
-use t3dd_base::test_support::Lift;
-use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_RUN_LIMIT};
+use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_RUN_LIMIT};
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Counter, LaneReading, LaneSpec, NoThreads, Scheduler,
     SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits,

@@ -29,7 +29,7 @@ mod trial;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
 
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
@@ -55,7 +55,6 @@ use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot};
 
 use l2_common::settings::{TrialSettings, TrialTrack};
 use l2_common::{ImageProbe, MS, Rig, STEP_120, TestStage, graph_of, idle_service, locked, within};
-use t3dd_base::test_support::Lift;
 use trial::{TestSettings, add_track_in, core, idle};
 
 /// The step an entity jumps at, once, by `HOP_METRES` on the first axis.

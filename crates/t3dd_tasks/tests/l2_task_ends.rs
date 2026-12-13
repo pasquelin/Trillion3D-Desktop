@@ -10,12 +10,11 @@ mod poll;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
 
 use attach_answer::AttachAnswer;
 use journal_lines::journal_lines;
 use l2_common::{one_level, quiet_config, until, within};
-use t3dd_base::test_support::Lift;
 use t3dd_base::{ModuleName, NanoDuration};
 use t3dd_command::{JobPriority, JobStep};
 use t3dd_tasks::test_support::DOES_NOTHING;

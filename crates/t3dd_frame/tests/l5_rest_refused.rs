@@ -18,7 +18,7 @@ mod l5_common;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
-use t3dd_base::test_support::{TEST_RUN_LIMIT, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Lift, TEST_RUN_LIMIT, TEST_WAIT_LIMIT, until_within};
 
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings};
 use t3dd_frame::idle::drains_refused;
@@ -27,7 +27,6 @@ use t3dd_tasks::{Band, Choice, Count, TaskContext, TaskKind, TaskPayload};
 
 use l2_common::{Rig, config, wait_for, within};
 use l5_common::{CountedWakes, drain_everything, give_waker};
-use t3dd_base::test_support::Lift;
 
 /// The reserve of tasks of fixed payload of the scheduler of the test: the fewest it takes,
 /// filled by the test.
@@ -109,7 +108,7 @@ fn a_refused_rest_drain_wakes_the_loop() {
         // stays free for the drains.
         scheduler.service_helps_frame = Choice::Off;
         let mut rig = Rig::with(&scheduler, &FrameSettings::default(), ConductorDrive::Owned);
-        let _released = Lift::new(&ALL_RELEASED, true);
+        let _released = Lift::releasing(&ALL_RELEASED);
         let wakes = CountedWakes::new(Some(rig.conductor.wake_handle().to_waker()));
         let _waker = give_waker(&wakes);
         assert!(t3dd_journal::set_record_observer(Box::new(AfterTheCut)).is_ok());

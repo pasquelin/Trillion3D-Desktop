@@ -6,7 +6,7 @@
 //! threads, a panic caught at the frontier of a batch, and the urgent band taken first by
 //! every participant, a thread with nodes bound to it included.
 
-use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT};
 use t3dd_topology::CpuTopology;
 mod bound;
 mod image_period;
@@ -26,7 +26,6 @@ use l3_common::{
     Back, FILL, FILLED, Harness, MODULE, Par, Track, Versions, back_track, config, counter_at,
     drain_fillers, excl, fill_queues, one_level, par, small_queues, step_end, track, within,
 };
-use t3dd_base::test_support::Lift;
 use t3dd_base::{HasErrorCode, NanoDuration};
 use t3dd_tasks::test_support::{
     AlwaysPanics, BindPanics, IdleBlocks, WorkerRole, current_worker_role, pumped_until,
