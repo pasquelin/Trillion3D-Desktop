@@ -2577,6 +2577,10 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     registry.end_owed_endings();
     // The jobs whose operation of storage ended go on: a service of the lot, never a frame.
     registry.service_storage();
+    // The answers and the progress of the providers outside the host: one atomic read when
+    // none came (docs/design/commandes.md, amendment 87 point B6).
+    #[cfg(feature = "federation")]
+    registry.service_providers();
     // `confirmation.max_pending` changed: the table takes its size here, off the frame;
     // unchanged, one atomic read, no lock.
     let wanted = LiveSettings::get(&registry.live.confirmation_max_pending);

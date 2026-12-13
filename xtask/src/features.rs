@@ -81,6 +81,7 @@ pub const APPLE_MOBILE_CRATES: &[AppleMobileCrate] = &[
     },
     AppleMobileCrate::plain("t3dd_tasks"),
     AppleMobileCrate::plain("t3dd_topology"),
+    AppleMobileCrate::plain("t3dd_user_folders"),
 ];
 
 /// A crate of the selection `apple_mobile`, and the options of its own behind which code of
