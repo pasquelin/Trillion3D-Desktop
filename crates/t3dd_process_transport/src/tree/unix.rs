@@ -97,14 +97,24 @@ impl TreeHeld {
         end.map(|()| status)
     }
 
-    /// Reaps the leader whose end the waiting thread, fallen, never said: the wait blocks until
-    /// the last signal ended it. Its status, or `reason`.
+    /// Reaps the leader whose end the waiting thread, fallen, never said: the leader itself is
+    /// killed too, its number still held, so that one that left its group does not hold the wait.
+    /// Its status, or `reason`.
     ///
     /// # Errors
     ///
     /// `reason`, or the refusal of the system to reap.
     pub(crate) fn reap_lost(&mut self, reason: io::Error) -> io::Result<ExitStatus> {
+        self.kill_leader();
         self.reap(Err(reason))
+    }
+
+    /// Kills the leader alone, while it is not reaped: its number can aim at no other process.
+    /// A leader ended already refuses it, which changes nothing.
+    fn kill_leader(&mut self) {
+        if self.reaped.is_none() {
+            let _killed = self.leader.kill();
+        }
     }
 }
 
@@ -112,6 +122,8 @@ impl Drop for TreeHeld {
     fn drop(&mut self) {
         if self.reaped.is_none() {
             self.last_signal();
+            // A leader that left its group would hold the reaping: killed by its own number.
+            self.kill_leader();
             // A destruction has no one to tell of a refusal to reap.
             let _reaped = self.reap(Ok(()));
         }

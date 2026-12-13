@@ -16,7 +16,7 @@ pub(crate) use unix::{
     LeftReader, ReaderControl, ReaderKeeper, STREAM_END_ENDS_A_CALL, spawn_reader,
     stream_awaited_after,
 };
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(crate) use windows::LEFT_REASON;
 #[cfg(windows)]
 pub(crate) use windows::{

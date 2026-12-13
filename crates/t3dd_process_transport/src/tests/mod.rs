@@ -89,8 +89,6 @@ pub(crate) struct TrialLaunch {
     pub(crate) settings: CallSettings,
     /// The readings of the description.
     pub(crate) describes: u64,
-    /// The next reading of the settings by the waiting thread panics, as the code of a host may.
-    pub(crate) panic_in_wait: bool,
 }
 
 /// The source of the launch of a trial.
@@ -104,13 +102,7 @@ impl LaunchSource for TrialSource {
     }
 
     fn call_settings(&self) -> CallSettings {
-        let mut launch = locked(&self.0);
-        if launch.panic_in_wait && thread::current().name() == Some("provider-wait") {
-            launch.panic_in_wait = false;
-            drop(launch);
-            panic!("the settings of a call panic in the waiting thread, as a test asks");
-        }
-        launch.settings
+        locked(&self.0).settings
     }
 }
 
@@ -232,7 +224,6 @@ impl Trial {
                 stopped_look: STOPPED_LOOK,
             },
             describes: 0,
-            panic_in_wait: false,
         }));
         let declared = provider_declaration(
             "dev",

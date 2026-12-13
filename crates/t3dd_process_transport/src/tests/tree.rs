@@ -114,8 +114,11 @@ fn a_reaped_call_is_never_signalled() -> Outcome {
     Ok(())
 }
 
+/// Under macOS only: there, `waitid` with `EXITED` and `NOWAIT` answers for a child frozen by a
+/// signal too, which the wait must not take for an end; Linux and FreeBSD answer only for an end
+/// (`WSTOPPED` asked apart), and wait without a pause.
 #[test]
-#[cfg(unix)]
+#[cfg(target_vendor = "apple")]
 fn a_frozen_child_is_not_taken_for_ended_and_is_looked_at_again_after_its_pause() -> Outcome {
     let mut trial = Trial::of("plain")?;
     trial.enabled()?;
@@ -184,14 +187,16 @@ fn the_error_stream_ends_with_the_job() -> Outcome {
 }
 
 #[test]
-#[cfg(unix)]
 fn a_waiting_thread_fallen_fails_its_call_and_is_born_again() -> Outcome {
     let mut trial = Trial::of("plain")?;
     trial.enabled()?;
-    // The code of the host panics in the waiting thread, as it reads the pause before a child
-    // frozen is looked at again: the call fails, its tree stopped and reaped.
-    trial.launch().panic_in_wait = true;
-    let frozen = trial.call("freeze", "frozen")?;
+    // The waiting thread falls with the leader of a call in hand (a panic of the code of the host
+    // it calls, under macOS): the call fails, its tree stopped and reaped.
+    trial
+        .probe
+        .waiter_falls
+        .store(true, core::sync::atomic::Ordering::SeqCst);
+    let frozen = trial.call("hang", "frozen")?;
     let failed = trial.answer(&frozen)?;
     assert_eq!(
         failed.error_code(),
@@ -203,6 +208,7 @@ fn a_waiting_thread_fallen_fails_its_call_and_is_born_again() -> Outcome {
         "{failed:?}"
     );
     trial.ended("frozen")?;
+    trial.ended("grandchild")?;
     // Another waiting thread serves the next call; the transport, let go, gives the hand back.
     let next = trial.call("envelope", "next")?;
     let done = trial.answer(&next)?;

@@ -275,7 +275,9 @@ fn the_call_settings_are_read_at_each_call_and_at_each_pause() -> Outcome {
         Some(codes::PROVIDER_TIMED_OUT),
         "{timed_out:?}"
     );
-    #[cfg(unix)]
+    // Under macOS only, the one system that answers the wait for a frozen child, which then
+    // pauses.
+    #[cfg(target_vendor = "apple")]
     {
         // A pause changed while a child is frozen is for the next pause.
         trial.launch().settings.call_wait = super::CALL_WAIT;

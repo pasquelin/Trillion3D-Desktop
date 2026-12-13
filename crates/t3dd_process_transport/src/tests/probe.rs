@@ -43,6 +43,8 @@ pub(crate) struct Probe {
     pub(crate) outputs: Mutex<Vec<PathBuf>>,
     /// The thread of the transport falls after its next launch.
     pub(crate) fall: AtomicBool,
+    /// The waiting thread falls at the next leader it is given.
+    pub(crate) waiter_falls: AtomicBool,
     /// The thread of the transport falls at the next cancel it hears.
     pub(crate) fall_at_cancel: AtomicBool,
     /// The error stream of a child a test launched outside any job, handed to the transport in

@@ -347,7 +347,7 @@ impl ChildTransport {
     fn admit(&self, admitted: &AtomicU32) -> bool {
         let capacity = match self.common.capacity.load(Ordering::Acquire) {
             0 => QUEUE_CAPACITY_MOST,
-            described => described,
+            described => described.min(QUEUE_CAPACITY_MOST),
         };
         admitted
             .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
@@ -625,7 +625,8 @@ impl Transporter {
                 .capacity
                 .store(description.queue_capacity.get(), Ordering::Release);
             // The places of the queue, made now rather than as calls arrive.
-            let places = usize::try_from(description.queue_capacity.get()).unwrap_or(usize::MAX);
+            let places = usize::try_from(description.queue_capacity.get().min(QUEUE_CAPACITY_MOST))
+                .unwrap_or(usize::MAX);
             self.queue.reserve(places.saturating_sub(self.queue.len()));
             locked(&self.stream).line_bytes =
                 usize::try_from(description.event_line_bytes.get()).unwrap_or(usize::MAX);
@@ -879,6 +880,12 @@ impl Transporter {
     /// said, is stopped and reaped, and the call fails with the reason; another waiting thread is
     /// born at the next launch.
     fn waiter_gone(&mut self) {
+        t3dd_journal::journal!(
+            warn,
+            "command",
+            "{}: another waiting thread is born at the next launch",
+            WAITER_GONE
+        );
         self.end_waiter();
         let Some(flight) = self.flight.as_mut() else {
             return;
@@ -1299,6 +1306,10 @@ fn spawn_waiter(
 /// Waits for the end of the leader `leader`, without polling; the pause before a child frozen
 /// from outside is looked at again (Unix) read at each pause.
 fn wait_for(leader: Leader, common: &Common) -> LeaderEnd {
+    #[cfg(test)]
+    if common.probe.waiter_falls.swap(false, Ordering::SeqCst) {
+        panic!("the waiting thread falls with a leader in hand, as a test asks");
+    }
     crate::wait::await_leader(leader, &|| {
         #[cfg(test)]
         common.probe.looked_again();
