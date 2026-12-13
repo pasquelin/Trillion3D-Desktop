@@ -4,8 +4,8 @@
 //! tests, each written once; the host of the tests, one service lot and the gate of the commands
 //! of a module (amendment 50 point 2 (a) and (d), amendment 51), the source of a person at a
 //! terminal and of one at the interface, a call answered at once and one that waits (`call_now`,
-//! `queued`), an answer read as JSON, a form compared with its form written before
-//! (`written_as_before`, amendment 93), a registry of the tests, the topics a test hears with
+//! `queued`), an answer read as JSON, the form of a type and its comparison with the form kept
+//! of it (`form_of`, `written_as_kept`, amendment 93), a registry of the tests, the topics a test hears with
 //! their sorter and what it hears of them (`Heard`), the result an answer carries and the runner
 //! that holds the background jobs for the test to step (amendment 50 point 2 (c)), each written
 //! once;
@@ -259,44 +259,77 @@ pub fn answer_json(
     }
 }
 
-/// Whether `now` is written as `before`, a form of a type the test keeps as it was written: the
-/// schema of its type, its documentation too when `texts` (the level "texts" of the
-/// reflection, `descriptions`, on in the build of the test), the fingerprint of its shape, and
-/// the JSON its value is written as in an answer. What a type that flattens part of its fields
-/// (docs/design/ecs.md, amendment 66) proves against its form written field by field; the
-/// failure says what differs, both forms written out.
-pub fn written_as_before(
-    now: &dyn Reflect,
-    before: &dyn Reflect,
-    texts: bool,
-) -> Result<(), String> {
-    let (desc, desc_before) = (now.type_desc(), before.type_desc());
-    let styles: &[bool] = if texts { &[false, true] } else { &[false] };
-    for texts in styles {
-        let style = crate::SchemaStyle { texts: *texts };
-        let (schema, schema_before) = (
-            crate::schema_of(desc, style),
-            crate::schema_of(desc_before, style),
+/// The form `values`, all of one type, are written in: the stable name of their type, the
+/// fingerprint of its shape, its schema without the texts and, when the build holds them (the
+/// level "texts" of the reflection, `descriptions`), with them, and the JSON each value is written
+/// as in an answer (`ValueToSerde`, as the envelope). What [`written_as_kept`] compares, and what
+/// a test keeps of a type to prove later that its form did not change.
+fn form_of(values: &[&dyn Reflect]) -> Result<serde_json::Value, String> {
+    let desc = values.first().ok_or("no value to write")?.type_desc();
+    let mut form = serde_json::Map::new();
+    form.insert("name".to_owned(), desc.stable_name.into());
+    form.insert("fingerprint".to_owned(), desc.shape_hash.into());
+    form.insert(
+        "schema".to_owned(),
+        crate::schema_of(desc, crate::SchemaStyle { texts: false }),
+    );
+    if t3dd_reflect::DESCRIPTIONS_BUILT {
+        form.insert(
+            "schema_with_texts".to_owned(),
+            crate::schema_of(desc, crate::SchemaStyle { texts: true }),
         );
-        if schema != schema_before {
-            return Err(format!(
-                "{}: the schema changed:\n{schema}\nagainst\n{schema_before}",
-                desc.stable_name
-            ));
+    }
+    let written = values
+        .iter()
+        .map(|value| {
+            serde_json::to_value(t3dd_reflect::ValueToSerde(*value))
+                .map_err(|error| error.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    form.insert("values".to_owned(), written.into());
+    Ok(form.into())
+}
+
+/// Whether `values` are written in `kept`, the form (`form_of`) a test took of their type and of
+/// the same values before a change that should leave it as it was: the name, the fingerprint,
+/// the schema and each value, compared as written, the order of their fields included; and, when
+/// the build holds the texts, the schema with them, but for the fields of `texts_changed`, whose
+/// documentation must differ from the one kept, said each time. What a type that flattens part
+/// of its fields (docs/design/ecs.md, amendment 66) proves against the form it had when it wrote
+/// each field itself; the failure says what differs, both forms written out.
+pub fn written_as_kept(
+    values: &[&dyn Reflect],
+    kept: &str,
+    texts_changed: &[&str],
+) -> Result<(), String> {
+    let mut kept: serde_json::Value =
+        serde_json::from_str(kept).map_err(|error| error.to_string())?;
+    let now = form_of(values)?;
+    let mut parts = vec!["name", "fingerprint", "schema", "values"];
+    if t3dd_reflect::DESCRIPTIONS_BUILT {
+        parts.push("schema_with_texts");
+        for field in texts_changed {
+            let path = format!("/schema_with_texts/properties/{field}/description");
+            let text = now.pointer(&path).cloned();
+            let slot = kept
+                .pointer_mut(&path)
+                .ok_or_else(|| format!("the kept form documents no field `{field}`"))?;
+            if text.as_ref() == Some(&*slot) {
+                return Err(format!("the documentation of `{field}` did not change"));
+            }
+            *slot = text.unwrap_or_default();
         }
     }
-    if desc.shape_hash != desc_before.shape_hash {
-        return Err(format!("{}: the fingerprint changed", desc.stable_name));
-    }
-    let json = |value| {
-        serde_json::to_string(&t3dd_reflect::ValueToSerde(value)).map_err(|error| error.to_string())
-    };
-    let (written, written_before) = (json(now)?, json(before)?);
-    if written != written_before {
-        return Err(format!(
-            "{}: the answer changed:\n{written}\nagainst\n{written_before}",
-            desc.stable_name
-        ));
+    for part in parts {
+        let (written, written_before) = (&now[part], &kept[part]);
+        // Written out, so that the order of the fields counts.
+        let (written, written_before) = (written.to_string(), written_before.to_string());
+        if written != written_before {
+            return Err(format!(
+                "{}: the {part} changed:\n{written}\nagainst\n{written_before}",
+                now["name"]
+            ));
+        }
     }
     Ok(())
 }
