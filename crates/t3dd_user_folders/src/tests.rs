@@ -266,16 +266,137 @@ fn each_target_has_the_rule_of_its_family() {
     assert_eq!(FolderRule::of_target(), FolderRule::Unread);
 }
 
+/// The variable `name` of this process as a folder, absent when unset or empty.
+fn variable_folder(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The folder of the person on this machine, as the standard library reads it: `HOME`, else the
+/// record of the account.
+#[cfg(unix)]
+fn home_of_this_machine() -> Option<PathBuf> {
+    std::env::home_dir().filter(|home| !home.as_os_str().is_empty())
+}
+
+/// What this machine must give, written from the conventions of its family, not from the rule.
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos",
+    target_os = "watchos"
+))]
+fn expected_on_this_machine() -> UserFolders {
+    let home = home_of_this_machine();
+    UserFolders {
+        config: home
+            .as_ref()
+            .map(|home| home.join("Library/Application Support")),
+        data: home
+            .as_ref()
+            .map(|home| home.join("Library/Application Support")),
+        cache: home.map(|home| home.join("Library/Caches")),
+        runtime: variable_folder("TMPDIR"),
+    }
+}
+
+/// See the Apple one.
+#[cfg(windows)]
+fn expected_on_this_machine() -> UserFolders {
+    UserFolders {
+        config: variable_folder("APPDATA"),
+        data: variable_folder("LOCALAPPDATA"),
+        cache: variable_folder("LOCALAPPDATA"),
+        runtime: variable_folder("LOCALAPPDATA"),
+    }
+}
+
+/// See the Apple one.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos",
+        target_os = "watchos",
+        target_os = "android"
+    ))
+))]
+fn expected_on_this_machine() -> UserFolders {
+    let rooted = |name: &str| variable_folder(name).filter(|folder| folder.has_root());
+    let home = home_of_this_machine();
+    let or_under = |name: &str, default: &str| {
+        rooted(name).or_else(|| home.as_ref().map(|home| home.join(default)))
+    };
+    UserFolders {
+        config: or_under("XDG_CONFIG_HOME", ".config"),
+        data: or_under("XDG_DATA_HOME", ".local/share"),
+        cache: or_under("XDG_CACHE_HOME", ".cache"),
+        runtime: rooted("XDG_RUNTIME_DIR"),
+    }
+}
+
+/// See the Apple one.
+#[cfg(any(target_os = "android", not(any(unix, windows))))]
+fn expected_on_this_machine() -> UserFolders {
+    UserFolders::default()
+}
+
+/// Fixed (test): the variable that makes the test binary the copy of the test run without
+/// `HOME`.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos",
+        target_os = "watchos",
+        target_os = "android"
+    ))
+))]
+const WITHOUT_HOME_CHILD: &str = "T3DD_USER_FOLDERS_WITHOUT_HOME_CHILD";
+
 #[test]
 fn this_machine_follows_the_rule_of_its_target() {
-    assert_eq!(
-        read_user_folders(),
-        folders_by_rule(
-            FolderRule::of_target(),
-            &|name| std::env::var_os(name),
-            &std::env::home_dir,
-        )
-    );
+    assert_eq!(read_user_folders(), expected_on_this_machine());
+    // The same read in a copy of this test launched without `HOME`, where only the record of
+    // the account gives the folder of the person (on the systems that launch a process).
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos",
+            target_os = "watchos",
+            target_os = "android"
+        ))
+    ))]
+    if std::env::var_os(WITHOUT_HOME_CHILD).is_none() {
+        let Ok(program) = std::env::current_exe() else {
+            panic!("the test binary is known");
+        };
+        let output = std::process::Command::new(program)
+            .args([
+                "tests::this_machine_follows_the_rule_of_its_target",
+                "--exact",
+                "--test-threads=1",
+            ])
+            .env_remove("HOME")
+            .env(WITHOUT_HOME_CHILD, "1")
+            .output();
+        let Ok(output) = output else {
+            panic!("the test binary runs again");
+        };
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains("1 passed"),
+            "the copy without HOME: {said}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 /// The names `rule` reads, in an environment where every variable is set and in one where none
@@ -309,8 +430,17 @@ fn every_variable_a_rule_reads_is_published() {
         names_read(FolderRule::Windows),
         published(WINDOWS_FOLDER_VARIABLES)
     );
+    // The same content in the same order as the lists `t3dd_utcp` published before them.
     assert_eq!(
-        UNIX_FOLDER_VARIABLES.len(),
-        published(UNIX_FOLDER_VARIABLES).len()
+        UNIX_FOLDER_VARIABLES,
+        [
+            "HOME",
+            "TMPDIR",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_RUNTIME_DIR",
+        ]
     );
+    assert_eq!(WINDOWS_FOLDER_VARIABLES, ["APPDATA", "LOCALAPPDATA"]);
 }
