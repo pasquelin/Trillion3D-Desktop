@@ -143,7 +143,7 @@ pub use decl::{
 pub use endpoint::{CallSource, Grants, KeyTaking, LocalSource, ReserveCounts};
 pub use envelope::{
     Envelope, InPlace, JsonMeasure, MAX_WARNINGS_DEFAULT, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST,
-    MAX_WARNINGS_SETTING, RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings,
+    MAX_WARNINGS_SETTING, RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings, WrittenEnvelope,
 };
 pub use error::{CommandError, RegistrationError};
 pub use events::{

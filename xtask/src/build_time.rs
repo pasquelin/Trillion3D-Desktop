@@ -927,7 +927,7 @@ mod tests {
         let words = process::shell_words(text(result, "command"));
         words
             .iter()
-            .position(|word| word == crate::commands::ARGS_OPTION)
+            .position(|word| word == t3dd_command::grammar::ARGS_OPTION)
             .and_then(|at| words.get(at + 1))
             .and_then(|args| serde_json::from_str(args).ok())
             .unwrap_or_default()

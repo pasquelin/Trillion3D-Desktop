@@ -6,6 +6,7 @@
 
 use std::io;
 
+use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use t3dd_base::{
     ArgValue, BuildSetting, BuiltDetail, ErrorCode, ErrorMessage, MessageArgs, MessageTemplate,
@@ -70,6 +71,13 @@ impl Status {
             Self::Failed => "failed",
             Self::Pending => "pending",
         }
+    }
+
+    /// The status a text names, as [`Status::as_str`] writes it; `None` for any other text.
+    fn of_text(text: &str) -> Option<Self> {
+        [Self::Done, Self::Unchanged, Self::Failed, Self::Pending]
+            .into_iter()
+            .find(|status| status.as_str() == text)
     }
 }
 
@@ -927,6 +935,184 @@ impl NameLookup for EngineNames {
     }
 }
 
+/// Fixed (format): the key of the status of an envelope, written by [`EnvelopeJson`] and read
+/// by [`WrittenEnvelope`], as each key below: the name of a field is written once.
+const STATUS_KEY: &str = "status";
+
+/// Fixed (format): the key of the result of an envelope.
+const RESULT_KEY: &str = "result";
+
+/// Fixed (format): the key of the error of an envelope.
+const ERROR_KEY: &str = "error";
+
+/// Fixed (format): the key of the code, in the error of an envelope.
+const CODE_KEY: &str = "code";
+
+/// Fixed (format): the key of the message, in the error of an envelope.
+const MESSAGE_KEY: &str = "message";
+
+/// Fixed (format): the key that says whether an envelope answers a dry run.
+const DRY_RUN_KEY: &str = "dry_run";
+
+/// Fixed (format): the key of the warnings of an envelope.
+const WARNINGS_KEY: &str = "warnings";
+
+/// An envelope (`t3dd.result.v1`) another process wrote, read once, for the program that
+/// receives it: its status, whether it answers a dry run, its result and its error. Read in one
+/// pass over the text: the other members of the envelope are skipped as they are read, never
+/// built. Never for an envelope of this process, which is read where it is held.
+#[derive(Clone, Debug)]
+pub struct WrittenEnvelope {
+    status: Status,
+    dry_run: bool,
+    /// The result as JSON; `Null` when the envelope holds none.
+    result: serde_json::Value,
+    /// The error as JSON; `Null` when the envelope holds none.
+    error: serde_json::Value,
+}
+
+impl WrittenEnvelope {
+    /// The envelope `written` holds; `None` for a text that is not one: not JSON, not an
+    /// object, or without a status this format knows.
+    pub fn read(written: &[u8]) -> Option<WrittenEnvelope> {
+        serde_json::from_slice::<WrittenRead>(written).ok()?.0
+    }
+
+    /// What became of the call.
+    pub fn status(&self) -> Status {
+        self.status
+    }
+
+    /// Whether the envelope answers a dry run.
+    pub fn dry_run(&self) -> bool {
+        self.dry_run
+    }
+
+    /// The text of the field `field` of the result; `None` when the result has no such field,
+    /// or when it is not a text.
+    pub fn result_text(&self, field: &str) -> Option<&str> {
+        self.result.get(field)?.as_str()
+    }
+
+    /// The code of the error, when the envelope holds one.
+    pub fn error_code(&self) -> Option<&str> {
+        self.error.get(CODE_KEY)?.as_str()
+    }
+
+    /// The message of the error, when the envelope holds one.
+    pub fn error_message(&self) -> Option<&str> {
+        self.error.get(MESSAGE_KEY)?.as_str()
+    }
+}
+
+/// What a text read as an envelope gave: the envelope, or `None` when its status is missing or
+/// unknown.
+struct WrittenRead(Option<WrittenEnvelope>);
+
+impl<'de> Deserialize<'de> for WrittenRead {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer
+            .deserialize_map(WrittenVisitor)
+            .map(WrittenRead)
+    }
+}
+
+/// The reader of the members of an envelope, in one pass.
+struct WrittenVisitor;
+
+impl<'de> Visitor<'de> for WrittenVisitor {
+    type Value = Option<WrittenEnvelope>;
+
+    fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("an envelope, a JSON object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut status = None;
+        let mut dry_run = false;
+        let mut result = serde_json::Value::Null;
+        let mut error = serde_json::Value::Null;
+        while let Some(key) = map.next_key::<WrittenKey>()? {
+            match key {
+                WrittenKey::Status => status = map.next_value::<StatusText>()?.0,
+                WrittenKey::DryRun => dry_run = map.next_value()?,
+                WrittenKey::Result => result = map.next_value()?,
+                WrittenKey::Error => error = map.next_value()?,
+                WrittenKey::Other => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(status.map(|status| WrittenEnvelope {
+            status,
+            dry_run,
+            result,
+            error,
+        }))
+    }
+}
+
+/// A key of an envelope, as its reader tells them apart.
+enum WrittenKey {
+    Status,
+    DryRun,
+    Result,
+    Error,
+    /// A member the reader skips.
+    Other,
+}
+
+impl<'de> Deserialize<'de> for WrittenKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_identifier(WrittenKeyVisitor)
+    }
+}
+
+/// The reader of a key of an envelope.
+struct WrittenKeyVisitor;
+
+impl Visitor<'_> for WrittenKeyVisitor {
+    type Value = WrittenKey;
+
+    fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("a key of an envelope")
+    }
+
+    fn visit_str<E: de::Error>(self, key: &str) -> Result<WrittenKey, E> {
+        Ok(match key {
+            STATUS_KEY => WrittenKey::Status,
+            DRY_RUN_KEY => WrittenKey::DryRun,
+            RESULT_KEY => WrittenKey::Result,
+            ERROR_KEY => WrittenKey::Error,
+            _ => WrittenKey::Other,
+        })
+    }
+}
+
+/// The status of an envelope, read from its text; `None` for a text this format does not know.
+struct StatusText(Option<Status>);
+
+impl<'de> Deserialize<'de> for StatusText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_str(StatusTextVisitor)
+    }
+}
+
+/// The reader of the text of a status.
+struct StatusTextVisitor;
+
+impl Visitor<'_> for StatusTextVisitor {
+    type Value = StatusText;
+
+    fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("the status of an envelope, a text")
+    }
+
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<StatusText, E> {
+        Ok(StatusText(Status::of_text(text)))
+    }
+}
+
 /// The envelope and the registry that writes it.
 struct EnvelopeJson<'a> {
     envelope: &'a Envelope,
@@ -938,10 +1124,10 @@ impl Serialize for EnvelopeJson<'_> {
         let envelope = self.envelope;
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("format", RESULT_FORMAT)?;
-        map.serialize_entry("status", envelope.status.as_str())?;
-        map.serialize_entry("result", &envelope.result.as_deref().map(ValueToSerde))?;
+        map.serialize_entry(STATUS_KEY, envelope.status.as_str())?;
+        map.serialize_entry(RESULT_KEY, &envelope.result.as_deref().map(ValueToSerde))?;
         map.serialize_entry(
-            "error",
+            ERROR_KEY,
             &envelope.error.as_ref().map(|error| ErrorJson {
                 error,
                 envelope,
@@ -970,8 +1156,8 @@ impl Serialize for EnvelopeJson<'_> {
         map.serialize_entry("undo", &envelope.undo.map(UndoJson))?;
         map.serialize_entry("undoable", &envelope.undo.is_some())?;
         map.serialize_entry("job", &envelope.job.map(DisplayJson))?;
-        map.serialize_entry("dry_run", &envelope.dry_run)?;
-        map.serialize_entry("warnings", &WarningsJson(&envelope.warnings))?;
+        map.serialize_entry(DRY_RUN_KEY, &envelope.dry_run)?;
+        map.serialize_entry(WARNINGS_KEY, &WarningsJson(&envelope.warnings))?;
         // The warnings past `WARNINGS_MAX`: counted, so that none is lost unsaid.
         map.serialize_entry("warnings_dropped", &envelope.warnings.dropped())?;
         map.serialize_entry("events_after", &envelope.events_after)?;
@@ -1093,12 +1279,12 @@ impl Serialize for ErrorJson<'_> {
         let error = &self.error.0;
         let template = error.message.template();
         let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("code", error.code.as_str())?;
+        map.serialize_entry(CODE_KEY, error.code.as_str())?;
         let mut text = String::new();
         if error.message.write_text(&EngineNames, &mut text).is_err() {
             text.clear();
         }
-        map.serialize_entry("message", &text)?;
+        map.serialize_entry(MESSAGE_KEY, &text)?;
         if template.hint.is_some() {
             let mut hint = String::new();
             if error.message.write_hint(&EngineNames, &mut hint).is_ok() {
@@ -1540,6 +1726,57 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    /// An envelope done, refused, then a dry run, written by the writer, reads back by
+    /// [`WrittenEnvelope`]: the same status, dry run, text of a field, code and message.
+    #[test]
+    fn a_written_envelope_reads_back_what_the_writer_wrote() -> Outcome {
+        let registry = crate::tests::registry()?;
+        let done = measured("its text", 1.5);
+        let mut refused = measured("", 0.0);
+        refused.fail(crate::gate::internal());
+        let mut dry = measured("planned", 2.0);
+        dry.dry_run = true;
+        for envelope in [done, refused, dry] {
+            let read = WrittenEnvelope::read(envelope.to_json(&registry).as_bytes())
+                .ok_or("an envelope the writer wrote reads back")?;
+            assert_eq!(read.status(), envelope.status);
+            assert_eq!(read.dry_run(), envelope.dry_run);
+            let text = envelope
+                .result_as::<Measured>()
+                .map(|result| result.text.as_str());
+            assert_eq!(read.result_text("text"), text);
+            assert_eq!(read.result_text("value"), None);
+            assert_eq!(
+                read.error_code(),
+                envelope.error_code().map(|code| code.as_str())
+            );
+            let message = envelope
+                .error
+                .as_ref()
+                .map(|error| error.0.message.to_string());
+            assert_eq!(read.error_message(), message.as_deref());
+        }
+        Ok(())
+    }
+
+    /// A text that is not an envelope reads as none, without a panic.
+    #[test]
+    fn a_text_that_is_not_an_envelope_reads_as_none() {
+        for text in [
+            "",
+            "not json",
+            "[1, 2]",
+            r#""done""#,
+            r#"{"result": {"text": "a"}}"#,
+            r#"{"status": "lost"}"#,
+            r#"{"status": 3}"#,
+            r#"{"status": "done"} trailing"#,
+        ] {
+            assert!(WrittenEnvelope::read(text.as_bytes()).is_none(), "{text}");
+        }
+        assert!(WrittenEnvelope::read(br#"{"status": "unchanged"}"#).is_some());
     }
 
     #[test]
