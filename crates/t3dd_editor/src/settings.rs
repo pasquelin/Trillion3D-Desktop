@@ -495,7 +495,7 @@ pub(crate) struct PresentSettings {
     /// gives the token back, or at `busy_wait_most_us` at the latest.
     #[reflect(range(0..=1000), unit = "count(sendings)", editor(title = "Sendings again of a late image", category = "rendering"))]
     #[setting(default = 8, machine = none,
-              origin = "to_measure: by reasoning for now, each sending again follows a wait asleep, ended by the token given back by another window (one window woken per token) or by the longest wait for the queue; a few let the windows that wait take it in turn; not measured yet (the counts of the busy queue of the self-test, the benches of the editor, step 1)",
+              origin = "to_measure: by reasoning for now, each sending again follows a wait asleep, ended by the token given back by another window (one window woken per token) or by the longest wait for the queue; a few let the windows that wait take it in turn; not measured yet (the counts of the busy queue a build of the self-test prints, the benches of the editor, step 1)",
               scope = global, sources = "user, session", writer = player,
               takes_effect = reload(host, reason = "the threads of presentation take it when they start"))]
     pub(crate) late_busy_retries: u32,
@@ -508,7 +508,7 @@ pub(crate) struct PresentSettings {
     /// 6).
     #[reflect(range(50..=100_000), unit = "us", editor(title = "Longest wait for the queue", category = "rendering"))]
     #[setting(default = 2000, machine = none,
-              origin = "to_measure: by reasoning for now, the window that holds the token wakes the one that waits, and the bound only meets a wake that never comes, so it bounds only what such a lost wake costs, whatever the rate of the screen (the deadline of the image cuts it first when it comes first); not measured yet (the counts of the busy queue of the self-test, the benches of the editor, step 1)",
+              origin = "to_measure: by reasoning for now, the window that holds the token wakes the one that waits, and the bound only meets a wake that never comes, so it bounds only what such a lost wake costs, whatever the rate of the screen (the deadline of the image cuts it first when it comes first); not measured yet (the counts of the busy queue a build of the self-test prints, the benches of the editor, step 1)",
               scope = global, sources = "user, session", writer = player,
               takes_effect = reload(host, reason = "the device of the editor takes it when it opens"))]
     pub(crate) busy_wait_most_us: u64,
@@ -570,7 +570,8 @@ pub(crate) struct ViewSettings {
     pub(crate) bands_per_thread: u32,
 }
 
-/// What a measured run holds its images to (`editor.measure.*`): the self-test, `--spin`.
+/// What a measured run holds its images to (`editor.measure.*`): `--spin`, `--sweep` (the
+/// self-test, in its build).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(
     name = "editor.measure_settings",

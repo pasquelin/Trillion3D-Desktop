@@ -278,7 +278,8 @@ impl VectorField {
     }
 
     /// Where the value of `axis` lies in the line `line`: in the line folded, on the line of the
-    /// axis unfolded.
+    /// axis unfolded. Read by the self-test of the editor alone.
+    #[cfg(feature = "self-test")]
     pub fn axis_in_line(&self, look: &Look, line: &PropertyLine, axis: usize) -> Rect {
         self.line_parts(look, line).fields[axis.min(AXES - 1)]
     }

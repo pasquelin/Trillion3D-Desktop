@@ -4,7 +4,7 @@
 //! `self-test`: the editor shipped holds none of it (docs/design/editeur.md, step 4b).
 
 use super::*;
-use crate::selftest::{Gesture, KeptSeen, LinePart, Next, Order, Target, WindowOrder};
+use crate::selftest::{Gesture, KeptSeen, LinePart, Next, Order, Seen, Target, WindowOrder};
 use crate::ui::Look;
 use winit::keyboard::NativeKey;
 
@@ -23,6 +23,9 @@ const PRESS_EVENTS: usize = 2;
 /// Fixed (structure): the script of the self-test: how far under the top of a control it reads
 /// its colour, in pixels.
 const PROBE_DOWN: i64 = 2;
+
+/// Fixed (math): two thirds of a length.
+const TWO_THIRDS: f64 = 2.0 / 3.0;
 
 /// The folders of the person the self-test gives its host (`os.user_config_dir` and its two
 /// neighbours): its own, in the folder of the temporary files, so that it never reads nor writes the
@@ -263,19 +266,9 @@ fn button_of(running: &Running, action: Action) -> Option<Hit> {
     }
 }
 
-/// Fixed (math): two thirds of a length.
-const TWO_THIRDS: f64 = 2.0 / 3.0;
-
 impl App {
-    /// Moves the mouse to `point`, presses and releases there, and tells the self-test that the
-    /// entity seen there is `entity`.
-    fn click_entity_at(&mut self, point: (f64, f64), entity: EntityHandle) {
-        self.click_at(point);
-        self.clicked_entity(entity);
-    }
-
     /// Tells the self-test that the entity seen where it clicked is `entity`.
-    fn clicked_entity(&mut self, entity: EntityHandle) {
+    pub(super) fn clicked_entity(&mut self, entity: EntityHandle) {
         if let Some(test) = self.self_test.as_mut() {
             test.clicked_entity(swarm::number(entity));
         }
@@ -427,7 +420,8 @@ impl App {
                     .as_ref()
                     .and_then(|running| running.tree_row(rank));
                 let (point, entity) = row.ok_or_else(|| format!("no row {rank} in the tree"))?;
-                self.click_entity_at(point, entity);
+                self.click_at(point);
+                self.clicked_entity(entity);
                 Ok(())
             }
             Gesture::DragAxis => self.drag_axis(),
@@ -468,7 +462,6 @@ impl App {
                 let running = self.running.as_mut().ok_or("no window")?;
                 running.press_new_collection()
             }
-            Gesture::BarMenu(place) => self.play_open(OpenGesture::BarMenu(place)),
             Gesture::BarSearch(place, words) => {
                 let point = self
                     .running
@@ -478,7 +471,6 @@ impl App {
                     .ok_or_else(|| format!("no search of the bar {place} drawn"))?;
                 self.type_at((Hit::Bar(place), point), (words, true), ENTER)
             }
-            Gesture::Categories => self.play_open(OpenGesture::Categories),
             Gesture::Place(words) => {
                 let running = self.running.as_ref().ok_or("no window")?;
                 let rect = running
@@ -491,9 +483,7 @@ impl App {
                     (rect.x + crate::numbers::TWICE * look.gap + look.control) as f64,
                     (rect.y + look.gap + look.control / crate::numbers::HALVES) as f64,
                 );
-                self.cursor_moved(Some(point));
-                self.left_button(ElementState::Pressed);
-                self.left_button(ElementState::Released);
+                self.click_at(point);
                 let running = self.running.as_mut().ok_or("no window")?;
                 if running.focus != Some(Hit::Shelves) {
                     return Err("the panel of things to place did not take the focus".to_owned());
@@ -661,14 +651,11 @@ impl App {
                 }
                 Ok(())
             }
-            Gesture::ClickTool(bar, index) => self.play_open(OpenGesture::ClickTool(bar, index)),
             Gesture::Leave => {
                 let running = self.running.as_mut().ok_or("no window")?;
                 running.leave();
                 Ok(())
             }
-            Gesture::CloseTab => self.play_open(OpenGesture::CloseTab),
-            Gesture::OpenRecent(document) => self.play_open(OpenGesture::OpenRecent(document)),
             Gesture::PressAway => {
                 let running = self.running.as_mut().ok_or("no window")?;
                 let bounds = running.settings_bounds();
@@ -743,13 +730,7 @@ impl App {
                     .ok_or("no step of the history to go back to")?;
                 self.play_open(OpenGesture::ClickPiece(Hit::Act(Action::HistoryGo(row))))
             }
-            Gesture::ClickPiece(hit) => self.play_open(OpenGesture::ClickPiece(hit)),
-            Gesture::Swatch => self.play_open(OpenGesture::Swatch),
-            Gesture::ChooseNearest => {
-                let entity = self.choose_nearest()?;
-                self.clicked_entity(entity);
-                Ok(())
-            }
+            Gesture::Open(gesture) => self.play_open(gesture),
             Gesture::Key(code, command_held) => {
                 if let Some(running) = self.running.as_mut() {
                     running.modifiers = if command_held {
@@ -926,9 +907,7 @@ impl App {
             ))
         });
         let first_kind = first_kind.ok_or("no list of the kinds of the library drawn")?;
-        self.cursor_moved(Some(first_kind));
-        self.left_button(ElementState::Pressed);
-        self.left_button(ElementState::Released);
+        self.click_at(first_kind);
         let Some(running) = self.running.as_mut() else {
             return Ok(());
         };
@@ -954,9 +933,7 @@ impl App {
                 .centre()
             })
             .ok_or("no templates of the library drawn")?;
-        self.cursor_moved(Some(tile));
-        self.left_button(ElementState::Pressed);
-        self.left_button(ElementState::Released);
+        self.click_at(tile);
         Ok(())
     }
 
@@ -968,9 +945,7 @@ impl App {
         (words, replace): (&str, bool),
         leave: (winit::keyboard::NamedKey, winit::keyboard::KeyCode),
     ) -> Result<(), String> {
-        self.cursor_moved(Some(point));
-        self.left_button(ElementState::Pressed);
-        self.left_button(ElementState::Released);
+        self.click_at(point);
         let Some(running) = self.running.as_mut() else {
             return Ok(());
         };

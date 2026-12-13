@@ -92,13 +92,13 @@ Options:
                      the images handed to the GPU at once, at most, for the session (the
                      setting editor.present.images_in_flight; 1 to 4, default 4)
   --least-presented <share>
-                     the share, between 0 and 1, of the images a measured run (--spin) asks
-                     that must be presented at least (of those composed on the screen; with
-                     --spin, of those the rate of the screen allows); fewer, and the run fails
-                     (default 0.5)
+                     the share, between 0 and 1, of the images a measured run (--spin,
+                     --sweep) asks that must be presented at least (of those composed on the
+                     screen; with --spin, of those the rate of the screen allows); fewer, and
+                     the run fails (default 0.5)
   --most-idle-wakes <n>
                      the most turns of the loop in a row woken by its time without an image in
-                     a measured run (--spin); more, and the run fails (default 1000)
+                     a measured run (--spin, --sweep); more, and the run fails (default 1000)
   --settings <page>  open the window of settings at the opening, on the page: general,
                      appearance, keys, project, quality, rendering, world, physics, audio,
                      debug, compiler, view, devices, shortcuts or mcp
@@ -131,7 +131,8 @@ const USAGE_SELF_TEST: &str = "\
   --self-test        resize, minimize, hide the window by itself, click the buttons, choose an
                      entity by the list and by the view, check every image, then close (exit
                      code 0 if every check passed); the mouse and keys of a person are ignored
-                     meanwhile
+                     meanwhile; a measured run, it is held to --least-presented and
+                     --most-idle-wakes too
 ";
 
 /// The rest of the help the editor prints for `--help`.

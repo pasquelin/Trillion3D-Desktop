@@ -32,9 +32,10 @@ initial-state = { development = "on", shipped = "on" }
 # script, its orders, what it reads at each image (the essay of the calls log among them) and the
 # option of the command line that starts it live only in a build that turns it on
 # (`cargo run --release -p t3dd_editor --features self-test -- --self-test`), never in the editor
-# shipped; no dependency, no `default`, turns it on.
+# shipped; no dependency, no `default`, turns it on. It turns on the aids of the controls the
+# self-test reads (`t3dd_controls/self-test`).
 [features]
-self-test = []
+self-test = ["t3dd_controls/self-test"]
 
 # The program the editor is launched by: `cargo run -p t3dd_editor`.
 [[bin]]

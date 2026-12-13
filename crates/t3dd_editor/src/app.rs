@@ -46,7 +46,7 @@ use crate::picker::{PickerOwner, PickerWindow};
 use crate::presenter::{self, Changed, Gpu, Presenter, ScreenOf, screen_period_ms};
 use crate::readout::{self, Readout};
 #[cfg(feature = "self-test")]
-use crate::selftest::{Seen, SelfTest};
+use crate::selftest::SelfTest;
 use crate::session::{Host, PanelId, PanelZone, SCROLL_PLACES, Session, WindowKind};
 use crate::shell::{self, FrameState};
 use crate::space::{self, Shot, Space};
@@ -77,7 +77,7 @@ fn within_click(from: (f64, f64), to: (f64, f64), slop: f64) -> bool {
 
 /// A control of the main window `--open` presses at the opening, as the mouse would.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum OpenGesture {
+pub(crate) enum OpenGesture {
     /// Clicks in the view where the box nearest the eye is seen: it is chosen.
     ChooseNearest,
     /// Clicks the swatch of the field of the colour of the entity chosen: its picker opens.
@@ -364,11 +364,11 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
     // The self-test never reads nor writes the files of the person: the folders of the person given
     // to its host are its own, made for it and removed at its end.
     #[cfg(feature = "self-test")]
-    let person = options.self_test.then(selftest::SelfTestFolders::new);
+    let person = options.self_test.then(self_test_loop::SelfTestFolders::new);
     #[cfg(feature = "self-test")]
     let more = person
         .as_ref()
-        .map(selftest::SelfTestFolders::facts)
+        .map(self_test_loop::SelfTestFolders::facts)
         .unwrap_or_default();
     #[cfg(not(feature = "self-test"))]
     let more: Vec<String> = Vec::new();
@@ -1399,7 +1399,8 @@ struct Running {
     /// given to, if one: its places of the pointer and its pointer stand in the main window's
     /// for that event, and the view is out of its reach.
     detached: Vec<Detached>,
-    /// The windows the self-test hid all at once ([`WindowOrder::ShowAll`]), shown again together.
+    /// The windows the self-test hid all at once ([`crate::selftest::WindowOrder::ShowAll`]),
+    /// shown again together.
     #[cfg(feature = "self-test")]
     hidden_together: Vec<WindowId>,
     apart: Option<PanelId>,
@@ -5758,8 +5759,8 @@ impl Running {
     }
 
     /// The values `applied` of the engine, given together by Apply or OK, each kept where the
-    /// target chosen places it, by one save a level ([`EngineSettings::apply`]); a refusal said
-    /// for each.
+    /// target chosen places it, by one save a level
+    /// ([`crate::engine_settings::EngineSettings::apply`]); a refusal said for each.
     fn apply_settings(&mut self, applied: &[(String, String)]) {
         if applied.is_empty() {
             return;
@@ -7946,7 +7947,7 @@ struct App {
     host: Option<crate::engine_host::HostStart>,
     /// The folders of the person the self-test gives its host, removed with it.
     #[cfg(feature = "self-test")]
-    person: Option<selftest::SelfTestFolders>,
+    person: Option<self_test_loop::SelfTestFolders>,
     proxy: EventLoopProxy<Wake>,
     running: Option<Running>,
     stats: Stats,
@@ -8099,7 +8100,7 @@ impl App {
             let more = self
                 .person
                 .as_ref()
-                .map(selftest::SelfTestFolders::facts)
+                .map(self_test_loop::SelfTestFolders::facts)
                 .unwrap_or_default();
             #[cfg(not(feature = "self-test"))]
             let more: Vec<String> = Vec::new();
@@ -8730,7 +8731,7 @@ impl App {
         }
         #[cfg(feature = "self-test")]
         if let Some(test) = self.self_test.as_mut() {
-            selftest::report_image(test, running, shown, (window_size, extent), fingerprint);
+            self_test_loop::report_image(test, running, shown, (window_size, extent), fingerprint);
         }
         if shown == Some(true) {
             self.stats.count(Instant::now(), running.readout.period);
@@ -10245,17 +10246,18 @@ impl App {
                 self.click_at(point);
                 Ok(())
             }
-            OpenGesture::ChooseNearest => self.choose_nearest().map(drop),
+            OpenGesture::ChooseNearest => {
+                let nearest = self.running.as_mut().and_then(Running::nearest_in_view);
+                let (point, entity) = nearest.ok_or("no box in the view")?;
+                self.click_at(point);
+                // The self-test checks that the entity seen there is the one chosen.
+                #[cfg(feature = "self-test")]
+                self.clicked_entity(entity);
+                #[cfg(not(feature = "self-test"))]
+                let _ = entity;
+                Ok(())
+            }
         }
-    }
-
-    /// Clicks in the view where the box nearest the eye is seen, as the mouse would: the entity
-    /// it is to choose.
-    fn choose_nearest(&mut self) -> Result<EntityHandle, String> {
-        let nearest = self.running.as_mut().and_then(Running::nearest_in_view);
-        let (point, entity) = nearest.ok_or("no box in the view")?;
-        self.click_at(point);
-        Ok(entity)
     }
 
     /// Moves the mouse to `point`, presses and releases there, as the mouse would.
@@ -10273,9 +10275,7 @@ impl App {
             .as_ref()
             .and_then(Running::recent_family_point)
             .ok_or("no family of the recent documents in the welcome")?;
-        self.cursor_moved(Some(family));
-        self.left_button(ElementState::Pressed);
-        self.left_button(ElementState::Released);
+        self.click_at(family);
         let running = self.running.as_mut().ok_or("no window")?;
         running.paint_layer()?;
         // Laid now for what follows; the next image takes the layer again.
@@ -10294,9 +10294,7 @@ impl App {
                 running.inputs.documents.close_place(setup, band)
             })
             .ok_or("no button that closes the tab shown")?;
-        self.cursor_moved(Some(close.centre()));
-        self.left_button(ElementState::Pressed);
-        self.left_button(ElementState::Released);
+        self.click_at(close.centre());
         Ok(())
     }
 
@@ -10324,9 +10322,7 @@ impl App {
                         .rect_of(search)
                         .map(|rect| rect.centre())
                         .ok_or("--sweep type: the search of the tree is not drawn")?;
-                    self.cursor_moved(Some(point));
-                    self.left_button(ElementState::Pressed);
-                    self.left_button(ElementState::Released);
+                    self.click_at(point);
                 } else if step.is_multiple_of(SWEEP_TURN) {
                     running.give_focused(widgets::Event::Text("a"));
                 } else {
@@ -12459,7 +12455,7 @@ fn api_name(api: ApiPath) -> &'static str {
 
 // The part of the loop the self-test plays: only in a build of the self-test.
 #[cfg(feature = "self-test")]
-mod selftest;
+mod self_test_loop;
 
 // The steps of a continuous gesture, which allocate nothing once warm.
 #[cfg(test)]
