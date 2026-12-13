@@ -1192,10 +1192,9 @@ impl StatusBoard {
         now: Nanos,
         deadline: Option<Nanos>,
     ) {
-        let previous = self.service_counts();
         let service = conductor
             .main_service_load()
-            .map_or(previous, |load| MainServiceCounts::of(load));
+            .map_or_else(|| self.service_counts(), |load| MainServiceCounts::of(load));
         let conductor = &*conductor;
         // Read once for the counts of the cycle and the record of the conductor.
         let status = conductor.status();
@@ -1319,6 +1318,7 @@ impl StatusBoard {
     /// home while its lot of service runs, and its counts are kept until it comes back.
     fn service_counts(&self) -> MainServiceCounts {
         self.conductor_last
+            .as_ref()
             .map(|record| record.tallies.main_service)
             .unwrap_or_default()
     }

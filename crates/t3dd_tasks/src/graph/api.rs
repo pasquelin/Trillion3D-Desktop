@@ -57,7 +57,10 @@ pub struct NodeReading {
 }
 
 /// What a node of a graph installed kept of its last plan and of its runs: read as is by
-/// `task.graph.get`, which flattens it into each of its nodes.
+/// `task.graph.get`, which flattens it into each of its nodes. `switched_off` is set by
+/// `Scheduler::switch_system`; `total_ns` sums only the runs started with `task.node_timing`
+/// on; `runs + skips` is the steps of the graph, but in a reading made while a run ends,
+/// whose steps may be counted before its runs.
 #[t3dd_command::command_result]
 #[reflect(name = "task.graph_node_activity", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

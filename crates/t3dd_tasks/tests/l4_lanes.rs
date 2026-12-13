@@ -21,7 +21,7 @@ use l4_runs::{held_run, held_run_config};
 use t3dd_base::NanoDuration;
 use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, held_until};
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Counter, LaneReading, LaneSpec, NoThreads, Scheduler,
+    AttachedRole, Band, CoreOccupancy, Counter, LaneActivity, LaneSpec, NoThreads, Scheduler,
     SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits,
 };
 
@@ -530,9 +530,9 @@ fn run_after_panic(test: usize) -> Vec<u64> {
         .clone()
 }
 
-/// The one lane open on `scheduler`, as `task.lane.list` reads it.
-fn the_lane(scheduler: &Scheduler) -> Option<LaneReading> {
-    scheduler.lane_list().first().copied()
+/// What the one lane open on `scheduler` kept, as `task.lane.list` reads it.
+fn the_lane(scheduler: &Scheduler) -> Option<LaneActivity> {
+    scheduler.lane_list().first().map(|lane| lane.activity)
 }
 
 /// A sequencer of the band `Service` with one worker of service: its first element panics —
@@ -559,12 +559,10 @@ fn sequencer_past_a_panic(
         "the elements after the one that panicked never ran"
     );
     assert_eq!(run_after_panic(test), [1, 2], "an element left its order");
-    assert!(until(|| the_lane(&scheduler).is_some_and(|lane| lane
-        .activity
-        .active
-        == 0
-        && lane.activity.waiting == 0)));
-    assert_eq!(the_lane(&scheduler).map(|lane| lane.activity.lost), Some(1));
+    assert!(until(
+        || the_lane(&scheduler).is_some_and(|lane| lane.active == 0 && lane.waiting == 0)
+    ));
+    assert_eq!(the_lane(&scheduler).map(|lane| lane.lost), Some(1));
     drop(lane);
     Ok(())
 }
@@ -627,7 +625,7 @@ fn a_limiter_element_that_panics_gives_its_place_back() {
         lane.push(&PANICS, element(V3, 0), None)?;
         assert!(until(|| PANICKED[V3].load(Ordering::Acquire)));
         assert!(until(
-            || the_lane(&scheduler).is_some_and(|lane| lane.activity.lost == 1)
+            || the_lane(&scheduler).is_some_and(|lane| lane.lost == 1)
         ));
         lane.push(&MEETS, element(V3, 1), None)?;
         lane.push(&MEETS, element(V3, 2), None)?;
@@ -684,7 +682,7 @@ fn a_closed_lane_whose_element_panicked_frees_its_case() {
             "the case of the lane closed was never freed"
         );
         // The count of the case outlives the lane.
-        assert_eq!(the_lane(&scheduler).map(|lane| lane.activity.lost), Some(1));
+        assert_eq!(the_lane(&scheduler).map(|lane| lane.lost), Some(1));
         drop(again);
         Ok::<(), TaskError>(())
     })
@@ -714,7 +712,7 @@ fn a_lane_element_that_panics_on_an_attached_thread_reaches_its_caller() {
         assert!(run_after_panic(V5).is_empty());
         me.pump(NanoDuration(u64::MAX))?;
         assert_eq!(run_after_panic(V5), [1], "the next element never ran");
-        assert_eq!(the_lane(&scheduler).map(|lane| lane.activity.lost), Some(1));
+        assert_eq!(the_lane(&scheduler).map(|lane| lane.lost), Some(1));
         drop(lane);
         Ok::<(), TaskError>(())
     })

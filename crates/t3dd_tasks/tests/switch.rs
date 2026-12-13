@@ -16,9 +16,9 @@ use t3dd_base::{HasErrorCode, ModuleName};
 use t3dd_tasks::test_support::{KeptRuns, exclusive_node};
 use t3dd_tasks::{
     AttachedId, AttachedThread, Band, ExclusiveOutcome, FrameTask, GraphError, GraphSlot,
-    GraphSpec, ModulePresence, NodeId, NodeKind, NodeOrigin, NodeReading, NodeSpec, PlanInput,
-    RunInput, RunOutcome, RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
-    WorkPlan, graph_codes,
+    GraphSpec, ModulePresence, NodeActivity, NodeId, NodeKind, NodeOrigin, NodeReading, NodeSpec,
+    PlanInput, RunInput, RunOutcome, RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault,
+    VersionBase, WorkPlan, graph_codes,
 };
 use t3dd_topology::test_support::one_level_machine;
 
@@ -146,6 +146,11 @@ fn reading(scheduler: &Scheduler, slot: GraphSlot, name: &str) -> NodeReading {
         .unwrap_or_else(|| panic!("no node `{name}`"))
 }
 
+/// What node `name` of the graph of `slot` kept of its plans and its runs.
+fn activity(scheduler: &Scheduler, slot: GraphSlot, name: &str) -> NodeActivity {
+    reading(scheduler, slot, name).activity
+}
+
 /// The rank of node `name` of the graph of `slot`.
 fn rank(scheduler: &Scheduler, slot: GraphSlot, name: &str) -> NodeId {
     reading(scheduler, slot, name).rank
@@ -181,40 +186,21 @@ fn a_switched_off_node_plans_nothing_and_counts_a_skip() {
         play(&mut me, slot, 2);
         assert_eq!(system.ran(), 0, "a switched-off system runs no batch");
         assert_eq!(system.planned.load(Ordering::Acquire), 0, "nor plans");
-        let off = reading(&scheduler, slot, "system");
-        assert!(
-            off.activity.switched_off && !off.activity.suspended,
-            "{off:?}"
-        );
-        assert_eq!(
-            (off.activity.runs, off.activity.skips),
-            (0, steps(2)),
-            "{off:?}"
-        );
-        assert_eq!(
-            (off.activity.plan_blocks, off.activity.last_batches),
-            (0, 0),
-            "{off:?}"
-        );
-        let first = reading(&scheduler, slot, "first");
-        assert_eq!(
-            (first.activity.runs, first.activity.skips),
-            (steps(2), 0),
-            "{first:?}"
-        );
-        assert!(!first.activity.switched_off);
+        let off = activity(&scheduler, slot, "system");
+        assert!(off.switched_off && !off.suspended, "{off:?}");
+        assert_eq!((off.runs, off.skips), (0, steps(2)), "{off:?}");
+        assert_eq!((off.plan_blocks, off.last_batches), (0, 0), "{off:?}");
+        let first = activity(&scheduler, slot, "first");
+        assert_eq!((first.runs, first.skips), (steps(2), 0), "{first:?}");
+        assert!(!first.switched_off);
 
         assert_eq!(scheduler.switch_system(slot, node, true), Ok(true));
         assert_eq!(scheduler.switch_system(slot, node, true), Ok(false));
         play(&mut me, slot, 1);
         assert_eq!(system.ran(), steps(1) * u64::from(BLOCKS));
-        let on = reading(&scheduler, slot, "system");
-        assert!(!on.activity.switched_off, "{on:?}");
-        assert_eq!(
-            (on.activity.runs, on.activity.skips),
-            (steps(1), steps(2)),
-            "{on:?}"
-        );
+        let on = activity(&scheduler, slot, "system");
+        assert!(!on.switched_off, "{on:?}");
+        assert_eq!((on.runs, on.skips), (steps(1), steps(2)), "{on:?}");
     });
 }
 
@@ -230,14 +216,11 @@ fn resume_keeps_a_switch_off() {
         system.panics.store(true, Ordering::Release);
         play(&mut me, slot, 1);
         system.panics.store(false, Ordering::Release);
-        assert!(reading(&scheduler, slot, "system").activity.suspended);
+        assert!(activity(&scheduler, slot, "system").suspended);
         assert_eq!(scheduler.switch_system(slot, node, false), Ok(true));
         assert_eq!(scheduler.resume_system(slot, node), Ok(()));
-        let resumed = reading(&scheduler, slot, "system");
-        assert!(
-            !resumed.activity.suspended && resumed.activity.switched_off,
-            "{resumed:?}"
-        );
+        let resumed = activity(&scheduler, slot, "system");
+        assert!(!resumed.suspended && resumed.switched_off, "{resumed:?}");
         play(&mut me, slot, 1);
         assert_eq!(system.ran(), 0, "a resume never switches a system on");
         assert_eq!(scheduler.switch_system(slot, node, true), Ok(true));
@@ -265,11 +248,8 @@ fn a_switch_on_keeps_a_suspension() {
         );
         assert_eq!(scheduler.switch_system(slot, node, false), Ok(true));
         assert_eq!(scheduler.switch_system(slot, node, true), Ok(true));
-        let held = reading(&scheduler, slot, "system");
-        assert!(
-            held.activity.suspended && !held.activity.switched_off,
-            "{held:?}"
-        );
+        let held = activity(&scheduler, slot, "system");
+        assert!(held.suspended && !held.switched_off, "{held:?}");
         play(&mut me, slot, 1);
         assert_eq!(system.ran(), 0, "switching on never resumes a system");
         assert_eq!(scheduler.resume_system(slot, node), Ok(()));
@@ -298,13 +278,9 @@ fn a_switch_of_a_template_node_is_refused() {
             Err(GraphError::UnknownGraph)
         );
         play(&mut me, slot, 1);
-        let read = reading(&scheduler, slot, "end");
-        assert!(!read.activity.switched_off);
-        assert_eq!(
-            (read.activity.runs, read.activity.skips),
-            (steps(1), 0),
-            "{read:?}"
-        );
+        let read = activity(&scheduler, slot, "end");
+        assert!(!read.switched_off);
+        assert_eq!((read.runs, read.skips), (steps(1), 0), "{read:?}");
     });
 }
 
@@ -324,7 +300,7 @@ fn a_switch_of_a_milestone_is_refused() {
             scheduler.switch_system(slot, milestone.rank, false),
             Err(GraphError::NodeNotASystem)
         );
-        assert!(!reading(&scheduler, slot, "milestone").activity.switched_off);
+        assert!(!activity(&scheduler, slot, "milestone").switched_off);
     });
 }
 
@@ -348,15 +324,11 @@ fn a_node_whose_thread_left_is_not_counted_as_run() {
                     code: graph_codes::BOUND_THREAD_GONE
                 }
             );
-            let bound = reading(scheduler, slot, "bound");
-            assert_eq!(
-                (bound.activity.runs, bound.activity.skips),
-                (0, 1),
-                "{bound:?}"
-            );
+            let bound = activity(scheduler, slot, "bound");
+            assert_eq!((bound.runs, bound.skips), (0, 1), "{bound:?}");
             // The run failed: the final node after it ends on the spot, a skip too.
-            let end = reading(scheduler, slot, "end");
-            assert_eq!((end.activity.runs, end.activity.skips), (0, 1), "{end:?}");
+            let end = activity(scheduler, slot, "end");
+            assert_eq!((end.runs, end.skips), (0, 1), "{end:?}");
         });
     });
 }
@@ -453,12 +425,8 @@ fn a_node_left_in_the_inbox_of_a_thread_gone_is_not_counted_as_run() {
                 "{:?}",
                 back.report
             );
-            let bound = reading(scheduler, slot, "bound");
-            assert_eq!(
-                (bound.activity.runs, bound.activity.skips),
-                (0, 1),
-                "{bound:?}"
-            );
+            let bound = activity(scheduler, slot, "bound");
+            assert_eq!((bound.runs, bound.skips), (0, 1), "{bound:?}");
         });
     });
 }
@@ -516,7 +484,7 @@ fn runs_and_skips_sum_to_the_steps() {
         {
             assert_eq!(read.activity.runs + read.activity.skips, played, "{read:?}");
         }
-        let count = |name| reading(&scheduler, slot, name).activity.runs;
+        let count = |name| activity(&scheduler, slot, name).runs;
         assert_eq!(count("always"), played);
         assert_eq!(count("end"), played);
         assert_eq!(count("switched"), steps(runs / 2));
@@ -617,39 +585,39 @@ fn a_skipped_node_writes_nothing() {
         let never_node = rank(&scheduler, slot, "never");
         assert_eq!(scheduler.switch_system(slot, never_node, false), Ok(true));
         play(&mut me, slot, 2);
-        let never_read = reading(&scheduler, slot, "never");
+        let never_read = activity(&scheduler, slot, "never");
         assert_eq!(
-            (never_read.activity.runs, never_read.activity.total_ns),
+            (never_read.runs, never_read.total_ns),
             (0, None),
             "{never_read:?}"
         );
-        assert_eq!(never_read.activity.skips, steps(2));
+        assert_eq!(never_read.skips, steps(2));
 
         let once_node = rank(&scheduler, slot, "once");
-        let before = reading(&scheduler, slot, "once");
-        assert_eq!(before.activity.runs, steps(2));
-        assert!(before.activity.total_ns.is_some(), "{before:?}");
+        let before = activity(&scheduler, slot, "once");
+        assert_eq!(before.runs, steps(2));
+        assert!(before.total_ns.is_some(), "{before:?}");
         assert_eq!(scheduler.switch_system(slot, once_node, false), Ok(true));
         play(&mut me, slot, 2);
-        let after = reading(&scheduler, slot, "once");
+        let after = activity(&scheduler, slot, "once");
         assert_eq!(
             (
-                after.activity.runs,
-                after.activity.total_ns,
-                after.activity.cost_per_row_ns,
-                after.activity.overruns,
-                after.activity.longest_ns
+                after.runs,
+                after.total_ns,
+                after.cost_per_row_ns,
+                after.overruns,
+                after.longest_ns
             ),
             (
-                before.activity.runs,
-                before.activity.total_ns,
-                before.activity.cost_per_row_ns,
-                before.activity.overruns,
-                before.activity.longest_ns
+                before.runs,
+                before.total_ns,
+                before.cost_per_row_ns,
+                before.overruns,
+                before.longest_ns
             ),
             "a node that skipped wrote nothing of its own"
         );
-        assert_eq!(after.activity.skips, steps(2));
+        assert_eq!(after.skips, steps(2));
     });
 }
 
