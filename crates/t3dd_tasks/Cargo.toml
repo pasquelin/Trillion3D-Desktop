@@ -87,8 +87,8 @@ t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 allocation-counter = { workspace = true }
 loom = { workspace = true }
 # The level "texts" of the reflection, for the tests that compare the form of an answer, its
-# documentation included, with its form written before
-# (`t3dd_command::test_support::written_as_before`).
+# documentation included, with its form kept from before
+# (`t3dd_command::test_support::written_as_kept`).
 t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
 
 [lints]

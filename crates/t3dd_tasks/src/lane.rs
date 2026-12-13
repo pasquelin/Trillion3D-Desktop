@@ -19,7 +19,7 @@ use crate::fixed::{TaskKind, TaskPayload};
 use crate::graph::RunTicket;
 use crate::job::post_background;
 use crate::participant::{
-    NodeRank, Shared, TaskContext, TaskError, copy_cell, notify_shelf, put_cell,
+    NodeRank, Shared, TaskContext, TaskError, copy_cell, notify_shelf, put_cell, read_cell,
 };
 use crate::queue::{Band, ParticipantMask, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token, Within};
 
@@ -1090,14 +1090,13 @@ pub(crate) fn lane_list(shared: &Shared) -> Vec<LaneReading> {
             activity: LaneActivity {
                 max_concurrent: case.max.load(Ordering::Relaxed),
                 active: u32::try_from(places_of(case.active.load(Ordering::Acquire))).unwrap_or(0),
+                // The queue read under a borrow that waits out an opening, which holds it for
+                // one write: the count is never a zero taken for a queue being replaced.
                 waiting: crate::diagnostics::wide(
                     case.head.len()
-                        + case
-                            .queue
-                            .try_borrow()
-                            .ok()
-                            .and_then(|queue| queue.as_ref().map(BoundedQueue::len))
-                            .unwrap_or(0),
+                        + read_cell(&case.queue, |queue| {
+                            queue.as_ref().map_or(0, BoundedQueue::len)
+                        }),
                 ),
                 stopped: places_of(case.stopped.load(Ordering::Acquire)) == STOPPED_HEAD,
                 dropped: case.dropped.load(Ordering::Relaxed),

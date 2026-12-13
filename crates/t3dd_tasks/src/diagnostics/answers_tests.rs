@@ -1,8 +1,9 @@
 //! The answers that flatten a reading of the scheduler (`ordonnanceur.md` amendment 69) keep the
 //! form they had when they wrote every field themselves: the same schema, documentation
 //! included, the same fingerprint, the same JSON for the same values. Each form is kept in
-//! `forms/`, as `form_of` wrote it on `develop` at `c1b2614e5`, before the readings were
-//! flattened, for the values below and the default value.
+//! `forms/`: the form of the structures as `develop` held them at `c1b2614e5`, before the
+//! readings were flattened, passed through the `form_of` of this branch, for the values below
+//! and the default value.
 
 use t3dd_command::test_support::written_as_kept;
 
