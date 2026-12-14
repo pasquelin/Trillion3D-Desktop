@@ -58,8 +58,9 @@ const KIND_SHIFT: u32 = 28;
 const INDEX_MASK: u32 = (1 << KIND_SHIFT) - 1;
 /// Fixed (format): the words of a handle, and of a value of 64 bits: two.
 pub(crate) const PAIR: usize = 2;
-/// Fixed (format): the axes of an extent copied: its width and its height.
-pub const EXTENT_AXES: usize = 2;
+/// The axes of an extent copied, its width and its height: the two parts of a size of the plane,
+/// the foundation's (`t3dd_math::PAIR_PARTS`).
+pub const EXTENT_AXES: usize = t3dd_math::PAIR_PARTS;
 /// Fixed (format): the channels of a colour of a clear.
 pub const CHANNELS: usize = 4;
 /// Fixed (format): the fields of a place in a texture after its handle: level, layer, x, y.

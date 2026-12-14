@@ -30,11 +30,11 @@ use crate::context::{WorldAccess, WorldRead};
 use crate::settings::bounds;
 use crate::{
     BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource,
-    CallTicket, Capabilities, CommandId, CommandSet, CommandSettingsValues, Envelope, EventSorter,
-    GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts, JobId, JobPoll, JobPriority,
-    JobTask, NoDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, SentCommandSink,
-    ShippedOutput, SourceId, SpawnRefused, Status, StepSink, TopicId, TrackCommands,
-    apply_global_writes, apply_surface_writes,
+    CallTicket, Capabilities, CommandId, CommandSet, CommandSettingsValues, Envelope, EventPayload,
+    EventSorter, GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts, JobId, JobPoll,
+    JobPriority, JobTask, NoDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder,
+    SentCommandSink, ShippedOutput, SourceId, SpawnRefused, Status, StepSink, TopicId,
+    TrackCommands, apply_global_writes, apply_surface_writes,
 };
 
 pub mod surface_modules;
@@ -1041,10 +1041,7 @@ impl BackgroundRunner for HeldJobs {
 
 /// The events of `read` on `topics`, in order: the rank of each one's topic among `topics`, and
 /// its words. An event on another topic is left out.
-fn ranked_events(
-    topics: &[TopicId],
-    read: &crate::EventsRead,
-) -> Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])> {
+fn ranked_events(topics: &[TopicId], read: &crate::EventsRead) -> Vec<(usize, EventPayload)> {
     read.events
         .iter()
         .filter_map(|event| {
@@ -1101,11 +1098,7 @@ impl Heard {
     /// with a conductor at the return of each lot of service and at the end of its cycles
     /// (`docs/design/core.md` amendments 64 to 66). An event lost (by the queue or the ring)
     /// fails the test, and so do more than `at_most`: never cut in silence.
-    pub fn all(
-        &mut self,
-        registry: &Registry,
-        at_most: usize,
-    ) -> Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])> {
+    pub fn all(&mut self, registry: &Registry, at_most: usize) -> Vec<(usize, EventPayload)> {
         let read = self.read_from(registry, 0, at_most);
         ranked_events(&self.topics, &read)
     }
@@ -1113,11 +1106,7 @@ impl Heard {
     /// The events heard since the last reading, in order: the rank of each one's topic among the
     /// names heard, and its words (`ranked_events`). An event lost (by the queue or the ring)
     /// fails the test, and so do more than `at_most`: never cut in silence.
-    pub fn since(
-        &mut self,
-        registry: &Registry,
-        at_most: usize,
-    ) -> Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])> {
+    pub fn since(&mut self, registry: &Registry, at_most: usize) -> Vec<(usize, EventPayload)> {
         let read = self.read_from(registry, self.after, at_most);
         self.after = read.last;
         ranked_events(&self.topics, &read)

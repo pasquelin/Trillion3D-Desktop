@@ -5,6 +5,7 @@ use core::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::{
     ErrorCode, FrameIndex, HasErrorCode, ModuleName, MonotonicClock, NameKey, NanoDuration, Nanos,
     Rate, TickIndex, TrackId,
@@ -20,9 +21,13 @@ use t3dd_tasks::{
 };
 
 use super::activity::{
-    ActivityReleaser, OutputActivity, OutputBoard, StageRequest, StageRequestCounts,
+    ActivityReleaser, OutputActivity, OutputBoard, StageRequest, StageRequestCounts, room,
 };
 use super::config::{ConductorDrive, FrameSettings, TrackClockSettings};
+use super::consumers::{
+    CONSUMERS_ACCOUNT, ConsumerEnd, ConsumerHall, ConsumerRequest, StageOfRequest, account_refused,
+    consumer_settings,
+};
 use super::errors;
 use super::hook::{LotChoice, TrackHook};
 use super::lot::{
@@ -45,7 +50,7 @@ use crate::commands::{
 };
 use crate::idle::{Rest, due_to_wake, jumps_slept_steps};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
-use crate::publish::PublishCursor;
+use crate::publish::{ConsumerTracks, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder, SkippedRun};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
 use crate::settings::OutputBoardSettings;
@@ -278,6 +283,9 @@ struct StageEntry {
     /// Its lease dropped: no image is asked of it any more, and it leaves once its image is
     /// home.
     leaving: bool,
+    /// A lease of a consumer dropped while its image was out: its consumers are looked at again
+    /// once its image is home, and only then.
+    consumers_leaving: bool,
     /// The rank of the entry of its group of images, if it has one.
     group: Option<u16>,
     carrier: Option<Box<dyn RunInput>>,
@@ -793,6 +801,16 @@ pub struct FrameConductor {
     /// The board told news of its stages that the conductor has not applied yet: the load of the
     /// main track was out, or the image of a stage that leaves came back (amendment 39 point 3).
     stage_news: bool,
+    /// News of the consumers of the slots the conductor has not applied yet: a request deposited,
+    /// a lease dropped, a reserve found short, a channel presented late that overflowed
+    /// (`frame.md` amendment 55 point 2 (c)). Applied between two cycles, the input of each stage
+    /// home.
+    consumer_news: bool,
+    /// The consumers inscribed, as the conductor judges the conflicts by, and the requests that
+    /// wait for the image of their stage to be home.
+    consumer_hall: ConsumerHall,
+    /// The account of the channels presented late of the stages.
+    consumers_account: MemoryAccount,
     /// The groups of images of the stages (amendment 39 point 7), one entry per group known,
     /// reserved when a stage is added: at most one per stage.
     groups: Vec<ImageGroupEntry>,
@@ -992,6 +1010,46 @@ fn image_input(carrier: &mut Option<Box<dyn RunInput>>) -> Option<&mut ImageInpu
     carrier.as_mut()?.as_any_mut().downcast_mut::<ImageInput>()
 }
 
+/// The index of the steps a package of a consumer holds: the most steps a slot of a track of
+/// `tracks` holds (`frame.pipeline.max_pending_ticks`), so that an exchange never grows it.
+fn steps_room(tracks: &TrackTable) -> usize {
+    tracks
+        .iter()
+        .map(|(_, track)| room(track.clock.limits().max_pending_ticks))
+        .max()
+        .unwrap_or(0)
+}
+
+/// Takes the consumer at `at` out of `input` (`ConsumerHall::take_out`), says why when `end`
+/// names it (`frame.consumer_removed` `{output, consumer, generation, cause}`; none for a
+/// consumer never said added), and lets it fall here, on the conductor's thread, waiting for
+/// nothing. Off the image.
+fn take_out_consumer(
+    hall: &mut ConsumerHall,
+    board: &OutputBoard,
+    input: &mut ImageInput,
+    at: usize,
+    end: Option<ConsumerEnd>,
+) {
+    let Some(entry) = hall.take_out(board.consumers(), input, at) else {
+        return;
+    };
+    let Some(end) = end else {
+        return;
+    };
+    board.emit(
+        crate::commands::CONSUMER_REMOVED.name,
+        [
+            u64::from(input.output().0),
+            u64::from(entry.place),
+            u64::from(entry.generation),
+            crate::commands::word_of(end.rank()),
+            0,
+            0,
+        ],
+    );
+}
+
 /// The entry of `track` among `entries`: a borrow of the entries alone, beside the table of
 /// tracks or the stages.
 #[inline]
@@ -1169,6 +1227,10 @@ impl FrameConductor {
         if !board.requests().wakes_through(&wake) {
             return Err(errors::board_of_another_wait());
         }
+        // The account of the channels presented late of the stages: declared once, before
+        // anything is made.
+        let consumers_account =
+            declare_account(CONSUMERS_ACCOUNT).map_err(|error| account_refused(error.code()))?;
         // A board another conductor served is refused, its desk closed for ever: read first, so
         // that nothing is made for it.
         if board.graph_compiler().is_some() {
@@ -1229,6 +1291,9 @@ impl FrameConductor {
             stages: Vec::new(),
             held_stages: 0,
             stage_news: false,
+            consumer_news: false,
+            consumer_hall: ConsumerHall::default(),
+            consumers_account,
             groups: Vec::new(),
             image_pass: 0,
             graphs_to_release: Vec::new(),
@@ -2379,11 +2444,18 @@ impl FrameConductor {
             return refused(self, StageRefused::Graph(install.error));
         }
         let output = OutputId(place);
+        // Its consumers and its channel presented late, reserved now at the settings of its
+        // scope (`frame.md` amendment 55 point 9).
+        let consumers = consumer_settings(&copies, &self.board.consumers().settings);
         let input = ImageInput::new(
             output,
             copies,
             self.settings.settings_mailbox_slots,
-            self.image_slots(),
+            (
+                self.image_slots(),
+                room(consumers.max_per_stage),
+                (self.consumers_account, room(consumers.late_reserve)),
+            ),
         );
         let group = group.map(|group| self.join_group(group, place));
         let redraw = stage.redraw();
@@ -2393,6 +2465,7 @@ impl FrameConductor {
             graph: slot,
             generation,
             leaving: false,
+            consumers_leaving: false,
             group,
             stage,
             carrier: Some(Box::new(input)),
@@ -2673,6 +2746,178 @@ impl FrameConductor {
         }
     }
 
+    /// Applies the news of the consumers of the slots (`frame.md` amendment 55 points 2 to 4, 7):
+    /// each consumer whose lease dropped leaves, each request that waited for the image of its
+    /// stage and each request deposited since is applied in its order, and each reserve found
+    /// short and each channel presented late that overflowed grows, for every stage whose image
+    /// is home; what touches a stage whose image is out waits for its return. Off the steady
+    /// state: a consumer inscribed or a reserve grown allocates; a cycle without news never comes
+    /// here.
+    fn apply_consumer_news(&mut self) {
+        self.consumer_news = false;
+        let board = self.board.clone();
+        let desk = board.consumers();
+        let leaving = desk.take_leaving();
+        let steps = steps_room(&self.tracks);
+        for place in 0..self.stages.len() {
+            let Some(stage) = held_at_mut(&mut self.stages, place) else {
+                continue;
+            };
+            stage.consumers_leaving |= leaving;
+            let Some(input) = image_input(&mut stage.carrier) else {
+                // Its image out: its consumers are looked at again when it is home.
+                continue;
+            };
+            if core::mem::take(&mut stage.consumers_leaving) {
+                let mut at = 0;
+                while let Some(entry) = input.consumers.get(at) {
+                    if desk.leaving(entry.place, entry.generation) {
+                        take_out_consumer(
+                            &mut self.consumer_hall,
+                            &board,
+                            input,
+                            at,
+                            Some(ConsumerEnd::LeaseDropped),
+                        );
+                    } else {
+                        at += 1;
+                    }
+                }
+            }
+            // A reserve short grows by the margin, one image at least (a margin of 0 asks none at
+            // the inscription, never none to a reserve short), never past its bound; and the
+            // steps an image lends with it.
+            let mut growth = None;
+            for entry in &mut input.consumers {
+                if entry.short_now() {
+                    let (margin, most) = *growth.get_or_insert_with(|| {
+                        let settings = consumer_settings(&input.copies, &desk.settings);
+                        (
+                            room(settings.reserve_margin_images).max(1),
+                            room(settings.reserve_growth_max_images),
+                        )
+                    });
+                    entry.grow(margin, steps, most);
+                }
+            }
+            if growth.is_some() {
+                input.feed.reserve(input.taken.capacity(), steps);
+            }
+            let over = input.late.over();
+            if over > 0 {
+                input.late.grow(room(over));
+            }
+        }
+        let waiting = core::mem::take(&mut self.consumer_hall.waiting);
+        for (case, request) in waiting
+            .into_iter()
+            .chain(core::iter::from_fn(|| desk.desk.next()))
+        {
+            self.apply_consumer_request(case, request, steps);
+        }
+    }
+
+    /// Applies one request of inscription (`apply_consumer_news`): dropped when its lease
+    /// cancelled it; refused by `frame.unknown_output` when its stage left or its generation is
+    /// past; kept for later when the image of its stage is out; otherwise inscribed or refused by
+    /// `ConsumerHall::inscribe`. Inscribed, each track it follows that published opens a run of
+    /// publications for it with a complete one at its next lot (amendment 55 point 7), and
+    /// `frame.consumer_added` says it. Off the steady state.
+    fn apply_consumer_request(&mut self, case: u16, request: ConsumerRequest, steps: usize) {
+        let board = self.board.clone();
+        let desk = board.consumers();
+        if desk.desk.cancelled_given_back(case) {
+            // Its lease dropped before it was applied: the consumer falls here.
+            return;
+        }
+        let output = request.stage;
+        let place = usize::from(output.0);
+        let Some(stage) = held_at_mut(&mut self.stages, place)
+            .filter(|stage| stage.generation == request.generation && !stage.leaving)
+        else {
+            desk.desk.answer_refused(case, super::codes::UNKNOWN_OUTPUT);
+            return;
+        };
+        let Some(input) = image_input(&mut stage.carrier) else {
+            // Its image out: it waits for its return, never inscribed during an image.
+            self.consumer_hall.waiting.push((case, request));
+            return;
+        };
+        let settings = consumer_settings(&input.copies, &desk.settings);
+        let stage_of = StageOfRequest {
+            input,
+            registry: board.channels(),
+            tracks_limit: self.settings.tracks_limit,
+            steps,
+            settings,
+        };
+        match self.consumer_hall.inscribe(desk, request, stage_of) {
+            Ok((consumer, generation, tracks)) => {
+                if !desk.desk.answer_added(case, consumer, generation) {
+                    // Its lease dropped as it was inscribed: it leaves at once, fed nothing; never
+                    // said added, it is never said removed either. It is the last of its stage,
+                    // just pushed.
+                    if let Some(input) = held_at_mut(&mut self.stages, place)
+                        .and_then(|stage| image_input(&mut stage.carrier))
+                        && let Some(at) = input.consumers.len().checked_sub(1)
+                    {
+                        take_out_consumer(&mut self.consumer_hall, &board, input, at, None);
+                    }
+                    return;
+                }
+                self.touched.stage(place);
+                board.emit(
+                    crate::commands::CONSUMER_ADDED.name,
+                    [
+                        u64::from(output.0),
+                        u64::from(consumer),
+                        u64::from(generation),
+                        0,
+                        0,
+                        0,
+                    ],
+                );
+                self.resume_for_a_consumer(tracks);
+            }
+            Err(refused) => {
+                desk.desk.answer_refused(case, refused.code);
+                t3dd_journal::journal!(
+                    info,
+                    "frame",
+                    "a consumer of the stage {} is refused: {}",
+                    output.0,
+                    refused.to_string().as_str()
+                );
+            }
+        }
+    }
+
+    /// A consumer inscribed has received nothing of the tracks it follows: each that published
+    /// opens a run of publications for it with a complete one at its next lot of steps (a resume
+    /// « never »), and, asleep, is woken for it, its game time unchanged (`frame.md` amendment 55
+    /// point 7, as for a stage added, amendment 21 point 4 (c) and (e)); a track that never
+    /// published opens with a complete one anyway. Off the steady state.
+    fn resume_for_a_consumer(&mut self, tracks: ConsumerTracks) {
+        let now = self.last_now;
+        for (id, track) in self.tracks.iter_mut() {
+            if !tracks.follows(id) {
+                continue;
+            }
+            let Some(entry) = entry_in(&mut self.entries, id) else {
+                continue;
+            };
+            if entry.through.is_none() {
+                continue;
+            }
+            entry.resume = Some(PublishCursor::NEVER);
+            refresh_carry(entry);
+            self.touched.track(id);
+            if matches!(track.state, TrackState::Asleep { .. }) {
+                self.rest.wake(track, now);
+            }
+        }
+    }
+
     /// Removes the stage at `place` (`detach_stage`), then computes the order, the master and the
     /// rings again (`stages_removed`). Off the steady state.
     fn remove_stage(&mut self, scheduler: &Scheduler, place: usize, end: StageEnd) {
@@ -2726,6 +2971,17 @@ impl FrameConductor {
                 self.drop_a_spare();
             }
             self.drop_a_spare();
+            // Its consumers leave with it, each said, and fall here.
+            while !input.consumers.is_empty() {
+                let last = input.consumers.len() - 1;
+                take_out_consumer(
+                    &mut self.consumer_hall,
+                    &self.board,
+                    input,
+                    last,
+                    Some(ConsumerEnd::StageRemoved),
+                );
+            }
         }
         drop(carrier);
         self.copies_removed(name);
@@ -3175,6 +3431,18 @@ impl FrameConductor {
             // The stage and its graph fall here.
             drop(request);
         }
+        // The consumers asked, those that waited for an image and those in the queue, likewise.
+        let desk = &self.board.consumers().desk;
+        let waiting = core::mem::take(&mut self.consumer_hall.waiting);
+        for (case, request) in waiting
+            .into_iter()
+            .chain(core::iter::from_fn(|| desk.next()))
+        {
+            if !desk.cancelled_given_back(case) {
+                desk.answer_refused(case, super::codes::CONDUCTOR_CLOSED);
+            }
+            drop(request);
+        }
     }
 
     /// The due of the stop of the host held back by calls stuck before it for want of room
@@ -3600,6 +3868,12 @@ impl FrameConductor {
             // of images (`frame.md` amendment 39 point 3). A cycle without news reads one flag.
             self.apply_stage_news(scheduler);
         }
+        if self.consumer_news {
+            // Consumers asked or left, reserves short, channels presented late overflowed:
+            // applied between two cycles, each stage whose image is home (`frame.md` amendment 55
+            // point 2 (c)). A cycle without news reads one flag.
+            self.apply_consumer_news();
+        }
         if !self.graphs_to_release.is_empty() {
             self.release_graphs(scheduler);
         }
@@ -3696,6 +3970,7 @@ impl FrameConductor {
         let summary = requests.take();
         // News of the stages: applied once the load of the main track is home.
         self.stage_news |= summary.stage_news;
+        self.consumer_news |= summary.stage_news;
         if !summary.cases {
             return;
         }
@@ -4826,6 +5101,13 @@ impl FrameConductor {
             // the one it had waits in `spare_taken`, dropped at the next track or stage added,
             // off the frame.
             core::mem::swap(&mut input.taken, &mut stage.spare_taken);
+            if !input.consumers.is_empty() {
+                // What its consumers are handed follows the slots it may take: off the image,
+                // once per track or stage added.
+                input
+                    .feed
+                    .reserve(input.taken.capacity(), steps_room(&self.tracks));
+            }
         }
         let image = input.image;
         if let Some(group) = stage
@@ -4839,6 +5121,64 @@ impl FrameConductor {
             // Its lease dropped while its image was out: it leaves now that the image is home.
             self.stage_news = true;
         }
+        // A consumer panicked in its call: the packages it was handed are thrown and counted here,
+        // on the conductor's thread, even when the stage is removed next. The journal says the
+        // first panic of a series of the consumer, the others are counted.
+        input.feed.throw_left();
+        let thrown = input.feed.take_thrown();
+        if let Some(panicked) = input.feed.take_panicked() {
+            let desk = self.board.consumers();
+            desk.count_thrown(thrown);
+            desk.count_panic();
+            if let Some(entry) = input
+                .consumers
+                .iter_mut()
+                .find(|entry| entry.place == panicked)
+                && !core::mem::replace(&mut entry.panic_said, true)
+            {
+                t3dd_journal::journal!(
+                    warn,
+                    "frame",
+                    "the consumer {} of the stage {} panicked in its call: {} packages it was handed are thrown; its next panics are counted only (frame.consumer.list)",
+                    panicked,
+                    output.0,
+                    thrown
+                );
+            }
+        }
+        if !input.consumers.is_empty() {
+            // What its consumers were given, for the commands; a reserve short or a channel
+            // presented late that overflowed, said once and grown between two cycles.
+            let place = u64::from(output.0);
+            let desk = self.board.consumers();
+            for entry in &mut input.consumers {
+                desk.write_counts(entry);
+                if core::mem::take(&mut entry.short_image) {
+                    self.board.emit(
+                        crate::commands::CONSUMER_RESERVE_SHORT.name,
+                        [place, u64::from(entry.place), input.image.0, 0, 0, 0],
+                    );
+                }
+                self.consumer_news |= entry.short_now();
+            }
+            let over = input.late.over();
+            if over > 0 {
+                self.board.emit(
+                    crate::commands::LATE_OVERFLOW.name,
+                    [place, input.image.0, u64::from(over), 0, 0, 0],
+                );
+                // Grown between two cycles, below the highest bound of the reserve only: at it,
+                // the records refused are counted and said, and nothing more is asked.
+                self.consumer_news |= input.late.can_grow();
+            }
+        }
+        // Requests of consumers, or leases dropped, waited for this image.
+        self.consumer_news |= stage.consumers_leaving
+            || self
+                .consumer_hall
+                .waiting
+                .iter()
+                .any(|(_, request)| request.stage == output);
         count_change(
             &mut self.out_over_half,
             stage.launched.is_some() && stage.left_over_half,
@@ -6255,6 +6595,18 @@ impl FrameConductor {
                 }
                 skipped = skipped.saturating_add(u64::from(older));
             }
+            if !input.consumers.is_empty() {
+                // Slots of more steps than before (`frame.pipeline.max_pending_ticks` raised):
+                // the steps an image lends get their room now, before the image leaves; one
+                // comparison per slot otherwise.
+                let steps = input
+                    .taken
+                    .iter()
+                    .map(FrameSlot::capacity)
+                    .max()
+                    .unwrap_or(0);
+                input.feed.reserve(input.taken.capacity(), steps);
+            }
         }
         let Some(stage) = held_at_mut(&mut self.stages, rank) else {
             return;
@@ -6944,7 +7296,11 @@ fn journal_raise(asked: u32, raised: u32, now: bool) {
         t3dd_journal::journal!(
             info,
             "frame",
-            "lockstep: frame.pipeline.max_pending_ticks raised from {} to {}, the steps of one image",
+            t3dd_base::joined_text!(
+                "lockstep: ",
+                crate::settings::FramePipelineSettings::MAX_PENDING_TICKS_NAME,
+                " raised from {} to {}, the steps of one image"
+            ),
             asked,
             raised
         );
@@ -6952,7 +7308,11 @@ fn journal_raise(asked: u32, raised: u32, now: bool) {
         t3dd_journal::journal!(
             info,
             "frame",
-            "lockstep: frame.pipeline.max_pending_ticks will be raised from {} to {}, the steps of one image, once the slots of the track are home",
+            t3dd_base::joined_text!(
+                "lockstep: ",
+                crate::settings::FramePipelineSettings::MAX_PENDING_TICKS_NAME,
+                " will be raised from {} to {}, the steps of one image, once the slots of the track are home"
+            ),
             asked,
             raised
         );

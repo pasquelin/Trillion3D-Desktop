@@ -24,7 +24,6 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use t3dd_base::ModuleName;
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, ExclusiveTask, GraphSlot, GraphSpec,
     NativeThreads, NodeKind, NodeSpec, RunWait, Scheduler, SchedulerConfig, VersionBase,
@@ -84,7 +83,7 @@ impl TestImages {
         let access = device
             .image_access()
             .unwrap_or_else(|error| panic!("the gate of the image: {error}"));
-        let module = ModuleName("gpu");
+        let module = crate::MODULE_NAME;
         let mut nodes = vec![NodeSpec::new(
             "encode",
             module,

@@ -6,6 +6,7 @@
 
 use core::any::Any;
 
+use t3dd_alloc::MemoryAccount;
 use t3dd_base::{FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_collections::SequencedRing;
 use t3dd_command::{CallRecordEntry, CallSource, GlobalCommands};
@@ -16,6 +17,7 @@ use t3dd_settings::{PublishedCopies, SettingsEntry, SettingsPublisher};
 use t3dd_tasks::{BoundGraph, RunInput};
 
 use super::activity::OutputBoard;
+use super::consumers::{ConsumerEntry, FeedScratch, LateChannel, LateFiller};
 use super::mail::{
     RETURNS_PER_MAILBOX_SLOT, RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns,
     SettingsRoute, exchange_room, reserve_total,
@@ -25,7 +27,8 @@ use super::port::LotKind;
 use super::service::ServiceBundle;
 use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimClock, SimStep};
 use crate::commands::MainServiceCounts;
-use crate::publish::PublishCursor;
+use crate::interp::DisplayInstant;
+use crate::publish::{FeedReport, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceHook, SettingsFanout};
 use crate::step::{CLOCK_RELOADS, ClockWaits, TrackBoundary};
@@ -463,8 +466,9 @@ impl SpareOwnerLists {
 }
 
 /// The owned input of the lots of an output stage: the slots the image took, the instant it
-/// shows, the stage's mailbox, list of returns and copies of the settings of its scope, and
-/// what the image reports on its return.
+/// shows, the stage's mailbox, list of returns and copies of the settings of its scope, the
+/// consumers of its slots and the channel it presents late, and what the image reports on its
+/// return.
 pub struct ImageInput {
     notify: bool,
     output: OutputId,
@@ -484,16 +488,27 @@ pub struct ImageInput {
     pub copies: PublishedCopies,
     /// The time the graphics card spent on the image, when the stage knows it (P2).
     pub gpu_ns: Option<u64>,
+    /// The consumers of the slots of the stage, in the order of their inscription, the list
+    /// reserved when the stage is added (`frame.md` amendment 55 point 2 (b)).
+    pub(crate) consumers: Vec<ConsumerEntry>,
+    /// The most consumers the stage holds (`frame.consumers.max_per_stage` when it was added).
+    pub(crate) consumers_most: usize,
+    /// What the head node of the image hands the consumers, reserved off the image.
+    pub(crate) feed: FeedScratch,
+    /// The channel presented late of this image, and the one of the image before: what its
+    /// version is moved by (`frame.md` amendment 55 point 4).
+    pub(crate) late: LateChannel,
 }
 
 impl ImageInput {
     /// The input of the images of `output`, with its copies, a mailbox of `mailbox_slots`
-    /// places, a list of returns of twice as many, and room for `slots` slots taken.
+    /// places, a list of returns of twice as many, room for `slots` slots taken, for
+    /// `consumers` consumers of its slots and for `late` records presented late.
     pub(crate) fn new(
         output: OutputId,
         copies: PublishedCopies,
         mailbox_slots: usize,
-        slots: usize,
+        (slots, consumers, late): (usize, usize, (MemoryAccount, usize)),
     ) -> Self {
         Self {
             notify: true,
@@ -506,7 +521,48 @@ impl ImageInput {
             returns: SettingsReturns::new(mailbox_slots.saturating_mul(RETURNS_PER_MAILBOX_SLOT)),
             copies,
             gpu_ns: None,
+            consumers: Vec::with_capacity(consumers),
+            consumers_most: consumers,
+            feed: FeedScratch::new(slots),
+            late: LateChannel::new(late),
         }
+    }
+
+    /// The channel presented late of this image, emptied at its start: the stage fills it with a
+    /// record per entity presented late before it feeds its consumers (`feed_consumers`). It holds
+    /// its reserve (`frame.consumers.late_reserve`) and no more: a record past it is refused,
+    /// lost for this image and counted, said (`frame.late_overflow`) when the image is home, and
+    /// the reserve grows before the next image. Nothing grows in the image.
+    #[inline]
+    pub fn late_mut(&mut self) -> LateFiller<'_> {
+        self.late.filler()
+    }
+
+    /// Feeds each consumer of the slots of the stage, in the order of their inscription, once
+    /// per image, slots or not (`frame.md` amendment 55 point 3): what the head node of the image
+    /// calls after `apply_settings`, once `instant`, the instant the image shows, is computed, and
+    /// before any node that plans the image. For each slot taken, of a track a consumer follows
+    /// and that its key did not take yet, the families it wants are exchanged against empty ones
+    /// of its reserve, without a copy; a reserve short lends the slot for the call. Never waits,
+    /// never allocates; without a consumer, one read of a length.
+    pub fn feed_consumers(&mut self, instant: DisplayInstant) -> FeedReport {
+        self.feed.throw_left();
+        if self.consumers.is_empty() {
+            return FeedReport::default();
+        }
+        self.late.follow();
+        let image = self.image;
+        let late = &self.late;
+        let mut report = FeedReport::default();
+        for entry in &mut self.consumers {
+            entry.feed(
+                &mut self.taken,
+                &mut self.feed,
+                (image, instant, late),
+                &mut report,
+            );
+        }
+        report
     }
 
     /// The stage of the image.
@@ -528,6 +584,7 @@ impl ImageInput {
         self.notify = notify;
         self.applied = 0;
         self.gpu_ns = None;
+        self.late.restart();
     }
 
     /// The buffers the image applied.

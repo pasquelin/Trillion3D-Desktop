@@ -96,6 +96,10 @@ raw-cpuid = "11.6.0"
 memory-stats = "1.2.0"
 getrandom = "0.4.3"
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
+# The signature of the packages of shaders (docs/design/gpu.md §3.14, §10; docs/design/workspace.md,
+# amendment 49, point 9): Ed25519, MIT. Without its default options: a boundary verifies only; the
+# tooling, which draws the key of development and signs, turns on `random` (`getrandom`).
+ed25519-compact = { version = "2.6.1", default-features = false }
 memmap2 = "0.9.12"
 # The stop signals of the system (docs/design/core.md amendment 53): `signal-hook` on the systems
 # of the Unix family, only its iterator (a handler that raises a mark and writes one byte in a
@@ -171,8 +175,10 @@ atomic_refcell = "0.1.14"
 # Also the key of docs/design/frame.md, §10. Each crate inherits it under its own target
 # table: Linux for `t3dd_tasks`, Linux and Android for `t3dd_frame`, and Linux and Android
 # for `t3dd_topology`, which adds the `process` feature (docs/design/ordonnanceur.md, amendment 3),
-# and Unix for `xtask`, which adds it too: the wait for the end of a timed build that leaves it to
-# be taken back, and the signals of its stop (docs/design/workspace.md, amendment 43).
+# Unix for `xtask`, which adds it too for the signals of the stop of a timed build
+# (docs/design/workspace.md, amendment 43), and `t3dd_process_transport`, which adds it for the
+# wait without taking back, with `event` and `net` under its `provider` option
+# (docs/design/core.md, amendment 74).
 # `time` (no dependency of its own): the monotonic clock of the system, which the futex wait of
 # the conductor takes its absolute deadline on (docs/design/frame.md, amendment 8, point 11).
 rustix = { version = "1.1.6", default-features = false, features = ["thread", "std", "time"] }

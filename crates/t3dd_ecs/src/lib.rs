@@ -121,9 +121,9 @@ pub use query::{Query, SameBits};
 /// The module of the interface, none of whose types is predicted.
 pub use registry::frozen::UI_MODULE;
 pub use stage::{
-    Access, AccessKey, AccessList, Activation, AloneReport, BuiltSystem, GraphSlot, GraphSystems,
-    NeedBuild, NeedPlan, PhaseName, ReachRule, RowsAdded, RunCtx, STEP_GRAPH_RELOAD, SystemClasses,
-    SystemDecl, SystemNeed, SystemOrder, SystemSetup, TestWorld, WakeAt, conflicts,
+    Access, AccessKey, AccessList, Activation, AloneReport, BlockRun, BuiltSystem, GraphSlot,
+    GraphSystems, NeedBuild, NeedPlan, PhaseName, ReachRule, RowsAdded, RunCtx, STEP_GRAPH_RELOAD,
+    SystemClasses, SystemDecl, SystemNeed, SystemOrder, SystemSetup, TestWorld, WakeAt, conflicts,
 };
 /// The derivations and the attribute of the world, beside the traits of the same names:
 /// `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`, `#[derive(SameBits)]`,
@@ -134,3 +134,12 @@ pub use t3dd_ecs_macros::{
 
 #[doc(hidden)]
 pub use stage::support as __support;
+
+/// Fixed (format): the module of the world, which its nodes belong to and whose sets the facade
+/// inscribes.
+pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("ecs");
+
+/// Fixed (format): the channel of the journal of the world, which its crate writes and the facade
+/// lists with its owner: another name than `MODULE_NAME`, a channel of the journal, that happens
+/// to be the same word; one may change without the other.
+pub const CHANNEL: &str = "ecs";

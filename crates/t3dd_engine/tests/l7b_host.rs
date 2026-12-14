@@ -334,6 +334,20 @@ fn foundation_answers(registry: &Registry, host: &str) {
             "{name} answers without a refusal in {host}: {value}"
         );
     }
+    // `memory.status` names each fact of the machine by the name the facts declare.
+    let value = answer(registry, "memory.status", "{}")
+        .unwrap_or_else(|| panic!("memory.status answers at once in {host}"));
+    let facts = value["result"]["facts"]
+        .as_array()
+        .unwrap_or_else(|| panic!("memory.status lists its facts: {value}"));
+    assert!(!facts.is_empty(), "memory.status lists its facts: {value}");
+    for fact in facts {
+        let named = fact["name"].as_str().unwrap_or_default();
+        assert!(
+            t3dd_settings::known_fact(named).is_some(),
+            "memory.status names the fact `{named}`, which the facts declare: {value}"
+        );
+    }
 }
 
 /// The commands of the foundation answer in a host without a track and in a host with a
@@ -655,7 +669,7 @@ fn codes_in(source: &str) -> Vec<String> {
             open_braces += braces(line);
             continue;
         }
-        if line.starts_with("//") || line.is_empty() {
+        if t3dd_base::test_support::is_comment_line(line) || line.is_empty() {
             continue;
         }
         if line == "#[cfg(test)]" {
@@ -3159,10 +3173,7 @@ fn listening(registry: &Registry) -> Result<Heard, String> {
 
 /// Every event of `engine.stopped_on_panic` `ears` heard on `registry` so far; an event lost
 /// fails the test.
-fn stops_on_panic(
-    registry: &Registry,
-    ears: &mut Heard,
-) -> Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
+fn stops_on_panic(registry: &Registry, ears: &mut Heard) -> Vec<t3dd_command::EventPayload> {
     ears.all(registry, EVENTS_READ_AT_MOST)
         .into_iter()
         .map(|(_, words)| words)
@@ -3439,7 +3450,11 @@ fn a_panic_first_read_by_the_lot_of_stop(
         answered_within(registry, "setting.set", invocation, patience)
     };
     if try_number > 0 {
-        set("task.panic.on_system", "suspend", patience)?;
+        set(
+            t3dd_tasks::TaskPanicSettings::ON_SYSTEM_NAME,
+            "suspend",
+            patience,
+        )?;
     }
     // A change at each try: a value unchanged is not done.
     let limit = if try_number.is_multiple_of(2) {
@@ -3447,7 +3462,11 @@ fn a_panic_first_read_by_the_lot_of_stop(
     } else {
         "4"
     };
-    let changed = set("command.list_limit", limit, patience)?;
+    let changed = set(
+        t3dd_engine::settings::command::CommandSettings::LIST_LIMIT_NAME,
+        limit,
+        patience,
+    )?;
     wait_within(
         registry,
         "the loop at rest after the lot of the change",
@@ -3455,7 +3474,11 @@ fn a_panic_first_read_by_the_lot_of_stop(
         |_| state.asleep(),
     )?;
     a_worker_panics_within(registry, patience)?;
-    let stopped = set("task.panic.on_system", "stop", patience)?;
+    let stopped = set(
+        t3dd_tasks::TaskPanicSettings::ON_SYSTEM_NAME,
+        "stop",
+        patience,
+    )?;
     // The word of the panic may be published after the lot of `stop` looked: a neutral lot, the
     // loop and the engine at rest, reads it then, `stop` in force all the same. Its value
     // differs from the one before, and from those of the changes of the tries.
@@ -3467,7 +3490,11 @@ fn a_panic_first_read_by_the_lot_of_stop(
             } else {
                 "6"
             };
-            set("command.list_limit", neutral, patience)?;
+            set(
+                t3dd_engine::settings::command::CommandSettings::LIST_LIMIT_NAME,
+                neutral,
+                patience,
+            )?;
             neutral_lots = neutral_lots.saturating_add(1);
         }
         if patience.spent(registry) {

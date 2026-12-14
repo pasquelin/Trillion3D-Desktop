@@ -10,7 +10,7 @@ use core::fmt;
 use t3dd_base::{is_name_segment, same_text};
 
 use crate::model::identity::ApiFamily;
-use crate::settings::base::PathForceChoice;
+use crate::settings::base::{GpuPathSettings, PathForceChoice};
 
 /// A path: the rank of its name in `PATH_NAMES`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -178,9 +178,10 @@ impl PathId {
         panic!("a path is named in PATH_NAMES")
     }
 
-    /// Its name: for the commands, the messages and the settings.
-    pub fn name(self) -> &'static str {
-        PATH_NAMES[usize::from(self.0)]
+    /// Its name: for the commands, the messages and the settings. Constant: the names the
+    /// boundary of Metal writes are held equal to it at compile time (`t3dd_gpu_metal`).
+    pub const fn name(self) -> &'static str {
+        PATH_NAMES[self.0 as usize]
     }
 }
 
@@ -351,13 +352,23 @@ impl PathRow {
     }
 }
 
-/// Fixed (format): the keyed setting that forces the rows without a setting of their own.
-pub(crate) const PATH_FORCE_SETTING: &str = "gpu.path.force";
-/// Fixed (format): the setting that bounds the levels of driving by the GPU.
-const INDIRECT_LEVEL_SETTING: &str = "gpu.indirect.max_level";
-/// Fixed (format): what joins the setting and the capability, its key, in the refusal of a
-/// value of `gpu.path.force` outside its row.
-const REFUSAL_KEY_DOT: &str = ".";
+/// The template of `gpu.path.force.*`, by its declaration, around its key: the name of the
+/// setting of one capability is the first part (its dot last), the capability, then the second.
+const PATH_FORCE_PARTS: (&str, &str) =
+    t3dd_settings::key_template_parts(GpuPathSettings::FORCE_NAME);
+/// The keyed setting that forces the rows without a setting of their own, as the rows and the
+/// cause of a refusal name it: the first part of its template, less the dot that leads to the key.
+pub(crate) const PATH_FORCE_SETTING: &str = {
+    let head = PATH_FORCE_PARTS.0;
+    let (setting, dot) = head.split_at(head.len() - KEY_DOT.len());
+    assert!(
+        same_text(dot.as_bytes(), KEY_DOT.as_bytes()) && PATH_FORCE_PARTS.1.is_empty(),
+        "the key of a setting per key is its last segment"
+    );
+    setting
+};
+/// Fixed (format): the separator of the segments of a name, before the key of a setting per key.
+const KEY_DOT: &str = ".";
 /// Fixed (format): what follows the capability in that refusal.
 const REFUSAL_TAKES: &str = " takes: ";
 /// Fixed (format): what separates two values in that refusal.
@@ -365,8 +376,10 @@ const REFUSAL_SEPARATOR: &str = ", ";
 
 /// The length of the refusal of `capability`, which takes `values`.
 const fn refusal_len(capability: &str, values: &[PathForceChoice]) -> usize {
-    let mut len =
-        PATH_FORCE_SETTING.len() + REFUSAL_KEY_DOT.len() + capability.len() + REFUSAL_TAKES.len();
+    let mut len = PATH_FORCE_PARTS.0.len()
+        + capability.len()
+        + PATH_FORCE_PARTS.1.len()
+        + REFUSAL_TAKES.len();
     let mut at = 0;
     while at < values.len() {
         if at > 0 {
@@ -382,9 +395,9 @@ const fn refusal_len(capability: &str, values: &[PathForceChoice]) -> usize {
 /// `gpu.path.force.<capability> takes: auto, ...`. Built at compile time.
 const fn refusal_bytes<const N: usize>(capability: &str, values: &[PathForceChoice]) -> [u8; N] {
     let mut out = [0; N];
-    let mut end = t3dd_base::put_text(&mut out, 0, PATH_FORCE_SETTING);
-    end = t3dd_base::put_text(&mut out, end, REFUSAL_KEY_DOT);
+    let mut end = t3dd_base::put_text(&mut out, 0, PATH_FORCE_PARTS.0);
     end = t3dd_base::put_text(&mut out, end, capability);
+    end = t3dd_base::put_text(&mut out, end, PATH_FORCE_PARTS.1);
     end = t3dd_base::put_text(&mut out, end, REFUSAL_TAKES);
     let mut at = 0;
     while at < values.len() {
@@ -555,7 +568,11 @@ const NONE: &[Link] = &[];
 static PATH_TABLE: [PathRow; Technique::COUNT] = [
     PathRow {
         capability: "binding",
-        forced_by: "gpu.vulkan.binding, gpu.metal.api",
+        forced_by: t3dd_base::joined_text!(
+            crate::GpuVulkanSettings::BINDING_NAME,
+            ", ",
+            crate::GpuMetalSettings::API_NAME
+        ),
         cells: [
             &[
                 metal4(PathId::ARGUMENT_TABLE),
@@ -603,7 +620,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     ),
     PathRow {
         capability: "async_compute",
-        forced_by: "gpu.queue.compute",
+        forced_by: crate::GpuQueueSettings::COMPUTE_NAME,
         cells: [
             &[link(PathId::SECOND_QUEUE)],
             &[link(PathId::COMPUTE_FAMILY)],
@@ -619,7 +636,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "copy_queue",
-        forced_by: "gpu.queue.copy",
+        forced_by: crate::GpuQueueSettings::COPY_NAME,
         cells: [
             &[link(PathId::COPY_QUEUE)],
             &[link(PathId::TRANSFER_FAMILY)],
@@ -635,7 +652,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "background_queue",
-        forced_by: "gpu.queue.background",
+        forced_by: crate::GpuQueueSettings::BACKGROUND_NAME,
         cells: [
             NONE,
             &[link(PathId::GLOBAL_PRIORITY)],
@@ -651,7 +668,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "indirect_level1",
-        forced_by: INDIRECT_LEVEL_SETTING,
+        forced_by: crate::GpuIndirectSettings::MAX_LEVEL_NAME,
         cells: [
             &[
                 metal4(PathId::ICB_RANGE_ADDRESS),
@@ -673,7 +690,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "indirect_level2",
-        forced_by: INDIRECT_LEVEL_SETTING,
+        forced_by: crate::GpuIndirectSettings::MAX_LEVEL_NAME,
         cells: [
             &[link(PathId::INDIRECT_PIPELINE_COMMANDS)],
             &[link(PathId::GENERATED_COMMANDS)],
@@ -689,7 +706,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "indirect_level3",
-        forced_by: INDIRECT_LEVEL_SETTING,
+        forced_by: crate::GpuIndirectSettings::MAX_LEVEL_NAME,
         cells: [
             NONE,
             &[link(PathId::SHADER_ENQUEUE)],
@@ -705,7 +722,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "mesh",
-        forced_by: "gpu.mesh.mode",
+        forced_by: crate::GpuMeshSettings::MODE_NAME,
         cells: [
             &[link(PathId::MESH_SHADER)],
             &[link(PathId::MESH_SHADER)],
@@ -721,7 +738,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     },
     PathRow {
         capability: "tile_memory",
-        forced_by: "gpu.tile.mode",
+        forced_by: crate::GpuTileSettings::MODE_NAME,
         cells: [
             &[link(PathId::MEMORYLESS)],
             &[link(PathId::LAZILY_ALLOCATED)],
@@ -779,7 +796,7 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     ),
     PathRow {
         capability: "rays",
-        forced_by: "gpu.rays.mode",
+        forced_by: crate::GpuRaysSettings::MODE_NAME,
         cells: [
             &[link(PathId::INTERSECTOR)],
             &[link(PathId::RAY_QUERY)],
@@ -832,6 +849,9 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     ),
     PathRow {
         capability: "fault_diagnosis",
+        // Settings of the design no set declares yet (docs/design/gpu.md, amendment 10, line 20:
+        // the lot that declares them wires this force): written until then, then taken from
+        // their constants as the other rows.
         forced_by: "gpu.diag.markers, gpu.diag.api_fault_trail",
         cells: [
             &[link(PathId::MARKERS_AND_ENCODER_STATUS)],

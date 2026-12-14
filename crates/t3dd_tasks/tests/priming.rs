@@ -540,7 +540,7 @@ impl Ends {
     }
 
     /// The words of every end of `topic` told so far.
-    fn told(&mut self, topic: TopicId) -> Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
+    fn told(&mut self, topic: TopicId) -> Vec<t3dd_command::EventPayload> {
         payloads(&self.registry, &mut self.sorter, topic)
     }
 
@@ -729,7 +729,7 @@ fn priming_table_full_is_refused() {
         assert!(matches!(
             Scheduler::start(&past, &topology),
             Err(TaskError::SettingOutOfRange {
-                setting: "task.priming.max_entries",
+                setting: t3dd_tasks::TaskPrimingSettings::MAX_ENTRIES_NAME,
                 ..
             })
         ));

@@ -13,7 +13,11 @@
 //!   talks to pays nothing per image. The frame rings its doorbell ([`LinkDoorbell`]) by one
 //!   call to the system when envelopes wait.
 //! - **The wire** `t3dd.link.v1` ([`wire`]): a prefix of length, a header of JSON, a body.
-//! - **The client** ([`LinkClient`]): blocking, for the tool and the tests.
+//! - **The client** ([`LinkClient`]): blocking, for the tool and the tests; [`LinkCutter`]
+//!   cuts its connection from another thread, [`answers`] says whether a host announced takes a
+//!   connection.
+//! - **The private folder**: [`make_private`] makes it the user's alone, [`write_private_file`]
+//!   writes a file of it readable by the user alone; the tool `t3dd` writes its own files there.
 //! - **The settings** `link.*` ([`LinkSettings`]).
 //!
 //! The endpoint makes no thread: the module runs [`Endpoint::serve`] on the dedicated thread it
@@ -36,11 +40,14 @@ pub mod wire;
 mod tests;
 
 pub use announce::{AnnouncedTransport, HostAnnouncement};
-pub use client::{ClientAnswer, ClientCall, ClientEnvelope, ClientIdentity, LinkClient};
+pub use client::{
+    ClientAnswer, ClientCall, ClientEnvelope, ClientIdentity, LinkClient, LinkCutter, answers,
+};
 pub use doorbell::LinkDoorbell;
 pub use endpoint::{Endpoint, EndpointHandle, EndpointStatus, HostDescription};
 pub use error::{LinkError, codes};
 pub use module::{LinkModule, MODULE, THREAD_NAME};
+pub use private::{make_private, write_private_file};
 pub use settings::{
     CONNECTIONS_MOST, ENGINE_SUBDIR, LinkClass, LinkScope, LinkSettings, LocalTransport,
     MESSAGE_BYTES_LEAST, MESSAGE_BYTES_MOST, PATH_BYTES_MOST, SOCKET_BUFFER_LEAST,
@@ -50,8 +57,10 @@ pub use token::{NoRandom, SessionToken, TOKEN_BYTES, TOKEN_TEXT_BYTES};
 
 /// Fixed (format): the name a project takes the module under, as its manifest writes it
 /// (`[package.metadata.t3dd.module]` of `t3dd_link`); its channel of the journal, `CHANNEL`,
-/// is another name that happens to be the same word.
-pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("link");
+/// is another name that happens to be the same word. It is the owner `t3dd_command` gives the
+/// codes of a link broken, which it writes without seeing this crate: the name is written once,
+/// there.
+pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_command::codes::LINK_CODES_OWNER;
 
 /// Fixed (format): the channel of the journal of the module `link`.
 pub const CHANNEL: &str = "link";

@@ -6,22 +6,28 @@
 use super::*;
 use crate::engine_host::EngineHostLink;
 use crate::engine_settings::{EngineSettings, Given, LineNote, Refusal};
+use crate::settings::{EditorSettings, ProjectSettings, SettingsWindowSettings};
 use crate::test_kit::{HostTestFolder, HostTurn, host_turn};
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_command::{CallTicket, Envelope, Status};
+use t3dd_engine::settings::command::HistorySettings;
 use t3dd_settings::SettingKey;
+use t3dd_settings::commands::FileSettings;
 
 /// The start of every file of settings of a project.
 const HEAD: &str = "format = \"t3dd.settings.v1\"\n[values]\n";
 
+// The three settings the tests write, each by a bare name: a format string captures an identifier
+// alone, never a path (`"\"{STEPS}\" = 50"`), and the files of the tests are written so.
+
 /// A setting of the engine the session, the player's file and the project all take: a number.
-const PAGE_SIZE: &str = "setting.list_page_size";
+const PAGE_SIZE: &str = FileSettings::LIST_PAGE_SIZE_NAME;
 
 /// A setting of the engine the session and the project take: a number.
-const STEPS: &str = "history.max_steps";
+const STEPS: &str = HistorySettings::MAX_STEPS_NAME;
 
 /// A preference of the editor: the player's file and the session take it, never the project.
-const LOG_LINES: &str = "editor.log_lines";
+const LOG_LINES: &str = EditorSettings::LOG_LINES_NAME;
 
 /// A host of its own on a folder of its own, the window's settings on it: the link goes first
 /// (the host stops), then the folder, then the turn.
@@ -109,7 +115,7 @@ impl Alone {
 
     /// Where the file of settings of the project lies.
     fn project_path(&self) -> std::path::PathBuf {
-        self.folder.project().join("settings/project.toml")
+        self.folder.project().join(t3dd_settings::PROJECT_FILE)
     }
 
     /// Every file of the person's folder (the player's file of this project), as text, together.
@@ -623,7 +629,7 @@ fn the_chosen_target_is_gone_when_the_window_closes() {
     host.quiet();
     assert_eq!(host.settings.target(), WindowTarget::Trial);
     assert_eq!(
-        host.given(SAVE_TARGET),
+        host.given(SettingsWindowSettings::SAVE_TARGET_NAME),
         Given::Level(Level::Trial),
         "in the session"
     );
@@ -631,7 +637,10 @@ fn the_chosen_target_is_gone_when_the_window_closes() {
     host.settings.send_calls(&mut host.link);
     host.quiet();
     assert_eq!(host.settings.target(), WindowTarget::Auto);
-    assert_eq!(host.given(SAVE_TARGET), Given::Default);
+    assert_eq!(
+        host.given(SettingsWindowSettings::SAVE_TARGET_NAME),
+        Given::Default
+    );
 }
 
 /// A value of the trial stays in the session: no file is written, and it is gone once the editor
@@ -800,7 +809,7 @@ fn a_key_a_teammate_changed_on_disk_is_written_over_and_said() {
 fn a_project_file_that_cannot_be_written_says_so_on_the_line() {
     use std::os::unix::fs::PermissionsExt;
     let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
-    let folder = host.folder.project().join("settings");
+    let folder = host.folder.project().join(t3dd_settings::SETTINGS_FOLDER);
     let set = |mode: u32| {
         if let Err(error) = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode))
         {
@@ -1017,7 +1026,7 @@ fn a_target_chosen_after_another_holds_while_the_first_answers() {
     assert_eq!(host.settings.choose_target(WindowTarget::Project), Ok(()));
     host.settings.send_calls(&mut host.link);
     assert_eq!(host.settings.choose_target(WindowTarget::Trial), Ok(()));
-    let key = host.key(SAVE_TARGET);
+    let key = host.key(SettingsWindowSettings::SAVE_TARGET_NAME);
     let Some(project) = host
         .settings
         .choices(key)
@@ -1083,7 +1092,7 @@ fn a_value_kept_by_ok_before_the_provenance_keeps_its_warning() {
 fn a_value_the_program_gives_writes_no_file() {
     let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
     let before = host.project_file();
-    let project = "editor.project.path";
+    let project = ProjectSettings::PATH_NAME;
     let folder = host.folder.project().to_string_lossy().into_owned();
     assert_eq!(
         host.settings.give_from_program(project, Some(&folder)),

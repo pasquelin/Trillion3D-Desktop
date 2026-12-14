@@ -43,15 +43,15 @@ use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{Component, ReflectedValues, TypeRegistry};
 use t3dd_frame::clock::RealAnchor;
-use t3dd_frame::conductor::FrameSettings;
+use t3dd_frame::conductor::{FrameSettings, OutputBoard, WakeHandle};
 use t3dd_frame::publish::{
-    ChannelDecls, CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, SettingsExtraction,
-    SlotSettings, TransformRecord, copy_saturation_threads, flags,
+    CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, SettingsExtraction, SlotSettings,
+    TransformRecord, copy_saturation_threads, flags,
 };
 use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
 use t3dd_frame::settings::{
     COPY_SATURATION_FACT, FrameCadenceSettings, FramePublishProbeSettings, FramePublishSettings,
-    PUBLISH_SETS, publish_threads,
+    OutputBoardSettings, PUBLISH_SETS, publish_threads,
 };
 use t3dd_frame::step::{STEP_RESOURCES, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
@@ -247,9 +247,25 @@ fn display_sets_are_switches_of_the_world() {
 #[test]
 fn a_channel_reads_each_step_apart() {
     let account = account();
-    let mut decls = ChannelDecls::new();
-    let (Ok(lights), Ok(bones)) = (decls.declare::<u32>(account), decls.declare::<u64>(account))
-    else {
+    let board = OutputBoard::new(
+        WakeHandle::of_current_thread(),
+        t3dd_base::MonotonicClock::start(),
+        0,
+        &OutputBoardSettings::default(),
+    );
+    let channels = board.channels();
+    let (Ok(lights), Ok(bones)) = (
+        channels.declare::<u32>(
+            name_key("lights"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        ),
+        channels.declare::<u64>(
+            name_key("bones"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        ),
+    ) else {
         panic!("two channels");
     };
     let mut slot = FrameSlot::new(TrackId::MAIN, 4);
@@ -389,17 +405,17 @@ fn publish_threads_default_read_at_start() {
     // The saturation measured: it bounds the threads.
     let measured = FactSet::new()
         .with(COPY_SATURATION_FACT, FactValue::Unsigned(5))
-        .with("cpu.levels", levels(8, 8));
+        .with(t3dd_settings::fact_names::CPU_LEVELS, levels(8, 8));
     assert_eq!(derived(&measured), SettingValue::Unsigned(5));
     // Absent, until it is measured: the units of the fastest level.
-    let unmeasured = FactSet::new().with("cpu.levels", levels(8, 8));
+    let unmeasured = FactSet::new().with(t3dd_settings::fact_names::CPU_LEVELS, levels(8, 8));
     assert_eq!(derived(&unmeasured), SettingValue::Unsigned(8));
     // The process may use none of the fastest cores (an affinity, a quota): the next level
     // in use bounds the threads, never the one it may not use.
-    let kept_off = FactSet::new().with("cpu.levels", levels(0, 8));
+    let kept_off = FactSet::new().with(t3dd_settings::fact_names::CPU_LEVELS, levels(0, 8));
     assert_eq!(derived(&kept_off), SettingValue::Unsigned(4));
     // Fewer units permitted than the level has: those permitted.
-    let quota = FactSet::new().with("cpu.levels", levels(3, 8));
+    let quota = FactSet::new().with(t3dd_settings::fact_names::CPU_LEVELS, levels(3, 8));
     assert_eq!(derived(&quota), SettingValue::Unsigned(3));
     // Both bounded by the frame workers, never all of them by principle when the bound is
     // lower; at least one on a machine that says nothing.

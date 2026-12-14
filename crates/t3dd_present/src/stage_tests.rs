@@ -11,6 +11,8 @@ use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use crate::settings::PresentBaseSettings;
+
 use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 use t3dd_base::{
     HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos,
@@ -155,8 +157,6 @@ const RESIZED_HELD: [u32; crate::PAIR] = [80, 60];
 
 /// Fixed (test): the events a read takes at most.
 const EVENTS_READ: usize = 64;
-/// Fixed (test): the words of an event.
-const EVENT_WORDS: usize = t3dd_command::EVENT_PAYLOAD_WORDS;
 
 /// What the module says of an output: its stage (number, generation), and its shared state.
 type OutputSeen = (Option<(u16, u32)>, Arc<OutputShared>);
@@ -665,7 +665,7 @@ impl Bench {
 
     /// The events `heard` since its last read: the rank of each topic among those heard, and its
     /// words.
-    fn heard(&self, heard: &mut Heard) -> Vec<(usize, [u64; EVENT_WORDS])> {
+    fn heard(&self, heard: &mut Heard) -> Vec<(usize, t3dd_command::EventPayload)> {
         heard.since(&self.commands, EVENTS_READ)
     }
 
@@ -1126,7 +1126,6 @@ fn present_reload_recreates_surfaces_in_kept_windows() {
 /// learns the value (it runs on the surface made with two).
 #[test]
 fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
-    const NAME: &str = "present.layer_images";
     let three = t3dd_settings::SettingType::to_value(&crate::settings::LayerImagesChoice::Three);
     let mut bench = Bench::new(true);
     let window = bench.window();
@@ -1140,9 +1139,12 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
         bench.presented(window, presented + 1),
         "an image in flight on the card held"
     );
-    let running_before = bench.running(NAME);
+    let running_before = bench.running(PresentBaseSettings::LAYER_IMAGES_NAME);
     let mut at = 1;
-    let report = bench.settings_lot(at, Some((NAME, three.clone())));
+    let report = bench.settings_lot(
+        at,
+        Some((PresentBaseSettings::LAYER_IMAGES_NAME, three.clone())),
+    );
     assert_eq!(report.waits_told, 1, "{report:?}");
     assert_ne!(running_before.as_ref(), Some(&three), "the value waits");
     for _ in 0..HELD_CYCLES {
@@ -1153,10 +1155,18 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
         bench.cycle();
         bench.client.wake_loop();
         let made = bench.made_images(window);
-        if bench.running(NAME).as_ref() == Some(&three) {
+        if bench
+            .running(PresentBaseSettings::LAYER_IMAGES_NAME)
+            .as_ref()
+            == Some(&three)
+        {
             assert_eq!(made, 3, "lot {at}: the value runs on a surface of three");
         } else {
-            assert_eq!(bench.running(NAME), running_before, "lot {at}: still waits");
+            assert_eq!(
+                bench.running(PresentBaseSettings::LAYER_IMAGES_NAME),
+                running_before,
+                "lot {at}: still waits"
+            );
             assert!(
                 made == before || made == 3,
                 "lot {at}: the value waits on a surface of two or three, not {made}"
@@ -1165,12 +1175,17 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
     }
     bench.hold_the_card(false);
     let mut held_other = None;
-    let ran = bench.lots_until_running(&mut at, NAME, &three, &mut |bench, runs| {
-        let made = bench.made_images(window);
-        if runs && made != 3 {
-            held_other = Some(made);
-        }
-    });
+    let ran = bench.lots_until_running(
+        &mut at,
+        PresentBaseSettings::LAYER_IMAGES_NAME,
+        &three,
+        &mut |bench, runs| {
+            let made = bench.made_images(window);
+            if runs && made != 3 {
+                held_other = Some(made);
+            }
+        },
+    );
     assert!(
         ran,
         "the value runs once the surface is made again: {}",
@@ -1246,7 +1261,7 @@ const FASTER_HZ: u32 = 120;
 /// on itself the class the life before left).
 #[test]
 fn a_second_life_holds_its_own_class_not_the_one_left() {
-    let declared = crate::settings::PresentBaseSettings::default().thread_class;
+    let declared = PresentBaseSettings::default().thread_class;
     let mut bench = Bench::new(true);
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
@@ -1505,7 +1520,6 @@ fn a_window_on_another_display_takes_its_cadence() {
 /// times out of three).
 #[test]
 fn a_new_thread_class_is_said_in_force_once_the_threads_pose_it() {
-    const NAME: &str = "present.thread_class";
     let economy = t3dd_tasks::DedicatedClass::Economy;
     let value = SettingValue::Choice(crate::settings::class_rank(economy));
     let mut bench = Bench::new(true);
@@ -1516,16 +1530,15 @@ fn a_new_thread_class_is_said_in_force_once_the_threads_pose_it() {
     let surfaces = bench.status_now(window).surfaces_made;
     assert_eq!(
         bench.present_thread_class(),
-        Some(
-            crate::settings::PresentBaseSettings::default()
-                .thread_class
-                .class()
-        ),
+        Some(PresentBaseSettings::default().thread_class.class()),
         "opened at the declared class"
     );
     // An image waiting, which the thread never sees: no turn of it is a safe point.
     shared.in_flight.notice_pushed();
-    let report = bench.settings_lot(1, Some((NAME, value.clone())));
+    let report = bench.settings_lot(
+        1,
+        Some((PresentBaseSettings::THREAD_CLASS_NAME, value.clone())),
+    );
     assert_eq!(report.waits_told, 1, "{report:?}");
     let mut at = 1;
     for _ in 0..HELD_LOTS {
@@ -1536,7 +1549,9 @@ fn a_new_thread_class_is_said_in_force_once_the_threads_pose_it() {
         thread::sleep(HELD_STEP_GAP);
     }
     assert_ne!(
-        bench.running(NAME).as_ref(),
+        bench
+            .running(PresentBaseSettings::THREAD_CLASS_NAME)
+            .as_ref(),
         Some(&value),
         "the value waits while an image waits"
     );
@@ -1549,11 +1564,16 @@ fn a_new_thread_class_is_said_in_force_once_the_threads_pose_it() {
     shared.in_flight.notice_handled(None);
     shared.wake();
     let mut ran_unposed = None;
-    let ran = bench.lots_until_running(&mut at, NAME, &value, &mut |bench, runs| {
-        if runs && bench.present_thread_class() != Some(economy.class()) {
-            ran_unposed = bench.present_thread_class();
-        }
-    });
+    let ran = bench.lots_until_running(
+        &mut at,
+        PresentBaseSettings::THREAD_CLASS_NAME,
+        &value,
+        &mut |bench, runs| {
+            if runs && bench.present_thread_class() != Some(economy.class()) {
+                ran_unposed = bench.present_thread_class();
+            }
+        },
+    );
     assert!(
         ran,
         "the value runs once the threads hold it: {}",
@@ -1594,7 +1614,6 @@ fn a_new_thread_class_is_said_in_force_once_the_threads_pose_it() {
 /// before); the module said reloaded with the period of the stage left as it was added.
 #[test]
 fn a_new_fallback_refresh_hz_is_said_in_force_once_the_periods_are_posed() {
-    const NAME: &str = "present.fallback_refresh_hz";
     const SLOWER_HZ: u32 = 30;
     let value = SettingValue::Unsigned(u64::from(SLOWER_HZ));
     let mut bench = Bench::of(&Setup {
@@ -1614,22 +1633,32 @@ fn a_new_fallback_refresh_hz_is_said_in_force_once_the_periods_are_posed() {
     let stage = bench.output_of(window).map(|(stage, _)| stage);
     assert_eq!(
         shared.period(),
-        period_at(crate::settings::PresentBaseSettings::default().fallback_refresh_hz),
+        period_at(PresentBaseSettings::default().fallback_refresh_hz),
         "at the declared fallback"
     );
-    let report = bench.settings_lot(1, Some((NAME, value.clone())));
+    let report = bench.settings_lot(
+        1,
+        Some((PresentBaseSettings::FALLBACK_REFRESH_HZ_NAME, value.clone())),
+    );
     assert_eq!(report.waits_told, 1, "{report:?}");
     assert_ne!(
-        bench.running(NAME).as_ref(),
+        bench
+            .running(PresentBaseSettings::FALLBACK_REFRESH_HZ_NAME)
+            .as_ref(),
         Some(&value),
         "the value waits"
     );
     let mut ran_at = None;
-    let ran = bench.lots_until_running(&mut 1, NAME, &value, &mut |_, runs| {
-        if runs {
-            ran_at = Some(shared.period());
-        }
-    });
+    let ran = bench.lots_until_running(
+        &mut 1,
+        PresentBaseSettings::FALLBACK_REFRESH_HZ_NAME,
+        &value,
+        &mut |_, runs| {
+            if runs {
+                ran_at = Some(shared.period());
+            }
+        },
+    );
     assert!(
         ran,
         "the value runs once the periods are posed: {}",
@@ -2167,7 +2196,7 @@ fn the_mode_follows_the_setting_and_is_said() {
     assert_eq!(status.surface_mode.as_deref(), Some("mailbox"));
     let mut listener = bench.listen(&["present.mode_changed"]);
     bench.change_setting(
-        "present.mode",
+        PresentBaseSettings::MODE_NAME,
         t3dd_settings::SettingType::to_value(&crate::settings::ModeChoice::Fifo),
     );
     // Waited for by the event the test reads, said after the mode is set on the surface.
@@ -2228,7 +2257,7 @@ fn the_images_in_flight_are_said_and_held_under_the_device() {
             "{capacity:?}"
         );
         bench.change_setting(
-            "present.images_in_flight",
+            PresentBaseSettings::IMAGES_IN_FLIGHT_NAME,
             t3dd_settings::SettingType::to_value(&crate::settings::InFlightChoice::Two),
         );
         // Kept once the surface is made again with the images of the layer the setting asks:
@@ -2274,7 +2303,7 @@ fn failed_output_restarts_through_its_command() {
     let bound = crate::settings::PresentOutputSettings::default().max_restarts;
     let mut heard = Vec::new();
     let raw = window.raw();
-    let of_window = |words: &[u64; EVENT_WORDS]| {
+    let of_window = |words: &t3dd_command::EventPayload| {
         words[0] == u64::from(raw.index()) && words[1] == u64::from(raw.generation().get())
     };
     let cause = SURFACE_REFUSED_CAUSE;
@@ -2289,7 +2318,7 @@ fn failed_output_restarts_through_its_command() {
         "the output stays failed past its bound: {} {heard:?}",
         bench.status()
     );
-    let of_topic = |rank: usize| -> Vec<[u64; EVENT_WORDS]> {
+    let of_topic = |rank: usize| -> Vec<t3dd_command::EventPayload> {
         heard
             .iter()
             .filter(|(topic, words)| *topic == rank && of_window(words))

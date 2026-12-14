@@ -19,7 +19,7 @@ use crate::decl::{FieldIndex, SettingDecl, SettingSetDecl, SettingSetValue};
 use crate::file::text::{Plain, PlainVisitor};
 use crate::file::{AUTO, LineIndex};
 use crate::index::{DeclIndex, SettingKey};
-use crate::own::LIST_ITEMS_MOST;
+use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
 use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::source::{ElementFault, EntryValue, FileError};
 use crate::value::SettingValue;
@@ -432,13 +432,11 @@ pub(crate) struct ListCapText {
 impl core::fmt::Display for ListCapText {
     fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let max = self.max;
+        let setting = RegistrySettings::MAX_LIST_ITEMS_NAME;
         if max == LIST_ITEMS_MOST {
-            write!(
-                out,
-                "a list past {max} items, the most setting.max_list_items admits"
-            )
+            write!(out, "a list past {max} items, the most {setting} admits")
         } else {
-            write!(out, "a list past {max} items (setting.max_list_items)")
+            write!(out, "a list past {max} items ({setting})")
         }
     }
 }
@@ -681,7 +679,8 @@ mod tests {
     fn a_value_starts_from_the_default_of_the_host_never_from_the_last_one() {
         let builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::ShippedGame);
         let index = builder.decl_index();
-        let Lookup::Found { key, .. } = index.lookup("setting.max_text_bytes") else {
+        let Lookup::Found { key, .. } = index.lookup(crate::RegistrySettings::MAX_TEXT_BYTES_NAME)
+        else {
             panic!("the registry declares its own settings");
         };
         let Some((set, field)) = index.location(key) else {
@@ -718,7 +717,8 @@ mod tests {
     fn a_warm_value_reader_allocates_only_the_text_of_a_fault() {
         let builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::ShippedGame);
         let index = builder.decl_index();
-        let Lookup::Found { key, .. } = index.lookup("setting.max_text_bytes") else {
+        let Lookup::Found { key, .. } = index.lookup(crate::RegistrySettings::MAX_TEXT_BYTES_NAME)
+        else {
             panic!("the registry declares its own settings");
         };
         let syntax = |emit: &'static dyn Fn(&mut EventSink<'_>)| ValueSyntax {

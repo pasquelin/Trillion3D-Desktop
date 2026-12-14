@@ -133,6 +133,15 @@ impl ClientStream {
         }
     }
 
+    /// Another handle on the same socket, for a cutter.
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => Self::Unix(stream.try_clone()?),
+            Self::Tcp(stream) => Self::Tcp(stream.try_clone()?),
+        })
+    }
+
     /// Closes the connection both ways; a socket already closed stays so.
     fn shut(&self) {
         let _closed = match self {
@@ -237,33 +246,7 @@ impl LinkClient {
                 why: "the greeting is longer than a message of the wire can say",
             });
         }
-        let stream = match &announcement.transport {
-            #[cfg(unix)]
-            AnnouncedTransport::Unix(path) => ClientStream::Unix(
-                std::os::unix::net::UnixStream::connect(path)
-                    .map_err(LinkError::io("reaching the host"))?,
-            ),
-            #[cfg(not(unix))]
-            AnnouncedTransport::Unix(_) => {
-                return Err(LinkError::LocalTransportUnavailable {
-                    why: String::from("a socket of the Unix domain is not reached on this system"),
-                });
-            }
-            AnnouncedTransport::Tcp(port) => {
-                let host = SocketAddr::from((Ipv4Addr::LOCALHOST, *port));
-                let stream = match identity.wait {
-                    Some(wait) => TcpStream::connect_timeout(&host, wait),
-                    None => TcpStream::connect(host),
-                }
-                .map_err(LinkError::io("reaching the host"))?;
-                // A call is small and its answer awaited: sent at once, never held back to join
-                // what follows.
-                stream
-                    .set_nodelay(true)
-                    .map_err(LinkError::io("setting the socket of the host"))?;
-                ClientStream::Tcp(stream)
-            }
-        };
+        let stream = connect(&announcement.transport, identity.wait)?;
         Self::greet(stream, announcement.max_message_bytes, &hello, identity)
     }
 
@@ -390,6 +373,21 @@ impl LinkClient {
             .map_err(LinkError::io("bounding a read"))
     }
 
+    /// What cuts this connection from another thread: a call that waits on it ends
+    /// `Interrupted`.
+    ///
+    /// # Errors
+    ///
+    /// The system gives no second handle on the socket.
+    pub fn cutter(&self) -> Result<LinkCutter, LinkError> {
+        self.stream
+            .try_clone()
+            .map(LinkCutter)
+            .map_err(LinkError::io(
+                "taking a second handle on the socket of the host",
+            ))
+    }
+
     /// Sends `call`; its number comes back, which its answer carries.
     pub fn send(&mut self, call: &ClientCall<'_>) -> Result<u64, LinkError> {
         let id = self.next_id;
@@ -501,6 +499,63 @@ impl LinkClient {
     fn cut(&self) -> LinkError {
         self.stream.shut();
         LinkError::Interrupted
+    }
+}
+
+/// A connection to the socket or the port of `transport`; a connection over the loopback of TCP
+/// waits `wait` at most (`None`: as the system waits) and sends each write at once.
+fn connect(
+    transport: &AnnouncedTransport,
+    wait: Option<Duration>,
+) -> Result<ClientStream, LinkError> {
+    match transport {
+        #[cfg(unix)]
+        AnnouncedTransport::Unix(path) => Ok(ClientStream::Unix(
+            std::os::unix::net::UnixStream::connect(path)
+                .map_err(LinkError::io("reaching the host"))?,
+        )),
+        #[cfg(not(unix))]
+        AnnouncedTransport::Unix(_) => Err(LinkError::LocalTransportUnavailable {
+            why: String::from("a socket of the Unix domain is not reached on this system"),
+        }),
+        AnnouncedTransport::Tcp(port) => {
+            let host = SocketAddr::from((Ipv4Addr::LOCALHOST, *port));
+            let stream = match wait {
+                Some(wait) => TcpStream::connect_timeout(&host, wait),
+                None => TcpStream::connect(host),
+            }
+            .map_err(LinkError::io("reaching the host"))?;
+            // A call is small and its answer awaited: sent at once, never held back to join
+            // what follows.
+            stream
+                .set_nodelay(true)
+                .map_err(LinkError::io("setting the socket of the host"))?;
+            Ok(ClientStream::Tcp(stream))
+        }
+    }
+}
+
+/// Whether the socket or the port of `transport` takes a connection: what tells a host that
+/// answers from the announcement a killed host left behind. Nothing is sent; a host closes a
+/// connection that never greets.
+pub fn answers(transport: &AnnouncedTransport) -> bool {
+    connect(transport, None).is_ok()
+}
+
+/// What cuts a connection of a client from another thread ([`LinkClient::cutter`]): a call that
+/// waits on it ends `Interrupted`, the connection closed both ways.
+pub struct LinkCutter(ClientStream);
+
+impl std::fmt::Debug for LinkCutter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkCutter").finish_non_exhaustive()
+    }
+}
+
+impl LinkCutter {
+    /// Closes the connection both ways; one closed already stays so.
+    pub fn cut(&self) {
+        self.0.shut();
     }
 }
 

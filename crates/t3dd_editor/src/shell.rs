@@ -1283,7 +1283,7 @@ mod tests {
             assert!(
                 !lower
                     .lines()
-                    .filter(|line| !line.trim_start().starts_with("//"))
+                    .filter(|line| !t3dd_base::test_support::is_comment_line(line))
                     .any(|line| line.contains(named)),
                 "the header names {named}"
             );
@@ -1800,6 +1800,8 @@ mod tests {
         }
     }
 
+    // It reads an aid of the tests of the controls, held only with the debug assertions.
+    #[cfg(debug_assertions)]
     #[test]
     fn each_line_of_the_menu_of_the_project_lies_where_the_menu_finds_it() {
         // Its rules are thinner than a line: a line after them is not a pitch of lines lower.

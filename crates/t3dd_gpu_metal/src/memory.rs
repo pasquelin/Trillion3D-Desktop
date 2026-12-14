@@ -8,10 +8,10 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, TryLockError};
 
 use t3dd_base::NanoDuration;
 use t3dd_gpu::{
-    BufferDesc, BufferUsage, CreateRequest, EpochHold, Footprint, GpuError, MemoryKind,
-    MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeTableReading, NativeWait,
-    NotYet, ObjectBackend, RegionOutcome, Released, ResourceDesc, ServiceNote, TextureDesc,
-    TextureFormat, TextureUsage, UploadBytes, ViewResource,
+    BufferDesc, BufferUsage, CreateRequest, EpochHold, Footprint, GpuError, GpuHandleSettings,
+    GpuTableSettings, MemoryKind, MemoryReading, NativePlacement, NativeQueue, NativeSlot,
+    NativeTableReading, NativeWait, NotYet, ObjectBackend, RegionOutcome, Released, ResourceDesc,
+    ServiceNote, TextureDesc, TextureFormat, TextureUsage, UploadBytes, ViewResource,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -255,17 +255,23 @@ impl MetalDevice {
     fn table_full(&self, request: &CreateRequest<'_>) -> GpuError {
         let sizes = &self.sizes;
         let (table, capacity, setting) = match request {
-            CreateRequest::Heap(_) => ("heaps", sizes.max_heaps, "gpu.objects.max_heaps"),
+            CreateRequest::Heap(_) => ("heaps", sizes.max_heaps, GpuHandleSettings::MAX_HEAPS_NAME),
             CreateRequest::Buffer { .. } => return self.buffers_full(),
-            CreateRequest::Texture { .. } => {
-                ("textures", sizes.max_textures, "gpu.objects.max_textures")
-            }
-            CreateRequest::View { .. } => {
-                ("views", sizes.resource_slots, "gpu.table.resource_slots")
-            }
-            CreateRequest::Sampler { .. } => {
-                ("samplers", sizes.sampler_slots, "gpu.table.sampler_slots")
-            }
+            CreateRequest::Texture { .. } => (
+                "textures",
+                sizes.max_textures,
+                GpuHandleSettings::MAX_TEXTURES_NAME,
+            ),
+            CreateRequest::View { .. } => (
+                "views",
+                sizes.resource_slots,
+                GpuTableSettings::RESOURCE_SLOTS_NAME,
+            ),
+            CreateRequest::Sampler { .. } => (
+                "samplers",
+                sizes.sampler_slots,
+                GpuTableSettings::SAMPLER_SLOTS_NAME,
+            ),
         };
         GpuError::TableFull {
             table,
@@ -280,7 +286,7 @@ impl MetalDevice {
         GpuError::TableFull {
             table: "buffers",
             capacity: self.sizes.max_buffers,
-            setting: "gpu.objects.max_buffers",
+            setting: GpuHandleSettings::MAX_BUFFERS_NAME,
         }
     }
 

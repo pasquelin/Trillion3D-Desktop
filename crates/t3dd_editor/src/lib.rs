@@ -102,7 +102,9 @@ mod sample_data;
 // The menu of a right click on a row of the tree of the scene.
 #[cfg(target_os = "macos")]
 mod scene_menu;
-#[cfg(target_os = "macos")]
+// The self-test (`--self-test`): only in a build that turns on the feature `self-test`, never in
+// the editor shipped.
+#[cfg(all(target_os = "macos", feature = "self-test"))]
 mod selftest;
 #[cfg(target_os = "macos")]
 mod session;

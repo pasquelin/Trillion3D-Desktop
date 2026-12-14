@@ -284,7 +284,7 @@ impl RunningModule for Window {
 
 /// The module `window` of the tests, on at the start.
 static WINDOW: PresentModule = PresentModule::new(
-    ModuleName("window"),
+    t3dd_module::MAIN_THREAD_MODULE,
     &[],
     HostSet::of(&[HostKind::Game]),
     &Window,
@@ -297,7 +297,7 @@ static WINDOW_OFF: PresentModule = PresentModule {
         shipped: false,
     },
     ..PresentModule::new(
-        ModuleName("window"),
+        t3dd_module::MAIN_THREAD_MODULE,
         &[],
         HostSet::of(&[HostKind::Game]),
         &Window,

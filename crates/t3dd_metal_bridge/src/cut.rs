@@ -15,13 +15,20 @@
 //!   second for the copies of the pass before the cut, named by the stages of a pass of copy
 //!   alone (the validation of Metal refuses any other stage in the barrier of an encoder).
 //! - **Metal 3**: one fence per native queue, owned by the device; every pass updates it as it
-//!   ends, at its widest stage; a cut ends the open pass (a pass of copy of Metal 3 has no
-//!   barrier inside) and makes the next pass of each work it holds back wait for it, whether in
-//!   the same batch or at the start of the next batch of the queue. A pass that waits and updates
-//!   waits first, then updates. Apple: a wait waits for "all update commands you encode for the
-//!   same fence in the other relevant, producing passes", the passes of other command buffers of
-//!   the same queue included (*Synchronizing passes with a fence*, read and interpreted: every
-//!   pass is relevant because it updates the fence).
+//!   ends, at its widest stage; a cut ends the open pass of copy or render pass (a pass of copy of
+//!   Metal 3 has no barrier inside) and makes the next pass of each work it holds back wait for
+//!   it, whether in the same batch or at the start of the next batch of the queue. A pass of
+//!   compute stays open: its next dispatch waits for the fence, then for a barrier of memory
+//!   (amendment 5 line 1). **Every pass waits for the fence at its opening**, a cut or not, then
+//!   updates it at its end: the passes of a queue form a chain (`docs/design/gpu.md` amendment 65
+//!   line 14). Apple writes that a wait waits for "all update commands you encode for the same
+//!   fence in the other relevant, producing passes", without saying which are relevant, and that a
+//!   fence is reused "after encoding a wait command": an update made after another one with no wait
+//!   between may be the only one a later wait sees (*Synchronizing passes with a fence*, page
+//!   `MTLFence`, read on 2026-12-14). In the chain, each update follows a wait for the one before,
+//!   so a wait at a cut waits for every pass before it, the order the check of the declared
+//!   accesses approves. The cost: the passes of a queue of Metal 3 no longer overlap; Metal 4,
+//!   whose barriers of the queue wait for every pass before them, keeps its overlap.
 //!
 //! A cut is written at the next command of the work it holds back; a command of other work
 //! passes it, and it keeps waiting.
@@ -36,8 +43,8 @@
 
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
-    MTL4CommandEncoder, MTL4VisibilityOptions, MTLBlitCommandEncoder, MTLFence,
-    MTLRenderCommandEncoder, MTLRenderStages, MTLStages,
+    MTL4CommandEncoder, MTL4VisibilityOptions, MTLBarrierScope, MTLBlitCommandEncoder,
+    MTLComputeCommandEncoder, MTLFence, MTLRenderCommandEncoder, MTLRenderStages, MTLStages,
 };
 
 use crate::BridgeError;
@@ -51,6 +58,8 @@ impl PassStages {
     pub const COPY: Self = Self(1);
     /// A render pass, its attachments included.
     pub const RENDER: Self = Self(1 << 1);
+    /// The dispatches of a pass of compute (`docs/design/gpu.md` amendment 62 line 3 (e)).
+    pub const COMPUTE: Self = Self(1 << 2);
 
     /// Both sets of stages.
     #[must_use]
@@ -83,6 +92,9 @@ impl PassStages {
         }
         if self.contains(Self::RENDER) {
             native |= METAL4_RENDER_STAGES;
+        }
+        if self.contains(Self::COMPUTE) {
+            native |= MTLStages::Dispatch;
         }
         native
     }
@@ -159,26 +171,60 @@ pub(crate) fn metal4_barrier(encoder: &ProtocolObject<dyn MTL4CommandEncoder>, c
     1
 }
 
-/// Metal 4: `cut` between two commands of the open pass of copy `encoder` (P139): the barrier of
-/// the queue, which waits for the passes before; then, when the cut waits for copies and the next
-/// command is one, the barrier of the encoder, which waits for the copies of this pass before the
-/// cut, with the stages of a pass of copy alone (the validation of Metal refuses any other stage
-/// in the barrier of an encoder). The pass stays open. One or two messages: how many.
-pub(crate) fn metal4_barriers_in_copy_pass(
+/// Metal 4: `cut` between two commands of the open pass `encoder`, whose work is `kind`, a pass of
+/// copy or of compute (P139; amendment 5 line 1): the barrier of the queue, which waits for the
+/// passes before; then, when the cut waits for the work of `kind` and the next command is of it,
+/// the barrier of the encoder, which waits for the commands of this pass before the cut, with the
+/// stages of `kind` alone (the validation of Metal refuses any other stage in the barrier of an
+/// encoder). The pass stays open. One or two messages: how many.
+pub(crate) fn metal4_barriers_in_pass(
     encoder: &ProtocolObject<dyn MTL4CommandEncoder>,
     cut: Cut,
+    kind: PassStages,
 ) -> u32 {
     let queue = metal4_barrier(encoder, cut);
-    let copies = PassStages::COPY;
-    if !cut.before.contains(copies) || !cut.after.contains(copies) {
+    if !cut.before.contains(kind) || !cut.after.contains(kind) {
         return queue;
     }
     encoder.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions(
-        copies.metal4(),
-        copies.metal4(),
+        kind.metal4(),
+        kind.metal4(),
         MTL4VisibilityOptions::Device,
     );
     queue + 1
+}
+
+/// The messages written at the opening of a pass to order it: those of a cut it takes, counted as
+/// the messages of the cuts, and, under Metal 3, the wait of the chain of the passes of its queue
+/// (amendment 65 line 14), which the tests count apart.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Written {
+    /// The messages of the cut taken.
+    pub(crate) cut: u32,
+    /// The waits of the chain: one under Metal 3, none under Metal 4.
+    pub(crate) chain: u32,
+}
+
+impl Written {
+    /// Metal 4: the barrier of `cut`, if any, written at the opening of the pass of `encoder`
+    /// ([`metal4_barrier`]); no wait of the chain.
+    pub(crate) fn metal4(
+        encoder: &ProtocolObject<dyn MTL4CommandEncoder>,
+        cut: Option<Cut>,
+    ) -> Self {
+        Self {
+            cut: cut.map_or(0, |cut| metal4_barrier(encoder, cut)),
+            chain: 0,
+        }
+    }
+
+    /// Metal 3: the wait of the chain, and the cut, if `cut`, that wait orders.
+    fn chained(cut: bool) -> Self {
+        Self {
+            cut: u32::from(cut),
+            chain: 1,
+        }
+    }
 }
 
 /// Metal 3: the pass of copy `encoder` updates `fence` at its end (the producing side, P139). One
@@ -191,15 +237,56 @@ pub(crate) fn metal3_copy_produces(
     1
 }
 
-/// Metal 3: the pass of copy `encoder` waits for `fence` before its first command (the consuming
-/// side, P139). One message.
-pub(crate) fn metal3_copy_consumes(
+/// Metal 3: the pass of copy `encoder` waits for `fence` before its first command, whether a
+/// `cut` holds it back or not (the chain of the passes of a queue, `docs/design/gpu.md` amendment
+/// 65 line 14). One message; counted as a message of a cut when a cut holds it back.
+pub(crate) fn metal3_copy_opens(
     encoder: &ProtocolObject<dyn MTLBlitCommandEncoder>,
+    fence: &ProtocolObject<dyn MTLFence>,
+    cut: bool,
+) -> Written {
+    encoder.waitForFence(fence);
+    Written::chained(cut)
+}
+
+/// Metal 3: the pass of compute `encoder` updates `fence` at its end (the producing side, P139).
+/// One message.
+pub(crate) fn metal3_compute_produces(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    fence: &ProtocolObject<dyn MTLFence>,
+) -> u32 {
+    encoder.updateFence(fence);
+    1
+}
+
+/// Metal 3: the pass of compute `encoder` waits for `fence` before its first dispatch, whether a
+/// `cut` holds it back or not (the chain of the passes of a queue). One message; counted as a
+/// message of a cut when a cut holds it back.
+pub(crate) fn metal3_compute_opens(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    fence: &ProtocolObject<dyn MTLFence>,
+    cut: bool,
+) -> Written {
+    encoder.waitForFence(fence);
+    Written::chained(cut)
+}
+
+/// Metal 3: a cut inside the pass of compute `encoder`, before its next dispatch (§3.9; amendment 5
+/// line 1): the wait for `fence`, which orders the passes before (Metal evaluates it at the start
+/// of the pass, which orders no less); then the barrier of memory, which orders the dispatches of
+/// this pass before the cut, the dispatches before it keeping their overlap. Two messages.
+pub(crate) fn metal3_compute_cut_in_pass(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     fence: &ProtocolObject<dyn MTLFence>,
 ) -> u32 {
     encoder.waitForFence(fence);
-    1
+    encoder.memoryBarrierWithScope(MTLBarrierScope::Buffers | MTLBarrierScope::Textures);
+    WAIT_AND_BARRIER
 }
+
+/// Fixed (structure): the messages of a cut inside a pass of compute of Metal 3: the wait, then
+/// the barrier of memory.
+const WAIT_AND_BARRIER: u32 = 2;
 
 /// Metal 3: the render pass `encoder` updates `fence` after its stages (the producing side). One
 /// message.
@@ -211,12 +298,155 @@ pub(crate) fn metal3_render_produces(
     1
 }
 
-/// Metal 3: the render pass `encoder` waits for `fence` before its stages (the consuming side). One
-/// message.
-pub(crate) fn metal3_render_consumes(
+/// Metal 3: the render pass `encoder` waits for `fence` before its stages, whether a `cut` holds it
+/// back or not (the chain of the passes of a queue). One message; counted as a message of a cut
+/// when a cut holds it back.
+pub(crate) fn metal3_render_opens(
     encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
     fence: &ProtocolObject<dyn MTLFence>,
-) -> u32 {
+    cut: bool,
+) -> Written {
     encoder.waitForFence_beforeStages(fence, RENDER_PASS_STAGES);
-    1
+    Written::chained(cut)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cut, PassStages};
+    use crate::common::paths;
+    use crate::encode::tests::Stage;
+    use crate::encode::{BufferFill, ReadSource};
+    use crate::memory::{MemoryKind, TextureDesc, TextureFormat, TextureUsage};
+    use crate::queue::ApiPath;
+    use crate::test_support::Must;
+
+    /// `every_pass_of_metal3_waits_for_its_fence` (§3.9; amendment 65 line 14, B16): under Metal 3,
+    /// a pass of copy, a render pass and a pass of copy again, with no cut between them, each wait
+    /// for the fence of the queue at their opening, so that a wait at a later cut follows every
+    /// update before it; under Metal 4, whose barriers wait for every pass before them, none does.
+    /// Fault seen failing: the wait written only for a cut, no pass of Metal 3 waits.
+    #[test]
+    fn every_pass_of_metal3_waits_for_its_fence() {
+        /// The passes the batch opens.
+        const PASSES: u64 = 3;
+        for (_, api) in paths() {
+            let mut stage = Stage::new(api);
+            let buffer = stage.buffer(64);
+            let target = stage
+                .device()
+                .create_texture(&TextureDesc {
+                    width: 1,
+                    height: 1,
+                    format: TextureFormat::Rgba8Unorm,
+                    usage: TextureUsage::RENDER_TARGET,
+                    kind: MemoryKind::Device,
+                })
+                .must();
+            stage.ready();
+            let fill = BufferFill {
+                buffer,
+                offset: 0,
+                bytes: 64,
+                byte: 0,
+            };
+            let mut batch = stage.batch();
+            batch.fill_buffer(stage.device(), &fill).must();
+            batch.clear(stage.device(), target, [0.0; 4]).must();
+            batch.fill_buffer(stage.device(), &fill).must();
+            let expected = match api {
+                ApiPath::Metal3 => PASSES,
+                ApiPath::Metal4 => 0,
+            };
+            assert_eq!(u64::from(batch.chain_waits()), expected, "{api:?}");
+            stage.run(batch);
+        }
+    }
+
+    /// `a_cut_after_a_short_pass_waits_for_the_long_one_before` (§3.9; amendment 65 line 14, M1
+    /// of the conformity), on the card, under Metal 3: a long render pass A clears a target of a
+    /// hundredth of the budget of the memory the device reads (at most 16,384 texels a side), a
+    /// short pass of copy B fills a small buffer without a cut, then a cut from the render passes
+    /// to the copies, then a pass of copy C reads the last texel A cleared: C reads it cleared,
+    /// every time. The risk it watches: the chain removed (a pass waits for the fence only at a
+    /// cut), B updates the fence without waiting for A, and C, waiting for B's update alone, could
+    /// read the texel before A cleared it. Not seen failing on the machine of measure (M2 Max,
+    /// Metal 3 path): without the chain, 64 runs, and a long pass of copy before a short render
+    /// pass, read what A wrote too, the driver holding the order; the test stays, the order being
+    /// the one the check approves on every Metal 3 device (amendment 65 line 14).
+    #[test]
+    fn a_cut_after_a_short_pass_waits_for_the_long_one_before() {
+        /// The thousandths of the budget of the memory of the device, read at the start, the
+        /// target A clears takes: enough for the clearing to last well past the short pass, on
+        /// any device, never a size written.
+        const TARGET_PERMILLE: u64 = 10;
+        /// The thousandths of a whole.
+        const PERMILLE: u64 = 1000;
+        /// The widest side of a 2D texture on every device of the floor (Apple3 and later:
+        /// 16,384 texels, *Metal Feature Set Tables*, read on 2026-12-14).
+        const WIDEST_SIDE: u64 = 16_384;
+        /// The bytes B fills.
+        const SHORT_BYTES: u64 = 64;
+        /// The bytes of one texel of the target.
+        const TEXEL_BYTES: u64 = 16;
+        /// The batches run: one late C is enough to fail.
+        const RUNS: u16 = 8;
+        /// A cut from the render passes to the copies.
+        const RENDER_TO_COPY: Cut = Cut {
+            before: PassStages::RENDER,
+            after: PassStages::COPY,
+        };
+        for (_, api) in paths() {
+            if api != ApiPath::Metal3 {
+                continue;
+            }
+            let mut stage = Stage::new(api);
+            let budget = stage.device().memory_budget().budget_bytes;
+            let side = (budget / PERMILLE * TARGET_PERMILLE / TEXEL_BYTES)
+                .isqrt()
+                .min(WIDEST_SIDE);
+            let long_side = u32::try_from(side).must();
+            let short = stage.buffer(SHORT_BYTES);
+            let target = stage
+                .device()
+                .create_texture(&TextureDesc {
+                    width: long_side,
+                    height: long_side,
+                    format: TextureFormat::Rgba32Float,
+                    usage: TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+                    kind: MemoryKind::Device,
+                })
+                .must();
+            stage.ready();
+            let slot = stage.device().readback_slot(0).must();
+            for run in 1..=RUNS {
+                let value = f32::from(run);
+                let mut batch = stage.batch();
+                batch
+                    .clear(stage.device(), target, [f64::from(value); 4])
+                    .must();
+                let fill = BufferFill {
+                    buffer: short,
+                    offset: 0,
+                    bytes: SHORT_BYTES,
+                    byte: 0,
+                };
+                batch.fill_buffer(stage.device(), &fill).must();
+                batch.cut(stage.device(), &RENDER_TO_COPY).must();
+                let last = ReadSource::Texture {
+                    texture: target,
+                    origin: [long_side - 1, long_side - 1],
+                    extent: [1, 1],
+                    bytes_per_row: TEXEL_BYTES,
+                };
+                batch.read_back(stage.device(), last, slot).must();
+                stage.run(batch);
+                let expected: Vec<u8> = [value; 4].iter().flat_map(|v| v.to_le_bytes()).collect();
+                assert_eq!(
+                    stage.read(slot),
+                    expected,
+                    "run {run}: C read before A was done"
+                );
+            }
+        }
+    }
 }

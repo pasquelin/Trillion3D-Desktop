@@ -29,6 +29,16 @@ use elsewhere as system;
 #[cfg(all(test, any(unix, windows)))]
 mod tests;
 
+/// The stop signals the facade listens to in this process (`docs/design/core.md` amendment 53
+/// point 4): `SIGTERM`, and `SIGINT` and `SIGHUP` unless the launcher of the program ignores them,
+/// read once at the first listening; none before a host listened. What a server of a program that
+/// hears the same signals beside the facade listens to, so that a signal the launcher ignores
+/// stays ignored (the tool `t3dd`, `docs/design/commandes.md`).
+#[cfg(unix)]
+pub fn stop_signals_listened() -> Vec<i32> {
+    unix::listened()
+}
+
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 
 use t3dd_command::Registry;
@@ -125,7 +135,11 @@ impl SignalRoute {
             t3dd_journal::journal!(
                 warn,
                 "engine",
-                "the system asks the stop ({}): the engine stops in order, as engine.stop does; another signal during the stop ends the process {} ms after it (engine.stop.second_signal_exit_ms)",
+                t3dd_base::joined_text!(
+                    "the system asks the stop ({}): the engine stops in order, as engine.stop does; another signal during the stop ends the process {} ms after it (",
+                    StopSettings::SECOND_SIGNAL_EXIT_MS_NAME,
+                    ")"
+                ),
                 signal,
                 self.exit_after_ms
             );
@@ -223,7 +237,11 @@ impl SignalWatch {
             t3dd_journal::journal!(
                 info,
                 "engine",
-                "the stop signals of the system are not listened to (engine.stop.system_signals is off): the system's default ends the process"
+                t3dd_base::joined_text!(
+                    "the stop signals of the system are not listened to (",
+                    StopSettings::SYSTEM_SIGNALS_NAME,
+                    " is off): the system's default ends the process"
+                )
             );
             return None;
         }

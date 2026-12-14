@@ -11,12 +11,16 @@ use t3dd_base::{ErrorCode, NameKey};
 use t3dd_reflect::{TextSpan, ValueEvent};
 
 use crate::codes;
+use crate::commands::edit::AUTHOR_EXTENSION_NAME;
 use crate::fact::fact_names::CPU_LEVELS;
 use crate::fact::{CpuLevel, FactValue};
+use crate::file::JSON_EXTENSION_NAME;
 use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
 use crate::file::text::{FLOAT_64_BITS, Plain, json_string, json_value};
-use crate::file::{AUTO, LineIndex, exact_fact_integer, unknown_name_message};
+use crate::file::{
+    AUTO, BYTE_ORDER_MARK_TEXT, LineIndex, exact_fact_integer, unknown_name_message,
+};
 use crate::index::{DeclIndex, Lookup};
 use crate::own::RegistrySettings;
 use crate::registry::CommandLineSetting;
@@ -29,10 +33,6 @@ pub const FACT_FLAG: &str = "--fact";
 pub const FILE_FLAG: &str = "--settings-file";
 /// Fixed (format): how deep the value of `cpu.levels` nests: an array of objects.
 const LEVELS_DEPTH: usize = 2;
-/// The extension of a file of the author.
-const TOML_EXTENSION: &str = "toml";
-/// The extension of a file of the player.
-const JSON_EXTENSION: &str = "json";
 
 /// The syntax of a file named on the command line, from its extension.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -102,10 +102,10 @@ pub fn settings_file_format(
         .filter(|(stem, rest)| !stem.is_empty() && !rest.contains(['/', '\\']))
         .map(|(_, extension)| extension);
     match extension {
-        Some(extension) if extension.eq_ignore_ascii_case(JSON_EXTENSION) => {
+        Some(extension) if extension.eq_ignore_ascii_case(JSON_EXTENSION_NAME) => {
             Ok(SettingsFileFormat::Json)
         }
-        Some(extension) if extension.eq_ignore_ascii_case(TOML_EXTENSION) => {
+        Some(extension) if extension.eq_ignore_ascii_case(AUTHOR_EXTENSION_NAME) => {
             if cfg!(feature = "author-files") {
                 Ok(SettingsFileFormat::Toml)
             } else {
@@ -116,7 +116,7 @@ pub fn settings_file_format(
             code: codes::FILE_FORMAT_UNKNOWN,
             argument,
             message: format!(
-                "{path}: a file of settings ends in .{TOML_EXTENSION} or .{JSON_EXTENSION}"
+                "{path}: a file of settings ends in .{AUTHOR_EXTENSION_NAME} or .{JSON_EXTENSION_NAME}"
             )
             .into_boxed_str(),
         }),
@@ -248,7 +248,7 @@ fn read_set(
         }
     };
     // A byte-order mark is no part of a value, whatever the kind of the setting.
-    if text.starts_with('\u{feff}') {
+    if text.starts_with(BYTE_ORDER_MARK_TEXT) {
         return Err(refused(
             codes::ARGUMENT_INVALID,
             format!("{target}: the value begins with a byte-order mark (U+FEFF)"),
@@ -545,6 +545,7 @@ fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fact_names;
 
     #[test]
     fn files_are_known_by_their_extension_only() {
@@ -626,7 +627,7 @@ mod tests {
                 ),
                 "level 0: `available`: a count of 32 bits, from 0",
             ),
-            (String::from("cpu.levels=[1, 2"), "cpu.levels"),
+            (String::from("cpu.levels=[1, 2"), CPU_LEVELS),
         ] {
             let error = read_fact(&wrong, 0).err();
             assert_eq!(
@@ -683,20 +684,20 @@ mod tests {
             cores_per_l2: 2,
         }]));
         for (name, value) in [
-            ("cpu.level_ratio", FactValue::Absent),
+            (fact_names::CPU_LEVEL_RATIO, FactValue::Absent),
             (CPU_LEVELS, FactValue::Absent),
             (CPU_LEVELS, levels),
-            ("power.low_power_mode", FactValue::Bool(true)),
+            (fact_names::POWER_LOW_POWER_MODE, FactValue::Bool(true)),
             (
-                "cpu.allowed_units",
+                fact_names::CPU_ALLOWED_UNITS,
                 FactValue::Unsigned(9_007_199_254_740_992),
             ),
-            ("cpu.quota", FactValue::Float(1.0)),
-            ("cpu.quota", FactValue::Float(0.1)),
-            ("os", FactValue::Text(Box::from("8"))),
-            ("os", FactValue::Text(Box::from("null"))),
+            (fact_names::CPU_QUOTA, FactValue::Float(1.0)),
+            (fact_names::CPU_QUOTA, FactValue::Float(0.1)),
+            (fact_names::OS, FactValue::Text(Box::from("8"))),
+            (fact_names::OS, FactValue::Text(Box::from("null"))),
             (
-                "os.user_config_dir",
+                fact_names::USER_CONFIG_DIR,
                 FactValue::Text(Box::from("a\\b\\Zoe\u{308}\n\"x\"")),
             ),
         ] {

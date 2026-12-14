@@ -45,7 +45,7 @@ pub(crate) struct InputState {
 
 /// The resources of the module `input`, for the registry of the types of its world: its state.
 pub(crate) static INPUT_RESOURCES: ResourceSet = ResourceSet {
-    module: "input",
+    module: crate::MODULE_NAME.0,
     resources: &[InputState::DECL],
     events: &[],
 };

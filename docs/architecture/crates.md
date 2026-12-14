@@ -93,7 +93,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 
 | Crate | Chantier | Design | Rôle |
 |-------|:---:|--------|------|
-| `t3dd_geometry` | P3 | `renderer.md` | Meshlet building and geometry processing. |
+| `t3dd_geometry` | P3 | `renderer.md` | Meshlet building, quantization, level-of-detail chains and offline cluster hierarchy, ours. |
 | `t3dd_renderer` | P3 | `renderer.md` | GPU-driven renderer: GPU scene, two-pass culling, visibility buffer. |
 | `t3dd_material` | P3 | `eclairage.md` | Materials and deferred material shading. |
 | `t3dd_lighting` | P3 | `eclairage.md` | Clustered lighting. |

@@ -253,7 +253,10 @@ mod tests {
             (images, true),
         ] {
             port.set_wake_on_return(kinds);
-            let mut input = ImageInput::new(OutputId(0), PublishedCopies::default(), 1, 1);
+            let account = t3dd_alloc::declare_account("test.frame.port")
+                .unwrap_or_else(|_| panic!("an account"));
+            let room = (1, 0, (account, 0));
+            let mut input = ImageInput::new(OutputId(0), PublishedCopies::default(), 1, room);
             input.prepare(false);
             port.finish(Box::new(input), &RunReport::default(), RunOutcome::Done);
             assert_eq!(woken.swap(false, Ordering::SeqCst), wakes, "{kinds:?}");

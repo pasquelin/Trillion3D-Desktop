@@ -43,7 +43,7 @@ t3dd_gpu_module	P2	2	docs/design/gpu.md	lib	The module gpu: the GPU layer with t
 t3dd_shader	P2	2	docs/design/shaders-et-pipelines.md	lib	Shader front ends (Slang and Rust), pipeline creation at load time and on-disk pipeline cache.
 t3dd_render_graph	P2	2	docs/design/render-graph.md	lib	Render graph: passes declared once, compiled off the image, recorded only when they change; aliasing, tile fusion, cuts and async by measured policy.
 t3dd_present	P2	2	docs/design/presentation.md	lib	Presentation, frame pacing, FPS limiter and latency markers.
-t3dd_geometry	P3	3	docs/design/renderer.md	lib	Meshlet building and geometry processing.
+t3dd_geometry	P3	3	docs/design/renderer.md	lib	Meshlet building, quantization, level-of-detail chains and offline cluster hierarchy, ours.
 t3dd_renderer	P3	3	docs/design/renderer.md	lib	GPU-driven renderer: GPU scene, two-pass culling, visibility buffer.
 t3dd_material	P3	3	docs/design/eclairage.md	lib	Materials and deferred material shading.
 t3dd_lighting	P3	3	docs/design/eclairage.md	lib	Clustered lighting.

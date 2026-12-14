@@ -312,16 +312,17 @@ mod set {
     use t3dd_journal::{
         JournalEntry, JournalFilter, JournalGap, JournalLevel, JournalSink, SubjectFilter,
     };
-    use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES, MEMORY_TOTAL_BYTES};
+    use t3dd_settings::fact_names::{
+        CPU_CACHE_LINE_BYTES, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES, MEMORY_TOTAL_BYTES,
+    };
 
     use super::codes::CodeTable;
     use super::forms::{
-        EngineEventWords, EngineInfoResult, EngineStopArgs, EngineStopResult, ErrorCodeEntry,
-        ErrorListArgs, ErrorListResult, JournalChannelEntry, JournalChannelList,
-        JournalClearResult, JournalLine, JournalReadArgs, JournalReadResult, MemoryFactEntry,
-        MemoryInfoResult, MemoryPressureResult, MemoryStatusResult, MemoryTagEntry, MemoryTagList,
-        MemoryTagListArgs, NameEntry, NameGetArgs, NameGetResult, NameStatusResult,
-        ProfilingStatusResult,
+        EngineInfoResult, EngineStopArgs, EngineStopResult, ErrorCodeEntry, ErrorListArgs,
+        ErrorListResult, JournalChannelEntry, JournalChannelList, JournalClearResult, JournalLine,
+        JournalReadArgs, JournalReadResult, MemoryFactEntry, MemoryInfoResult,
+        MemoryPressureResult, MemoryStatusResult, MemoryTagEntry, MemoryTagList, MemoryTagListArgs,
+        NameEntry, NameGetArgs, NameGetResult, NameStatusResult, ProfilingStatusResult,
     };
     use super::{FoundationFacts, MULTIPLAYER_OPTIONS, StopAsk, composition, role_name};
 
@@ -657,7 +658,7 @@ mod set {
                     machine.how_read.page,
                 ),
                 fact(
-                    "memory.cache_line_bytes",
+                    CPU_CACHE_LINE_BYTES,
                     machine.cache_line_bytes.map(u64::from),
                     machine.how_read.cache_line,
                 ),
@@ -695,9 +696,11 @@ mod set {
         let installed = facts.allocator.ok_or_else(|| {
             CommandError::new(
                 command_codes::UNAVAILABLE,
-                t3dd_base::message!(
-                    "the allocator memory.allocator chooses has no build on this target"
-                ),
+                t3dd_base::message!(t3dd_base::joined_text!(
+                    "the allocator ",
+                    crate::settings::memory::MemorySettings::ALLOCATOR_NAME,
+                    " chooses has no build on this target"
+                )),
             )
         })?;
         let info = t3dd_alloc::allocator_info(installed);
@@ -865,7 +868,7 @@ mod set {
     /// 1 service), its place, the origin of the panic and the head of the hash of its message;
     /// then 0. The journal says it in clear, at the level `error`.
     #[event_topic(name = "engine.stopped_on_panic")]
-    pub type StoppedOnPanic = EngineEventWords;
+    pub type StoppedOnPanic;
 }
 
 #[cfg(test)]

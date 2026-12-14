@@ -1053,6 +1053,7 @@ impl Presenter {
 
     /// The size the layer of its surface took last, in pixels: behind the one asked while the
     /// surface is lent for it.
+    #[cfg(feature = "self-test")]
     pub(crate) fn taken(&self) -> LayerExtent {
         self.taken
     }

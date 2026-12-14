@@ -2,7 +2,8 @@
 //! static declaration (`CommandDecl`), the erased entry and plan that call the typed
 //! functions, and a type that names the command (`TypedCommand`, its `CommandRef`, and
 //! `SystemSendable` or `PlayInput` when the declaration admits them); for each type alias
-//! marked `#[event_topic(…)]`, the static declaration of the topic; and the static list of
+//! marked `#[event_topic(…)]`, the static declaration of the topic, its payload
+//! `t3dd_command::EventWords` when the alias names no type; and the static list of
 //! the module, `SET`. Nothing is built at run time, nothing is looked up by name.
 //!
 //! What the tokens tell, the expansion checks at once, each refusal naming the command and
@@ -28,9 +29,9 @@ use syn::{
 
 use crate::Refusals;
 use crate::attrs::{
-    CommandAttrs, Description, EffectWord, EndingAttr, ExampleAttr, ModuleOffWord, PhaseWord,
-    PlayWord, PriorityWord, ResumableWord, ScopeWord, SetAttrs, TopicAttrs, UndoWord, Words,
-    check_plan_attribute, word_named, word_of,
+    CommandAttrs, Description, EffectWord, EndingAttr, ExampleAttr, ModuleOffWord, NameAttr,
+    PhaseWord, PlayWord, PriorityWord, ResumableWord, ScopeWord, SetAttrs, TopicAttrs, UndoWord,
+    Words, check_plan_attribute, word_named, word_of,
 };
 
 /// The name of the static list of a set.
@@ -105,6 +106,85 @@ impl Mark {
     fn name(self) -> &'static str {
         word_of(Self::NAMES, self)
     }
+}
+
+/// The refusal of `#[event_topic]` on an item it cannot mark: what it marks, in each form.
+const TOPIC_MARKS_AN_ALIAS: &str = "`#[event_topic]` marks a type alias of the payload of the \
+                                    topic: `pub type JobProgress;` for the words of an event, \
+                                    `pub type JobProgress = ProgressPayload;` for another type; \
+                                    an alias written without its type has no parameter, no \
+                                    bound and no `where`";
+
+/// An item the parser keeps as tokens that begins as a type alias, `type JobProgress…`: its
+/// attributes, its visibility, its name, and the tokens after the name.
+struct BareAlias {
+    attrs: Vec<Attribute>,
+    vis: syn::Visibility,
+    ident: Ident,
+    rest: TokenStream,
+}
+
+impl syn::parse::Parse for BareAlias {
+    fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+        let attrs = input.call(Attribute::parse_outer)?;
+        let vis = input.parse()?;
+        input.parse::<Token![type]>()?;
+        let ident = input.parse()?;
+        let rest = input.parse()?;
+        Ok(Self {
+            attrs,
+            vis,
+            ident,
+            rest,
+        })
+    }
+}
+
+/// `item`, or, for a topic whose alias is written without its type (`type JobProgress;`,
+/// which the parser keeps as tokens), the same alias whose type is `t3dd_command::EventWords`,
+/// the payload of every topic but a few. A topic whose alias without its type the set cannot
+/// read (`type X<T>;`, `type X: Bound;`, `type X where …;`), or whose mark a `#[cfg_attr(…)]`
+/// poses, is refused, its marks taken out; any other item without a body stays as it is,
+/// refused by the compiler.
+fn with_payload(item: Item, refusals: &mut Refusals) -> Item {
+    let Item::Verbatim(tokens) = &item else {
+        return item;
+    };
+    let Ok(BareAlias {
+        mut attrs,
+        vis,
+        ident,
+        rest,
+    }) = syn::parse2::<BareAlias>(tokens.clone())
+    else {
+        return item;
+    };
+    let topic = attrs
+        .iter()
+        .find(|attr| Mark::of(attr) == Some(Mark::Topic))
+        .map(Spanned::span);
+    if topic.is_some() && syn::parse2::<Token![;]>(rest.clone()).is_ok() {
+        let c = command_crate();
+        return Item::Type(syn::parse_quote_spanned! {ident.span()=>
+            #(#attrs)*
+            #vis type #ident = #c::EventWords;
+        });
+    }
+    let posed = attrs
+        .iter()
+        .any(|attr| Mark::of(attr).is_none() && posed(&attr.meta) == Some(Posed::Mark));
+    if topic.is_none() && !posed {
+        return item;
+    }
+    if let Some(span) = topic {
+        refusals.at(span, TOPIC_MARKS_AN_ALIAS);
+    }
+    let marked = !take_marks(&mut attrs).is_empty();
+    check_conditions(&attrs, marked, refusals);
+    Item::Verbatim(quote! {
+        #(#attrs)*
+        #vis type #ident #rest
+    })
 }
 
 /// The attributes of `item`, for the sorts of items a set reads the marks of.
@@ -404,8 +484,9 @@ struct Topic {
     alias: Ident,
     /// The static it makes, its alias in `SCREAMING_SNAKE_CASE`.
     static_name: Ident,
-    name: LitStr,
-    /// The text of the name, read once.
+    name: NameAttr,
+    /// The text of the name, read once; the path of its constant, as written, for a name
+    /// declared elsewhere.
     text: String,
     summary: String,
     vis: syn::Visibility,
@@ -442,7 +523,8 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
     let mut commands: Vec<(usize, Attribute)> = Vec::new();
     let mut plans: Vec<(String, usize)> = Vec::new();
     let mut topics: Vec<(usize, Attribute)> = Vec::new();
-    for mut item in items {
+    for item in items {
+        let mut item = with_payload(item, &mut refusals);
         let rank = kept.len();
         let marks = match attrs_of(&mut item) {
             Some(attrs) => {
@@ -469,9 +551,7 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
                     Mark::Command | Mark::Plan => {
                         format!("`#[{}]` marks a function of the set", mark.name())
                     }
-                    Mark::Topic => "`#[event_topic]` marks a type alias of the payload of the \
-                                    topic: `pub type JobProgress = ProgressPayload;`"
-                        .to_owned(),
+                    Mark::Topic => TOPIC_MARKS_AN_ALIAS.to_owned(),
                 },
             ),
             (Some(_), Some((mark, attr)), _) => refusals.at(
@@ -1060,7 +1140,8 @@ fn check_conditions(attrs: &[Attribute], marked: bool, refusals: &mut Refusals) 
 }
 
 /// Refuses a topic that meets an earlier one of the set: the same name, or the same static;
-/// or whose static would be the list of the set, `SET`.
+/// or whose static would be the list of the set, `SET`. A name the path of a constant gives is
+/// compared at compile time (`same_name_checks`): its text here is the path.
 fn check_topic(topic: &Topic, earlier: &[Topic], refusals: &mut Refusals) {
     if earlier.iter().any(|other| other.text == topic.text) {
         refusals.at(
@@ -1091,6 +1172,37 @@ fn check_topic(topic: &Topic, earlier: &[Topic], refusals: &mut Refusals) {
     }
 }
 
+/// The checks, at compile time, that `topic` has no name of `earlier` when one of the two is
+/// named by the path of its constant: its text is the path, not the name, so `check_topic`
+/// cannot compare them.
+fn same_name_checks(topic: &Topic, earlier: &[Topic]) -> TokenStream {
+    let c = command_crate();
+    let value = |topic: &Topic| match &topic.name {
+        NameAttr::Text(name) => quote!(#name),
+        NameAttr::Declared(path) => quote!(#path),
+    };
+    let name = value(topic);
+    earlier
+        .iter()
+        .filter(|other| {
+            matches!(topic.name, NameAttr::Declared(_))
+                || matches!(other.name, NameAttr::Declared(_))
+        })
+        .map(|other| {
+            let other_name = value(other);
+            check_at(
+                topic.name.span(),
+                &quote!(!#c::grammar::same_text(#name.as_bytes(), #other_name.as_bytes())),
+                &format!(
+                    "the topics `{}` and `{}` have the same name: a topic is declared once in \
+                     the set",
+                    other.text, topic.text
+                ),
+            )
+        })
+        .collect()
+}
+
 /// Reads one topic.
 fn read_topic(alias: &ItemType, attr: &Attribute, refusals: &mut Refusals) -> Option<Topic> {
     let attrs = match TopicAttrs::read(attr) {
@@ -1110,7 +1222,10 @@ fn read_topic(alias: &ItemType, attr: &Attribute, refusals: &mut Refusals) -> Op
         );
         return None;
     };
-    let text = name.value();
+    let text = match &name {
+        NameAttr::Text(name) => name.value(),
+        NameAttr::Declared(path) => path_text(path),
+    };
     if !alias.generics.params.is_empty() {
         refusals.at(
             alias.generics.span(),
@@ -1612,7 +1727,7 @@ fn name_checks(name: &LitStr, value: &str, what: &str, verb: bool) -> TokenStrea
             if verb {
                 "its verb, `domain.verb` or `domain.verb_object`"
             } else {
-                "its event, `domain.event` or `domain.subdomain.event`"
+                "its event, `domain.event` up to `domain.subdomain.subdomain.event`"
             }
         ),
     ));
@@ -1658,6 +1773,21 @@ fn name_checks(name: &LitStr, value: &str, what: &str, verb: bool) -> TokenStrea
 fn segment_check(text: &LitStr, refusal: &str) -> TokenStream {
     let r = reflect_crate();
     check_at(text.span(), &quote!(#r::is_name_segment(#text)), refusal)
+}
+
+/// A path as it is written, `crate::MODULE_NAME`, for a documentation or a refusal.
+fn path_text(path: &syn::Path) -> String {
+    let segments: Vec<String> = path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect();
+    let joined = segments.join("::");
+    if path.leading_colon.is_some() {
+        format!("::{joined}")
+    } else {
+        joined
+    }
 }
 
 /// The check that `ty` is `Copy`, by the rule of the copy, its refusal written where the type
@@ -1870,17 +2000,40 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
         markers.push(marker);
     }
     let mut topic_statics = Vec::with_capacity(topics.len());
-    for topic in topics {
+    for (at, topic) in topics.iter().enumerate() {
         let static_name = &topic.static_name;
-        let (alias, name, vis) = (&topic.alias, &topic.name, &topic.vis);
+        let (alias, vis) = (&topic.alias, &topic.vis);
         let summary = LitStr::new(&topic.summary, alias.span());
-        let doc = format!("The topic `{}`: {}", topic.text, topic.summary);
-        let mut checks = name_checks(name, &topic.text, "topic", false);
+        let (name, doc, mut checks) = match &topic.name {
+            NameAttr::Text(name) => (
+                quote!(#name),
+                format!("The topic `{}`: {}", topic.text, topic.summary),
+                name_checks(name, &topic.text, "topic", false),
+            ),
+            NameAttr::Declared(path) => (
+                // The constant itself, checked at compile time by the rule the registry applies
+                // when it freezes: the same grammar as a name written here.
+                quote!(#path),
+                format!("The topic that `{}` names: {}", topic.text, topic.summary),
+                check_at(
+                    path.span(),
+                    &quote!(#c::grammar::check_topic_name(#path).is_ok()),
+                    &format!(
+                        "the topic that `{}` names is outside the grammar of names: \
+                         `domain.event` up to `domain.subdomain.subdomain.event`, segments \
+                         `[a-z][a-z0-9_]*` joined by dots, at most \
+                         `t3dd_command::grammar::NAME_MAX_BYTES` bytes",
+                        topic.text
+                    ),
+                ),
+            ),
+        };
         checks.extend(summary_check(
             alias.span(),
             &topic.summary,
             &format!("topic `{}`", topic.text),
         ));
+        checks.extend(same_name_checks(topic, &topics[..at]));
         written.extend(quote! {
             #[doc = #doc]
             #vis static #static_name: #c::TopicDecl = #c::TopicDecl {
@@ -1909,7 +2062,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
         });
     }
     let (module, set_doc) = match &set.module {
-        Some(module) => {
+        Some(NameAttr::Text(module)) => {
             let check = segment_check(
                 module,
                 &format!(
@@ -1924,6 +2077,27 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
                     "The commands and topics of the module `{}`: what its step `declare` gives the \
                      registry.",
                     module.value()
+                ),
+            )
+        }
+        Some(NameAttr::Declared(path)) => {
+            // The name is the declaration's, read where it is written: the set checks it as it
+            // would a name written here, and its documentation names the constant.
+            let shown = path_text(path);
+            let check = check_at(
+                path.span(),
+                &quote!(#r::is_name_segment((#path).0)),
+                &format!(
+                    "the module that `{shown}` names is outside `[a-z][a-z0-9_]*`: a module is named \
+                     by one segment"
+                ),
+            );
+            written.extend(quote!(const _: () = { #check };));
+            (
+                quote!(::core::option::Option::Some(#path)),
+                format!(
+                    "The commands and topics of the module that `{shown}` names: what its step \
+                     `declare` gives the registry."
                 ),
             )
         }

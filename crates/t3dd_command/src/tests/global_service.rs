@@ -3233,11 +3233,18 @@ fn global_calls_written_once_to_the_global_record() -> Outcome {
     let calls: Vec<_> = page
         .calls
         .iter()
-        .map(|call| (call.invocation(), call.rank))
+        .map(|call| (call.invocation(), call.rank, call.job_end))
         .collect();
-    // One entry per call, the prepared one at its start, not again at its end; each with
-    // its rank in its pass.
-    assert_eq!(calls, [(answered, 0), (started, 1)]);
+    // One entry per call, the prepared one at its start, not again as a call at its end, which
+    // enters as the end of its job; each with its rank in its pass.
+    assert_eq!(
+        calls,
+        [
+            (answered, 0, false),
+            (started, 1, false),
+            (started, 0, true)
+        ]
+    );
     assert_eq!(page.missed, 0);
     // A track's record keeps none of them.
     assert!(host.registry.calls(TrackId::MAIN).is_empty());
@@ -3411,12 +3418,14 @@ fn start_held_keeps_its_one_place_and_gives_it_back() -> Outcome {
     Ok(())
 }
 
-/// The invocations of the record of the global commands, with their rank and pass.
+/// The invocations of the record of the global commands, with their rank and pass: the calls,
+/// not the ends of their jobs.
 fn global_record(registry: &Registry) -> Vec<(crate::ids::InvocationId, u32, u64)> {
     registry
         .global_calls_page(0, usize::MAX)
         .calls
         .iter()
+        .filter(|call| !call.job_end)
         .map(|call| (call.invocation(), call.rank, call.pass))
         .collect()
 }
@@ -4101,7 +4110,7 @@ fn exported_session_with_global_calls_replays_alike() -> Outcome {
         .iter()
         .filter_map(|line| match line {
             crate::record::ScriptLine::Call(call) => Some((call.name.clone(), call.tick)),
-            crate::record::ScriptLine::Checkpoint(_) => None,
+            crate::record::ScriptLine::Checkpoint(_) | crate::record::ScriptLine::JobEnd(_) => None,
         })
         .collect();
     assert_eq!(

@@ -47,8 +47,8 @@ pub(crate) const PERMILLE_F64: f64 = PERMILLE as f64;
 /// Fixed (math): the hundredths of a whole, a share written as a percentage.
 pub const PERCENT_F32: f32 = 100.0;
 
-/// Fixed (math): the base of the decimals of a number.
-pub const DECIMAL_BASE_F64: f64 = 10.0;
+/// The base of the decimals of a number, the foundation's (`t3dd_base::DECIMAL_BASE`), as a float.
+pub const DECIMAL_BASE_F64: f64 = t3dd_base::DECIMAL_BASE as f64;
 
 /// The axes of space, x, y and z: the foundation's.
 pub(crate) use t3dd_math::AXES;

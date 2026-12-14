@@ -65,7 +65,7 @@ export CARGO_BUILD_WARNINGS=deny
 
 # The steps a run without argument takes, in this order. They are what a lot passes
 # before its merge: none of them depends on data that changes without a commit.
-default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph math-api bridge-alloc hardcoded release shipped-build test-optimized"
+default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph math-api bridge-alloc sealed-draw hardcoded release shipped-build test-optimized"
 
 # Steps that run only when named: `advisories`, `build-time-tool`, `web-target`,
 # `mobile-targets` and `build-settings` each in a job of its own in the CI, `bench` never
@@ -81,6 +81,39 @@ default_steps="fmt clippy clippy-all-features test test-all-features settings-no
 # `build-settings` builds the crates that read a numeric build setting twice more, at either
 # bound.
 on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture frame-realtime gpu-metal build-settings"
+
+# The steps that do not take the seal of the test shaders. Every other step, default or named,
+# takes it: the seal runs once, just before the first of them a run asks, and its two variables
+# are exported for them: `T3DD_GPU_SHADER_TRUST_KEY`, the public key of development of the
+# machine, which the boundary reads at compile time, and `T3DD_TEST_SHADERS`, the folder of the
+# sealed package the tests of drawing read (docs/design/workspace.md, amendment 49, point 5;
+# amendment 50, point 9). Every step that builds takes the same key: a variable read at compile
+# time that changes rebuilds the crates that read it, and a key turned on and off from one step to
+# the next would rebuild them in turn. `fmt`, `conformity`, `deny` and `advisories` build nothing,
+# and never wait for the seal, which builds the tooling: `conformity` runs on a lot that does not
+# compile. `release` and `shipped-build` build in their own folders, without the two variables: a
+# shipped build never trusts the key of development.
+unsealed_steps="fmt conformity deny advisories release shipped-build"
+
+# The crates whose sealed tests the step `sealed-draw` runs, each in a module `sealed_tests`.
+sealed_crates="t3dd_metal_bridge t3dd_gpu_metal"
+
+# Those of `sealed_crates` that must have sealed tests: on a host of Apple where the seal compiled,
+# such a crate with none fails the step, never passes it with nothing run. `metal-pont-dessin`
+# wrote the first sealed tests and added `t3dd_metal_bridge`; `metal-dessin` adds `t3dd_gpu_metal`
+# (docs/design/workspace.md, amendment 50, point 16).
+sealed_required_crates="t3dd_metal_bridge"
+
+# What the seal gave: empty until it ran, then `passed` or `failed`; the code of its failure; why
+# it compiled nothing (`not_apple`, `no_slangc`), empty when it compiled, read from its result.
+seal_state=""
+seal_failure=""
+seal_skipped=""
+
+# The file of `mktemp` where the seal keeps what it says, while it runs; removed when the script
+# ends, however it ends.
+seal_said=""
+trap '[ -z "$seal_said" ] || rm -f "$seal_said"' EXIT
 
 # The measures `build-time-tool` runs, one trial each, as the argument `mode` of
 # `dev.build_time.measure` names them. Their results are not measures.
@@ -273,7 +306,9 @@ frame_realtime() {
 # surfaces of the tool `t3dd` join this list with the lots that write them.
 command_parity() {
     run_ignored_test xtask commands::tests::parity_dev_commands_reach_every_surface_of_the_tool \
-        && run_ignored_test t3dd_mcp parity_mcp_schemas --arg cargo_args --test --arg cargo_args surface
+        && run_ignored_test t3dd_mcp parity_mcp_schemas --arg cargo_args --test --arg cargo_args surface \
+        && run_ignored_test t3dd_cli terminal::tests::parity_terminal --arg cargo_args --lib \
+        && run_ignored_test t3dd_cli parity_terminal_to_catalog --arg cargo_args --test --arg cargo_args terminal
 }
 
 # The boundary crates and the realizations on them, one test at a time: first without the debug
@@ -287,9 +322,12 @@ command_parity() {
 # the realization of Metal is empty, and the second command must pass saying "0 passed"
 # (docs/design/gpu.md amendment 31 line 6). Its output is echoed as it comes. The first leaves
 # out every test under a module named `by_hand`: the measures, ignored too, run by their name
-# alone, never by a check.
+# alone, never by a check; and every test under a module named `sealed_tests`, which the step
+# `sealed-draw` runs, so that no test runs twice. Like `sealed-draw`, the first fails on a line
+# `skipped:`: a test that read no package, or found no adapter, never passes the step without
+# having run (docs/design/gpu.md amendment 65 line 2).
 bridge_alloc() {
-    local host expected_passed=0
+    local host expected_passed=0 output
     host="$(rustc -vV | sed -n 's/^host: //p')"
     if [ -z "$host" ]; then
         printf 'bridge-alloc: the line `host:` of `rustc -vV` could not be read\n' >&2
@@ -298,13 +336,134 @@ bridge_alloc() {
     case "$host" in
         *apple*) expected_passed=3 ;;
     esac
-    cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 \
-        --skip ::by_hand:: \
-        && (
-            set -o pipefail
-            cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices:: 2>&1 \
-                | tee /dev/stderr | grep "^test result: ok\. $expected_passed passed" >/dev/null
-        )
+    output="$(
+        set -o pipefail
+        cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored \
+            --test-threads=1 --skip ::by_hand:: --skip sealed_tests:: 2>&1 | tee /dev/stderr
+    )" || return 1
+    if printf '%s\n' "$output" | grep -q 'skipped:'; then
+        printf 'bridge-alloc: a test was skipped\n' >&2
+        return 1
+    fi
+    (
+        set -o pipefail
+        cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices:: 2>&1 \
+            | tee /dev/stderr | grep "^test result: ok\. $expected_passed passed" >/dev/null
+    )
+}
+
+# Whether the step `$1` takes the seal of the test shaders: every step but `unsealed_steps`.
+needs_seal() {
+    case " $unsealed_steps " in
+        *" $1 "*) return 1 ;;
+    esac
+    return 0
+}
+
+# Seals the test shaders once (`dev.test_shaders.generate`), in one call: the text of its field
+# `shell_exports` (`--result-text`), the two lines `export` of the folder of the package and of
+# the public key, each value quoted for a shell by the tooling, is evaluated here, never parsed;
+# its third line, when nothing was compiled, a comment `# skipped: <reason>`, gives the reason.
+# What the call says on its error stream is shown as it comes and kept in a file of `mktemp`,
+# which the trap of the script removes whatever happens: a failed call writes its envelope there,
+# whose code, a word of letters, dots and `_`, is kept in `seal_failure`. The key is empty only on
+# a system without Metal where it could not be drawn, which signs nothing (amendment 50,
+# point 10).
+seal_test_shaders() {
+    local status exports
+    seal_said="$(mktemp "${system_temporary%/}/t3dd-seal.XXXXXX")" || {
+        seal_said=""
+        seal_failure="no temporary file for what the seal says"
+        return 1
+    }
+    # Its output is captured through the descriptor 3; its error stream goes through `tee`, shown
+    # and kept; `pipefail` gives the status of the call, not that of `tee`, which ends before the
+    # capture does, so that the file is whole when it is read.
+    exports="$(
+        set -o pipefail
+        { cargo xtask call dev.test_shaders.generate --result-text shell_exports 2>&1 1>&3 \
+            | tee "$seal_said" >&2; } 3>&1
+    )"
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        # The code of the error, the one member `code` of the envelope, wherever it lies in it.
+        seal_failure="$(sed -nE 's/.*"code":"([a-z_.]+)".*/\1/p' "$seal_said" | head -n 1)"
+        if [ -z "$seal_failure" ]; then
+            seal_failure="code unreadable (status $status); what it said ends with: \
+$(tail -c 300 "$seal_said")"
+        fi
+        rm -f "$seal_said"
+        seal_said=""
+        return 1
+    fi
+    rm -f "$seal_said"
+    seal_said=""
+    seal_skipped="$(printf '%s\n' "$exports" | sed -n 's/^# skipped: \([a-z_]*\)$/\1/p')"
+    unset T3DD_GPU_SHADER_TRUST_KEY T3DD_TEST_SHADERS
+    eval "$exports"
+    if [ -z "${T3DD_TEST_SHADERS:-}" ]; then
+        seal_failure="the folder of its package could not be read"
+        return 1
+    fi
+    if [ -n "$seal_skipped" ]; then
+        printf 'test shaders: nothing compiled (%s); the key is exported all the same\n' \
+            "$seal_skipped"
+    fi
+}
+
+# Runs the seal before the first step that needs it, once; fails for every step that needs it when
+# it failed.
+sealed_for_steps() {
+    if [ -z "$seal_state" ]; then
+        seal_state=failed
+        seal_test_shaders && seal_state=passed
+    fi
+    [ "$seal_state" = passed ]
+}
+
+# The sealed tests of drawing, ignored by default, under the profile `test` with its debug
+# assertions: for each crate of `sealed_crates`, the count N of its tests under `sealed_tests::`,
+# listed with `--ignored`, then their run, one at a time, which must say "N passed" and no line
+# `skipped:`. N is never written here: a lot that adds a sealed test does not touch this script.
+# Off Apple's systems the modules are empty: N is 0, said, and the step passes. On a host of Apple
+# where the seal found no `slangc`, nothing runs, and the step says so and passes: it never claims
+# that the tests ran (docs/design/workspace.md, amendment 49, point 6).
+sealed_draw() {
+    local crate listed count output status
+    if [ "$seal_skipped" = no_slangc ]; then
+        printf '%s %s\n' 'sealed-draw: not run, slangc is missing on this Apple host' \
+            '(install it, or set dev.test_shaders.slangc)'
+        return 0
+    fi
+    for crate in $sealed_crates; do
+        listed="$(cargo test -p "$crate" --lib -- --ignored --list sealed_tests::)" || return 1
+        count="$(printf '%s\n' "$listed" | grep -c ': test$')"
+        if [ "$count" -eq 0 ]; then
+            case " $sealed_required_crates " in
+                *" $crate "*)
+                    if [ -z "$seal_skipped" ]; then
+                        printf 'sealed-draw: %s must have sealed tests, and has none\n' \
+                            "$crate" >&2
+                        return 1
+                    fi ;;
+            esac
+            printf 'sealed-draw: %s has no sealed test yet\n' "$crate"
+            continue
+        fi
+        output="$(cargo test -p "$crate" --lib -- --ignored --test-threads=1 --show-output \
+            sealed_tests:: 2>&1)"
+        status=$?
+        printf '%s\n' "$output"
+        if [ "$status" -ne 0 ] \
+            || ! printf '%s\n' "$output" | grep -q "^test result: ok\. $count passed"; then
+            printf 'sealed-draw: %s: its %s sealed tests did not all pass\n' "$crate" "$count" >&2
+            return 1
+        fi
+        if printf '%s\n' "$output" | grep -q 'skipped:'; then
+            printf 'sealed-draw: %s: a sealed test was skipped\n' "$crate" >&2
+            return 1
+        fi
+    done
 }
 
 # Describes the step `$1` when `$2` is `describe`; runs it when `$2` is `run`.
@@ -371,28 +530,33 @@ step() {
             shown="cargo xtask call dev.settings_coverage.check --arg write_report false; its test: cargo test --locked --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument) --test commands_coverage -- --ignored --exact settings_coverage --show-output"
             set -- cargo xtask call dev.settings_coverage.check --arg write_report false ;;
         command-parity)
-            description="parity of the commands of the tooling: the catalogue follows its schema; each command in it, its help and its gate; the tools of MCP follow the catalogue"
-            shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask, then test parity_mcp_schemas of t3dd_mcp (--test surface)"
+            description="parity of the commands: the catalogue of the tooling follows its schema; each command in it, its help and its gate; the tools of MCP follow the catalogue; every command of the catalogue is a subcommand of the terminal t3dd, on three compositions of modules, and the other way"
+            shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask, then test parity_mcp_schemas of t3dd_mcp (--test surface), then tests terminal::tests::parity_terminal (--lib) and parity_terminal_to_catalog (--test terminal) of t3dd_cli"
             set -- command_parity ;;
         bridge-alloc)
             # The boundary crates that exist and the realizations on them; each chooses its
-            # platform by `cfg`, and says "skipped" on a machine without a GPU at the floor
-            # (docs/design/gpu.md, amendment 2, line 23; amendment 22, line 2).
-            description="the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line host: of rustc -vV names apple), none elsewhere, where the library of the realization of Metal is empty"
-            shown="cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --skip ::by_hand::; then cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::, which must say \"3 passed\" on a host of Apple's systems and \"0 passed\" elsewhere"
+            # platform by `cfg`, and says "skipped" on a machine without a GPU at the floor,
+            # which fails the step (docs/design/gpu.md, amendment 2, line 23; amendment 22,
+            # line 2; amendment 65 line 2).
+            description="the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line host: of rustc -vV names apple), none elsewhere, where the library of the realization of Metal is empty; a line skipped: fails the step"
+            shown="cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --skip ::by_hand:: --skip sealed_tests::, which must say no line skipped:; then cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::, which must say \"3 passed\" on a host of Apple's systems and \"0 passed\" elsewhere"
             set -- bridge_alloc ;;
+        sealed-draw)
+            description="the sealed tests of drawing of the boundary of Metal and of its realization, which read the package of the test shaders: their count N listed for each crate, then their run one at a time, which must say N passed and no line skipped:; none off Apple's systems; not run, and said, on a host of Apple without slangc"
+            shown="for t3dd_metal_bridge and t3dd_gpu_metal: cargo test -p <crate> --lib -- --ignored --list sealed_tests:: (N), then cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::, which must say \"N passed\" and no line skipped:"
+            set -- sealed_draw ;;
         gpu-metal)
             description="the conformance suite and the tests on the card of the realization of Metal, under the validation of Metal (MTL_DEBUG_LAYER=1); skipped by each test on a machine without an adapter at the floor"
             set -- env MTL_DEBUG_LAYER=1 cargo test -p t3dd_gpu_metal ;;
         release)
-            description="the release profile compiles"
-            set -- cargo build --workspace --release ;;
+            description="the release profile compiles, without the key of development of the test shaders"
+            set -- env -u T3DD_GPU_SHADER_TRUST_KEY -u T3DD_TEST_SHADERS cargo build --workspace --release ;;
         shipped-build)
             # The proof that the aids of the tests stay out of what is shipped, each program
             # analysed alone in the release profile, in a build directory of its own
             # (docs/design/workspace.md, amendment 46).
             description="no shipped program holds a test or an aid of the tests, the test pattern excepted (tools/hors-livre.tsv): the graph Cargo resolves for each, then the files its own analysis in the release profile read"
-            set -- cargo xtask call dev.shipped_build.check ;;
+            set -- env -u T3DD_GPU_SHADER_TRUST_KEY -u T3DD_TEST_SHADERS cargo xtask call dev.shipped_build.check ;;
         test-optimized)
             # The tests of every crate built in an optimised build with the debug assertions,
             # behind which the test aids sit (`[profile.test-optimized]` of Cargo.toml): the
@@ -476,6 +640,12 @@ fi
 failed=""
 for step_name in $requested; do
     printf '\n== %s\n' "$step_name"
+    if needs_seal "$step_name" && ! sealed_for_steps; then
+        printf 'seal of the test shaders failed: %s\n' "$seal_failure" >&2
+        printf '== %s: FAILED\n' "$step_name"
+        failed="$failed $step_name"
+        continue
+    fi
     if step "$step_name" run; then
         printf '== %s: passed\n' "$step_name"
     else

@@ -30,7 +30,12 @@ pub(crate) fn carry_memory_setting(device: &GpuDevice, values: &dyn SettingSetVa
             journal!(
                 warn,
                 GPU_CHANNEL,
-                "gpu.heap.dedicated_min_bytes and gpu.heap.dedicated_min_permille refused by the open device ({}): the former threshold is kept",
+                t3dd_base::joined_text!(
+                    GpuHeapSettings::DEDICATED_MIN_BYTES_NAME,
+                    " and ",
+                    GpuHeapSettings::DEDICATED_MIN_PERMILLE_NAME,
+                    " refused by the open device ({}): the former threshold is kept"
+                ),
                 error.code()
             );
         }
@@ -62,16 +67,12 @@ pub struct GpuFlightSettings {
     pub images_in_flight_capacity: u32,
 }
 
-/// Fixed (format): the name of `gpu.images_in_flight_capacity`, which the rules of other settings
-/// read and a refusal names: written once.
-pub(crate) const IMAGES_IN_FLIGHT_SETTING: &str = "gpu.images_in_flight_capacity";
-
 /// Setting bound (gpu.table.resource_slots): the fewest cases of the resource table.
 pub(crate) const RESOURCE_SLOTS_LOWEST: u32 = 1_024;
 /// Setting bound (gpu.table.resource_slots): the most cases of the resource table.
 pub(crate) const RESOURCE_SLOTS_HIGHEST: u32 = 16_777_216;
 /// Setting bound (gpu.table.sampler_slots): the fewest cases of the sampler table.
-pub(crate) const SAMPLER_SLOTS_LOWEST: u32 = 16;
+pub const SAMPLER_SLOTS_LOWEST: u32 = 16;
 /// Setting bound (gpu.table.sampler_slots): the most cases of the sampler table.
 pub(crate) const SAMPLER_SLOTS_HIGHEST: u32 = 1_048_576;
 /// Setting bound (gpu.table.memory_permille): the least share of the budget.
@@ -266,7 +267,7 @@ pub struct GpuBindSettings {
 }
 
 /// The settings `gpu.bind.neutral_buffer_bytes` refuses: the one setting of the set.
-const NEUTRAL_BUFFER_IN_CAUSE: &[&str] = &["gpu.bind.neutral_buffer_bytes"];
+const NEUTRAL_BUFFER_IN_CAUSE: &[&str] = &[GpuBindSettings::NEUTRAL_BUFFER_BYTES_NAME];
 
 /// The check of `gpu.bind.neutral_buffer_bytes`: a multiple of its step.
 fn neutral_buffer_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
@@ -275,7 +276,10 @@ fn neutral_buffer_valid(set: &dyn SettingSetValue) -> Result<(), CombinationErro
         Some(bytes) if !bytes.is_multiple_of(u64::from(NEUTRAL_BUFFER_STEP)) => {
             Err(CombinationError {
                 settings: NEUTRAL_BUFFER_IN_CAUSE,
-                reason: "gpu.bind.neutral_buffer_bytes is a multiple of the alignment of a constant a shader reads",
+                reason: t3dd_base::joined_text!(
+                    GpuBindSettings::NEUTRAL_BUFFER_BYTES_NAME,
+                    " is a multiple of the alignment of a constant a shader reads"
+                ),
             })
         }
         _ => Ok(()),
@@ -324,8 +328,8 @@ pub struct GpuMemorySettings {
 
 /// The settings the order of the thresholds refuses.
 const THRESHOLDS_IN_CAUSE: &[&str] = &[
-    "gpu.memory.warning_permille",
-    "gpu.memory.critical_permille",
+    GpuMemorySettings::WARNING_PERMILLE_NAME,
+    GpuMemorySettings::CRITICAL_PERMILLE_NAME,
 ];
 
 /// The check of the thresholds: the warning comes no later than the critical one.
@@ -338,7 +342,11 @@ fn thresholds_ordered(set: &dyn SettingSetValue) -> Result<(), CombinationError>
         ),
         CombinationError {
             settings: THRESHOLDS_IN_CAUSE,
-            reason: "gpu.memory.warning_permille is at most gpu.memory.critical_permille",
+            reason: t3dd_base::joined_text!(
+                GpuMemorySettings::WARNING_PERMILLE_NAME,
+                " is at most ",
+                GpuMemorySettings::CRITICAL_PERMILLE_NAME
+            ),
         },
     )
 }

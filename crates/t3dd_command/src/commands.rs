@@ -37,6 +37,11 @@ pub const COMMAND_SEARCH: &str = "command.search";
 /// The name of `command.describe`, a meta-tool of MCP.
 pub const COMMAND_DESCRIBE: &str = "command.describe";
 
+/// The name of `command.provider.list`, which a refusal of a line of a provider names: written
+/// here, in a module every build holds, and checked against its declaration under the option
+/// `federation`.
+pub(crate) const PROVIDER_LIST: &str = "command.provider.list";
+
 /// The name of `job.wait`, which the surfaces pin.
 pub const JOB_WAIT: &str = "job.wait";
 
@@ -734,6 +739,9 @@ mod declared {
         /// The global commands applied by the service lot of the main track, in the order of
         /// its passes.
         Global,
+        /// The jobs the source of the caller started at the gate, in the order they started:
+        /// each with its job; `track` keeps those of one track.
+        Started,
     }
 
     /// The arguments of `session.list_calls`.
@@ -741,10 +749,11 @@ mod declared {
     #[reflect(name = "session.calls_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct CallsArgs {
-        /// The record read: a track's, or the global commands'.
+        /// The record read: a track's, the global commands', or the starts of the caller's
+        /// source.
         pub scope: CallsScope,
-        /// The track; the main one when absent. Refused with the global record
-        /// (`scope = global`).
+        /// The track; the main one when absent, every track for the starts. Refused with the
+        /// global record (`scope = global`).
         #[reflect(range(0..=TRACK_ARG_MAX))]
         pub track: Option<u32>,
         /// The calls after this number of the record (`next` of a previous page).
@@ -773,9 +782,16 @@ mod declared {
         #[reflect(trusted)]
         pub status: String,
         /// For a global command, the number of the pass of the service lot that applied it:
-        /// passes may share a step. 0 at the boundary of a track.
+        /// passes may share a step. At the boundary of a track, the last pass begun before it.
+        /// 0 for a start.
         #[reflect(range(0..=COUNTER_MAX))]
         pub pass: u64,
+        /// For a start (`scope = started`), the job it started; empty otherwise.
+        #[reflect(trusted)]
+        pub job: String,
+        /// Whether it is the end of a job, applied at a boundary or by the service lot: a
+        /// continuation of the call that started it, not a call.
+        pub job_end: bool,
     }
 
     /// The calls applied.
@@ -828,6 +844,22 @@ mod declared {
         let read = match args.scope {
             CallsScope::Track => registry.calls_page(track, from, limit),
             CallsScope::Global => registry.global_calls_page(from, limit),
+            CallsScope::Started => {
+                let source = ctx.site.source.as_deref().ok_or_else(|| {
+                    built(
+                        codes::UNAVAILABLE,
+                        "the starts are read from the caller's own source".to_owned(),
+                    )
+                })?;
+                list_starts(
+                    registry,
+                    source,
+                    args.track.map(|_| track),
+                    (from, limit),
+                    page,
+                );
+                return Ok(Applied::Done);
+            }
         };
         page.next = read.next;
         page.missed = read.missed;
@@ -846,9 +878,51 @@ mod declared {
                     .map_or(Status::Pending, |status| *status)
                     .as_str()
                     .to_owned(),
+                job: String::new(),
+                job_end: call.job_end,
             });
         }
         Ok(Applied::Done)
+    }
+
+    /// The starts of `source` after the number `from` of its ring, at most `limit`, of `track`
+    /// when given, read in place into `page`: each `pending`, its state at its start (`job.status`
+    /// says it now), with its job.
+    fn list_starts(
+        registry: &Registry,
+        source: &crate::endpoint::CallSource,
+        track: Option<TrackId>,
+        (from, limit): (u64, usize),
+        page: &mut CallList,
+    ) {
+        let mut next = None;
+        let read = source.starts.read_after_while(from, |number, start| {
+            if page.calls.len() >= limit {
+                return core::ops::ControlFlow::Break(());
+            }
+            next = Some(number);
+            if track.is_none_or(|track| track.to_raw() == start.track) {
+                page.calls.push(CallEntry {
+                    invocation: start.invocation(source.id()).to_string(),
+                    name: registry
+                        .command_name(crate::decl::CommandId(start.command))
+                        .map_or_else(String::new, str::to_owned),
+                    tick: start.tick,
+                    rank: 0,
+                    status: Status::Pending.as_str().to_owned(),
+                    pass: 0,
+                    job: t3dd_base::RawHandle::from_word(start.job)
+                        .map(|raw| crate::ids::JobId::from_raw(raw).to_string())
+                        .unwrap_or_default(),
+                    job_end: false,
+                });
+            }
+            core::ops::ControlFlow::Continue(())
+        });
+        // No start visited: past what the read passed (never before `from`, the starts lost
+        // included), so that the next page does not count them again.
+        page.next = next.unwrap_or(read.last);
+        page.missed = read.missed;
     }
 
     /// A script, given whole or named by its path, as `script.run` takes it.
@@ -2678,77 +2752,67 @@ mod declared {
         Ok(plan)
     }
 
-    /// The payload of an event of the foundation: words, read by the command its topic
-    /// names.
-    #[crate::command_result]
-    #[reflect(name = "event.words_payload", default)]
-    #[derive(Clone, Debug, Default, PartialEq)]
-    pub struct WordsPayload {
-        /// The words.
-        pub words: Vec<u64>,
-    }
-
     /// A job moved forward: its ratio and its stage.
     #[event_topic(name = "job.progress")]
-    type JobProgress = WordsPayload;
+    type JobProgress;
 
     /// A job ended.
     #[event_topic(name = "job.finished")]
-    type JobFinished = WordsPayload;
+    type JobFinished;
 
     /// A job paused: it keeps its progress, and runs again at `job.resume`.
     #[event_topic(name = "job.paused")]
-    type JobPaused = WordsPayload;
+    type JobPaused;
 
     /// A paused job runs again, from the progress it kept.
     #[event_topic(name = "job.resumed")]
-    type JobResumed = WordsPayload;
+    type JobResumed;
 
     /// The history of a document changed.
     #[event_topic(name = "history.changed")]
-    type HistoryChanged = WordsPayload;
+    type HistoryChanged;
 
     /// Old steps left under the bound.
     #[event_topic(name = "history.trimmed")]
-    type HistoryTrimmed = WordsPayload;
+    type HistoryTrimmed;
 
     /// The catalogue changed: a reload.
     #[event_topic(name = "command.catalog_changed")]
-    type CatalogChanged = WordsPayload;
+    type CatalogChanged;
 
     /// A command was applied.
     #[event_topic(name = "command.applied")]
-    type CommandApplied = WordsPayload;
+    type CommandApplied;
 
     /// A command waits for a person.
     #[event_topic(name = "confirmation.requested")]
-    type ConfirmationRequested = WordsPayload;
+    type ConfirmationRequested;
 
     /// A confirmation was resolved, `{token, outcome}`: only 1 approves; 0 refused, 2 expired.
     ///
     /// Outcome 3: withdrawn by the end or the stop of the replay that made the request.
     #[event_topic(name = "confirmation.resolved")]
-    type ConfirmationResolved = WordsPayload;
+    type ConfirmationResolved;
 
     /// A gesture closed, and why.
     #[event_topic(name = "gesture.closed")]
-    type GestureClosed = WordsPayload;
+    type GestureClosed;
 
     /// An interrupted write was completed or rolled back.
     #[event_topic(name = "persist.write_resumed")]
-    type WriteResumed = WordsPayload;
+    type WriteResumed;
 
     /// A player entered a world.
     #[event_topic(name = "play.player.added")]
-    type PlayerAdded = WordsPayload;
+    type PlayerAdded;
 
     /// A player left a world.
     #[event_topic(name = "play.player.removed")]
-    type PlayerRemoved = WordsPayload;
+    type PlayerRemoved;
 
     /// Events were lost before they could be read.
     #[event_topic(name = "event.gap")]
-    type EventGap = WordsPayload;
+    type EventGap;
 
     /// Export the calls of this source as a script that replays them, or write it to a path.
     #[command(

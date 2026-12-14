@@ -392,7 +392,7 @@ fn a_project_file_that_raises_the_list_cap_keeps_its_long_list() {
     assert_eq!(
         crate::common::effective(
             &registry,
-            "setting.max_list_items",
+            t3dd_settings::RegistrySettings::MAX_LIST_ITEMS_NAME,
             t3dd_settings::Address::Common
         ),
         SettingValue::Unsigned(2_048)

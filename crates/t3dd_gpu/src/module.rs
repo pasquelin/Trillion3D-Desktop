@@ -63,8 +63,15 @@ use crate::system::{AdapterChoice, GpuSystem};
 /// Fixed (format): the name a project takes the module under, as its manifest writes it
 /// (`[package.metadata.t3dd.module]` of `t3dd_gpu_module`).
 pub const MODULE_NAME: ModuleName = ModuleName("gpu");
-/// Fixed (format): the journal channel of the module.
+/// Fixed (format): the journal channel of the module: another name than `MODULE_NAME`, a channel
+/// of the journal, that happens to be the same word; one may change without the other.
 pub(crate) const GPU_CHANNEL: &str = "gpu";
+
+// The settings, under this module, name it as the provider of its facts without seeing this
+// declaration: the two names held equal (docs/design/reglages.md, amendment 61).
+t3dd_base::named_below! {
+    MODULE_NAME.0 => t3dd_settings::fact_providers::GPU,
+}
 /// Setting default (journal.level.gpu): what the module says of its devices and of its
 /// refusals, read in development; a shipped game keeps its warnings only, the default of the
 /// host being the quieter there (the rule of `journal_level_keys` of the facade).
@@ -112,10 +119,6 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
 
 /// Fixed (format): the name of the thread that opens a device (amendment 52).
 const OPEN_THREAD: &str = "t3dd-gpu-open";
-
-/// Fixed (format): the setting that bounds how long the threads of the module take to end after
-/// its stop: the watcher closes the device, waiting once for the work in flight.
-const STOP_WAIT: &str = "gpu.device.close_wait_ms";
 
 /// The module `gpu`: the realizations the binary holds for its platform, and the reference
 /// backend when the build takes it. Its crate of module writes the one value
@@ -206,8 +209,9 @@ impl GpuModule {
             format!("choose a binary that holds {wanted}")
         } else {
             format!(
-                "choose gpu.backend = {}, or a binary that holds {wanted}",
-                options.join(OPTION_SEPARATOR)
+                "choose {setting} = {}, or a binary that holds {wanted}",
+                options.join(OPTION_SEPARATOR),
+                setting = crate::GpuSettings::BACKEND_NAME
             )
         }
     }
@@ -275,7 +279,10 @@ impl GpuModule {
                         journal!(
                             warn,
                             GPU_CHANNEL,
-                            "gpu.adapter.choice {} names no adapter at the floor ({}): the rule of auto opened {}",
+                            t3dd_base::joined_text!(
+                                crate::GpuAdapterSettings::CHOICE_NAME,
+                                " {} names no adapter at the floor ({}): the rule of auto opened {}"
+                            ),
                             asked,
                             code,
                             adapter.to_string()
@@ -449,7 +456,11 @@ pub fn say_refused_adapter(realization: &str, rank: usize, name: NameId, why: Re
         RefusedWhy::Software => journal!(
             warn,
             GPU_CHANNEL,
-            "the realization {} did not take the adapter rank:{}: it runs on the processor, and gpu.adapter.allow_software refuses it",
+            t3dd_base::joined_text!(
+                "the realization {} did not take the adapter rank:{}: it runs on the processor, and ",
+                crate::GpuAdapterSettings::ALLOW_SOFTWARE_NAME,
+                " refuses it"
+            ),
             realization,
             rank
         ),
@@ -697,7 +708,11 @@ fn os_version(facts: &FactSet) -> Option<OsVersion> {
         journal!(
             warn,
             GPU_CHANNEL,
-            "the fact os.version is absent or unreadable: the identities of the adapters, the key of the pipeline cache, hold no version of the system"
+            t3dd_base::joined_text!(
+                "the fact ",
+                OS_VERSION,
+                " is absent or unreadable: the identities of the adapters, the key of the pipeline cache, hold no version of the system"
+            )
         );
     }
     read
@@ -726,7 +741,7 @@ impl ModuleDefinition for GpuModule {
         declared.commands(&commands::read::SET);
         declared.commands(&commands::surface::SET);
         declared.resources(&GPU_RESOURCES);
-        declared.stop_wait(STOP_WAIT);
+        declared.stop_wait(GpuDeviceSettings::CLOSE_WAIT_MS_NAME);
         Ok(declared)
     }
 
@@ -866,7 +881,11 @@ impl Live {
                 journal!(
                     warn,
                     GPU_CHANNEL,
-                    "the fact gpu.adapter_count was not published: {}",
+                    t3dd_base::joined_text!(
+                        "the fact ",
+                        GPU_ADAPTER_COUNT,
+                        " was not published: {}"
+                    ),
                     error.code
                 );
             }

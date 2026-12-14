@@ -28,12 +28,14 @@ requires = []
 active-by-default = true
 initial-state = { development = "on", shipped = "on" }
 
-# The essay of the calls log of the self-test (docs/design/editeur.md, amendment 16, point 2): what
-# it compares at each image (a copy of what is kept, the calls and the gestures put back since)
-# lives only in a build that turns it on, never in the editor shipped. The rest of the self-test
-# leaves the editor shipped with the lot `editeur-auto-essai-hors-livre` (§14.2).
+# The self-test (`--self-test`, docs/design/editeur.md, step 4b and amendment 16, point 10): its
+# script, its orders, what it reads at each image (the essay of the calls log among them) and the
+# option of the command line that starts it live only in a build that turns it on
+# (`cargo run --release -p t3dd_editor --features self-test -- --self-test`), never in the editor
+# shipped; no dependency, no `default`, turns it on. It turns on the aids of the controls the
+# self-test reads (`t3dd_controls/self-test`).
 [features]
-self-test = []
+self-test = ["t3dd_controls/self-test"]
 
 # The program the editor is launched by: `cargo run -p t3dd_editor`.
 [[bin]]
@@ -115,6 +117,9 @@ t3dd_controls = { path = "../t3dd_controls" }
 t3dd_profiling = { path = "../t3dd_profiling" }
 
 [dev-dependencies]
+# For the tests only: the settings `project.*` of the tools of a project, which no host links,
+# pinned with every other public name of the engine (`engine_settings/declared_names_tests.rs`).
+t3dd_project_settings = { path = "../t3dd_project_settings" }
 # For the tests only: the wait for a fact of the test kit, bounded (`test_support::until_within`).
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 # For the tests only: counts the allocations of a thread, to prove that a text and an icon already

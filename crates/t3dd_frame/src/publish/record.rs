@@ -46,7 +46,8 @@ pub const TRANSFORM_RECORD_ALIGN: usize = 16;
 #[repr(C, align(16))]
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct TransformRecord {
-    /// The dense index of the instance: the index of the entity.
+    /// The index of the entity in its world, without its generation; each consumer maps it to
+    /// its own places.
     pub instance: u32,
     /// The flags (`flags`).
     pub flags: u32,
@@ -117,6 +118,22 @@ impl TransformRecord {
             flags,
             ..Self::default()
         }
+    }
+
+    /// Whether `other` holds the same bits, word for word, as the card reads them: a `NaN` equals
+    /// itself, `-0.0` differs from `0.0`.
+    #[inline]
+    pub(crate) fn same_bits(&self, other: &Self) -> bool {
+        fn same(a: &[f32], b: &[f32]) -> bool {
+            a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+        }
+        self.instance == other.instance
+            && self.flags == other.flags
+            && self._reserved == other._reserved
+            && same(&self.position_high, &other.position_high)
+            && same(&self.position_low, &other.position_low)
+            && same(&self.rotation, &other.rotation)
+            && same(&self.scale, &other.scale)
     }
 
     /// Whether the record carries every flag of `mask`.
