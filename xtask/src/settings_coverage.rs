@@ -438,7 +438,7 @@ impl RunFolder {
             std::fs::read_dir(folder.path()).is_ok_and(|files| {
                 files.flatten().any(|file| {
                     file.path().extension()
-                        == Some(std::ffi::OsStr::new(t3dd_settings::JSON_EXTENSION_NAME))
+                        == Some(std::ffi::OsStr::new(t3dd_base::JSON_EXTENSION_NAME))
                 })
             })
         })

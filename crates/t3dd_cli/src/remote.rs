@@ -27,7 +27,7 @@ const FULL_CATALOG: &str = r#"{"format":"full"}"#;
 /// fingerprint.
 const CACHED_PREFIX: &str = "catalog-";
 /// Fixed (format): the end of the name of a catalogue kept on the disk: a file of JSON.
-const CACHED_SUFFIX: &str = t3dd_settings::JSON_EXTENSION;
+const CACHED_SUFFIX: &str = t3dd_base::JSON_EXTENSION;
 
 /// A host reached through the link.
 pub(crate) struct RemoteHost {

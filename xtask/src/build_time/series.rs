@@ -65,9 +65,8 @@ const FALLBACK_TARGET: &str = crate::workspace::DEFAULT_BUILD_FOLDER;
 
 /// The extensions of the files of a series besides its result and what the measure said: its
 /// result set aside, its result kept when it could not be written.
-const FAILED_EXTENSION: &str = t3dd_base::joined_text!("failed", t3dd_settings::JSON_EXTENSION);
-const UNWRITTEN_EXTENSION: &str =
-    t3dd_base::joined_text!("unwritten", t3dd_settings::JSON_EXTENSION);
+const FAILED_EXTENSION: &str = t3dd_base::joined_text!("failed", t3dd_base::JSON_EXTENSION);
+const UNWRITTEN_EXTENSION: &str = t3dd_base::joined_text!("unwritten", t3dd_base::JSON_EXTENSION);
 
 /// What a series is asked to do.
 #[derive(Debug, PartialEq, Eq)]
@@ -158,7 +157,7 @@ impl Files {
     fn in_folder(folder: PathBuf, name: &str) -> Self {
         let file = |extension: &str| folder.join(format!("{name}.{extension}"));
         Self {
-            result: file(t3dd_settings::JSON_EXTENSION_NAME),
+            result: file(t3dd_base::JSON_EXTENSION_NAME),
             log: file(LOG_EXTENSION),
             failed: file(FAILED_EXTENSION),
             unwritten: file(UNWRITTEN_EXTENSION),

@@ -17,7 +17,7 @@ const HOST_FILE_PREFIX: &str = "h";
 /// Fixed (format): the end of the name of the socket.
 const SOCKET_SUFFIX: &str = ".sock";
 /// Fixed (format): the end of the name of the announcement: a file of JSON.
-const ANNOUNCEMENT_SUFFIX: &str = t3dd_settings::JSON_EXTENSION;
+const ANNOUNCEMENT_SUFFIX: &str = t3dd_base::JSON_EXTENSION;
 /// Fixed (format): the end of the name of the file of the token.
 const TOKEN_SUFFIX: &str = ".token";
 

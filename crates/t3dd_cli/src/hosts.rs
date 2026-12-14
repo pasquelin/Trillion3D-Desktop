@@ -58,7 +58,7 @@ pub(crate) fn announced_hosts_where(
     for entry in entries {
         let file = entry?.path();
         if file.extension().and_then(|extension| extension.to_str())
-            != Some(t3dd_settings::JSON_EXTENSION_NAME)
+            != Some(t3dd_base::JSON_EXTENSION_NAME)
         {
             continue;
         }
