@@ -26,6 +26,9 @@ pub(crate) struct TreeHeld {
     leader: Child,
     /// The status of the leader once reaped: from then on, the group is forgotten.
     reaped: Option<ExitStatus>,
+    /// The leader was reaped by another (the system, for a launcher that ignores `SIGCHLD`): its
+    /// number may be another's, nothing is sent to it, nothing waits for it.
+    reaped_elsewhere: bool,
     /// The steps of the tree, in their order, for the tests of the transport.
     #[cfg(all(test, feature = "provider"))]
     pub(crate) probe: Option<std::sync::Arc<crate::tests::probe::Probe>>,
@@ -42,6 +45,7 @@ impl TreeHeld {
         Ok(Self {
             leader,
             reaped: None,
+            reaped_elsewhere: false,
             #[cfg(all(test, feature = "provider"))]
             probe: None,
         })
@@ -81,7 +85,7 @@ impl TreeHeld {
     /// so the group's, can aim at no other process. No one left in the group counts for a
     /// success.
     pub(crate) fn last_signal(&self) {
-        if self.reaped.is_some() {
+        if !self.held() {
             return;
         }
         #[cfg(all(test, feature = "provider"))]
@@ -96,7 +100,7 @@ impl TreeHeld {
     /// Sends `signal` to the whole group, while its leader is not reaped: whether it was sent
     /// (`ESRCH`, no one left in the group, is a success).
     pub(crate) fn signal_group(&self, signal: Signal) -> bool {
-        if self.reaped.is_some() {
+        if !self.held() {
             return false;
         }
         match kill_process_group(self.leader(), signal) {
@@ -119,6 +123,11 @@ impl TreeHeld {
     ///
     /// The refusal of the system to wait without reaping (`end`), or to reap.
     pub(crate) fn reap(&mut self, end: LeaderEnd) -> io::Result<ExitStatus> {
+        if self.reaped_elsewhere {
+            return Err(end.err().unwrap_or_else(|| {
+                io::Error::from_raw_os_error(rustix::io::Errno::CHILD.raw_os_error())
+            }));
+        }
         let status = match self.reaped {
             Some(status) => status,
             None => {
@@ -150,15 +159,27 @@ impl TreeHeld {
     /// Kills the leader alone, while it is not reaped: its number can aim at no other process.
     /// A leader ended already refuses it, which changes nothing.
     fn kill_leader(&mut self) {
-        if self.reaped.is_none() {
+        if self.held() {
             let _killed = self.leader.kill();
         }
+    }
+
+    /// Whether the leader is still this tree's: not reaped, by it or by another.
+    fn held(&self) -> bool {
+        self.reaped.is_none() && !self.reaped_elsewhere
+    }
+
+    /// Says the leader was reaped by another (`ECHILD`): from then on, nothing is sent to its
+    /// number, which may be another's, and nothing waits for it.
+    #[cfg(feature = "runs")]
+    pub(crate) fn forget_reaped_elsewhere(&mut self) {
+        self.reaped_elsewhere = true;
     }
 }
 
 impl Drop for TreeHeld {
     fn drop(&mut self) {
-        if self.reaped.is_none() {
+        if self.held() {
             self.stop_whole();
             // A destruction has no one to tell of a refusal to reap.
             let _reaped = self.reap(Ok(()));

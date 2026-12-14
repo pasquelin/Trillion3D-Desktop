@@ -76,8 +76,10 @@ const LAUNCHES_NO_PROGRAM: bool = cfg!(any(
 /// Where the standard streams of a launch go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunOutputs {
-    /// Two files made new (`File::create_new`): no pipe, which no one would read, and which a
-    /// holder outside the tree would keep open; the input closed. The form of the compilers.
+    /// Two files made new (`File::create_new`), at two different paths (the same path twice is
+    /// refused): no pipe, which no one would read, and which a holder outside the tree would keep
+    /// open; the input closed. The form of the compilers. A launch refused after they were made
+    /// removes them.
     Files {
         /// The file of the standard output.
         stdout: PathBuf,
@@ -229,6 +231,10 @@ pub(crate) struct Table {
     free: Vec<u32>,
     /// The ends not taken yet.
     ended: Vec<(ToolRunId, ToolRunEnd)>,
+    /// The launches the thread of every end looks at in its next round, whatever woke it: those
+    /// just put in the table, and those whose end a thread of their own said.
+    #[cfg(unix)]
+    pub(crate) to_check: Vec<ToolRunId>,
     /// The destruction started: the thread stops every tree and ends.
     pub(crate) closing: bool,
 }
@@ -382,6 +388,8 @@ impl ToolRuns {
                     places: Vec::new(),
                     free: Vec::new(),
                     ended: Vec::new(),
+                    #[cfg(unix)]
+                    to_check: Vec::new(),
                     closing: false,
                 }),
                 wake,
@@ -415,7 +423,10 @@ impl ToolRuns {
         }
         let deadline = launch.deadline;
         match command_of(launch) {
-            Ok(command) => self.backend.start(&self.shared, run, command, deadline),
+            Ok((command, outputs)) => {
+                self.backend
+                    .start(&self.shared, run, command, outputs, deadline);
+            }
             Err(reason) => self.shared.end_now(run, ToolRunEnd::NotLaunched { reason }),
         }
         Ok(run)
@@ -447,9 +458,23 @@ impl Drop for ToolRuns {
     }
 }
 
+/// The output files a launch made, removed when it is refused after they were made.
+pub(crate) struct OutputFiles(Option<(PathBuf, PathBuf)>);
+
+impl OutputFiles {
+    /// Removes the files made: the launch is refused, nothing ran.
+    pub(crate) fn remove(self) {
+        if let Some((stdout, stderr)) = self.0 {
+            // A file the system will not remove has no one to tell: the end says the refusal.
+            let _removed = std::fs::remove_file(stdout);
+            let _removed = std::fs::remove_file(stderr);
+        }
+    }
+}
+
 /// The command of `launch`: its program, its arguments, its folder, its variables added, its
-/// streams; or why nothing is launched.
-fn command_of(launch: ToolLaunch) -> Result<Command, String> {
+/// streams, and the output files it made; or why nothing is launched, the files made removed.
+fn command_of(launch: ToolLaunch) -> Result<(Command, OutputFiles), String> {
     if launch
         .deadline
         .is_some_and(|deadline| deadline.after > RUN_DEADLINE_MOST)
@@ -464,25 +489,38 @@ fn command_of(launch: ToolLaunch) -> Result<Command, String> {
         .args(launch.args)
         .current_dir(launch.folder)
         .envs(launch.env);
-    match &launch.outputs {
+    let outputs = match launch.outputs {
         RunOutputs::Files { stdout, stderr } => {
+            if stdout == stderr {
+                return Err(format!(
+                    "the two output files are one path, {}: each stream needs its own",
+                    stdout.display()
+                ));
+            }
             let made = |path: &PathBuf| {
                 File::create_new(path).map_err(|error| {
                     format!("the output file {} was not made: {error}", path.display())
                 })
             };
-            command
-                .stdin(Stdio::null())
-                .stdout(made(stdout)?)
-                .stderr(made(stderr)?);
+            let out = made(&stdout)?;
+            let err = match made(&stderr) {
+                Ok(err) => err,
+                Err(reason) => {
+                    let _removed = std::fs::remove_file(&stdout);
+                    return Err(reason);
+                }
+            };
+            command.stdin(Stdio::null()).stdout(out).stderr(err);
+            OutputFiles(Some((stdout, stderr)))
         }
         RunOutputs::Inherited => {
             #[cfg(unix)]
             command.stdin(Stdio::null());
             command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+            OutputFiles(None)
         }
-    }
-    Ok(command)
+    };
+    Ok((command, outputs))
 }
 
 /// The reason a launch refused by the system gives.

@@ -33,7 +33,7 @@ provider = ["dep:t3dd_command", "t3dd_command/federation", "dep:t3dd_journal", "
 # wait as the transport; one thread for every end: `pidfd` and `epoll` under Linux, `SIGCHLD`
 # through a pair of sockets and `poll` under the other Unix systems, a runtime of `tokio` on one
 # thread under Windows (`tokio` and its option `process`, `process-wrap` and its option `tokio1`,
-# under Windows only). Without `provider`, `tokio` is never taken.
+# under Windows only). Without `runs`, `tokio` is never taken.
 runs = [
     "dep:t3dd_base",
     "dep:t3dd_command",

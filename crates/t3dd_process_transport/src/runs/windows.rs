@@ -22,7 +22,9 @@ use process_wrap::tokio::{ChildWrapper, CommandWrap, JobObject, JobObjectChild, 
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot};
 
-use super::{RunDeadline, Shared, StopAsk, ToolRunEnd, ToolRunId, WAIT_THREAD, launch_refused};
+use super::{
+    OutputFiles, RunDeadline, Shared, StopAsk, ToolRunEnd, ToolRunId, WAIT_THREAD, launch_refused,
+};
 use crate::locked;
 
 /// A launch in flight: the lane that stops it.
@@ -54,6 +56,8 @@ struct Request {
     command: Command,
     /// Its deadline.
     deadline: Option<RunDeadline>,
+    /// The output files it made, removed when it is refused.
+    outputs: OutputFiles,
     /// Its stop, sent by `cancel` or by the destruction, even before it is launched.
     stopped: oneshot::Receiver<()>,
 }
@@ -70,37 +74,41 @@ enum Race {
 
 impl Backend {
     /// Hands `command` to the thread, born first; the launch is in the table before it returns,
-    /// so that a cancel that follows reaches it.
+    /// so that a cancel that follows reaches it. A launch refused removes the output files it made
+    /// (`outputs`).
     pub(crate) fn start(
         &self,
         shared: &Arc<Shared>,
         run: ToolRunId,
         command: Command,
+        outputs: OutputFiles,
         deadline: Option<RunDeadline>,
     ) {
-        let mut born = locked(&self.born);
-        if born.is_none() {
-            match bear(shared) {
-                Ok(new) => *born = Some(new),
-                Err(error) => {
-                    drop(born);
-                    shared.end_now(run, ToolRunEnd::wait_not_made(&error));
-                    return;
-                }
+        let requests = {
+            let mut born = locked(&self.born);
+            match &mut *born {
+                Some(born) => Ok(born.requests.clone()),
+                None => bear(shared).map(|new| born.insert(new).requests.clone()),
             }
-        }
+        };
+        let requests = match requests {
+            Ok(requests) => requests,
+            Err(error) => {
+                outputs.remove();
+                shared.end_now(run, ToolRunEnd::wait_not_made(&error));
+                return;
+            }
+        };
         let (stop, stopped) = oneshot::channel();
         locked(&shared.table).hold(run, Run { stop: Some(stop) });
-        let handed = born.as_ref().map(|born| {
-            born.requests.send(Request {
-                run,
-                command,
-                deadline,
-                stopped,
-            })
-        });
-        drop(born);
-        if !matches!(handed, Some(Ok(()))) {
+        if let Err(unsent) = requests.send(Request {
+            run,
+            command,
+            deadline,
+            outputs,
+            stopped,
+        }) {
+            unsent.0.outputs.remove();
             not_launched(shared, run, "the thread of the ends is gone");
         }
     }
@@ -158,32 +166,31 @@ fn serve(shared: &Arc<Shared>, runtime: &Runtime, mut received: mpsc::UnboundedR
     #[cfg(test)]
     shared.probe.wait_thread_born();
     runtime.block_on(async {
-        let mut tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+        let mut tasks = tokio::task::JoinSet::new();
         while let Some(request) = received.recv().await {
-            tasks.retain(|task| !task.is_finished());
-            if let Some(task) = launch(shared, request) {
-                tasks.push(task);
-            }
+            // The tasks ended let go, without a walk of those in flight.
+            while tasks.try_join_next().is_some() {}
+            launch(shared, request, &mut tasks);
         }
-        for task in tasks {
-            // A task that fell has dropped its child: its job closed, its tree stopped.
-            let _ended = task.await;
-        }
+        // A task that fell has dropped its child: its job closed, its tree stopped.
+        while tasks.join_next().await.is_some() {}
     });
 }
 
-/// Launches `request` in a job of its own, and the task that waits for its end: none when nothing
-/// was launched, its end kept then.
-fn launch(shared: &Arc<Shared>, request: Request) -> Option<tokio::task::JoinHandle<()>> {
+/// Launches `request` in a job of its own, and the task that waits for its end in `tasks`; when
+/// nothing was launched, its end kept and its output files removed.
+fn launch(shared: &Arc<Shared>, request: Request, tasks: &mut tokio::task::JoinSet<()>) {
     let Request {
         run,
         command,
         deadline,
+        outputs,
         stopped,
     } = request;
     if locked(&shared.table).closing {
+        outputs.remove();
         not_launched(shared, run, "the launches are closing");
-        return None;
+        return;
     }
     let program = command.get_program().to_owned();
     let mut wrapped = CommandWrap::from(tokio::process::Command::from(command));
@@ -191,31 +198,33 @@ fn launch(shared: &Arc<Shared>, request: Request) -> Option<tokio::task::JoinHan
     let child = match wrapped.spawn() {
         Ok(child) => child,
         Err(error) => {
+            outputs.remove();
             shared.end_now(
                 run,
                 ToolRunEnd::NotLaunched {
                     reason: launch_refused(&program, &error),
                 },
             );
-            return None;
+            return;
         }
     };
     if !(child.as_ref() as &dyn Any).is::<JobObjectChild>() {
         // Without a job, nothing runs: dropped, the child is killed (`KillOnDrop`).
         drop(child);
+        outputs.remove();
         not_launched(
             shared,
             run,
             "the program was launched outside a job object: its tree could not be stopped",
         );
-        return None;
+        return;
     }
     let started = Instant::now();
     let shared = Arc::clone(shared);
-    Some(tokio::spawn(async move {
+    let _task = tasks.spawn(async move {
         let end = wait_run(child, started, deadline, stopped).await;
         shared.end_now(run, end);
-    }))
+    });
 }
 
 /// Ends the launch `run`, held in the table, with `reason`: nothing runs.
@@ -257,7 +266,10 @@ async fn wait_run(
         .await
     };
     // The whole job, the leader and what it left: terminated (`TerminateJobObject`).
-    let _terminated = child.start_kill();
+    if child.start_kill().is_err() {
+        // The job not terminated: the leader at least, by its own handle.
+        let _killed = child.inner_mut().start_kill();
+    }
     let end = match race {
         Race::Ended(Ok(status)) => ToolRunEnd::Exited { status },
         Race::Ended(Err(error)) => ToolRunEnd::unreadable(&error),

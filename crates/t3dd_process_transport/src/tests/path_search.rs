@@ -25,5 +25,9 @@ fn programs_on_path_finds_the_first() -> Outcome {
     let found = programs_on_path(&path, PROGRAM);
     assert_eq!(found, vec![second.join(PROGRAM), first.join(PROGRAM)]);
     assert!(programs_on_path(&std::env::join_paths([empty])?, PROGRAM).is_empty());
+    // An empty entry and a relative one are skipped, whatever the current folder holds.
+    let relative = std::path::Path::new(PROGRAM);
+    let path = std::env::join_paths([std::path::Path::new(""), relative, first.as_path()])?;
+    assert_eq!(programs_on_path(&path, PROGRAM), vec![first.join(PROGRAM)]);
     Ok(())
 }

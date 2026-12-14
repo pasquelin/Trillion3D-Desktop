@@ -9,7 +9,11 @@ use std::io;
 ///
 /// The system refuses the reading: a number that is no signal (`EINVAL`).
 pub fn is_ignored(signal: i32) -> io::Result<bool> {
-    let mut in_force = libc::sigaction::default();
+    // SAFETY: `libc::sigaction` is a plain structure of the C library (a handler address, a mask
+    // of signals, flags, and under Linux a restorer that is an `Option` of a function): all its
+    // bits at zero are a valid value of each field (`SIG_DFL`, an empty mask, no flag, `None`),
+    // which the reading below overwrites whole. Not every system gives it `Default`.
+    let mut in_force: libc::sigaction = unsafe { core::mem::zeroed() };
     // SAFETY: `sigaction` with a null new action only writes the action in force into
     // `in_force`, a whole `sigaction` this frame owns and that outlives the call; it installs
     // nothing and touches no other memory (POSIX `sigaction`, "If act is a null pointer, signal

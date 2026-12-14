@@ -4,14 +4,16 @@
 //! - **Linux**: a descriptor of each leader (`pidfd_open`), readable once the leader ended, all
 //!   awaited by one `epoll` with the nearest deadline for a delay;
 //! - **the other Unix systems**: `SIGCHLD`, whose handler (`signal-hook`, `low_level::pipe`)
-//!   writes one byte on a pair of sockets, awaited by `poll`; the thread then asks each leader in
-//!   flight, by a wait without reaping that never blocks, whether it ended.
+//!   writes one byte on a pair of sockets, awaited by `poll`; after such a byte, the thread asks
+//!   each leader in flight, by a wait without reaping that never blocks, whether it ended.
 //!
-//! The same pair carries the nudges of the callers (a launch put in the table, a cancel, the
-//! destruction): the byte written after a leader is put in the table makes the thread look at it,
-//! so an end that came before is never lost. A launcher that ignores `SIGCHLD` (its children would
-//! be reaped by the system) falls back to a thread per launch, as a Linux without descriptors of
-//! processes does: [`wait_end_blocking`].
+//! The same pair carries the nudges of the callers (a launch put in the table, the end said by a
+//! thread of a launch, the destruction), each one byte [`NUDGE_BYTE`] that the byte of the
+//! handler never is: a nudge makes the thread look at the launches its table names alone, so a
+//! burst of launches costs one look per launch; the byte written after a leader is put in the table
+//! makes the thread look at it, so an end that came before is never lost. A launcher that ignores
+//! `SIGCHLD` (its children would be reaped by the system) falls back to a thread per launch, as a
+//! Linux without descriptors of processes does: [`wait_end_blocking`].
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -33,12 +35,16 @@ pub(crate) enum EndWay {
 /// What woke the thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Woken {
-    /// Every leader in flight is to be asked (the other Unix systems than Linux, after a byte).
+    /// Every leader in flight is to be asked: a byte of `SIGCHLD` came (the other Unix systems
+    /// than Linux), or the wait was refused.
     pub(crate) every: bool,
     /// Nothing was read: no byte on the pair, no leader ready (a delay that passed); for the tests.
     #[cfg(test)]
     pub(crate) quiet: bool,
 }
+
+/// Fixed (format): the byte of a nudge of the callers; the handler of `SIGCHLD` writes another.
+const NUDGE_BYTE: u8 = b'n';
 
 /// Fixed (structure): the bytes read from the pair at once; it holds bytes that only wake.
 const DRAIN_BYTES: usize = 64;
@@ -52,6 +58,24 @@ const PAIR_KEY: u64 = u64::MAX;
 #[cfg(target_os = "linux")]
 const EVENTS_AT_ONCE: usize = 64;
 
+/// The buffer of the events of one wait, made once by the thread that waits ([`event_buffer`]):
+/// under Linux, the events of `epoll`; nothing elsewhere.
+#[cfg(target_os = "linux")]
+pub(crate) type EventBuffer = Vec<rustix::event::epoll::Event>;
+
+/// The buffer of the events of one wait, made once by the thread that waits ([`event_buffer`]):
+/// under Linux, the events of `epoll`; nothing elsewhere.
+#[cfg(not(target_os = "linux"))]
+pub(crate) type EventBuffer = ();
+
+/// The buffer of the events of one wait: its one allocation, on the thread that waits.
+pub(crate) fn event_buffer() -> EventBuffer {
+    #[cfg(target_os = "linux")]
+    {
+        Vec::with_capacity(EVENTS_AT_ONCE)
+    }
+}
+
 /// The side of the grouped wait the callers share: the nudge, the way, and under Linux the
 /// `epoll` the descriptors of the leaders are put in.
 pub(crate) struct EndSignals {
@@ -64,14 +88,11 @@ pub(crate) struct EndSignals {
     epoll: std::os::fd::OwnedFd,
 }
 
-/// What the thread holds: the read end of the pair, the buffer of the events, and what it put on
-/// `SIGCHLD`, taken back at its destruction.
+/// What the thread holds: the read end of the pair, and what it put on `SIGCHLD`, taken back at
+/// its destruction.
 pub(crate) struct EndListener {
     /// The read end of the pair, not blocking.
     read: UnixStream,
-    /// The events of one wait of `epoll`.
-    #[cfg(target_os = "linux")]
-    events: Vec<rustix::event::epoll::Event>,
     /// What was put on `SIGCHLD`.
     #[cfg(not(target_os = "linux"))]
     signal: Option<signal_hook::SigId>,
@@ -86,12 +107,15 @@ pub(crate) struct Watch {
 
 /// Opens the grouped wait: the pair, and the way the ends are seen. `sigchld_ignored` says the
 /// launcher ignores `SIGCHLD` (or that it could not be read): the ends are then seen by a thread
-/// per launch, and nothing is put on `SIGCHLD`.
+/// per launch, and nothing is put on `SIGCHLD`. The third value is why the handler of `SIGCHLD`
+/// could not be put, when the ends fall back to a thread per launch for that reason.
 ///
 /// # Errors
 ///
 /// The pair, or under Linux the `epoll`, refused by the system.
-pub(crate) fn open(sigchld_ignored: bool) -> io::Result<(EndSignals, EndListener)> {
+pub(crate) fn open(
+    sigchld_ignored: bool,
+) -> io::Result<(EndSignals, EndListener, Option<io::Error>)> {
     let (read, nudge) = UnixStream::pair()?;
     read.set_nonblocking(true)?;
     nudge.set_nonblocking(true)?;
@@ -116,28 +140,31 @@ pub(crate) fn open(sigchld_ignored: bool) -> io::Result<(EndSignals, EndListener
                 way,
                 epoll: epoll_fd,
             },
-            EndListener {
-                read,
-                events: Vec::with_capacity(EVENTS_AT_ONCE),
-            },
+            EndListener { read },
+            None,
         ))
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let signal = match way {
-            EndWay::Grouped => signal_hook::low_level::pipe::register(
-                signal_hook::consts::SIGCHLD,
-                nudge.try_clone()?,
-            )
-            .ok(),
-            EndWay::ThreadPerRun => None,
+        let (signal, refused) = match way {
+            EndWay::Grouped => match nudge.try_clone().and_then(|write| {
+                signal_hook::low_level::pipe::register(signal_hook::consts::SIGCHLD, write)
+            }) {
+                Ok(signal) => (Some(signal), None),
+                Err(error) => (None, Some(error)),
+            },
+            EndWay::ThreadPerRun => (None, None),
         };
         let way = if signal.is_some() {
             EndWay::Grouped
         } else {
             EndWay::ThreadPerRun
         };
-        Ok((EndSignals { nudge, way }, EndListener { read, signal }))
+        Ok((
+            EndSignals { nudge, way },
+            EndListener { read, signal },
+            refused,
+        ))
     }
 }
 
@@ -147,9 +174,10 @@ impl EndSignals {
         self.way
     }
 
-    /// Makes the thread look again: one byte on the pair. A full pair wakes it already.
+    /// Makes the thread look again at the launches its table names: one byte on the pair. A full
+    /// pair wakes it already.
     pub(crate) fn nudge(&self) {
-        let _written = (&self.nudge).write(&[1]);
+        let _written = (&self.nudge).write(&[NUDGE_BYTE]);
     }
 
     /// Watches the end of the leader `pid`, at the place `key`: under Linux, its descriptor put in
@@ -193,9 +221,9 @@ impl EndSignals {
 
 impl EndListener {
     /// Waits for an end, a nudge, or `timeout` (none: no delay), then empties the pair. Under
-    /// Linux, `ready` receives the places whose leader is readable in the `epoll` of `signals`;
-    /// under the other systems, every leader in flight is to be asked (`Woken::every`). An
-    /// interruption by a signal counts for a wake.
+    /// Linux, `ready` receives the places whose leader is readable in the `epoll` of `signals`,
+    /// read into `events`; under the other systems, every leader in flight is to be asked after a
+    /// byte of `SIGCHLD` (`Woken::every`). An interruption by a signal counts for a wake.
     ///
     /// # Errors
     ///
@@ -203,6 +231,7 @@ impl EndListener {
     pub(crate) fn wait(
         &mut self,
         signals: &EndSignals,
+        events: &mut EventBuffer,
         timeout: Option<Duration>,
         ready: &mut Vec<u32>,
     ) -> io::Result<Woken> {
@@ -214,22 +243,22 @@ impl EndListener {
         #[cfg(target_os = "linux")]
         {
             use rustix::event::epoll;
-            self.events.clear();
+            events.clear();
             match epoll::wait(
                 &signals.epoll,
-                rustix::buffer::spare_capacity(&mut self.events),
+                rustix::buffer::spare_capacity(events),
                 timeout.as_ref(),
             ) {
                 Ok(_) | Err(rustix::io::Errno::INTR) => {}
                 Err(error) => return Err(error.into()),
             }
-            for event in &self.events {
+            for event in events.iter() {
                 let key = event.data.u64();
                 if key != PAIR_KEY {
                     ready.push(u32::try_from(key).unwrap_or(u32::MAX));
                 }
             }
-            let nudged = self.drain();
+            let (_signalled, nudged) = self.drain();
             #[cfg(not(test))]
             let _nudged = nudged;
             Ok(Woken {
@@ -241,17 +270,20 @@ impl EndListener {
         #[cfg(not(target_os = "linux"))]
         {
             use rustix::event::{PollFd, PollFlags, poll};
+            let _no_events = events;
             let mut fds = [PollFd::new(&self.read, PollFlags::IN)];
             match poll(&mut fds, timeout.as_ref()) {
                 Ok(_) | Err(rustix::io::Errno::INTR) => {}
                 Err(error) => return Err(error.into()),
             }
-            // No byte, no end: a delay that passed asks no leader.
-            let nudged = self.drain();
+            // A nudge alone asks the launches the table names; a byte of `SIGCHLD`, every one.
+            let (signalled, nudged) = self.drain();
+            #[cfg(not(test))]
+            let _nudged = nudged;
             Ok(Woken {
-                every: nudged && signals.way == EndWay::Grouped,
+                every: signalled && signals.way == EndWay::Grouped,
                 #[cfg(test)]
-                quiet: !nudged,
+                quiet: !signalled && !nudged,
             })
         }
     }
@@ -264,17 +296,23 @@ impl EndListener {
     }
 
     /// Empties the pair, before the leaders are asked: a `SIGCHLD` that comes after is a byte
-    /// more, never lost. Whether a byte was read.
-    fn drain(&mut self) -> bool {
+    /// more, never lost. Whether a byte of the handler came, and whether a nudge came.
+    fn drain(&mut self) -> (bool, bool) {
         let mut bytes = [0_u8; DRAIN_BYTES];
-        let mut nudged = false;
+        let (mut signalled, mut nudged) = (false, false);
         while let Ok(read) = self.read.read(&mut bytes) {
-            nudged |= read > 0;
+            for &byte in bytes.get(..read).unwrap_or_default() {
+                if byte == NUDGE_BYTE {
+                    nudged = true;
+                } else {
+                    signalled = true;
+                }
+            }
             if read < DRAIN_BYTES {
                 break;
             }
         }
-        nudged
+        (signalled, nudged)
     }
 }
 
@@ -287,6 +325,12 @@ impl Drop for EndListener {
             let _taken_back = signal_hook::low_level::unregister(signal);
         }
     }
+}
+
+/// Whether `error` says the leader is no longer a child to wait for (`ECHILD`): reaped by the
+/// system, the launcher ignoring `SIGCHLD`, or by another.
+pub(crate) fn reaped_elsewhere(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error())
 }
 
 /// Whether the leader `pid` ended, asked without reaping and without blocking: a leader frozen by
@@ -308,7 +352,8 @@ pub(crate) fn leader_ended(pid: Pid) -> io::Result<bool> {
 /// Waits for the end of the leader `pid` without reaping it, blocked: the wait of a thread per
 /// launch. A system that answers such a wait for a leader frozen by a signal (macOS) has that
 /// freeze taken (a wait for a stop, without `NOWAIT`, which reaps nothing), so that the next wait
-/// sleeps until its next change: no pause, no poll.
+/// sleeps until its next change: no pause, no poll. Not the wait of the transport
+/// (`wait_number_unreaped`), which keeps its pause `stopped_look`, a setting of its callers.
 ///
 /// # Errors
 ///

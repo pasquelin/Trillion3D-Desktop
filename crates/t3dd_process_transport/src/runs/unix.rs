@@ -11,12 +11,13 @@ use std::io;
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use rustix::process::{Pid, Signal};
 
 use super::{
-    RunDeadline, Shared, StopAsk, Table, ToolRunEnd, ToolRunId, WAIT_THREAD, launch_refused,
+    OutputFiles, RunDeadline, Shared, StopAsk, Table, ToolRunEnd, ToolRunId, WAIT_THREAD,
+    launch_refused,
 };
 use crate::locked;
 use crate::tree::TreeHeld;
@@ -74,6 +75,8 @@ struct AloneState {
     queue: VecDeque<(ToolRunId, Pid)>,
     /// The threads asleep.
     idle: usize,
+    /// The threads born so far: the number of the next one's name.
+    born: usize,
     /// The threads born, joined at the destruction.
     threads: Vec<JoinHandle<()>>,
     /// The destruction started.
@@ -82,14 +85,15 @@ struct AloneState {
 
 impl Backend {
     /// Launches `command` for `run`, in a group of its own; the thread of every end born first.
+    /// A launch refused removes the output files it made (`outputs`).
     pub(crate) fn start(
         &self,
         shared: &Arc<Shared>,
         run: ToolRunId,
         command: Command,
+        outputs: OutputFiles,
         deadline: Option<RunDeadline>,
     ) {
-        let program = command.get_program().to_owned();
         let born = {
             let mut born = locked(&self.born);
             match &mut *born {
@@ -103,13 +107,16 @@ impl Backend {
         let (signals, alone) = match born {
             Ok(born) => born,
             Err(error) => {
+                outputs.remove();
                 shared.end_now(run, ToolRunEnd::wait_not_made(&error));
                 return;
             }
         };
+        let program = command.get_program().to_owned();
         let tree = match TreeHeld::launch_alone(command) {
             Ok(tree) => tree,
             Err(error) => {
+                outputs.remove();
                 shared.end_now(
                     run,
                     ToolRunEnd::NotLaunched {
@@ -120,17 +127,6 @@ impl Backend {
             }
         };
         let leader = tree.leader();
-        let watch = match signals.way() {
-            EndWay::Grouped => match signals.watch(run.raw().index(), leader) {
-                Ok(watch) => Some(watch),
-                Err(error) => {
-                    said_alone_once(&error);
-                    None
-                }
-            },
-            EndWay::ThreadPerRun => None,
-        };
-        let alone_wait = watch.is_none();
         let started = Instant::now();
         locked(&shared.table).hold(
             run,
@@ -139,10 +135,32 @@ impl Backend {
                 started,
                 deadline: deadline.map(|deadline| (started + deadline.after, deadline)),
                 stopped: None,
-                watch,
+                watch: None,
                 alone_end: None,
             },
         );
+        // Watched once in the table: a descriptor ready at once finds its launch there. Named for
+        // the next round once watched: a byte of `SIGCHLD` that came before is not lost.
+        let alone_wait = match signals.way() {
+            EndWay::Grouped => match signals.watch(run.raw().index(), leader) {
+                Ok(watch) => {
+                    let mut table = locked(&shared.table);
+                    match table.run_mut(run) {
+                        Some(live) => {
+                            live.watch = Some(watch);
+                            table.to_check.push(run);
+                        }
+                        None => signals.unwatch(watch),
+                    }
+                    false
+                }
+                Err(error) => {
+                    said_alone_once(&error);
+                    true
+                }
+            },
+            EndWay::ThreadPerRun => true,
+        };
         if alone_wait {
             hand_alone(shared, &alone, &signals, run, leader);
         }
@@ -162,12 +180,16 @@ impl Backend {
             .is_some_and(|live| live.tree.signal_group(signal))
     }
 
-    /// Stops the whole tree of `run`; its end, `Cancelled`, comes with the end of its leader.
+    /// Stops the whole tree of `run`; its end, `Cancelled`, comes with the end of its leader. A
+    /// leader that ended already, not yet seen, keeps its own end.
     pub(crate) fn cancel(&self, shared: &Shared, run: ToolRunId) {
         let mut table = locked(&shared.table);
-        if let Some(live) = table.run_mut(run) {
+        if let Some(live) = table.run_mut(run)
+            && live.stopped.is_none()
+            && !live.ended_already()
+        {
             live.tree.stop_whole();
-            live.stopped.get_or_insert(ToolRunEnd::Cancelled);
+            live.stopped = Some(ToolRunEnd::Cancelled);
         }
     }
 
@@ -184,18 +206,36 @@ impl Backend {
     }
 }
 
+impl Run {
+    /// Whether its leader ended already, asked without reaping it: said by its own thread, or by
+    /// the system.
+    fn ended_already(&self) -> bool {
+        self.alone_end.is_some() || grouped::leader_ended(self.tree.leader()).unwrap_or(false)
+    }
+}
+
 /// Bears the thread of every end, with the grouped wait: the disposition of `SIGCHLD` read first,
 /// so that nothing is put on it when the launcher ignores it.
 fn bear(shared: &Arc<Shared>) -> io::Result<Born> {
-    let sigchld_ignored =
-        t3dd_unix_signal_disposition::is_ignored(signal_hook::consts::SIGCHLD).unwrap_or(true);
+    let ignored = match t3dd_unix_signal_disposition::is_ignored(signal_hook::consts::SIGCHLD) {
+        Ok(true) => Some(io::Error::other("the launcher ignores SIGCHLD")),
+        Ok(false) => None,
+        Err(error) => Some(io::Error::other(format!(
+            "the disposition of SIGCHLD could not be read: {error}"
+        ))),
+    };
     #[cfg(test)]
-    let sigchld_ignored = sigchld_ignored || shared.probe.alone_asked();
-    let (signals, listener) = grouped::open(sigchld_ignored)?;
+    let ignored = ignored.or_else(|| {
+        shared
+            .probe
+            .alone_asked()
+            .then(|| io::Error::other("the test asks a thread per launch"))
+    });
+    let (signals, listener, refused) = grouped::open(ignored.is_some())?;
     #[cfg(test)]
     shared.probe.keep_pair(&listener);
-    if signals.way() == EndWay::ThreadPerRun {
-        said_alone_once(&io::Error::other("the launcher ignores SIGCHLD"));
+    if let Some(why) = ignored.or(refused) {
+        said_alone_once(&why);
     }
     let signals = Arc::new(signals);
     let alone = Arc::new(Alone::default());
@@ -229,8 +269,8 @@ fn said_alone_once(why: &io::Error) {
     });
 }
 
-/// Hands the leader `leader` of `run` to a thread of a launch: one asleep, or one born, at most
-/// one per launch in flight.
+/// Hands the leader `leader` of `run` to a thread of a launch: one asleep when there are more
+/// asleep than leaders waiting, else one born, outside the lock; at most one per launch in flight.
 fn hand_alone(
     shared: &Arc<Shared>,
     alone: &Arc<Alone>,
@@ -238,14 +278,17 @@ fn hand_alone(
     run: ToolRunId,
     leader: Pid,
 ) {
-    let mut state = locked(&alone.state);
-    state.queue.push_back((run, leader));
-    if state.idle > 0 {
-        drop(state);
-        alone.handed.notify_one();
-        return;
-    }
-    let number = state.threads.len();
+    let number = {
+        let mut state = locked(&alone.state);
+        state.queue.push_back((run, leader));
+        if state.queue.len() <= state.idle {
+            drop(state);
+            alone.handed.notify_one();
+            return;
+        }
+        state.born += 1;
+        state.born
+    };
     let born = {
         let (shared, alone, signals) = (Arc::clone(shared), Arc::clone(alone), Arc::clone(signals));
         thread::Builder::new()
@@ -254,21 +297,34 @@ fn hand_alone(
     };
     match born {
         Ok(thread) => {
-            state.threads.push(thread);
+            locked(&alone.state).threads.push(thread);
             #[cfg(test)]
             shared.probe.run_thread_born();
         }
         Err(error) => {
-            // No thread to wait for it: its end is the refusal, its tree stopped and reaped.
-            state.queue.retain(|(queued, _)| *queued != run);
-            drop(state);
-            let mut table = locked(&shared.table);
-            if let Some(live) = table.run_mut(run) {
-                live.alone_end = Some(Err(error));
+            // No thread to wait for it, unless one asleep took it already: its end is then the
+            // refusal, its tree stopped and reaped.
+            let still_queued = {
+                let mut state = locked(&alone.state);
+                let before = state.queue.len();
+                state.queue.retain(|(queued, _)| *queued != run);
+                state.queue.len() != before
+            };
+            if still_queued {
+                said_alone_end(shared, run, Err(error));
+                signals.nudge();
             }
-            drop(table);
-            signals.nudge();
         }
+    }
+}
+
+/// Keeps what a thread of its own said of the end of the leader of `run`, and names it for the
+/// next round of the thread of every end.
+fn said_alone_end(shared: &Shared, run: ToolRunId, end: io::Result<()>) {
+    let mut table = locked(&shared.table);
+    if let Some(live) = table.run_mut(run) {
+        live.alone_end = Some(end);
+        table.to_check.push(run);
     }
 }
 
@@ -284,34 +340,58 @@ fn wait_alone(shared: &Shared, alone: &Alone, signals: &EndSignals) {
                 break next;
             }
             state.idle += 1;
+            #[cfg(test)]
+            shared.probe.run_thread_asleep(true);
             state = alone
                 .handed
                 .wait(state)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            #[cfg(test)]
+            shared.probe.run_thread_asleep(false);
             state.idle -= 1;
         };
         drop(state);
-        let end = grouped::wait_end_blocking(leader);
-        if let Some(live) = locked(&shared.table).run_mut(run) {
-            live.alone_end = Some(end);
-        }
+        said_alone_end(shared, run, grouped::wait_end_blocking(leader));
         signals.nudge();
     }
 }
 
+/// The buffers of the thread of every end, made once.
+struct Rounds {
+    /// The events of one wait (Linux).
+    events: grouped::EventBuffer,
+    /// The places whose leader is ready (Linux).
+    ready: Vec<u32>,
+    /// The leaders to ask, without the lock of the table.
+    asked: Vec<(ToolRunId, Pid)>,
+    /// The leaders ended, with what is known of their end.
+    ended: Vec<(ToolRunId, io::Result<()>)>,
+    /// The launches taken out of the table, to finish without its lock.
+    finished: Vec<(ToolRunId, Run, io::Result<()>)>,
+    /// Their ends, to keep.
+    outcomes: Vec<(ToolRunId, ToolRunEnd)>,
+}
+
 /// The life of the thread of every end: waits for an end, a nudge or the nearest deadline; stops
-/// the trees past their deadline; ends each leader ended, its reaping made outside the lock of the
-/// table. At the destruction, stops and reaps every tree, then joins the threads of a launch.
+/// the trees past their deadline; asks the leaders named (a nudge: those of the table's list; a
+/// byte of `SIGCHLD`: every one; Linux: those whose descriptor is ready) whether they ended,
+/// without the lock of the table; ends each, its reaping made without the lock too. At the
+/// destruction, stops and reaps every tree, then joins the threads of a launch.
 fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListener, alone: &Alone) {
-    let mut ready = Vec::new();
-    let mut ended = Vec::new();
-    let mut finished: Vec<(ToolRunId, Run, io::Result<()>)> = Vec::new();
-    let mut outcomes: Vec<(ToolRunId, ToolRunEnd)> = Vec::new();
+    let mut rounds = Rounds {
+        events: grouped::event_buffer(),
+        ready: Vec::new(),
+        asked: Vec::new(),
+        ended: Vec::new(),
+        finished: Vec::new(),
+        outcomes: Vec::new(),
+    };
     let mut timeout = None;
+    let mut next_deadline: Option<Instant> = None;
     loop {
         // A refused wait asks every leader again; it never holds a deadline.
         let woken = listener
-            .wait(signals, timeout, &mut ready)
+            .wait(signals, &mut rounds.events, timeout, &mut rounds.ready)
             .unwrap_or(grouped::Woken {
                 every: true,
                 #[cfg(test)]
@@ -321,109 +401,147 @@ fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListen
         shared.probe.wait_round(woken.quiet);
         let mut table = locked(&shared.table);
         if table.closing {
-            for (_, live) in table.runs_mut() {
-                live.tree.stop_whole();
-            }
-            let runs: Vec<ToolRunId> = table.runs_mut().map(|(id, _)| id).collect();
-            for run in runs {
-                if let Some(live) = table.take_run(run) {
-                    finish(signals, live, Ok(()));
-                }
-            }
+            close_every_run(&mut table, signals);
             drop(table);
             drop(listener);
             close_alone(alone);
             return;
         }
         let now = Instant::now();
-        for (_, live) in table.runs_mut() {
-            if live.stopped.is_none()
-                && let Some((at, deadline)) = live.deadline
-                && at <= now
-            {
-                live.tree.stop_whole();
-                live.stopped = Some(ToolRunEnd::timed_out(
-                    now.duration_since(live.started),
-                    deadline,
-                ));
+        if next_deadline.is_some_and(|at| at <= now) {
+            stop_past_deadline(&mut table, now);
+        }
+        name_the_asked(&mut table, woken, &mut rounds);
+        drop(table);
+        // The waits without reaping, outside the lock: only this thread reaps, so each number
+        // stays its leader's.
+        for &(run, leader) in &rounds.asked {
+            match grouped::leader_ended(leader) {
+                Ok(false) => {}
+                Ok(true) => rounds.ended.push((run, Ok(()))),
+                Err(error) => rounds.ended.push((run, Err(error))),
             }
         }
-        ended.clear();
-        if woken.every {
-            for (id, live) in table.runs_mut() {
-                if live.alone_end.is_some() || live.watch.is_some() {
-                    ended.push(id);
-                }
-            }
-        } else {
-            for &index in &ready {
-                if let Some((id, _)) = table.run_at(index) {
-                    ended.push(id);
-                }
-            }
-            for (id, live) in table.runs_mut() {
-                if live.alone_end.is_some() {
-                    ended.push(id);
-                }
-            }
-        }
-        for &run in &ended {
-            let Some(live) = table.run_mut(run) else {
-                continue;
-            };
-            let end = match live.alone_end.take() {
-                Some(end) => end,
-                None => match grouped::leader_ended(live.tree.leader()) {
-                    Ok(false) => continue,
-                    Ok(true) => Ok(()),
-                    Err(error) => Err(error),
-                },
-            };
+        let mut table = locked(&shared.table);
+        for (run, end) in rounds.ended.drain(..) {
             // Taken out, its place stays reserved until its end is kept.
             if let Some(live) = table.take_run(run) {
-                finished.push((run, live, end));
+                rounds.finished.push((run, live, end));
             }
         }
-        let any = !finished.is_empty();
+        let any = !rounds.finished.is_empty();
         if any {
             // The last signal and the reaping, outside the lock: the caller is never held by them.
             drop(table);
-            for (run, live, end) in finished.drain(..) {
-                outcomes.push((run, finish(signals, live, end)));
+            for (run, live, end) in rounds.finished.drain(..) {
+                rounds.outcomes.push((run, finish(signals, live, end)));
             }
             table = locked(&shared.table);
-            for (run, outcome) in outcomes.drain(..) {
+            for (run, outcome) in rounds.outcomes.drain(..) {
                 table.end(run, outcome);
             }
         }
-        timeout = nearest_deadline(&mut table);
+        next_deadline = nearest_deadline(&mut table);
         drop(table);
+        timeout = next_deadline.map(|at| at.saturating_duration_since(Instant::now()));
         if any {
             shared.wake.wake();
         }
     }
 }
 
-/// The delay until the nearest deadline of a launch not stopped yet: none without one.
-fn nearest_deadline(table: &mut Table) -> Option<Duration> {
-    let now = Instant::now();
+/// Names in `rounds` the leaders to ask, and takes the ends a thread of their own said: the
+/// launches of the table's list, every launch watched after a byte of `SIGCHLD`, and under Linux
+/// those whose descriptor is ready.
+fn name_the_asked(table: &mut Table, woken: grouped::Woken, rounds: &mut Rounds) {
+    let Rounds {
+        ready,
+        asked,
+        ended,
+        ..
+    } = rounds;
+    asked.clear();
+    let mut name = |run: ToolRunId, live: &mut Run| {
+        if let Some(end) = live.alone_end.take() {
+            ended.push((run, end));
+        } else if live.watch.is_some() {
+            asked.push((run, live.tree.leader()));
+        }
+    };
+    let listed = core::mem::take(&mut table.to_check);
+    for &run in &listed {
+        if let Some(live) = table.run_mut(run) {
+            name(run, live);
+        }
+    }
+    // The list given back empty, its room kept.
+    table.to_check = listed;
+    table.to_check.clear();
+    if woken.every {
+        for (run, live) in table.runs_mut() {
+            name(run, live);
+        }
+    }
+    for &index in ready.iter() {
+        if let Some((run, live)) = table.run_at(index) {
+            name(run, live);
+        }
+    }
+}
+
+/// Stops the tree of each launch past its deadline, not stopped yet and whose leader did not end
+/// already: its end will be `TimedOut`.
+fn stop_past_deadline(table: &mut Table, now: Instant) {
+    for (_, live) in table.runs_mut() {
+        if live.stopped.is_none()
+            && let Some((at, deadline)) = live.deadline
+            && at <= now
+            && !live.ended_already()
+        {
+            live.tree.stop_whole();
+            live.stopped = Some(ToolRunEnd::timed_out(
+                now.duration_since(live.started),
+                deadline,
+            ));
+        }
+    }
+}
+
+/// At the destruction: stops every tree, then reaps each.
+fn close_every_run(table: &mut Table, signals: &EndSignals) {
+    for (_, live) in table.runs_mut() {
+        live.tree.stop_whole();
+    }
+    let runs: Vec<ToolRunId> = table.runs_mut().map(|(id, _)| id).collect();
+    for run in runs {
+        if let Some(live) = table.take_run(run) {
+            finish(signals, live, Ok(()));
+        }
+    }
+}
+
+/// When the nearest deadline of a launch not stopped yet passes: none without one.
+fn nearest_deadline(table: &mut Table) -> Option<Instant> {
     table
         .runs_mut()
         .filter(|(_, live)| live.stopped.is_none())
-        .filter_map(|(_, live)| {
-            live.deadline
-                .map(|(at, _)| at.saturating_duration_since(now))
-        })
+        .filter_map(|(_, live)| live.deadline.map(|(at, _)| at))
         .min()
 }
 
 /// Ends the launch `live` whose leader ended (`end`, or why its end could not be read): the last
-/// signal to its group, even after a normal end, then its reaping; its end.
+/// signal to its group, even after a normal end, then its reaping; its end. A leader whose end
+/// could not be read is killed first, by its group and its number, so that the reaping does not
+/// wait for it; one reaped by another (`ECHILD`) is forgotten: its number may be another's.
 fn finish(signals: &EndSignals, mut live: Run, end: io::Result<()>) -> ToolRunEnd {
     if let Some(watch) = live.watch.take() {
         signals.unwatch(watch);
     }
-    live.tree.last_signal();
+    match &end {
+        Ok(()) => live.tree.last_signal(),
+        Err(error) if grouped::reaped_elsewhere(error) => live.tree.forget_reaped_elsewhere(),
+        Err(_) => live.tree.stop_whole(),
+    }
     let reaped = live.tree.reap(end);
     match (live.stopped.take(), reaped) {
         (Some(stopped), _) => stopped,

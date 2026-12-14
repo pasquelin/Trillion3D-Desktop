@@ -50,6 +50,9 @@ pub(crate) struct RunsProbe {
     /// The threads of a launch born.
     #[cfg(unix)]
     run_threads: AtomicU64,
+    /// The threads of a launch asleep.
+    #[cfg(unix)]
+    run_threads_asleep: AtomicU64,
     /// The returns with nothing to read of the waits of the thread of every end: no byte, no
     /// leader ready.
     #[cfg(unix)]
@@ -72,6 +75,16 @@ impl RunsProbe {
     #[cfg(unix)]
     pub(crate) fn run_thread_born(&self) {
         self.run_threads.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A thread of a launch falls asleep (`true`) or wakes (`false`).
+    #[cfg(unix)]
+    pub(crate) fn run_thread_asleep(&self, asleep: bool) {
+        if asleep {
+            self.run_threads_asleep.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.run_threads_asleep.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 
     /// The thread of every end returned from a wait; `quiet` when nothing woke it.
@@ -370,11 +383,56 @@ fn ignored_sigchld_falls_back_to_a_thread_per_run() -> Outcome {
     trial.runs.cancel(second);
     assert_eq!(trial.end_of(first)?, ToolRunEnd::Cancelled);
     assert_eq!(trial.end_of(second)?, ToolRunEnd::Cancelled);
+    wait_until("both threads of a launch asleep", || {
+        trial.probe().run_threads_asleep.load(Ordering::Relaxed) == 2
+    })?;
     // A thread asleep takes the next launch: none is born.
     let run = trial.start("exit7", "seven")?;
     assert!(exited_with(&trial.end_of(run)?, SEVEN));
     assert_eq!(trial.probe().run_threads.load(Ordering::Relaxed), 2);
     assert_eq!(trial.probe().wait_threads.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn alone_launches_never_wait_for_each_other() -> Outcome {
+    let mut trial = TrialRuns::of(CAPACITY)?;
+    trial.probe().alone.store(true, Ordering::Relaxed);
+    let run = trial.start("exit7", "warm")?;
+    assert!(exited_with(&trial.end_of(run)?, SEVEN));
+    wait_until("the thread of a launch asleep", || {
+        trial.probe().run_threads_asleep.load(Ordering::Relaxed) == 1
+    })?;
+    // Two launches in a row, one thread asleep: the second is not left behind the first.
+    let held = trial.start("hold", "held")?;
+    let quick = trial.start("exit7", "quick")?;
+    assert!(exited_with(&trial.end_of(quick)?, SEVEN));
+    assert!(trial.lives("held") || !trial.dir.0.join("held.ready").exists());
+    trial.runs.cancel(held);
+    assert_eq!(trial.end_of(held)?, ToolRunEnd::Cancelled);
+    Ok(())
+}
+
+#[test]
+fn refused_launch_removes_its_output_files() -> Outcome {
+    let mut trial = TrialRuns::of(CAPACITY)?;
+    let mut launch = trial.launch("exit7", "missing");
+    launch.program = trial.dir.0.join("no-such-program");
+    let run = trial.runs.start(launch)?;
+    assert!(matches!(trial.end_of(run)?, ToolRunEnd::NotLaunched { .. }));
+    assert!(!trial.dir.0.join("missing.out").exists());
+    assert!(!trial.dir.0.join("missing.err").exists());
+    // One path for both streams is refused, nothing made.
+    let mut launch = trial.launch("exit7", "same");
+    let one = trial.dir.0.join("same.both");
+    launch.outputs = RunOutputs::Files {
+        stdout: one.clone(),
+        stderr: one.clone(),
+    };
+    let run = trial.runs.start(launch)?;
+    assert!(matches!(trial.end_of(run)?, ToolRunEnd::NotLaunched { .. }));
+    assert!(!one.exists());
     Ok(())
 }
 
