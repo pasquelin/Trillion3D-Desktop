@@ -5120,6 +5120,19 @@ impl FrameConductor {
             // Its lease dropped while its image was out: it leaves now that the image is home.
             self.stage_news = true;
         }
+        let thrown = input.feed.take_thrown();
+        if thrown > 0 {
+            // A consumer panicked in its call: the packages it was handed are thrown, counted
+            // even when no consumer is left on the stage.
+            self.board.consumers().count_thrown(thrown);
+            t3dd_journal::journal!(
+                warn,
+                "frame",
+                "a consumer of the stage {} panicked in its call: {} packages it was handed are thrown",
+                output.0,
+                thrown
+            );
+        }
         if !input.consumers.is_empty() {
             // What its consumers were given, for the commands; a reserve short or a channel
             // presented late that overflowed, said once and grown between two cycles.
@@ -5134,18 +5147,6 @@ impl FrameConductor {
                     );
                 }
                 self.consumer_news |= entry.short_now();
-            }
-            let thrown = input.feed.take_thrown();
-            if thrown > 0 {
-                // A consumer panicked in its call: the packages it was handed are thrown.
-                desk.count_thrown(thrown);
-                t3dd_journal::journal!(
-                    warn,
-                    "frame",
-                    "a consumer of the stage {} panicked in its call: {} packages it was handed are thrown",
-                    output.0,
-                    thrown
-                );
             }
             let over = input.late.over();
             if over > 0 {

@@ -545,6 +545,7 @@ impl ImageInput {
     /// of its reserve, without a copy; a reserve short lends the slot for the call. Never waits,
     /// never allocates; without a consumer, one read of a length.
     pub fn feed_consumers(&mut self, instant: DisplayInstant) -> FeedReport {
+        self.feed.throw_left();
         if self.consumers.is_empty() {
             return FeedReport::default();
         }

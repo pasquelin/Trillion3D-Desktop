@@ -753,8 +753,7 @@ fn short_reserve_lends_without_waiting_and_counts() {
             "slots lent for the call, read in place"
         );
         drop(seen);
-        let registry = test_registry(&[&FRAME_SET], vec![Box::new(rig.conductor.output_board())])
-            .unwrap_or_else(|said| panic!("{said}"));
+        let registry = registry_of(&rig);
         let list: ConsumerList = result_now(&registry, "frame.consumer.list", "{}")
             .unwrap_or_else(|said| panic!("{said}"));
         let lent = list
@@ -771,20 +770,7 @@ fn a_second_stage_of_the_same_key_finds_the_steps_already_taken() {
     within(|| {
         let (world, _, _) = scene(16);
         let (mut rig, _, start) = rig_of(world, false);
-        let (first, first_generation, _) = add_stage(
-            &mut rig,
-            "consumers_first",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
-        let (second, second_generation, _) = add_stage(
-            &mut rig,
-            "consumers_second",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let ((first, first_generation), (second, second_generation)) = two_stages(&mut rig, start);
         let taker = inscribe(&mut rig, first, first_generation, Shape::of("scene"), start);
         let follower = inscribe(
             &mut rig,
@@ -955,8 +941,7 @@ fn dropped_consumer_lease_removes_it_between_cycles() {
         let after = calls.load(Ordering::Acquire);
         trial::play(&mut rig, start, 6..10);
         assert_eq!(calls.load(Ordering::Acquire), after, "never fed again");
-        let registry = test_registry(&[&FRAME_SET], vec![Box::new(rig.conductor.output_board())])
-            .unwrap_or_else(|said| panic!("{said}"));
+        let registry = registry_of(&rig);
         let list: ConsumerList = result_now(&registry, "frame.consumer.list", "{}")
             .unwrap_or_else(|said| panic!("{said}"));
         assert!(list.outputs.is_empty(), "no consumer listed");
@@ -977,8 +962,7 @@ fn reserve_room_is_said_by_the_list() {
         );
         let _consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
         trial::play(&mut rig, start, 0..20);
-        let registry = test_registry(&[&FRAME_SET], vec![Box::new(rig.conductor.output_board())])
-            .unwrap_or_else(|said| panic!("{said}"));
+        let registry = registry_of(&rig);
         let list: ConsumerList = result_now(&registry, "frame.consumer.list", "{}")
             .unwrap_or_else(|said| panic!("{said}"));
         let Some(entry) = list
@@ -1049,6 +1033,26 @@ fn a_skipped_slot_is_repaired_for_the_consumer() {
     });
 }
 
+/// Two stages drawn at every step, `consumers_first` then `consumers_second`: their outputs and
+/// generations.
+fn two_stages(rig: &mut Rig, start: Nanos) -> ((OutputId, u32), (OutputId, u32)) {
+    let (first, first_generation, _) = add_stage(
+        rig,
+        "consumers_first",
+        true,
+        OutputRedraw::WhileAwake,
+        start,
+    );
+    let (second, second_generation, _) = add_stage(
+        rig,
+        "consumers_second",
+        true,
+        OutputRedraw::WhileAwake,
+        start,
+    );
+    ((first, first_generation), (second, second_generation))
+}
+
 /// The registry of the commands `frame.*` with the board of `rig` published.
 fn registry_of(rig: &Rig) -> t3dd_command::Registry {
     test_registry(&[&FRAME_SET], vec![Box::new(rig.conductor.output_board())])
@@ -1104,20 +1108,7 @@ fn a_key_with_other_wants_is_refused() {
     within(|| {
         let (world, _, _) = scene(0);
         let (mut rig, _, start) = rig_of(world, false);
-        let (first, first_generation, _) = add_stage(
-            &mut rig,
-            "consumers_first",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
-        let (second, second_generation, _) = add_stage(
-            &mut rig,
-            "consumers_second",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let ((first, first_generation), (second, second_generation)) = two_stages(&mut rig, start);
         let _scene = inscribe(&mut rig, first, first_generation, Shape::of("scene"), start);
         let mut other = deposit(
             &rig,
@@ -1186,20 +1177,7 @@ fn a_slot_lent_is_taken_for_its_key() {
     within(|| {
         let (world, _, _) = scene(48);
         let (mut rig, _, start) = rig_of(world, false);
-        let (first, first_generation, _) = add_stage(
-            &mut rig,
-            "consumers_first",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
-        let (second, second_generation, _) = add_stage(
-            &mut rig,
-            "consumers_second",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let ((first, first_generation), (second, second_generation)) = two_stages(&mut rig, start);
         let short = Shape {
             lag: None,
             images: 1,

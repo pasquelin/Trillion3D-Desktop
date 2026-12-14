@@ -384,11 +384,6 @@ impl ConsumerEntry {
         (image, instant, late): (FrameIndex, DisplayInstant, &LateChannel),
         report: &mut FeedReport,
     ) {
-        if !scratch.packages.is_empty() {
-            // A consumer panicked in its call: the packages it was handed never reached its
-            // reserve. They are thrown, counted, never given to another consumer.
-            scratch.throw_left();
-        }
         scratch.entries.clear();
         scratch.lent_steps.clear();
         let reserve = self.consumer.reserve();
@@ -522,11 +517,20 @@ impl FeedScratch {
             .reserve(room.saturating_sub(self.lent_steps.len()));
     }
 
-    /// Throws the packages a consumer that panicked in its call left, counted. On the path of a
-    /// panic only.
+    /// At the start of an image: the packages a consumer that panicked in its call left never
+    /// reached its reserve; they are thrown, counted, never given to another consumer. One test
+    /// otherwise.
+    #[inline]
+    pub(crate) fn throw_left(&mut self) {
+        if !self.packages.is_empty() {
+            self.throw_left_now();
+        }
+    }
+
+    /// The cold path of `throw_left`: on the path of a panic only.
     #[cold]
     #[inline(never)]
-    fn throw_left(&mut self) {
+    fn throw_left_now(&mut self) {
         let left = u64::try_from(self.packages.len()).unwrap_or(u64::MAX);
         self.thrown = self.thrown.saturating_add(left);
         self.packages.clear();
@@ -747,11 +751,7 @@ impl ConsumerHall {
     /// The key that holds what `wants` would take, when it is another key's: the same family of
     /// the transforms on a track in common, or the same channel on a track in common.
     fn conflict(&self, wants: &ConsumerWants) -> Option<NameKey> {
-        let own = self
-            .keys
-            .iter()
-            .find(|(key, _)| *key == wants.key)
-            .map(|(_, number)| *number);
+        let own = self.number_of(wants.key);
         let held = self.claims.iter().find(|claim| {
             Some(claim.taking.key) != own
                 && claim.tracks.meets(wants.tracks)
@@ -773,11 +773,7 @@ impl ConsumerHall {
     /// channels: a key is one scene, which takes the same things on every stage, so that what it
     /// took of a slot on one stage is all it wants of it on the next (`took_before`).
     fn key_wants_otherwise(&self, wants: &ConsumerWants) -> Option<NameKey> {
-        let number = self
-            .keys
-            .iter()
-            .find(|(key, _)| *key == wants.key)
-            .map(|(_, number)| *number)?;
+        let number = self.number_of(wants.key)?;
         self.claims
             .iter()
             .any(|claim| {
@@ -788,10 +784,18 @@ impl ConsumerHall {
             .then_some(wants.key.0)
     }
 
+    /// The number `key` holds, if it holds one.
+    fn number_of(&self, key: ConsumerKey) -> Option<u32> {
+        self.keys
+            .iter()
+            .find(|(held, _)| *held == key)
+            .map(|(_, number)| *number)
+    }
+
     /// The number of `key`: the one it holds, or a new one.
     fn key_of(&mut self, key: ConsumerKey) -> u32 {
-        if let Some((_, number)) = self.keys.iter().find(|(held, _)| *held == key) {
-            return *number;
+        if let Some(number) = self.number_of(key) {
+            return number;
         }
         self.next_key = self.next_key.wrapping_add(1).max(1);
         self.keys.push((key, self.next_key));
