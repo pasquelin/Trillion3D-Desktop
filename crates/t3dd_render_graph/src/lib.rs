@@ -16,6 +16,7 @@
 pub mod bind;
 pub(crate) mod commands;
 pub mod compile;
+mod content;
 pub mod declare;
 pub mod error;
 pub mod graphs;

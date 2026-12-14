@@ -29,6 +29,14 @@ pub const fn split_mix(value: u64) -> u64 {
     finalize(value.wrapping_add(GAMMA))
 }
 
+/// The next number of the sequence of SplitMix64 from `state`: the state advanced by its
+/// increment, then finalised. A generator of a fixed seed draws by it, the same on every machine.
+#[must_use]
+pub const fn next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(GAMMA);
+    finalize(*state)
+}
+
 /// Mixes `value` into `state`: one step of SplitMix64 from their sum.
 #[must_use]
 pub const fn mix_into(state: u64, value: u64) -> u64 {
@@ -37,7 +45,7 @@ pub const fn mix_into(state: u64, value: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{finalize, mix_into, split_mix};
+    use super::{finalize, mix_into, next, split_mix};
 
     /// The first output of SplitMix64 from the seed 0, as its authors publish it: the mixer is
     /// the one named. Fault seen failing: a shift of the finaliser changed.
@@ -46,6 +54,13 @@ mod tests {
         assert_eq!(split_mix(0), 0xE220_A839_7B1D_CDAF);
         assert_eq!(finalize(0), 0, "the finaliser keeps zero");
         assert_eq!(split_mix(0), finalize(0x9E37_79B9_7F4A_7C15));
+        let mut state = 0;
+        assert_eq!(
+            next(&mut state),
+            split_mix(0),
+            "the first of the sequence from 0"
+        );
+        assert_eq!(next(&mut state), split_mix(0x9E37_79B9_7F4A_7C15));
         assert_ne!(mix_into(1, 2), mix_into(2, 2));
     }
 }

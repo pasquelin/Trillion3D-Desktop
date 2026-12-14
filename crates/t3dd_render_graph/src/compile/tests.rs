@@ -539,9 +539,9 @@ struct Draws(u64);
 impl Draws {
     /// The next number under `bound`.
     fn below(&mut self, bound: u32) -> u32 {
-        // The one mixer of the foundation (SplitMix64), each draw mixing the one before.
-        self.0 = t3dd_base::mix::split_mix(self.0);
-        u32::try_from(self.0 % u64::from(bound.max(1))).unwrap_or(0)
+        // The sequence of the one mixer of the foundation (SplitMix64).
+        let drawn = t3dd_base::mix::next(&mut self.0);
+        u32::try_from(drawn % u64::from(bound.max(1))).unwrap_or(0)
     }
 }
 

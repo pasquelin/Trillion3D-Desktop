@@ -270,6 +270,21 @@ pub struct RenderGraphLimitsSettings {
     pub resources: u32,
 }
 
+/// The settings `render_graph.neutral.*`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "render_graph.neutral_settings", version = 1, default)]
+#[settings(domain = "render_graph.neutral", group = none)]
+pub struct RenderGraphNeutralSettings {
+    /// The bytes of the neutral buffer of a device: what a read of an imported buffer whose
+    /// producer is gone binds, all zeros, and the range it is given.
+    #[reflect(range(16..=65_536), unit = "bytes")]
+    #[setting(default = 256, machine = none,
+              origin = "reasoning: a block of constants as large as a shader reads at once from one binding (16 vectors of four words); the card gives no bound of its own to read",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the neutral buffer is made once per device"))]
+    pub buffer_bytes: u32,
+}
+
 /// Declares, from one list of the sets of the module, each written once: the list of their
 /// declarations, the values the module holds (one field per set), the reading of them at the
 /// preparation, and the writing of one changed.
@@ -331,6 +346,8 @@ setting_sets! {
     timing: RenderGraphTimingSettings,
     /// `render_graph.limits.*`.
     limits: RenderGraphLimitsSettings,
+    /// `render_graph.neutral.*`.
+    neutral: RenderGraphNeutralSettings,
 }
 
 impl RenderGraphSettings {
@@ -374,6 +391,7 @@ impl RenderGraphSettings {
                 self.memory.release_after_ms,
             ))
             .0,
+            neutral_buffer_bytes: u64::from(self.neutral.buffer_bytes),
         }
     }
 }

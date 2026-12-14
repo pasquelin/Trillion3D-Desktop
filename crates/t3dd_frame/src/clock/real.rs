@@ -191,10 +191,7 @@ mod tests {
         // A sweep from a fixed seed, by the one mixer of the foundation (SplitMix64): spans of
         // every width, speeds of every size.
         let mut state = 0x005E_ED0F_C10C_u64;
-        let mut draw = || {
-            state = t3dd_base::mix::split_mix(state);
-            state
-        };
+        let mut draw = || t3dd_base::mix::next(&mut state);
         for _ in 0..100_000 {
             let span = draw() >> (draw() % 64);
             // At most `2⁶² − 1` units: shifted by 2 to 63 bits.

@@ -156,6 +156,9 @@ pub struct GraphSettings {
     pub shrink_after_ns: u64,
     /// `render_graph.memory.release_after_ms`, in nanoseconds.
     pub release_after_ns: u64,
+    /// `render_graph.neutral.buffer_bytes`: the bytes of the neutral buffer of a device, made
+    /// with its first form.
+    pub neutral_buffer_bytes: u64,
 }
 
 /// What a point of service did.
@@ -240,7 +243,7 @@ enum UnusedWatch {
 /// The heaps of an arena, one per class of heap: each its heap and its bytes.
 type Heaps = [Option<(HeapId, u64)>; CLASSES];
 
-/// Fixed (structure): the words of a shape key: the version of the sets, the capacity, the images
+/// Fixed (structure): the words of a shape key: the content of the sets, the capacity, the images
 /// in flight, the order, the alias, the cuts, the scope, the warning, the two limits, the timing.
 const SHAPE_WORDS: usize = 11;
 /// Fixed (structure): the bytes of one word of a shape key.
@@ -309,13 +312,14 @@ impl DeviceArena {
         &mut self,
         device: &GpuDevice,
         account: MemoryAccount,
+        buffer_bytes: u64,
     ) -> Result<NeutralObjects, RenderGraphError> {
         if let Some(neutral) = &self.neutral {
             return Ok(neutral.objects_read);
         }
         let name = t3dd_collections::intern("render_graph.neutral").map_err(refused)?;
         let mut made = Made::default();
-        let objects = neutral_objects(device, account, name, &mut made);
+        let objects = neutral_objects(device, account, name, buffer_bytes, &mut made);
         let objects_read = match objects {
             Ok(objects) => objects,
             Err(error) => {
@@ -372,8 +376,9 @@ struct Output {
     hooks: Box<dyn OutputHooks>,
     extent: OutputExtent,
     sets: Vec<PassSet>,
-    /// Raised at each change of its contributions.
-    version: u64,
+    /// The content word of its contributions (`content_word`), computed at each deposit: the same
+    /// declarations deposited again give the same word, and compile nothing.
+    content: u64,
     /// The words of the shape and the generation of the arena last tried, made or refused:
     /// neither is tried again until one of them changes. The words themselves, compared exactly:
     /// no hash computed at a point of service where nothing changed.
@@ -668,7 +673,7 @@ impl RenderGraphs {
             desc,
             hooks,
             sets: Vec::new(),
-            version: 0,
+            content: crate::content::content_word(&[]),
             tried: None,
             shape_key: None,
             image: None,
@@ -796,13 +801,25 @@ impl RenderGraphs {
         while let Some((id, set)) = self.queue.pop() {
             report.applied += 1;
             if let Ok(output) = self.output_mut(id) {
-                output
+                // In place of the one before of its contribution, in its place: the order of the
+                // contributions, and so their content, does not change with a deposit again.
+                let at = output
                     .sets
-                    .retain(|other| other.contribution != set.contribution);
-                if !set.is_empty() {
-                    output.sets.push(set);
+                    .iter()
+                    .position(|other| other.contribution == set.contribution);
+                match (at, set.is_empty()) {
+                    (Some(at), false) => {
+                        if let Some(place) = output.sets.get_mut(at) {
+                            *place = set;
+                        }
+                    }
+                    (Some(at), true) => {
+                        output.sets.remove(at);
+                    }
+                    (None, false) => output.sets.push(set),
+                    (None, true) => {}
                 }
-                output.version += 1;
+                output.content = crate::content::content_word(&output.sets);
             }
         }
         for slot in 0..self.outputs.len() {
@@ -1040,7 +1057,7 @@ impl RenderGraphs {
     ) -> [u64; SHAPE_WORDS] {
         let settings = &self.settings;
         [
-            output.version,
+            output.content,
             crate::output::pack(capacity),
             u64::from(output.desc.images_in_flight),
             u64::from(settings.order == OrderMode::Declared),
@@ -1211,10 +1228,11 @@ impl RenderGraphs {
         let own = output.heaps.clone();
         let cases = usize::try_from(form.arena_cases).unwrap_or(1);
         let account = self.account;
+        let neutral_buffer_bytes = self.settings.neutral_buffer_bytes;
         // The heaps the form is placed in: the arena of the device, or one arena per region of the
         // upload ring for the output, each grown only when the form needs more than it holds.
         let arena = self.arena_of(&access);
-        let neutral = arena.neutral(&device, account)?;
+        let neutral = arena.neutral(&device, account, neutral_buffer_bytes)?;
         let (heaps, fresh_own, arena_made) = match scope {
             ArenaScope::Device => {
                 let made = match grown(&device, &arena.heaps, &form, true, account)? {
@@ -1436,19 +1454,20 @@ const NEUTRAL_TEXEL: [u8; 4] = [0; 4];
 /// Fixed (format): the value of every word of the neutral buffer: what a lost import of a buffer
 /// reads.
 const NEUTRAL_WORD: u32 = 0;
-/// Fixed (format): the bytes of the neutral buffer, a multiple of the four bytes of its fill: a
-/// block of constants as large as a shader reads at once from one binding (16 vectors of four
-/// words); past them, a read finds zero by the robust access of the card.
-const NEUTRAL_BUFFER_BYTES: u64 = 256;
-
 /// The neutral texture and buffer of a device and their views, each noted in `made`: their
 /// content undefined until `neutral_tape` fills them.
+///
+/// The buffer is `buffer_bytes` long (`render_graph.neutral.buffer_bytes`), rounded up to a
+/// multiple of the word of its fill: the bytes its view binds and the range `range` gives.
 pub(crate) fn neutral_objects(
     device: &GpuDevice,
     account: MemoryAccount,
     name: t3dd_collections::NameId,
+    buffer_bytes: u64,
     made: &mut Made,
 ) -> Result<NeutralObjects, t3dd_gpu::GpuError> {
+    let word = u64::try_from(core::mem::size_of_val(&NEUTRAL_WORD)).unwrap_or(1);
+    let buffer_bytes = buffer_bytes.max(word).next_multiple_of(word);
     let texture = device.create_texture(
         &TextureDesc::one_level(
             [NEUTRAL_SIDE, NEUTRAL_SIDE],
@@ -1463,7 +1482,7 @@ pub(crate) fn neutral_objects(
     let texture_index = noted_view(device, ViewResource::Texture(texture), false, made)?;
     let buffer = device.create_buffer(
         &BufferDesc {
-            bytes: NEUTRAL_BUFFER_BYTES,
+            bytes: buffer_bytes,
             kind: MemoryKind::Device,
             usage: BufferUsage::SHADER_READ.with(BufferUsage::COPY_DESTINATION),
             account,
@@ -1478,7 +1497,7 @@ pub(crate) fn neutral_objects(
         texture_index,
         buffer,
         buffer_index,
-        buffer_bytes: NEUTRAL_BUFFER_BYTES,
+        buffer_bytes,
     })
 }
 

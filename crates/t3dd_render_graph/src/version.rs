@@ -32,6 +32,12 @@ impl VersionCell {
         self.0.store(LOST, Ordering::Release);
     }
 
+    /// The identity of the cell: the same for its clones, another for another cell. What the
+    /// content of a contribution says of the cell it declares.
+    pub(crate) fn identity(&self) -> usize {
+        Arc::as_ptr(&self.0).addr()
+    }
+
     /// The version published; `LOST` when the producer is gone.
     pub(crate) fn read(&self) -> u64 {
         self.0.load(Ordering::Acquire)

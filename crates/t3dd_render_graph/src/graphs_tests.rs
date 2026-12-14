@@ -76,6 +76,7 @@ fn settings() -> GraphSettings {
         unused_window_ns: 1_000,
         shrink_after_ns: 1_000,
         release_after_ns: 1_000,
+        neutral_buffer_bytes: 256,
     }
 }
 
@@ -1094,10 +1095,16 @@ fn the_neutral_objects_are_filled_and_laid_out_for_a_read() {
             .unwrap_or_else(|error| panic!("an account: {error:?}")),
         t3dd_collections::intern("render_graph.tests.neutral")
             .unwrap_or_else(|error| panic!("a name: {error:?}")),
+        // Not a multiple of the word of the fill: rounded up.
+        250,
         &mut made,
     )
     .unwrap_or_else(|error| panic!("the neutral objects: {error}"));
     assert_ne!(objects.texture_index, objects.buffer_index);
+    assert_eq!(
+        objects.buffer_bytes, 252,
+        "the setting, rounded up to a word"
+    );
     assert_eq!(
         device.begin_upload_region(0),
         Ok(t3dd_gpu::RegionOutcome::Opened)
@@ -1898,4 +1905,81 @@ fn a_new_form_takes_the_heaps_over_once_per_region_whatever_its_cycle() {
             "taken over once per region"
         );
     }
+}
+
+/// A clear of the window `texture`, read through the cell `version`, stamped: the same
+/// declarations at each call.
+fn same_clear(texture: t3dd_gpu::TextureId, version: &VersionCell, log: &Log) -> PassSet {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: version.clone(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let mut pass = builder.pass(name_key("clear"));
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Clear {
+        log: Arc::clone(log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"))
+}
+
+/// A contribution deposited again with the same declarations compiles nothing, and the form in
+/// place keeps its kept tapes; one whose declarations differ (another cell of version) compiles.
+/// Fault seen failing: the shape key made of the number of the deposit, every deposit compiling
+/// the output again and dropping its kept tapes.
+#[test]
+fn the_same_contribution_deposited_again_keeps_its_form_and_its_tapes() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let (texture, _) = target(&device);
+    let version = VersionCell::new();
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(
+        sink.deposit(id, same_clear(texture, &version, &log))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph"));
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    let key = graphs.shape_key(id);
+    assert!(
+        sink.deposit(id, same_clear(texture, &version, &log))
+            .is_ok()
+    );
+    assert_eq!(
+        graphs.serve(&compiler, 1).compiled,
+        0,
+        "the same declarations"
+    );
+    assert_eq!(graphs.shape_key(id), key);
+    if let Ok(mut said) = log.lock() {
+        said.clear();
+    }
+    run_once(&mut me, slot);
+    let records = log
+        .lock()
+        .map(|said| said.iter().filter(|what| **what == "record").count())
+        .unwrap_or_default();
+    assert_eq!(records, 0, "its kept tape taken back");
+    assert!(
+        sink.deposit(id, same_clear(texture, &VersionCell::new(), &log))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 2).compiled, 1, "another cell");
 }

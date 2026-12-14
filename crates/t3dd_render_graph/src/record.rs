@@ -289,7 +289,8 @@ impl<'r> PassContext<'r> {
     }
 
     /// The buffer of the card `token` names in this pass, for a copy; `None` for a token of
-    /// another pass, of a texture or of an import whose producer is gone, counted.
+    /// another pass, of a texture, of a range of the upload ring or of an import whose producer
+    /// is gone, counted.
     pub fn buffer(&self, token: UseToken) -> Option<BufferId> {
         match self.copied(token)? {
             Bound::Buffer {
@@ -300,8 +301,8 @@ impl<'r> PassContext<'r> {
                     },
                 ..
             } => Some(buffer),
-            Bound::Buffer { .. } => None,
-            Bound::Texture { .. } => {
+            // A range of the upload ring: no buffer of the card to name.
+            Bound::Buffer { .. } | Bound::Texture { .. } => {
                 self.refuse();
                 None
             }
