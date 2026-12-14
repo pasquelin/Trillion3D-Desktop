@@ -5,10 +5,9 @@
 pub use set::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
     ActivityPlaceEntry, ActivityStageEntry, CONSUMER_ADDED, CONSUMER_REMOVED,
-    CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameEventWords, FrameStatus,
-    LATE_OVERFLOW, OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList,
-    OutputEntry, SET, SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry,
-    ViewRunEntry,
+    CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameStatus, LATE_OVERFLOW,
+    OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, SET,
+    SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
 };
 
 #[t3dd_command::command_set]
@@ -790,72 +789,72 @@ mod set {
         Ok(super::super::consumers::channel_list(board))
     }
 
-    /// The words of an event of the domain, as the reader of events gives them: for
-    /// `frame.output_activity_released`, `{output, holder, module, holds, cause}`, the holder and
-    /// the module by their number of name, the cause 0 `key_dropped`, 1 `module_stopped`, 2
-    /// `command`, 3 `stage_removed`; for `frame.output_added`, `{output, generation, name}`, the
-    /// name by its number of name; for `frame.output_removed`, `{output, generation, cause}`, the
-    /// cause 0 `lease_dropped`, 1 `conductor_closed`; for `frame.consumer_added`, `{output,
-    /// consumer, generation}`; for `frame.consumer_removed`, `{output, consumer, generation,
-    /// cause}`, the cause 0 `lease_dropped`, 1 `stage_removed`; for
-    /// `frame.consumer_reserve_short`, `{output, consumer, image}`; for `frame.late_overflow`,
-    /// `{output, image, records}`.
-    #[t3dd_command::command_result]
-    #[reflect(name = "frame.event_words", default)]
-    #[derive(Clone, Debug, Default, PartialEq)]
-    pub struct FrameEventWords {
-        /// The words.
-        pub words: Vec<u64>,
-    }
-
     /// The holds of a place of activity of an output stage ended at once.
     ///
     /// Its stage, its holder, its module, the holds it had, and why: its key dropped, its module
     /// stopped, a reset by command, or its stage removed.
+    ///
+    /// Its words: `{output, holder, module, holds, cause}`, the holder and the module by their
+    /// number of name, the cause 0 `key_dropped`, 1 `module_stopped`, 2 `command`, 3
+    /// `stage_removed`.
     #[event_topic(name = "frame.output_activity_released")]
-    pub type OutputActivityReleased = FrameEventWords;
+    pub type OutputActivityReleased;
 
     /// An output stage was added, before the loop or at the request of a module.
     ///
     /// Its place, the generation of its place, and its name: a place left by a stage that was
     /// removed is taken again with a generation one higher.
+    ///
+    /// Its words: `{output, generation, name}`, the name by its number of name.
     #[event_topic(name = "frame.output_added")]
-    pub type OutputAdded = FrameEventWords;
+    pub type OutputAdded;
 
     /// An output stage was removed, once its image was home.
     ///
     /// Its place, the generation it held, and why: the lease of its module dropped, or the
     /// conductor closed.
+    ///
+    /// Its words: `{output, generation, cause}`, the cause 0 `lease_dropped`, 1
+    /// `conductor_closed`.
     #[event_topic(name = "frame.output_removed")]
-    pub type OutputRemoved = FrameEventWords;
+    pub type OutputRemoved;
 
     /// A consumer of the slots of an output stage was inscribed by its module.
     ///
     /// Its stage, its place and the generation of its place: it is fed from the next image of
     /// its stage, a complete publication on its way from each track it follows.
+    ///
+    /// Its words: `{output, consumer, generation}`.
     #[event_topic(name = "frame.consumer_added")]
-    pub type ConsumerAdded = FrameEventWords;
+    pub type ConsumerAdded;
 
     /// A consumer of the slots of an output stage left, between two images.
     ///
     /// Its stage, its place, the generation it held, and why: the lease of its module dropped,
     /// or its stage was removed.
+    ///
+    /// Its words: `{output, consumer, generation, cause}`, the cause 0 `lease_dropped`, 1
+    /// `stage_removed`.
     #[event_topic(name = "frame.consumer_removed")]
-    pub type ConsumerRemoved = FrameEventWords;
+    pub type ConsumerRemoved;
 
     /// The reserve of a consumer was short at an image: a slot was lent to it.
     ///
     /// Its stage, its place and the image; at most one per image and consumer. The slot was lent
     /// for the call only, and the reserve grows before the next image.
+    ///
+    /// Its words: `{output, consumer, image}`.
     #[event_topic(name = "frame.consumer_reserve_short")]
-    pub type ConsumerReserveShort = FrameEventWords;
+    pub type ConsumerReserveShort;
 
     /// The channel presented late of an image passed its reserve.
     ///
     /// Its stage, the image, and the records past the reserve (`frame.consumers.late_reserve`),
     /// which grows before the next image.
+    ///
+    /// Its words: `{output, image, records}`.
     #[event_topic(name = "frame.late_overflow")]
-    pub type LateOverflow = FrameEventWords;
+    pub type LateOverflow;
 
     /// The arguments of `frame.status`.
     #[t3dd_command::command_args]

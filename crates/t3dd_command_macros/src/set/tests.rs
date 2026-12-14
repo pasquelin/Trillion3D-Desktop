@@ -365,6 +365,83 @@ fn foundation_set_has_no_module() -> Result<(), String> {
 }
 
 #[test]
+fn a_topic_without_a_type_carries_the_words_of_an_event() -> Result<(), String> {
+    let code = written(
+        TokenStream::new(),
+        quote! {
+            mod commands {
+                /// A job moved forward.
+                #[event_topic(name = "job.progress")]
+                pub(crate) type JobProgress;
+
+                /// Not a topic: left to the compiler, which refuses it.
+                type Plain;
+            }
+        },
+    )?;
+    holds(&code, "type Plain ;")?;
+    lacks(&code, "type Plain =")?;
+    holds(
+        &code,
+        "# [doc = r\" A job moved forward.\"] pub (crate) type JobProgress = :: t3dd_command :: EventWords ;",
+    )?;
+    holds(
+        &code,
+        "pub (crate) static JOB_PROGRESS : :: t3dd_command :: TopicDecl = :: t3dd_command :: TopicDecl { name : \"job.progress\" , summary : \"A job moved forward.\" , payload : < JobProgress as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC , }",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_topic_without_a_type_the_set_cannot_read_is_refused() -> Result<(), String> {
+    let topic = "`#[event_topic]` marks a type alias of the payload of the topic: \
+                 `pub type JobProgress;` for the words of an event, \
+                 `pub type JobProgress = ProgressPayload;` for another type; an alias written \
+                 without its type has no parameter, no bound and no `where`";
+    let posed = "a mark of the set (`#[command]`, `#[plan]`, `#[event_topic]`) is not posed by \
+                 `#[cfg_attr(…)]`";
+    let cases = [
+        (
+            quote! {
+                #[event_topic(name = "job.progress")]
+                pub type JobProgress<T>;
+            },
+            topic,
+        ),
+        (
+            quote! {
+                #[event_topic(name = "job.progress")]
+                pub type JobProgress: Clone;
+            },
+            topic,
+        ),
+        (
+            quote! {
+                #[event_topic(name = "job.progress")]
+                pub type JobProgress where Self: Sized;
+            },
+            topic,
+        ),
+        (
+            quote! {
+                #[cfg_attr(feature = "demo", event_topic(name = "job.progress"))]
+                pub type JobProgress;
+            },
+            posed,
+        ),
+    ];
+    for (items, text) in cases {
+        let refusals = refused(TokenStream::new(), quote!(mod commands { #items }))?;
+        holds(&refusals, text)?;
+        // Refused, the alias stays without its mark: nothing else fails with it.
+        let code = command_set(TokenStream::new(), quote!(mod commands { #items }))
+            .map_err(|error| error.to_string())?;
+        lacks(&refusals_of(code)?.1, "# [event_topic")?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_family_of_codes_is_written_as_its_path() -> Result<(), String> {
     let code = written(
         module(),

@@ -756,10 +756,7 @@ impl Capabilities {
     /// The words of `present.hdr_changed` for `window`: its slot and generation, whether the range
     /// is extended, then the bits of the headroom of its display now as a 32-bit float, 0 when the
     /// display does not say it.
-    fn event_words(
-        &self,
-        window: t3dd_platform::WindowId,
-    ) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
+    fn event_words(&self, window: t3dd_platform::WindowId) -> t3dd_command::EventPayload {
         crate::module::event_words(
             window,
             u64::from(self.extended_range()),

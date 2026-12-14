@@ -80,6 +80,6 @@ pub use set::commands::{AUTHOR_ERRORS, FILE_WRITE_ERRORS, LIST_ERRORS, READ_ERRO
 pub use set::{SETTING_COMMANDS, commands};
 pub use topics::{
     EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingChangedEvent, SETTING_CHANGED,
-    SettingChangedEvent, SettingEventWords, TOPICS, WaitMoment,
+    SettingChangedEvent, TOPICS, WaitMoment,
 };
 pub use work::{FileMerge, FileMigration, SchemaFile, merge_files, migrate_file, schema_file};
