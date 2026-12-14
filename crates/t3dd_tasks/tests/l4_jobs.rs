@@ -1409,6 +1409,9 @@ fn task_opener_spawns_jobs_like_the_spawner() {
             || opener.job_state(handle) == SteppedJobState::Cancelled
         ));
         assert!(!opener.cancel_job(handle));
+        // A spawner keeps the shared state alive past the stop, so the reads below meet the
+        // stop written, not the state gone: the end written reads as written, by both.
+        let spawner = scheduler.job_spawner();
         drop(scheduler);
         let (job, _, _) = steps(1);
         assert_eq!(
@@ -1419,7 +1422,9 @@ fn task_opener_spawns_jobs_like_the_spawner() {
             Err(t3dd_tasks::codes::STOPPING)
         );
         assert!(!opener.cancel_job(handle));
-        assert_eq!(opener.job_state(handle), SteppedJobState::Finished);
+        assert_eq!(opener.job_state(handle), SteppedJobState::Cancelled);
+        assert_eq!(spawner.job_state(handle), SteppedJobState::Cancelled);
+        drop(spawner);
         // Without a worker of service, a blocking job is refused as by the spawner.
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 0), &one_level(4))?;
         let (job, _, _) = steps(1);
@@ -1435,6 +1440,28 @@ fn task_opener_spawns_jobs_like_the_spawner() {
                 .map_err(|error| error.code()),
             Err(t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER)
         );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Once the stop is written, a job the stop let go — still running when it came — reads
+/// `Finished` by the spawner and by the opener, never its last phase for ever; a cancel answers
+/// false, and posts nothing.
+#[test]
+fn a_job_let_go_by_the_stop_reads_finished() {
+    within(|| {
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        let opener = scheduler.task_opener();
+        let (job, ran, _) = steps(1_000_000);
+        let handle = spawner.spawn_job(job, traits(JobPriority::Normal))?;
+        assert!(until(|| ran.load(Ordering::Acquire) > 3));
+        drop(scheduler);
+        assert_eq!(spawner.job_state(handle), SteppedJobState::Finished);
+        assert_eq!(opener.job_state(handle), SteppedJobState::Finished);
+        assert!(!spawner.cancel_job(handle));
+        assert!(!opener.cancel_job(handle));
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

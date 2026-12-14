@@ -1793,7 +1793,8 @@ impl JobSpawner {
 
     /// Cancels the job of `handle`: it reads so by `TaskContext::is_cancelled` between two
     /// steps; a job never begun is taken out without running; a job paused for energy is
-    /// queued again to see it. Whether it was still there.
+    /// queued again to see it. Whether it was still there; false once the stop of the scheduler
+    /// is written.
     pub fn cancel_job(&self, handle: JobHandle) -> bool {
         cancel_stepped(&self.shared, handle)
     }
@@ -1801,7 +1802,8 @@ impl JobSpawner {
     /// What the job of `handle` is now: `Queued` between two steps, `Running` while its step
     /// runs, `Paused` while energy holds it. Its end — `Finished`, `Cancelled`, or `Failed` when
     /// a step panicked, which wins over a cancel — reads as long as its place has not ended
-    /// another job since; past that, the handle reads `Finished`.
+    /// another job since; past that, the handle reads `Finished`. Once the stop of the scheduler
+    /// is written, its end if one is written for it, `Finished` otherwise.
     pub fn job_state(&self, handle: JobHandle) -> SteppedJobState {
         stepped_state(&self.shared, handle)
     }
@@ -1833,8 +1835,14 @@ pub(crate) fn spawn_stepped(
 }
 
 /// Cancels the job of `handle` on `shared` (`JobSpawner::cancel_job`, `TaskOpener::cancel_job`):
-/// whether it was still there.
+/// whether it was still there. False once the stop of the scheduler is written (amendment 70
+/// point 2): the stop lets every job left go, and a job paused for energy is never posted
+/// again into a scheduler that no longer serves. A cancel that races the write of the stop may
+/// still pass.
 pub(crate) fn cancel_stepped(shared: &Shared, handle: JobHandle) -> bool {
+    if shared.stopping.load(Ordering::Acquire) {
+        return false;
+    }
     let Some(held) = shared.jobs.place(handle.place) else {
         return false;
     };
@@ -1851,13 +1859,20 @@ pub(crate) fn cancel_stepped(shared: &Shared, handle: JobHandle) -> bool {
 
 /// What the job of `handle` is now, on `shared` (`JobSpawner::job_state`,
 /// `TaskOpener::job_state`): the phase of its place while it holds it, read again after its
-/// progress (amendment 23 point 6); its end afterwards.
+/// progress (amendment 23 point 6); its end afterwards. Once the stop of the scheduler is
+/// written (amendment 70 point 2), its phase is no longer read — the stop lets the jobs left go
+/// without ending their places, so a job let go would read `Queued` for ever —: its end when one
+/// is written for it, `Finished` otherwise. A read that races the write of the stop may still
+/// read the phase before it.
 pub(crate) fn stepped_state(shared: &Shared, handle: JobHandle) -> SteppedJobState {
     let Some(held) = shared.jobs.place(handle.place) else {
         return SteppedJobState::Finished;
     };
     let now = held.word.load(Ordering::Acquire);
-    if generation_of(now) == handle.generation && phase_of(now) != FREE {
+    if generation_of(now) == handle.generation
+        && phase_of(now) != FREE
+        && !shared.stopping.load(Ordering::Acquire)
+    {
         let permille = held.permille.load(Ordering::Acquire);
         let stage = copy_cell(&held.stage);
         core::sync::atomic::fence(Ordering::Acquire);

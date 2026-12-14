@@ -111,26 +111,32 @@ fn owned_timers_and_threads_are_closed_by_module() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// Once the scheduler stopped, the opener has one sense of « gone », but for what outlives the
-/// stop: a timer of the module is neither retimed, nor disarmed, nor counted disarmed by the
-/// close — none departs again —; a thread of the module, which the stop neither asks nor waits
-/// for, is still counted alive, asked by the close, watched, and it ends.
+/// Once the scheduler stopped, the opener still disarms — a round of the timers begun before
+/// the stop is not cut by it — and still closes what a module holds: a timer of the module is
+/// disarmed and counted by the close, another disarmed by its handle; a thread of the module,
+/// which the stop neither asks nor waits for, is still counted alive, asked by the close,
+/// watched, and it ends. Only a change of period is refused.
 #[test]
-fn after_the_stop_only_the_threads_of_a_module_are_closed() {
+fn after_the_stop_the_close_still_disarms_and_asks() {
     within(|| -> Result<(), TaskError> {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
         let opener = scheduler.task_opener();
         let alpha = life("alpha", 1);
         let timer = arm(&scheduler, &opener, "test.alpha.after", "alpha")?;
+        arm(&scheduler, &opener, "test.alpha.closed", "alpha")?;
         let thread = opener.spawn_dedicated_for(
             alpha,
             DedicatedSpec::sleeping_service("test-alpha-after"),
             until_asked(),
         )?;
-        let _ = scheduler.stop();
+        let _ = scheduler.stop_here();
 
         assert!(!opener.retime_timer(timer, t3dd_base::NanoDuration(FAR_AHEAD_NS)));
-        assert!(!opener.disarm_timer(timer));
+        assert!(
+            opener.disarm_timer(timer),
+            "a disarm after the stop disarms"
+        );
+        assert!(!opener.disarm_timer(timer), "already disarmed");
         assert_eq!(opener.threads_alive(ModuleName("alpha"), 2), 1);
         let mut report = OwnedReport::default();
         opener.close_owned(alpha, &mut report);
@@ -140,8 +146,9 @@ fn after_the_stop_only_the_threads_of_a_module_are_closed() {
                 report.threads_asked,
                 report.still_running.len()
             ),
-            (0, 1, 1)
+            (1, 1, 1)
         );
+        assert!(armed(&scheduler).is_empty(), "{:?}", armed(&scheduler));
         assert!(ended(&thread), "the thread asked by the close ends");
         assert_eq!(opener.threads_alive(ModuleName("alpha"), 2), 0);
         Ok(())
