@@ -369,11 +369,8 @@ seal_test_shaders() {
 # it failed.
 sealed_for_steps() {
     if [ -z "$seal_state" ]; then
-        if seal_test_shaders; then
-            seal_state=passed
-        else
-            seal_state=failed
-        fi
+        seal_state=failed
+        seal_test_shaders && seal_state=passed
     fi
     [ "$seal_state" = passed ]
 }
@@ -401,11 +398,11 @@ sealed_draw() {
         output="$(cargo test -p "$crate" --lib -- --ignored --test-threads=1 --show-output sealed_tests:: 2>&1)"
         status=$?
         printf '%s\n' "$output"
-        if [ "$status" -ne 0 ] || ! printf '%s\n' "$output" | grep "^test result: ok\. $count passed" >/dev/null; then
+        if [ "$status" -ne 0 ] || ! printf '%s\n' "$output" | grep -q "^test result: ok\. $count passed"; then
             printf 'sealed-draw: %s: its %s sealed tests did not all pass\n' "$crate" "$count" >&2
             return 1
         fi
-        if printf '%s\n' "$output" | grep 'skipped:' >/dev/null; then
+        if printf '%s\n' "$output" | grep -q 'skipped:'; then
             printf 'sealed-draw: %s: a sealed test was skipped\n' "$crate" >&2
             return 1
         fi

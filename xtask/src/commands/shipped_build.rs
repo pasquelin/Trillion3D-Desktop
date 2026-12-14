@@ -122,7 +122,7 @@ pub mod commands {
         .map_err(|_| {
             CommandError::new(
                 DEVELOPMENT_KEY,
-                t3dd_base::message!("a shipped build would trust the development key of this machine"; hint = "unset T3DD_GPU_SHADER_TRUST_KEY, or set it to the key of the project"),
+                t3dd_base::message!("a shipped build would trust the development key of this machine"; hint = t3dd_base::joined_text!("unset ", crate::test_shaders::TRUST_KEY_VARIABLE, ", or set it to the key of the project")),
             )
         })?;
         let root = start_root()?;

@@ -35,6 +35,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ed25519_compact::{KeyPair, PublicKey, Seed, Signature};
 use t3dd_base::HEX_DIGITS_PER_BYTE;
+use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
 
 use crate::error::{Error, Result};
 use crate::process;
@@ -42,17 +43,17 @@ use crate::settings::TestShadersSettings;
 
 /// Fixed (structure): the folder of the key of development, under the folder of data of the
 /// person (docs/design/workspace.md, amendment 49, point 3).
-pub const KEY_FOLDER: &str = "t3dd/dev-shader-key";
+const KEY_FOLDER: &str = "t3dd/dev-shader-key";
 
 /// Fixed (structure): the file of the seed of the key, in [`KEY_FOLDER`].
-pub const SEED_FILE: &str = "seed";
+const SEED_FILE: &str = "seed";
 
 /// Fixed (format): the variable of the build setting `gpu.shader.trust_key`, which the boundary
 /// reads at compile time: the public key it trusts, in lowercase hexadecimal.
 pub const TRUST_KEY_VARIABLE: &str = "T3DD_GPU_SHADER_TRUST_KEY";
 
 /// Fixed (format): the variable that gives the tests the folder of the sealed package.
-pub const PACKAGE_VARIABLE: &str = "T3DD_TEST_SHADERS";
+const PACKAGE_VARIABLE: &str = "T3DD_TEST_SHADERS";
 
 /// Fixed (format): the variable that names `slangc` when the setting `dev.test_shaders.slangc`
 /// is empty.
@@ -78,10 +79,10 @@ const SOURCE_EXTENSION: &str = "slang";
 const ARTIFACT_EXTENSION: &str = "metallib";
 
 /// Fixed (format): the file of the signed table, in the package.
-pub const TABLE_FILE: &str = "table";
+const TABLE_FILE: &str = "table";
 
 /// Fixed (format): the file of the signature of the table, in the package.
-pub const SIGNATURE_FILE: &str = "signature";
+const SIGNATURE_FILE: &str = "signature";
 
 /// Fixed (format): the file of the record of what made the package, in the package, written
 /// last.
@@ -94,7 +95,7 @@ const RECORD_FORMAT: &str = "format t3dd.test-shaders.v1";
 /// count of the artifacts and, for each, its BLAKE3 hash, the count of the capabilities it needs
 /// and each of their names, its length before it; every count and length a little-endian word of
 /// 32 bits (docs/design/gpu.md, amendment 62, line 13 (b)).
-pub const TABLE_VERSION: u32 = 1;
+const TABLE_VERSION: u32 = 1;
 
 /// Fixed (structure): what is added to the name of the package for the folder it is made in,
 /// beside it, before it is put in its place.
@@ -218,11 +219,11 @@ pub struct Source {
 
 /// One entry of the signed table: the hash of an artifact and the capabilities it needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TableEntry {
+struct TableEntry {
     /// The BLAKE3 hash of the artifact.
-    pub hash: [u8; blake3::OUT_LEN],
+    hash: [u8; CONTENT_HASH_BYTES],
     /// The names of the capabilities it needs, as the table of the paths names them.
-    pub needs: Vec<String>,
+    needs: Vec<String>,
 }
 
 /// Whether the system the tool runs on has Metal: the systems of Apple.
@@ -231,7 +232,7 @@ pub const fn host_has_metal() -> bool {
 }
 
 /// `bytes` in lowercase hexadecimal.
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     let mut digits = vec![0; bytes.len() * HEX_DIGITS_PER_BYTE];
     t3dd_base::write_hex(bytes, &mut digits);
     digits.into_iter().map(char::from).collect()
@@ -242,15 +243,16 @@ fn failed(message: String) -> Error {
     Error::Failed { message }
 }
 
-/// The folder of the key under the folder of data `data`.
-fn key_folder(data: Option<&Path>) -> Result<PathBuf> {
-    data.map(|data| data.join(KEY_FOLDER)).ok_or_else(|| {
-        failed(
+/// The file of the seed of the key under the folder of data `data`.
+fn seed_path(data: Option<&Path>) -> Result<PathBuf> {
+    data.map(|data| data.join(KEY_FOLDER).join(SEED_FILE))
+        .ok_or_else(|| {
+            failed(
             "the system gives no folder of data of the person, where the key of development of \
              the machine is kept"
                 .to_owned(),
         )
-    })
+        })
 }
 
 /// The key read from the file of the seed `path`: `None` when there is none. With `rights`, a
@@ -327,15 +329,19 @@ fn make_key_folder(folder: &Path) -> Result<()> {
     }
 }
 
-/// A name of this process, never drawn twice by it, for what it makes beside `name`.
-fn made_name(name: &OsStr) -> OsString {
-    let mut made = name.to_owned();
+/// A path beside `path`, of a name this process never draws twice, for what it makes before
+/// putting it at `path`.
+fn beside(path: &Path) -> PathBuf {
+    let mut made = path
+        .file_name()
+        .unwrap_or(OsStr::new(MADE_SUFFIX))
+        .to_owned();
     made.push(format!(
         ".{MADE_SUFFIX}-{}-{}",
         std::process::id(),
         MADE.fetch_add(1, Ordering::Relaxed)
     ));
-    made
+    path.with_file_name(made)
 }
 
 /// Writes `seed` at `path`, whole, unless a seed is there already: the bytes go to a new file of
@@ -343,8 +349,7 @@ fn made_name(name: &OsStr) -> OsString {
 /// fails when a file is there and never replaces it. A reader therefore never sees a seed half
 /// written, and of two calls at once, one seed stays.
 fn publish_seed(path: &Path, seed: &Seed) -> Result<()> {
-    let name = path.file_name().unwrap_or(OsStr::new(SEED_FILE));
-    let fresh = path.with_file_name(made_name(name));
+    let fresh = beside(path);
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -370,12 +375,11 @@ fn publish_seed(path: &Path, seed: &Seed) -> Result<()> {
 /// The key of development of the machine, drawn once, at the first call, by `getrandom`, and kept
 /// in the folder of data `data` (docs/design/workspace.md, amendment 49, point 3).
 pub fn machine_key(data: Option<&Path>) -> Result<KeyPair> {
-    let folder = key_folder(data)?;
-    let path = folder.join(SEED_FILE);
+    let path = seed_path(data)?;
     if let Some(key) = read_seed(&path, true)? {
         return Ok(key);
     }
-    make_key_folder(&folder)?;
+    make_key_folder(path.parent().unwrap_or(&path))?;
     publish_seed(&path, &Seed::generate())?;
     read_seed(&path, true)?.ok_or_else(|| {
         failed(format!(
@@ -388,16 +392,11 @@ pub fn machine_key(data: Option<&Path>) -> Result<KeyPair> {
 /// The public key of development of the machine, in hexadecimal, read from the folder of data
 /// `data` without ever drawing it: `None` when there is no seed, or none that reads.
 pub fn development_public_key(data: Option<&Path>) -> Option<String> {
-    let path = key_folder(data).ok()?.join(SEED_FILE);
+    let path = seed_path(data).ok()?;
     read_seed(&path, false)
         .ok()
         .flatten()
         .map(|key| hex(key.pk.as_ref()))
-}
-
-/// Whether the file of the seed of the key of development is in the folder of data `data`.
-pub fn key_exists(data: Option<&Path>) -> bool {
-    key_folder(data).is_ok_and(|folder| folder.join(SEED_FILE).is_file())
 }
 
 /// The compiler of the shaders: the path the setting `setting` names; when it is empty, the one
@@ -430,18 +429,20 @@ fn slangc_version(slangc: &Path) -> Result<String> {
     let mut command = Command::new(slangc);
     command.arg(SLANGC_VERSION_OPTION).stdin(Stdio::null());
     let output = command.output().map_err(process::spawn_error(&command))?;
-    let text = [&output.stdout, &output.stderr]
-        .into_iter()
-        .map(|stream| String::from_utf8_lossy(stream).into_owned())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let version = text.lines().map(str::trim).find(|line| !line.is_empty());
+    let out = String::from_utf8_lossy(&output.stdout);
+    let err = String::from_utf8_lossy(&output.stderr);
+    let version = out
+        .lines()
+        .chain(err.lines())
+        .map(str::trim)
+        .find(|line| !line.is_empty());
     match version {
         Some(version) if output.status.success() => Ok(version.to_owned()),
         _ => Err(failed(format!(
-            "`{}` gave no version: {}",
+            "`{}` gave no version: {} {}",
             process::describe(&command),
-            text.trim()
+            out.trim(),
+            err.trim()
         ))),
     }
 }
@@ -505,7 +506,7 @@ pub fn sources_of(root: &Path, entries: &[String]) -> Result<Vec<Source>> {
 
 /// The signed table of `entries` (docs/design/gpu.md, amendment 62, line 13 (b)): the one writing
 /// of its form, [`TABLE_VERSION`].
-pub fn table_bytes(entries: &[TableEntry]) -> Result<Vec<u8>> {
+fn table_bytes(entries: &[TableEntry]) -> Result<Vec<u8>> {
     let word = |count: usize| {
         u32::try_from(count)
             .map(u32::to_le_bytes)
@@ -528,7 +529,7 @@ pub fn table_bytes(entries: &[TableEntry]) -> Result<Vec<u8>> {
 /// The signature of `table` by `key`: the one aid of signing of the repository. Deterministic
 /// (RFC 8032, no noise): the same table and key give the same signature, so that a package made
 /// again from the same sources is the same.
-pub fn sign(key: &KeyPair, table: &[u8]) -> Signature {
+fn sign(key: &KeyPair, table: &[u8]) -> Signature {
     key.sk.sign(table, None)
 }
 
@@ -541,7 +542,7 @@ fn record_of(version: &str, trust_key: &str, sources: &[Source]) -> Result<Strin
         record.push_str(&format!(
             "source {} {}\n",
             source.shown,
-            blake3::hash(&bytes).to_hex()
+            ContentHash::of(&bytes)
         ));
     }
     Ok(record)
@@ -549,10 +550,10 @@ fn record_of(version: &str, trust_key: &str, sources: &[Source]) -> Result<Strin
 
 /// The entry of the table and the line of the result of the artifact of `source`, `bytes`.
 fn artifact_of(source: &Source, bytes: &[u8]) -> (TableEntry, SealedArtifact) {
-    let hash = blake3::hash(bytes);
+    let hash = ContentHash::of(bytes);
     (
         TableEntry {
-            hash: *hash.as_bytes(),
+            hash: hash.0,
             // No source says yet what it needs of the device: the test shaders need nothing
             // past the floor (docs/design/workspace.md, amendment 50).
             needs: Vec::new(),
@@ -560,7 +561,7 @@ fn artifact_of(source: &Source, bytes: &[u8]) -> (TableEntry, SealedArtifact) {
         SealedArtifact {
             source: source.shown.clone(),
             bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-            hash: hash.to_hex().to_string(),
+            hash: hash.to_string(),
         },
     )
 }
@@ -568,6 +569,23 @@ fn artifact_of(source: &Source, bytes: &[u8]) -> (TableEntry, SealedArtifact) {
 /// The path of the artifact of `stem` in the package `folder`.
 fn artifact_path(folder: &Path, stem: &str) -> PathBuf {
     folder.join(format!("{stem}.{ARTIFACT_EXTENSION}"))
+}
+
+/// The entries of the table and the artifacts of `sources`, read from the package `folder`, in
+/// the order of the sources.
+fn artifacts_in(
+    folder: &Path,
+    sources: &[Source],
+) -> Result<(Vec<TableEntry>, Vec<SealedArtifact>)> {
+    sources
+        .iter()
+        .map(|source| {
+            let path = artifact_path(folder, &source.stem);
+            let bytes = fs::read(&path).map_err(Error::io("read", &path))?;
+            Ok(artifact_of(source, &bytes))
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(|read| read.into_iter().unzip())
 }
 
 /// The artifacts of the package `folder` when it is whole and made from `record`: its record
@@ -585,14 +603,7 @@ fn whole_package(
     let table = fs::read(folder.join(TABLE_FILE)).ok()?;
     let signature = Signature::from_slice(&fs::read(folder.join(SIGNATURE_FILE)).ok()?).ok()?;
     key.verify(&table, &signature).ok()?;
-    let mut artifacts = Vec::new();
-    let mut entries = Vec::new();
-    for source in sources {
-        let bytes = fs::read(artifact_path(folder, &source.stem)).ok()?;
-        let (entry, artifact) = artifact_of(source, &bytes);
-        entries.push(entry);
-        artifacts.push(artifact);
-    }
+    let (entries, artifacts) = artifacts_in(folder, sources).ok()?;
     (table_bytes(&entries).ok()? == table).then_some(artifacts)
 }
 
@@ -617,27 +628,24 @@ fn compile(slangc: &Path, source: &Source, artifact: &Path) -> std::result::Resu
         .args(SLANGC_TARGET)
         .arg(SLANGC_OUTPUT_OPTION)
         .arg(artifact);
-    process::capture(&mut command)
-        .map_err(|error| {
-            SealError::Compile(failed(format!(
-                "slangc refused the source {}: {error}",
-                source.shown
-            )))
-        })
-        .and_then(|_| {
-            if artifact.is_file() {
-                Ok(())
-            } else {
-                Err(SealError::Compile(failed(format!(
-                    "`{}` wrote no artifact",
-                    process::describe(&command)
-                ))))
-            }
-        })
+    process::capture(&mut command).map_err(|error| {
+        SealError::Compile(failed(format!(
+            "slangc refused the source {}: {error}",
+            source.shown
+        )))
+    })?;
+    if !artifact.is_file() {
+        return Err(SealError::Compile(failed(format!(
+            "`{}` wrote no artifact",
+            process::describe(&command)
+        ))));
+    }
+    Ok(())
 }
 
-/// Makes the package of `sources` in `folder`, beside it then put in its place: each artifact by
-/// `slangc`, the signed table, its signature, the record last.
+/// Makes the package of `sources` in `folder`, beside it then put in its place: the artifacts by
+/// `slangc`, one process per source, all at once, the signed table, its signature, the record
+/// last.
 fn make_package(
     folder: &Path,
     slangc: &Path,
@@ -649,24 +657,31 @@ fn make_package(
     fs::create_dir_all(parent)
         .map_err(Error::io("create directory", parent))
         .map_err(SealError::Write)?;
-    let name = folder.file_name().unwrap_or(OsStr::new(MADE_SUFFIX));
-    let made = folder.with_file_name(made_name(name));
+    let made = beside(folder);
     fs::create_dir(&made)
         .map_err(Error::io("create directory", &made))
         .map_err(SealError::Write)?;
     let mut guard = MadeFolder(Some(made.clone()));
-    let mut artifacts = Vec::new();
-    let mut entries = Vec::new();
-    for source in sources {
-        let artifact = artifact_path(&made, &source.stem);
-        compile(slangc, source, &artifact)?;
-        let bytes = fs::read(&artifact)
-            .map_err(Error::io("read", &artifact))
-            .map_err(SealError::Write)?;
-        let (entry, artifact) = artifact_of(source, &bytes);
-        entries.push(entry);
-        artifacts.push(artifact);
-    }
+    // The sources do not depend on one another: each compiles in its own process, all at once;
+    // the first failure, in the order of the sources, is said.
+    std::thread::scope(|scope| {
+        let compiling: Vec<_> = sources
+            .iter()
+            .map(|source| {
+                let artifact = artifact_path(&made, &source.stem);
+                scope.spawn(move || compile(slangc, source, &artifact))
+            })
+            .collect();
+        compiling
+            .into_iter()
+            .map(|compiled| {
+                compiled
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect::<std::result::Result<Vec<()>, SealError>>()
+    })?;
+    let (entries, artifacts) = artifacts_in(&made, sources).map_err(SealError::Write)?;
     let table = table_bytes(&entries).map_err(SealError::Write)?;
     let signature = sign(key, &table);
     let write = |file: &str, bytes: &[u8]| {
@@ -783,6 +798,8 @@ mod tests {
     type Outcome = std::result::Result<(), Box<dyn std::error::Error>>;
 
     use crate::settings::TestShadersSettings;
+    #[cfg(target_vendor = "apple")]
+    use crate::test_support::TemporaryDirectory;
 
     /// The settings of a test: the sources of `sources`, the package in `test-shaders`.
     fn settings_of(sources: &[&str]) -> TestShadersSettings {
@@ -823,24 +840,17 @@ mod tests {
     /// of `folder`; a compilation copies its source into its artifact and adds a line to the file
     /// `runs`, which counts them.
     #[cfg(target_vendor = "apple")]
-    fn fake_slangc(folder: &Path, version: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        write_file(&folder.join("version"), version);
-        let program = folder.join("slangc");
-        write_file(
-            &program,
+    fn fake_slangc(folder: &TemporaryDirectory, version: &str) -> crate::error::Result<PathBuf> {
+        folder.write("version", version);
+        crate::test_support::executable_script(
+            folder,
+            "slangc",
             &format!(
-                "#!/bin/sh\nif [ \"$1\" = -v ]; then cat '{dir}/version' >&2; exit 0; fi\n\
+                "if [ \"$1\" = -v ]; then cat '{dir}/version' >&2; exit 0; fi\n\
                  echo run >> '{dir}/runs'\ncp \"$1\" \"$5\"\n",
-                dir = folder.display()
+                dir = folder.path().display()
             ),
-        );
-        if let Err(error) =
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-        {
-            panic!("the script of slangc is made runnable: {error}");
-        }
-        program
+        )
     }
 
     /// The compilations the `slangc` of the tests in `folder` ran.
@@ -859,8 +869,8 @@ mod tests {
         let root = folder.path().join("repository");
         write_file(&root.join("shaders/triangle.slang"), "triangle");
         write_file(&root.join("shaders/notes.txt"), "not a source");
-        let tools = folder.path().join("tools");
-        let slangc = fake_slangc(&tools, "2026.24");
+        let tools = TemporaryDirectory::create("seal-once-tools");
+        let slangc = fake_slangc(&tools, "2026.24")?;
         let data = folder.path().join("data");
         let settings = settings_of(&["shaders"]);
         let first = passed(
@@ -873,27 +883,27 @@ mod tests {
         assert_eq!(first.artifacts.len(), 1);
         assert_eq!(first.artifacts[0].source, "shaders/triangle.slang");
         assert_eq!(first.artifacts[0].bytes, 8);
-        assert_eq!(runs(&tools), 1);
+        assert_eq!(runs(tools.path()), 1);
         let second = passed(
             sealed(&root, &settings, Some(slangc.clone()), &data, false),
             "the second seal",
         );
         assert!(!second.resealed);
         assert_eq!(second.artifacts, first.artifacts);
-        assert_eq!(runs(&tools), 1, "nothing changed: slangc is not run");
+        assert_eq!(runs(tools.path()), 1, "nothing changed: slangc is not run");
         write_file(&root.join("shaders/triangle.slang"), "triangle, changed");
         let changed = passed(
             sealed(&root, &settings, Some(slangc.clone()), &data, false),
             "the seal of a changed source",
         );
         assert!(changed.resealed);
-        assert_eq!(runs(&tools), 2);
+        assert_eq!(runs(tools.path()), 2);
         let forced = passed(
             sealed(&root, &settings, Some(slangc), &data, true),
             "the forced seal",
         );
         assert!(forced.resealed);
-        assert_eq!(runs(&tools), 3);
+        assert_eq!(runs(tools.path()), 3);
         // The package is whole: its table, signed by the key of the machine, holds the hash of
         // its one artifact.
         let package = &forced.package_dir;
@@ -904,11 +914,12 @@ mod tests {
         .unwrap_or_else(|_| panic!("the signature reads"));
         let key = machine_key(Some(&data))?;
         assert!(key.pk.verify(&table, &signature).is_ok());
-        let hash = blake3::hash(&std::fs::read(package.join("triangle.metallib"))?);
+        let hash =
+            t3dd_collections::ContentHash::of(&std::fs::read(package.join("triangle.metallib"))?);
         assert_eq!(
             table,
             table_bytes(&[TableEntry {
-                hash: *hash.as_bytes(),
+                hash: hash.0,
                 needs: Vec::new()
             }])?
         );
@@ -918,12 +929,12 @@ mod tests {
     /// A new version of `slangc` makes the package again.
     #[cfg(target_vendor = "apple")]
     #[test]
-    fn seal_redoes_the_package_when_slangc_changes() {
+    fn seal_redoes_the_package_when_slangc_changes() -> Outcome {
         let folder = TestFolder::new("seal-slangc");
         let root = folder.path().join("repository");
         write_file(&root.join("shaders/triangle.slang"), "triangle");
-        let tools = folder.path().join("tools");
-        let slangc = fake_slangc(&tools, "2026.24");
+        let tools = TemporaryDirectory::create("seal-slangc-tools");
+        let slangc = fake_slangc(&tools, "2026.24")?;
         let data = folder.path().join("data");
         let settings = settings_of(&["shaders"]);
         let before = passed(
@@ -934,13 +945,14 @@ mod tests {
             before.slangc.as_ref().map(|slangc| slangc.version.as_str()),
             Some("2026.24")
         );
-        write_file(&tools.join("version"), "2026.25");
+        tools.write("version", "2026.25");
         let after = passed(
             sealed(&root, &settings, Some(slangc), &data, false),
             "the second seal",
         );
         assert!(after.resealed);
-        assert_eq!(runs(&tools), 2);
+        assert_eq!(runs(tools.path()), 2);
+        Ok(())
     }
 
     /// A seed whose rights let others in is refused, never taken back nor replaced.
@@ -1099,11 +1111,11 @@ mod tests {
     fn the_signed_table_has_its_form() -> Outcome {
         let table = table_bytes(&[
             TableEntry {
-                hash: [7; blake3::OUT_LEN],
+                hash: [7; t3dd_collections::CONTENT_HASH_BYTES],
                 needs: vec!["mesh_shader".to_owned()],
             },
             TableEntry {
-                hash: [9; blake3::OUT_LEN],
+                hash: [9; t3dd_collections::CONTENT_HASH_BYTES],
                 needs: Vec::new(),
             },
         ])?;

@@ -5112,7 +5112,6 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "bench-runner",
- "blake3",
  "conformity-check",
  "ed25519-compact",
  "jsonschema",

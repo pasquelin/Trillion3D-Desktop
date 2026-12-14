@@ -541,12 +541,13 @@ mod tests {
         let data = folder.path();
         let other = "a".repeat(64);
         assert_eq!(development_key_in_build(Some(&other), Some(data)), Ok(()));
-        assert!(
-            !crate::test_shaders::key_exists(Some(data)),
+        assert_eq!(
+            crate::test_shaders::development_public_key(Some(data)),
+            None,
             "the check never draws the key"
         );
         let key = crate::test_shaders::machine_key(Some(data))?;
-        let public: String = key.pk.iter().map(|byte| format!("{byte:02x}")).collect();
+        let public = crate::test_shaders::hex(key.pk.as_ref());
         assert_eq!(
             development_key_in_build(Some(&public), Some(data)),
             Err(DevelopmentKey)

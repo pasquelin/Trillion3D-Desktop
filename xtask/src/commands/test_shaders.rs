@@ -152,7 +152,7 @@ pub mod commands {
         pub WRITE_FAILED = "dev.test_shaders.write_failed"
     );
 
-    /// The settings and the folder of the package of `args`.
+    /// The root of the repository, the settings `args` resolve and the workspace.
     fn asked(
         args: &SealArgs,
     ) -> Result<(std::path::PathBuf, TestShadersSettings, Workspace), CommandError> {
@@ -188,18 +188,24 @@ pub mod commands {
     pub fn generate(args: &SealArgs, ctx: &mut PersistCtx<'_>) -> Result<SealResult, CommandError> {
         let (root, held, workspace) = asked(args)?;
         let around = surroundings();
-        let slangc = test_shaders::find_slangc(
-            &held.slangc,
-            env::var_os(test_shaders::SLANGC_VARIABLE),
-            env::var_os("PATH").as_deref(),
-        );
+        let metal = test_shaders::host_has_metal();
+        // Looked for only where it would run: without Metal the seal compiles nothing.
+        let slangc = metal
+            .then(|| {
+                test_shaders::find_slangc(
+                    &held.slangc,
+                    env::var_os(test_shaders::SLANGC_VARIABLE),
+                    env::var_os("PATH").as_deref(),
+                )
+            })
+            .flatten();
         let request = SealRequest {
             root: &root,
             target_directory: &workspace.target_directory,
             settings: &held,
             slangc,
             data_folder: around.data_folder.as_deref(),
-            metal: test_shaders::host_has_metal(),
+            metal,
             force: args.force,
         };
         let sealed = test_shaders::seal(&request).map_err(|failure| match failure {
@@ -247,7 +253,9 @@ pub mod commands {
         let sources = test_shaders::sources_of(&root, &settings::texts(&held.sources))
             .map_err(|error| command_error(&error, COMPILE_FAILED))?;
         let shown: Vec<&str> = sources.iter().map(|source| source.shown.as_str()).collect();
-        let key = if test_shaders::key_exists(surroundings().data_folder.as_deref()) {
+        let key = if test_shaders::development_public_key(surroundings().data_folder.as_deref())
+            .is_some()
+        {
             "the key of development of the machine exists"
         } else {
             "the key of development of the machine would be drawn"
