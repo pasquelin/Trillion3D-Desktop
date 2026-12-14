@@ -34,8 +34,8 @@ mod settings_copy;
 mod since;
 
 pub use channel::{ChannelRank, PublishChannel, SlotChannels, StepLanes};
+pub(crate) use channel_out::ChannelHost;
 pub use channel_out::{ChannelFill, ChannelOut, ChannelRemovals, ChannelValue};
-pub(crate) use channel_out::{ChannelHost, start_building};
 pub use consumer::{
     ChannelRanks, ConsumerKey, ConsumerReserve, ConsumerTracks, ConsumerWants, FeedReport,
     SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,

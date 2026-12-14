@@ -907,8 +907,6 @@ impl Placing<'_, '_> {
             .with_authority(self.target.authority)
             .with_host(host);
         let mark = self.host.mark();
-        // A new building of a system: what its parameters said of their rest is said again.
-        crate::publish::start_building();
         let built = system
             .decl
             .build_for(&setup)

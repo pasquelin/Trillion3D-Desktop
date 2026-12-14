@@ -140,19 +140,33 @@ impl ChannelRegistry {
     }
 
     /// The cell of the signature of the writers that last handed a round over in `world`, made
-    /// the first time a graph of that world is sealed. At the assembly of a graph, off the frame:
-    /// it takes the lock of the cells and may allocate.
+    /// the first time a graph of that world is sealed. A cell no graph holds any more (its world
+    /// gone, or its graph dropped) is dropped first: the table holds the worlds whose graphs live,
+    /// plus the one asked. At the assembly of a graph, off the frame: it takes the lock of the
+    /// cells and may allocate.
     pub(crate) fn running_writers(&self, world: WorldId) -> Arc<AtomicU64> {
         let mut cells = self
             .running_writers
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // A graph that takes the place of another is sealed while the one before lives: the cell
+        // of a world that still runs is always held by a graph when it is asked.
+        cells.retain(|(_, cell)| Arc::strong_count(cell) > 1);
         if let Some((_, cell)) = cells.iter().find(|(held, _)| *held == world) {
             return Arc::clone(cell);
         }
         let cell = Arc::new(AtomicU64::new(0));
         cells.push((world, Arc::clone(&cell)));
         cell
+    }
+
+    /// The worlds the table of the running writers holds: what the tests bound.
+    #[cfg(test)]
+    pub(crate) fn running_worlds(&self) -> usize {
+        self.running_writers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     /// The counts of the channel of `rank`; none past the table.
