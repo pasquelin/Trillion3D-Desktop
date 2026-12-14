@@ -444,7 +444,7 @@ fn bytes(pass: &str) -> (u64, u64) {
 pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     let passes = r.texts("passes")?;
     if let Some(bad) = passes.iter().find(|p| *p != "D1" && *p != "D2") {
-        return Err(format!("unknown pass '{bad}'"));
+        return Err(bench_runner::unknown("pass", bad));
     }
     let sizes = r.counts("sizes")?;
     let threads = r.counts("threads")?;

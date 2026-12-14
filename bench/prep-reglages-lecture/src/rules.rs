@@ -190,7 +190,10 @@ pub fn read(launches: &[Value]) -> Value {
         .any(|r| r["reading"]["verdict"].is_string());
     // R1 against a control found off says nothing: the answer waits for the control.
     let (r1_costs_one_load, control_holds) = if !read_once {
-        (json!("not measured"), json!("not measured"))
+        (
+            json!(bench_runner::NOT_MEASURED),
+            json!(bench_runner::NOT_MEASURED),
+        )
     } else if !r1_cheaper.is_empty() {
         (json!(CONTROL_SUSPECT), json!(false))
     } else {
@@ -291,8 +294,11 @@ mod tests {
     fn without_r0_nothing_is_read() {
         let alone = launch(vec![s("R1", "none", 100.0, 1.0)]);
         let reading = read(&[alone]);
-        assert_eq!(reading["r1_costs_one_load_only"], json!("not measured"));
-        assert_eq!(reading["control_holds"], json!("not measured"));
+        assert_eq!(
+            reading["r1_costs_one_load_only"],
+            json!(bench_runner::NOT_MEASURED)
+        );
+        assert_eq!(reading["control_holds"], json!(bench_runner::NOT_MEASURED));
         assert_eq!(reading["r1_against_r0"][0]["reading"], json!(NOT_MEASURED));
     }
 

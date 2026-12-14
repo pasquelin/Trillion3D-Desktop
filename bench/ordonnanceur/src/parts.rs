@@ -451,8 +451,8 @@ pub fn read() -> Result<AllParts, Stop> {
         Some(name) => Part::named(name).ok_or_else(|| {
             let known: Vec<&str> = Part::ALL.iter().map(|p| p.name()).collect();
             Stop::Usage(format!(
-                "{PART}: unknown part '{name}'; known: {}",
-                known.join(", ")
+                "{PART}: {}",
+                bench_runner::unknown_among("part", name, &known.join(", "))
             ))
         })?,
     };

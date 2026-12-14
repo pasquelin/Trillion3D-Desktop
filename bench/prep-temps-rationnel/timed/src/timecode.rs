@@ -12,14 +12,13 @@
 use crate::forms::Rate;
 use crate::span::LARGEST_NOMINAL;
 use crate::stats::{nanos, series, stream, tag};
-use bench_runner::{ParamsReader, clock_step_changes, clock_step_ns};
+use bench_runner::{ParamsReader, clock_step_changes, clock_step_or_refusal};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::time::Instant;
 
-/// Seconds in a minute, minutes in an hour, hours in a day, minutes in a block of the
-/// dropped-number rule: the rule's own counts, not settings.
-const SECONDS_PER_MINUTE: u64 = 60;
+/// Minutes in an hour, hours in a day, minutes in a block of the dropped-number rule: the rule's
+/// own counts, not settings (seconds in a minute: `bench_runner::SECONDS_PER_MINUTE`).
 const MINUTES_PER_HOUR: u64 = 60;
 const HOURS_PER_DAY: u64 = 24;
 const MINUTES_PER_BLOCK: u64 = 10;
@@ -39,7 +38,7 @@ pub struct Format {
 impl Format {
     /// Images in a minute whose first numbers are skipped.
     fn per_short_minute(self) -> u64 {
-        self.nominal * SECONDS_PER_MINUTE - self.dropped
+        self.nominal * bench_runner::SECONDS_PER_MINUTE - self.dropped
     }
 
     /// Images in a block of ten minutes: one whole minute and nine short ones.
@@ -55,7 +54,7 @@ impl Format {
     /// The first image of the minute `minute` of the day (0 to 1 439; 1 440, the first of the
     /// next day, is the count of a day).
     fn first_of_minute(self, minute: u64) -> u64 {
-        minute * self.nominal * SECONDS_PER_MINUTE
+        minute * self.nominal * bench_runner::SECONDS_PER_MINUTE
             - self.dropped * (minute - minute / MINUTES_PER_BLOCK)
     }
 
@@ -131,9 +130,9 @@ pub fn reference_timecode_of_frame(frame: u64, format: Format) -> Result<Code, R
     // images under the images of a second.
     Ok(Code {
         days,
-        hours: (seconds / (SECONDS_PER_MINUTE * MINUTES_PER_HOUR)) as u8,
-        minutes: (seconds / SECONDS_PER_MINUTE % MINUTES_PER_HOUR) as u8,
-        seconds: (seconds % SECONDS_PER_MINUTE) as u8,
+        hours: (seconds / (bench_runner::SECONDS_PER_MINUTE * MINUTES_PER_HOUR)) as u8,
+        minutes: (seconds / bench_runner::SECONDS_PER_MINUTE % MINUTES_PER_HOUR) as u8,
+        seconds: (seconds % bench_runner::SECONDS_PER_MINUTE) as u8,
         frames: (label % format.nominal) as u16,
     })
 }
@@ -148,7 +147,7 @@ pub fn reference_frame_of_timecode(code: Code, format: Format) -> Result<u64, Re
     );
     if hours >= HOURS_PER_DAY
         || minutes >= MINUTES_PER_HOUR
-        || seconds >= SECONDS_PER_MINUTE
+        || seconds >= bench_runner::SECONDS_PER_MINUTE
         || frames >= format.nominal
     {
         return Err(Refused::OutOfRange);
@@ -157,7 +156,7 @@ pub fn reference_frame_of_timecode(code: Code, format: Format) -> Result<u64, Re
         return Err(Refused::Skipped);
     }
     let minutes = hours * MINUTES_PER_HOUR + minutes;
-    let label = (minutes * SECONDS_PER_MINUTE + seconds) * format.nominal + frames;
+    let label = (minutes * bench_runner::SECONDS_PER_MINUTE + seconds) * format.nominal + frames;
     let skipped = format.dropped * (minutes - minutes / MINUTES_PER_BLOCK);
     u64::from(code.days)
         .checked_mul(format.per_day())
@@ -247,15 +246,16 @@ impl Checked {
 /// of day `d` is `d` days and `00:00:00:00`.
 fn days_apart(format: Format, days: u64) -> Value {
     let short_minutes_per_hour = MINUTES_PER_HOUR - MINUTES_PER_HOUR / MINUTES_PER_BLOCK;
-    let expected = HOURS_PER_DAY * MINUTES_PER_HOUR * SECONDS_PER_MINUTE * format.nominal
-        - format.dropped * HOURS_PER_DAY * short_minutes_per_hour;
+    let expected =
+        HOURS_PER_DAY * MINUTES_PER_HOUR * bench_runner::SECONDS_PER_MINUTE * format.nominal
+            - format.dropped * HOURS_PER_DAY * short_minutes_per_hour;
     // The last of each field, from the rule's counts alone; none read from the conversions.
     let last = (|| {
         Some(Code {
             days: 0,
             hours: u8::try_from(HOURS_PER_DAY - 1).ok()?,
             minutes: u8::try_from(MINUTES_PER_HOUR - 1).ok()?,
-            seconds: u8::try_from(SECONDS_PER_MINUTE - 1).ok()?,
+            seconds: u8::try_from(bench_runner::SECONDS_PER_MINUTE - 1).ok()?,
             frames: u16::try_from(format.nominal - 1).ok()?,
         })
     })();
@@ -468,7 +468,7 @@ pub fn run(r: &ParamsReader) -> Result<Value, String> {
         samples: r.whole("samples")?,
         warmup_rounds: r.whole("warmup_rounds")?,
         seed: r.whole("seed")?,
-        step: clock_step_ns(changes).ok_or("the step of the clock cannot be read")?,
+        step: clock_step_or_refusal(changes)?,
     };
     if settings.values == 0 || settings.samples == 0 {
         return Err("values and samples must be at least 1".into());

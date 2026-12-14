@@ -33,7 +33,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use settings::still_the_bench_commit;
+use settings::{bench_commit, still_the_bench_commit};
 
 pub use command::{PairCommand, PairSettings, Rules};
 pub use control::{Control, Measure};
@@ -42,14 +42,13 @@ pub use reading::{
     Launch, Reading, SUMMARY, Side, Sides, Summary, TickRule, blocked_on, gap_at, read_path,
 };
 pub use settings::{
-    CHECKED_BY_THE_TAIL, PROGRAM_THREADS, Revision, Session, bench_commit, differing,
-    enough_for_a_tail, parts_fit, revisions, units, variant_parts,
+    Counts, DEFAULT_EXECUTIONS, DEFAULT_MAINLINE, LEAST_BANDS, LEAST_IMAGES, LEAST_PARTS,
+    LEAST_WAIT_LIMIT_MS, PROGRAM_THREADS, Revision, Session, differing, parts_fit, units,
+    variant_parts,
 };
 
 /// The build folder, at the root of a copy.
 const BUILD_FOLDER: &str = "target";
-/// The name of a run folder in the bench's own folder: this, then the number of the process.
-const RUN_PREFIX: &str = "run-";
 /// Where the CPU level of the builds is read, written in the result with it.
 const CPU_READ_IN: &str =
     "the folder of the measured program in the copy of the reference (its toolchain)";
@@ -79,9 +78,6 @@ pub struct Frame {
     /// The panic strategy a build must be described with (`--describe`, `panic`), when the bench
     /// asks one: `unwind` for a profile whose cleanup pads the measure looks at.
     pub panic: Option<&'static str>,
-    /// The file that marks a run folder of this bench: only such a folder is removed as left
-    /// over.
-    pub run_marker: &'static str,
     /// The variable of the head.
     pub head: &'static str,
     /// The variable of the reference.
@@ -90,8 +86,12 @@ pub struct Frame {
     pub mainline: &'static str,
     /// The variable of the result file of the control of the session.
     pub control: &'static str,
+    /// The variable of the bench's work folder, under which its own folder is made.
+    pub work: &'static str,
     /// The variable of the lots kept in a launch.
     pub lots: &'static str,
+    /// The variable of the lots of warm-up.
+    pub warmup_lots: &'static str,
     /// The variable of the launches of each build.
     pub executions: &'static str,
     /// What the words of a decision cite after them (the point of the design that writes the
@@ -330,8 +330,8 @@ impl WorkCopy {
     /// Builds the measured program of this copy at the level of `cpu`.
     fn build(&self, frame: &Frame, cpu: &CpuLevel) -> Result<(), Stop> {
         output_of(
-            "cargo",
-            Command::new("cargo")
+            crate::CARGO,
+            Command::new(crate::CARGO)
                 .args(frame.build_args(cpu))
                 .current_dir(self.timed(frame)),
         )
@@ -380,7 +380,7 @@ impl Pair {
 
     /// The CPU level of the machine, read by [`Pair::build`].
     pub(crate) fn cpu(&self) -> Result<&CpuLevel, Stop> {
-        crate::read_before(&self.cpu, "the CPU level")
+        crate::cpu_level_read_before(&self.cpu)
     }
 
     /// The environment of the builds, as a result writes it, read once before the lock: refused
@@ -410,8 +410,7 @@ impl Pair {
         still_the_bench_commit(commits.0, &bench_commit(root)?)?;
         // The run folder in the bench's own folder: marked, removed at the end whatever happens;
         // the run folders an interrupted run left, removed first.
-        let (folder, removed) =
-            RunFolder::make_marked(work, RUN_PREFIX, frame.run_marker, frame.bench)?;
+        let (folder, removed) = RunFolder::make_marked(work, frame.bench)?;
         let run = folder.path().to_path_buf();
         self.removed_left_runs = removed;
         self.run_folder = Some(folder);
@@ -483,7 +482,7 @@ impl Pair {
             .join(format!("launch-{rank}-{}.json", build.name()));
         fs::create_dir_all(&context.raw)
             .and_then(|()| fs::write(&raw, &printed))
-            .map_err(|e| Stop::Failed(format!("{}: {e}", raw.display())))?;
+            .map_err(crate::failed_on(&raw))?;
         json_of(&format!("launch {rank}"), &printed)
     }
 
@@ -505,7 +504,7 @@ impl Pair {
             for &build in &order {
                 let output = self.launch(context, rank, build, params)?;
                 let after = context.machine.conditions();
-                let not_at_rest = context.not_at_rest_around("the launch", &before, &after);
+                let not_at_rest = context.not_at_rest_around(crate::THE_LAUNCH, &before, &after);
                 launches.push(Launch {
                     rank,
                     build,
@@ -672,12 +671,13 @@ pub(crate) mod tests {
         profile: "release",
         pinned: &["profile.release.opt-level=3"],
         panic: Some("unwind"),
-        run_marker: ".test-run",
         head: "T3DD_TEST_HEAD",
         reference: "T3DD_TEST_REFERENCE",
         mainline: "T3DD_TEST_MAINLINE",
         control: "T3DD_TEST_CONTROL",
+        work: "T3DD_TEST_WORK",
         lots: "T3DD_TEST_LOTS",
+        warmup_lots: "T3DD_TEST_WARMUP_LOTS",
         executions: "T3DD_TEST_EXECUTIONS",
         cite: "",
         raise: "N raised",

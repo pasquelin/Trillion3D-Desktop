@@ -15,7 +15,7 @@
 //! `Mcp-Name`.
 
 use crate::catalog::{self, ECHO, PROTOCOL};
-use crate::server::SERVERS;
+use crate::servers::SERVERS;
 use bench_runner::whole_nanos;
 use prep_commandes_probe::{Args, Series, Spawned};
 use serde_json::{Value, json};
@@ -68,11 +68,11 @@ impl Plan {
             .iter()
             .find(|k| !["page", "cursor", "full", "call"].contains(&k.as_str()))
         {
-            return Err(format!("unknown kind '{k}'"));
+            return Err(bench_runner::unknown("kind", k));
         }
         let servers = args.list("servers")?;
         if let Some(s) = servers.iter().find(|s| !SERVERS.contains(&s.as_str())) {
-            return Err(format!("unknown server '{s}'"));
+            return Err(bench_runner::unknown("server", s));
         }
         if !servers.iter().any(|s| s == "rmcp") || servers.len() < 2 {
             return Err("--servers: rmcp and at least one witness".into());
@@ -459,7 +459,7 @@ impl Link {
                     id: 0,
                 })
             }
-            other => Err(format!("unknown transport '{other}'")),
+            other => Err(bench_runner::unknown("transport", other)),
         }
     }
 

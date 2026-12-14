@@ -567,7 +567,7 @@ fn faster_of(a: Stat, b: Stat, names: [&'static str; 3]) -> &'static str {
         Gap::FirstLower => names[0],
         Gap::SecondLower => names[1],
         Gap::InTheNoise | Gap::BelowTheClock => names[2],
-        Gap::NotMeasured => bench_runner::GAP_NOT_MEASURED,
+        Gap::NotMeasured => bench_runner::NOT_MEASURED,
     }
 }
 

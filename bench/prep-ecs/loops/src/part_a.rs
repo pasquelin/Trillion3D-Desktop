@@ -171,8 +171,7 @@ pub fn integration_cases(
         let archetypes = w.matching(bits);
         let tracking = match form {
             T1Form::RawSlicesSegmented => {
-                let s = SegmentedWorld::from_world(w, rule.segment_blocks)
-                    .ok_or("the witness T1 could not be arranged by segments")?;
+                let s = SegmentedWorld::of_the_witness(w, rule.segment_blocks)?;
                 cases.push(case(
                     "t1",
                     form.name(),
@@ -1553,7 +1552,7 @@ pub fn memory(candidate: &str, n: usize, seed: u64, rule: ChunkRule) -> Result<V
         }
         "bevy_ecs" => resident_with(&worlds::bevy_batch(&pop))?,
         "hecs" => resident_with(&worlds::hecs_batch(&pop))?,
-        other => return Err(format!("A8: unknown candidate '{other}'")),
+        other => return Err(format!("A8: {}", bench_runner::unknown("candidate", other))),
     };
     Ok(json!({
         "candidate": candidate,

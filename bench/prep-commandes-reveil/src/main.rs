@@ -53,37 +53,25 @@
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 //! | `T3DD_PREP_COMMANDES_SIM_RATE_HZ` | 120 | `frame.sim.rate_hz` (DEC-116): one step is the saturated threshold |
 
+#[path = "../timed/src/candidates.rs"]
+mod candidates;
+
 use bench_runner::{
     Bench, Context, ONE_STEP_FACTOR, Stop, VariantOutput, noise_rule_text_with_the_clock,
     setting_text, whole_setting,
 };
+use candidates::CANDIDATES;
 use prep_commandes_common::{
     self as common, Build, EmptyList, Level, Scratch, choice_setting, list_setting,
     numbers_setting, series_of,
 };
 use serde_json::{Map, Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
-const TIMED: Build = Build {
-    name: "timed",
-    manifest: "bench/prep-commandes-reveil/timed/Cargo.toml",
-    folder: "target/bench/prep-commandes-reveil-timed",
-    features: "",
-    program: "prep-commandes-reveil-timed",
-};
+const TIMED: Build = prep_commandes_common::timed_build!("timed", "");
 
-const COUNTING: Build = Build {
-    name: "counting",
-    manifest: "bench/prep-commandes-reveil/timed/Cargo.toml",
-    folder: "target/bench/prep-commandes-reveil-counting",
-    features: "count-allocations",
-    program: "prep-commandes-reveil-timed",
-};
-
-const MEASURED_PROGRAMS: &[&str] = &["prep-commandes-reveil-timed"];
-
-const CANDIDATES: [&str; 6] = ["A1", "B1", "C1", "C2", "C3", "T"];
+const COUNTING: Build = prep_commandes_common::timed_build!("counting", common::COUNT_ALLOCATIONS);
 
 /// The demand's rule of a wake (`commandes.md` §5): its cost on the frame's side.
 const WAKER_P99_NS: f64 = 5_000.0;
@@ -246,8 +234,7 @@ struct Params {
     rest_runs: u64,
     max_connections: u64,
     rate_hz: u64,
-    temporary: PathBuf,
-    recorded: Map<String, Value>,
+    ground: common::Ground,
 }
 
 impl Params {
@@ -278,7 +265,7 @@ fn main() -> ExitCode {
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let least = if trial { 1 } else { 100 };
     let load_threads = match setting_text("T3DD_PREP_REVEIL_LOAD_THREADS")?.as_deref() {
-        None | Some("auto") => None,
+        None | Some(bench_runner::DERIVED) => None,
         Some(text) => Some(
             text.parse::<u64>()
                 .ok()
@@ -319,8 +306,8 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             "T3DD_PREP_REVEIL_REST_CONNECTIONS: more than T3DD_PREP_REVEIL_MAX_CONNECTIONS".into(),
         ));
     }
-    let temporary = common::temporary_folder(root)?;
-    common::socket_room(&temporary, SCRATCH_NAME, SOCKET_NAME_BYTES)?;
+    let ground = common::Ground::read(root)?;
+    common::socket_room(&ground.temporary, SCRATCH_NAME, SOCKET_NAME_BYTES)?;
     refuse_no_control_class(setting_text("T3DD_PREP_REVEIL_CONTROL_CLASS")?.as_deref())?;
     // The contention series, and the counting build, which counts the allocations under
     // contention too.
@@ -394,15 +381,14 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         rest_runs: whole_setting("T3DD_PREP_REVEIL_REST_RUNS", 3, 1)?,
         max_connections,
         rate_hz: whole_setting(common::SIM_RATE_SETTING, common::DEFAULT_SIM_RATE_HZ, 1)?,
-        temporary,
-        recorded: common::build_environment()?,
+        ground,
         series,
     })
 }
 
 impl PrepCommandesReveil {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params, "the settings")
+        bench_runner::settings_read_before(&self.params)
     }
 }
 
@@ -479,34 +465,23 @@ impl RunArgs<'_> {
 }
 
 impl Bench for PrepCommandesReveil {
-    fn name(&self) -> &'static str {
-        "prep-commandes-reveil"
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT.get()
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    bench_runner::bench_identity! {
+        default_output: OUTPUT.get(),
+        programs: &[TIMED.program],
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
         let level = Level::read(root)?;
         OUTPUT.name(&variant_parts(&p.series));
-        let written = json!({
+        let mut written = json!({
             "series": p.series,
             "candidates": p.candidates,
             "rates": p.rates,
             "wakes": p.wakes,
             "warmup": p.warmup,
             "loads": p.loads,
-            "load_threads": p.load_threads.map_or(json!("auto"), |n| json!(n)),
+            "load_threads": p.load_threads.map_or(json!(bench_runner::DERIVED), |n| json!(n)),
             "waker_class": p.waker_class,
             "endpoint_class": p.endpoint_class,
             "contention_threads": p.contention_threads,
@@ -528,17 +503,16 @@ impl Bench for PrepCommandesReveil {
             "rest_runs": p.rest_runs,
             "max_connections": p.max_connections,
             "sim_rate_hz": p.rate_hz,
-            "temporary_folder": p.temporary.display().to_string(),
-            "build_environment": p.recorded,
-            "cpu_level": level.written(),
         });
+        p.ground.write_into(&mut written);
+        written["cpu_level"] = level.written();
         self.params = Some(p);
         self.level = Some(level);
         Ok(written)
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let level = bench_runner::read_before(&self.level, "the CPU level")?;
+        let level = bench_runner::cpu_level_read_before(&self.level)?;
         self.toolchain = level.cpu.toolchain()?;
         self.versions = common::resolved_versions(
             &context.root,
@@ -685,7 +659,7 @@ impl Bench for PrepCommandesReveil {
         };
         let (mut rest, mut rest_runs) = (Vec::new(), Vec::new());
         if p.runs(REST) {
-            let scratch = Scratch::create(&p.temporary, SCRATCH_NAME)?;
+            let scratch = Scratch::create(&p.ground.temporary, SCRATCH_NAME)?;
             for form in &p.rest_forms {
                 let connections: &[u64] = if form == "t" {
                     &[0]
@@ -1007,7 +981,7 @@ fn class_beyond_noise(replay: &Paced, control: &Paced, clock_ns: Option<f64>) ->
         (None, Some(a), Some(b)) => bench_runner::noise_gap(a, b, clock_ns)
             .words("control class faster", "entry point's class faster")
             .to_owned(),
-        _ => "not measured".to_owned(),
+        _ => bench_runner::NOT_MEASURED.to_owned(),
     };
     json!({
         "control_p50_ns": ours["p50"], "control_iqr_ns": ours["iqr"], "control_p99_ns": ours["p99"],
@@ -1083,7 +1057,7 @@ fn contention_of(read: &Read, p: &Params, candidate: &str) -> Value {
     let id = format!("contention/{candidate}/{}threads", p.contention_threads);
     let s = series_of(read.series, &id);
     if s.is_null() {
-        return json!("not measured");
+        return json!(bench_runner::NOT_MEASURED);
     }
     let calls = s["info"]["calls_per_block"].as_f64().unwrap_or(1.0);
     let (given, refused) = (&s["metrics"]["block_ns"], &s["metrics"]["refused_block_ns"]);
@@ -1127,8 +1101,8 @@ fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
             saturated_ok &= saturated.latency_within(step);
             rates.push(json!({
                 "rate_hz": rate,
-                "idle": if idle_measured { idle.json() } else { json!("not measured") },
-                "saturated": if saturated_measured { saturated.json() } else { json!("not measured") },
+                "idle": if idle_measured { idle.json() } else { json!(bench_runner::NOT_MEASURED) },
+                "saturated": if saturated_measured { saturated.json() } else { json!(bench_runner::NOT_MEASURED) },
             }));
         }
         let allocations: Vec<Value> = read
@@ -1163,7 +1137,7 @@ fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
             "rates": rates,
             "waker_p99_at_most_5_us": on_idle(cost_ok),
             "latency_p99_at_most_100_us": on_idle(latency_ok),
-            "allocations": if counted { json!(allocations) } else { json!("not measured") },
+            "allocations": if counted { json!(allocations) } else { json!(bench_runner::NOT_MEASURED) },
             "allocates": allocates,
             "lock": { "takes_a_lock": takes_lock, "read": source },
             "contention": contention_of(read, p, candidate),
@@ -1223,7 +1197,7 @@ fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
         // not counted): no list either.
         let decided = idle_measured && asked && !(holding.is_empty() && undecided);
         let why_not = if asked {
-            json!("not measured")
+            json!(bench_runner::NOT_MEASURED)
         } else {
             json!("not measured: no candidate of the form in T3DD_PREP_REVEIL_CANDIDATES")
         };
@@ -1248,7 +1222,7 @@ fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
         "poll_witness": {
             "share_of_one_core_at_rest": share,
             "limit": POLL_REST_SHARE,
-            "never_kept": if p.runs(REST) { json!(share.is_none_or(|s| s > POLL_REST_SHARE)) } else { json!("not measured") },
+            "never_kept": if p.runs(REST) { json!(share.is_none_or(|s| s > POLL_REST_SHARE)) } else { json!(bench_runner::NOT_MEASURED) },
             "interval_us": p.poll_interval_us,
         },
     })
@@ -1257,6 +1231,7 @@ fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn the_locks_read_are_those_the_demand_expects() {
@@ -1265,15 +1240,6 @@ mod tests {
         assert!(!lock_read_in_source("C1").0);
         assert!(lock_read_in_source("C2").0);
         assert!(lock_read_in_source("C3").0);
-    }
-
-    #[test]
-    fn the_candidates_are_those_of_the_measured_program() {
-        let source = include_str!("../timed/src/wake.rs");
-        assert_eq!(
-            bench_runner::listed_in_source(source, "CANDIDATES"),
-            Some(CANDIDATES.map(str::to_owned).to_vec())
-        );
     }
 
     fn params(loads: &[&str]) -> Params {
@@ -1306,8 +1272,10 @@ mod tests {
             rest_runs: 1,
             max_connections: 4,
             rate_hz: 120,
-            temporary: PathBuf::from("/tmp"),
-            recorded: Map::new(),
+            ground: common::Ground {
+                temporary: PathBuf::from("/tmp"),
+                recorded: Map::new(),
+            },
         }
     }
 
@@ -1401,7 +1369,7 @@ mod tests {
         let forms = forms_rule(&v, &[], &p);
         assert_eq!(
             forms["forms"][0]["candidates_that_hold_under_saturated_cores"],
-            "not measured"
+            bench_runner::NOT_MEASURED
         );
     }
 
@@ -1601,22 +1569,28 @@ mod tests {
         };
         let v = candidates_rule(&read, &p, common::step_ns(120));
         assert_eq!(v[0]["allocates"], Value::Null);
-        assert_eq!(v[0]["allocations"], "not measured");
+        assert_eq!(v[0]["allocations"], bench_runner::NOT_MEASURED);
         assert_eq!(v[0]["holds"], Value::Null);
         assert_eq!(v[1]["holds"], false, "C2 takes a lock");
         let forms = forms_rule(&v, &[], &p);
         assert_eq!(
             forms["forms"][0]["has_a_candidate_that_holds"],
-            "not measured"
+            bench_runner::NOT_MEASURED
         );
-        assert_eq!(forms["forms"][0]["candidates_that_hold"], "not measured");
+        assert_eq!(
+            forms["forms"][0]["candidates_that_hold"],
+            bench_runner::NOT_MEASURED
+        );
         assert_eq!(
             forms["forms"][0]["candidates_that_hold_under_saturated_cores"],
-            "not measured"
+            bench_runner::NOT_MEASURED
         );
         // Form C: C2 is set aside by its lock, decided: an empty list.
         assert_eq!(forms["forms"][2]["candidates_that_hold"], json!([]));
-        assert_eq!(forms["poll_witness"]["never_kept"], "not measured");
+        assert_eq!(
+            forms["poll_witness"]["never_kept"],
+            bench_runner::NOT_MEASURED
+        );
     }
 
     /// A form none of whose candidates was asked says so in its three fields (B1 not asked here).
@@ -1763,21 +1737,24 @@ mod tests {
         assert_eq!(v[0]["holds"], Value::Null);
         assert_eq!(v[0]["waker_p99_at_most_5_us"], Value::Null);
         assert_eq!(v[0]["latency_p99_at_most_100_us"], Value::Null);
-        assert_eq!(v[0]["rates"][0]["idle"], "not measured");
+        assert_eq!(v[0]["rates"][0]["idle"], bench_runner::NOT_MEASURED);
         assert_eq!(v[1]["holds"], false, "C2 takes a lock");
         assert_eq!(
             v[0]["control"]["idle"],
             "not run: the idle cores are not measured"
         );
         let forms = forms_rule(&v, &[], &p);
-        assert_eq!(forms["forms"][0]["candidates_that_hold"], "not measured");
+        assert_eq!(
+            forms["forms"][0]["candidates_that_hold"],
+            bench_runner::NOT_MEASURED
+        );
         assert_eq!(
             forms["forms"][0]["has_a_candidate_that_holds"],
-            "not measured"
+            bench_runner::NOT_MEASURED
         );
         assert_eq!(
             forms["forms"][0]["candidates_that_hold_under_saturated_cores"],
-            "not measured"
+            bench_runner::NOT_MEASURED
         );
     }
 }

@@ -57,14 +57,16 @@
 //! | `T3DD_PREP_SCENE_FORMATS_TIME` | `/usr/bin/time` | the program that reads a process's peak memory (`-l`) |
 //! | `T3DD_PREP_SCENE_FORMATS_GIT` | `git` | the git of Q-SC5 |
 
+#[path = "../work/src/forms.rs"]
+mod forms;
 mod summary;
 
 use bench_runner::{
     Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, Resolved, RunFolder, Stop,
-    TimedProgram, bench_folder, given_folder, known_names_in, mode_setting, named_level,
-    noise_rule_text, recorded_versions, setting_text, sorted_wholes_setting, text_in,
-    whole_setting,
+    TimedProgram, bench_folder, known_names_in, mode_setting, named_level, noise_rule_text,
+    recorded_versions, setting_text, sorted_wholes_setting, text_in, whole_setting,
 };
+use forms::FORMS;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -92,10 +94,8 @@ const VARIANTS: [Variant; 2] = [
 ];
 
 /// The folder of the measured program, relative to the root, and the build folders.
-const WORK: &str = "bench/prep-scene-formats/work";
-const BUILD_FOLDER: &str = "target/bench/prep-scene-formats-work";
-const PROGRAM: &str = "prep-scene-formats-work";
-const MEASURED_PROGRAMS: &[&str] = &[PROGRAM];
+const WORK: &str = WORK_PROGRAM.folder;
+const PROGRAM: &str = WORK_PROGRAM.program;
 /// The winnow that toml_parser reads with, as `Cargo.lock` of `work/` pins it: its `simd`
 /// feature is what the `simd` option turns on.
 const PARSER_WINNOW: &str = "winnow@1.0.5";
@@ -115,11 +115,6 @@ pub(crate) const READ_CASES: [&str; 8] = [
 const KDL_CASE: &str = "kdl/tree";
 /// The start of the ids of the toml_parser cases.
 pub(crate) const PARSER_CASES: &str = "toml_parser/";
-/// The folder of its own the bench works in, under each folder it is given: it removes
-/// nothing outside it.
-const BENCH_FOLDER: &str = "t3dd-prep-scene-formats";
-/// The file forms, by extension, and the form each case reads.
-pub(crate) const FORMS: [&str; 4] = ["toml", "jsonl", "ron", "kdl"];
 
 pub(crate) fn form_of(case: &str) -> &'static str {
     match case.split('/').next() {
@@ -133,13 +128,6 @@ pub(crate) fn form_of(case: &str) -> &'static str {
 const PARTS: [&str; 7] = [
     "read", "peak", "parallel", "floats", "write", "merge", "durable",
 ];
-
-/// The CPU level of every build (the demand: `apple-m2`).
-const CPU: &str = "apple-m2";
-
-/// The least number of samples of a measure (the demand: at least ten), and of a trial.
-const LEAST_SAMPLES: u64 = 10;
-const LEAST_TRIAL_SAMPLES: u64 = 1;
 
 /// The settings of the bench, as read.
 struct Params {
@@ -210,11 +198,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         |measure: &'static str, in_trial: &'static str| if trial { in_trial } else { measure };
     // Always in the order of PARTS, each once: the peak part sets what the reading skips.
     let parts = known_names_in(&setting_text, "T3DD_PREP_SCENE_FORMATS_PARTS", &PARTS)?;
-    let least_samples = if trial {
-        LEAST_TRIAL_SAMPLES
-    } else {
-        LEAST_SAMPLES
-    };
+    let least_samples = bench_runner::least_samples(trial);
     let samples = mode_setting(
         "T3DD_PREP_SCENE_FORMATS_SAMPLES",
         trial,
@@ -330,18 +314,12 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     })
 }
 
+/// The measured program, each variant built into a folder of its own. Its versions are read with
+/// the variants, not by `TimedBuild::build_at_machine_level`.
+const WORK_PROGRAM: TimedProgram<'static> = bench_runner::timed_program!("work", &[]);
+
 /// The arguments of the build of `variant` at `cpu`, for the host read, run in the folder of the
 /// measured program.
-/// The measured program, each variant built into a folder of its own.
-const WORK_PROGRAM: TimedProgram = TimedProgram {
-    bench: "prep-scene-formats",
-    folder: WORK,
-    build_folder: BUILD_FOLDER,
-    // Its versions are read with the variants, not by `TimedBuild::build_at_machine_level`.
-    recorded_packages: &[],
-    program: PROGRAM,
-};
-
 fn build_args(variant: &Variant, cpu: &CpuLevel) -> Vec<String> {
     WORK_PROGRAM.variant_build_args(cpu, variant.name, &PINNED_RELEASE, variant.features)
 }
@@ -367,19 +345,11 @@ fn winnow_simd_on(tree: &str) -> bool {
 /// temporary folder), resolved and compared with the repository (bench/shared,
 /// `bench_folder`).
 fn own_folder(root: &Path, name: &str) -> Result<Resolved, Stop> {
-    bench_folder(root, name, &given_folder(name)?, BENCH_FOLDER)
+    bench_folder(root, name, WHO)
 }
 
-/// What starts the name of a run folder in the bench's own folder, the number of the process
-/// following.
-const RUN_PREFIX: &str = "run-";
-
-/// The mark of a run folder this bench made: only a marked folder is taken for one an
-/// interrupted run left.
-const RUN_MARKER: &str = ".prep-scene-formats-run";
-
 /// The bench, as its messages name it.
-const WHO: &str = "prep-scene-formats";
+const WHO: &str = env!("CARGO_PKG_NAME");
 
 /// The peak memory a run of `time -l` reports: (`peak memory footprint`, `maximum resident set
 /// size`), in bytes.
@@ -399,7 +369,7 @@ fn peak_of(report: &str) -> Option<(u64, u64)> {
 
 impl PrepSceneFormats {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params, "the settings")
+        bench_runner::settings_read_before(&self.params)
     }
 }
 
@@ -427,10 +397,10 @@ impl Runner<'_> {
         let status = Command::new(program(&self.context.root, variant))
             .arg(part)
             .args(args)
-            .arg("--output")
+            .arg(bench_runner::OUTPUT_OPTION)
             .arg(&output)
             .status()
-            .map_err(|e| Stop::Failed(format!("{PROGRAM}: {e}")))?;
+            .map_err(bench_runner::not_run(PROGRAM))?;
         if !status.success() {
             return Err(Stop::Failed(format!(
                 "the part {part} of {} failed ({status})",
@@ -468,20 +438,9 @@ impl Runner<'_> {
 }
 
 impl Bench for PrepSceneFormats {
-    fn name(&self) -> &'static str {
-        "prep-scene-formats"
-    }
-
-    fn default_output(&self) -> &'static str {
-        "bench/resultats/P1/prep-scene-formats.json"
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    bench_runner::bench_identity! {
+        default_output: "bench/resultats/P1/prep-scene-formats.json",
+        programs: &[PROGRAM],
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -516,7 +475,7 @@ impl Bench for PrepSceneFormats {
             "durable_dir": p.durable_dir.folder.display().to_string(),
             "time": p.time,
             "git": p.git,
-            "cpu": CPU,
+            "cpu": bench_runner::PREPARATORY_CPU_LEVEL,
             "build_environment": p.recorded,
         });
         self.params = Some(p);
@@ -542,7 +501,7 @@ impl Bench for PrepSceneFormats {
         self.versions = json!(recorded_versions(&work, &wanted)?);
         // The level of the builds, read by the compiler on this machine, never assumed; the
         // toolchain, as that read printed it (`rustc -vV`).
-        let cpu = named_level(&work, CPU)?;
+        let cpu = named_level(&work, bench_runner::PREPARATORY_CPU_LEVEL)?;
         self.toolchain = cpu.toolchain()?;
         let variants: Vec<&Variant> = self.params()?.variants().collect();
         for variant in variants {
@@ -564,7 +523,7 @@ impl Bench for PrepSceneFormats {
             if !variant.features.is_empty() {
                 tree_args.extend(["--features", variant.features]);
             }
-            let tree = text_in(&work, "cargo", &tree_args).map_err(Stop::Failed)?;
+            let tree = text_in(&work, bench_runner::CARGO, &tree_args).map_err(Stop::Failed)?;
             let parser_winnow_simd = winnow_simd_on(&tree);
             if parser_winnow_simd != variant.simd {
                 return Err(Stop::Failed(format!(
@@ -577,7 +536,7 @@ impl Bench for PrepSceneFormats {
             self.builds.push(json!({
                 "name": variant.name,
                 "features": variant.features,
-                "cpu": CPU,
+                "cpu": bench_runner::PREPARATORY_CPU_LEVEL,
                 "build": built.replay,
                 "compiled": built.compiled,
                 "parser_winnow_simd": parser_winnow_simd,
@@ -674,19 +633,18 @@ impl PrepSceneFormats {
     /// The parts, in turn; each raw result kept in `progress` and in the raw folder as it comes.
     fn measure(&self, context: &Context, progress: &mut Progress) -> Result<Value, Stop> {
         let p = self.params()?;
-        let (scratch_run, left) = RunFolder::make_marked(&p.scratch, RUN_PREFIX, RUN_MARKER, WHO)?;
+        let (scratch_run, left) = RunFolder::make_marked(&p.scratch, WHO)?;
         // Q-SC6's own run folder, unless its folder is the scratch's.
         let (durable_run, durable_left) =
             if p.runs_part("durable") && p.durable_dir.folder != p.scratch.folder {
-                let (folder, left) =
-                    RunFolder::make_marked(&p.durable_dir, RUN_PREFIX, RUN_MARKER, WHO)?;
+                let (folder, left) = RunFolder::make_marked(&p.durable_dir, WHO)?;
                 (Some(folder), left)
             } else {
                 (None, Vec::new())
             };
         let runner = Runner {
             context,
-            cpu: bench_runner::read_before(&self.cpu, "the CPU level")?,
+            cpu: bench_runner::cpu_level_read_before(&self.cpu)?,
             run_folder: scratch_run.path().to_path_buf(),
             sample_ms: p.sample_ms,
             warmup_ms: p.warmup_ms,
@@ -1124,7 +1082,7 @@ mod tests {
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
         let at_m2 = test_support::M2_FEATURES;
-        let cpu = test_support::aarch64_level(CPU, &at_m2);
+        let cpu = test_support::aarch64_level(bench_runner::PREPARATORY_CPU_LEVEL, &at_m2);
         let compiled = |simd: bool, m2: bool, debug: bool| {
             let on: &[&str] = if m2 { &at_m2 } else { &["neon"] };
             let mut described = test_support::described("aarch64", &at_m2, on, debug);

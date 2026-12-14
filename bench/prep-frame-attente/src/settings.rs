@@ -1,7 +1,7 @@
 //! The settings of the bench: each one a variable with a default, read and checked before the
 //! lock and the build. The machine side's own settings are `bench-runner`'s.
 
-use bench_runner::{Stop, setting_text, whole_setting, wholes_setting_in};
+use bench_runner::{DERIVED, Stop, setting_text, whole_setting, wholes_setting_in};
 use serde_json::{Value, json};
 
 /// The parts, in the order they run by default.
@@ -64,8 +64,6 @@ const DEFAULT_B_CLOCK_PAIRS: u64 = 1000;
 /// counted (more may be under load, and the cut also takes the true tail of the call); the p99
 /// of `waker_cost_ns`, published, shows what is left out (`rules.rs`, Q-W3).
 const DEFAULT_B_KEPT_PERCENT: u64 = 99;
-/// A share in percent is at most the whole.
-const WHOLE_PERCENT: u64 = 100;
 
 const DEFAULT_C_PERIODS_NS: &str = "none,10000000000,1000000000,100000000,16666667,8333333";
 const DEFAULT_C_SECONDS: u64 = 60;
@@ -101,9 +99,6 @@ const LARGEST_D_SIZE: u64 = u32::MAX as u64;
 /// `clock_step_ns`).
 const TICK_CHANGES: &str = "T3DD_PREP_FRAME_TICK_CHANGES";
 
-/// "auto": a count read on the machine (DEC-105).
-const AUTO: &str = "auto";
-
 use bench_runner::NANOS_PER_SECOND;
 
 /// The settings, as read.
@@ -136,11 +131,11 @@ fn names(name: &str, default: &[&str], known: &[&'static str]) -> Result<Vec<&'s
 /// A count that is `auto` by default: read on the machine.
 fn count(name: &str, auto: u64) -> Result<(u64, String), Stop> {
     match setting_text(name)?.as_deref() {
-        None | Some(AUTO) => Ok((auto, AUTO.to_owned())),
+        None | Some(DERIVED) => Ok((auto, DERIVED.to_owned())),
         Some(text) => match text.parse::<u64>() {
             Ok(n) if n >= 1 => Ok((n, "set".to_owned())),
             _ => Err(Stop::Usage(format!(
-                "{name} must be '{AUTO}' or a whole number of one at least, not '{text}'"
+                "{name} must be '{DERIVED}' or a whole number of one at least, not '{text}'"
             ))),
         },
     }
@@ -148,9 +143,10 @@ fn count(name: &str, auto: u64) -> Result<(u64, String), Stop> {
 
 /// `T3DD_PREP_FRAME_B_KEPT_PERCENT` as read, refused past the whole.
 fn at_most_whole(kept_percent: u64) -> Result<u64, Stop> {
-    if kept_percent > WHOLE_PERCENT {
+    if kept_percent > bench_runner::WHOLE_PERCENT {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_FRAME_B_KEPT_PERCENT must be at most {WHOLE_PERCENT}, not {kept_percent}"
+            "T3DD_PREP_FRAME_B_KEPT_PERCENT must be at most {}, not {kept_percent}",
+            bench_runner::WHOLE_PERCENT
         )));
     }
     Ok(kept_percent)
@@ -354,7 +350,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
 
     // Part D.
     let mut threads: Vec<u64> = match setting_text("T3DD_PREP_FRAME_D_THREADS")?.as_deref() {
-        None | Some(AUTO) => (1..=cores).collect(),
+        None | Some(DERIVED) => (1..=cores).collect(),
         Some(_) => wholes_setting_in(&setting_text, "T3DD_PREP_FRAME_D_THREADS", "", 1)?,
     };
     // The frame workers take every performance core (`ordonnanceur.md`, DEC-108 Q4).
@@ -363,7 +359,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "T3DD_PREP_FRAME_D_FRAME_WORKERS",
         performance.unwrap_or(cores),
     )?;
-    if frame_workers_from == AUTO {
+    if frame_workers_from == DERIVED {
         frame_workers_from = match performance {
             Some(_) => "auto: hw.perflevel0.logicalcpu".to_owned(),
             None => "auto: available parallelism".to_owned(),
@@ -517,9 +513,12 @@ mod tests {
     #[test]
     fn a_kept_share_past_the_whole_is_refused() {
         assert!(matches!(at_most_whole(DEFAULT_B_KEPT_PERCENT), Ok(99)));
-        assert!(matches!(at_most_whole(WHOLE_PERCENT), Ok(100)));
         assert!(matches!(
-            at_most_whole(WHOLE_PERCENT + 1),
+            at_most_whole(bench_runner::WHOLE_PERCENT),
+            Ok(100)
+        ));
+        assert!(matches!(
+            at_most_whole(bench_runner::WHOLE_PERCENT + 1),
             Err(Stop::Usage(_))
         ));
     }

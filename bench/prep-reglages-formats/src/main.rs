@@ -46,14 +46,14 @@
 mod summary;
 
 use bench_runner::{
-    Bench, CheckedBuild, Context, CpuLevel, Replays, Resolved, RunFolder, SplitMix64, Stop,
-    TimedProgram, bench_folder, command_line, config_args, given_folder, mode_setting, named_level,
-    noise_rule_text, output_of, pinned_release_stripped, recorded_versions, text_in, whole_setting,
+    Bench, CheckedBuild, Context, CpuLevel, PINNED_DEV, REPOSITORY_CARGO_CONFIG, Replays, Resolved,
+    RunFolder, SplitMix64, Stop, TimedProgram, bench_folder, command_line, config_args,
+    mode_setting, named_level, noise_rule_text, output_of, pinned_release_stripped,
+    recorded_versions, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::time::Instant;
 
 /// One build of the measured program.
 struct Variant {
@@ -84,23 +84,14 @@ const VARIANTS: [Variant; 3] = [
 ];
 
 /// The folder of the measured program, relative to the root.
-const WORK: &str = "bench/prep-reglages-formats/work";
-const BUILD_FOLDER: &str = "target/bench/prep-reglages-formats-work";
-const PROGRAM: &str = "prep-reglages-formats-work";
+const WORK: &str = WORK_PROGRAM.folder;
+const PROGRAM: &str = WORK_PROGRAM.program;
 /// The minimal program of F5 and F6, and the files of the root its copy takes.
 const MINIMAL: &str = "bench/prep-reglages-formats/minimal";
 const MINIMAL_PROGRAM: &str = "prep-reglages-formats-minimal";
-const CARGO_CONFIG: &str = ".cargo/config.toml";
-const ROOT_FILES: [&str; 2] = ["rust-toolchain.toml", CARGO_CONFIG];
+const ROOT_FILES: [&str; 2] = ["rust-toolchain.toml", REPOSITORY_CARGO_CONFIG];
 /// The programs the bench runs, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &[PROGRAM, MINIMAL_PROGRAM];
-/// The level of the measuring machine, for the timed program (an M2 Max).
-const CPU: &str = "apple-m2";
-/// The folder of the bench in the scratch folder, its run folders `run-<pid>` in it, and the
-/// file that marks a run folder as one of this bench's: only a marked folder is removed.
-const SCRATCH_FOLDER: &str = "t3dd-prep-reglages-formats";
-const RUN_PREFIX: &str = "run-";
-const RUN_MARKER: &str = ".prep-reglages-formats-run";
 /// The common part of the standard library of the minimal program (F6), an option of its own.
 const COMMON_STD: &str = "common-std";
 
@@ -139,21 +130,10 @@ const BASES: [(&str, Option<&str>); 2] = [
     (summary::F6_JUDGED_BASE, None),
 ];
 
-/// The development profile of the root (`[profile.dev]`, `[profile.dev.package."*"]`), the one
-/// C-1 measures, given again by `--config` for F5.
-const PINNED_DEV: [&str; 5] = [
-    "profile.dev.opt-level=1",
-    "profile.dev.debug=\"line-tables-only\"",
-    "profile.dev.incremental=true",
-    "profile.dev.package.\"*\".opt-level=3",
-    "profile.dev.package.\"*\".debug=false",
-];
-
-/// The least samples of a measure (the demand: median and p95 of 30; the noise rule needs
-/// quartiles), of a measure of build times, and of a trial.
-const LEAST_SAMPLES: u64 = 10;
+/// The least samples of a measure of build times; those of a measure of reading,
+/// `bench_runner::LEAST_SAMPLES` (the demand: median and p95 of 30; the noise rule needs
+/// quartiles).
 const LEAST_BUILD_SAMPLES: u64 = 5;
-const LEAST_TRIAL_SAMPLES: u64 = 1;
 
 /// The settings of the bench, as read.
 struct Params {
@@ -225,11 +205,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let name = "T3DD_PREP_REGLAGES_FORMATS_FLAT_SIZES";
     // At least one size (an empty list is not read), none of them 0.
     let flat_sizes = bench_runner::sorted_wholes_setting(name, "100,1000,10000", 1)?;
-    let least = if trial {
-        LEAST_TRIAL_SAMPLES
-    } else {
-        LEAST_SAMPLES
-    };
+    let least = bench_runner::least_samples(trial);
     let samples = mode_setting("T3DD_PREP_REGLAGES_FORMATS_SAMPLES", trial, 30, 3, least)?;
     let runs = mode_setting("T3DD_PREP_REGLAGES_FORMATS_RUNS", trial, 3, 1, 1)?;
     if runs > samples {
@@ -238,18 +214,13 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         )));
     }
     let least_builds = if trial {
-        LEAST_TRIAL_SAMPLES
+        bench_runner::LEAST_TRIAL_SAMPLES
     } else {
         LEAST_BUILD_SAMPLES
     };
     // The bench's own folder in the scratch folder, resolved and compared with the repository
     // (bench/shared, `bench_folder`).
-    let own = bench_folder(
-        root,
-        SCRATCH_SETTING,
-        &given_folder(SCRATCH_SETTING)?,
-        SCRATCH_FOLDER,
-    )?;
+    let own = bench_folder(root, SCRATCH_SETTING, BENCH)?;
     Ok(Params {
         flat_sizes,
         profiles: whole_setting("T3DD_PREP_REGLAGES_FORMATS_PROFILES", 50, 1)?,
@@ -323,15 +294,13 @@ fn minimal_build_args(features: &str, release: bool, target: &Path) -> Vec<Strin
     args
 }
 
-/// The measured program, each variant built into a folder of its own.
-const WORK_PROGRAM: TimedProgram = TimedProgram {
-    bench: "prep-reglages-formats",
-    folder: WORK,
-    build_folder: BUILD_FOLDER,
-    // Its versions are read with the variants, not by `TimedBuild::build_at_machine_level`.
-    recorded_packages: &[],
-    program: PROGRAM,
-};
+/// The name of the bench: its folder, the head of its messages, its own folders outside the
+/// repository.
+const BENCH: &str = env!("CARGO_PKG_NAME");
+
+/// The measured program, each variant built into a folder of its own. Its versions are read with
+/// the variants, not by `TimedBuild::build_at_machine_level`.
+const WORK_PROGRAM: TimedProgram<'static> = bench_runner::timed_program!("work", &[]);
 
 fn work_program(root: &Path, variant: &Variant) -> PathBuf {
     WORK_PROGRAM.variant_path(root, variant.name)
@@ -351,9 +320,7 @@ fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> Result
 
 /// The crates a build compiled, from Cargo's progress lines.
 fn compiled(log: &str) -> Vec<String> {
-    log.lines()
-        .filter_map(|l| l.trim_start().strip_prefix("Compiling "))
-        .filter_map(|l| l.split_whitespace().next())
+    bench_runner::compiled_crates(log)
         .map(str::to_owned)
         .collect()
 }
@@ -416,13 +383,11 @@ fn sections_of(text: &str) -> Map<String, Value> {
 
 /// One build, timed: its wall time in seconds, and its log.
 fn timed_build(folder: &Path, args: &[String]) -> Result<(f64, String), Stop> {
-    let start = Instant::now();
-    let output = Command::new("cargo")
-        .args(args)
-        .current_dir(folder)
-        .output()
-        .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-    let seconds = start.elapsed().as_secs_f64();
+    let (seconds, output) = bench_runner::timed_cargo(
+        Command::new(bench_runner::CARGO)
+            .args(args)
+            .current_dir(folder),
+    )?;
     let mut log = String::from_utf8_lossy(&output.stdout).into_owned();
     log.push_str(&String::from_utf8_lossy(&output.stderr));
     if !output.status.success() {
@@ -436,7 +401,7 @@ fn timed_build(folder: &Path, args: &[String]) -> Result<(f64, String), Stop> {
 
 impl PrepReglagesFormats {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params, "the settings")
+        bench_runner::settings_read_before(&self.params)
     }
 
     fn run_folder(&self) -> Result<&Path, Stop> {
@@ -627,20 +592,9 @@ fn resolved_versions(folder: &Path) -> Result<Value, Stop> {
 }
 
 impl Bench for PrepReglagesFormats {
-    fn name(&self) -> &'static str {
-        "prep-reglages-formats"
-    }
-
-    fn default_output(&self) -> &'static str {
-        "bench/resultats/P1/prep-reglages-formats.json"
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    bench_runner::bench_identity! {
+        default_output: "bench/resultats/P1/prep-reglages-formats.json",
+        programs: MEASURED_PROGRAMS,
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -670,8 +624,7 @@ impl Bench for PrepReglagesFormats {
         let p = self.params()?;
         // The bench's folder in the scratch folder: its run folder, marked, removed at the end
         // whatever happens; the run folders an interrupted run left, removed first.
-        let (folder, removed) =
-            RunFolder::make_marked(&p.scratch, RUN_PREFIX, RUN_MARKER, "prep-reglages-formats")?;
+        let (folder, removed) = RunFolder::make_marked(&p.scratch, BENCH)?;
         self.removed_left_runs = removed;
         self.run_folder = Some(folder);
 
@@ -683,7 +636,7 @@ impl Bench for PrepReglagesFormats {
         self.versions = Value::Object(versions);
         // The level of the builds, read by the compiler on this machine, never assumed; the
         // toolchain, as that read printed it (`rustc -vV`).
-        let cpu = named_level(&work, CPU)?;
+        let cpu = named_level(&work, bench_runner::PREPARATORY_CPU_LEVEL)?;
         let mut replays = Replays::default();
         for variant in &VARIANTS {
             eprintln!(
@@ -700,7 +653,7 @@ impl Bench for PrepReglagesFormats {
                     variant.name, variant.features
                 )),
                 program: &work_program(root, variant),
-                describe: &["--describe"],
+                describe: &[bench_runner::DESCRIBE_OPTION],
             }
             .run(&|compiled| built_as_asked(&cpu, variant, compiled))?;
             replays.keep(variant.name, built.replay);
@@ -709,7 +662,7 @@ impl Bench for PrepReglagesFormats {
 
         // The minimal program, copied with the files of the root that set its toolchain and
         // its level; its dependencies fetched now, so that no build of F5 reaches the network.
-        text_in(&minimal, "cargo", &["fetch", "--locked"]).map_err(Stop::Failed)?;
+        text_in(&minimal, bench_runner::CARGO, &["fetch", "--locked"]).map_err(Stop::Failed)?;
         let copy = self.minimal_copy()?;
         for file in ["Cargo.toml", "Cargo.lock"] {
             copy_file(&minimal.join(file), &copy.join(file))?;
@@ -723,10 +676,10 @@ impl Bench for PrepReglagesFormats {
         for file in ROOT_FILES {
             copy_file(&root.join(file), &copy.join(file))?;
         }
-        let config = copy.join(CARGO_CONFIG);
+        let config = copy.join(REPOSITORY_CARGO_CONFIG);
         let config = std::fs::read_to_string(&config).map_err(bench_runner::failed_on(&config))?;
         self.floor_cpu = floor_cpu(&config)
-            .ok_or_else(|| Stop::Failed(format!("{CARGO_CONFIG}: no target-cpu")))?
+            .ok_or_else(|| Stop::Failed(format!("{REPOSITORY_CARGO_CONFIG}: no target-cpu")))?
             .to_owned();
         let copied_toolchain = text_in(&copy, "rustc", &["-vV"]).map_err(Stop::Failed)?;
         if copied_toolchain != cpu.version {
@@ -744,14 +697,14 @@ impl Bench for PrepReglagesFormats {
             PROGRAM,
             Command::new(work_program(root, &VARIANTS[0]))
                 .args([
-                    "--part",
+                    bench_runner::PART_OPTION,
                     "loads",
-                    "--params",
+                    bench_runner::PARAMS,
                     &self.params()?.work_settings(1, 0),
                 ])
                 .arg("--folder")
                 .arg(&loads)
-                .args(["--output", "-"]),
+                .args([bench_runner::OUTPUT_OPTION, "-"]),
         )?;
         self.loads = printed["result"].clone();
         self.sizes = self.sizes(&loads)?;
@@ -773,15 +726,15 @@ impl Bench for PrepReglagesFormats {
                 let output = context.raw.join(format!("{}-run{run}.json", variant.name));
                 let status = Command::new(work_program(&context.root, variant))
                     .args([
-                        "--part",
+                        bench_runner::PART_OPTION,
                         "measure",
-                        "--params",
+                        bench_runner::PARAMS,
                         &p.work_settings(samples, run),
                     ])
-                    .arg("--output")
+                    .arg(bench_runner::OUTPUT_OPTION)
                     .arg(&output)
                     .status()
-                    .map_err(|e| Stop::Failed(format!("{PROGRAM}: {e}")))?;
+                    .map_err(bench_runner::not_run(PROGRAM))?;
                 if !status.success() {
                     return Err(Stop::Failed(format!(
                         "the measured program, {}, failed ({status})",
@@ -820,7 +773,11 @@ impl Bench for PrepReglagesFormats {
             output_of(
                 PROGRAM,
                 Command::new(work_program(&context.root, variant))
-                    .args(["--part", "faults", "--output"])
+                    .args([
+                        bench_runner::PART_OPTION,
+                        "faults",
+                        bench_runner::OUTPUT_OPTION,
+                    ])
                     .arg(&output),
             )
             .map_err(Stop::Failed)?;
@@ -852,7 +809,7 @@ impl Bench for PrepReglagesFormats {
                 Ok(json!({
                     "name": v.name,
                     "features": v.features,
-                    "cpu": CPU,
+                    "cpu": bench_runner::PREPARATORY_CPU_LEVEL,
                     "build": self.replays.line(v.name)?,
                     "result": result,
                 }))
@@ -1073,7 +1030,7 @@ mod tests {
         let config = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../..")
-                .join(CARGO_CONFIG),
+                .join(REPOSITORY_CARGO_CONFIG),
         )
         .unwrap_or_default();
         assert_eq!(floor_cpu(&config), Some("apple-m1"));
@@ -1112,7 +1069,7 @@ mod tests {
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
         let at_m2 = test_support::M2_FEATURES;
-        let cpu = test_support::aarch64_level(CPU, &at_m2);
+        let cpu = test_support::aarch64_level(bench_runner::PREPARATORY_CPU_LEVEL, &at_m2);
         let compiled = |m2: bool, span: bool, simd: bool, debug: bool| {
             let on: &[&str] = if m2 { &at_m2 } else { &["neon"] };
             let mut described = test_support::described("aarch64", &at_m2, on, debug);

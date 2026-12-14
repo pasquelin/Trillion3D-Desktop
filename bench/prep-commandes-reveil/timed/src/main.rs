@@ -18,6 +18,7 @@
 //! the time since the waker issued the wake, just before its call (for T, from the start of
 //! the issue). While the receiver wakes, the waker sleeps.
 
+mod candidates;
 mod idle;
 mod wake;
 
@@ -36,19 +37,16 @@ use wake::{Seen, Shared, Started};
 const SEEN_LOOK: Duration = Duration::from_micros(20);
 
 fn main() -> ExitCode {
-    bench_runner::program_exit("prep-commandes-reveil-timed", run_mode())
+    bench_runner::program_exit(env!("CARGO_PKG_NAME"), run_mode())
 }
 
 fn run_mode() -> Result<(), String> {
     let args = Args::parse(std::env::args().skip(1))?;
     match args.mode() {
-        "describe" => {
-            println!("{}", prep_commandes_probe::describe());
-            Ok(())
-        }
+        "describe" => prep_commandes_probe::print_description(),
         "run" => Plan::read(&args)?.run(),
         "idle" => idle::main(&args),
-        other => Err(format!("unknown mode '{other}'")),
+        other => Err(bench_runner::unknown("mode", other)),
     }
 }
 
@@ -77,9 +75,9 @@ impl Plan {
         let candidates = args.list("candidates")?;
         if let Some(unknown) = candidates
             .iter()
-            .find(|c| !wake::CANDIDATES.contains(&c.as_str()))
+            .find(|c| !candidates::CANDIDATES.contains(&c.as_str()))
         {
-            return Err(format!("unknown candidate '{unknown}'"));
+            return Err(bench_runner::unknown("candidate", unknown));
         }
         let loads = args.list("loads")?;
         if loads.iter().any(|l| l != "idle" && l != "saturated") {
@@ -454,7 +452,7 @@ mod tests {
     fn plan(candidates: &str, rates: &str) -> Result<Plan, String> {
         let words = [
             "run",
-            "--output",
+            bench_runner::OUTPUT_OPTION,
             "o",
             "--candidates",
             candidates,
@@ -502,7 +500,7 @@ mod tests {
         let plan = plan("A1,B1,C1,C2,C3,T", "2000");
         assert!(plan.is_ok());
         let Ok(plan) = plan else { return };
-        for candidate in wake::CANDIDATES {
+        for candidate in candidates::CANDIDATES {
             let series = plan.paced("idle", candidate, 2000);
             assert!(series.is_ok(), "{candidate}: {:?}", series.err());
             let Ok(series) = series else { return };

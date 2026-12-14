@@ -29,7 +29,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use t3dd_base::ModuleName;
-use t3dd_gpu::{DeviceOptions, GpuDevice, GpuError, GpuPoolSettings, NativeEncodeTask, SubmitTask};
+use t3dd_gpu::{
+    DeviceOptions, GpuDevice, GpuError, GpuPoolSettings, NativeEncodeTask, PassHeader,
+    PassRecorder, PassRegion, SubmitTask,
+};
 use t3dd_tasks::{
     Choice, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSlot, NodeKind, NodeSpec, PlanInput,
     RunInput, Scheduler, SchedulerConfig, TaskContext, TaskFault, WorkPlan,
@@ -37,6 +40,33 @@ use t3dd_tasks::{
 
 /// Fixed (structure): one plan and one submission per image: the graph runs each node once.
 pub const ONE_PER_IMAGE: u64 = 1;
+/// Fixed (structure): the first number of pass: a pass is numbered from 1, one per band.
+const FIRST_PASS: u32 = 1;
+
+/// The copy pass of the band `band` on `device`, numbered from [`FIRST_PASS`], without a region:
+/// the pass every program records a band in.
+///
+/// # Errors
+///
+/// The pass refused by the device, said so.
+pub fn band_pass(device: &GpuDevice, band: u32) -> Result<PassRecorder<'_>, String> {
+    let header = PassHeader::main(FIRST_PASS.saturating_add(band), PassRegion::without());
+    device
+        .begin_copy(&header)
+        .map_err(|e| format!("a pass: {e}"))
+}
+
+/// Refuses, in the settings a command gives (`--params`), parts that do not divide the bands: the
+/// plan shares equal bands in as many blocks as parts only then. The one check of every program.
+pub fn parts_divide_bands(parts: u32, bands: u32) -> Result<(), String> {
+    if bands.is_multiple_of(parts) {
+        return Ok(());
+    }
+    Err(format!(
+        "--params: the parts ({parts}) must divide the bands ({bands}): the plan shares equal \
+         bands in as many blocks as parts only then"
+    ))
+}
 
 /// What the wrapped nodes read of one image: written by the thread that plans, by the
 /// participants that run the parts and by the thread that submits, read by the thread of the

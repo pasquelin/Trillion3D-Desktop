@@ -53,7 +53,7 @@ impl TrackParams for ParamsReader<'_> {
                 READINGS
                     .into_iter()
                     .find(|r| r.name() == name)
-                    .ok_or_else(|| format!("unknown reading '{name}'"))
+                    .ok_or_else(|| bench_runner::unknown("reading", name))
             })
             .collect()
     }

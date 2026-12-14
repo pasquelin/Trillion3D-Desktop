@@ -32,7 +32,7 @@ mod tally;
 mod timing;
 mod write;
 
-use bench_runner::{ParamsReader, TimedLaunch};
+use bench_runner::{OUTPUT_OPTION, PARAMS, PART_OPTION, ParamsReader, TimedLaunch};
 use data::{Format, Load, Written, edit_file, flat, profiles, user, write as write_text};
 use serde_json::{Value, json};
 use std::hint::black_box;
@@ -52,11 +52,9 @@ struct Settings {
     edit_keys: usize,
 }
 
-/// The words of the launch: the part, its settings, the folder of the loads, the output.
-const PART: &str = "--part";
-const PARAMS: &str = "--params";
+/// The word of the launch that names the folder of the loads (the part, its settings and the
+/// output: `bench_runner`).
 const FOLDER: &str = "--folder";
-const OUTPUT: &str = "--output";
 
 /// The parts of a launch.
 const LOADS: &str = "loads";
@@ -370,32 +368,33 @@ fn loads(s: &Settings, folder: &Path) -> Result<Value, String> {
 }
 
 fn run() -> Result<(), String> {
-    let launch = TimedLaunch::read(&[PART, PARAMS, FOLDER, OUTPUT])?;
+    let launch = TimedLaunch::read(&[PART_OPTION, PARAMS, FOLDER, OUTPUT_OPTION])?;
     let part = if launch.describes() {
         ""
     } else {
-        launch.text(PART)?
+        launch.text(PART_OPTION)?
     };
     if part == FAULTS {
         return launch.write(
-            OUTPUT,
+            OUTPUT_OPTION,
             &json!({ "build": describe(), "faults": faults::record() }),
         );
     }
-    launch.answer(&describe, Some(OUTPUT), &|reader| {
+    launch.answer(&describe, Some(OUTPUT_OPTION), &|reader| {
         let settings = read_settings(reader)?;
         match part {
             LOADS => loads(&settings, Path::new(launch.text(FOLDER)?)),
             MEASURE => measure(&settings),
             other => Err(format!(
-                "{PART}: unknown part '{other}'; known: {LOADS}, {MEASURE}, {FAULTS}"
+                "{PART_OPTION}: {}",
+                bench_runner::unknown_among("part", other, &[LOADS, MEASURE, FAULTS].join(", "))
             )),
         }
     })
 }
 
 fn main() -> ExitCode {
-    bench_runner::program_exit("prep-reglages-formats-work", run())
+    bench_runner::program_exit(env!("CARGO_PKG_NAME"), run())
 }
 
 #[cfg(test)]

@@ -49,19 +49,11 @@ use prep_commandes_common::{
     self as common, Build, EmptyList, Level, Scratch, choice_setting, list_setting, metric,
     numbers_setting,
 };
-use serde_json::{Map, Value, json};
-use std::path::{Path, PathBuf};
+use serde_json::{Value, json};
+use std::path::Path;
 use std::process::ExitCode;
 
-const TIMED: Build = Build {
-    name: "timed",
-    manifest: "bench/prep-commandes-socket/timed/Cargo.toml",
-    folder: "target/bench/prep-commandes-socket-timed",
-    features: "",
-    program: "prep-commandes-socket-timed",
-};
-
-const MEASURED_PROGRAMS: &[&str] = &[TIMED.program];
+const TIMED: Build = prep_commandes_common::timed_build!("timed", "");
 
 /// The demand's budget of an `immediate` round trip, 256 bytes (`commandes.md` §6).
 const BUDGET_P50_NS: f64 = 100_000.0;
@@ -133,8 +125,7 @@ struct Params {
     runs: u64,
     seed: u64,
     rate_hz: u64,
-    temporary: PathBuf,
-    recorded: Map<String, Value>,
+    ground: common::Ground,
 }
 
 #[derive(Default)]
@@ -171,7 +162,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     refuse_removed_setting(std::env::var_os(REMOVED_CHECK_SETTING).is_some())?;
     let least = if trial { 1 } else { 100 };
     let load_threads = match setting_text("T3DD_PREP_SOCKET_LOAD_THREADS")?.as_deref() {
-        None | Some("auto") => None,
+        None | Some(bench_runner::DERIVED) => None,
         Some(text) => Some(
             text.parse::<u64>()
                 .ok()
@@ -227,8 +218,8 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             "T3DD_PREP_SOCKET_RUNS must not exceed the round trips".into(),
         ));
     }
-    let temporary = common::temporary_folder(root)?;
-    common::socket_room(&temporary, SCRATCH_NAME, SOCKET_NAME_BYTES)?;
+    let ground = common::Ground::read(root)?;
+    common::socket_room(&ground.temporary, SCRATCH_NAME, SOCKET_NAME_BYTES)?;
     Ok(Params {
         forms: list_setting(
             "T3DD_PREP_SOCKET_FORMS",
@@ -261,39 +252,27 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         runs,
         seed: whole_setting("T3DD_PREP_SOCKET_SEED", 20_261_117, 0)?,
         rate_hz: whole_setting(common::SIM_RATE_SETTING, common::DEFAULT_SIM_RATE_HZ, 1)?,
-        temporary,
-        recorded: common::build_environment()?,
+        ground,
     })
 }
 
 impl PrepCommandesSocket {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params, "the settings")
+        bench_runner::settings_read_before(&self.params)
     }
 }
 
 impl Bench for PrepCommandesSocket {
-    fn name(&self) -> &'static str {
-        "prep-commandes-socket"
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT.get()
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    bench_runner::bench_identity! {
+        default_output: OUTPUT.get(),
+        programs: &[TIMED.program],
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
         let level = Level::read(root)?;
         OUTPUT.name(&variant_parts(&p.forms));
-        let written = json!({
+        let mut written = json!({
             "forms": p.forms,
             "transports": p.transports,
             "sizes": p.sizes,
@@ -303,7 +282,7 @@ impl Bench for PrepCommandesSocket {
             "hops": p.hops,
             "saturated_sizes": p.saturated_sizes,
             "saturated_round_trips": p.saturated_round_trips,
-            "load_threads": p.load_threads.map_or(json!("auto"), |n| json!(n)),
+            "load_threads": p.load_threads.map_or(json!(bench_runner::DERIVED), |n| json!(n)),
             "server_class": p.server_class,
             "relay_class": p.relay_class,
             "max_connections": p.max_connections,
@@ -315,17 +294,16 @@ impl Bench for PrepCommandesSocket {
             "runs": p.runs,
             "seed": p.seed,
             "sim_rate_hz": p.rate_hz,
-            "temporary_folder": p.temporary.display().to_string(),
-            "build_environment": p.recorded,
-            "cpu_level": level.written(),
         });
+        p.ground.write_into(&mut written);
+        written["cpu_level"] = level.written();
         self.params = Some(p);
         self.level = Some(level);
         Ok(written)
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let level = bench_runner::read_before(&self.level, "the CPU level")?;
+        let level = bench_runner::cpu_level_read_before(&self.level)?;
         self.toolchain = level.cpu.toolchain()?;
         self.versions = common::resolved_versions(
             &context.root,
@@ -339,7 +317,7 @@ impl Bench for PrepCommandesSocket {
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let p = self.params()?;
-        let scratch = Scratch::create(&p.temporary, SCRATCH_NAME)?;
+        let scratch = Scratch::create(&p.ground.temporary, SCRATCH_NAME)?;
         let program = TIMED.program_path(&context.root);
         let load_threads = p
             .load_threads
@@ -467,7 +445,8 @@ fn p50_p99(series: &[Value], id: &str) -> Option<(f64, f64)> {
 /// soon as one measured does not hold, otherwise `not measured` as soon as one is missing,
 /// otherwise true.
 fn verdict(checks: &[Option<bool>]) -> Value {
-    bench_runner::all_of(checks).map_or_else(|| json!("not measured"), |held| json!(held))
+    bench_runner::all_of(checks)
+        .map_or_else(|| json!(bench_runner::NOT_MEASURED), |held| json!(held))
 }
 
 /// What reads a series: a verdict, or nobody (published beside, without a verdict).
@@ -477,12 +456,12 @@ enum Reader {
     Nobody,
 }
 
-/// The 50th and 99th percentiles of series `key`; missing, `"verdict": "not measured"` for a
+/// The 50th and 99th percentiles of series `key`; missing, `"verdict": bench_runner::NOT_MEASURED` for a
 /// series a verdict reads, `"measured": false` for one published without a verdict.
 fn published(series: &[Value], key: &str, reader: Reader) -> Value {
     match (p50_p99(series, key), reader) {
         (Some((p50, p99)), _) => json!({ "series": key, "p50_ns": p50, "p99_ns": p99 }),
-        (None, Reader::Verdict) => json!({ "series": key, "verdict": "not measured" }),
+        (None, Reader::Verdict) => json!({ "series": key, "verdict": bench_runner::NOT_MEASURED }),
         (None, Reader::Nobody) => json!({ "series": key, "measured": false }),
     }
 }
@@ -626,7 +605,7 @@ fn unix_or_tcp_beyond_noise(series: &[Value], form: &str) -> Value {
             "verdict": verdict }));
     }
     let choice = if missing {
-        "not measured"
+        bench_runner::NOT_MEASURED
     } else if tcp_faster && unix_faster {
         "mixed"
     } else if tcp_faster {
@@ -660,7 +639,7 @@ fn relay_rule(series: &[Value], p: &Params) -> Value {
             on_unix.push(match hop {
                 Some((p50, p99)) => json!({ "bytes": size, "added_p50_ns": p50,
                     "added_p99_ns": p99, "limit_p99_ns": limit, "within_limit": p99 <= limit }),
-                None => json!({ "bytes": size, "limit_p99_ns": limit, "verdict": "not measured" }),
+                None => json!({ "bytes": size, "limit_p99_ns": limit, "verdict": bench_runner::NOT_MEASURED }),
             });
         }
         let mut others = Vec::new();
@@ -723,6 +702,8 @@ fn form_comparisons(series: &[Value], p: &Params) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Map;
+    use std::path::PathBuf;
 
     fn series(id: &str, p50: f64, p99: f64, iqr: f64) -> Value {
         json!({ "id": id, "metrics": { "round_trip_ns": { "p50": p50, "p99": p99, "iqr": iqr } } })
@@ -751,8 +732,10 @@ mod tests {
             runs: 1,
             seed: 0,
             rate_hz: 120,
-            temporary: PathBuf::from("/tmp"),
-            recorded: Map::new(),
+            ground: common::Ground {
+                temporary: PathBuf::from("/tmp"),
+                recorded: Map::new(),
+            },
         }
     }
 
@@ -811,9 +794,12 @@ mod tests {
             series("idle/a/tcp/1hop/1c/256", 105.0, 210.0, 1.0),
             series("idle/a/unix/1hop/1c/65536", 100.0, 200.0, 1.0),
         ];
-        assert_eq!(unix_or_tcp(&list)["forms"][0]["choice"], "not measured");
+        assert_eq!(
+            unix_or_tcp(&list)["forms"][0]["choice"],
+            bench_runner::NOT_MEASURED
+        );
         let missing = unix_or_tcp(&[]);
-        assert_eq!(missing["forms"][0]["choice"], "not measured");
+        assert_eq!(missing["forms"][0]["choice"], bench_runner::NOT_MEASURED);
         assert!(
             missing["rule"]
                 .as_str()
@@ -860,7 +846,10 @@ mod tests {
         let mut other = params();
         other.sizes = vec![4096];
         let rule = relay_rule(&list[..2], &other);
-        assert_eq!(rule["forms"][0]["relay_kept_on_unix"], "not measured");
+        assert_eq!(
+            rule["forms"][0]["relay_kept_on_unix"],
+            bench_runner::NOT_MEASURED
+        );
     }
 
     #[test]
@@ -909,12 +898,15 @@ mod tests {
         let unix_one = series("idle/a/unix/1hop/1c/256", 1.0, 1.0, 1.0);
         let rule = forms_rule(std::slice::from_ref(&unix_one), &p, common::step_ns(120));
         let form = &rule["forms"][0];
-        assert_eq!(form["holds_the_budget_on_unix"], "not measured");
+        assert_eq!(form["holds_the_budget_on_unix"], bench_runner::NOT_MEASURED);
         assert_eq!(
             form["budget_256_bytes_on_unix"][1]["verdict"],
-            "not measured"
+            bench_runner::NOT_MEASURED
         );
-        assert_eq!(form["kept_under_saturated_cores_on_unix"], "not measured");
+        assert_eq!(
+            form["kept_under_saturated_cores_on_unix"],
+            bench_runner::NOT_MEASURED
+        );
         let over = series("idle/a/unix/1hop/1c/256", 1.0, 600_000.0, 1.0);
         let rule = forms_rule(&[over], &p, common::step_ns(120));
         assert_eq!(rule["forms"][0]["holds_the_budget_on_unix"], false);
@@ -999,9 +991,12 @@ mod tests {
         }
         assert_eq!(
             rules[0]["forms"][0]["holds_the_budget_on_unix"],
-            "not measured"
+            bench_runner::NOT_MEASURED
         );
-        assert_eq!(rules[1]["forms"][0]["choice"], "not measured");
-        assert_eq!(rules[2]["forms"][0]["relay_kept_on_unix"], "not measured");
+        assert_eq!(rules[1]["forms"][0]["choice"], bench_runner::NOT_MEASURED);
+        assert_eq!(
+            rules[2]["forms"][0]["relay_kept_on_unix"],
+            bench_runner::NOT_MEASURED
+        );
     }
 }

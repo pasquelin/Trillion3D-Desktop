@@ -787,7 +787,7 @@ fn run_series(one: Series, shape: Shape, input: &[f32]) -> Result<Value, String>
     let mut result = match one.form {
         ChaseLev::NAME => series::<ChaseLev>(one.load, one.participants, shape, input),
         FixedCapacity::NAME => series::<FixedCapacity>(one.load, one.participants, shape, input),
-        other => return Err(format!("unknown queue '{other}'")),
+        other => return Err(bench_runner::unknown("queue", other)),
     };
     result["queue"] = json!(one.form);
     Ok(result)
@@ -811,7 +811,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
     }
     for q in &queues {
         if !FORMS.contains(&q.as_str()) {
-            return Err(format!("unknown queue '{q}'; known: {}", FORMS.join(", ")));
+            return Err(bench_runner::unknown_among("queue", q, &FORMS.join(", ")));
         }
     }
     let loads: Vec<Load> = match load {
@@ -839,7 +839,12 @@ pub fn run(args: &Args) -> Result<Value, String> {
             }
             vec![Load::OneOwner(tasks), Load::EveryOwner(tasks)]
         }
-        other => return Err(format!("unknown load '{other}': C4 or C5")),
+        other => {
+            return Err(format!(
+                "{}: C4 or C5",
+                bench_runner::unknown("load", other)
+            ));
+        }
     };
     // The input of a block: the first chunk of D's input.
     let input = pools::input_chunk(shape.chunk_len);

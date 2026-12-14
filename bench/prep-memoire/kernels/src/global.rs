@@ -3,6 +3,7 @@
 //!
 //! Declaring a global allocator is safe code: each library implements the trait itself.
 
+use crate::purge::{MIMALLOC_PREFIX, PURGE_DELAY_VARIABLE, PURGE_DELAY_ZERO};
 use serde_json::{Value, json};
 
 #[cfg(any(
@@ -78,18 +79,8 @@ pub const ALLOCATOR: &str = if cfg!(feature = "mimalloc3") {
     "system"
 };
 
-/// The variable of mimalloc that sets its purge delay, in ms; the bench's command gives it, at
-/// 0, to the launches of the mode `purge-zero` only (README.md, « Complément 2 »), and refuses
-/// any variable of mimalloc from its own caller.
-pub const PURGE_DELAY_VARIABLE: &str = "MIMALLOC_PURGE_DELAY";
-/// Its value in those launches: purge at once, at each page freed.
-pub const PURGE_DELAY_ZERO: &str = "0";
 /// What the name of a candidate of part A takes in a launch of the mode `purge-zero`.
 pub const PURGE_ZERO_SUFFIX: &str = "-purge-zero";
-/// The prefix of the options mimalloc reads from the environment as it starts. mimalloc reads
-/// their names whatever their case (`_mi_strnicmp` in `prim.c`): `mimalloc_purge_delay` is its
-/// purge delay too.
-const MIMALLOC_PREFIX: &str = "MIMALLOC_";
 
 /// Whether mimalloc reads `name` as one of its options: [`MIMALLOC_PREFIX`], whatever the case.
 fn is_mimalloc_option(name: &str) -> bool {

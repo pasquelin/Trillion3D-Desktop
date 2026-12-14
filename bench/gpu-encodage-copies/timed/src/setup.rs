@@ -87,7 +87,7 @@ impl Setup {
     pub fn read(params: &ParamsReader) -> Result<Setup, String> {
         let mut named = Vec::new();
         for name in params.texts("shapes")? {
-            named.push(Shape::named(&name).ok_or_else(|| format!("unknown shape '{name}'"))?);
+            named.push(Shape::named(&name).ok_or_else(|| bench_runner::unknown("shape", &name))?);
         }
         let link_latency = params.whole("link_latency")?;
         let setup = Setup {
@@ -129,13 +129,7 @@ impl Setup {
         if let Some((what, _)) = none.iter().find(|(_, count)| *count == 0) {
             return Err(format!("--params: {what} at least"));
         }
-        if !setup.bands.is_multiple_of(setup.parts) {
-            return Err(format!(
-                "--params: the parts ({}) must divide the bands ({}): the plan shares equal bands \
-                 in as many blocks as parts only then",
-                setup.parts, setup.bands
-            ));
-        }
+        timed_gpu::parts_divide_bands(setup.parts, setup.bands)?;
         Ok(setup)
     }
 

@@ -13,7 +13,22 @@ const MIX_SHIFT: u32 = 29;
 /// One round of arithmetic: a linear congruential step and a shift mix (Knuth's MMIX
 /// constants), so that the compiler can neither fold nor vectorise the chain.
 #[inline]
-pub fn busy_round(x: u64) -> u64 {
+fn busy_round(x: u64) -> u64 {
     let x = x.wrapping_mul(MMIX_MULTIPLIER).wrapping_add(MMIX_INCREMENT);
     x ^ (x >> MIX_SHIFT)
+}
+
+/// Fixed (structure): the rounds of [`busy_rounds`], between two looks of a load thread at its stop
+/// flag or at the clock: a few microseconds, so that a stop is seen at once and the clock is not
+/// read often enough to matter.
+pub const ROUNDS_PER_LOOK: u32 = 4096;
+
+/// [`ROUNDS_PER_LOOK`] rounds of [`busy_round`] from `x`, the result kept from the compiler: the
+/// stretch a load thread runs between two looks at its stop flag or at the clock.
+#[inline]
+pub fn busy_rounds(mut x: u64) -> u64 {
+    for _ in 0..ROUNDS_PER_LOOK {
+        x = busy_round(x);
+    }
+    std::hint::black_box(x)
 }

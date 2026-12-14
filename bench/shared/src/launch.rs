@@ -13,7 +13,9 @@ use std::process::ExitCode;
 use std::str::FromStr;
 
 /// The word that asks a measured program only what its build was compiled for.
-const DESCRIBE: &str = "--describe";
+pub const DESCRIBE_OPTION: &str = "--describe";
+/// The word that names the part a launch of a measured program plays.
+pub const PART_OPTION: &str = "--part";
 
 /// The value of a word that writes a result on the standard output instead of a file.
 const STANDARD_OUTPUT: &str = "-";
@@ -28,7 +30,7 @@ fn timed_arguments(
     flags: &[&str],
 ) -> Result<Vec<(String, String)>, String> {
     read_words(args.into_iter().skip(1), &|word| {
-        if word == DESCRIBE || flags.contains(&word) {
+        if word == DESCRIBE_OPTION || flags.contains(&word) {
             Ok(WordKind::Flag)
         } else if valued.contains(&word) {
             Ok(WordKind::Valued)
@@ -62,7 +64,7 @@ impl TimedLaunch {
 
     /// Whether the launch asks only what the build was compiled for (`--describe`).
     pub fn describes(&self) -> bool {
-        self.flag(DESCRIBE)
+        self.flag(DESCRIBE_OPTION)
     }
 
     /// Whether the word `name`, a flag, is given.

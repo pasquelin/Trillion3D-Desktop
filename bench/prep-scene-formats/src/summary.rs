@@ -3,7 +3,8 @@
 //! décision »). The rules are the design's to apply: what is written here is a reading aid,
 //! the numbers next to the budget each rule names.
 
-use crate::{FORMS, PARSER_CASES, READ_CASES, form_of};
+use crate::forms::FORMS;
+use crate::{PARSER_CASES, READ_CASES, form_of};
 use bench_runner::{Gap, noise_gap, noise_threshold, spread};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;

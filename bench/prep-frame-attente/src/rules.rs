@@ -3,6 +3,7 @@
 //! demand's, not settings: changing one would change the question. The bench gives the figures
 //! and says whether each threshold is met; the architect of `frame.md` decides.
 
+use crate::drift::{DELAYS_GROW, DELAYS_SHRINK};
 use crate::settings::{CONDUCTOR_STATES, Settings, WAKER_STATES};
 use bench_runner::{
     BELOW_THE_CLOCK, Gap, NANOS_PER_MILLI, NANOS_PER_SECOND, ONE_STEP_FACTOR, noise_gap,
@@ -136,7 +137,7 @@ fn no_accumulation(s: &Value) -> Option<bool> {
     if s["kind"] != "grid" {
         return Some(true);
     }
-    s["drift"]["verdict"].as_str().map(|v| v != "delays grow")
+    s["drift"]["verdict"].as_str().map(|v| v != DELAYS_GROW)
 }
 
 fn q_w1(s: &Settings, a: &[Value]) -> Value {
@@ -281,8 +282,8 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
             "worst_p99": worst(&w1, "p99"),
             "worst_p99_9": worst(&w1, "p99_9"),
             "missing": w1_missing,
-            "grids_with_growing_delays": grids_by(Some("delays grow")),
-            "grids_with_shrinking_delays": grids_by(Some("delays shrink")),
+            "grids_with_growing_delays": grids_by(Some(DELAYS_GROW)),
+            "grids_with_shrinking_delays": grids_by(Some(DELAYS_SHRINK)),
             "grids_with_no_drift_verdict": grids_by(None),
             "holds": w1_holds,
         },
@@ -319,7 +320,7 @@ fn corrected_cost(s: &Value) -> Option<f64> {
 }
 
 /// The share of the calls the corrected cost keeps, as the notes of Q-W3 and Q-W4 write it: the
-/// share part B ran with, or "not measured" when part B did not run, as for the clock's tick.
+/// share part B ran with, or bench_runner::NOT_MEASURED when part B did not run, as for the clock's tick.
 fn kept_share(b: &Value) -> String {
     b["result"]["kept_percent"].as_u64().map_or_else(
         || "share (kept_percent: not measured)".to_owned(),
@@ -629,7 +630,7 @@ fn q_w4(b: &Value) -> Value {
     }
     // The tick of this run's clock, as part B measured it, not a figure of a given machine.
     let measured_tick = tick.map_or_else(
-        || "not measured".to_owned(),
+        || bench_runner::NOT_MEASURED.to_owned(),
         |t| format!("{t} ns as measured here"),
     );
     json!({
@@ -858,7 +859,7 @@ fn class_verdict(posed: &Value, unposed: &Value, tick: Option<f64>) -> &'static 
         (Some(a), Some(b)) => {
             bench_runner::noise_gap(a, b, tick).words("lower in critical", "higher in critical")
         }
-        _ => "not measured",
+        _ => bench_runner::NOT_MEASURED,
     }
 }
 
@@ -1252,7 +1253,7 @@ mod tests {
 
     #[test]
     fn q_w1_counts_only_growing_delays_as_an_accumulation() {
-        let shrink = both_loads(|| every("W1", 1.0, 1.0, 0.001, "delays shrink"));
+        let shrink = both_loads(|| every("W1", 1.0, 1.0, 0.001, DELAYS_SHRINK));
         let read = q_w1(&settings(), &shrink);
         assert_eq!(read["w1"]["holds"], json!(true));
         assert_eq!(read["w1"]["grids_with_shrinking_delays"], json!(8));
@@ -1288,7 +1289,7 @@ mod tests {
         assert!(
             read["reading"]
                 .as_str()
-                .is_some_and(|r| r.contains("not measured"))
+                .is_some_and(|r| r.contains(bench_runner::NOT_MEASURED))
         );
     }
 

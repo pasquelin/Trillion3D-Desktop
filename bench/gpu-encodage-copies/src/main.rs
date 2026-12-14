@@ -35,9 +35,6 @@ use settings::{ENCODING_SHAPES, SHAPE_PATHS};
 use std::path::Path;
 use std::process::ExitCode;
 
-/// The programs the bench runs and measures, as `ps` names them.
-const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
-
 /// The result file: `bench/resultats/P2/gpu-encodage-copies.json` with the defaults; otherwise
 /// named after the shapes played and the settings that change the figures
 /// (`settings::read`, `variant`).
@@ -69,7 +66,7 @@ fn designed_not_measured_here() -> Vec<Value> {
         json!({
             "case": "the attachments of a render pass (line 1 (c), the reading of `is_ready` of \
                      the bridge)",
-            "status": "not measured",
+            "status": bench_runner::NOT_MEASURED,
             "why": "the paths encode passes of copies only, as the design names the bench (copies \
                     of buffer and copies of rows); a pass of rendering asks a pipeline and its \
                     shaders, which the bench does not build",
@@ -77,7 +74,7 @@ fn designed_not_measured_here() -> Vec<Value> {
         json!({
             "case": "the reads of back, the fills and the copies of texture to texture or to \
                      buffer",
-            "status": "not measured",
+            "status": bench_runner::NOT_MEASURED,
             "why": "the design names two commands for this bench; each other command finds its \
                     resources by the same `named`, `buffer` and `texture` of the realization",
         }),
@@ -89,13 +86,13 @@ fn designed_not_measured_here() -> Vec<Value> {
         }),
         json!({
             "case": "another backend than Metal (Vulkan, D3D12)",
-            "status": "not measured",
+            "status": bench_runner::NOT_MEASURED,
             "why": "the lines measured are the realization of Metal and its boundary; the other \
                     backends are designed without being measured on this machine (DEC-142)",
         }),
         json!({
             "case": "the latency or the cadence of the display",
-            "status": "not measured",
+            "status": bench_runner::NOT_MEASURED,
             "why": "a turn of the surface reads the time of the processor in the layer (the calls \
                     of link_update, the acquisition and the present); the cadence of the screen \
                     paces the turns outside every time read",
@@ -104,20 +101,9 @@ fn designed_not_measured_here() -> Vec<Value> {
 }
 
 impl Bench for GpuCopies {
-    fn name(&self) -> &'static str {
-        FRAME.bench
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT.get()
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    bench_runner::bench_identity! {
+        default_output: OUTPUT.get(),
+        programs: &[TIMED_PROGRAM],
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {

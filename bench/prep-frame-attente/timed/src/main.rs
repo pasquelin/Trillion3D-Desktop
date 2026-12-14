@@ -14,6 +14,7 @@
 //! input and output (`sleeper.rs`).
 
 mod class;
+mod drift;
 mod load;
 mod memory;
 mod sleeper;
@@ -58,18 +59,23 @@ fn compiled() -> Value {
 }
 
 fn run() -> Result<(), String> {
-    let launch = bench_runner::TimedLaunch::read(&["--part", "--params", "--output", "--raw"])?;
+    let launch = bench_runner::TimedLaunch::read(&[
+        bench_runner::PART_OPTION,
+        bench_runner::PARAMS,
+        bench_runner::OUTPUT_OPTION,
+        "--raw",
+    ])?;
     // The sleeper answers on the standard input and output, as its bench speaks to it: no result
     // to write.
-    if !launch.describes() && launch.text("--part")? == "sleeper" {
+    if !launch.describes() && launch.text(bench_runner::PART_OPTION)? == "sleeper" {
         return sleeper::run(&ParamsReader::new(&launch.params()?));
     }
-    launch.answer(&compiled, Some("--output"), &|reader| {
-        let (summary, raw) = match launch.text("--part")? {
+    launch.answer(&compiled, Some(bench_runner::OUTPUT_OPTION), &|reader| {
+        let (summary, raw) = match launch.text(bench_runner::PART_OPTION)? {
             "waits" => waits::run(reader)?,
             "wakes" => wake::run(reader)?,
             "memory" => memory::run(reader)?,
-            part => return Err(format!("unknown part '{part}'")),
+            part => return Err(bench_runner::unknown("part", part)),
         };
         launch.write("--raw", &raw)?;
         Ok(summary)
@@ -77,5 +83,5 @@ fn run() -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    bench_runner::program_exit("prep-frame-attente-timed", run())
+    bench_runner::program_exit(env!("CARGO_PKG_NAME"), run())
 }

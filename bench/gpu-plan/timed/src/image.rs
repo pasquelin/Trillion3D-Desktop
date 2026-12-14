@@ -38,13 +38,12 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use t3dd_alloc::declare_account;
-use t3dd_base::{ModuleName, NanoDuration};
+use t3dd_base::NanoDuration;
 use t3dd_collections::intern;
 use t3dd_gpu::reference::{ALL_LINKS, ReferenceBackend, simulated_adapter, simulated_profile};
 use t3dd_gpu::{
     AdapterId, AdapterKind, ApiFamily, BufferDesc, BufferId, BufferRange, BufferRef, BufferUsage,
     DeviceOptions, FloorVerdict, GpuDevice, GpuSystem, ImageTape, ImageTapes, KeptTape, MemoryKind,
-    PassHeader, PassRegion,
 };
 use t3dd_topology::CpuTopology;
 use timed_gpu::{
@@ -56,20 +55,11 @@ use bench_runner::ParamsReader;
 
 /// The account of the buffer the tapes fill.
 const ACCOUNT: &str = "bench.gpu_plan";
-/// The names of the graph of an image: the module of its nodes, the graph, the role of the thread
-/// of the program attached to the scheduler.
-const NAMES: GraphNames = GraphNames {
-    module: ModuleName("bench.gpu_plan"),
-    graph: "bench.gpu_plan.image",
-    attached: "bench.gpu_plan",
-};
+/// The names of the graph of an image.
+const NAMES: GraphNames = timed_gpu::graph_names!("bench.gpu_plan");
 
 /// Fixed (structure): the one adapter the reference backend lists, opened by every shape.
 const ADAPTER: AdapterId = AdapterId(1);
-/// Fixed (structure): the bytes of the word each band fills.
-const WORD_BYTES: u64 = 4;
-/// Fixed (structure): the first number of pass: a pass is numbered from 1, one per band.
-const FIRST_PASS: u32 = 1;
 /// Fixed (structure): one reading of the clock for the value of a plan or of a submission: the
 /// graph runs each node once per image (`timed_gpu::ONE_PER_IMAGE`).
 const ONE_PLAN: u64 = ONE_PER_IMAGE;
@@ -116,7 +106,7 @@ impl Setup {
     fn read(params: &ParamsReader) -> Result<Setup, String> {
         let mut shapes = Vec::new();
         for name in params.texts("shapes")? {
-            shapes.push(Shape::named(&name).ok_or_else(|| format!("unknown shape '{name}'"))?);
+            shapes.push(Shape::named(&name).ok_or_else(|| bench_runner::unknown("shape", &name))?);
         }
         let setup = Setup {
             // In the order of `Shape::ALL`, each once.
@@ -135,13 +125,7 @@ impl Setup {
         if setup.shapes.is_empty() || setup.bands == 0 || setup.parts == 0 || setup.images == 0 {
             return Err("--params: a shape, a band, a part and an image at least".to_owned());
         }
-        if !setup.bands.is_multiple_of(setup.parts) {
-            return Err(format!(
-                "--params: the parts ({}) must divide the bands ({}): the plan shares equal bands \
-                 in as many blocks as parts only then",
-                setup.parts, setup.bands
-            ));
-        }
+        timed_gpu::parts_divide_bands(setup.parts, setup.bands)?;
         Ok(setup)
     }
 }
@@ -244,15 +228,12 @@ fn band_tape(
     target: BufferId,
     band: u32,
 ) -> Result<t3dd_gpu::CommandTape, String> {
-    let header = PassHeader::main(FIRST_PASS.saturating_add(band), PassRegion::without());
-    let mut pass = device
-        .begin_copy(&header)
-        .map_err(|e| format!("a pass: {e}"))?;
+    let mut pass = timed_gpu::band_pass(device, band)?;
     pass.fill_buffer(
         BufferRange {
             buffer: BufferRef::Buffer(target),
-            offset: u64::from(band) * WORD_BYTES,
-            bytes: WORD_BYTES,
+            offset: u64::from(band) * bench_runner::WORD_BYTES,
+            bytes: bench_runner::WORD_BYTES,
         },
         band,
     );
@@ -310,7 +291,7 @@ fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Played, S
     let target = device
         .create_buffer(
             &BufferDesc {
-                bytes: u64::from(setup.bands) * WORD_BYTES,
+                bytes: u64::from(setup.bands) * bench_runner::WORD_BYTES,
                 kind: MemoryKind::Device,
                 usage: BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION),
                 account,
@@ -433,8 +414,7 @@ pub fn run(params: &ParamsReader) -> Result<Value, String> {
         let played = play(shape, &setup, &topology)?;
         paths.extend(played.written(setup.images));
     }
-    let step = bench_runner::clock_step_ns(setup.clock_step_changes)
-        .ok_or("the step of the clock was not read: no change asked")?;
+    let step = bench_runner::clock_step_or_refusal(setup.clock_step_changes)?;
     for path in &mut paths {
         path["resolution_ns"] = json!(step);
     }

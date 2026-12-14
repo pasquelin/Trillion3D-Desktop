@@ -35,11 +35,11 @@
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 
 use bench_runner::{
-    Bench, Context, Gap, IN_THE_NOISE, SplitMix64, Stop, noise_rule_text, pinned_release_stripped,
-    text_in, whole_setting,
+    Bench, Context, Gap, IN_THE_NOISE, PINNED_DEV, REPOSITORY_CARGO_CONFIG, SplitMix64, Stop,
+    noise_rule_text, pinned_release_stripped, text_in, whole_setting,
 };
 use prep_commandes_common::{self as common, EmptyList, Level, Scratch, list_setting};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -72,10 +72,6 @@ const LEAVES: [&str; 17] = [
 const LEAVES_FOLDER: &str = "bench/prep-commandes-compilation/leaves";
 const ECHO_FOLDER: &str = "bench/prep-commandes-common/echo";
 
-/// The Cargo configuration of the repository, relative to the root: the floor of each target, the
-/// CPU level of a `dev` build of the engine (a copy outside the repository does not read it).
-const CARGO_CONFIG: &str = ".cargo/config.toml";
-
 /// The target and the CPU levels of the builds, read once with the settings.
 struct Levels {
     /// The host read by `bench_runner::machine_cpu` (`CpuLevel::host`).
@@ -87,7 +83,7 @@ struct Levels {
     /// release builds after the level, written once: none for a level given by
     /// `T3DD_PREP_COMMANDES_CPU`, and most often for the machine's.
     release_gap: Option<String>,
-    /// The `dev` builds': the floor of the host's target in [`CARGO_CONFIG`], none when it has
+    /// The `dev` builds': the floor of the host's target in [`REPOSITORY_CARGO_CONFIG`], none when it has
     /// none (the target's default).
     dev_cpu: Option<String>,
     /// The release level as the result writes it (`Level::written`).
@@ -113,7 +109,7 @@ impl Levels {
     }
 }
 
-/// The floor of `target` in [`CARGO_CONFIG`] (`config`, its text): the `target-cpu` of its
+/// The floor of `target` in [`REPOSITORY_CARGO_CONFIG`] (`config`, its text): the `target-cpu` of its
 /// `[target.<target>]` table, comments left out; `None` when it has none.
 fn floor_cpu<'a>(config: &'a str, target: &str) -> Option<&'a str> {
     let table = format!("[target.{target}]");
@@ -134,16 +130,6 @@ const HOST_FORMS: [(&str, &str); 3] = [("A", "h-a"), ("B", "h-b"), ("C", "h-c")]
 /// The leaves that may be built in release and weighed: the host-side executables and the
 /// witness.
 const WEIGHED_LEAVES: [&str; 4] = ["h-a", "h-b", "h-c", "witness"];
-
-/// The `dev` profile of the engine (root Cargo.toml), given again by `--config`, as the
-/// release profile is.
-const PINNED_DEV: [&str; 5] = [
-    "profile.dev.opt-level=1",
-    "profile.dev.debug=\"line-tables-only\"",
-    "profile.dev.incremental=true",
-    "profile.dev.package.\"*\".opt-level=3",
-    "profile.dev.package.\"*\".debug=false",
-];
 
 /// The echo server of the host-side leaves is a crate of the engine's kind, outside the
 /// workspace of the leaves: in `dev`, it takes the profile of a crate of the engine, not that of
@@ -189,8 +175,7 @@ struct Params {
     rule_min_trials: u64,
     release_leaves: Vec<String>,
     seed: u64,
-    temporary: PathBuf,
-    recorded: Map<String, Value>,
+    ground: common::Ground,
     levels: Levels,
 }
 
@@ -244,19 +229,17 @@ fn read_params(root: &Path) -> Result<Params, Stop> {
         rule_min_trials,
         release_leaves,
         seed: whole_setting("T3DD_PREP_COMPILATION_SEED", 20_261_117, 0)?,
-        temporary: common::temporary_folder(root)?,
-        recorded: common::build_environment()?,
+        ground: common::Ground::read(root)?,
         levels: read_levels(root)?,
     })
 }
 
 /// The levels of the builds: the release level read on the machine, the `dev` floor read in
-/// [`CARGO_CONFIG`] for the host's target.
+/// [`REPOSITORY_CARGO_CONFIG`] for the host's target.
 fn read_levels(root: &Path) -> Result<Levels, Stop> {
     let release = Level::read(root)?;
-    let path = root.join(CARGO_CONFIG);
-    let config = std::fs::read_to_string(&path)
-        .map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
+    let path = root.join(REPOSITORY_CARGO_CONFIG);
+    let config = std::fs::read_to_string(&path).map_err(bench_runner::failed_on(&path))?;
     Ok(Levels {
         dev_cpu: floor_cpu(&config, &release.cpu.host).map(str::to_owned),
         written: release.written(),
@@ -292,7 +275,7 @@ fn default_release_leaves(leaves: &[String]) -> String {
 
 impl PrepCommandesCompilation {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params, "the settings")
+        bench_runner::settings_read_before(&self.params)
     }
 }
 
@@ -362,32 +345,27 @@ struct Built {
 /// Runs one build of `cargo`, timed; refused when it waited for the lock of Cargo's package
 /// cache (that wait is in its time).
 fn timed_build(folder: &Path, args: &[String], log: &Path) -> Result<Built, Refused> {
-    let start = Instant::now();
-    let output = Command::new("cargo")
-        .args(args)
-        .current_dir(folder)
-        .env("CARGO_TERM_COLOR", "never")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-    let seconds = start.elapsed().as_secs_f64();
+    let (seconds, output) = bench_runner::timed_cargo(
+        Command::new(bench_runner::CARGO)
+            .args(args)
+            .current_dir(folder)
+            .env("CARGO_TERM_COLOR", "never")
+            .stdin(Stdio::null()),
+    )?;
     let errors = String::from_utf8_lossy(&output.stderr);
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(log)
         .and_then(|mut file| write!(file, "$ cargo {}\n{errors}", args.join(" ")))
-        .map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
+        .map_err(bench_runner::failed_on(log))?;
     if !output.status.success() {
         return Err(Stop::Failed(format!("a build failed; its log: {}", log.display())).into());
     }
     if errors.contains(LOCK_WAIT) {
         return Err(Refused::LockWait(log.to_path_buf()));
     }
-    let compiled = errors
-        .lines()
-        .filter(|l| l.trim_start().starts_with("Compiling "))
-        .count() as u64;
+    let compiled = bench_runner::compiled_crates(&errors).count() as u64;
     Ok(Built { seconds, compiled })
 }
 
@@ -429,14 +407,13 @@ fn trial(
 ) -> Result<Trial, Refused> {
     let copy = scratch.join(COPY_FOLDER);
     if copy.exists() {
-        std::fs::remove_dir_all(&copy)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", copy.display())))?;
+        std::fs::remove_dir_all(&copy).map_err(bench_runner::failed_on(&copy))?;
     }
     copy_tree(&context.root.join(LEAVES_FOLDER), &copy.join(LEAVES_FOLDER))?;
     copy_tree(&context.root.join(ECHO_FOLDER), &copy.join(ECHO_FOLDER))?;
     let toolchain = context.root.join(TOOLCHAIN_FILE);
     std::fs::copy(&toolchain, copy.join(TOOLCHAIN_FILE))
-        .map_err(|e| Stop::Failed(format!("{}: {e}", toolchain.display())))?;
+        .map_err(bench_runner::failed_on(&toolchain))?;
     let log = context.raw.join(which.log_of(leaf));
     let args = build_args(&copy, &copy.join("target-dev"), leaf, false, levels);
     let cold = timed_build(&copy, &args, &log)?;
@@ -452,8 +429,7 @@ fn trial(
         .map(|s| leaf_folder(&copy, leaf).join(s))
         .find(|p| p.exists())
         .ok_or_else(|| Stop::Failed(format!("leaf-{leaf}: no source")))?;
-    let text = std::fs::read_to_string(&source)
-        .map_err(|e| Stop::Failed(format!("{}: {e}", source.display())))?;
+    let text = std::fs::read_to_string(&source).map_err(bench_runner::failed_on(&source))?;
     if !text.contains(EDITED_LINE) {
         return Err(Stop::Failed(format!("leaf-{leaf}: no line `{EDITED_LINE}` to edit")).into());
     }
@@ -462,8 +438,7 @@ fn trial(
         &format!("REVISION: u32 = {};", which.number + 1),
         1,
     );
-    std::fs::write(&source, edited)
-        .map_err(|e| Stop::Failed(format!("{}: {e}", source.display())))?;
+    std::fs::write(&source, edited).map_err(bench_runner::failed_on(&source))?;
     let incremental = timed_build(&copy, &args, &log)?;
     let no_change = timed_build(&copy, &args, &log)?;
     if incremental.compiled == 0 || no_change.compiled != 0 {
@@ -481,13 +456,13 @@ fn trial(
         let built = timed_build(&copy, &args, &log)?;
         let program = bench_runner::released_program(&target, &format!("leaf-{leaf}"));
         let size = std::fs::metadata(&program)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", program.display())))?
+            .map_err(bench_runner::failed_on(&program))?
             .len();
         Some((built, size))
     } else {
         None
     };
-    std::fs::remove_dir_all(&copy).map_err(|e| Stop::Failed(format!("{}: {e}", copy.display())))?;
+    std::fs::remove_dir_all(&copy).map_err(bench_runner::failed_on(&copy))?;
     Ok(Trial {
         cold,
         incremental,
@@ -586,25 +561,14 @@ fn stats(values: &[f64]) -> Value {
 }
 
 impl Bench for PrepCommandesCompilation {
-    fn name(&self) -> &'static str {
-        "prep-commandes-compilation"
-    }
-
-    fn default_output(&self) -> &'static str {
-        "bench/resultats/P1/prep-commandes-compilation.json"
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        &[]
+    bench_runner::bench_identity! {
+        default_output: "bench/resultats/P1/prep-commandes-compilation.json",
+        programs: &[],
     }
 
     fn settings(&mut self, root: &Path, _trial: bool) -> Result<Value, Stop> {
         let p = read_params(root)?;
-        let written = json!({
+        let mut written = json!({
             "leaves": p.leaves,
             "trials": p.trials,
             "warmup_trials": p.warmup_trials,
@@ -618,9 +582,8 @@ impl Bench for PrepCommandesCompilation {
             "echo_dev_profile": ECHO_DEV,
             "release_profile": pinned_release_stripped(),
             "copy_remapped_to": COPY_REMAPPED,
-            "temporary_folder": p.temporary.display().to_string(),
-            "build_environment": p.recorded,
         });
+        p.ground.write_into(&mut written);
         self.params = Some(p);
         Ok(written)
     }
@@ -630,7 +593,7 @@ impl Bench for PrepCommandesCompilation {
         // Every package downloaded and unpacked now: the builds run offline.
         text_in(
             &context.root,
-            "cargo",
+            bench_runner::CARGO,
             &["fetch", "--locked", "--manifest-path", &manifest],
         )
         .map_err(Stop::Failed)?;
@@ -656,7 +619,7 @@ impl Bench for PrepCommandesCompilation {
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let p = self.params()?;
-        let scratch = Scratch::create(&p.temporary, "compilation")?;
+        let scratch = Scratch::create(&p.ground.temporary, "compilation")?;
         let made = run_trials(
             &p.leaves,
             p.warmup_trials,
@@ -920,7 +883,7 @@ impl Reading {
             Self::Justified => "justified",
             Self::InTheNoise => IN_THE_NOISE,
             Self::NotDearer => "b not dearer",
-            Self::NotMeasured => "not measured",
+            Self::NotMeasured => bench_runner::NOT_MEASURED,
         }
     }
 }
@@ -1241,8 +1204,14 @@ mod tests {
         ];
         let rule = schemars_rule(&one, 2);
         assert_eq!(rule["justified_by_the_build_too"], Value::Null);
-        assert_eq!(rule["fifty_types"]["cold_reading"], "not measured");
-        assert_eq!(rule["fifty_types"]["cold_verdict"], "not measured");
+        assert_eq!(
+            rule["fifty_types"]["cold_reading"],
+            bench_runner::NOT_MEASURED
+        );
+        assert_eq!(
+            rule["fifty_types"]["cold_verdict"],
+            bench_runner::NOT_MEASURED
+        );
         assert_eq!(rule["fifty_types"]["cold_b_minus_a_seconds"], 10.0);
         let three = vec![
             ("a-types".to_owned(), trials(&[10.0; 3], &[1.0; 3], None)),

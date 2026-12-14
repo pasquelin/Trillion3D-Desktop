@@ -68,9 +68,14 @@ pub const IN_THE_NOISE: &str = "in the noise";
 /// writes it.
 pub const BELOW_THE_CLOCK: &str = "below the clock's resolution";
 
-/// The words of the rule when one of its figures is not a number or is infinite (a series with
+/// The words a result writes of a figure, a comparison or a verdict that was not measured: among
+/// them, those of the rule when one of its figures is not a number or is infinite (a series with
 /// no value): no gap is told, the comparison is not measured.
-pub const GAP_NOT_MEASURED: &str = "not measured";
+pub const NOT_MEASURED: &str = "not measured";
+
+/// The words a result writes of a case the design names that this machine cannot measure, the
+/// matter blocked only where the machine lacks it (DEC-142): another machine measures it.
+pub const BLOCKED_HERE: &str = "blocked here";
 
 /// The threshold of the rule between two values of interquartile ranges `iqr_a` and `iqr_b`:
 /// [`noise_iqrs`] times the larger. A gap at or under it is in the noise; a result publishes it
@@ -138,7 +143,7 @@ impl Gap {
             Gap::InTheNoise => IN_THE_NOISE,
             Gap::FirstLower => first_lower,
             Gap::SecondLower => second_lower,
-            Gap::NotMeasured => GAP_NOT_MEASURED,
+            Gap::NotMeasured => NOT_MEASURED,
         }
     }
 }
@@ -198,7 +203,7 @@ mod tests {
             );
             assert_eq!(
                 noise_gap_of_means(first, second).words("first", "second"),
-                GAP_NOT_MEASURED,
+                NOT_MEASURED,
                 "{first:?} {second:?}"
             );
         }

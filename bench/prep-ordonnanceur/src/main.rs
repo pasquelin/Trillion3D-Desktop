@@ -30,6 +30,9 @@
 // The probe's conversion of a count of a `Duration`, one file for both.
 #[path = "../probe/src/count.rs"]
 mod count;
+// The names of the runs of part A, one file for both.
+#[path = "../probe/src/mixes.rs"]
+mod mixes;
 mod params;
 mod rules;
 mod weight;
@@ -48,8 +51,6 @@ use std::time::{Duration, Instant};
 const PROBE: &str = "bench/prep-ordonnanceur/probe";
 const PROBE_BUILD: &str = "target/bench/prep-ordonnanceur-probe";
 const PROBE_PROGRAM: &str = "prep-ordonnanceur-probe";
-/// The level of the measuring machine (the demand: `-C target-cpu=apple-m2`).
-const PROBE_CPU: &str = "apple-m2";
 
 /// A failure on `path`.
 fn failed(path: &Path, error: impl std::fmt::Display) -> Stop {
@@ -95,8 +96,6 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepOrdonnanceur::default())
 }
 
-/// The name of the bench, its folder under `bench/`.
-const NAME: &str = "prep-ordonnanceur";
 const MAIN_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur.json";
 /// What the command of the second half of part E sets before the line of the tool, the low power
 /// mode on: E2 alone, and its own result beside the main one.
@@ -194,7 +193,7 @@ impl PrepOrdonnanceur {
     }
 
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params, "the settings")
+        bench_runner::settings_read_before(&self.params)
     }
 
     /// Whether the low power mode read in `state` is the one this command measures with; when
@@ -255,13 +254,16 @@ fn probe(
         }
         None => Command::new(&program),
     };
-    command.arg(part).arg("--output").arg(&output);
+    command
+        .arg(part)
+        .arg(bench_runner::OUTPUT_OPTION)
+        .arg(&output);
     for (name, value) in args {
         command.arg(format!("--{name}")).arg(value);
     }
     let status = command
         .status()
-        .map_err(|e| Stop::Failed(format!("{PROBE_PROGRAM}: {e}")))?;
+        .map_err(bench_runner::not_run(PROBE_PROGRAM))?;
     if !status.success() {
         return Err(Stop::Failed(format!(
             "the probe failed on {label} ({status})"
@@ -863,7 +865,7 @@ impl PrepOrdonnanceur {
         // command stopped meanwhile.
         let mut load = Command::new(probe_program(&context.root))
             .arg("burn")
-            .arg("--output")
+            .arg(bench_runner::OUTPUT_OPTION)
             .arg(context.raw.join("b4-load.json"))
             .args(["--threads", &threads.to_string()])
             .args(["--seconds", p.text("B4_LOAD_LIMIT_S")])
@@ -1078,8 +1080,8 @@ fn energy(context: &Context, when: &str) -> Result<Value, Stop> {
 }
 
 impl Bench for PrepOrdonnanceur {
-    fn name(&self) -> &'static str {
-        NAME
+    bench_runner::bench_identity! {
+        programs: MEASURED_PROGRAMS,
     }
 
     fn default_output(&self) -> &'static str {
@@ -1091,16 +1093,8 @@ impl Bench for PrepOrdonnanceur {
         format!(
             "{}{}",
             run_command(self.run_asked()).0,
-            bench_runner::launch_line(NAME)
+            bench_runner::launch_line(self.name())
         )
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
     }
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -1120,7 +1114,7 @@ impl Bench for PrepOrdonnanceur {
         // The level of the build, read by the compiler on this machine, never assumed (its
         // `rustc -vV` is the toolchain's): a level this machine does not run is refused before
         // the build.
-        let cpu = named_level(&folder, PROBE_CPU)?;
+        let cpu = named_level(&folder, bench_runner::PREPARATORY_CPU_LEVEL)?;
         self.toolchain = cpu.toolchain()?;
         eprintln!("prep-ordonnanceur: building the probe");
         // At the level read, its extensions on exactly as the compiler sets them there, no debug
@@ -1132,14 +1126,14 @@ impl Bench for PrepOrdonnanceur {
             log: &context.raw.join("build-probe.log"),
             what: &cpu.build_named("the build of the probe"),
             program: &probe_program(root),
-            describe: &["--describe"],
+            describe: &[bench_runner::DESCRIBE_OPTION],
         }
         .run(&|compiled| cpu.check_release_described(compiled))?;
         self.probe_build = Some(built.replay);
         if self.params()?.has_part("F") {
             let witness = root.join(weight::WITNESS);
             versions["weight"] = json!(recorded_versions(&witness, &WANTED)?);
-            text_in(&witness, "cargo", &["fetch", "--locked"]).map_err(Stop::Failed)?;
+            text_in(&witness, bench_runner::CARGO, &["fetch", "--locked"]).map_err(Stop::Failed)?;
         }
         self.versions = versions;
 
@@ -1452,7 +1446,10 @@ mod tests {
         assert_eq!(outputs.len(), runs.len());
         for (run, name) in runs {
             let launch = launch_of(run);
-            assert!(launch.ends_with(&bench_runner::launch_line(NAME)), "{name}");
+            assert!(
+                launch.ends_with(&bench_runner::launch_line(env!("CARGO_PKG_NAME"))),
+                "{name}"
+            );
             // A run named by RUN says so; the two of the parts alone keep their command.
             if !matches!(run, Run::Main | Run::LowPower | Run::SecondPass) {
                 assert!(

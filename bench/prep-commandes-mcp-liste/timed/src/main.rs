@@ -11,21 +11,19 @@
 mod catalog;
 mod client;
 mod server;
+mod servers;
 
 use prep_commandes_probe::Args;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    bench_runner::program_exit("prep-commandes-mcp-liste-timed", run_mode())
+    bench_runner::program_exit(env!("CARGO_PKG_NAME"), run_mode())
 }
 
 fn run_mode() -> Result<(), String> {
     let args = Args::parse(std::env::args().skip(1))?;
     match args.mode() {
-        "describe" => {
-            println!("{}", prep_commandes_probe::describe());
-            Ok(())
-        }
+        "describe" => prep_commandes_probe::print_description(),
         "serve-stdio" | "serve-http" => {
             let mode = server::Mode::parse(args.text("mode")?)?;
             let tools = catalog::catalogue(args.value("tools")?, args.value("seed")?);
@@ -37,6 +35,6 @@ fn run_mode() -> Result<(), String> {
             }
         }
         "run" => client::Plan::read(&args)?.run(),
-        other => Err(format!("unknown mode '{other}'")),
+        other => Err(bench_runner::unknown("mode", other)),
     }
 }

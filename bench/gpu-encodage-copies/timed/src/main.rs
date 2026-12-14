@@ -45,8 +45,7 @@ fn measure(params: &ParamsReader) -> Result<Value, String> {
             Shape::Surface => surface::play(setup)?,
         });
     }
-    let step = bench_runner::clock_step_ns(setup.clock_step_changes)
-        .ok_or("the step of the clock was not read: no change asked")?;
+    let step = bench_runner::clock_step_or_refusal(setup.clock_step_changes)?;
     for path in &mut paths {
         path["resolution_ns"] = json!(step);
     }
@@ -65,7 +64,7 @@ fn measure(_: &ParamsReader) -> Result<Value, String> {
 
 fn main() -> ExitCode {
     bench_runner::program_exit(
-        "gpu-encodage-copies-timed",
-        bench_runner::printed_launch(&["--params"], &|_, params| measure(params)),
+        env!("CARGO_PKG_NAME"),
+        bench_runner::printed_launch(&[bench_runner::PARAMS], &|_, params| measure(params)),
     )
 }

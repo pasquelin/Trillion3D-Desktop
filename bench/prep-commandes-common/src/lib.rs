@@ -3,10 +3,14 @@
 //! folder of their temporary files, the run of a measured program, the merge of its runs and
 //! the statistics. The machine side is `bench-runner`'s (`bench/shared/`).
 
+#[path = "../probe/src/classes.rs"]
+mod classes;
+
 use bench_runner::{
     CheckedBuild, Context, CpuLevel, Gap, PINNED_RELEASE, Stop, machine_cpu, mean,
     noise_rule_text_with_the_clock, quantile, setting_text,
 };
+pub use classes::CLASSES;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -106,11 +110,50 @@ pub fn target_flags_config(target: &str, cpu: Option<&str>, more: &[&str]) -> St
 }
 
 /// The feature of a measured program that counts its allocations (`prep-commandes-probe`).
-const COUNT_ALLOCATIONS: &str = "count-allocations";
+pub const COUNT_ALLOCATIONS: &str = "count-allocations";
 
-/// The environment of the builds: refused when it would change a build, recorded otherwise.
-pub fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::rust_build_environment_or_stop()
+/// Where a run of a bench of commands puts its temporary files, and the environment its builds
+/// see: read once with the settings, written once in them.
+pub struct Ground {
+    /// The folder of the run's temporary files ([`temporary_folder`]).
+    pub temporary: PathBuf,
+    /// The environment of the builds: refused when it would change a build, recorded otherwise.
+    pub recorded: Map<String, Value>,
+}
+
+impl Ground {
+    /// The folder of the temporary files under `root`'s rules, then the environment of the builds.
+    pub fn read(root: &Path) -> Result<Self, Stop> {
+        Ok(Self {
+            temporary: temporary_folder(root)?,
+            recorded: bench_runner::rust_build_environment_or_stop()?,
+        })
+    }
+
+    /// Writes both in the settings of a result, `written`, after its own fields.
+    pub fn write_into(&self, written: &mut Value) {
+        written["temporary_folder"] = json!(self.temporary.display().to_string());
+        written["build_environment"] = json!(self.recorded);
+    }
+}
+
+/// The build `name` (a text written in the source) of the measured program of the bench whose
+/// crate writes the macro, named by its package (`env!("CARGO_PKG_NAME")`, the bench's name), with
+/// the features `features`: its manifest `bench/<bench>/timed/Cargo.toml`, its build folder
+/// `target/bench/<bench>-<name>`, its program `<bench>-timed`. The one writing of these names from
+/// the bench's, in a constant (`concat!`); a test holds them to `bench_runner::BENCH_FOLDER` and
+/// `bench_runner::BENCH_TARGET`.
+#[macro_export]
+macro_rules! timed_build {
+    ($name:literal, $features:expr $(,)?) => {
+        $crate::Build {
+            name: $name,
+            manifest: concat!("bench/", env!("CARGO_PKG_NAME"), "/timed/Cargo.toml"),
+            folder: concat!("target/bench/", env!("CARGO_PKG_NAME"), "-", $name),
+            features: $features,
+            program: concat!(env!("CARGO_PKG_NAME"), "-timed"),
+        }
+    };
 }
 
 /// One release build of a measured program.
@@ -213,7 +256,7 @@ const TEMPORARY_FOLDER_SETTING: &str = "T3DD_PREP_COMMANDES_TMPDIR";
 
 /// The folder `T3DD_PREP_COMMANDES_TMPDIR` names, or `$TMPDIR`, or `/tmp`: absolute, existing,
 /// and outside the repository at `root`.
-pub fn temporary_folder(root: &Path) -> Result<PathBuf, Stop> {
+fn temporary_folder(root: &Path) -> Result<PathBuf, Stop> {
     // Set but empty, it is left out, as `TMPDIR` is.
     let given = match setting_text(TEMPORARY_FOLDER_SETTING)?.filter(|p| !p.is_empty()) {
         Some(path) => PathBuf::from(path),
@@ -248,7 +291,7 @@ impl Scratch {
     /// Creates `t3dd-<bench>-<process>` in `folder`; refused if it exists.
     pub fn create(folder: &Path, bench: &str) -> Result<Self, Stop> {
         let path = folder.join(scratch_name(bench));
-        std::fs::create_dir(&path).map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
+        std::fs::create_dir(&path).map_err(bench_runner::failed_on(&path))?;
         Ok(Self { path })
     }
 
@@ -297,18 +340,15 @@ fn socket_path_bytes(folder: &Path, bench: &str, longest_name: usize) -> usize {
 /// Runs a measured program with `args`, its output and errors in `log`; reads the JSON it
 /// writes to `output`.
 fn run_program(program: &Path, args: &[String], output: &Path, log: &Path) -> Result<Value, Stop> {
-    let log_file =
-        std::fs::File::create(log).map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
-    let errors = log_file
-        .try_clone()
-        .map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
+    let log_file = std::fs::File::create(log).map_err(bench_runner::failed_on(log))?;
+    let errors = log_file.try_clone().map_err(bench_runner::failed_on(log))?;
     let status = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(log_file)
         .stderr(errors)
         .status()
-        .map_err(|e| Stop::Failed(format!("{}: {e}", program.display())))?;
+        .map_err(bench_runner::failed_on(program))?;
     if !status.success() {
         return Err(Stop::Failed(format!(
             "{} failed ({status}); its log: {}",
@@ -435,7 +475,7 @@ fn merged(
     let merged = merge_runs(outputs).map_err(Stop::Failed)?;
     let whole = context.raw.join(format!("{label}-merged.json"));
     let text = serde_json::to_string(&merged).map_err(|e| Stop::Failed(e.to_string()))?;
-    std::fs::write(&whole, text).map_err(|e| Stop::Failed(format!("{}: {e}", whole.display())))?;
+    std::fs::write(&whole, text).map_err(bench_runner::failed_on(&whole))?;
     Ok(Runs {
         merged,
         describe,
@@ -600,7 +640,9 @@ pub fn named_verdict(
     first_lower: &'static str,
     second_lower: &'static str,
 ) -> &'static str {
-    gap.map_or("not measured", |g| g.words(first_lower, second_lower))
+    gap.map_or(bench_runner::NOT_MEASURED, |g| {
+        g.words(first_lower, second_lower)
+    })
 }
 
 /// The verdict of [`noise_verdict`], typed: the rule between the medians of the summaries `a`
@@ -716,9 +758,6 @@ pub fn choice_setting(name: &str, default: &str, allowed: &[&str]) -> Result<Str
     Ok(value)
 }
 
-/// The thread classes of `ordonnanceur.md` a setting may name (`prep-commandes-probe`).
-pub const CLASSES: [&str; 6] = ["critical", "prompt", "standard", "economy", "idle", "unset"];
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -772,7 +811,10 @@ mod tests {
         assert_eq!(noise_verdict(&s(10.0, 1.0), &s(12.0, 0.5)), "in the noise");
         assert_eq!(noise_verdict(&s(10.0, 1.0), &s(12.5, 0.5)), "a faster");
         assert_eq!(noise_verdict(&s(12.5, 1.0), &s(10.0, 0.5)), "b faster");
-        assert_eq!(noise_verdict(&json!({}), &s(1.0, 0.0)), "not measured");
+        assert_eq!(
+            noise_verdict(&json!({}), &s(1.0, 0.0)),
+            bench_runner::NOT_MEASURED
+        );
         // The rule as the result writes it: the common words, then where the step is read.
         assert!(noise_rule().starts_with(&noise_rule_text_with_the_clock()));
     }
@@ -894,6 +936,24 @@ mod tests {
         );
     }
 
+    /// The names of a build are those of its bench, under the folders of the tooling.
+    #[test]
+    fn a_build_is_named_after_its_bench() {
+        let build = crate::timed_build!("counting", COUNT_ALLOCATIONS);
+        let bench = env!("CARGO_PKG_NAME");
+        assert_eq!(
+            build.manifest,
+            format!("{}/{bench}/timed/Cargo.toml", bench_runner::BENCH_FOLDER)
+        );
+        assert_eq!(
+            build.folder,
+            format!("{}/{bench}-counting", bench_runner::BENCH_TARGET)
+        );
+        assert_eq!(build.name, "counting");
+        assert_eq!(build.program, format!("{bench}-timed"));
+        assert!(build.counts_allocations());
+    }
+
     #[test]
     fn a_build_replays_from_the_root() {
         let build = Build {
@@ -937,17 +997,6 @@ mod tests {
                 .filter(|a| *a == "--config")
                 .count(),
             1 + PINNED_RELEASE.len()
-        );
-    }
-
-    /// The classes a setting may name are those the measured side poses.
-    #[test]
-    fn the_classes_are_those_of_the_probe() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("probe/src/lib.rs");
-        let source = std::fs::read_to_string(&path).unwrap_or_default();
-        assert_eq!(
-            bench_runner::listed_in_source(&source, "CLASSES"),
-            Some(CLASSES.map(str::to_owned).to_vec())
         );
     }
 

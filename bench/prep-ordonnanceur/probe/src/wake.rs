@@ -146,7 +146,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
     }
     for p in &primitives {
         if !PRIMITIVES.contains(&p.as_str()) {
-            return Err(format!("unknown primitive '{p}'"));
+            return Err(bench_runner::unknown("primitive", p));
         }
     }
     let chosen_pairs = pairs
@@ -156,7 +156,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
                 .iter()
                 .find(|(n, _, _)| n == name)
                 .copied()
-                .ok_or_else(|| format!("unknown pair '{name}'"))
+                .ok_or_else(|| bench_runner::unknown("pair", name))
         })
         .collect::<Result<Vec<_>, _>>()?;
 

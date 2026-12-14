@@ -27,6 +27,7 @@
 //! it against; whether that run comes before or after the mix is drawn, once per mix, from a
 //! sequence of its own derived from the same seed.
 
+use crate::mixes::{FRAME_ALONE, MIX_BACKGROUND, MIX_UTILITY};
 use crate::platform::{self, Class};
 use crate::stats::{clock_step, summary, to_u64, two_groups};
 use crate::throttle;
@@ -40,9 +41,7 @@ use std::time::{Duration, Instant};
 
 /// The mixes, by name: frame threads with service threads in the utility class, and with
 /// service threads in the background class.
-const MIXES: [&str; 2] = ["mix-utility", "mix-background"];
-/// The run of the frame threads alone next to a mix, against which the mix is read.
-const FRAME_ALONE: &str = "frame-alone";
+const MIXES: [&str; 2] = [MIX_UTILITY, MIX_BACKGROUND];
 /// The role of the frame threads of a mix.
 const FRAME: &str = "frame";
 /// What the seed of the order is mixed with (exclusive or) to seed the sides of the frame-alone
@@ -118,8 +117,10 @@ impl Kernel {
             "chain" => Ok(Some(Kernel::Chain)),
             "throughput" => Ok(Some(Kernel::Throughput)),
             "auto" => Ok(None),
-            other => Err(format!(
-                "unknown kernel '{other}'; known: chain, throughput, auto"
+            other => Err(bench_runner::unknown_among(
+                "kernel",
+                other,
+                "chain, throughput, auto",
             )),
         }
     }
@@ -200,7 +201,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
     let mixes: Vec<String> = args.values("mixes")?;
     for mix in &mixes {
         if !MIXES.contains(&mix.as_str()) {
-            return Err(format!("unknown mix '{mix}'; known: {}", MIXES.join(", ")));
+            return Err(bench_runner::unknown_among("mix", mix, &MIXES.join(", ")));
         }
     }
     let beside_mixes = args.flag("frame-alone-beside-mixes")?;
@@ -356,7 +357,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
     for mix in &mixes {
         let alone_after = beside_mixes && frame_alone_after(&mut sides);
         let service = match mix.as_str() {
-            "mix-utility" => Class::Utility,
+            MIX_UTILITY => Class::Utility,
             _ => Class::Background,
         };
         let mut steps = vec![(mix.as_str(), true)];

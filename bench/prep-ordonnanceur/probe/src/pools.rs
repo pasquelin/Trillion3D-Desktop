@@ -55,7 +55,7 @@ impl Load {
         LOADS
             .into_iter()
             .find(|l| l.name() == name)
-            .ok_or_else(|| format!("unknown load '{name}'"))
+            .ok_or_else(|| bench_runner::unknown("load", name))
     }
 
     fn name(self) -> &'static str {
@@ -954,7 +954,7 @@ fn candidate(
                         drop(s);
                         drop(pool);
                     }
-                    other => return Err(format!("unknown candidate '{other}'")),
+                    other => return Err(bench_runner::unknown("candidate", other)),
                 }
                 black_box(&data.first);
                 black_box(&data.second);
@@ -1020,7 +1020,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
     }
     for c in &candidates {
         if !CANDIDATES.contains(&c.as_str()) {
-            return Err(format!("unknown candidate '{c}'"));
+            return Err(bench_runner::unknown("candidate", c));
         }
     }
     let heartbeat = chili::Config::default().heartbeat_interval;

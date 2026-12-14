@@ -29,6 +29,7 @@ mod data;
 mod durable;
 mod events;
 mod floats;
+mod forms;
 mod merge;
 mod parallel;
 mod read;
@@ -44,7 +45,7 @@ use bench_runner::arguments::Args;
 use bench_runner::timing::Protocol;
 
 /// The name of this program, as its messages on the standard error say it.
-const PROGRAM: &str = "prep-scene-formats-work";
+const PROGRAM: &str = env!("CARGO_PKG_NAME");
 
 /// The value of `--name`, a whole number of at least 1.
 fn positive(a: &Args, name: &str) -> Result<usize, String> {
@@ -96,7 +97,7 @@ fn generate(dir: &Path, sizes: &[usize], seed: u64) -> Result<Value, String> {
         let mut bytes = serde_json::Map::new();
         let order = scene.by_id();
         let mut text = String::new();
-        for form in read::FORMS {
+        for form in forms::FORMS {
             text.clear();
             match form {
                 "toml" => {
@@ -179,7 +180,8 @@ fn run(part: &str, a: &Args) -> Result<Option<Value>, String> {
         )?,
         _ => {
             return Err(format!(
-                "unknown part '{part}'; see the head of src/main.rs"
+                "{}; see the head of src/main.rs",
+                bench_runner::unknown("part", part)
             ));
         }
     };

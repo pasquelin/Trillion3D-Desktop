@@ -26,7 +26,7 @@ fn refusal_of(trial: bool, settings: &[(&str, &str)]) -> (Option<i32>, String) {
         command.arg("--trial");
     } else {
         command
-            .arg("--output")
+            .arg(bench_runner::OUTPUT_OPTION)
             .arg(Path::new(env!("CARGO_TARGET_TMPDIR")).join("prep-ecs-refused-measure.json"));
     }
     for (name, _) in std::env::vars_os() {

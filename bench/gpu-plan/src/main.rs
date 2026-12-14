@@ -32,9 +32,6 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::process::ExitCode;
 
-/// The programs the bench runs and measures, as `ps` names them.
-const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
-
 /// The result file: `bench/resultats/P2/gpu-plan.json` with the defaults; otherwise named after
 /// the shapes played and the settings that change the figures (`settings::variant_parts`).
 static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P2/gpu-plan.json");
@@ -61,7 +58,7 @@ fn designed_not_measured_here() -> Vec<Value> {
     vec![
         json!({
             "case": "a kept form chosen",
-            "status": "not measured",
+            "status": bench_runner::NOT_MEASURED,
             "why": "forms are made at the service point of the module alone, which no public call \
                     of t3dd_gpu reaches outside the module; the bands kept here have their part \
                     and their form asked, never made, and the reads of line 8 are the same \
@@ -69,13 +66,13 @@ fn designed_not_measured_here() -> Vec<Value> {
         }),
         json!({
             "case": "the plan under a realization of a card",
-            "status": "not measured",
+            "status": bench_runner::NOT_MEASURED,
             "why": "the plan is the same code above every backend, measured on the reference \
                     backend; a realization changes the parts and the submission, not the plan",
         }),
         json!({
             "case": "the cost of the flag line 7 adds to the submission",
-            "status": "not measured",
+            "status": bench_runner::NOT_MEASURED,
             "why": "the submission on the reference backend runs every command of the image on the processor, so a path `*-submit` holds that execution: it does not show the cost of the flag line 7 adds (`round_taken`, set by `fill_lists`, which no public call times alone), and it is worth nothing for a card; the paths `*-submit` are read by the rule as any other, a loss there an \
                     issue 2"
         }),
@@ -83,20 +80,9 @@ fn designed_not_measured_here() -> Vec<Value> {
 }
 
 impl Bench for GpuPlan {
-    fn name(&self) -> &'static str {
-        FRAME.bench
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT.get()
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    bench_runner::bench_identity! {
+        default_output: OUTPUT.get(),
+        programs: &[TIMED_PROGRAM],
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {

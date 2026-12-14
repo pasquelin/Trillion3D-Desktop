@@ -72,7 +72,7 @@ fn params() -> Result<Option<Params>, String> {
             "--warmup-ms",
             "--seed",
             "--order-seed",
-            "--output",
+            bench_runner::OUTPUT_OPTION,
             "--loops",
         ],
         &["--exactness"],
@@ -113,7 +113,7 @@ fn params() -> Result<Option<Params>, String> {
         warmup_ms,
         seed: line.whole("--seed")?,
         order_seed: line.whole("--order-seed")?,
-        output: line.text("--output")?.into(),
+        output: line.text(bench_runner::OUTPUT_OPTION)?.into(),
         exactness: line.flag("--exactness"),
         loops,
     }))
@@ -130,8 +130,8 @@ fn chosen_loops(names: &[&str]) -> Result<Vec<&'static model::Loop>, String> {
         .find(|n| !LOOPS.iter().any(|lp| lp.name == **n))
     {
         return Err(format!(
-            "--loops: unknown loop '{unknown}'; known: {}",
-            LOOPS.map(|lp| lp.name).join(", ")
+            "--loops: {}",
+            bench_runner::unknown_among("loop", unknown, &LOOPS.map(|lp| lp.name).join(", "))
         ));
     }
     Ok(LOOPS.iter().filter(|lp| names.contains(&lp.name)).collect())
@@ -146,7 +146,7 @@ fn main() -> ExitCode {
         Some(p) => run(&p),
     });
     bench_runner::checked_program_exit(
-        "prep-maths-kernels",
+        env!("CARGO_PKG_NAME"),
         "a loop failed its result check; see `check_failed` in the output",
         outcome,
     )

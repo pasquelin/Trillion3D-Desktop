@@ -17,6 +17,7 @@
 //! all its threads together.
 
 mod count;
+mod mixes;
 mod participants;
 mod placement;
 mod platform;
@@ -38,11 +39,11 @@ static GLOBAL: &StatsAlloc<std::alloc::System> = &INSTRUMENTED_SYSTEM;
 fn main() -> ExitCode {
     stats::start_clock();
     let words: Vec<String> = std::env::args().skip(1).collect();
-    bench_runner::program_exit("prep-ordonnanceur-probe", run(&words))
+    bench_runner::program_exit(env!("CARGO_PKG_NAME"), run(&words))
 }
 
 fn run(words: &[String]) -> Result<(), String> {
-    if words.first().map(String::as_str) == Some("--describe") {
+    if words.first().map(String::as_str) == Some(bench_runner::DESCRIBE_OPTION) {
         // What this build was compiled for: the bench's command checks it before measuring.
         println!("{}", bench_runner::build_description());
         return Ok(());
@@ -60,7 +61,7 @@ fn run(words: &[String]) -> Result<(), String> {
         "pools" => pools::run(&args)?,
         "topology" => topology::run(&args)?,
         "energy" => platform::energy(),
-        other => return Err(format!("unknown part '{other}'")),
+        other => return Err(bench_runner::unknown("part", other)),
     };
     args.finish()?;
     bench_runner::write_json(std::path::Path::new(&output), &result)

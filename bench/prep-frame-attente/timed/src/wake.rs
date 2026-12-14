@@ -49,7 +49,7 @@ fn mechanism(id: &str) -> Result<Mechanism, String> {
         "B3" => Ok(Mechanism::Condvar),
         "B1F" => Ok(Mechanism::FlaggedUnpark),
         "B1F-store" => Ok(Mechanism::FlagStore),
-        _ => Err(format!("unknown wake '{id}'")),
+        _ => Err(bench_runner::unknown("wake", id)),
     }
 }
 
@@ -557,7 +557,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
             "channel_capacity": p.channel_capacity,
             "clock_tick_ns": tick,
             "kept_percent": p.kept_percent,
-            "load_rounds_per_look": load::ROUNDS_PER_LOOK,
+            "load_rounds_per_look": bench_runner::ROUNDS_PER_LOOK,
             "series": out,
         }),
         json!(raw),

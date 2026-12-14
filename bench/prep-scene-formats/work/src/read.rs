@@ -3,14 +3,12 @@
 
 use crate::checksum::Checksum;
 use crate::events::{self, Blocks, Form};
+use crate::forms::FORMS;
 use crate::{serde_forms, trees};
 use bench_runner::timing::{self, Protocol, Timed};
 use memchr::memmem;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-
-/// The file forms, by extension.
-pub const FORMS: [&str; 4] = ["toml", "jsonl", "ron", "kdl"];
 
 /// One candidate reading: its id, the form it reads, and how.
 pub struct Case {

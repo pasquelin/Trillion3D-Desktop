@@ -34,34 +34,22 @@
 //! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the servers' records, outside the repository |
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 
+#[path = "../timed/src/servers.rs"]
+mod servers;
+
 use bench_runner::{Bench, Context, Gap, Stop, whole_setting};
 use prep_commandes_common::{
     self as common, Build, EmptyList, Level, Scratch, list_setting, metric, numbers_setting,
 };
 use serde_json::{Map, Value, json};
-use std::path::{Path, PathBuf};
+use servers::SERVERS;
+use std::path::Path;
 use std::process::ExitCode;
 
-const TIMED: Build = Build {
-    name: "timed",
-    manifest: "bench/prep-commandes-mcp-liste/timed/Cargo.toml",
-    folder: "target/bench/prep-commandes-mcp-liste-timed",
-    features: "",
-    program: "prep-commandes-mcp-liste-timed",
-};
+const TIMED: Build = prep_commandes_common::timed_build!("timed", "");
 
-const COUNTING: Build = Build {
-    name: "counting",
-    manifest: "bench/prep-commandes-mcp-liste/timed/Cargo.toml",
-    folder: "target/bench/prep-commandes-mcp-liste-counting",
-    features: "count-allocations",
-    program: "prep-commandes-mcp-liste-timed",
-};
+const COUNTING: Build = prep_commandes_common::timed_build!("counting", common::COUNT_ALLOCATIONS);
 
-const MEASURED_PROGRAMS: &[&str] = &["prep-commandes-mcp-liste-timed"];
-
-/// The servers, by the names of the measured program (`timed/src/server.rs`).
-const SERVERS: [&str; 3] = ["rmcp", "bytes", "serialize"];
 /// The demand's rule: `rmcp` serving one page of 2 000 tools past this at the 99th percentile,
 /// on one transport, takes plan B if plan B does better there beyond the noise.
 const PAGE_P99_NS: f64 = 2_000_000.0;
@@ -93,8 +81,7 @@ struct Params {
     runs: u64,
     alloc_requests: u64,
     seed: u64,
-    temporary: PathBuf,
-    recorded: Map<String, Value>,
+    ground: common::Ground,
 }
 
 #[derive(Default)]
@@ -161,8 +148,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         runs,
         alloc_requests: whole_setting("T3DD_PREP_MCP_LISTE_ALLOC_REQUESTS", 200, 1)?,
         seed: whole_setting("T3DD_PREP_MCP_LISTE_SEED", 20_261_117, 0)?,
-        temporary: common::temporary_folder(root)?,
-        recorded: common::build_environment()?,
+        ground: common::Ground::read(root)?,
     })
 }
 
@@ -183,7 +169,7 @@ fn order_warning(runs: u64, servers: usize) -> Option<String> {
 
 impl PrepCommandesMcpListe {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params, "the settings")
+        bench_runner::settings_read_before(&self.params)
     }
 }
 
@@ -211,26 +197,15 @@ fn words(p: &Params, scratch: &Path, requests: u64, run: u64, output: &Path) -> 
 }
 
 impl Bench for PrepCommandesMcpListe {
-    fn name(&self) -> &'static str {
-        "prep-commandes-mcp-liste"
-    }
-
-    fn default_output(&self) -> &'static str {
-        "bench/resultats/P1/prep-commandes-mcp-liste.json"
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    bench_runner::bench_identity! {
+        default_output: "bench/resultats/P1/prep-commandes-mcp-liste.json",
+        programs: &[TIMED.program],
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
         let level = Level::read(root)?;
-        let written = json!({
+        let mut written = json!({
             "servers": p.servers,
             "transports": p.transports,
             "tools": p.tools,
@@ -243,17 +218,16 @@ impl Bench for PrepCommandesMcpListe {
             "runs": p.runs,
             "alloc_requests": p.alloc_requests,
             "seed": p.seed,
-            "temporary_folder": p.temporary.display().to_string(),
-            "build_environment": p.recorded,
-            "cpu_level": level.written(),
         });
+        p.ground.write_into(&mut written);
+        written["cpu_level"] = level.written();
         self.params = Some(p);
         self.level = Some(level);
         Ok(written)
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let level = bench_runner::read_before(&self.level, "the CPU level")?;
+        let level = bench_runner::cpu_level_read_before(&self.level)?;
         self.toolchain = level.cpu.toolchain()?;
         self.versions = common::resolved_versions(
             &context.root,
@@ -280,7 +254,7 @@ impl Bench for PrepCommandesMcpListe {
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let p = self.params()?;
-        let scratch = Scratch::create(&p.temporary, "mcp-liste")?;
+        let scratch = Scratch::create(&p.ground.temporary, "mcp-liste")?;
         let timed = common::run_and_merge(
             context,
             "timed",
@@ -398,14 +372,14 @@ fn list_rule(series: &[Value]) -> Value {
                 "serialize_server_ns": spread(server("serialize")),
                 "rmcp_over_the_limit_at_p99": over,
                 "rmcp_against_plan_b": rmcp_against_plan_b_words(gap),
-                "takes_plan_b": takes.map_or(json!("not measured"), |t| json!(t)),
+                "takes_plan_b": takes.map_or(json!(bench_runner::NOT_MEASURED), |t| json!(t)),
             }));
         }
     }
     let takes = if decided.contains(&Some(true)) {
         json!(true)
     } else if decided.contains(&None) {
-        json!("not measured")
+        json!(bench_runner::NOT_MEASURED)
     } else {
         json!(false)
     };
@@ -526,6 +500,7 @@ fn call_costs(series: &[Value], counted: &[Value], p: &Params, socket: Option<&V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn params(kinds: &[&str]) -> Params {
         Params {
@@ -541,18 +516,11 @@ mod tests {
             runs: 1,
             alloc_requests: 1,
             seed: 0,
-            temporary: PathBuf::from("/tmp"),
-            recorded: Map::new(),
+            ground: common::Ground {
+                temporary: PathBuf::from("/tmp"),
+                recorded: Map::new(),
+            },
         }
-    }
-
-    #[test]
-    fn the_servers_are_those_of_the_measured_program() {
-        let source = include_str!("../timed/src/server.rs");
-        assert_eq!(
-            bench_runner::listed_in_source(source, "SERVERS"),
-            Some(SERVERS.map(str::to_owned).to_vec())
-        );
     }
 
     /// A series served as the rule asks.
@@ -612,8 +580,11 @@ mod tests {
             s["info"]["page_size"] = json!(50);
         }
         let rule = list_rule(&halves);
-        assert_eq!(rule["takes_plan_b"], "not measured");
-        assert_eq!(case(&rule, "http", "page"), Some(json!("not measured")));
+        assert_eq!(rule["takes_plan_b"], bench_runner::NOT_MEASURED);
+        assert_eq!(
+            case(&rule, "http", "page"),
+            Some(json!(bench_runner::NOT_MEASURED))
+        );
         // A walk of 20 requests: the walk not measured, the page still read.
         let mut short = cases(3_000_000.0, 1.0);
         for s in short
@@ -623,7 +594,10 @@ mod tests {
             s["info"]["requests_per_sample"] = json!(20);
         }
         let rule = list_rule(&short);
-        assert_eq!(case(&rule, "stdio", "cursor"), Some(json!("not measured")));
+        assert_eq!(
+            case(&rule, "stdio", "cursor"),
+            Some(json!(bench_runner::NOT_MEASURED))
+        );
         assert_eq!(case(&rule, "http", "page"), Some(json!(true)));
         assert_eq!(rule["takes_plan_b"], true);
         // Past the limit, plan B served otherwise: not measured.
@@ -635,7 +609,10 @@ mod tests {
             s["info"]["page_size"] = json!(50);
         }
         let rule = list_rule(&other_plan_b);
-        assert_eq!(case(&rule, "http", "page"), Some(json!("not measured")));
+        assert_eq!(
+            case(&rule, "http", "page"),
+            Some(json!(bench_runner::NOT_MEASURED))
+        );
     }
 
     #[test]
@@ -650,7 +627,7 @@ mod tests {
         assert_eq!(said(&s(10.0), &s(20.0)), "rmcp faster");
         assert_eq!(said(&s(20.0), &s(10.0)), "plan B faster");
         assert_eq!(said(&s(10.0), &s(11.0)), "in the noise");
-        assert_eq!(said(&s(10.0), &Value::Null), "not measured");
+        assert_eq!(said(&s(10.0), &Value::Null), bench_runner::NOT_MEASURED);
         let rule = list_rule(&cases(3_000_000.0, 1.0));
         assert_eq!(rule["cases"][2]["rmcp_against_plan_b"], "plan B faster");
     }
@@ -673,15 +650,21 @@ mod tests {
             list_rule(&cases(2_000_001.0, 990_000.0))["takes_plan_b"],
             false
         );
-        assert_eq!(list_rule(&[])["takes_plan_b"], "not measured");
+        assert_eq!(list_rule(&[])["takes_plan_b"], bench_runner::NOT_MEASURED);
         // One case missing, the others under their limits: not measured.
         let mut lacking = cases(1.0, 1.0);
         lacking.retain(|s| s["id"] != id("stdio", "rmcp", RULE_TOOLS, "cursor"));
-        assert_eq!(list_rule(&lacking)["takes_plan_b"], "not measured");
+        assert_eq!(
+            list_rule(&lacking)["takes_plan_b"],
+            bench_runner::NOT_MEASURED
+        );
         // Past the limit without plan B to compare: not measured.
         let mut alone = cases(3_000_000.0, 1.0);
         alone.retain(|s| s["id"] != id("http", "bytes", RULE_TOOLS, "page"));
-        assert_eq!(list_rule(&alone)["takes_plan_b"], "not measured");
+        assert_eq!(
+            list_rule(&alone)["takes_plan_b"],
+            bench_runner::NOT_MEASURED
+        );
     }
 
     #[test]

@@ -29,24 +29,12 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
-/// The folder of the timed program, relative to the root, and the build folder.
-const TIMED: &str = "bench/prep-reglages-lecture/timed";
-const BUILD_FOLDER: &str = "target/bench/prep-reglages-lecture-timed";
-
 /// The timed program, its folders and the packages its result records.
-const TIMED_BUILD: TimedProgram<'static> = TimedProgram {
-    bench: "prep-reglages-lecture",
-    folder: TIMED,
-    build_folder: BUILD_FOLDER,
-    recorded_packages: &RECORDED_PACKAGES,
-    program: TIMED_PROGRAM,
-};
-/// Where the CPU level of the build is read, written in the result with it.
-const CPU_READ_IN: &str = "the folder of the timed program (its toolchain)";
+const TIMED_BUILD: TimedProgram<'static> =
+    bench_runner::timed_program!("timed", &RECORDED_PACKAGES);
 
 /// The program the bench runs and measures, as Cargo builds it and `ps` names it.
-const TIMED_PROGRAM: &str = "prep-reglages-lecture-timed";
-const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
+const TIMED_PROGRAM: &str = TIMED_BUILD.program;
 
 /// The packages whose version and licence the result writes.
 const RECORDED_PACKAGES: [&str; 4] = [
@@ -207,7 +195,7 @@ fn relay_error_output(from: impl Read) -> Vec<String> {
 
 impl PrepReading {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        bench_runner::read_before(&self.settings, "the settings")
+        bench_runner::settings_read_before(&self.settings)
     }
 
     /// Runs one launch of the timed program, for `readers` readers; its summary. What the program
@@ -220,7 +208,11 @@ impl PrepReading {
         eprintln!("prep-reglages-lecture: {readers} readers");
         let not_run = |e: std::io::Error| Stop::Failed(format!("{TIMED_PROGRAM}: {e}"));
         let mut child = Command::new(TIMED_BUILD.program_path(&context.root))
-            .args(["--params", &s.params(readers).to_string(), "--output"])
+            .args([
+                bench_runner::PARAMS,
+                &s.params(readers).to_string(),
+                bench_runner::OUTPUT_OPTION,
+            ])
             .arg(&output)
             .arg("--raw")
             .arg(&raw)
@@ -250,20 +242,9 @@ impl PrepReading {
 }
 
 impl Bench for PrepReading {
-    fn name(&self) -> &'static str {
-        "prep-reglages-lecture"
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT.get()
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    bench_runner::bench_identity! {
+        default_output: OUTPUT.get(),
+        programs: &[TIMED_PROGRAM],
     }
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -271,10 +252,8 @@ impl Bench for PrepReading {
         // A cache line not read is refused here, before the lock and the build: nothing to wait
         // for. A line wider than the alignment needs the build's word (`--describe`), below.
         line_read(&s.topology.cache_line).map_err(Stop::Usage)?;
-        self.built.environment = bench_runner::rust_build_environment_or_stop()?;
         OUTPUT.name(&s.variant_parts());
-        let mut written = s.written();
-        written["build_environment"] = json!(self.built.environment);
+        let written = self.built.with_build_environment(s.written())?;
         self.settings = Some(s);
         Ok(written)
     }
@@ -294,19 +273,14 @@ impl Bench for PrepReading {
             .iter()
             .map(|&readers| self.run_readers(context, s, readers))
             .collect::<Result<Vec<_>, _>>()?;
-        let cpu = bench_runner::read_before(&self.built.cpu, "the CPU level")?;
+        let cpu = self.built.cpu_level()?;
         // The counts are sorted (`settings.rs`, `auto_readers` and `readers_in`): the last is the
         // most.
         let most_readers = *s
             .readers
             .last()
             .ok_or_else(|| Stop::Failed("no count of readers was launched".into()))?;
-        Ok(json!({
-            "toolchain": self.built.toolchain,
-            "resolved_versions": self.built.versions,
-            "cpu_level": cpu.written_with_default_check(&self.built.compiled, CPU_READ_IN),
-            "build": self.built.replay,
-            "compiled": self.built.compiled,
+        self.built.result_with(json!({
             "noise_rule": rules::noise_rule(),
             "readings": rules::read(&launches),
             "designed_not_measured": designed_not_measured(&cpu.arch, most_readers, &s.topology),
@@ -319,7 +293,7 @@ impl Bench for PrepReading {
 mod tests {
     use super::*;
     use bench_runner::PINNED_RELEASE;
-    use bench_runner::test_support::{aarch64_level, pinned_profile_mismatch};
+    use bench_runner::test_support::pinned_profile_mismatch;
 
     #[test]
     fn the_pinned_profile_is_the_one_of_the_timed_program() {
@@ -327,17 +301,6 @@ mod tests {
         assert_eq!(
             pinned_profile_mismatch(manifest, "release", &PINNED_RELEASE),
             None
-        );
-    }
-
-    /// The build of the timed program is made in its folder, its target folder at the root
-    /// (the level of the line, `bench_runner::release_build_args`).
-    #[test]
-    fn the_build_line_is_made_in_the_folder_of_the_timed_program() {
-        let m2 = aarch64_level("apple-m2", &["neon"]);
-        assert!(
-            bench_runner::replay_in(TIMED, TIMED_BUILD.build_args(&m2))
-                .starts_with("(cd bench/prep-reglages-lecture/timed && cargo build")
         );
     }
 

@@ -31,20 +31,7 @@ pub const F6_INFORMATION_BASE: &str = "with_common_std";
 /// Adds the cases of `next`, a later run of the same build, to `base`: case by case, their
 /// samples and their passes per sample. A missing case is a failure, not a skip.
 pub fn merge_run(base: &mut Value, next: &Value) -> Result<(), String> {
-    let (Some(cases), Some(others)) = (base["cases"].as_array_mut(), next["cases"].as_array())
-    else {
-        return Err("a run has no cases".into());
-    };
-    if cases.len() != others.len() {
-        return Err("two runs of a build have different cases".into());
-    }
-    for (case, other) in cases.iter_mut().zip(others) {
-        if case["id"] != other["id"] {
-            return Err(format!(
-                "two runs differ: {} and {}",
-                case["id"], other["id"]
-            ));
-        }
+    for (case, other) in bench_runner::paired_cases(base, next, "build")? {
         bench_runner::merge_samples(case, other, "samples_ns_per_pass")
             .map_err(|why| format!("{}: {why}", other["id"]))?;
     }

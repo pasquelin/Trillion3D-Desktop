@@ -63,14 +63,14 @@ const VARIANTS: [Variant; 3] = [
     // Every case, at the level of the measuring machine.
     Variant {
         name: "apple-m2",
-        cpu: "apple-m2",
+        cpu: bench_runner::PREPARATORY_CPU_LEVEL,
         features: "",
         timed: "all",
     },
     // glam without its SIMD paths (Q-M5).
     Variant {
         name: "apple-m2-glam-scalar",
-        cpu: "apple-m2",
+        cpu: bench_runner::PREPARATORY_CPU_LEVEL,
         features: "glam-scalar",
         timed: "glam",
     },
@@ -93,12 +93,6 @@ const BUILD_FOLDER: &str = "target/bench/prep-maths-kernels";
 
 const DEFAULT_SIZES: &str = "16,1024,65536,1048576";
 const DEFAULT_SAMPLES: u64 = 21;
-/// The least number of samples of a measure (the demand: median and interquartile range of at
-/// least ten samples).
-const LEAST_SAMPLES: u64 = 10;
-/// The least number of samples of a trial, which proves that the bench runs and measures
-/// nothing.
-const LEAST_TRIAL_SAMPLES: u64 = 1;
 const DEFAULT_RUNS: u64 = 3;
 const DEFAULT_SAMPLE_MS: u64 = 20;
 const LEAST_SAMPLE_MS: u64 = 1;
@@ -140,8 +134,8 @@ const OTHER_PARTIAL_OUTPUT: &str = "bench/resultats/P1/prep-maths-partial.json";
 /// every size is a multiple of it, and holds at least two groups.
 const WIDEST_GROUP: u64 = 8;
 
-/// The programs the bench runs and measures, as `ps` names them.
-const MEASURED_PROGRAMS: &[&str] = &["prep-maths-kernels"];
+/// The program the bench runs and measures, as `ps` names it.
+const KERNELS_PROGRAM: &str = "prep-maths-kernels";
 
 /// The settings of the bench, as read.
 struct Params {
@@ -186,7 +180,7 @@ fn main() -> ExitCode {
 
 impl PrepMaths {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params, "the settings")
+        bench_runner::settings_read_before(&self.params)
     }
 
     fn package_state(motor: &Path) -> Result<PackageState, Stop> {
@@ -263,11 +257,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             2 * WIDEST_GROUP
         )));
     }
-    let least_samples = if trial {
-        LEAST_TRIAL_SAMPLES
-    } else {
-        LEAST_SAMPLES
-    };
+    let least_samples = bench_runner::least_samples(trial);
     let samples = whole_setting("T3DD_PREP_MATHS_SAMPLES", DEFAULT_SAMPLES, least_samples)?;
     let runs = whole_setting("T3DD_PREP_MATHS_RUNS", DEFAULT_RUNS, 1)?;
     if runs > samples {
@@ -337,10 +327,7 @@ fn build_args(variant: &Variant, cpu: &CpuLevel) -> Vec<String> {
 }
 
 fn program(root: &Path, variant: &Variant) -> PathBuf {
-    bench_runner::released_program(
-        &root.join(BUILD_FOLDER).join(variant.name),
-        "prep-maths-kernels",
-    )
+    bench_runner::released_program(&root.join(BUILD_FOLDER).join(variant.name), KERNELS_PROGRAM)
 }
 
 /// Whether the build of `variant` is the one asked for, from what it says it was compiled for
@@ -355,21 +342,13 @@ fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> Result
 }
 
 impl Bench for PrepMaths {
-    fn name(&self) -> &'static str {
-        "prep-maths"
+    bench_runner::bench_identity! {
+        programs: &[KERNELS_PROGRAM],
     }
 
     /// Read after the settings: the loops measured choose the file.
     fn default_output(&self) -> &'static str {
         output_of_loops(self.params.as_ref().and_then(|p| p.loops.as_deref()))
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -404,8 +383,9 @@ impl Bench for PrepMaths {
         let kernels = root.join(KERNELS);
         let link = kernels.join("trillion3d-math");
         match std::fs::symlink_metadata(&link) {
-            Ok(meta) if meta.file_type().is_symlink() => std::fs::remove_file(&link)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", link.display())))?,
+            Ok(meta) if meta.file_type().is_symlink() => {
+                std::fs::remove_file(&link).map_err(bench_runner::failed_on(&link))?
+            }
             Ok(_) => {
                 return Err(Stop::Failed(format!(
                     "{} exists and is not a link",
@@ -415,7 +395,7 @@ impl Bench for PrepMaths {
             Err(_) => {}
         }
         std::os::unix::fs::symlink(motor.join(PACKAGE), &link)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", link.display())))?;
+            .map_err(bench_runner::failed_on(&link))?;
 
         let wanted = [
             "glam",
@@ -459,7 +439,7 @@ impl Bench for PrepMaths {
                     variant.name, variant.features
                 )),
                 program: &program(root, variant),
-                describe: &["--describe"],
+                describe: &[bench_runner::DESCRIBE_OPTION],
             }
             .run(&|compiled| built_as_asked(cpu, variant, compiled))?;
             replays.keep(variant.name, built.replay);
@@ -494,7 +474,7 @@ impl Bench for PrepMaths {
                     .args(["--warmup-ms", &p.warmup_ms.to_string()])
                     .args(["--seed", &p.seed.to_string()])
                     .args(["--order-seed", &p.seed.wrapping_add(run).to_string()])
-                    .arg("--output")
+                    .arg(bench_runner::OUTPUT_OPTION)
                     .arg(&output);
                 if run == 0 {
                     command.arg("--exactness");
@@ -504,7 +484,7 @@ impl Bench for PrepMaths {
                 }
                 let status = command
                     .status()
-                    .map_err(|e| Stop::Failed(format!("prep-maths-kernels: {e}")))?;
+                    .map_err(bench_runner::not_run(KERNELS_PROGRAM))?;
                 if !status.success() {
                     return Err(Stop::Failed(format!(
                         "the loops of {} failed ({status}); their output: {}",
@@ -590,20 +570,7 @@ impl Bench for PrepMaths {
 /// Adds the samples of `next`, a later run of the same variant, to `base` (already in the merged
 /// form, see [`first_run`]): case by case, size by size. A missing part is a failure, not a skip.
 fn merge_run(base: &mut Value, next: &Value) -> Result<(), String> {
-    let (Some(cases), Some(others)) = (base["cases"].as_array_mut(), next["cases"].as_array())
-    else {
-        return Err("a run has no cases".into());
-    };
-    if cases.len() != others.len() {
-        return Err("two runs of a variant have different cases".into());
-    }
-    for (case, other) in cases.iter_mut().zip(others) {
-        if case["id"] != other["id"] {
-            return Err(format!(
-                "two runs differ: {} and {}",
-                case["id"], other["id"]
-            ));
-        }
+    for (case, other) in bench_runner::paired_cases(base, next, "variant")? {
         // A run that fails a check exits in error and stops the bench before any merge: the
         // `check_failed` of the first run stands for all of them.
         if other["check_failed"]

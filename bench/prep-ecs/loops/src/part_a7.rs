@@ -232,8 +232,7 @@ pub fn cases(
 
     let (w, handles) = worlds::t1(pop, Shape::Moving, rule)?;
     let archetypes = w.matching(t1::bit(t1::POSITION) | t1::bit(t1::VELOCITY));
-    let s = SegmentedWorld::from_world(w, rule.segment_blocks)
-        .ok_or("the witness T1 could not be arranged by segments")?;
+    let s = SegmentedWorld::of_the_witness(w, rule.segment_blocks)?;
     let classes = scope_classes();
     let posing = Arc::clone(&classes);
     case(

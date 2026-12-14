@@ -8,7 +8,6 @@ use bench_runner::{Stop, command_line, output_of};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
 
 /// The folder of the crate, relative to the root.
 pub const PROJECT: &str = "bench/prep-ecs/derive";
@@ -88,16 +87,15 @@ pub fn prepare(root: &Path, settings: &Settings) -> Result<(), Stop> {
     let project = root.join(PROJECT);
     for (option, _) in OPTIONS {
         let folder = copy_of(root, option);
-        std::fs::create_dir_all(folder.join("src"))
-            .map_err(|e| Stop::Failed(format!("{}: {e}", folder.display())))?;
+        std::fs::create_dir_all(folder.join("src")).map_err(bench_runner::failed_on(&folder))?;
         for file in ["Cargo.toml", "Cargo.lock"] {
             std::fs::copy(project.join(file), folder.join(file))
                 .map_err(|e| Stop::Failed(format!("{file}: {e}")))?;
         }
         write_source(&folder, settings, 0)?;
-        let mut fetch = Command::new("cargo");
+        let mut fetch = Command::new(bench_runner::CARGO);
         fetch.args(["fetch", "--locked"]).current_dir(&folder);
-        output_of("cargo", &mut fetch)
+        output_of(bench_runner::CARGO, &mut fetch)
             .map_err(|e| Stop::Failed(format!("part D, {option}: {e}")))?;
     }
     Ok(())
@@ -106,7 +104,7 @@ pub fn prepare(root: &Path, settings: &Settings) -> Result<(), Stop> {
 fn write_source(folder: &Path, settings: &Settings, mark: u32) -> Result<(), Stop> {
     let path = folder.join("src/lib.rs");
     std::fs::write(&path, source(settings.structs, settings.enums, mark))
-        .map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))
+        .map_err(bench_runner::failed_on(&path))
 }
 
 /// The arguments of a build of `feature`.
@@ -124,13 +122,11 @@ fn build_args(feature: &str) -> Vec<String> {
 
 /// Times one build in `folder`; its seconds.
 fn timed_build(folder: &Path, feature: &str, log: &Path) -> Result<f64, Stop> {
-    let start = Instant::now();
-    let output = Command::new("cargo")
-        .args(build_args(feature))
-        .current_dir(folder)
-        .output()
-        .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-    let seconds = start.elapsed().as_secs_f64();
+    let (seconds, output) = bench_runner::timed_cargo(
+        Command::new(bench_runner::CARGO)
+            .args(build_args(feature))
+            .current_dir(folder),
+    )?;
     let mut text = output.stdout;
     text.extend(output.stderr);
     let written = std::fs::write(log, &text);
@@ -150,7 +146,7 @@ fn timed_build(folder: &Path, feature: &str, log: &Path) -> Result<f64, Stop> {
             }
         }));
     }
-    written.map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
+    written.map_err(bench_runner::failed_on(log))?;
     Ok(seconds)
 }
 
@@ -171,8 +167,10 @@ fn syn_versions(folder: &Path, feature: &str) -> Result<Value, Stop> {
         args.extend(["--features", feature]);
     }
     let tree = output_of(
-        "cargo",
-        Command::new("cargo").args(&args).current_dir(folder),
+        bench_runner::CARGO,
+        Command::new(bench_runner::CARGO)
+            .args(&args)
+            .current_dir(folder),
     )
     .map_err(Stop::Failed)?;
     let mut majors: Vec<String> = tree
@@ -206,8 +204,7 @@ pub fn run(root: &Path, raw: &Path, settings: &Settings) -> Result<Value, Stop> 
             write_source(&folder, settings, 0)?;
             let target = folder.join("target");
             if target.exists() {
-                std::fs::remove_dir_all(&target)
-                    .map_err(|e| Stop::Failed(format!("{}: {e}", target.display())))?;
+                std::fs::remove_dir_all(&target).map_err(bench_runner::failed_on(&target))?;
             }
             eprintln!("prep-ecs: part D, {option}, repeat {repeat}: cold build");
             let cold = timed_build(
@@ -231,7 +228,7 @@ pub fn run(root: &Path, raw: &Path, settings: &Settings) -> Result<Value, Stop> 
     let mut out = Vec::new();
     for ((option, feature), (cold, incremental)) in OPTIONS.iter().zip(results) {
         let folder = copy_of(root, option);
-        let mut words = vec!["cargo".to_owned()];
+        let mut words = vec![bench_runner::CARGO.to_owned()];
         words.extend(build_args(feature));
         out.push(json!({
             "option": option,

@@ -19,7 +19,10 @@ qui a besoin d'y changer quelque chose le lui demande.
 1. Son projet dépend d'elle par chemin : `bench-runner = { path = "../shared" }`.
 2. Son programme implémente le trait `Bench` (nom, fichier de résultat par défaut, commande
    de lancement, dossier de son manifeste, noms des programmes qu'il mesure, `settings`,
-   `build`, `run`) et appelle `bench_runner::main(&mut mon_banc)`.
+   `build`, `run`) et appelle `bench_runner::main(&mut mon_banc)` ; le nom, le dossier du
+   manifeste, les programmes et, s'il ne dépend pas des réglages, le fichier de résultat
+   s'écrivent par `bench_runner::bench_identity!` (voir « Ce qu'un banc n'écrit plus
+   lui-même »).
 3. Il se lance depuis la racine du dépôt :
    `cargo run --locked --manifest-path bench/<nom>/Cargo.toml --target-dir target/bench/<nom> -- [--trial] [--output <fichier>]`.
 
@@ -632,23 +635,73 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `T3DD_PREP_COMMANDES_CPU` : un niveau donné, sur l'hôte lu, avec ses propres extensions lues
   par `named`, sans écart ; son refus nomme le réglage et garde son statut).
 
+## Ce qu'un banc n'écrit plus lui-même (lot `doublons-42-bancs`)
+
+Ce que plusieurs bancs écrivaient chacun, écrit une fois ici (`docs/design/workspace.md`,
+amendement 52) :
+
+- **Le nom d'un banc vient de son paquet.** `bench_identity!` écrit les méthodes de `Bench`
+  qui ne font que nommer le banc : `name` (`env!("CARGO_PKG_NAME")`, que `main` tient égal au
+  nom de son programme et `dev.bench.check` au nom de son dossier), `manifest_dir`
+  (`env!("CARGO_MANIFEST_DIR")`, lus là où la macro est écrite : une fonction de cette crate
+  ne les lirait pas), `programs`, et `default_output` quand le fichier ne dépend pas des
+  réglages lus. `timed_program!(partie, paquets)` écrit le programme mesuré d'un banc
+  (`bench/<banc>/<partie>`, `target/bench/<banc>-<partie>`, `<banc>-<partie>`), comme
+  `timed_build!` de `prep-commandes-common` pour ses builds ; un programme mesuré se nomme
+  par `env!("CARGO_PKG_NAME")`.
+- **Les règles des échantillons** : `LEAST_SAMPLES` (10 : médiane et intervalle interquartile),
+  `LEAST_TRIAL_SAMPLES` (1), `least_samples(essai)`.
+- **Les mots des résultats et des lancements** : `NOT_MEASURED` (« not measured », l'ancien
+  `GAP_NOT_MEASURED`), `BLOCKED_HERE`, `THE_LAUNCH`, `DERIVED` (« auto » : une valeur lue sur la
+  machine), `PARAMS`, `OUTPUT_OPTION`, `PART_OPTION`, `DESCRIBE_OPTION`, `CARGO`,
+  `PREPARATORY_CPU_LEVEL` (le niveau que nomment les demandes des bancs préparatoires),
+  `GAME_RELEASE`, `PINNED_DEV`, `REPOSITORY_CARGO_CONFIG`, `WORD_BYTES` (le mot des bancs de
+  `t3dd_gpu`), `MEDIAN`, `LOWER_QUARTILE`, `UPPER_QUARTILE`, `P99`, `WHOLE_PERCENT`,
+  `SECONDS_PER_DAY`, `SECONDS_PER_MINUTE`.
+- **Les refus** : `unknown(sorte, nom)` et `unknown_among(sorte, nom, connus)` (« unknown part
+  'x'; known: … »), `settings_read_before` et `cpu_level_read_before` (sur `read_before`),
+  `not_run(programme)` (un programme qui ne se lance pas), `failed_on(fichier)` partout,
+  `clock_step_or_refusal(changements)` (le pas de l'horloge, refusé sans changement demandé).
+- **Les pièces** : `TimedBuild::with_build_environment`, `cpu_level` et `result_with` (les
+  champs d'un build d'un programme mesuré en tête du résultat), `timed_cargo` (le chronométrage
+  d'un build de Cargo), `compiled_crates` (les crates d'un journal de Cargo), `paired_cases`
+  (les cas de deux courses d'un même build appariés), `busy_rounds` et `ROUNDS_PER_LOOK` (le
+  tronçon d'un fil de charge entre deux regards sur son arrêt).
+- **Le cadre des bancs à deux bâtis** (`pair`) : `Session::open` (la tête, la référence, la
+  ligne principale, le dossier de travail, le commit du banc), `Session::by_variable`,
+  `Session::written` et `Session::same_crate`, `Counts::read` (les lots, la chauffe, les
+  lancements et la règle de la queue), `DEFAULT_MAINLINE`, `DEFAULT_EXECUTIONS`, `LEAST_BANDS`,
+  `LEAST_PARTS`, `LEAST_IMAGES`, `LEAST_WAIT_LIMIT_MS` ; un `Frame` nomme aussi la variable de
+  son dossier de travail (`work`) et celle de sa chauffe (`warmup_lots`) ; il ne nomme plus la
+  marque de ses dossiers de lancement, tirée de son nom (`RunFolder::make_marked`).
+- **Retirés** : `listed_in_source` et `string_in_source` (les listes qu'un banc tenait égales à
+  celles de son programme mesuré par un essai sont désormais un seul fichier pris des deux
+  côtés par `#[path]` : les candidats de `prep-commandes-reveil`, les serveurs de
+  `prep-commandes-mcp-liste`, les classes de `prep-commandes-common`, les formes de
+  `prep-scene-formats`, les noms des courses de la partie A de `prep-ordonnanceur`, les
+  options de mimalloc de `prep-memoire`, les verdicts de dérive de `prep-frame-attente`),
+  `busy_round` public (`busy_rounds` le prend), `pair::revisions`, `pair::bench_commit`,
+  `pair::enough_for_a_tail` et `pair::CHECKED_BY_THE_TAIL` publics (pris par `Session::open`
+  et `Counts::read`), `given_folder` public.
+
 ## Le dossier de travail hors du dépôt
 
 Un banc qui écrit hors du dépôt (des builds, des fichiers de mesure) prend son dossier d'un
 réglage et passe par ce qui suit, la seule source de ce garde et de ce nettoyage pour les
 bancs qui s'en servent (`prep-reglages-formats`, `prep-scene-formats`) :
 
-- `given_folder(réglage)` lit le dossier donné : le texte du réglage, ou le dossier temporaire
-  du système quand il n'est pas posé, rendu absolu contre le dossier courant.
-- `bench_folder(racine, réglage, donné, nom)` rend le dossier propre du banc, `<donné>/<nom>`,
-  résolu par `resolved` et refusé par `in_repository` s'il est dans le dépôt : c'est ce
-  dossier-là qui est contrôlé, celui que le banc crée et où il travaille (un lien de ce nom
-  posé dans le dossier donné pourrait mener dans le dépôt).
-- `RunFolder::make_marked(dossier du banc, préfixe, marque, banc)` crée le dossier du banc, y
-  efface les dossiers de lancement qu'un lancement interrompu a laissés — ceux dont le nom
-  commence par `préfixe` et qui tiennent le fichier `marque` (jamais un dossier d'un autre nom,
-  ni un dossier sans marque) —, puis crée le dossier de lancement `<préfixe><numéro du
-  processus>` et y écrit la marque dans la même étape : aucun dossier de lancement non marqué ne
+- `bench_folder(racine, réglage, banc)` rend le dossier propre du banc, `<donné>/t3dd-<banc>`
+  (`own_folder_name(banc)`, la seule écriture de ce nom, que `prep-commandes-common` prend
+  aussi pour son dossier temporaire), le dossier donné lu par `given_folder` (interne) : le
+  texte du réglage, ou le dossier temporaire du système quand il n'est pas posé, rendu absolu
+  contre le dossier courant ; résolu par `resolved` et refusé par `in_repository` s'il est
+  dans le dépôt : c'est ce dossier-là qui est contrôlé, celui que le banc crée et où il
+  travaille (un lien de ce nom posé dans le dossier donné pourrait mener dans le dépôt).
+- `RunFolder::make_marked(dossier du banc, banc)` crée le dossier du banc, y efface les
+  dossiers de lancement qu'un lancement interrompu a laissés — ceux dont le nom commence par
+  `run-` et qui tiennent le fichier `.<banc>-run` (jamais un dossier d'un autre nom, ni un
+  dossier sans marque) —, puis crée le dossier de lancement `run-<numéro du processus>` et y
+  écrit la marque dans la même étape : aucun dossier de lancement non marqué ne
   peut rester. Il est tenu dès le début : quelle que soit l'étape qui échoue, ce qui a été créé
   est effacé quand il est lâché. Lâché (`Drop`), il efface le dossier de lancement, puis les
   dossiers que la création a faits (`Resolved::remove_made`), dossier du banc compris s'il en

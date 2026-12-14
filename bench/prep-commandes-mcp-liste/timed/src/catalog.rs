@@ -199,7 +199,7 @@ pub fn page(
             .parse::<usize>()
             .ok()
             .filter(|s| *s <= tools.len())
-            .ok_or_else(|| format!("unknown cursor '{text}'"))?,
+            .ok_or_else(|| bench_runner::unknown("cursor", text))?,
     };
     let end = start.saturating_add(page.max(1)).min(tools.len());
     Ok(ListToolsResult {

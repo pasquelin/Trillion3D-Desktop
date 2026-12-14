@@ -2,7 +2,8 @@
 //! lock and the build. The machine side's own settings are `bench-runner`'s.
 
 use bench_runner::{
-    CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, Stop, known_names_in, setting_text, whole_setting,
+    CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, DERIVED, Stop, known_names_in, setting_text,
+    whole_setting,
 };
 use serde_json::{Value, json};
 
@@ -48,9 +49,6 @@ const DEFAULT_SEED: u64 = 20_261_118;
 /// The variable of the changes of the clock whose mean step of one tick gives the step of the
 /// clock, read once per launch: the noise rule needs it (bench/shared, `clock_step_ns`).
 const CLOCK_CHANGES: &str = "T3DD_PREP_REGLAGES_LECTURE_CLOCK_CHANGES";
-
-/// "auto": a count read on the machine (DEC-148).
-const AUTO: &str = "auto";
 
 /// The cores of the machine, read at the start, never assumed (DEC-148).
 pub struct Topology {
@@ -231,10 +229,10 @@ const READERS: &str = "T3DD_PREP_REGLAGES_LECTURE_READERS";
 /// once.
 fn readers_in(text: Option<&str>, fastest: u64) -> Result<(Vec<u64>, String), Stop> {
     match text {
-        None | Some(AUTO) => Ok((auto_readers(fastest), AUTO.to_owned())),
+        None | Some(DERIVED) => Ok((auto_readers(fastest), DERIVED.to_owned())),
         Some(list) => {
             let counts = bench_runner::sorted_wholes_from(READERS, list, 1)
-                .map_err(|stop| stop.told(&format!("or '{AUTO}'")))?;
+                .map_err(|stop| stop.told(&format!("or '{DERIVED}'")))?;
             Ok((counts, "set".to_owned()))
         }
     }
@@ -335,7 +333,7 @@ fn variant_parts(
 impl Settings {
     /// What the result file adds to the published name ([`variant_parts`]).
     pub fn variant_parts(&self) -> Vec<String> {
-        let set = (self.readers_from != AUTO).then_some(self.readers.as_slice());
+        let set = (self.readers_from != DERIVED).then_some(self.readers.as_slice());
         variant_parts(&self.forms, &self.writers, set, &self.measure_settings())
     }
 
@@ -423,7 +421,7 @@ mod tests {
 
     #[test]
     fn the_readers_are_read_or_refused() {
-        assert!(matches!(readers_in(None, 8), Ok((r, f)) if r == [1, 4, 8] && f == AUTO));
+        assert!(matches!(readers_in(None, 8), Ok((r, f)) if r == [1, 4, 8] && f == DERIVED));
         assert!(matches!(readers_in(Some("8,1,8"), 8), Ok((r, _)) if r == [1, 8]));
         assert!(matches!(readers_in(Some("0"), 8), Err(Stop::Usage(_))));
         assert!(matches!(readers_in(Some("two"), 8), Err(Stop::Usage(_))));

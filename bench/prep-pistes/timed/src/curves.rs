@@ -204,7 +204,7 @@ impl CaseKind {
             .iter()
             .find(|k| k.name() == name)
             .map(|k| CaseKind::One(*k))
-            .ok_or_else(|| format!("unknown kind '{name}'"))
+            .ok_or_else(|| bench_runner::unknown("kind", name))
     }
 
     pub fn name(self) -> &'static str {

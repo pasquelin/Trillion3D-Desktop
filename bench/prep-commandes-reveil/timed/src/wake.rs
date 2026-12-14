@@ -26,9 +26,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
-/// The candidates, by the names of the demand.
-pub const CANDIDATES: [&str; 6] = ["A1", "B1", "C1", "C2", "C3", "T"];
-
 /// The pause between two looks at whether the receiver is set up: short beside the setting up
 /// of a runtime, outside every timed region.
 const READY_LOOK: Duration = Duration::from_micros(50);
@@ -398,7 +395,7 @@ pub fn start(candidate: &str, shared: &Arc<Shared>, r: &Receiving) -> Result<Sta
                 thread,
             })
         }
-        other => Err(format!("unknown candidate '{other}'")),
+        other => Err(bench_runner::unknown("candidate", other)),
     }
 }
 

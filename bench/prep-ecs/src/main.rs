@@ -109,9 +109,9 @@ const COUNTING: Variant = Variant {
     features: "count-allocations",
 };
 
-const LOOPS: &str = "bench/prep-ecs/loops";
-const BUILD_FOLDER: &str = "target/bench/prep-ecs-loops";
-const MEASURED_PROGRAMS: &[&str] = &["prep-ecs-loops"];
+const LOOPS: &str = LOOPS_PROGRAM.folder;
+/// The program the bench runs and measures, as `ps` names it.
+const LOOPS_NAME: &str = LOOPS_PROGRAM.program;
 
 /// The setting of the CPU level of the builds.
 const CPU_SETTING: &str = "T3DD_PREP_ECS_CPU";
@@ -133,8 +133,6 @@ const MAIN_PARTS: [&str; 11] = [
 /// The candidates of A8.
 const MEMORY_CANDIDATES: [&str; 5] = ["t0", "t1", "t1b", "bevy_ecs", "hecs"];
 
-const LEAST_SAMPLES: u64 = 10;
-const LEAST_TRIAL_SAMPLES: u64 = 1;
 /// The most decimal exponent of the values of F whose exact sum the 128 bits of its
 /// accumulator hold at 4 000 000 rows and more (the spread of magnitudes, the 24 bits of a
 /// mantissa and the count of values: 12 would need 126 bits).
@@ -247,11 +245,7 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         SECOND_ROUND_PARTS,
         ALL_PARTS,
     )?;
-    let least = if trial {
-        LEAST_TRIAL_SAMPLES
-    } else {
-        LEAST_SAMPLES
-    };
+    let least = bench_runner::least_samples(trial);
     let samples = whole_setting("T3DD_PREP_ECS_SAMPLES", 21, least)?;
     let runs = whole_setting("T3DD_PREP_ECS_RUNS", 3, 1)?;
     if runs > samples {
@@ -260,7 +254,8 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         )));
     }
     let a8_samples = whole_setting("T3DD_PREP_ECS_A8_SAMPLES", 10, least)?;
-    let cpu = setting_text(CPU_SETTING)?.unwrap_or_else(|| "apple-m2".to_owned());
+    let cpu = setting_text(CPU_SETTING)?
+        .unwrap_or_else(|| bench_runner::PREPARATORY_CPU_LEVEL.to_owned());
     if cpu.is_empty()
         || !cpu
             .chars()
@@ -446,18 +441,12 @@ fn margins_admitted(margins: stats::Q1Margins, trial: bool) -> Result<stats::Q1M
     )))
 }
 
+/// The measured program, each variant built into a folder of its own. Its versions are read with
+/// the variants, not by `TimedBuild::build_at_machine_level`.
+const LOOPS_PROGRAM: TimedProgram<'static> = bench_runner::timed_program!("loops", &[]);
+
 /// The arguments of the build of `variant` at `cpu`, for the host read, run in the folder of the
 /// loads.
-/// The measured program, each variant built into a folder of its own.
-const LOOPS_PROGRAM: TimedProgram = TimedProgram {
-    bench: "prep-ecs",
-    folder: LOOPS,
-    build_folder: BUILD_FOLDER,
-    // Its versions are read with the variants, not by `TimedBuild::build_at_machine_level`.
-    recorded_packages: &[],
-    program: "prep-ecs-loops",
-};
-
 fn build_args(variant: &Variant, cpu: &CpuLevel) -> Vec<String> {
     // Every key `loops/Cargo.toml` writes, `strip` among them.
     LOOPS_PROGRAM.variant_build_args(
@@ -543,7 +532,7 @@ fn main() -> ExitCode {
 
 impl PrepEcs {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params, "the settings")
+        bench_runner::settings_read_before(&self.params)
     }
 
     fn variants(&self) -> Result<Vec<&'static Variant>, Stop> {
@@ -575,12 +564,12 @@ impl PrepEcs {
         bench_runner::write_json(&params_file, params).map_err(Stop::Failed)?;
         eprintln!("prep-ecs: launch {name}");
         let status = Command::new(program(&context.root, variant))
-            .arg("--params")
+            .arg(bench_runner::PARAMS)
             .arg(&params_file)
-            .arg("--output")
+            .arg(bench_runner::OUTPUT_OPTION)
             .arg(&output)
             .status()
-            .map_err(|e| Stop::Failed(format!("prep-ecs-loops: {e}")))?;
+            .map_err(bench_runner::not_run(LOOPS_NAME))?;
         // 1: a case failed its check, the output written; any other failure wrote nothing.
         if !status.success() && status.code() != Some(1) {
             return Err(Stop::Failed(format!(
@@ -592,21 +581,13 @@ impl PrepEcs {
 }
 
 impl Bench for PrepEcs {
-    fn name(&self) -> &'static str {
-        "prep-ecs"
+    bench_runner::bench_identity! {
+        programs: &[LOOPS_NAME],
     }
 
     fn default_output(&self) -> &'static str {
         // The second round (DEC-128): the first result stays as it is.
         "bench/resultats/P1/prep-ecs-tour2.json"
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -665,7 +646,7 @@ impl Bench for PrepEcs {
         versions.sort_by_key(|v| v.to_string());
         versions.dedup();
         self.versions = json!(versions);
-        let level = bench_runner::read_before(&self.level, "the CPU level")?;
+        let level = bench_runner::cpu_level_read_before(&self.level)?;
         self.toolchain = level.toolchain()?;
         for variant in self.variants()? {
             eprintln!("prep-ecs: building {}", variant.name);
@@ -676,7 +657,7 @@ impl Bench for PrepEcs {
                 log: &context.raw.join(format!("build-{}.log", variant.name)),
                 what: &level.build_named(&format!("the build of {}", variant.name)),
                 program: &program(root, variant),
-                describe: &["--describe"],
+                describe: &[bench_runner::DESCRIBE_OPTION],
             }
             .run(&|compiled| built_as_asked(variant, level, compiled))?;
             self.builds.push(json!({ "variant": variant.name, "features": variant.features, "build": built.replay, "compiled": built.compiled }));

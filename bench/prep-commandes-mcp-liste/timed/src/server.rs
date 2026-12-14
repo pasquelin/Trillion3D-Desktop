@@ -366,9 +366,6 @@ fn error(id: &Value, message: &str) -> Vec<u8> {
         .into_bytes()
 }
 
-/// The servers of the bench, by the names of its settings: `rmcp` first, then the witnesses.
-pub const SERVERS: [&str; 3] = ["rmcp", "bytes", "serialize"];
-
 /// The server's mode.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -383,7 +380,7 @@ impl Mode {
             "rmcp" => Ok(Self::Rmcp),
             "bytes" => Ok(Self::Bytes),
             "serialize" => Ok(Self::Serialize),
-            _ => Err(format!("unknown mode '{text}'")),
+            _ => Err(bench_runner::unknown("mode", text)),
         }
     }
 }

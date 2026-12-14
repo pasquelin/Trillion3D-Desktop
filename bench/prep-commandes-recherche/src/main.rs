@@ -61,15 +61,7 @@ use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::process::ExitCode;
 
-const TIMED: Build = Build {
-    name: "timed",
-    manifest: "bench/prep-commandes-recherche/timed/Cargo.toml",
-    folder: "target/bench/prep-commandes-recherche-timed",
-    features: "",
-    program: "prep-commandes-recherche-timed",
-};
-
-const MEASURED_PROGRAMS: &[&str] = &["prep-commandes-recherche-timed"];
+const TIMED: Build = prep_commandes_common::timed_build!("timed", "");
 
 const INTENTIONS_SETTING: &str = "T3DD_PREP_RECHERCHE_INTENTIONS";
 const DEFAULT_INTENTIONS: &str = "bench/prep-commandes-recherche/data/intentions.tsv";
@@ -496,7 +488,7 @@ fn rank_tables(inputs: &Inputs, p: &Params) -> Result<Map<String, Value>, Stop> 
 impl PrepCommandesRecherche {
     fn ready(&self) -> Result<(&Params, &Inputs), Stop> {
         Ok((
-            bench_runner::read_before(&self.params, "the settings")?,
+            bench_runner::settings_read_before(&self.params)?,
             bench_runner::read_before(&self.inputs, "the inputs")?,
         ))
     }
@@ -706,20 +698,9 @@ fn timing_written(series: &Value) -> Value {
 }
 
 impl Bench for PrepCommandesRecherche {
-    fn name(&self) -> &'static str {
-        "prep-commandes-recherche"
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT.get()
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    bench_runner::bench_identity! {
+        default_output: OUTPUT.get(),
+        programs: &[TIMED.program],
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -738,7 +719,7 @@ impl Bench for PrepCommandesRecherche {
             "runs": p.runs,
             "passes": p.passes,
             "warmup_passes": p.warmup,
-            "build_environment": common::build_environment()?,
+            "build_environment": bench_runner::rust_build_environment_or_stop()?,
             "cpu_level": level.written(),
         });
         self.params = Some(p);
@@ -748,7 +729,7 @@ impl Bench for PrepCommandesRecherche {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let level = bench_runner::read_before(&self.level, "the CPU level")?;
+        let level = bench_runner::cpu_level_read_before(&self.level)?;
         self.toolchain = level.cpu.toolchain()?;
         self.builds = vec![TIMED.run(context, level)?];
         Ok(())
@@ -771,7 +752,7 @@ impl Bench for PrepCommandesRecherche {
         });
         let workload_file = context.raw.join("workload.json");
         std::fs::write(&workload_file, workload.to_string())
-            .map_err(|e| Stop::Failed(format!("{}: {e}", workload_file.display())))?;
+            .map_err(bench_runner::failed_on(&workload_file))?;
         let timed = common::run_and_merge(
             context,
             "timed",
@@ -783,7 +764,7 @@ impl Bench for PrepCommandesRecherche {
                     "run",
                     "--workload",
                     &workload_file.display().to_string(),
-                    "--output",
+                    bench_runner::OUTPUT_OPTION,
                     &output.display().to_string(),
                     "--passes",
                     &share.to_string(),

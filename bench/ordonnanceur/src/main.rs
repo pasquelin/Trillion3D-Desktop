@@ -36,9 +36,6 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::process::ExitCode;
 
-/// The programs the bench runs and measures, as `ps` names them.
-const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
-
 /// The result file of each part, in the order of `Part::ALL`: its published file with the
 /// defaults (`bench/resultats/P1/ordonnanceur-tir.json` for `fire`); otherwise named after the
 /// paths played and the settings that change the figures (`settings::variant_parts`).
@@ -91,7 +88,7 @@ fn designed_not_measured_here(arch: &str, part: Part) -> Vec<Value> {
     if arch != "x86_64" {
         blocked.push(json!({
             "machine": "x86-64",
-            "status": "blocked here",
+            "status": bench_runner::BLOCKED_HERE,
             "why": "not this machine's architecture; the same bench, run on an x86-64 machine, \
                     measures it (docs/design/ordonnanceur.md, amendment 34, point 31)",
         }));
@@ -99,7 +96,7 @@ fn designed_not_measured_here(arch: &str, part: Part) -> Vec<Value> {
     if let Some(why) = part.not_measured() {
         blocked.push(json!({
             "case": part.name(),
-            "status": "not measured",
+            "status": bench_runner::NOT_MEASURED,
             "why": why,
         }));
     }
@@ -107,20 +104,12 @@ fn designed_not_measured_here(arch: &str, part: Part) -> Vec<Value> {
 }
 
 impl Bench for Ordonnanceur {
-    fn name(&self) -> &'static str {
-        FRAME.bench
+    bench_runner::bench_identity! {
+        programs: &[TIMED_PROGRAM],
     }
 
     fn default_output(&self) -> &'static str {
         result_file_of(self.part.unwrap_or(Part::DEFAULT)).get()
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -135,7 +124,7 @@ impl Bench for Ordonnanceur {
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let part = bench_runner::read_before(&self.part, "the settings")?.to_owned();
+        let part = bench_runner::settings_read_before(&self.part)?.to_owned();
         let paths: &[String] = self.command.read().map_or(&[], |s| s.paths.as_slice());
         let rules = Rules {
             rule: rules::RULE,

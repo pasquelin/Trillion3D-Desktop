@@ -34,7 +34,7 @@ fn play(part: &str, params: &ParamsReader) -> Result<Value, String> {
         "grain" => grain::run(params),
         "steal" => steal::run(params),
         "retake" => retake::run(params),
-        other => Err(format!("unknown part '{other}'")),
+        other => Err(bench_runner::unknown("part", other)),
     }
 }
 
@@ -42,8 +42,8 @@ fn main() -> ExitCode {
     // The profile of a shipped game unwinds: its cleanup pads are what the measure looks at, and
     // the command checks the panic strategy described.
     bench_runner::program_exit(
-        "ordonnanceur-timed",
-        bench_runner::printed_launch(&["--params"], &|_, reader| {
+        env!("CARGO_PKG_NAME"),
+        bench_runner::printed_launch(&[bench_runner::PARAMS], &|_, reader| {
             play(reader.text("program_part")?, reader)
         }),
     )

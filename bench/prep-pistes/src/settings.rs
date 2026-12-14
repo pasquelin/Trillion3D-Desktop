@@ -28,9 +28,6 @@ const DEFAULT_SECONDS: u64 = 60;
 const DEFAULT_ROUNDTRIP_SECONDS: &str = "60,3600,86400";
 const DEFAULT_SAMPLES: u64 = 15;
 const TRIAL_SAMPLES: u64 = 2;
-/// The least samples of a measure (the demand: at least ten), and of a trial.
-const LEAST_SAMPLES: u64 = 10;
-const LEAST_TRIAL_SAMPLES: u64 = 1;
 const DEFAULT_SAMPLE_MS: u64 = 200;
 const DEFAULT_WARMUP_MS: u64 = 500;
 const TRIAL_MS: u64 = 1;
@@ -181,11 +178,7 @@ fn read_in(lookup: Lookup, trial: bool) -> Result<Settings, Stop> {
     for &s in &roundtrip_seconds {
         keys_fit(keys, &curve_rates, s, "T3DD_PREP_PISTES_ROUNDTRIP_SECONDS")?;
     }
-    let least_samples = if trial {
-        LEAST_TRIAL_SAMPLES
-    } else {
-        LEAST_SAMPLES
-    };
+    let least_samples = bench_runner::least_samples(trial);
     let wasm_runner: Vec<String> = lookup("T3DD_PREP_PISTES_WASM_RUNNER")?
         .unwrap_or_else(|| DEFAULT_WASM_RUNNER.into())
         .split_whitespace()

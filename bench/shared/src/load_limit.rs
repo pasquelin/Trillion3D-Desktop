@@ -14,7 +14,7 @@
 use serde_json::{Value, json};
 
 /// Fixed (math): a whole, in percent.
-const WHOLE_PERCENT: u64 = 100;
+pub const WHOLE_PERCENT: u64 = 100;
 
 /// One core, in percent of a core, a whole: the unit of a load as `ps` gives it.
 pub const ONE_CORE_PERCENT: u64 = WHOLE_PERCENT;
@@ -24,7 +24,8 @@ pub const ONE_CORE_PERCENT: u64 = WHOLE_PERCENT;
 /// the same setting.
 pub const LEAST_LOAD_LIMIT_PERCENT: u64 = 1;
 
-/// The word that asks for the rule, in place of a number, in the setting of the limit.
+/// The word that asks, in place of a number, for a value read on the machine: the rule in the
+/// setting of the load limit; a count of the machine in a setting of a bench (DEC-148).
 pub const DERIVED: &str = "auto";
 
 /// The logical cores of each level of cores of a machine, the fastest level first; empty when

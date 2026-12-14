@@ -11,11 +11,11 @@ use crate::Stop;
 
 /// Fixed (math): seconds in a day; UTC counts no leap second, as the clock of the system does
 /// not.
-const SECONDS_PER_DAY: u64 = 86_400;
+pub const SECONDS_PER_DAY: u64 = 86_400;
 /// Fixed (math): seconds in an hour.
 const SECONDS_PER_HOUR: u64 = 3_600;
 /// Fixed (math): seconds in a minute.
-const SECONDS_PER_MINUTE: u64 = 60;
+pub const SECONDS_PER_MINUTE: u64 = 60;
 
 /// The separators of the date (`-`) and of the time (`:`) in RFC 3339, left out of the name
 /// of a folder: the name stays one word on every system (`:` is refused in a name on

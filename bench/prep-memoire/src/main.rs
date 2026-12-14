@@ -29,6 +29,16 @@
 
 #[path = "../kernels/src/bucket.rs"]
 mod bucket;
+/// The one variable of mimalloc the bench gives ([`PURGE_DELAY_VARIABLE`]), and only to the
+/// process of a launch of the mode `purge-zero` (by `Command::env`, never to itself nor to a
+/// build): the purge delay at zero, « purge directly » in `mi_arena_schedule_purge` of `arena.c`
+/// in the copy of mimalloc 3 that `libmimalloc-sys` 0.1.49 embeds. The command still refuses every
+/// `MIMALLOC_*` of its caller ([`MIMALLOC_PREFIX`]); the result writes this exception
+/// (`result.environment_set_by_the_bench`).
+#[path = "../kernels/src/purge.rs"]
+mod purge;
+
+use purge::{MIMALLOC_PREFIX, PURGE_DELAY_VARIABLE, PURGE_DELAY_ZERO};
 
 use bench_runner::{
     Bench, CheckedBuild, Context, CpuLevel, Gap, PINNED_RELEASE, Replays, SplitMix64, Stop,
@@ -173,13 +183,6 @@ const PASS_MIX: u64 = 0x2545_F491_4F6C_DD1D;
 const FIRST_OUTPUT: &str = "bench/resultats/P1/prep-memoire.json";
 const COMPLEMENTS_OUTPUT: &str = "bench/resultats/P1/prep-memoire-suite.json";
 
-/// The one variable of mimalloc the bench gives, and only to the process of a launch of the
-/// mode `purge-zero` (by `Command::env`, never to itself nor to a build): the purge delay at
-/// zero, « purge directly » in `mi_arena_schedule_purge` of `arena.c` in the copy of mimalloc 3
-/// that `libmimalloc-sys` 0.1.49 embeds. The command still refuses every `MIMALLOC_*` of its
-/// caller; the result writes this exception (`result.environment_set_by_the_bench`).
-const PURGE_DELAY_VARIABLE: &str = "MIMALLOC_PURGE_DELAY";
-const PURGE_DELAY_ZERO: &str = "0";
 /// The candidate of A3 and A4 in a launch of the mode `purge-zero`: the build's allocator and
 /// the suffix of `kernels/src/global.rs` (`PURGE_ZERO_SUFFIX`).
 const PURGE_ZERO_CANDIDATE: &str = "mimalloc3-purge-zero";
@@ -196,11 +199,9 @@ const OTHER_PARTS: [&str; 7] = ["B", "C", "D1", "D2", "E", "F", "G"];
 const KERNELS: &str = "bench/prep-memoire/kernels";
 const BUILD_FOLDER: &str = "target/bench/prep-memoire-kernels";
 const SHARED_BUILD: &str = "shared";
-/// The level of CPU of every build: the measuring machine's.
-const CPU: &str = "apple-m2";
 
-/// The programs the bench runs and measures, as `ps` names them.
-const MEASURED_PROGRAMS: &[&str] = &["prep-memoire-kernels"];
+/// The program the bench runs and measures, as `ps` names it.
+const KERNELS_PROGRAM: &str = "prep-memoire-kernels";
 
 // Beside what changes a Rust build (`bench_runner::changes_a_build`), this bench refuses the C
 // tools and their flags (`C_BUILD_VARIABLES`): mimalloc, snmalloc and jemalloc are C libraries
@@ -263,11 +264,6 @@ const ALLOCATOR_CHANGING_PREFIXES: [&str; 15] = [
     "SNMALLOC_",
     "Malloc",
 ];
-/// The options of mimalloc: refused whatever their case, apart from
-/// [`ALLOCATOR_CHANGING_PREFIXES`], since mimalloc reads their names so (`_mi_strnicmp` in
-/// `prim.c` of the copy `libmimalloc-sys` 0.1.49 embeds), and `mimalloc_purge_delay=0` would
-/// change every launch.
-const MIMALLOC_PREFIX: &str = "MIMALLOC_";
 
 /// A setting of the bench: its variable, its key in the parameters of the loads, its default,
 /// and its least value (for a list, of each item).
@@ -350,11 +346,6 @@ const fn ordered_list(
     }
 }
 
-/// The least number of samples of a measure (the demand: median and interquartile range of at
-/// least ten samples), and of a trial. It holds too for the fresh processes of A5 and of the
-/// monotony of D1, each of which gives one sample.
-const LEAST_SAMPLES: u64 = 10;
-const LEAST_TRIAL_SAMPLES: u64 = 1;
 /// The object sizes the loads build (`with_words!` in `kernels/src/main.rs`).
 const OBJECT_SIZES: [u64; 6] = [16, 32, 64, 128, 256, 512];
 
@@ -737,7 +728,7 @@ fn main() -> ExitCode {
 
 impl PrepMemoire {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params, "the settings")
+        bench_runner::settings_read_before(&self.params)
     }
 }
 
@@ -1036,11 +1027,9 @@ fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
             .iter()
             .any(|v| v.counting == counting && p.runs(v, "B"))
     };
-    let least_samples = if trial {
-        LEAST_TRIAL_SAMPLES
-    } else {
-        LEAST_SAMPLES
-    };
+    // The least samples of a measure and of a trial; they hold too for the fresh processes of A5
+    // and of the monotony of D1, each of which gives one sample.
+    let least_samples = bench_runner::least_samples(trial);
     // Each of them gives one sample per case, or per process.
     for (variable, key, parts) in [
         ("T3DD_PREP_MEMOIRE_SAMPLES", "samples_total", SAMPLED_PARTS),
@@ -1161,10 +1150,7 @@ fn build_args(variant: &Variant, cpu: &CpuLevel) -> Vec<String> {
 }
 
 fn program(root: &Path, variant: &Variant) -> PathBuf {
-    bench_runner::released_program(
-        &root.join(BUILD_FOLDER).join(variant.name),
-        "prep-memoire-kernels",
-    )
+    bench_runner::released_program(&root.join(BUILD_FOLDER).join(variant.name), KERNELS_PROGRAM)
 }
 
 /// Whether the build of `variant` is the one asked for, from what it says (`--describe`), or
@@ -1462,21 +1448,13 @@ fn launch_params(p: &Params, launch: &Launch, run: u64) -> Value {
 }
 
 impl Bench for PrepMemoire {
-    fn name(&self) -> &'static str {
-        "prep-memoire"
+    bench_runner::bench_identity! {
+        programs: &[KERNELS_PROGRAM],
     }
 
     fn default_output(&self) -> &'static str {
         // Asked after the settings are read: the complements write a result of their own.
         self.params.as_ref().map_or(FIRST_OUTPUT, Params::output)
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
     }
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -1505,7 +1483,7 @@ impl Bench for PrepMemoire {
         written.insert("complements".into(), json!(p.complements));
         // The file of a measure without `--output`: a trial, or `--output`, writes elsewhere.
         written.insert("default_output".into(), json!(p.output()));
-        written.insert("cpu".into(), json!(CPU));
+        written.insert("cpu".into(), json!(bench_runner::PREPARATORY_CPU_LEVEL));
         written.insert("build_environment".into(), Value::Object(recorded));
         self.params = Some(p);
         Ok(Value::Object(written))
@@ -1549,7 +1527,7 @@ impl Bench for PrepMemoire {
         )?);
         // The level of the builds, read by the compiler on this machine, never assumed (its
         // `rustc -vV` is the toolchain's).
-        let cpu = named_level(&kernels, CPU)?;
+        let cpu = named_level(&kernels, bench_runner::PREPARATORY_CPU_LEVEL)?;
         let mut toolchain = cpu.toolchain()?;
         let version =
             |program: &str| text_in(&kernels, program, &["--version"]).unwrap_or_else(|e| e);
@@ -1584,7 +1562,13 @@ impl Bench for PrepMemoire {
                 log: &context.raw.join(format!("build-{}.log", variant.name)),
                 what: &cpu.build_named(&format!("the build of {}", variant.name)),
                 program: &program(root, variant),
-                describe: &["--describe", "--sizes", &sizes, "--sysctl", &sysctl],
+                describe: &[
+                    bench_runner::DESCRIBE_OPTION,
+                    "--sizes",
+                    &sizes,
+                    "--sysctl",
+                    &sysctl,
+                ],
             }
             .run(&|compiled| built_as_asked(&cpu, variant, compiled))?;
             self.replays.keep(variant.name, built.replay);
@@ -1636,7 +1620,7 @@ impl Bench for PrepMemoire {
                 let params_path = context.raw.join(format!("{label}.params.json"));
                 let output = context.raw.join(format!("{label}.json"));
                 std::fs::write(&params_path, launch_params(p, &launch, run).to_string())
-                    .map_err(|e| Stop::Failed(format!("{}: {e}", params_path.display())))?;
+                    .map_err(bench_runner::failed_on(&params_path))?;
                 if !(launch.fresh && after_fresh) {
                     std::thread::sleep(pause);
                 }
@@ -1644,9 +1628,9 @@ impl Bench for PrepMemoire {
                 eprintln!("prep-memoire: launch {label}");
                 let mut command = Command::new(program(&context.root, launch.variant));
                 command
-                    .arg("--params")
+                    .arg(bench_runner::PARAMS)
                     .arg(&params_path)
-                    .arg("--output")
+                    .arg(bench_runner::OUTPUT_OPTION)
                     .arg(&output);
                 // To this process alone: never to the command, a build or another launch.
                 command.envs(launch.allocator_options().iter().copied());
@@ -3449,7 +3433,7 @@ mod tests {
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
         let at_m2 = test_support::M2_FEATURES;
-        let cpu = test_support::aarch64_level(CPU, &at_m2);
+        let cpu = test_support::aarch64_level(bench_runner::PREPARATORY_CPU_LEVEL, &at_m2);
         let compiled = |allocator: &str, version: Option<u32>, level: bool, debug: bool| {
             let on: &[&str] = if level { &at_m2 } else { &["neon"] };
             let mut described = test_support::described("aarch64", &at_m2, on, debug);
@@ -3569,7 +3553,7 @@ mod tests {
 
     #[test]
     fn the_builds_share_one_build_folder_and_keep_their_programs_apart() {
-        let cpu = test_support::aarch64_level(CPU, &["neon"]);
+        let cpu = test_support::aarch64_level(bench_runner::PREPARATORY_CPU_LEVEL, &["neon"]);
         let (system, m3) = (
             build_args(&VARIANTS[0], &cpu),
             build_args(&VARIANTS[1], &cpu),
@@ -4006,13 +3990,10 @@ mod tests {
         let suffix = PURGE_ZERO_CANDIDATE.strip_prefix(RETURN_VARIANT);
         assert!(suffix.is_some(), "{PURGE_ZERO_CANDIDATE}");
         for written in [
-            format!("pub const PURGE_DELAY_VARIABLE: &str = \"{PURGE_DELAY_VARIABLE}\";"),
-            format!("pub const PURGE_DELAY_ZERO: &str = \"{PURGE_DELAY_ZERO}\";"),
             format!(
                 "pub const PURGE_ZERO_SUFFIX: &str = \"{}\";",
                 suffix.unwrap_or_default()
             ),
-            format!("const MIMALLOC_PREFIX: &str = \"{MIMALLOC_PREFIX}\";"),
             // The build of complement 2 names its allocator as the command names the build.
             format!("cfg!(feature = \"{RETURN_VARIANT}\") {{\n    \"{RETURN_VARIANT}\""),
         ] {

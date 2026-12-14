@@ -40,10 +40,7 @@ impl Class {
             .find(|(_, n)| *n == name)
             .map(|(c, _)| *c)
             .ok_or_else(|| {
-                format!(
-                    "unknown class '{name}'; known: {}",
-                    CLASSES.map(|(_, n)| n).join(", ")
-                )
+                bench_runner::unknown_among("class", name, &CLASSES.map(|(_, n)| n).join(", "))
             })
     }
 
@@ -124,7 +121,7 @@ fn described(
 /// counts as one where the joins read it (parts B, B4 and C); part A counts the threads that came
 /// back. A thread of no class asked poses nothing and never fails. A series with a failed pose is
 /// not the series it says: every series counts its failures (`pose_failures`), and a rule that
-/// reads one with a failure says "not measured".
+/// reads one with a failure says bench_runner::NOT_MEASURED.
 pub fn pose_failed(posed: &Value) -> bool {
     posed.is_null() || posed.get("error").is_some() || posed["degraded"] == json!(true)
 }

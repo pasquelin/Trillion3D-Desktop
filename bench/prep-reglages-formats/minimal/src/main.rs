@@ -29,6 +29,22 @@ use std::process::ExitCode;
 /// The line the bench changes for an incremental build with no candidate.
 const MARK: i64 = 0;
 
+/// What a candidate says when the file holds no integer setting to change.
+#[cfg(any(
+    feature = "json",
+    feature = "kdl",
+    feature = "ron",
+    feature = "toml",
+    feature = "toml-edit"
+))]
+const NO_INTEGER_SETTING: &str = "no integer setting";
+/// What a candidate that keeps positions says when it reads none.
+#[cfg(any(feature = "kdl-span", feature = "toml-edit"))]
+const NO_POSITION: &str = "no position";
+/// What a candidate says when the file holds no table of values.
+#[cfg(any(feature = "json", feature = "ron"))]
+const NO_TABLE_OF_VALUES: &str = "no table of values";
+
 /// One candidate: the extension of its file, and what it does with the text.
 type Candidate = (&'static str, fn(&str) -> Result<String, String>);
 

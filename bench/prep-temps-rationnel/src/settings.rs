@@ -16,7 +16,6 @@ const DEFAULT_SEED: u64 = 20_261_119;
 /// Samples of a series of T1 and T3, after the warm-up: the count of the other benches of P1;
 /// at least 10 in a measure (the demand), 1 in a trial.
 const DEFAULT_SAMPLES: u64 = 21;
-const LEAST_SAMPLES: u64 = 10;
 /// Rounds of warm-up of a group of T1 and of a format of T3, not kept: each round calls every
 /// form (or both conversions) once.
 const DEFAULT_WARMUP_ROUNDS: u64 = 2;
@@ -338,7 +337,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     let samples = whole_setting(
         "T3DD_PREP_TEMPS_SAMPLES",
         DEFAULT_SAMPLES,
-        least(LEAST_SAMPLES),
+        least(bench_runner::LEAST_SAMPLES),
     )?;
     let warmup_rounds = whole_setting(
         "T3DD_PREP_TEMPS_WARMUP_ROUNDS",

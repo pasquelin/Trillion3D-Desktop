@@ -318,7 +318,7 @@ pub fn run(p: &ParamsReader) -> Result<Value, String> {
                     pass,
                 });
             }
-            let timed = timing::measure("prep-pistes-timed", &mut cases, protocol, &label)?;
+            let timed = timing::measure(env!("CARGO_PKG_NAME"), &mut cases, protocol, &label)?;
             drop(cases);
 
             // The sequential reading against the random one at its last image: the same bits.

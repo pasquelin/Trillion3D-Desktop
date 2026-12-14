@@ -22,7 +22,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 fn main() -> ExitCode {
-    bench_runner::program_exit("prep-commandes-recherche-timed", run_mode())
+    bench_runner::program_exit(env!("CARGO_PKG_NAME"), run_mode())
 }
 
 fn run_mode() -> Result<(), String> {
@@ -33,7 +33,7 @@ fn run_mode() -> Result<(), String> {
             Ok(())
         }
         "run" => run(&args),
-        other => Err(format!("unknown mode '{other}'")),
+        other => Err(bench_runner::unknown("mode", other)),
     }
 }
 

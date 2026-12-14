@@ -2,10 +2,10 @@
 //! name; read and checked before the lock and the build (README.md, « Réglages »). The settings
 //! of each part are in `parts.rs`. The machine side's own settings are `bench-runner`'s.
 
-use bench_runner::pair::{self, PairSettings, Revision, Session};
+use bench_runner::pair::{self, Counts, PairSettings, Revision, Session};
 use bench_runner::{
-    ONE_STEP_FACTOR, Stop, bench_folder, clock_step_changes, clock_step_ns, git, given_folder,
-    setting_text, text, whole_setting,
+    ONE_STEP_FACTOR, Stop, clock_step_changes, clock_step_ns, git, setting_text, text,
+    whole_setting,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -27,7 +27,7 @@ pub const CONTROL: &str = "T3DD_ORDONNANCEUR_CONTROL";
 /// The lots kept in a launch (bench.ordonnanceur.lots).
 pub const LOTS: &str = "T3DD_ORDONNANCEUR_LOTS";
 /// The lots of warm-up (bench.ordonnanceur.warmup_lots).
-const WARMUP_LOTS: &str = "T3DD_ORDONNANCEUR_WARMUP_LOTS";
+pub const WARMUP_LOTS: &str = "T3DD_ORDONNANCEUR_WARMUP_LOTS";
 /// The launches of each build (bench.ordonnanceur.executions).
 pub const EXECUTIONS: &str = "T3DD_ORDONNANCEUR_EXECUTIONS";
 /// The budget of a call of `pump` (bench.ordonnanceur.pump_budget_ns).
@@ -40,32 +40,13 @@ pub const TASK_END_HEAD: &str = "1f911d2d9e00f16cb9bb3d25e9c58de17acf4c0f";
 /// Fixed (provenance): its first parent, the develop before the merge, whose crate the reference
 /// of `task-end` holds (the same point).
 pub const TASK_END_REFERENCE: &str = "11f3678b787a3f274c449886e2e9c315a6e5e34f";
-/// The bench's own folder in it.
-pub const WORK_FOLDER: &str = "t3dd-ordonnanceur";
-/// Setting default (bench.ordonnanceur.mainline): the branch the lots of the engine start from
-/// and merge into. The reference is the last commit of it the head took (their merge base).
-pub const DEFAULT_MAINLINE: &str = "develop";
 /// Setting default (bench.ordonnanceur.lots): the lots kept in a launch, for each path, 500:
 /// the 1 % slowest of a launch, which its 99th percentile reads, hold five lots.
 pub const DEFAULT_LOTS: u64 = 500;
-/// Setting bound (bench.ordonnanceur.lots): 100 lots kept at least in a launch of a measure, a
-/// bound of structure: the 99th percentile is read in each launch, and a lot at least must lie
-/// past it (point 30 (e)).
-pub const LEAST_LOTS: u64 = 100;
 /// Setting default (bench.ordonnanceur.warmup_lots): the lots played first and set aside, for
 /// each path of each launch, 50: a tenth of the lots kept; the table, the arena and the caches
 /// are warm well before.
 pub const DEFAULT_WARMUP_LOTS: u64 = 50;
-/// Setting bound (bench.ordonnanceur.warmup_lots): one lot at least set aside in a measure.
-pub const LEAST_WARMUP_LOTS: u64 = 1;
-/// Setting default (bench.ordonnanceur.executions): the launches of each build, 10: the same
-/// number for both, in turn; the median of several runs (rule of measure 5).
-pub const DEFAULT_EXECUTIONS: u64 = 10;
-/// Setting bound (bench.ordonnanceur.executions): four launches at least of each build in a
-/// measure, a bound of structure: the 99th percentiles of the launches are compared by their
-/// median and their interquartile range, whose quartiles fall between distinct values only from
-/// four of them (point 30 (e)).
-pub const LEAST_EXECUTIONS: u64 = 4;
 /// Setting default (bench.ordonnanceur.pump_budget_ns): the budget of a call of `pump`, 1 s:
 /// far longer than a round of `fire`, a drain of the inbox of `bound` or a chain of
 /// `retake`; a call never stops on it here, its search finding nothing after its work.
@@ -113,18 +94,15 @@ pub fn resolution(path: &str, units: u64, step: f64, cycle_mhz: u64) -> Value {
 /// Every setting of the bench, its default when unset; a trial lowers the least counts of a
 /// measure, and does not refuse a step of the clock too coarse for N (it writes it).
 pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
-    let (head, reference, mainline) = pair::revisions(&FRAME, root, DEFAULT_MAINLINE)?;
-    let work = bench_folder(root, WORK, &given_folder(WORK)?, WORK_FOLDER)?;
-    let bench_commit = pair::bench_commit(root)?;
+    let session = Session::open(&FRAME, root)?;
 
     let all = parts::read()?;
     let part = &all.played;
-    // The lots and the launches are bounded by `enough_for_a_tail` alone, with their true bound.
-    let lots = whole_setting(LOTS, DEFAULT_LOTS, pair::CHECKED_BY_THE_TAIL)?;
-    let warmup_least = if trial { 0 } else { LEAST_WARMUP_LOTS };
-    let warmup_lots = whole_setting(WARMUP_LOTS, DEFAULT_WARMUP_LOTS, warmup_least)?;
-    let executions = whole_setting(EXECUTIONS, DEFAULT_EXECUTIONS, pair::CHECKED_BY_THE_TAIL)?;
-    enough_for_a_tail(lots, executions, trial)?;
+    let Counts {
+        lots,
+        warmup_lots,
+        executions,
+    } = Counts::read(&FRAME, (DEFAULT_LOTS, DEFAULT_WARMUP_LOTS), trial)?;
     let pump_budget_ns = whole_setting(PUMP_BUDGET_NS, DEFAULT_PUMP_BUDGET_NS, 1)?;
     let cycle_mhz = whole_setting(CYCLE_MHZ, DEFAULT_CYCLE_MHZ, 1)?;
     let cycle = cycle_provenance(
@@ -168,12 +146,12 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         )));
     }
 
-    let same_crate = head.tree == reference.tree;
+    let same_crate = session.same_crate();
     check_task_end(
         root,
         part.part,
         same_crate,
-        (&head, &reference),
+        (&session.head, &session.reference),
         setting_text(REFERENCE)?.is_some(),
         trial,
     )?;
@@ -181,7 +159,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     differing.extend(pair::differing(&[
         ("lots", lots, DEFAULT_LOTS),
         ("warmup", warmup_lots, DEFAULT_WARMUP_LOTS),
-        ("executions", executions, DEFAULT_EXECUTIONS),
+        ("executions", executions, pair::DEFAULT_EXECUTIONS),
     ]));
     let variant = pair::variant_parts(part.all_paths, &part.paths, &differing, same_crate);
     let mut params = part.params.clone();
@@ -194,59 +172,33 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     params["pump_budget_ns"] = json!(pump_budget_ns);
     // Every setting of the bench by its variable, as in force: what a control of the session
     // must share with its measure, but the reference and the control's file.
-    let mut by_variable = json!({
-        HEAD: head.commit,
-        REFERENCE: reference.commit,
-        MAINLINE: mainline,
-        WORK: work.folder.display().to_string(),
-        CONTROL: control_named,
-        LOTS: lots,
-        WARMUP_LOTS: warmup_lots,
-        EXECUTIONS: executions,
-        PUMP_BUDGET_NS: pump_budget_ns,
-        CYCLE_MHZ: cycle_mhz,
-    });
+    let mut by_variable = session.by_variable(&FRAME, control_named.as_deref());
+    by_variable[LOTS] = json!(lots);
+    by_variable[WARMUP_LOTS] = json!(warmup_lots);
+    by_variable[EXECUTIONS] = json!(executions);
+    by_variable[PUMP_BUDGET_NS] = json!(pump_budget_ns);
+    by_variable[CYCLE_MHZ] = json!(cycle_mhz);
     for (variable, value) in &all.by_variable {
         by_variable[variable] = value.clone();
     }
-    let control = pair::control::of_the_run(
-        &FRAME,
-        same_crate,
-        control_named.as_deref(),
-        &bench_commit,
-        &by_variable,
-    )?;
+    let control = session.control(&FRAME, control_named.as_deref(), &by_variable)?;
     let mut defaults = all.defaults.clone();
-    defaults["mainline"] = json!(DEFAULT_MAINLINE);
+    defaults["mainline"] = json!(pair::DEFAULT_MAINLINE);
     defaults["lots"] = json!(DEFAULT_LOTS);
     defaults["warmup_lots"] = json!(DEFAULT_WARMUP_LOTS);
-    defaults["executions"] = json!(DEFAULT_EXECUTIONS);
+    defaults["executions"] = json!(pair::DEFAULT_EXECUTIONS);
     defaults["pump_budget_ns"] = json!(DEFAULT_PUMP_BUDGET_NS);
     defaults["cycle_mhz"] = json!(DEFAULT_CYCLE_MHZ);
-    let written = json!({
-        "head": head.written(&FRAME),
-        "reference": reference.written(&FRAME),
-        "mainline": mainline,
-        "same_crate_both_sides": same_crate,
-        "control": control.written(),
-        "settings_by_variable": by_variable,
-        "work_folder": WORK,
-        "executions_per_build": executions,
-        "part": part.part.name(),
-        "params": params,
-        "cycle_mhz": cycle_mhz,
-        "cycle": cycle,
-        "resolution_at_the_start": resolutions,
-        "defaults": defaults,
-    });
+    let mut written = session.written(&FRAME, &control, &by_variable, executions);
+    written["part"] = json!(part.part.name());
+    written["params"] = params.clone();
+    written["cycle_mhz"] = json!(cycle_mhz);
+    written["cycle"] = cycle;
+    written["resolution_at_the_start"] = json!(resolutions);
+    written["defaults"] = defaults;
     Ok(Settings {
         common: PairSettings {
-            session: Session {
-                bench_commit,
-                head,
-                reference,
-                work,
-            },
+            session,
             executions,
             paths: part.paths.clone(),
             params,
@@ -404,20 +356,6 @@ fn check_task_end(
     )))
 }
 
-/// Refuses, in a measure, fewer lots kept in a launch than [`LEAST_LOTS`] or fewer launches of
-/// each build than [`LEAST_EXECUTIONS`]: under them, the 99th percentile of a launch, or the
-/// spread of those percentiles from one launch to the next, is not read (point 30 (e)). A trial,
-/// which decides nothing, is refused only under one lot or one launch. The one check of both
-/// counts, with its true bound: never a first refusal at a lesser one.
-fn enough_for_a_tail(lots: u64, executions: u64, trial: bool) -> Result<(), Stop> {
-    pair::enough_for_a_tail(
-        &FRAME,
-        (lots, executions),
-        (LEAST_LOTS, LEAST_EXECUTIONS),
-        trial,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,30 +444,5 @@ mod tests {
             refused(&run(false, false, "other", "x", Some("b"))).len(),
             3
         );
-    }
-
-    /// Under 100 lots kept in a launch or 4 launches of each build, a measure is refused at the
-    /// start: its tail would not be read; a trial is not.
-    #[test]
-    fn too_few_lots_or_launches_for_a_tail_are_refused() {
-        assert!(enough_for_a_tail(100, 4, false).is_ok());
-        assert!(matches!(
-            enough_for_a_tail(99, 4, false),
-            Err(Stop::Usage(_))
-        ));
-        assert!(matches!(
-            enough_for_a_tail(100, 3, false),
-            Err(Stop::Usage(_))
-        ));
-        assert!(enough_for_a_tail(1, 1, true).is_ok());
-        // Zero is refused once, by the true bound: of a measure, of a trial.
-        let said = |lots, executions, trial| match enough_for_a_tail(lots, executions, trial) {
-            Err(Stop::Usage(message)) => message,
-            _ => String::new(),
-        };
-        assert!(said(0, 4, false).contains("at least 100 in a measure, not 0"));
-        assert!(said(100, 0, false).contains("at least 4 in a measure, not 0"));
-        assert!(said(0, 1, true).contains("at least 1 in a trial, not 0"));
-        assert!(said(1, 0, true).contains("at least 1 in a trial, not 0"));
     }
 }

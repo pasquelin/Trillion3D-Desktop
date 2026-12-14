@@ -10,16 +10,9 @@
 use serde_json::{Value, json};
 
 use super::Build;
-use crate::{Gap, noise_gap, noise_threshold, quantile};
-
-/// Fixed (math): the quantile of the median, the 50th percentile.
-const P50: f64 = 0.5;
-/// Fixed (math): the quantile of the 99th percentile.
-const P99: f64 = 0.99;
-/// Fixed (math): the quantile of the lower quartile.
-const Q1: f64 = 0.25;
-/// Fixed (math): the quantile of the upper quartile.
-const Q3: f64 = 0.75;
+use crate::{
+    Gap, LOWER_QUARTILE, MEDIAN, P99, UPPER_QUARTILE, noise_gap, noise_threshold, quantile,
+};
 
 /// What the rule reads of a set of values.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -50,11 +43,11 @@ impl Summary {
         let q = |p| quantile(&sorted, p);
         Summary {
             count: sorted.len(),
-            p50: q(P50),
+            p50: q(MEDIAN),
             p99: q(P99),
-            q1: q(Q1),
-            q3: q(Q3),
-            iqr: q(Q3) - q(Q1),
+            q1: q(LOWER_QUARTILE),
+            q3: q(UPPER_QUARTILE),
+            iqr: q(UPPER_QUARTILE) - q(LOWER_QUARTILE),
             min: sorted.first().copied().unwrap_or(f64::NAN),
             max: sorted.last().copied().unwrap_or(f64::NAN),
         }

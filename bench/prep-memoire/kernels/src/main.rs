@@ -40,6 +40,7 @@ mod part_f;
 mod part_g;
 mod platform;
 mod pools;
+mod purge;
 
 use bench_runner::ParamsReader;
 use harness::{Job, Record, interleave};
@@ -231,7 +232,7 @@ impl Startup {
 fn main() -> ExitCode {
     let started = startup();
     bench_runner::program_exit_with(
-        "prep-memoire-kernels",
+        env!("CARGO_PKG_NAME"),
         run(started),
         bench_runner::EXIT_USAGE,
     )
@@ -251,20 +252,25 @@ enum Asked {
 }
 
 fn arguments() -> Result<Asked, String> {
-    let line = bench_runner::TimedLaunch::read(&["--sizes", "--sysctl", "--params", "--output"])?;
+    let line = bench_runner::TimedLaunch::read(&[
+        "--sizes",
+        "--sysctl",
+        bench_runner::PARAMS,
+        bench_runner::OUTPUT_OPTION,
+    ])?;
     match (
         line.describes(),
         line.given("--sizes"),
         line.given("--sysctl"),
-        line.given("--params"),
-        line.given("--output"),
+        line.given(bench_runner::PARAMS),
+        line.given(bench_runner::OUTPUT_OPTION),
     ) {
         (true, Some(_), Some(sysctl), None, None) => Ok(Asked::Describe {
             sizes: line.counts("--sizes")?,
             sysctl: sysctl.to_owned(),
         }),
         (false, None, None, Some(_), Some(output)) => {
-            let (params, source) = line.params_file("--params")?;
+            let (params, source) = line.params_file(bench_runner::PARAMS)?;
             Ok(Asked::Launch {
                 params,
                 source,
@@ -302,8 +308,8 @@ fn run(started: Startup) -> Result<(), String> {
         return Err(format!(
             "a launch of the mode purge-zero must receive {}={} and no other variable of \
              mimalloc; it received {}",
-            global::PURGE_DELAY_VARIABLE,
-            global::PURGE_DELAY_ZERO,
+            purge::PURGE_DELAY_VARIABLE,
+            purge::PURGE_DELAY_ZERO,
             Value::Object(global::allocator_environment())
         ));
     }

@@ -310,7 +310,7 @@ pub fn play(posters: u32, retake: &Retake, topology: &CpuTopology) -> Result<Pla
 pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
     let mut posters = Vec::new();
     for name in params.texts("paths")? {
-        posters.push(posters_of(&name).ok_or_else(|| format!("unknown path '{name}'"))?);
+        posters.push(posters_of(&name).ok_or_else(|| bench_runner::unknown("path", &name))?);
     }
     let retake = Retake {
         chain: params.whole("chain")?,

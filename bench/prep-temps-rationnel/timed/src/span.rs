@@ -123,9 +123,10 @@ pub fn span(
             (first, first + calls - 1)
         }
         _ => {
-            return Err(format!(
-                "unknown family '{family}'; known: {}",
-                FAMILIES.join(", ")
+            return Err(bench_runner::unknown_among(
+                "family",
+                family,
+                &FAMILIES.join(", "),
             ));
         }
     };

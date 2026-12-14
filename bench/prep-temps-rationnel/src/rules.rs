@@ -227,7 +227,7 @@ impl Reading {
 
 /// A count as a gap writes it: the count, or `not measured` when it was not found.
 fn shown(count: Option<u64>) -> String {
-    count.map_or_else(|| "not measured".to_owned(), |n| n.to_string())
+    count.map_or_else(|| bench_runner::NOT_MEASURED.to_owned(), |n| n.to_string())
 }
 
 /// Rule 3: zero everywhere, or a defect of the design's formula, named: the instants (the
@@ -432,7 +432,7 @@ mod tests {
             read["cases_skipped"],
             json!([{ "rate": "120", "family": "start", "missing": ["reference_integer"] }])
         );
-        assert!(verdict(&read).starts_with("not measured"));
+        assert!(verdict(&read).starts_with(bench_runner::NOT_MEASURED));
         // Beside a case read, the verdict is partial and names the case skipped.
         let mut partial = group(60, "day_end", 2.0, 2.0, 2.0);
         if let Some(forms) = partial["forms"].as_array_mut() {
@@ -498,8 +498,8 @@ mod tests {
         assert!(verdict(&rule_2(Some(&den1_slower))).contains("goes back to the architect"));
         // Past 64 bits is published only.
         let past = json!({ "groups": [group(120, "past_64_bits", 9.0, 2.0, 2.0)] });
-        assert!(verdict(&rule_2(Some(&past))).starts_with("not measured"));
-        assert!(verdict(&rule_2(None)).starts_with("not measured"));
+        assert!(verdict(&rule_2(Some(&past))).starts_with(bench_runner::NOT_MEASURED));
+        assert!(verdict(&rule_2(None)).starts_with(bench_runner::NOT_MEASURED));
     }
 
     /// The branch serves every whole rate once kept: it is read in every case, also where the
@@ -576,8 +576,12 @@ mod tests {
         unread["formats"][0]
             .as_object_mut()
             .map(|f| f.remove("skipped_codes"));
-        assert!(verdict(&rule_3(Some(&clean), Some(&unread))).starts_with("not measured"));
-        assert!(verdict(&rule_3(Some(&json!({})), Some(&t3))).starts_with("not measured"));
+        assert!(
+            verdict(&rule_3(Some(&clean), Some(&unread))).starts_with(bench_runner::NOT_MEASURED)
+        );
+        assert!(
+            verdict(&rule_3(Some(&json!({})), Some(&t3))).starts_with(bench_runner::NOT_MEASURED)
+        );
         assert!(verdict(&rule_3(Some(&clean), None)).contains("T3 did not run"));
         let mut late = timecode_clean();
         late["formats"][0]["days_apart"]["last_image_of_a_day_right"] = json!(false);

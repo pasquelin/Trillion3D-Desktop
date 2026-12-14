@@ -21,6 +21,9 @@
 //! the same launches in turn, it reads one against the other; a variant names its result after
 //! itself (`Settings::variant_parts`).
 
+// The verdicts of the drift, one file for the measured program and the rules.
+#[path = "../timed/src/drift.rs"]
+mod drift;
 mod rules;
 mod settings;
 
@@ -34,23 +37,12 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 use std::time::Duration;
 
-/// The folder of the timed program, relative to the root, and the build folder.
-const TIMED: &str = "bench/prep-frame-attente/timed";
-const BUILD_FOLDER: &str = "target/bench/prep-frame-attente-timed";
-
 /// The timed program, its folders and the packages its result records.
-const TIMED_BUILD: TimedProgram<'static> = TimedProgram {
-    bench: "prep-frame-attente",
-    folder: TIMED,
-    build_folder: BUILD_FOLDER,
-    recorded_packages: &RECORDED_PACKAGES,
-    program: "prep-frame-attente-timed",
-};
-/// Where the CPU level of the build is read, written in the result with it.
-const CPU_READ_IN: &str = "the folder of the timed program (its toolchain)";
+const TIMED_BUILD: TimedProgram<'static> =
+    bench_runner::timed_program!("timed", &RECORDED_PACKAGES);
 
 /// The program the bench runs and measures, as `ps` names it.
-const MEASURED_PROGRAMS: &[&str] = &["prep-frame-attente-timed"];
+const TIMED_PROGRAM: &str = TIMED_BUILD.program;
 
 /// The packages whose version and licence the result writes.
 const RECORDED_PACKAGES: [&str; 8] = [
@@ -80,7 +72,7 @@ fn main() -> ExitCode {
 
 impl PrepFrame {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        bench_runner::read_before(&self.settings, "the settings")
+        bench_runner::settings_read_before(&self.settings)
     }
 
     /// Runs one launch of the timed program; its summary.
@@ -94,12 +86,18 @@ impl PrepFrame {
         let output = context.raw.join(format!("{name}.json"));
         let raw = context.raw.join(format!("{name}-samples.json"));
         let status = Command::new(TIMED_BUILD.program_path(&context.root))
-            .args(["--part", part, "--params", &params.to_string(), "--output"])
+            .args([
+                bench_runner::PART_OPTION,
+                part,
+                bench_runner::PARAMS,
+                &params.to_string(),
+                bench_runner::OUTPUT_OPTION,
+            ])
             .arg(&output)
             .arg("--raw")
             .arg(&raw)
             .status()
-            .map_err(|e| Stop::Failed(format!("prep-frame-attente-timed: {e}")))?;
+            .map_err(bench_runner::not_run(TIMED_PROGRAM))?;
         if !status.success() {
             return Err(Stop::Failed(format!("the part {name} failed ({status})")));
         }
@@ -137,9 +135,9 @@ fn tell(to: &mut ChildStdin, word: &str) -> Result<(), Stop> {
 fn sleeper(context: &Context, s: &Settings, period_ns: u64) -> Result<Value, Stop> {
     let mut child = Command::new(TIMED_BUILD.program_path(&context.root))
         .args([
-            "--part",
+            bench_runner::PART_OPTION,
             "sleeper",
-            "--params",
+            bench_runner::PARAMS,
             &json!({ "period_ns": period_ns }).to_string(),
         ])
         .stdin(Stdio::piped())
@@ -196,8 +194,7 @@ fn watch(
         format!("c-{period_ns}")
     };
     let top_file = context.raw.join(format!("{name}-top.txt"));
-    std::fs::write(&top_file, &top)
-        .map_err(|e| Stop::Failed(format!("{}: {e}", top_file.display())))?;
+    std::fs::write(&top_file, &top).map_err(bench_runner::failed_on(&top_file))?;
     let seen = read_top(&top, child.id(), s.c_top_interval_s);
     Ok(json!({
         "launch": name,
@@ -209,8 +206,6 @@ fn watch(
 
 /// The columns asked of `top`; `read_top` reads them by these names.
 const TOP_STATS: &str = "pid,cpu,csw,idlew,instrs,cycles";
-
-const SECONDS_PER_DAY: u64 = 86_400;
 
 /// `HH:MM:SS` in seconds of the day.
 fn seconds_of_day(time: &str) -> Option<u64> {
@@ -271,7 +266,7 @@ fn read_top(text: &str, pid: u32, interval_s: u64) -> Value {
         times.last().copied().flatten(),
     ) {
         (Some(first), Some(last)) if rows.len() > 1 => (
-            (last + SECONDS_PER_DAY - first) % SECONDS_PER_DAY,
+            (last + bench_runner::SECONDS_PER_DAY - first) % bench_runner::SECONDS_PER_DAY,
             "clock lines",
         ),
         _ => (rows.len().saturating_sub(1) as u64 * interval_s, "interval"),
@@ -302,28 +297,15 @@ fn read_top(text: &str, pid: u32, interval_s: u64) -> Value {
 }
 
 impl Bench for PrepFrame {
-    fn name(&self) -> &'static str {
-        "prep-frame-attente"
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT.get()
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    bench_runner::bench_identity! {
+        default_output: OUTPUT.get(),
+        programs: &[TIMED_PROGRAM],
     }
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
-        self.built.environment = bench_runner::rust_build_environment_or_stop()?;
         OUTPUT.name(&s.variant_parts());
-        let mut written = s.written();
-        written["build_environment"] = json!(self.built.environment);
+        let written = self.built.with_build_environment(s.written())?;
         self.settings = Some(s);
         Ok(written)
     }
@@ -360,13 +342,7 @@ impl Bench for PrepFrame {
         }
         let questions = rules::read(s, &a, &b, &c, &d);
         let conductor_class = rules::conductor_class(s, &a);
-        let cpu = bench_runner::read_before(&self.built.cpu, "the CPU level")?;
-        Ok(json!({
-            "toolchain": self.built.toolchain,
-            "resolved_versions": self.built.versions,
-            "cpu_level": cpu.written_with_default_check(&self.built.compiled, CPU_READ_IN),
-            "build": self.built.replay,
-            "compiled": self.built.compiled,
+        self.built.result_with(json!({
             "noise_rule": rules::noise_rule(),
             "questions": questions,
             "conductor_class": conductor_class,
@@ -381,7 +357,7 @@ impl Bench for PrepFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::{aarch64_level, pinned_profile_mismatch};
+    use bench_runner::test_support::pinned_profile_mismatch;
     use bench_runner::{PINNED_RELEASE, machine_cpu};
 
     #[test]
@@ -446,17 +422,6 @@ mod tests {
         assert_eq!(
             floor_in(quoted, "x86_64-unknown-linux-gnu"),
             Some("x86-64-v2")
-        );
-    }
-
-    /// The build of the timed program is made in its folder, its target folder at the root
-    /// (the level of the line, `bench_runner::release_build_args`).
-    #[test]
-    fn the_build_line_is_made_in_the_folder_of_the_timed_program() {
-        let m2 = aarch64_level("apple-m2", &["neon"]);
-        assert!(
-            bench_runner::replay_in(TIMED, TIMED_BUILD.build_args(&m2))
-                .starts_with("(cd bench/prep-frame-attente/timed && cargo build")
         );
     }
 

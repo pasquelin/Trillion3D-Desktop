@@ -17,7 +17,7 @@ use crate::forms::{
 use crate::params::RateParams;
 use crate::span::{Span, span, uses_64_bits};
 use crate::stats::{nanos, series, stream, tag};
-use bench_runner::{ParamsReader, clock_step_changes, clock_step_ns};
+use bench_runner::{ParamsReader, clock_step_changes, clock_step_or_refusal};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::time::Instant;
@@ -183,7 +183,7 @@ pub fn run(r: &ParamsReader) -> Result<Value, String> {
         return Err("calls and samples must be at least 1".into());
     }
     let changes = clock_step_changes()?;
-    let step = clock_step_ns(changes).ok_or("the step of the clock cannot be read")?;
+    let step = clock_step_or_refusal(changes)?;
     let mut groups = Vec::new();
     for &rate in &rates {
         for family in &families {

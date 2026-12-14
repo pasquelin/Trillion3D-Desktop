@@ -278,7 +278,7 @@ pub fn paths_of<P: Copy + PartialEq>(
 ) -> Result<Vec<P>, String> {
     let mut asked = Vec::new();
     for name in params.texts("paths")? {
-        asked.push(named(all, name_of, &name).ok_or_else(|| format!("unknown path '{name}'"))?);
+        asked.push(named(all, name_of, &name).ok_or_else(|| bench_runner::unknown("path", &name))?);
     }
     Ok(all.iter().copied().filter(|p| asked.contains(p)).collect())
 }
@@ -303,8 +303,7 @@ pub const READ_WITHIN_NS: &str = "read_within_ns";
 /// `read_within_ns`, which the rule divides by N — the one source of it), then the step of the
 /// clock read once, over `changes` changes, outside any lot.
 pub fn result(changes: u64, mut played: Vec<Value>) -> Result<Value, String> {
-    let step = bench_runner::clock_step_ns(changes)
-        .ok_or("the step of the clock was not read: no change asked")?;
+    let step = bench_runner::clock_step_or_refusal(changes)?;
     for path in &mut played {
         let within = path[READ_WITHIN_NS].as_f64().unwrap_or(0.0);
         path["resolution_ns"] = json!(step.max(within));

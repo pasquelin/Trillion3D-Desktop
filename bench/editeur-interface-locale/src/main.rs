@@ -22,8 +22,8 @@ mod journal;
 use bench_runner::{Bench, Context, Gap, Stop, bounded_whole_setting, whole_setting};
 use editor_run::{BuiltEditor, EDITOR, MILLI, build_editor, launch, losses};
 use journal::{
-    Image, MEDIAN, cadence, images, presented_and_replaced, screen_period_ms, shown_ms,
-    skipped_share, summary,
+    Image, cadence, images, presented_and_replaced, screen_period_ms, shown_ms, skipped_share,
+    summary,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -151,7 +151,7 @@ fn local_figures(read: &[Image], work_most_us: u64) -> Value {
     let whole = read.iter().filter(|image| image.whole).count();
     let mut sorted = work.clone();
     sorted.sort_by(f64::total_cmp);
-    let median = bench_runner::quantile(&sorted, MEDIAN);
+    let median = bench_runner::quantile(&sorted, bench_runner::MEDIAN);
     json!({
         "work_ms": summary(&work),
         "bytes_sent": summary(&bytes),
@@ -194,20 +194,9 @@ fn settled(
 }
 
 impl Bench for LocalChange {
-    fn name(&self) -> &'static str {
-        "editeur-interface-locale"
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        &[EDITOR]
+    bench_runner::bench_identity! {
+        default_output: OUTPUT,
+        programs: &[EDITOR],
     }
 
     fn settings(&mut self, _root: &Path, _trial: bool) -> Result<Value, Stop> {
@@ -281,8 +270,8 @@ impl Bench for LocalChange {
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let settings = *bench_runner::read_before(&self.settings, "the settings")?;
-        let editor = bench_runner::read_before(&self.editor, "the build of the editor")?;
+        let settings = *bench_runner::settings_read_before(&self.settings)?;
+        let editor = bench_runner::read_before(&self.editor, editor_run::THE_EDITOR_BUILD)?;
         let (many, few) = settings.in_flight;
         // The sweeps once each; the turns of the camera, each count of images in flight
         // `spin_runs` times, in turn, the order of each pair turned round.
@@ -364,7 +353,7 @@ impl Bench for LocalChange {
                 "presented_and_replaced": counts,
                 "share_skipped": share,
                 "end_lines": run.stdout,
-                "machine_not_at_rest": context.not_at_rest_around("the launch", &before, &after),
+                "machine_not_at_rest": context.not_at_rest_around(bench_runner::THE_LAUNCH, &before, &after),
             }));
         }
         let ((many_skipped, many_deviation), (few_skipped, few_deviation)) = &spun;
@@ -422,7 +411,7 @@ fn t_lat_2(many: (f64, f64), few: (f64, f64)) -> (Option<bool>, &'static str) {
             Some(true),
             "the few skip no more than the many: take the few",
         ),
-        Gap::NotMeasured => (None, bench_runner::GAP_NOT_MEASURED),
+        Gap::NotMeasured => (None, bench_runner::NOT_MEASURED),
     }
 }
 
@@ -459,7 +448,12 @@ mod tests {
             Some(false),
             "the many fewer, beyond the noise"
         );
-        assert_eq!(t_lat_2((f64::NAN, 0.0), (0.1, 0.0)).0, None, "not measured");
+        assert_eq!(
+            t_lat_2((f64::NAN, 0.0), (0.1, 0.0)).0,
+            None,
+            "{}",
+            bench_runner::NOT_MEASURED
+        );
         let Ok(((median, range), _)) = spread(&[1.0, 2.0, 3.0, 4.0, 5.0]) else {
             panic!("a spread of five values");
         };

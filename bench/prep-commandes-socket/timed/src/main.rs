@@ -28,20 +28,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 fn main() -> ExitCode {
-    bench_runner::program_exit("prep-commandes-socket-timed", run_mode())
+    bench_runner::program_exit(env!("CARGO_PKG_NAME"), run_mode())
 }
 
 fn run_mode() -> Result<(), String> {
     let args = Args::parse(std::env::args().skip(1))?;
     match args.mode() {
-        "describe" => {
-            println!("{}", prep_commandes_probe::describe());
-            Ok(())
-        }
+        "describe" => prep_commandes_probe::print_description(),
         "server" => server(&args),
         "relay" => relay::main(&args),
         "run" => Plan::read(&args)?.run(),
-        other => Err(format!("unknown mode '{other}'")),
+        other => Err(bench_runner::unknown("mode", other)),
     }
 }
 
@@ -59,7 +56,7 @@ fn pose_server_class(role: &str) {
 fn server(args: &Args) -> Result<(), String> {
     let class = args.text("class")?.to_owned();
     if !prep_commandes_probe::is_class(&class) {
-        return Err(format!("unknown class '{class}'"));
+        return Err(bench_runner::unknown("class", &class));
     }
     let _ = SERVER_CLASS.set(class);
     let config = Config {
@@ -238,7 +235,7 @@ impl Plan {
         match transport {
             "unix" => Ok(format!("unix:{}", self.socket_path(name))),
             "tcp" => Ok("tcp:127.0.0.1:0".to_owned()),
-            other => Err(format!("unknown transport '{other}'")),
+            other => Err(bench_runner::unknown("transport", other)),
         }
     }
 
@@ -582,7 +579,7 @@ mod tests {
     /// The command line of the tests.
     const WORDS: &[&str] = &[
         "run",
-        "--output",
+        bench_runner::OUTPUT_OPTION,
         "o",
         "--scratch",
         "/tmp",

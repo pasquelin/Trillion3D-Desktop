@@ -4,9 +4,10 @@
 //! one that wins beyond the noise of DEC-103 is taken, whatever the gain, the fallback in the
 //! noise. The absolute budgets, and the series the rules read, are the demand's, not settings of
 //! the bench: changing one changes the question, not the measure. A rule whose figures are missing says
-//! "not measured". A centile that the number of its samples does not let one read is
+//! bench_runner::NOT_MEASURED. A centile that the number of its samples does not let one read is
 //! "indicative": no rule reads it.
 
+use crate::mixes::{FRAME_ALONE, MIX_BACKGROUND, MIX_UTILITY};
 use crate::params::{CHASE_LEV, FIXED_CAPACITY, LOADS, PAIRS, Params, SERVICE_SERIES};
 use bench_runner::{
     BELOW_THE_CLOCK, Gap, IN_THE_NOISE, ONE_STEP_FACTOR, Stop, noise_gap, noise_gap_of_means,
@@ -101,10 +102,6 @@ pub const MODES_READ: [&str; 3] = [INTERACTIVE, ROUND_ROBIN, UTILITY];
 /// threads.
 pub const MIX_FRAME_THREADS: u64 = 8;
 pub const MIX_SERVICE_THREADS: u64 = 4;
-/// The run of the frame threads alone beside a mix, and the mixes.
-const FRAME_ALONE: &str = "frame-alone";
-const MIX_UTILITY: &str = "mix-utility";
-const MIX_BACKGROUND: &str = "mix-background";
 /// B1, the primitive the rules of part B read.
 pub const B1: &str = "std-park";
 /// The sleeps whose p99 on the waker's side the primitive rule reads, for each pair (a case
@@ -266,7 +263,7 @@ fn percent(share: f64) -> String {
 }
 
 fn not_measured(why: &str) -> Value {
-    json!({ "verdict": "not measured", "why": why })
+    json!({ "verdict": bench_runner::NOT_MEASURED, "why": why })
 }
 
 /// Whether every thread of `series` posed the class it asked: its count of failed poses
@@ -276,7 +273,7 @@ fn posed(series: &Value) -> bool {
     series["pose_failures"].as_u64() == Some(0)
 }
 
-/// Why a rule that reads `which`, where a class was not posed as asked, says "not measured".
+/// Why a rule that reads `which`, where a class was not posed as asked, says bench_runner::NOT_MEASURED.
 fn not_posed_because(which: &str) -> String {
     format!(
         "a class was not posed as asked in {which} (pose_failures): the series is not the one it says"
@@ -595,7 +592,7 @@ fn service_class(a: &Value) -> Value {
                 _ if !posed(run) => not_posed_said(&format!("the {UTILITY} run at {ORIENTATION_THREADS} threads")),
                 Some(e) if e >= UTILITY_EFFICIENCY_SHARE => "the utility class steers the service to the efficiency cores on this machine".to_owned(),
                 Some(_) => format!("under {}: the design writes it as a risk", percent(UTILITY_EFFICIENCY_SHARE)),
-                None => "not measured".to_owned(),
+                None => bench_runner::NOT_MEASURED.to_owned(),
             },
         })
     });
@@ -2431,7 +2428,7 @@ fn reread(e: &Value) -> Value {
             "{REREAD_INTERVAL_MS} ms for hw.perflevel0.logicalcpu alone; the rest on command"
         ),
         (Some(_), Some(_)) => format!("{SLOW_REREAD_INTERVAL_MS} ms"),
-        _ => "not measured".to_owned(),
+        _ => bench_runner::NOT_MEASURED.to_owned(),
     };
     json!({
         "verdict": verdict,
@@ -2493,7 +2490,7 @@ fn weight(f: &Value) -> Value {
         "verdict": match added {
             Some(s) if s > WEIGHT_COLD_SECONDS => format!("the dependencies add more than {WEIGHT_COLD_SECONDS} s to a cold build: the design signals it in the report of P1"),
             Some(_) => "published".to_owned(),
-            None => "not measured".to_owned(),
+            None => bench_runner::NOT_MEASURED.to_owned(),
         },
         "cold_seconds_added_by_c_over_a_p50": added,
         "cold_seconds_added_by_b_over_a_p50": cold("b-").zip(cold("a-")).map(|(b, a)| b - a),
@@ -2583,7 +2580,7 @@ mod tests {
         let mut bare = mode("round-robin-47", 8, 0.95, 112.0, 1.0);
         bare["roles"]["thread"]["thread_p10_iterations_per_second"] = json!({ "count": 0 });
         let a = part_a(json!([mode("interactive", 8, 0.9, 100.0, 1.0), bare]));
-        assert_eq!(frame_class(&a)["verdict"], "not measured");
+        assert_eq!(frame_class(&a)["verdict"], bench_runner::NOT_MEASURED);
     }
 
     fn mode(mode: &str, threads: u64, share: f64, p10: f64, iqr: f64) -> Value {
@@ -2677,7 +2674,7 @@ mod tests {
             frame_run(FRAME_ALONE, 100.0, 0.1, 0.0),
             frame_run(MIX_UTILITY, 98.0, 0.1, 0.0),
         ]));
-        assert_eq!(service_class(&a)["verdict"], "not measured");
+        assert_eq!(service_class(&a)["verdict"], bench_runner::NOT_MEASURED);
     }
 
     #[test]
@@ -2811,7 +2808,7 @@ mod tests {
         );
         assert_eq!(
             speed_bar_second_pass(&Value::Null)["verdict"],
-            "not measured"
+            bench_runner::NOT_MEASURED
         );
     }
 
@@ -2861,7 +2858,7 @@ mod tests {
         assert!(
             stealing(&broken, &Value::Null)["verdict"]
                 .as_str()
-                .is_some_and(|t| t.starts_with("not measured"))
+                .is_some_and(|t| t.starts_with(bench_runner::NOT_MEASURED))
         );
         let short = json!({ "series": [c4_series(CHASE_LEV, 64, 2, 100.0, 0)] });
         assert!(
@@ -2871,7 +2868,7 @@ mod tests {
         );
         assert_eq!(
             stealing(&Value::Null, &Value::Null)["verdict"],
-            "not measured"
+            bench_runner::NOT_MEASURED
         );
     }
 
@@ -3042,10 +3039,13 @@ mod tests {
             .as_str()
             .is_some_and(|d| d.ends_with("published, not decided"))
         );
-        assert_eq!(service_series(&Value::Null)["verdict"], "not measured");
+        assert_eq!(
+            service_series(&Value::Null)["verdict"],
+            bench_runner::NOT_MEASURED
+        );
         assert_eq!(
             service_series(&json!({ "runs": [service_run("economy", 1.0, 1.0)] }))["verdict"],
-            "not measured"
+            bench_runner::NOT_MEASURED
         );
     }
 
@@ -3110,11 +3110,14 @@ mod tests {
                 .as_str()
                 .is_some_and(|r| r.starts_with("a limit of the design"))
         );
-        assert_eq!(speed_probe(&json!({}))["verdict"], "not measured");
+        assert_eq!(
+            speed_probe(&json!({}))["verdict"],
+            bench_runner::NOT_MEASURED
+        );
         // Only cases not played: not measured, the cases published.
         let v = speed_probe(&json!({ "A5": { "result": {
             "speed_probe_not_played": "not played: no unbridled reference" } } }));
-        assert_eq!(v["verdict"], "not measured");
+        assert_eq!(v["verdict"], bench_runner::NOT_MEASURED);
         assert_eq!(v["cases"].as_array().map(Vec::len), Some(1));
         assert_eq!(speed_probe(&parts)["cases_played"], 5);
         // A play blocked because the ratio of the levels is not measured: counted apart, its
@@ -3213,7 +3216,7 @@ mod tests {
         );
         // Not measured (no series at C3_PRODUCERS producers): the same decided_by.
         let none = bounded_queue(&json!({ "c3_array_queue": { "runs": [] } }));
-        assert_eq!(none["verdict"], "not measured");
+        assert_eq!(none["verdict"], bench_runner::NOT_MEASURED);
         assert_eq!(none["decided_by"], bounded_queue_decided_by());
         // The series of 12 misses, the fitting one holds: the queue is kept.
         assert!(
@@ -3236,7 +3239,10 @@ mod tests {
                 .is_some_and(|v| v.starts_with("not readable"))
         );
         // No fitting series: not measured.
-        assert!(verdict(c(40_000.0, Value::Null)).is_some_and(|v| v.starts_with("not measured")));
+        assert!(
+            verdict(c(40_000.0, Value::Null))
+                .is_some_and(|v| v.starts_with(bench_runner::NOT_MEASURED))
+        );
     }
 
     #[test]
@@ -3364,7 +3370,7 @@ mod tests {
         let mut bare = frame_run(MIX_UTILITY, 95.0, 1.0, 0.0);
         bare["roles"]["frame"]["thread_p50_iterations_per_second"] = json!({ "count": 0 });
         let a = part_a(json!([alone_beside(MIX_UTILITY, 100.0), bare]));
-        assert_eq!(service_class(&a)["verdict"], "not measured");
+        assert_eq!(service_class(&a)["verdict"], bench_runner::NOT_MEASURED);
     }
 
     #[test]
@@ -3461,7 +3467,10 @@ mod tests {
             wake_policy(&b)["verdict"],
             "burst, up to the number of tasks pushed"
         );
-        assert_eq!(wake_policy(&json!({}))["verdict"], "not measured");
+        assert_eq!(
+            wake_policy(&json!({}))["verdict"],
+            bench_runner::NOT_MEASURED
+        );
     }
 
     #[test]
@@ -3790,7 +3799,7 @@ mod tests {
             queues(&c)["c1_allocates_in_steady_state_where_it_must_grow"],
             false
         );
-        assert_eq!(queues(&c)["c3"]["verdict"], "not measured");
+        assert_eq!(queues(&c)["c3"]["verdict"], bench_runner::NOT_MEASURED);
     }
 
     #[test]
@@ -3823,7 +3832,7 @@ mod tests {
         );
     }
 
-    /// Whether `verdict` says "not measured" because a class was not posed as asked.
+    /// Whether `verdict` says bench_runner::NOT_MEASURED because a class was not posed as asked.
     fn not_posed_verdict(verdict: &Value) -> bool {
         let text = |v: &Value| v.as_str().map(str::to_owned);
         let said = match (text(&verdict["verdict"]), text(&verdict["why"])) {
@@ -3831,7 +3840,8 @@ mod tests {
             (Some(v), None) => v,
             _ => String::new(),
         };
-        said.starts_with("not measured") && said.contains("a class was not posed as asked")
+        said.starts_with(bench_runner::NOT_MEASURED)
+            && said.contains("a class was not posed as asked")
     }
 
     /// `value` with its count of failed poses at `pose_failures`.

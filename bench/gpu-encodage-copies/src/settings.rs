@@ -2,11 +2,8 @@
 //! which a run must name; read and checked before the lock and the build (README.md,
 //! « Réglages »). The machine side's own settings are `bench-runner`'s.
 
-use bench_runner::pair::{self, PairSettings, Session};
-use bench_runner::{
-    Stop, bench_folder, bounded_whole_setting, given_folder, known_names_in, setting_text,
-    whole_setting,
-};
+use bench_runner::pair::{self, Counts, PairSettings, Session};
+use bench_runner::{Stop, bounded_whole_setting, known_names_in, setting_text, whole_setting};
 use serde_json::json;
 use std::path::Path;
 
@@ -19,7 +16,7 @@ pub const REFERENCE: &str = "T3DD_GPU_COPIES_REFERENCE";
 /// The branch the reference is read from (bench.gpu_copies.mainline).
 pub const MAINLINE: &str = "T3DD_GPU_COPIES_MAINLINE";
 /// The folder of the copies and their builds (bench.gpu_copies.work).
-const WORK: &str = "T3DD_GPU_COPIES_WORK";
+pub const WORK: &str = "T3DD_GPU_COPIES_WORK";
 /// The result file of the control « A against A » of the session (bench.gpu_copies.control): no
 /// default; read by a measure whose two builds hold different crates
 /// (`bench_runner::pair::Control`).
@@ -43,7 +40,7 @@ const TURNS: &str = "T3DD_GPU_COPIES_TURNS";
 /// The lots kept in a launch (bench.gpu_copies.lots).
 pub const LOTS: &str = "T3DD_GPU_COPIES_LOTS";
 /// The lots of warm-up (bench.gpu_copies.warmup_lots).
-const WARMUP_LOTS: &str = "T3DD_GPU_COPIES_WARMUP_LOTS";
+pub const WARMUP_LOTS: &str = "T3DD_GPU_COPIES_WARMUP_LOTS";
 /// The launches of each build (bench.gpu_copies.executions).
 pub const EXECUTIONS: &str = "T3DD_GPU_COPIES_EXECUTIONS";
 /// The most the wait for the value of an image lasts (bench.gpu_copies.wait_limit_ms).
@@ -59,8 +56,6 @@ const UPDATE_LIMIT_MS: &str = "T3DD_GPU_COPIES_UPDATE_LIMIT_MS";
 /// The most calls of `link_update` a turn may make before its lot is refused
 /// (bench.gpu_copies.most_link_calls).
 const MOST_LINK_CALLS: &str = "T3DD_GPU_COPIES_MOST_LINK_CALLS";
-/// The bench's own folder in the work folder.
-const WORK_FOLDER: &str = "t3dd-gpu-encodage-copies";
 /// The shapes, in the order a launch plays them, each with its path: the names of the measured
 /// program (`timed/src/encode.rs`, `timed/src/surface.rs`).
 pub const SHAPE_PATHS: &[(&str, &str)] = &[
@@ -72,15 +67,10 @@ pub const SHAPE_PATHS: &[(&str, &str)] = &[
 /// result adds them per command.
 pub const ENCODING_SHAPES: &[&str] = &["buffer", "rows"];
 
-/// Setting default (bench.gpu_copies.mainline): the branch the lots of the engine start from and
-/// merge into. The reference is the last commit of it the head took (their merge base).
-pub const DEFAULT_MAINLINE: &str = "develop";
 /// Setting default (bench.gpu_copies.bands): the bands of an image, 8: each its own pass of
 /// copies, as the bands of the image the design names (« N copies par bande », docs/design/gpu.md
 /// amendment 34, line 1 (f)).
 pub const DEFAULT_BANDS: u64 = 8;
-/// Setting bound (bench.gpu_copies.bands): one band at least.
-pub const LEAST_BANDS: u64 = 1;
 /// Setting default (bench.gpu_copies.copies): N, the copies of a band, 64: 512 commands an
 /// image, so that a reading of the parts covers tens of microseconds, far past the step of the
 /// clock.
@@ -92,8 +82,6 @@ pub const LEAST_COPIES: u64 = 1;
 /// trait of a machine (DEC-148). A run sets its own count; the measured program refuses more busy
 /// threads than the units it reads.
 pub const DEFAULT_PARTS: u64 = 1;
-/// Setting bound (bench.gpu_copies.parts): one part at least.
-pub const LEAST_PARTS: u64 = 1;
 /// Setting default (bench.gpu_copies.copy_bytes): the bytes of one copy of buffer, 256: a small
 /// copy, whose cost on the card stays far under its encoding.
 pub const DEFAULT_COPY_BYTES: u64 = 256;
@@ -109,8 +97,6 @@ pub const LEAST_ROW_TEXELS: u64 = 1;
 /// the mean of 16 images, so that the spread of one image to the next is divided down before the
 /// lots are compared.
 pub const DEFAULT_IMAGES: u64 = 16;
-/// Setting bound (bench.gpu_copies.images): one image at least in a lot.
-pub const LEAST_IMAGES: u64 = 1;
 /// Setting default (bench.gpu_copies.turns): T, the turns of a lot of the surface, 2: a turn
 /// waits for an update of the display link, so a lot of the surface lasts T updates of the
 /// screen.
@@ -121,29 +107,14 @@ pub const LEAST_TURNS: u64 = 1;
 /// 1 % slowest of a launch, which its 99th percentile reads, hold two lots; a launch of the
 /// surface lasts 400 updates of the screen.
 pub const DEFAULT_LOTS: u64 = 200;
-/// Setting bound (bench.gpu_copies.lots): 100 lots kept at least in a launch of a measure, a bound
-/// of structure: the 99th percentile is read in each launch, and a lot at least must lie past it.
-pub const LEAST_LOTS: u64 = 100;
 /// Setting default (bench.gpu_copies.warmup_lots): the lots played first and set aside, for each
 /// shape of each launch, 20: a tenth of the lots kept; the objects, the reserves, the caches and
 /// the display link are warm well before.
 pub const DEFAULT_WARMUP_LOTS: u64 = 20;
-/// Setting bound (bench.gpu_copies.warmup_lots): one lot at least set aside in a measure.
-pub const LEAST_WARMUP_LOTS: u64 = 1;
-/// Setting default (bench.gpu_copies.executions): the launches of each build, 10: the same number
-/// for both, in turn; the median of several runs (rule of measure 5).
-pub const DEFAULT_EXECUTIONS: u64 = 10;
-/// Setting bound (bench.gpu_copies.executions): four launches at least of each build in a
-/// measure, a bound of structure: the 99th percentiles of the launches are compared by their
-/// median and their interquartile range, whose quartiles fall between distinct values only from
-/// four of them.
-pub const LEAST_EXECUTIONS: u64 = 4;
 /// Setting default (bench.gpu_copies.wait_limit_ms): the most the wait for the value of an image
 /// or of a preparation lasts, 10 s: far past what the card takes for a few hundred small copies;
 /// past it, the launch stops, never hangs.
 pub const DEFAULT_WAIT_LIMIT_MS: u64 = 10_000;
-/// Setting bound (bench.gpu_copies.wait_limit_ms): one millisecond at least.
-pub const LEAST_WAIT_LIMIT_MS: u64 = 1;
 /// Setting default (bench.gpu_copies.side): the side of the window of the surface, 256 pixels: a
 /// window every screen shows whole; the copy of a present is the card's, its encoding does not
 /// grow with the side.
@@ -239,16 +210,13 @@ fn rows_fit(bands: u64, copies: u64) -> Result<(), Stop> {
     }
 }
 
-/// Fixed (format): a copy of buffer holds whole words of four bytes, as `t3dd_gpu` asks
-/// (`FILL_ALIGN`; the measured program checks it again on the crate it is built against).
-const WORD_BYTES: u64 = 4;
-
 /// Refuses bytes of a copy that are not whole words.
 fn whole_words(bytes: u64) -> Result<u64, Stop> {
-    if !bytes.is_multiple_of(WORD_BYTES) {
+    if !bytes.is_multiple_of(bench_runner::WORD_BYTES) {
         return Err(Stop::Usage(format!(
-            "{COPY_BYTES} ({bytes}) must be a multiple of {WORD_BYTES}: a copy of buffer holds \
-             whole words"
+            "{COPY_BYTES} ({bytes}) must be a multiple of {}: a copy of buffer holds \
+             whole words",
+            bench_runner::WORD_BYTES
         )));
     }
     Ok(bytes)
@@ -257,9 +225,7 @@ fn whole_words(bytes: u64) -> Result<u64, Stop> {
 /// Every setting of the bench, its default when unset; a trial lowers the least counts of a
 /// measure.
 pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
-    let (head, reference, mainline) = pair::revisions(&FRAME, root, DEFAULT_MAINLINE)?;
-    let work = bench_folder(root, WORK, &given_folder(WORK)?, WORK_FOLDER)?;
-    let bench_commit = pair::bench_commit(root)?;
+    let session = Session::open(&FRAME, root)?;
 
     let names: Vec<&str> = SHAPE_PATHS.iter().map(|(shape, _)| *shape).collect();
     let given = known_names_in(&setting_text, SHAPES, &names)?;
@@ -269,10 +235,10 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         .filter(|name| given.iter().any(|g| g == *name))
         .map(|name| (*name).to_owned())
         .collect();
-    let bands = bounded_whole_setting(BANDS, DEFAULT_BANDS, LEAST_BANDS, MOST_COUNT)?;
+    let bands = bounded_whole_setting(BANDS, DEFAULT_BANDS, pair::LEAST_BANDS, MOST_COUNT)?;
     let copies = bounded_whole_setting(COPIES, DEFAULT_COPIES, LEAST_COPIES, MOST_COUNT)?;
     rows_fit(bands, copies)?;
-    let parts = whole_setting(PARTS, DEFAULT_PARTS, LEAST_PARTS)?;
+    let parts = whole_setting(PARTS, DEFAULT_PARTS, pair::LEAST_PARTS)?;
     parts_fit(bands, parts, pair::units().unwrap_or(u64::MAX))?;
     let copy_bytes = whole_words(bounded_whole_setting(
         COPY_BYTES,
@@ -283,20 +249,18 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     bytes_fit(copy_bytes, bands, copies)?;
     let row_texels =
         bounded_whole_setting(ROW_TEXELS, DEFAULT_ROW_TEXELS, LEAST_ROW_TEXELS, MOST_COUNT)?;
-    let images = whole_setting(IMAGES, DEFAULT_IMAGES, LEAST_IMAGES)?;
+    let images = whole_setting(IMAGES, DEFAULT_IMAGES, pair::LEAST_IMAGES)?;
     let turns = whole_setting(TURNS, DEFAULT_TURNS, LEAST_TURNS)?;
-    // The lots and the launches are bounded by `enough_for_a_tail` alone, with their true bound.
-    let lots = whole_setting(LOTS, DEFAULT_LOTS, pair::CHECKED_BY_THE_TAIL)?;
-    let warmup_least = if trial { 0 } else { LEAST_WARMUP_LOTS };
-    let warmup_lots = whole_setting(WARMUP_LOTS, DEFAULT_WARMUP_LOTS, warmup_least)?;
-    let executions = whole_setting(EXECUTIONS, DEFAULT_EXECUTIONS, pair::CHECKED_BY_THE_TAIL)?;
-    pair::enough_for_a_tail(
-        &FRAME,
-        (lots, executions),
-        (LEAST_LOTS, LEAST_EXECUTIONS),
-        trial,
+    let Counts {
+        lots,
+        warmup_lots,
+        executions,
+    } = Counts::read(&FRAME, (DEFAULT_LOTS, DEFAULT_WARMUP_LOTS), trial)?;
+    let wait_limit_ms = whole_setting(
+        WAIT_LIMIT_MS,
+        DEFAULT_WAIT_LIMIT_MS,
+        pair::LEAST_WAIT_LIMIT_MS,
     )?;
-    let wait_limit_ms = whole_setting(WAIT_LIMIT_MS, DEFAULT_WAIT_LIMIT_MS, LEAST_WAIT_LIMIT_MS)?;
     let side = bounded_whole_setting(SIDE, DEFAULT_SIDE, LEAST_SIDE, MOST_COUNT)?;
     let rate_hz = bounded_whole_setting(RATE_HZ, DEFAULT_RATE_HZ, LEAST_RATE_HZ, MOST_RATE_HZ)?;
     let link_latency = bounded_whole_setting(
@@ -318,7 +282,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     )?;
     let control_named = setting_text(CONTROL)?;
 
-    let same_crate = head.tree == reference.tree;
+    let same_crate = session.same_crate();
     let variant = pair::variant_parts(
         shapes.len() == names.len(),
         &shapes,
@@ -332,7 +296,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
             ("turns", turns, DEFAULT_TURNS),
             ("lots", lots, DEFAULT_LOTS),
             ("warmup", warmup_lots, DEFAULT_WARMUP_LOTS),
-            ("executions", executions, DEFAULT_EXECUTIONS),
+            ("executions", executions, pair::DEFAULT_EXECUTIONS),
             ("side", side, DEFAULT_SIDE),
             ("hz", rate_hz, DEFAULT_RATE_HZ),
             ("latency", link_latency, DEFAULT_LINK_LATENCY),
@@ -360,49 +324,33 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     });
     // Every setting of the bench by its variable, as in force: what a control of the session
     // must share with its measure, but the reference and the control's file.
-    let by_variable = json!({
-        HEAD: head.commit,
-        REFERENCE: reference.commit,
-        MAINLINE: mainline,
-        WORK: work.folder.display().to_string(),
-        CONTROL: control_named,
-        SHAPES: shapes.join(","),
-        BANDS: bands,
-        COPIES: copies,
-        PARTS: parts,
-        COPY_BYTES: copy_bytes,
-        ROW_TEXELS: row_texels,
-        IMAGES: images,
-        TURNS: turns,
-        LOTS: lots,
-        WARMUP_LOTS: warmup_lots,
-        EXECUTIONS: executions,
-        WAIT_LIMIT_MS: wait_limit_ms,
-        SIDE: side,
-        RATE_HZ: rate_hz,
-        LINK_LATENCY: link_latency,
-        UPDATE_LIMIT_MS: update_limit_ms,
-        MOST_LINK_CALLS: most_link_calls,
-    });
-    let control = pair::control::of_the_run(
-        &FRAME,
-        same_crate,
-        control_named.as_deref(),
-        &bench_commit,
-        &by_variable,
-    )?;
-    let written = json!({
-        "head": head.written(&FRAME),
-        "reference": reference.written(&FRAME),
-        "mainline": mainline,
-        "same_crate_both_sides": same_crate,
-        "control": control.written(),
-        "settings_by_variable": by_variable,
-        "work_folder": WORK,
-        "executions_per_build": executions,
-        "params": params,
-        "defaults": {
-            "mainline": DEFAULT_MAINLINE,
+    let mut by_variable = session.by_variable(&FRAME, control_named.as_deref());
+    for (variable, value) in [
+        (SHAPES, json!(shapes.join(","))),
+        (BANDS, json!(bands)),
+        (COPIES, json!(copies)),
+        (PARTS, json!(parts)),
+        (COPY_BYTES, json!(copy_bytes)),
+        (ROW_TEXELS, json!(row_texels)),
+        (IMAGES, json!(images)),
+        (TURNS, json!(turns)),
+        (LOTS, json!(lots)),
+        (WARMUP_LOTS, json!(warmup_lots)),
+        (EXECUTIONS, json!(executions)),
+        (WAIT_LIMIT_MS, json!(wait_limit_ms)),
+        (SIDE, json!(side)),
+        (RATE_HZ, json!(rate_hz)),
+        (LINK_LATENCY, json!(link_latency)),
+        (UPDATE_LIMIT_MS, json!(update_limit_ms)),
+        (MOST_LINK_CALLS, json!(most_link_calls)),
+    ] {
+        by_variable[variable] = value;
+    }
+    let control = session.control(&FRAME, control_named.as_deref(), &by_variable)?;
+    let mut written = session.written(&FRAME, &control, &by_variable, executions);
+    written["params"] = params.clone();
+    written["defaults"] = json!({
+            "mainline": pair::DEFAULT_MAINLINE,
             "shapes": names,
             "bands": DEFAULT_BANDS,
             "copies": DEFAULT_COPIES,
@@ -413,23 +361,17 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
             "turns": DEFAULT_TURNS,
             "lots": DEFAULT_LOTS,
             "warmup_lots": DEFAULT_WARMUP_LOTS,
-            "executions": DEFAULT_EXECUTIONS,
+            "executions": pair::DEFAULT_EXECUTIONS,
             "wait_limit_ms": DEFAULT_WAIT_LIMIT_MS,
             "side": DEFAULT_SIDE,
             "rate_hz": DEFAULT_RATE_HZ,
             "link_latency": DEFAULT_LINK_LATENCY,
             "update_limit_ms": DEFAULT_UPDATE_LIMIT_MS,
             "most_link_calls": DEFAULT_MOST_LINK_CALLS,
-        },
     });
     Ok(Settings {
         common: PairSettings {
-            session: Session {
-                bench_commit,
-                head,
-                reference,
-                work,
-            },
+            session,
             executions,
             paths: paths_of(&shapes),
             params,

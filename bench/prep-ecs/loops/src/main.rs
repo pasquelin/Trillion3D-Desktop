@@ -50,7 +50,7 @@ use worlds::Shape;
 
 fn main() -> ExitCode {
     bench_runner::checked_program_exit(
-        "prep-ecs-loops",
+        env!("CARGO_PKG_NAME"),
         "a load failed its check; see `check_failed` in the output",
         launch(),
     )
@@ -65,13 +65,14 @@ fn compiled() -> Value {
 }
 
 fn launch() -> Result<bool, String> {
-    let line = bench_runner::TimedLaunch::read(&["--params", "--output"])?;
+    let line =
+        bench_runner::TimedLaunch::read(&[bench_runner::PARAMS, bench_runner::OUTPUT_OPTION])?;
     if line.describes() {
         println!("{}", compiled());
         return Ok(true);
     }
-    let output = PathBuf::from(line.text("--output")?);
-    let (values, source) = line.params_file("--params")?;
+    let output = PathBuf::from(line.text(bench_runner::OUTPUT_OPTION)?);
+    let (values, source) = line.params_file(bench_runner::PARAMS)?;
     let p = ParamsReader::from_source(&values, &source);
     let (result, passed) = match p.text("mode")? {
         "timed" => timed(&p)?,
@@ -89,7 +90,7 @@ fn launch() -> Result<bool, String> {
                 true,
             )
         }
-        other => return Err(format!("unknown mode '{other}'")),
+        other => return Err(bench_runner::unknown("mode", other)),
     };
     bench_runner::write_json(&output, &result)?;
     Ok(passed)
@@ -338,7 +339,7 @@ fn groups(p: &ParamsReader) -> Result<Vec<Group>, String> {
                     ));
                 }
             }
-            other => return Err(format!("unknown part '{other}'")),
+            other => return Err(bench_runner::unknown("part", other)),
         }
     }
     Ok(out)

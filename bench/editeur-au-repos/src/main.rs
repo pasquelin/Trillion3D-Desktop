@@ -56,9 +56,6 @@ pub const REST_RUNS_LEAST: u64 = 1;
 /// shown before the rest.
 pub const SETTLE_S_LEAST: u64 = 1;
 
-/// Fixed (math): the median of a series.
-const MEDIAN: f64 = 0.5;
-
 /// Fixed (format): the seconds of a minute, and the minutes of an hour, as `ps` writes a time.
 const SIXTY: f64 = 60.0;
 
@@ -219,7 +216,7 @@ fn rest_of(journal: &str, (from_ms, to_ms): (f64, f64)) -> (usize, usize, Option
     let mut wakes = 0;
     let mut last_image = None;
     for (at, fact) in facts(journal) {
-        let image = fact.starts_with("main: image by ");
+        let image = fact.starts_with(editor_run::IMAGE_FACT);
         if image && at < from_ms {
             last_image = Some(at);
         }
@@ -233,20 +230,9 @@ fn rest_of(journal: &str, (from_ms, to_ms): (f64, f64)) -> (usize, usize, Option
 }
 
 impl Bench for AtRest {
-    fn name(&self) -> &'static str {
-        "editeur-au-repos"
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        &[EDITOR]
+    bench_runner::bench_identity! {
+        default_output: OUTPUT,
+        programs: &[EDITOR],
     }
 
     fn settings(&mut self, _root: &Path, _trial: bool) -> Result<Value, Stop> {
@@ -289,8 +275,8 @@ impl Bench for AtRest {
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let settings = *bench_runner::read_before(&self.settings, "the settings")?;
-        let editor = bench_runner::read_before(&self.editor, "the build of the editor")?;
+        let settings = *bench_runner::settings_read_before(&self.settings)?;
+        let editor = bench_runner::read_before(&self.editor, editor_run::THE_EDITOR_BUILD)?;
         let (settle, rest) = (
             Duration::from_secs(settings.settle_s),
             Duration::from_secs(settings.rest_s),
@@ -346,11 +332,11 @@ impl Bench for AtRest {
                 "cpu_in_the_rest_ms": cpu_rest_ms,
                 "cpu_step_ms": cpu_step,
                 "end_lines": run.stdout,
-                "machine_not_at_rest": context.not_at_rest_around("the launch", &before, &after),
+                "machine_not_at_rest": context.not_at_rest_around(bench_runner::THE_LAUNCH, &before, &after),
             }));
         }
         cpu_rests.sort_by(f64::total_cmp);
-        let cpu_median = bench_runner::quantile(&cpu_rests, MEDIAN);
+        let cpu_median = bench_runner::quantile(&cpu_rests, bench_runner::MEDIAN);
         Ok(json!({
             "build": { "replay": editor.replay, "cpu_level": editor.cpu.level },
             "command": format!("{} --full-screen {} --events-log <raw>/journal-<run>.txt", editor.program.display(), args.join(" ")),

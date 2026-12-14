@@ -65,12 +65,12 @@ impl Asked {
         let forms = reader
             .texts("forms")?
             .iter()
-            .map(|f| Form::from_id(f).ok_or(format!("unknown form '{f}'")))
+            .map(|f| Form::from_id(f).ok_or(bench_runner::unknown("form", f)))
             .collect::<Result<_, _>>()?;
         let writers = reader
             .texts("writers")?
             .iter()
-            .map(|w| Writer::from_id(w).ok_or(format!("unknown writer '{w}'")))
+            .map(|w| Writer::from_id(w).ok_or(bench_runner::unknown("writer", w)))
             .collect::<Result<_, _>>()?;
         Ok(Asked {
             readers: reader.count("readers")?.max(1),
@@ -206,8 +206,7 @@ impl Pooled {
 
 /// Runs every series of the launch, in rounds; the summary and the raw passes.
 fn measure(asked: &Asked) -> Result<(Value, Value), String> {
-    let step = bench_runner::clock_step_ns(asked.clock_changes)
-        .ok_or("the step of the clock cannot be read: no change asked")?;
+    let step = bench_runner::clock_step_or_refusal(asked.clock_changes)?;
     let mut rng = SplitMix64::new(asked.seed);
     let mut columns: Vec<Column> = (0..asked.readers)
         .map(|_| Column {
@@ -272,8 +271,12 @@ fn measure(asked: &Asked) -> Result<(Value, Value), String> {
 }
 
 fn run() -> Result<(), String> {
-    let launch = bench_runner::TimedLaunch::read(&["--params", "--output", "--raw"])?;
-    launch.answer(&compiled, Some("--output"), &|reader| {
+    let launch = bench_runner::TimedLaunch::read(&[
+        bench_runner::PARAMS,
+        bench_runner::OUTPUT_OPTION,
+        "--raw",
+    ])?;
+    launch.answer(&compiled, Some(bench_runner::OUTPUT_OPTION), &|reader| {
         let (summary, raw) = measure(&Asked::read(reader)?)?;
         launch.write("--raw", &raw)?;
         Ok(summary)
@@ -281,7 +284,7 @@ fn run() -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    bench_runner::program_exit("prep-reglages-lecture-timed", run())
+    bench_runner::program_exit(env!("CARGO_PKG_NAME"), run())
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@
 //! pressure of the machine is read before and after each series, so that a series that ran on a
 //! hotter machine shows it.
 
+use crate::drift::{DELAYS_GROW, DELAYS_SHRINK};
 use crate::stats;
 use crate::{class, load, thread_cpu};
 use bench_runner::NANOS_PER_SECOND;
@@ -49,7 +50,7 @@ fn form(id: &str) -> Result<Form, String> {
             let margin_us: u64 = id
                 .strip_prefix("W3-")
                 .and_then(|m| m.parse().ok())
-                .ok_or(format!("unknown form '{id}'"))?;
+                .ok_or(bench_runner::unknown("form", id))?;
             Ok(Form::ParkThenSpin {
                 margin: Duration::from_micros(margin_us),
             })
@@ -305,7 +306,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
             "conductor_classes": born,
             "class_alternation": "relative deadlines: each form runs a round in each class in turn, the class that goes first turning at every round (A-B, B-A, A-B...), from a first class drawn from the seed for the series (first_class); grids: each form runs its whole grid in each class in turn, the class that goes first drawn from the seed once for the launch, then moved on by the index of the form (in the setting, not in the shuffled order it runs in) and by the rate, so that every form alternates from one rate to the next (first_class); a pair of grids not run under the same thermal pressure is given no verdict",
             "clock_tick_ns": tick,
-            "load_rounds_per_look": load::ROUNDS_PER_LOOK,
+            "load_rounds_per_look": bench_runner::ROUNDS_PER_LOOK,
             "settle_ms": p.settle_ms,
             "series": series,
         }),
@@ -571,10 +572,10 @@ fn drift(lateness: &[u64], hz: u64, tick: Option<f64>) -> Value {
         "last_tenth_median_ns": last,
         "last_tenth_iqr_ns": last_iqr,
         "verdict": match bench_runner::noise_gap((first, first_iqr), (last, last_iqr), tick) {
-            Gap::FirstLower => "delays grow",
-            Gap::SecondLower => "delays shrink",
+            Gap::FirstLower => DELAYS_GROW,
+            Gap::SecondLower => DELAYS_SHRINK,
             Gap::InTheNoise | Gap::BelowTheClock => "no accumulation",
-            Gap::NotMeasured => bench_runner::GAP_NOT_MEASURED,
+            Gap::NotMeasured => bench_runner::NOT_MEASURED,
         },
         "slope_ns_per_second": if den > 0.0 { num / den } else { 0.0 },
     })
@@ -659,7 +660,7 @@ mod tests {
         let flat: Vec<u64> = (0..100).map(|i| 1000 + i % 3).collect();
         assert_eq!(drift(&flat, 100, None)["verdict"], "no accumulation");
         let growing: Vec<u64> = (0..100).map(|i| 1000 + 100 * i).collect();
-        assert_eq!(drift(&growing, 100, None)["verdict"], "delays grow");
+        assert_eq!(drift(&growing, 100, None)["verdict"], DELAYS_GROW);
         let slope = drift(&growing, 100, None)["slope_ns_per_second"]
             .as_f64()
             .unwrap_or(0.0);
