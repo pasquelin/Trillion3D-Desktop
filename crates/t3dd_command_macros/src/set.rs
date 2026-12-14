@@ -1950,7 +1950,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
                 path.span(),
                 &quote!(#r::is_name_segment((#path).0)),
                 &format!(
-                    "the module `{shown}` names is outside `[a-z][a-z0-9_]*`: a module is named \
+                    "the module that `{shown}` names is outside `[a-z][a-z0-9_]*`: a module is named \
                      by one segment"
                 ),
             );
@@ -1958,7 +1958,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
             (
                 quote!(::core::option::Option::Some(#path)),
                 format!(
-                    "The commands and topics of the module `{shown}` names: what its step \
+                    "The commands and topics of the module that `{shown}` names: what its step \
                      `declare` gives the registry."
                 ),
             )

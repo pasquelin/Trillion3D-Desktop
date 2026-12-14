@@ -468,14 +468,11 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
         None => quote!(::core::option::Option::None),
         Some(PassesKey::Text(text)) => quote!(::core::option::Option::Some(#text)),
         Some(PassesKey::Declared(path)) => {
-            let refusal = passes_key_refusal();
-            checks.extend(quote_spanned! {path.span()=>
-                const _: () = ::core::assert!(
-                    ::t3dd_ecs::__support::is_dotted_name(#path),
-                    "{}",
-                    #refusal,
-                );
-            });
+            checks.extend(engine_check(
+                path.span(),
+                &quote!(#support::is_dotted_name(#path)),
+                &passes_key_refusal(),
+            ));
             quote!(::core::option::Option::Some(#path))
         }
     };

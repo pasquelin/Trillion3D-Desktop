@@ -161,6 +161,14 @@ pub(crate) enum ModuleAttr {
     Declared(Path),
 }
 
+/// The refusal of a value of `module` that is neither a text nor a path.
+const MODULE_FORM: &str = "`module` takes the name of the module or the path of its constant: \
+                           write `module = \"<name>\"` or `module = <path of its ModuleName>`";
+
+/// The refusal of a key a set does not take.
+const SET_FORM: &str = "a set takes `module = \"<name>\"` or `module = <path of its ModuleName>`, \
+                        or nothing for the foundation and the tool";
+
 /// What the attributes of a set say.
 #[derive(Default)]
 pub(crate) struct SetAttrs {
@@ -442,15 +450,14 @@ impl SetAttrs {
                 let value = meta.value()?;
                 let module = if value.peek(LitStr) {
                     ModuleAttr::Text(value.parse()?)
+                } else if let Ok(path) = value.parse::<Path>() {
+                    ModuleAttr::Declared(path)
                 } else {
-                    ModuleAttr::Declared(value.parse()?)
+                    return Err(meta.error(MODULE_FORM));
                 };
                 set_once(&mut read.module, module, &meta)
             } else {
-                Err(meta.error(
-                    "a set takes `module = \"<name>\"` or `module = <path of its ModuleName>`, \
-                     or nothing for the foundation and the tool",
-                ))
+                Err(meta.error(SET_FORM))
             }
         });
         syn::parse::Parser::parse2(parser, arguments)?;

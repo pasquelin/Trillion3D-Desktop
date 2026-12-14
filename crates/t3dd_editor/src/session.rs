@@ -29,11 +29,11 @@ use crate::space::Camera;
 use crate::swarm::Swarm;
 
 /// The module of the commands of the editor, as the registry knows it.
-pub(crate) const MODULE: &str = "editor";
+pub(crate) const MODULE: ModuleName = ModuleName("editor");
 
 /// The modules the registry knows: the editor's.
 static DIRECTORY: &[KnownModule] = &[KnownModule {
-    name: ModuleName(MODULE),
+    name: MODULE,
     extra_domains: &[],
     hosts: HostSet::ALL,
 }];

@@ -361,7 +361,7 @@ pub(crate) const PATH_FORCE_SETTING: &str = {
     let head = PATH_FORCE_PARTS.0;
     let (setting, dot) = head.split_at(head.len() - KEY_DOT.len());
     assert!(
-        same_text(dot.as_bytes(), KEY_DOT.as_bytes()),
+        same_text(dot.as_bytes(), KEY_DOT.as_bytes()) && PATH_FORCE_PARTS.1.is_empty(),
         "the key of a setting per key is its last segment"
     );
     setting

@@ -254,7 +254,22 @@ fn a_module_declared_elsewhere_is_named_by_its_path() -> Result<(), String> {
     )?;
     holds(
         &code,
-        "The commands and topics of the module `crate::MODULE_NAME` names",
+        "The commands and topics of the module that `crate::MODULE_NAME` names: what",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_module_neither_text_nor_path_is_refused_by_its_form() -> Result<(), String> {
+    let text = refused(
+        quote!(module = 3),
+        quote! {
+            mod commands {}
+        },
+    )?;
+    holds(
+        &text,
+        "`module` takes the name of the module or the path of its constant",
     )?;
     Ok(())
 }
