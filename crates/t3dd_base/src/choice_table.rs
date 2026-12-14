@@ -17,12 +17,12 @@ pub const CHOICE_RANKS: usize = u8::MAX as usize + 1;
 /// `from_word`, the variant of such a number: the same passage for a choice held in a word of 32
 /// bits (an atomic, a word of a tape of commands). `pub(crate)` before the type with `read word
 /// pub` after its variants keeps the table inside its crate but for `from_word`, public: a choice
-/// another crate reads from a word without ever naming it by its rank. What is stored of a choice is its rank, written
-/// by `rank` (or `byte`, `word`) and read back by `from_rank` (or `from_byte`, `from_word`): one
-/// numbering, never the number of a variant on one side and its place in a table on the other.
-/// `pub(crate)` before the type keeps the table inside its crate, for a type nothing outside it
-/// reads by its rank. `#[derive(SettingChoice)]`
-/// gives a choice of a crate that sees the settings the same table when it is asked for it, by
+/// another crate reads from a word without ever naming it by its rank. What is stored of a choice
+/// is its rank, written by `rank` (or `byte`, `word`) and read back by `from_rank` (or
+/// `from_byte`, `from_word`): one numbering, never the number of a variant on one side and its
+/// place in a table on the other. `pub(crate)` before the type keeps the table inside its crate,
+/// for a type nothing outside it reads by its rank. `#[derive(SettingChoice)]` gives a choice of
+/// a crate that sees the settings the same table when it is asked for it, by
 /// `#[setting_choice(table)]` or `#[setting_choice(table, read)]`, with its byte by the word
 /// `byte`, kept inside its crate by the word `crate` (`#[setting_choice(table, read, byte,
 /// crate)]`).
@@ -336,6 +336,7 @@ macro_rules! define_choice_table {
         impl $ty {
             /// The choice of the number `word`, as `word` gives it; `None` past the last.
             $($vis)+ const fn from_word(word: u32) -> ::core::option::Option<Self> {
+                // Compared as 32 bits first: a `usize` narrower than a word would cut it.
                 if word < Self::ALL.len() as u32 {
                     Self::from_rank(word as usize)
                 } else {

@@ -22,12 +22,14 @@ pub const US_PER_MS: u64 = NS_PER_MS / NS_PER_US;
 
 /// A count of nanoseconds as seconds, a real number: the one passage of a count of the engine to
 /// the seconds of a clock of the system (Core Animation, a period of a display).
+#[inline]
 pub fn seconds_from_nanoseconds(nanoseconds: u64) -> f64 {
     nanoseconds as f64 / NS_PER_SECOND as f64
 }
 
 /// Seconds as whole nanoseconds, rounded: zero if negative or not a number, the largest count past
 /// it (a conversion that saturates, named), the way back of [`seconds_from_nanoseconds`].
+#[inline]
 pub fn nanoseconds_from_seconds(seconds: f64) -> u64 {
     let counted = (seconds * NS_PER_SECOND as f64).round();
     if counted.is_nan() || counted <= 0.0 {
