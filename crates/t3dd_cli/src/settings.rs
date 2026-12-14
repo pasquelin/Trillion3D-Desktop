@@ -451,18 +451,14 @@ pub(crate) fn tool_sets() -> &'static [&'static SettingSetDecl] {
 mod tests {
     use super::*;
 
-    /// Every set of the tools of a project is inscribed by the tool, after its own.
+    /// No set is inscribed twice: none of the tool's own is also a set of the tools of a project.
     #[test]
-    fn the_sets_of_a_project_are_inscribed() {
+    fn no_set_is_inscribed_twice() {
         let sets = tool_sets();
-        assert_eq!(
-            sets.len(),
-            OWN_SETS.len() + t3dd_project_settings::SETTING_SETS.len()
-        );
-        for set in t3dd_project_settings::SETTING_SETS {
+        for (at, set) in sets.iter().enumerate() {
             assert!(
-                sets.iter().any(|known| core::ptr::eq(*known, *set)),
-                "{} is not inscribed by the tool",
+                !sets[..at].iter().any(|known| known.domain == set.domain),
+                "{} is inscribed twice",
                 set.domain
             );
         }

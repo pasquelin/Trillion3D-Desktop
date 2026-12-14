@@ -61,6 +61,10 @@ pub(crate) struct HostFlag {
     pub(crate) help: &'static str,
 }
 
+/// Fixed (format): the argument of the facade that grants scopes to a connection of an agent,
+/// without its dashes: given to a host launched by `host.launch`.
+pub(crate) const GRANT: &str = "grant";
+
 /// Fixed (structure): the arguments the facade reads, as `t3dd_engine` and `t3dd_settings` name
 /// them (`--project`, `--grant` by the facade; the others by the reader of the registry); their
 /// identifiers apart from every field of a schema (`crate::terminal::ARGS_ID`).
@@ -73,7 +77,7 @@ pub(crate) static HOST_FLAGS: &[HostFlag] = &[
     },
     HostFlag {
         id: "t3dd:grant",
-        name: "grant",
+        name: GRANT,
         value: "SCOPES",
         help: "The scopes granted to a connection of an agent (MCP)",
     },
@@ -343,7 +347,7 @@ fn host_arguments(words: &[OsString]) -> Result<Vec<String>, OsString> {
                     at += 1;
                 }
             }
-            None if word == "--" => break,
+            None if word == ARGUMENTS_END => break,
             None => {}
         }
         at += 1;
@@ -647,7 +651,7 @@ fn make_http_gate_at_enable(
     let launch = served.launch_grants();
     let author = served.agent_source(Grants::NONE).id().number;
     // Weak: what the context keeps never holds the registry past the stop of the tool.
-    let weak = Arc::downgrade(&served.commands());
+    let weak = context.registry.clone();
     let make: HttpMaker = Box::new(move || {
         let registry = weak.upgrade().ok_or_else(crate::commands::stopping)?;
         let cli = locked(&context.cli).clone();
@@ -662,24 +666,20 @@ fn make_http_gate_at_enable(
             sources,
         )?;
         let (remote, no_host) = match &announcement {
-            Some(announcement) => match RemoteHost::attach(
-                announcement.clone(),
-                identity_of(&cli, false),
-                cli.call_timeout(),
-            ) {
-                Ok(remote) => (Some(remote), None),
-                Err(error) => {
-                    let refused =
-                        crate::hosts::not_reached(&format!("{} ({error})", announcement.pid));
-                    t3dd_journal::journal!(
-                        warn,
-                        crate::CHANNEL,
-                        "the server of HTTP serves without a host: {}",
-                        refused.to_string().as_str()
-                    );
-                    (None, Some(refused))
+            Some(announcement) => {
+                match attach_announced(announcement.clone(), identity_of(&cli, false), &cli) {
+                    Ok(remote) => (Some(remote), None),
+                    Err(refused) => {
+                        t3dd_journal::journal!(
+                            warn,
+                            crate::CHANNEL,
+                            "the server of HTTP serves without a host: {}",
+                            refused.to_string().as_str()
+                        );
+                        (None, Some(refused))
+                    }
                 }
-            },
+            }
             None => (None, no_host.clone()),
         };
         let local = Arc::new(local);
@@ -791,12 +791,6 @@ fn refused_envelope(served: &ServedBy, refused: CommandError) -> Vec<u8> {
     crate::relay::refusal_envelope(&served.commands(), refused)
 }
 
-/// The value of `--attach` in `words`, inline (`--attach=12`) or not: read before the tree of the
-/// terminal, which the catalogue of the host it names makes.
-fn attach_asked(words: &[OsString]) -> Option<String> {
-    option_asked(words, ATTACH)
-}
-
 /// What `--launch` asks in `words`, read before the tree of the terminal, which the catalogue of
 /// the host launched makes: the program, the words after `--` its arguments, and the words of the
 /// terminal without them. `None` without `--launch`: the words stay as they are.
@@ -817,7 +811,9 @@ fn launch_asked(words: &[OsString]) -> Option<(String, Vec<OsString>, Vec<OsStri
 /// Fixed (standard): the word after which the arguments of the host launched come.
 const ARGUMENTS_END: &str = "--";
 
-/// The value of the option `name` in `words`, inline (`--name=value`) or not.
+/// The value of the option `name` in `words`, inline (`--name=value`) or not: `--attach` and
+/// `--launch` read before the tree of the terminal, which the catalogue of the host they name
+/// makes.
 fn option_asked(words: &[OsString], name: &str) -> Option<String> {
     let flag = format!("--{name}");
     let inline = format!("--{name}=");
@@ -853,9 +849,48 @@ fn attach(
     })
     .map_err(|error| unreadable(&dir, &error))?;
     let announcement = choose_host(&hosts, asked, &dir)?;
+    attach_announced(announcement, identity, cli)
+}
+
+/// The host that announced itself as `announcement`, attached to as `identity`; refused
+/// `host.unreachable` with its number when it does not welcome the tool.
+fn attach_announced(
+    announcement: HostAnnouncement,
+    identity: ClientIdentity,
+    cli: &CliSettings,
+) -> Result<RemoteHost, CommandError> {
     let shown = announcement.pid.to_string();
     RemoteHost::attach(announcement, identity, cli.call_timeout())
         .map_err(|error| crate::hosts::not_reached(&format!("{shown} ({error})")))
+}
+
+/// Launches `program` with `arguments` as a child of the tool (`--launch`), waits for its
+/// announcement in the private folder, and attaches to it as `identity`: the host launched, which
+/// the caller stops at its end (`stop_launched`), and the attachment, or its refusal.
+///
+/// # Errors
+///
+/// The refusal of [`launch_host`]: no host launched, none to stop.
+fn launch_attached(
+    context: &ToolContext,
+    program: &str,
+    arguments: &[OsString],
+    identity: ClientIdentity,
+    cli: &CliSettings,
+) -> Result<(LaunchedHost, Result<RemoteHost, CommandError>), CommandError> {
+    let dir = context
+        .private_dir
+        .as_deref()
+        .unwrap_or(std::path::Path::new(""));
+    let host = launch_host(
+        std::path::Path::new(program),
+        arguments,
+        dir,
+        cli.call_timeout(),
+        cli.launch_look(),
+    )?;
+    let remote = attach_announced(host.announcement.clone(), identity, cli);
+    Ok((host, remote))
 }
 
 /// How the terminal writes an answer: as JSON, or for a person, in colour or not.
@@ -1020,46 +1055,24 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
             return STATUS_FAILED;
         }
     };
-    let asked = attach_asked(words);
+    let asked = option_asked(words, ATTACH);
     let identity = identity_of(&cli, io::stdin().is_terminal());
     // `--launch`: the host launched as a child of the tool, attached to, and stopped at the end.
     let launch = launch_asked(words);
     let mut launched = None;
     let attached = match &launch {
-        Some((program, arguments, _)) => {
-            let dir = context.private_dir.clone().unwrap_or_default();
-            launch_host(
-                std::path::Path::new(program),
-                arguments,
-                &dir,
-                cli.call_timeout(),
-                cli.launch_look(),
-            )
-            .and_then(|host| {
-                let shown = host.announcement.pid.to_string();
-                let remote =
-                    RemoteHost::attach(host.announcement.clone(), identity, cli.call_timeout())
-                        .map_err(|error| crate::hosts::not_reached(&format!("{shown} ({error})")));
-                launched = Some(host);
-                remote
-            })
-        }
+        Some((program, arguments, _)) => launch_attached(
+            context, program, arguments, identity, &cli,
+        )
+        .and_then(|(host, remote)| {
+            launched = Some(host);
+            remote
+        }),
         None => attach(context, asked.as_deref(), identity, &cli),
     };
     let named = asked.is_some() || launch.is_some();
-    let words = launch.map_or_else(|| words.to_vec(), |(_, _, terminal)| terminal);
-    let (remote, not_attached) = match attached {
-        Ok(remote) => (Some(remote), None),
-        Err(refused) => (None, Some(refused)),
-    };
-    let status = served_terminal(
-        served,
-        &words,
-        context,
-        &gate,
-        (remote, not_attached),
-        named,
-    );
+    let words: &[OsString] = launch.as_ref().map_or(words, |(_, _, terminal)| terminal);
+    let status = served_terminal(served, words, context, &gate, &cli, attached, named);
     gate.close();
     if let Some(host) = launched {
         stop_launched(host, &cli);
@@ -1074,23 +1087,26 @@ fn served_terminal(
     words: &[OsString],
     context: &'static ToolContext,
     gate: &Arc<LocalGate>,
-    attached: (Option<RemoteHost>, Option<CommandError>),
+    cli: &CliSettings,
+    attached: Result<RemoteHost, CommandError>,
     named: bool,
 ) -> u8 {
-    let cli = locked(&context.cli).clone();
-    let (remote, not_attached) = attached;
+    let (remote, not_attached) = match attached {
+        Ok(remote) => (Some(remote), None),
+        Err(refused) => (None, Some(refused)),
+    };
     let host = Arc::new(ToolHost::new(
         Box::new(SharedGate(Arc::clone(gate))),
         served.commands(),
         remote,
         None,
-        &cli,
+        cli,
         not_attached.clone(),
     ));
     let json = words
         .iter()
         .any(|word| word.to_str().and_then(|word| word.strip_prefix("--")) == Some(JSON));
-    let output = Output::of(&cli, json);
+    let output = Output::of(cli, json);
     // A host named or launched and not reached is said at once: no call goes elsewhere than
     // where it was sent.
     if named && let Some(refused) = not_attached.clone() {
@@ -1116,14 +1132,14 @@ fn served_terminal(
         cutting.close();
         let _told = stop_said.send(Heard::Stopped);
     }));
-    let pause = ToolPause::new(gate, &cli);
+    let pause = ToolPause::new(gate, cli);
     match cli_tree(catalog).try_get_matches_from(argv) {
         Ok(matches) => match follow_of(&matches) {
             Some((topics, after)) => follow(
                 &host,
                 &topics,
                 after,
-                &cli,
+                cli,
                 &stopped,
                 &pause,
                 &mut io::stdout(),
@@ -1140,7 +1156,7 @@ fn served_terminal(
                         eprintln!("{advice}");
                     }
                     let (envelope, job_failed) =
-                        waited(&host, route, envelope, &cli, &stopped, &pause);
+                        waited(&host, route, envelope, cli, &stopped, &pause);
                     output.write(&envelope);
                     if job_failed {
                         STATUS_FAILED
@@ -1419,20 +1435,9 @@ fn serve_mcp(
     let mut launched: Option<LaunchedHost> = None;
     let (remote, no_host) = match launch {
         Some((program, arguments)) => {
-            let dir = context.private_dir.clone().unwrap_or_default();
-            match launch_host(
-                std::path::Path::new(&program),
-                &arguments,
-                &dir,
-                cli.call_timeout(),
-                cli.launch_look(),
-            ) {
-                Ok(host) => {
-                    let remote = RemoteHost::attach(
-                        host.announcement.clone(),
-                        identity,
-                        cli.call_timeout(),
-                    )
+            match launch_attached(context, &program, &arguments, identity, &cli) {
+                Ok((host, remote)) => {
+                    let remote = remote
                     .inspect_err(|error| {
                         // The bridge serves the tool's own commands then; it says why.
                         t3dd_journal::journal!(
@@ -1598,14 +1603,14 @@ mod tests {
     #[test]
     fn attach_is_read_inline_or_not() {
         assert_eq!(
-            attach_asked(&words(&["--attach", "12", "hosts"])),
+            option_asked(&words(&["--attach", "12", "hosts"]), ATTACH),
             Some("12".to_owned())
         );
         assert_eq!(
-            attach_asked(&words(&["hosts", "--attach=13"])),
+            option_asked(&words(&["hosts", "--attach=13"]), ATTACH),
             Some("13".to_owned())
         );
-        assert_eq!(attach_asked(&words(&["hosts"])), None);
+        assert_eq!(option_asked(&words(&["hosts"]), ATTACH), None);
     }
 
     /// The mode is the subcommand `clap` reads, never a word found anywhere in the line: a value

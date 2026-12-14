@@ -191,9 +191,8 @@ pub(crate) struct LaunchArgs {
 /// `admin`, named once each, with room.
 const GRANT_BYTES_MOST: u32 = 256;
 
-/// Fixed (format): the argument of a launch that grants scopes to a connection of an agent, as
-/// the facade reads it, and the scope `admin` by its name.
-const GRANT_FLAG: (&str, &str) = ("--grant", "admin");
+/// Fixed (format): the scope `admin` by its name, as the facade reads `--grant`.
+const ADMIN_SCOPE: &str = "admin";
 
 /// The refusal of a scope the caller of `host.launch` does not hold, or that is no scope.
 static GRANT_REFUSED: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
@@ -217,7 +216,6 @@ pub(crate) fn launch_words(
     caller: t3dd_command::Grants,
 ) -> Result<Vec<std::ffi::OsString>, CommandError> {
     use t3dd_command::{Effect, codes};
-    let (flag, admin) = GRANT_FLAG;
     let refused = |code, scope: &str, why: &str| {
         t3dd_utcp::refusal_of(
             code,
@@ -233,7 +231,7 @@ pub(crate) fn launch_words(
     for scope in &scopes {
         let held = match Effect::parse(scope) {
             Some(effect) => caller.grants(effect),
-            None if *scope == admin => caller.admin(),
+            None if *scope == ADMIN_SCOPE => caller.admin(),
             None => {
                 return Err(refused(
                     codes::INVALID_ARGUMENTS,
@@ -252,7 +250,7 @@ pub(crate) fn launch_words(
     }
     let mut words: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
     if !scopes.is_empty() {
-        words.push(flag.into());
+        words.push(format!("--{}", crate::entry::GRANT).into());
         words.push(scopes.join(",").into());
     }
     Ok(words)
@@ -581,7 +579,6 @@ pub(crate) mod tool_commands {
         ctx: &mut JobCtx<'_>,
     ) -> Result<JobStep, CommandError> {
         let context = context()?;
-        let (wait, look) = context.launch_wait_and_look();
         if ctx.is_cancelled() {
             // Never `Done`, which would end the job finished: the scheduler, which reads the
             // cancellation before the next step, ends it cancelled, and its state goes with it —
@@ -590,6 +587,7 @@ pub(crate) mod tool_commands {
         }
         let (job, caller) = (ctx.job(), ctx.caller_grants());
         let launch = ctx.state(|_| {
+            let (wait, look) = context.launch_wait_and_look();
             let dir = private_dir(context)?;
             let arguments: Vec<OsString> = super::launch_words(&args.args, &args.grant, caller)?;
             let launching = Launching::start(Path::new(&args.program), &arguments, dir, wait)?;
@@ -622,15 +620,15 @@ pub(crate) mod tool_commands {
     #[plan]
     fn host_launch_plan(args: &LaunchArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         Ok(Plan {
-            summary: if args.grant.is_empty() {
+            summary: {
+                let granting = if args.grant.is_empty() {
+                    String::new()
+                } else {
+                    format!(", granting {} to a connection of an agent,", args.grant)
+                };
                 format!(
-                    "launch the host {} and wait for its announcement",
+                    "launch the host {}{granting} and wait for its announcement",
                     args.program
-                )
-            } else {
-                format!(
-                    "launch the host {}, granting {} to a connection of an agent, and wait for its announcement",
-                    args.program, args.grant
                 )
             },
             ..Plan::default()
