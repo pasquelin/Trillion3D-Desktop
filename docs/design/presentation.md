@@ -7598,6 +7598,16 @@ et `vulkan-L2`).
 
 **État de l'art (DEC-313)** : voir `commandes.md` amendement 100.
 
+**Amendement 39, « Les noms des producteurs de `input.status` écrits une fois »** — **à valider (relecture en cours)** (2026-12-14 ; écrit par l'implémenteur de `lot/doublons-44-restes`, parti de `develop` à `0420b3821`, pour la chasse aux doublons, après le deuxième tour de sa relecture complète (décisions de l'agent qui conduit, DEC-090) ; numéro vérifié libre le 2026-12-14 sur `develop` et sur toutes les branches locales (38 le plus haut) ; **aucune promesse retirée** (DEC-264), aucun réglage, code d'erreur, commande ni dépendance neufs, aucun `unsafe`). Le statut et le bloc « Validation » ne changent pas.
+
+| # | Changement | Section |
+|---|------------|---------|
+| 1 | **Le producteur de la fenêtre** se nomme d'après le module des fenêtres qui prête son anneau, `t3dd_module::MAIN_THREAD_MODULE` (`window`), au lieu de l'écrire : le même sens, un producteur nommé par le module qui le prête, et la même source que les essais (`module/tests.rs`, `WINDOW`) | §9 |
+| 2 | **Les autres producteurs ont chacun leur constante** (`crates/t3dd_input/src/commands/status.rs`) : `GAME_CONTROLLER` (`game_controller`) et `INJECTION` (`injection`), qui nomment aussi le chemin que le producteur lit (un nom pour les deux), `PADS` (`pads`), `RAW` (`raw`) et `PLATFORM_PREFIX` (`platform-`, suivi du rang du producteur d'un kit de console). Ce ne sont pas des noms de module : aucune constante de module ne leur convient. Les essais du module prennent `INJECTION` et `PLATFORM_PREFIX` ; l'essai qui fige le nom de chaque chemin (`every_path_of_the_engine_has_its_name`) les garde écrits, sa référence | §9 |
+| 3 | **Ce qui change de visible** : rien, les noms sont les mêmes. **Coût** : aucun | — |
+
+**État de l'art (DEC-313)** : sans algorithme. **Défauts évités** : D14 ; les autres sans objet.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
