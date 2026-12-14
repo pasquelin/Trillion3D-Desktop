@@ -7596,7 +7596,6 @@ et `vulkan-L2`).
 | 1 | **Les types de la charge des événements de la présentation sont retirés** : `InputEventWords` (`input.event_words`, `crates/t3dd_input/src/commands/mod.rs`), `OutputEventWords` (`present.event_words`, `crates/t3dd_present/src/commands/mod.rs`) et `WindowEventWords` (`window.event_words`, `crates/t3dd_platform/src/commands/mod.rs`) ; les sujets `input.*`, `present.*` et `window.*` nomment `t3dd_command::EventWords` (`event.words`, `commandes.md` amendement 100). Ce que le §9 et l'amendement 8 (ligne 104) disent du type `input.event_words` vaut pour `event.words` ; la disposition des mots d'un domaine, que disait la documentation de sa copie, est gardée en commentaire à côté de ses sujets (entrée, fenêtre) ; celle des sorties était déjà dite par chaque sujet | §9 |
 | 2 | **Ce qui change de visible** : le nom du schéma de la charge de ces sujets, `input.event_words`, `present.event_words`, `window.event_words` → `event.words` ; les mots ne changent pas. **Coût** : aucun | §9 |
 
-
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

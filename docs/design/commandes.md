@@ -5930,7 +5930,6 @@ pub WRITE_HELD = "persist.write_held";
 **État de l'art (DEC-313)** : vérifié sur internet le 2026-12-14 : la forme connue pour une charge commune à plusieurs événements est un schéma déclaré une fois et cité par chaque événement — les composants réutilisables d'AsyncAPI (`components/messages`, cités par `$ref`, https://www.asyncapi.com/docs/reference/specification/latest), les définitions partagées de JSON Schema (`$defs`, https://json-schema.org/understanding-json-schema/structuring), l'attribut `dataschema` de CloudEvents (un même schéma pour plusieurs types d'événements, le sens porté par le `type`, https://github.com/cloudevents/spec/blob/main/cloudevents/spec.md) ; c'est la forme prise ici, le nom du sujet portant le sens des mots. Aucune meilleure forme n'est connue.
 
 
-
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
