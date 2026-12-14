@@ -26,7 +26,7 @@ use super::activity::{
 use super::config::{ConductorDrive, FrameSettings, TrackClockSettings};
 use super::consumers::{
     CONSUMERS_ACCOUNT, ConsumerEnd, ConsumerHall, ConsumerRequest, StageOfRequest, account_refused,
-    consumer_settings,
+    consumer_settings, say_channel_losses,
 };
 use super::errors;
 use super::hook::{LotChoice, TrackHook};
@@ -3874,6 +3874,9 @@ impl FrameConductor {
             // point 2 (c)). A cycle without news reads one flag.
             self.apply_consumer_news();
         }
+        // A channel whose writers lost values, said between two cycles (`frame.md` amendment 57
+        // point 6 (c)). One word read per cycle while nothing was lost.
+        say_channel_losses(&self.board);
         if !self.graphs_to_release.is_empty() {
             self.release_graphs(scheduler);
         }
