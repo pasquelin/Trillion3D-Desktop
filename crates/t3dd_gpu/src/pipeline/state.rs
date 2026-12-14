@@ -24,6 +24,7 @@ use crate::model::error::GpuError;
 use crate::model::handles::PipelineId;
 use crate::module::GPU_CHANNEL;
 use crate::pipeline::desc::{PipelineFallbacks, PipelineReads, PipelineSort, TargetShape};
+use crate::retire::widen;
 
 /// What a pipeline is now.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -52,6 +53,24 @@ const STATE_SHIFT: u32 = u32::BITS;
 /// zero is a free slot of generation 1.
 fn word_of(generation: NonZeroU32, state: u64) -> u64 {
     u64::from(generation.get() - 1) | state << STATE_SHIFT
+}
+
+/// The state in `word`.
+#[inline]
+const fn state_of(word: u64) -> u64 {
+    word >> STATE_SHIFT
+}
+
+/// The state a slot taken in `state` says, its error read of `error` when it failed: a slot whose
+/// word is not written yet is pending.
+fn state_from(state: u64, error: impl FnOnce() -> Option<GpuError>) -> PipelineState {
+    match state {
+        READY => PipelineState::Ready,
+        FAILED => PipelineState::Failed {
+            error: error().unwrap_or(GpuError::StaleHandle { object: "pipeline" }),
+        },
+        _ => PipelineState::Pending,
+    }
 }
 
 /// The generation in `word`.
@@ -136,7 +155,7 @@ pub(crate) struct PipelineTable {
 /// Fixed (structure): the slot no creation takes, which every request a full table refuses
 /// names: its state reads `Failed` with `gpu.table_full`, so that `create_pipeline` always gives a
 /// handle, as its contract says, and never one of another pipeline.
-pub(crate) const FULL_TABLE_SLOT: u32 = 0;
+const FULL_TABLE_SLOT: u32 = 0;
 
 impl PipelineTable {
     /// The table of `capacity` slots (`gpu.objects.max_pipelines`): its arrays asked of the
@@ -212,7 +231,7 @@ impl PipelineTable {
     /// slot holds.
     #[inline]
     pub(crate) fn check_ready(&self, id: PipelineId) -> Result<(), GpuError> {
-        match self.word(id).map(|word| word >> STATE_SHIFT) {
+        match self.word(id).map(state_of) {
             Some(READY) => Ok(()),
             Some(PENDING) => Err(GpuError::PipelineNotReady { pending: true }),
             Some(FAILED) => Err(GpuError::PipelineNotReady { pending: false }),
@@ -226,7 +245,7 @@ impl PipelineTable {
     pub(crate) fn live(&self, raw: RawHandle) -> Option<NativeSlot> {
         let id = PipelineId::from_raw(raw);
         let word = self.word(id)?;
-        if word >> STATE_SHIFT != READY {
+        if state_of(word) != READY {
             return None;
         }
         // Acquire: written before the word said it ready (release), read after it.
@@ -246,15 +265,10 @@ impl PipelineTable {
                 error: self.full_error(),
             };
         }
-        match self.word(id).map(|word| word >> STATE_SHIFT) {
-            Some(PENDING) => PipelineState::Pending,
-            Some(READY) => PipelineState::Ready,
-            Some(FAILED) => PipelineState::Failed {
-                error: self
-                    .read_entry(id, |entry| entry.error)
-                    .flatten()
-                    .unwrap_or(GpuError::StaleHandle { object: "pipeline" }),
-            },
+        match self.word(id).map(state_of) {
+            Some(state @ (PENDING | READY | FAILED)) => {
+                state_from(state, || self.read_entry(id, |entry| entry.error).flatten())
+            }
             _ => PipelineState::Failed {
                 error: GpuError::StaleHandle { object: "pipeline" },
             },
@@ -273,11 +287,8 @@ impl PipelineTable {
     /// Whether `id` names a pipeline of this table that is pending or ready: what a fallback must
     /// be.
     pub(crate) fn is_live(&self, id: PipelineId) -> bool {
-        id != Self::full_table_id()
-            && matches!(
-                self.word(id).map(|word| word >> STATE_SHIFT),
-                Some(PENDING | READY)
-            )
+        // The slot of the refusals of a full table reads `Failed`: never live.
+        matches!(self.word(id).map(state_of), Some(PENDING | READY))
     }
 
     /// What `read` reads of the entry of `id`, under the lock of the entries, nothing copied but
@@ -306,7 +317,7 @@ impl PipelineTable {
         let Some(word) = self.word(id) else {
             return;
         };
-        if word >> STATE_SHIFT != PENDING {
+        if state_of(word) != PENDING {
             return;
         }
         {
@@ -376,15 +387,7 @@ impl PipelineTable {
                 continue;
             };
             let id = PipelineId::from_raw(RawHandle::new(index, generation));
-            let state = match word >> STATE_SHIFT {
-                READY => PipelineState::Ready,
-                FAILED => PipelineState::Failed {
-                    error: entry
-                        .error
-                        .unwrap_or(GpuError::StaleHandle { object: "pipeline" }),
-                },
-                _ => PipelineState::Pending,
-            };
+            let state = state_from(state_of(word), || entry.error);
             if !keep(state) {
                 continue;
             }
@@ -397,11 +400,6 @@ impl PipelineTable {
     }
 }
 
-/// A count or an index of 32 bits as an index of the arrays.
-fn widen(index: u32) -> usize {
-    usize::try_from(index).unwrap_or(usize::MAX)
-}
-
 /// The ends of the creations a watcher was not given yet, and its wake.
 pub(crate) struct EndsInbox {
     /// The pipelines whose creation ended, ready or failed.
@@ -409,6 +407,9 @@ pub(crate) struct EndsInbox {
     /// Set when an end found the queue full: the watcher reads the state of every pipeline it
     /// waits for again. Never an end lost.
     reread: AtomicBool,
+    /// Set by the end that wakes the watcher, put down by its `take`: one wake per service point,
+    /// not one per end.
+    woken: AtomicBool,
     /// What wakes the watcher.
     wake: WakeHandle,
 }
@@ -433,6 +434,8 @@ impl PipelineEnds {
         // Read and put down first: an end that finds the queue full after the drain below sets it
         // again for the next call.
         let reread = self.inbox.reread.swap(false, Ordering::AcqRel);
+        // Put down before the drain: an end pushed after it wakes the watcher again.
+        self.inbox.woken.store(false, Ordering::SeqCst);
         while let Some(id) = self.inbox.ended.pop() {
             into.push(id);
         }
@@ -457,6 +460,7 @@ impl EndWatchers {
         let inbox = Arc::new(EndsInbox {
             ended: BoundedQueue::new(places),
             reread: AtomicBool::new(false),
+            woken: AtomicBool::new(false),
             wake,
         });
         let mut watchers = self.watchers();
@@ -465,7 +469,8 @@ impl EndWatchers {
         PipelineEnds { inbox }
     }
 
-    /// Tells every watcher that the creation of `id` ended, and wakes it. On the worker that
+    /// Tells every watcher that the creation of `id` ended, and wakes it when its last `take` was
+    /// not followed by a wake yet. On the worker that
     /// ended it, off the image.
     pub(crate) fn tell(&self, id: PipelineId) {
         let watchers = self.watchers();
@@ -474,7 +479,10 @@ impl EndWatchers {
                 // Release: the watcher that reads it (acquire) rereads the states after.
                 inbox.reread.store(true, Ordering::Release);
             }
-            inbox.wake.wake();
+            // Pushed before: a watcher already woken and not yet drained reads this end too.
+            if !inbox.woken.swap(true, Ordering::SeqCst) {
+                inbox.wake.wake();
+            }
         }
     }
 }

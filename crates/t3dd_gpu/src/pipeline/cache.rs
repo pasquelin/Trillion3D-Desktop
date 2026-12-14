@@ -153,7 +153,8 @@ fn header(identity: &DriverIdentity, content: &[u8]) -> [u8; HEADER_BYTES] {
 
 /// The content of the cache of `identity` read from `file`, at most `max_bytes`: the bytes the API
 /// gave when it was written, checked against the header; `Absent` when there is no file. Off the
-/// image: one read and one hash.
+/// image: the header read and checked first, then the content read once into a buffer of its said
+/// size and hashed once.
 pub fn read_cache(
     file: &Path,
     identity: &DriverIdentity,
@@ -164,24 +165,14 @@ pub fn read_cache(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(CacheLoad::Absent),
         Err(_) => return Err(CacheLoad::Refused(CacheRefusal::Unreadable)),
     };
-    let ceiling = max_bytes.saturating_add(u64::try_from(HEADER_BYTES).unwrap_or(u64::MAX));
-    let mut bytes = Vec::new();
-    // One byte past the ceiling read at most: a file longer than it is refused without reading
-    // it whole.
-    if (&mut opened)
-        .take(ceiling.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .is_err()
-    {
-        return Err(CacheLoad::Refused(CacheRefusal::Unreadable));
+    let unreadable = || CacheLoad::Refused(CacheRefusal::Unreadable);
+    let mut head = [0; HEADER_BYTES];
+    let shown = fill(&mut opened, &mut head).map_err(|_| unreadable())?;
+    if shown < HEADER_BYTES {
+        return Err(CacheLoad::Refused(refusal_of_short(&head[..shown])));
     }
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > ceiling {
-        return Err(CacheLoad::Refused(CacheRefusal::Oversized));
-    }
-    let Some((head, content)) = bytes.split_at_checked(HEADER_BYTES) else {
-        return Err(CacheLoad::Refused(refusal_of_short(&bytes)));
-    };
-    let expected = header(identity, content);
+    // The mark, the form and the identity do not depend on the content.
+    let expected = header(identity, &[]);
     if head[..FORM_END] != expected[..FORM_END] {
         return Err(CacheLoad::Refused(CacheRefusal::OtherForm));
     }
@@ -190,6 +181,18 @@ pub fn read_cache(
     }
     let said =
         <[u8; LONG]>::try_from(&head[IDENTITY_END..SIZE_END]).map_or(u64::MAX, u64::from_le_bytes);
+    if said > max_bytes {
+        return Err(CacheLoad::Refused(CacheRefusal::Oversized));
+    }
+    let mut content = Vec::new();
+    content
+        .try_reserve_exact(usize::try_from(said).unwrap_or(usize::MAX))
+        .map_err(|_| unreadable())?;
+    // One byte past the said size read at most: a longer file is refused without reading it whole.
+    (&mut opened)
+        .take(said.saturating_add(1))
+        .read_to_end(&mut content)
+        .map_err(|_| unreadable())?;
     let held = u64::try_from(content.len()).unwrap_or(u64::MAX);
     if held < said {
         return Err(CacheLoad::Refused(CacheRefusal::Truncated));
@@ -197,11 +200,24 @@ pub fn read_cache(
     if held > said {
         return Err(CacheLoad::Refused(CacheRefusal::Oversized));
     }
-    if head[SIZE_END..] != expected[SIZE_END..] {
+    if head[SIZE_END..] != ContentHash::of(&content).0 {
         return Err(CacheLoad::Refused(CacheRefusal::Corrupt));
     }
-    bytes.drain(..HEADER_BYTES);
-    Ok(bytes)
+    Ok(content)
+}
+
+/// Reads `file` into `into` until it is full or the file ends: the bytes read.
+fn fill(file: &mut fs::File, into: &mut [u8]) -> io::Result<usize> {
+    let mut read = 0;
+    while read < into.len() {
+        match file.read(&mut into[read..]) {
+            Ok(0) => break,
+            Ok(count) => read += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(read)
 }
 
 /// Why a file shorter than a header is refused: of another form when its first bytes are not the

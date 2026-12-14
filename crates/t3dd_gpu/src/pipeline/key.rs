@@ -19,8 +19,8 @@ use t3dd_gpu_words::{BlendState, BlendTerm, PrimitiveKind, TextureFormat};
 
 use crate::device::GpuDevice;
 use crate::pipeline::desc::{
-    CompareOp, ConstantValue, DepthState, FixedState, PipelineDesc, PipelineKind, PipelineSort,
-    StageEntry, StencilFace, StencilState, TargetBlend, TargetShape,
+    ConstantValue, DepthState, FixedState, PipelineDesc, PipelineKind, PipelineSort, StageEntry,
+    StencilFace, StencilState, TargetBlend, TargetShape,
 };
 
 t3dd_base::define_flags! {
@@ -98,11 +98,6 @@ impl KeyWriter {
     }
 }
 
-/// The rank of `op`, as the key writes it.
-fn compare_word(op: CompareOp) -> u32 {
-    op as u32
-}
-
 /// The class of `kind`, by the first primitive of its class: the primitives a draw may change to
 /// where the topology is set at each draw.
 fn topology_class(kind: PrimitiveKind) -> PrimitiveKind {
@@ -138,7 +133,7 @@ fn depth_words(writer: &mut KeyWriter, depth: Option<DepthState>, folded: bool) 
     match depth {
         _ if folded => writer.word(FOLDED),
         Some(depth) => {
-            writer.word(compare_word(depth.compare));
+            writer.word(depth.compare as u32);
             writer.word(u32::from(depth.write));
         }
         None => writer.word(FOLDED - 1),
@@ -146,7 +141,7 @@ fn depth_words(writer: &mut KeyWriter, depth: Option<DepthState>, folded: bool) 
 }
 
 fn face_words(writer: &mut KeyWriter, face: StencilFace) {
-    writer.word(compare_word(face.compare));
+    writer.word(face.compare as u32);
     writer.word(face.fail as u32);
     writer.word(face.depth_fail as u32);
     writer.word(face.pass as u32);
@@ -216,27 +211,13 @@ pub(crate) fn key_of(desc: &PipelineDesc<'_>, dynamic: DynamicStates) -> Pipelin
     writer.word(KEY_FORM);
     let sort = desc.kind.sort();
     writer.word(sort as u32);
-    match &desc.kind {
-        PipelineKind::Render { vertex, fragment } => {
-            writer.stage(Some(vertex));
-            writer.stage(fragment.as_ref());
+    for stage in desc.kind.stage_slots() {
+        writer.stage(stage);
+    }
+    if let PipelineKind::Compute { group, .. } = &desc.kind {
+        for side in group {
+            writer.word(*side);
         }
-        PipelineKind::Mesh {
-            task,
-            mesh,
-            fragment,
-        } => {
-            writer.stage(task.as_ref());
-            writer.stage(Some(mesh));
-            writer.stage(fragment.as_ref());
-        }
-        PipelineKind::Compute { kernel, group } => {
-            writer.stage(Some(kernel));
-            for side in group {
-                writer.word(*side);
-            }
-        }
-        PipelineKind::Tile { tile } => writer.stage(Some(tile)),
     }
     writer.word(u32::try_from(desc.constants.len()).unwrap_or(u32::MAX));
     for constant in desc.constants {

@@ -203,19 +203,23 @@ impl PipelineKind<'_> {
         }
     }
 
-    /// Its stages, in the order of the pipeline: at most three.
-    pub fn stages(&self) -> impl Iterator<Item = &StageEntry<'_>> {
-        let (first, second, third) = match self {
-            Self::Render { vertex, fragment } => (Some(vertex), fragment.as_ref(), None),
+    /// Its three places of stage, in the order of the pipeline, `None` where it has none.
+    pub(crate) fn stage_slots(&self) -> [Option<&StageEntry<'_>>; 3] {
+        match self {
+            Self::Render { vertex, fragment } => [Some(vertex), fragment.as_ref(), None],
             Self::Mesh {
                 task,
                 mesh,
                 fragment,
-            } => (task.as_ref(), Some(mesh), fragment.as_ref()),
-            Self::Compute { kernel, .. } => (Some(kernel), None, None),
-            Self::Tile { tile } => (Some(tile), None, None),
-        };
-        first.into_iter().chain(second).chain(third)
+            } => [task.as_ref(), Some(mesh), fragment.as_ref()],
+            Self::Compute { kernel, .. } => [Some(kernel), None, None],
+            Self::Tile { tile } => [Some(tile), None, None],
+        }
+    }
+
+    /// Its stages, in the order of the pipeline: at most three.
+    pub fn stages(&self) -> impl Iterator<Item = &StageEntry<'_>> {
+        self.stage_slots().into_iter().flatten()
     }
 }
 

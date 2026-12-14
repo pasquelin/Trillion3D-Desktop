@@ -34,7 +34,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 
-use t3dd_base::MonotonicClock;
+use t3dd_base::{MonotonicClock, NanoDuration};
 use t3dd_collections::{BoundedQueue, NameId};
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_journal::journal;
@@ -43,6 +43,7 @@ use t3dd_module::{
 };
 
 use crate::backend::DeviceBackend;
+use crate::backend::objects::NativeSlot;
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::model::handles::PipelineId;
@@ -57,7 +58,9 @@ use crate::pipeline::desc::{
 use crate::pipeline::state::{
     EndWatchers, PipelineCountsReading, PipelineEnds, PipelineEntry, PipelineState, PipelineTable,
 };
+use crate::retire::widen;
 use crate::settings::pipeline::{GpuPipelineCacheSettings, PipelineOptions};
+use crate::settings::tape::WORD_BYTES;
 
 /// A stage of a creation, owned: its bytes copied once at the request, its package shared.
 struct OwnedStage {
@@ -178,10 +181,7 @@ struct Creation {
 impl Creation {
     /// Makes the native object on `backend`: its description lent, its reads moved into it and
     /// nothing copied.
-    fn make(
-        &mut self,
-        backend: &dyn DeviceBackend,
-    ) -> Result<crate::backend::objects::NativeSlot, GpuError> {
+    fn make(&mut self, backend: &dyn DeviceBackend) -> Result<NativeSlot, GpuError> {
         let reads = mem::take(&mut self.reads);
         let desc = PipelineDesc {
             name: self.name,
@@ -300,8 +300,7 @@ impl Pipelines {
                 refusal.as_str()
             );
         }
-        let slots = NonZeroUsize::new(usize::try_from(capacity).unwrap_or(usize::MAX))
-            .unwrap_or(NonZeroUsize::MIN);
+        let slots = NonZeroUsize::new(widen(capacity)).unwrap_or(NonZeroUsize::MIN);
         Ok(Self {
             shared: Arc::new(PipelineShared {
                 table: PipelineTable::new(capacity)?,
@@ -383,10 +382,8 @@ impl PipelineShared {
     /// Whether the cache of the driver is to be written: read at the opening by a realization that
     /// keeps one, and a creation ran since its last writing.
     fn cache_to_write(&self) -> bool {
-        matches!(
-            self.cache.loaded,
-            CacheLoad::Absent | CacheLoad::Loaded { .. } | CacheLoad::Refused(_)
-        ) && self.cache.dirty.load(Ordering::Acquire)
+        !matches!(self.cache.loaded, CacheLoad::Unsupported | CacheLoad::Off)
+            && self.cache.dirty.load(Ordering::Acquire)
     }
 
     fn poster(&self) -> MutexGuard<'_, Poster> {
@@ -424,12 +421,22 @@ impl PipelineShared {
         let made = creation.make(self.backend.as_ref());
         drop(guard);
         let took = self.clock.now().saturating_since(started);
-        self.table.end(creation.id, made, took);
         self.cache.dirty.store(true, Ordering::Release);
-        self.ends.tell(creation.id);
+        self.finish(creation.id, made, took);
         // The bytes of its artifacts are given back here, on the worker of service.
         drop(creation);
         CreationStep::Ran
+    }
+
+    /// Ends the creation of `id` in the table, and tells the watchers.
+    fn finish(&self, id: PipelineId, made: Result<NativeSlot, GpuError>, took: NanoDuration) {
+        self.table.end(id, made, took);
+        self.ends.tell(id);
+    }
+
+    /// Ends the creation of `id` refused before any native call.
+    fn refuse(&self, id: PipelineId, refusal: GpuError) {
+        self.finish(id, Err(refusal), NanoDuration::default());
     }
 
     /// A work found nothing to create: whether it stays, taking again a creation asked between
@@ -460,30 +467,31 @@ impl PipelineShared {
     pub(crate) fn post_works(self: &Arc<Self>) {
         while !self.queue.is_empty() && !self.cache.wanted.load(Ordering::Acquire) && self.enter() {
             let posted = match &*self.poster() {
-                Poster::Module(opener) => opener
-                    .spawn_background(
-                        Box::new(CreationWork {
-                            shared: Arc::clone(self),
-                        }),
-                        self.creation_traits(),
-                    )
-                    .map(|_| ())
-                    .map_err(|error| {
+                Poster::Module(opener) => match opener.spawn_background(
+                    Box::new(CreationWork {
+                        shared: Arc::clone(self),
+                    }),
+                    self.creation_traits(),
+                ) {
+                    Ok(_) => true,
+                    Err(error) => {
                         journal!(
                             warn,
                             GPU_CHANNEL,
                             "a work that creates pipelines was not posted ({}): the works running take the creations",
                             error.code
                         );
-                    }),
-                Poster::Unarmed => Err(()),
+                        false
+                    }
+                },
+                Poster::Unarmed => false,
                 #[cfg(test)]
                 Poster::Manual => {
                     self.leave();
                     return;
                 }
             };
-            if posted.is_err() {
+            if !posted {
                 self.leave();
                 if self.running.load(Ordering::Acquire) == 0 {
                     self.fail_waiting();
@@ -500,12 +508,7 @@ impl PipelineShared {
             reason: "no work of the background of the module gpu may make it: the module is stopped, or its works are all held",
         };
         while let Some(creation) = self.queue.pop() {
-            self.table.end(
-                creation.id,
-                Err(refused),
-                t3dd_base::NanoDuration::default(),
-            );
-            self.ends.tell(creation.id);
+            self.refuse(creation.id, refused);
         }
     }
 
@@ -546,10 +549,7 @@ fn refused_early(desc: &PipelineDesc<'_>, device: &GpuDevice) -> Option<GpuError
     if asked > carried {
         return Some(GpuError::TargetsBeyondLimit { asked, carried });
     }
-    let push_bytes = device
-        .tapes
-        .push_words
-        .saturating_mul(u32::try_from(size_of::<u32>()).unwrap_or(u32::MAX));
+    let push_bytes = device.tapes.push_words.saturating_mul(WORD_BYTES);
     if desc.push_bytes > push_bytes {
         return Some(GpuError::OutOfBounds {
             what: t3dd_base::joined_text!(
@@ -624,10 +624,7 @@ impl GpuDevice {
             self.objects.ask_service();
         }
         if let Some(refusal) = refused_early(desc, self) {
-            shared
-                .table
-                .end(id, Err(refusal), t3dd_base::NanoDuration::default());
-            shared.ends.tell(id);
+            shared.refuse(id, refusal);
             return id;
         }
         let creation = Box::new(Creation {
@@ -645,14 +642,13 @@ impl GpuDevice {
         });
         // One place per slot, and a slot is taken once: never full.
         if shared.queue.push(creation).is_err() {
-            shared.table.end(
+            shared.refuse(
                 id,
-                Err(GpuError::TableFull {
+                GpuError::TableFull {
                     table: "creations of pipelines",
                     capacity: t3dd_base::noise::saturated_u32(shared.queue.capacity()),
                     setting: crate::GpuHandleSettings::MAX_PIPELINES_NAME,
-                }),
-                t3dd_base::NanoDuration::default(),
+                },
             );
             return id;
         }
