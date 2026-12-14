@@ -13,15 +13,15 @@
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::grammar::{DEV_DOMAIN, TOOL_ALIAS};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CommandError, Grants, JobState, Registry, ServiceWaker, Status,
-    WrittenEnvelope,
+    AuthorKind, CallOrigin, CallSource, CommandError, Grants, JobState, Registry, ServiceWaker,
+    Status, WrittenEnvelope,
 };
 use t3dd_engine::{HostLaunch, MainTrackHolder, ProgramCommands, ServedBy, error_text, start};
 use t3dd_link::{ClientCall, ClientIdentity, HostAnnouncement, LinkSettings};
@@ -464,7 +464,7 @@ fn follow_settings(served: &ServedBy, context: &'static ToolContext) {
                     inbox.post(settings);
                 }
                 if let Some(running) = locked(&context.http).as_ref() {
-                    running.gate().inbox.post(settings);
+                    running.gate().post(settings);
                 }
             }),
         ),
@@ -526,7 +526,7 @@ fn serve(served: &ServedBy, words: &[OsString], mode: Mode) -> u8 {
     };
     // The server of HTTP, if a call switched it on, stops with the tool, waiting for nothing.
     if let Some(running) = locked(&context.http).take() {
-        running.stop();
+        drop(running);
     }
     status
 }
@@ -586,26 +586,25 @@ fn make_http_gate_at_enable(
             ),
             None => None,
         };
-        let host = Arc::new(
-            ToolHost::new(
-                Box::new(local),
-                Arc::clone(&registry),
-                remote,
-                cli.catalog_cache_dir(),
-                Some(grants),
-            )
-            .retrying_catalog_after(cli.catalog_retry())
-            .without_host(no_host.clone()),
-        );
+        let host = Arc::new(ToolHost::new(
+            Box::new(local),
+            Arc::clone(&registry),
+            remote,
+            Some(grants),
+            &cli,
+            no_host.clone(),
+        ));
         serve_with(context, &host);
         let mcp = locked(&context.mcp).clone();
         let blocking_threads = mcp.blocking_threads();
+        let max_message_bytes = AtomicU64::new(mcp.max_message_bytes());
         let server = McpServer::new(Box::new(SharedHost(Arc::clone(&host))), mcp);
         let inbox = server.settings_inbox();
         Ok(Arc::new(HttpGate {
             host,
             mcp: Mutex::new(server),
             inbox,
+            max_message_bytes,
             settings: Arc::clone(&context.http_settings),
             blocking_threads,
         }))
@@ -659,6 +658,19 @@ fn serve_server(
     STATUS_DONE
 }
 
+/// The one way out of the tool's registry, by `source`; `None`, said on the error stream, when it
+/// is not opened.
+fn open_gate(
+    served: &ServedBy,
+    source: CallSource,
+    settings: &McpSettings,
+    threads: &HostThreads<'_>,
+) -> Option<GateHost> {
+    GateHost::new(served.commands(), source, settings, threads)
+        .inspect_err(|error| eprintln!("error: the gate of the tool is not opened: {error}"))
+        .ok()
+}
+
 /// A source of the tool's registry with the scopes of a person.
 fn person_gate(served: &ServedBy) -> Result<LocalGate, CommandError> {
     LocalGate::open(
@@ -671,9 +683,7 @@ fn person_gate(served: &ServedBy) -> Result<LocalGate, CommandError> {
 
 /// The envelope of `refused`, written by the registry of the tool.
 fn refused_envelope(served: &ServedBy, refused: CommandError) -> Vec<u8> {
-    let mut envelope = t3dd_command::Envelope::link_interrupted(t3dd_command::InvocationId::NONE);
-    envelope.error = Some(refused);
-    envelope.to_json(&served.commands()).into_bytes()
+    crate::relay::refusal_envelope(&served.commands(), refused)
 }
 
 /// The value of `--attach` in `words`, inline (`--attach=12`) or not: read before the tree of the
@@ -761,17 +771,13 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
     let mcp_settings = locked(&context.mcp).clone();
     let threads = HostThreads(served);
     // The source of a person: every class and `admin`; the registry judges each call by it.
-    let gate = match GateHost::new(
-        served.commands(),
+    let Some(gate) = open_gate(
+        served,
         served.agent_source(person()),
         &mcp_settings,
         &threads,
-    ) {
-        Ok(gate) => gate,
-        Err(error) => {
-            eprintln!("error: the gate of the tool is not opened: {error}");
-            return STATUS_FAILED;
-        }
+    ) else {
+        return STATUS_FAILED;
     };
     let asked = attach_asked(words);
     let identity = identity_of(&cli, io::stdin().is_terminal());
@@ -779,17 +785,14 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
         Ok(remote) => (Some(remote), None),
         Err(refused) => (None, Some(refused)),
     };
-    let host = Arc::new(
-        ToolHost::new(
-            Box::new(gate.clone()),
-            served.commands(),
-            remote,
-            cli.catalog_cache_dir(),
-            None,
-        )
-        .retrying_catalog_after(cli.catalog_retry())
-        .without_host(not_attached.clone()),
-    );
+    let host = Arc::new(ToolHost::new(
+        Box::new(gate.clone()),
+        served.commands(),
+        remote,
+        None,
+        &cli,
+        not_attached.clone(),
+    ));
     let json = words
         .iter()
         .any(|word| word.to_str().and_then(|word| word.strip_prefix("--")) == Some(JSON));
@@ -821,8 +824,8 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
             Some((topics, after)) => follow(&host, &topics, after, &cli, &stopped),
             None => match call_of(&matches, catalog) {
                 Ok(Some(call)) => {
-                    let route = host.route_of(&call.name, &call.args);
-                    let envelope = host.call_on(route, &HostCall::new(&call.name, &call.args));
+                    let (route, envelope) =
+                        host.call_routed(&HostCall::new(&call.name, &call.args));
                     let (envelope, job_failed) = waited(&host, route, envelope, &cli, &stopped);
                     output.write(&envelope);
                     if job_failed {
@@ -1043,25 +1046,18 @@ fn serve_mcp(
     // registry judges each call of the bridge by them.
     let source = served.agent_source(settings.grants());
     let grants = source.grants();
-    let gate = match GateHost::new(served.commands(), source, &settings, &threads) {
-        Ok(gate) => gate,
-        Err(error) => {
-            eprintln!("error: the gate of the tool is not opened: {error}");
-            return STATUS_FAILED;
-        }
+    let Some(gate) = open_gate(served, source, &settings, &threads) else {
+        return STATUS_FAILED;
     };
     let announcement = remote.as_ref().map(|remote| remote.announcement().clone());
-    let host = Arc::new(
-        ToolHost::new(
-            Box::new(gate.clone()),
-            served.commands(),
-            remote,
-            cli.catalog_cache_dir(),
-            Some(grants),
-        )
-        .retrying_catalog_after(cli.catalog_retry())
-        .without_host(no_host.clone()),
-    );
+    let host = Arc::new(ToolHost::new(
+        Box::new(gate.clone()),
+        served.commands(),
+        remote,
+        Some(grants),
+        &cli,
+        no_host.clone(),
+    ));
     serve_with(context, &host);
     // The server of HTTP has a connection of its own to the same host, made at `http.enable`.
     make_http_gate_at_enable(served, context, announcement, no_host);

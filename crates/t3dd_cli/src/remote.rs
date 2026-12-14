@@ -36,8 +36,9 @@ pub struct RemoteHost {
     identity: ClientIdentity,
     /// How long a call waits for its answer.
     timeout: Duration,
-    /// The connections not in use: a call takes one, or makes one, and gives it back.
-    idle: Mutex<Vec<LinkClient>>,
+    /// The connections not in use, each with what cuts it, made once with it: a call takes one,
+    /// or makes one, and gives it back.
+    idle: Mutex<Vec<(LinkClient, LinkCutter)>>,
     /// The generation of the catalogue of the host, as its last welcome said it.
     generation: AtomicU64,
     /// What cuts each call in flight, by the number the call took.
@@ -72,12 +73,13 @@ impl RemoteHost {
         let token = announcement.read_token()?;
         let first = LinkClient::attach_as(&announcement, &token, &identity)?;
         let generation = AtomicU64::new(first.generation());
+        let first_cutter = first.cutter()?;
         Ok(Self {
             announcement,
             token,
             identity,
             timeout,
-            idle: Mutex::new(vec![first]),
+            idle: Mutex::new(vec![(first, first_cutter)]),
             generation,
             in_flight: Mutex::new(Vec::new()),
             next_call: AtomicU64::new(0),
@@ -123,41 +125,45 @@ impl RemoteHost {
             return Err(LinkError::Interrupted);
         }
         let taken = locked(&self.idle).pop();
-        let mut client = match taken {
-            Some(client) => client,
+        let (mut client, cutter) = match taken {
+            Some(pair) => pair,
             None => {
                 let client =
                     LinkClient::attach_as(&self.announcement, &self.token, &self.identity)?;
                 self.generation
                     .fetch_max(client.generation(), Ordering::AcqRel);
-                client
+                let cutter = client.cutter()?;
+                (client, cutter)
             }
         };
         client.set_read_timeout(Some(self.timeout))?;
         // Known before it waits: a cut that comes while it waits ends it; one that came before
         // it was known is seen just after.
         let number = self.next_call.fetch_add(1, Ordering::Relaxed);
-        locked(&self.in_flight).push((number, client.cutter()?));
+        locked(&self.in_flight).push((number, cutter));
         if self.cut.load(Ordering::Acquire) {
-            self.forget(number);
+            let _cut = self.forget(number);
             return Err(LinkError::Interrupted);
         }
         let answered = client.call(call);
-        self.forget(number);
-        match &answered {
-            Ok(_) | Err(LinkError::TooLarge { .. } | LinkError::Refused { .. })
+        // Taken by a cut already: the connection is cut, never given back.
+        let cutter = self.forget(number);
+        match (&answered, cutter) {
+            (Ok(_) | Err(LinkError::TooLarge { .. } | LinkError::Refused { .. }), Some(cutter))
                 if !self.cut.load(Ordering::Acquire) =>
             {
-                locked(&self.idle).push(client);
+                locked(&self.idle).push((client, cutter));
             }
             _ => {}
         }
         answered.map(|envelope| envelope.bytes().to_vec())
     }
 
-    /// The call `number` is no longer in flight.
-    fn forget(&self, number: u64) {
-        locked(&self.in_flight).retain(|(known, _)| *known != number);
+    /// The call `number` is no longer in flight: what cuts its connection, unless a cut took it.
+    fn forget(&self, number: u64) -> Option<LinkCutter> {
+        let mut in_flight = locked(&self.in_flight);
+        let at = in_flight.iter().position(|(known, _)| *known == number)?;
+        Some(in_flight.swap_remove(at).1)
     }
 
     /// The whole catalogue of the host, `t3dd.catalog.v1`, as JSON: read from `cache` when a
@@ -208,11 +214,26 @@ fn keep(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    write_by_rename(path, bytes, false)
+}
+
+/// Writes `bytes` at `path` by a file beside it, of the number of the process, renamed over it: a
+/// reader finds the whole file or none, and two processes never write the same file beside.
+/// Readable by the user alone when `private`. The file beside is removed when it fails.
+pub(crate) fn write_by_rename(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     let mut beside = path.as_os_str().to_owned();
     beside.push(format!(".{}", std::process::id()));
     let beside = PathBuf::from(beside);
-    std::fs::write(&beside, bytes)?;
-    std::fs::rename(&beside, path)
+    let written = if private {
+        t3dd_link::write_private_file(&beside, bytes).map_err(io::Error::other)
+    } else {
+        std::fs::write(&beside, bytes)
+    };
+    written
+        .and_then(|()| std::fs::rename(&beside, path))
+        .inspect_err(|_| {
+            let _removed = std::fs::remove_file(&beside);
+        })
 }
 
 /// The text field `field` of the result of an envelope of `command.get_catalog`; a malformed

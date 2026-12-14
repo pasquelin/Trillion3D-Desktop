@@ -588,7 +588,7 @@ pub mod tool_commands {
         let Some(running) = locked(&context.http).take() else {
             return Ok(Applied::Unchanged);
         };
-        running.stop();
+        drop(running);
         out.on = false;
         Ok(Applied::Done)
     }

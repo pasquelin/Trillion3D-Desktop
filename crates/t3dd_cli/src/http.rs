@@ -43,13 +43,15 @@ use t3dd_base::MessageTemplate;
 use t3dd_command::codes;
 use t3dd_link::SessionToken;
 use t3dd_mcp::{
-    HostCall, HttpExchange, HttpStep, McpHost, McpServer, SettingsInbox, answer_http, finish_http,
+    HostCall, HttpExchange, HttpStep, McpHost, McpServer, McpSettings, SettingsInbox, answer_http,
+    finish_http,
 };
 use t3dd_utcp::refusal_of;
 use tokio::sync::Notify;
 
 use crate::commands::locked;
 use crate::relay::ToolHost;
+use crate::remote::write_by_rename;
 use crate::settings::HttpSettings;
 
 /// Fixed (format): the route of MCP over HTTP.
@@ -68,17 +70,12 @@ const BEARER: &str = "Bearer ";
 const JSON_TYPE: &str = t3dd_command::JSON_MEDIA_TYPE;
 /// Fixed (standard): the names of the local loopback a header `Host` may give.
 const LOOPBACK_NAMES: &[&str] = &["127.0.0.1", "localhost"];
-/// Fixed (format): the values of the parameter of a dry run.
-const DRY_RUN_VALUES: [(&str, bool); 2] = [("true", true), ("false", false)];
 /// Fixed (format): the start of the names of the files of the tool in the private folder.
 const TOOL_FILE_PREFIX: &str = "t";
 /// Fixed (format): the end of the name of the announcement of the server of the tool.
 const ANNOUNCEMENT_SUFFIX: &str = ".http.json";
 /// Fixed (format): the end of the name of the file of its token.
 const TOKEN_SUFFIX: &str = ".http.token";
-/// Fixed (format): what the name of a file being written adds, before it is renamed over its
-/// place: a reader never sees half a file.
-const BESIDE_SUFFIX: &str = ".new";
 /// Fixed (format): the name of the thread of the server.
 const HTTP_THREAD: &str = "t3dd-cli-http";
 /// Fixed (structure): the length of the window in which the requests of a connection are
@@ -99,10 +96,22 @@ pub(crate) struct HttpGate {
     pub(crate) mcp: Mutex<McpServer>,
     /// The box of the settings of its server of MCP: each new copy of `mcp.*` is posted there.
     pub(crate) inbox: SettingsInbox,
+    /// The longest body read (`mcp.max_message_bytes`), as the last copy of `mcp.*` says it:
+    /// read by each request without locking the server of MCP.
+    pub(crate) max_message_bytes: AtomicU64,
     /// `http.*`, as the registry published it last.
     pub(crate) settings: Arc<Mutex<HttpSettings>>,
     /// The threads of blocking of its executor: `McpSettings::blocking_threads`.
     pub(crate) blocking_threads: usize,
+}
+
+impl HttpGate {
+    /// Posts a new copy of `mcp.*` to its server of MCP.
+    pub(crate) fn post(&self, settings: &McpSettings) {
+        self.max_message_bytes
+            .store(settings.max_message_bytes(), Ordering::Release);
+        self.inbox.post(settings);
+    }
 }
 
 impl std::fmt::Debug for HttpGate {
@@ -154,14 +163,10 @@ impl HttpRunning {
     pub(crate) fn connections(&self) -> u64 {
         self.shared.connections.load(Ordering::Acquire)
     }
-
-    /// Stops it: its files removed first, then its loop told; its connections are cut by its
-    /// thread, which waits for no call in flight. Never waits itself.
-    pub(crate) fn stop(self) {
-        drop(self);
-    }
 }
 
+/// Its stop: its files removed first, then its loop told; its connections are cut by its thread,
+/// which waits for no call in flight. Never waits itself.
 impl Drop for HttpRunning {
     fn drop(&mut self) {
         for file in &self.files {
@@ -170,18 +175,6 @@ impl Drop for HttpRunning {
         self.shared.stopped.store(true, Ordering::Release);
         self.shared.woken.notify_one();
     }
-}
-
-/// Writes `bytes` at `path`, readable by the user alone, by a file beside it renamed over it: a
-/// reader finds the whole file or none.
-fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(BESIDE_SUFFIX);
-    let beside = PathBuf::from(beside);
-    t3dd_link::write_private_file(&beside, bytes).map_err(io::Error::other)?;
-    std::fs::rename(&beside, path).inspect_err(|_| {
-        let _removed = std::fs::remove_file(&beside);
-    })
 }
 
 /// Starts the server of `gate` on the port `port` of `127.0.0.1` (0: one the system gives), its
@@ -221,13 +214,13 @@ pub(crate) fn start(gate: Arc<HttpGate>, port: u16, dir: &Path) -> io::Result<Ht
             runtime.shutdown_background();
         })?;
     t3dd_link::make_private(dir).map_err(io::Error::other)?;
-    write_whole(&token_file, served_token.to_text().as_bytes())?;
+    write_by_rename(&token_file, served_token.to_text().as_bytes(), true)?;
     let text = serde_json::json!({
         "pid": std::process::id(),
         "address": address.to_string(),
         "token_file": token_file.to_string_lossy(),
     });
-    write_whole(&announcement, text.to_string().as_bytes())?;
+    write_by_rename(&announcement, text.to_string().as_bytes(), true)?;
     Ok(running)
 }
 
@@ -409,10 +402,8 @@ fn dry_run_of(query: Option<&str>) -> Option<bool> {
         if name != t3dd_command::DRY_RUN_PARAMETER {
             return None;
         }
-        dry_run = DRY_RUN_VALUES
-            .iter()
-            .find(|(written, _)| *written == value)?
-            .1;
+        // `true` or `false`, nothing else.
+        dry_run = value.parse().ok()?;
     }
     Some(dry_run)
 }
@@ -430,7 +421,8 @@ enum Read {
 /// The body of a request, read at most `most` bytes and one more: a body longer than `most` is
 /// read no further, and is known so by its length; each part waited for `idle` at most.
 async fn bounded_body(mut body: Incoming, most: usize, idle: Duration) -> Read {
-    let mut read = Vec::new();
+    let lower = usize::try_from(body.size_hint().lower()).unwrap_or(usize::MAX);
+    let mut read = Vec::with_capacity(lower.min(most.saturating_add(1)));
     while read.len() <= most {
         let next =
             std::future::poll_fn(|context| std::pin::Pin::new(&mut body).poll_frame(context));
@@ -487,13 +479,6 @@ async fn serve(
     rate: Arc<Mutex<(Instant, u32)>>,
 ) -> Response<String> {
     let gate = &served.gate;
-    let (most_per_s, idle) = {
-        let settings = locked(&gate.settings);
-        (settings.max_requests_per_s(), settings.idle_timeout())
-    };
-    if !within_rate(&rate, most_per_s) {
-        return answer(StatusCode::TOO_MANY_REQUESTS, String::new());
-    }
     let (parts, body) = request.into_parts();
     let headers = &parts.headers;
     let header = |name: &str| {
@@ -501,11 +486,19 @@ async fn serve(
             .get(name)
             .and_then(|value: &hyper::header::HeaderValue| value.to_str().ok())
     };
-    if !header(HOST.as_str()).is_some_and(|host| local_host(host, served.port)) {
-        return answer(StatusCode::FORBIDDEN, String::new());
+    let origin = header(ORIGIN.as_str());
+    let (most_per_s, idle, origin_admitted) = {
+        let settings = locked(&gate.settings);
+        (
+            settings.max_requests_per_s(),
+            settings.idle_timeout(),
+            origin.is_none_or(|origin| settings.admits_origin(origin)),
+        )
+    };
+    if !within_rate(&rate, most_per_s) {
+        return answer(StatusCode::TOO_MANY_REQUESTS, String::new());
     }
-    if let Some(origin) = header(ORIGIN.as_str())
-        && !locked(&gate.settings).admits_origin(origin)
+    if !header(HOST.as_str()).is_some_and(|host| local_host(host, served.port)) || !origin_admitted
     {
         return answer(StatusCode::FORBIDDEN, String::new());
     }
@@ -521,7 +514,7 @@ async fn serve(
     let method = &parts.method;
     let path = parts.uri.path();
     let most =
-        usize::try_from(locked(&gate.mcp).settings().max_message_bytes()).unwrap_or(usize::MAX);
+        usize::try_from(gate.max_message_bytes.load(Ordering::Acquire)).unwrap_or(usize::MAX);
     let body = match bounded_body(body, most, idle).await {
         Read::Body(body) => body,
         Read::Broken => return answer(StatusCode::BAD_REQUEST, String::new()),

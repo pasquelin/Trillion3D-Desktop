@@ -285,15 +285,15 @@ pub fn launch_host(
         .map_err(|error| not_launched(error.to_string()))?;
     let pid = child.id();
     let started = Instant::now();
-    // Stopped with its group and awaited: no host is left behind without an announcement.
-    let stop = stop_tree;
+    // Stopped with its group and awaited (`stop_tree`): no host is left behind without an
+    // announcement.
     loop {
         let found = match announced_hosts_where(dir, |_, announcement| {
             launched_by(announcement.pid, pid)
         }) {
             Ok(hosts) => hosts.into_iter().find(|host| host.reachable),
             Err(error) => {
-                stop(&mut child);
+                stop_tree(&mut child);
                 return Err(unreadable(dir, &error));
             }
         };
@@ -309,7 +309,7 @@ pub fn launch_host(
             )));
         }
         if started.elapsed() >= wait {
-            stop(&mut child);
+            stop_tree(&mut child);
             return Err(refusal_of(
                 HOST_UNREACHABLE,
                 &NOT_ANNOUNCED,

@@ -27,12 +27,14 @@ use t3dd_command::{
     Registry, Script, ScriptLine, codes, take_catalog_commands,
 };
 use t3dd_link::{ClientCall, LinkError};
-use t3dd_mcp::{HostCall, McpHost};
-use t3dd_utcp::refusal_of;
+use t3dd_mcp::{HostCall, McpHost, McpSettings};
+use t3dd_settings::SettingSetDecl;
+use t3dd_utcp::{UtcpSettings, refusal_of};
 
 use crate::codes::HOST_UNREACHABLE;
 use crate::commands::locked;
 use crate::remote::RemoteHost;
+use crate::settings::{CliSettings, HttpSettings};
 use crate::terminal::COMMANDS_KEY;
 
 /// Fixed (format): the command that replays a script, whose lines the tool judges.
@@ -44,16 +46,24 @@ const NAME_FIELD: &str = "name";
 const ARGS_FIELD: &str = "args";
 /// Fixed (format): the field of the steps of `command.run_batch`.
 const STEPS_FIELD: &str = "steps";
-/// Fixed (format): the fields of `script.run`: its text, and the path that names it.
-const SCRIPT_FIELDS: (&str, &str) = ("script", "path");
+/// Fixed (format): the field of `script.run` that holds its text.
+const SCRIPT_FIELD: &str = "script";
+/// Fixed (format): the field of `script.run` that names it by its path.
+const PATH_FIELD: &str = "path";
 /// Fixed (format): the fields of the commands `setting.*` that name settings: one, several, a
 /// beginning.
 const SETTING_NAME_FIELDS: [&str; 3] = ["name", "names", "prefix"];
 /// Fixed (format): the domain of the commands of the settings.
 const SETTING_DOMAIN: &str = "setting";
-/// Fixed (structure): the domains of the settings the tool holds itself, which its commands
-/// `setting.*` read and write even with a host attached: those of its surfaces.
-const TOOL_SETTING_DOMAINS: &[&str] = &["cli", "http", "utcp", "mcp"];
+/// Fixed (structure): the sets of the settings the tool holds itself, whose domains its commands
+/// `setting.*` read and write even with a host attached: those of its surfaces, read from their
+/// declarations.
+const TOOL_SURFACE_SETS: [&SettingSetDecl; 4] = [
+    CliSettings::DECL,
+    HttpSettings::DECL,
+    UtcpSettings::DECL,
+    McpSettings::DECL,
+];
 
 /// Where a call goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,7 +213,7 @@ static LOST: MessageTemplate = MessageTemplate::checked(
 
 /// The command a call reaches, through each `command.call` it names, and its arguments: its own
 /// name and arguments for any other call.
-pub(crate) fn reached(name: &str, args: &str) -> (String, Value) {
+fn reached(name: &str, args: &str) -> (String, Value) {
     let value = serde_json::from_str::<Value>(args).unwrap_or(Value::Null);
     reached_value(name.to_owned(), value)
 }
@@ -240,7 +250,10 @@ fn tool_setting_call(name: &str, args: &Value) -> bool {
         })
         .peekable();
     named.peek().is_some()
-        && named.all(|setting| TOOL_SETTING_DOMAINS.contains(&domain_of(setting)))
+        && named.all(|setting| {
+            let domain = domain_of(setting);
+            TOOL_SURFACE_SETS.iter().any(|set| set.domain == domain)
+        })
 }
 
 /// Every command `name` with `args` reaches: itself, and what it holds — the command of a call
@@ -254,10 +267,7 @@ fn reached_names(name: &str, args: &Value, names: &mut Vec<String>) -> Result<()
     let inner = |name: &str, args: &Value, names: &mut Vec<String>| {
         // The arguments of a step or a line may be given as a text of JSON.
         match args {
-            Value::String(text) => {
-                let read = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
-                reached_names(name, &read, names)
-            }
+            Value::String(text) => reached_names_in_text(name, text, names),
             other => reached_names(name, other, names),
         }
     };
@@ -281,13 +291,12 @@ fn reached_names(name: &str, args: &Value, names: &mut Vec<String>) -> Result<()
             }
         }
         SCRIPT_RUN => {
-            let (script_field, path_field) = SCRIPT_FIELDS;
             let text = args
-                .get(script_field)
+                .get(SCRIPT_FIELD)
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let path = args
-                .get(path_field)
+                .get(PATH_FIELD)
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             if text.is_empty() && !path.is_empty() {
@@ -301,7 +310,7 @@ fn reached_names(name: &str, args: &Value, names: &mut Vec<String>) -> Result<()
             if let Ok(script) = Script::parse(text) {
                 for line in &script.lines {
                     if let ScriptLine::Call(call) = line {
-                        inner(&call.name, &Value::String(call.args.clone()), names)?;
+                        reached_names_in_text(&call.name, &call.args, names)?;
                     }
                 }
             }
@@ -311,44 +320,41 @@ fn reached_names(name: &str, args: &Value, names: &mut Vec<String>) -> Result<()
     Ok(())
 }
 
+/// [`reached_names`] on arguments given as a text of JSON; a text that is not JSON holds nothing.
+fn reached_names_in_text(
+    name: &str,
+    args: &str,
+    names: &mut Vec<String>,
+) -> Result<(), CommandError> {
+    let read = serde_json::from_str::<Value>(args).unwrap_or(Value::Null);
+    reached_names(name, &read, names)
+}
+
 impl ToolHost {
     /// The gate of the tool over `local`, the gate of its registry `registry` with the source of
-    /// the surface, attached to `remote` when given; the catalogues of hosts kept in `cache`; the
-    /// scopes `surface_grants` judged for what is relayed, when the surface is narrower than the
-    /// link.
+    /// the surface, attached to `remote` when given; the scopes `surface_grants` judged for what
+    /// is relayed, when the surface is narrower than the link; the catalogues of hosts kept and
+    /// read again as `cli` says (`cli.catalog_cache_dir`, `cli.catalog_retry_ms`). Without a
+    /// host, a command no registry of the tool knows is refused by `no_host` (`host.none`, which
+    /// says how to reach a host).
     pub fn new(
         local: Box<dyn McpHost>,
         registry: Arc<Registry>,
         remote: Option<RemoteHost>,
-        cache: Option<std::path::PathBuf>,
         surface_grants: Option<Grants>,
+        cli: &CliSettings,
+        no_host: Option<CommandError>,
     ) -> Self {
         Self {
             local,
             registry,
             remote,
-            cache,
+            cache: cli.catalog_cache_dir(),
             surface_grants,
-            catalog_retry: Duration::ZERO,
-            no_host: None,
+            catalog_retry: cli.catalog_retry(),
+            no_host,
             merged: Mutex::new(None),
         }
-    }
-
-    /// The same, a catalogue of the host that could not be read not read again before `retry`
-    /// (`cli.catalog_retry_ms`).
-    #[must_use]
-    pub(crate) fn retrying_catalog_after(mut self, retry: Duration) -> Self {
-        self.catalog_retry = retry;
-        self
-    }
-
-    /// The same, without a host: a command no registry of the tool knows is refused by
-    /// `refusal` (`host.none`, which says how to reach a host).
-    #[must_use]
-    pub(crate) fn without_host(mut self, refusal: Option<CommandError>) -> Self {
-        self.no_host = refusal.filter(|_| self.remote.is_none());
-        self
     }
 
     /// The host the tool is attached to.
@@ -363,20 +369,31 @@ impl ToolHost {
         }
     }
 
-    /// Where a call of `name` with `args` goes: the tool's registry for a command of the tool's
-    /// domains (`host`, `http`, `utcp`, `mcp`, `cli`, `project`, and the provider `dev`), for a
-    /// command `setting.*` of the settings of the tool's surfaces, or when the tool is attached to
-    /// no host; the host otherwise. A call by name goes where the command it names goes.
-    pub(crate) fn route_of(&self, name: &str, args: &str) -> Route {
-        if self.remote.is_none() {
-            return Route::Tool;
-        }
-        let (called, called_args) = reached(name, args);
-        if is_tool_domain(domain_of(&called)) || tool_setting_call(&called, &called_args) {
+    /// Where a call of the command `called` with `called_args` goes (what [`reached`] reads):
+    /// the tool's registry for a command of the tool's domains (`host`, `http`, `utcp`, `mcp`,
+    /// `cli`, `project`, and the provider `dev`), for a command `setting.*` of the settings of the
+    /// tool's surfaces, or when the tool is attached to no host; the host otherwise. A call by name
+    /// goes where the command it names goes.
+    fn route_of(&self, called: &str, called_args: &Value) -> Route {
+        if self.remote.is_none()
+            || is_tool_domain(domain_of(called))
+            || tool_setting_call(called, called_args)
+        {
             Route::Tool
         } else {
             Route::Host
         }
+    }
+
+    /// `call` sent where it goes, and where that is: the registry that answered it, for
+    /// `job.wait`. Its arguments are read once.
+    pub(crate) fn call_routed(&self, call: &HostCall<'_>) -> (Route, Vec<u8>) {
+        let (called, called_args) = reached(call.name, call.args);
+        let route = self.route_of(&called, &called_args);
+        let answer = self
+            .answered_here(route, call, &called, &called_args)
+            .unwrap_or_else(|| self.local.call(call));
+        (route, answer)
     }
 
     /// The catalogue of today, merged when a generation changed, or read again when `again` and
@@ -396,9 +413,9 @@ impl ToolHost {
         }
         let local = self.local.catalog();
         let made = match &self.remote {
-            None => merge(&local, None, generations),
+            None => merge(local, None, generations),
             Some(remote) => match remote.catalog(self.cache.as_deref()) {
-                Ok(host) => merge(&local, Some(&host), generations),
+                Ok(host) => merge(local, Some(&host), generations),
                 Err(error) => {
                     t3dd_journal::journal!(
                         warn,
@@ -408,7 +425,7 @@ impl ToolHost {
                     );
                     Merged {
                         host_unread: true,
-                        ..merge(&local, None, generations)
+                        ..merge(local, None, generations)
                     }
                 }
             },
@@ -418,14 +435,15 @@ impl ToolHost {
         made
     }
 
-    /// What `name` asks of its caller, as the catalogue says it; the catalogue read again once
-    /// when it names no such command (a command the host added since it was read).
-    fn asks(&self, name: &str) -> Option<Asks> {
-        self.merged(false)
-            .asks
-            .get(name)
-            .copied()
-            .or_else(|| self.merged(true).asks.get(name).copied())
+    /// What `name` asks of its caller, as the catalogue `merged` says it; the catalogue read
+    /// again once when it names no such command (a command the host added since it was read),
+    /// and kept in `merged` for the next names.
+    fn asks(&self, merged: &mut Arc<Merged>, name: &str) -> Option<Asks> {
+        if let Some(asks) = merged.asks.get(name) {
+            return Some(*asks);
+        }
+        *merged = self.merged(true);
+        merged.asks.get(name).copied()
     }
 
     /// The envelope of a call cut by the link or by a stop of the tool: `link.interrupted`.
@@ -437,9 +455,7 @@ impl ToolHost {
 
     /// The envelope of a refusal made by the tool, of no call.
     pub fn refused(&self, error: CommandError) -> Vec<u8> {
-        let mut envelope = Envelope::link_interrupted(InvocationId::NONE);
-        envelope.error = Some(error);
-        envelope.to_json(&self.registry).into_bytes()
+        refusal_envelope(&self.registry, error)
     }
 
     /// The refusal of a relayed call of `name` with `args` by the scopes of the surface, when they
@@ -450,8 +466,9 @@ impl ToolHost {
         };
         let mut names = Vec::new();
         reached_names(name, args, &mut names)?;
+        let mut merged = self.merged(false);
         for called in names {
-            let Some(asks) = self.asks(&called) else {
+            let Some(asks) = self.asks(&mut merged, &called) else {
                 return Err(refusal_of(
                     codes::PERMISSION_DENIED,
                     &NO_CLASS,
@@ -487,12 +504,18 @@ impl ToolHost {
         Ok(())
     }
 
-    /// Relays `call` to `remote`, judged first by the scopes of the surface. A call its client
-    /// cancelled before it is sent is never sent, and answers nothing; once sent, its job is
-    /// cancelled by `job.cancel`, which the server of MCP calls and which is relayed as any call.
-    fn relay(&self, remote: &RemoteHost, call: &HostCall<'_>) -> Vec<u8> {
-        let (called, called_args) = reached(call.name, call.args);
-        if let Err(refused) = self.judged(&called, &called_args) {
+    /// Relays `call` to `remote`, judged first by the scopes of the surface through the command
+    /// `called` it reaches, with `called_args`. A call its client cancelled before it is sent is
+    /// never sent, and answers nothing; once sent, its job is cancelled by `job.cancel`, which the
+    /// server of MCP calls and which is relayed as any call.
+    fn relay(
+        &self,
+        remote: &RemoteHost,
+        call: &HostCall<'_>,
+        called: &str,
+        called_args: &Value,
+    ) -> Vec<u8> {
+        if let Err(refused) = self.judged(called, called_args) {
             return self.refused(refused);
         }
         if call
@@ -503,7 +526,7 @@ impl ToolHost {
         }
         match remote.call(&ClientCall::new(call.name, call.args)) {
             Ok(envelope) => envelope,
-            Err(error) => self.link_failed(&called, error),
+            Err(error) => self.link_failed(called, error),
         }
     }
 
@@ -538,29 +561,49 @@ impl ToolHost {
         self.refused(error)
     }
 
-    /// Without a host, the refusal of a call of a command no registry of the tool knows.
-    fn without_its_host(&self, call: &HostCall<'_>) -> Option<Vec<u8>> {
+    /// Without a host, the refusal of a call of the command `called`, which no registry of the
+    /// tool knows.
+    fn without_its_host(&self, called: &str) -> Option<Vec<u8>> {
         let refusal = self.no_host.as_ref()?;
-        let (called, _) = reached(call.name, call.args);
-        (!is_tool_domain(domain_of(&called)) && self.asks(&called).is_none())
+        (!is_tool_domain(domain_of(called)) && self.asks(&mut self.merged(false), called).is_none())
             .then(|| self.refused(refusal.clone()))
+    }
+
+    /// The answer of `call` made here, `route` saying where it goes, through the command `called`
+    /// it reaches with `called_args`: relayed to the host, or refused without a host; `None` for
+    /// a call the gate of the tool's registry answers.
+    fn answered_here(
+        &self,
+        route: Route,
+        call: &HostCall<'_>,
+        called: &str,
+        called_args: &Value,
+    ) -> Option<Vec<u8>> {
+        match (route, &self.remote) {
+            (Route::Host, Some(remote)) => Some(self.relay(remote, call, called, called_args)),
+            _ => self.without_its_host(called),
+        }
     }
 
     /// `call` sent where `route` says: the registry that answered a call before, for `job.wait`.
     pub(crate) fn call_on(&self, route: Route, call: &HostCall<'_>) -> Vec<u8> {
-        match (route, &self.remote) {
-            (Route::Host, Some(remote)) => self.relay(remote, call),
-            _ => self
-                .without_its_host(call)
-                .unwrap_or_else(|| self.local.call(call)),
-        }
+        let (called, called_args) = reached(call.name, call.args);
+        self.answered_here(route, call, &called, &called_args)
+            .unwrap_or_else(|| self.local.call(call))
     }
+}
+
+/// The envelope of a refusal made by the tool, of no call, written by `registry`.
+pub(crate) fn refusal_envelope(registry: &Registry, error: CommandError) -> Vec<u8> {
+    let mut envelope = Envelope::link_interrupted(InvocationId::NONE);
+    envelope.error = Some(error);
+    envelope.to_json(registry).into_bytes()
 }
 
 /// The catalogue of the host `host` with the commands of the tool's domains of `local` in place of
 /// its own of those domains — `local` alone without a host —, and what each command asks of its
 /// caller. A catalogue that cannot be read gives the other alone.
-fn merge(local: &[u8], host: Option<&[u8]>, generations: (u64, u64)) -> Merged {
+fn merge(local: Vec<u8>, host: Option<&[u8]>, generations: (u64, u64)) -> Merged {
     let commands_of = |bytes: &[u8]| -> Option<(Value, Vec<Value>)> {
         let mut catalog = serde_json::from_slice::<Value>(bytes).ok()?;
         let commands = take_catalog_commands(&mut catalog)?;
@@ -568,31 +611,33 @@ fn merge(local: &[u8], host: Option<&[u8]>, generations: (u64, u64)) -> Merged {
     };
     let tool_command = |command: &Value| is_tool_domain(domain_of(name_of(command)));
     let made_at = Instant::now();
-    let Some((local_catalog, local_commands)) = commands_of(local) else {
+    let Some((local_catalog, local_commands)) = commands_of(&local) else {
         return Merged {
             generations,
             made_at,
             host_unread: false,
-            bytes: local.to_vec(),
+            bytes: local,
             asks: HashMap::new(),
         };
     };
-    let (mut catalog, commands, bytes) = match host.and_then(commands_of) {
+    let (mut catalog, commands, from_host) = match host.and_then(commands_of) {
         Some((catalog, host_commands)) => {
             let commands: Vec<Value> = host_commands
                 .into_iter()
                 .filter(|command| !tool_command(command))
                 .chain(local_commands.into_iter().filter(tool_command))
                 .collect();
-            (catalog, commands, None)
+            (catalog, commands, true)
         }
-        None => (local_catalog, local_commands, Some(local.to_vec())),
+        None => (local_catalog, local_commands, false),
     };
     let asks = asks_of(&commands);
-    let bytes = bytes.unwrap_or_else(|| {
+    let bytes = if from_host {
         catalog[COMMANDS_KEY] = Value::Array(commands);
-        serde_json::to_vec(&catalog).unwrap_or_else(|_| local.to_vec())
-    });
+        serde_json::to_vec(&catalog).unwrap_or(local)
+    } else {
+        local
+    };
     Merged {
         generations,
         made_at,
@@ -637,18 +682,15 @@ impl McpHost for ToolHost {
     }
 
     fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
-        self.call_on(self.route_of(call.name, call.args), call)
+        self.call_routed(call).1
     }
 
     fn call_value(&self, call: &HostCall<'_>) -> Value {
-        match (self.route_of(call.name, call.args), &self.remote) {
-            (Route::Host, Some(remote)) => {
-                serde_json::from_slice(&self.relay(remote, call)).unwrap_or(Value::Null)
-            }
-            _ => match self.without_its_host(call) {
-                Some(refused) => serde_json::from_slice(&refused).unwrap_or(Value::Null),
-                None => self.local.call_value(call),
-            },
+        let (called, called_args) = reached(call.name, call.args);
+        let route = self.route_of(&called, &called_args);
+        match self.answered_here(route, call, &called, &called_args) {
+            Some(answer) => serde_json::from_slice(&answer).unwrap_or(Value::Null),
+            None => self.local.call_value(call),
         }
     }
 
@@ -676,7 +718,7 @@ mod tests {
     /// The merge keeps the host's commands and adds the tool's domains, each once.
     #[test]
     fn the_catalogue_merges_the_host_and_the_tool() -> Result<(), serde_json::Error> {
-        let merged = merge(LOCAL.as_bytes(), Some(HOST.as_bytes()), (1, 2));
+        let merged = merge(LOCAL.as_bytes().to_vec(), Some(HOST.as_bytes()), (1, 2));
         let read: Value = serde_json::from_slice(&merged.bytes)?;
         let names: Vec<&str> = read[COMMANDS_KEY]
             .as_array()
@@ -721,7 +763,7 @@ mod tests {
     /// A catalogue of the host that cannot be read leaves the tool's alone.
     #[test]
     fn an_unreadable_catalogue_of_the_host_leaves_the_tools() {
-        let merged = merge(LOCAL.as_bytes(), Some(b"not json"), (1, 2));
+        let merged = merge(LOCAL.as_bytes().to_vec(), Some(b"not json"), (1, 2));
         assert_eq!(merged.bytes.as_slice(), LOCAL.as_bytes());
         assert_eq!(merged.asks.len(), 2, "the tool's own commands are read");
     }
@@ -732,14 +774,14 @@ mod tests {
     fn a_catalogue_unread_waits_before_it_is_read_again() {
         let unread = Merged {
             host_unread: true,
-            ..merge(LOCAL.as_bytes(), None, (1, 2))
+            ..merge(LOCAL.as_bytes().to_vec(), None, (1, 2))
         };
         let long = Duration::from_secs(3_600);
         assert!(!unread.to_read_again((1, 2), long, false));
         assert!(!unread.to_read_again((1, 2), long, true));
         assert!(unread.to_read_again((1, 3), long, false));
         assert!(unread.to_read_again((1, 2), Duration::ZERO, false));
-        let read = merge(LOCAL.as_bytes(), None, (1, 2));
+        let read = merge(LOCAL.as_bytes().to_vec(), None, (1, 2));
         assert!(!read.to_read_again((1, 2), Duration::ZERO, false));
         assert!(read.to_read_again((1, 2), Duration::ZERO, true));
     }
@@ -800,9 +842,16 @@ mod tests {
             &[],
             None,
         )?);
-        let host = ToolHost::new(Box::new(Done), registry, None, None, Some(grants));
+        let host = ToolHost::new(
+            Box::new(Done),
+            registry,
+            None,
+            Some(grants),
+            &CliSettings::default(),
+            None,
+        );
         *locked(&host.merged) = Some(Arc::new(merge(
-            LOCAL.as_bytes(),
+            LOCAL.as_bytes().to_vec(),
             Some(HOST.as_bytes()),
             (1, 0),
         )));
