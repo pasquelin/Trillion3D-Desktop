@@ -16,6 +16,7 @@
 
 mod activity;
 mod config;
+mod consumers;
 mod cycle;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod futex;
@@ -31,6 +32,7 @@ mod service;
 mod waiter;
 mod waiter_choice;
 
+pub(crate) use activity::CaseView;
 pub(crate) use activity::StageActivityView;
 pub use activity::{
     ActivityHold, ActivityKey, ActivityReleaser, OutputActivity, OutputBoard, StageLease,
@@ -38,6 +40,8 @@ pub use activity::{
 };
 pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackClockSettings};
 pub(crate) use config::{count_out_of_range, room_within_limit, wide};
+pub(crate) use consumers::ConsumerListed;
+pub use consumers::{ConsumerLease, ConsumerState, LateFiller};
 pub use cycle::{
     ConductorStatus, ConductorStop, CycleReport, FrameConductor, ImageOutcome, LockstepPhase,
     OutputDrawing, TrackGraphs, TrackSlots, ViewRunState,

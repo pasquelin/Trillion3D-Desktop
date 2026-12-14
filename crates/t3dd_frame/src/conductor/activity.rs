@@ -66,10 +66,12 @@ use t3dd_command::{EventPayload, InvocationId, Registry};
 use t3dd_tasks::{BoundGraph, GraphCompiler, graph_codes};
 
 use super::codes;
+use super::consumers::{ConsumerDesk, ConsumerLease, ConsumerRequest};
 use super::output::{OutputId, OutputStage};
 use super::request::{ImageRequestHandle, ImageRequests};
 use super::waiter::WakeHandle;
-use crate::settings::OutputBoardSettings;
+use crate::publish::{ChannelRegistry, SlotConsumer};
+use crate::settings::{FrameChannelSettings, FrameConsumerSettings, OutputBoardSettings};
 use crate::track::FrameError;
 
 /// Fixed (format): the bits of the count of the holds of a place, the low ones of its word.
@@ -108,16 +110,16 @@ const STAGE_SEGMENTS: usize = u16::BITS as usize + 1;
 /// before: enough for any count of modules a host has.
 const MODULE_SEGMENTS: usize = 32;
 
-/// Fixed (format): the bit of the word of a place that says a stage holds it, above its
-/// generation.
-const PLACE_HELD: u64 = 1 << u32::BITS;
+/// Fixed (format): the bit of the word of a place that says a stage (or a consumer, for the
+/// places of the consumers) holds it, above its generation.
+pub(crate) const PLACE_HELD: u64 = 1 << u32::BITS;
 /// Fixed (format): the bit of the word of a place that says the lease of its stage dropped: the
 /// stage leaves; the next.
 const PLACE_LEAVING: u64 = PLACE_HELD << 1;
 
 /// The generation of the word of a place: its low half.
 #[inline]
-fn place_generation(word: u64) -> u32 {
+pub(crate) fn place_generation(word: u64) -> u32 {
     u32::try_from(word & (PLACE_HELD - 1)).unwrap_or(u32::MAX)
 }
 
@@ -288,7 +290,14 @@ struct Board {
     /// The registry the events go to, once the host gave it.
     events: OnceLock<Arc<Registry>>,
     /// The requests of stages and their cases of answer.
-    desk: StageDesk,
+    desk: RequestDesk<StageRequest>,
+    /// What compiles the graph of a stage, lent by the conductor.
+    compiler: OnceLock<GraphCompiler>,
+    /// The consumers of the slots: the requests of their inscription and their places
+    /// (`frame.md` amendment 55 point 2).
+    consumers: Arc<ConsumerDesk>,
+    /// The registry of the channels of publication (amendment 55 point 13).
+    channels: ChannelRegistry,
 }
 
 impl core::fmt::Debug for Board {
@@ -567,28 +576,44 @@ impl Board {
         let Some(activity) = self.stage(usize::from(place)) else {
             return;
         };
-        let mut life = activity.life.load(Ordering::Acquire);
-        loop {
-            if !held_by(life, generation) || life & PLACE_LEAVING != 0 {
-                return;
-            }
-            match activity.life.compare_exchange_weak(
-                life,
-                life | PLACE_LEAVING,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => break,
-                Err(seen) => life = seen,
-            }
+        if raise_leaving(&activity.life, generation) {
+            self.requests.raise_stage_news();
         }
-        self.requests.raise_stage_news();
     }
 }
 
-/// A count as a length, for a comparison with a length.
+/// Raises the bit leaving of the word of a place `life` (a stage's, or a consumer's), only while
+/// its generation is `generation` and it is held: what a lease does when it drops. Whether it
+/// raised it; a place taken again by another holder is never touched. No lock, no allocation,
+/// no wait.
+pub(crate) fn raise_leaving(life: &AtomicU64, generation: u32) -> bool {
+    let mut word = life.load(Ordering::Acquire);
+    loop {
+        if !held_by(word, generation) || word & PLACE_LEAVING != 0 {
+            return false;
+        }
+        match life.compare_exchange_weak(
+            word,
+            word | PLACE_LEAVING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return true,
+            Err(seen) => word = seen,
+        }
+    }
+}
+
+/// Whether the lease of the holder of the place whose word is `life`, of `generation`, dropped.
 #[inline]
-fn wide(count: u32) -> usize {
+pub(crate) fn left(life: &AtomicU64, generation: u32) -> bool {
+    let word = life.load(Ordering::Acquire);
+    word & PLACE_LEAVING != 0 && held_by(word, generation)
+}
+
+/// A count of a setting as a length, or the room of a list.
+#[inline]
+pub(crate) fn room(count: u32) -> usize {
     usize::try_from(count).unwrap_or(usize::MAX)
 }
 
@@ -605,15 +630,22 @@ impl OutputBoard {
     /// The board of a conductor woken by `wake` (the handle of the thread that will lead it), with
     /// room for the counts of `modules` modules (more are counted in segments made when they
     /// come), its stages taking `settings.activity_holders_max` places when their scope says no
-    /// other, and its times read on `clock`.
+    /// other, and its times read on `clock`. The queue of the consumers and the registry of the
+    /// channels are reserved now, at the declared values of `frame.consumers.requests_max` and
+    /// `frame.channels.max`.
     pub fn new(
         wake: WakeHandle,
         clock: MonotonicClock,
         modules: usize,
         settings: &OutputBoardSettings,
     ) -> Self {
+        let requests = Arc::new(ImageRequests::new(wake));
+        let consumers = FrameConsumerSettings::default();
         let board = Board {
-            requests: Arc::new(ImageRequests::new(wake)),
+            consumers: Arc::new(ConsumerDesk::new(Arc::clone(&requests), consumers)),
+            channels: ChannelRegistry::new(FrameChannelSettings::default().max),
+            compiler: OnceLock::new(),
+            requests,
             stages: AtomicUsize::new(0),
             tables: core::array::from_fn(|_| OnceLock::new()),
             modules: core::array::from_fn(|_| OnceLock::new()),
@@ -621,7 +653,7 @@ impl OutputBoard {
             holders_max: settings.activity_holders_max,
             clock,
             events: OnceLock::new(),
-            desk: StageDesk::new(settings.stage_requests_max),
+            desk: RequestDesk::new(settings.stage_requests_max),
         };
         if let Some(first) = board.modules.first() {
             let length = board.first_modules;
@@ -709,15 +741,20 @@ impl OutputBoard {
         self.board.give_place_back(place)
     }
 
+    /// Whether a stage holds the place of `output`: what `frame.consumer.list` asks of a stage
+    /// named.
+    pub(crate) fn holds_stage(&self, output: OutputId) -> bool {
+        self.board
+            .stage(usize::from(output.to_raw()))
+            .is_some_and(|activity| activity.life.load(Ordering::Acquire) & PLACE_HELD != 0)
+    }
+
     /// Whether the lease of the stage of the place `place`, of generation `generation`, dropped:
     /// read by the conductor at a news of the stages.
     pub(crate) fn leaving(&self, place: u16, generation: u32) -> bool {
         self.board
             .stage(usize::from(place))
-            .is_some_and(|activity| {
-                let life = activity.life.load(Ordering::Acquire);
-                life & PLACE_LEAVING != 0 && held_by(life, generation)
-            })
+            .is_some_and(|activity| left(&activity.life, generation))
     }
 
     /// Emits the event of the topic named `topic` with `words`, once the host gave the registry:
@@ -739,50 +776,70 @@ impl OutputBoard {
     /// (`frame.output.stage_requests_max` requests in flight), or when the conductor closed:
     /// counted, never lost; the module asks again at its next point of service.
     pub fn add_stage(&self, request: StageRequest) -> Result<StageLease, StageRequest> {
-        let desk = &self.board.desk;
-        let refuse = |request| {
-            desk.refused.fetch_add(1, Ordering::Relaxed);
-            Err(request)
-        };
-        if desk.closed.load(Ordering::SeqCst) {
-            return refuse(request);
-        }
-        let Some(case) = desk.take_case() else {
-            return refuse(request);
-        };
-        if let Err((_, request)) = desk.queue.push((case, request)) {
-            desk.give_case_back(case);
-            return refuse(request);
-        }
-        self.board.requests.raise_stage_news();
-        // The conductor may have closed meanwhile. Its bit and the queue are in one total order:
-        // either it finds the request in the queue as it empties it, or this reading finds the
-        // bit; never neither.
-        if desk.closed.load(Ordering::SeqCst) {
-            let _ = desk.answer(case, refused_word(codes::CONDUCTOR_CLOSED));
-        }
+        let case = self.board.desk.deposit(request, &self.board.requests)?;
         Ok(StageLease {
             board: Arc::clone(&self.board),
             held: LeaseHold::Case(case),
         })
     }
 
+    /// Inscribes `consumer` as a consumer of the slots of the stage `stage` of `generation` (as
+    /// `StageState::Added`, or `FrameConductor::add_output_stage`, gave them) (`frame.md`
+    /// amendment 55 point 2): a case of answer and a place of the queue taken, the news said to
+    /// the conductor, which inscribes it between two cycles, once the input of the stage is home,
+    /// never during an image. The lease given back says the answer, and takes the consumer out
+    /// when it drops. Off the image, from any thread: no allocation, no lock, no wait.
+    ///
+    /// # Errors
+    ///
+    /// The consumer comes back whole when every case or every place of the queue is taken
+    /// (`frame.consumers.requests_max` requests in flight), or when the conductor closed:
+    /// counted, never lost; the module asks again at its next point of service.
+    pub fn add_consumer(
+        &self,
+        stage: OutputId,
+        generation: u32,
+        consumer: Box<dyn SlotConsumer>,
+    ) -> Result<ConsumerLease, Box<dyn SlotConsumer>> {
+        let consumers = &self.board.consumers;
+        let request = ConsumerRequest {
+            stage,
+            generation,
+            consumer,
+        };
+        match consumers.deposit(request) {
+            Ok(case) => Ok(ConsumerLease::of_case(Arc::clone(consumers), case)),
+            Err(request) => Err(request.consumer),
+        }
+    }
+
+    /// The registry of the channels of publication: the one way to declare a channel (`frame.md`
+    /// amendment 55 point 6 (a)).
+    pub fn channels(&self) -> &ChannelRegistry {
+        &self.board.channels
+    }
+
+    /// The consumers of the slots the board holds, for the conductor and the commands.
+    pub(crate) fn consumers(&self) -> &ConsumerDesk {
+        &self.board.consumers
+    }
+
     /// What compiles the graph of the image of a stage a module adds, lent by the conductor from
     /// its scheduler when it is made; `None` while no conductor took the board.
     pub fn graph_compiler(&self) -> Option<GraphCompiler> {
-        self.board.desk.compiler.get().copied()
+        self.board.compiler.get().copied()
     }
 
     /// Lends the board the compiler of the scheduler of its conductor: when the conductor is made.
     /// Whether it took it: a board serves one conductor, and refuses a second.
     pub(crate) fn lend_compiler(&self, compiler: GraphCompiler) -> bool {
-        self.board.desk.compiler.set(compiler).is_ok()
+        self.board.compiler.set(compiler).is_ok()
     }
 
     /// The next request of a stage deposited, and the rank of its case: the conductor empties the
     /// queue when the load of the main track is home.
     pub(crate) fn next_stage_request(&self) -> Option<(u16, StageRequest)> {
-        self.board.desk.queue.pop()
+        self.board.desk.next()
     }
 
     /// Whether the request of the case `case` was cancelled by its lease before the conductor
@@ -795,30 +852,26 @@ impl OutputBoard {
     /// lease cancelled it meanwhile: its case is given back, and the conductor removes the stage
     /// it just added.
     pub(crate) fn answer_added(&self, case: u16, place: u16, generation: u32) -> bool {
-        self.board.desk.answer(case, added_word(place, generation))
+        self.board.desk.answer_added(case, place, generation)
     }
 
     /// Answers the request of the case `case`: refused by `code`. A case its lease cancelled is
     /// given back.
     pub(crate) fn answer_refused(&self, case: u16, code: ErrorCode) {
-        let _ = self.board.desk.answer(case, refused_word(code));
+        self.board.desk.answer_refused(case, code);
     }
 
-    /// Closes the desk of the requests of stages: no request deposited after it waits. Written
-    /// before the conductor empties the queue a last time, in the one total order of the queue.
+    /// Closes the desks of the requests of stages and of consumers: no request deposited after
+    /// it waits. Written before the conductor empties the queues a last time, in the one total
+    /// order of each queue.
     pub(crate) fn close_requests(&self) {
-        self.board.desk.closed.store(true, Ordering::SeqCst);
+        self.board.desk.close();
+        self.board.consumers.desk.close();
     }
 
     /// What `frame.status` says of the requests of stages.
     pub(crate) fn stage_request_counts(&self) -> StageRequestCounts {
-        let desk = &self.board.desk;
-        StageRequestCounts {
-            refused: desk.refused.load(Ordering::Relaxed),
-            cancelled: desk.cancelled.load(Ordering::Relaxed),
-            in_flight: desk.in_flight.load(Ordering::Relaxed),
-            bound: u32::try_from(desk.cases.len()).unwrap_or(u32::MAX),
-        }
+        self.board.desk.counts()
     }
 
     /// The holds of the stage of place `place`: one relaxed read, at each image of the stage.
@@ -1376,10 +1429,11 @@ const CASE_CANCELLED: u64 = 4;
 /// Fixed (format): where the generation of the stage starts in a case added, above its place.
 const CASE_GENERATION_SHIFT: u32 = CASE_STATE_BITS + u16::BITS;
 
-/// Fixed (format): the codes a request of a stage may be refused by, in the order of their ranks
-/// in a case (`frame.md` amendment 39 point 3); the last one says any other refusal of the
-/// scheduler, which the conductor's adding cannot meet in a slot it reserved itself.
-static REFUSALS: [&ErrorCode; 9] = [
+/// Fixed (format): the codes a request of a stage or of a consumer may be refused by, in the order
+/// of their ranks in a case (`frame.md` amendment 39 point 3, amendment 55 point 9); the last one
+/// says any other refusal of the scheduler, which the conductor's adding cannot meet in a slot it
+/// reserved itself.
+static REFUSALS: [&ErrorCode; 14] = [
     &graph_codes::PORT_TABLE_FULL,
     &graph_codes::TOO_MANY_GRAPHS,
     &graph_codes::GRAPH_BUSY,
@@ -1388,6 +1442,11 @@ static REFUSALS: [&ErrorCode; 9] = [
     &codes::OUTPUT_PLACES_FULL,
     &codes::CONDUCTOR_CLOSED,
     &t3dd_settings::codes::OUT_OF_RANGE,
+    &codes::UNKNOWN_OUTPUT,
+    &crate::publish::codes::CONSUMERS_FULL,
+    &crate::publish::codes::CONSUMER_CONFLICT,
+    &crate::publish::codes::CHANNELS_FULL,
+    &crate::publish::codes::CHANNEL_TYPE_MISMATCH,
     &codes::SCHEDULER_REFUSED,
 ];
 
@@ -1430,19 +1489,18 @@ fn final_of(word: u64) -> Option<LeaseHold> {
     }
 }
 
-/// The requests of stages a board holds, and their cases of answer (`frame.md` amendment 39
-/// points 2 and 2 bis): both reserved when the board is made, for
-/// `frame.output.stage_requests_max` requests in flight.
-struct StageDesk {
+/// The requests a board holds of one kind, and their cases of answer (`frame.md` amendment 39
+/// points 2 and 2 bis, amendment 55 point 2 (c)): both reserved when the board is made, for a
+/// bound of requests in flight. The stages and the consumers each have one: the same machine of
+/// the cases, the same lease.
+pub(crate) struct RequestDesk<R> {
     /// The requests deposited, each with the rank of its case: emptied by the conductor.
-    queue: BoundedQueue<(u16, StageRequest)>,
+    queue: BoundedQueue<(u16, R)>,
     /// The cases of answer, one word each.
     cases: Box<[AtomicU64]>,
     /// Whether the conductor closed: no request waits after it. Written and read in the one total
     /// order of the queue.
     closed: AtomicBool,
-    /// What compiles the graph of a stage, lent by the conductor.
-    compiler: OnceLock<GraphCompiler>,
     /// The requests refused: given back to their module (every case or place of the queue taken,
     /// or the conductor closed), or answered refused (by the conductor, or by the deposit that
     /// found it closed).
@@ -1453,9 +1511,9 @@ struct StageDesk {
     in_flight: AtomicU32,
 }
 
-impl core::fmt::Debug for StageDesk {
+impl<R> core::fmt::Debug for RequestDesk<R> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("StageDesk")
+        f.debug_struct("RequestDesk")
             .field("cases", &self.cases.len())
             .field("in_flight", &self.in_flight.load(Ordering::Relaxed))
             .field("closed", &self.closed.load(Ordering::Relaxed))
@@ -1463,18 +1521,100 @@ impl core::fmt::Debug for StageDesk {
     }
 }
 
-impl StageDesk {
+impl<R> RequestDesk<R> {
     /// A desk for `bound` requests in flight, all reserved now.
-    fn new(bound: u32) -> Self {
-        let room = NonZeroUsize::new(wide(bound)).unwrap_or(NonZeroUsize::MIN);
+    pub(crate) fn new(bound: u32) -> Self {
+        let bound = NonZeroUsize::new(room(bound)).unwrap_or(NonZeroUsize::MIN);
         Self {
-            queue: BoundedQueue::new(room),
-            cases: (0..room.get()).map(|_| AtomicU64::new(CASE_FREE)).collect(),
+            queue: BoundedQueue::new(bound),
+            cases: (0..bound.get())
+                .map(|_| AtomicU64::new(CASE_FREE))
+                .collect(),
             closed: AtomicBool::new(false),
-            compiler: OnceLock::new(),
             refused: AtomicU64::new(0),
             cancelled: AtomicU64::new(0),
             in_flight: AtomicU32::new(0),
+        }
+    }
+
+    /// Deposits `request`: a case of answer and a place of the queue taken, the news raised on
+    /// `requests`, which wakes the conductor. The rank of its case. No allocation, no lock, no
+    /// wait.
+    ///
+    /// # Errors
+    ///
+    /// The request comes back whole when every case or every place of the queue is taken, or
+    /// when the conductor closed: counted, never lost.
+    pub(crate) fn deposit(&self, request: R, requests: &ImageRequests) -> Result<u16, R> {
+        let refuse = |request| {
+            self.refused.fetch_add(1, Ordering::Relaxed);
+            Err(request)
+        };
+        if self.closed.load(Ordering::SeqCst) {
+            return refuse(request);
+        }
+        let Some(case) = self.take_case() else {
+            return refuse(request);
+        };
+        if let Err((_, request)) = self.queue.push((case, request)) {
+            self.give_case_back(case);
+            return refuse(request);
+        }
+        requests.raise_stage_news();
+        // The conductor may have closed meanwhile. Its bit and the queue are in one total order:
+        // either it finds the request in the queue as it empties it, or this reading finds the
+        // bit; never neither.
+        if self.closed.load(Ordering::SeqCst) {
+            let _ = self.answer(case, refused_word(codes::CONDUCTOR_CLOSED));
+        }
+        Ok(case)
+    }
+
+    /// The next request deposited, and the rank of its case.
+    #[inline]
+    pub(crate) fn next(&self) -> Option<(u16, R)> {
+        self.queue.pop()
+    }
+
+    /// Closes the desk: no request deposited after it waits. Written before the conductor empties
+    /// the queue a last time, in the one total order of the queue.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+
+    /// Each case taken, by its rank, and what it holds: what `frame.consumer.list` says of each
+    /// lease waiting. Off the image, without a lock; a case read as it changes says one state or
+    /// the other, never a mix (one word).
+    pub(crate) fn taken_cases(&self) -> impl Iterator<Item = (u16, CaseView)> + '_ {
+        self.cases.iter().enumerate().filter_map(|(rank, case)| {
+            let word = case.load(Ordering::Acquire);
+            let view = match word & CASE_STATE {
+                CASE_FREE => return None,
+                CASE_WAITING => CaseView::Waiting,
+                CASE_CANCELLED => CaseView::Cancelled,
+                _ => match final_of(word)? {
+                    LeaseHold::Added { place, .. } => CaseView::Added { place },
+                    LeaseHold::Refused(code) => CaseView::Refused(code),
+                    LeaseHold::Case(_) => return None,
+                },
+            };
+            Some((u16::try_from(rank).ok()?, view))
+        })
+    }
+
+    /// The cases of answer the desk holds.
+    #[inline]
+    pub(crate) fn case_count(&self) -> usize {
+        self.cases.len()
+    }
+
+    /// What `frame.status` and `frame.consumer.list` say of the requests of the desk.
+    pub(crate) fn counts(&self) -> StageRequestCounts {
+        StageRequestCounts {
+            refused: self.refused.load(Ordering::Relaxed),
+            cancelled: self.cancelled.load(Ordering::Relaxed),
+            in_flight: self.in_flight.load(Ordering::Relaxed),
+            bound: u32::try_from(self.cases.len()).unwrap_or(u32::MAX),
         }
     }
 
@@ -1528,8 +1668,21 @@ impl StageDesk {
         }
     }
 
+    /// Answers the request of the case `case`: added at `place`, of `generation`. `false` when its
+    /// lease cancelled it meanwhile: its case is given back, and the conductor takes back what it
+    /// just added.
+    pub(crate) fn answer_added(&self, case: u16, place: u16, generation: u32) -> bool {
+        self.answer(case, added_word(place, generation))
+    }
+
+    /// Answers the request of the case `case`: refused by `code`. A case its lease cancelled is
+    /// given back.
+    pub(crate) fn answer_refused(&self, case: u16, code: ErrorCode) {
+        let _ = self.answer(case, refused_word(code));
+    }
+
     /// Whether the case `case` was cancelled by its lease: then given back.
-    fn cancelled_given_back(&self, case: u16) -> bool {
+    pub(crate) fn cancelled_given_back(&self, case: u16) -> bool {
         let cancelled = self
             .case(case)
             .is_some_and(|word| word.load(Ordering::Acquire) == CASE_CANCELLED);
@@ -1537,6 +1690,64 @@ impl StageDesk {
             self.give_case_back(case);
         }
         cancelled
+    }
+
+    /// What a lease holding `held` reads: its answer once final, its case then given back at once
+    /// and the answer kept in `held`.
+    pub(crate) fn read(&self, held: &mut LeaseHold) -> LeaseHold {
+        if let LeaseHold::Case(case) = *held {
+            let word = self
+                .case(case)
+                .map_or(CASE_FREE, |word| word.load(Ordering::Acquire));
+            let Some(hold) = final_of(word) else {
+                return *held;
+            };
+            self.give_case_back(case);
+            *held = hold;
+        }
+        *held
+    }
+
+    /// What a lease holding `held` does when it drops (amendment 39 point 2 bis): a request not
+    /// applied yet is cancelled; an answer not read gives its case back. The place and the
+    /// generation of what was added, which the lease then takes back; none otherwise. Never a
+    /// failure, a wait or an allocation.
+    pub(crate) fn let_go(&self, held: LeaseHold) -> Option<(u16, u32)> {
+        match held {
+            LeaseHold::Case(case) => {
+                let word = self.case(case)?;
+                let mut seen = word.load(Ordering::Acquire);
+                loop {
+                    match seen & CASE_STATE {
+                        // Not applied yet: cancelled; the conductor drops the request and gives
+                        // the case back, or, applying it now, takes back what it adds.
+                        CASE_WAITING => match word.compare_exchange(
+                            CASE_WAITING,
+                            CASE_CANCELLED,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        ) {
+                            Ok(_) => {
+                                self.cancelled.fetch_add(1, Ordering::Relaxed);
+                                return None;
+                            }
+                            Err(now) => seen = now,
+                        },
+                        // Answered, unread: the case given back, and what was added taken back.
+                        _ => {
+                            let hold = final_of(seen)?;
+                            self.give_case_back(case);
+                            return match hold {
+                                LeaseHold::Added { place, generation } => Some((place, generation)),
+                                _ => None,
+                            };
+                        }
+                    }
+                }
+            }
+            LeaseHold::Added { place, generation } => Some((place, generation)),
+            LeaseHold::Refused(_) => None,
+        }
     }
 }
 
@@ -1583,12 +1794,25 @@ pub enum StageState {
     Refused(ErrorCode),
 }
 
+/// What a case of answer taken holds, as the commands read it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CaseView {
+    /// Its request waits for the conductor.
+    Waiting,
+    /// Added at the place `place`, its answer not read yet.
+    Added { place: u16 },
+    /// Refused by this code, its answer not read yet.
+    Refused(ErrorCode),
+    /// Its lease dropped while it waited; the conductor gives the case back.
+    Cancelled,
+}
+
 /// What a lease holds: its case while its answer is not read, then the answer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum LeaseHold {
+pub(crate) enum LeaseHold {
     /// The rank of its case.
     Case(u16),
-    /// The place and the generation of its stage.
+    /// The place and the generation of what was added.
     Added { place: u16, generation: u32 },
     /// The code that refused it.
     Refused(ErrorCode),
@@ -1609,18 +1833,7 @@ impl StageLease {
     /// The answer to the request. Read final (added or refused), its case is given back at once:
     /// a module that keeps a thousand stages holds no case.
     pub fn state(&mut self) -> StageState {
-        if let LeaseHold::Case(case) = self.held {
-            let desk = &self.board.desk;
-            let word = desk
-                .case(case)
-                .map_or(CASE_FREE, |word| word.load(Ordering::Acquire));
-            let Some(hold) = final_of(word) else {
-                return StageState::Waiting;
-            };
-            desk.give_case_back(case);
-            self.held = hold;
-        }
-        match self.held {
+        match self.board.desk.read(&mut self.held) {
             LeaseHold::Case(_) => StageState::Waiting,
             LeaseHold::Added { place, generation } => StageState::Added {
                 output: OutputId(place),
@@ -1633,49 +1846,9 @@ impl StageLease {
 
 impl Drop for StageLease {
     fn drop(&mut self) {
-        let desk = &self.board.desk;
-        let (place, generation) = match self.held {
-            LeaseHold::Case(case) => {
-                let Some(word) = desk.case(case) else {
-                    return;
-                };
-                let mut seen = word.load(Ordering::Acquire);
-                loop {
-                    match seen & CASE_STATE {
-                        // Not applied yet: cancelled; the conductor drops the request and gives
-                        // the case back, or, applying it now, removes the stage it adds.
-                        CASE_WAITING => match word.compare_exchange(
-                            CASE_WAITING,
-                            CASE_CANCELLED,
-                            Ordering::AcqRel,
-                            Ordering::Acquire,
-                        ) {
-                            Ok(_) => {
-                                desk.cancelled.fetch_add(1, Ordering::Relaxed);
-                                return;
-                            }
-                            Err(now) => seen = now,
-                        },
-                        // Answered, unread: the case given back, and an added stage removed.
-                        _ => {
-                            let Some(hold) = final_of(seen) else {
-                                return;
-                            };
-                            desk.give_case_back(case);
-                            match hold {
-                                LeaseHold::Added { place, generation } => {
-                                    break (place, generation);
-                                }
-                                _ => return,
-                            }
-                        }
-                    }
-                }
-            }
-            LeaseHold::Added { place, generation } => (place, generation),
-            LeaseHold::Refused(_) => return,
-        };
-        self.board.leave(place, generation);
+        if let Some((place, generation)) = self.board.desk.let_go(self.held) {
+            self.board.leave(place, generation);
+        }
     }
 }
 
