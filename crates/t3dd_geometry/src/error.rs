@@ -124,7 +124,7 @@ impl HasErrorCode for GeometryError {
 
 impl fmt::Display for GeometryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: ", self.code())?;
+        write!(f, "{}{}", self.code(), t3dd_base::CODE_SEPARATOR)?;
         match self {
             Self::Empty => f.write_str("the mesh holds no vertex, no triangle or no part"),
             Self::IndicesNotTriangles { part: None } => {

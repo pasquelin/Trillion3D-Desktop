@@ -141,7 +141,7 @@ impl SceneError {
 
 impl fmt::Display for SceneError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: ", self.code())?;
+        write!(f, "{}{}", self.code(), t3dd_base::CODE_SEPARATOR)?;
         match self {
             Self::FormatTooNew { read, engine } => write!(
                 f,

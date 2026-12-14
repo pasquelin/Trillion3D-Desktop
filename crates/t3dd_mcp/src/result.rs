@@ -112,9 +112,16 @@ pub(crate) fn mirror(
                     let message = error["message"].as_str().unwrap_or_default();
                     let cited = cited_by(error);
                     if cites(message, &cited) {
-                        format!("{command} {status}: {code}: {}", Bounded(message))
+                        format!(
+                            "{command} {status}: {code}{}{}",
+                            t3dd_base::CODE_SEPARATOR,
+                            Bounded(message)
+                        )
                     } else {
-                        format!("{command} {status}: {code}: {message}")
+                        format!(
+                            "{command} {status}: {code}{}{message}",
+                            t3dd_base::CODE_SEPARATOR
+                        )
                     }
                 }
                 None => format!("{command} {status}"),

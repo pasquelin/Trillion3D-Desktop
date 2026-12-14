@@ -150,7 +150,7 @@ impl HasErrorCode for ProjectionError {
 
 impl fmt::Display for ProjectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: ", self.code())?;
+        write!(f, "{}{}", self.code(), t3dd_base::CODE_SEPARATOR)?;
         match self {
             Self::Compose(error) => write!(f, "{error}"),
             Self::Ecs(error) => write!(f, "{error}"),
