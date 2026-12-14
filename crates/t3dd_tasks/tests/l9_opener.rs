@@ -115,7 +115,7 @@ fn owned_timers_and_threads_are_closed_by_module() {
 /// the stop is not cut by it — and still closes what a module holds: a timer of the module is
 /// disarmed and counted by the close, another disarmed by its handle; a thread of the module,
 /// which the stop neither asks nor waits for, is still counted alive, asked by the close,
-/// watched, and it ends. Only a change of period is refused.
+/// watched, and it ends. Only a change of period is refused, by the scheduler as by the opener.
 #[test]
 fn after_the_stop_the_close_still_disarms_and_asks() {
     within(|| -> Result<(), TaskError> {
@@ -131,6 +131,7 @@ fn after_the_stop_the_close_still_disarms_and_asks() {
         )?;
         let _ = scheduler.stop_here();
 
+        assert!(!scheduler.retime_timer(timer, t3dd_base::NanoDuration(FAR_AHEAD_NS)));
         assert!(!opener.retime_timer(timer, t3dd_base::NanoDuration(FAR_AHEAD_NS)));
         assert!(
             opener.disarm_timer(timer),

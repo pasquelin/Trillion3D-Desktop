@@ -9,14 +9,15 @@
 //! It holds the shared state of the scheduler weakly: a work of the background that keeps it —
 //! a preparation still queued in the scheduler's own tables — never keeps the scheduler alive,
 //! and once the scheduler is gone — or its stop written — every opening is refused with
-//! `task.stopping`. The reads of a job and the change of the period of a timer read the
-//! scheduler gone once its stop is written; a disarm, the close of what a module holds and the
-//! count of its threads still act after it, as the threads of a module and a round of timers
-//! already begun outlive the stop.
+//! `task.stopping`. Once the stop is written, by the very functions `Scheduler` and
+//! `JobSpawner` call: a job reads `Running` while a step of it is under way, otherwise its end
+//! when one is written for it, `Finished` when none is; a cancel answers false, though a step
+//! under way still reads it; a change of the period of a timer is refused. A disarm, the close
+//! of what a module holds and the count of its threads still act after it, as the threads of a
+//! module and a round of timers already begun outlive the stop.
 //! Its cost: one clone of a weak count when it is handed out; at each opening, one upgrade of
 //! that count, off the frame.
 
-use core::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use t3dd_base::{ModuleName, NanoDuration};
@@ -239,15 +240,11 @@ impl TaskOpener {
     }
 
     /// Changes the period of a timer, from its next due on, as `Scheduler::retime_timer`.
-    /// Whether it is armed; a period of zero is refused; false once the scheduler is gone — its
-    /// stop written. The stop never waits for the threads of its workers to end, which still
-    /// hold the shared state an instant after it returns: the count of the state alone says
-    /// nothing of the stop, so the stop is read too — one atomic load, off the frame. A call that
-    /// races the write of the stop may still see the scheduler running.
+    /// Whether it is armed; a period of zero is refused; false once the stop of the scheduler is
+    /// written — the same function — or the scheduler gone.
     pub fn retime_timer(&self, timer: TimerHandle, period: NanoDuration) -> bool {
         self.shared
             .upgrade()
-            .filter(|shared| !shared.stopping.load(Ordering::Acquire))
             .is_some_and(|shared| crate::timer::retime_timer(&shared, timer, period, None))
     }
 

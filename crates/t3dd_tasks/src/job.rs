@@ -1211,7 +1211,7 @@ fn goes_on_unless_stopped(
 ) {
     core::sync::atomic::fence(Ordering::SeqCst);
     if shared.stopping.load(Ordering::Relaxed) {
-        let_go_at_the_stop(held);
+        let_go_at_the_stop(held, generation);
     } else {
         if let Some((name, spent_ns)) = past_budget {
             send_back_to_service(shared, held, name, spent_ns);
@@ -1222,11 +1222,13 @@ fn goes_on_unless_stopped(
 
 /// A step that answered `Continue` reads the stop written: it does not post its job again, and
 /// takes it back from its place to let it go — what it guards gives its outcome as it drops —,
-/// unless the walk of the stop took it first; the place is left as that walk leaves it. Once per
-/// job, at the stop.
+/// unless the walk of the stop took it first. Its place leaves the phase of a step under way for
+/// that of a job put back, never posted, as the walk of the stop leaves the others: once the
+/// stop is written, `stepped_state` reads such a place as ended. Once per job, at the stop.
 #[cold]
 #[inline(never)]
-fn let_go_at_the_stop(held: &JobPlace) {
+fn let_go_at_the_stop(held: &JobPlace, generation: u64) {
+    held.word.store(word(generation, QUEUED), Ordering::Release);
     drop(held.work.pop());
 }
 
@@ -1794,7 +1796,7 @@ impl JobSpawner {
     /// Cancels the job of `handle`: it reads so by `TaskContext::is_cancelled` between two
     /// steps; a job never begun is taken out without running; a job paused for energy is
     /// queued again to see it. Whether it was still there; false once the stop of the scheduler
-    /// is written.
+    /// is written, which lets every job go — a step under way still reads the cancel.
     pub fn cancel_job(&self, handle: JobHandle) -> bool {
         cancel_stepped(&self.shared, handle)
     }
@@ -1803,7 +1805,8 @@ impl JobSpawner {
     /// runs, `Paused` while energy holds it. Its end — `Finished`, `Cancelled`, or `Failed` when
     /// a step panicked, which wins over a cancel — reads as long as its place has not ended
     /// another job since; past that, the handle reads `Finished`. Once the stop of the scheduler
-    /// is written, its end if one is written for it, `Finished` otherwise.
+    /// is written, a step under way still reads `Running`; a job queued or paused, its end if one
+    /// is written for it, `Finished` otherwise.
     pub fn job_state(&self, handle: JobHandle) -> SteppedJobState {
         stepped_state(&self.shared, handle)
     }
@@ -1835,18 +1838,21 @@ pub(crate) fn spawn_stepped(
 }
 
 /// Cancels the job of `handle` on `shared` (`JobSpawner::cancel_job`, `TaskOpener::cancel_job`):
-/// whether it was still there. False once the stop of the scheduler is written (amendment 70
-/// point 2): the stop lets every job left go, and a job paused for energy is never posted
-/// again into a scheduler that no longer serves. A cancel that races the write of the stop may
-/// still pass.
+/// whether it was still there. Once the stop of the scheduler is written (amendment 70 point
+/// 2), the cancel is still told — a step under way reads it by `TaskContext::is_cancelled`, and
+/// its job ends `Cancelled` if it answers `Done` — but the call answers false: the stop lets go
+/// every job it finds, run or not, so none is there any more for the scheduler to cancel; and a
+/// job paused for energy is never posted again into a scheduler that no longer serves. A cancel
+/// that races the write of the stop may still answer true.
 pub(crate) fn cancel_stepped(shared: &Shared, handle: JobHandle) -> bool {
-    if shared.stopping.load(Ordering::Acquire) {
-        return false;
-    }
     let Some(held) = shared.jobs.place(handle.place) else {
         return false;
     };
-    match cancel_place::<Hardware>(&held.word, &held.cancel, handle.generation) {
+    let told = cancel_place::<Hardware>(&held.word, &held.cancel, handle.generation);
+    if shared.stopping.load(Ordering::Acquire) {
+        return false;
+    }
+    match told {
         Cancelled::Gone => false,
         Cancelled::Told => true,
         Cancelled::Resumed => {
@@ -1860,19 +1866,16 @@ pub(crate) fn cancel_stepped(shared: &Shared, handle: JobHandle) -> bool {
 /// What the job of `handle` is now, on `shared` (`JobSpawner::job_state`,
 /// `TaskOpener::job_state`): the phase of its place while it holds it, read again after its
 /// progress (amendment 23 point 6); its end afterwards. Once the stop of the scheduler is
-/// written (amendment 70 point 2), its phase is no longer read — the stop lets the jobs left go
-/// without ending their places, so a job let go would read `Queued` for ever —: its end when one
-/// is written for it, `Finished` otherwise. A read that races the write of the stop may still
-/// read the phase before it.
+/// written (amendment 70 point 2), a step under way still reads `Running`; a job queued or
+/// paused — which the stop lets go without ending its place, so it would read so for ever —
+/// reads its end when one is written for it, `Finished` otherwise. A read that races the write
+/// of the stop may still read the phase before it.
 pub(crate) fn stepped_state(shared: &Shared, handle: JobHandle) -> SteppedJobState {
     let Some(held) = shared.jobs.place(handle.place) else {
         return SteppedJobState::Finished;
     };
     let now = held.word.load(Ordering::Acquire);
-    if generation_of(now) == handle.generation
-        && phase_of(now) != FREE
-        && !shared.stopping.load(Ordering::Acquire)
-    {
+    if generation_of(now) == handle.generation && phase_of(now) != FREE {
         let permille = held.permille.load(Ordering::Acquire);
         let stage = copy_cell(&held.stage);
         core::sync::atomic::fence(Ordering::Acquire);
@@ -1880,12 +1883,18 @@ pub(crate) fn stepped_state(shared: &Shared, handle: JobHandle) -> SteppedJobSta
         // one's (amendment 23 point 6); its phase is the one read last.
         let again = held.word.load(Ordering::Acquire);
         if generation_of(again) == handle.generation {
-            return match phase_of(again) {
-                RUNNING => SteppedJobState::Running { permille, stage },
-                PAUSED => SteppedJobState::Paused { permille, stage },
-                // Posted, kept in a list of resumes, or between two steps.
-                _ => SteppedJobState::Queued { permille, stage },
-            };
+            let phase = phase_of(again);
+            if phase == RUNNING {
+                return SteppedJobState::Running { permille, stage };
+            }
+            if !shared.stopping.load(Ordering::Acquire) {
+                return if phase == PAUSED {
+                    SteppedJobState::Paused { permille, stage }
+                } else {
+                    // Posted, kept in a list of resumes, or between two steps.
+                    SteppedJobState::Queued { permille, stage }
+                };
+            }
         }
     }
     let ended = held.ended.load(Ordering::Acquire);
