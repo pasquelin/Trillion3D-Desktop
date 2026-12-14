@@ -15,10 +15,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use t3dd_base::sync::CondvarThroughPoison;
+use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 use t3dd_command::{JobId, Registry};
-
-use t3dd_base::sync::MutexThroughPoison;
 
 /// Fixed (format): the name of the thread that takes the jobs of the tool again.
 const THREAD_NAME: &str = "t3dd-cli-step-waker";

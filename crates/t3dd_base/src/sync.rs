@@ -174,12 +174,7 @@ mod tests {
     /// Poisons `lock`: a thread panics while `hold` keeps it taken.
     fn poisoned_by<L: Sync>(lock: &L, hold: fn(&L)) {
         std::thread::scope(|scope| {
-            let panicked = scope
-                .spawn(move || {
-                    hold(lock);
-                })
-                .join()
-                .is_err();
+            let panicked = scope.spawn(move || hold(lock)).join().is_err();
             assert!(panicked, "the holder panics");
         });
     }
@@ -251,7 +246,6 @@ mod tests {
             while !*ready {
                 ready = notice.wait_locked(ready);
             }
-            assert!(*ready);
         });
     }
 }

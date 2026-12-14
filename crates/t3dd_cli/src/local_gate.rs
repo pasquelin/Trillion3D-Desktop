@@ -25,14 +25,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use t3dd_base::sync::CondvarThroughPoison;
+use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallTicket, CommandError, Envelope, Grants, InvocationId,
     LocalSource, Registry, ServiceWaker, Status, codes,
 };
 use t3dd_mcp::{HostCall, McpHost};
-
-use t3dd_base::sync::MutexThroughPoison;
 
 /// What the calls that wait share with the wakes of the sources.
 #[derive(Default)]

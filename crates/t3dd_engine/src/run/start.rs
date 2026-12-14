@@ -546,7 +546,6 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
 
 #[cfg(test)]
 mod tests {
-
     use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::TestFolder;
     use t3dd_settings::Lookup;

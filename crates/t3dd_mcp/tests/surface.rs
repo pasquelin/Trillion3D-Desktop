@@ -2824,7 +2824,7 @@ impl EventHost {
             let _woken = self
                 .published
                 .woken
-                .wait_timeout_while(count, left, |count| *count == seen);
+                .wait_timeout_while_locked(count, left, |count| *count == seen);
         }
     }
 }
@@ -4572,10 +4572,10 @@ impl McpHost for Dropped {
             state.came = true;
             self.hold.changed.notify_all();
             // Held while the test says so, at most `FACT_WAIT`.
-            let _released = self
-                .hold
-                .changed
-                .wait_timeout_while(state, FACT_WAIT, |state| state.held);
+            let _released =
+                self.hold
+                    .changed
+                    .wait_timeout_while_locked(state, FACT_WAIT, |state| state.held);
         }
         self.host.call(call)
     }
