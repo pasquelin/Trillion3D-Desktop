@@ -108,42 +108,82 @@ impl Mark {
     }
 }
 
-/// A type alias written without its type, `type JobProgress;`: a topic whose payload is the
-/// words of an event, `t3dd_command::EventWords`, the payload of every topic but a few.
-struct WordsAlias {
+/// The refusal of `#[event_topic]` on an item it cannot mark: what it marks, in each form.
+const TOPIC_MARKS_AN_ALIAS: &str = "`#[event_topic]` marks a type alias of the payload of the \
+                                    topic: `pub type JobProgress;` for the words of an event, \
+                                    `pub type JobProgress = ProgressPayload;` for another type; \
+                                    an alias written without its type has no parameter, no \
+                                    bound and no `where`";
+
+/// An item the parser keeps as tokens that begins as a type alias, `type JobProgress…`: its
+/// attributes, its visibility, its name, and the tokens after the name.
+struct BareAlias {
     attrs: Vec<Attribute>,
     vis: syn::Visibility,
     ident: Ident,
+    rest: TokenStream,
 }
 
-impl syn::parse::Parse for WordsAlias {
+impl syn::parse::Parse for BareAlias {
     fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
         let attrs = input.call(Attribute::parse_outer)?;
         let vis = input.parse()?;
         input.parse::<Token![type]>()?;
         let ident = input.parse()?;
-        input.parse::<Token![;]>()?;
-        Ok(Self { attrs, vis, ident })
+        let rest = input.parse()?;
+        Ok(Self {
+            attrs,
+            vis,
+            ident,
+            rest,
+        })
     }
 }
 
 /// `item`, or, for a topic whose alias is written without its type (`type JobProgress;`,
-/// which the parser keeps as tokens), the same alias whose type is `t3dd_command::EventWords`.
-/// Any other item without a body, a topic or not, stays as it is, refused by the compiler.
-fn with_payload(item: Item) -> Item {
+/// which the parser keeps as tokens), the same alias whose type is `t3dd_command::EventWords`,
+/// the payload of every topic but a few. A topic whose alias without its type the set cannot
+/// read (`type X<T>;`, `type X: Bound;`, `type X where …;`), or whose mark a `#[cfg_attr(…)]`
+/// poses, is refused, its marks taken out; any other item without a body stays as it is,
+/// refused by the compiler.
+fn with_payload(item: Item, refusals: &mut Refusals) -> Item {
     let Item::Verbatim(tokens) = &item else {
         return item;
     };
-    let Ok(WordsAlias { attrs, vis, ident }) = syn::parse2::<WordsAlias>(tokens.clone()) else {
+    let Ok(BareAlias {
+        mut attrs,
+        vis,
+        ident,
+        rest,
+    }) = syn::parse2::<BareAlias>(tokens.clone())
+    else {
         return item;
     };
-    if !attrs.iter().any(|attr| Mark::of(attr) == Some(Mark::Topic)) {
+    let topic = attrs
+        .iter()
+        .find(|attr| Mark::of(attr) == Some(Mark::Topic))
+        .map(Spanned::span);
+    if topic.is_some() && syn::parse2::<Token![;]>(rest.clone()).is_ok() {
+        let c = command_crate();
+        return Item::Type(syn::parse_quote_spanned! {ident.span()=>
+            #(#attrs)*
+            #vis type #ident = #c::EventWords;
+        });
+    }
+    let posed = attrs
+        .iter()
+        .any(|attr| Mark::of(attr).is_none() && posed(&attr.meta) == Some(Posed::Mark));
+    if topic.is_none() && !posed {
         return item;
     }
-    let c = command_crate();
-    Item::Type(syn::parse_quote_spanned! {ident.span()=>
+    if let Some(span) = topic {
+        refusals.at(span, TOPIC_MARKS_AN_ALIAS);
+    }
+    let marked = !take_marks(&mut attrs).is_empty();
+    check_conditions(&attrs, marked, refusals);
+    Item::Verbatim(quote! {
         #(#attrs)*
-        #vis type #ident = #c::EventWords;
+        #vis type #ident #rest
     })
 }
 
@@ -483,7 +523,7 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
     let mut plans: Vec<(String, usize)> = Vec::new();
     let mut topics: Vec<(usize, Attribute)> = Vec::new();
     for item in items {
-        let mut item = with_payload(item);
+        let mut item = with_payload(item, &mut refusals);
         let rank = kept.len();
         let marks = match attrs_of(&mut item) {
             Some(attrs) => {
@@ -510,10 +550,7 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
                     Mark::Command | Mark::Plan => {
                         format!("`#[{}]` marks a function of the set", mark.name())
                     }
-                    Mark::Topic => "`#[event_topic]` marks a type alias of the payload of the \
-                                    topic: `pub type JobProgress;` for the words of an event, \
-                                    `pub type JobProgress = ProgressPayload;` for another type"
-                        .to_owned(),
+                    Mark::Topic => TOPIC_MARKS_AN_ALIAS.to_owned(),
                 },
             ),
             (Some(_), Some((mark, attr)), _) => refusals.at(
