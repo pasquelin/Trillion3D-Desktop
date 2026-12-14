@@ -457,7 +457,7 @@ mod tests {
             host: "game".to_owned(),
             project: "demo".to_owned(),
             transport,
-            token_file: dir.join(format!("h{pid}.token")),
+            token_file: dir.join(t3dd_link::token_file_name(pid)),
             max_message_bytes: 65_536,
         }
     }
@@ -481,7 +481,7 @@ mod tests {
         write(20, closed)?;
         write(10, open)?;
         std::fs::write(dir.join("notes.json"), b"[1]")?;
-        std::fs::write(dir.join("h30.token"), b"secret")?;
+        std::fs::write(dir.join(t3dd_link::token_file_name(30)), b"secret")?;
         let hosts = announced_hosts(dir)?;
         let read: Vec<(u32, bool)> = hosts
             .iter()

@@ -102,8 +102,7 @@ fn server(folder: &Path, more: &[&str]) -> Result<Server, Box<dyn std::error::Er
     let dir = folder
         .join("run")
         .join(t3dd_user_folders::ENGINE_USER_FOLDER);
-    let name = format!("t{}", child.id());
-    let announcement = dir.join(format!("{name}.http.json"));
+    let announcement = dir.join(t3dd_cli::tool_announcement_file_name(child.id()));
     let mut read = None;
     let _seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
         read = std::fs::read(&announcement).ok();
@@ -121,7 +120,8 @@ fn server(folder: &Path, more: &[&str]) -> Result<Server, Box<dyn std::error::Er
         .as_str()
         .ok_or("no address")?
         .to_owned();
-    server.token = std::fs::read_to_string(dir.join(format!("{name}.http.token")))?;
+    server.token =
+        std::fs::read_to_string(dir.join(t3dd_cli::tool_token_file_name(server.child.id())))?;
     Ok(server)
 }
 
@@ -624,7 +624,7 @@ fn ctrl_c_stops_the_tree_of_a_federated_call() -> Outcome {
     let token = std::fs::read_to_string(
         runtime
             .join(t3dd_user_folders::ENGINE_USER_FOLDER)
-            .join(format!("t{}.http.token", tool.id())),
+            .join(t3dd_cli::tool_token_file_name(tool.id())),
     )?;
     let (status, body) = request(
         &address,
