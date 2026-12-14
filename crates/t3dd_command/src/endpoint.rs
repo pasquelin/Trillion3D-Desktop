@@ -584,6 +584,9 @@ pub struct CallSource {
     pub(crate) seen_generation: Option<u64>,
     pub(crate) approved: Vec<&'static str>,
     pub(crate) args_log: ArgsLog,
+    /// The ring of the jobs this source started at the gate, beside the journal of its
+    /// arguments: the third ring of the record (docs/design/commandes.md, amendment 94).
+    pub(crate) starts: crate::record::StartLog,
     /// The keys of request, in the order they were noted: the oldest first.
     pub(crate) request_keys: std::collections::VecDeque<KeyEntry>,
     /// The places of the table, keys in flight and kept together: `command.request_keys_kept`
@@ -646,6 +649,7 @@ impl CallSource {
             seen_generation: None,
             approved: Vec::new(),
             args_log: ArgsLog::default(),
+            starts: crate::record::StartLog::default(),
             request_keys: std::collections::VecDeque::new(),
             request_keys_kept: 0,
             request_keys_bytes: 0,
@@ -1130,6 +1134,8 @@ impl CallSource {
         self.args_log.whole = false;
         if self.keeps_envelopes() {
             self.args_log.make_whole_at(registry.args_log_bytes());
+            // Its ring of starts too, whole at its size: its first start allocates nothing.
+            self.starts.follow(registry.starts_capacity());
         }
     }
 
@@ -1188,6 +1194,14 @@ impl crate::Registry {
         self.live
             .session_args_log_bytes
             .load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// `session.starts_capacity`: the places of the ring of the starts of each source. One
+    /// atomic read.
+    pub(crate) fn starts_capacity(&self) -> u64 {
+        u64::from(crate::settings::LiveSettings::get(
+            &self.live.session_starts_capacity,
+        ))
     }
 
     /// `command.local.envelope_reserve`: the envelopes a source that gives them back keeps.
