@@ -322,16 +322,15 @@ fn the_end_of_a_life_crosses_a_post(fault: Fault) {
         let shelf = Arc::new(shelf(1));
         let cancelled = Arc::new(AtomicU32::new(0));
         let ender = {
-            let (module, shelf, cancelled) =
-                (Arc::clone(&module), Arc::clone(&shelf), Arc::clone(&cancelled));
+            let (module, shelf, cancelled) = (
+                Arc::clone(&module),
+                Arc::clone(&shelf),
+                Arc::clone(&cancelled),
+            );
             thread::spawn(move || {
                 module.alive.store(0, Ordering::SeqCst);
                 loom::sync::atomic::fence(Ordering::SeqCst);
-                shelf.end_life(
-                    1,
-                    |job| cancelled.store(job, Ordering::SeqCst),
-                    drop,
-                );
+                shelf.end_life(1, |job| cancelled.store(job, Ordering::SeqCst), drop);
             })
         };
         // The post reads the life first: a life ended already posts nothing.

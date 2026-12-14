@@ -18,8 +18,8 @@ use t3dd_module::commands::{BackgroundCancelled, BackgroundList, HostStatus};
 use t3dd_module::{
     BackgroundContext, BackgroundDone, BackgroundEnd, BackgroundStep, BackgroundTicket,
     BackgroundWork, ChangeCause, JobPriority, JobTraits, ModuleDefinition, ModuleHost,
-    ModuleHostValues, ModuleState, PrepareContext, PreparedModule, PresentModule,
-    RunningModule, ServiceContext,
+    ModuleHostValues, ModuleState, PrepareContext, PreparedModule, PresentModule, RunningModule,
+    ServiceContext,
 };
 use t3dd_tasks::Scheduler;
 use t3dd_topology::{EnergyState, ThermalLevel};
@@ -520,8 +520,7 @@ static P_STOPPING_TOP: PresentModule =
 #[test]
 fn a_work_ended_while_stopping_is_handed_once_on_again() -> Outcome {
     let scheduler = scheduler()?;
-    let (mut host, commands) =
-        said_host(&[&P_STOPPING_BASE, &P_STOPPING_TOP], true, &scheduler)?;
+    let (mut host, commands) = said_host(&[&P_STOPPING_BASE, &P_STOPPING_TOP], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TrackId::MAIN,
@@ -575,7 +574,12 @@ fn a_work_ended_while_stopping_is_handed_once_on_again() -> Outcome {
     assert_eq!(STOPPING_SEEN.finished.load(Ordering::Acquire), 1);
     assert_eq!(STOPPING_SEEN.value.load(Ordering::Acquire), 5);
     drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&STOPPING_SEEN, &STOPPING_TOP_SEEN]));
+    assert!(end_of_test(
+        host,
+        &mut ctx,
+        scheduler,
+        &[&STOPPING_SEEN, &STOPPING_TOP_SEEN]
+    ));
     Ok(())
 }
 
@@ -765,9 +769,19 @@ fn stopping_cancels_the_works_of_the_life() -> Outcome {
     drop(opener);
     assert!(until(|| scheduler.status().jobs.paused == 1));
     ask(&host, "bg_paused", false, 81)?;
-    assert!(serve_until(&mut host, &mut ctx, "bg_paused", ModuleState::Off));
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "bg_paused",
+        ModuleState::Off
+    ));
     ask(&host, "bg_paused", true, 82)?;
-    assert!(serve_until(&mut host, &mut ctx, "bg_paused", ModuleState::On));
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "bg_paused",
+        ModuleState::On
+    ));
     assert!(until(|| {
         serve(&mut host, &mut ctx);
         in_flight(&commands, "bg_paused") == 0
@@ -828,7 +842,12 @@ fn a_cancelled_ticket_never_gives_finished() -> Outcome {
     assert_eq!(NEVER_FINISHED_SEEN.value.load(Ordering::Acquire), 10);
     assert!(!opener.cancel_background(ticket), "its end was handed");
     drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&NEVER_FINISHED_SEEN]));
+    assert!(end_of_test(
+        host,
+        &mut ctx,
+        scheduler,
+        &[&NEVER_FINISHED_SEEN]
+    ));
     Ok(())
 }
 
@@ -907,7 +926,12 @@ fn a_cancelled_work_that_panics_ends_cancelled() -> Outcome {
     assert_eq!(FALLS_CANCELLED_SEEN.cancelled.load(Ordering::Acquire), 1);
     assert_eq!(FALLS_CANCELLED_SEEN.interrupted.load(Ordering::Acquire), 0);
     drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&FALLS_CANCELLED_SEEN]));
+    assert!(end_of_test(
+        host,
+        &mut ctx,
+        scheduler,
+        &[&FALLS_CANCELLED_SEEN]
+    ));
     Ok(())
 }
 
@@ -1017,13 +1041,18 @@ static P_DOWNCAST: PresentModule = present("bg_downcast", &[], &DOWNCAST);
 /// type is refused by the same comparison.
 #[test]
 fn a_finished_work_downcasts_to_its_type() -> Outcome {
-    let work: Box<dyn BackgroundWork> = Box::new(Sum { value: 7, total: 14 });
+    let work: Box<dyn BackgroundWork> = Box::new(Sum {
+        value: 7,
+        total: 14,
+    });
     let any: Box<dyn Any> = work;
     let any = match any.downcast::<Waits>() {
         Ok(_) => return Err("a sum taken back as another type".into()),
         Err(any) => any,
     };
-    let sum = any.downcast::<Sum>().map_err(|_| "the sum is not taken back")?;
+    let sum = any
+        .downcast::<Sum>()
+        .map_err(|_| "the sum is not taken back")?;
     assert_eq!((sum.value, sum.total), (7, 14));
     // And through a host: the value read in the work handed.
     let scheduler = scheduler()?;

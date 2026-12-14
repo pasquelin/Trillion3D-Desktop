@@ -1558,7 +1558,10 @@ mod set {
             .find(|work| work.case == args.case && work.sequence == args.sequence);
         Ok(Plan {
             summary: match named {
-                Some(work) => format!("the work {} of {} would be cancelled", work.name, work.module),
+                Some(work) => format!(
+                    "the work {} of {} would be cancelled",
+                    work.name, work.module
+                ),
                 None => "no work held has this ticket: nothing would change".to_owned(),
             },
             changes: named.map(|work| work.name.clone()).into_iter().collect(),

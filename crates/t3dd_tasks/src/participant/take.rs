@@ -195,7 +195,13 @@ impl Seeker {
     /// participant does to the band `Deferred` while an indivisible step may wait there during
     /// an open run (`indivisible_held_back`).
     #[inline]
-    fn band_with(&mut self, shared: &Shared, band: Band, tail: bool, global: bool) -> Option<Found> {
+    fn band_with(
+        &mut self,
+        shared: &Shared,
+        band: Band,
+        tail: bool,
+        global: bool,
+    ) -> Option<Found> {
         let found = |task| Found {
             task,
             band,

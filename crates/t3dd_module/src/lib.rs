@@ -61,8 +61,6 @@ pub use background::{
 };
 // What a work of the background declares of itself (`ModuleOpener::spawn_background`), as the
 // scheduler reads it.
-pub use t3dd_command::JobPriority;
-pub use t3dd_tasks::JobTraits;
 pub use contract::{
     BuildMark, ModuleDefinition, PreparedModule, PresentModule, RunningModule, ServiceContext,
 };
@@ -87,6 +85,8 @@ pub use output::{HeldResource, LeftKinds, LeftOver, StartOutput, StopContext};
 pub use prepare::{PrepareContext, PrepareInputs};
 pub use settings::{INITIAL_STATE_ORIGIN, InitialChoice, ModuleStateSettings};
 pub use state::ModuleState;
+pub use t3dd_command::JobPriority;
+pub use t3dd_tasks::JobTraits;
 
 // The shapes of the foundation the generated list of a game names through this crate.
 pub use t3dd_base::{FINGERPRINT_PART_BYTES, InitialState, LoadFingerprint};

@@ -1151,6 +1151,15 @@ impl ModuleHost {
         share: &mut Share,
         report: &mut ServeReport,
     ) -> EndsLeft {
+        // A module that never posted pays one load, never the count of the board.
+        let posted = self
+            .board
+            .entries
+            .get(place)
+            .is_some_and(|entry| entry.background.get().is_some());
+        if !posted {
+            return EndsLeft::Served;
+        }
         let board = Arc::clone(&self.board);
         let Some(entry) = board.entries.get(place) else {
             return EndsLeft::Served;

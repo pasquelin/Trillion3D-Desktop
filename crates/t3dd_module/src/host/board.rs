@@ -26,10 +26,10 @@ use t3dd_tasks::TaskOpener;
 use super::history::{ChangeCause, ModuleChange};
 use super::module_reload::{ReloadFlags, every_target};
 use super::recipe::GraphRecipe;
+use super::serve::drop_caught;
 use super::switch_outcomes::{
     OutcomeHead, OutcomeRecord, ReasonTable, RingFound, SwitchKind, SwitchRequest, find_outcome,
 };
-use super::serve::drop_caught;
 use super::switch_queue::{
     Deposit, HELD_OUTCOME_WORDS, Hardware, PlaceRead, PlaceState, PlaceUse, SwitchQueue,
 };

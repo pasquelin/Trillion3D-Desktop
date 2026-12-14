@@ -45,14 +45,14 @@ use t3dd_frame::step::StepSystem;
 use t3dd_settings::{DeclaredKey, FieldBits, SettingKey, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener, ThreadWatch};
 
-pub use board::{ModuleBoard, ModuleDemand, Switch, SwitchDeposit, SwitchSense};
 pub(crate) use board::{
     BoardEntry, StateByte, SwitchFound, admin_refused, authority_name, blocked_refused, list_busy,
     required_refused,
 };
-pub(crate) use serve::drop_caught;
+pub use board::{ModuleBoard, ModuleDemand, Switch, SwitchDeposit, SwitchSense};
 pub use history::{ChangeCause, ModuleChange, RecordedState};
 pub use recipe::{GraphRecipe, RecipeId};
+pub(crate) use serve::drop_caught;
 pub use serve::{ServeLent, ServeReport};
 pub(crate) use switch_outcomes::{Direction, SwitchDecision};
 pub use switch_outcomes::{OutcomeRecord, SwitchOutcome};

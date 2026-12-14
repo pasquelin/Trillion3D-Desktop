@@ -536,11 +536,9 @@ impl<K: ShelfKit> Shelf<K> {
                 .is_err();
             if fell {
                 // It fell during the post: the word holds the mark, taken out here.
-                let _ = case.posting.compare_exchange(
-                    posting | DROPPED_IN_POST,
-                    0,
-                    Ordering::SeqCst,
-                );
+                let _ =
+                    case.posting
+                        .compare_exchange(posting | DROPPED_IN_POST, 0, Ordering::SeqCst);
             }
             (spawned, fell)
         });
