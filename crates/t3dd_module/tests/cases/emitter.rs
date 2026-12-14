@@ -13,7 +13,8 @@ use super::common::{
 };
 use t3dd_base::{EngineError, ErrorCode, ModuleName, TrackId};
 use t3dd_command::{
-    CommandSet, EVENT_PAYLOAD_WORDS, InvocationId, Registry, RegistryBuilder, TopicDecl,
+    CommandSet, EVENT_PAYLOAD_WORDS, EventPayload, InvocationId, Registry, RegistryBuilder,
+    TopicDecl,
 };
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
@@ -45,7 +46,7 @@ static ELSEWHERE_SET: CommandSet = CommandSet {
 };
 
 /// The payload of the emissions of the tests: a number, the rest 0.
-fn payload(number: u64) -> [u64; EVENT_PAYLOAD_WORDS] {
+fn payload(number: u64) -> EventPayload {
     let mut words = [0; EVENT_PAYLOAD_WORDS];
     words[0] = number;
     words
