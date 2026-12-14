@@ -1469,55 +1469,46 @@ mod set {
         })
     }
 
-    /// The words of an event of an output: `{slot, generation, first, second, 0, 0}`.
-    #[t3dd_command::command_result]
-    #[reflect(name = "render_graph.event_words", default)]
-    #[derive(Clone, Debug, Default, PartialEq)]
-    pub(crate) struct OutputEventWords {
-        /// The words.
-        pub words: Vec<u64>,
-    }
-
     /// A form of an output was compiled, made and bound: its graph waits for its owner.
     ///
     /// Its words: the output (its slot, its generation), then the passes of the form.
     #[event_topic(name = "render_graph.compiled")]
-    pub(crate) type Compiled = OutputEventWords;
+    pub(crate) type Compiled;
 
     /// The compilation of an output was refused: its form in place stays.
     ///
     /// Its words: the output (its slot, its generation), then the rank of the code of the refusal
     /// among the codes of `render_graph` plus one; `render_graph.status` says it by name.
     #[event_topic(name = "render_graph.compile_failed")]
-    pub(crate) type CompileFailed = OutputEventWords;
+    pub(crate) type CompileFailed;
 
     /// Passes of an output were skipped since the last point of service.
     ///
     /// Its words: the output (its slot, its generation), then the passes skipped: one event that
     /// counts, never one per image.
     #[event_topic(name = "render_graph.pass_skipped")]
-    pub(crate) type PassSkipped = OutputEventWords;
+    pub(crate) type PassSkipped;
 
     /// An import of an output lost its producer: the neutral texture is read in its place.
     ///
     /// Its words: the output (its slot, its generation), then the imports lost; said once until
     /// none is lost.
     #[event_topic(name = "render_graph.import_lost")]
-    pub(crate) type ImportLost = OutputEventWords;
+    pub(crate) type ImportLost;
 
     /// A use of a pass was never bound by its recordings: said only, never removed.
     ///
     /// Watched during `render_graph.unused.window_ms` of its recordings. Its words: the output (its slot, its generation), then the position of the pass in the
     /// order of submission, then the rank of the use in it.
     #[event_topic(name = "render_graph.declared_unused")]
-    pub(crate) type DeclaredUnused = OutputEventWords;
+    pub(crate) type DeclaredUnused;
 
     /// An optional pass of an output was switched on or off.
     ///
     /// Its words: the output (its slot, its generation), then the position of the pass in the
     /// order of submission, then 1 when it is off.
     #[event_topic(name = "render_graph.pass_state_changed")]
-    pub(crate) type PassStateChanged = OutputEventWords;
+    pub(crate) type PassStateChanged;
 
     /// What a trim gave back.
     #[t3dd_command::command_result]
