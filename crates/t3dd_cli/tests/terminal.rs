@@ -762,5 +762,32 @@ fn the_configuration_of_a_client_of_mcp_is_given() -> Outcome {
     let config: Value =
         serde_json::from_str(envelope["result"]["config"].as_str().unwrap_or("{}"))?;
     assert_eq!(config["mcpServers"]["t3dd"]["type"], "stdio", "{config}");
+    // The form that launches a host for the client.
+    let output = t3dd(
+        folder.path(),
+        &[
+            "call",
+            "mcp.get_client_config",
+            "--args",
+            r#"{"launch": "/hosts/p1-simulation"}"#,
+            "--json",
+        ],
+        b"",
+    )?;
+    let envelope: Value = serde_json::from_slice(&output.stdout)?;
+    let args = envelope["result"]["args"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        args.get(args.len().saturating_sub(2)..),
+        Some(
+            &[
+                serde_json::json!("--launch"),
+                serde_json::json!("/hosts/p1-simulation")
+            ][..]
+        ),
+        "{envelope}"
+    );
     Ok(())
 }

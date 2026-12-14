@@ -31,7 +31,15 @@ t3dd launch path/to/p1-simulation
 ```
 
 `launch` asks the scope `admin` (it runs a program you choose); it waits at most
-`cli.call_timeout_ms` for the host to announce itself, looking every `cli.launch_look_ms`. The
+`cli.call_timeout_ms` for the host to announce itself, looking every `cli.launch_look_ms`.
+
+For one call, or one script run as a batch, launch the host with the call itself: the tool
+launches it, sends it the call, writes the answer, then stops it before it ends. The arguments of
+the host come after `--`:
+
+```
+t3dd --launch path/to/p1-simulation script run batch.t3s -- --project path/to/project
+``` The
 host outlives the tool; while the tool runs, it waits for the end of each host it launched, so
 that none stays behind as a process of the tool's. The program may be a launcher that starts the
 host in turn (`t3dd launch cargo --args '{"args": ["run", "-p", "p1-simulation"]}'`): on Linux and macOS
@@ -71,10 +79,11 @@ A few words are shortcuts to commands of the catalogue:
 | Terminal | Command |
 |----------|---------|
 | `t3dd hosts` | `host.list` |
-| `t3dd launch <program> [--args …]` | `host.launch` |
+| `t3dd launch <program> [--args …]` | `host.launch`; its field `grant` (`--args '{"grant": "control"}'`) launches the host with `--grant`, never with a scope you do not hold yourself |
 | `t3dd confirm <token>` | `confirmation.approve`, for the token of a host (`--attach`): the token of a call of the tool itself is answered where it is asked |
 | `t3dd http on`, `t3dd http off` | `http.enable`, `http.disable` |
 | `t3dd script run <file>` | `script.run`, the text of the file as its script |
+| `t3dd utcp manual` | `utcp.get_manual` |
 
 A command that runs as a job (every command that writes files does, and `launch`) answers
 `pending` at once; the terminal waits for the end of the job and writes it: the end itself for a
@@ -82,8 +91,7 @@ job of the tool or of the tooling `dev`, by `job.wait` asked of the host for a j
 that fails or is cancelled exits with the status 1; a wait cut by a stop signal exits with the
 status 4, never 0.
 
-A call of the class `destroy` or `external` waits for a person, even at the terminal (§3.9.2 of
-the design). When the tool runs at a terminal, it asks: it writes what the call would do and
+A call of the class `destroy` or `external` waits for a person, even at the terminal. When the tool runs at a terminal, it asks: it writes what the call would do and
 `confirm? [y/N]`; `y` runs the call and writes its own answer, anything else refuses it. Without
 a terminal (a script, a pipe), the answer is `command.needs_confirmation`, with the status 3, and
 the tool says how to go on: run the call from a terminal, or launch the tool with

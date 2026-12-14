@@ -269,6 +269,36 @@ fn a_host_launched_for_the_bridge_ends_with_it() -> Outcome {
     Ok(())
 }
 
+/// `t3dd --launch <host> … -- <its arguments>` launches the host as a child of the tool, sends it
+/// the call, writes its answer, and stops it before the tool ends (§3.12.1, Q-6).
+#[test]
+fn a_host_launched_for_one_call_of_the_terminal_ends_with_it() -> Outcome {
+    let folder = TestFolder::new("cli-host-term");
+    let program = host_program()?.display().to_string();
+    let host_words = arguments(folder.path(), &[])?;
+    let mut words = vec![
+        "--launch",
+        program.as_str(),
+        "session",
+        "info",
+        "--json",
+        "--",
+    ];
+    words.extend(host_words.iter().map(String::as_str));
+    let output = Command::new(PROGRAM)
+        .args(arguments(folder.path(), &words)?)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    let envelope: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(envelope["status"], "done", "{envelope}");
+    let dir = folder.path().join("run").join("t3dd");
+    let answering = answering_hosts(&dir)?.len();
+    assert_eq!(answering, 0, "the host launched outlives the tool");
+    Ok(())
+}
+
 /// `t3dd launch` runs `host.launch` as a job: the terminal waits for it by `job.wait` and writes
 /// the host announced; the host then answers (point 8 of the conformity).
 #[test]

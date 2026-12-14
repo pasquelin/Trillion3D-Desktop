@@ -3,7 +3,7 @@
 //! the providers outside the tool. Declared here, by the derivation of `t3dd_settings`, each
 //! default and each bound written once; their sources are those of the tool: the default, the
 //! person (`user`) and the command line (`session`). The tool inscribes them with the sets of the
-//! crates it links ([`TOOL_SETS`]).
+//! crates it links ([`tool_sets`]).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -427,36 +427,41 @@ impl HttpSettings {
     }
 }
 
-/// Every set the tool inscribes besides those of the facade: its own, `mcp.*` and `utcp.*` of the
-/// surfaces it serves, `link.*` (the private folder where it finds the hosts, read with the same
-/// sources as a host reads it), and the sets `project.*` of the tools of a project
-/// (`t3dd_project_settings::SETTING_SETS`, each named here once more: a test keeps both lists in
-/// step).
-pub(crate) static TOOL_SETS: &[&SettingSetDecl] = &[
+/// The sets the tool declares or serves: its own (`cli.*`, `cli.provider.*`, `http.*`), `mcp.*`
+/// and `utcp.*` of the surfaces it serves, and `link.*` (the private folder where it finds the
+/// hosts, read with the same sources as a host reads it).
+static OWN_SETS: &[&SettingSetDecl] = &[
     CliSettings::DECL,
     ProviderSettings::DECL,
     HttpSettings::DECL,
     t3dd_mcp::McpSettings::DECL,
     t3dd_utcp::UtcpSettings::DECL,
     t3dd_link::LinkSettings::DECL,
-    t3dd_project_settings::BuildMarkSettings::DECL,
-    t3dd_project_settings::PresenceSettings::DECL,
-    t3dd_project_settings::CreateSettings::DECL,
-    t3dd_project_settings::CargoSettings::DECL,
-    t3dd_project_settings::RustcSettings::DECL,
-    t3dd_project_settings::VcsSettings::DECL,
 ];
+
+/// Every set the tool inscribes besides those of the facade: its own ([`OWN_SETS`]), then the
+/// sets `project.*` of the tools of a project, taken as `t3dd_project_settings::SETTING_SETS`
+/// lists them, never written twice. Made once per process.
+pub(crate) fn tool_sets() -> &'static [&'static SettingSetDecl] {
+    static SETS: std::sync::OnceLock<Vec<&'static SettingSetDecl>> = std::sync::OnceLock::new();
+    SETS.get_or_init(|| [OWN_SETS, t3dd_project_settings::SETTING_SETS].concat())
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Every set of the tools of a project is inscribed by the tool: the two lists in step.
+    /// Every set of the tools of a project is inscribed by the tool, after its own.
     #[test]
     fn the_sets_of_a_project_are_inscribed() {
+        let sets = tool_sets();
+        assert_eq!(
+            sets.len(),
+            OWN_SETS.len() + t3dd_project_settings::SETTING_SETS.len()
+        );
         for set in t3dd_project_settings::SETTING_SETS {
             assert!(
-                TOOL_SETS.iter().any(|known| core::ptr::eq(*known, *set)),
+                sets.iter().any(|known| core::ptr::eq(*known, *set)),
                 "{} is not inscribed by the tool",
                 set.domain
             );

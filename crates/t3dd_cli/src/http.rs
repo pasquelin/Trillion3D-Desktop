@@ -982,6 +982,7 @@ mod tests {
         let context = CONTEXT_OF_TEST.get_or_init(|| crate::commands::ToolContext {
             private_dir: None,
             private_folder_words: Vec::new(),
+            registry: std::sync::Weak::new(),
             cli: Mutex::default(),
             utcp: Mutex::default(),
             http_settings: Arc::default(),

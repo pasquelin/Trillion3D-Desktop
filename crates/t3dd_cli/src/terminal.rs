@@ -202,6 +202,16 @@ pub(crate) fn global_arguments(command: Command) -> Command {
                     "The host to reach: the number of its process, or the file of its announcement",
                 ),
         )
+        .arg(
+            Arg::new(crate::entry::LAUNCH_ID)
+                .long(crate::entry::LAUNCH)
+                .global(true)
+                .value_name("PROGRAM")
+                .conflicts_with(ATTACH_ID)
+                .help(
+                    "Launch this host as a child of the tool, its arguments after --, call it, and stop it at the end",
+                ),
+        )
         .args(crate::entry::HOST_FLAGS.iter().map(|flag| {
             // Read by the facade, never by the tool: taken as the system gives it.
             Arg::new(flag.id)
@@ -230,9 +240,13 @@ fn call_arguments(command: Command) -> Command {
         )
 }
 
-/// Fixed (structure): the other words of the terminal for a command of the catalogue (§3.12.1):
-/// `t3dd http on` and `t3dd http off`.
-pub(crate) const ALIASES: &[(&str, &str)] = &[("http.enable", "on"), ("http.disable", "off")];
+/// Fixed (structure): the other words of the terminal for a command of the catalogue, under its
+/// domain (§3.12.1): `t3dd http on`, `t3dd http off` and `t3dd utcp manual`.
+pub(crate) const ALIASES: &[(&str, &str)] = &[
+    ("http.enable", "on"),
+    ("http.disable", "off"),
+    ("utcp.get_manual", "manual"),
+];
 
 /// The leaf of `command`: an option per field of its arguments.
 fn leaf(verb: &'static str, command: &'static Value) -> Command {
@@ -294,6 +308,7 @@ fn place(node: Command, path: &[&'static str], command: &'static Value) -> Comma
 fn global_word(word: &str) -> bool {
     word == JSON
         || word == ATTACH
+        || word == crate::entry::LAUNCH
         || crate::entry::HOST_FLAGS
             .iter()
             .any(|flag| flag.name == word)
@@ -761,6 +776,12 @@ mod tests {
          "input_schema":{"type":"object","properties":{"token":{"type":"string"}}}},
         {"name":"event.read","summary":"Read.","effect":"observe",
          "input_schema":{"type":"object","properties":{}}},
+        {"name":"utcp.get_manual","summary":"Manual.","effect":"observe",
+         "input_schema":{"type":"object","properties":{}}},
+        {"name":"http.enable","summary":"On.","effect":"control",
+         "input_schema":{"type":"object","properties":{}}},
+        {"name":"http.disable","summary":"Off.","effect":"control",
+         "input_schema":{"type":"object","properties":{}}},
         {"name":"host.launch","summary":"Launch.","effect":"control",
          "input_schema":{"type":"object","properties":{
             "program":{"type":"string"},"args":{"type":"array"},"attach":{"type":"string"}}}}]}"#;
@@ -834,6 +855,18 @@ mod tests {
             parsed(&["t3dd", "hosts"])?.map(|call| call.name),
             Some("host.list".to_owned())
         );
+        // The other words of a command under its domain.
+        for (words, command) in [
+            (["t3dd", "utcp", "manual"], "utcp.get_manual"),
+            (["t3dd", "http", "on"], "http.enable"),
+            (["t3dd", "http", "off"], "http.disable"),
+        ] {
+            assert_eq!(
+                parsed(&words)?.map(|call| call.name),
+                Some(command.to_owned()),
+                "{words:?}"
+            );
+        }
         Ok(())
     }
 

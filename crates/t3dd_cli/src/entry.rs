@@ -43,7 +43,7 @@ use crate::local_gate::{LiveGrants, LocalGate, SharedGate};
 use crate::relay::{Route, ToolHost};
 use crate::remote::RemoteHost;
 use crate::settings::{
-    CliSettings, ColorMode, HttpSettings, OutputMode, ProviderSettings, TOOL_SETS,
+    CliSettings, ColorMode, HttpSettings, OutputMode, ProviderSettings, tool_sets,
 };
 use crate::terminal::{
     ATTACH, ATTACH_ID, FOLLOW, JSON, JSON_ID, STATUS_DONE, STATUS_FAILED, STATUS_LINK,
@@ -155,10 +155,10 @@ const HTTP_ID: &str = "t3dd:http";
 const HTTP_ENABLE: &str = "http.enable";
 /// Fixed (structure): the entry point that serves MCP.
 pub(crate) const MCP: &str = "mcp";
-/// Fixed (structure): the option of `mcp` that launches a host.
-const LAUNCH: &str = "launch";
+/// Fixed (structure): the option, of the terminal and of `mcp`, that launches a host.
+pub(crate) const LAUNCH: &str = "launch";
 /// Fixed (structure): its identifier in the tree of `clap`.
-const LAUNCH_ID: &str = "t3dd:launch";
+pub(crate) const LAUNCH_ID: &str = "t3dd:launch";
 /// Fixed (structure): the words given to the host `mcp` launches, their identifier.
 const LAUNCH_ARGS_ID: &str = "t3dd:host-args";
 /// Fixed (format): the name the tool gives itself when it greets a host.
@@ -190,13 +190,6 @@ const NO_COLOR: &str = "NO_COLOR";
 pub(crate) fn mcp_subcommand() -> Command {
     Command::new(MCP)
         .about("Serve MCP on the standard input and output, relaying to a host")
-        .arg(
-            Arg::new(LAUNCH_ID)
-                .long(LAUNCH)
-                .value_name("PROGRAM")
-                .conflicts_with(ATTACH_ID)
-                .help("Launch this host as a child of the tool, and relay to it"),
-        )
         .arg(
             Arg::new(LAUNCH_ARGS_ID)
                 .value_name("HOST_ARGS")
@@ -387,7 +380,7 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
         kind: HostKind::Tool,
         profile: HostProfile::Headless,
         arguments: taken,
-        sets: TOOL_SETS,
+        sets: tool_sets(),
         program: PROGRAM,
     };
     // The status the server gives, once it returned: told to the thread of the facade, which
@@ -572,6 +565,7 @@ fn serve(served: &ServedBy, words: &[OsString], folder_words: &[String], mode: M
     let context = CONTEXT.get_or_init(|| ToolContext {
         private_dir: link.socket_dir(),
         private_folder_words: folder_words.to_vec(),
+        registry: Arc::downgrade(&served.commands()),
         cli: Mutex::new(cli.clone()),
         utcp: Mutex::new(resolved(served, UtcpSettings::DECL)),
         http_settings: Arc::new(Mutex::new(http.clone())),
@@ -800,8 +794,33 @@ fn refused_envelope(served: &ServedBy, refused: CommandError) -> Vec<u8> {
 /// The value of `--attach` in `words`, inline (`--attach=12`) or not: read before the tree of the
 /// terminal, which the catalogue of the host it names makes.
 fn attach_asked(words: &[OsString]) -> Option<String> {
-    let flag = format!("--{ATTACH}");
-    let inline = format!("--{ATTACH}=");
+    option_asked(words, ATTACH)
+}
+
+/// What `--launch` asks in `words`, read before the tree of the terminal, which the catalogue of
+/// the host launched makes: the program, the words after `--` its arguments, and the words of the
+/// terminal without them. `None` without `--launch`: the words stay as they are.
+fn launch_asked(words: &[OsString]) -> Option<(String, Vec<OsString>, Vec<OsString>)> {
+    let program = option_asked(words, LAUNCH)?;
+    let end = words
+        .iter()
+        .position(|word| word == ARGUMENTS_END)
+        .unwrap_or(words.len());
+    let (terminal, host) = words.split_at(end);
+    Some((
+        program,
+        host.iter().skip(1).cloned().collect(),
+        terminal.to_vec(),
+    ))
+}
+
+/// Fixed (standard): the word after which the arguments of the host launched come.
+const ARGUMENTS_END: &str = "--";
+
+/// The value of the option `name` in `words`, inline (`--name=value`) or not.
+fn option_asked(words: &[OsString], name: &str) -> Option<String> {
+    let flag = format!("--{name}");
+    let inline = format!("--{name}=");
     words.iter().enumerate().find_map(|(at, word)| {
         let word = word.to_str()?;
         if word == flag {
@@ -1003,12 +1022,65 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
     };
     let asked = attach_asked(words);
     let identity = identity_of(&cli, io::stdin().is_terminal());
-    let (remote, not_attached) = match attach(context, asked.as_deref(), identity, &cli) {
+    // `--launch`: the host launched as a child of the tool, attached to, and stopped at the end.
+    let launch = launch_asked(words);
+    let mut launched = None;
+    let attached = match &launch {
+        Some((program, arguments, _)) => {
+            let dir = context.private_dir.clone().unwrap_or_default();
+            launch_host(
+                std::path::Path::new(program),
+                arguments,
+                &dir,
+                cli.call_timeout(),
+                cli.launch_look(),
+            )
+            .and_then(|host| {
+                let shown = host.announcement.pid.to_string();
+                let remote =
+                    RemoteHost::attach(host.announcement.clone(), identity, cli.call_timeout())
+                        .map_err(|error| crate::hosts::not_reached(&format!("{shown} ({error})")));
+                launched = Some(host);
+                remote
+            })
+        }
+        None => attach(context, asked.as_deref(), identity, &cli),
+    };
+    let named = asked.is_some() || launch.is_some();
+    let words = launch.map_or_else(|| words.to_vec(), |(_, _, terminal)| terminal);
+    let (remote, not_attached) = match attached {
         Ok(remote) => (Some(remote), None),
         Err(refused) => (None, Some(refused)),
     };
+    let status = served_terminal(
+        served,
+        &words,
+        context,
+        &gate,
+        (remote, not_attached),
+        named,
+    );
+    gate.close();
+    if let Some(host) = launched {
+        stop_launched(host, &cli);
+    }
+    status
+}
+
+/// The call of the terminal `words`, through `gate`, the host `attached` (or the refusal of one),
+/// `named` when the line named or launched it: its exit status.
+fn served_terminal(
+    served: &ServedBy,
+    words: &[OsString],
+    context: &'static ToolContext,
+    gate: &Arc<LocalGate>,
+    attached: (Option<RemoteHost>, Option<CommandError>),
+    named: bool,
+) -> u8 {
+    let cli = locked(&context.cli).clone();
+    let (remote, not_attached) = attached;
     let host = Arc::new(ToolHost::new(
-        Box::new(SharedGate(Arc::clone(&gate))),
+        Box::new(SharedGate(Arc::clone(gate))),
         served.commands(),
         remote,
         None,
@@ -1019,13 +1091,11 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
         .iter()
         .any(|word| word.to_str().and_then(|word| word.strip_prefix("--")) == Some(JSON));
     let output = Output::of(&cli, json);
-    // A host named and not reached is said at once: no call goes elsewhere than where it was sent.
-    if asked.is_some()
-        && let Some(refused) = not_attached.clone()
-    {
+    // A host named or launched and not reached is said at once: no call goes elsewhere than
+    // where it was sent.
+    if named && let Some(refused) = not_attached.clone() {
         let envelope = host.refused(refused);
         output.write(&envelope);
-        gate.close();
         return exit_status(&envelope);
     }
     serve_with(context, &host);
@@ -1033,7 +1103,7 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
     let argv = std::iter::once(OsString::from(CLIENT_NAME)).chain(words.iter().cloned());
     // A stop signal while the call waits answers it cut, a relayed call too: the tool ends, and
     // the trees of its federated calls are stopped with its registry.
-    let (closing, cutting) = (Arc::clone(&gate), Arc::clone(&host));
+    let (closing, cutting) = (Arc::clone(gate), Arc::clone(&host));
     let stopped = Arc::new(AtomicBool::new(false));
     let told = Arc::clone(&stopped);
     // The answer of a person to a confirmation, read on a thread of its own: a stop signal gives
@@ -1046,8 +1116,8 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
         cutting.close();
         let _told = stop_said.send(Heard::Stopped);
     }));
-    let pause = ToolPause::new(&gate, &cli);
-    let status = match cli_tree(catalog).try_get_matches_from(argv) {
+    let pause = ToolPause::new(gate, &cli);
+    match cli_tree(catalog).try_get_matches_from(argv) {
         Ok(matches) => match follow_of(&matches) {
             Some((topics, after)) => follow(
                 &host,
@@ -1105,9 +1175,7 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
                 }
             }
         }
-    };
-    gate.close();
-    status
+    }
 }
 
 /// Fixed (format): the command a terminal waits for a job with, its fields.
@@ -1707,6 +1775,35 @@ mod tests {
                 "--project=/here/q"
             ]
         );
+    }
+
+    /// `--launch` gives the program, its arguments after `--`, and the words of the terminal
+    /// without them; without it, nothing is taken.
+    #[test]
+    fn the_launch_of_the_terminal_is_read_apart() {
+        let (program, host, terminal) = launch_asked(&words(&[
+            "--launch",
+            "./host",
+            "script",
+            "run",
+            "batch.t3s",
+            "--",
+            "--set",
+            "a=b",
+        ]))
+        .unwrap_or_default();
+        assert_eq!(program, "./host");
+        assert_eq!(host, words(&["--set", "a=b"]));
+        assert_eq!(
+            terminal,
+            words(&["--launch", "./host", "script", "run", "batch.t3s"])
+        );
+        let inline = launch_asked(&words(&["--launch=./host", "hosts"]));
+        assert_eq!(
+            inline.map(|(program, host, _)| (program, host.len())),
+            Some(("./host".to_owned(), 0))
+        );
+        assert_eq!(launch_asked(&words(&["hosts", "--", "x"])), None);
     }
 
     /// The names of the flags of the facade are those it reads.
