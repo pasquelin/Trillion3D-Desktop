@@ -1107,7 +1107,7 @@ impl MemoryGroup {
 // is off, and answer the block themselves while it waits blocked (`when_module_off =
 // answers_blocked`): where the verdict of each adapter is read. They need a device
 // (`requires(gpu)`).
-#[t3dd_command::command_set(module = "gpu")]
+#[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,

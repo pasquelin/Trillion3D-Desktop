@@ -49,7 +49,7 @@ pub use declared::SCHEMA_DIRECTIVE_DEFAULT;
 pub use declared::SCHEMA_PATH_DEFAULT;
 pub(crate) use declared::follow_platform_decl;
 pub use declared::{
-    ALL_PROJECTS_FILE_NAME, DEV_USER_FOLDER, FileSettings, SETTING_SETS, UserSettings,
+    ALL_PROJECTS_FILE_PATH, DEV_USER_FOLDER, FileSettings, SETTING_SETS, UserSettings,
     all_projects_file_of, declare_sets,
 };
 // The module of the registry's own set, declared beside it; its files' sets are declared under it.

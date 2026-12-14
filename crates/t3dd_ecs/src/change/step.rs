@@ -833,8 +833,14 @@ impl World {
             self.tail_fragmented_warnings = self.tail_fragmented_warnings.saturating_add(1);
             t3dd_journal::journal!(
                 warn,
-                "ecs",
-                "{}: the last chunks of the archetypes leave {} of their {} bytes empty, past {} of them and at least {} bytes (ecs.archetype.warn_tail_fraction, ecs.archetype.warn_tail_min_bytes); world.archetype.list gives each archetype",
+                crate::CHANNEL,
+                t3dd_base::joined_text!(
+                    "{}: the last chunks of the archetypes leave {} of their {} bytes empty, past {} of them and at least {} bytes (",
+                    crate::settings::EcsArchetypeSettings::WARN_TAIL_FRACTION_NAME,
+                    ", ",
+                    crate::settings::EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_NAME,
+                    "); world.archetype.list gives each archetype"
+                ),
                 codes::ARCHETYPE_TAIL_FRAGMENTED.as_str(),
                 empty,
                 tail.used,

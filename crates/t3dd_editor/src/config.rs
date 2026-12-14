@@ -8103,7 +8103,7 @@ mod tests {
             running: Box::from("4"),
             waiting: Box::from("8"),
             reload: settings_origin::Reload::Host,
-            module: Box::from("editor"),
+            module: Box::from(crate::session::MODULE.0),
             reloadable: false,
         };
         let said = line_note(Some(&masked), Some(&state), Language::English);

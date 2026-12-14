@@ -243,8 +243,11 @@ impl PressureProbe {
 
 /// Why the allowed memory is not read when the physical memory is absent and no limit under
 /// `memory.unread_total_bytes` was read: the setting stands for it.
-pub(crate) const UNREAD_TOTAL_TAKEN: &str =
-    "the physical memory is absent: the setting `memory.unread_total_bytes` is taken";
+pub(crate) const UNREAD_TOTAL_TAKEN: &str = t3dd_base::joined_text!(
+    "the physical memory is absent: the setting `",
+    crate::settings::names::MEMORY_UNREAD_TOTAL_BYTES,
+    "` is taken"
+);
 
 /// How the allowed memory `allowed_bytes` is known, read against the physical memory
 /// `total_bytes` or, when it is absent, against `unread_total_bytes`: not read, with its

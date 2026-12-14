@@ -14,7 +14,7 @@ use t3dd_base::{
 use crate::decl::{CommandId, PlayArgs};
 use crate::error::CommandError;
 use crate::ids::{CallOrigin, InvocationId, SourceId};
-use crate::settings::defaults;
+use crate::settings::{defaults, names};
 
 /// The name a time base registered under: an audio clock, a source of time codes, a
 /// sequence.
@@ -357,25 +357,25 @@ impl PlayLimits {
     pub fn out_of_range(&self) -> Option<String> {
         [
             (
-                "command.play.max_per_tick",
+                names::COMMAND_PLAY_MAX_PER_TICK,
                 self.max_per_tick,
                 PLAY_MAX_PER_TICK_LEAST,
                 PLAY_MAX_PER_TICK_MOST,
             ),
             (
-                "command.play.max_players",
+                names::COMMAND_PLAY_MAX_PLAYERS,
                 self.max_players,
                 PLAY_MAX_PLAYERS_LEAST,
                 PLAY_MAX_PLAYERS_MOST,
             ),
             (
-                "command.play.pending_capacity",
+                names::COMMAND_PLAY_PENDING_CAPACITY,
                 self.pending_capacity,
                 PLAY_PENDING_CAPACITY_LEAST,
                 PLAY_PENDING_CAPACITY_MOST,
             ),
             (
-                "command.play.seq_sources_per_player",
+                names::COMMAND_PLAY_SEQ_SOURCES_PER_PLAYER,
                 self.seq_sources_per_player,
                 PLAY_SEQ_SOURCES_PER_PLAYER_LEAST,
                 PLAY_SEQ_SOURCES_PER_PLAYER_MOST,

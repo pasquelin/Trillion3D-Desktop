@@ -26,7 +26,7 @@ pub(crate) const FOUNDATION_LISTS: &[(CodeOwner, &CodeList)] = &[
     // Written by the commands with the envelope of a link broken, which any host may give, the
     // module `link` present or not: its one owner in the table.
     (
-        CodeOwner::Module(ModuleName("link")),
+        CodeOwner::Module(t3dd_command::codes::LINK_CODES_OWNER),
         &t3dd_command::codes::LINK_CODES,
     ),
     // Written by the commands, whose gate refuses a command of a module blocked with it.

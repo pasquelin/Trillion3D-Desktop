@@ -84,7 +84,7 @@ impl SettingsPublisher for World {
         if let Err(refused) = self.apply_settings_delta(delta) {
             t3dd_journal::journal!(
                 warn,
-                "ecs",
+                crate::CHANNEL,
                 "{}: the rules of the world drawn from its settings were refused: {}",
                 refused.code().as_str(),
                 refused.to_string()
@@ -153,7 +153,7 @@ impl World {
                 Some(Err(_)) => {
                     t3dd_journal::journal!(
                         warn,
-                        "ecs",
+                        crate::CHANNEL,
                         "world.settings_refused: a set of settings could not be applied to the world"
                     );
                 }

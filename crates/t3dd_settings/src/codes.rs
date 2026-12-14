@@ -136,7 +136,11 @@ pub mod warnings {
 
 /// Fixed (format): what a build without the files of the author says of them, with
 /// [`AUTHOR_FILES_ABSENT`], wherever it refuses one: an argument, a command, a file.
-pub(crate) const AUTHOR_FILES_ABSENT_TEXT: &str = "this build reads no author file (setting.author_files = false); the player file is the only settings file";
+pub(crate) const AUTHOR_FILES_ABSENT_TEXT: &str = t3dd_base::joined_text!(
+    "this build reads no author file (",
+    crate::RegistrySettings::AUTHOR_FILES_NAME,
+    " = false); the player file is the only settings file"
+);
 
 /// What a host without the source for all the projects says of it, with
 /// [`ALL_PROJECTS_ABSENT`], wherever a command, a swap or the freeze refuses it: the one reason
@@ -145,7 +149,11 @@ pub(crate) const AUTHOR_FILES_ABSENT_TEXT: &str = "this build reads no author fi
 /// `setting.all_projects_file` is empty, its one other value refused by its check.
 pub(crate) fn all_projects_absent_text(profile: t3dd_base::HostProfile) -> String {
     if crate::decl::Source::AllProjects.read_by(profile) {
-        String::from("this host reads no all-projects file: setting.all_projects_file is empty")
+        String::from(t3dd_base::joined_text!(
+            "this host reads no all-projects file: ",
+            crate::commands::FileSettings::ALL_PROJECTS_FILE_NAME,
+            " is empty"
+        ))
     } else {
         format!(
             "this host reads no all-projects file: its profile is {}, not development",

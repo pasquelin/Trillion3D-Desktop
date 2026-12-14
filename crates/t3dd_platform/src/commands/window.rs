@@ -51,7 +51,7 @@ impl core::fmt::Debug for WindowState {
 
 /// The resources of the module `window`, for the registry of the types of its world: its state.
 pub(crate) static WINDOW_RESOURCES: ResourceSet = ResourceSet {
-    module: "window",
+    module: crate::MODULE_NAME.0,
     resources: &[WindowState::DECL],
     events: &[],
 };

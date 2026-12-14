@@ -54,8 +54,15 @@ use crate::settings::{WindowBaseSettings, WindowDisplaySettings, WindowScrollSet
 /// equal.
 pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_module::MAIN_THREAD_MODULE;
 
-/// Fixed (format): the journal channel of the module.
+/// Fixed (format): the journal channel of the module: another name than `MODULE_NAME`, a channel
+/// of the journal, that happens to be the same word; one may change without the other.
 pub(crate) const WINDOW_CHANNEL: &str = "window";
+
+// The settings, under this module, name it as the provider of the facts of the displays without
+// seeing this declaration: the two names held equal (docs/design/reglages.md, amendment 61).
+t3dd_base::named_below! {
+    MODULE_NAME.0 => t3dd_settings::fact_providers::WINDOW,
+}
 
 /// Setting default (journal.level.window): what the loop says of its windows and their surfaces,
 /// its warnings first; read in development, a shipped game keeping its warnings only (the rule
@@ -214,7 +221,7 @@ impl WindowModule {
                 MAIN_THREAD_CAPABILITY,
                 t3dd_base::message!(
                     "the conductor holds the main thread since the start";
-                    hint = "take the module window on at the start, then start again"
+                    hint = t3dd_base::joined_text!("take the module ", crate::MODULE_NAME.0, " on at the start, then start again")
                 ),
                 None,
             ));
@@ -354,9 +361,11 @@ impl LoopLeave for PumpLeave {
 fn not_in_world(error: &EcsError) -> EngineError {
     EngineError::new(
         error.code(),
-        t3dd_base::message!(
-            "the state of the module window does not enter the world: the world refused it; its code says why"
-        ),
+        t3dd_base::message!(t3dd_base::joined_text!(
+            "the state of the module ",
+            crate::MODULE_NAME.0,
+            " does not enter the world: the world refused it; its code says why"
+        )),
     )
 }
 

@@ -280,7 +280,10 @@ pub(super) fn start_away(
     t3dd_journal::journal!(
         info,
         "engine",
-        "the conductor runs on its thread {}: the main thread goes to the loop of the module window",
+        t3dd_base::joined_text!(
+            "the conductor runs on its thread {}: the main thread goes to the loop of the module ",
+            t3dd_module::MAIN_THREAD_MODULE.0
+        ),
         CONDUCTOR_THREAD
     );
     let mut waiting = None;

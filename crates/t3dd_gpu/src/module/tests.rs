@@ -55,9 +55,7 @@ use t3dd_base::test_support::Outcome;
 fn gpu_fact_count() -> usize {
     KNOWN_FACTS
         .iter()
-        .filter(|fact| {
-            fact.provider == commands::MODULE_NAME && name_matches(facts::GPU_FACTS, fact.name)
-        })
+        .filter(|fact| fact.provider == MODULE_NAME.0 && name_matches(facts::GPU_FACTS, fact.name))
         .count()
 }
 

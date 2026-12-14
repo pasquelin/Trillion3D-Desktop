@@ -103,7 +103,8 @@ impl fmt::Display for NameError {
         match self {
             Self::TooLong { bytes, max_bytes } => write!(
                 f,
-                "a name is at most {max_bytes} bytes (`name.max_bytes`); this one has {bytes}"
+                "a name is at most {max_bytes} bytes (`{setting}`); this one has {bytes}",
+                setting = crate::settings::names::NAME_MAX_BYTES,
             ),
             Self::TableFull => f.write_str("every 32-bit name number is taken"),
         }

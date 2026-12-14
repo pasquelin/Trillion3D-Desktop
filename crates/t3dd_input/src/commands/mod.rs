@@ -82,7 +82,7 @@ fn unknown_device() -> CommandError {
     )
 }
 
-#[t3dd_command::command_set(module = "input")]
+#[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,

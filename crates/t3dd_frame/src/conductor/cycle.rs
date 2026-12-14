@@ -7296,7 +7296,11 @@ fn journal_raise(asked: u32, raised: u32, now: bool) {
         t3dd_journal::journal!(
             info,
             "frame",
-            "lockstep: frame.pipeline.max_pending_ticks raised from {} to {}, the steps of one image",
+            t3dd_base::joined_text!(
+                "lockstep: ",
+                crate::settings::FramePipelineSettings::MAX_PENDING_TICKS_NAME,
+                " raised from {} to {}, the steps of one image"
+            ),
             asked,
             raised
         );
@@ -7304,7 +7308,11 @@ fn journal_raise(asked: u32, raised: u32, now: bool) {
         t3dd_journal::journal!(
             info,
             "frame",
-            "lockstep: frame.pipeline.max_pending_ticks will be raised from {} to {}, the steps of one image, once the slots of the track are home",
+            t3dd_base::joined_text!(
+                "lockstep: ",
+                crate::settings::FramePipelineSettings::MAX_PENDING_TICKS_NAME,
+                " will be raised from {} to {}, the steps of one image, once the slots of the track are home"
+            ),
             asked,
             raised
         );
