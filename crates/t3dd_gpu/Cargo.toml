@@ -44,6 +44,9 @@ test-support = []
 [dependencies]
 # The handles, the codes of the refusals, the profile of the host.
 t3dd_base = { path = "../t3dd_base" }
+# The one conversion to floats of 16 bits, which the reference backend clears a texture of half
+# floats with; in no public signature.
+t3dd_math = { path = "../t3dd_math" }
 # The account of the module that asks a resource, through which the memory of the GPU reads
 # by module.
 t3dd_alloc = { path = "../t3dd_alloc" }

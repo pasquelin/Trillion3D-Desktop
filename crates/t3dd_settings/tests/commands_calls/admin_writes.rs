@@ -1006,10 +1006,16 @@ fn a_confirmed_script_gives_no_unseen_class_to_a_file_it_runs() -> Outcome {
     assert_eq!(approved.error_code(), None, "{approved:?}");
     host.settle();
     let replayed = report(&host.answer(invocation))?;
-    assert_eq!(replayed.status, "done", "{replayed:?}");
-    // The reading answered `pending` with its job; that job refuses the line of the file,
-    // which nobody saw.
-    let reading = line_of(&replayed, "pending")?;
+    // The line of the reading answers with the end of its job (docs/design/commandes.md,
+    // amendment 94 point 8 (a)): that job refuses the line of the file, which nobody saw, and
+    // the replay stops there.
+    assert_eq!(replayed.status, "stopped", "{replayed:?}");
+    assert_eq!(
+        replayed.stopped,
+        codes::PERMISSION_DENIED.as_str(),
+        "{replayed:?}"
+    );
+    let reading = line_of(&replayed, "failed")?;
     let nested = reading["job"].as_str().ok_or("the job of the reading")?;
     let status = on_job(&mut host, "job.status", nested)?;
     assert_eq!(status["result"]["state"], "failed", "{status}");

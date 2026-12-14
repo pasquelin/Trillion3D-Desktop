@@ -166,6 +166,9 @@ pub mod defaults {
     pub const SESSION_CALLS_CAPACITY: u32 = 4096;
     /// Setting default (session.args_log_bytes): 4 096 calls of 1 KiB.
     pub const SESSION_ARGS_LOG_BYTES: u64 = 4 * MIB;
+    /// Setting default (session.starts_capacity): a session of an agent of a day, a job every
+    /// two minutes.
+    pub const SESSION_STARTS_CAPACITY: u32 = 256;
     /// Setting default (persist.backups_kept): a few successive writes of one file.
     pub const PERSIST_BACKUPS_KEPT: u32 = 5;
     /// Setting default (persist.lock_attempts): the attempts of a file made aside against a
@@ -303,6 +306,8 @@ pub mod names {
     pub const SESSION_ARGS_LOG_BYTES: &str = "session.args_log_bytes";
     /// `session.calls_capacity`.
     pub const SESSION_CALLS_CAPACITY: &str = "session.calls_capacity";
+    /// `session.starts_capacity`.
+    pub const SESSION_STARTS_CAPACITY: &str = "session.starts_capacity";
     /// `session.calls_file`.
     pub const SESSION_CALLS_FILE: &str = "session.calls_file";
 }
@@ -424,6 +429,11 @@ pub mod bounds {
     pub const SESSION_ARGS_LOG_BYTES_LEAST: u64 = 0;
     /// Setting bound (session.args_log_bytes): 1 GiB per source.
     pub const SESSION_ARGS_LOG_BYTES_MOST: u64 = GIB;
+    /// Setting bound (session.starts_capacity): no start kept.
+    pub const SESSION_STARTS_CAPACITY_LEAST: u32 = 0;
+    /// Setting bound (session.starts_capacity): 5 MiB of starts per source; past it, no
+    /// journal of arguments of a reasonable size still holds the arguments of a start.
+    pub const SESSION_STARTS_CAPACITY_MOST: u32 = 65_536;
     /// Setting bound (job.checkpoint_kept): one checkpoint per job.
     pub const JOB_CHECKPOINT_KEPT_LEAST: u32 = 1;
     /// Setting bound (job.checkpoint_kept): the most checkpoints per job.
@@ -710,6 +720,8 @@ pub struct CommandSettingsValues {
     pub session_calls_file: Option<PathBuf>,
     /// `session.args_log_bytes`.
     pub session_args_log_bytes: u64,
+    /// `session.starts_capacity`.
+    pub session_starts_capacity: u32,
     /// `persist.backups_kept`.
     pub persist_backups_kept: u32,
     /// `persist.sync`.
@@ -775,6 +787,7 @@ impl CommandSettingsValues {
             session_calls_capacity: defaults::SESSION_CALLS_CAPACITY,
             session_calls_file: None,
             session_args_log_bytes: defaults::SESSION_ARGS_LOG_BYTES,
+            session_starts_capacity: defaults::SESSION_STARTS_CAPACITY,
             persist_backups_kept: defaults::PERSIST_BACKUPS_KEPT,
             persist_sync: PersistSync::default(),
             persist_lock_attempts: defaults::PERSIST_LOCK_ATTEMPTS,
@@ -1008,6 +1021,12 @@ impl CommandSettingsValues {
                 b::SESSION_ARGS_LOG_BYTES_MOST,
             ),
             (
+                n::SESSION_STARTS_CAPACITY,
+                wide(self.session_starts_capacity),
+                wide(b::SESSION_STARTS_CAPACITY_LEAST),
+                wide(b::SESSION_STARTS_CAPACITY_MOST),
+            ),
+            (
                 n::PERSIST_BACKUPS_KEPT,
                 wide(self.persist_backups_kept),
                 wide(b::PERSIST_BACKUPS_KEPT_LEAST),
@@ -1192,6 +1211,7 @@ impl CommandSettingsChanged {
             session_calls_capacity,
             session_calls_file,
             session_args_log_bytes,
+            session_starts_capacity,
             persist_backups_kept,
             persist_sync,
             persist_lock_attempts,
@@ -1328,6 +1348,10 @@ impl CommandSettingsChanged {
                 F::SessionArgsLogBytes,
             ),
             (
+                *session_starts_capacity != after.session_starts_capacity,
+                F::SessionStartsCapacity,
+            ),
+            (
                 *persist_backups_kept != after.persist_backups_kept,
                 F::PersistBackupsKept,
             ),
@@ -1410,6 +1434,8 @@ pub enum SettingField {
     SessionCallsFile,
     /// `session.args_log_bytes`.
     SessionArgsLogBytes,
+    /// `session.starts_capacity`.
+    SessionStartsCapacity,
     /// `persist.backups_kept`.
     PersistBackupsKept,
     /// `persist.sync`.
@@ -1453,7 +1479,7 @@ pub enum SettingField {
 impl SettingField {
     /// Fixed (structure): every field, in the order of its rank, one bit each in
     /// `CommandSettingsChanged`: the bits of `CommandSettingsChanged::ALL`.
-    pub const ALL: [SettingField; 43] = [
+    pub const ALL: [SettingField; 44] = [
         Self::InboundCapacity,
         Self::OutboundCapacity,
         Self::Suggestions,
@@ -1478,6 +1504,7 @@ impl SettingField {
         Self::SessionCallsCapacity,
         Self::SessionCallsFile,
         Self::SessionArgsLogBytes,
+        Self::SessionStartsCapacity,
         Self::PersistBackupsKept,
         Self::PersistSync,
         Self::PersistBackupDir,
@@ -1672,6 +1699,7 @@ pub(crate) struct LiveSettings {
     pub(crate) history_max_total_bytes: AtomicU64,
     pub(crate) session_calls_capacity: AtomicU32,
     pub(crate) session_args_log_bytes: AtomicU64,
+    pub(crate) session_starts_capacity: AtomicU32,
     pub(crate) persist_backups_kept: AtomicU32,
     pub(crate) persist_sync_full: AtomicBool,
     pub(crate) script_stop_on_error: AtomicBool,
@@ -1718,6 +1746,7 @@ impl LiveSettings {
             history_max_total_bytes: AtomicU64::new(0),
             session_calls_capacity: AtomicU32::new(0),
             session_args_log_bytes: AtomicU64::new(0),
+            session_starts_capacity: AtomicU32::new(0),
             persist_backups_kept: AtomicU32::new(0),
             persist_sync_full: AtomicBool::new(true),
             script_stop_on_error: AtomicBool::new(true),
@@ -1859,6 +1888,11 @@ impl LiveSettings {
                 F::SessionCallsCapacity,
                 &self.session_calls_capacity,
                 values.session_calls_capacity,
+            ),
+            (
+                F::SessionStartsCapacity,
+                &self.session_starts_capacity,
+                values.session_starts_capacity,
             ),
             (
                 F::PersistBackupsKept,
@@ -2097,6 +2131,9 @@ mod tests {
         (SettingField::SessionArgsLogBytes, |v| {
             v.session_args_log_bytes += 1
         }),
+        (SettingField::SessionStartsCapacity, |v| {
+            v.session_starts_capacity += 1
+        }),
         (SettingField::PersistBackupsKept, |v| {
             v.persist_backups_kept += 1
         }),
@@ -2146,7 +2183,8 @@ mod tests {
             F::HistoryMaxTotalBytes => F::SessionCallsCapacity,
             F::SessionCallsCapacity => F::SessionCallsFile,
             F::SessionCallsFile => F::SessionArgsLogBytes,
-            F::SessionArgsLogBytes => F::PersistBackupsKept,
+            F::SessionArgsLogBytes => F::SessionStartsCapacity,
+            F::SessionStartsCapacity => F::PersistBackupsKept,
             F::PersistBackupsKept => F::PersistSync,
             F::PersistSync => F::PersistBackupDir,
             F::PersistBackupDir => F::JobCheckpointDir,

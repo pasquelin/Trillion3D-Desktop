@@ -637,6 +637,14 @@ pub struct SessionSettings {
               sources = "project, user", writer = author,
               takes_effect = reload(resource("args_log"), reason = "the ring is made at the first call of the source"))]
     pub args_log_bytes: u64,
+
+    /// The jobs started at the gate the record keeps per source.
+    #[reflect(range(b::SESSION_STARTS_CAPACITY_LEAST..=b::SESSION_STARTS_CAPACITY_MOST), unit = "count(starts)")]
+    #[setting(default = d::SESSION_STARTS_CAPACITY, machine = none,
+              origin = "reasoning: a session of an agent of a day, a job every two minutes",
+              sources = "project, user", writer = author,
+              takes_effect = reload(resource("start_record"), reason = "the ring is made at the first start of the source, or at the reservation of a source that gives its envelopes back, and follows the setting at the next start, what it held lost and counted"))]
+    pub starts_capacity: u32,
 }
 
 /// The settings `script.*`.
@@ -896,6 +904,7 @@ impl CommandCoreSettings {
             session_calls_capacity: self.session.calls_capacity,
             session_calls_file: path_of(&self.session.calls_file),
             session_args_log_bytes: self.session.args_log_bytes,
+            session_starts_capacity: self.session.starts_capacity,
             persist_backups_kept: self.persist.backups_kept,
             persist_sync: self.persist.sync,
             persist_lock_attempts: self.persist.lock_attempts,
@@ -967,6 +976,7 @@ t3dd_base::named_below! {
     SessionSettings::ARGS_LOG_BYTES_NAME => n::SESSION_ARGS_LOG_BYTES,
     SessionSettings::CALLS_CAPACITY_NAME => n::SESSION_CALLS_CAPACITY,
     SessionSettings::CALLS_FILE_NAME => n::SESSION_CALLS_FILE,
+    SessionSettings::STARTS_CAPACITY_NAME => n::SESSION_STARTS_CAPACITY,
 }
 
 // The settings of the providers, declared under the option `federation` only.
