@@ -11,12 +11,12 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingSetDecl, Settings, SettingsBuilder, SettingsError};
 
 use super::{
-    FrameCadenceSettings, FrameClockSourceSettings, FrameFamilyBudgets, FrameFamilySettings,
-    FrameIdleSettings, FrameInterpolationSettings, FrameLockstepSettings, FrameMailboxSettings,
-    FrameOutputSettings, FramePacingSettings, FramePipelineSettings, FramePublishProbeSettings,
-    FramePublishSettings, FrameReloadSettings, FrameServiceSettings, FrameSimSettings,
-    FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
-    OutputBoardSettings,
+    FrameCadenceSettings, FrameChannelSettings, FrameClockSourceSettings, FrameConsumerSettings,
+    FrameFamilyBudgets, FrameFamilySettings, FrameIdleSettings, FrameInterpolationSettings,
+    FrameLockstepSettings, FrameMailboxSettings, FrameOutputSettings, FramePacingSettings,
+    FramePipelineSettings, FramePublishProbeSettings, FramePublishSettings, FrameReloadSettings,
+    FrameServiceSettings, FrameSimSettings, FrameTimeSettings, FrameTracksSettings,
+    FrameVariableStepSettings, FrameWaitSettings, OutputBoardSettings,
 };
 use crate::step::FRAME_MODULE;
 
@@ -52,6 +52,8 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
     FrameInterpolationBlendSettings::DECL,
     FrameCadenceSettings::DECL,
     FrameWaitHelperSettings::DECL,
+    FrameConsumerSettings::DECL,
+    FrameChannelSettings::DECL,
 ];
 
 /// Declares every set of `SETTING_SETS` in `builder`, under the module `frame`, and nothing
