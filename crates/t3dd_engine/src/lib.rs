@@ -46,7 +46,9 @@ mod tasks;
 pub mod test_support;
 mod working;
 
-pub use boot::error::{EngineError, said as error_text};
+pub use boot::error::{
+    ARGUMENT_INVALID, EngineError, FACT_INVALID, FILE_REFUSED, said as error_text,
+};
 pub use boot::{
     BootStep, HostLaunch, MachineReads, MainTrackHolder, ProgramCommands, RunningHost, start,
     start_declaring,
@@ -57,4 +59,6 @@ pub use host::{
 };
 pub use run::{Engine, EngineBuilder, ExitCause, ExitReport};
 pub use service_only::{LoopWaker, LotReport, ServiceOnlyLoop, journal_drain_on_its_way};
+#[cfg(unix)]
+pub use signals::stop_signals_listened;
 pub use stop::StopReport;

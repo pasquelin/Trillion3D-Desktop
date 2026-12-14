@@ -239,13 +239,13 @@ const fn count_of(variants: &[VariantDesc]) -> u32 {
     count
 }
 
-/// The most scopes `mcp.grants` holds: one of each of its choices, counted from the list of its
-/// choices.
-const GRANTED_SCOPE_CHOICES: u32 = count_of(GrantedScope::TYPE_DESC.variants);
+/// Setting bound (mcp.grants): the most scopes it holds, one of each of its choices, counted from
+/// the list of its choices; the bound of `http.grants` too, which takes the same choices.
+pub const GRANTED_SCOPE_CHOICES: u32 = count_of(GrantedScope::TYPE_DESC.variants);
 
-/// The most classes `mcp.confirm_classes` holds: one of each of its choices, counted from the
-/// list of its choices.
-const CONFIRMED_CLASS_CHOICES: u32 = count_of(ConfirmedClass::TYPE_DESC.variants);
+/// Setting bound (mcp.confirm_classes): the most classes it holds, one of each of its choices,
+/// counted from the list of its choices; the bound of `http.confirm_classes` too.
+pub const CONFIRMED_CLASS_CHOICES: u32 = count_of(ConfirmedClass::TYPE_DESC.variants);
 
 /// The name of `setting`, as its declaration gives it: the rank of a field of the set is its
 /// place among the settings of the declaration.

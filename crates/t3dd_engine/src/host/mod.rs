@@ -254,6 +254,13 @@ impl ServedBy {
         )
     }
 
+    /// The scopes the launch grants (`--grant`), to lay over the scopes a surface reads from its
+    /// settings when it opens a source of its own ([`LaunchGrants::over`]): what
+    /// [`ServedBy::agent_source`] lays, for a source the program opens later.
+    pub fn launch_grants(&self) -> LaunchGrants {
+        self.grants
+    }
+
     /// What opens the main track for the program, given once, to send to the thread that will
     /// hold it (amendment 68 point 6 (i)).
     ///
