@@ -25,6 +25,8 @@ use objc2_metal::{
     MTLStoreAction, MTLTexture, MTLViewport, MTLWinding,
 };
 
+use t3dd_collections::BitSet;
+
 use crate::BridgeError;
 use crate::access::AccessEntry;
 use crate::argument_table::{Binding, pose};
@@ -34,6 +36,7 @@ use crate::encode::{
     APPLE_COLOR_TARGETS_PER_PASS, BatchNative, ClearColor, NativeBatch, Parts, RenderEncoder,
     as_buffer, as_texture, native_clear, range_inside, to_native,
 };
+use crate::epoch::EpochGuard;
 use crate::memory::{BufferUsage, NativeObject, TextureFormat, TextureUsage};
 use crate::queue::ApiPath;
 use crate::table::NativeSlot;
@@ -268,12 +271,10 @@ macro_rules! on_either_encoder {
 }
 pub(crate) use on_either_encoder;
 
-/// Fixed (format): the bits a rank takes in the set of the declared resources: read, then written.
-const BITS_PER_RANK: usize = 2;
-
-/// Fixed (format): the bit of a declared read, and of a declared write, of a rank.
-const READ_BIT: u64 = 1;
-const WRITE_BIT: u64 = 1 << 1;
+/// Fixed (structure): the bits a declaration keeps the places of, so that the next one clears them
+/// alone; a declaration of more clears the whole set (its cost then follows the table, not the
+/// declaration).
+const KEPT_DECLARED_BITS: usize = 32;
 
 /// The resources a pass declares, by the rank of their slots (§3.9, "Ce que l'encodage vérifie en
 /// plus"; amendment 65 line 13): two bits a rank, a read and a write, made with the parts of a
@@ -283,7 +284,12 @@ const WRITE_BIT: u64 = 1 << 1;
 /// not tested, as a submission that declares nothing is not judged.
 #[derive(Debug, Default)]
 pub(crate) struct Declared {
-    bits: Box<[u64]>,
+    /// Bit `2 × rank` a read declared, bit `2 × rank + 1` a write.
+    bits: BitSet,
+    /// The bits the last declaration set, the first `kept` of them; more than
+    /// [`KEPT_DECLARED_BITS`] for one that set more.
+    set: [usize; KEPT_DECLARED_BITS],
+    kept: usize,
     /// The next pass opened takes the declaration.
     armed: bool,
     /// The open pass is held to it.
@@ -293,33 +299,44 @@ pub(crate) struct Declared {
 impl Declared {
     /// The set of a table of `ranks` ranks, none declared. Off the image: it allocates.
     pub(crate) fn for_ranks(ranks: usize) -> Self {
-        let words = ranks
-            .saturating_mul(BITS_PER_RANK)
-            .div_ceil(u64::BITS as usize);
         Self {
-            bits: vec![0; words].into_boxed_slice(),
-            armed: false,
-            holds: false,
+            bits: BitSet::with_capacity(ranks.saturating_mul(2)),
+            ..Self::default()
         }
     }
 
-    /// The bits of `slot`, and the index of its word.
-    fn place(slot: NativeSlot) -> (usize, u32) {
-        let bit = slot.rank().saturating_mul(BITS_PER_RANK);
-        (bit / u64::BITS as usize, (bit % u64::BITS as usize) as u32)
+    /// The bit of a read (`write` false) or of a write of `slot`.
+    fn bit(slot: NativeSlot, write: bool) -> usize {
+        slot.rank().saturating_mul(2) + usize::from(write)
+    }
+
+    /// Whether the declaration holds `slot` for a write (`write`) or a read:
+    /// `gpu.access_undeclared` otherwise.
+    fn holds_access(&self, slot: NativeSlot, write: bool) -> Result<(), BridgeError> {
+        if self.bits.contains(Self::bit(slot, write)) {
+            Ok(())
+        } else {
+            Err(BridgeError::AccessUndeclared { resource: slot })
+        }
     }
 
     /// Whether the open pass may name `slot` for a write (`write`) or a read: always for a pass
     /// that declared nothing; `gpu.access_undeclared` otherwise.
     pub(crate) fn allows(&self, slot: NativeSlot, write: bool) -> Result<(), BridgeError> {
-        if !self.holds {
-            return Ok(());
+        if self.holds {
+            self.holds_access(slot, write)
+        } else {
+            Ok(())
         }
-        let (word, shift) = Self::place(slot);
-        let wanted = if write { WRITE_BIT } else { READ_BIT };
-        match self.bits.get(word) {
-            Some(bits) if (bits >> shift) & wanted != 0 => Ok(()),
-            _ => Err(BridgeError::AccessUndeclared { resource: slot }),
+    }
+
+    /// Whether the pass about to open may name `slot` for a write (`write`) or a read: always
+    /// with no declaration armed; `gpu.access_undeclared` otherwise.
+    pub(crate) fn armed_allows(&self, slot: NativeSlot, write: bool) -> Result<(), BridgeError> {
+        if self.armed {
+            self.holds_access(slot, write)
+        } else {
+            Ok(())
         }
     }
 
@@ -331,25 +348,32 @@ impl Declared {
 
     /// Declares `accesses` for the next pass of drawing or of compute opened, the bits of the
     /// declaration before it cleared: refused for a resource of another device
-    /// (`gpu.wrong_device`) or past the ranks of the table (`gpu.stale_handle`), nothing armed.
+    /// (`gpu.wrong_device`) or not of the live generation of its rank (`gpu.stale_handle`),
+    /// nothing armed.
     fn declare(
         &mut self,
         device: &BridgeDevice,
         accesses: &[AccessEntry],
     ) -> Result<(), BridgeError> {
         for access in accesses {
-            if access.resource.device() != device.id().tag() {
-                return Err(BridgeError::WrongDevice);
-            }
-            if Self::place(access.resource).0 >= self.bits.len() {
-                return Err(BridgeError::StaleHandle);
-            }
+            device.table().same_generation(access.resource)?;
         }
-        self.bits.fill(0);
+        match self.set.get(..self.kept) {
+            Some(set) => {
+                for &bit in set {
+                    self.bits.remove(bit);
+                }
+            }
+            None => self.bits.clear(),
+        }
+        self.kept = 0;
         for access in accesses {
-            let (word, shift) = Self::place(access.resource);
-            let wanted = if access.write { WRITE_BIT } else { READ_BIT };
-            self.bits[word] |= wanted << shift;
+            let bit = Self::bit(access.resource, access.write);
+            self.bits.insert(bit);
+            if let Some(place) = self.set.get_mut(self.kept) {
+                *place = bit;
+            }
+            self.kept += 1;
         }
         self.armed = true;
         Ok(())
@@ -378,19 +402,19 @@ pub(crate) fn push_fits(bound: u32, block: u32) -> Result<(), BridgeError> {
 }
 
 /// The address on the GPU of the indirect arguments of `bytes` bytes at `offset` of the buffer of
-/// `slot` (P214): a live buffer of this device read in the open guard, ready, with the use
+/// `slot` (P214): a live buffer of this device read in the open guard `guard`, ready, with the use
 /// `INDIRECT`; the offset a multiple of [`INDIRECT_ARGUMENTS_ALIGNMENT`]; the arguments inside the
-/// buffer. Gives the buffer's address plus the offset, with the buffer for Metal 3.
+/// buffer. Gives the buffer's address plus the offset, with the buffer for Metal 3. The caller
+/// tests the declaration of its pass first (`Declared::allows`).
 pub(crate) fn indirect_arguments<R>(
-    batch: &NativeBatch,
+    guard: &EpochGuard,
     device: &BridgeDevice,
     slot: NativeSlot,
     offset: u64,
     bytes: u64,
     act: impl FnOnce(&ProtocolObject<dyn MTLBuffer>, u64, usize) -> R,
 ) -> Result<R, BridgeError> {
-    batch.parts.native.declared.allows(slot, false)?;
-    let read = device.table().read(&batch.guard, slot)?;
+    let read = device.table().read(guard, slot)?;
     let buffer = as_buffer(&read)?;
     if !buffer.usage.contains(BufferUsage::INDIRECT) {
         return Err(BridgeError::UsageMismatch);
@@ -578,17 +602,12 @@ impl NativeBatch {
         let native = &mut parts.native;
         native.end_pass();
         // The declaration the pass takes, tested first: nothing is set for a pass refused.
-        if native.declared.armed {
-            native.declared.holds = true;
-            let tested = targets
-                .colors
-                .iter()
-                .map(|color| color.texture)
-                .chain(targets.depth.map(|depth| depth.texture))
-                .try_for_each(|target| native.declared.allows(target, true));
-            native.declared.holds = false;
-            tested?;
-        }
+        targets
+            .colors
+            .iter()
+            .map(|color| color.texture)
+            .chain(targets.depth.map(|depth| depth.texture))
+            .try_for_each(|target| native.declared.armed_allows(target, true))?;
         let (colors, depth) = descriptors(&native.parts);
         let mut work = RenderWork {
             colors: [None; APPLE_COLOR_TARGETS_PER_PASS],
@@ -897,9 +916,10 @@ impl NativeBatch {
     ) -> Result<(), BridgeError> {
         self.check(device)?;
         let posed = self.posed_render()?;
+        self.parts.native.declared.allows(args, false)?;
         let render = self.parts.native.render.as_ref();
         indirect_arguments(
-            self,
+            &self.guard,
             device,
             args,
             offset,

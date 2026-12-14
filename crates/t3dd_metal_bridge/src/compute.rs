@@ -64,6 +64,25 @@ pub(crate) fn metal3_bind(
     unsafe { encoder.setBuffer_offset_atIndex(Some(buffer), offset, binding.index()) };
 }
 
+/// The cut that holds back the dispatches, if one waits, written in the open pass of compute of
+/// `native`.
+fn write_dispatch_cut(native: &mut crate::encode::BatchNative) {
+    if let Some(cut) = native.take_cut(PassStages::COMPUTE) {
+        let written = match (&native.compute, &native.parts) {
+            (Some(ComputeEncoder::Metal4(encoder)), _) => crate::cut::metal4_barriers_in_pass(
+                ProtocolObject::from_ref(&**encoder),
+                cut,
+                PassStages::COMPUTE,
+            ),
+            (Some(ComputeEncoder::Metal3(encoder)), Parts::Metal3 { fence, .. }) => {
+                crate::cut::metal3_compute_cut_in_pass(encoder, fence)
+            }
+            _ => 0,
+        };
+        native.count_cut_messages(written);
+    }
+}
+
 /// The size of a group of `group` as Metal takes it.
 fn size_of_group(group: [u32; GROUP_AXES]) -> MTLSize {
     MTLSize {
@@ -165,21 +184,7 @@ impl NativeBatch {
     /// in the pass.
     fn ready_to_dispatch(&mut self) -> Result<PosedCompute, BridgeError> {
         let posed = self.posed_compute()?;
-        let native = &mut self.parts.native;
-        if let Some(cut) = native.take_cut(PassStages::COMPUTE) {
-            let written = match (&native.compute, &native.parts) {
-                (Some(ComputeEncoder::Metal4(encoder)), _) => crate::cut::metal4_barriers_in_pass(
-                    ProtocolObject::from_ref(&**encoder),
-                    cut,
-                    PassStages::COMPUTE,
-                ),
-                (Some(ComputeEncoder::Metal3(encoder)), Parts::Metal3 { fence, .. }) => {
-                    crate::cut::metal3_compute_cut_in_pass(encoder, fence)
-                }
-                _ => 0,
-            };
-            native.count_cut_messages(written);
-        }
+        write_dispatch_cut(&mut self.parts.native);
         Ok(posed)
     }
 
@@ -211,54 +216,50 @@ impl NativeBatch {
         offset: u64,
     ) -> Result<(), BridgeError> {
         self.check(device)?;
-        self.posed_compute()?;
-        // The arguments checked before the cut waiting is written: a refused dispatch writes
-        // nothing.
+        let posed = self.posed_compute()?;
+        let NativeBatch { parts, guard } = self;
+        let native = &mut parts.native;
+        native.declared.allows(args, false)?;
         indirect_arguments(
-            self,
+            guard,
             device,
             args,
             offset,
             DISPATCH_ARGUMENTS_BYTES,
-            |_, _, _| (),
-        )?;
-        let posed = self.ready_to_dispatch()?;
-        let compute = self.parts.native.compute.as_ref();
-        indirect_arguments(
-            self,
-            device,
-            args,
-            offset,
-            DISPATCH_ARGUMENTS_BYTES,
-            |buffer, address, at| match compute {
-                Some(ComputeEncoder::Metal4(encoder)) => {
-                    // SAFETY: P214 — the address is that of a live buffer of this device, ready
-                    // (resident), with the use `INDIRECT`, aligned on 4, its twelve bytes inside the
-                    // buffer (checked by `indirect_arguments`); P52 — the size of a group is the
-                    // pipeline's, checked against the device and the pipeline at its making; the
-                    // counts the GPU wrote are the card's (P215); P68 — read live in the open guard.
-                    unsafe {
-                        encoder.dispatchThreadgroupsWithIndirectBuffer_threadsPerThreadgroup(
-                            address,
-                            posed.group,
-                        );
+            |buffer, address, at| {
+                // The arguments checked, the cut waiting is written: a refused dispatch writes
+                // nothing.
+                write_dispatch_cut(native);
+                match native.compute.as_ref() {
+                    Some(ComputeEncoder::Metal4(encoder)) => {
+                        // SAFETY: P214 — the address is that of a live buffer of this device, ready
+                        // (resident), with the use `INDIRECT`, aligned on 4, its twelve bytes inside the
+                        // buffer (checked by `indirect_arguments`); P52 — the size of a group is the
+                        // pipeline's, checked against the device and the pipeline at its making; the
+                        // counts the GPU wrote are the card's (P215); P68 — read live in the open guard.
+                        unsafe {
+                            encoder.dispatchThreadgroupsWithIndirectBuffer_threadsPerThreadgroup(
+                                address,
+                                posed.group,
+                            );
+                        }
+                        Ok(())
                     }
-                    Ok(())
-                }
-                Some(ComputeEncoder::Metal3(encoder)) => {
-                    // SAFETY: P214, P52, P215, P68 — held as for the dispatch of Metal 4 just
-                    // above, by the same checks, the buffer and the offset given to Metal 3.
-                    unsafe {
-                        encoder
+                    Some(ComputeEncoder::Metal3(encoder)) => {
+                        // SAFETY: P214, P52, P215, P68 — held as for the dispatch of Metal 4 just
+                        // above, by the same checks, the buffer and the offset given to Metal 3.
+                        unsafe {
+                            encoder
                             .dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup(
                                 buffer,
                                 at,
                                 posed.group,
                             );
+                        }
+                        Ok(())
                     }
-                    Ok(())
+                    None => Err(BridgeError::InvalidDescription),
                 }
-                None => Err(BridgeError::InvalidDescription),
             },
         )?
     }

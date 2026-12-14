@@ -1144,6 +1144,23 @@ fn undeclared_target_or_arguments_are_refused() {
         batch.set_render_pipeline(device, triangle, None).must();
         batch.draw_indirect_one(device, args, 0).must();
         batch.end_render();
+        // A declaration clears the one before it, whether it kept the places of its bits or set
+        // more than it keeps (`KEPT_DECLARED_BITS`): the arguments are no longer held read.
+        let many = [entry(target, true); 40];
+        for before in [&[entry(target, true), entry(args, false)][..], &many] {
+            batch.declare_pass(device, before).must();
+            batch.declare_pass(device, &many).must();
+            batch.declare_pass(device, &[entry(target, true)]).must();
+            stage.begin(&mut batch, target, None);
+            batch.set_render_pipeline(device, triangle, None).must();
+            assert_eq!(
+                batch.draw_indirect_one(device, args, 0),
+                Err(BridgeError::AccessUndeclared { resource: args }),
+                "{:?}: cleared",
+                stage.api
+            );
+            batch.end_render();
+        }
         // Without a declaration, nothing is tested.
         stage.begin(&mut batch, target, None);
         batch.set_render_pipeline(device, triangle, None).must();

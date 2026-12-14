@@ -284,7 +284,7 @@ fn write_mask(mask: u8) -> MTLColorWriteMask {
 /// `gpu.push_data_bytes` (§9: the largest root signature of Direct3D 12, 64 words of 32 bits, which
 /// a larger block could not hold as root constants). The realization compares a pipeline with the
 /// setting itself; the boundary bounds what any shader may read past its binding (P19).
-pub const PUSH_DATA_MOST_BYTES: u32 = 256;
+pub(crate) const PUSH_DATA_MOST_BYTES: u32 = 256;
 
 /// Fixed (format): the bits of `ColorTargetState::write_mask` that name a channel.
 const WRITE_ALL: u8 = WRITE_RED | WRITE_GREEN | WRITE_BLUE | WRITE_ALPHA;
