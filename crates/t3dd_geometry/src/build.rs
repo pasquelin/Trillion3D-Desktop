@@ -4,7 +4,7 @@
 use t3dd_math::half::{F16_MAX, from_half, to_half};
 use t3dd_math::{Aabb, Sphere, Vec3};
 
-use crate::bounds::{self, Point64};
+use crate::bounds;
 use crate::built::{BuildReport, BuiltMesh, MeshLevel, PrecisionLowered, UvRange};
 use crate::cluster::{Builder, Meshlets, RawMeshlet};
 use crate::error::GeometryError;
@@ -12,13 +12,23 @@ use crate::format::{
     self, AttributeSet, DIRECTION_CODE_BITS, MESHLET_FLAG_SPLIT, TRIANGLE_CORNERS,
     VERTEX_BIT_TANGENT_NEGATIVE, VertexLayout,
 };
-use crate::grid::{Grid, power_of_two};
+use crate::grid::{Grid, least_exponent_for, power_of_two};
 use crate::input::{BuildParams, CheckedMesh, MeshData};
 use crate::octahedral;
 use crate::shaders::generated::MeshletHeader;
+use crate::vector::Point64;
 
 /// Fixed (format): the bytes of a word of the packed triangles.
 const WORD_BYTES: usize = (u32::BITS / u8::BITS) as usize;
+
+/// Fixed (standard): the whole numbers a float of 32 bits holds exactly, 2^24, past which a
+/// coordinate on the grid of a set of texture coordinates would not come back the same from two
+/// meshlets.
+const SINGLE_EXACT_WHOLES: f64 = (1_u32 << f32::MANTISSA_DIGITS) as f64;
+
+/// Fixed (standard): the exponent of the smallest normal float of 32 bits, the finest step of the
+/// grid of a set of texture coordinates (a set whose values are all zero takes it).
+const LEAST_UV_EXPONENT: i32 = f32::MIN_EXP - 1;
 
 /// Builds the mesh `data` into meshlets under `params`: the finest level, the only one until the
 /// chain of levels of detail is built. Nothing is shared between two calls: two threads build two
@@ -52,7 +62,7 @@ fn cluster(
     checked: &CheckedMesh,
     grid: &Grid,
 ) -> Meshlets {
-    let mut builder = Builder::new(data.positions, &grid.coordinates, params.limits);
+    let mut builder = Builder::new(data.positions, &grid.coordinates, *params);
     let mut meshlets = Meshlets::default();
     for part in &checked.parts {
         let triangles = &checked.triangles[part.first..part.first + part.count];
@@ -66,10 +76,13 @@ struct Writer<'d, 'm> {
     data: &'d MeshData<'d>,
     meshlets: &'m Meshlets,
     attributes: AttributeSet,
-    /// The step of the grid, in metres.
+    /// The step of the grid of the positions, in metres.
     step: f64,
-    /// The ranges of each set of texture coordinates over each meshlet, set after set.
-    uv_ranges: Vec<Vec<UvRange>>,
+    /// For each set of texture coordinates, the step of its grid on each coordinate, a power of
+    /// two common to every meshlet: a set stored on the range of its meshlets is a count of these
+    /// steps from the start of the range, the start itself on the grid, so that a vertex two
+    /// meshlets share comes back to the same value from both.
+    uv_steps: Vec<[f64; t3dd_math::PAIR_PARTS]>,
 }
 
 impl<'d, 'm> Writer<'d, 'm> {
@@ -82,51 +95,38 @@ impl<'d, 'm> Writer<'d, 'm> {
         u32::try_from(meshlets.meshlets.len()).map_err(|_| GeometryError::TooLarge)?;
         u32::try_from(meshlets.vertices.len()).map_err(|_| GeometryError::TooLarge)?;
         u32::try_from(meshlets.triangles.len()).map_err(|_| GeometryError::TooLarge)?;
-        let uv_ranges = data
+        let uv_steps = data
             .uvs
             .iter()
-            .map(|set| {
-                meshlets
-                    .meshlets
-                    .iter()
-                    .map(|meshlet| uv_range(set, vertices_of(meshlets, meshlet)))
-                    .collect()
-            })
+            .map(|values| uv_steps(values, meshlets))
             .collect();
         Ok(Self {
             data,
             meshlets,
             attributes,
             step: grid.step(),
-            uv_ranges,
+            uv_steps,
         })
     }
 
-    /// Stores each set of texture coordinates on the range of its meshlets when that loses less
-    /// than two floats of 16 bits, measured on every vertex of the mesh; as floats of 16 bits
-    /// otherwise, which need no range.
+    /// Stores each set of texture coordinates on the range of its meshlets, on the grid of the
+    /// set, when that loses less than two floats of 16 bits, measured on every vertex of the mesh;
+    /// as floats of 16 bits otherwise, which need no range.
     fn choose_uv_storage(&mut self, referenced: &[bool]) {
         for (set, values) in self.data.uvs.iter().enumerate() {
-            let as_halves = values
-                .iter()
-                .zip(referenced)
-                .filter(|(_, kept)| **kept)
-                .flat_map(|(value, _)| value.iter())
-                .map(|&value| (f64::from(from_half(to_half(value))) - f64::from(value)).abs())
-                .fold(0.0, f64::max);
-            let mut on_range = 0.0_f64;
-            for (meshlet, range) in self.meshlets.meshlets.iter().zip(&self.uv_ranges[set]) {
-                for &vertex in vertices_of(self.meshlets, meshlet) {
-                    let value = values[vertex as usize];
-                    for part in 0..t3dd_math::PAIR_PARTS {
-                        let code = ranged_code(value[part], range.min[part], range.scale[part]);
-                        let back = f64::from(range.min[part])
-                            + f64::from(code) * f64::from(range.scale[part]);
-                        on_range = on_range.max((back - f64::from(value[part])).abs());
-                    }
+            let steps = self.uv_steps[set];
+            let mut as_halves = 0.0_f64;
+            let mut on_grid = 0.0_f64;
+            for (value, _) in values.iter().zip(referenced).filter(|(_, kept)| **kept) {
+                for part in 0..t3dd_math::PAIR_PARTS {
+                    let given = f64::from(value[part]);
+                    let half = f64::from(from_half(to_half(value[part])));
+                    as_halves = as_halves.max((half - given).abs());
+                    let placed = (given / steps[part]).round() * steps[part];
+                    on_grid = on_grid.max((placed - given).abs());
                 }
             }
-            if on_range < as_halves {
+            if on_grid < as_halves {
                 self.attributes.ranged_uv_sets |= 1 << set;
             }
         }
@@ -149,21 +149,24 @@ impl<'d, 'm> Writer<'d, 'm> {
             .filter(|&set| self.attributes.ranged_uv_sets & (1 << set) != 0)
             .collect();
         let mut uv_ranges = Vec::with_capacity(meshlet_count * ranged_sets.len());
+        // The start of the range of each set over the meshlet being written, in steps of its grid.
+        let mut uv_starts = vec![[0_i64; t3dd_math::PAIR_PARTS]; self.data.uvs.len()];
         let mut points: Vec<Point64> = Vec::with_capacity(usize::from(params.limits.max_vertices));
         let mut normals: Vec<Point64> =
             Vec::with_capacity(usize::from(params.limits.max_triangles));
         let mut split = 0;
-        for (rank, meshlet) in self.meshlets.meshlets.iter().enumerate() {
+        for meshlet in &self.meshlets.meshlets {
+            let meshlet_vertices = vertices_of(self.meshlets, meshlet);
             // The origin of the meshlet, in steps: the lowest corner of the box of its vertices.
             let mut origin = [i32::MAX; t3dd_math::AXES];
-            for &vertex in vertices_of(self.meshlets, meshlet) {
+            for &vertex in meshlet_vertices {
                 for (axis, low) in origin.iter_mut().enumerate() {
                     *low = (*low).min(grid.coordinates[vertex as usize][axis]);
                 }
             }
             points.clear();
             points.extend(
-                vertices_of(self.meshlets, meshlet)
+                meshlet_vertices
                     .iter()
                     .map(|&vertex| self.point(grid, vertex as usize)),
             );
@@ -192,12 +195,14 @@ impl<'d, 'm> Writer<'d, 'm> {
                 displacement_bound: 0,
             });
             for &set in &ranged_sets {
-                uv_ranges.push(self.uv_ranges[set][rank]);
+                let (start, range) = self.uv_range(set, meshlet_vertices);
+                uv_starts[set] = start;
+                uv_ranges.push(range);
             }
-            for (slot, &vertex) in vertices_of(self.meshlets, meshlet).iter().enumerate() {
+            for (slot, &vertex) in meshlet_vertices.iter().enumerate() {
                 let at = (meshlet.first_vertex as usize + slot) * layout.words as usize;
                 let record = &mut vertices[at..at + layout.words as usize];
-                self.write_record(record, &layout, vertex, origin, grid, rank);
+                self.write_record(record, &layout, vertex, origin, grid, &uv_starts);
             }
         }
         let triangle_count = self.meshlets.triangles.len() as u32;
@@ -246,14 +251,37 @@ impl<'d, 'm> Writer<'d, 'm> {
         })
     }
 
-    /// The position of the vertex `vertex` as the card reads it, back from the grid, in metres.
+    /// The position of the vertex `vertex` as the card reads it: its coordinate on the grid in
+    /// single precision (rounded past 2^24 steps), times the step, a power of two, exactly.
     fn point(&self, grid: &Grid, vertex: usize) -> Point64 {
         let coordinates = grid.coordinates[vertex];
-        core::array::from_fn(|axis| f64::from(coordinates[axis]) * self.step)
+        let step = self.step as f32;
+        core::array::from_fn(|axis| f64::from(coordinates[axis] as f32 * step))
     }
 
-    /// Writes the record of the vertex `vertex` of the meshlet of rank `meshlet`, of origin
-    /// `origin`.
+    /// The range of the set `set` over the vertices `vertices` of a meshlet: its start in steps of
+    /// the grid of the set, and the range as the card reads it.
+    fn uv_range(&self, set: usize, vertices: &[u32]) -> ([i64; t3dd_math::PAIR_PARTS], UvRange) {
+        let values = self.data.uvs[set];
+        let steps = self.uv_steps[set];
+        let mut start = [i64::MAX; t3dd_math::PAIR_PARTS];
+        for &vertex in vertices {
+            let value = values[vertex as usize];
+            for part in 0..t3dd_math::PAIR_PARTS {
+                let below = (f64::from(value[part]) / steps[part]).floor() as i64;
+                start[part] = start[part].min(below);
+            }
+        }
+        // Exact: a whole number under 2^24 times a power of two.
+        let range = UvRange {
+            min: core::array::from_fn(|part| (start[part] as f64 * steps[part]) as f32),
+            scale: steps.map(|step| step as f32),
+        };
+        (start, range)
+    }
+
+    /// Writes the record of the vertex `vertex` of a meshlet of origin `origin`, the ranges of its
+    /// sets of texture coordinates starting at `uv_starts`.
     fn write_record(
         &self,
         record: &mut [u32],
@@ -261,7 +289,7 @@ impl<'d, 'm> Writer<'d, 'm> {
         vertex: u32,
         origin: [i32; t3dd_math::AXES],
         grid: &Grid,
-        meshlet: usize,
+        uv_starts: &[[i64; t3dd_math::PAIR_PARTS]],
     ) {
         let vertex = vertex as usize;
         // The meshlet spans at most 65 535 steps (the builder refuses more): each offset fits.
@@ -286,9 +314,11 @@ impl<'d, 'm> Writer<'d, 'm> {
         for (set, values) in self.data.uvs.iter().enumerate() {
             let value = values[vertex];
             let word = if self.attributes.ranged_uv_sets & (1 << set) != 0 {
-                let range = &self.uv_ranges[set][meshlet];
+                let steps = self.uv_steps[set];
                 let codes: [u16; t3dd_math::PAIR_PARTS] = core::array::from_fn(|part| {
-                    ranged_code(value[part], range.min[part], range.scale[part])
+                    let placed = (f64::from(value[part]) / steps[part]).round() as i64;
+                    // The grid of the set keeps each meshlet within 65 535 steps: the code fits.
+                    (placed - uv_starts[set][part]).clamp(0, i64::from(u16::MAX)) as u16
                 });
                 format::pair(codes[0], codes[1])
             } else {
@@ -303,6 +333,39 @@ impl<'d, 'm> Writer<'d, 'm> {
             record[at + 1] = format::pair(halves[2], halves[3]);
         }
     }
+}
+
+/// The steps of the grid of a set of texture coordinates, on each coordinate: the finest power of
+/// two that puts the widest range of a meshlet within the 16 bits of a code, and every value of
+/// the set within the whole numbers a float of 32 bits holds exactly.
+fn uv_steps(
+    values: &[[f32; t3dd_math::PAIR_PARTS]],
+    meshlets: &Meshlets,
+) -> [f64; t3dd_math::PAIR_PARTS] {
+    let mut widest = [0.0_f64; t3dd_math::PAIR_PARTS];
+    let mut farthest = [0.0_f64; t3dd_math::PAIR_PARTS];
+    for meshlet in &meshlets.meshlets {
+        let mut low = [f64::INFINITY; t3dd_math::PAIR_PARTS];
+        let mut high = [f64::NEG_INFINITY; t3dd_math::PAIR_PARTS];
+        for &vertex in vertices_of(meshlets, meshlet) {
+            let value = values[vertex as usize];
+            for part in 0..t3dd_math::PAIR_PARTS {
+                let value = f64::from(value[part]);
+                low[part] = low[part].min(value);
+                high[part] = high[part].max(value);
+                farthest[part] = farthest[part].max(value.abs());
+            }
+        }
+        for part in 0..t3dd_math::PAIR_PARTS {
+            widest[part] = widest[part].max(high[part] - low[part]);
+        }
+    }
+    core::array::from_fn(|part| {
+        let exponent = least_exponent_for(widest[part], f64::from(u16::MAX))
+            .max(least_exponent_for(farthest[part], SINGLE_EXACT_WHOLES))
+            .max(LEAST_UV_EXPONENT);
+        power_of_two(exponent)
+    })
 }
 
 /// The vertices of a meshlet, as indices of the mesh.
@@ -321,35 +384,6 @@ fn triangles_of<'m>(meshlets: &'m Meshlets, meshlet: &RawMeshlet) -> &'m [[u8; T
 fn direction_word(direction: [f32; t3dd_math::AXES]) -> u32 {
     let code = octahedral::encode(direction.map(f64::from), DIRECTION_CODE_BITS);
     format::pair(code[0], code[1])
-}
-
-/// The range of the texture coordinates `values` over the vertices `vertices`.
-fn uv_range(values: &[[f32; t3dd_math::PAIR_PARTS]], vertices: &[u32]) -> UvRange {
-    let mut low = [f32::INFINITY; t3dd_math::PAIR_PARTS];
-    let mut high = [f32::NEG_INFINITY; t3dd_math::PAIR_PARTS];
-    for &vertex in vertices {
-        let value = values[vertex as usize];
-        for part in 0..t3dd_math::PAIR_PARTS {
-            low[part] = low[part].min(value[part]);
-            high[part] = high[part].max(value[part]);
-        }
-    }
-    let top = f64::from(u16::MAX);
-    UvRange {
-        min: low,
-        scale: core::array::from_fn(|part| {
-            ((f64::from(high[part]) - f64::from(low[part])) / top) as f32
-        }),
-    }
-}
-
-/// The code of the coordinate `value` on a range from `min`, of `scale` per code.
-fn ranged_code(value: f32, min: f32, scale: f32) -> u16 {
-    if scale <= 0.0 {
-        return 0;
-    }
-    let code = ((f64::from(value) - f64::from(min)) / f64::from(scale)).round();
-    code.clamp(0.0, f64::from(u16::MAX)) as u16
 }
 
 /// The local triangles, three bytes each, packed little-endian in words, the last one filled with

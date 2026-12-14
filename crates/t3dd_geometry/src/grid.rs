@@ -133,9 +133,9 @@ fn place(
     None
 }
 
-/// The least exponent whose step puts `length` metres within `steps` steps, with one step of
-/// rounding to spare.
-fn least_exponent_for(length: f64, steps: f64) -> i32 {
+/// The least exponent whose step puts `length` (metres, or any unit) within `steps` steps, with
+/// one step of rounding to spare.
+pub(crate) fn least_exponent_for(length: f64, steps: f64) -> i32 {
     if length <= 0.0 {
         return i32::MIN;
     }

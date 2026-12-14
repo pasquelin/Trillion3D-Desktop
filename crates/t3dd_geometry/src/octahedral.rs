@@ -7,6 +7,8 @@
 //! square, the one whose decoded direction is nearest to the direction given, so that the error
 //! is the smallest the code can give, not the error of a rounding.
 
+use crate::vector::{dot, normalized};
+
 /// Fixed (math): the number of the codes around a point of the square, a lower and an upper value
 /// on each of its two coordinates.
 const NEIGHBOUR_CODES: usize = 4;
@@ -37,11 +39,9 @@ pub(crate) fn encode(direction: [f64; t3dd_math::AXES], bits: u32) -> [u16; t3dd
         // Compared in double precision on the decoded direction made unit again, so that the
         // rounding of its length in single precision does not choose.
         let decoded = normalized(decode(code, bits).map(f64::from));
-        let dot = (0..t3dd_math::AXES)
-            .map(|axis| decoded[axis] * unit[axis])
-            .sum::<f64>();
-        if dot > best_dot {
-            best_dot = dot;
+        let closeness = dot(decoded, unit);
+        if closeness > best_dot {
+            best_dot = closeness;
             best = code;
         }
     }
@@ -83,16 +83,6 @@ fn fold(direction: [f64; t3dd_math::AXES]) -> [f64; t3dd_math::PAIR_PARTS] {
 /// One with the sign of `value`, zero counted positive.
 fn sign(value: f64) -> f64 {
     if value >= 0.0 { 1.0 } else { NEGATIVE }
-}
-
-/// `direction` of length one.
-fn normalized(direction: [f64; t3dd_math::AXES]) -> [f64; t3dd_math::AXES] {
-    let length = direction
-        .iter()
-        .map(|value| value * value)
-        .sum::<f64>()
-        .sqrt();
-    direction.map(|value| value / length)
 }
 
 #[cfg(test)]

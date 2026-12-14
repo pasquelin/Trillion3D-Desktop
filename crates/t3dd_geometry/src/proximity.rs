@@ -14,6 +14,7 @@ use t3dd_math::Vec3;
 pub(crate) type Point = [f32; t3dd_math::AXES];
 
 /// The tree over the centres of the triangles of a part.
+#[derive(Default)]
 pub(crate) struct Proximity {
     /// The triangles, in the order of the tree: the node of the range `[low, high)` is at its
     /// middle.
@@ -26,6 +27,8 @@ pub(crate) struct Proximity {
     place: Vec<u32>,
     /// The ranges still to search, reused from one search to the next.
     pending: Vec<Pending>,
+    /// The ranges still to split, reused from one build to the next.
+    ranges: Vec<(usize, usize)>,
 }
 
 /// A range still to search, and the least squared distance its points may have.
@@ -37,34 +40,36 @@ struct Pending {
 }
 
 impl Proximity {
-    /// The tree over `centres`, one per triangle of the part.
-    pub(crate) fn new(centres: &[Point]) -> Self {
+    /// Makes the tree over `centres`, one per triangle of the part, in the tables of the last
+    /// one.
+    pub(crate) fn rebuild(&mut self, centres: &[Point]) {
         let count = centres.len();
-        let mut tree = Self {
-            order: (0..count as u32).collect(),
-            axis: vec![0; count],
-            alive: vec![0; count],
-            place: vec![0; count],
-            pending: Vec::new(),
-        };
-        let mut ranges = vec![(0, count)];
-        while let Some((low, high)) = ranges.pop() {
+        self.order.clear();
+        self.order.extend(0..count as u32);
+        self.axis.clear();
+        self.axis.resize(count, 0);
+        self.alive.clear();
+        self.alive.resize(count, 0);
+        self.place.clear();
+        self.place.resize(count, 0);
+        self.ranges.clear();
+        self.ranges.push((0, count));
+        while let Some((low, high)) = self.ranges.pop() {
             if low >= high {
                 continue;
             }
-            let axis = widest_axis(&tree.order[low..high], centres);
+            let axis = widest_axis(&self.order[low..high], centres);
             let middle = low + ((high - low) >> 1);
-            tree.order[low..high]
+            self.order[low..high]
                 .select_nth_unstable_by(middle - low, |&a, &b| compare(centres, axis, a, b));
-            tree.axis[middle] = axis as u8;
-            tree.alive[middle] = (high - low) as u32;
-            ranges.push((low, middle));
-            ranges.push((middle + 1, high));
+            self.axis[middle] = axis as u8;
+            self.alive[middle] = (high - low) as u32;
+            self.ranges.push((low, middle));
+            self.ranges.push((middle + 1, high));
         }
-        for (at, &triangle) in tree.order.iter().enumerate() {
-            tree.place[triangle as usize] = at as u32;
+        for (at, &triangle) in self.order.iter().enumerate() {
+            self.place[triangle as usize] = at as u32;
         }
-        tree
     }
 
     /// Takes the triangle `triangle` out of the searches.
@@ -82,8 +87,8 @@ impl Proximity {
         }
     }
 
-    /// The triangle not taken yet whose centre is nearest to `point`, if one is left; `taken`
-    /// says which are.
+    /// The triangle not taken yet whose centre is nearest to `point`, the lowest rank at a tie, if
+    /// one is left; `taken` says which are.
     pub(crate) fn nearest(
         &mut self,
         centres: &[Point],
@@ -103,15 +108,19 @@ impl Proximity {
                 continue;
             }
             let middle = low + ((high - low) >> 1);
-            if self.alive[middle] == 0 || best.is_some_and(|(distance, _)| range.bound >= distance)
-            {
+            // A range whose points are all farther than the best is skipped; one at the same
+            // distance is not, for a lower rank may lie in it.
+            if self.alive[middle] == 0 || best.is_some_and(|(distance, _)| range.bound > distance) {
                 continue;
             }
             let triangle = self.order[middle];
             let centre = centres[triangle as usize];
             if !taken[triangle as usize] {
                 let distance = squared_distance(centre, point);
-                if best.is_none_or(|(least, _)| distance < least) {
+                let nearer = best.is_none_or(|(least, rank)| {
+                    distance < least || (distance == least && triangle < rank)
+                });
+                if nearer {
                     best = Some((distance, triangle));
                 }
             }

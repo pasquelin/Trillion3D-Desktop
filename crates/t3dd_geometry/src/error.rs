@@ -84,8 +84,13 @@ pub enum GeometryError {
         /// The precision asked, in metres.
         precision_m: f32,
     },
-    /// A basic shape with a dimension that is not a finite number above zero, or with fewer
-    /// subdivisions than it needs.
+    /// The weight of the spread of the normals is not a number from 0 to 1.
+    ConeWeightOutOfRange {
+        /// The weight given.
+        cone_weight: f32,
+    },
+    /// A basic shape with a dimension that is not a finite number above zero, with fewer
+    /// subdivisions than it needs, or with more triangles than the build allows.
     ShapeInvalid,
     /// More vertex records, triangles or meshlets than a 32-bit start addresses.
     TooLarge,
@@ -104,6 +109,7 @@ impl HasErrorCode for GeometryError {
             Self::DirectionZero { .. } => codes::DIRECTION_ZERO,
             Self::LimitsOutOfRange { .. } => codes::LIMITS_OUT_OF_RANGE,
             Self::PrecisionOutOfRange { .. } => codes::PRECISION_OUT_OF_RANGE,
+            Self::ConeWeightOutOfRange { .. } => codes::CONE_WEIGHT_OUT_OF_RANGE,
             Self::ShapeInvalid => codes::SHAPE_INVALID,
             Self::TooLarge => codes::TOO_LARGE,
         }
@@ -165,9 +171,13 @@ impl fmt::Display for GeometryError {
                 f,
                 "a precision of {precision_m} m: a finite number above zero is needed"
             ),
+            Self::ConeWeightOutOfRange { cone_weight } => write!(
+                f,
+                "a weight of the spread of the normals of {cone_weight}: from 0 to 1"
+            ),
             Self::ShapeInvalid => f.write_str(
-                "a dimension of the shape is not a finite number above zero, or it has too few \
-                 subdivisions",
+                "a dimension of the shape is not a finite number above zero, it has too few \
+                 subdivisions, or more triangles than the build allows",
             ),
             Self::TooLarge => f.write_str(
                 "the mesh holds more vertex records, triangles or meshlets than 32 bits address",

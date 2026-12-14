@@ -27,8 +27,11 @@ t3dd_base::error_codes! {
     pub LIMITS_OUT_OF_RANGE = "geometry.limits_out_of_range";
     /// The precision of the positions asked is not a finite number above zero.
     pub PRECISION_OUT_OF_RANGE = "geometry.precision_out_of_range";
-    /// A basic shape whose dimensions are not finite numbers above zero, or whose subdivisions
-    /// are fewer than the shape needs.
+    /// The weight of the spread of the normals in the growth of a meshlet is not a number from 0
+    /// to 1.
+    pub CONE_WEIGHT_OUT_OF_RANGE = "geometry.cone_weight_out_of_range";
+    /// A basic shape whose dimensions are not finite numbers above zero, whose subdivisions are
+    /// fewer than the shape needs, or would make more triangles than the build allows.
     pub SHAPE_INVALID = "geometry.shape_invalid";
     /// The mesh holds more vertices, triangles or meshlets than a 32-bit start addresses.
     pub TOO_LARGE = "geometry.too_large";

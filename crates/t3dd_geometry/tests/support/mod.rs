@@ -13,10 +13,13 @@ pub fn params(max_vertices: u16, max_triangles: u16, precision_m: f32) -> BuildP
             max_triangles,
         },
         position_precision_m: precision_m,
+        cone_weight: 0.5,
+        max_shape_triangles: 1 << 24,
     }
 }
 
-/// The parameters of the renderer's defaults: 64 vertices, 124 triangles, 0.1 mm.
+/// The parameters of the renderer's defaults: 64 vertices, 124 triangles, 0.1 mm, a cone weight of
+/// 0.5, shapes of 2^24 triangles at most.
 pub fn default_params() -> BuildParams {
     params(64, 124, 1.0e-4)
 }
@@ -187,10 +190,11 @@ pub fn grid_coordinates(mesh: &BuiltMesh, meshlet: &Header, local: usize) -> [i6
     [0, 1, 2].map(|axis| meshlet.origin[axis] + offsets[axis])
 }
 
-/// The position of a vertex, back from the grid, in metres.
+/// The position of a vertex as the card reads it, in metres: its coordinate on the grid in single
+/// precision, times the step.
 pub fn position(mesh: &BuiltMesh, meshlet: &Header, local: usize) -> [f64; 3] {
-    let step = step(mesh);
-    grid_coordinates(mesh, meshlet, local).map(|value| value as f64 * step)
+    let step = step(mesh) as f32;
+    grid_coordinates(mesh, meshlet, local).map(|value| f64::from(value as f32 * step))
 }
 
 /// The local indices of the triangle `triangle` of the meshlet.

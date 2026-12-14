@@ -2,24 +2,30 @@
 //! triangles) and the 16-bit span of its positions in the grid of the mesh.
 //!
 //! - **Adjacency first.** The next triangle is one that shares a vertex with the meshlet, the one
-//!   that adds the fewest vertices to it, then the nearest to its centre: the vertices are reused,
-//!   the meshlet stays compact, and its sphere and its cone stay tight. The triangles that touch
-//!   the meshlet wait in four lists, by the count of the vertices they would add (zero to three),
-//!   kept up to date as each vertex joins: a step reads the first list that is not empty, never
-//!   the whole front.
+//!   that adds the fewest vertices to it, then the one of least cost: its distance to the centre
+//!   of the meshlet, against the spread of its normal from the meshlet's, weighed by
+//!   [`crate::BuildParams::cone_weight`]. The vertices are reused, the meshlet stays compact, and
+//!   its sphere and its cone stay tight. The triangles that touch the meshlet wait in three lists,
+//!   by the count of the vertices they would add (zero to two: each shares one at least), kept up
+//!   to date as each vertex joins: a step reads the first list that is not empty, never the whole
+//!   front.
 //! - **Proximity when the surface ends.** When no triangle touches the meshlet any longer (an
 //!   island ends, the part is cut), the nearest triangle not taken yet joins it, so that a meshlet
 //!   is full whenever the limits allow; the next meshlet starts from the triangle nearest to the
 //!   centre of the last one.
 //! - **The span of 16 bits.** A triangle that would stretch the meshlet past 65 535 steps of the
-//!   grid on an axis is refused; the meshlet then closes with the flag
-//!   [`crate::MESHLET_FLAG_SPLIT`] when nothing else stopped it.
+//!   grid on an axis is refused; a meshlet whose last search found nothing because of that span
+//!   closes with the flag [`crate::MESHLET_FLAG_SPLIT`].
 //!
-//! Every choice is ordered totally (counts, distances, then ranks): the same meshlets on every
-//! run and every thread.
+//! Every choice is ordered totally (counts, costs, then ranks): the same meshlets on every run and
+//! every thread.
+
+use core::f32::consts::PI;
+
+use t3dd_math::Vec3;
 
 use crate::format::{MESHLET_FLAG_SPLIT, TRIANGLE_CORNERS};
-use crate::input::MeshletLimits;
+use crate::input::BuildParams;
 use crate::proximity::{Point, Proximity, squared_distance};
 
 /// The mark of a vertex outside the meshlet being grown or outside the part, and of a triangle in
@@ -27,8 +33,8 @@ use crate::proximity::{Point, Proximity, squared_distance};
 const NONE: u32 = u32::MAX;
 
 /// Fixed (math): the lists of the triangles that touch the meshlet, one per count of the vertices
-/// a triangle may add, from none to all its corners.
-const ADDED_COUNTS: usize = TRIANGLE_CORNERS + 1;
+/// a triangle may add: from none to two, as a triangle that touches shares one at least.
+const ADDED_COUNTS: usize = TRIANGLE_CORNERS;
 
 /// A meshlet, as the builder gives it.
 pub(crate) struct RawMeshlet {
@@ -71,7 +77,9 @@ struct Growing {
     high: [i32; t3dd_math::AXES],
     /// The sum of the centres of its triangles.
     centre_sum: [f64; t3dd_math::AXES],
-    /// A triangle that fitted the counts was refused for the span alone.
+    /// The sum of the unit normals of its triangles.
+    normal_sum: Vec3,
+    /// The last search refused a triangle that fitted the counts for the span alone.
     span_refused: bool,
 }
 
@@ -87,7 +95,7 @@ impl Growing {
 pub(crate) struct Builder<'a> {
     positions: &'a [[f32; t3dd_math::AXES]],
     coordinates: &'a [[i32; t3dd_math::AXES]],
-    limits: MeshletLimits,
+    params: BuildParams,
     /// The rank of each vertex of the mesh in the part being built, or [`NONE`].
     local_of: Vec<u32>,
     /// The slot of each vertex of the part in the meshlet being grown, or [`NONE`].
@@ -98,6 +106,15 @@ pub(crate) struct Builder<'a> {
     adjacency_start: Vec<u32>,
     /// The triangles of each vertex of the part, vertex after vertex.
     adjacent: Vec<u32>,
+    /// The centre of each triangle of the part.
+    centres: Vec<Point>,
+    /// The unit normal of each triangle of the part; zero for a triangle of no area.
+    normals: Vec<Vec3>,
+    /// The nearest triangle not taken yet.
+    proximity: Proximity,
+    /// The distance that weighs as much as the whole spread of a normal: the radius a full
+    /// meshlet of the part's mean triangle would have.
+    reach: f32,
     /// Whether each triangle of the part is in a meshlet already.
     taken: Vec<bool>,
     /// The triangles that touch the meshlet being grown, by the count of the vertices they would
@@ -116,17 +133,21 @@ impl<'a> Builder<'a> {
     pub(crate) fn new(
         positions: &'a [[f32; t3dd_math::AXES]],
         coordinates: &'a [[i32; t3dd_math::AXES]],
-        limits: MeshletLimits,
+        params: BuildParams,
     ) -> Self {
         Self {
             positions,
             coordinates,
-            limits,
+            params,
             local_of: vec![NONE; positions.len()],
             slot_of: Vec::new(),
             part_vertices: Vec::new(),
             adjacency_start: Vec::new(),
             adjacent: Vec::new(),
+            centres: Vec::new(),
+            normals: Vec::new(),
+            proximity: Proximity::default(),
+            reach: 1.0,
             taken: Vec::new(),
             lists: Default::default(),
             added: Vec::new(),
@@ -143,11 +164,8 @@ impl<'a> Builder<'a> {
         out: &mut Meshlets,
     ) {
         self.gather_part(triangles);
-        let centres: Vec<Point> = triangles
-            .iter()
-            .map(|triangle| self.centre(triangle))
-            .collect();
-        let mut proximity = Proximity::new(&centres);
+        self.shape_part(triangles);
+        self.proximity.rebuild(&self.centres);
         let count = triangles.len();
         self.taken.clear();
         self.taken.resize(count, false);
@@ -157,15 +175,18 @@ impl<'a> Builder<'a> {
         self.place.resize(count, NONE);
         self.touched_by.clear();
         self.touched_by.resize(count, 0);
+        let max_triangles = u32::from(self.params.limits.max_triangles);
+        let max_vertices = u32::from(self.params.limits.max_vertices);
         let mut left = count;
         // The first meshlet starts at the corner of the part: the lowest centre on every axis.
-        let mut from = centres
+        let mut from = self
+            .centres
             .iter()
             .fold([f32::INFINITY; t3dd_math::AXES], |low, centre| {
                 core::array::from_fn(|axis| low[axis].min(centre[axis]))
             });
         let mut ordinal = 0;
-        while let Some(seed) = proximity.nearest(&centres, &self.taken, from) {
+        while let Some(seed) = self.proximity.nearest(&self.centres, &self.taken, from) {
             ordinal += 1;
             let first_vertex = out.vertices.len() as u32;
             let first_triangle = out.triangles.len() as u32;
@@ -176,26 +197,29 @@ impl<'a> Builder<'a> {
                 low: [i32::MAX; t3dd_math::AXES],
                 high: [i32::MIN; t3dd_math::AXES],
                 centre_sum: [0.0; t3dd_math::AXES],
+                normal_sum: Vec3::default(),
                 span_refused: false,
             };
             let mut next = Some(seed);
             while let Some(triangle) = next {
-                self.add(triangle, triangles, &centres, &mut growing, out);
-                proximity.take(triangle);
+                self.add(triangle, triangles, &mut growing, out);
+                self.proximity.take(triangle);
                 left -= 1;
-                if growing.triangles >= u32::from(self.limits.max_triangles) || left == 0 {
+                if growing.triangles >= max_triangles || left == 0 {
                     break;
                 }
-                next = self.best_candidate(triangles, &centres, &mut growing);
+                // Each search says, for itself, whether the span refused a triangle.
+                growing.span_refused = false;
+                next = self.best_candidate(triangles, &mut growing);
                 if next.is_none() {
-                    next = proximity
-                        .nearest(&centres, &self.taken, growing.centre())
+                    next = self
+                        .proximity
+                        .nearest(&self.centres, &self.taken, growing.centre())
                         .filter(|&near| self.fits(&triangles[near as usize], &mut growing));
                 }
             }
             self.close(out, first_vertex);
-            let full = growing.triangles >= u32::from(self.limits.max_triangles)
-                || growing.vertices >= u32::from(self.limits.max_vertices);
+            let full = growing.triangles >= max_triangles || growing.vertices >= max_vertices;
             let flags = if growing.span_refused && !full && left > 0 {
                 MESHLET_FLAG_SPLIT
             } else {
@@ -269,15 +293,27 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The centre of a triangle.
-    fn centre(&self, triangle: &[u32; TRIANGLE_CORNERS]) -> Point {
-        let mut sum = [0.0_f64; t3dd_math::AXES];
-        for &vertex in triangle {
-            for (axis, total) in sum.iter_mut().enumerate() {
-                *total += f64::from(self.positions[vertex as usize][axis]);
-            }
+    /// The centre and the unit normal of each triangle of the part, and the reach that weighs a
+    /// distance against a spread: the radius of a disc of `max_triangles` triangles of the mean
+    /// area of the part.
+    fn shape_part(&mut self, triangles: &[[u32; TRIANGLE_CORNERS]]) {
+        self.centres.clear();
+        self.normals.clear();
+        let mut area = 0.0_f64;
+        for triangle in triangles {
+            let [a, b, c] =
+                triangle.map(|vertex| Vec3::from_array(self.positions[vertex as usize]));
+            let sum = a + b + c;
+            self.centres
+                .push((sum / TRIANGLE_CORNERS as f32).to_array());
+            let normal = (b - a).cross(c - a);
+            area += f64::from(normal.length()) * t3dd_math::HALF_WIDE;
+            self.normals
+                .push(normal.try_normalize().unwrap_or_default());
         }
-        sum.map(|total| (total / TRIANGLE_CORNERS as f64) as f32)
+        let mean = area / triangles.len().max(1) as f64;
+        let disc = mean * f64::from(self.params.limits.max_triangles) / f64::from(PI);
+        self.reach = (disc.sqrt() as f32).max(f32::MIN_POSITIVE);
     }
 
     /// The count of the corners of `triangle` outside the meshlet.
@@ -291,7 +327,8 @@ impl<'a> Builder<'a> {
     /// Whether `triangle` fits the meshlet: its vertices under the bound, its positions within the
     /// span; when it fits the counts and not the span, the meshlet notes it.
     fn fits(&self, triangle: &[u32; TRIANGLE_CORNERS], growing: &mut Growing) -> bool {
-        if growing.vertices + self.outside(triangle) > u32::from(self.limits.max_vertices) {
+        let max_vertices = u32::from(self.params.limits.max_vertices);
+        if growing.vertices + self.outside(triangle) > max_vertices {
             return false;
         }
         let within = self.within_span(triangle, growing);
@@ -313,26 +350,33 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// The candidate that adds the fewest vertices, then whose centre is nearest to the
-    /// meshlet's, then of the lowest rank; one refused for the span leaves its list.
+    /// The cost of `triangle` for the meshlet of centre `centre` and mean normal `axis`: its
+    /// distance over the reach, against the spread of its normal, the chord `|n − axis|` between
+    /// the two unit directions (from 0 to 2, about the angle between them while it is small, so
+    /// that both terms grow alike across a curved surface), weighed by the cone weight. At a
+    /// weight of zero, the distance alone orders them.
+    fn cost(&self, triangle: u32, centre: Point, axis: Vec3) -> f32 {
+        let weight = self.params.cone_weight;
+        let distance = squared_distance(self.centres[triangle as usize], centre).sqrt();
+        let spread = (self.normals[triangle as usize] - axis).length();
+        (1.0 - weight) * distance / self.reach + weight * spread
+    }
+
+    /// The candidate that adds the fewest vertices, then of the least cost, then of the lowest
+    /// rank; one refused for the span leaves its list.
     fn best_candidate(
         &mut self,
         triangles: &[[u32; TRIANGLE_CORNERS]],
-        centres: &[Point],
         growing: &mut Growing,
     ) -> Option<u32> {
-        let room = u32::from(self.limits.max_vertices) - growing.vertices;
+        let room = u32::from(self.params.limits.max_vertices) - growing.vertices;
         let centre = growing.centre();
+        let axis = growing.normal_sum.try_normalize().unwrap_or_default();
         for added in 0..ADDED_COUNTS.min(room as usize + 1) {
             loop {
                 let best = self.lists[added]
                     .iter()
-                    .map(|&triangle| {
-                        (
-                            squared_distance(centres[triangle as usize], centre),
-                            triangle,
-                        )
-                    })
+                    .map(|&triangle| (self.cost(triangle, centre, axis), triangle))
                     .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
                 let Some((_, triangle)) = best else {
                     break;
@@ -369,14 +413,13 @@ impl<'a> Builder<'a> {
         self.place[triangle as usize] = NONE;
     }
 
-    /// Adds `triangle` to the meshlet: its new vertices, its local triangle, its box and centre;
-    /// each triangle that touches a new vertex enters its list, or moves to the list of one vertex
-    /// fewer.
+    /// Adds `triangle` to the meshlet: its new vertices, its local triangle, its box, centre and
+    /// normal; each triangle that touches a new vertex enters its list, or moves to the list of
+    /// one vertex fewer.
     fn add(
         &mut self,
         triangle: u32,
         triangles: &[[u32; TRIANGLE_CORNERS]],
-        centres: &[Point],
         growing: &mut Growing,
         out: &mut Meshlets,
     ) {
@@ -418,9 +461,10 @@ impl<'a> Builder<'a> {
         }
         out.triangles.push(local);
         growing.triangles += 1;
-        let centre = centres[triangle as usize];
+        let centre = self.centres[triangle as usize];
         for (axis, total) in growing.centre_sum.iter_mut().enumerate() {
             *total += f64::from(centre[axis]);
         }
+        growing.normal_sum += self.normals[triangle as usize];
     }
 }

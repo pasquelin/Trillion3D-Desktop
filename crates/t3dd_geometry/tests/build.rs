@@ -611,6 +611,13 @@ fn refusals_give_their_codes() -> Outcome {
             Err(codes::LIMITS_OUT_OF_RANGE)
         );
     }
+    for weight in [-0.1, 1.5, f32::NAN] {
+        let p = t3dd_geometry::BuildParams {
+            cone_weight: weight,
+            ..default_params()
+        };
+        assert_eq!(code(&good, &p), Err(codes::CONE_WEIGHT_OUT_OF_RANGE));
+    }
     for precision in [0.0, -1.0, f32::NAN, f32::INFINITY] {
         assert_eq!(
             code(&good, &params(64, 124, precision)),
@@ -798,5 +805,229 @@ fn meshlet_header_follows_its_slang_source() -> Outcome {
         (read.vertex_count, read.triangle_count, read.material_slot),
         (64, 124, 5)
     );
+    Ok(())
+}
+
+#[test]
+fn shared_vertices_decode_the_same_texture_coordinates() -> Outcome {
+    // Coordinates up to 40: a texture repeated forty times, where a crack of one code shows.
+    let mesh = wavy_surface(30, 3.0);
+    let built = mesh.build(&default_params())?;
+    let attributes = built.attributes();
+    assert_eq!(attributes.ranged_uv_sets, 0b11);
+    let layout = attributes.layout();
+    let sources = nearest_sources(&built, &mesh.positions);
+    let mut decoded: BTreeMap<(usize, usize), Vec<[u32; 2]>> = BTreeMap::new();
+    for (rank, (meshlet, sources)) in headers(&built).iter().zip(&sources).enumerate() {
+        for (local, (source, _)) in sources.iter().enumerate() {
+            let record = record(&built, meshlet, local);
+            for set in 0..2 {
+                let word = record[layout.first_uv as usize + set];
+                let codes = [word & 0xffff, word >> 16];
+                let range = built.uv_ranges()[rank * 2 + set];
+                // As the card reads it, in single precision.
+                let value =
+                    [0, 1].map(|part| range.min[part] + codes[part] as f32 * range.scale[part]);
+                let given = mesh.uvs[set][*source];
+                for part in 0..2 {
+                    let error = f64::from((value[part] - given[part]).abs());
+                    assert!(error <= f64::from(range.scale[part]) * 0.5 + 1.0e-7);
+                }
+                decoded
+                    .entry((*source, set))
+                    .or_default()
+                    .push(value.map(f32::to_bits));
+            }
+        }
+    }
+    let shared = decoded.values().filter(|copies| copies.len() > 1).count();
+    assert!(shared > 100, "vertices shared by meshlets: {shared}");
+    for copies in decoded.values() {
+        assert!(
+            copies.windows(2).all(|pair| pair[0] == pair[1]),
+            "a crack of texture: {copies:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn shapes_too_finely_cut_are_refused_before_anything_is_allocated() -> Outcome {
+    let code = |shape: ShapeDesc, max_shape_triangles: u32| {
+        let params = t3dd_geometry::BuildParams {
+            max_shape_triangles,
+            ..default_params()
+        };
+        build_shape(&shape, &params)
+            .map(|_| ())
+            .map_err(|error| error.code())
+    };
+    let sphere = ShapeDesc::Sphere {
+        radius: 1.0,
+        segments: u16::MAX,
+    };
+    assert_eq!(code(sphere, 1 << 24), Err(codes::SHAPE_INVALID));
+    assert_eq!(code(sphere, u32::MAX), Err(codes::TOO_LARGE));
+    let plane = ShapeDesc::Plane {
+        half: [1.0, 1.0],
+        cells: u16::MAX,
+    };
+    assert_eq!(code(plane, u32::MAX), Err(codes::SHAPE_INVALID));
+    let torus = ShapeDesc::Torus {
+        major: 1.0,
+        minor: 0.5,
+        segments: u16::MAX,
+    };
+    assert_eq!(code(torus, 1 << 24), Err(codes::SHAPE_INVALID));
+    let cube = ShapeDesc::Box { half: [1.0; 3] };
+    assert_eq!(code(cube, 11), Err(codes::SHAPE_INVALID));
+    assert_eq!(code(cube, 12), Ok(()));
+    // Exactly the count made: a cylinder of 8 segments, 2 × 8 on its side and 8 per cap.
+    let cylinder = ShapeDesc::Cylinder {
+        radius: 1.0,
+        half_height: 1.0,
+        segments: 8,
+    };
+    assert_eq!(code(cylinder, 31), Err(codes::SHAPE_INVALID));
+    assert_eq!(code(cylinder, 32), Ok(()));
+    let built = build_shape(&cylinder, &default_params())?;
+    assert_eq!(built.levels()[0].triangle_count, 32);
+    Ok(())
+}
+
+#[test]
+fn split_flag_says_the_span_closed_the_meshlet() -> Outcome {
+    // T0 at the corner; B shares an edge with it but would stretch the meshlet past 4 m at 0.1 mm;
+    // G1 shares one vertex with T0, G2 one with G1. At six vertices, the first meshlet takes T0
+    // and G1, then stops for the vertices (G2 needs two, one is left): no split, though B was
+    // refused for the span on the way.
+    let mut mesh = OwnedMesh {
+        positions: vec![
+            [-0.5, 0.0, 0.0],
+            [0.1, 0.0, 0.0],
+            [0.1, 0.0, 0.1],
+            [4.0, 0.0, 0.05],
+            [0.3, 0.0, 0.4],
+            [0.1, 0.0, 0.5],
+            [0.5, 0.0, 0.6],
+            [0.3, 0.0, 0.7],
+        ],
+        indices: vec![0, 1, 2, 1, 3, 2, 0, 4, 5, 4, 6, 7],
+        ..OwnedMesh::default()
+    };
+    mesh.parts = vec![MeshPart {
+        first_index: 0,
+        index_count: 12,
+        material_slot: 0,
+    }];
+    let built = mesh.build(&params(6, 124, 1.0e-4))?;
+    assert!(built.report().precision_lowered.is_none());
+    let meshlets = headers(&built);
+    assert_eq!(
+        (meshlets[0].vertex_count, meshlets[0].triangle_count),
+        (5, 2)
+    );
+    assert_eq!(meshlets[0].flags & MESHLET_FLAG_SPLIT, 0);
+    let flagged = meshlets
+        .iter()
+        .filter(|m| m.flags & MESHLET_FLAG_SPLIT != 0)
+        .count();
+    assert_eq!(built.report().split_meshlets as usize, flagged);
+    // A strip of triangles half a metre long, 40 m in all: its meshlets close for the span, and
+    // say it.
+    let mut strip = OwnedMesh::default();
+    for at in 0..=80 {
+        let x = at as f32 * 0.5;
+        strip.positions.push([x, 0.0, 0.0]);
+        strip.positions.push([x, 0.0, -0.3]);
+    }
+    for at in 0..80 {
+        let (a, b, c, d) = (2 * at, 2 * at + 2, 2 * at + 3, 2 * at + 1);
+        strip.indices.extend_from_slice(&[a, b, c, a, c, d]);
+    }
+    strip.parts = vec![MeshPart {
+        first_index: 0,
+        index_count: strip.indices.len() as u32,
+        material_slot: 0,
+    }];
+    let built = strip.build(&default_params())?;
+    let meshlets = headers(&built);
+    for meshlet in &meshlets[..meshlets.len() - 1] {
+        assert_ne!(
+            meshlet.flags & MESHLET_FLAG_SPLIT,
+            0,
+            "a meshlet of the strip closed for the span"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn bounds_hold_past_2_to_the_24_steps() -> Outcome {
+    // 30 km from the origin at 0.1 mm: 4.9 × 10⁸ steps, past 2^24. The card reads a coordinate in
+    // single precision; the bounds are taken on that reading, and hold every vertex as it reads
+    // it.
+    let mut mesh = wavy_surface(12, 2.0);
+    for position in &mut mesh.positions {
+        position[0] += 30_000.0;
+    }
+    let built = mesh.build(&default_params())?;
+    assert!(built.report().precision_lowered.is_none());
+    let bounds = built.bounding_box();
+    let sphere = built.bounding_sphere();
+    let (low, high) = (bounds.min.to_array(), bounds.max.to_array());
+    let centre = sphere.center.to_array().map(f64::from);
+    for meshlet in headers(&built) {
+        for local in 0..meshlet.vertex_count {
+            let p = position(&built, &meshlet, local);
+            assert!(
+                length(sub(p, meshlet.center)) <= meshlet.radius,
+                "outside its sphere"
+            );
+            assert!(length(sub(p, centre)) <= f64::from(sphere.radius));
+            for axis in 0..3 {
+                assert!(f64::from(low[axis]) <= p[axis] && p[axis] <= f64::from(high[axis]));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cone_weight_narrows_the_cones() -> Outcome {
+    /// The mean code of the sine bound of the cones of a mesh.
+    fn mean_sine(built: &BuiltMesh) -> f64 {
+        let meshlets = headers(built);
+        let sum: f64 = meshlets.iter().map(|m| f64::from(m.sine_code)).sum();
+        sum / meshlets.len() as f64
+    }
+    let torus = ShapeDesc::Torus {
+        major: 1.0,
+        minor: 0.3,
+        segments: 96,
+    };
+    let wavy = wavy_surface(60, 4.0);
+    let at = |cone_weight: f32| t3dd_geometry::BuildParams {
+        cone_weight,
+        ..default_params()
+    };
+    for weight in [0.5, 0.75] {
+        let (alone, weighed) = (
+            mean_sine(&build_shape(&torus, &at(0.0))?),
+            mean_sine(&build_shape(&torus, &at(weight))?),
+        );
+        assert!(
+            weighed < alone,
+            "torus at {weight}: {weighed} against {alone}"
+        );
+        let (alone, weighed) = (
+            mean_sine(&wavy.build(&at(0.0))?),
+            mean_sine(&wavy.build(&at(weight))?),
+        );
+        assert!(
+            weighed < alone,
+            "surface at {weight}: {weighed} against {alone}"
+        );
+    }
     Ok(())
 }

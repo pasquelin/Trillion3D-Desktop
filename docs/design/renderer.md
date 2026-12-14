@@ -2392,7 +2392,7 @@ chiffrée avec le moteur étudié.
 
 ## 15. Amendements
 
-### Amendement 1 (2026-12-14 ; **brouillon, à valider, DEC-233** ; écrit par l'implémenteur de `geometrie-L1` sur la branche `lot/geometrie-L1`, partie de `develop` à `a1f655b80` ; ce que le lot a dû fixer que le §3.7 et le §4 laissaient ouvert ; **aucune promesse retirée** (DEC-264) ; aucun réglage neuf ; aucune dépendance neuve ; aucun `unsafe`)
+### Amendement 1 (2026-12-14 ; **brouillon, à valider, DEC-233** ; écrit par l'implémenteur de `geometrie-L1` sur la branche `lot/geometrie-L1`, partie de `develop` à `a1f655b80` ; ce que le lot a dû fixer que le §3.7 et le §4 laissaient ouvert, et les corrections de sa relecture complète ; **aucune promesse retirée** (DEC-264) ; **deux réglages neufs** du module `render`, déclarés par `rendu-L1` (points 14 et 15) ; aucune dépendance externe neuve ; **une dépendance interne neuve, `t3dd_gpu` → `t3dd_math`** (point 13), couverte par DEC-072 (les maths viennent du socle, et de là seulement), faite par une exception de fichier nommée au point 13 et validée par l'agent qui conduit ; une demande à `core.md` (point 16) ; aucun `unsafe`)
 
 1. **Les mots de l'en-tête de paquet** (§3.7, `shaders/meshlet.slang`). Chaque champ est un mot de
    32 bits ou un vecteur de tels mots, pour que les trois API le lisent de même (aucune n'est tenue
@@ -2407,8 +2407,10 @@ chiffrée avec le moteur étudié.
    borne du sinus. L'axe est la moyenne des normales unitaires ; `s` est mesuré depuis l'axe **tel
    que la carte le décode** (8 bits), donc l'arrondi de l'axe est compris. Un triangle d'aire nulle
    ne compte pas (il n'est jamais vu). Essai `bounds_and_cones_are_conservative`.
-3. **Les drapeaux** : le bit 0 dit « découpé » (le paquet a été fermé par l'étendue de 16 bits, un
-   triangle qui tenait les nombres refusé pour elle seule) ; « déformé après coup » et « deux
+3. **Les drapeaux** : le bit 0 dit « découpé » : la **dernière** recherche du paquet n'a rien
+   trouvé parce que l'étendue de 16 bits a refusé un triangle qui tenait les nombres (un refus pour
+   l'étendue plus tôt, suivi d'une fermeture pour les sommets, ne le pose pas ; essai
+   `split_flag_says_the_span_closed_the_meshlet`) ; « déformé après coup » et « deux
    faces » n'ont pas encore de bit : rien ne les écrit en `geometrie-L1` ; le lot qui les écrit
    (`rendu-mobiles` ou celui de la déformation, et la matière à deux faces) prend les bits 1 et 2.
 4. **L'enregistrement d'un sommet**, en mots de 32 bits : deux mots de position (trois décalages de
@@ -2422,7 +2424,12 @@ chiffrée avec le moteur étudié.
 6. **Les coordonnées de texture « relatives à la plage du paquet »** : la plage ne tient pas dans
    les 64 octets de l'en-tête. Elle vit dans un tableau à part du maillage construit, `uv_ranges`
    (`UvRange { min: [f32; 2], scale: [f32; 2] }`, une par paquet et par jeu ainsi rangé ; la valeur
-   est `min + code × scale`). Le choix, que le §3.7 laisse à « quand elle dépasse la précision d'un
+   est `min + code × scale`). **Comme les positions, ces plages sont sur une grille commune au jeu,
+   pour tout le maillage** : un pas en puissance de deux par coordonnée (le plus fin qui met la plus
+   large plage d'un paquet dans 16 bits, et toute valeur du jeu sous 2²⁴ pas), un début de plage
+   multiple du pas ; la carte calcule `min + code × scale` exactement en simple précision, et un
+   sommet que deux paquets partagent revient à la même valeur depuis les deux : **aucune fissure de
+   texture** (essai `shared_vertices_decode_the_same_texture_coordinates`). Le choix, que le §3.7 laisse à « quand elle dépasse la précision d'un
    demi-flottant », est fait **jeu par jeu, pour tout le maillage, par la plus petite erreur
    maximale** mesurée sur ses sommets : demi-flottants, ou 16 bits sur la plage du paquet (égalité :
    demi-flottants, sans tableau). Aucun réglage : la règle compare deux erreurs. Essai
@@ -2460,7 +2467,53 @@ chiffrée avec le moteur étudié.
     `crates/t3dd_math/src/lib.rs` (le module déclaré), `crates/t3dd_gpu/Cargo.toml` (la dépendance
     à `t3dd_math`, absente de toute signature publique), `crates/t3dd_gpu/src/reference/execute.rs`
     et `execute/tests.rs` (la copie privée retirée). Aucun résultat ne change : les deux écritures
-    donnaient les mêmes bits.
+    donnaient les mêmes bits. La dépendance neuve `t3dd_gpu` → `t3dd_math` (socle vers socle, sans
+    cycle) est couverte par DEC-072 ; la retouche de `t3dd_gpu` est faite par cette exception de
+    fichier nommée, et validée par l'agent qui conduit.
+14. **Le poids de la dispersion des normales** (réglage neuf `render.meshlet.cone_weight`, flottant,
+    défaut **0,5**, bornes 0 à 1, sans unité, portée projet, prise d'effet au rechargement : les
+    maillages se reconstruisent en fond ; `BuildParams::cone_weight`). Entre deux triangles qui
+    ajoutent autant de sommets, le découpeur prend celui de moindre coût
+    `(1 − w)·d/ρ + w·|n − a|` : `d` la distance de son centre au centre du paquet, `ρ` le rayon d'un
+    disque de `max_triangles` triangles d'aire moyenne de la partie, `|n − a|` la corde entre sa
+    normale et la normale moyenne du paquet (de 0 à 2, à peu près l'angle tant qu'il est petit, donc
+    qui croît comme `d/ρ` sur une surface courbe). **`w = 0` rend l'ordre par la distance seule**
+    (le comportement d'avant). Provenance du défaut : meshoptimizer pondère de même la dispersion
+    des normales (`cone_weight`, 0,25 conseillé quand on élimine par cônes, pour **son** score,
+    multiplicatif ; https://github.com/zeux/meshoptimizer, README, « Clusterization » ; version 1.0,
+    https://meshoptimizer.org/v1) ; sur **notre** score, additif, l'essai
+    `cone_weight_narrows_the_cones` montre des cônes plus étroits à 0,5 et à 0,75 sur un tore et une
+    surface ondulée, et l'effet de 0,25 y est mêlé : 0,5 est le point de départ, **à mesurer** par
+    `bench/geometrie-paquets` (taux d'élimination par cônes sur la carte contre nombre de paquets).
+    Code `geometry.cone_weight_out_of_range` pour une valeur hors de [0, 1].
+15. **La borne des formes de base** (réglage neuf `render.mesh.shape_max_triangles`, entier, défaut
+    **2²⁴ = 16 777 216** triangles, bornes 12 (une boîte) à 2³² − 1, portée projet, prise d'effet
+    immédiate pour la forme suivante ; `BuildParams::max_shape_triangles`). Les subdivisions d'une
+    forme sont des `u16` sans plafond : une sphère de 65 535 segments ferait 4,3 × 10⁹ triangles et
+    demanderait des dizaines de Gio avant toute erreur. Les nombres de sommets et de triangles sont
+    calculés **avant toute allocation** ; au-delà de la borne, `geometry.shape_invalid` ; des
+    sommets ou des indices au-delà de 32 bits, `geometry.too_large`. Provenance du défaut : deux
+    écrans 4K à un triangle par pixel (2 × 8,3 × 10⁶) ; une forme de base n'en montre jamais plus,
+    et le maillage construit tient alors en moins d'un Gio. Essai
+    `shapes_too_finely_cut_are_refused_before_anything_is_allocated`.
+16. **Demande à `core.md`** : un vecteur de flottants de 64 bits dans `t3dd_math` (produit scalaire,
+    produit vectoriel, différence, longueur, normalisation). `t3dd_geometry` calcule ses bornes et
+    ses codes octaédriques en double précision ; ces opérations sont écrites **une seule fois** dans
+    la crate (`src/vector.rs`) et y passent quand `core.md` l'accepte. Rien n'est ajouté à
+    `t3dd_math` par ce lot.
+17. **Les bornes comme la carte les lit** : sphères, cônes et boîte du maillage sont calculés sur la
+    position que la carte décode, `(origine + décalage) × pas` en simple précision. (Une coordonnée
+    tirée d'une position de 32 bits sur une grille en puissances de deux garde au plus 24 chiffres
+    significatifs : elle tient exactement dans un flottant de 32 bits, même au-delà de 2²⁴ pas ; le
+    calcul suit tout de même la lecture de la carte, et l'essai `bounds_hold_past_2_to_the_24_steps`
+    le tient à 30 km de l'origine.)
+18. **Piste pour `bench/geometrie-paquets` : l'ordre des triangles et des sommets dans un paquet.**
+    meshoptimizer 1.0 réordonne chaque paquet pour la localité (`meshopt_optimizeMeshlet`), et
+    zeux.io montre que cet ordre compte pour le tramage sur certaines cartes (« Meshlet triangle
+    locality matters », 2024, https://zeux.io/2024/04/09/meshlet-triangle-locality/). Le banc mesure
+    sur la carte un réordonnancement à nous contre l'ordre de croissance d'aujourd'hui ; s'il gagne
+    au-delà du bruit (DEC-130), il entre au format par un amendement (l'ordre ne change pas la
+    disposition, seulement le contenu).
 
 ## 16. Validation
 

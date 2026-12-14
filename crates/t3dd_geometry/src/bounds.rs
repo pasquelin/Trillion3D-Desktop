@@ -4,9 +4,7 @@
 
 use crate::format::{CONE_AXIS_CODE_BITS, CONE_SINE_CODE_TOP, TRIANGLE_CORNERS};
 use crate::octahedral;
-
-/// A point of space, in metres, in double precision.
-pub(crate) type Point64 = [f64; t3dd_math::AXES];
+use crate::vector::{Point64, cross, distance, dot, length, sub};
 
 /// A bounding sphere, as a header writes it.
 pub(crate) struct WrittenSphere {
@@ -100,14 +98,6 @@ fn farthest(points: &[Point64], centre: Point64) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// The distance between two points.
-pub(crate) fn distance(a: Point64, b: Point64) -> f64 {
-    (0..t3dd_math::AXES)
-        .map(|axis| (a[axis] - b[axis]) * (a[axis] - b[axis]))
-        .sum::<f64>()
-        .sqrt()
-}
-
 /// `value` in single precision, never below it.
 pub(crate) fn rounded_up(value: f64) -> f32 {
     let single = value as f32;
@@ -183,18 +173,7 @@ pub(crate) fn cone(
 /// The unit normal of the triangle `corners`, `(b − a) × (c − a)`, if it has an area.
 pub(crate) fn unit_normal(corners: [Point64; TRIANGLE_CORNERS]) -> Option<Point64> {
     let [a, b, c] = corners;
-    let u: Point64 = core::array::from_fn(|axis| b[axis] - a[axis]);
-    let v: Point64 = core::array::from_fn(|axis| c[axis] - a[axis]);
-    let normal = [
-        u[1] * v[2] - u[2] * v[1],
-        u[2] * v[0] - u[0] * v[2],
-        u[0] * v[1] - u[1] * v[0],
-    ];
-    let length = dot(normal, normal).sqrt();
+    let normal = cross(sub(b, a), sub(c, a));
+    let length = length(normal);
     (length > 0.0).then(|| normal.map(|value| value / length))
-}
-
-/// The dot product of two vectors.
-fn dot(a: Point64, b: Point64) -> f64 {
-    (0..t3dd_math::AXES).map(|axis| a[axis] * b[axis]).sum()
 }

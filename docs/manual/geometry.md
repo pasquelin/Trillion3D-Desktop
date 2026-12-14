@@ -29,6 +29,8 @@ let mesh = MeshData {
 let params = BuildParams {
     limits: MeshletLimits { max_vertices: 64, max_triangles: 124 },
     position_precision_m: 0.0001,
+    cone_weight: 0.5,
+    max_shape_triangles: 1 << 24,
 };
 let built = build_mesh(&mesh, &params)?;
 ```
@@ -53,6 +55,8 @@ coordinates over [0, 1]².
 | `limits.max_vertices` | the most vertices of a meshlet, from 3 to 256 | `render.meshlet.max_vertices` |
 | `limits.max_triangles` | the most triangles of a meshlet, from 1 to 128 | `render.meshlet.max_triangles` |
 | `position_precision_m` | the largest step of the grid of the positions, in metres | `render.mesh.position_precision_m` |
+| `cone_weight` | from 0 to 1, how much the growth of a meshlet weighs the spread of the normals of its triangles against their distance: above zero the cones are narrower, and more meshlets facing away are skipped; 0 takes the distance alone | `render.meshlet.cone_weight` |
+| `max_shape_triangles` | the most triangles a basic shape may be made of: a shape cut finer is refused before anything is allocated | `render.mesh.shape_max_triangles` |
 
 ## What a built mesh holds
 
@@ -72,8 +76,9 @@ coordinates over [0, 1]².
 - **Normals and tangents** are stored on 2 × 16 bits (an octahedral code chosen for the
   smallest error, within 0.003°).
 - **Texture coordinates** are stored either as two 16-bit floats, or as two 16-bit values over
-  the range of their meshlet, whichever loses less on that mesh, set by set. **Colours** are four
-  16-bit floats.
+  the range of their meshlet, that range on a grid common to the whole mesh, so that a vertex
+  two meshlets share reads the same coordinate from both: no seam opens in a texture. The
+  build takes, set by set, whichever loses less on that mesh. **Colours** are four 16-bit floats.
 - **Bounds.** Each meshlet has a sphere that holds all its positions and a cone that holds the
   normals of its triangles: the renderer skips a meshlet whose triangles all face away from the
   camera. The mesh has its own box and sphere.
@@ -94,7 +99,8 @@ Each refusal has a stable code.
 | `geometry.direction_zero` | a normal or a tangent of length zero |
 | `geometry.limits_out_of_range` | meshlet limits outside 3 to 256 vertices and 1 to 128 triangles |
 | `geometry.precision_out_of_range` | a precision that is not a finite number above zero |
-| `geometry.shape_invalid` | a shape dimension that is not a finite number above zero, too few subdivisions, or a torus whose tube is as wide as its ring |
+| `geometry.shape_invalid` | a shape dimension that is not a finite number above zero, too few subdivisions, more triangles than `max_shape_triangles`, or a torus whose tube is as wide as its ring |
+| `geometry.cone_weight_out_of_range` | a cone weight outside 0 to 1 |
 | `geometry.too_large` | more vertices, triangles or meshlets than 32 bits address |
 
 A triangle whose corners repeat a vertex covers nothing: it is left out, and the report counts
