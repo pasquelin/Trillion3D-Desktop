@@ -143,9 +143,10 @@ pub(crate) struct HttpRunning {
     address: SocketAddr,
     gate: Arc<HttpGate>,
     shared: Arc<Shared>,
-    /// Its announcement, written by [`HttpRunning::announce`], and the file of its token, removed
-    /// when it stops.
-    files: [PathBuf; 2],
+    /// Its announcement, written by [`HttpRunning::announce`], removed when it stops.
+    announcement: PathBuf,
+    /// The file of its token, removed when it stops.
+    token_file: PathBuf,
 }
 
 impl std::fmt::Debug for HttpRunning {
@@ -168,7 +169,7 @@ impl HttpRunning {
     ///
     /// The announcement could not be written in the private folder.
     pub(crate) fn announce(&self) -> io::Result<()> {
-        let [announcement, token_file] = &self.files;
+        let (announcement, token_file) = (&self.announcement, &self.token_file);
         let said = serde_json::json!({
             "pid": std::process::id(),
             "address": self.address.to_string(),
@@ -192,7 +193,7 @@ impl HttpRunning {
 /// which waits for no call in flight. Never waits itself.
 impl Drop for HttpRunning {
     fn drop(&mut self) {
-        for file in &self.files {
+        for file in [&self.announcement, &self.token_file] {
             let _removed = std::fs::remove_file(file);
         }
         self.shared.stopped.store(true, Ordering::Release);
@@ -240,7 +241,8 @@ pub(crate) fn start(gate: Arc<HttpGate>, port: u16, dir: &Path) -> io::Result<Ht
         address,
         gate: Arc::clone(&gate),
         shared: Arc::clone(&shared),
-        files: [announcement, token_file.clone()],
+        announcement,
+        token_file: token_file.clone(),
     };
     let served_token = Arc::new(token);
     let served = Served {
@@ -868,16 +870,33 @@ mod tests {
     /// announcement says its address, and it goes with the server.
     #[test]
     fn a_server_is_announced_only_once_held() -> t3dd_base::test_support::Outcome {
-        use t3dd_command::{AuthorKind, CallOrigin, Grants};
         let folder = t3dd_base::test_support::TestFolder::new("cli-http-announced");
-        let registry = Arc::new(t3dd_command::test_support::test_registry(
-            &[&t3dd_command::CORE_SET],
-            Vec::new(),
-        )?);
+        let gate = test_gate(&[&t3dd_command::CORE_SET])?;
+        let dir = folder.path().join("t3dd");
+        let running = start(gate, 0, &dir)?;
+        let announcement = dir.join(format!(
+            "{TOOL_FILE_PREFIX}{}{ANNOUNCEMENT_SUFFIX}",
+            std::process::id()
+        ));
+        assert!(!announcement.exists(), "announced before it is held");
+        running.announce()?;
+        let said: serde_json::Value = serde_json::from_slice(&std::fs::read(&announcement)?)?;
+        assert_eq!(said["address"], running.address().to_string(), "{said}");
+        drop(running);
+        assert!(!announcement.exists(), "its announcement outlives it");
+        Ok(())
+    }
+
+    /// A gate of HTTP over a registry of the tests of `sets`, its source of the class `observe`.
+    fn test_gate(
+        sets: &[&'static t3dd_command::CommandSet],
+    ) -> Result<Arc<HttpGate>, Box<dyn std::error::Error>> {
+        use t3dd_command::{AuthorKind, CallOrigin, Effect, Grants};
+        let registry = Arc::new(t3dd_command::test_support::test_registry(sets, Vec::new())?);
         let local = Arc::new(crate::local_gate::LocalGate::open(
             Arc::clone(&registry),
             CallOrigin::Link,
-            Arc::new(|| Grants::NONE),
+            Arc::new(|| Grants::NONE.grant(Effect::Observe)),
             (AuthorKind::Agent, 1),
             1,
         )?);
@@ -894,7 +913,7 @@ mod tests {
             McpSettings::default(),
         );
         let inbox = mcp.settings_inbox();
-        let gate = Arc::new(HttpGate {
+        Ok(Arc::new(HttpGate {
             host,
             local,
             mcp: Mutex::new(mcp),
@@ -902,19 +921,109 @@ mod tests {
             max_message_bytes: AtomicU64::new(0),
             settings: Arc::new(Mutex::new(HttpSettings::default())),
             blocking_threads: 1,
+        }))
+    }
+
+    /// The context of the tool the test of the stop reads, as `http.status` reads the tool's.
+    static CONTEXT_OF_TEST: std::sync::OnceLock<crate::commands::ToolContext> =
+        std::sync::OnceLock::new();
+
+    /// Where the command of the test is: 0 not called, 1 holding its source, 2 let go on.
+    static LOOK: (Mutex<u8>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
+
+    /// Moves the command of the test to `step`, and tells whoever waits.
+    fn look_at(step: u8) {
+        *locked(&LOOK.0) = step;
+        LOOK.1.notify_all();
+    }
+
+    /// Waits until the command of the test is at `step`, the bound of a wait of the tests at most.
+    fn look_reached(step: u8) -> bool {
+        let (_reached, waited) = LOOK
+            .1
+            .wait_timeout_while(
+                locked(&LOOK.0),
+                t3dd_base::test_support::TEST_WAIT_LIMIT,
+                |now| *now < step,
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !waited.timed_out()
+    }
+
+    /// A command of the tests that reads the server of the tool, as `http.status` does, once the
+    /// test lets it.
+    #[t3dd_command::command_set]
+    mod look_commands {
+        use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
+
+        /// Read the server of the tool of the test once let go on.
+        #[command(name = "session.server.get", effect = observe, phase = immediate,
+                  scope = global, example(args = "{}"))]
+        fn server_look(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+            super::look_at(1);
+            let _reached = super::look_reached(2);
+            if let Some(context) = super::CONTEXT_OF_TEST.get() {
+                drop(super::locked(&context.http));
+            }
+            Ok(NoResult::default())
+        }
+    }
+
+    /// The stop of the tool while a call of its server of HTTP reads the server (`http.status`):
+    /// the server is taken, then let go once the lock is given back, so that the call ends and
+    /// the stop with it — never the two waiting for each other.
+    #[test]
+    fn the_stop_and_a_call_reading_the_server_never_wait_for_each_other()
+    -> t3dd_base::test_support::Outcome {
+        use t3dd_base::test_support::{TEST_WAIT_LIMIT, TestFolder, until_within};
+        let folder = TestFolder::new("cli-http-stop");
+        let gate = test_gate(&[&t3dd_command::CORE_SET, &look_commands::SET])?;
+        let running = start(Arc::clone(&gate), 0, &folder.path().join("t3dd"))?;
+        let context = CONTEXT_OF_TEST.get_or_init(|| crate::commands::ToolContext {
+            private_dir: None,
+            private_folder_words: Vec::new(),
+            cli: Mutex::default(),
+            utcp: Mutex::default(),
+            http_settings: Arc::default(),
+            http_grants: Mutex::new(t3dd_command::Grants::NONE),
+            provider: Arc::default(),
+            mcp: Mutex::default(),
+            mcp_inbox: std::sync::OnceLock::new(),
+            host: Mutex::default(),
+            http_maker: std::sync::OnceLock::new(),
+            http: Mutex::new(None),
+            stops: Mutex::default(),
         });
-        let dir = folder.path().join("t3dd");
-        let running = start(gate, 0, &dir)?;
-        let announcement = dir.join(format!(
-            "{TOOL_FILE_PREFIX}{}{ANNOUNCEMENT_SUFFIX}",
-            std::process::id()
-        ));
-        assert!(!announcement.exists(), "announced before it is held");
-        running.announce()?;
-        let said: serde_json::Value = serde_json::from_slice(&std::fs::read(&announcement)?)?;
-        assert_eq!(said["address"], running.address().to_string(), "{said}");
-        drop(running);
-        assert!(!announcement.exists(), "its announcement outlives it");
+        *locked(&context.http) = Some(running);
+        let (ended, heard) = std::sync::mpsc::channel();
+        let calling = Arc::clone(&gate);
+        let call_ended = ended.clone();
+        let _call = std::thread::spawn(move || {
+            let _answer = calling
+                .local
+                .call(&t3dd_mcp::HostCall::new("session.server.get", "{}"));
+            let _told = call_ended.send("call");
+        });
+        assert!(look_reached(1), "the call never held its source");
+        let _stop = std::thread::spawn(move || {
+            context.stop();
+            let _told = ended.send("stop");
+        });
+        // The server taken by the stop, the lock given back: the call may read it.
+        let taken = until_within(TEST_WAIT_LIMIT, Duration::from_millis(1), &mut || {
+            context.http.try_lock().is_ok_and(|server| server.is_none())
+        });
+        look_at(2);
+        assert!(
+            taken,
+            "the stop holds the lock of the server while it stops the server"
+        );
+        let mut done = Vec::new();
+        for _ in 0..2 {
+            done.push(heard.recv_timeout(TEST_WAIT_LIMIT)?);
+        }
+        done.sort_unstable();
+        assert_eq!(done, ["call", "stop"]);
         Ok(())
     }
 }

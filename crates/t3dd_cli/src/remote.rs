@@ -91,7 +91,9 @@ impl RemoteHost {
     /// waits for its answer. What the tool does when it stops.
     pub(crate) fn cut(&self) {
         self.cut.store(true, Ordering::Release);
-        for (_, cutter) in locked(&self.in_flight).drain(..) {
+        // Cut once the lock is given back.
+        let in_flight = std::mem::take(&mut *locked(&self.in_flight));
+        for (_, cutter) in in_flight {
             cutter.cut();
         }
         locked(&self.idle).clear();

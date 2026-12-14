@@ -191,7 +191,9 @@ impl LocalGate {
         self.shared.told.notify_all();
         let places = std::mem::take(&mut *locked(&self.places));
         for place in places {
-            if let Some(source) = locked(&place).take() {
+            // Closed once its lock is given back.
+            let source = locked(&place).take();
+            if let Some(source) = source {
                 // A source of another registry cannot be: its place goes back at its drop all the
                 // same.
                 let _closed = source.close(&self.registry);

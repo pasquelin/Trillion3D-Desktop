@@ -452,8 +452,8 @@ impl RunFolder {
 
     /// Removes the folder.
     fn remove(&self) {
-        // A folder that cannot be removed is left to the cleaning of the temporary folder of the
-        // system: the outcome of the check does not depend on it.
+        // A folder that cannot be removed fails the point of a game read (`read_game`); on a
+        // failure already said, it is left to the cleaning of the temporary folder of the system.
         let _removed = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -603,14 +603,25 @@ fn read_game(
         }
         run.still_waited(game, &program, deadline, held)?;
     };
-    // Stopped, its folder removed, before the answer is read.
+    // Stopped, its folder removed, before the answer is read: a launch that leaves its folder
+    // fails the point, nothing of a check staying on the machine.
     drop(run);
+    let left = run_folder(place);
+    if left.exists() {
+        return Err(Error::Failed {
+            message: format!(
+                "the folder of the launch of `{game}` is left: {}",
+                left.display()
+            ),
+        });
+    }
     game_read(game, &envelope[RESULT_FIELD])
 }
 
 /// What the result `result` of `setting.coverage.check` on the game `game` gives: a declaration
-/// incomplete fails the point, each named with what it lacks; a field missing, or a constant
-/// named that does not read, fails it too.
+/// incomplete fails the point, each named with what it lacks; a field missing, a constant named
+/// that does not read, or no constant named at all — a game registers the sets of its hosts, whose
+/// declarations name constants: none read is a result that lost them — fails it too.
 fn game_read(game: &str, result: &Value) -> Result<(GameRead, Vec<NamedConstant>)> {
     let origin = format!("the result of {COVERAGE_COMMAND} on `{game}`");
     let shape = Shape::of(&origin);
@@ -647,6 +658,13 @@ fn game_read(game: &str, result: &Value) -> Result<(GameRead, Vec<NamedConstant>
         .into_iter()
         .map(|line| named_line(line, &origin))
         .collect::<Result<Vec<_>>>()?;
+    if named.is_empty() {
+        return Err(Error::Failed {
+            message: format!(
+                "{origin} names no constant: the declarations of the sets of a game name some"
+            ),
+        });
+    }
     let read = GameRead {
         game: game.to_owned(),
         settings,
@@ -1445,31 +1463,6 @@ mod tests {
         Ok(())
     }
 
-    /// The game of the workspace is read through the tool: built, launched without a window in
-    /// folders of its own, asked `setting.coverage.check` by `t3dd`, then stopped, its folders
-    /// removed; the point passes, and gives the constants its declarations name. It builds and
-    /// launches a game: run by the step settings-coverage, never by the suite.
-    #[test]
-    #[ignore = "run by the settings-coverage step: builds and launches the game of the workspace"]
-    fn the_game_is_read_through_the_tool_and_nothing_is_left() -> Result<()> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let point = point_of(&root, &[super::DEFAULT_GAME])?;
-        assert_eq!(point.outcome(), PASSED, "{}", point.said());
-        assert!(
-            point.said().contains(super::DEFAULT_GAME),
-            "{}",
-            point.said()
-        );
-        assert!(
-            point
-                .declarations_named()
-                .is_some_and(|named| !named.is_empty())
-        );
-        let folder = super::run_folder(0);
-        assert!(!folder.exists(), "{} is left", folder.display());
-        Ok(())
-    }
-
     /// The result of `setting.coverage.check` on a game: its constants named read, a declaration
     /// incomplete, a field missing or a constant that does not read failing the point.
     #[test]
@@ -1506,6 +1499,12 @@ mod tests {
         assert!(matches!(
             super::game_read("examples/game", &unread),
             Err(Error::Failed { message }) if message.contains("B_DEFAULT")
+        ));
+        let mut none_named = whole.clone();
+        none_named["named_constants"] = bench_runner::serde_json::json!([]);
+        assert!(matches!(
+            super::game_read("examples/game", &none_named),
+            Err(Error::Failed { message }) if message.contains("names no constant")
         ));
         let mut missing = whole;
         missing["settings"] = bench_runner::serde_json::Value::Null;

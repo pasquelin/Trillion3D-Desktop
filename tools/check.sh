@@ -174,13 +174,6 @@ settings_no_default() {
             --arg refused toml_edit --arg refused toml_parser
 }
 
-# The coverage of the settings, then the test of xtask that reads the game of the workspace
-# through the tool and finds nothing left: it builds and launches a game, so the suite leaves it.
-settings_coverage() {
-    cargo xtask call dev.settings_coverage.check --arg write_report false \
-        && run_ignored_test xtask settings_coverage::tests::the_game_is_read_through_the_tool_and_nothing_is_left
-}
-
 # Runs the ignored test of the package `$1` whose whole path is `$2`, alone, and fails
 # unless it ran (`dev.ignored_test.run`): a test renamed would otherwise leave its step
 # passing with nothing run. More arguments of the call may follow (`--arg cargo_args <word>`).
@@ -375,8 +368,8 @@ step() {
             set -- cargo xtask call dev.hardcoded.check ;;
         settings-coverage)
             description="coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone, built as the step test-all-features builds the workspace, the games checked by the tool t3dd once a game and the tool exist, the constants of settings joined; no report written, the result holding what it holds"
-            shown="cargo xtask call dev.settings_coverage.check --arg write_report false; its test: cargo test --locked --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument) --test commands_coverage -- --ignored --exact settings_coverage --show-output; then dev.ignored_test.run, test settings_coverage::tests::the_game_is_read_through_the_tool_and_nothing_is_left of xtask"
-            set -- settings_coverage ;;
+            shown="cargo xtask call dev.settings_coverage.check --arg write_report false; its test: cargo test --locked --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument) --test commands_coverage -- --ignored --exact settings_coverage --show-output"
+            set -- cargo xtask call dev.settings_coverage.check --arg write_report false ;;
         command-parity)
             description="parity of the commands of the tooling: the catalogue follows its schema; each command in it, its help and its gate; the tools of MCP follow the catalogue"
             shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask, then test parity_mcp_schemas of t3dd_mcp (--test surface)"

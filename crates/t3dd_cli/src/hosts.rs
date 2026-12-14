@@ -354,6 +354,9 @@ impl Launching {
         let Some(pid) = self.child.as_ref().map(Child::id) else {
             return Err(not_launched(&self.shown, "it was stopped".to_owned()));
         };
+        // Read before the announcements: a host that announced itself before its launcher ended is
+        // found below, not taken for one that never did.
+        let launcher_ended = self.child.as_mut().is_some_and(ended);
         let found = match announced_hosts_where(&self.dir, |_, announcement| {
             launched_by(announcement.pid, pid)
         }) {
@@ -371,7 +374,7 @@ impl Launching {
                 announcement: host.announcement,
             }));
         }
-        if let Some(mut child) = self.child.take_if(ended) {
+        if launcher_ended && let Some(mut child) = self.child.take() {
             // A launcher that ended may leave the host it started in its group: the group is
             // stopped, the child not reaped yet keeping its number, then the child is reaped.
             let status = stop_tree(&mut child).map(|status| format!(" ({status})"));

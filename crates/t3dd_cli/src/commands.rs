@@ -89,10 +89,11 @@ impl ToolContext {
             std::mem::take(&mut stops.actions)
         };
         // Taken after the mark is raised: an `http.enable` that holds the server now reads the
-        // mark before it keeps a server it started.
-        if let Some(running) = locked(&self.http).take() {
-            drop(running);
-        }
+        // mark before it keeps a server it started. Let go once the lock is given back: its stop
+        // closes its sources, which waits for a call in flight, and such a call (`http.status`)
+        // may wait for this lock.
+        let running = locked(&self.http).take();
+        drop(running);
         for action in actions {
             action();
         }
@@ -695,9 +696,10 @@ pub(crate) mod tool_commands {
         let mut words = vec![crate::entry::MCP.to_owned()];
         // The same private folder as this tool's: the client reaches the same hosts.
         words.extend(context.private_folder_words.iter().cloned());
-        if let Some(pid) = locked(&context.host)
-            .upgrade()
-            .and_then(|host| host.remote().map(|remote| remote.announcement().pid))
+        // The gate upgraded, then let go, once the lock is given back.
+        let host = locked(&context.host).upgrade();
+        if let Some(pid) =
+            host.and_then(|host| host.remote().map(|remote| remote.announcement().pid))
         {
             words.push(format!("--{}", crate::terminal::ATTACH));
             words.push(pid.to_string());

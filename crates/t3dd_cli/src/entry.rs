@@ -12,6 +12,7 @@
 
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak, mpsc};
@@ -101,13 +102,16 @@ pub(crate) static HOST_FLAGS: &[HostFlag] = &[
 const PROJECT_FLAG: &str = "project";
 
 /// The words among `taken`, the words of the facade ([`host_arguments`]), that choose the private
-/// folder where the hosts announce themselves: `--project`, and the fact of the folder of run of
-/// the person (`--fact os.user_runtime_dir=…`), inline or not, in their order — what a client of
-/// MCP gives the tool to reach the hosts this tool reaches.
-pub(crate) fn private_folder_words(taken: &[String]) -> Vec<String> {
-    use t3dd_settings::fact_names::USER_RUNTIME_DIR;
-    let runtime = format!("{USER_RUNTIME_DIR}=");
+/// folder where the hosts announce themselves: `--project`, and the facts of the folders of the
+/// person that place it — the folder of run (`--fact os.user_runtime_dir=…`), and the folder of
+/// configuration, whose file of the user may set `link.socket_dir` (`--fact
+/// os.user_config_dir=…`) —, inline or not, in their order, each folder made absolute against
+/// `here`, the current folder of the tool: what a client of MCP, launched from another folder,
+/// gives the tool to reach the hosts this tool reaches.
+pub(crate) fn private_folder_words(taken: &[String], here: &Path) -> Vec<String> {
+    use t3dd_settings::fact_names::{USER_CONFIG_DIR, USER_RUNTIME_DIR};
     let fact = FACT_FLAG.strip_prefix("--");
+    let absolute = |folder: &str| here.join(folder).to_string_lossy().into_owned();
     let mut chosen = Vec::new();
     let mut words = taken.iter();
     while let Some(word) = words.next() {
@@ -122,9 +126,20 @@ pub(crate) fn private_folder_words(taken: &[String]) -> Vec<String> {
         ) else {
             continue;
         };
-        if flag.name == PROJECT_FLAG || (Some(flag.name) == fact && given.starts_with(&runtime)) {
-            chosen.push(word.clone());
-            chosen.extend(value.cloned());
+        let made = if flag.name == PROJECT_FLAG {
+            absolute(given)
+        } else if Some(flag.name) == fact
+            && let Some((name, folder)) = given.split_once('=')
+            && [USER_RUNTIME_DIR, USER_CONFIG_DIR].contains(&name)
+        {
+            format!("{name}={}", absolute(folder))
+        } else {
+            continue;
+        };
+        if inline {
+            chosen.push(format!("--{}={made}", flag.name));
+        } else {
+            chosen.extend([word.clone(), made]);
         }
     }
     chosen
@@ -367,7 +382,7 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
             return ExitCode::from(STATUS_USAGE);
         }
     };
-    let folder_words = private_folder_words(&taken);
+    let folder_words = private_folder_words(&taken, &std::env::current_dir().unwrap_or_default());
     let launch = HostLaunch {
         kind: HostKind::Tool,
         profile: HostProfile::Headless,
@@ -597,10 +612,10 @@ fn serve(served: &ServedBy, words: &[OsString], folder_words: &[String], mode: M
         }
         Mode::Terminal => serve_terminal(served, words, context),
     };
-    // The server of HTTP, if a call switched it on, stops with the tool, waiting for nothing.
-    if let Some(running) = locked(&context.http).take() {
-        drop(running);
-    }
+    // The server of HTTP, if a call switched it on, stops with the tool, waiting for nothing;
+    // let go once the lock is given back, as `ToolContext::stop` does.
+    let running = locked(&context.http).take();
+    drop(running);
     status
 }
 
@@ -872,7 +887,7 @@ const YES: [&str; 2] = ["y", "yes"];
 enum Heard {
     /// The line the person wrote.
     Line(String),
-    /// The standard input ended or failed: no answer.
+    /// The standard input failed: no answer.
     Nothing,
     /// The tool stops (a stop signal): its gate is closed already.
     Stopped,
@@ -909,8 +924,9 @@ fn ask_a_person(
         .name(ANSWER_THREAD.to_owned())
         .spawn(move || {
             let mut line = String::new();
+            // The end of the input (Ctrl-D) is an empty line: a no.
             let read = match io::stdin().read_line(&mut line) {
-                Ok(0) | Err(_) => Heard::Nothing,
+                Err(_) => Heard::Nothing,
                 Ok(_) => Heard::Line(line),
             };
             let _told = reader.send(read);
@@ -954,9 +970,15 @@ fn confirmation_advice(route: Route, envelope: &[u8], attached: Option<u32>) -> 
     let (Route::Host, Some(pid)) = (route, attached) else {
         return Some(NO_ONE_TO_ASK.to_owned());
     };
-    let token = error[DETAILS_FIELD][TOKEN_FIELD]
+    let Some(token) = error[DETAILS_FIELD][TOKEN_FIELD]
         .as_str()
-        .unwrap_or_default();
+        .filter(|token| !token.is_empty())
+    else {
+        // No token to give: no command that could not run.
+        return Some(format!(
+            "this call waits for a person to confirm it on the host {pid}"
+        ));
+    };
     // The words of the terminal for the approval (`confirm`), its shortcut.
     let words = crate::terminal::SHORTCUTS
         .iter()
@@ -1034,7 +1056,7 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
                 &cli,
                 &stopped,
                 &pause,
-                &mut io::stdout().lock(),
+                &mut io::stdout(),
             ),
             None => match call_of(&matches, catalog) {
                 Ok(Some(call)) => {
@@ -1178,11 +1200,13 @@ fn waited(
 const EVENT_READ_FIELDS: (&str, &str, &str, &str) = ("topics", "after", "wait_ms", "last");
 
 /// `t3dd events follow`: `event.read` called again after the last number read, each event
-/// written to `out` as one line of JSON, until a stop signal (the status of the link: the
-/// following was cut) or a failure, whose envelope is written to `out` as JSON. Read from the
-/// tool's registry, whose local source holds no wait, the topics are followed by that source
-/// (`event.subscribe`, given back with the source): an event of them wakes the pause between two
-/// reads, and comes as soon as it is sorted.
+/// written to `out` as one line of JSON, one write of the lot read at a time, until a stop signal
+/// (the status of the link: the following was cut) or a failure, whose envelope is written to
+/// `out` as JSON. Without a host, the reads go to the tool's registry, whose local source holds no
+/// wait: the topics are followed by that source first (`event.subscribe`, given back with the
+/// source), so that an event of them is kept from the first read on, and wakes the pause between
+/// two reads as soon as it is sorted. A subscription refused is said, and the reads go on, the
+/// pause then running to its end.
 fn follow(
     host: &ToolHost,
     topics: &[String],
@@ -1193,13 +1217,26 @@ fn follow(
     out: &mut dyn Write,
 ) -> u8 {
     let (topics_field, after_field, wait_field, last_field) = EVENT_READ_FIELDS;
+    if host.remote().is_none() {
+        // Before the first read: an event the registry would let go, nobody following its topic,
+        // between the read and the subscription is kept.
+        let followed = serde_json::json!({ topics_field: topics }).to_string();
+        let answer = host.call_on(Route::Tool, &HostCall::new(EVENT_SUBSCRIBE, &followed));
+        if exit_status(&answer) != STATUS_DONE {
+            eprintln!(
+                "warning: the topics are not followed ({}): each event comes at the end of a pause of cli.call_timeout_ms less cli.timeout_margin_ms at most",
+                String::from_utf8_lossy(&answer)
+            );
+        }
+    }
     let mut args = serde_json::json!({
         topics_field: topics,
         after_field: after,
         wait_field: cli.longest_host_wait_ms(),
     });
     let mut after = after;
-    let mut subscribed = false;
+    // The lot read, written at once: one write, and one lock of the output, per lot.
+    let mut lot = Vec::new();
     while !stopped.load(Ordering::Acquire) {
         args[after_field] = after.into();
         let asked = args.to_string();
@@ -1215,31 +1252,24 @@ fn follow(
             return status;
         }
         let read: serde_json::Value = serde_json::from_slice(&envelope).unwrap_or_default();
-        // One write to the system for each lot read, not for each event.
-        let mut lot = io::BufWriter::new(&mut *out);
+        lot.clear();
         let written = read["result"]["events"]
             .as_array()
             .into_iter()
             .flatten()
             .try_for_each(|event| writeln!(lot, "{event}"))
-            .and_then(|()| lot.flush());
-        drop(lot);
+            .and_then(|()| {
+                if lot.is_empty() {
+                    Ok(())
+                } else {
+                    out.write_all(&lot).and_then(|()| out.flush())
+                }
+            });
         if written.is_err() {
             // The reader of the output left: nothing more to write to.
             return STATUS_DONE;
         }
         after = read["result"][last_field].as_u64().unwrap_or(after);
-        if route == Route::Tool && !subscribed {
-            // Made after `seen` was read: an event sorted once it is made ends the pause.
-            let followed = serde_json::json!({ topics_field: topics }).to_string();
-            let answer = host.call_on(route, &HostCall::new(EVENT_SUBSCRIBE, &followed));
-            let status = exit_status(&answer);
-            if status != STATUS_DONE {
-                write_line(out, &answer);
-                return status;
-            }
-            subscribed = true;
-        }
         // The tool's registry answers a read at once, events or none: the next read waits for a
         // wake first.
         pause.after(route, seen);
@@ -1653,26 +1683,28 @@ mod tests {
             "--project",
             "/p",
             "--fact",
-            "os.user_config_dir=/c",
+            "os.user_config_dir=c",
             "--fact",
             "os.user_runtime_dir=/r",
-            "--fact=os.user_runtime_dir=/s",
+            "--fact=os.user_runtime_dir=s",
             "--fact=os.user_cache_dir=/k",
-            "--project=/q",
+            "--project=q",
             "--grant=control",
             "--project",
         ]
         .map(str::to_owned)
         .to_vec();
         assert_eq!(
-            private_folder_words(&taken),
+            private_folder_words(&taken, Path::new("/here")),
             [
                 "--project",
                 "/p",
                 "--fact",
+                "os.user_config_dir=/here/c",
+                "--fact",
                 "os.user_runtime_dir=/r",
-                "--fact=os.user_runtime_dir=/s",
-                "--project=/q"
+                "--fact=os.user_runtime_dir=/here/s",
+                "--project=/here/q"
             ]
         );
     }
@@ -1697,6 +1729,29 @@ mod tests {
         }
     }
 
+    /// The gate of the terminal, which notes how many follow `topic` at each `event.read`.
+    struct FollowersAtEachRead {
+        gate: SharedGate<LocalGate>,
+        registry: Arc<Registry>,
+        topic: t3dd_command::TopicId,
+        seen: Arc<Mutex<Vec<u32>>>,
+    }
+
+    impl McpHost for FollowersAtEachRead {
+        fn generation(&self) -> u64 {
+            self.gate.generation()
+        }
+        fn catalog(&self) -> Vec<u8> {
+            self.gate.catalog()
+        }
+        fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
+            if call.name == FOLLOW.2 {
+                locked(&self.seen).push(self.registry.subscribers(self.topic));
+            }
+            self.gate.call(call)
+        }
+    }
+
     /// `t3dd events follow` without a host: an event of a topic followed comes as soon as it is
     /// sorted, long before the end of the pause between two reads of the tool's registry, whose
     /// local source holds no wait (its source follows the topic, whose event wakes the pause).
@@ -1717,8 +1772,14 @@ mod tests {
             1,
         )?);
         let cli = CliSettings::default();
+        let followers_at_each_read = Arc::new(Mutex::new(Vec::new()));
         let host = ToolHost::new(
-            Box::new(SharedGate(Arc::clone(&gate))),
+            Box::new(FollowersAtEachRead {
+                gate: SharedGate(Arc::clone(&gate)),
+                registry: Arc::clone(&registry),
+                topic,
+                seen: Arc::clone(&followers_at_each_read),
+            }),
             Arc::clone(&registry),
             None,
             None,
@@ -1764,6 +1825,12 @@ mod tests {
         });
         let (subscribed, line, status) = status;
         assert!(subscribed, "the topic is never followed");
+        // Followed from the first read on: an event between a read and the subscription is kept.
+        let followers = locked(&followers_at_each_read).clone();
+        assert!(
+            !followers.is_empty() && followers.iter().all(|&count| count > 0),
+            "{followers:?}"
+        );
         let line = line.map_err(|_| "the event did not come before the end of the pause")?;
         let event: serde_json::Value = serde_json::from_slice(&line)?;
         assert_eq!(event["topic"], "job.finished", "{event}");
@@ -1781,7 +1848,12 @@ mod tests {
         let stop = std::thread::spawn(move || stopping.send(Heard::Stopped));
         assert_eq!(decision_of(&heard), Some(false));
         assert!(stop.join().is_ok_and(|sent| sent.is_ok()));
-        for (line, decided) in [("Yes\n", Some(true)), ("n\n", Some(false))] {
+        // The end of the input (Ctrl-D) reads as an empty line: a no.
+        for (line, decided) in [
+            ("Yes\n", Some(true)),
+            ("n\n", Some(false)),
+            ("", Some(false)),
+        ] {
             assert!(said.send(Heard::Line(line.to_owned())).is_ok());
             assert_eq!(decision_of(&heard), decided, "{line}");
         }
@@ -1811,6 +1883,18 @@ mod tests {
         );
         let advice = confirmation_advice(Route::Host, waiting, Some(12)).unwrap_or_default();
         assert!(advice.contains("t3dd confirm c42 --attach 12"), "{advice}");
+        // Without its token, no command is offered.
+        let tokenless = serde_json::json!({
+            "status": "failed",
+            "error": { "code": t3dd_command::codes::NEEDS_CONFIRMATION.as_str(), "details": {} }
+        })
+        .to_string();
+        let advice =
+            confirmation_advice(Route::Host, tokenless.as_bytes(), Some(12)).unwrap_or_default();
+        assert!(
+            !advice.is_empty() && !advice.contains("confirm it from"),
+            "{advice}"
+        );
         assert_eq!(
             confirmation_advice(Route::Host, br#"{"status":"done"}"#, Some(12)),
             None

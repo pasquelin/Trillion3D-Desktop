@@ -733,8 +733,8 @@ fn http_rejects_a_connection_past_its_rate() -> Outcome {
 }
 
 /// `mcp.get_client_config` gives the entry a client of MCP takes: the tool and `mcp`, with the
-/// words that chose the private folder of this tool (its project and the folder of run of the
-/// person), without `--attach` when no host is served.
+/// words that chose the private folder of this tool (its project, the folders of configuration and
+/// of run of the person), without `--attach` when no host is served.
 #[test]
 fn the_configuration_of_a_client_of_mcp_is_given() -> Outcome {
     let folder = TestFolder::new("cli-terminal-client-config");
@@ -750,9 +750,13 @@ fn the_configuration_of_a_client_of_mcp_is_given() -> Outcome {
         folder.path().join("run").display()
     );
     let project = folder.path().join("project").display().to_string();
+    let config = format!(
+        "--fact=os.user_config_dir={}",
+        folder.path().join("config").display()
+    );
     assert_eq!(
         envelope["result"]["args"],
-        serde_json::json!(["mcp", "--project", project, runtime]),
+        serde_json::json!(["mcp", "--project", project, config, runtime]),
         "{envelope}"
     );
     let config: Value =
