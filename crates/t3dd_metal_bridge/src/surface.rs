@@ -562,6 +562,8 @@ pub(crate) fn layer_texture_object(
         kind: MemoryKind::Device,
         usage: TextureUsage::RENDER_TARGET,
         placed: false,
+        // The layer's own: no record of access (`docs/design/gpu.md` amendment 65 line 3).
+        access: None,
     })
 }
 

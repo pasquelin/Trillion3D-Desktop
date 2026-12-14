@@ -388,5 +388,21 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         B::ButtonRowInvalid => GpuError::InvalidDescription {
             reason: "the row of the buttons of the system",
         },
+        // The check of the declared accesses and the seal of the artifacts of the boundary
+        // (`docs/design/gpu.md` amendment 62): no call of this realization meets them before
+        // `gpu-L5` and `metal-dessin`, which give them their own forms (amendment 65 line 2).
+        B::CutMissing { .. } => GpuError::InvalidDescription {
+            reason: "an access declared without the cut or the wait that orders it",
+        },
+        B::AccessRecordsFull { .. } => GpuError::NativeRefused {
+            object: "a record of the check of the declared accesses, its table full",
+        },
+        B::ArtifactUnsealed => GpuError::InvalidDescription {
+            reason: "bytes of a shader outside their seal",
+        },
+        B::ArtifactNeedsUnsupported { .. } => GpuError::PathBlocked {
+            capability: "shader",
+            reason: "an artifact needs what the device does not carry",
+        },
     }
 }

@@ -15,9 +15,11 @@
 //!   second for the copies of the pass before the cut, named by the stages of a pass of copy
 //!   alone (the validation of Metal refuses any other stage in the barrier of an encoder).
 //! - **Metal 3**: one fence per native queue, owned by the device; every pass updates it as it
-//!   ends, at its widest stage; a cut ends the open pass (a pass of copy of Metal 3 has no
-//!   barrier inside) and makes the next pass of each work it holds back wait for it, whether in
-//!   the same batch or at the start of the next batch of the queue. A pass that waits and updates
+//!   ends, at its widest stage; a cut ends the open pass of copy or render pass (a pass of copy of
+//!   Metal 3 has no barrier inside) and makes the next pass of each work it holds back wait for
+//!   it, whether in the same batch or at the start of the next batch of the queue. A pass of
+//!   compute stays open: its next dispatch waits for the fence, then for a barrier of memory
+//!   (amendment 5 line 1). A pass that waits and updates
 //!   waits first, then updates. Apple: a wait waits for "all update commands you encode for the
 //!   same fence in the other relevant, producing passes", the passes of other command buffers of
 //!   the same queue included (*Synchronizing passes with a fence*, read and interpreted: every
@@ -36,8 +38,8 @@
 
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
-    MTL4CommandEncoder, MTL4VisibilityOptions, MTLBlitCommandEncoder, MTLFence,
-    MTLRenderCommandEncoder, MTLRenderStages, MTLStages,
+    MTL4CommandEncoder, MTL4VisibilityOptions, MTLBarrierScope, MTLBlitCommandEncoder,
+    MTLComputeCommandEncoder, MTLFence, MTLRenderCommandEncoder, MTLRenderStages, MTLStages,
 };
 
 use crate::BridgeError;
@@ -51,6 +53,8 @@ impl PassStages {
     pub const COPY: Self = Self(1);
     /// A render pass, its attachments included.
     pub const RENDER: Self = Self(1 << 1);
+    /// The dispatches of a pass of compute (`docs/design/gpu.md` amendment 62 line 3 (e)).
+    pub const COMPUTE: Self = Self(1 << 2);
 
     /// Both sets of stages.
     #[must_use]
@@ -83,6 +87,9 @@ impl PassStages {
         }
         if self.contains(Self::RENDER) {
             native |= METAL4_RENDER_STAGES;
+        }
+        if self.contains(Self::COMPUTE) {
+            native |= MTLStages::Dispatch;
         }
         native
     }
@@ -159,23 +166,24 @@ pub(crate) fn metal4_barrier(encoder: &ProtocolObject<dyn MTL4CommandEncoder>, c
     1
 }
 
-/// Metal 4: `cut` between two commands of the open pass of copy `encoder` (P139): the barrier of
-/// the queue, which waits for the passes before; then, when the cut waits for copies and the next
-/// command is one, the barrier of the encoder, which waits for the copies of this pass before the
-/// cut, with the stages of a pass of copy alone (the validation of Metal refuses any other stage
-/// in the barrier of an encoder). The pass stays open. One or two messages: how many.
-pub(crate) fn metal4_barriers_in_copy_pass(
+/// Metal 4: `cut` between two commands of the open pass `encoder`, whose work is `kind`, a pass of
+/// copy or of compute (P139; amendment 5 line 1): the barrier of the queue, which waits for the
+/// passes before; then, when the cut waits for the work of `kind` and the next command is of it,
+/// the barrier of the encoder, which waits for the commands of this pass before the cut, with the
+/// stages of `kind` alone (the validation of Metal refuses any other stage in the barrier of an
+/// encoder). The pass stays open. One or two messages: how many.
+pub(crate) fn metal4_barriers_in_pass(
     encoder: &ProtocolObject<dyn MTL4CommandEncoder>,
     cut: Cut,
+    kind: PassStages,
 ) -> u32 {
     let queue = metal4_barrier(encoder, cut);
-    let copies = PassStages::COPY;
-    if !cut.before.contains(copies) || !cut.after.contains(copies) {
+    if !cut.before.contains(kind) || !cut.after.contains(kind) {
         return queue;
     }
     encoder.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions(
-        copies.metal4(),
-        copies.metal4(),
+        kind.metal4(),
+        kind.metal4(),
         MTL4VisibilityOptions::Device,
     );
     queue + 1
@@ -200,6 +208,34 @@ pub(crate) fn metal3_copy_consumes(
     encoder.waitForFence(fence);
     1
 }
+
+/// Metal 3: the pass of compute `encoder` updates `fence` at its end (the producing side, P139).
+/// One message.
+pub(crate) fn metal3_compute_produces(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    fence: &ProtocolObject<dyn MTLFence>,
+) -> u32 {
+    encoder.updateFence(fence);
+    1
+}
+
+/// Metal 3: a cut inside the pass of compute `encoder`, before its next dispatch (§3.9; amendment 5
+/// line 1): the wait for `fence`, which orders the passes before; then the barrier of memory, which
+/// orders the dispatches of this pass before the cut, the dispatches before it keeping their
+/// overlap. At the start of the pass the barrier orders nothing more, and is written all the same:
+/// one shape. Two messages.
+pub(crate) fn metal3_compute_consumes(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    fence: &ProtocolObject<dyn MTLFence>,
+) -> u32 {
+    encoder.waitForFence(fence);
+    encoder.memoryBarrierWithScope(MTLBarrierScope::Buffers | MTLBarrierScope::Textures);
+    WAIT_AND_BARRIER
+}
+
+/// Fixed (structure): the messages of a cut inside a pass of compute of Metal 3: the wait, then
+/// the barrier of memory.
+const WAIT_AND_BARRIER: u32 = 2;
 
 /// Metal 3: the render pass `encoder` updates `fence` after its stages (the producing side). One
 /// message.

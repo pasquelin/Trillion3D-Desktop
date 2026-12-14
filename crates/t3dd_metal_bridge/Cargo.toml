@@ -78,9 +78,11 @@ crossbeam-queue = { workspace = true }
 # the size of the line comes from the library, by target, never written here. No feature.
 crossbeam-utils = { workspace = true }
 # The queue of the main thread, in safe Rust (docs/design/gpu.md §10): the end
-# of a surface let go off the main thread, asked of the main queue without waiting. `alloc` alone
-# (`exec_async` boxes its closure; `main` and `exec_async` are under no other feature).
-dispatch2 = { workspace = true, features = ["alloc"] }
+# of a surface let go off the main thread, asked of the main queue without waiting: `alloc`
+# (`exec_async` boxes its closure; `main` and `exec_async` are under no other feature); and the
+# data a library of Metal is made of (`DispatchData::from_boxed`, under `block2`, amendment 62
+# line 4: the one copy of the bytes of an artifact, hashed, then read by Metal).
+dispatch2 = { workspace = true, features = ["alloc", "block2"] }
 # The files of Foundation the surface names: the geometry of a view, the main run loop and its
 # modes (docs/design/gpu.md §3.20); the list of the children of a view and its walk, which the
 # buttons of a window read (`NSArray`, `NSEnumerator`; F35, P210); the range of a fill (`NSRange`,
@@ -88,8 +90,36 @@ dispatch2 = { workspace = true, features = ["alloc"] }
 # (`NSPageSize`, under `NSZone`; docs/design/gpu.md amendment 21 line 8 (d)): declared here
 # because the code uses them, even where another crate pulls them too.
 objc2-foundation = { workspace = true, features = ["NSArray", "NSEnumerator", "NSGeometry", "NSRange", "NSRunLoop", "NSString", "NSZone", "objc2-core-foundation"] }
-# The times of a presentation (`CFTimeInterval`, F21 `present`, P158).
-objc2-metal = { workspace = true, features = ["objc2-core-foundation"] }
+# The times of a presentation (`CFTimeInterval`, F21 `present`, P158). The drawing
+# (docs/design/gpu.md amendment 62 lines 3 and 5): a library made of the bytes of a `metallib`
+# (`dispatch2`, `MTLLibrary`); the pipelines of render and of compute, by the compiler of Metal 4
+# and by the device under Metal 3; the states of depth and stencil; the argument tables of Metal 4;
+# the passes of compute; the addresses on the GPU of the indirect arguments.
+objc2-metal = { workspace = true, features = [
+    "objc2-core-foundation",
+    "dispatch2",
+    "MTLArgument",
+    "MTLComputeCommandEncoder",
+    "MTLComputePipeline",
+    "MTLDepthStencil",
+    "MTLGPUAddress",
+    "MTLLibrary",
+    "MTLPipeline",
+    "MTLRenderPipeline",
+    "MTL4ArgumentTable",
+    "MTL4Compiler",
+    "MTL4CompilerTask",
+    "MTL4ComputePipeline",
+    "MTL4FunctionDescriptor",
+    "MTL4LibraryFunctionDescriptor",
+    "MTL4PipelineState",
+    "MTL4RenderPipeline",
+] }
+# The verification of the signed table of a package of shaders (docs/design/gpu.md §3.14, P18,
+# P94; amendment 62 line 3 (a)): Ed25519, without the default features (no drawing of keys, no
+# signature: the boundary verifies only); and the BLAKE3 hash of the table and of each artifact.
+ed25519-compact = { workspace = true }
+blake3 = { workspace = true }
 # The color space of the layer (`setColorspace`).
 objc2-quartz-core = { workspace = true, features = ["objc2-core-graphics"] }
 # The color spaces made from their names, and the names read (P191); under macOS, which device of

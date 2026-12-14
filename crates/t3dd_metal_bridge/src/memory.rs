@@ -28,6 +28,7 @@ use objc2_metal::{
     MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
 };
 
+use crate::access::AccessLease;
 use crate::device::{BridgeDevice, ObjectKind};
 use crate::residency::ServiceHome;
 use crate::table::{NativeSlot, NativeTable, ViewWait};
@@ -113,6 +114,10 @@ impl BufferUsage {
     pub const SHADER_READ: Self = Self(1 << 2);
     /// Written by a shader, through its case in the table.
     pub const SHADER_WRITE: Self = Self(1 << 3);
+    /// The arguments of an indirect draw or dispatch, read by the GPU (P214; `docs/design/gpu.md`
+    /// amendment 62 line 5 (b)): Metal has no use of a buffer, so the boundary translates it into
+    /// nothing; it compares it.
+    pub const INDIRECT: Self = Self(1 << 4);
 
     /// Both sets of uses.
     #[must_use]
@@ -398,6 +403,16 @@ pub(crate) struct BufferObject {
     pub(crate) usage: BufferUsage,
     /// Placed in a heap: its residency is the heap's.
     pub(crate) placed: bool,
+    /// Its record of the check of the declared accesses, when the check is reserved and the
+    /// caller made it (§3.9): given back with it.
+    pub(crate) access: Option<AccessLease>,
+}
+
+impl BufferObject {
+    /// The same buffer, holding the record `access`.
+    pub(crate) fn with_access(self, access: Option<AccessLease>) -> Self {
+        Self { access, ..self }
+    }
 }
 
 /// A texture, with what the boundary checks against at each use.
@@ -411,6 +426,15 @@ pub(crate) struct TextureObject {
     pub(crate) usage: TextureUsage,
     /// Placed in a heap: its residency is the heap's.
     pub(crate) placed: bool,
+    /// Its record of the check of the declared accesses, as [`BufferObject::access`].
+    pub(crate) access: Option<AccessLease>,
+}
+
+impl TextureObject {
+    /// The same texture, holding the record `access`.
+    pub(crate) fn with_access(self, access: Option<AccessLease>) -> Self {
+        Self { access, ..self }
+    }
 }
 
 /// What a slot of the table holds.
@@ -437,6 +461,12 @@ pub(crate) enum NativeObject {
     /// device (under Metal 4, the layer's own set holds the images of the layer, P180). No view of
     /// it is made: a view would name it past the presentation of its image.
     LayerTexture(TextureObject),
+    /// A pipeline of render (`docs/design/gpu.md` amendment 62 line 3 (a)).
+    RenderPipeline(crate::pipeline::RenderPipelineObject),
+    /// A pipeline of compute.
+    ComputePipeline(crate::pipeline::ComputePipelineObject),
+    /// A state of depth and stencil (amendment 62 line 3 (b)).
+    DepthStencil(crate::depth_stencil::DepthStencilObject),
 }
 
 impl NativeObject {
@@ -449,6 +479,9 @@ impl NativeObject {
                 ObjectKind::Texture
             }
             Self::HeapAnchor => ObjectKind::Heap,
+            Self::RenderPipeline(_) | Self::ComputePipeline(_) | Self::DepthStencil(_) => {
+                ObjectKind::Pipeline
+            }
         }
     }
 
@@ -467,7 +500,12 @@ impl NativeObject {
     pub(crate) fn holds_native(&self) -> bool {
         matches!(
             self,
-            Self::Buffer(_) | Self::Texture(_) | Self::TextureView { .. }
+            Self::Buffer(_)
+                | Self::Texture(_)
+                | Self::TextureView { .. }
+                | Self::RenderPipeline(_)
+                | Self::ComputePipeline(_)
+                | Self::DepthStencil(_)
         )
     }
 
@@ -596,6 +634,7 @@ pub(crate) fn new_buffer(
         kind: desc.kind,
         usage: desc.usage,
         placed: false,
+        access: None,
     })
 }
 
@@ -625,6 +664,7 @@ fn texture_object(
         kind: desc.kind,
         usage: desc.usage,
         placed,
+        access: None,
     }
 }
 
@@ -933,6 +973,7 @@ pub(crate) fn place_buffer(
         kind: desc.kind,
         usage: desc.usage,
         placed: true,
+        access: None,
     })
 }
 
@@ -1054,6 +1095,18 @@ impl BindTable {
             ProtocolObject::from_ref(&*self.neutral_texture_object.0),
             ProtocolObject::from_ref(&*self.neutral_buffer_object.0),
         ]
+    }
+
+    /// The buffer of the cases, whose address a pass of render or of compute poses at the binding
+    /// of the resources (§3.7, P138).
+    pub(crate) fn cases_buffer(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.buffer.0
+    }
+
+    /// The buffer posed at the binding of the samplers until the table of the samplers exists
+    /// (`docs/design/gpu.md` amendment 62 line 3 (c)): the neutral buffer, of zeros.
+    pub(crate) fn samplers_stand_in(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.neutral_buffer_object.0
     }
 
     /// Takes the case `case` for a view (P15): refused past the table or if a view holds it.
