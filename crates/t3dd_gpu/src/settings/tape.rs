@@ -1489,13 +1489,13 @@ mod tests {
         service: u64,
         participants: u64,
     ) -> t3dd_settings::SettingsRegistry {
-        use t3dd_base::{HostKind, HostProfile, ModuleName};
+        use t3dd_base::{HostKind, HostProfile};
         use t3dd_settings::{CommandLineSetting, EntryValue, SettingsBuilder};
         let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
         t3dd_tasks::declare_sets(&mut builder).unwrap_or_else(|error| panic!("{error}"));
         for set in [GpuFlightSettings::DECL, GpuPoolSettings::DECL] {
             builder
-                .add_set(ModuleName("gpu"), set)
+                .add_set(crate::MODULE_NAME, set)
                 .unwrap_or_else(|error| panic!("{error}"));
         }
         let given = [

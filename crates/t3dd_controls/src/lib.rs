@@ -25,3 +25,7 @@ mod public_surface_tests;
 
 #[cfg(test)]
 mod module_tests;
+
+/// The name of the module, as its manifest declares it: the one the tests freeze its sets under.
+#[cfg(test)]
+const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("controls");
