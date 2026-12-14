@@ -101,7 +101,7 @@ pub struct ModuleHostValues {
     /// The works of the background a module holds at once, posted and not taken back yet
     /// (`module.background_per_module`, declared by the facade): the cases of the shelf of a
     /// module. Read when the host is born.
-    pub background_per_module: u32,
+    pub background_per_module: NonZeroUsize,
 }
 
 /// Where the settings of the core of the engine are applied when the host has tracks: node S3
@@ -518,10 +518,7 @@ impl ModuleHost {
             reasons: ReasonTable::new(values.blocked_reasons_kept),
         };
         let background = BackgroundValues {
-            per_module: usize::try_from(values.background_per_module)
-                .ok()
-                .and_then(NonZeroUsize::new)
-                .unwrap_or(NonZeroUsize::MIN),
+            per_module: values.background_per_module,
             clock,
         };
         let board = Arc::new(ModuleBoard::new(
@@ -1376,7 +1373,7 @@ mod test_kit {
             switch_requests_per_module: 4,
             switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(63),
             blocked_reasons_kept: 16,
-            background_per_module: 16,
+            background_per_module: NonZeroUsize::MIN.saturating_add(15),
         }
     }
 

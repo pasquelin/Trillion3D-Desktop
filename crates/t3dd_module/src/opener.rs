@@ -344,16 +344,33 @@ impl ModuleOpener {
         traits: JobTraits,
     ) -> Result<BackgroundTicket, EngineError> {
         let counts = &self.board.counts;
+        let posted = self.post_background(work, traits);
+        let counted = match posted {
+            Ok(_) => &counts.background_posted,
+            Err(_) => &counts.background_refused,
+        };
+        counted.fetch_add(1, Ordering::Relaxed);
+        posted
+    }
+
+    /// The post of `spawn_background`, uncounted.
+    fn post_background(
+        &self,
+        work: Box<dyn BackgroundWork>,
+        traits: JobTraits,
+    ) -> Result<BackgroundTicket, EngineError> {
+        let module = self.life.module;
         if !self.lives() {
-            counts.background_refused.fetch_add(1, Ordering::Relaxed);
-            drop_caught(counts, self.life.module, work);
-            return Err(revoked(self.life.module));
+            drop_caught(&self.board.counts, module, work);
+            return Err(revoked(module));
         }
-        let shelf = self.board.shelf_made(self.place);
-        let Some(ticket) = shelf.and_then(crate::background::BackgroundShelf::reserve) else {
-            counts.background_refused.fetch_add(1, Ordering::Relaxed);
-            drop_caught(counts, self.life.module, work);
-            return Err(busy(self.life.module));
+        let reserved = self
+            .board
+            .shelf_made(self.place)
+            .and_then(|shelf| Some((shelf, shelf.reserve()?)));
+        let Some((shelf, ticket)) = reserved else {
+            drop_caught(&self.board.counts, module, work);
+            return Err(busy(module));
         };
         let name = work.name();
         let now = self.board.background.clock.now();
@@ -367,44 +384,30 @@ impl ModuleOpener {
             board: &self.board,
             place: self.place,
         };
-        let posted = shelf.map(|shelf| {
-            shelf.post(
-                ticket,
-                (self.life.instance, name, traits, now),
-                || self.opener.spawn_job(job, traits),
-                (
-                    || self.lives(),
-                    |job| {
-                        self.opener.cancel_job(job);
-                    },
-                ),
-                &look,
-            )
-        });
+        let posted = shelf.post(
+            ticket,
+            (self.life.instance, name, traits, now),
+            || self.opener.spawn_job(job, traits),
+            (
+                || self.lives(),
+                |job| {
+                    self.opener.cancel_job(job);
+                },
+            ),
+            &look,
+        );
         match posted {
-            Some(Ok(())) => {
-                counts.background_posted.fetch_add(1, Ordering::Relaxed);
-                Ok(ticket)
-            }
-            Some(Err(PostRefused::Scheduler(error))) => {
-                counts.background_refused.fetch_add(1, Ordering::Relaxed);
-                Err(EngineError::new(
-                    error.code(),
-                    t3dd_base::message!(
-                        "the scheduler refused the work of the background {work} of the module {module}",
-                        work = name,
-                        module = self.life.module.0
-                    ),
-                ))
-            }
-            Some(Err(PostRefused::LifeEnded)) => {
-                counts.background_refused.fetch_add(1, Ordering::Relaxed);
-                Err(revoked(self.life.module))
-            }
-            Some(Err(PostRefused::NoCase)) | None => {
-                counts.background_refused.fetch_add(1, Ordering::Relaxed);
-                Err(busy(self.life.module))
-            }
+            Ok(()) => Ok(ticket),
+            Err(PostRefused::Scheduler(error)) => Err(EngineError::new(
+                error.code(),
+                t3dd_base::message!(
+                    "the scheduler refused the work of the background {work} of the module {module}",
+                    work = name,
+                    module = module.0
+                ),
+            )),
+            Err(PostRefused::LifeEnded) => Err(revoked(module)),
+            Err(PostRefused::NoCase) => Err(busy(module)),
         }
     }
 
@@ -415,16 +418,8 @@ impl ModuleOpener {
     /// held: false once its end was handed, or for a ticket of another life. Out of a step; the
     /// lock of its case held for one comparison.
     pub fn cancel_background(&self, ticket: BackgroundTicket) -> bool {
-        let shelf = self
-            .board
-            .entries
-            .get(self.place)
-            .and_then(|entry| entry.background.get());
-        let Some(job) = shelf.and_then(|shelf| shelf.cancel(ticket, self.life.instance)) else {
-            return false;
-        };
-        self.opener.cancel_job(job);
-        true
+        self.board
+            .cancel_background(self.place, ticket, self.life.instance, Some(&self.opener))
     }
 }
 

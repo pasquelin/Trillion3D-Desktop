@@ -328,18 +328,23 @@ pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus 
 }
 
 /// What `module.background.list` says of the works of the background of the module at `place` on
-/// `board`, appended to `rows`: one row per case taken, under its lock for a copy — its job read in
-/// the scheduler after.
-fn background_rows(board: &ModuleBoard, place: usize, rows: &mut Vec<BackgroundEntry>) {
-    let Some(entry) = board.entries.get(place) else {
-        return;
-    };
-    let Some(shelf) = entry.background.get() else {
+/// `board`, appended to `rows`: one row per case taken — the one of `only` alone, when given —,
+/// under its lock for a copy, its job read in the scheduler after.
+fn background_rows(
+    board: &ModuleBoard,
+    place: usize,
+    only: Option<BackgroundTicket>,
+    rows: &mut Vec<BackgroundEntry>,
+) {
+    let Some((entry, shelf)) = board.shelf(place) else {
         return;
     };
     let now = board.background.clock.now();
     let tasks = board.tasks.get();
     shelf.each_held(|case, held, cancelled| {
+        if only.is_some_and(|ticket| ticket != BackgroundTicket::new(case, held.sequence)) {
+            return;
+        }
         let state = tasks.map_or(SteppedJobState::Finished, |tasks| tasks.job_state(held.job));
         let (state, permille, stage) = match state {
             SteppedJobState::Queued { permille, stage } => ("queued", permille, stage),
@@ -372,26 +377,6 @@ const ENDED_PERMILLE: u32 = {
     assert!(t3dd_base::PERMILLE <= u32::MAX as u64);
     t3dd_base::PERMILLE as u32
 };
-
-/// Cancels the work of the background of `ticket` of the living life of the module at `place` on
-/// `board` (`module.background.cancel`): the path of `ModuleOpener::cancel_background`. Whether
-/// the ticket was still held.
-fn cancel_background(board: &ModuleBoard, place: usize, ticket: BackgroundTicket) -> bool {
-    let Some(entry) = board.entries.get(place) else {
-        return false;
-    };
-    let Some(job) = entry
-        .background
-        .get()
-        .and_then(|shelf| shelf.cancel(ticket, entry.living()))
-    else {
-        return false;
-    };
-    if let Some(tasks) = board.tasks.get() {
-        tasks.cancel_job(job);
-    }
-    true
-}
 
 /// What `module.get_switch_outcome` answers for the request of `invocation` on `board`, the
 /// codes named from `registry`: the places first, then the ring of the outcomes. At a command
@@ -645,7 +630,7 @@ mod set {
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
     };
 
-    use super::{SWITCH_ANSWER, background_rows, board_of, cancel_background, invocation_of};
+    use super::{SWITCH_ANSWER, background_rows, board_of, invocation_of};
     use crate::background::BackgroundTicket;
     use crate::codes::BLOCKED as MODULE_BLOCKED;
     use crate::codes::{ABSENT, HOST_STOPPED, REQUIRED, SWITCHES_BUSY, UNKNOWN};
@@ -1479,10 +1464,10 @@ mod set {
         let board = board_of(ctx.registry())?;
         let mut works = Vec::new();
         match &args.module {
-            Some(name) => background_rows(board, board.present_place(name)?, &mut works),
+            Some(name) => background_rows(board, board.present_place(name)?, None, &mut works),
             None => {
                 for place in 0..board.entries.len() {
-                    background_rows(board, place, &mut works);
+                    background_rows(board, place, None, &mut works);
                 }
             }
         }
@@ -1535,7 +1520,8 @@ mod set {
         let board = board_of(ctx.registry())?;
         let place = board.present_place(&args.module)?;
         let ticket = BackgroundTicket::new(args.case, args.sequence);
-        result.cancelled = cancel_background(board, place, ticket);
+        let living = board.entries.get(place).map_or(0, |entry| entry.living());
+        result.cancelled = board.cancel_background(place, ticket, living, board.tasks.get());
         Ok(if result.cancelled {
             Applied::Done
         } else {
@@ -1552,10 +1538,9 @@ mod set {
         let board = board_of(ctx.registry())?;
         let place = board.present_place(&args.module)?;
         let mut works = Vec::new();
-        background_rows(board, place, &mut works);
-        let named = works
-            .iter()
-            .find(|work| work.case == args.case && work.sequence == args.sequence);
+        let ticket = BackgroundTicket::new(args.case, args.sequence);
+        background_rows(board, place, Some(ticket), &mut works);
+        let named = works.first();
         Ok(Plan {
             summary: match named {
                 Some(work) => format!(

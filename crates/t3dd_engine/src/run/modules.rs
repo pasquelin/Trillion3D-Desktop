@@ -58,7 +58,10 @@ fn host_values(
             state.switch_outcomes_kept,
         )?,
         blocked_reasons_kept: usize::try_from(state.blocked_reasons_kept).unwrap_or(usize::MAX),
-        background_per_module: module.background_per_module,
+        background_per_module: count(
+            ModuleSettings::BACKGROUND_PER_MODULE_NAME,
+            module.background_per_module,
+        )?,
     };
     let reads = BirthReads {
         history_records: module.history_records,

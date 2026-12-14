@@ -586,7 +586,10 @@ fn a_work_ended_while_stopping_is_handed_once_on_again() -> Outcome {
 /// The values of a host whose modules hold `cases` works of the background at once.
 fn holding(cases: u32) -> ModuleHostValues {
     ModuleHostValues {
-        background_per_module: cases,
+        background_per_module: usize::try_from(cases)
+            .ok()
+            .and_then(core::num::NonZeroUsize::new)
+            .unwrap_or(core::num::NonZeroUsize::MIN),
         ..values()
     }
 }

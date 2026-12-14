@@ -107,8 +107,8 @@ impl ServeReport {
 
 /// What the hand of the ends of a module's works of the background left to its service.
 enum EndsLeft {
-    /// Every end handed: its `serve` comes.
-    Served,
+    /// Every end handed — whether one was —: its `serve` comes.
+    Served(bool),
     /// It waits for the next lot, its flag up: the lock of a case was held, or it went off.
     Later,
     /// The share of the lot is spent, its flag up: the pass stops.
@@ -1096,16 +1096,22 @@ impl ModuleHost {
             if !self.take_service(place) {
                 continue;
             }
-            match self.take_ends(place, ctx, registry, share, report) {
-                EndsLeft::Served => {}
+            let handed = match self.take_ends(place, ctx, registry, share, report) {
+                EndsLeft::Served(handed) => handed,
                 EndsLeft::Later => continue,
                 EndsLeft::ShareSpent => return false,
-            }
-            let began = share.unit_start(&self.clock);
-            if !share.may_go(began) {
-                self.raise_again(place);
-                return false;
-            }
+            };
+            // The clock read again only when ends took a part of the share.
+            let began = if handed {
+                let began = share.unit_start(&self.clock);
+                if !share.may_go(began) {
+                    self.raise_again(place);
+                    return false;
+                }
+                began
+            } else {
+                began
+            };
             let Phase::On(running) = &mut self.modules[place].phase else {
                 continue;
             };
@@ -1151,23 +1157,21 @@ impl ModuleHost {
         share: &mut Share,
         report: &mut ServeReport,
     ) -> EndsLeft {
-        // A module that never posted pays one load, never the count of the board.
-        let posted = self
+        // A module that never posted, or whose works have not ended, pays a few loads, never the
+        // count of the board.
+        let waiting = self
             .board
-            .entries
-            .get(place)
-            .is_some_and(|entry| entry.background.get().is_some());
-        if !posted {
-            return EndsLeft::Served;
+            .shelf(place)
+            .is_some_and(|(_, shelf)| shelf.ends_waiting());
+        if !waiting {
+            return EndsLeft::Served(false);
         }
         let board = Arc::clone(&self.board);
-        let Some(entry) = board.entries.get(place) else {
-            return EndsLeft::Served;
-        };
-        let Some(shelf) = entry.background.get() else {
-            return EndsLeft::Served;
+        let Some((entry, shelf)) = board.shelf(place) else {
+            return EndsLeft::Served(false);
         };
         let living = self.modules[place].instance;
+        let mut handed_any = false;
         loop {
             let began = share.unit_start(&self.clock);
             if !share.may_go(began) {
@@ -1176,7 +1180,7 @@ impl ModuleHost {
                 return EndsLeft::ShareSpent;
             }
             let done = match shelf.take_end(living) {
-                TakenEnd::Empty => return EndsLeft::Served,
+                TakenEnd::Empty => return EndsLeft::Served(handed_any),
                 TakenEnd::Retry => {
                     board
                         .counts
@@ -1201,6 +1205,7 @@ impl ModuleHost {
                 drop_caught(&board.counts, entry.name, done);
                 return EndsLeft::Later;
             };
+            handed_any = true;
             let handed = caught(|| running.background_done(done, ctx));
             if handed.is_none() {
                 report.failed += self.fail_running(place, ctx, registry, "background_done");
@@ -1217,10 +1222,9 @@ impl ModuleHost {
     /// Raises again the flag of service of the module at `place`, taken for a pass that leaves
     /// it work, and asks the next lot: the conductor woken once.
     fn raise_again(&self, place: usize) {
-        if let Some(entry) = self.board.entries.get(place) {
-            entry.raise_service();
+        if let Some(module) = self.modules.get(place) {
+            self.board.request_service(place, module.instance);
         }
-        self.board.wake();
     }
 
     /// Keeps `due`, the due the module at `place` gave at the end of its service, `ended`: a due

@@ -602,6 +602,11 @@ impl<K: ShelfKit> Shelf<K> {
     /// is written.
     pub(crate) fn ends_wait(&self) -> bool {
         K::fence(Ordering::SeqCst);
+        self.ends_waiting()
+    }
+
+    /// Whether an end waits: one look at the queue of the ends, without a barrier.
+    pub(crate) fn ends_waiting(&self) -> bool {
         self.ended.len() > 0
     }
 
@@ -792,8 +797,7 @@ impl BackgroundJob {
 
     /// The entry of its module and its shelf.
     fn shelf(&self) -> Option<(&BoardEntry, &BackgroundShelf)> {
-        let entry = self.board.entries.get(self.place)?;
-        Some((entry, entry.background.get()?))
+        self.board.shelf(self.place)
     }
 
     /// Pushes its end, `end` (`None`: let go), once.
@@ -842,49 +846,47 @@ impl BackgroundJob {
     }
 }
 
+/// What a step of a job found.
+enum Stepped {
+    /// Its life ended: nothing more is played.
+    LifeEnded,
+    /// The work goes on.
+    Continue,
+    /// The work ended; whether its case was cancelled.
+    Done { cancelled: bool },
+    /// Nothing to play: no entry, no shelf, or no work.
+    Gone,
+}
+
 impl SteppedJob for BackgroundJob {
     fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
         // The fields borrowed apart: the board read, the work stepped.
-        let stepped = {
-            let Some(entry) = self.board.entries.get(self.place) else {
-                self.done = true;
-                return JobStep::Done;
-            };
-            let Some(cancelled) = entry
-                .background
-                .get()
-                .and_then(|shelf| shelf.case(self.ticket.case))
-                .map(|case| &case.cancelled)
-            else {
-                self.done = true;
-                return JobStep::Done;
-            };
-            if !entry.lives(self.instance) {
-                None
-            } else if let Some(work) = self.work.as_mut() {
-                let context = BackgroundContext {
-                    task: ctx,
-                    cancelled,
-                    entry,
-                    instance: self.instance,
-                };
-                Some(match work.step(&context) {
-                    BackgroundStep::Continue => None,
-                    BackgroundStep::Done => Some(cancelled.load(Ordering::Acquire)),
-                })
-            } else {
-                self.done = true;
-                return JobStep::Done;
-            }
+        let stepped = match (self.board.shelf(self.place), self.work.as_mut()) {
+            (Some((entry, shelf)), Some(work)) => match shelf.case(self.ticket.case) {
+                None => Stepped::Gone,
+                Some(_) if !entry.lives(self.instance) => Stepped::LifeEnded,
+                Some(case) => {
+                    let context = BackgroundContext {
+                        task: ctx,
+                        cancelled: &case.cancelled,
+                        entry,
+                        instance: self.instance,
+                    };
+                    match work.step(&context) {
+                        BackgroundStep::Continue => Stepped::Continue,
+                        BackgroundStep::Done => Stepped::Done {
+                            cancelled: case.cancelled.load(Ordering::Acquire),
+                        },
+                    }
+                }
+            },
+            _ => Stepped::Gone,
         };
         match stepped {
-            // Its life ended: nothing more is played.
-            None => {
-                self.let_go_ended();
-                JobStep::Done
-            }
-            Some(None) => JobStep::Continue,
-            Some(Some(cancelled)) => {
+            Stepped::Continue => return JobStep::Continue,
+            Stepped::Gone => self.done = true,
+            Stepped::LifeEnded => self.let_go_ended(),
+            Stepped::Done { cancelled } => {
                 let end = self.work.take().map(|work| {
                     if cancelled {
                         BackgroundEnd::Cancelled(work)
@@ -893,9 +895,9 @@ impl SteppedJob for BackgroundJob {
                     }
                 });
                 self.push(end);
-                JobStep::Done
             }
         }
+        JobStep::Done
     }
 
     fn name(&self) -> &'static str {

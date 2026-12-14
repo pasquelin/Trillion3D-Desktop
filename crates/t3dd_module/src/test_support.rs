@@ -24,7 +24,7 @@ const INSTALL_BUDGET_FRACTION: f64 = 0.25;
 const PREPARE_WARN: NanoDuration = NanoDuration(100_000_000);
 /// Fixed (structure): the works of the background a module of a host of the tests holds at once,
 /// the default the facade declares for `module.background_per_module`.
-pub const TEST_BACKGROUND_PER_MODULE: u32 = 16;
+const TEST_BACKGROUND_PER_MODULE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(15);
 
 /// Fixed (structure): the threads of their own the modules of a host of the tests may take, far
 /// more than a test starts.

@@ -33,7 +33,7 @@ use super::switch_outcomes::{
 use super::switch_queue::{
     Deposit, HELD_OUTCOME_WORDS, Hardware, PlaceRead, PlaceState, PlaceUse, SwitchQueue,
 };
-use crate::background::{BackgroundShelf, Ended};
+use crate::background::{BackgroundShelf, BackgroundTicket, Ended};
 use crate::codes;
 use crate::contract::PresentModule;
 use crate::declarations::{DeclaredAccount, ModuleDeclarations};
@@ -778,16 +778,42 @@ impl ModuleBoard {
         )
     }
 
+    /// The entry of the module at `place` and its shelf, once it posted: two loads.
+    pub(crate) fn shelf(&self, place: usize) -> Option<(&BoardEntry, &BackgroundShelf)> {
+        let entry = self.entries.get(place)?;
+        Some((entry, entry.background.get()?))
+    }
+
+    /// Cancels the work of the background of `ticket`, posted by the life `instance` of the
+    /// module at `place`: its flag raised under the lock of its case, then its job cancelled in
+    /// the scheduler by `opener`. Whether the ticket was still held — false once its end was
+    /// handed, or for a ticket of another life.
+    pub(crate) fn cancel_background(
+        &self,
+        place: usize,
+        ticket: BackgroundTicket,
+        instance: u32,
+        opener: Option<&TaskOpener>,
+    ) -> bool {
+        let Some(job) = self
+            .shelf(place)
+            .and_then(|(_, shelf)| shelf.cancel(ticket, instance))
+        else {
+            return false;
+        };
+        if let Some(opener) = opener {
+            opener.cancel_job(job);
+        }
+        true
+    }
+
     /// Ends the works of the background of the life `instance` of the module at `place`, after
     /// its revocation and the emptying of the box of its facts (`docs/design/core.md` amendment
     /// 86 point 6 (c)): each work of that life cancelled in the scheduler by `opener`, then the
     /// ends waiting dropped caught, their cases given back. Never a wait: a case whose lock is
     /// held is passed.
     pub(crate) fn end_life_works(&self, place: usize, instance: u32, opener: Option<&TaskOpener>) {
-        let Some(entry) = self.entries.get(place) else {
-            return;
-        };
-        let Some(shelf) = entry.background.get() else {
+        let Some((entry, shelf)) = self.shelf(place) else {
             return;
         };
         shelf.end_life(
@@ -829,10 +855,7 @@ impl ModuleBoard {
     /// Drops every end waiting on the shelf of the module at `place`, caught: once the host is
     /// gone.
     pub(crate) fn drop_ends(&self, place: usize) {
-        let Some(entry) = self.entries.get(place) else {
-            return;
-        };
-        if let Some(shelf) = entry.background.get() {
+        if let Some((entry, shelf)) = self.shelf(place) {
             shelf.drop_ends(|ended| self.drop_end(entry.name, ended));
         }
     }
