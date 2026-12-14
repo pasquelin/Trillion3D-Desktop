@@ -83,38 +83,41 @@ const fn type_kind_tag(kind: TypeKind) -> u8 {
     }
 }
 
+/// The hash with the tag of a kind of value mixed in.
+const fn tag(hash: Fnv, tag: ValueKindTag) -> Fnv {
+    hash.byte(tag as u8)
+}
+
 /// Mixes the kind of a value: its stable tag and what it carries.
 const fn mix_value_kind(hash: Fnv, kind: ValueKind) -> Fnv {
     match kind {
-        ValueKind::Bool => hash.byte(ValueKindTag::Boolean as u8),
-        ValueKind::Int { bits, signed } => hash
-            .byte(ValueKindTag::Int as u8)
-            .byte(bits)
-            .byte(signed as u8),
-        ValueKind::Float { bits } => hash.byte(ValueKindTag::Float as u8).byte(bits),
-        ValueKind::Text => hash.byte(ValueKindTag::Text as u8),
-        ValueKind::Name => hash.byte(ValueKindTag::Name as u8),
-        ValueKind::StableId => hash.byte(ValueKindTag::StableId as u8),
-        ValueKind::EntityHandle => hash.byte(ValueKindTag::EntityHandle as u8),
-        ValueKind::WorldPosition => hash.byte(ValueKindTag::WorldPosition as u8),
-        ValueKind::Composite => hash.byte(ValueKindTag::Composite as u8),
+        ValueKind::Bool => tag(hash, ValueKindTag::Boolean),
+        ValueKind::Int { bits, signed } => {
+            tag(hash, ValueKindTag::Int).byte(bits).byte(signed as u8)
+        }
+        ValueKind::Float { bits } => tag(hash, ValueKindTag::Float).byte(bits),
+        ValueKind::Text => tag(hash, ValueKindTag::Text),
+        ValueKind::Name => tag(hash, ValueKindTag::Name),
+        ValueKind::StableId => tag(hash, ValueKindTag::StableId),
+        ValueKind::EntityHandle => tag(hash, ValueKindTag::EntityHandle),
+        ValueKind::WorldPosition => tag(hash, ValueKindTag::WorldPosition),
+        ValueKind::Composite => tag(hash, ValueKindTag::Composite),
         ValueKind::List { fixed } => match fixed {
-            Some(count) => hash
-                .byte(ValueKindTag::List as u8)
+            Some(count) => tag(hash, ValueKindTag::List)
                 .byte(FIXED_COUNT_MARK)
                 .word(count),
-            None => hash.byte(ValueKindTag::List as u8),
+            None => tag(hash, ValueKindTag::List),
         },
-        ValueKind::Optional => hash.byte(ValueKindTag::Optional as u8),
-        ValueKind::Relation => hash.byte(ValueKindTag::Relation as u8),
-        ValueKind::AssetRef => hash.byte(ValueKindTag::AssetRef as u8),
-        ValueKind::Rate => hash.byte(ValueKindTag::Rate as u8),
+        ValueKind::Optional => tag(hash, ValueKindTag::Optional),
+        ValueKind::Relation => tag(hash, ValueKindTag::Relation),
+        ValueKind::AssetRef => tag(hash, ValueKindTag::AssetRef),
+        ValueKind::Rate => tag(hash, ValueKindTag::Rate),
         ValueKind::Timecode { format } => {
-            mix_format_source(hash.byte(ValueKindTag::Timecode as u8), format)
+            mix_format_source(tag(hash, ValueKindTag::Timecode), format)
         }
-        ValueKind::TimecodeFormat => hash.byte(ValueKindTag::TimecodeFormat as u8),
-        ValueKind::CellKey => hash.byte(ValueKindTag::CellKey as u8),
-        ValueKind::TextKey => hash.byte(ValueKindTag::TextKey as u8),
+        ValueKind::TimecodeFormat => tag(hash, ValueKindTag::TimecodeFormat),
+        ValueKind::CellKey => tag(hash, ValueKindTag::CellKey),
+        ValueKind::TextKey => tag(hash, ValueKindTag::TextKey),
     }
 }
 

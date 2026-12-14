@@ -34,7 +34,7 @@ impl Fnv {
     /// The hash with `byte` mixed in.
     #[must_use]
     pub const fn byte(self, byte: u8) -> Self {
-        Self((self.0 ^ byte as u64).wrapping_mul(FNV_PRIME))
+        self.whole(byte as u64)
     }
 
     /// The hash with the whole of `value` mixed in at once (a rank, a place), not byte by byte:

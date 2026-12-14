@@ -16,9 +16,9 @@ use crate::fact::{CpuLevel, FactValue};
 use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
 use crate::file::text::{FLOAT_64_BITS, Plain, json_string, json_value};
-use crate::file::{AUTHOR_EXTENSION_NAME, JSON_EXTENSION_NAME};
 use crate::file::{
-    AUTO, BYTE_ORDER_MARK_TEXT, LineIndex, exact_fact_integer, unknown_name_message,
+    AUTHOR_EXTENSION_NAME, AUTO, BYTE_ORDER_MARK_TEXT, JSON_EXTENSION_NAME, LineIndex,
+    exact_fact_integer, unknown_name_message,
 };
 use crate::index::{DeclIndex, Lookup};
 use crate::own::RegistrySettings;
