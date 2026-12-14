@@ -1909,11 +1909,29 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     publique). **Demande G7 à `gpu.md`** : `CommandTape::try_keep(self) -> Result<KeptTape,
     CommandTape>`, ou la lecture publique de ce fait.
 15. **Le réglage `arena.scope = image`** donne le réservoir par image en vol (choix (b) de la question 2
-    du mainteneur) : chaque sortie a un jeu de tas par case d'image en vol, et chaque transitoire un
-    objet dans chacun ; aucune image n'attend à son entrée l'image d'avant, une transitoire ne porte
-    une coupure d'alias que si une autre de la même image partage ses octets, et les passes qui en
-    touchent une gardent une bande par case. La portée est dans `CompileInput`. La mesure qui choisit
-    entre les deux (`render_graph.arena.measure`) reste au lot `graphe-politiques`.
+    du mainteneur) : chaque sortie a un jeu de tas **par région de l'anneau d'envoi de son appareil**
+    (les images en vol de l'appareil), et chaque transitoire un objet dans chacun ; une image prend le
+    jeu de la région que l'appareil lui donne (`claim_image_cases`), et non son numéro modulo les images
+    en vol de la sortie : l'appareil ne rend une région qu'une fois finie l'image d'avant sur elle,
+    toutes ses sorties ensemble, si bien que l'attente par région couvre l'image qui a tenu ces objets,
+    même avec plusieurs sorties sur un appareil ou une sortie qui a moins d'images en vol que de
+    régions (`an_arena_per_image_follows_the_region_of_the_image`, deux sorties sur un appareil). Aucune
+    image n'attend à son entrée l'image d'avant ; une transitoire ne porte une coupure d'alias que si une
+    autre de la même image partage ses octets. Les places de bandes gardées d'une passe sont son
+    **cycle** (cases d'une importation variable, couches d'un historique : leur plus petit commun
+    multiple) fois ses **tours de région** (les régions, quand elle touche une transitoire de ce
+    réservoir ; sinon un) : l'image `n` sur la région `r` prend la place `n mod cycle + cycle × (r mod
+    tours)` (`FormPass::cycle`). `CompileInput` porte la portée et les régions (`regions`, lues de
+    l'appareil, constantes pour sa vie : hors de la clé de forme). Le budget, son avertissement et
+    `arena_bytes` comptent un réservoir par région (`an_arena_per_image_counts_every_case_against_the_budget`).
+    **Une forme neuve placée dans les tas de la forme d'avant de sa sortie** (des tas assez grands,
+    gardés) les reprend : à la première image de chaque case de chaque passe, toute transitoire placée
+    qui n'a pas de coupure d'alias en reçoit une, depuis « tout ce qui précède » (ses octets sont ceux
+    d'un objet de la forme d'avant) ; les bandes de cette image ne sont pas gardées, et la case perd sa
+    reprise une fois son image soumise (`a_new_form_on_the_heaps_of_the_one_before_takes_them_over`).
+    Les tas de chaque case sont rendus à la fermeture comme au changement de forme
+    (`the_heaps_of_every_case_are_given_back`). La mesure qui choisit entre les deux portées
+    (`render_graph.arena.measure`) reste au lot `graphe-politiques`.
 16. **Les coupures d'une passe de rendu** sont posées juste après l'ouverture de la passe (le
     recorder de `gpu.md` ouvre la passe de rendu dans `begin_render`) ; la réalisation les hisse
     devant la passe (`HeadCuts`). À confirmer par `gpu.md`.
@@ -1958,9 +1976,11 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
 26. **Un changement de disposition compte comme une écriture** pour les étapes, entre deux lectures
     comme vers `Present` (une coupure vers un usage sans étage, la présentation, ordonne quand même le
     changement après la passe) ; le rejeu strict le vérifie, ainsi que la sortie de chaque ressource.
-27. **La coupure d'alias** est posée à la première passe de toute transitoire placée, quelle que soit la
-    portée du réservoir : ses octets sont ceux des images en vol d'avant, et, en portée `device`, ceux
-    des autres sorties. Elle nomme l'unique ancien occupant quand il n'y en a qu'un, fini avant dans
+27. **La coupure d'alias** est posée, en portée `device`, à la première passe de toute transitoire
+    placée : ses octets sont ceux des images en vol d'avant et ceux des autres sorties ; en portée
+    `image`, à celle d'une transitoire dont une autre de l'image partage les octets, et, à la première
+    image de chaque case d'une forme qui reprend les tas de la forme d'avant, à toute transitoire placée
+    (point 15). Elle nomme l'unique ancien occupant quand il n'y en a qu'un, fini avant dans
     l'image et tenant **tous** ses octets ; sinon aucun (« tout ce qui précède »). Le rejeu strict
     refuse une transitoire placée sans sa coupure. Un `Discard` d'entrée ne se pose que sur une texture.
 28. **Une passe qui touche une importation variable et un historique** a pour places le plus petit
@@ -1970,12 +1990,15 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     passent une fois, hors de l'image, de l'indéfini à la disposition que leur première image suppose
     (une bande de fond, `submit_background`, au point de service qui les crée), sous Direct3D 12, Vulkan
     et une console ; sous Metal, rien.
-30. **La texture neutre est celle de l'appareil, faite par le module** (1 × 1, lue et destination de
-    copie) : sa valeur (zéro) y est copiée une fois hors de l'image, par une bande de fond, puis elle
-    passe à la disposition d'une lecture ; tant qu'aucune région de fond de l'anneau n'est libre (le
-    premier service de `gpu` les ouvre), la copie est retentée à chaque point de service. La couche n'en
-    publie pas. Demande à `gpu.md` (G8, faible) : une texture et un tampon neutres publics de la couche
-    rendraient celle-ci inutile.
+30. **Les objets neutres sont ceux de l'appareil, faits par le module** (`NeutralObjects`) : une texture
+    1 × 1, lue et destination de copie, et un **tampon neutre** de 256 octets (`NEUTRAL_BUFFER_BYTES`, un
+    bloc de constantes tel qu'un shader en lit d'un coup ; au-delà, l'accès robuste de la carte lit
+    zéro), chacun avec sa vue. Leur valeur (zéro) y est mise une fois hors de l'image, par une bande de
+    fond (la copie d'un texel, le remplissage du tampon), puis la texture passe à la disposition d'une
+    lecture ; tant qu'aucune région de fond de l'anneau n'est libre (le premier service de `gpu` les
+    ouvre), la bande est retentée à chaque point de service. La couche n'en publie pas. Demande à
+    `gpu.md` (G8, faible) : une texture et un tampon neutres publics de la couche rendraient ceux-ci
+    inutiles.
 31. **Les régions de l'anneau d'envoi des images** ne s'ouvrent qu'au point de service (`gpu.md`
     §3.8) ; chaque image d'une forme qui porte des blocs demande donc le service du module, qui les
     rouvre. **Demande à `gpu.md` (G9)** : que la couche rouvre elle-même la région d'une image une fois
@@ -2044,16 +2067,19 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
       `a_refused_tape_loses_one_image_at_most`, la forme à une file de
       `aliased_transients_on_two_queues_never_overlap_in_time`, `undeclared_resource_cannot_be_bound`
       (avec son essai de non-compilation), `lock_node_rewrites_the_camera_block_seen_by_every_pass`,
-      `declared_unused_is_reported_and_dropped` (sa voie de l'observation),
+      `declared_unused_is_reported_not_removed` (la voie de l'observation de
+      `declared_unused_is_reported_and_dropped` : un usage jamais lié est dit, jamais retiré),
       `a_lost_import_from_another_process_reads_the_neutral_texture` (une importation perdue est
-      liée à la texture neutre, à chaque image, jusqu'à son retour) ;
+      lue par l'objet neutre de sa sorte, texture ou tampon, à chaque image, jusqu'à son retour ;
+      la passe qui l'écrit est sautée ; point 47) ;
     - **ne peuvent pas encore s'écrire**, chacun avec ce qui le portera :
       `memory_and_declared_orders_give_the_same_image` — comparer deux images au pixel près demande
       des passes qui dessinent (pipelines, `gpu-L6`) et la relecture d'une ressource du graphe
       (`render_graph.resource.export`, lot `graphe-diagnostic`) ; avec des effacements et des copies
       seuls, l'égalité est vraie par construction ; il part avec `graphe-diagnostic` ;
-      `binding_a_removed_token_gives_the_neutral_index_and_recompiles` et la voie de retrait de
-      `declared_unused_is_reported_and_dropped` — aucun jeton n'est retiré sans la réflexion des
+      `binding_a_removed_token_gives_the_neutral_index_and_recompiles` et
+      `declared_unused_is_reported_and_dropped` lui-même, sa voie de retrait — toujours promis : aucun
+      jeton n'est retiré sans la réflexion des
       pipelines (`shaders-et-pipelines.md`, demande S1) ; ils partent avec son premier lot ;
       `a_texture_awaiting_residency_reads_the_neutral_texture_and_keeps_the_image` — la couche ne
       publie que le compte des ressources en attente (`awaiting_residency`), pas l'état d'une
@@ -2082,6 +2108,35 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     de `t3dd_collections` (§3.7). Un jeton d'une autre sorte donné à `texture`, `buffer` ou `range`
     est compté comme un refus. Une unité et un compte d'unités tiennent seize bits : le nombre
     d'unités d'une passe y est borné à la compilation.
+
+47. **Une importation perdue** (son producteur parti) : une passe qui la **lit** reçoit l'objet neutre
+    de sa sorte (point 30) par `bind`, `texture`, `buffer` et `range` — la texture neutre pour une
+    texture, le tampon neutre (et sa plage entière) pour un tampon, jamais l'indice d'une texture pour un
+    tampon ; aucune image n'est perdue pour elle. Une passe qui l'**écrit** est sautée
+    (`SkipReason::ImportLost`, dite `skipped_import_lost`) et ses bandes gardées sont oubliées : elle
+    s'enregistre de nouveau à son retour. La perte entre dans les entrées de toute passe qui touche
+    l'importation, lue ou écrite : aucune bande gardée n'est reprise de part et d'autre de la perte
+    (`a_lost_import_from_another_process_is_counted_and_skips_its_writer`).
+48. **La clé de forme** (§3.7) : l'essai d'une sortie (`tried`) garde ses onze mots tels quels, comparés
+    exactement à chaque point de service ; le hachage de contenu n'est calculé que quand ils changent,
+    et `render_graph.output.list` le montre (`shape_key`, en hexadécimal). Rien n'est refait quand rien
+    ne change (`the_shape_key_is_hashed_only_when_its_words_change`).
+49. **Les transitoires qui partagent des octets** (le choix des coupures d'alias en portée `image`) se
+    trouvent par un tri par classe et par adresse, puis un seul balayage qui garde la fin la plus haute
+    de la série en cours (O(T log T) au lieu de comparer chaque paire) : le balayage de Shamos et Hoey
+    (*Geometric intersection problems*, FOCS 1976, doi:10.1109/SFCS.1976.16), ici en une dimension
+    (DEC-313, vérifié le 2026-12-14). La compilation et le rejeu strict appellent le même calcul, le
+    rejeu sans fabriquer de liste des placements (`aliased_ranges_are_found_by_one_sweep`).
+50. **Le mélangeur unique du socle** reste la seule écriture de SplitMix64 dans le moteur : sa
+    finalisation est publique (`t3dd_base::mix::finalize`), et le format de scène y mélange ses
+    identités en éclats, **avec les mêmes bits** (mêmes constantes, mêmes décalages : vérifié par
+    `shards_keep_the_bits_of_the_format`) ; les balayages d'essai de l'horloge, des scripts du monde de
+    l'ECS et des graphes tirés de ce lot y passent aussi. **Exceptions de fichiers hors du lot**, pour
+    cette seule raison : `crates/t3dd_base/src/mix.rs`, `crates/t3dd_scene/src/format/syntax/write.rs`,
+    `crates/t3dd_frame/src/clock/real.rs`, `crates/t3dd_ecs/tests/common/mix.rs` et
+    `crates/t3dd_ecs/tests/l5_architectures/reference.txt` (les empreintes de référence, remises : le
+    monde de l'essai tire ses corps par ce mélangeur). Reste hors du moteur `bench/shared/src/split_mix.rs`,
+    le générateur des bancs, qui ne dépend d'aucune crate du moteur (deux constructions comparées).
 
 ## 16. Validation
 
