@@ -163,6 +163,9 @@ pub struct TestShadersSealedPayload {
     pub slangc_release: u64,
     /// The third number of the version of `slangc` (its patch), 0 when it has none.
     pub slangc_patch: u64,
+    /// Why nothing was compiled: 0 the package is made, 1 the system has no Metal, 2 `slangc`
+    /// was not found.
+    pub skipped: u64,
 }
 
 /// What a call follows of the events of its registry.

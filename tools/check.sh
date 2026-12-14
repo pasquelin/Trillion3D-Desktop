@@ -82,23 +82,25 @@ default_steps="fmt clippy clippy-all-features test test-all-features settings-no
 # bound.
 on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture frame-realtime gpu-metal build-settings"
 
-# The steps that build the engine. The seal of the test shaders runs once, just before the first
-# of them a run asks, and its two variables are exported for them: `T3DD_GPU_SHADER_TRUST_KEY`, the
-# public key of development of the machine, which the boundary reads at compile time, and
-# `T3DD_TEST_SHADERS`, the folder of the sealed package the tests of drawing read
-# (docs/design/workspace.md, amendment 49, point 5). Every step that builds takes the same key: a
-# variable read at compile time that changes rebuilds the crates that read it, and a key turned on
-# and off from one step to the next would rebuild them in turn. `fmt`, `conformity`, `deny` and
-# `advisories` build nothing, and never wait for the seal, which builds the tooling: `conformity`
-# runs on a lot that does not compile. `release` and `shipped-build` build in their own folders,
-# without the two variables: a shipped build never trusts the key of development.
-sealed_steps="clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage crate-graph math-api bridge-alloc sealed-draw hardcoded test-optimized"
+# The steps that do not take the seal of the test shaders. Every other step, default or named,
+# takes it: the seal runs once, just before the first of them a run asks, and its two variables
+# are exported for them: `T3DD_GPU_SHADER_TRUST_KEY`, the public key of development of the
+# machine, which the boundary reads at compile time, and `T3DD_TEST_SHADERS`, the folder of the
+# sealed package the tests of drawing read (docs/design/workspace.md, amendment 49, point 5;
+# amendment 50, point 9). Every step that builds takes the same key: a variable read at compile
+# time that changes rebuilds the crates that read it, and a key turned on and off from one step to
+# the next would rebuild them in turn. `fmt`, `conformity`, `deny` and `advisories` build nothing,
+# and never wait for the seal, which builds the tooling: `conformity` runs on a lot that does not
+# compile. `release` and `shipped-build` build in their own folders, without the two variables: a
+# shipped build never trusts the key of development.
+unsealed_steps="fmt conformity deny advisories release shipped-build"
 
 # The crates whose sealed tests the step `sealed-draw` runs, each in a module `sealed_tests`.
 sealed_crates="t3dd_metal_bridge t3dd_gpu_metal"
 
 # What the seal gave: empty until it ran, then `passed` or `failed`; the code of its failure; why
-# it compiled nothing (`not_apple`, `no_slangc`), empty when it compiled.
+# it compiled nothing (`not_apple`, `no_slangc`), empty when it compiled, read from the word
+# `skipped` of its event `dev.test_shaders.sealed` (1 and 2).
 seal_state=""
 seal_failure=""
 seal_skipped=""
@@ -329,34 +331,47 @@ bridge_alloc() {
         )
 }
 
-# Whether the step `$1` builds the engine, and so takes the seal of the test shaders.
+# Whether the step `$1` takes the seal of the test shaders: every step but `unsealed_steps`.
 needs_seal() {
-    case " $sealed_steps " in
-        *" $1 "*) return 0 ;;
+    case " $unsealed_steps " in
+        *" $1 "*) return 1 ;;
     esac
-    return 1
+    return 0
 }
 
-# Seals the test shaders once (`dev.test_shaders.generate`), reads the public key, the folder of
-# the package and why nothing was compiled from its envelope, and exports the two variables. The
-# key is 64 hexadecimal digits and the reason a word; the folder is a string of JSON, whose `\\`
-# and `\"` are read back. Fails, its code kept in `seal_failure`, when the command fails or its
-# result does not read.
+# Seals the test shaders once (`dev.test_shaders.generate`): the folder of the package and the
+# public key are read as the text of their fields (`--result-text`), never parsed here; why
+# nothing was compiled, from the word `skipped` of its event, on its error stream, shown as it
+# is. A failed call writes its envelope there: its code, a word of letters, dots and `_`, is kept
+# in `seal_failure`. The key is empty only on a system without Metal where it could not be drawn,
+# which signs nothing (amendment 50, point 10). Exports the two variables.
 seal_test_shaders() {
-    local envelope status key package
-    envelope="$(cargo xtask call dev.test_shaders.generate)"
+    local said status key package
+    said="$(mktemp "${system_temporary%/}/t3dd-seal.XXXXXX")" || {
+        seal_failure="no temporary file for what the seal says"
+        return 1
+    }
+    package="$(cargo xtask call dev.test_shaders.generate --result-text package_dir 2>"$said")"
     status=$?
+    cat "$said" >&2
+    case "$(sed -n 's/^dev\.test_shaders\.sealed .* skipped=\([0-9]*\)$/\1/p' "$said")" in
+        1) seal_skipped=not_apple ;;
+        2) seal_skipped=no_slangc ;;
+        *) seal_skipped="" ;;
+    esac
     if [ "$status" -ne 0 ]; then
-        seal_failure="$(printf '%s' "$envelope" | sed -nE 's/.*"error":\{"code":"([a-z_.]+)".*/\1/p')"
+        seal_failure="$(sed -nE 's/.*"error":\{"code":"([a-z_.]+)".*/\1/p' "$said")"
         seal_failure="${seal_failure:-the tooling did not run (status $status)}"
+        rm -f "$said"
         return 1
     fi
-    key="$(printf '%s' "$envelope" | sed -nE 's/.*"trust_key":"([0-9a-f]{64})".*/\1/p')"
-    package="$(printf '%s' "$envelope" | sed -nE 's/.*"package_dir":"(([^"\\]|\\.)*)".*/\1/p' \
-        | sed -e 's/\\"/"/g' -e 's/\\\\/\\/g')"
-    seal_skipped="$(printf '%s' "$envelope" | sed -nE 's/.*"skipped":"([a-z_]+)".*/\1/p')"
-    if [ -z "$key" ] || [ -z "$package" ]; then
-        seal_failure="its result could not be read"
+    rm -f "$said"
+    key="$(cargo xtask call dev.test_shaders.generate --result-text trust_key)" || {
+        seal_failure="its public key could not be read"
+        return 1
+    }
+    if [ -z "$package" ]; then
+        seal_failure="the folder of its package could not be read"
         return 1
     fi
     export T3DD_GPU_SHADER_TRUST_KEY="$key" T3DD_TEST_SHADERS="$package"

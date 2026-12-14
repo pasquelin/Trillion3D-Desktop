@@ -133,7 +133,7 @@ format = "t3dd.settings.v1"
 | `dev.shipped_build.target_dir` | the build directory of the analysis of `dev.shipped_build.check`, relative to the target directory of the workspace and under it: folder names only, never `..` nor an absolute path; apart from the build of the step `release` | `shipped-check` | `1` to `4096` characters | project |
 | `dev.test_shaders.sources` | the sources of the test shaders `dev.test_shaders.generate` seals, relative to the root of the repository: each a folder, whose `.slang` files are read, or one `.slang` file; a path where nothing lies gives no source | `["crates/t3dd_metal_bridge/tests/shaders"]` | `1` to `16` items | project, session |
 | `dev.test_shaders.target_dir` | the folder of the sealed package, relative to the target directory Cargo gives and under it (`CARGO_TARGET_DIR`, `--target-dir` and `build.target-dir` followed): folder names only, never `..` nor an absolute path; `cargo clean` removes it | `t3dd-test-shaders` | `1` to `4096` characters | project, session |
-| `dev.test_shaders.slangc` | the path of `slangc`; empty: the variable `T3DD_SLANGC`, then the first `slangc` of the `PATH` | `""` | `0` to `4096` characters | project, session |
+| `dev.test_shaders.slangc` | the path of `slangc`, relative to the root of the repository when it is relative; empty: the variable `T3DD_SLANGC`, then the first `slangc` of the `PATH`; a path named that is not a file fails the command | `""` | `0` to `4096` characters | project, session |
 | `dev.crate_graph.game_workspaces` | the games whose graph `dev.crate_graph.check` reads, and the games of `dev.settings_coverage.check`; a merge never takes a value typed for one call | `["examples/p1-simulation"]` | `0` to `64` items | project |
 | `dev.build_time.cargo_color` | the color of the timed builds | `never` | — | project, session |
 | `dev.build_time.results_dir` | the folder of the files of a series | `bench/resultats/brut/temps-de-build/<date>/` | `1` to `4096` characters | project, session |
@@ -1703,13 +1703,15 @@ makes it, before they are built.
   `~/Library/Application Support` on macOS, never in the repository nor under `target/`. It
   cannot be made again: losing it changes the build key, which rebuilds the boundary and refuses
   every package made before. On the systems of the Unix family the folder is made `0700` and the
-  file `0600`; a file whose rights let the group or the others in is refused
+  file `0600`; a folder or a file whose rights let the group or the others in is refused
   (`dev.test_shaders.key_unreadable`), with the `chmod` that narrows them; the command never
   replaces nor removes it. On Windows, the folder of data is the person's alone by default. Two
   calls at once (two runs of the checks, two working trees) keep one seed: it is written whole
-  to a file of its own, then linked in its place, which never replaces a seed there. The key is
-  drawn even when nothing is compiled, so that the builds stay the same from one day to the
-  next.
+  to a file of its own, then linked in its place, which never replaces a seed there; such a file
+  left by a call that was stopped is removed by the next call. The key is drawn even when nothing
+  is compiled, so that the builds stay the same from one day to the next. On a system without
+  Metal, where nothing is signed, a key that cannot be drawn does not fail the command: it says
+  why on its error stream, and its `trust_key` is empty.
 - **The package.** On a system with Metal, the command compiles each source of
   `dev.test_shaders.sources` with `slangc -target metallib` into one `metallib`, writes the table
   of their hashes, its signature, and a record of what made it: the hash of each source, the
@@ -1717,12 +1719,18 @@ makes it, before they are built.
   `dev.test_shaders.target_dir` under the target directory Cargo gives (`target/t3dd-test-shaders`
   by default). It is made again when a source, the version of `slangc` or the key changes, or
   with `force`; otherwise nothing is run. It is made in a folder beside it, then put in its place
-  whole. With no source yet, the package holds none, and the command says so on its error
-  stream.
-- **`slangc`** is the path of `dev.test_shaders.slangc`; when it is empty, the one the variable
-  `T3DD_SLANGC` names; when that is not set, the first `slangc` of the `PATH`.
-- **Without Metal or without `slangc`** (Linux, Windows, a Mac without the tool), it compiles
-  nothing, passes, and says why in `skipped`: `not_apple` or `no_slangc`.
+  whole: the old one set aside, the new one renamed, the old one removed. With no source yet, the
+  package holds none, and the command says so on its error stream. Two sources whose names differ
+  only by their case are refused: they would make one artifact on a system that ignores case.
+- **What a shader needs.** The table names, for each artifact, the capabilities of the device it
+  needs: the first lines of comment of its source may hold `// t3dd-needs: <name>, <name>`
+  (lowercase letters, digits and `_`). The boundary refuses an artifact whose device lacks one.
+- **`slangc`** is the path of `dev.test_shaders.slangc`, read from the root of the repository
+  when it is relative; when it is empty, the one the variable `T3DD_SLANGC` names; when that is
+  not set, the first `slangc` of the `PATH`. A path named, by the setting or the variable, that
+  is not a file fails the command (`dev.test_shaders.slangc_missing`).
+- **Without Metal, or without `slangc` named nor found** (Linux, Windows, a Mac without the
+  tool), it compiles nothing, passes, and says why in `skipped`: `not_apple` or `no_slangc`.
 
 Its arguments: `force` (`false` by default), and `sources`, `target_dir` and `slangc` for a trial
 by hand, which take the place of the settings of the same names. Its result:
@@ -1743,19 +1751,24 @@ by hand, which take the place of the settings of the same names. Its result:
 ```
 
 This is the shape only; the values are placeholders. Its event, `dev.test_shaders.sealed`, says
-the count of the artifacts, whether the package was made again, and the numbers of the version of
-`slangc`. It fails with `dev.test_shaders.compile_failed` when `slangc` refuses a source (its
-message, the source), `dev.test_shaders.key_unreadable` when the file of the key is unreadable,
-damaged or open to others, `dev.test_shaders.write_failed` when the package cannot be written,
+the count of the artifacts, whether the package was made again, the numbers of the version of
+`slangc`, and why nothing was compiled (`skipped`: 0 the package is made, 1 no Metal, 2 no
+`slangc`). It fails with `dev.test_shaders.compile_failed` when `slangc` refuses a source (its
+message, the source), `dev.test_shaders.key_unreadable` when the folder or the file of the key is
+unreadable, damaged or open to others, `dev.test_shaders.write_failed` when the package cannot be
+written, `dev.test_shaders.sources_invalid` when a source cannot be read, two make one artifact,
+or a line `// t3dd-needs:` is refused, `dev.test_shaders.slangc_missing` when the `slangc` named
+is not a file, `dev.test_shaders.workspace_unreadable` when Cargo does not give the workspace,
 and `dev.settings.project_file_invalid` when the project file does not read. Its dry run says
 the sources it would compile, the folder of the package, and whether the key exists, and writes
 nothing.
 
 **The two variables.** `tools/check.sh` runs the command once, before the first step it runs
-that builds, and exports for those steps `T3DD_GPU_SHADER_TRUST_KEY` (the public key) and
-`T3DD_TEST_SHADERS` (the folder of the package). The steps that build nothing (`fmt`,
-`conformity`, `deny`, `advisories`) never run it; `release` and `shipped-build` run without the
-two variables. When the seal fails, the steps that need it fail, each saying
+that takes the seal, reads the folder and the key as the text of their fields (`--result-text`),
+and exports for those steps `T3DD_GPU_SHADER_TRUST_KEY` (the public key) and `T3DD_TEST_SHADERS`
+(the folder of the package). Every step takes it, named or by default, but those that build
+nothing (`fmt`, `conformity`, `deny`, `advisories`), which never run it, and `release` and
+`shipped-build`, which run without the two variables. When the seal fails, the steps that need it fail, each saying
 `seal of the test shaders failed: <code>`, without being run; the others run. A variable read at
 compile time that changes rebuilds the crates that read it: the steps all build under the same
 key, so that none rebuilds them in turn.
@@ -2155,8 +2168,8 @@ Without an argument, the script runs these steps in this order:
 | `shipped-build` | no shipped program holds a test or an aid of the tests, the test pattern excepted, nor trusts the key of development of the machine: the graph Cargo resolves for each, then the files its own analysis in the release profile read | `env -u T3DD_GPU_SHADER_TRUST_KEY -u T3DD_TEST_SHADERS cargo xtask call dev.shipped_build.check` |
 | `test-optimized` | the tests of the workspace compile in the optimised profile that keeps the debug assertions, behind which the test aids sit (`cargo test --profile test-optimized` runs them) | `cargo check --workspace --tests --profile test-optimized` |
 
-The steps that build the engine (every default step but `fmt`, `conformity`, `deny`, `release`
-and `shipped-build`) take the seal of the test shaders: the script runs
+Every step, named or by default, but `fmt`, `conformity`, `deny`, `advisories`, `release` and
+`shipped-build`, takes the seal of the test shaders: the script runs
 `cargo xtask call dev.test_shaders.generate` once, just before the first of them, and exports
 `T3DD_GPU_SHADER_TRUST_KEY` and `T3DD_TEST_SHADERS` for them (see
 [Seal the test shaders](#seal-the-test-shaders-devtest_shadersgenerate)). When the seal fails,

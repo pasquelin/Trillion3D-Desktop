@@ -148,8 +148,22 @@ pub mod commands {
         pub KEY_UNREADABLE = "dev.test_shaders.key_unreadable"
     );
     t3dd_base::error_code!(
-        /// The package could not be written, or the target directory not read.
+        /// The package could not be written.
         pub WRITE_FAILED = "dev.test_shaders.write_failed"
+    );
+    t3dd_base::error_code!(
+        /// A source could not be read, two make one artifact, or a line `// t3dd-needs:` of its
+        /// head is refused: the message names the source.
+        pub SOURCES_INVALID = "dev.test_shaders.sources_invalid"
+    );
+    t3dd_base::error_code!(
+        /// The `slangc` the setting `dev.test_shaders.slangc` or the variable `T3DD_SLANGC` names
+        /// is not a file.
+        pub SLANGC_MISSING = "dev.test_shaders.slangc_missing"
+    );
+    t3dd_base::error_code!(
+        /// The workspace, and its target directory, could not be read from Cargo.
+        pub WORKSPACE_UNREADABLE = "dev.test_shaders.workspace_unreadable"
     );
 
     /// The root of the repository, the settings `args` resolve and the workspace.
@@ -159,7 +173,7 @@ pub mod commands {
         let root = start_root()?;
         let held: TestShadersSettings = settings::resolve(&root, &args.session())?.set();
         let workspace =
-            Workspace::load(&root).map_err(|error| command_error(&error, WRITE_FAILED))?;
+            Workspace::load(&root).map_err(|error| command_error(&error, WORKSPACE_UNREADABLE))?;
         Ok((root, held, workspace))
     }
 
@@ -170,51 +184,57 @@ pub mod commands {
     ///
     /// Draws the key of development of the machine at its first call, kept in the folder of data
     /// of the person (`t3dd/dev-shader-key/seed`, `0600` in a folder `0700`). On a system with
-    /// Metal and with `slangc` (the setting `dev.test_shaders.slangc`, then `T3DD_SLANGC`, then
-    /// the `PATH`), compiles each source of `dev.test_shaders.sources` with `slangc -target
+    /// Metal and with `slangc` (the setting `dev.test_shaders.slangc`, relative to the root of
+    /// the repository, then `T3DD_SLANGC`, then the `PATH`), compiles each source of `dev.test_shaders.sources` with `slangc -target
     /// metallib`, writes the table of their BLAKE3 hashes, signed, in the folder of
     /// `dev.test_shaders.target_dir` under the target directory; made again only when a source,
     /// the version of `slangc` or the key changed, or with `force`. Without Metal or without
-    /// `slangc` it compiles nothing and says why (`skipped`). Answers the public key and the
-    /// folder, and the two lines `export` that give them to the tests. Fails with
+    /// `slangc` found it compiles nothing and says why (`skipped`); without Metal, a key that
+    /// cannot be drawn is said, never a failure. Answers the public key and the folder, and the
+    /// two lines `export` that give them to the tests. Fails with
     /// `dev.test_shaders.compile_failed` when `slangc` refuses a source,
-    /// `dev.test_shaders.key_unreadable` when the file of the key is unreadable, damaged or open
-    /// to others, `dev.test_shaders.write_failed` when the package cannot be written,
+    /// `dev.test_shaders.key_unreadable` when the folder or the file of the key is unreadable,
+    /// damaged or open to others, `dev.test_shaders.write_failed` when the package cannot be
+    /// written, `dev.test_shaders.sources_invalid` when a source cannot be read or is refused,
+    /// `dev.test_shaders.slangc_missing` when the `slangc` named is not a file,
+    /// `dev.test_shaders.workspace_unreadable` when Cargo does not give the workspace,
     /// `dev.settings.project_file_invalid` when the project file does not read. Its event,
     /// `dev.test_shaders.sealed`.
     #[command(name = "dev.test_shaders.generate", effect = persist, phase = immediate,
-              scope = global, errors(COMPILE_FAILED, KEY_UNREADABLE, WRITE_FAILED, PROJECT_FILE_INVALID),
+              scope = global,
+              errors(COMPILE_FAILED, KEY_UNREADABLE, WRITE_FAILED, SOURCES_INVALID, SLANGC_MISSING,
+                     WORKSPACE_UNREADABLE, PROJECT_FILE_INVALID),
               example(args = r#"{"force": false}"#))]
     pub fn generate(args: &SealArgs, ctx: &mut PersistCtx<'_>) -> Result<SealResult, CommandError> {
         let (root, held, workspace) = asked(args)?;
         let around = surroundings();
-        let metal = test_shaders::host_has_metal();
-        // Looked for only where it would run: without Metal the seal compiles nothing.
-        let slangc = metal
-            .then(|| {
-                test_shaders::find_slangc(
-                    &held.slangc,
-                    env::var_os(test_shaders::SLANGC_VARIABLE),
-                    env::var_os("PATH").as_deref(),
-                )
-            })
-            .flatten();
         let request = SealRequest {
             root: &root,
             target_directory: &workspace.target_directory,
             settings: &held,
-            slangc,
+            slangc_variable: env::var_os(test_shaders::SLANGC_VARIABLE),
+            search_path: env::var_os("PATH"),
             data_folder: around.data_folder.as_deref(),
-            metal,
+            metal: test_shaders::host_has_metal(),
             force: args.force,
         };
         let sealed = test_shaders::seal(&request).map_err(|failure| match failure {
             SealError::Compile(error) => command_error(&error, COMPILE_FAILED),
             SealError::Key(error) => command_error(&error, KEY_UNREADABLE),
             SealError::Write(error) => command_error(&error, WRITE_FAILED),
+            SealError::Sources(error) => command_error(&error, SOURCES_INVALID),
+            SealError::Slangc(error) => command_error(&error, SLANGC_MISSING),
         })?;
+        // Nothing can be done if the error stream itself is closed.
+        if let Some(failure) = &sealed.key_failure {
+            let _said = writeln!(
+                io::stderr(),
+                "dev.test_shaders.generate: no key of development on this system without Metal, \
+                 where nothing is signed: {failure}"
+            )
+            .is_ok();
+        }
         if sealed.skipped.is_none() && sealed.artifacts.is_empty() {
-            // Nothing can be done if the error stream itself is closed.
             let _said = writeln!(
                 io::stderr(),
                 "dev.test_shaders.generate: no source of test shaders in {}: the package holds none",
@@ -239,6 +259,7 @@ pub mod commands {
                 year,
                 release,
                 patch,
+                sealed.skipped.map_or(0, test_shaders::Skipped::event_word),
             ],
         );
         Ok(SealResult::of(sealed))
@@ -251,7 +272,7 @@ pub mod commands {
         let package = test_shaders::package_dir(&workspace.target_directory, &held)
             .map_err(|error| command_error(&error, WRITE_FAILED))?;
         let sources = test_shaders::sources_of(&root, &settings::texts(&held.sources))
-            .map_err(|error| command_error(&error, COMPILE_FAILED))?;
+            .map_err(|error| command_error(&error, SOURCES_INVALID))?;
         let shown: Vec<&str> = sources.iter().map(|source| source.shown.as_str()).collect();
         let key = if test_shaders::development_public_key(surroundings().data_folder.as_deref())
             .is_some()
