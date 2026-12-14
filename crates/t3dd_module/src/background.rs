@@ -711,7 +711,7 @@ impl<K: ShelfKit> Shelf<K> {
 
     /// Takes every end waiting out, each to `drop_end`, its case left taken: once the host is
     /// gone, nothing is posted again.
-    pub(crate) fn drop_ends(&self, mut drop_end: impl FnMut(Ended)) {
+    fn drop_ends(&self, mut drop_end: impl FnMut(Ended)) {
         while let Some(ended) = self.ended.pop() {
             drop_end(ended);
         }
@@ -863,14 +863,14 @@ impl BackgroundJob {
             },
             &look,
             || board.background_closed(),
-            |ended| board.drop_end(entry_name(board, self.place), ended),
+            |ended| board.drop_end(board.name_at(self.place), ended),
         );
     }
 
     /// Drops the work of the module, caught, on the thread that played it: a panic is counted.
     fn let_go_work(&mut self) {
         if let Some(work) = self.work.take() {
-            let name = entry_name(&self.board, self.place);
+            let name = self.board.name_at(self.place);
             crate::host::drop_caught(&self.board.counts, name, work);
         }
     }
@@ -885,31 +885,19 @@ impl BackgroundJob {
 
 /// What a step of a job found.
 enum Stepped {
-    /// Its life ended: nothing more is played.
-    LifeEnded,
     /// The work goes on.
     Continue,
     /// The work ended; whether its case was cancelled.
     Done { cancelled: bool },
-    /// Nothing to play — no shelf, no case, no work —: what a job never pushed is let go, as for
-    /// a life ended.
+    /// Nothing to play — its life ended, no shelf, or no work —: what the job holds is let go.
     LetGo,
-}
-
-/// The name of the module at `place` on `board`; empty for a place no module holds.
-fn entry_name(board: &ModuleBoard, place: usize) -> t3dd_base::ModuleName {
-    board
-        .entries
-        .get(place)
-        .map_or(t3dd_base::ModuleName(""), |entry| entry.name)
 }
 
 impl SteppedJob for BackgroundJob {
     fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
         // The fields borrowed apart: the board read, the work stepped.
         let stepped = match (self.board.shelf(self.place), self.work.as_mut()) {
-            (Some((entry, _)), Some(_)) if !entry.lives(self.instance) => Stepped::LifeEnded,
-            (Some((entry, shelf)), Some(work)) => {
+            (Some((entry, shelf)), Some(work)) if entry.lives(self.instance) => {
                 let case = shelf.case_of(self.ticket.case);
                 let context = BackgroundContext {
                     task: ctx,
@@ -928,7 +916,7 @@ impl SteppedJob for BackgroundJob {
         };
         match stepped {
             Stepped::Continue => return JobStep::Continue,
-            Stepped::LifeEnded | Stepped::LetGo => self.let_go_ended(),
+            Stepped::LetGo => self.let_go_ended(),
             Stepped::Done { cancelled } => {
                 let end = self.work.take().map(|work| {
                     if cancelled {

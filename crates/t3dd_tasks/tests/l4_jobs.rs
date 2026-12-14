@@ -1289,15 +1289,17 @@ fn indivisible_waits_for_the_service(priority: JobPriority) -> Result<(), TaskEr
 }
 
 /// An indivisible job never runs on a frame worker (amendment 70 point 1): its step goes to the
-/// band `Deferred`, never to the shelf of steps the frame workers take between two runs.
+/// shelf of the indivisible steps of the band `Deferred` (`core.md` amendment 88 point 1), never to
+/// the shelf of steps the frame workers take between two runs.
 #[test]
 fn an_indivisible_job_never_runs_on_a_frame_worker() {
     within(|| indivisible_waits_for_the_service(JobPriority::Normal))
         .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// An indivisible job of priority `Interactive` without a waited worker goes to the band
-/// `Deferred` (amendment 70 point 1), never back to the shelf of steps.
+/// An indivisible job of priority `Interactive` without a waited worker goes to the shelf of the
+/// indivisible steps of the band `Deferred` (amendment 70 point 1, `core.md` amendment 88 point 1),
+/// never back to the shelf of steps.
 #[test]
 fn an_indivisible_interactive_job_without_waited_worker_goes_to_the_deferred_band() {
     within(|| indivisible_waits_for_the_service(JobPriority::Interactive))

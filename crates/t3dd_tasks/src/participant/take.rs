@@ -114,7 +114,7 @@ impl Seeker {
                     // (c)), at its own class, after the blocking tasks of service.
                     .or_else(|| waited_for_service(shared, Some(Releaser::of(self.occupant))))
                     .or_else(|| self.band(shared, Band::Deferred, false))
-                    .or_else(|| self.shelf(shared, Shelf::Indivisible))
+                    .or_else(|| self.shelf_held(shared, Shelf::Indivisible))
                     .or_else(|| self.blocking(shared, Band::Deferred, true))
                     .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
             }
@@ -146,9 +146,12 @@ impl Seeker {
                     self.band(shared, Band::Service, false)
                         .or_else(|| self.band(shared, Band::Deferred, false))
                         .or_else(|| {
-                            indivisible_open(shared)
-                                .then(|| self.shelf(shared, Shelf::Indivisible))
-                                .flatten()
+                            // The shelf looked at first: almost always empty, it costs two
+                            // loads, never the read of the runs nor the barrier of a pop.
+                            (!shared.globals.is_empty(Shelf::Indivisible)
+                                && indivisible_open(shared))
+                            .then(|| self.shelf(shared, Shelf::Indivisible))
+                            .flatten()
                         })
                         .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
                         // What was posted for the workers of service before they went
@@ -236,6 +239,16 @@ impl Seeker {
             band: shelf.band(),
             blocking: false,
         })
+    }
+
+    /// The shelf `shelf`, as `shelf`, looked at first: an empty shelf costs two loads, never the
+    /// barrier of a pop on an empty queue.
+    #[inline]
+    fn shelf_held(&self, shared: &Shared, shelf: Shelf) -> Option<Found> {
+        if shared.globals.is_empty(shelf) {
+            return None;
+        }
+        self.shelf(shared, shelf)
     }
 
     /// A blocking task of `band`; `capped`, when a place of blocking task is free once the
@@ -602,6 +615,14 @@ pub(crate) fn indivisible_open(shared: &Shared) -> bool {
     shared.family_size(Family::Service) == 0 && shared.runs_open.load(Ordering::SeqCst) == 0
 }
 
+/// Whether someone takes the shelf of the indivisible steps now: a worker of service, at any
+/// time, or, without any, an attached participant while no run of a frame band is open
+/// (`indivisible_open`). Read by the post of such a step, after its barrier, and by the sleep.
+#[inline]
+pub(crate) fn indivisible_takeable(shared: &Shared) -> bool {
+    shared.family_size(Family::Service) > 0 || shared.runs_open.load(Ordering::SeqCst) == 0
+}
+
 /// Whether the frame workers take background work now: allowed, and no run of a frame band
 /// open.
 #[inline]
@@ -729,9 +750,7 @@ pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
             }
             // The indivisible steps: the workers of service at any time; without them, an
             // attached participant while no run is open — the close of the last run wakes it.
-            if !shared.globals.is_empty(Shelf::Indivisible)
-                && (shared.family_size(Family::Service) > 0 || indivisible_open(shared))
-            {
+            if !shared.globals.is_empty(Shelf::Indivisible) && indivisible_takeable(shared) {
                 return only_workers;
             }
             let running = shared.running_blocking.load(Ordering::SeqCst);

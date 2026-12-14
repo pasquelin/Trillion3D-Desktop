@@ -311,9 +311,7 @@ fn a_cancel_crosses_the_done(fault: Fault) {
         };
         // The work ends: it reads the flag of its case as the job does at `Done`, then pushes
         // its end.
-        let flagged = shelf
-            .case(ticket.case)
-            .is_some_and(|case| case.cancelled.load(Ordering::Acquire));
+        let flagged = shelf.case_of(ticket.case).cancelled.load(Ordering::Acquire);
         shelf.push_end(end_of(ticket, flagged), &*module);
         let told = canceller.join().unwrap_or(false);
         let end = if fault == Fault::CancelNotRead {

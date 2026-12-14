@@ -793,6 +793,13 @@ impl ModuleBoard {
         )
     }
 
+    /// The name of the module at `place`; empty for a place no module holds.
+    pub(crate) fn name_at(&self, place: usize) -> ModuleName {
+        self.entries
+            .get(place)
+            .map_or(ModuleName(""), |entry| entry.name)
+    }
+
     /// The entry of the module at `place` and its shelf, once it posted: two loads.
     pub(crate) fn shelf(&self, place: usize) -> Option<(&BoardEntry, &BackgroundShelf)> {
         let entry = self.entries.get(place)?;
@@ -857,7 +864,7 @@ impl ModuleBoard {
 
     /// The host is gone: no end is handed any more. The flag raised, a barrier, then every end
     /// waiting on every shelf dropped caught; an end pushed after, its pusher reads the flag
-    /// after its own barrier and drops it (`drop_ends`): what a work holds never stays on the
+    /// after its own barrier and drops it (`BackgroundShelf::push_end_unless_closed`): what a work holds never stays on the
     /// board, even a handle that holds the board itself.
     pub(crate) fn close_background(&self) {
         self.background_closed.store(true, Ordering::SeqCst);
@@ -1168,6 +1175,20 @@ impl ModuleBoard {
     /// that ended. One atomic load (the life), one atomic store (the flag of the module), one
     /// atomic or (the flag of work), and a wake of the conductor only when the word was empty.
     pub(crate) fn request_service(&self, place: usize, instance: u32) {
+        self.request_flags(place, instance, (true, false));
+    }
+
+    /// Says that ends of the works of the background of the life `instance` of the module at
+    /// `place` wait: its flag of ends raised and the conductor woken, as a request of service does
+    /// (`request_service`); nothing for a life that ended.
+    pub(crate) fn request_ends(&self, place: usize, instance: u32) {
+        self.request_flags(place, instance, (false, true));
+    }
+
+    /// Raises, for the life `instance` of the module at `place`, its flag of service
+    /// (`service`) and its flag of ends (`ends`), then wakes the conductor once; nothing for a
+    /// life that ended.
+    pub(crate) fn request_flags(&self, place: usize, instance: u32, (service, ends): (bool, bool)) {
         let Some(entry) = self.entries.get(place) else {
             return;
         };
@@ -1175,24 +1196,13 @@ impl ModuleBoard {
             return;
         }
         // Released by the or of the word of demand that follows, which node S3 acquires
-        // before it takes the flag.
-        entry.service.store(true, Ordering::Release);
-        self.wake();
-    }
-
-    /// Says that ends of the works of the background of the life `instance` of the module at
-    /// `place` wait: its flag of ends raised and the conductor woken, as a request of service does
-    /// (`request_service`); nothing for a life that ended.
-    pub(crate) fn request_ends(&self, place: usize, instance: u32) {
-        let Some(entry) = self.entries.get(place) else {
-            return;
-        };
-        if !entry.lives(instance) {
-            return;
+        // before it takes the flags.
+        if service {
+            entry.service.store(true, Ordering::Release);
         }
-        // Released by the or of the word of demand that follows, which node S3 acquires before
-        // it takes the flag.
-        entry.ends.store(true, Ordering::Release);
+        if ends {
+            entry.ends.store(true, Ordering::Release);
+        }
         self.wake();
     }
 

@@ -4943,7 +4943,6 @@ Réglages ajoutés au §9 (tous `machine = none`, déclarés par `t3dd_tasks`, p
 
 Le statut et le bloc « Validation » ne changent pas.
 
-
 **Amendement 71 (brouillon), « Une étagère réservée aux pas indivisibles »** — **brouillon, à valider** (2026-12-14 ; note jumelle de `core.md` amendement 88 point 1, écrite par l'implémenteur du lot `core-travail-de-fond` sur la décision de l'agent qui conduit après le tour 1 de la relecture complète ; **numéro provisoire**). Il amende l'amendement 70 point 4 (« aucune étagère neuve ») et précise son point 1. Le texte complet, les réveils, la fenêtre entre la lecture des exécutions et la prise, l'exemption du budget et ce qui est laissé sont dans `core.md` amendement 88 point 1.
 
 1. **`Shelf::Indivisible`** (`crates/t3dd_tasks/src/queue/global.rs`) : une étagère globale de la bande `Deferred`, de la capacité des places des travaux, avec sa liste des reprises (`job.rs`). Un pas indivisible qui ne va ni aux workers attendus ni à l'étagère bloquante y va.

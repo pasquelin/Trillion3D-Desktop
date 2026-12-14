@@ -21,7 +21,7 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{Address, FactSet, FieldBits, Lookup, SettingValue, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, JobTraits, OwnedReport, TaskOpener, TaskOwner};
 
-use super::board::{BoardEntry, HostCounts, ModuleBoard};
+use super::board::{HostCounts, ModuleBoard};
 use super::history::{ChangeCause, ModuleChange, RecordedState};
 use super::prepare_job::{Launching, Outcome, PrepareJob, missing_need};
 use super::recipe::{GraphRecipe, RecipeId};
@@ -897,8 +897,7 @@ impl ModuleHost {
         }
     }
 
-    /// Measures the unit begun at `began` of the module at `place`, by one reading of the
-    /// clock, where the next unit begins: past the share of one unit, it is said and counted.
+    /// `unit_measured` on its clock and its counts.
     fn unit_done(&self, began: Nanos, who: &str, step: &str, share: &mut Share) -> bool {
         unit_measured((&self.clock, &self.board.counts), began, (who, step), share)
     }
@@ -1154,12 +1153,11 @@ impl ModuleHost {
             if !matches!(self.modules[place].phase, Phase::On(_)) {
                 continue;
             }
-            let asked = self
-                .board
-                .entries
-                .get(place)
-                .is_some_and(|entry| entry.service_asked() || entry.ends_asked());
-            if !asked {
+            // The entry looked up once: its flags read, then taken.
+            let Some(entry) = self.board.entries.get(place) else {
+                continue;
+            };
+            if !entry.service_asked() && !entry.ends_asked() {
                 continue;
             }
             let began = share.unit_start(&self.clock);
@@ -1168,12 +1166,8 @@ impl ModuleHost {
             }
             // Both flags taken: the service a request asked, and the ends a work that ended
             // asked (`docs/design/core.md` amendment 88 point 8).
-            let service = self.take_service(place);
-            let ends = self
-                .board
-                .entries
-                .get(place)
-                .is_some_and(BoardEntry::take_ends_asked);
+            let service = entry.take_service();
+            let ends = entry.take_ends_asked();
             if !service && !ends {
                 continue;
             }
@@ -1191,11 +1185,11 @@ impl ModuleHost {
             let handed = match taken {
                 EndsLeft::Taken { handed } => handed,
                 EndsLeft::Retry => {
-                    self.ask_again(place, service);
+                    self.ask_again(place, (service, true));
                     continue;
                 }
                 EndsLeft::ShareSpent => {
-                    self.ask_again(place, service);
+                    self.ask_again(place, (service, true));
                     return false;
                 }
                 EndsLeft::Panicked => {
@@ -1211,7 +1205,8 @@ impl ModuleHost {
             let began = if handed {
                 let began = share.unit_start(&self.clock);
                 if !share.may_go(began) {
-                    self.ask_again(place, true);
+                    // Its ends all taken: its `serve` alone waits for the next lot.
+                    self.ask_again(place, (true, false));
                     return false;
                 }
                 began
@@ -1249,13 +1244,10 @@ impl ModuleHost {
     }
 
     /// Asks again the next lot for the module at `place`, a pass leaving it work: its service
-    /// when the pass took it (`service`), its ends always — the conductor woken once.
-    fn ask_again(&self, place: usize, service: bool) {
+    /// and its ends, as `flags` says — the conductor woken once.
+    fn ask_again(&self, place: usize, flags: (bool, bool)) {
         if let Some(module) = self.modules.get(place) {
-            if service {
-                self.board.request_service(place, module.instance);
-            }
-            self.board.request_ends(place, module.instance);
+            self.board.request_flags(place, module.instance, flags);
         }
     }
 
