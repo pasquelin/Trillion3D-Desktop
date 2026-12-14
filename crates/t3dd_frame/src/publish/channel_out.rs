@@ -52,10 +52,11 @@ pub trait ChannelValue: 'static {
     const ACCOUNT: &'static str;
     /// The values a writer gives at most for a row it walks.
     const MOST_PER_ROW: u32;
-    /// The values a writer gives at most for a removal, in its head case.
+    /// Fixed (format): none by default, a channel that says no removal. The values a writer
+    /// gives at most for a removal, in its head case.
     const PER_REMOVAL: u32 = 0;
-    /// The values of the head of a step a writer gives, in its head case: the head of the step,
-    /// which says « complete ».
+    /// Fixed (format): none by default, a channel without a head. The values of the head of a
+    /// step a writer gives, in its head case: the head of the step, which says « complete ».
     const HEAD: u32 = 0;
 }
 
