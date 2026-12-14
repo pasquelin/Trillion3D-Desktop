@@ -194,20 +194,46 @@ impl Depot {
         }
     }
 
-    /// The oldest value posted for the life `instance` of its taker, which takes now: a value of
-    /// an earlier life is dropped through `drop_left`. Called by a take under way that read its
-    /// life published (`LoadingDepotIntake::take`): no later life is published before it ends, so
-    /// no value of a later life is in the queue. `None` when none waits.
-    fn pop_for(
+    /// Takes for the life `instance` of its taker: the oldest value posted for it, and whether
+    /// anything left the queue — a value of an earlier life dropped included —, so that the
+    /// posters that found it full are woken.
+    ///
+    /// One value at a time, each in a take under way: the life read first, and nothing done when
+    /// it is not this one (one load: a take of a life that ended costs no more); then the count of
+    /// the takes raised and the life read again — the pair the grace period of a new life rests
+    /// on (`start_taker`): raised, then read, sequentially consistent, facing the host that writes
+    /// the start owed, then reads the count, then publishes the life: either the host sees this
+    /// take and owes the start, or this take reads a life that is not its own and takes nothing —
+    /// so no value of a later life is ever in the queue it pops. One value popped, the count is
+    /// lowered, and the last take of a start owed asks the service point (`on_owed`); only then is
+    /// a value of an earlier life dropped (`drop_left`), so that a slow drop never holds a new
+    /// life back.
+    pub(crate) fn take_for(
         &self,
         instance: u32,
         drop_left: &mut dyn FnMut(Box<dyn Any + Send>),
-    ) -> Option<Box<dyn Any + Send>> {
-        let queue = self.queue()?;
+        on_owed: &mut dyn FnMut(),
+    ) -> (Option<Box<dyn Any + Send>>, bool) {
+        let mut popped_any = false;
         loop {
-            let (life, value) = queue.pop()?;
+            if self.taker_life() != instance {
+                return (None, popped_any);
+            }
+            self.takes_in.fetch_add(1, Ordering::SeqCst);
+            let popped = if self.taker_life() == instance {
+                self.queue().and_then(BoundedQueue::pop)
+            } else {
+                None
+            };
+            if self.takes_in.fetch_sub(1, Ordering::SeqCst) == 1 && self.start_is_owed() {
+                on_owed();
+            }
+            let Some((life, value)) = popped else {
+                return (None, popped_any);
+            };
+            popped_any = true;
             if life == instance {
-                return Some(value);
+                return (Some(value), true);
             }
             drop_left(value);
         }
@@ -362,21 +388,14 @@ impl LoadingDepotIntake {
     /// wait, nothing allocated.
     pub fn take(&self) -> Option<Box<dyn Any + Send>> {
         let depot = self.depot()?;
-        // Under way from here: no later life of the taker is published before the count is
-        // lowered (`Depot::start_taker`).
-        depot.takes_in.fetch_add(1, Ordering::SeqCst);
-        let taken = if depot.taker_life() == self.instance {
-            depot.pop_for(self.instance, &mut |value| {
-                drop_caught(&self.board.counts, self.module, value);
-            })
-        } else {
-            None
-        };
-        // The last take of a start owed asks the service point that makes it.
-        if depot.takes_in.fetch_sub(1, Ordering::SeqCst) == 1 && depot.start_is_owed() {
-            self.board.loading_moved();
-        }
-        if taken.is_some() && depot.any_full.load(Ordering::SeqCst) {
+        let (taken, popped) = depot.take_for(
+            self.instance,
+            &mut |value| drop_caught(&self.board.counts, self.module, value),
+            // The last take of a start owed asks the service point that makes it.
+            &mut || self.board.loading_moved(),
+        );
+        // Room came back, whatever left the queue: the posters that found it full are woken.
+        if popped && depot.any_full.load(Ordering::SeqCst) {
             self.wake_full_posters(depot);
         }
         taken
@@ -489,6 +508,50 @@ mod tests {
         assert_eq!(depot.taker_life(), 2);
         assert!(!depot.start_is_owed());
         assert_eq!(dropped, 0);
+    }
+
+    /// A take that pops only a value of an earlier life says it popped, so that the posters that
+    /// found the box full are woken; the value is dropped once the count of the takes is lowered,
+    /// a slow drop never holding a new life back (faults planted: the room said only for a value
+    /// given; the value dropped inside the take under way).
+    #[test]
+    fn a_take_of_a_stale_value_says_it_and_drops_it_out_of_the_count() {
+        let depot = depot();
+        assert!(depot.start_taker(5, places(16), &mut |_| {}));
+        let pushed = depot
+            .queue()
+            .is_some_and(|queue| queue.push((4, Box::new(1_u64))).is_ok());
+        assert!(pushed);
+        let mut drops_under_way = None;
+        let mut owed = 0;
+        let (taken, popped) = depot.take_for(
+            5,
+            &mut |_| drops_under_way = Some(depot.takes_in.load(Ordering::SeqCst)),
+            &mut || owed += 1,
+        );
+        assert!(taken.is_none());
+        assert!(popped, "a value left the queue");
+        assert_eq!(
+            drops_under_way,
+            Some(0),
+            "dropped once the count was lowered"
+        );
+        assert_eq!(owed, 0);
+    }
+
+    /// A take of a life that is not the taker's touches nothing: neither the count nor the
+    /// queue.
+    #[test]
+    fn a_take_of_another_life_touches_nothing() {
+        let depot = depot();
+        assert!(depot.start_taker(5, places(16), &mut |_| {}));
+        let pushed = depot
+            .queue()
+            .is_some_and(|queue| queue.push((5, Box::new(1_u64))).is_ok());
+        assert!(pushed);
+        let (taken, popped) = depot.take_for(4, &mut |_| {}, &mut || {});
+        assert!(taken.is_none() && !popped);
+        assert_eq!(depot.waiting(), 1);
     }
 
     /// A start owed of a life that ended before it was made is forgotten.

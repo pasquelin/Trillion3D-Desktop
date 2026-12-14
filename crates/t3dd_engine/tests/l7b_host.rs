@@ -367,7 +367,7 @@ fn the_foundation_commands_answer_in_every_host() {
         "a host without a conductor has no window of loading: {status}"
     );
     assert_eq!(
-        status["error"]["hint"], "start the engine with its frame loop",
+        status["error"]["hint"], "start the engine with its frame loop to have them",
         "the refusal says what to do: {status}"
     );
     assert!(
