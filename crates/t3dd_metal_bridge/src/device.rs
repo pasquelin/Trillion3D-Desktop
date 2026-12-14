@@ -937,11 +937,6 @@ impl BridgeDevice {
         &self.pipelines
     }
 
-    /// The capabilities of the device an artifact may need, read once at the opening (P119).
-    pub(crate) fn carried_needs(&self) -> crate::seal::NeedSet {
-        self.pipelines.carried()
-    }
-
     /// Publishes a pipeline or a state `make` makes, counted against `gpu.objects.max_pipelines`
     /// (amendment 62 line 3 (b)): an object of the table, given back in one step once retired,
     /// never in the residency set.
@@ -949,7 +944,9 @@ impl BridgeDevice {
         &self,
         make: impl FnOnce() -> Result<NativeObject, BridgeError>,
     ) -> Result<NativeSlot, BridgeError> {
-        self.publish(ObjectKind::Pipeline, None, |_| make())
+        // What Metal gives to be released later, in the making, goes in the pool of the call
+        // (P181).
+        crate::autorelease::per_call(|| self.publish(ObjectKind::Pipeline, None, |_| make()))
     }
 
     /// The largest side of a 2D texture on this device (P9, P53).
@@ -5652,7 +5649,7 @@ pub(crate) mod tests {
         /// What the parts keep: the allocator, the command buffer, the options and the block, and
         /// the two argument tables the commands took snapshots of (`docs/design/gpu.md` amendment
         /// 62 line 3 (c)).
-        const PARTS_OBJECTS: u64 = 4 + crate::argument_table::TABLES as u64;
+        const PARTS_OBJECTS: u64 = 6;
         let Some(adapter) = metal4_adapter() else {
             return;
         };

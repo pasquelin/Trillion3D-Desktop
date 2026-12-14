@@ -7,12 +7,18 @@
 //! side alone does not compile. The codes the boundary writes and the layer does not declare
 //! (`gpu.device_opens_exhausted`, `gpu.readback_unavailable`, `gpu.view_not_allowed`,
 //! `gpu.pool_busy`, `gpu.not_watch_thread`, `gpu.pool_mismatch`,
-//! `gpu.surface.button_row_invalid`) are the boundary's own, written once, there, with no
-//! declaration to meet: the function `refusal` of this crate turns each into an error of the
-//! layer.
+//! `gpu.surface.button_row_invalid`, and those of the drawing, `gpu.cut_missing`,
+//! `gpu.access_records_full`, `gpu.access_undeclared`, `gpu.artifact_unsealed`,
+//! `gpu.artifact_needs_unsupported`, which `gpu-L5` and `metal-dessin` declare) are the
+//! boundary's own, written once, there, with no declaration to meet: the function `refusal` of
+//! this crate turns each into an error of the layer.
+//!
+//! The names of the capabilities an artifact may need, which the boundary knows by a closed list
+//! (`KNOWN_NEED_NAMES`), are held equal to the names of the table of the paths the same way
+//! (`docs/design/gpu.md` amendment 65 line 15).
 
-use t3dd_gpu::codes;
-use t3dd_metal_bridge::{BridgeError, PoolExhausted, Reservoir, UploadFull};
+use t3dd_gpu::{PathId, codes};
+use t3dd_metal_bridge::{BridgeError, KNOWN_NEED_NAMES, PoolExhausted, Reservoir, UploadFull};
 
 t3dd_base::named_below! {
     codes::WRONG_DEVICE.as_str() => BridgeError::WrongDevice.code(),
@@ -47,3 +53,33 @@ t3dd_base::named_below! {
     codes::UPLOAD_FULL.as_str() => UploadFull { requested: 0, remaining: 0 }.code(),
     codes::POOL_EXHAUSTED.as_str() => PoolExhausted { reservoir: Reservoir::Spare, size: 0 }.code(),
 }
+
+/// The paths of the names the boundary knows, in the order of its list (`KNOWN_NEED_NAMES`).
+const KNOWN_NEED_PATHS: [PathId; KNOWN_NEED_NAMES.len()] = [
+    PathId::MESH_SHADER,
+    PathId::SIMDGROUP_MATRIX,
+    PathId::SHADER_INT64,
+    PathId::RAY_QUERY,
+    PathId::DXR,
+    PathId::COOPERATIVE_MATRIX,
+    PathId::SHADER_MODEL_MATRIX,
+    PathId::FRAGMENT_SHADING_RATE,
+    PathId::VARIABLE_RATE_SHADING,
+    PathId::WORK_GRAPHS,
+];
+
+// Each name the boundary knows is the name of its path, in the same order: a name changed on one
+// side alone, or a path added to one list alone, does not compile.
+const _: () = {
+    let mut index = 0;
+    while index < KNOWN_NEED_NAMES.len() {
+        assert!(
+            t3dd_base::same_text(
+                KNOWN_NEED_PATHS[index].name().as_bytes(),
+                KNOWN_NEED_NAMES[index].as_bytes()
+            ),
+            "a name the boundary of Metal knows differs from the name of its path"
+        );
+        index += 1;
+    }
+};

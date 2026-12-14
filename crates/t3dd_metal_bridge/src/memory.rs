@@ -1043,6 +1043,8 @@ pub(crate) struct BindTable {
     neutral_buffer: u64,
     /// The neutral buffer itself, alive as long as the table.
     neutral_buffer_object: SharedBuffer,
+    /// The bytes of the neutral buffer (`gpu.bind.neutral_buffer_bytes`).
+    neutral_bytes: u64,
 }
 
 impl BindTable {
@@ -1086,9 +1088,22 @@ impl BindTable {
             neutral_texture_object: neutral.native,
             neutral_buffer: neutral_buffer.native.0.gpuAddress(),
             neutral_buffer_object: neutral_buffer.native,
+            neutral_bytes: neutral_buffer_bytes,
         };
         table.write_each((0..cases).map(|case| (case, neutral_texture)))?;
         Ok(table)
+    }
+
+    /// The bytes of the neutral buffer, which a pass binds at the block of push data until a block
+    /// is bound: no pipeline reads a longer block (P19, P45).
+    pub(crate) fn neutral_bytes(&self) -> u64 {
+        self.neutral_bytes
+    }
+
+    /// The bytes of the block of push data a pass holds bound at its opening: the neutral buffer,
+    /// counted as at most `u32::MAX`.
+    pub(crate) fn neutral_push_bytes(&self) -> u32 {
+        u32::try_from(self.neutral_bytes).unwrap_or(u32::MAX)
     }
 
     /// Keeps the buffer of the cases and the neutral resources until the end of the process (P4).

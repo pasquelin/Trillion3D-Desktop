@@ -85,6 +85,22 @@ pub struct AccessEntry {
     pub write: bool,
 }
 
+/// The last access of a resource a declared access was not ordered after, as its record holds it:
+/// what `gpu.cut_missing` names beside the access declared (§3.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastAccess {
+    /// The logical queue of its pass.
+    pub queue: LogicalQueue,
+    /// The value its submission signaled.
+    pub value: u64,
+    /// Its stages: of the writer, or the stages read on that queue since it.
+    pub stages: StageBits,
+    /// Its accesses (none for reads, which the record keeps by their stages).
+    pub access: AccessBits,
+    /// Whether it wrote.
+    pub write: bool,
+}
+
 /// A cut at the border of a pass (`Stages { before, after, before_access, after_access }`, §3.9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CutEntry {
@@ -198,10 +214,23 @@ const SERIAL_SHIFT: u32 = 8;
 
 /// Fixed (format): the value of an access of the submission being judged, not yet known: no wait
 /// reaches it, so an access of another queue in the same submission is refused.
-const PENDING: u64 = u64::MAX;
+pub(crate) const PENDING: u64 = u64::MAX;
 
 /// Fixed (standard): the thousandths of a whole.
 const PERMILLE: u64 = 1000;
+
+/// Fixed (structure): the bytes one record holds in all: itself, its saved copy and the index of
+/// that copy (the copies of a submission being judged, `AccessTable::save`).
+const BYTES_PER_RECORD: u64 = 2 * ACCESS_RECORD_BYTES + size_of::<u32>() as u64;
+
+/// The records a table of `permille` thousandths of a budget of `budget` bytes holds, its saved
+/// copies counted, at most `resources` (the buffers and the textures of the device): the one rule
+/// of the capacity, so that the setting is the true ceiling of the memory.
+fn record_capacity(budget: u64, permille: u64, resources: u64) -> u32 {
+    let share = budget / PERMILLE * permille;
+    let records = (share / BYTES_PER_RECORD).min(resources);
+    u32::try_from(records).unwrap_or(u32::MAX)
+}
 
 /// The state of a record, read whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -282,6 +311,9 @@ pub(crate) struct AccessTable {
     saved_records: Box<[AtomicU32]>,
     /// How many are saved.
     saved: AtomicU32,
+    /// The native queue each logical queue was seen on, plus one; zero for none yet: a logical
+    /// queue is served by one native queue (`QueueMap`, §3.9), learned at its first submission.
+    queues: [AtomicU8; LOGICAL_QUEUES],
 }
 
 impl AccessTable {
@@ -301,6 +333,7 @@ impl AccessTable {
             saved_words: zeroed_atomics_u64(words_count).map_err(refused)?,
             saved_records: zeroed_atomics_u32(capacity as usize).map_err(refused)?,
             saved: AtomicU32::new(0),
+            queues: Default::default(),
         })
     }
 
@@ -514,10 +547,11 @@ impl AccessHome {
         self.reserve_table(capacity)
     }
 
-    /// Reserves the table of `capacity` records: refused once a buffer or a texture was made, or
-    /// once a reservation was made (`gpu.invalid_description`).
+    /// Reserves the table of `capacity` records: refused for none, once a buffer or a texture was
+    /// made, or once a reservation was made (`gpu.invalid_description`).
     fn reserve_table(&self, capacity: u32) -> Result<AccessCheckReport, BridgeError> {
-        if self.state.load(Ordering::Acquire) != OPEN {
+        // A table of no record would refuse every buffer and texture: refused itself.
+        if capacity == 0 || self.state.load(Ordering::Acquire) != OPEN {
             return Err(BridgeError::InvalidDescription);
         }
         let table = Arc::new(AccessTable::new(capacity)?);
@@ -542,12 +576,21 @@ impl AccessHome {
 #[derive(Debug)]
 pub(crate) struct Judged<'t> {
     table: &'t AccessTable,
+    /// The logical queues of its passes, and the native queue that served them, plus one.
+    learned: [bool; LOGICAL_QUEUES],
+    native: u8,
 }
 
 impl Judged<'_> {
-    /// The submission is committed and signals `value`: its accesses take it, and the token goes.
+    /// The submission is committed and signals `value`: its accesses take it, the logical queues
+    /// of its passes are known served by its native queue, and the token goes.
     pub(crate) fn commit(self, value: u64) {
         self.table.fill(value);
+        for (queue, learned) in self.table.queues.iter().zip(self.learned) {
+            if learned {
+                queue.store(self.native, Ordering::Relaxed);
+            }
+        }
         // `Drop` gives the token back; nothing is left to put back.
     }
 }
@@ -564,10 +607,12 @@ impl Drop for Judged<'_> {
 impl BridgeDevice {
     /// Reserves the table of the check of the declared accesses (`reserve_access_check`; §3.9,
     /// F2; amendment 62 line 5 (d)), once, after the opening and before the first buffer or texture
-    /// made (`gpu.invalid_description` after, or for a second reservation, or for a thousandth
-    /// outside 1 to 1000): its capacity is the budget of the memory of the device times the
-    /// thousandths over [`ACCESS_RECORD_BYTES`], at most the buffers and the textures the device
-    /// holds (`gpu.objects.*`). [`AccessCheck::Off`] reserves nothing, and nothing is judged.
+    /// made (`gpu.invalid_description` after, or for a second reservation, for a thousandth
+    /// outside 1 to 1000, or for a share that holds no record): its capacity is the budget of the
+    /// memory of the device times the thousandths over the bytes a record holds in all (itself,
+    /// its saved copy and its index, `record_capacity`), at most the buffers and the textures the
+    /// device holds (`gpu.objects.*`). [`AccessCheck::Off`] reserves nothing, and nothing is
+    /// judged; it is accepted once the reservation is closed, refused once a table is reserved.
     /// Without a reservation nothing is judged either, as with the check turned off. Off the image:
     /// it allocates the table, whose pages are given once touched.
     pub fn reserve_access_check(
@@ -577,41 +622,55 @@ impl BridgeDevice {
         let home = self.access_home();
         match check {
             AccessCheck::Off => {
-                home.state
+                // Closed already (a creation came, or the check was turned off) is what turning it
+                // off asks; reserved, it is too late.
+                match home
+                    .state
                     .compare_exchange(OPEN, CLOSED, Ordering::AcqRel, Ordering::Acquire)
-                    .map_err(|_| BridgeError::InvalidDescription)?;
-                Ok(AccessCheckReport {
-                    records: 0,
-                    bytes: 0,
-                })
+                {
+                    Ok(_) | Err(CLOSED) => Ok(AccessCheckReport {
+                        records: 0,
+                        bytes: 0,
+                    }),
+                    Err(_) => Err(BridgeError::InvalidDescription),
+                }
             }
             AccessCheck::On { memory_permille } => {
                 let permille = u64::from(memory_permille);
                 if permille == 0 || permille > PERMILLE {
                     return Err(BridgeError::InvalidDescription);
                 }
-                let share = self.memory_budget().budget_bytes / PERMILLE * permille;
-                let records = (share / ACCESS_RECORD_BYTES)
-                    .min(self.object_counts().resources() as u64)
-                    .min(u64::from(u32::MAX));
-                home.reserve_table(u32::try_from(records).unwrap_or(u32::MAX))
+                let resources = u64::try_from(self.object_counts().resources()).unwrap_or(u64::MAX);
+                home.reserve_table(record_capacity(
+                    self.memory_budget().budget_bytes,
+                    permille,
+                    resources,
+                ))
             }
         }
     }
 
-    /// Judges `declared` (§3.9), before any native call of the submission: nothing for an entry
-    /// that declares nothing, or without a table reserved. Each pass in its order, each access
-    /// against the record of its resource: a resource of another device (`gpu.wrong_device`), a
-    /// slot whose generation is not the live one (`gpu.stale_handle`), a queue past the four
-    /// (`gpu.invalid_description`), and an access not ordered after the last one by the cut at the
-    /// border of its pass or by a wait of the submission (`gpu.cut_missing`, the pass and the
-    /// resource) are refused, every record put back. A buffer or a texture without a record (made
-    /// by the boundary, the image of a layer) is not judged. The token of the table is held from
-    /// here to the commit of the submission, or its failure (`gpu.queue_busy` while another holds
-    /// it, nothing touched).
+    /// Judges `declared` (§3.9), before any native call of the submission made on the native queue
+    /// `native` with the native waits `native_waits`: nothing for an entry that declares nothing,
+    /// or without a table reserved. Refused, every record put back (`gpu.invalid_description`): a
+    /// queue past the four; a pass of a logical queue served by another native queue than the
+    /// batches'; an access of no stage or no access; a cut of no stage on a side; a wait declared
+    /// without a native wait of the submission at that value or later, on the native queue of its
+    /// logical queue. A resource of another device (`gpu.wrong_device`), a slot not of the live
+    /// generation of its rank (`gpu.stale_handle`), what is neither a buffer nor a texture
+    /// (`gpu.usage_mismatch`). Each pass in its order: every access judged against the state of
+    /// its resource before the pass, then written, reads before writes, so that two accesses of
+    /// one resource in one pass are both judged against what came before it; an access not
+    /// ordered after the last one by the cut at the border of its pass or by a wait of the
+    /// submission is refused (`gpu.cut_missing`: the pass, the index of the access declared, and
+    /// the last access). A buffer or a texture without a record (made by the boundary, the image
+    /// of a layer) is not judged. The token of the table is held from here to the commit of the
+    /// submission, or its failure (`gpu.queue_busy` while another holds it, nothing touched).
     pub(crate) fn judge<'d>(
         &'d self,
         declared: &SubmitEntry<'_>,
+        native: usize,
+        native_waits: &[crate::queue::NativeWait],
     ) -> Result<Option<Judged<'d>>, BridgeError> {
         if declared.passes.is_empty() {
             return Ok(None);
@@ -627,49 +686,101 @@ impl BridgeDevice {
         {
             return Err(BridgeError::QueueBusy);
         }
-        let judged = Judged { table };
+        let served = u8::try_from(native + 1).map_err(|_| BridgeError::UnknownQueue)?;
+        let mut judged = Judged {
+            table,
+            learned: [false; LOGICAL_QUEUES],
+            native: served,
+        };
+        for wait in declared.waits {
+            let seen = table
+                .queues
+                .get(usize::from(wait.queue.0))
+                .ok_or(BridgeError::InvalidDescription)?
+                .load(Ordering::Relaxed);
+            let met = native_waits.iter().any(|native_wait| {
+                usize::from(seen) == native_wait.queue.index() + 1
+                    && native_wait.value >= wait.value
+            });
+            if !met {
+                return Err(BridgeError::InvalidDescription);
+            }
+        }
         let serial =
             table.serial.load(Ordering::Relaxed).wrapping_add(1) & (u64::MAX >> SERIAL_SHIFT);
         table.serial.store(serial, Ordering::Relaxed);
         for (index, pass) in declared.passes.iter().enumerate() {
             let queue = pass.queue.0;
-            if usize::from(queue) >= LOGICAL_QUEUES {
+            let seen = table
+                .queues
+                .get(usize::from(queue))
+                .ok_or(BridgeError::InvalidDescription)?
+                .load(Ordering::Relaxed);
+            let empty_cut = pass
+                .cuts
+                .iter()
+                .any(|cut| cut.before.0 == 0 || cut.after.0 == 0);
+            if (seen != 0 && seen != served) || empty_cut {
                 return Err(BridgeError::InvalidDescription);
             }
+            judged.learned[usize::from(queue)] = true;
             let cut = JoinedCut::of(pass.cuts);
-            for access in pass.accesses {
+            // Every access of the pass judged against the state before it, nothing written yet.
+            for (at, access) in pass.accesses.iter().enumerate() {
+                if access.stages.0 == 0 || access.access.0 == 0 {
+                    return Err(BridgeError::InvalidDescription);
+                }
                 let Some(record) = self.record_of(access.resource)? else {
                     continue;
                 };
-                let owner = access.resource.packed();
-                let held = table.read(record, owner);
-                let mut state = held.map(|(state, _)| state).unwrap_or_default();
-                if !ordered(&state, access, queue, cut, declared.waits) {
+                let state = table
+                    .read(record, access.resource.packed())
+                    .map(|(state, _)| state)
+                    .unwrap_or_default();
+                if let Err(last) = ordered(&state, access, queue, cut, declared.waits) {
                     return Err(BridgeError::CutMissing {
                         pass: u32::try_from(index).unwrap_or(u32::MAX),
-                        resource: access.resource,
+                        access: u32::try_from(at).unwrap_or(u32::MAX),
+                        last,
                     });
                 }
-                note(&mut state, access, queue);
-                table.save(record, held.map(|(_, saved_by)| saved_by), serial);
-                let only_reader = (held.is_some() && !access.write).then_some(usize::from(queue));
-                table.write(record, owner, &state, serial, only_reader);
+            }
+            // Then written: the reads first, the writes after, so that a write of the pass wins.
+            for writes in [false, true] {
+                for access in pass.accesses.iter().filter(|access| access.write == writes) {
+                    let Some(record) = self.record_of(access.resource)? else {
+                        continue;
+                    };
+                    let owner = access.resource.packed();
+                    let held = table.read(record, owner);
+                    let mut state = held.map(|(state, _)| state).unwrap_or_default();
+                    note(&mut state, access, queue);
+                    table.save(record, held.map(|(_, saved_by)| saved_by), serial);
+                    let only_reader =
+                        (held.is_some() && !access.write).then_some(usize::from(queue));
+                    table.write(record, owner, &state, serial, only_reader);
+                }
             }
         }
         Ok(Some(judged))
     }
 
-    /// The record of the buffer or the texture of `slot`: none for an object without one; refused
-    /// for a slot of another device, or not the live generation of its rank.
+    /// The record of the buffer or the texture of `slot`: none for one without (made by the
+    /// boundary, the image of a layer); refused for a slot of another device
+    /// (`gpu.wrong_device`), not of the live generation of its rank, whatever its object
+    /// (`gpu.stale_handle`), or naming what is neither a buffer nor a texture
+    /// (`gpu.usage_mismatch`).
     fn record_of(&self, slot: NativeSlot) -> Result<Option<u32>, BridgeError> {
         if slot.device() != self.id().tag() {
             return Err(BridgeError::WrongDevice);
         }
+        self.table().same_generation(slot)?;
         self.table().with_object(slot.rank(), |object| {
             let lease = match object {
                 Some(NativeObject::Buffer(buffer)) => buffer.access.as_ref(),
                 Some(NativeObject::Texture(texture)) => texture.access.as_ref(),
-                Some(_) => return Ok(None),
+                Some(NativeObject::LayerTexture(_)) => None,
+                Some(_) => return Err(BridgeError::UsageMismatch),
                 None => return Err(BridgeError::StaleHandle),
             };
             match lease {
@@ -682,39 +793,62 @@ impl BridgeDevice {
 }
 
 /// Whether `access` of a pass of `queue` is ordered after what `state` holds, by the cut at the
-/// border of its pass or by the waits of the submission (§3.9, "La règle exacte").
+/// border of its pass or by the waits of the submission (§3.9, "La règle exacte"): the last access
+/// it is not ordered after, if any.
 fn ordered(
     state: &Record,
     access: &AccessEntry,
     queue: u8,
     cut: JoinedCut,
     waits: &[WaitEntry],
-) -> bool {
+) -> Result<(), LastAccess> {
     let (stages, accesses) = (access.stages.0, access.access.0);
     // After a writer: the read after a write, and the write after a write with no reader since.
     let after_writer = |writer: Writer| {
-        if writer.queue == queue {
+        let held = if writer.queue == queue {
             cut.covers(writer.stages, stages, Some((writer.access, accesses)))
         } else {
             waited(waits, writer.queue, writer.value)
+        };
+        if held {
+            Ok(())
+        } else {
+            Err(LastAccess {
+                queue: LogicalQueue(writer.queue),
+                value: writer.value,
+                stages: StageBits(writer.stages),
+                access: AccessBits(writer.access),
+                write: true,
+            })
         }
     };
     if !access.write || state.readers == 0 {
         // A read is ordered after the last writer alone (two reads ask nothing), and so is a
         // write that no read followed.
-        return state.writer.is_none_or(after_writer);
+        return state.writer.map_or(Ok(()), after_writer);
     }
     // A write after reads: ordered after each reading queue.
-    (0..LOGICAL_QUEUES as u8)
-        .filter(|reader| state.readers & (1 << reader) != 0)
-        .all(|reader| {
-            let (value, read_stages) = state.reads[usize::from(reader)];
-            if reader == queue {
-                cut.covers(read_stages, stages, None)
-            } else {
-                waited(waits, reader, value)
-            }
-        })
+    for reader in 0..LOGICAL_QUEUES as u8 {
+        if state.readers & (1 << reader) == 0 {
+            continue;
+        }
+        let (value, read_stages) = state.reads[usize::from(reader)];
+        let held = if reader == queue {
+            cut.covers(read_stages, stages, None)
+        } else {
+            waited(waits, reader, value)
+        };
+        if !held {
+            return Err(LastAccess {
+                queue: LogicalQueue(reader),
+                value,
+                stages: StageBits(read_stages),
+                access: AccessBits(0),
+                write: false,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Notes `access` of a pass of `queue` in `state`, with the value not yet known.
@@ -880,9 +1014,35 @@ mod tests {
         }
     }
 
-    /// The refusal of the pass `pass` for `resource`.
-    fn missing(pass: u32, resource: NativeSlot) -> Result<u64, BridgeError> {
-        Err(BridgeError::CutMissing { pass, resource })
+    /// The refusal of the first access of the pass `pass`, not ordered after `last`.
+    fn missing(pass: u32, last: LastAccess) -> Result<u64, BridgeError> {
+        Err(BridgeError::CutMissing {
+            pass,
+            access: 0,
+            last,
+        })
+    }
+
+    /// The last access a write of `queue` at `value` is.
+    fn writer(queue: u8, value: u64) -> LastAccess {
+        LastAccess {
+            queue: LogicalQueue(queue),
+            value,
+            stages: WRITES,
+            access: WRITTEN,
+            write: true,
+        }
+    }
+
+    /// The last access the reads of `queue` at `value` are.
+    fn reader(queue: u8, value: u64) -> LastAccess {
+        LastAccess {
+            queue: LogicalQueue(queue),
+            value,
+            stages: READS,
+            access: AccessBits(0),
+            write: false,
+        }
     }
 
     /// `missing_cut_is_refused_in_production` (§3.9, DEC-241): a pass that reads what the pass
@@ -918,7 +1078,7 @@ mod tests {
                 };
                 assert_eq!(
                     checked.submit(0, &declared, &[]),
-                    missing(1, buffer),
+                    missing(1, writer(0, PENDING)),
                     "{api:?}: {cuts:?}"
                 );
             }
@@ -928,10 +1088,7 @@ mod tests {
                 waits: &[],
             };
             checked.submit(0, &declared, &[]).must();
-            let refusal = BridgeError::CutMissing {
-                pass: 1,
-                resource: buffer,
-            };
+            let refusal = missing(1, writer(0, PENDING)).err().must();
             assert_eq!(refusal.code(), "gpu.cut_missing");
         }
     }
@@ -961,14 +1118,15 @@ mod tests {
                 queue: LogicalQueue(0),
                 value: written - 1,
             }];
-            for waits in [&[][..], &lower] {
+            let native_lower = [checked.wait(0, written - 1)];
+            for (waits, native) in [(&[][..], &[][..]), (&lower[..], &native_lower[..])] {
                 let declared = SubmitEntry {
                     passes: &read_passes,
                     waits,
                 };
                 assert_eq!(
-                    checked.submit(1, &declared, &[]),
-                    missing(0, buffer),
+                    checked.submit(1, &declared, native),
+                    missing(0, writer(0, written)),
                     "{api:?}: {waits:?}"
                 );
             }
@@ -1022,7 +1180,10 @@ mod tests {
                 value: read_there,
             }];
             let native_there = [checked.wait(1, read_there)];
-            for (cuts, waits) in [(&[READ_TO_WRITE][..], &[][..]), (&[][..], &wait_there[..])] {
+            for (cuts, waits, last) in [
+                (&[READ_TO_WRITE][..], &[][..], reader(1, read_there)),
+                (&[][..], &wait_there[..], reader(0, written)),
+            ] {
                 let again = [pass(0, &writes, cuts)];
                 let declared = SubmitEntry {
                     passes: &again,
@@ -1030,7 +1191,7 @@ mod tests {
                 };
                 assert_eq!(
                     checked.submit(0, &declared, &native_there),
-                    missing(0, buffer),
+                    missing(0, last),
                     "{api:?}: {cuts:?}, {waits:?}"
                 );
             }
@@ -1077,10 +1238,10 @@ mod tests {
                 waits: &[],
             };
             crate::prime_this_thread();
-            device.judge(&declared).must().must().commit(1);
+            device.judge(&declared, 0, &[]).must().must().commit(1);
             let (counted, ()) = allocations(|| {
-                device.judge(&declared).must().must().commit(2);
-                assert!(device.judge(&refused).is_err());
+                device.judge(&declared, 0, &[]).must().must().commit(2);
+                assert!(device.judge(&refused, 0, &[]).is_err());
             });
             assert_eq!(counted, 0, "{api:?}");
         }
@@ -1132,7 +1293,14 @@ mod tests {
                 Err(BridgeError::InvalidDescription),
                 "{api:?}: after a buffer"
             );
+            // Turned off once closed: what turning off asks, accepted.
+            assert!(late.device.reserve_access_check(AccessCheck::Off).is_ok());
             let twice = open(adapter, &options(api)).must();
+            assert_eq!(
+                twice.device.access_home().reserve_records(0),
+                Err(BridgeError::InvalidDescription),
+                "{api:?}: no record"
+            );
             for memory_permille in [0, 1001] {
                 assert_eq!(
                     twice
@@ -1148,11 +1316,245 @@ mod tests {
                     && report.bytes >= u64::from(report.records) * ACCESS_RECORD_BYTES,
                 "{api:?}: {report:?}"
             );
+            for again in [on, AccessCheck::Off] {
+                assert_eq!(
+                    twice.device.reserve_access_check(again),
+                    Err(BridgeError::InvalidDescription),
+                    "{api:?}: {again:?} once reserved"
+                );
+            }
+        }
+    }
+
+    /// `declared_waits_and_queues_follow_the_native_submission` (§3.9; amendment 65 line 13, B1): a
+    /// wait declared without a native wait of the submission on the native queue of its logical
+    /// queue, at its value or later, is refused (`gpu.invalid_description`), as is a pass of a
+    /// logical queue already served by another native queue than the batches'. Fault seen failing:
+    /// the two checks removed, the read is accepted on the strength of a wait never made. On each
+    /// path.
+    #[test]
+    fn declared_waits_and_queues_follow_the_native_submission() {
+        for (adapter, api) in paths() {
+            let mut checked = Checked::new(adapter, api);
+            let buffer = checked.buffer();
+            checked
+                .opened
+                .service
+                .service(&checked.opened.device)
+                .must();
+            let (writes, reads) = ([write(buffer)], [read(buffer)]);
+            let wrote = [pass(0, &writes, &[])];
+            let wrote = SubmitEntry {
+                passes: &wrote,
+                waits: &[],
+            };
+            let written = checked.submit(0, &wrote, &[]).must();
+            let read_passes = [pass(1, &reads, &[])];
+            let waits = [WaitEntry {
+                queue: LogicalQueue(0),
+                value: written,
+            }];
+            let declared = SubmitEntry {
+                passes: &read_passes,
+                waits: &waits,
+            };
+            let too_low = [checked.wait(0, written - 1)];
+            let other_queue = [checked.wait(1, 0)];
+            for native in [&[][..], &too_low, &other_queue] {
+                assert_eq!(
+                    checked.submit(1, &declared, native),
+                    Err(BridgeError::InvalidDescription),
+                    "{api:?}: {native:?}"
+                );
+            }
+            // The logical queue 0, served by the native queue 0, declared on the native queue 1.
+            let elsewhere = [pass(0, &reads, &[WRITE_TO_READ])];
+            let elsewhere = SubmitEntry {
+                passes: &elsewhere,
+                waits: &[],
+            };
             assert_eq!(
-                twice.device.reserve_access_check(on),
+                checked.submit(1, &elsewhere, &[]),
                 Err(BridgeError::InvalidDescription),
-                "{api:?}: twice"
+                "{api:?}: a pass of another queue"
             );
+            let native = [checked.wait(0, written)];
+            checked.submit(1, &declared, &native).must();
+        }
+    }
+
+    /// `access_table_holds_its_copies_within_the_setting` (§3.9, B3): the bytes a table of the
+    /// capacity the rule gives holds, its saved copies counted, stay within the share of the
+    /// budget the setting gives. Fault seen failing: the capacity divided by the bytes of a record
+    /// alone, the table holds twice its share.
+    #[test]
+    fn access_table_holds_its_copies_within_the_setting() {
+        /// A budget and the thousandths of it, and a bound of resources above what they hold.
+        const BUDGET: u64 = 1 << 20;
+        const SHARE: u64 = 3;
+        const RESOURCES: u64 = 1 << 20;
+        let capacity = record_capacity(BUDGET, SHARE, RESOURCES);
+        assert!(capacity > 0);
+        let bytes = AccessTable::new(capacity).must().bytes();
+        assert!(
+            bytes <= BUDGET / PERMILLE * SHARE,
+            "{bytes} bytes for {capacity} records"
+        );
+        assert_eq!(
+            record_capacity(BUDGET, SHARE, 1),
+            1,
+            "the resources bound it"
+        );
+    }
+
+    /// `stale_or_other_declared_resource_is_refused` (§3.9, B4): a declared access that names a
+    /// slot whose rank was given back and taken again, by a view of a buffer, is refused by
+    /// `gpu.stale_handle`, never judged against what holds the rank now; an access that names a view
+    /// (neither a buffer nor a texture) by `gpu.usage_mismatch`. Fault seen failing: the generation
+    /// compared only for an object that holds a record, the stale slot is let through. On each path.
+    #[test]
+    fn stale_or_other_declared_resource_is_refused() {
+        for (adapter, api) in paths() {
+            let mut checked = Checked::new(adapter, api);
+            let gone = checked.buffer();
+            let viewed = checked
+                .opened
+                .device
+                .create_buffer(&BufferDesc {
+                    usage: BufferUsage::SHADER_READ,
+                    ..BUFFER
+                })
+                .must();
+            checked.opened.device.retire(gone).must();
+            for _ in 0..SETTLING_SERVICE_POINTS {
+                checked
+                    .opened
+                    .service
+                    .service(&checked.opened.device)
+                    .must();
+            }
+            assert!(
+                checked
+                    .opened
+                    .service
+                    .release(&checked.opened.device, gone)
+                    .is_err()
+            );
+            checked
+                .opened
+                .service
+                .service(&checked.opened.device)
+                .must();
+            checked
+                .opened
+                .service
+                .release(&checked.opened.device, gone)
+                .must();
+            // The rank given back last is taken first: the view takes the rank of `gone`.
+            let view = checked
+                .opened
+                .device
+                .create_view(&crate::memory::ViewDesc {
+                    resource: viewed,
+                    case: 0,
+                    writable: false,
+                })
+                .must();
+            assert_eq!(view.rank(), gone.rank(), "{api:?}: the rank taken again");
+            for (named, refusal) in [
+                (gone, BridgeError::StaleHandle),
+                (view, BridgeError::UsageMismatch),
+            ] {
+                let accesses = [read(named)];
+                let passes = [pass(0, &accesses, &[])];
+                let declared = SubmitEntry {
+                    passes: &passes,
+                    waits: &[],
+                };
+                assert_eq!(checked.submit(0, &declared, &[]), Err(refusal), "{api:?}");
+            }
+        }
+    }
+
+    /// `two_accesses_of_one_resource_in_a_pass_are_judged_before_it` (§3.9, B5): a pass that reads
+    /// then writes what the pass before wrote, with the cut that orders that write before both, is
+    /// accepted: each access is judged against the state before the pass, never against the other
+    /// access of the same pass. Fault seen failing: the records written access by access, the write
+    /// is judged after the read of its own pass and refused. On each path.
+    #[test]
+    fn two_accesses_of_one_resource_in_a_pass_are_judged_before_it() {
+        for (adapter, api) in paths() {
+            let mut checked = Checked::new(adapter, api);
+            let buffer = checked.buffer();
+            checked
+                .opened
+                .service
+                .service(&checked.opened.device)
+                .must();
+            let both = CutEntry {
+                before: WRITES,
+                after: StageBits(WRITES.0 | READS.0),
+                before_access: WRITTEN,
+                after_access: AccessBits(WRITTEN.0 | READ.0),
+            };
+            let (writes, read_then_write) = ([write(buffer)], [read(buffer), write(buffer)]);
+            let cuts = [both];
+            let passes = [pass(0, &writes, &[]), pass(0, &read_then_write, &cuts)];
+            let declared = SubmitEntry {
+                passes: &passes,
+                waits: &[],
+            };
+            checked.submit(0, &declared, &[]).must();
+        }
+    }
+
+    /// `empty_masks_are_refused` (§3.9, B6): a declared access of no stage or of no access, and a
+    /// cut of no stage on a side, are refused by `gpu.invalid_description`, nothing judged. On each
+    /// path.
+    #[test]
+    fn empty_masks_are_refused() {
+        for (adapter, api) in paths() {
+            let mut checked = Checked::new(adapter, api);
+            let buffer = checked.buffer();
+            checked
+                .opened
+                .service
+                .service(&checked.opened.device)
+                .must();
+            let no_stage = AccessEntry {
+                stages: StageBits(0),
+                ..read(buffer)
+            };
+            let no_access = AccessEntry {
+                access: AccessBits(0),
+                ..read(buffer)
+            };
+            let no_before = CutEntry {
+                before: StageBits(0),
+                ..WRITE_TO_READ
+            };
+            let no_after = CutEntry {
+                after: StageBits(0),
+                ..WRITE_TO_READ
+            };
+            let reads = [read(buffer)];
+            for (accesses, cuts) in [
+                ([no_stage], &[][..]),
+                ([no_access], &[][..]),
+                (reads, &[no_before][..]),
+                (reads, &[no_after][..]),
+            ] {
+                let passes = [pass(0, &accesses, cuts)];
+                let declared = SubmitEntry {
+                    passes: &passes,
+                    waits: &[],
+                };
+                assert_eq!(
+                    checked.submit(0, &declared, &[]),
+                    Err(BridgeError::InvalidDescription),
+                    "{api:?}: {accesses:?}, {cuts:?}"
+                );
+            }
         }
     }
 }

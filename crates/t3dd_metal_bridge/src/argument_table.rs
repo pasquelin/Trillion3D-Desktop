@@ -32,13 +32,13 @@ use crate::keep_forever;
 
 /// Fixed (format): the binding of the buffer of the identifiers of the resources, in every shader of
 /// the engine (`[[buffer(0)]]`): the form of the shaders, never a setting.
-pub const RESOURCES_BINDING: usize = 0;
+const RESOURCES_BINDING: usize = 0;
 
 /// Fixed (format): the binding of the buffer of the samplers (`[[buffer(1)]]`).
-pub const SAMPLERS_BINDING: usize = 1;
+const SAMPLERS_BINDING: usize = 1;
 
 /// Fixed (format): the binding of the block of push data (`[[buffer(2)]]`).
-pub const PUSH_BINDING: usize = 2;
+const PUSH_BINDING: usize = 2;
 
 /// Fixed (format): the bindings of a table: the three above, its `maxBufferBindCount` (at most 31,
 /// page `maxBufferBindCount`, read on 2026-12-14).
@@ -46,9 +46,6 @@ const BINDINGS: usize = 3;
 
 const _: () =
     assert!(RESOURCES_BINDING < BINDINGS && SAMPLERS_BINDING < BINDINGS && PUSH_BINDING < BINDINGS);
-
-/// Fixed (structure): the tables of a set of parts: one for render, one for compute.
-pub(crate) const TABLES: usize = 2;
 
 /// The two argument tables of the native parts of a batch of Metal 4: not `Send` by themselves
 /// (P179), moved with their parts under the mark P173.
@@ -88,9 +85,11 @@ impl ArgumentTables {
     /// Keeps both until the end of the process, with the commands that may have read them (P4).
     /// The objects kept.
     pub(crate) fn keep(&self) -> usize {
-        keep_forever(&self.render);
-        keep_forever(&self.compute);
-        TABLES
+        let tables = [&self.render, &self.compute];
+        for table in tables {
+            keep_forever(table);
+        }
+        tables.len()
     }
 }
 

@@ -280,17 +280,43 @@ fn write_mask(mask: u8) -> MTLColorWriteMask {
     })
 }
 
+/// Fixed (standard): the most bytes a block of push data may have, the upper bound of
+/// `gpu.push_data_bytes` (§9: the largest root signature of Direct3D 12, 64 words of 32 bits, which
+/// a larger block could not hold as root constants). The realization compares a pipeline with the
+/// setting itself; the boundary bounds what any shader may read past its binding (P19).
+pub const PUSH_DATA_MOST_BYTES: u32 = 256;
+
+/// Fixed (format): the bits of `ColorTargetState::write_mask` that name a channel.
+const WRITE_ALL: u8 = WRITE_RED | WRITE_GREEN | WRITE_BLUE | WRITE_ALPHA;
+
+/// Checks the block of push data of a pipeline before any native call (P19, P45): at most
+/// [`PUSH_DATA_MOST_BYTES`], and at most the bytes of the neutral buffer, which a pass binds in
+/// its place until a block is bound, so that a shader never reads past the buffer bound.
+/// `gpu.invalid_description` otherwise.
+fn check_push(device: &BridgeDevice, push_bytes: u32) -> Result<(), BridgeError> {
+    if push_bytes > PUSH_DATA_MOST_BYTES
+        || u64::from(push_bytes) > device.bind_table().neutral_bytes()
+    {
+        return Err(BridgeError::InvalidDescription);
+    }
+    Ok(())
+}
+
 /// Checks a description of a render pipeline before any native call: its targets of color within
-/// a pass, none a format of depth; its depth a format of depth; no stencil (no format the boundary
-/// takes has one); one sample. `gpu.invalid_description` otherwise.
-fn check_render(desc: &RenderPipelineDesc<'_>) -> Result<(), BridgeError> {
+/// a pass, none a format of depth, their masks naming channels alone; its depth a format of depth;
+/// no stencil (no format the boundary takes has one); one sample; its block of push data
+/// ([`check_push`]). `gpu.invalid_description` otherwise.
+fn check_render(device: &BridgeDevice, desc: &RenderPipelineDesc<'_>) -> Result<(), BridgeError> {
     let colors_fit = desc.colors.len() <= APPLE_COLOR_TARGETS_PER_PASS
-        && desc.colors.iter().all(|color| !color.format.is_depth());
+        && desc
+            .colors
+            .iter()
+            .all(|color| !color.format.is_depth() && color.write_mask & !WRITE_ALL == 0);
     let depth_fits = desc.depth.is_none_or(TextureFormat::is_depth);
     if !colors_fit || !depth_fits || desc.stencil.is_some() || desc.samples != 1 {
         return Err(BridgeError::InvalidDescription);
     }
-    Ok(())
+    check_push(device, desc.push_bytes)
 }
 
 /// A sealed library of Metal.
@@ -371,25 +397,23 @@ impl BridgeDevice {
         &self,
         desc: &RenderPipelineDesc<'_>,
     ) -> Result<NativeSlot, BridgeError> {
-        check_render(desc)?;
-        crate::autorelease::per_call(|| {
-            self.publish_pipeline(|| {
-                let native = match self.api() {
-                    ApiPath::Metal4 => self.metal4_render(desc)?,
-                    ApiPath::Metal3 => self.metal3_render(desc)?,
-                };
-                let mut colors = [None; APPLE_COLOR_TARGETS_PER_PASS];
-                for (held, color) in colors.iter_mut().zip(desc.colors) {
-                    *held = Some(color.format);
-                }
-                Ok(NativeObject::RenderPipeline(RenderPipelineObject {
-                    native,
-                    colors,
-                    depth: desc.depth,
-                    primitive: desc.primitive,
-                    push_bytes: desc.push_bytes,
-                }))
-            })
+        check_render(self, desc)?;
+        self.publish_pipeline(|| {
+            let native = match self.api() {
+                ApiPath::Metal4 => self.metal4_render(desc)?,
+                ApiPath::Metal3 => self.metal3_render(desc)?,
+            };
+            let mut colors = [None; APPLE_COLOR_TARGETS_PER_PASS];
+            for (held, color) in colors.iter_mut().zip(desc.colors) {
+                *held = Some(color.format);
+            }
+            Ok(NativeObject::RenderPipeline(RenderPipelineObject {
+                native,
+                colors,
+                depth: desc.depth,
+                primitive: desc.primitive,
+                push_bytes: desc.push_bytes,
+            }))
         })
     }
 
@@ -483,6 +507,7 @@ impl BridgeDevice {
         &self,
         desc: &ComputePipelineDesc<'_>,
     ) -> Result<NativeSlot, BridgeError> {
+        check_push(self, desc.push_bytes)?;
         let widest = self.native().maxThreadsPerThreadgroup();
         let mut threads = 1u64;
         for (side, most) in desc
@@ -495,21 +520,25 @@ impl BridgeDevice {
             }
             threads = threads.saturating_mul(u64::from(*side));
         }
-        crate::autorelease::per_call(|| {
-            self.publish_pipeline(|| {
-                let native = match self.api() {
-                    ApiPath::Metal4 => self.metal4_compute(desc)?,
-                    ApiPath::Metal3 => self.metal3_compute(desc)?,
-                };
-                if threads > native.maxTotalThreadsPerThreadgroup() as u64 {
-                    return Err(BridgeError::InvalidDescription);
-                }
-                Ok(NativeObject::ComputePipeline(ComputePipelineObject {
-                    native,
-                    group_size: desc.group_size,
-                    push_bytes: desc.push_bytes,
-                }))
-            })
+        // The threads of a group within the widest side the device takes, which bounds the total of
+        // any pipeline on the families of Apple (1024): refused before compiling; the pipeline's
+        // own total is compared once made.
+        if threads > widest.width as u64 {
+            return Err(BridgeError::InvalidDescription);
+        }
+        self.publish_pipeline(|| {
+            let native = match self.api() {
+                ApiPath::Metal4 => self.metal4_compute(desc)?,
+                ApiPath::Metal3 => self.metal3_compute(desc)?,
+            };
+            if threads > native.maxTotalThreadsPerThreadgroup() as u64 {
+                return Err(BridgeError::InvalidDescription);
+            }
+            Ok(NativeObject::ComputePipeline(ComputePipelineObject {
+                native,
+                group_size: desc.group_size,
+                push_bytes: desc.push_bytes,
+            }))
         })
     }
 
@@ -547,5 +576,104 @@ impl BridgeDevice {
                 None,
             )
             .map_err(|_| BridgeError::NativeRefused)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::paths;
+    use crate::depth_stencil::{CompareOp, DepthStencilDesc, FACES, StencilFace, StencilOp};
+    use crate::device::open;
+    use crate::seal::VerifiedPackage;
+    use crate::sealed_tests::drawing_options;
+    use crate::test_support::Must;
+
+    /// Bytes no seal holds: a description refused before the seal is compared never reaches them.
+    const UNSEALED: [u8; 4] = [0; 4];
+
+    /// `descriptions_out_of_bounds_are_refused_before_compiling` (A1, A3, A4, A6 of the review): a
+    /// block of push data past `PUSH_DATA_MOST_BYTES`, a mask of writing with a bit past the four
+    /// channels, a group of threads whose total passes the widest side of the device, and a state
+    /// of depth with a test of stencil, are refused by `gpu.invalid_description` before the seal
+    /// is even compared (bytes no seal holds would give `gpu.artifact_unsealed`). On each path.
+    #[test]
+    fn descriptions_out_of_bounds_are_refused_before_compiling() {
+        for (adapter, api) in paths() {
+            let opened = open(adapter, &drawing_options(api)).must();
+            let device = &opened.device;
+            let package = VerifiedPackage::for_tests(&[([0; 32], NeedSet::default())]);
+            let entry = ShaderEntry {
+                artifact: SealedArtifact {
+                    bytes: &UNSEALED,
+                    package: &package,
+                    index: 0,
+                },
+                function: "none",
+            };
+            let color = ColorTargetState {
+                format: TextureFormat::Rgba8Unorm,
+                blend: None,
+                write_mask: WRITE_RED,
+            };
+            let render = |colors: &[ColorTargetState], push_bytes| {
+                device.create_render_pipeline(&RenderPipelineDesc {
+                    vertex: entry,
+                    fragment: None,
+                    colors,
+                    depth: None,
+                    stencil: None,
+                    samples: 1,
+                    primitive: PrimitiveKind::Triangles,
+                    push_bytes,
+                    label: "refused",
+                })
+            };
+            let wide_mask = ColorTargetState {
+                write_mask: WRITE_RED | (WRITE_ALPHA << 1),
+                ..color
+            };
+            for made in [
+                render(&[color], PUSH_DATA_MOST_BYTES + 4),
+                render(&[wide_mask], 0),
+            ] {
+                assert_eq!(made.err(), Some(BridgeError::InvalidDescription), "{api:?}");
+            }
+            assert_eq!(
+                render(&[color], 0).err(),
+                Some(BridgeError::ArtifactUnsealed),
+                "{api:?}: a description in bounds reaches the seal"
+            );
+            let side = u32::try_from(device.native().maxThreadsPerThreadgroup().width).must();
+            let made = device.create_compute_pipeline(&ComputePipelineDesc {
+                kernel: entry,
+                group_size: [side, 2, 1],
+                push_bytes: 0,
+                label: "refused",
+            });
+            assert_eq!(
+                made.err(),
+                Some(BridgeError::InvalidDescription),
+                "{api:?}: a group past the widest side"
+            );
+            let face = StencilFace {
+                compare: CompareOp::Always,
+                fail: StencilOp::Keep,
+                depth_fail: StencilOp::Keep,
+                pass: StencilOp::Keep,
+                read_mask: u32::MAX,
+                write_mask: u32::MAX,
+            };
+            let state = device.create_depth_stencil(&DepthStencilDesc {
+                compare: CompareOp::Less,
+                write: true,
+                stencil: Some([face; FACES]),
+            });
+            assert_eq!(
+                state.err(),
+                Some(BridgeError::InvalidDescription),
+                "{api:?}: a test of stencil"
+            );
+        }
     }
 }

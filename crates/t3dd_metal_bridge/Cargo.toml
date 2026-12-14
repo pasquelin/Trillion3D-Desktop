@@ -120,7 +120,10 @@ objc2-metal = { workspace = true, features = [
 ] }
 # The verification of the signed table of a package of shaders (docs/design/gpu.md §3.14, P18,
 # P94; amendment 62 line 3 (a)): Ed25519, without the default features (no drawing of keys, no
-# signature: the boundary verifies only); and the BLAKE3 hash of the table and of each artifact.
+# keys in PEM, no X25519). Signing is compiled with verifying, the crate putting both behind one
+# switch (`disable-signatures` removes Ed25519 whole, the verification with it): the boundary only
+# calls the verification, and the tests sign a forged table with it. And the BLAKE3 hash of the
+# table and of each artifact.
 ed25519-compact = { workspace = true }
 blake3 = { workspace = true }
 # The color space of the layer (`setColorspace`).

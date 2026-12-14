@@ -60,8 +60,10 @@ const TRUST_KEY: Option<&str> = option_env!("T3DD_GPU_SHADER_TRUST_KEY");
 /// How Metal says whether a device carries a capability.
 #[derive(Debug, Clone, Copy)]
 enum Reading {
-    /// The device supports this family.
-    Family(MTLGPUFamily),
+    /// The device supports one of these families, the first family of Apple that carries the
+    /// capability and the family of the Macs that carried it (DEC-148: every family that carries it
+    /// is read, none is assumed).
+    Families(&'static [MTLGPUFamily]),
     /// The device says it traces rays (`supportsRaytracing`).
     Rays,
     /// A path of another API, which no device of Metal carries.
@@ -76,23 +78,31 @@ struct Need {
 }
 
 /// Fixed (format): the capabilities an artifact may need, by the names of the table of the paths
-/// (`crates/t3dd_gpu/src/model/path.rs`, §3.5), the bit of each its rank here. The shaders of a
-/// mesh, the matrices of a group of threads and the 64-bit integers ride on the families of Metal
-/// that carry them (*Metal Feature Set Tables*); the queries of rays on `supportsRaytracing`;
-/// the paths of the other APIs are never carried under Metal, so an artifact that needs one is
-/// refused by name rather than given to the driver.
+/// (`crates/t3dd_gpu/src/model/path.rs`, §3.5), the bit of each its rank here; the names are held
+/// equal to the table's by `t3dd_gpu_metal` (`bridge_codes.rs`). Each capability is read on every
+/// family that carries it (*Metal Feature Set Tables*, edition of 2026-10-23, read on 2026-12-14:
+/// "Mesh shading" and "SIMD-scoped matrix multiply operations" from Apple7, "64-bit integer math"
+/// from Apple3; the family `Mac2`, which this edition no longer lists, carried all three in the
+/// editions before, and is read too; a mesh is carried by the family `Metal3`, which both hold);
+/// the queries of rays on `supportsRaytracing` ("Ray tracing in compute pipelines" from Apple6, a
+/// question the device answers itself). The paths of the other APIs are never carried under Metal,
+/// so an artifact that needs one is refused by name rather than given to the driver.
 const KNOWN_NEEDS: [Need; 10] = [
     Need {
         name: "mesh_shader",
-        reading: Reading::Family(MTLGPUFamily::Metal3),
+        reading: Reading::Families(&[
+            MTLGPUFamily::Metal3,
+            MTLGPUFamily::Apple7,
+            MTLGPUFamily::Mac2,
+        ]),
     },
     Need {
         name: "simdgroup_matrix",
-        reading: Reading::Family(MTLGPUFamily::Apple7),
+        reading: Reading::Families(&[MTLGPUFamily::Apple7, MTLGPUFamily::Mac2]),
     },
     Need {
         name: "shader_int64",
-        reading: Reading::Family(MTLGPUFamily::Apple7),
+        reading: Reading::Families(&[MTLGPUFamily::Apple3, MTLGPUFamily::Mac2]),
     },
     Need {
         name: "ray_query",
@@ -123,6 +133,18 @@ const KNOWN_NEEDS: [Need; 10] = [
         reading: Reading::OtherApi,
     },
 ];
+
+/// The names of the capabilities the boundary knows, in the order of their bits: what
+/// `t3dd_gpu_metal` holds equal to the names of the table of the paths.
+pub const KNOWN_NEED_NAMES: [&str; KNOWN_NEEDS.len()] = {
+    let mut names = [""; KNOWN_NEEDS.len()];
+    let mut index = 0;
+    while index < KNOWN_NEEDS.len() {
+        names[index] = KNOWN_NEEDS[index].name;
+        index += 1;
+    }
+    names
+};
 
 // Every known capability has a bit of a `NeedSet`.
 const _: () = assert!(KNOWN_NEEDS.len() <= u64::BITS as usize);
@@ -167,7 +189,9 @@ pub(crate) fn carried_needs(device: &ProtocolObject<dyn MTLDevice>) -> NeedSet {
     let mut carried = 0;
     for (bit, need) in KNOWN_NEEDS.iter().enumerate() {
         let held = match need.reading {
-            Reading::Family(family) => device.supportsFamily(family),
+            Reading::Families(families) => {
+                families.iter().any(|family| device.supportsFamily(*family))
+            }
             Reading::Rays => device.supportsRaytracing(),
             Reading::OtherApi => false,
         };
@@ -361,7 +385,7 @@ impl BridgeDevice {
             .package
             .seal(artifact.index)
             .ok_or(BridgeError::ArtifactUnsealed)?;
-        let missing = seal.needs.missing_from(self.carried_needs());
+        let missing = seal.needs.missing_from(self.pipeline_home().carried());
         if !missing.is_empty() {
             return Err(BridgeError::ArtifactNeedsUnsupported {
                 artifact: artifact.index,

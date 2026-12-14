@@ -86,9 +86,8 @@ mod window_buttons;
 // they take and give; nothing else is public.
 pub use access::{
     ACCESS_RECORD_BYTES, AccessBits, AccessCheck, AccessCheckReport, AccessEntry, CutEntry,
-    LOGICAL_QUEUES, LogicalQueue, PassEntry, StageBits, SubmitEntry, WaitEntry,
+    LOGICAL_QUEUES, LastAccess, LogicalQueue, PassEntry, StageBits, SubmitEntry, WaitEntry,
 };
-pub use argument_table::{PUSH_BINDING, RESOURCES_BINDING, SAMPLERS_BINDING};
 pub use budget::MemoryBudget;
 pub use compute::{DISPATCH_ARGUMENTS_BYTES, GROUP_AXES};
 pub use cut::{Cut, PassStages};
@@ -134,7 +133,7 @@ pub use pool::{
 pub use queue::{ApiPath, NativeQueue, NativeWait};
 pub use readback::{MappedRead, ReadOutcome, ReadRingId, ReadSlot};
 pub use residency::{ServiceError, ServicePoint};
-pub use seal::{NeedSet, SIGNATURE_BYTES, SealedArtifact, VerifiedPackage};
+pub use seal::{KNOWN_NEED_NAMES, NeedSet, SIGNATURE_BYTES, SealedArtifact, VerifiedPackage};
 pub use surface::{
     APPLE_LINK_LATENCY_FRAMES, BridgeSurface, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink,
     FinalCopy, FrameRateRange, HdrMetadata, LayerColorSpace, LayerDesc, LayerExtent, LinkUpdate,
@@ -270,6 +269,17 @@ pub enum BridgeError {
     CutMissing {
         /// The index of the pass in the submission.
         pass: u32,
+        /// The index of the access declared among the accesses of that pass: the access, and its
+        /// resource, are those the caller declared there (the refusal stays small: every result
+        /// of the boundary carries it).
+        access: u32,
+        /// The last access of the resource it is not ordered after.
+        last: LastAccess,
+    },
+    /// A target, or a buffer of indirect arguments, named by a command of a pass whose declaration
+    /// does not hold it with a compatible access (`gpu.access_undeclared`, §3.9 "Ce que l'encodage
+    /// vérifie en plus"): the command is refused, nothing written.
+    AccessUndeclared {
         /// The resource.
         resource: NativeSlot,
     },
@@ -336,6 +346,7 @@ impl BridgeError {
             Self::TargetTimeWithLink => "gpu.surface.target_time_with_link",
             Self::ButtonRowInvalid => "gpu.surface.button_row_invalid",
             Self::CutMissing { .. } => "gpu.cut_missing",
+            Self::AccessUndeclared { .. } => "gpu.access_undeclared",
             Self::AccessRecordsFull { .. } => "gpu.access_records_full",
             Self::ArtifactUnsealed => "gpu.artifact_unsealed",
             Self::ArtifactNeedsUnsupported { .. } => "gpu.artifact_needs_unsupported",

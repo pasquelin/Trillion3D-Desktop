@@ -11,24 +11,24 @@
 //! The helpers of the module ([`DrawStage`], [`Shaders`]) serve the test of allocation of the
 //! drawing too, which lives outside it (`crate::draw`), run by the step `bridge-alloc`.
 
-use core::num::NonZeroUsize;
 use std::path::PathBuf;
 
+use crate::BridgeError;
 use crate::access::{
-    AccessBits, AccessCheck, AccessEntry, CutEntry, LogicalQueue, PassEntry, StageBits, SubmitEntry,
+    AccessBits, AccessCheck, AccessEntry, CutEntry, LastAccess, LogicalQueue, PassEntry, StageBits,
+    SubmitEntry,
 };
 use crate::common::{options, paths};
 use crate::compute::DISPATCH_ARGUMENTS_BYTES;
 use crate::cut::{Cut, PassStages};
 use crate::depth_stencil::{CompareOp, DepthStencilDesc};
-use crate::device::tests::wait_done;
-use crate::device::{BridgeDevice, OpenOptions, OpenedDevice, open};
+use crate::device::{BridgeDevice, OpenOptions, open};
 use crate::draw::{
     BindAddresses, ColorAttachmentDesc, DRAW_ARGUMENTS_BYTES, DepthAttachmentDesc, DrawCall,
     LoadOp, PushData, RenderTargets, StoreOp,
 };
-use crate::encode::{BufferFill, CommandPool, NativeBatch, ReadSource};
-use crate::epoch::BatchKind;
+use crate::encode::tests::Stage;
+use crate::encode::{BufferFill, NativeBatch};
 use crate::memory::{
     BufferDesc, BufferUsage, MemoryKind, TextureDesc, TextureFormat, TextureUsage, ViewDesc,
 };
@@ -37,12 +37,9 @@ use crate::pipeline::{
     WRITE_ALPHA, WRITE_BLUE, WRITE_GREEN, WRITE_RED,
 };
 use crate::queue::ApiPath;
-use crate::readback::{ReadOutcome, ReadSlot};
 use crate::seal::{SIGNATURE_BYTES, SealedArtifact, VerifiedPackage};
 use crate::table::NativeSlot;
 use crate::test_support::Must;
-use crate::upload::{RegionOutcome, UploadRing};
-use crate::{BridgeError, SpentBatch};
 
 /// Fixed (format): the variable that names the folder of the package (`workspace.md` amendment 49
 /// point 5).
@@ -62,9 +59,8 @@ const RING_BYTES: u64 = 4096;
 /// The side of the targets of these tests, in texels.
 pub(crate) const SIDE: u32 = 4;
 
-/// The format of the targets of color, and the bytes of its texel.
+/// The format of the targets of color.
 const COLOR: TextureFormat = TextureFormat::Rgba8Unorm;
-const TEXEL: u64 = COLOR.texel_bytes();
 
 /// The bytes of the block of push data of the triangle: one color of four floats.
 pub(crate) const TRIANGLE_PUSH: u32 = 16;
@@ -148,12 +144,25 @@ impl Shaders {
 /// A device of one path, with what a draw needs: the check of the declared accesses reserved, a
 /// pool on its first queue, an upload ring whose buffer a shader reads, and the package.
 pub(crate) struct DrawStage {
-    pub(crate) opened: OpenedDevice,
-    pub(crate) pool: CommandPool,
-    pub(crate) ring: UploadRing,
+    /// The bench of the copies, which the drawing builds on: its device, its pool, its ring.
+    pub(crate) stage: Stage,
     pub(crate) shaders: Shaders,
     pub(crate) api: ApiPath,
     pub(crate) adapter: u64,
+}
+
+impl core::ops::Deref for DrawStage {
+    type Target = Stage;
+
+    fn deref(&self) -> &Stage {
+        &self.stage
+    }
+}
+
+impl core::ops::DerefMut for DrawStage {
+    fn deref_mut(&mut self) -> &mut Stage {
+        &mut self.stage
+    }
 }
 
 /// What a device of these tests reserves, on the path `api`: that of the other tests of the crate,
@@ -176,30 +185,15 @@ impl DrawStage {
             })
             .must();
         let shaders = Shaders::read(device)?;
-        let pool = device.create_pool(device.queue(0).must()).must();
-        let ring = device
-            .create_upload_ring(
-                &BufferDesc {
-                    bytes: RING_BYTES,
-                    kind: MemoryKind::Upload,
-                    usage: BufferUsage::COPY_SOURCE.with(BufferUsage::SHADER_READ),
-                    upload_ring: true,
-                },
-                NonZeroUsize::MIN,
-            )
-            .must();
         Some(Self {
-            opened,
-            pool,
-            ring,
+            stage: Stage::over(
+                opened,
+                BufferUsage::COPY_SOURCE.with(BufferUsage::SHADER_READ),
+            ),
             shaders,
             api,
             adapter,
         })
-    }
-
-    pub(crate) fn device(&self) -> &BridgeDevice {
-        &self.opened.device
     }
 
     /// A target of color of [`SIDE`] × [`SIDE`], read back by a copy.
@@ -245,15 +239,6 @@ impl DrawStage {
                 writable: true,
             })
             .must()
-    }
-
-    /// The service point that makes what was made resident, and the region of the ring open.
-    pub(crate) fn ready(&mut self) {
-        self.opened.service.service(&self.opened.device).must();
-        assert_eq!(
-            self.ring.begin_region(self.device(), 0, None),
-            Ok(RegionOutcome::Opened)
-        );
     }
 
     /// `bytes` written in a slice of the ring, as a block of push data of `block` bytes.
@@ -315,25 +300,36 @@ impl DrawStage {
         depth: Option<TextureFormat>,
         push_bytes: u32,
     ) -> NativeSlot {
+        self.try_render_pipeline(bytes, name, depth, push_bytes)
+            .must()
+    }
+
+    /// The render pipeline of the functions `<name>_vertex` and `<name>_fragment` of `bytes`, or
+    /// its refusal.
+    fn try_render_pipeline(
+        &self,
+        bytes: &[u8],
+        name: &str,
+        depth: Option<TextureFormat>,
+        push_bytes: u32,
+    ) -> Result<NativeSlot, BridgeError> {
         let (vertex, fragment) = (format!("{name}_vertex"), format!("{name}_fragment"));
         let colors = [ColorTargetState {
             format: COLOR,
             blend: None,
             write_mask: WRITE_RED | WRITE_GREEN | WRITE_BLUE | WRITE_ALPHA,
         }];
-        self.device()
-            .create_render_pipeline(&RenderPipelineDesc {
-                vertex: self.shaders.entry(bytes, &vertex),
-                fragment: Some(self.shaders.entry(bytes, &fragment)),
-                colors: &colors,
-                depth,
-                stencil: None,
-                samples: 1,
-                primitive: PrimitiveKind::Triangles,
-                push_bytes,
-                label: name,
-            })
-            .must()
+        self.device().create_render_pipeline(&RenderPipelineDesc {
+            vertex: self.shaders.entry(bytes, &vertex),
+            fragment: Some(self.shaders.entry(bytes, &fragment)),
+            colors: &colors,
+            depth,
+            stencil: None,
+            samples: 1,
+            primitive: PrimitiveKind::Triangles,
+            push_bytes,
+            label: name,
+        })
     }
 
     /// A render pipeline of the function of vertices `entry` alone, writing red to a target of
@@ -380,13 +376,6 @@ impl DrawStage {
             .must()
     }
 
-    pub(crate) fn batch(&mut self) -> NativeBatch {
-        self.opened
-            .device
-            .open_batch(&mut self.pool, BatchKind::Frame)
-            .must()
-    }
-
     /// Opens a pass of drawing on `target`, cleared to black, and `depth`, cleared to the farthest.
     pub(crate) fn begin(
         &self,
@@ -405,7 +394,6 @@ impl DrawStage {
             load: LoadOp::Clear,
             store: StoreOp::DontCare,
             clear_depth: 1.0,
-            clear_stencil: 0,
         });
         batch
             .begin_render(
@@ -420,50 +408,17 @@ impl DrawStage {
             .must();
     }
 
-    /// Submits `batch` with `declared`, waits until the GPU is done, and gives its parts back.
-    pub(crate) fn run(&mut self, batch: NativeBatch, declared: &SubmitEntry<'_>) {
-        let queue = batch.queue();
-        let mut batches = vec![batch];
-        let mut spent = Vec::with_capacity(1);
-        let value = self
-            .device()
-            .submit_declared(&mut batches, &[], declared, &mut spent)
-            .must();
-        wait_done(&self.opened, queue, value);
-        let spent: SpentBatch = spent.pop().must();
-        self.pool.recycle(spent).must();
-    }
-
-    /// The bytes of `from`, read into the first readback slot in a batch of its own.
-    pub(crate) fn read(&mut self, from: ReadSource) -> Vec<u8> {
-        let slot: ReadSlot = self.device().readback_slot(0).must();
-        let mut batch = self.batch();
-        batch.read_back(self.device(), from, slot).must();
-        self.run(batch, &SubmitEntry::NONE);
-        let ReadOutcome::Ready(borrow) = self.device().try_take(slot).must() else {
-            panic!("the slot is written and its writer done");
-        };
-        borrow.bytes().to_vec()
-    }
-
     /// The texels of `target`, rows packed.
     pub(crate) fn texels(&mut self, target: NativeSlot) -> Vec<[u8; 4]> {
-        let bytes = self.read(ReadSource::Texture {
-            texture: target,
-            origin: [0, 0],
-            extent: [SIDE, SIDE],
-            bytes_per_row: u64::from(SIDE) * TEXEL,
-        });
+        let slot = self.device().readback_slot(0).must();
+        let bytes = self.stage.read_texture(target, [SIDE, SIDE], slot);
         bytes.as_chunks::<4>().0.to_vec()
     }
 
     /// The first `words` words of `buffer`.
     pub(crate) fn buffer_words(&mut self, buffer: NativeSlot, words: u64) -> Vec<u32> {
-        let bytes = self.read(ReadSource::Buffer {
-            buffer,
-            offset: 0,
-            bytes: words * 4,
-        });
+        let slot = self.device().readback_slot(0).must();
+        let bytes = self.stage.read_buffer(buffer, words * 4, slot);
         bytes
             .as_chunks::<4>()
             .0
@@ -508,7 +463,7 @@ fn draw_triangle(stage: &mut DrawStage, pipeline: NativeSlot, color: [f32; 4]) -
         .must();
     batch.draw(&ONE_TRIANGLE).must();
     batch.end_render();
-    stage.run(batch, &SubmitEntry::NONE);
+    stage.run(batch);
     stage.texels(target)
 }
 
@@ -678,7 +633,7 @@ fn depth_test_keeps_the_nearest_surface() {
                 .must();
             batch.draw(&TWO_TRIANGLES).must();
             batch.end_render();
-            stage.run(batch, &SubmitEntry::NONE);
+            stage.run(batch);
             let texels = stage.texels(target);
             assert!(
                 all_texels(&texels, expected),
@@ -797,14 +752,21 @@ fn indirect_draw_reads_what_the_gpu_wrote() {
             refused,
             Err(BridgeError::CutMissing {
                 pass: 1,
-                resource: args
+                access: 0,
+                last: LastAccess {
+                    queue: MAIN,
+                    value: crate::access::PENDING,
+                    stages: STAGE_COMPUTE,
+                    access: ACCESS_WRITE,
+                    write: true,
+                },
             }),
             "{:?}",
             stage.api
         );
         assert_eq!(batches.len(), 1, "{:?}: nothing submitted", stage.api);
         let with = write_then_read(&accesses, &[WRITE_TO_INDIRECT]);
-        stage.run(
+        stage.run_declared(
             batches.pop().must(),
             &SubmitEntry {
                 passes: &with,
@@ -949,7 +911,7 @@ fn indirect_dispatch_runs_the_groups_it_reads() {
             .must();
         batch.dispatch_indirect(device, args, 0).must();
         batch.end_compute();
-        stage.run(batch, &SubmitEntry::NONE);
+        stage.run(batch);
         let words = stage.buffer_words(marks, MARKS);
         assert_eq!(words, [1, 1, 1, 1, 1, 1, 0, 0], "{:?}", stage.api);
     }
@@ -1020,7 +982,7 @@ fn compute_cut_orders_every_pass_before_it() {
             stage.api
         );
         batch.end_compute();
-        stage.run(batch, &SubmitEntry::NONE);
+        stage.run(batch);
         let words = stage.buffer_words(buffer, WORDS);
         let filled = u32::MAX;
         assert_eq!(
@@ -1032,14 +994,30 @@ fn compute_cut_orders_every_pass_before_it() {
     }
 }
 
-/// `push_data_past_its_block_is_refused` (P19, P45): a block of push data longer than the block of
-/// the pipeline is refused at the draw (`gpu.out_of_bounds`); a block past the end of its buffer,
-/// at an offset not aligned, of no byte, or in a buffer no shader reads, is refused at its binding.
-/// On each path.
+/// `push_data_past_its_block_is_refused` (P19, P45; A1 and B2 of the review): a pipeline whose block
+/// of push data passes `PUSH_DATA_MOST_BYTES`, or the neutral buffer a pass binds until a block is
+/// bound, is refused at its making (`gpu.invalid_description`); a block bound shorter than the
+/// block of the pipeline is refused at the draw (`gpu.out_of_bounds`), the shader reading its whole
+/// block from the binding; a longer one is drawn with. A block past the end of its buffer, at an
+/// offset not aligned, of no byte, or in a buffer no shader reads, is refused at its binding.
+/// Fault seen failing: the comparison of the draw turned the other way (the block bound at most
+/// the pipeline's), the short block is drawn with and the long one refused. On each path.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn push_data_past_its_block_is_refused() {
     for mut stage in stages() {
+        let neutral = stage.device().bind_table().neutral_bytes();
+        let past_neutral = u32::try_from(neutral + 4).unwrap_or(u32::MAX);
+        for push_bytes in [crate::pipeline::PUSH_DATA_MOST_BYTES + 4, past_neutral] {
+            let made =
+                stage.try_render_pipeline(&stage.shaders.triangle, "triangle", None, push_bytes);
+            assert_eq!(
+                made.err(),
+                Some(BridgeError::InvalidDescription),
+                "{:?}: a block of {push_bytes} bytes",
+                stage.api
+            );
+        }
         let target = stage.target();
         let pipeline = stage.triangle(None, TRIANGLE_PUSH);
         let plain = stage.buffer(RING_BYTES, BufferUsage::COPY_SOURCE);
@@ -1048,16 +1026,21 @@ fn push_data_past_its_block_is_refused() {
         stage.begin(&mut batch, target, None);
         let device = stage.device();
         batch.set_render_pipeline(device, pipeline, None).must();
-        let long = stage.push(&[0; 32], 2 * TRIANGLE_PUSH);
+        let short = stage.push(&[0; 8], TRIANGLE_PUSH / 2);
         batch
-            .bind(device, &BindAddresses { push: Some(long) })
+            .bind(device, &BindAddresses { push: Some(short) })
             .must();
         assert_eq!(
             batch.draw(&ONE_TRIANGLE),
             Err(BridgeError::OutOfBounds),
-            "{:?}",
+            "{:?}: a block shorter than the pipeline's",
             stage.api
         );
+        let long = stage.push(&[0; 32], 2 * TRIANGLE_PUSH);
+        batch
+            .bind(device, &BindAddresses { push: Some(long) })
+            .must();
+        batch.draw(&ONE_TRIANGLE).must();
         let fits = stage.color(TRIANGLE_COLOR);
         for (push, refusal) in [
             (
@@ -1095,7 +1078,78 @@ fn push_data_past_its_block_is_refused() {
             .must();
         batch.draw(&ONE_TRIANGLE).must();
         batch.end_render();
-        stage.run(batch, &SubmitEntry::NONE);
+        stage.run(batch);
+    }
+}
+
+/// `undeclared_target_or_arguments_are_refused` (§3.9, "Ce que l'encodage vérifie en plus"; B7 of
+/// the review): once a pass is declared, a target its declaration does not hold written, and a
+/// buffer of indirect arguments it does not hold read, are refused by `gpu.access_undeclared`
+/// before any native call; held, they pass; a pass opened without a declaration is not tested.
+/// Fault seen failing: the test of the bits removed, the undeclared target opens its pass. On each
+/// path.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn undeclared_target_or_arguments_are_refused() {
+    for mut stage in stages() {
+        let target = stage.target();
+        let args = stage.buffer(DRAW_ARGUMENTS_BYTES, BufferUsage::INDIRECT);
+        let triangle = stage.triangle(None, TRIANGLE_PUSH);
+        stage.ready();
+        let entry = |resource, write| AccessEntry {
+            resource,
+            stages: STAGE_INDIRECT,
+            access: ACCESS_INDIRECT,
+            write,
+        };
+        let mut batch = stage.batch();
+        let device = stage.device();
+        let undeclared = Err(BridgeError::AccessUndeclared { resource: target });
+        for declared in [&[][..], &[entry(target, false)]] {
+            batch.declare_pass(device, declared).must();
+            assert_eq!(
+                batch.begin_render(
+                    device,
+                    &RenderTargets {
+                        colors: &[ColorAttachmentDesc {
+                            texture: target,
+                            load: LoadOp::Clear,
+                            store: StoreOp::Store,
+                            clear: [0.0; 4],
+                        }],
+                        depth: None,
+                        resumes: false,
+                        suspends: false,
+                    },
+                ),
+                undeclared,
+                "{:?}: {declared:?}",
+                stage.api
+            );
+        }
+        batch.declare_pass(device, &[entry(target, true)]).must();
+        stage.begin(&mut batch, target, None);
+        batch.set_render_pipeline(device, triangle, None).must();
+        assert_eq!(
+            batch.draw_indirect_one(device, args, 0),
+            Err(BridgeError::AccessUndeclared { resource: args }),
+            "{:?}: the arguments",
+            stage.api
+        );
+        batch.end_render();
+        batch
+            .declare_pass(device, &[entry(target, true), entry(args, false)])
+            .must();
+        stage.begin(&mut batch, target, None);
+        batch.set_render_pipeline(device, triangle, None).must();
+        batch.draw_indirect_one(device, args, 0).must();
+        batch.end_render();
+        // Without a declaration, nothing is tested.
+        stage.begin(&mut batch, target, None);
+        batch.set_render_pipeline(device, triangle, None).must();
+        batch.draw_indirect_one(device, args, 0).must();
+        batch.end_render();
+        stage.pool.discard(batch).must();
     }
 }
 
@@ -1113,14 +1167,11 @@ fn stale_or_foreign_pipeline_is_refused() {
         let kernel = stage.kernel("write_args");
         stage.device().retire(retired).must();
         // The service points after which no batch can name it, then its release, in one step.
+        let opened = &mut stage.stage.opened;
         for _ in 0..SETTLING_SERVICE_POINTS {
-            stage.opened.service.service(&stage.opened.device).must();
+            opened.service.service(&opened.device).must();
         }
-        stage
-            .opened
-            .service
-            .release(&stage.opened.device, retired)
-            .must();
+        opened.service.release(&opened.device, retired).must();
         stage.ready();
         let other = DrawStage::new(stage.adapter, stage.api).must();
         let foreign = other.triangle(None, TRIANGLE_PUSH);

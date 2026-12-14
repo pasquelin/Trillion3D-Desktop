@@ -391,6 +391,9 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         // The check of the declared accesses and the seal of the artifacts of the boundary
         // (`docs/design/gpu.md` amendment 62): no call of this realization meets them before
         // `gpu-L5` and `metal-dessin`, which give them their own forms (amendment 65 line 2).
+        B::AccessUndeclared { .. } => GpuError::InvalidDescription {
+            reason: "a resource a command names, which its pass did not declare",
+        },
         B::CutMissing { .. } => GpuError::InvalidDescription {
             reason: "an access declared without the cut or the wait that orders it",
         },

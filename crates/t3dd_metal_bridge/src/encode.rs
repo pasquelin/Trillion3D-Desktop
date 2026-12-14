@@ -292,6 +292,9 @@ pub(crate) struct BatchNative {
     /// What the commands of the open pass of drawing or of compute are checked against: its
     /// targets, its pipeline, its push data.
     pub(crate) work: crate::draw::OpenWork,
+    /// The resources the next pass, then the open pass, declares (§3.9, "Ce que l'encodage
+    /// vérifie en plus"), which its targets and its indirect arguments are tested against.
+    pub(crate) declared: crate::draw::Declared,
     /// The cut given and not yet written, for the next command of the work it holds back: under
     /// Metal 3, at the start of its pass; under Metal 4, at the start of its pass, or before it in
     /// the open pass of copy.
@@ -1344,6 +1347,7 @@ impl BatchNative {
             render: None,
             compute: None,
             work: crate::draw::OpenWork::None,
+            declared: crate::draw::Declared::default(),
             cut: None,
             opened_a_pass: false,
             began_with_cut: false,
@@ -1365,6 +1369,7 @@ impl BatchNative {
     /// ends, at its widest stage (P139), one message.
     pub(crate) fn end_pass(&mut self) {
         self.work = crate::draw::OpenWork::None;
+        self.declared.pass_ended();
         let fence = match &self.parts {
             Parts::Metal3 { fence, .. } => Some(fence),
             Parts::Metal4 { .. } => None,
@@ -1396,6 +1401,7 @@ impl BatchNative {
     /// Nothing of the last batch of these parts is left: no pass open, no cut waiting.
     fn reset(&mut self) {
         self.end_pass();
+        self.declared.disarm();
         self.cut = None;
         self.opened_a_pass = false;
         self.began_with_cut = false;
@@ -1433,6 +1439,7 @@ impl BatchNative {
     /// the queue, so that no wait of a later pass names an update no committed pass makes.
     fn abandon_pass(&mut self) {
         self.work = crate::draw::OpenWork::None;
+        self.declared.pass_ended();
         if let Some(copy) = self.copy.take() {
             copy.end();
         }
@@ -1558,7 +1565,7 @@ impl BatchNative {
                 fence,
                 ..
             } => buffer.blitCommandEncoder().map(|encoder| {
-                let written = cut.map_or(0, |_| crate::cut::metal3_copy_consumes(&encoder, fence));
+                let written = crate::cut::metal3_copy_opens(&encoder, fence, cut.is_some());
                 (CopyEncoder::Metal3(encoder), written)
             }),
             // Never: a command is encoded only in an open batch.
@@ -1849,8 +1856,7 @@ impl BatchNative {
             } => buffer
                 .renderCommandEncoderWithDescriptor(pass)
                 .map(|encoder| {
-                    let written =
-                        cut.map_or(0, |_| crate::cut::metal3_render_consumes(&encoder, fence));
+                    let written = crate::cut::metal3_render_opens(&encoder, fence, cut.is_some());
                     (RenderEncoder::Metal3(encoder), written)
                 }),
             // Never: a command is encoded only in an open batch.
@@ -2637,7 +2643,10 @@ impl BridgeDevice {
         pool.shared.sets_made.fetch_add(1, Ordering::Relaxed);
         Ok(Box::new(BatchParts {
             queue: pool.queue,
-            native: BatchNative::new(parts),
+            native: BatchNative {
+                declared: crate::draw::Declared::for_ranks(self.table().capacity()),
+                ..BatchNative::new(parts)
+            },
             readbacks: ReadChain::new(Arc::clone(self.readback_slots())),
             lease: Arc::downgrade(&pool.shared),
             event,
@@ -2793,7 +2802,7 @@ impl BridgeDevice {
             }
             // The check of the declared accesses, before any native call: let go on a failure
             // below, it puts back what it wrote.
-            let judged = self.judge(declared)?;
+            let judged = self.judge(declared, queue.index(), waits)?;
             // Metal 3: the command buffer of the waits, made off the token (§10 invariant 6).
             let written = match batches.first() {
                 Some(first) if !waits.is_empty() => {
@@ -3003,7 +3012,7 @@ fn commit_feedback(place: &Arc<PoolPlace>) -> CommitFeedback {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::common::paths;
     use crate::cut::{Cut, PassStages};
@@ -3044,17 +3053,22 @@ mod tests {
         (0..height).flat_map(|y| painted_row(width, y)).collect()
     }
 
-    /// A device of the path `api` with what the copies need: a pool on its first queue and an
-    /// upload ring, its one region open from the first service point.
-    struct Stage {
-        opened: OpenedDevice,
-        pool: CommandPool,
-        ring: UploadRing,
+    /// A device with what the copies and the draws need: a pool on its first queue and an
+    /// upload ring, its one region open from the first service point. The one bench of the tests
+    /// of the batches, the copies and the drawing (`crate::sealed_tests::DrawStage` holds one).
+    pub(crate) struct Stage {
+        pub(crate) opened: OpenedDevice,
+        pub(crate) pool: CommandPool,
+        pub(crate) ring: UploadRing,
     }
 
     impl Stage {
         fn new(api: ApiPath) -> Self {
-            let opened = open_on(api);
+            Self::over(open_on(api), BufferUsage::COPY_SOURCE)
+        }
+
+        /// The bench over `opened`, its ring of the uses `ring_usage`.
+        pub(crate) fn over(opened: OpenedDevice, ring_usage: BufferUsage) -> Self {
             let device = &opened.device;
             let pool = device.create_pool(device.queue(0).must()).must();
             let ring = device
@@ -3062,7 +3076,7 @@ mod tests {
                     &BufferDesc {
                         bytes: RING_BYTES,
                         kind: MemoryKind::Upload,
-                        usage: BufferUsage::COPY_SOURCE,
+                        usage: ring_usage,
                         upload_ring: true,
                     },
                     core::num::NonZeroUsize::MIN,
@@ -3071,7 +3085,7 @@ mod tests {
             Self { opened, pool, ring }
         }
 
-        fn device(&self) -> &BridgeDevice {
+        pub(crate) fn device(&self) -> &BridgeDevice {
             &self.opened.device
         }
 
@@ -3090,7 +3104,7 @@ mod tests {
         }
 
         /// A buffer of `bytes` bytes, a source and a destination of copies.
-        fn buffer(&self, bytes: u64) -> NativeSlot {
+        pub(crate) fn buffer(&self, bytes: u64) -> NativeSlot {
             self.device()
                 .create_buffer(&BufferDesc {
                     bytes,
@@ -3103,7 +3117,7 @@ mod tests {
 
         /// The service point that makes what was created resident, and the region of the ring
         /// open.
-        fn ready(&mut self) {
+        pub(crate) fn ready(&mut self) {
             self.opened.service.service(&self.opened.device).must();
             assert_eq!(
                 self.ring.begin_region(self.device(), 0, None),
@@ -3111,7 +3125,7 @@ mod tests {
             );
         }
 
-        fn batch(&mut self) -> NativeBatch {
+        pub(crate) fn batch(&mut self) -> NativeBatch {
             self.opened
                 .device
                 .open_batch(&mut self.pool, BatchKind::Frame)
@@ -3163,11 +3177,22 @@ mod tests {
         }
 
         /// Submits `batch`, waits until the GPU is done, and gives its parts back to the pool.
-        fn run(&mut self, batch: NativeBatch) {
+        pub(crate) fn run(&mut self, batch: NativeBatch) {
+            self.run_declared(batch, &SubmitEntry::NONE);
+        }
+
+        /// Submits `batch` with what it `declared`, waits until the GPU is done, and gives its
+        /// parts back to the pool.
+        pub(crate) fn run_declared(&mut self, batch: NativeBatch, declared: &SubmitEntry<'_>) {
             let queue = batch.queue();
-            let sent = send(&self.opened.device, batch, &[]);
-            wait_done(&self.opened, queue, sent.value);
-            self.pool.recycle(sent.spent).must();
+            let mut batches = vec![batch];
+            let mut spent = Vec::with_capacity(1);
+            let value = self
+                .device()
+                .submit_declared(&mut batches, &[], declared, &mut spent)
+                .must();
+            wait_done(&self.opened, queue, value);
+            self.pool.recycle(spent.pop().must()).must();
         }
 
         /// The bytes of `slot`, written by a batch the GPU is done with; the slot is free again.
@@ -3180,7 +3205,7 @@ mod tests {
 
         /// The whole of `texture` of `sides` read into `slot`, rows packed, in a batch of its
         /// own.
-        fn read_texture(
+        pub(crate) fn read_texture(
             &mut self,
             texture: NativeSlot,
             sides: [u32; TEXEL_AXES],
@@ -3199,7 +3224,12 @@ mod tests {
         }
 
         /// The first `bytes` bytes of `buffer` read into `slot`, in a batch of its own.
-        fn read_buffer(&mut self, buffer: NativeSlot, bytes: u64, slot: ReadSlot) -> Vec<u8> {
+        pub(crate) fn read_buffer(
+            &mut self,
+            buffer: NativeSlot,
+            bytes: u64,
+            slot: ReadSlot,
+        ) -> Vec<u8> {
             let mut batch = self.batch();
             let from = ReadSource::Buffer {
                 buffer,

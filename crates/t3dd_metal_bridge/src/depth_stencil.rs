@@ -5,10 +5,7 @@
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{
-    MTLCompareFunction, MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice,
-    MTLStencilDescriptor, MTLStencilOperation,
-};
+use objc2_metal::{MTLCompareFunction, MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice};
 
 use crate::BridgeError;
 use crate::device::BridgeDevice;
@@ -72,21 +69,6 @@ pub enum StencilOp {
     DecrementWrap,
 }
 
-impl StencilOp {
-    fn native(self) -> MTLStencilOperation {
-        match self {
-            Self::Keep => MTLStencilOperation::Keep,
-            Self::Zero => MTLStencilOperation::Zero,
-            Self::Replace => MTLStencilOperation::Replace,
-            Self::IncrementClamp => MTLStencilOperation::IncrementClamp,
-            Self::DecrementClamp => MTLStencilOperation::DecrementClamp,
-            Self::Invert => MTLStencilOperation::Invert,
-            Self::IncrementWrap => MTLStencilOperation::IncrementWrap,
-            Self::DecrementWrap => MTLStencilOperation::DecrementWrap,
-        }
-    }
-}
-
 /// The test of stencil of one face.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StencilFace {
@@ -114,7 +96,8 @@ pub struct DepthStencilDesc {
     pub compare: CompareOp,
     /// Whether the depth that passes is written.
     pub write: bool,
-    /// The tests of stencil of the front and back faces, if any.
+    /// The tests of stencil of the front and back faces, if any: refused at the making
+    /// (`gpu.invalid_description`) while no format the boundary takes has stencil.
     pub stencil: Option<[StencilFace; FACES]>,
 }
 
@@ -133,18 +116,6 @@ pub(crate) struct DepthStencilObject {
     pub(crate) desc: DepthStencilDesc,
 }
 
-/// The native description of one face.
-fn stencil_face(face: &StencilFace) -> Retained<MTLStencilDescriptor> {
-    let native = MTLStencilDescriptor::new();
-    native.setStencilCompareFunction(face.compare.native());
-    native.setStencilFailureOperation(face.fail.native());
-    native.setDepthFailureOperation(face.depth_fail.native());
-    native.setDepthStencilPassOperation(face.pass.native());
-    native.setReadMask(face.read_mask);
-    native.setWriteMask(face.write_mask);
-    native
-}
-
 /// Makes the native state of `desc`. Off the image.
 fn new_state(
     device: &ProtocolObject<dyn MTLDevice>,
@@ -153,10 +124,6 @@ fn new_state(
     let native = MTLDepthStencilDescriptor::new();
     native.setDepthCompareFunction(desc.compare.native());
     native.setDepthWriteEnabled(desc.write);
-    if let Some([front, back]) = &desc.stencil {
-        native.setFrontFaceStencil(Some(&stencil_face(front)));
-        native.setBackFaceStencil(Some(&stencil_face(back)));
-    }
     device
         .newDepthStencilStateWithDescriptor(&native)
         .ok_or(BridgeError::NativeRefused)
@@ -168,13 +135,15 @@ impl BridgeDevice {
     /// in one step once retired. Off the image, on a worker of service; what Metal gives to be
     /// released later goes in the pool of the call (P181).
     pub fn create_depth_stencil(&self, desc: &DepthStencilDesc) -> Result<NativeSlot, BridgeError> {
-        crate::autorelease::per_call(|| {
-            self.publish_pipeline(|| {
-                Ok(NativeObject::DepthStencil(DepthStencilObject {
-                    native: new_state(self.native(), desc)?,
-                    desc: *desc,
-                }))
-            })
+        // No format the boundary takes has stencil: a test of stencil could never be posed.
+        if desc.stencil.is_some() {
+            return Err(BridgeError::InvalidDescription);
+        }
+        self.publish_pipeline(|| {
+            Ok(NativeObject::DepthStencil(DepthStencilObject {
+                native: new_state(self.native(), desc)?,
+                desc: *desc,
+            }))
         })
     }
 }

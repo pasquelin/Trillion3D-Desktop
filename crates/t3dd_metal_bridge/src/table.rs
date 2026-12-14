@@ -592,6 +592,22 @@ impl<T> NativeTable<T> {
         self.index(slot.rank).ok_or(BridgeError::StaleHandle)
     }
 
+    /// Whether `slot` is of this device and of the generation of its rank now, whatever the status
+    /// of its object (live, retiring, being released): `gpu.wrong_device`, `gpu.stale_handle`
+    /// otherwise. What the check of the declared accesses asks of a resource a submission names,
+    /// which may be retired after its batch named it (`docs/design/gpu.md` amendment 65). One
+    /// atomic read.
+    pub(crate) fn same_generation(&self, slot: NativeSlot) -> Result<(), BridgeError> {
+        let word = self.places[self.slot_of(slot)?]
+            .state
+            .load(Ordering::Acquire);
+        if generation_of(word) == slot.generation {
+            Ok(())
+        } else {
+            Err(BridgeError::StaleHandle)
+        }
+    }
+
     /// Resolves a slot named by a batch, in the batch's open guard (P68): of this device, of
     /// the live generation, live. Gives the rank of its storage. The guard is opened before the
     /// read of the word, which the proof of the epochs asks.

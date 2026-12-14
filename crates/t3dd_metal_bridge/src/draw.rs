@@ -26,6 +26,7 @@ use objc2_metal::{
 };
 
 use crate::BridgeError;
+use crate::access::AccessEntry;
 use crate::argument_table::{Binding, pose};
 use crate::cut::PassStages;
 use crate::device::BridgeDevice;
@@ -101,8 +102,6 @@ pub struct DepthAttachmentDesc {
     pub store: StoreOp,
     /// Its value of clearing of the depth.
     pub clear_depth: f32,
-    /// Its value of clearing of the stencil: no format the boundary takes has one, so unused.
-    pub clear_stencil: u32,
 }
 
 /// The targets of a pass of drawing.
@@ -269,9 +268,109 @@ macro_rules! on_either_encoder {
 }
 pub(crate) use on_either_encoder;
 
-/// Whether the block bound fits the block of the pipeline (P45): refused past it.
+/// Fixed (format): the bits a rank takes in the set of the declared resources: read, then written.
+const BITS_PER_RANK: usize = 2;
+
+/// Fixed (format): the bit of a declared read, and of a declared write, of a rank.
+const READ_BIT: u64 = 1;
+const WRITE_BIT: u64 = 1 << 1;
+
+/// The resources a pass declares, by the rank of their slots (§3.9, "Ce que l'encodage vérifie en
+/// plus"; amendment 65 line 13): two bits a rank, a read and a write, made with the parts of a
+/// pool, off the image, for every rank of the table. A declaration arms the next pass opened;
+/// that pass then refuses a target, or a buffer of indirect arguments, its declaration does not
+/// hold with a compatible access (`gpu.access_undeclared`). A pass opened without a declaration is
+/// not tested, as a submission that declares nothing is not judged.
+#[derive(Debug, Default)]
+pub(crate) struct Declared {
+    bits: Box<[u64]>,
+    /// The next pass opened takes the declaration.
+    armed: bool,
+    /// The open pass is held to it.
+    holds: bool,
+}
+
+impl Declared {
+    /// The set of a table of `ranks` ranks, none declared. Off the image: it allocates.
+    pub(crate) fn for_ranks(ranks: usize) -> Self {
+        let words = ranks
+            .saturating_mul(BITS_PER_RANK)
+            .div_ceil(u64::BITS as usize);
+        Self {
+            bits: vec![0; words].into_boxed_slice(),
+            armed: false,
+            holds: false,
+        }
+    }
+
+    /// The bits of `slot`, and the index of its word.
+    fn place(slot: NativeSlot) -> (usize, u32) {
+        let bit = slot.rank().saturating_mul(BITS_PER_RANK);
+        (bit / u64::BITS as usize, (bit % u64::BITS as usize) as u32)
+    }
+
+    /// Whether the open pass may name `slot` for a write (`write`) or a read: always for a pass
+    /// that declared nothing; `gpu.access_undeclared` otherwise.
+    pub(crate) fn allows(&self, slot: NativeSlot, write: bool) -> Result<(), BridgeError> {
+        if !self.holds {
+            return Ok(());
+        }
+        let (word, shift) = Self::place(slot);
+        let wanted = if write { WRITE_BIT } else { READ_BIT };
+        match self.bits.get(word) {
+            Some(bits) if (bits >> shift) & wanted != 0 => Ok(()),
+            _ => Err(BridgeError::AccessUndeclared { resource: slot }),
+        }
+    }
+
+    /// Nothing armed nor held: a batch begins.
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
+        self.holds = false;
+    }
+
+    /// Declares `accesses` for the next pass of drawing or of compute opened, the bits of the
+    /// declaration before it cleared: refused for a resource of another device
+    /// (`gpu.wrong_device`) or past the ranks of the table (`gpu.stale_handle`), nothing armed.
+    fn declare(
+        &mut self,
+        device: &BridgeDevice,
+        accesses: &[AccessEntry],
+    ) -> Result<(), BridgeError> {
+        for access in accesses {
+            if access.resource.device() != device.id().tag() {
+                return Err(BridgeError::WrongDevice);
+            }
+            if Self::place(access.resource).0 >= self.bits.len() {
+                return Err(BridgeError::StaleHandle);
+            }
+        }
+        self.bits.fill(0);
+        for access in accesses {
+            let (word, shift) = Self::place(access.resource);
+            let wanted = if access.write { WRITE_BIT } else { READ_BIT };
+            self.bits[word] |= wanted << shift;
+        }
+        self.armed = true;
+        Ok(())
+    }
+
+    /// The open pass ends: the next one is held to a declaration only if it is given one.
+    pub(crate) fn pass_ended(&mut self) {
+        self.holds = false;
+    }
+
+    /// A pass is opened: it takes the declaration armed, if any.
+    pub(crate) fn pass_opened(&mut self) {
+        self.holds = core::mem::take(&mut self.armed);
+    }
+}
+
+/// Whether the block bound holds the block of the pipeline (P19, P45): the shader reads the bytes
+/// of its block from the binding, so a block bound shorter is refused (`gpu.out_of_bounds`); a
+/// longer one is read in part.
 pub(crate) fn push_fits(bound: u32, block: u32) -> Result<(), BridgeError> {
-    if bound <= block {
+    if bound >= block {
         Ok(())
     } else {
         Err(BridgeError::OutOfBounds)
@@ -290,6 +389,7 @@ pub(crate) fn indirect_arguments<R>(
     bytes: u64,
     act: impl FnOnce(&ProtocolObject<dyn MTLBuffer>, u64, usize) -> R,
 ) -> Result<R, BridgeError> {
+    batch.parts.native.declared.allows(slot, false)?;
     let read = device.table().read(&batch.guard, slot)?;
     let buffer = as_buffer(&read)?;
     if !buffer.usage.contains(BufferUsage::INDIRECT) {
@@ -396,8 +496,7 @@ impl BatchNative {
             } => buffer
                 .renderCommandEncoderWithDescriptor(pass)
                 .map(|encoder| {
-                    let written =
-                        cut.map_or(0, |_| crate::cut::metal3_render_consumes(&encoder, fence));
+                    let written = crate::cut::metal3_render_opens(&encoder, fence, cut.is_some());
                     for (binding, bound, _) in bindings {
                         metal3_bind_render(&encoder, binding, bound, 0);
                     }
@@ -429,6 +528,23 @@ fn metal3_bind_render(
 }
 
 impl NativeBatch {
+    /// Declares the resources of the next pass of drawing or of compute this batch opens (§3.9, "Ce
+    /// que l'encodage vérifie en plus"; amendment 65 line 13): that pass then refuses a target not
+    /// declared written, and a buffer of indirect arguments not declared read
+    /// (`gpu.access_undeclared`), before any native call. The same list as the submission declares
+    /// for that pass. A pass opened without a declaration is not tested. Refused for a resource of
+    /// another device (`gpu.wrong_device`) or past the ranks of the table (`gpu.stale_handle`).
+    /// Cost: the set cleared (two bits a rank of the table), then one bit set per access; no
+    /// allocation.
+    pub fn declare_pass(
+        &mut self,
+        device: &BridgeDevice,
+        accesses: &[AccessEntry],
+    ) -> Result<(), BridgeError> {
+        self.check(device)?;
+        self.parts.native.declared.declare(device, accesses)
+    }
+
     /// Opens a pass of drawing on `targets` (F16a widened; P40, P41): every target a live texture
     /// of this device read in the open guard, with the use of a render target, the colors of a
     /// format of color, the depth of a format of depth, all of one size, at most
@@ -461,6 +577,18 @@ impl NativeBatch {
         let NativeBatch { parts, guard } = self;
         let native = &mut parts.native;
         native.end_pass();
+        // The declaration the pass takes, tested first: nothing is set for a pass refused.
+        if native.declared.armed {
+            native.declared.holds = true;
+            let tested = targets
+                .colors
+                .iter()
+                .map(|color| color.texture)
+                .chain(targets.depth.map(|depth| depth.texture))
+                .try_for_each(|target| native.declared.allows(target, true));
+            native.declared.holds = false;
+            tested?;
+        }
         let (colors, depth) = descriptors(&native.parts);
         let mut work = RenderWork {
             colors: [None; APPLE_COLOR_TARGETS_PER_PASS],
@@ -468,7 +596,7 @@ impl NativeBatch {
             width: 0,
             height: 0,
             pipeline: None,
-            push: 0,
+            push: device.bind_table().neutral_push_bytes(),
         };
         let mut size = None;
         let mut used = 0;
@@ -516,6 +644,7 @@ impl NativeBatch {
             used,
         );
         made?;
+        native.declared.pass_opened();
         (work.width, work.height) = size.unwrap_or_default();
         native.work = OpenWork::Render(work);
         Ok(())
@@ -524,7 +653,7 @@ impl NativeBatch {
     /// Poses the pipeline `pipeline` and the state of depth `depth` in the open pass of drawing
     /// (F16b; P44): a live render pipeline of this device whose formats are those of the targets of
     /// the pass (`gpu.usage_mismatch`); a state that reads or writes depth only in a pass with a
-    /// target of depth, and no test of stencil (no target of the boundary has one); without a
+    /// target of depth (a state with a test of stencil is never made); without a
     /// state, none is posed (the test of depth turned off). Two reads of the table at most, held
     /// for the native calls.
     pub fn set_render_pipeline(
@@ -549,8 +678,7 @@ impl NativeBatch {
             .transpose()?;
         let state = match state.as_deref() {
             Some(NativeObject::DepthStencil(state)) => {
-                if (state.desc.uses_depth() && work.depth.is_none()) || state.desc.stencil.is_some()
-                {
+                if state.desc.uses_depth() && work.depth.is_none() {
                     return Err(BridgeError::UsageMismatch);
                 }
                 Some(&*state.native)
@@ -866,11 +994,22 @@ mod tests {
                 load: LoadOp::Clear,
                 store: StoreOp::DontCare,
                 clear_depth: 1.0,
-                clear_stencil: 0,
             }),
             resumes: false,
             suspends: false,
         };
+        let declared_pass = [
+            (objects.target, true),
+            (objects.depth, true),
+            (objects.args, false),
+        ]
+        .map(|(resource, write)| AccessEntry {
+            resource,
+            stages: StageBits(2),
+            access: AccessBits(2),
+            write,
+        });
+        measure(&mut || batch.declare_pass(device, &declared_pass).must());
         measure(&mut || batch.begin_render(device, &targets).must());
         measure(&mut || {
             batch
@@ -965,8 +1104,9 @@ mod tests {
     /// `drawing_allocates_nothing_once_warm` (amendment 62 line 6; C-2): once the pipelines, the
     /// state and the resources are made and the thread primed, the pass of compute (its opening,
     /// its pipeline, its block of push data, a direct and an indirect dispatch, a cut, its end), the
-    /// pass of drawing (its opening on a target of color and of depth, its pipeline and its state of
-    /// depth, its rasterizer, its push data, a direct and an indirect draw, its end) and
+    /// pass of drawing (its declaration, its opening on a target of color and of depth, its
+    /// pipeline and its state of depth, its rasterizer, its push data, a direct and an indirect
+    /// draw, its end) and
     /// `submit_declared` with its declared accesses allocate nothing, each counted alone. Run by the
     /// step `bridge-alloc`, without the debug assertions, under which `objc2` allocates at each
     /// message it checks; under them, it says it is skipped. On each path, with the sealed package

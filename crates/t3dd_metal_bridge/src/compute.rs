@@ -101,8 +101,7 @@ impl NativeBatch {
                 fence,
                 ..
             } => buffer.computeCommandEncoder().map(|encoder| {
-                let written =
-                    cut.map_or(0, |_| crate::cut::metal3_compute_consumes(&encoder, fence));
+                let written = crate::cut::metal3_compute_opens(&encoder, fence, cut.is_some());
                 for (binding, bound, _) in bindings {
                     metal3_bind(&encoder, binding, bound, 0);
                 }
@@ -112,7 +111,11 @@ impl NativeBatch {
             Parts::Metal3 { buffer: None, .. } => None,
         })?;
         native.compute = Some(made);
-        native.work = OpenWork::Compute(ComputeWork::default());
+        native.declared.pass_opened();
+        native.work = OpenWork::Compute(ComputeWork {
+            pipeline: None,
+            push: device.bind_table().neutral_push_bytes(),
+        });
         Ok(())
     }
 
@@ -208,6 +211,17 @@ impl NativeBatch {
         offset: u64,
     ) -> Result<(), BridgeError> {
         self.check(device)?;
+        self.posed_compute()?;
+        // The arguments checked before the cut waiting is written: a refused dispatch writes
+        // nothing.
+        indirect_arguments(
+            self,
+            device,
+            args,
+            offset,
+            DISPATCH_ARGUMENTS_BYTES,
+            |_, _, _| (),
+        )?;
         let posed = self.ready_to_dispatch()?;
         let compute = self.parts.native.compute.as_ref();
         indirect_arguments(
