@@ -100,37 +100,26 @@ pub(crate) static HOST_FLAGS: &[HostFlag] = &[
 /// dashes.
 const PROJECT_FLAG: &str = "project";
 
-/// The words among `taken`, the words of the facade, that choose the private folder where the
-/// hosts announce themselves: `--project`, and the fact of the folder of run of the person
-/// (`--fact os.user_runtime_dir=…`), inline or not, in their order — what a client of MCP gives
-/// the tool to reach the hosts this tool reaches.
+/// The words among `taken`, the words of the facade ([`host_arguments`]), that choose the private
+/// folder where the hosts announce themselves: `--project`, and the fact of the folder of run of
+/// the person (`--fact os.user_runtime_dir=…`), inline or not, in their order — what a client of
+/// MCP gives the tool to reach the hosts this tool reaches.
 pub(crate) fn private_folder_words(taken: &[String]) -> Vec<String> {
     use t3dd_settings::fact_names::USER_RUNTIME_DIR;
-    let project = format!("--{PROJECT_FLAG}");
     let runtime = format!("{USER_RUNTIME_DIR}=");
+    let fact = FACT_FLAG.strip_prefix("--");
     let mut chosen = Vec::new();
-    let mut words = taken.iter().peekable();
+    let mut words = taken.iter();
     while let Some(word) = words.next() {
-        let inline = word
-            .strip_prefix(&project)
-            .is_some_and(|rest| rest.starts_with('='))
-            || word
-                .strip_prefix(FACT_FLAG)
-                .and_then(|rest| rest.strip_prefix('='))
-                .is_some_and(|fact| fact.starts_with(&runtime));
-        if inline {
-            chosen.push(word.clone());
+        let Some((flag, inline)) = host_flag_of(word) else {
             continue;
-        }
-        let value = if *word == project {
-            words.next()
-        } else if word == FACT_FLAG {
-            words.next_if(|fact| fact.starts_with(&runtime))
-        } else {
-            None
         };
-        if let Some(value) = value {
-            chosen.extend([word.clone(), value.clone()]);
+        let value = if inline { None } else { words.next() };
+        // The value inline follows `--`, the name and `=`.
+        let given = value.map_or_else(|| &word[flag.name.len() + 3..], String::as_str);
+        if flag.name == PROJECT_FLAG || (Some(flag.name) == fact && given.starts_with(&runtime)) {
+            chosen.push(word.clone());
+            chosen.extend(value.cloned());
         }
     }
     chosen
@@ -310,6 +299,21 @@ fn names_an_entry_point(tree: &Command, arguments: &[OsString]) -> bool {
         .is_ok_and(|matches| matches!(matches.subcommand_name(), Some(MCP | SERVE)))
 }
 
+/// The flag of the facade `word` names (`--name`, or `--name=value`), and whether its value is
+/// inline.
+fn host_flag_of(word: &str) -> Option<(&'static HostFlag, bool)> {
+    let long = word.strip_prefix("--")?;
+    HOST_FLAGS.iter().find_map(|flag| {
+        if long == flag.name {
+            Some((flag, false))
+        } else {
+            long.strip_prefix(flag.name)
+                .filter(|rest| rest.starts_with('='))
+                .map(|_| (flag, true))
+        }
+    })
+}
+
 /// The words of the command line the facade reads, taken out of `words`; the first word of them
 /// that is not UTF-8, which the facade cannot read, as the error.
 fn host_arguments(words: &[OsString]) -> Result<Vec<String>, OsString> {
@@ -318,18 +322,8 @@ fn host_arguments(words: &[OsString]) -> Result<Vec<String>, OsString> {
     let mut at = 0;
     while at < words.len() {
         let word = words[at].to_string_lossy();
-        let flag = HOST_FLAGS.iter().find_map(|flag| {
-            let long = word.strip_prefix("--")?;
-            if long == flag.name {
-                Some(false)
-            } else {
-                long.strip_prefix(flag.name)
-                    .filter(|rest| rest.starts_with('='))
-                    .map(|_| true)
-            }
-        });
-        match flag {
-            Some(inline) => {
+        match host_flag_of(&word) {
+            Some((_, inline)) => {
                 taken.push(text(&words[at])?);
                 if !inline && let Some(value) = words.get(at + 1) {
                     taken.push(text(value)?);
@@ -368,6 +362,7 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
             return ExitCode::from(STATUS_USAGE);
         }
     };
+    let folder_words = private_folder_words(&taken);
     let launch = HostLaunch {
         kind: HostKind::Tool,
         profile: HostProfile::Headless,
@@ -382,7 +377,7 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
     match start(launch) {
         Ok(host) => {
             let stopped = host.serve_without_track(Box::new(move |served| {
-                let outcome = serve(&served, &arguments, mode);
+                let outcome = serve(&served, &arguments, &folder_words, mode);
                 // The registry let go before the status is told: the last hold of it closes the
                 // transports of the providers and waits for the end of the tree of each call
                 // (`Federation`, `ChildTransport`), before the process may end.
@@ -546,8 +541,9 @@ fn follow_settings(served: &ServedBy, context: &'static ToolContext) {
 }
 
 /// Serves the command line `words` as `mode` asks: the bridge of MCP, the server, or one call of
-/// the terminal. Gives the exit status.
-fn serve(served: &ServedBy, words: &[OsString], mode: Mode) -> u8 {
+/// the terminal, `folder_words` its words that choose the private folder
+/// ([`private_folder_words`]). Gives the exit status.
+fn serve(served: &ServedBy, words: &[OsString], folder_words: &[String], mode: Mode) -> u8 {
     let cli: CliSettings = resolved(served, CliSettings::DECL);
     let link: LinkSettings = resolved(served, LinkSettings::DECL);
     let cargo: t3dd_project_settings::CargoSettings =
@@ -555,7 +551,7 @@ fn serve(served: &ServedBy, words: &[OsString], mode: Mode) -> u8 {
     let http: HttpSettings = resolved(served, HttpSettings::DECL);
     let context = CONTEXT.get_or_init(|| ToolContext {
         private_dir: link.socket_dir(),
-        private_folder_words: private_folder_words(&host_arguments(words).unwrap_or_default()),
+        private_folder_words: folder_words.to_vec(),
         cli: Mutex::new(cli.clone()),
         utcp: Mutex::new(resolved(served, UtcpSettings::DECL)),
         http_settings: Arc::new(Mutex::new(http.clone())),
@@ -852,11 +848,11 @@ impl Output {
     fn write(self, envelope: &[u8]) {
         let mut out = io::stdout().lock();
         // A closed output (a pipe whose reader left) loses the answer; the status still says it.
-        let _written = if self.json {
-            out.write_all(envelope).and_then(|()| out.write_all(b"\n"))
+        if self.json {
+            write_line(&mut out, envelope);
         } else {
-            out.write_all(for_a_person(envelope, self.colour).as_bytes())
-        };
+            let _written = out.write_all(for_a_person(envelope, self.colour).as_bytes());
+        }
     }
 }
 
@@ -1026,14 +1022,15 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
     let pause = ToolPause::new(&gate, &cli);
     let status = match cli_tree(catalog).try_get_matches_from(argv) {
         Ok(matches) => match follow_of(&matches) {
-            Some((topics, after)) => {
-                let following = Following {
-                    host: &host,
-                    pause: &pause,
-                    stopped: &stopped,
-                };
-                follow(&following, &topics, after, &cli, &mut io::stdout().lock())
-            }
+            Some((topics, after)) => follow(
+                &host,
+                &topics,
+                after,
+                &cli,
+                &stopped,
+                &pause,
+                &mut io::stdout().lock(),
+            ),
             None => match call_of(&matches, catalog) {
                 Ok(Some(call)) => {
                     let asked_call = HostCall::new(&call.name, &call.args);
@@ -1175,14 +1172,6 @@ fn waited(
 /// reads to follow the events.
 const EVENT_READ_FIELDS: (&str, &str, &str, &str) = ("topics", "after", "wait_ms", "last");
 
-/// What `t3dd events follow` reads through: the gate of the tool, how it pauses between two reads
-/// of the tool's registry, and the stop signal.
-struct Following<'a> {
-    host: &'a ToolHost,
-    pause: &'a ToolPause<'a>,
-    stopped: &'a AtomicBool,
-}
-
 /// `t3dd events follow`: `event.read` called again after the last number read, each event
 /// written to `out` as one line of JSON, until a stop signal (the status of the link: the
 /// following was cut) or a failure, whose envelope is written to `out` as JSON. Read from the
@@ -1190,17 +1179,14 @@ struct Following<'a> {
 /// (`event.subscribe`, given back with the source): an event of them wakes the pause between two
 /// reads, and comes as soon as it is sorted.
 fn follow(
-    following: &Following<'_>,
+    host: &ToolHost,
     topics: &[String],
     after: u64,
     cli: &CliSettings,
+    stopped: &AtomicBool,
+    pause: &ToolPause<'_>,
     out: &mut dyn Write,
 ) -> u8 {
-    let Following {
-        host,
-        pause,
-        stopped,
-    } = *following;
     let (topics_field, after_field, wait_field, last_field) = EVENT_READ_FIELDS;
     let mut args = serde_json::json!({
         topics_field: topics,
@@ -1743,16 +1729,13 @@ mod tests {
         let (said, heard) = mpsc::channel();
         let status = std::thread::scope(|scope| {
             let following = scope.spawn(|| {
-                let following = Following {
-                    host: &host,
-                    pause: &pause,
-                    stopped: &stopped,
-                };
                 follow(
-                    &following,
+                    &host,
                     &["job.finished".to_owned()],
                     0,
                     &cli,
+                    &stopped,
+                    &pause,
                     &mut Lines(said),
                 )
             });

@@ -41,20 +41,14 @@ struct Shared {
 }
 
 impl Shared {
-    /// Counts a wake and tells every call that waits.
-    fn wake(&self) {
+    /// Counts a wake and tells every call that waits; `by_the_registry` — an answer came to a
+    /// source, or an event of a topic a source follows — tells the pause of the terminal too.
+    fn wake(&self, by_the_registry: bool) {
         let mut state = locked(&self.state);
         state.wakes = state.wakes.wrapping_add(1);
-        drop(state);
-        self.told.notify_all();
-    }
-
-    /// Counts a wake of the registry — an answer came to a source, or an event of a topic a
-    /// source follows — and tells every call that waits, and the pause of the terminal.
-    fn wake_by_the_registry(&self) {
-        let mut state = locked(&self.state);
-        state.wakes = state.wakes.wrapping_add(1);
-        state.registry_wakes = state.registry_wakes.wrapping_add(1);
+        if by_the_registry {
+            state.registry_wakes = state.registry_wakes.wrapping_add(1);
+        }
         drop(state);
         self.told.notify_all();
     }
@@ -80,7 +74,7 @@ struct WakeTheCalls(Arc<Shared>);
 
 impl ServiceWaker for WakeTheCalls {
     fn wake(&self) {
-        self.0.wake_by_the_registry();
+        self.0.wake(true);
     }
 }
 
@@ -287,7 +281,7 @@ impl LocalGate {
                 drop(held);
                 // A source given back: a call that waits for it, or for an answer in its queue,
                 // looks again.
-                self.shared.wake();
+                self.shared.wake(false);
                 return Ok(Some(ticket));
             }
             if places.len() < self.most {
@@ -724,6 +718,22 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&followed)
         );
+        // An event of the topic followed, sorted on a thread of its own: the registry wakes a
+        // source from another thread than its reader's.
+        let emit_and_sort = |sorter: &mut _| {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    registry.emit(
+                        topic,
+                        TrackId::MAIN,
+                        TickIndex(0),
+                        InvocationId::NONE,
+                        [0; 6],
+                    );
+                    registry.sort_events(sorter);
+                });
+            });
+        };
         // A call that gives its source back, and nothing of the registry: the pause runs out.
         let seen = gate.wakes_seen();
         let _listed = gate.call(&HostCall::new("command.list", "{}"));
@@ -736,35 +746,13 @@ mod tests {
         );
         // An event sorted after the count was read, before the pause: the pause ends at once.
         let seen = gate.wakes_seen();
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                registry.emit(
-                    topic,
-                    TrackId::MAIN,
-                    TickIndex(0),
-                    InvocationId::NONE,
-                    [0; 6],
-                );
-                registry.sort_events(&mut sorter);
-            });
-        });
+        emit_and_sort(&mut sorter);
         let started = std::time::Instant::now();
         gate.pause(seen, TEST_WAIT_LIMIT * 10);
         assert!(started.elapsed() < TEST_WAIT_LIMIT, "the wake was lost");
         // Its wake asked again by the next count: a second event ends the next pause too.
         let seen = gate.wakes_seen();
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                registry.emit(
-                    topic,
-                    TrackId::MAIN,
-                    TickIndex(0),
-                    InvocationId::NONE,
-                    [0; 6],
-                );
-                registry.sort_events(&mut sorter);
-            });
-        });
+        emit_and_sort(&mut sorter);
         let started = std::time::Instant::now();
         gate.pause(seen, TEST_WAIT_LIMIT * 10);
         assert!(

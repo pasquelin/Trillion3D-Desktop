@@ -143,10 +143,9 @@ pub(crate) struct HttpRunning {
     address: SocketAddr,
     gate: Arc<HttpGate>,
     shared: Arc<Shared>,
-    /// Its announcement and the file of its token, removed when it stops.
-    files: Vec<PathBuf>,
-    /// Its announcement and what it says, written by [`HttpRunning::announce`].
-    announcement: (PathBuf, String),
+    /// Its announcement, written by [`HttpRunning::announce`], and the file of its token, removed
+    /// when it stops.
+    files: [PathBuf; 2],
 }
 
 impl std::fmt::Debug for HttpRunning {
@@ -169,8 +168,13 @@ impl HttpRunning {
     ///
     /// The announcement could not be written in the private folder.
     pub(crate) fn announce(&self) -> io::Result<()> {
-        let (file, said) = &self.announcement;
-        write_by_rename(file, said.as_bytes(), true)
+        let [announcement, token_file] = &self.files;
+        let said = serde_json::json!({
+            "pid": std::process::id(),
+            "address": self.address.to_string(),
+            "token_file": token_file.to_string_lossy(),
+        });
+        write_by_rename(announcement, said.to_string().as_bytes(), true)
     }
 
     /// What it serves.
@@ -236,16 +240,7 @@ pub(crate) fn start(gate: Arc<HttpGate>, port: u16, dir: &Path) -> io::Result<Ht
         address,
         gate: Arc::clone(&gate),
         shared: Arc::clone(&shared),
-        files: vec![announcement.clone(), token_file.clone()],
-        announcement: (
-            announcement,
-            serde_json::json!({
-                "pid": std::process::id(),
-                "address": address.to_string(),
-                "token_file": token_file.to_string_lossy(),
-            })
-            .to_string(),
-        ),
+        files: [announcement, token_file.clone()],
     };
     let served_token = Arc::new(token);
     let served = Served {

@@ -374,10 +374,10 @@ impl Launching {
         if let Some(mut child) = self.child.take_if(ended) {
             // A launcher that ended may leave the host it started in its group: the group is
             // stopped, the child not reaped yet keeping its number, then the child is reaped.
-            let status = stop_tree(&mut child);
-            let why = status.map_or_else(
-                || "it ended before it announced itself".to_owned(),
-                |status| format!("it ended before it announced itself ({status})"),
+            let status = stop_tree(&mut child).map(|status| format!(" ({status})"));
+            let why = format!(
+                "it ended before it announced itself{}",
+                status.unwrap_or_default()
             );
             return Err(not_launched(&self.shown, why));
         }

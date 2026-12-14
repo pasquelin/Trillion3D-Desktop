@@ -651,17 +651,16 @@ pub(crate) mod tool_commands {
         }
         // Announced under the lock of the server: a client that finds it finds it on for
         // `http.status`, and `http.disable` stops it.
-        let announced = started.announce();
-        *running = Some(started);
-        if let Err(error) = announced {
-            *running = None;
+        if let Err(error) = started.announce() {
             drop(running);
+            drop(started);
             return Err(refusal_of(
                 codes::IO_FAILED,
                 &NOT_STARTED,
                 vec![("why", error.to_string())],
             ));
         }
+        *running = Some(started);
         drop(running);
         *out = http_state(context);
         Ok(Applied::Done)
