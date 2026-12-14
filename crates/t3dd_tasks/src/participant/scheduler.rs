@@ -1475,6 +1475,8 @@ impl Scheduler {
                     crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE,
                 ),
                 waited_shelf_slots(&jobs, boxed_slots),
+                // One token per place of the table of the jobs at a time: never full.
+                NonZeroUsize::new(jobs.place_count()).unwrap_or(NonZeroUsize::MIN),
             ),
             pool: TaskPool::new(
                 per_place(
@@ -2376,6 +2378,15 @@ pub(crate) fn close_frame_run(shared: &Shared) {
     core::sync::atomic::fence(Ordering::SeqCst);
     if before == Ok(1) && !shared.globals.is_empty(Shelf::DeferredForFrame) {
         notify(shared, Family::Frame, 0);
+    }
+    // Without a worker of service, the indivisible steps posted during the run are an attached
+    // participant's again (`core.md` amendment 88 point 1): after the same barrier, facing the
+    // post of such a step (its token pushed, a barrier, the runs read), one of the two wakes it.
+    if before == Ok(1)
+        && shared.family_size(Family::Service) == 0
+        && !shared.globals.is_empty(Shelf::Indivisible)
+    {
+        notify(shared, Family::Service, 0);
     }
 }
 

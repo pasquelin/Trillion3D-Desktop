@@ -638,7 +638,9 @@ impl AttachedThread {
     /// service too, whether workers of service exist or not: what a thread does while it waits
     /// on work of the service it posted (`core.md` §3.7, the start that waits cooperatively for
     /// its preparations), so that its wait never hangs on a worker of the
-    /// service the system keeps off the cores for its class. Off every image.
+    /// service the system keeps off the cores for its class. Off every image. The shelf of the
+    /// indivisible steps is one of those bands, taken only while no run of a frame band is open
+    /// (`ordonnanceur.md` amendment 71, `core.md` amendment 88 point 1).
     ///
     /// # Errors
     ///

@@ -59,6 +59,9 @@ pub(crate) use post::{
 };
 pub(crate) use scheduler::{CALIBRATION_WORKERS_LEAST, close_frame_run, timekeeper_ended};
 pub(crate) use take::Seeker;
+// The rule of who takes an indivisible step, read by the model of the wakes too.
+#[cfg(test)]
+pub(crate) use take::indivisible_takeable_by;
 pub(crate) use take::{SleeperWork, release_blocking_place, sleeper_work};
 #[cfg(test)]
 pub(crate) use test_waits::until;

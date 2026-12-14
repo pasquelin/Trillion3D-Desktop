@@ -3852,6 +3852,7 @@ mod waited_tests {
             JobTraits {
                 priority: JobPriority::Normal,
                 blocking: true,
+                indivisible: false,
             },
         )?;
         assert!(until(|| !roles(log, "test.holder").is_empty()));
@@ -4015,6 +4016,7 @@ mod waited_tests {
                 JobTraits {
                     priority,
                     blocking: true,
+                    indivisible: false,
                 },
             )?);
         }
@@ -4065,6 +4067,7 @@ mod waited_tests {
             JobTraits {
                 priority: JobPriority::Interactive,
                 blocking: true,
+                indivisible: false,
             },
         )?;
         for blocking in [true, false] {
@@ -4190,6 +4193,7 @@ mod waited_tests {
                 JobTraits {
                     priority: JobPriority::Interactive,
                     blocking: false,
+                    indivisible: false,
                 },
             )?);
         }
@@ -4251,6 +4255,7 @@ mod waited_tests {
             JobTraits {
                 priority: JobPriority::Interactive,
                 blocking: true,
+                indivisible: false,
             },
         )?;
         let overflowed = scheduler.status().jobs.overflowed - before;
@@ -4626,6 +4631,7 @@ mod waited_tests {
         let blocking = JobTraits {
             priority: JobPriority::Normal,
             blocking: true,
+            indivisible: false,
         };
         let spawner = scheduler.job_spawner();
         let held = spawner.spawn_job(Box::new(holder), blocking)?;
@@ -5051,6 +5057,7 @@ mod waited_tests {
             JobTraits {
                 priority: JobPriority::Normal,
                 blocking: true,
+                indivisible: false,
             },
         )?;
         assert!(until(|| !roles(&log, "test.holder").is_empty()));
@@ -5456,6 +5463,7 @@ mod waited_tests {
             JobTraits {
                 priority: JobPriority::Normal,
                 blocking: true,
+                indivisible: false,
             },
         )?;
         let mut me = scheduler.attach_current_thread(

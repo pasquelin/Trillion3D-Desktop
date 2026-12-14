@@ -1368,6 +1368,7 @@ fn a_step_running_through_a_stop_that_does_not_wait_gives_its_outcome() {
             JobTraits {
                 priority: JobPriority::Normal,
                 blocking: false,
+                indivisible: false,
             },
         )?;
         assert!(until(|| began.load(Ordering::Acquire)));

@@ -2037,6 +2037,7 @@ struct Scheduled {
 const TRAITS: JobTraits = JobTraits {
     priority: JobPriority::Normal,
     blocking: false,
+    indivisible: false,
 };
 
 impl SceneService for Scheduled {
