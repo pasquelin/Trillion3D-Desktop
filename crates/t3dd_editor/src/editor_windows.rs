@@ -345,6 +345,7 @@ impl FolderTree for Places {
 }
 
 /// A part of a window the self-test presses.
+#[cfg(feature = "self-test")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Part {
     /// The switch of the module of this place.
@@ -1432,6 +1433,7 @@ impl EditorWindow {
     }
 
     /// Scrolls the list so that `part` is in view, as the wheel would.
+    #[cfg(feature = "self-test")]
     pub(crate) fn reveal(&mut self, (text, look): (&Text, &Look), part: Part) {
         let Part::Switch(place) = part else {
             return;
@@ -1457,6 +1459,7 @@ impl EditorWindow {
     }
 
     /// The middle of `part`, in the pixels of its window: where the self-test presses it.
+    #[cfg(feature = "self-test")]
     pub(crate) fn middle_of(&self, (text, look): (&Text, &Look), part: Part) -> Option<(f32, f32)> {
         let (layout, heights) = self.laid(text, look);
         let rect = match (part, &self.content) {
@@ -1579,6 +1582,7 @@ impl EditorWindow {
     }
 
     /// The kind of document chosen, if the window is a new document's.
+    #[cfg(feature = "self-test")]
     pub(crate) fn kind_chosen(&self) -> Option<usize> {
         match &self.content {
             Content::NewDocument { kind, .. } => Some(*kind),
@@ -1588,6 +1592,7 @@ impl EditorWindow {
 
     /// The folder chosen in the first column of the place, if the window is a new document's
     /// and one is.
+    #[cfg(feature = "self-test")]
     pub(crate) fn folder_chosen(&self) -> Option<usize> {
         match &self.content {
             Content::NewDocument { places, .. } => places.walk.first().copied(),

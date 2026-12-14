@@ -183,8 +183,10 @@ const ITEMS_MOST: usize = if COLUMN_ITEMS > ROW_ITEMS {
 /// tool that moves.
 pub(crate) const ADD_SHAPE: usize = 0;
 /// Fixed (structure): its place or its count, in the group above.
+#[cfg(any(test, feature = "self-test"))]
 pub(crate) const CHOOSE: usize = 4;
 /// Fixed (structure): its place or its count, in the group above.
+#[cfg(any(test, feature = "self-test"))]
 pub(crate) const MOVE: usize = 6;
 
 /// In the column, an entity `chosen` or not: the menu of the views of the engine, at its foot.
@@ -1251,6 +1253,7 @@ impl ViewTools {
 
     /// The line of the list of the speeds that has the camera's `speed`, if one does, as the bar
     /// shows it in `language`: looked for again only when either changed.
+    #[cfg(feature = "self-test")]
     pub(crate) fn speed_line(&mut self, speed: f32, language: Language) -> Option<usize> {
         self.speed_word
             .of(speed, language, &self.words.speeds.choices)
