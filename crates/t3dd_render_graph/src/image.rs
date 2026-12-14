@@ -12,6 +12,8 @@
 //!   place.
 //! - **Record**: the rest; the unit enters the plan of the recording.
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::compile::CompiledRenderGraph;
 use crate::declare::{ImportedBuffer, ImportedTexture, ResourceOrigin};
 use crate::record::{ImageFacts, Stamp};
@@ -64,6 +66,32 @@ pub enum SkipReason {
 }
 
 impl PassDecision {
+    /// Fixed (format): the byte of no decision yet, before the first image.
+    pub(crate) const NONE_BYTE: u8 = 0;
+
+    /// Its byte, as an atomic keeps it: never `NONE_BYTE`.
+    pub(crate) const fn byte(self) -> u8 {
+        match self {
+            Self::Record => 1,
+            Self::Reuse => 2,
+            Self::Skip(SkipReason::Unchanged) => 3,
+            Self::Skip(SkipReason::Optional) => 4,
+            Self::Skip(SkipReason::Unread) => 5,
+        }
+    }
+
+    /// The decision of `byte`; `None` for `NONE_BYTE`.
+    pub(crate) const fn of_byte(byte: u8) -> Option<Self> {
+        match byte {
+            1 => Some(Self::Record),
+            2 => Some(Self::Reuse),
+            3 => Some(Self::Skip(SkipReason::Unchanged)),
+            4 => Some(Self::Skip(SkipReason::Optional)),
+            5 => Some(Self::Skip(SkipReason::Unread)),
+            _ => None,
+        }
+    }
+
     /// Its name, for the commands.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -91,13 +119,15 @@ pub struct ImageCounts {
     pub imports_lost: u32,
 }
 
-/// What the image reads besides the form: the switches of the passes and of the settings.
+/// What the image reads besides the form: the switches of the settings.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PlanSwitches {
     /// `render_graph.skip_unchanged`.
     pub skip_unchanged: bool,
     /// `render_graph.kept.enabled`.
     pub kept: bool,
+    /// `render_graph.record.split`: whether a long pass is cut into units.
+    pub split: bool,
 }
 
 /// The tables of the image of one form, reserved when it is installed: the image only writes
@@ -108,12 +138,15 @@ pub struct ImagePlan {
     decisions: Vec<PassDecision>,
     /// The mix of the stamp and the read versions of each pass at this image.
     inputs: Vec<u64>,
-    /// The same, at the last image the pass ran, recorded or taken back; `None` before.
+    /// The same, at the last image the pass ran, recorded or taken back; `None` before: what
+    /// skips a pass that keeps its output.
     last_inputs: Vec<Option<u64>>,
+    /// The same, and the units it was cut into, at the last image each case of each pass ran,
+    /// by the place of its first unit: a kept tape is taken back only when the inputs it was
+    /// recorded with are those of this image.
+    last_by_case: Vec<Option<(u64, u32)>>,
     /// The version of each resource at this image.
     versions: Vec<u64>,
-    /// The optional passes switched off, by position.
-    switched_off: Vec<bool>,
     /// Whether each pass gave a stamp of its own at this image: only such a tape is kept.
     stamped: Vec<bool>,
     /// The units to record at this image, in the order of submission: the plan of the
@@ -132,8 +165,8 @@ impl ImagePlan {
             decisions: vec![PassDecision::Record; passes],
             inputs: vec![0; passes],
             last_inputs: vec![None; passes],
+            last_by_case: vec![None; usize::try_from(form.kept_places()).unwrap_or(0)],
             versions: vec![0; form.resources.len()],
-            switched_off: vec![false; passes],
             stamped: vec![false; passes],
             units: Vec::with_capacity(
                 form.passes
@@ -143,14 +176,6 @@ impl ImagePlan {
             ),
             last_units: vec![1; passes],
             counts: ImageCounts::default(),
-        }
-    }
-
-    /// Switches the optional pass at `position` on or off for the images that follow
-    /// (`render_graph.pass.enable`, `render_graph.pass.disable`).
-    pub fn switch(&mut self, position: usize, off: bool) {
-        if let Some(slot) = self.switched_off.get_mut(position) {
-            *slot = off;
         }
     }
 
@@ -170,10 +195,11 @@ impl ImagePlan {
         self.counts
     }
 
-    /// The case a pass of `places` places of kept tapes takes at the image `facts`: the case of
-    /// the image in flight, or the layer of the histories; one place, the first.
+    /// The case a pass of `places` places of kept tapes takes at the image `facts`: the number
+    /// of the image modulo its places, which are the least common multiple of the cases of
+    /// image in flight and of the layers it names; each object then takes its own turn in it.
     pub fn case_of(places: u32, facts: &ImageFacts) -> u32 {
-        facts.case.max(facts.layer) % places.max(1)
+        u32::try_from(facts.image % u64::from(places.max(1))).unwrap_or(0)
     }
 
     /// The place of the kept tape of the unit `unit` of the pass at `position` for the image
@@ -216,11 +242,24 @@ impl ImagePlan {
         self.last_units.get(position).copied().unwrap_or(1)
     }
 
-    /// Forgets the inputs of the pass at `position`: it records at the next image (a fault, a
-    /// tape the card refused to keep).
-    pub(crate) fn forget(&mut self, position: usize) {
+    /// Forgets the inputs of the pass at `position` of `form`, every case of it: it records at
+    /// the next image (a fault, a tape the card refused to keep).
+    pub(crate) fn forget(&mut self, form: &CompiledRenderGraph, position: usize) {
         if let Some(slot) = self.last_inputs.get_mut(position) {
             *slot = None;
+        }
+        if let Some(pass) = form.pass_at(position) {
+            for case in 0..pass.kept_places.max(1) {
+                let first = case
+                    .saturating_mul(pass.max_units)
+                    .saturating_add(pass.kept_place);
+                if let Some(slot) = self
+                    .last_by_case
+                    .get_mut(usize::try_from(first).unwrap_or(usize::MAX))
+                {
+                    *slot = None;
+                }
+            }
         }
     }
 
@@ -231,14 +270,16 @@ impl ImagePlan {
     }
 
     /// Plans the image `facts` of `form`: the stamps, the versions, then the decisions, two
-    /// passes over the flat tables; nothing allocated. `take_kept` takes the kept tape of a place
-    /// for the image and says whether one was there: an unchanged pass whose tape is taken is
-    /// taken back, one whose tape is gone records.
+    /// passes over the flat tables; nothing allocated. `switched_off` says, by position, the
+    /// optional passes switched off. `take_kept` takes the kept tape of a place for the image and
+    /// says whether one was there: an unchanged pass whose tape is taken is taken back, one whose
+    /// tape is gone records.
     pub fn plan(
         &mut self,
         form: &CompiledRenderGraph,
         facts: &ImageFacts,
         switches: PlanSwitches,
+        switched_off: &[AtomicBool],
         take_kept: &mut dyn FnMut(u32) -> bool,
         unit_counts: &[u32],
     ) {
@@ -311,7 +352,10 @@ impl ImagePlan {
             }
         }
         for position in 0..form.passes.len() {
-            if self.switched_off.get(position).copied().unwrap_or(false) {
+            if switched_off
+                .get(position)
+                .is_some_and(|off| off.load(Ordering::Relaxed))
+            {
                 for &member in form.group_at(position) {
                     if let Some(slot) = self
                         .decisions
@@ -356,9 +400,11 @@ impl ImagePlan {
             }
             let input = self.inputs.get(position).copied().unwrap_or(0);
             let units = unit_counts.get(position).copied().unwrap_or(1).max(1);
-            let same_units = self.last_units.get(position).copied() == Some(units);
-            let unchanged =
-                same_units && self.last_inputs.get(position).copied().flatten() == Some(input);
+            // What the kept tapes of this case were recorded with: the same inputs, cut the same.
+            let case = Self::kept_place(form, position, facts, 0)
+                .and_then(|place| usize::try_from(place).ok());
+            let unchanged = case.and_then(|case| self.last_by_case.get(case).copied().flatten())
+                == Some((input, units));
             let kept = switches.kept
                 && unchanged
                 && (0..units).all(|unit| {
@@ -382,6 +428,9 @@ impl ImagePlan {
             }
             if let Some(slot) = self.last_inputs.get_mut(position) {
                 *slot = Some(input);
+            }
+            if let Some(slot) = case.and_then(|case| self.last_by_case.get_mut(case)) {
+                *slot = Some((input, units));
             }
         }
     }

@@ -18,8 +18,6 @@ public-deps = ["t3dd_base", "t3dd_gpu", "t3dd_tasks", "t3dd_module", "t3dd_setti
 # A module a project chooses (§3.2): a host without a graphics card does not take it.
 kind = "module"
 
-# The names and the codes (t3dd_base); the cuts, the recorder, the handles and the formats of the
-# card (t3dd_gpu).
 # The module `render_graph` (§3.2): it requires `gpu`, lives in the game and the editor, and a new
 # project takes it, switched on.
 [package.metadata.t3dd.module]

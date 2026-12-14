@@ -3,7 +3,7 @@
 
 use t3dd_base::test_support::name_key;
 use t3dd_gpu::{
-    AccessMask, ApiFamily, Layout, LoadAction, StageMask, StoreAction, SubresourceRange,
+    AccessMask, ApiFamily, Layout, LoadAction, PassKind, StageMask, StoreAction, SubresourceRange,
     TextureFormat, TextureId, TextureUsage,
 };
 
@@ -15,7 +15,7 @@ use crate::compile::{
 };
 use crate::declare::{
     ContributionId, DeclaredResource, DeclaredTexture, DeclaredTextureDesc, Extent,
-    ImportedTexture, PassKind, PassSet, PassSetBuilder, ReadStage, Use,
+    ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use,
 };
 use crate::error::RenderGraphError;
 use crate::policy::ArenaScope;
@@ -239,7 +239,7 @@ fn one_mip_costs_one_range() -> Result<(), RenderGraphError> {
     );
     let out = output(&mut builder);
     let mut fill = builder.pass(name_key("fill"));
-    let token = fill.storage_write(mips, ReadStage::Compute);
+    let token = fill.storage_write(mips, ReadStage::Compute, None);
     fill.full_write(token.token());
     fill.record(Box::new(Nothing));
     let level = SubresourceRange {
@@ -438,7 +438,7 @@ fn first_use_of_an_aliased_resource_initializes_it() -> Result<(), RenderGraphEr
     let out = output(&mut builder);
     let partial = builder.texture(name_key("partial"), &whole(TextureFormat::Rgba8Unorm));
     let mut write = builder.pass(name_key("write"));
-    write.storage_write(partial, ReadStage::Compute);
+    write.storage_write(partial, ReadStage::Compute, None);
     write.record(Box::new(Nothing));
     copy(&mut builder, "present", partial, out);
     let form = compiled(builder.finish()?, &input(ApiFamily::Vulkan))?;
@@ -452,7 +452,7 @@ fn first_use_of_an_aliased_resource_initializes_it() -> Result<(), RenderGraphEr
     let out = output(&mut builder);
     let reread = builder.texture(name_key("reread"), &whole(TextureFormat::Rgba8Unorm));
     let mut both = builder.pass(name_key("both"));
-    both.storage_rw(reread, ReadStage::Compute);
+    both.storage_rw(reread, ReadStage::Compute, None);
     both.record(Box::new(Nothing));
     copy(&mut builder, "present", reread, out);
     assert!(matches!(
@@ -614,7 +614,7 @@ fn drawn(draws: &mut Draws) -> Result<PassSet, RenderGraphError> {
             declared.color(texture, LoadAction::Load, StoreAction::Store);
         }
         if compute {
-            let token = declared.storage_write(target, ReadStage::Compute);
+            let token = declared.storage_write(target, ReadStage::Compute, None);
             declared.full_write(token.token());
         } else {
             declared.color(target, LoadAction::DontCare, StoreAction::Store);
@@ -750,7 +750,7 @@ fn layout_cuts_never_name_an_empty_range() -> Result<(), RenderGraphError> {
     let view = builder.texture(name_key("view"), &whole(TextureFormat::Rgba8Unorm));
     builder.export_texture(view, Use::Sampled(ReadStage::Fragment))?;
     let mut write = builder.pass(name_key("write"));
-    let token = write.storage_write(view, ReadStage::Compute);
+    let token = write.storage_write(view, ReadStage::Compute, None);
     write.full_write(token.token());
     write.record(Box::new(Nothing));
     let mut read = builder.pass(name_key("read"));
@@ -1034,7 +1034,7 @@ fn replay_says_a_wrong_layout_once() -> Result<(), RenderGraphError> {
     );
     let out = output(&mut builder);
     let mut fill = builder.pass(name_key("fill"));
-    let token = fill.storage_write(mips, ReadStage::Compute);
+    let token = fill.storage_write(mips, ReadStage::Compute, None);
     fill.full_write(token.token());
     fill.record(Box::new(Nothing));
     let mut read = builder.pass(name_key("read"));
@@ -1109,4 +1109,130 @@ fn a_buffer_is_never_discarded() -> Result<(), RenderGraphError> {
         form.cuts
     );
     Ok(())
+}
+
+/// An unordered read takes the general layout a storage view asks, as an unordered write: no
+/// change of layout between them. Fault seen failing: a storage read in the layout of a filtered
+/// read, refused by the API.
+#[test]
+fn a_storage_read_takes_the_general_layout() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let data = builder.texture(name_key("data"), &whole(TextureFormat::R32Float));
+    let mut write = builder.pass(name_key("write"));
+    let token = write.storage_write(data, ReadStage::Compute, None);
+    write.full_write(token.token());
+    write.record(Box::new(Nothing));
+    let mut read = builder.pass(name_key("read"));
+    read.storage_read(data, ReadStage::Compute, None);
+    read.copy_to(DeclaredResource::Texture(out));
+    read.record(Box::new(Nothing));
+    let form = compiled(builder.finish()?, &input(ApiFamily::Vulkan))?;
+    let reader = position(&form, "read");
+    assert!(
+        form.uses_at(reader)
+            .iter()
+            .any(|used| used.resource == 1 && used.access.layout == Layout::General)
+    );
+    assert!(
+        !form
+            .entry_at(reader)
+            .iter()
+            .any(|cut| matches!(cut, FormCut::Layout { resource: 1, .. })),
+        "{:?}",
+        form.entry_at(reader)
+    );
+    Ok(())
+}
+
+/// A depth bound read only but cleared at its load is written whole: what reads it before
+/// waits for nothing it writes, and it initializes the range. Fault seen failing: a cleared depth
+/// taken for a read, the write of its clear left unordered after the passes that read it.
+#[test]
+fn a_cleared_depth_read_only_is_a_write() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let depth = builder.texture(name_key("depth"), &whole(TextureFormat::Depth32Float));
+    let mut test = builder.pass(name_key("test"));
+    test.depth(
+        depth,
+        LoadAction::Clear([1.0; 4]),
+        StoreAction::Store,
+        false,
+    );
+    test.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    test.record(Box::new(Nothing));
+    let form = compiled(builder.finish()?, &input(ApiFamily::Vulkan))?;
+    let used = form
+        .uses_at(0)
+        .iter()
+        .find(|used| used.resource == 1)
+        .map(|used| used.access)
+        .unwrap_or_else(|| panic!("the depth is used"));
+    assert!(used.writes && used.whole && !used.reads, "{used:?}");
+    Ok(())
+}
+
+/// An unordered write may name one level: its interval is that level alone. A pass without
+/// uses is a compute pass, never a copy. Fault seen failing: a storage write on a level taken for
+/// the whole texture; an empty pass encoded as a copy.
+#[test]
+fn a_storage_use_takes_a_range_and_an_empty_pass_computes() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let chain = builder.texture(
+        name_key("chain"),
+        &DeclaredTextureDesc {
+            mips: 4,
+            ..whole(TextureFormat::Rgba16Float)
+        },
+    );
+    let level = SubresourceRange {
+        first_mip: 2,
+        mips: 1,
+        first_layer: 0,
+        layers: 1,
+    };
+    let mut fill = builder.pass(name_key("fill"));
+    fill.storage_write(chain, ReadStage::Compute, Some(level));
+    fill.record(Box::new(Nothing));
+    let mut read = builder.pass(name_key("read"));
+    read.sample(chain, ReadStage::Compute, Some(level));
+    read.copy_to(DeclaredResource::Texture(out));
+    read.anchor_after(name_key("idle"));
+    read.record(Box::new(Nothing));
+    let idle = builder.pass(name_key("idle"));
+    idle.record(Box::new(Nothing));
+    let set = builder.finish()?;
+    let empty = set
+        .passes
+        .iter()
+        .find(|pass| pass.name == name_key("idle"))
+        .map(|pass| crate::declare::pass_kind(pass.uses.iter()));
+    assert_eq!(empty, Some(PassKind::Compute));
+    let form = compiled(set, &input(ApiFamily::Vulkan))?;
+    let filled = form
+        .uses_at(position(&form, "fill"))
+        .iter()
+        .find(|used| used.resource == 1)
+        .map(|used| used.interval)
+        .unwrap_or_else(|| panic!("the chain is written"));
+    assert_eq!(filled.mips, [2, 3]);
+    Ok(())
+}
+
+/// A use of a resource the contribution does not hold is refused by its own code. Fault seen
+/// failing: an unknown rank refused as a resource of the wrong kind.
+#[test]
+fn a_use_of_an_unknown_resource_is_refused_by_its_code() {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let mut other = PassSetBuilder::new(ContributionId(2), 0);
+    let stranger = other.texture(name_key("stranger"), &whole(TextureFormat::Rgba8Unorm));
+    let mut pass = builder.pass(name_key("pass"));
+    pass.sample(stranger, ReadStage::Fragment, None);
+    pass.record(Box::new(Nothing));
+    assert!(matches!(
+        builder.finish(),
+        Err(RenderGraphError::UnknownResource)
+    ));
 }

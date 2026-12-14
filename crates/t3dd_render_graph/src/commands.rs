@@ -3,15 +3,22 @@
 //! counts and their times; the switches of the optional passes; the table of policy; the trim of
 //! the memory. Each reads the state of the module in the world, off the image.
 
-use t3dd_base::NameKey;
+use t3dd_base::{HasErrorCode as _, NameKey};
 use t3dd_command::CommandError;
 
 use crate::compile::graph::ResourceRole;
+use crate::error::RenderGraphError;
 use crate::graphs::RenderOutputId;
 use crate::module::RenderGraphState;
 
 /// Fixed (format): the longest text of an identifier of an output, `<slot>v<generation>`.
 pub(crate) const ID_BYTES: u32 = 24;
+
+/// Read from `t3dd_base::NAME_KEY_MAX_BYTES`: the longest name of a pass or of a resource.
+pub(crate) const NAME_BYTES: u32 = {
+    assert!(t3dd_base::NAME_KEY_MAX_BYTES <= u32::MAX as usize);
+    t3dd_base::NAME_KEY_MAX_BYTES as u32
+};
 
 /// The refusal of an unknown output.
 fn unknown_output() -> CommandError {
@@ -35,19 +42,44 @@ fn unknown_name() -> CommandError {
     )
 }
 
-/// The output named `text` among those of `state`.
+/// The output named `text` among those of `state`: read without making a text.
 fn output_of(state: &RenderGraphState, text: &str) -> Result<RenderOutputId, CommandError> {
     state
         .graphs
         .outputs()
-        .find(|(id, _)| id.to_text() == text)
+        .find(|(id, _)| id.is_text(text))
         .map(|(id, _)| id)
         .ok_or_else(unknown_output)
+}
+
+/// The refusal `error` of the render graph as a command gives it: its code, and a sentence.
+fn refusal(error: RenderGraphError) -> CommandError {
+    match error {
+        RenderGraphError::UnknownOutput => unknown_output(),
+        RenderGraphError::UnknownResource => unknown_name(),
+        RenderGraphError::NotOptional { .. } => CommandError::new(
+            crate::codes::NOT_OPTIONAL,
+            t3dd_base::message!("the pass is not optional: only an optional pass is switched"),
+        ),
+        other => CommandError::new(
+            other.code(),
+            t3dd_base::message!("the render graph refused the command"),
+        ),
+    }
 }
 
 /// A name key of `text`.
 fn key_of(text: &str) -> Result<NameKey, CommandError> {
     NameKey::new(text).map_err(|_| unknown_name())
+}
+
+/// The name of the kind of a pass.
+const fn kind_name(kind: t3dd_gpu::PassKind) -> &'static str {
+    match kind {
+        t3dd_gpu::PassKind::Render => "render",
+        t3dd_gpu::PassKind::Compute => "compute",
+        t3dd_gpu::PassKind::Copy => "copy",
+    }
 }
 
 /// The name of a role of a resource.
@@ -62,7 +94,7 @@ const fn role_name(role: ResourceRole) -> &'static str {
 }
 
 pub(crate) use set::{
-    COMPILE_FAILED, COMPILED, IMPORT_LOST, PASS_SKIPPED, PASS_STATE_CHANGED, SET,
+    COMPILE_FAILED, COMPILED, DECLARED_UNUSED, IMPORT_LOST, PASS_SKIPPED, PASS_STATE_CHANGED, SET,
 };
 
 #[t3dd_command::command_set(module = "render_graph")]
@@ -73,11 +105,18 @@ mod set {
 
     use t3dd_base::NameKey;
 
-    use super::{ID_BYTES, key_of, output_of, role_name, unknown_name};
+    use crate::error::RenderGraphError;
+
+    use super::{
+        ID_BYTES, NAME_BYTES, key_of, kind_name, output_of, refusal, role_name, unknown_name,
+    };
     use crate::codes::{NOT_OPTIONAL, UNKNOWN_OUTPUT, UNKNOWN_RESOURCE};
+    use crate::compile::CutsMode;
     use crate::compile::replay::{ReplayFinding, replay};
+    use crate::graphs::PolicyLine;
     use crate::image::PassDecision;
     use crate::module::RenderGraphState;
+    use crate::policy::ArenaScope;
 
     /// The arguments of the commands that name one output.
     #[t3dd_command::command_args]
@@ -98,7 +137,7 @@ mod set {
         #[reflect(length(1..=ID_BYTES))]
         pub output: String,
         /// The name of the pass or of the resource.
-        #[reflect(length(1..=31))]
+        #[reflect(length(1..=NAME_BYTES))]
         pub name: String,
     }
 
@@ -234,25 +273,25 @@ mod set {
         only: Option<&str>,
     ) -> Result<PassList, CommandError> {
         let id = output_of(state, output)?;
+        // Without a form, no pass: one asked by its name is unknown.
         let Some(image) = state.graphs.image(id) else {
-            return Ok(PassList::default());
+            return match only {
+                Some(_) => Err(unknown_name()),
+                None => Ok(PassList::default()),
+            };
         };
         let form = image.form();
-        let mut decisions = Vec::new();
-        let _ = image.decisions(&mut decisions);
         let mut list = PassList::default();
         for (position, pass) in form.passes.iter().enumerate() {
             if only.is_some_and(|name| name != pass.name.as_str()) {
                 continue;
             }
-            let last = decisions
-                .get(position)
-                .copied()
-                .flatten()
-                .map_or("none", PassDecision::as_str);
+            let last = image
+                .decision(position)
+                .map_or("not_planned", PassDecision::as_str);
             list.passes.push(PassEntry {
                 name: pass.name.as_str().to_owned(),
-                kind: pass.kind.as_str().to_owned(),
+                kind: kind_name(pass.kind).to_owned(),
                 position: t3dd_base::noise::saturated_u32(position),
                 last: last.to_owned(),
                 uses: form
@@ -372,8 +411,12 @@ mod set {
         only: Option<&str>,
     ) -> Result<ResourceList, CommandError> {
         let id = output_of(state, output)?;
+        // Without a form, no resource: one asked by its name is unknown.
         let Some(image) = state.graphs.image(id) else {
-            return Ok(ResourceList::default());
+            return match only {
+                Some(_) => Err(unknown_name()),
+                None => Ok(ResourceList::default()),
+            };
         };
         let mut list = ResourceList::default();
         for resource in &image.form().resources {
@@ -552,7 +595,8 @@ mod set {
         pub off: bool,
     }
 
-    /// Switches the optional pass of `args` of `state` to `off`.
+    /// Switches the optional pass of `args` of `state` to `off`: taken at the next image, even
+    /// while one runs; said only when its state changed.
     fn switch(
         state: &mut RenderGraphState,
         args: &NamedArgs,
@@ -560,27 +604,7 @@ mod set {
     ) -> Result<Switched, CommandError> {
         let id = output_of(state, &args.output)?;
         let name = key_of(&args.name)?;
-        let image = state.graphs.image(id).ok_or_else(unknown_name)?;
-        // One scan: the pass, its position and whether it is optional.
-        let (position, pass) = image
-            .form()
-            .passes
-            .iter()
-            .enumerate()
-            .find(|(_, pass)| pass.name == name)
-            .ok_or_else(unknown_name)?;
-        if !pass.flags.optional {
-            return Err(CommandError::new(
-                NOT_OPTIONAL,
-                t3dd_base::message!("the pass is not optional: only an optional pass is switched"),
-            ));
-        }
-        if !image.switch_pass(name, off) {
-            return Err(unknown_name());
-        }
-        state
-            .graphs
-            .note_switch(id, t3dd_base::noise::saturated_u32(position), off);
+        state.graphs.switch(id, name, off).map_err(refusal)?;
         Ok(Switched { off })
     }
 
@@ -609,13 +633,29 @@ mod set {
         )
     }
 
-    /// The plan of a switch of a pass: the output checked, `summary` said.
+    /// The plan of a switch of a pass: what the command checks — the output, the pass, that it
+    /// is optional — checked the same, `summary` said.
     fn switch_plan(
         args: &NamedArgs,
         ctx: &ObserveCtx<'_>,
         summary: &str,
     ) -> Result<Plan, CommandError> {
-        ctx.with_module_state::<RenderGraphState, _>(|state| output_of(state, &args.output))??;
+        ctx.with_module_state::<RenderGraphState, _>(|state| {
+            let id = output_of(state, &args.output)?;
+            let name = key_of(&args.name)?;
+            let image = state.graphs.image(id).ok_or_else(unknown_name)?;
+            let pass = image
+                .form()
+                .passes
+                .iter()
+                .find(|pass| pass.name == name)
+                .ok_or_else(unknown_name)?;
+            if pass.flags.optional {
+                Ok(())
+            } else {
+                Err(refusal(RenderGraphError::NotOptional { pass: name }))
+            }
+        })??;
         Ok(Plan {
             summary: summary.to_owned(),
             ..Plan::default()
@@ -656,9 +696,25 @@ mod set {
         pub lines: Vec<String>,
     }
 
+    /// The text of the cuts `mode`, as `render_graph.policy.set` reads it.
+    const fn cuts_text(mode: CutsMode) -> &'static str {
+        match mode {
+            CutsMode::Precise => "precise",
+            CutsMode::Coarse => "coarse",
+        }
+    }
+
+    /// The text of the scope `scope`, as `render_graph.policy.set` reads it.
+    const fn scope_text(scope: ArenaScope) -> &'static str {
+        match scope {
+            ArenaScope::Device => "device",
+            ArenaScope::Image => "image",
+        }
+    }
+
     /// The table of policy of each device.
     ///
-    /// The cuts and the scope of the arena, each its value and how it was decided.
+    /// Each line `device kind choice how`, its choice as `render_graph.policy.set` reads it.
     #[command(name = "render_graph.policy.list", effect = observe, scope = global, idempotent, example(args = "{}"))]
     fn render_graph_policy_list(
         _args: &NoArgs,
@@ -673,13 +729,13 @@ mod set {
                     let policy = state.graphs.policy(group);
                     [
                         format!(
-                            "{group} cuts {:?} {}",
-                            policy.cuts.0,
+                            "{group} cuts {} {}",
+                            cuts_text(policy.cuts.0),
                             policy.cuts.1.as_str()
                         ),
                         format!(
-                            "{group} arena {:?} {}",
-                            policy.arena.0,
+                            "{group} arena {} {}",
+                            scope_text(policy.arena.0),
                             policy.arena.1.as_str()
                         ),
                     ]
@@ -704,40 +760,73 @@ mod set {
         pub choice: String,
     }
 
+    /// The line `args` asks; `None` for a choice of the other kind.
+    fn line_of(args: &PolicySetArgs) -> Option<PolicyLine> {
+        Some(match (args.kind.as_str(), args.choice.as_str()) {
+            ("cuts", "precise") => PolicyLine::Cuts(Some(CutsMode::Precise)),
+            ("cuts", "coarse") => PolicyLine::Cuts(Some(CutsMode::Coarse)),
+            ("cuts", "measured") => PolicyLine::Cuts(None),
+            ("arena", "device") => PolicyLine::Arena(Some(ArenaScope::Device)),
+            ("arena", "image") => PolicyLine::Arena(Some(ArenaScope::Image)),
+            ("arena", "measured") => PolicyLine::Arena(None),
+            _ => return None,
+        })
+    }
+
+    /// The refusal of a choice of the other kind.
+    fn wrong_choice() -> CommandError {
+        CommandError::new(
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            t3dd_base::message!(
+                "the choice is not one of the kind";
+                hint = "precise, coarse or measured for the cuts; device, image or measured for the arena"
+            ),
+        )
+    }
+
     /// Force a line of the table of policy of a device.
     ///
-    /// `measured` gives it back to the measure. Every output of the device compiles again.
+    /// `measured` gives it back to the measure. The outputs of the device compile again.
     #[command(name = "render_graph.policy.set", effect = control, scope = global, errors(UNKNOWN_OUTPUT), example(args = "{\"device\":0,\"kind\":\"cuts\",\"choice\":\"coarse\"}"))]
     fn render_graph_policy_set(
         args: &PolicySetArgs,
         result: &mut PolicyList,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        *result = ctx.with_module_state::<RenderGraphState, _>(|state| {
-            let ok = state
+        let line = line_of(args).ok_or_else(wrong_choice)?;
+        ctx.with_module_state::<RenderGraphState, _>(|state| {
+            state
                 .graphs
-                .force_policy(args.device, &args.kind, &args.choice);
-            PolicyList {
-                lines: vec![format!(
-                    "{} {} {} {}",
-                    args.device,
-                    args.kind,
-                    args.choice,
-                    if ok { "set" } else { "refused" }
-                )],
-            }
-        })?;
+                .force_policy(args.device, line)
+                .map_err(refusal)
+        })??;
+        *result = PolicyList {
+            lines: vec![format!(
+                "{} {} {} forced",
+                args.device, args.kind, args.choice
+            )],
+        };
         Ok(Applied::Done)
     }
 
     /// What `render_graph.policy.set` would do.
     #[plan]
     fn render_graph_policy_set_plan(
-        _args: &PolicySetArgs,
-        _ctx: &ObserveCtx<'_>,
+        args: &PolicySetArgs,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
+        line_of(args).ok_or_else(wrong_choice)?;
+        ctx.with_module_state::<RenderGraphState, _>(|state| {
+            if state.graphs.devices().contains(&args.device) {
+                Ok(())
+            } else {
+                Err(refusal(RenderGraphError::UnknownOutput))
+            }
+        })??;
         Ok(Plan {
-            summary: "the line of the table would be forced and every output of the device compiled again".to_owned(),
+            summary:
+                "the line of the table would be forced and the outputs of the device compiled again"
+                    .to_owned(),
             ..Plan::default()
         })
     }
@@ -777,6 +866,13 @@ mod set {
     /// none is lost.
     #[event_topic(name = "render_graph.import_lost")]
     pub(crate) type ImportLost = OutputEventWords;
+
+    /// A use of a pass was never bound by its recordings: said only, never removed.
+    ///
+    /// Watched during `render_graph.unused.window_ms` of its recordings. Its words: the output (its slot, its generation), then the position of the pass in the
+    /// order of submission, then the rank of the use in it.
+    #[event_topic(name = "render_graph.declared_unused")]
+    pub(crate) type DeclaredUnused = OutputEventWords;
 
     /// An optional pass of an output was switched on or off.
     ///

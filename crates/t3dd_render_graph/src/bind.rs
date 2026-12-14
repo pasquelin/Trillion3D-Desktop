@@ -8,12 +8,14 @@
 use core::ops::Range;
 
 use t3dd_gpu::{
-    BindIndex, BufferId, BufferRange, BufferRef, ColorAttachment, DeclaredAccess, DepthAttachment,
-    DeviceObject, SyncCut, TextureId, TextureRegion,
+    AccessMask, BindIndex, BufferId, BufferRange, BufferRef, ColorAttachment, DeclaredAccess,
+    DepthAttachment, DeviceObject, Layout, StageMask, SubresourceRange, SyncCut, TextureId,
+    TextureRegion,
 };
 
 use crate::compile::CompiledRenderGraph;
-use crate::compile::cuts::FormCut;
+use crate::compile::cuts::{FormCut, entering_access, has_layouts, origin_levels};
+use crate::compile::graph::ResourceRole;
 use crate::declare::{ResourceOrigin, UseKind};
 use crate::error::RenderGraphError;
 use crate::record::Bound;
@@ -51,12 +53,13 @@ impl CardObject {
     /// What a use of it resolves to.
     const fn bound(self) -> Bound {
         match self {
-            Self::Texture { index, .. } => Bound::Index(index),
+            Self::Texture { texture, index } => Bound::Texture { texture, index },
             Self::Buffer {
                 buffer,
                 index,
                 bytes,
             } => Bound::Buffer {
+                buffer,
                 index,
                 range: BufferRange {
                     buffer: BufferRef::Buffer(buffer),
@@ -213,6 +216,53 @@ fn card_cut(
             CardObject::Buffer { .. } => None,
         },
     })
+}
+
+/// The changes of layout that put the layers of every history of `form`, just made by the card,
+/// in the layout their first image assumes they left the image before with: from a content
+/// undefined, once, off the image; and the accesses their tape declares. Nothing under an API
+/// without layouts.
+pub(crate) fn first_layouts(
+    form: &CompiledRenderGraph,
+    objects: &[Vec<CardObject>],
+) -> (Vec<SyncCut>, Vec<DeclaredAccess>) {
+    let mut cuts = Vec::new();
+    let mut accesses = Vec::new();
+    if !has_layouts(form.api) {
+        return (cuts, accesses);
+    }
+    for (resource, list) in form.resources.iter().zip(objects) {
+        if resource.role != ResourceRole::HistoryCurrent {
+            continue;
+        }
+        let Some(entering) = entering_access(resource.role, resource.enter, resource.leave) else {
+            continue;
+        };
+        let (mips, layers) = origin_levels(&resource.origin);
+        for object in list {
+            let CardObject::Texture { texture, .. } = *object else {
+                continue;
+            };
+            cuts.push(SyncCut::Layout {
+                texture,
+                range: SubresourceRange {
+                    first_mip: 0,
+                    mips,
+                    first_layer: 0,
+                    layers,
+                },
+                from: Layout::Undefined,
+                to: entering.layout,
+            });
+            accesses.push(DeclaredAccess {
+                resource: DeviceObject::Texture(texture),
+                stages: StageMask::COPY,
+                accesses: AccessMask::COPY_WRITE,
+                writes: true,
+            });
+        }
+    }
+    (cuts, accesses)
 }
 
 /// Binds `form` to `objects`, the objects of the card of each of its resources by rank: one for
@@ -410,7 +460,10 @@ mod tests {
             let expected = BindIndex(1 + (layer + 1) % 2);
             assert_eq!(
                 case.bound.get(read),
-                Some(&Bound::Index(expected)),
+                Some(&Bound::Texture {
+                    texture: handle(expected.0),
+                    index: expected
+                }),
                 "layer {layer}"
             );
             assert_eq!(case.accesses().len(), 2, "one line of header per object");
@@ -423,6 +476,146 @@ mod tests {
                 .any(|access| access.resource == DeviceObject::Texture(handle(11))),
             "the second case names the second output"
         );
+        Ok(())
+    }
+
+    /// A pass that reads a varying import of three cases and a history of two layers takes, at
+    /// each image, the import of its case and the layers of its turn: its places are the least
+    /// common multiple of both. Fault seen failing: the layer taken at the case of the import,
+    /// the history read at the layer it writes one image in three.
+    #[test]
+    fn a_pass_of_an_import_and_a_history_takes_each_at_its_turn() -> Result<(), RenderGraphError> {
+        let desc = DeclaredTextureDesc {
+            extent: Extent::OutputScaled { permille: 1_000 },
+            format: TextureFormat::Rgba16Float,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+        };
+        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+        let history = builder.history(name_key("taa"), &desc, 2);
+        let out = builder.import_texture(
+            name_key("window"),
+            ImportedTexture::Varying(vec![handle(10), handle(11), handle(12)]),
+            Use::Undefined,
+            Use::Present,
+        );
+        let mut pass = builder.pass(name_key("resolve"));
+        let before = pass.previous(history, ReadStage::Fragment);
+        pass.current(history);
+        let shown = pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+        pass.record(Box::new(Nothing));
+        let form = compile(
+            &[builder.finish()?],
+            &CompileInput {
+                api: ApiFamily::Vulkan,
+                order: OrderMode::Declared,
+                cuts: CutsMode::Precise,
+                alias: true,
+                arena: crate::policy::ArenaScope::Device,
+                capacity: [8, 8],
+                images_in_flight: 3,
+                budget_bytes: u64::MAX,
+                warn_permille: 250,
+                limit_passes: 64,
+                limit_resources: 64,
+                max_units: 4,
+                block_align: 256,
+            },
+            &Flat,
+        )?;
+        let layers = vec![texture(1), texture(2)];
+        let objects = vec![
+            layers.clone(),
+            layers,
+            vec![texture(10), texture(11), texture(12)],
+        ];
+        let bound = bind(&form, &objects)?;
+        let places = form.passes.first().map_or(0, |pass| pass.kept_places);
+        assert_eq!(places, 6);
+        for image in 0..12u64 {
+            let facts = crate::record::ImageFacts {
+                image,
+                ..crate::record::ImageFacts::default()
+            };
+            let case = crate::image::ImagePlan::case_of(places, &facts);
+            let case = bound
+                .case(0, case)
+                .ok_or(RenderGraphError::UnknownResource)?;
+            let index_of =
+                |token: crate::declare::UseToken| match case.bound.get(usize::from(token.rank())) {
+                    Some(Bound::Texture { index, .. }) => index.0,
+                    _ => u32::MAX,
+                };
+            let turn = u32::try_from(image % 2).unwrap_or(0);
+            assert_eq!(
+                index_of(shown.token()),
+                10 + u32::try_from(image % 3).unwrap_or(0),
+                "image {image}"
+            );
+            assert_eq!(
+                index_of(before.token()),
+                1 + (turn + 1) % 2,
+                "image {image}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The layers of a history just made enter their first image from a content undefined, in
+    /// the layout the form assumes: once, off the image. Fault seen failing: the first image of a
+    /// history changing the layout of a layer from the layout of a read it never had.
+    #[test]
+    fn the_layers_of_a_new_history_are_laid_out_once() -> Result<(), RenderGraphError> {
+        let desc = DeclaredTextureDesc {
+            extent: Extent::OutputScaled { permille: 1_000 },
+            format: TextureFormat::Rgba16Float,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+        };
+        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+        let history = builder.history(name_key("taa"), &desc, 2);
+        let mut pass = builder.pass(name_key("resolve"));
+        pass.previous(history, ReadStage::Compute);
+        pass.current(history);
+        pass.record(Box::new(Nothing));
+        let set = builder.finish()?;
+        let input = |api| CompileInput {
+            api,
+            order: OrderMode::Declared,
+            cuts: CutsMode::Precise,
+            alias: true,
+            arena: crate::policy::ArenaScope::Device,
+            capacity: [8, 8],
+            images_in_flight: 2,
+            budget_bytes: u64::MAX,
+            warn_permille: 250,
+            limit_passes: 64,
+            limit_resources: 64,
+            max_units: 4,
+            block_align: 256,
+        };
+        let layers = vec![texture(1), texture(2)];
+        let objects = vec![layers.clone(), layers];
+        let form = compile(
+            core::slice::from_ref(&set),
+            &input(ApiFamily::Vulkan),
+            &Flat,
+        )?;
+        let (cuts, accesses) = first_layouts(&form, &objects);
+        assert_eq!(cuts.len(), 2, "each layer once: {cuts:?}");
+        assert_eq!(accesses.len(), 2);
+        assert!(cuts.iter().all(|cut| matches!(
+            cut,
+            SyncCut::Layout {
+                from: Layout::Undefined,
+                to: Layout::ShaderRead,
+                ..
+            }
+        )));
+        let metal = compile(&[set], &input(ApiFamily::Metal), &Flat)?;
+        assert!(first_layouts(&metal, &objects).0.is_empty());
         Ok(())
     }
 }

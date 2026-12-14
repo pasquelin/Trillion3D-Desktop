@@ -6,21 +6,33 @@
 use std::sync::Arc;
 
 use t3dd_base::NameKey;
-use t3dd_gpu::{ApiFamily, PipelineId};
+use t3dd_gpu::{ApiFamily, PassKind, PipelineId};
 
 use crate::compile::cuts::{Cuts, FormCut};
 use crate::compile::graph::{Graph, Interval, ResourceRole};
 use crate::compile::memory::{CLASSES, Lives, Placed, Placement, Sizes, align_up};
 use crate::compile::order::Order;
 use crate::compile::{BOUNDS, CompileInput, ResourceShape, rank, to_index};
-use crate::declare::{PassFlags, PassKind, ResourceOrigin, Use, UseAccess, UseKind};
+use crate::declare::{ContributionId, PassFlags, ResourceOrigin, Use, UseAccess, UseKind};
 use crate::policy::ArenaScope;
 use crate::record::PassRecord;
+
+/// The least common multiple of `one` and `other`, both at least one: saturated, never past
+/// `u32::MAX`.
+fn least_common_multiple(one: u32, other: u32) -> u32 {
+    let (mut a, mut b) = (one.max(1), other.max(1));
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    (one.max(1) / a).saturating_mul(other.max(1))
+}
 
 /// A pass of a form, at its position in the order of submission.
 #[derive(Clone)]
 pub(crate) struct FormPass {
     pub(crate) name: NameKey,
+    /// Its contribution: a token or an image block of another does not resolve in it.
+    pub(crate) contribution: ContributionId,
     /// The rank of the pass in its contribution: the high half of its tokens.
     pub(crate) local: u16,
     pub(crate) kind: PassKind,
@@ -238,6 +250,7 @@ impl CompiledRenderGraph {
             let max_units = entry.items.clamp(1, input.max_units.max(1));
             form.passes.push(FormPass {
                 name: entry.name,
+                contribution: entry.contribution,
                 local: entry.local,
                 kind: entry.kind,
                 flags: entry.flags,
@@ -280,7 +293,9 @@ impl CompiledRenderGraph {
     }
 
     /// The places of kept tapes the pass `pass` needs (§6): one per case of image in flight when
-    /// it touches a varying import, one per layer when it touches a history, else one.
+    /// it touches a varying import, one per layer when it touches a history, else one; the least
+    /// common multiple of both when it touches both, so that the image `n` takes the place
+    /// `n mod places` and each object its own turn `n mod count` within it.
     fn places_of(graph: &Graph, pass: u32, images_in_flight: u32) -> u32 {
         graph
             .uses_of(pass)
@@ -295,8 +310,7 @@ impl CompiledRenderGraph {
                 | ResourceOrigin::HistoryCurrent(_, layers) => u32::from(*layers).max(1),
                 _ => 1,
             })
-            .max()
-            .unwrap_or(1)
+            .fold(1, least_common_multiple)
     }
 
     /// Every pipeline its passes declare: what the pipelines prepare at the loading (§3.6, D6).

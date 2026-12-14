@@ -263,8 +263,11 @@ impl Rig {
             switches: PlanSwitches {
                 skip_unchanged: true,
                 kept: true,
+                split: true,
             },
-            split: true,
+            service: Arc::default(),
+            switched_off: &[],
+            timing: true,
         });
         let graph = image_graph(
             &scheduler.graph_compiler(),
@@ -348,9 +351,10 @@ fn a_pass_reads_its_image_block_where_the_lock_writes_it() {
         ["head", "record", "lock", "notice"],
         "a pass that reads a block of the image records at each image"
     );
-    let lock = rig
+    let slot = rig
         .image
-        .image_block(name_key("camera"))
-        .unwrap_or_else(|| panic!("the block has an address"));
+        .block_slot(name_key("camera"))
+        .unwrap_or_else(|| panic!("the block has a slot"));
+    let lock = rig.image.block_address(slot);
     assert_eq!(rig.seen.load(Ordering::Relaxed), lock.offset);
 }

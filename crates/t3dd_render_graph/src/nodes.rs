@@ -11,24 +11,26 @@
 
 use core::cell::Cell;
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NameKey};
 use t3dd_collections::BoundedQueue;
 use t3dd_gpu::{
     BindIndex, CommandTape, GpuDevice, ImageAccess, ImageTape, ImageTapesSlot, KeptTape,
-    LendTapesTask, NativeEncodeTask, PassHeader, PassRegion, QueueRole, RenderPassDesc, SubmitTask,
-    TakeBackTapesTask,
+    LendTapesTask, NativeEncodeTask, PassHeader, PassKind, PassRegion, QueueRole, RenderPassDesc,
+    SubmitTask, TakeBackTapesTask, TimingLabel,
 };
 use t3dd_tasks::{
     BlockOutput, BoundGraph, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphCompiler, GraphSpec,
     NodeKind, NodeSpec, OrderConstraint, PlanInput, RunInput, TaskContext, TaskFault, WorkPlan,
 };
 
+use t3dd_module::ServiceRequester;
+
 use crate::bind::BoundForm;
 use crate::compile::CompiledRenderGraph;
-use crate::declare::PassKind;
+use crate::error::RenderGraphError;
 use crate::image::{ImagePlan, PassDecision, PlanSwitches};
 use crate::output::{OutputExtent, OutputHooks};
 use crate::record::{ImageFacts, PassContext};
@@ -95,6 +97,14 @@ struct ImageState {
     head: Option<CommandTape>,
 }
 
+/// An image block of an output, resolved once off the image by its name: what the lock of its
+/// owner reads the address of at each image (§3.16).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BlockSlot {
+    /// Its offset in the slice of the image blocks.
+    offset: u64,
+}
+
 /// What the three nodes of the graph of an image of one form share.
 pub struct OutputImage {
     form: CompiledRenderGraph,
@@ -114,12 +124,25 @@ pub struct OutputImage {
     /// The words each pass recorded at its last recording, its units together: what cuts a long
     /// pass into units.
     words: Box<[AtomicU64]>,
-    /// `render_graph.record.split`.
-    split: bool,
     /// The participants of the machine, as the form saw them: the most units of its passes.
     participants: u64,
-    /// Whether each pass, by position, read an image block at its last recording.
+    /// Whether each pass, by position, read an image block at its last recording, any of its
+    /// units: cleared by the plan of each image that records it.
     read_blocks: Box<[AtomicBool]>,
+    /// The optional passes switched off, by position: read by the plan of each image, written
+    /// by the commands at any time.
+    switched_off: Box<[AtomicBool]>,
+    /// What the last image did with each pass, by position (`PassDecision::byte`): read by the
+    /// commands at any time.
+    decisions: Box<[AtomicU8]>,
+    /// Whether each use of the form, by its rank in the form, was bound by a recording of its
+    /// pass: what the point of service says of a use never bound (§3.6).
+    bound_uses: Box<[AtomicBool]>,
+    /// Whether each pass recorded once.
+    recorded_once: Box<[AtomicBool]>,
+    /// The label of the range of time of the card of each pass, by position: none when
+    /// `render_graph.timing.per_pass` is off.
+    labels: Box<[Option<TimingLabel>]>,
     /// The facts of this image, as the plan wrote them.
     image: AtomicU64,
     region: AtomicU32,
@@ -128,6 +151,10 @@ pub struct OutputImage {
     block_base: AtomicU64,
     skip_unchanged: AtomicBool,
     kept: AtomicBool,
+    split: AtomicBool,
+    /// The service of the module, asked by each image of a form that holds image blocks: the
+    /// region of the upload ring it sealed opens again there.
+    service: Arc<OnceLock<ServiceRequester>>,
     /// The counts.
     pub counts: OutputCounts,
 }
@@ -142,7 +169,7 @@ impl core::fmt::Debug for OutputImage {
 
 /// What an output image is made of, off the image.
 #[derive(Debug)]
-pub struct OutputImageParts {
+pub struct OutputImageParts<'a> {
     /// The form.
     pub form: CompiledRenderGraph,
     /// The form bound to the objects of the card.
@@ -157,17 +184,22 @@ pub struct OutputImageParts {
     pub extent: OutputExtent,
     /// The images in flight of the output.
     pub images_in_flight: u32,
-    /// The index of the neutral texture of the layer.
+    /// The index of the neutral texture of the device.
     pub neutral: BindIndex,
     /// The switches of the plan.
     pub switches: PlanSwitches,
-    /// `render_graph.record.split`: whether a long pass is cut into units.
-    pub split: bool,
+    /// The service of the module.
+    pub service: Arc<OnceLock<ServiceRequester>>,
+    /// The optional passes switched off by name, kept by the output from one form to the next.
+    pub switched_off: &'a [NameKey],
+    /// `render_graph.timing.per_pass`: whether each pass has a range of time of the card, named
+    /// by the name of the pass.
+    pub timing: bool,
 }
 
 impl OutputImage {
     /// The shared state of the images of `parts.form`: its tables reserved now, off the image.
-    pub fn new(parts: OutputImageParts) -> Arc<Self> {
+    pub fn new(parts: OutputImageParts<'_>) -> Arc<Self> {
         let passes = parts.form.passes.len();
         let plan = ImagePlan::new(&parts.form);
         let places = usize::try_from(parts.form.kept_places()).unwrap_or(0);
@@ -199,7 +231,6 @@ impl OutputImage {
             units: (0..units).map(|_| AtomicU64::new(0)).collect(),
             unit_count: AtomicU32::new(0),
             words: (0..passes).map(|_| AtomicU64::new(0)).collect(),
-            split: parts.split,
             participants: u64::from(
                 parts
                     .form
@@ -211,12 +242,41 @@ impl OutputImage {
                     .max(1),
             ),
             read_blocks: (0..passes).map(|_| AtomicBool::new(false)).collect(),
+            switched_off: parts
+                .form
+                .passes
+                .iter()
+                .map(|pass| {
+                    AtomicBool::new(pass.flags.optional && parts.switched_off.contains(&pass.name))
+                })
+                .collect(),
+            decisions: (0..passes)
+                .map(|_| AtomicU8::new(PassDecision::NONE_BYTE))
+                .collect(),
+            bound_uses: (0..parts.form.uses.len())
+                .map(|_| AtomicBool::new(false))
+                .collect(),
+            recorded_once: (0..passes).map(|_| AtomicBool::new(false)).collect(),
+            labels: parts
+                .form
+                .passes
+                .iter()
+                .map(|pass| {
+                    parts
+                        .timing
+                        .then(|| t3dd_collections::intern(pass.name.as_str()).ok())
+                        .flatten()
+                        .map(TimingLabel)
+                })
+                .collect(),
             image: AtomicU64::new(0),
             region: AtomicU32::new(0),
             real_extent: AtomicU64::new(0),
             block_base: AtomicU64::new(0),
             skip_unchanged: AtomicBool::new(parts.switches.skip_unchanged),
             kept: AtomicBool::new(parts.switches.kept),
+            split: AtomicBool::new(parts.switches.split),
+            service: parts.service,
             counts: OutputCounts::default(),
             form: parts.form,
         })
@@ -227,17 +287,37 @@ impl OutputImage {
         &self.form
     }
 
-    /// The address of the image block `name` at the image being made: its region of the upload
+    /// The index of the neutral texture its refusals give.
+    #[cfg(test)]
+    pub(crate) fn neutral(&self) -> BindIndex {
+        self.neutral
+    }
+
+    /// The form bound to the objects of the card.
+    #[cfg(test)]
+    pub(crate) fn bound(&self) -> &BoundForm {
+        &self.bound
+    }
+
+    /// The image block `name`, resolved once, off the image: what `block_address` reads at each
+    /// image. `None` when the output has no block of that name.
+    pub fn block_slot(&self, name: NameKey) -> Option<BlockSlot> {
+        self.form
+            .block_offset(name)
+            .map(|offset| BlockSlot { offset })
+    }
+
+    /// The address of the image block `slot` at the image being made: its region of the upload
     /// ring and its offset; what the lock of the owner rewrites before the submission (§3.16).
-    pub fn image_block(&self, name: NameKey) -> Option<crate::record::ImageBlockAddress> {
-        let offset = self.form.block_offset(name)?;
-        Some(crate::record::ImageBlockAddress {
+    /// Two atomic loads.
+    pub fn block_address(&self, slot: BlockSlot) -> crate::record::ImageBlockAddress {
+        crate::record::ImageBlockAddress {
             region: self.region.load(Ordering::Acquire),
             offset: self
                 .block_base
                 .load(Ordering::Acquire)
-                .saturating_add(offset),
-        })
+                .saturating_add(slot.offset),
+        }
     }
 
     /// Sets the switches of the plan, read at the next image.
@@ -245,29 +325,72 @@ impl OutputImage {
         self.skip_unchanged
             .store(switches.skip_unchanged, Ordering::Relaxed);
         self.kept.store(switches.kept, Ordering::Relaxed);
+        self.split.store(switches.split, Ordering::Relaxed);
     }
 
-    /// Switches the optional pass `pass` on or off for the images that follow: taken at the next
-    /// image; `false` when no image state is free now (an image runs) or the pass is unknown.
-    pub fn switch_pass(&self, pass: NameKey, off: bool) -> bool {
-        let Some(position) = self.form.pass_names().position(|name| name == pass) else {
-            return false;
-        };
-        self.with_state(|state| state.plan.switch(position, off))
-            .is_some()
+    /// Switches the optional pass `pass` on or off for the images that follow, taken at the next
+    /// image, even while one runs: its position, and whether its state changed.
+    ///
+    /// # Errors
+    ///
+    /// `render_graph.unknown_resource` for a pass the form does not hold;
+    /// `render_graph.not_optional` for a pass that is not optional.
+    pub fn switch_pass(&self, pass: NameKey, off: bool) -> Result<(u32, bool), RenderGraphError> {
+        let (position, entry) = self
+            .form
+            .passes
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.name == pass)
+            .ok_or(RenderGraphError::UnknownResource)?;
+        if !entry.flags.optional {
+            return Err(RenderGraphError::NotOptional { pass });
+        }
+        let before = self
+            .switched_off
+            .get(position)
+            .is_some_and(|slot| slot.swap(off, Ordering::Relaxed));
+        Ok((t3dd_base::noise::saturated_u32(position), before != off))
     }
 
-    /// The decision of each pass at the last image, by position; `None` while an image runs.
-    pub fn decisions(&self, out: &mut Vec<Option<PassDecision>>) -> bool {
-        self.with_state(|state| {
-            out.clear();
-            out.extend((0..self.form.passes.len()).map(|position| state.plan.decision(position)));
-        })
-        .is_some()
+    /// The uses never bound by the recordings of their pass, each by the position of its pass
+    /// and its rank in it, among the passes that recorded: off the image.
+    pub(crate) fn unbound_uses(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.form
+            .passes
+            .iter()
+            .enumerate()
+            .filter(|(position, _)| {
+                self.recorded_once
+                    .get(*position)
+                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
+            })
+            .flat_map(move |(position, pass)| {
+                pass.uses.clone().enumerate().filter_map(move |(rank, at)| {
+                    let bound = self
+                        .bound_uses
+                        .get(at)
+                        .is_some_and(|flag| flag.load(Ordering::Relaxed));
+                    (!bound).then(|| {
+                        (
+                            t3dd_base::noise::saturated_u32(position),
+                            t3dd_base::noise::saturated_u32(rank),
+                        )
+                    })
+                })
+            })
+    }
+
+    /// What the last image did with the pass at `position`; `None` before the first image. Read
+    /// at any time, an image running or not.
+    pub fn decision(&self, position: usize) -> Option<PassDecision> {
+        self.decisions
+            .get(position)
+            .and_then(|byte| PassDecision::of_byte(byte.load(Ordering::Relaxed)))
     }
 
     /// The facts of the image the plan wrote.
-    fn facts(&self) -> ImageFacts {
+    pub(crate) fn facts(&self) -> ImageFacts {
         let image = self.image.load(Ordering::Acquire);
         ImageFacts {
             image,
@@ -280,7 +403,7 @@ impl OutputImage {
 
     /// The node of the plan: claims the cases of the image, plans it, writes the plan of the
     /// recording; `EndRun` when the image cannot run (its cases refused, the device ending).
-    fn plan(&self, image: Option<u64>) -> ExclusiveOutcome {
+    pub(crate) fn plan(&self, image: Option<u64>) -> ExclusiveOutcome {
         self.with_state(|state| self.plan_with(state, image))
             .unwrap_or_else(|| self.lose())
     }
@@ -304,18 +427,30 @@ impl OutputImage {
     fn plan_with(&self, state: &mut ImageState, image: Option<u64>) -> ExclusiveOutcome {
         state.images += 1;
         let number = image.unwrap_or(state.images);
+        // The kept tapes a lost image left taken: given up, never gathered by a later image.
+        for case in &mut state.reused {
+            *case = None;
+        }
+        state.head = None;
         let Some(device) = self.access.enter() else {
             return self.lose();
         };
         let regions = u64::from(device.upload_ring().regions().max(1));
         let claim = self.claims.fetch_add(1, Ordering::Relaxed);
         let region = u32::try_from(claim % regions).unwrap_or(0);
+        // A refusal from here on gives the claim back: the next image takes the same region, in
+        // turn. One image of the device at a time: no other claim came between. The reserves a
+        // claim took stay with their region, free for its next image (`gpu.md` §3.10).
+        let unclaim = || {
+            self.claims.fetch_sub(1, Ordering::Relaxed);
+            self.lose()
+        };
         if device.claim_image_cases(region).is_err() {
-            return self.lose();
+            return unclaim();
         }
         // The head of the image: the slice of its image blocks, taken from the upload ring of its
-        // region, written by their authors and the lock of the owner.
-        state.head = None;
+        // region, each block written by its author or by the lock of the owner: nothing written
+        // here.
         if self.form.block_bytes() > 0 {
             let head = PassHeader::main(
                 t3dd_base::noise::saturated_u32(self.form.passes.len()),
@@ -323,9 +458,7 @@ impl OutputImage {
             );
             let bytes = usize::try_from(self.form.block_bytes()).unwrap_or(usize::MAX);
             let taken = device.begin_copy(&head).and_then(|mut recorder| {
-                let range = recorder.upload(bytes, &mut |slice| {
-                    let _ = slice.fill(0, slice.len(), 0);
-                })?;
+                let range = recorder.upload(bytes, &mut |_| {})?;
                 Ok((range, recorder.finish()?))
             });
             match taken {
@@ -333,9 +466,11 @@ impl OutputImage {
                     self.block_base.store(range.offset, Ordering::Release);
                     state.head = Some(tape);
                 }
-                Err(_) => {
-                    return self.lose();
-                }
+                Err(_) => return unclaim(),
+            }
+            // The region this image seals opens again at the point of service.
+            if let Some(service) = self.service.get() {
+                service.request();
             }
         }
         drop(device);
@@ -350,6 +485,7 @@ impl OutputImage {
         let switches = PlanSwitches {
             skip_unchanged: self.skip_unchanged.load(Ordering::Relaxed),
             kept: self.kept.load(Ordering::Relaxed),
+            split: self.split.load(Ordering::Relaxed),
         };
         let ImageState {
             plan,
@@ -359,12 +495,13 @@ impl OutputImage {
             ..
         } = state;
         broken.fill(false);
-        self.cut_units(unit_counts);
+        self.cut_units(unit_counts, switches.split);
         let slot = &self.slot;
         plan.plan(
             &self.form,
             &facts,
             switches,
+            &self.switched_off,
             &mut |place| match (
                 reused.get_mut(usize::try_from(place).unwrap_or(usize::MAX)),
                 slot.take_kept(place),
@@ -383,12 +520,19 @@ impl OutputImage {
                 word.store(unit, Ordering::Relaxed);
             }
             let (position, _, _) = ImagePlan::unit_of(unit);
-            if let Some(words) = self
-                .words
-                .get(usize::try_from(position).unwrap_or(usize::MAX))
-            {
+            let position = usize::try_from(position).unwrap_or(usize::MAX);
+            if let Some(words) = self.words.get(position) {
                 words.store(0, Ordering::Relaxed);
             }
+            if let Some(flag) = self.read_blocks.get(position) {
+                flag.store(false, Ordering::Relaxed);
+            }
+        }
+        for (position, byte) in self.decisions.iter().enumerate() {
+            let decision = plan
+                .decision(position)
+                .map_or(PassDecision::NONE_BYTE, PassDecision::byte);
+            byte.store(decision, Ordering::Relaxed);
         }
         let count = t3dd_base::noise::saturated_u32(units.len());
         self.unit_count.store(count, Ordering::Release);
@@ -412,10 +556,10 @@ impl OutputImage {
 
     /// The units of each pass at this image (§3.13): a pass of items is cut so that each unit
     /// weighs about the words of the last image divided by the participants of the machine, by
-    /// the words it recorded at its last recording; at most its most units; one when
-    /// `render_graph.record.split` is off or nothing was measured.
-    fn cut_units(&self, counts: &mut [u32]) {
-        if !self.split {
+    /// the words it recorded at its last recording; at most its most units; one when `split`
+    /// (`render_graph.record.split`) is off or nothing was measured.
+    fn cut_units(&self, counts: &mut [u32], split: bool) {
+        if !split {
             counts.fill(1);
             return;
         }
@@ -445,7 +589,7 @@ impl OutputImage {
 
     /// Records the unit `block` of the plan into its case of the output, on `device` (none: the
     /// device ends) for the image of `facts`.
-    fn record(&self, block: u32, device: Option<&GpuDevice>, facts: ImageFacts) {
+    pub(crate) fn record(&self, block: u32, device: Option<&GpuDevice>, facts: ImageFacts) {
         let word = self
             .units
             .get(usize::try_from(block).unwrap_or(usize::MAX))
@@ -470,8 +614,10 @@ impl OutputImage {
         let _ = self.tapes.write(block, |case| *case = tape);
     }
 
-    /// Records the pass at `position`: its cuts, its code, its exit cuts; `None` when the card or
-    /// the code refused.
+    /// Records the unit `unit` of `units` of the pass at `position`: the cuts of its entry at
+    /// its first unit, its code, the cuts of its exit at its last unit; a render pass cut into
+    /// units suspended at the end of each unit but the last and resumed at the start of each but
+    /// the first. `None` when the card or the code refused.
     fn record_pass(
         &self,
         device: &GpuDevice,
@@ -490,13 +636,15 @@ impl OutputImage {
             region: PassRegion::image(facts.region),
             accesses: case.accesses(),
         };
+        let first = unit == 0;
+        let last = unit.saturating_add(1) >= units;
         let recorder = match pass.kind {
             PassKind::Render => device.begin_render(
                 &RenderPassDesc {
                     colors: case.colors,
                     depth: case.depth,
-                    resumes: false,
-                    suspends: false,
+                    resumes: !first,
+                    suspends: !last,
                 },
                 &header,
             ),
@@ -504,9 +652,16 @@ impl OutputImage {
             PassKind::Copy => device.begin_copy(&header),
         };
         let mut recorder = recorder.ok()?;
-        recorder.cuts(case.entry());
+        if first {
+            recorder.cuts(case.entry());
+        }
+        let label = self.labels.get(position).copied().flatten();
+        if let Some(label) = label {
+            recorder.begin_timing(label);
+        }
         let mut ctx = PassContext {
             recorder,
+            contribution: pass.contribution,
             pass: pass.local,
             name: pass.name,
             bound: case.bound,
@@ -517,6 +672,7 @@ impl OutputImage {
             facts,
             read_block: Cell::new(false),
             refused: Cell::new(0),
+            bound_uses: self.bound_uses.get(pass.uses.clone()).unwrap_or(&[]),
         };
         // The items of the unit: an even share of the items of the pass, contiguous.
         let items = u64::from(pass.items.max(1));
@@ -525,11 +681,21 @@ impl OutputImage {
         };
         let recorded = pass.record.record(&mut ctx, share(unit)..share(unit + 1));
         OutputCounts::add(&self.counts.tokens_refused, u64::from(ctx.refused.get()));
-        if let Some(flag) = self.read_blocks.get(position) {
-            flag.store(ctx.read_block.get(), Ordering::Relaxed);
+        if ctx.read_block.get()
+            && let Some(flag) = self.read_blocks.get(position)
+        {
+            flag.store(true, Ordering::Relaxed);
+        }
+        if let Some(flag) = self.recorded_once.get(position) {
+            flag.store(true, Ordering::Relaxed);
         }
         let mut recorder = ctx.recorder;
-        recorder.cuts(case.exit());
+        if label.is_some() {
+            recorder.end_timing();
+        }
+        if last {
+            recorder.cuts(case.exit());
+        }
         let tape = recorder.finish().ok();
         recorded.ok().and(tape)
     }
@@ -537,7 +703,7 @@ impl OutputImage {
     /// The node of the gathering: the tapes in the order of submission, the kept ones at their
     /// places; a fault skips its group, and loses the image when the group reaches what leaves
     /// the graph.
-    fn gather(&self) -> ExclusiveOutcome {
+    pub(crate) fn gather(&self) -> ExclusiveOutcome {
         self.with_state(|state| self.gather_with(state))
             .unwrap_or_else(|| self.lose())
     }
@@ -584,7 +750,7 @@ impl OutputImage {
                     // A fault, or a pass that reads one: skipped with what reads it, recorded
                     // again at the next image.
                     OutputCounts::add(&self.counts.faults, u64::from(!broken));
-                    state.plan.forget(position);
+                    state.plan.forget(&self.form, position);
                     if let Some(flag) = state.broken.get_mut(position) {
                         *flag = true;
                     }
@@ -615,7 +781,7 @@ impl OutputImage {
                                 Ok(kept) => self.slot.push_kept(&mut list, place, kept).is_ok(),
                                 Err(_) => {
                                     OutputCounts::add(&self.counts.keep_refused, 1);
-                                    state.plan.forget(position);
+                                    state.plan.forget(&self.form, position);
                                     false
                                 }
                             }

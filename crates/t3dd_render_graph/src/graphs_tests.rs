@@ -68,10 +68,12 @@ fn settings() -> GraphSettings {
         switches: PlanSwitches {
             skip_unchanged: true,
             kept: true,
+            split: true,
         },
         limit_passes: 64,
         limit_resources: 64,
-        split: true,
+        timing: true,
+        unused_window_ns: 1_000,
         shrink_after_ns: 1_000,
         release_after_ns: 1_000,
     }
@@ -384,4 +386,185 @@ fn an_arena_without_forms_is_given_back_after_its_wait() {
         "kept during its wait"
     );
     assert_eq!(graphs.serve(&compiler, 5_000).arenas_released, 1);
+}
+
+/// What a pass of a second contribution saw of the tokens it was given.
+#[derive(Default)]
+struct Seen {
+    /// The index `bind` gave for the token of the other contribution.
+    foreign_index: AtomicU64,
+    /// Whether the block of the other contribution resolved.
+    foreign_block: AtomicU64,
+    /// The texture its own token names.
+    own_texture: std::sync::Mutex<Option<t3dd_gpu::TextureId>>,
+}
+
+/// A pass that binds a token and a block of another contribution, and asks the texture of its
+/// own token.
+struct Foreign {
+    foreign: crate::declare::UseToken,
+    block: crate::declare::ImageBlockId,
+    own: crate::declare::UseToken,
+    seen: Arc<Seen>,
+}
+
+impl crate::record::PassRecord for Foreign {
+    fn record(
+        &self,
+        ctx: &mut crate::record::PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), crate::record::RecordFault> {
+        use core::sync::atomic::Ordering;
+        self.seen
+            .foreign_index
+            .store(u64::from(ctx.bind(self.foreign).0), Ordering::Relaxed);
+        self.seen.foreign_block.store(
+            u64::from(ctx.image_block(self.block).is_some()),
+            Ordering::Relaxed,
+        );
+        if let Ok(mut texture) = self.seen.own_texture.lock() {
+            *texture = ctx.texture(self.own);
+        }
+        Ok(())
+    }
+}
+
+/// A token and an image block of another contribution, of the same ranks as the pass's own,
+/// resolve to nothing in it, each refusal counted; its own token names its texture of the card,
+/// for a copy. The neutral index the refusal gives is a texture of its own, never one of the
+/// form. Fault seen failing: the token of the other contribution resolved by its ranks alone,
+/// the pass reading a resource it never declared; the neutral index the first texture of the form.
+#[test]
+fn a_token_of_another_contribution_resolves_to_nothing() {
+    use core::sync::atomic::Ordering;
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [8, 8], &log);
+    let (texture, _) = target(&device);
+    let import = |builder: &mut PassSetBuilder| {
+        builder.import_texture(
+            name_key("window"),
+            ImportedTexture::Fixed {
+                texture,
+                version: VersionCell::new(),
+            },
+            Use::Undefined,
+            Use::Sampled(ReadStage::Fragment),
+        )
+    };
+    let mut first = PassSetBuilder::new(ContributionId(1), 0);
+    let out = import(&mut first);
+    let block = first.image_block(name_key("first_block"), 16);
+    let mut pass = first.pass(name_key("first"));
+    let foreign = pass
+        .color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store)
+        .token();
+    pass.record(Box::new(Clear {
+        log: Arc::clone(&log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    let first = first
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"));
+    let mut second = PassSetBuilder::new(ContributionId(2), 1);
+    let scene = second.texture(
+        name_key("scene"),
+        &DeclaredTextureDesc {
+            extent: Extent::OutputScaled { permille: 1_000 },
+            format: TextureFormat::Rgba8Unorm,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+        },
+    );
+    let view = second.texture(
+        name_key("view"),
+        &DeclaredTextureDesc {
+            extent: Extent::OutputScaled { permille: 1_000 },
+            format: TextureFormat::Rgba8Unorm,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+        },
+    );
+    assert!(
+        second
+            .export_texture(view, Use::Sampled(ReadStage::Fragment))
+            .is_ok()
+    );
+    // A block of its own at the rank of the other's: the rank alone would resolve.
+    second.image_block(name_key("second_block"), 16);
+    let seen = Arc::new(Seen::default());
+    let mut pass = second.pass(name_key("second"));
+    let own = pass
+        .color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store)
+        .token();
+    pass.color(view, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Foreign {
+        foreign,
+        block,
+        own,
+        seen: Arc::clone(&seen),
+    }));
+    let mut show = second.pass(name_key("show"));
+    show.sample(scene, ReadStage::Fragment, None);
+    show.color(view, LoadAction::Load, StoreAction::Store);
+    show.record(Box::new(Clear {
+        log: Arc::clone(&log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    let second = second
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"));
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, first).is_ok());
+    assert!(sink.deposit(id, second).is_ok());
+    let compiler = scheduler.graph_compiler();
+    assert_eq!(
+        graphs.serve(&compiler, 0).compiled,
+        1,
+        "{:?}",
+        graphs.failure(id)
+    );
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph of the image"));
+    let image = graphs
+        .image(id)
+        .unwrap_or_else(|| panic!("the image of the output"));
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    let neutral = image.neutral();
+    assert_eq!(
+        seen.foreign_index.load(Ordering::Relaxed),
+        u64::from(neutral.0),
+        "the neutral index"
+    );
+    assert_eq!(seen.foreign_block.load(Ordering::Relaxed), 0);
+    assert_eq!(image.counts.tokens_refused.load(Ordering::Relaxed), 2);
+    let named = seen
+        .own_texture
+        .lock()
+        .map(|texture| *texture)
+        .ok()
+        .flatten();
+    assert!(named.is_some(), "its own token names its texture");
+    assert_ne!(named, Some(texture), "the scene, not the window");
+    for position in 0..image.form().passes.len() {
+        let case = image
+            .bound()
+            .case(position, 0)
+            .unwrap_or_else(|| panic!("the case of the pass"));
+        assert!(
+            case.bound.iter().all(|bound| match bound {
+                crate::record::Bound::Texture { index, .. }
+                | crate::record::Bound::Buffer { index, .. } => *index != neutral,
+            }),
+            "the neutral texture is none of the form's"
+        );
+    }
 }

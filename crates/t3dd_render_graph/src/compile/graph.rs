@@ -4,10 +4,12 @@
 use std::sync::Arc;
 
 use t3dd_base::NameKey;
-use t3dd_gpu::{PipelineId, SubresourceRange};
+use t3dd_gpu::{PassKind, PipelineId, SubresourceRange};
 
 use crate::compile::{BOUNDS, CompileInput, rank, to_index};
-use crate::declare::{PassFlags, PassKind, PassSet, ResourceOrigin, Use, UseAccess, UseKind};
+use crate::declare::{
+    ContributionId, PassFlags, PassSet, ResourceOrigin, Use, UseAccess, UseKind, pass_kind,
+};
 use crate::error::RenderGraphError;
 use crate::record::PassRecord;
 
@@ -141,6 +143,8 @@ pub(crate) struct GraphUse {
 #[derive(Clone)]
 pub(crate) struct GraphPass {
     pub(crate) name: NameKey,
+    /// Its contribution: what its tokens and its image blocks carry.
+    pub(crate) contribution: ContributionId,
     /// The rank of the pass in its contribution: the high half of its tokens.
     pub(crate) local: u16,
     pub(crate) kind: PassKind,
@@ -275,9 +279,10 @@ impl Graph {
                 concurrent.extend(pass.concurrent_with.iter().map(|with| (index, *with)));
                 graph.passes.push(GraphPass {
                     name: pass.name,
+                    contribution: set.contribution,
                     local: u16::try_from(local)
                         .map_err(|_| RenderGraphError::TooMany { name: pass.name })?,
-                    kind: PassKind::of_uses(pass.uses.iter()),
+                    kind: pass_kind(pass.uses.iter()),
                     flags: pass.flags,
                     items: pass.items,
                     uses: first..graph.uses.len(),

@@ -61,29 +61,14 @@ impl Default for MeasuredPolicy {
     }
 }
 
-/// A choice of a setting of mode: by the table, or forced to a value.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum ByPolicy<T> {
-    /// The table of the device decides.
-    Auto,
-    /// This value, whatever the table says.
-    Forced(T),
-}
-
 impl MeasuredPolicy {
-    /// The cuts a form takes under `setting`.
-    pub(crate) fn cuts_under(&self, setting: ByPolicy<CutsMode>) -> CutsMode {
-        match setting {
-            ByPolicy::Auto => self.cuts.0,
-            ByPolicy::Forced(mode) => mode,
-        }
+    /// The cuts a form takes under `setting`: forced to a value, or by the table (`None`).
+    pub(crate) fn cuts_under(&self, setting: Option<CutsMode>) -> CutsMode {
+        setting.unwrap_or(self.cuts.0)
     }
 
-    /// The scope of the arena under `setting`.
-    pub(crate) fn arena_under(&self, setting: ByPolicy<ArenaScope>) -> ArenaScope {
-        match setting {
-            ByPolicy::Auto => self.arena.0,
-            ByPolicy::Forced(scope) => scope,
-        }
+    /// The scope of the arena under `setting`: forced to a value, or by the table (`None`).
+    pub(crate) fn arena_under(&self, setting: Option<ArenaScope>) -> ArenaScope {
+        setting.unwrap_or(self.arena.0)
     }
 }

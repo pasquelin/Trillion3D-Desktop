@@ -124,6 +124,13 @@ pub enum RenderGraphError {
         /// The pass.
         pass: NameKey,
     },
+    /// The device of the output ends: its gate is closed.
+    DeviceEnded,
+    /// What another layer refused (the card, the scheduler), by its own code.
+    Refused {
+        /// The code of the refusal.
+        code: ErrorCode,
+    },
 }
 
 impl HasErrorCode for RenderGraphError {
@@ -152,6 +159,8 @@ impl HasErrorCode for RenderGraphError {
             Self::ContributionQueueFull => codes::CONTRIBUTION_QUEUE_FULL,
             Self::UndeclaredPipeline { .. } => codes::UNDECLARED_PIPELINE,
             Self::NotOptional { .. } => codes::NOT_OPTIONAL,
+            Self::DeviceEnded => codes::DEVICE_ENDED,
+            Self::Refused { code } => *code,
         }
     }
 }
@@ -193,7 +202,9 @@ impl fmt::Display for RenderGraphError {
             Self::UnknownResource
             | Self::OverLimits
             | Self::UnknownOutput
-            | Self::ContributionQueueFull => write!(f, "{code}"),
+            | Self::ContributionQueueFull
+            | Self::DeviceEnded
+            | Self::Refused { .. } => write!(f, "{code}"),
         }
     }
 }

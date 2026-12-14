@@ -135,6 +135,7 @@ fn scene(glow_optional: bool) -> Result<Scene, RenderGraphError> {
 const SWITCHES: PlanSwitches = PlanSwitches {
     skip_unchanged: true,
     kept: true,
+    split: true,
 };
 
 /// The facts of the image `image`.
@@ -157,6 +158,7 @@ fn run(plan: &mut ImagePlan, form: &CompiledRenderGraph, image: u64, kept: &mut 
         form,
         &facts,
         SWITCHES,
+        &[],
         &mut |place| {
             kept.get_mut(usize::try_from(place).unwrap_or(usize::MAX))
                 .is_some_and(core::mem::take)
@@ -196,7 +198,14 @@ fn still_image_records_nothing_and_allocates_nothing() -> Result<(), RenderGraph
     assert!(plan.units().is_empty());
     let counted = allocation_counter::measure(|| {
         for image in 4..4 + WINDOW {
-            plan.plan(&scene.form, &facts(image), SWITCHES, &mut |_| true, &[]);
+            plan.plan(
+                &scene.form,
+                &facts(image),
+                SWITCHES,
+                &[],
+                &mut |_| true,
+                &[],
+            );
         }
     });
     assert_eq!(
@@ -271,10 +280,12 @@ fn kept_output_skips_its_passes() -> Result<(), RenderGraphError> {
 fn optional_pass_switched_off_skips_its_group() -> Result<(), RenderGraphError> {
     let scene = scene(true)?;
     let mut plan = ImagePlan::new(&scene.form);
-    let mut kept = Vec::new();
     let glow = at(&scene.form, "glow_make");
-    plan.switch(glow, true);
-    run(&mut plan, &scene.form, 1, &mut kept);
+    let off: Vec<core::sync::atomic::AtomicBool> = (0..scene.form.passes.len())
+        .map(|position| core::sync::atomic::AtomicBool::new(position == glow))
+        .collect();
+    let facts = facts(1);
+    plan.plan(&scene.form, &facts, SWITCHES, &off, &mut |_| false, &[]);
     assert_eq!(
         plan.decision(glow),
         Some(PassDecision::Skip(SkipReason::Optional))
@@ -316,6 +327,7 @@ fn a_long_pass_is_cut_into_units_each_kept_apart() -> Result<(), RenderGraphErro
     const KEEP_ONLY: PlanSwitches = PlanSwitches {
         skip_unchanged: false,
         kept: true,
+        split: true,
     };
     let scene = scene(false)?;
     let form = &scene.form;
@@ -334,7 +346,7 @@ fn a_long_pass_is_cut_into_units_each_kept_apart() -> Result<(), RenderGraphErro
     if let Some(count) = counts.get_mut(lighting) {
         *count = 3;
     }
-    plan.plan(form, &facts(1), KEEP_ONLY, &mut |_| false, &counts);
+    plan.plan(form, &facts(1), KEEP_ONLY, &[], &mut |_| false, &counts);
     let units: Vec<(u32, u32, u32)> = plan
         .units()
         .iter()
@@ -345,12 +357,12 @@ fn a_long_pass_is_cut_into_units_each_kept_apart() -> Result<(), RenderGraphErro
         units,
         [(position, 0, 3), (position, 1, 3), (position, 2, 3)]
     );
-    plan.plan(form, &facts(2), KEEP_ONLY, &mut |_| true, &counts);
+    plan.plan(form, &facts(2), KEEP_ONLY, &[], &mut |_| true, &counts);
     assert_eq!(plan.decision(lighting), Some(PassDecision::Reuse));
     if let Some(count) = counts.get_mut(lighting) {
         *count = 2;
     }
-    plan.plan(form, &facts(3), KEEP_ONLY, &mut |_| true, &counts);
+    plan.plan(form, &facts(3), KEEP_ONLY, &[], &mut |_| true, &counts);
     assert_eq!(
         plan.decision(lighting),
         Some(PassDecision::Record),

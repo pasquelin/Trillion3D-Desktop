@@ -4,10 +4,10 @@
 
 use core::cell::Cell;
 
-use t3dd_base::{ErrorCode, NameKey};
-use t3dd_gpu::{BindIndex, BufferRange, PassRecorder, PipelineId};
+use t3dd_base::{ErrorCode, HasErrorCode as _, NameKey};
+use t3dd_gpu::{BindIndex, BufferId, BufferRange, PassRecorder, PipelineId, TextureId};
 
-use crate::declare::{BufferRead, ImageBlockId, UseToken};
+use crate::declare::{BufferRead, ContributionId, ImageBlockId, UseToken};
 use crate::error::RenderGraphError;
 
 /// The stamp of what a recording depends on besides the graph: equal stamps, same commands
@@ -90,13 +90,18 @@ pub trait PassRecord: Send + Sync + 'static {
     ) -> Result<(), RecordFault>;
 }
 
-/// What a use of a pass resolves to at one image.
+/// What a use of a pass resolves to at one image: its object of the card, which a copy names,
+/// and the index a shader reads it by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Bound {
-    /// The index a shader reads a texture or a buffer by.
-    Index(BindIndex),
-    /// A buffer and its range, with the index a shader reads it by.
+    /// A texture.
+    Texture {
+        texture: TextureId,
+        index: BindIndex,
+    },
+    /// A buffer and its range.
     Buffer {
+        buffer: BufferId,
         index: BindIndex,
         range: BufferRange,
     },
@@ -114,6 +119,8 @@ pub struct ImageBlockAddress {
 /// What a pass is given at each unit it records.
 pub struct PassContext<'r> {
     pub(crate) recorder: PassRecorder<'r>,
+    /// The contribution of the pass: a token or an image block of another does not resolve.
+    pub(crate) contribution: ContributionId,
     /// The rank of the pass in its contribution: a token of another pass does not resolve.
     pub(crate) pass: u16,
     pub(crate) name: NameKey,
@@ -132,6 +139,8 @@ pub struct PassContext<'r> {
     pub(crate) read_block: Cell<bool>,
     /// The tokens that did not resolve, counted.
     pub(crate) refused: Cell<u32>,
+    /// Whether each use of the pass, at its rank, was bound: what says a use never bound.
+    pub(crate) bound_uses: &'r [core::sync::atomic::AtomicBool],
 }
 
 impl core::fmt::Debug for PassContext<'_> {
@@ -149,12 +158,22 @@ impl<'r> PassContext<'r> {
         &mut self.recorder
     }
 
-    /// What `token` resolves to in this pass, `None` for a token of another pass.
+    /// What `token` resolves to in this pass, `None` for a token of another pass or of another
+    /// contribution, counted.
     fn resolve(&self, token: UseToken) -> Option<Bound> {
-        if token.pass() != self.pass {
-            return None;
+        let rank = usize::from(token.rank());
+        let found = (token.contribution() == self.contribution && token.pass() == self.pass)
+            .then(|| self.bound.get(rank).copied())
+            .flatten();
+        match found {
+            Some(_) => {
+                if let Some(flag) = self.bound_uses.get(rank) {
+                    flag.store(true, core::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            None => self.refuse(),
         }
-        self.bound.get(usize::from(token.rank())).copied()
+        found
     }
 
     /// The index a shader reads the resource of `token` by, for this pass and this image: the
@@ -162,11 +181,26 @@ impl<'r> PassContext<'r> {
     /// index of the layer, counted.
     pub fn bind(&self, token: UseToken) -> BindIndex {
         match self.resolve(token) {
-            Some(Bound::Index(index) | Bound::Buffer { index, .. }) => index,
-            None => {
-                self.refuse();
-                self.neutral
-            }
+            Some(Bound::Texture { index, .. } | Bound::Buffer { index, .. }) => index,
+            None => self.neutral,
+        }
+    }
+
+    /// The texture of the card `token` names in this pass, for a copy; `None` for a token of
+    /// another pass, counted, or of a buffer.
+    pub fn texture(&self, token: UseToken) -> Option<TextureId> {
+        match self.resolve(token)? {
+            Bound::Texture { texture, .. } => Some(texture),
+            Bound::Buffer { .. } => None,
+        }
+    }
+
+    /// The buffer of the card `token` names in this pass, for a copy; `None` for a token of
+    /// another pass, counted, or of a texture.
+    pub fn buffer(&self, token: UseToken) -> Option<BufferId> {
+        match self.resolve(token)? {
+            Bound::Buffer { buffer, .. } => Some(buffer),
+            Bound::Texture { .. } => None,
         }
     }
 
@@ -178,12 +212,9 @@ impl<'r> PassContext<'r> {
     /// The buffer and the range of a read of a buffer; `None` for a token of another pass,
     /// counted.
     pub fn range(&self, token: BufferRead) -> Option<BufferRange> {
-        match self.resolve(token.token()) {
-            Some(Bound::Buffer { range, .. }) => Some(range),
-            _ => {
-                self.refuse();
-                None
-            }
+        match self.resolve(token.token())? {
+            Bound::Buffer { range, .. } => Some(range),
+            Bound::Texture { .. } => None,
         }
     }
 
@@ -191,21 +222,27 @@ impl<'r> PassContext<'r> {
     ///
     /// # Errors
     ///
-    /// `render_graph.undeclared_pipeline` when it did not; what the recorder refused, as the
-    /// same code.
+    /// `render_graph.undeclared_pipeline` when it did not; what the recorder refused, by its
+    /// own code.
     pub fn set_pipeline(&mut self, pipeline: PipelineId) -> Result<(), RenderGraphError> {
         if !self.pipelines.contains(&pipeline) {
             return Err(RenderGraphError::UndeclaredPipeline { pass: self.name });
         }
         self.recorder
             .set_pipeline(pipeline)
-            .map_err(|_| RenderGraphError::UndeclaredPipeline { pass: self.name })
+            .map_err(|error| RenderGraphError::Refused { code: error.code() })
     }
 
-    /// The address of the image block `id` at this image; `None` when the output has no such
-    /// block.
+    /// The address of the image block `id` at this image; `None` for a block of another
+    /// contribution, counted.
     pub fn image_block(&self, id: ImageBlockId) -> Option<ImageBlockAddress> {
-        let &(_, offset, _) = self.blocks.get(usize::from(id.0))?;
+        let found = (id.contribution == self.contribution)
+            .then(|| self.blocks.get(usize::from(id.rank)))
+            .flatten();
+        let Some(&(_, offset, _)) = found else {
+            self.refuse();
+            return None;
+        };
         self.read_block.set(true);
         Some(ImageBlockAddress {
             region: self.facts.region,

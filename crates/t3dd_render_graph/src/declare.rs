@@ -10,16 +10,16 @@ use std::sync::Arc;
 
 use t3dd_base::NameKey;
 use t3dd_gpu::{
-    AccessMask, BufferId, Layout, LoadAction, PipelineId, StageMask, StoreAction, SubresourceRange,
-    TextureFormat, TextureId, TextureUsage,
+    AccessMask, BufferId, Layout, LoadAction, PassKind, PipelineId, StageMask, StoreAction,
+    SubresourceRange, TextureFormat, TextureId, TextureUsage,
 };
 
 use crate::error::RenderGraphError;
 use crate::record::PassRecord;
 use crate::version::VersionCell;
 
-/// Fixed (structure): the bits of the rank of a use inside a token, the low half of its 32 bits
-/// (§9, « taille d'un jeton »).
+/// Fixed (structure): the bits of the rank of a use inside the word of a token, the low half of
+/// its 32 bits (§9, the size of a token).
 const USE_BITS: u32 = u16::BITS;
 
 /// Fixed (structure): the fewest layers of a history: the layer of the image before and the
@@ -166,27 +166,24 @@ pub enum Use {
 impl Use {
     /// The stages, the accesses and the layout of the use.
     pub(crate) fn access(self) -> UseAccess {
-        let shader = |stage: ReadStage, accesses: AccessMask, writes: bool| UseAccess {
+        let shader = |stage: ReadStage, accesses: AccessMask, layout: Layout| UseAccess {
             stages: stage.stages(),
             accesses,
-            layout: if writes {
-                Layout::General
-            } else {
-                Layout::ShaderRead
-            },
+            layout,
             reads: accesses.intersects(AccessMask::SHADER_READ),
-            writes,
+            writes: accesses.intersects(AccessMask::SHADER_WRITE),
             whole: false,
         };
+        // A filtered read takes the layout of a read; an unordered access, read or written,
+        // the general layout a storage view asks.
         match self {
-            Self::Sampled(stage) | Self::StorageRead(stage) => {
-                shader(stage, AccessMask::SHADER_READ, false)
-            }
-            Self::StorageWrite(stage) => shader(stage, AccessMask::SHADER_WRITE, true),
+            Self::Sampled(stage) => shader(stage, AccessMask::SHADER_READ, Layout::ShaderRead),
+            Self::StorageRead(stage) => shader(stage, AccessMask::SHADER_READ, Layout::General),
+            Self::StorageWrite(stage) => shader(stage, AccessMask::SHADER_WRITE, Layout::General),
             Self::StorageReadWrite(stage) => shader(
                 stage,
                 AccessMask::SHADER_READ.with(AccessMask::SHADER_WRITE),
-                true,
+                Layout::General,
             ),
             Self::Color => UseAccess::target(
                 StageMask::COLOR_OUTPUT,
@@ -360,7 +357,8 @@ impl UseKind {
             }
             Self::Depth { load, writes, .. } => {
                 let keeps = matches!(load, LoadAction::Load);
-                if writes {
+                // A depth read only that is not loaded is written whole by its load action.
+                if writes || !keeps {
                     UseAccess::target(
                         StageMask::DEPTH,
                         AccessMask::DEPTH_READ.with(AccessMask::DEPTH_WRITE),
@@ -427,37 +425,16 @@ impl UseKind {
     }
 }
 
-/// The kind of a pass, never declared: a render pass when it has a target, a copy when it only
-/// copies, a compute pass otherwise (§3.6: never declared apart).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum PassKind {
-    /// It draws into targets.
-    Render,
-    /// It dispatches compute work.
-    Compute,
-    /// It copies.
-    Copy,
-}
-
-impl PassKind {
-    /// The kind that follows from `uses`.
-    pub(crate) fn of_uses<'u>(mut uses: impl Iterator<Item = &'u DeclaredUse> + Clone) -> Self {
-        if uses.clone().any(|used| used.kind.is_target()) {
-            Self::Render
-        } else if uses.all(|used| used.kind.is_copy()) {
-            Self::Copy
-        } else {
-            Self::Compute
-        }
-    }
-
-    /// Its name, for the commands.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Render => "render",
-            Self::Compute => "compute",
-            Self::Copy => "copy",
-        }
+/// The kind of a pass of `uses`, never declared: a render pass when it has a target, a copy
+/// when it only copies, a compute pass otherwise, one without uses included (§3.6: never
+/// declared apart).
+pub(crate) fn pass_kind<'u>(mut uses: impl Iterator<Item = &'u DeclaredUse> + Clone) -> PassKind {
+    if uses.clone().any(|used| used.kind.is_target()) {
+        PassKind::Render
+    } else if uses.clone().next().is_some() && uses.all(|used| used.kind.is_copy()) {
+        PassKind::Copy
+    } else {
+        PassKind::Compute
     }
 }
 
@@ -466,39 +443,57 @@ macro_rules! tokens {
         $(
             $(#[$meta])*
             #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-            pub struct $name(pub(crate) u32);
+            pub struct $name(pub(crate) UseToken);
 
             impl $name {
                 /// The token as the one concrete type `PassContext::bind` takes.
                 pub const fn token(self) -> UseToken {
-                    UseToken(self.0)
+                    self.0
                 }
             }
         )+
     };
 }
 
-/// A use of a pass, as one concrete type: the rank of its pass in its contribution, high, and the
-/// rank of the use in its pass, low. It resolves only inside its pass (§3.6).
+/// A use of a pass, as one concrete type: its contribution, then the rank of its pass in it,
+/// high, and the rank of the use in its pass, low. It resolves only inside its pass, of its
+/// contribution (§3.6).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct UseToken(pub(crate) u32);
+pub struct UseToken {
+    contribution: u32,
+    word: u32,
+}
 
 impl UseToken {
-    /// The token of the use `rank` of the pass `pass`.
-    pub(crate) const fn of(pass: u16, rank: u16) -> Self {
-        Self(((pass as u32) << USE_BITS) | rank as u32)
+    /// Fixed (format): the token of a use refused at its declaration: it resolves nowhere.
+    pub(crate) const REFUSED: Self = Self {
+        contribution: u32::MAX,
+        word: u32::MAX,
+    };
+
+    /// The token of the use `rank` of the pass `pass` of `contribution`.
+    pub(crate) const fn of(contribution: ContributionId, pass: u16, rank: u16) -> Self {
+        Self {
+            contribution: contribution.0,
+            word: ((pass as u32) << USE_BITS) | rank as u32,
+        }
+    }
+
+    /// Its contribution.
+    pub(crate) const fn contribution(self) -> ContributionId {
+        ContributionId(self.contribution)
     }
 
     /// The rank of its pass in its contribution.
     pub(crate) const fn pass(self) -> u16 {
         // The high half of a word of 32 bits: it fits.
-        (self.0 >> USE_BITS) as u16
+        (self.word >> USE_BITS) as u16
     }
 
     /// The rank of the use in its pass.
     pub(crate) const fn rank(self) -> u16 {
         // The low half, masked.
-        (self.0 & u16::MAX as u32) as u16
+        (self.word & u16::MAX as u32) as u16
     }
 }
 
@@ -526,9 +521,13 @@ tokens! {
 }
 
 /// An image block: small data the card reads and that changes at each image, given an address
-/// in the upload ring at each image (§3.16).
+/// in the upload ring at each image (§3.16); its contribution and its rank in it: it resolves
+/// only in a pass of its contribution.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct ImageBlockId(pub(crate) u16);
+pub struct ImageBlockId {
+    pub(crate) contribution: ContributionId,
+    pub(crate) rank: u16,
+}
 
 /// A texture that enters the graph from outside.
 #[derive(Clone, Debug)]
@@ -673,6 +672,22 @@ pub struct PassSet {
 }
 
 impl PassSet {
+    /// The empty contribution `contribution`: depositing it withdraws the one before.
+    pub(crate) const fn withdrawn(contribution: ContributionId) -> Self {
+        Self {
+            contribution,
+            rank: 0,
+            resources: Vec::new(),
+            passes: Vec::new(),
+            blocks: Vec::new(),
+        }
+    }
+
+    /// Whether it holds nothing: its deposit withdraws its contribution.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.resources.is_empty() && self.passes.is_empty() && self.blocks.is_empty()
+    }
+
     /// The contribution it is.
     pub fn contribution(&self) -> ContributionId {
         self.contribution
@@ -875,7 +890,10 @@ impl PassSetBuilder {
         let taken = self.set.blocks.iter().any(|block| block.name == name);
         let rank = self.next_rank(name, taken, self.set.blocks.len());
         self.set.blocks.push(DeclaredBlock { name, bytes });
-        ImageBlockId(rank)
+        ImageBlockId {
+            contribution: self.set.contribution,
+            rank,
+        }
     }
 
     /// Opens the declaration of the pass `name`; its code is given last, by `PassDecl::record`
@@ -937,14 +955,15 @@ impl PassDecl<'_> {
         kind: UseKind,
         range: Option<SubresourceRange>,
         texture: Option<bool>,
-    ) -> u32 {
+    ) -> UseToken {
         let matches = usize::try_from(resource)
             .ok()
             .and_then(|rank| self.builder.set.resources.get(rank))
             .map(|entry| texture.is_none_or(|texture| entry.origin.is_texture() == texture));
         let pass_rank = self.rank;
+        let contribution = self.builder.set.contribution;
         let Some(pass) = self.pass() else {
-            return u32::MAX;
+            return UseToken::REFUSED;
         };
         let name = pass.name;
         let rank = u16::try_from(pass.uses.len());
@@ -955,18 +974,14 @@ impl PassDecl<'_> {
             full_write: false,
             keep_declared: false,
         });
-        match (matches, rank) {
-            (Some(true), Ok(rank)) => UseToken::of(pass_rank, rank).0,
-            (Some(true), Err(_)) => {
-                self.builder.refuse(RenderGraphError::TooMany { name });
-                u32::MAX
-            }
-            _ => {
-                self.builder
-                    .refuse(RenderGraphError::WrongResourceKind { pass: name });
-                u32::MAX
-            }
-        }
+        let refusal = match (matches, rank) {
+            (Some(true), Ok(rank)) => return UseToken::of(contribution, pass_rank, rank),
+            (Some(true), Err(_)) => RenderGraphError::TooMany { name },
+            (Some(false), _) => RenderGraphError::WrongResourceKind { pass: name },
+            (None, _) => RenderGraphError::UnknownResource,
+        };
+        self.builder.refuse(refusal);
+        UseToken::REFUSED
     }
 
     /// A filtered read of `tex` by the stage `stage`, on `range` (`None`: the whole texture).
@@ -979,19 +994,34 @@ impl PassDecl<'_> {
         TextureRead(self.add(tex.0, UseKind::Sample(stage), range, Some(true)))
     }
 
-    /// An unordered read of `tex`.
-    pub fn storage_read(&mut self, tex: DeclaredTexture, stage: ReadStage) -> TextureRead {
-        TextureRead(self.add(tex.0, UseKind::StorageRead(stage), None, Some(true)))
+    /// An unordered read of `tex`, on `range` (`None`: the whole texture).
+    pub fn storage_read(
+        &mut self,
+        tex: DeclaredTexture,
+        stage: ReadStage,
+        range: Option<SubresourceRange>,
+    ) -> TextureRead {
+        TextureRead(self.add(tex.0, UseKind::StorageRead(stage), range, Some(true)))
     }
 
-    /// An unordered write of `tex`.
-    pub fn storage_write(&mut self, tex: DeclaredTexture, stage: ReadStage) -> TextureWrite {
-        TextureWrite(self.add(tex.0, UseKind::StorageWrite(stage), None, Some(true)))
+    /// An unordered write of `tex`, on `range` (`None`: the whole texture).
+    pub fn storage_write(
+        &mut self,
+        tex: DeclaredTexture,
+        stage: ReadStage,
+        range: Option<SubresourceRange>,
+    ) -> TextureWrite {
+        TextureWrite(self.add(tex.0, UseKind::StorageWrite(stage), range, Some(true)))
     }
 
-    /// An unordered read and write of `tex`.
-    pub fn storage_rw(&mut self, tex: DeclaredTexture, stage: ReadStage) -> TextureReadWrite {
-        TextureReadWrite(self.add(tex.0, UseKind::StorageReadWrite(stage), None, Some(true)))
+    /// An unordered read and write of `tex`, on `range` (`None`: the whole texture).
+    pub fn storage_rw(
+        &mut self,
+        tex: DeclaredTexture,
+        stage: ReadStage,
+        range: Option<SubresourceRange>,
+    ) -> TextureReadWrite {
+        TextureReadWrite(self.add(tex.0, UseKind::StorageReadWrite(stage), range, Some(true)))
     }
 
     /// An unordered read of `buf`.
@@ -1130,8 +1160,12 @@ impl PassDecl<'_> {
     /// Finds the use of `token` in the pass, or notes a foreign token.
     fn use_of(&mut self, token: UseToken) -> Option<&mut DeclaredUse> {
         let rank = self.rank;
+        let contribution = self.builder.set.contribution;
         let pass = self.builder.set.passes.get(usize::from(rank))?;
-        if token.pass() != rank || usize::from(token.rank()) >= pass.uses.len() {
+        if token.contribution() != contribution
+            || token.pass() != rank
+            || usize::from(token.rank()) >= pass.uses.len()
+        {
             let name = pass.name;
             self.builder
                 .refuse(RenderGraphError::ForeignToken { pass: name });

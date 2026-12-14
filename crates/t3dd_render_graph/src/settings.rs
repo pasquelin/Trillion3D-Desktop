@@ -267,52 +267,67 @@ pub struct RenderGraphLimitsSettings {
     pub resources: u32,
 }
 
-/// Every set of settings of the module, in the order they are declared.
-pub(crate) const SETTING_SETS: &[&t3dd_settings::SettingSetDecl] = &[
-    RenderGraphBaseSettings::DECL,
-    RenderGraphAliasSettings::DECL,
-    RenderGraphCutsSettings::DECL,
-    RenderGraphArenaSettings::DECL,
-    RenderGraphPolicySettings::DECL,
-    RenderGraphExtentSettings::DECL,
-    RenderGraphMemorySettings::DECL,
-    RenderGraphKeptSettings::DECL,
-    RenderGraphRecordSettings::DECL,
-    RenderGraphUnusedSettings::DECL,
-    RenderGraphStatsSettings::DECL,
-    RenderGraphTimingSettings::DECL,
-    RenderGraphLimitsSettings::DECL,
-];
+/// Declares, from one list of the sets of the module, each written once: the list of their
+/// declarations, the values the module holds (one field per set), the reading of them at the
+/// preparation, and the writing of one changed.
+macro_rules! setting_sets {
+    ($($(#[$meta:meta])* $field:ident: $ty:ty,)+) => {
+        /// Every set of settings of the module, in the order they are declared.
+        pub(crate) const SETTING_SETS: &[&t3dd_settings::SettingSetDecl] = &[$(<$ty>::DECL),+];
 
-/// The settings the module holds, one value per set.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct RenderGraphSettings {
+        /// The settings the module holds, one value per set.
+        #[derive(Clone, Debug, PartialEq, Default)]
+        pub struct RenderGraphSettings {
+            $($(#[$meta])* pub $field: $ty,)+
+        }
+
+        impl RenderGraphSettings {
+            /// The values the preparation of the module reads: each set's, or its default.
+            pub(crate) fn read(context: &mut t3dd_module::PrepareContext<'_>) -> Self {
+                Self {
+                    $($field: context.settings_or_default(<$ty>::DECL),)+
+                }
+            }
+
+            /// Writes the set `values` into its field: whether it was one of the module's.
+            pub(crate) fn write(&mut self, values: &dyn t3dd_settings::SettingSetValue) -> bool {
+                $(if let Some(value) = t3dd_reflect::value_as::<$ty>(values) {
+                    self.$field = value.clone();
+                    return true;
+                })+
+                false
+            }
+        }
+    };
+}
+
+setting_sets! {
     /// `render_graph.*`.
-    pub base: RenderGraphBaseSettings,
+    base: RenderGraphBaseSettings,
     /// `render_graph.alias.*`.
-    pub alias: RenderGraphAliasSettings,
+    alias: RenderGraphAliasSettings,
     /// `render_graph.cuts.*`.
-    pub cuts: RenderGraphCutsSettings,
+    cuts: RenderGraphCutsSettings,
     /// `render_graph.arena.*`.
-    pub arena: RenderGraphArenaSettings,
+    arena: RenderGraphArenaSettings,
     /// `render_graph.policy.*`.
-    pub policy: RenderGraphPolicySettings,
+    policy: RenderGraphPolicySettings,
     /// `render_graph.extent.*`.
-    pub extent: RenderGraphExtentSettings,
+    extent: RenderGraphExtentSettings,
     /// `render_graph.memory.*`.
-    pub memory: RenderGraphMemorySettings,
+    memory: RenderGraphMemorySettings,
     /// `render_graph.kept.*`.
-    pub kept: RenderGraphKeptSettings,
+    kept: RenderGraphKeptSettings,
     /// `render_graph.record.*`.
-    pub record: RenderGraphRecordSettings,
+    record: RenderGraphRecordSettings,
     /// `render_graph.unused.*`.
-    pub unused: RenderGraphUnusedSettings,
+    unused: RenderGraphUnusedSettings,
     /// `render_graph.stats.*`.
-    pub stats: RenderGraphStatsSettings,
+    stats: RenderGraphStatsSettings,
     /// `render_graph.timing.*`.
-    pub timing: RenderGraphTimingSettings,
+    timing: RenderGraphTimingSettings,
     /// `render_graph.limits.*`.
-    pub limits: RenderGraphLimitsSettings,
+    limits: RenderGraphLimitsSettings,
 }
 
 impl RenderGraphSettings {
@@ -339,10 +354,15 @@ impl RenderGraphSettings {
             switches: PlanSwitches {
                 skip_unchanged: self.base.skip_unchanged,
                 kept: self.kept.enabled,
+                split: self.record.split,
             },
             limit_passes: self.limits.passes,
             limit_resources: self.limits.resources,
-            split: self.record.split,
+            timing: self.timing.per_pass,
+            unused_window_ns: t3dd_base::NanoDuration::from_millis(u64::from(
+                self.unused.window_ms,
+            ))
+            .0,
             shrink_after_ns: t3dd_base::NanoDuration::from_millis(u64::from(
                 self.extent.shrink_after_ms,
             ))

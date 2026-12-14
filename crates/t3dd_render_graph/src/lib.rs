@@ -43,15 +43,17 @@ pub use compile::{
 pub use declare::{
     BufferRead, BufferReadWrite, BufferWrite, ContributionId, CopyDest, CopySource, DeclaredBuffer,
     DeclaredBufferDesc, DeclaredHistory, DeclaredResource, DeclaredTexture, DeclaredTextureDesc,
-    Extent, ImageBlockId, ImportedBuffer, ImportedTexture, LocalRead, PassDecl, PassKind, PassSet,
+    Extent, ImageBlockId, ImportedBuffer, ImportedTexture, LocalRead, PassDecl, PassSet,
     PassSetBuilder, ReadStage, TargetSlot, TextureRead, TextureReadWrite, TextureWrite, Use,
     UseToken,
 };
 pub use error::RenderGraphError;
-pub use graphs::{ContributionSink, GraphSettings, RenderGraphs, RenderOutputId, ServeReport};
+pub use graphs::{
+    ContributionSink, GraphSettings, PolicyLine, RenderGraphs, RenderOutputId, ServeReport,
+};
 pub use image::{ImageCounts, ImagePlan, PassDecision, PlanSwitches, SkipReason};
 pub use module::{MODULE, MODULE_NAME, RenderGraphModule, RenderGraphState};
-pub use nodes::{OutputCounts, OutputImage, OutputImageParts, image_graph};
+pub use nodes::{BlockSlot, OutputCounts, OutputImage, OutputImageParts, image_graph};
 pub use output::{OutputDesc, OutputExtent, OutputHooks, capacity_for, fits, rendered_extent};
 pub use policy::{ArenaScope, MeasuredPolicy, PolicyChoice};
 pub use record::{ImageBlockAddress, ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
@@ -124,5 +126,7 @@ pub mod codes {
         pub UNDECLARED_PIPELINE = "render_graph.undeclared_pipeline";
         /// A pass switched on or off that is not optional.
         pub NOT_OPTIONAL = "render_graph.not_optional";
+        /// The device of the output ends: its gate is closed.
+        pub DEVICE_ENDED = "render_graph.device_ended";
     }
 }
