@@ -375,8 +375,12 @@ seal_test_shaders() {
     )"
     status=$?
     if [ "$status" -ne 0 ]; then
-        seal_failure="$(sed -nE 's/.*"error":\{"code":"([a-z_.]+)".*/\1/p' "$seal_said")"
-        seal_failure="${seal_failure:-the tooling did not run (status $status)}"
+        # The code of the error, the one member `code` of the envelope, wherever it lies in it.
+        seal_failure="$(sed -nE 's/.*"code":"([a-z_.]+)".*/\1/p' "$seal_said" | head -n 1)"
+        if [ -z "$seal_failure" ]; then
+            seal_failure="code unreadable (status $status); what it said ends with: \
+$(tail -c 300 "$seal_said")"
+        fi
         rm -f "$seal_said"
         seal_said=""
         return 1

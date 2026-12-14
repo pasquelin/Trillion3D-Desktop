@@ -165,8 +165,9 @@ impl Skipped {
         }
     }
 
-    /// Its word in the event `dev.test_shaders.sealed`, which `tools/check.sh` reads: 1 without
-    /// Metal, 2 without `slangc`; 0 is a package made.
+    /// Its word in the event `dev.test_shaders.sealed`, for whoever follows the events: 1 without
+    /// Metal, 2 without `slangc`; 0 is a package made. `tools/check.sh` reads the reason from the
+    /// line `# skipped:` of `shell_exports`, never from the event.
     pub fn event_word(self) -> u64 {
         match self {
             Self::NotApple => SKIPPED_WITHOUT_METAL,
@@ -180,7 +181,7 @@ impl Skipped {
 const SKIPPED_WITHOUT_METAL: u64 = 1;
 
 /// Fixed (format): the word of the event `dev.test_shaders.sealed` that says nothing was compiled
-/// as `slangc` was not found; `tools/check.sh` reads it.
+/// as `slangc` was not found.
 const SKIPPED_WITHOUT_SLANGC: u64 = 2;
 
 /// What failed, by the code the command answers.
@@ -1620,7 +1621,7 @@ mod tests {
     }
 
     /// The head of a source names the capabilities it needs, each once; a name that is not one
-    /// is refused; a line past the head is not read.
+    /// is refused, as is a line that names it past the head of the source.
     #[test]
     fn the_head_of_a_source_names_what_it_needs() {
         assert_eq!(

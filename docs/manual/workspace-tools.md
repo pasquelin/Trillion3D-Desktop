@@ -1782,11 +1782,12 @@ When the seal fails, the steps that need it fail, each saying
 compile time that changes rebuilds the crates that read it: the steps all build under the same
 key, so that none rebuilds them in turn.
 
-**A `cargo test` by hand.** Without the two variables, the boundary is built once under an empty
-key and accepts no artifact; the sealed tests, ignored by default, do not run, and run by their
-name with `--ignored` they say `skipped: no sealed test shaders (run cargo xtask call
-dev.test_shaders.generate and export what it says)`. To run them, take again the two lines of
-`shell_exports`.
+**A `cargo test` by hand.** What follows arrives with the lot `metal-pont-dessin`, which makes
+the boundary read the key and writes the first sealed tests: without the two variables, the
+boundary is built once under an empty key and accepts no artifact; the sealed tests, ignored by
+default, do not run, and run by their name with `--ignored` they say `skipped: no sealed test
+shaders (run cargo xtask call dev.test_shaders.generate and export what it says)`. To run them,
+take again the two lines of `shell_exports`.
 
 **The editor and the examples** run by hand (`cargo run`) read the key from their shell: neither
 this command nor `tools/check.sh` sets it for them.
