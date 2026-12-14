@@ -18,19 +18,24 @@ use crate::commands::forms::PATH_CHARS;
 use crate::decl::{CombinationError, SettingDecl, SettingSetDecl, SettingSetValue, Source};
 use crate::fact::FactView;
 use crate::fact_names::USER_CONFIG_DIR;
-use crate::file::{FileLimits, PLAYER_FILE_NAME};
+use crate::file::{AUTHOR_EXTENSION, FileLimits, PLAYER_FILE_NAME};
 use crate::registry::{SETTING_MODULE, SettingsBuilder, SettingsError};
 use crate::value::SettingValue;
+
+/// Fixed (format): the folder of the engine in the storage of the user, which holds its files of
+/// settings that belong to no one project.
+const ENGINE_USER_FOLDER: &str = "t3dd";
 
 /// Fixed (format): the folder, in the storage of the user, that holds one file of settings per
 /// project for a host of development (`setting.dev_user_dir`): the tool's own folder; the files
 /// already written there are found by it.
-pub const DEV_USER_FOLDER: &str = "t3dd/projects";
+pub const DEV_USER_FOLDER: &str = t3dd_base::joined_text!(ENGINE_USER_FOLDER, "/projects");
 
 /// Fixed (format): the file, in the storage of the user, that holds the values of the person for
 /// all the projects on this computer (shown « Global », `setting.all_projects_file`), beside the
 /// folder of the files of the user per project (`docs/design/reglages.md`, amendment 26).
-pub const ALL_PROJECTS_FILE_PATH: &str = "t3dd/all-projects.toml";
+pub const ALL_PROJECTS_FILE_PATH: &str =
+    t3dd_base::joined_text!(ENGINE_USER_FOLDER, "/all-projects", AUTHOR_EXTENSION);
 
 /// Setting default (setting.schema_directive): an author's file the engine makes names its schema
 /// on its first line; read by the declaration and by a tool whose registry does not declare

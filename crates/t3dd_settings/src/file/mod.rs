@@ -94,6 +94,11 @@ pub const FORMAT: &str = "t3dd.settings.v1";
 /// measures write theirs with it (`xtask`).
 pub const JSON_EXTENSION_NAME: &str = "json";
 
+/// Fixed (format): the extension of a file of the author, as a path gives it, without its dot.
+pub const AUTHOR_EXTENSION_NAME: &str = "toml";
+/// Fixed (format): the extension of a file of the author, its dot written: the end of its name.
+pub const AUTHOR_EXTENSION: &str = t3dd_base::joined_text!(".", AUTHOR_EXTENSION_NAME);
+
 /// The section of a file of settings that gives values, the author's and the player's: a word
 /// of the format.
 pub(crate) const VALUES: &str = "values";

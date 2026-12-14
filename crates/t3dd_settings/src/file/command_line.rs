@@ -11,10 +11,9 @@ use t3dd_base::{ErrorCode, NameKey};
 use t3dd_reflect::{TextSpan, ValueEvent};
 
 use crate::codes;
-use crate::commands::edit::AUTHOR_EXTENSION_NAME;
 use crate::fact::fact_names::CPU_LEVELS;
 use crate::fact::{CpuLevel, FactValue};
-use crate::file::JSON_EXTENSION_NAME;
+use crate::file::{AUTHOR_EXTENSION_NAME, JSON_EXTENSION_NAME};
 use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
 use crate::file::text::{FLOAT_64_BITS, Plain, json_string, json_value};
@@ -546,6 +545,7 @@ fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String>
 mod tests {
     use super::*;
     use crate::fact_names;
+    use crate::file::AUTHOR_EXTENSION;
 
     #[test]
     fn files_are_known_by_their_extension_only() {
@@ -558,7 +558,10 @@ mod tests {
                 Err(error) => {
                     assert_eq!(error.code, codes::FILE_FORMAT_UNKNOWN, "{path}");
                     assert_eq!(error.argument, 3);
-                    assert!(error.message.contains(".toml") && error.message.contains(".json"));
+                    assert!(
+                        error.message.contains(AUTHOR_EXTENSION)
+                            && error.message.contains(&format!(".{JSON_EXTENSION_NAME}"))
+                    );
                 }
                 Ok(format) => panic!("{path} is refused, not {format:?}"),
             }

@@ -621,7 +621,7 @@ impl Host {
                 let platform = relative
                     .strip_prefix(PLATFORMS_FOLDER)
                     .and_then(|rest| rest.strip_prefix('/'))
-                    .and_then(|name| name.strip_suffix(".toml"));
+                    .and_then(|name| name.strip_suffix(t3dd_settings::AUTHOR_EXTENSION));
                 let layer = match platform {
                     Some(name) => FileLayer::Platform(t3dd_base::NameKey::new(name)?),
                     None if relative

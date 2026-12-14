@@ -477,16 +477,17 @@ fn a_path_too_long_is_refused_as_an_argument() {
         envelope.error_code() == Some(t3dd_command::codes::INVALID_ARGUMENTS)
     };
     // A path as long as a path holds is taken; one character more is refused.
-    let relative = 4096 - "project:".len() - ".json".len();
-    let full = format!("project:{}.json", "a".repeat(relative));
+    let extension = t3dd_settings::JSON_EXTENSION_NAME;
+    let relative = 4096 - "project:".len() - ".".len() - extension.len();
+    let full = format!("project:{}.{extension}", "a".repeat(relative));
     assert_eq!(full.len(), 4096);
     let export = host.run("setting.export", &format!(r#"{{"path":"{full}"}}"#));
     assert_eq!(export.status, Status::Done, "{export:?}");
-    let long = format!("project:{}.json", "a".repeat(relative + 1));
+    let long = format!("project:{}.{extension}", "a".repeat(relative + 1));
     let export = host.run("setting.export", &format!(r#"{{"path":"{long}"}}"#));
     assert!(refused(&export), "{export:?}");
     // Within the bound in characters, beyond it in bytes: four bytes a character.
-    let wide = format!("project:{}.json", "\u{1F600}".repeat(1100));
+    let wide = format!("project:{}.{extension}", "\u{1F600}".repeat(1100));
     assert!(wide.chars().count() < 4096 && wide.len() > 4096);
     let export = host.run("setting.export", &format!(r#"{{"path":"{wide}"}}"#));
     assert!(refused(&export), "{export:?}");

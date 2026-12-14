@@ -790,7 +790,7 @@ fn shipped_files(
         };
         let json = path
             .extension()
-            .is_some_and(|extension| extension == "json");
+            .is_some_and(|extension| extension == t3dd_settings::JSON_EXTENSION_NAME);
         let document = if json {
             match serde_json::from_str::<Value>(&text) {
                 Ok(document) => document,

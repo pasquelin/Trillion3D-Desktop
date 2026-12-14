@@ -1410,7 +1410,7 @@ fn origin_row(source: &str, origin: &crate::source::FileOrigin, entries: usize) 
 fn format_word(path: &str, layer: crate::source::FileLayer) -> &'static str {
     match crate::commands::files::file_format(path, layer) {
         Ok(crate::file::SettingsFileFormat::Json) => crate::file::JSON_EXTENSION_NAME,
-        _ => crate::commands::edit::AUTHOR_EXTENSION_NAME,
+        _ => crate::file::AUTHOR_EXTENSION_NAME,
     }
 }
 
