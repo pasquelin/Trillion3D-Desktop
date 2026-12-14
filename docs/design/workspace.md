@@ -3304,6 +3304,17 @@ pub fn restore_kept_copy(ctx: &mut PersistCtx<'_>, path: &StoragePath, copy: u32
 
 **État de l'art (DEC-313)** : sans algorithme neuf ; les noms de Cargo (`Cargo.toml`, `Cargo.lock`, `target`) sont ceux de la documentation de Cargo, revérifiée le 2026-12-14 (https://doc.rust-lang.org/cargo/reference/build-cache.html : le dossier de build par défaut est `target` à la racine de l'espace de travail). **Défauts évités** : D14 ; les autres sans objet.
 
+**Amendement 55, « Le dossier de build, la sorte d'un programme et les statuts de sortie écrits une fois dans l'outillage et l'exemple de P0 »** — **à valider (relecture en cours)** (2026-12-14 ; écrit par l'implémenteur de `lot/doublons-44-restes`, parti de `develop` à `0420b3821`, pour la chasse aux doublons ; le mainteneur est absent (DEC-090) ; numéro vérifié libre le 2026-12-14 sur `develop` (`7eaac546c`) et sur toutes les branches locales (54 le plus haut) ; jumeau de `core.md` amendement 91 ; **aucune promesse retirée** (DEC-264), aucune dépendance externe neuve, aucun `unsafe`). Le statut et le bloc « Validation » ne changent pas.
+
+| # | Changement | Section |
+|---|------------|---------|
+| 1 | **`xtask`** : le dossier des builds d'une mesure (`build_time/layout.rs`, `TARGET_DIRECTORY`) s'écrit sur `DEFAULT_BUILD_FOLDER` (même nom, `target`) ; `BUILD_SETTINGS_TARGET` (`build_settings.rs`) sur `DEFAULT_BUILD_FOLDER` ; `CHECK_TARGET` (`bench_projects.rs`) sur `bench_runner::BENCH_TARGET` (`target/bench/check`, le même chemin, à côté des builds des bancs). Les essais (`build_time.rs`, `build_time/layout.rs`, `build_time/fresh.rs`, `build_time/series.rs`, `test_shaders.rs`, `bench_projects.rs`) prennent `DEFAULT_BUILD_FOLDER`, `DEFAULT_BUILD_SUBDIRECTORY`, `TARGET_DIRECTORY` et `BENCH_TARGET` au lieu d'écrire `target`, `target/xtask/build-time` ou `target/bench` ; ceux de `shipped_build.rs` et `workspace.rs` prennent `BINARY_KIND` au lieu de `"bin"` (le texte des descriptions de Cargo données en entrée reste écrit comme Cargo l'écrit) | §15.5 |
+| 2 | **L'exemple `p0-profilage`** dépend aussi de `t3dd_base` (couche 0 ; sa seule dépendance externe, `quanta`, que l'exemple construisait déjà avec l'instrumentation, sous `t3dd_profiling`, se construit désormais aussi sans elle : l'exemple n'est pas un membre par défaut, aucun build mesuré ne le compte) pour ses statuts de sortie, `t3dd_base::exit_status` (`core.md` amendement 91), au lieu de les écrire ; son essai `tests/run.rs` aussi, au lieu de les recopier | §15.5 |
+| 3 | **Reste écrit à part, et pourquoi** : `bench_runner` garde ses statuts (`EXIT_*`), sa FNV-1a, son `BENCH_TARGET` (`target/bench`) et son dossier de build (`pair/mod.rs`, `BUILD_FOLDER`), parce que les bancs ne dépendent d'aucune crate du moteur (l'amendement du tour 8) ; `bench/shared` est en outre en cours de reprise par `lot/doublons-42-bancs` | — |
+| 4 | **Ce qui change de visible** : rien. **Coût** : aucun | — |
+
+**État de l'art (DEC-313)** : sans algorithme. **Défauts évités** : D14 ; les autres sans objet.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
