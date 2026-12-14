@@ -137,46 +137,55 @@ pub fn child_opening() -> bool {
     true
 }
 
-/// The times of `series`, each opening in a fresh process: the binary of this test relaunched on
-/// the test `test`, [`OPENINGS`] times. `None` on a machine without an adapter at the floor.
-pub fn fresh_series(test: &str, series: Series) -> Option<Vec<Opening>> {
+/// The times of each of `series`, each opening in a fresh process: the binary of this test
+/// relaunched on the test `test`, [`OPENINGS`] times per series. The series take their turns one
+/// opening at a time, so that a load of the machine that comes and goes weighs on each alike and
+/// the medians compared stay comparable. `None` on a machine without an adapter at the floor.
+pub fn fresh_series<const N: usize>(test: &str, series: [Series; N]) -> Option<[Vec<Opening>; N]> {
     let binary =
         std::env::current_exe().unwrap_or_else(|error| panic!("the binary of the test: {error}"));
-    let mut openings = Vec::with_capacity(OPENINGS);
+    let mut openings: [Vec<Opening>; N] = core::array::from_fn(|_| Vec::with_capacity(OPENINGS));
     for _ in 0..OPENINGS {
-        let output = Command::new(&binary)
-            .args([
-                test,
-                "--exact",
-                "--ignored",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env(CHILD, series.name())
-            .output()
-            .unwrap_or_else(|error| panic!("the child runs: {error}"));
-        let said = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success(),
-            "the child of {series:?}: {said}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        if said.contains(SKIPPED) {
-            return None;
+        for (series, openings) in series.iter().zip(openings.iter_mut()) {
+            openings.push(fresh_opening(&binary, test, *series)?);
         }
-        let read = |what: &str| {
-            said.lines()
-                .find_map(|line| line.split_once(what))
-                .and_then(|(_, nanos)| nanos.split_whitespace().next()?.parse::<u64>().ok())
-                .map(Duration::from_nanos)
-                .unwrap_or_else(|| panic!("the child says {what:?}: {said}"))
-        };
-        openings.push(Opening {
-            whole: read(SAID),
-            table: read(TABLE_SAID),
-        });
     }
     Some(openings)
+}
+
+/// One opening of `series` in a fresh process, `None` on a machine without an adapter at the floor.
+fn fresh_opening(binary: &std::path::Path, test: &str, series: Series) -> Option<Opening> {
+    let output = Command::new(binary)
+        .args([
+            test,
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD, series.name())
+        .output()
+        .unwrap_or_else(|error| panic!("the child runs: {error}"));
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "the child of {series:?}: {said}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if said.contains(SKIPPED) {
+        return None;
+    }
+    let read = |what: &str| {
+        said.lines()
+            .find_map(|line| line.split_once(what))
+            .and_then(|(_, nanos)| nanos.split_whitespace().next()?.parse::<u64>().ok())
+            .map(Duration::from_nanos)
+            .unwrap_or_else(|| panic!("the child says {what:?}: {said}"))
+    };
+    Some(Opening {
+        whole: read(SAID),
+        table: read(TABLE_SAID),
+    })
 }
 
 /// The median and the interquartile range of `times`.
