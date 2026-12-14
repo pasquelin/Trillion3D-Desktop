@@ -86,9 +86,10 @@ pub use t3dd_base::{EncodeArg, RawHandle, TickIndex};
 /// `journal!(level, channel, subject = handle, tick = tick, "text", values…)`.
 ///
 /// The level is `trace`, `debug`, `info`, `warn` (or `warning`) or `error`; the channel a
-/// `&'static str` known at compile time. Each `{}` of the text takes the next value, written
-/// when the record is read; `{{` and `}}` write a brace, and any other brace does not compile,
-/// nor does a count of marks other than the count of values. The values are evaluated only
+/// `&'static str` known at compile time; the text too, written whole or joined from constants
+/// (`t3dd_base::joined_text!`, to cite a declared name by its constant). Each `{}` of the text
+/// takes the next value, written when the record is read; `{{` and `}}` write a brace, and any
+/// other brace does not compile, nor does a count of marks other than the count of values. The values are evaluated only
 /// when the level of the channel keeps the record, and each goes through its `EncodeArg`. The
 /// subject is a handle (`RawHandle` or a typed handle of `define_handle!`) and the step a
 /// `TickIndex`: they take two of the twelve places of the values, and readers filter on them.
@@ -120,7 +121,7 @@ pub use t3dd_base::{EncodeArg, RawHandle, TickIndex};
 /// ```
 #[macro_export]
 macro_rules! journal {
-    ($level:ident, $channel:expr, subject = $subject:expr, tick = $tick:expr, $format:literal $(, $value:expr)* $(,)?) => {{
+    ($level:ident, $channel:expr, subject = $subject:expr, tick = $tick:expr, $format:expr $(, $value:expr)* $(,)?) => {{
         let site: &'static $crate::JournalSite =
             $crate::journal_site!($level, $channel, $format $(, $value)*);
         if site.is_enabled() {
@@ -137,7 +138,7 @@ macro_rules! journal {
             );
         }
     }};
-    ($level:ident, $channel:expr, $format:literal $(, $value:expr)* $(,)?) => {{
+    ($level:ident, $channel:expr, $format:expr $(, $value:expr)* $(,)?) => {{
         let site: &'static $crate::JournalSite =
             $crate::journal_site!($level, $channel, $format $(, $value)*);
         if site.is_enabled() {

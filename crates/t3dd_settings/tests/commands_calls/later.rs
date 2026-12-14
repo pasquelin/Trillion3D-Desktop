@@ -69,8 +69,7 @@ fn machine_check_freezes_once_read() -> Outcome {
 #[test]
 fn preview_freezes_once_read() -> Outcome {
     let mut host = with_project();
-    let facts =
-        json!({"prefix": "calls.", "facts": [{"name": "cpu.allowed_units", "value": "16"}]});
+    let facts = json!({"prefix": "calls.", "facts": [{"name": t3dd_settings::fact_names::CPU_ALLOWED_UNITS, "value": "16"}]});
     let preview = host.run_later("setting.get", &facts.to_string());
     assert_eq!(preview.status, Status::Done, "{preview:?}");
     let states = &preview

@@ -159,7 +159,7 @@ pub(crate) fn settle(
 /// The value the file of the project of the host of the tests gives a setting, which
 /// `the_window_reads_the_value_of_the_project_file` reads.
 pub(crate) const PROJECT_VALUE: (&str, t3dd_settings::SettingValue) = (
-    "history.max_steps",
+    t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
     t3dd_settings::SettingValue::Unsigned(777),
 );
 

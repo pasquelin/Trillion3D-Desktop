@@ -49,9 +49,6 @@ use crate::boot::error::{self, EngineError};
 /// The module the facade declares its two sets for: the foundation.
 pub(crate) const FACADE_MODULE: ModuleName = ModuleName("engine");
 
-/// The module of the world, whose sets the facade inscribes.
-const ECS_MODULE: ModuleName = ModuleName("ecs");
-
 /// The sets `EngineCoreSettings` gathers: the crates of layer 0 and the engine.
 pub(crate) fn engine_core_sets() -> impl Iterator<Item = &'static SettingSetDecl> {
     MEMORY_SETS
@@ -127,7 +124,7 @@ pub(crate) fn inscribe_every_set(
     }
     // The world's, then the placement's, where the count of passes of the propagation is read.
     for set in t3dd_ecs::settings::inscribed_sets() {
-        inscribe(builder, ECS_MODULE, set)?;
+        inscribe(builder, t3dd_ecs::MODULE_NAME, set)?;
     }
     builder.declare_keys(t3dd_frame::FAMILY_KEYS, families);
     for set in t3dd_frame::SETTING_SETS {

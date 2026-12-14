@@ -8,7 +8,7 @@ use t3dd_settings::{
 
 /// The bytes the process may use, a fact that applies at once when it falls and waits when it
 /// grows.
-const ALLOWED: &str = "memory.allowed_bytes";
+const ALLOWED: &str = t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES;
 
 /// Applies `facts` (none: a batch of nothing) at the instant `now`.
 fn apply(registry: &mut SettingsRegistry, facts: Option<FactSet>, now: u64) {

@@ -134,3 +134,7 @@ pub use t3dd_ecs_macros::{
 
 #[doc(hidden)]
 pub use stage::support as __support;
+
+/// Fixed (format): the module of the world, which its nodes belong to and whose sets the facade
+/// inscribes.
+pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("ecs");
