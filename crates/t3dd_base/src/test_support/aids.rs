@@ -395,3 +395,62 @@ pub fn lists_every_variant<T: Copy + PartialEq + Debug>(
     }
     assert_eq!(chain, all, "ALL does not follow the chain of the variants");
 }
+
+/// Fixed (standard): the mark of a comment to the end of the line, in Rust.
+pub const LINE_COMMENT: &str = "//";
+
+/// Whether `line`, of Rust, is a comment alone: it begins with [`LINE_COMMENT`], its indent
+/// aside. The one filter of the tests that read a crate's source without its comments.
+pub fn is_comment_line(line: &str) -> bool {
+    line.trim_start().starts_with(LINE_COMMENT)
+}
+
+/// `line`, of Rust, without the comment that ends it: cut at the first [`LINE_COMMENT`] outside
+/// a string, never at one written inside a string.
+pub fn without_line_comment(line: &str) -> &str {
+    let mut in_string = false;
+    let mut escaped = false;
+    for (at, c) in line.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+        } else if c == '"' {
+            in_string = true;
+        } else if line
+            .get(at..)
+            .is_some_and(|rest| rest.starts_with(LINE_COMMENT))
+        {
+            return line.get(..at).unwrap_or(line);
+        }
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_comment_line, without_line_comment};
+
+    #[test]
+    fn a_comment_is_left_out_never_one_inside_a_string() {
+        assert!(is_comment_line("    // a comment"));
+        assert!(!is_comment_line("let a = 1; // a comment"));
+        assert_eq!(
+            without_line_comment("let a = 1; // a comment"),
+            "let a = 1; "
+        );
+        assert_eq!(
+            without_line_comment(r#"let url = "a//b"; // the link"#),
+            r#"let url = "a//b"; "#
+        );
+        assert_eq!(
+            without_line_comment(r#"let quote = "\"//"; x"#),
+            r#"let quote = "\"//"; x"#
+        );
+        assert_eq!(without_line_comment("no comment"), "no comment");
+    }
+}

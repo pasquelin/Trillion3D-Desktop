@@ -3,7 +3,7 @@
 //! notions and no ceiling (DEC-057), with references to the rules under their current names.
 
 use super::{DESIGNS, Found, SPECS};
-use crate::layout::SECTION_HEADING;
+use crate::layout::{MARKDOWN_EXTENSION, SECTION_HEADING, has_extension};
 use crate::repository::File;
 use crate::spec_index::{DEFAULTS, SPEC_HEAD, SPEC_INDEX};
 use crate::text::numbered_lines;
@@ -32,10 +32,10 @@ const DESIGN_SECTIONS: &[&str] = &[
     "## 16. Validation",
 ];
 
-/// The folder of the studies, and how the name of a study of Trillion3D starts and ends.
+/// The folder of the studies, and how the name of a study of Trillion3D starts; a study is a file
+/// of Markdown.
 const REFERENCES: &str = "docs/references";
 const STUDY_PREFIX: &str = "trillion3d-";
-const STUDY_SUFFIX: &str = ".md";
 /// The note every study of Trillion3D carries (DEC-057).
 const STUDY_NOTE: &str = "Notions, pas plafond (DEC-057)";
 /// Former references a study must no longer hold: the former name of the rule on Trillion3D,
@@ -59,7 +59,9 @@ fn kind(file: &File) -> Option<Kind> {
         (!NOT_DESIGNS.contains(&file.path.as_str())).then_some(Kind::Design)
     } else {
         directly_in(file, REFERENCES)
-            .filter(|name| name.starts_with(STUDY_PREFIX) && name.ends_with(STUDY_SUFFIX))
+            .filter(|name| {
+                name.starts_with(STUDY_PREFIX) && has_extension(name, MARKDOWN_EXTENSION)
+            })
             .map(|_| Kind::Study)
     }
 }
@@ -85,7 +87,7 @@ fn directly_in<'f>(file: &'f File, folder: &str) -> Option<&'f str> {
     file.path
         .strip_prefix(folder)
         .and_then(|rest| rest.strip_prefix('/'))
-        .filter(|name| !name.contains('/') && name.ends_with(".md"))
+        .filter(|name| !name.contains('/') && has_extension(name, MARKDOWN_EXTENSION))
 }
 
 /// Refuses each section of `sections` that no line of `text`, the text of `file`, holds, and,

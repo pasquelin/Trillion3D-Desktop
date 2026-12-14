@@ -18,9 +18,9 @@ pub(super) const LEAF_SOURCE: &str =
 /// library `tool`, a member that a plain `cargo build` leaves out.
 pub(super) fn fixture(label: &str) -> Result<TemporaryDirectory> {
     let directory = TemporaryDirectory::create(label);
-    directory.write(".gitignore", "/target/\n");
+    directory.write(t3dd_project::IGNORE_FILE, "/target/\n");
     directory.write(
-        "Cargo.toml",
+        crate::workspace::MANIFEST,
         "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\", \"app\", \"tool\"]\n\
          default-members = [\"crates/*\", \"app\"]\n",
     );
@@ -58,7 +58,9 @@ pub(super) fn described(directory: &TemporaryDirectory) -> Result<Workspace> {
     commit(directory)?;
     Ok(Workspace::new(
         directory.path().to_path_buf(),
-        directory.path().join("target"),
+        directory
+            .path()
+            .join(crate::workspace::DEFAULT_BUILD_FOLDER),
         Vec::new(),
         Vec::new(),
     ))
@@ -79,7 +81,9 @@ pub(super) fn options(measure: Measure) -> Result<Options> {
         // Named, relative to the fixture: never the default under the target directory, which
         // the environment of the check (`CARGO_TARGET_DIR`) or a configuration of Cargo may move
         // into one shared by every test, with one lock.
-        build_directory: Some(Path::new("target").join(DEFAULT_BUILD_SUBDIRECTORY)),
+        build_directory: Some(
+            Path::new(crate::workspace::DEFAULT_BUILD_FOLDER).join(DEFAULT_BUILD_SUBDIRECTORY),
+        ),
         keep_build_directory: false,
         cargo_color: settings.cargo_color.color(),
         trial_timeout: None,

@@ -591,11 +591,16 @@ mod tests {
         options.build_directory = None;
         // Planned, nothing is written yet: the directory comes with the preparation.
         let layout = Layout::plan(&workspace, directory.path(), &options)?;
-        assert!(!directory.path().join("target").exists());
+        assert!(
+            !directory
+                .path()
+                .join(crate::workspace::DEFAULT_BUILD_FOLDER)
+                .exists()
+        );
         layout.prepare()?;
         assert_eq!(
             layout.build,
-            Path::new("target").join(DEFAULT_BUILD_SUBDIRECTORY)
+            Path::new(crate::workspace::DEFAULT_BUILD_FOLDER).join(DEFAULT_BUILD_SUBDIRECTORY)
         );
         assert_eq!(layout.measure, layout.build.join("cold"));
         assert_eq!(
@@ -865,7 +870,10 @@ mod tests {
             "kept"
         );
         assert!(copy.join("crates/leaf/src/lib.rs").is_file());
-        assert!(!copy.join("target").exists(), "an ignored file was copied");
+        assert!(
+            !copy.join(crate::workspace::DEFAULT_BUILD_FOLDER).exists(),
+            "an ignored file was copied"
+        );
         assert!(
             !copy.join("measures").exists(),
             "the build directory copied itself"

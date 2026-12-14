@@ -606,7 +606,7 @@ mod tests {
     #[test]
     fn a_report_not_asked_for_leaves_nothing_on_the_disk() -> Result<()> {
         let outside = TemporaryDirectory::create("coverage-kept");
-        outside.write(".gitignore", "ignored/\n");
+        outside.write(t3dd_project::IGNORE_FILE, "ignored/\n");
         commit(&outside)?;
         let folder = outside.path().join("ignored/report");
         let heard = std::cell::RefCell::new(Vec::new());
@@ -967,7 +967,7 @@ mod tests {
     #[test]
     fn the_report_is_written_once_and_never_where_git_sees_it() -> Result<()> {
         let root = TemporaryDirectory::create("coverage-report");
-        root.write(".gitignore", "ignored/\n");
+        root.write(t3dd_project::IGNORE_FILE, "ignored/\n");
         commit(&root)?;
         let test = super::TestRun {
             ran: true,

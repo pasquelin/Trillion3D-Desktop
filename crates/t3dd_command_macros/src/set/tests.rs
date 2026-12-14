@@ -260,6 +260,47 @@ fn a_module_declared_elsewhere_is_named_by_its_path() -> Result<(), String> {
 }
 
 #[test]
+fn a_topic_declared_elsewhere_is_named_by_its_path() -> Result<(), String> {
+    let code = written(
+        quote!(module = "demo"),
+        quote! {
+            mod commands {
+                /// The demo stepped.
+                #[event_topic(name = crate::STEPPED_TOPIC)]
+                pub type SimStepped = NoResult;
+            }
+        },
+    )?;
+    // The constant itself, never a copy of its text; checked by the rule of the registry.
+    holds(&code, "name : crate :: STEPPED_TOPIC ,")?;
+    holds(
+        &code,
+        ":: t3dd_command :: grammar :: check_topic_name (crate :: STEPPED_TOPIC) . is_ok ()",
+    )?;
+    holds(
+        &code,
+        "The topic that `crate::STEPPED_TOPIC` names: The demo stepped.",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_topic_name_neither_text_nor_path_is_refused_by_its_form() -> Result<(), String> {
+    let text = refused(
+        quote!(module = "demo"),
+        quote! {
+            mod commands {
+                /// The demo stepped.
+                #[event_topic(name = 3)]
+                pub type SimStepped = NoResult;
+            }
+        },
+    )?;
+    holds(&text, "or `name = <path of the constant of its name>`")?;
+    Ok(())
+}
+
+#[test]
 fn a_module_neither_text_nor_path_is_refused_by_its_form() -> Result<(), String> {
     let text = refused(
         quote!(module = 3),

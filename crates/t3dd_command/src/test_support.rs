@@ -137,7 +137,7 @@ pub fn refusals_written_again(sources: &std::path::Path) -> std::io::Result<Vec<
 fn refusals_in(text: &str, words: &[&str], codes: &[String]) -> Vec<String> {
     let code: String = text
         .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
+        .filter(|line| !t3dd_base::test_support::is_comment_line(line))
         .collect::<Vec<_>>()
         .join("\n");
     let mut found: Vec<String> = words

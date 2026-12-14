@@ -16,6 +16,7 @@ use bench_runner::BENCH_FOLDER;
 
 use super::{DOCS, Found, MANIFEST, in_bench_results, is_manifest};
 use crate::crate_map::{CRATE_TABLE, table_rows};
+use crate::layout::MARKDOWN_EXTENSION;
 use crate::maintainer_rules::{ADMITTED_WORDS, OTHER_LANGUAGE_EXTENSIONS};
 use crate::repository::File;
 use crate::text::numbered_lines;
@@ -37,7 +38,6 @@ const CODE_EXTENSIONS: &[&str] = &[
 /// The user documentation, part of the engine; the rest of `docs/` is the development
 /// documentation, where the studied engine is studied and compared.
 const MANUAL: &str = "docs/manual";
-const SHEET_EXTENSION: &str = "md";
 
 /// How a text is read: as the text of a file, or as a name (of a file, a folder, a package,
 /// a crate).
@@ -74,7 +74,7 @@ pub fn file(file: &File, text: Option<&str>, found: &mut Found, words: &mut Word
         text_of_file(file, text, found, words);
     }
     let named = !(file.under(DOCS)
-        || (file.under(BENCH_FOLDER) && file.extension() == Some(SHEET_EXTENSION))
+        || (file.under(BENCH_FOLDER) && file.extension() == Some(MARKDOWN_EXTENSION))
         || in_bench_results(&file.path))
         || manual;
     if named && let Some(word) = refused(&file.path, Reading::Name, words) {

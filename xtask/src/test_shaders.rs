@@ -1101,7 +1101,7 @@ mod tests {
         data: &Path,
         force: bool,
     ) -> std::result::Result<Sealed, SealError> {
-        let target = root.join("target");
+        let target = root.join(crate::workspace::DEFAULT_BUILD_FOLDER);
         seal(&request(root, &target, settings, Some(data), true, force))
     }
 
@@ -1191,7 +1191,7 @@ mod tests {
                 needs: vec!["mesh_shader".to_owned()]
             }])?
         );
-        let mut beside = names(&root.join("target"))?;
+        let mut beside = names(&root.join(crate::workspace::DEFAULT_BUILD_FOLDER))?;
         beside.sort();
         assert_eq!(
             beside,
@@ -1346,7 +1346,7 @@ mod tests {
         let folder = TestFolder::new("seal-skipped");
         let root = folder.path().join("repository");
         write_file(&root.join("shaders/triangle.slang"), "triangle");
-        let target = root.join("target");
+        let target = root.join(crate::workspace::DEFAULT_BUILD_FOLDER);
         let data = folder.path().join("data");
         let settings = settings_of(&["shaders"], "");
         let without = passed(
@@ -1401,7 +1401,7 @@ mod tests {
         let folder = TestFolder::new("seal-named");
         let root = folder.path().join("repository");
         write_file(&root.join("tools/slangc"), "a program");
-        let target = root.join("target");
+        let target = root.join(crate::workspace::DEFAULT_BUILD_FOLDER);
         let data = folder.path().join("data");
         let missing = settings_of(&["shaders"], "tools/missing");
         assert!(matches!(

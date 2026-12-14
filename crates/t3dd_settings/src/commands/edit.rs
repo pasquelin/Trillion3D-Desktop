@@ -82,7 +82,7 @@ pub(crate) const AUTHOR_EXTENSION_NAME: &str = "toml";
 pub const AUTHOR_EXTENSION: &str = t3dd_base::joined_text!(".", AUTHOR_EXTENSION_NAME);
 /// Fixed (format): the file of the project, in the project: a name of format, the one every
 /// project has, which the facade and the tooling read from here.
-pub const PROJECT_FILE: &str = "settings/project.toml";
+pub const PROJECT_FILE: &str = t3dd_base::joined_text!("settings/project", AUTHOR_EXTENSION);
 /// Fixed (format): the folder of the platform files, in the project.
 pub const PLATFORMS_FOLDER: &str = "settings/platforms";
 /// Fixed (format): the folder of the files of profiles of the project.

@@ -180,7 +180,7 @@ mod tests {
              ## 10. Stack et dépendances\n\n### 3.6 Modules\n",
         );
         directory.write("docs/regles/04-stack-imposee.md", "# Stack\n");
-        directory.write(".gitignore", "/target/\n");
+        directory.write(t3dd_project::IGNORE_FILE, "/target/\n");
     }
 
     fn no_games() -> Settings {
@@ -202,7 +202,7 @@ mod tests {
             package_manifest(name, &format!("{metadata}{dependencies}"))
         };
         directory.write(
-            "Cargo.toml",
+            crate::workspace::MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\", \"tool\"]\n",
         );
         directory.write(
@@ -309,7 +309,7 @@ mod tests {
             directory.write(&format!("crates/{name}/src/lib.rs"), "");
         };
         directory.write(
-            "Cargo.toml",
+            crate::workspace::MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
         );
         crate_at(

@@ -2836,7 +2836,10 @@ fn say_left_over(module: ModuleName, left: LeftOver) {
         t3dd_journal::journal!(
             warn,
             "module",
-            "module.stop_left_over: the module {} left {} {} after its stop; the host removed them",
+            t3dd_base::joined_text!(
+                crate::commands::STOP_LEFT_OVER_TOPIC,
+                ": the module {} left {} {} after its stop; the host removed them"
+            ),
             module.0,
             count,
             kind

@@ -323,7 +323,7 @@ mod tests {
     /// and the effects.
     fn write_workspace(directory: &TemporaryDirectory) -> Result<()> {
         directory.write(
-            "Cargo.toml",
+            crate::workspace::MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\", \"games/*\"]\n",
         );
         let modules = [

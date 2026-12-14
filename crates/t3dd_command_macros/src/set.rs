@@ -28,7 +28,7 @@ use syn::{
 
 use crate::Refusals;
 use crate::attrs::{
-    CommandAttrs, Description, EffectWord, EndingAttr, ExampleAttr, ModuleAttr, ModuleOffWord,
+    CommandAttrs, Description, EffectWord, EndingAttr, ExampleAttr, ModuleOffWord, NameAttr,
     PhaseWord, PlayWord, PriorityWord, ResumableWord, ScopeWord, SetAttrs, TopicAttrs, UndoWord,
     Words, check_plan_attribute, word_named, word_of,
 };
@@ -404,8 +404,9 @@ struct Topic {
     alias: Ident,
     /// The static it makes, its alias in `SCREAMING_SNAKE_CASE`.
     static_name: Ident,
-    name: LitStr,
-    /// The text of the name, read once.
+    name: NameAttr,
+    /// The text of the name, read once; the path of its constant, as written, for a name
+    /// declared elsewhere.
     text: String,
     summary: String,
     vis: syn::Visibility,
@@ -1110,7 +1111,10 @@ fn read_topic(alias: &ItemType, attr: &Attribute, refusals: &mut Refusals) -> Op
         );
         return None;
     };
-    let text = name.value();
+    let text = match &name {
+        NameAttr::Text(name) => name.value(),
+        NameAttr::Declared(path) => path_text(path),
+    };
     if !alias.generics.params.is_empty() {
         refusals.at(
             alias.generics.span(),
@@ -1887,10 +1891,31 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
     let mut topic_statics = Vec::with_capacity(topics.len());
     for topic in topics {
         let static_name = &topic.static_name;
-        let (alias, name, vis) = (&topic.alias, &topic.name, &topic.vis);
+        let (alias, vis) = (&topic.alias, &topic.vis);
         let summary = LitStr::new(&topic.summary, alias.span());
-        let doc = format!("The topic `{}`: {}", topic.text, topic.summary);
-        let mut checks = name_checks(name, &topic.text, "topic", false);
+        let (name, doc, mut checks) = match &topic.name {
+            NameAttr::Text(name) => (
+                quote!(#name),
+                format!("The topic `{}`: {}", topic.text, topic.summary),
+                name_checks(name, &topic.text, "topic", false),
+            ),
+            NameAttr::Declared(path) => (
+                // The constant itself, checked at compile time by the rule the registry applies
+                // when it freezes: the same grammar as a name written here.
+                quote!(#path),
+                format!("The topic that `{}` names: {}", topic.text, topic.summary),
+                check_at(
+                    path.span(),
+                    &quote!(#c::grammar::check_topic_name(#path).is_ok()),
+                    &format!(
+                        "the topic that `{}` names is outside the grammar of names: \
+                         `domain.event` or `domain.subdomain.event`, segments `[a-z][a-z0-9_]*` \
+                         joined by dots, at most `t3dd_command::grammar::NAME_MAX_BYTES` bytes",
+                        topic.text
+                    ),
+                ),
+            ),
+        };
         checks.extend(summary_check(
             alias.span(),
             &topic.summary,
@@ -1924,7 +1949,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
         });
     }
     let (module, set_doc) = match &set.module {
-        Some(ModuleAttr::Text(module)) => {
+        Some(NameAttr::Text(module)) => {
             let check = segment_check(
                 module,
                 &format!(
@@ -1942,7 +1967,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
                 ),
             )
         }
-        Some(ModuleAttr::Declared(path)) => {
+        Some(NameAttr::Declared(path)) => {
             // The name is the declaration's, read where it is written: the set checks it as it
             // would a name written here, and its documentation names the constant.
             let shown = path_text(path);

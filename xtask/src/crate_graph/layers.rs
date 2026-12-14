@@ -277,7 +277,7 @@ mod tests {
             manifest: Path::new(ROOT)
                 .join(directory)
                 .join(name)
-                .join("Cargo.toml"),
+                .join(crate::workspace::MANIFEST),
             declared_layer: layer.map(DeclaredLayer::Number),
             targets: Vec::new(),
             path_dependencies: uses
@@ -294,7 +294,7 @@ mod tests {
         let names = members.iter().map(|member| member.name.clone()).collect();
         Workspace::new(
             PathBuf::from(ROOT),
-            Path::new(ROOT).join("target"),
+            Path::new(ROOT).join(crate::workspace::DEFAULT_BUILD_FOLDER),
             members,
             names,
         )

@@ -18,7 +18,9 @@ use crate::file::JSON_EXTENSION_NAME;
 use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
 use crate::file::text::{FLOAT_64_BITS, Plain, json_string, json_value};
-use crate::file::{AUTO, LineIndex, exact_fact_integer, unknown_name_message};
+use crate::file::{
+    AUTO, BYTE_ORDER_MARK_TEXT, LineIndex, exact_fact_integer, unknown_name_message,
+};
 use crate::index::{DeclIndex, Lookup};
 use crate::own::RegistrySettings;
 use crate::registry::CommandLineSetting;
@@ -246,7 +248,7 @@ fn read_set(
         }
     };
     // A byte-order mark is no part of a value, whatever the kind of the setting.
-    if text.starts_with('\u{feff}') {
+    if text.starts_with(BYTE_ORDER_MARK_TEXT) {
         return Err(refused(
             codes::ARGUMENT_INVALID,
             format!("{target}: the value begins with a byte-order mark (U+FEFF)"),

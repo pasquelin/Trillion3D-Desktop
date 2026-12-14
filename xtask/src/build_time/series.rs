@@ -41,7 +41,7 @@ use std::time::Instant;
 use bench_runner::serde_json;
 use bench_runner::{About, MachineSettings, Reason, Session, Stop, Written, refused};
 
-use super::{Options, Progress, ProgressEvent};
+use super::{JSON_EXTENSION, LOG_EXTENSION, Options, Progress, ProgressEvent};
 use crate::document;
 use crate::error::{Error, Result};
 use crate::process::{self, Surroundings};
@@ -63,12 +63,10 @@ pub const TRIAL_ARGUMENT: &str = "trial";
 /// of a workspace that sets none.
 const FALLBACK_TARGET: &str = crate::workspace::DEFAULT_BUILD_FOLDER;
 
-/// The extensions of the files of a series: its result, what the measure said, its result set
-/// aside, its result kept when it could not be written.
-const RESULT_EXTENSION: &str = "json";
-const LOG_EXTENSION: &str = "log";
-const FAILED_EXTENSION: &str = "failed.json";
-const UNWRITTEN_EXTENSION: &str = "unwritten.json";
+/// The extensions of the files of a series besides its result and what the measure said: its
+/// result set aside, its result kept when it could not be written.
+const FAILED_EXTENSION: &str = t3dd_base::joined_text!("failed.", JSON_EXTENSION);
+const UNWRITTEN_EXTENSION: &str = t3dd_base::joined_text!("unwritten.", JSON_EXTENSION);
 
 /// What a series is asked to do.
 #[derive(Debug, PartialEq, Eq)]
@@ -159,7 +157,7 @@ impl Files {
     fn in_folder(folder: PathBuf, name: &str) -> Self {
         let file = |extension: &str| folder.join(format!("{name}.{extension}"));
         Self {
-            result: file(RESULT_EXTENSION),
+            result: file(JSON_EXTENSION),
             log: file(LOG_EXTENSION),
             failed: file(FAILED_EXTENSION),
             unwritten: file(UNWRITTEN_EXTENSION),

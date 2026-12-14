@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use super::layout::{Layout, Tree, remove_if_present, text_of};
-use super::{Options, TRIAL_STEP};
+use super::{JSON_EXTENSION, LOG_EXTENSION, Options, TRIAL_STEP};
 use crate::document::Shape;
 use crate::error::{Error, FailureOutput, Result};
 use crate::process;
@@ -154,9 +154,6 @@ pub(crate) fn artifact_of(message: &Value) -> Result<Option<Artifact<'_>>> {
 
 /// Name of the log of the build that lists the units of a measure.
 const PRIMING_STEP: &str = "priming";
-
-/// The extension of what a build wrote on its error stream.
-const LOG_EXTENSION: &str = "log";
 
 /// Runs the builds of a measure.
 pub(super) struct Builder<'a> {
@@ -307,7 +304,7 @@ impl Builder<'_> {
     /// compiler. A build that produced nothing is refused: a measure of it would time
     /// nothing.
     pub(super) fn priming_build(&self) -> Result<(Vec<Unit>, String)> {
-        let (messages_path, messages) = self.log(PRIMING_STEP, "json")?;
+        let (messages_path, messages) = self.log(PRIMING_STEP, JSON_EXTENSION)?;
         let mut command = self.command()?;
         command
             .arg(MESSAGE_FORMAT)
@@ -1812,7 +1809,7 @@ mod tests {
         };
         let workspace = Workspace::new(
             root.clone(),
-            root.join("target"),
+            root.join(crate::workspace::DEFAULT_BUILD_FOLDER),
             vec![
                 member("core", "core/Cargo.toml"),
                 member("xcore", "x/core/Cargo.toml"),
