@@ -41,10 +41,8 @@ federation = []
 # The aids the tests of other crates share (`test_support`: the two forms of a world of the
 # tests; docs/design/commandes.md amendment 50 point 2). Asked only by a `[dev-dependencies]`;
 # what it opens is under `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so
-# no shipped build holds it (docs/regles/07-conventions-rust.md). It opens the aids of the
-# foundation it reads (`t3dd_base::test_support`, the filter of the lines of comment), under the
-# same two barriers.
-test-support = ["t3dd_base/test-support"]
+# no shipped build holds it (docs/regles/07-conventions-rust.md).
+test-support = []
 
 # The registry of commands (docs/design/commandes.md §4): the foundation types, the
 # engine's containers (bounded queues, rings, tables, content hashes, interned names) and
