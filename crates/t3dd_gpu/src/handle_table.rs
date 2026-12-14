@@ -13,6 +13,7 @@ use t3dd_base::RawHandle;
 use crate::backend::objects::NativeSlot;
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
+use crate::pipeline::state::PipelineTable;
 use crate::retire::DeviceObjects;
 use crate::tape::format::{HandleKind, HandleWord};
 
@@ -43,6 +44,8 @@ impl Resolved {
 #[derive(Clone, Copy)]
 pub struct HandleTable<'d> {
     objects: &'d DeviceObjects,
+    /// The pipelines: a pipeline resolves once it is ready.
+    pipelines: &'d PipelineTable,
 }
 
 impl core::fmt::Debug for HandleTable<'_> {
@@ -67,9 +70,17 @@ impl HandleTable<'_> {
         let read = match word.kind {
             HandleKind::Buffer => self.objects.buffers.live(raw, "buffer"),
             HandleKind::Texture => self.objects.textures.live(raw, "texture"),
-            // No table of pipelines nor of acceleration structures before their lots, and
-            // the upload ring is named by generation 0 alone.
-            HandleKind::Pipeline | HandleKind::Accel | HandleKind::Upload => {
+            // A pipeline lives once ready; one pending or failed is never recorded, so that only
+            // a kept tape replayed may name one, skipped.
+            HandleKind::Pipeline => {
+                return self
+                    .pipelines
+                    .live(raw)
+                    .map_or(Resolved::Stale, Resolved::Live);
+            }
+            // No table of acceleration structures before their lot, and the upload ring is named
+            // by generation 0 alone.
+            HandleKind::Accel | HandleKind::Upload => {
                 return Resolved::Stale;
             }
         };
@@ -86,6 +97,7 @@ impl GpuDevice {
     pub fn handles(&self) -> HandleTable<'_> {
         HandleTable {
             objects: &self.objects,
+            pipelines: &self.pipelines.shared.table,
         }
     }
 }

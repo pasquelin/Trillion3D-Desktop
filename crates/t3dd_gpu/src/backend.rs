@@ -16,10 +16,13 @@ use t3dd_collections::NameId;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
-use crate::model::identity::GpuAdapterInfo;
+use crate::model::identity::{DriverIdentity, GpuAdapterInfo};
 use crate::model::path::PathForces;
+use crate::pipeline::cache::CacheLoad;
+use crate::pipeline::desc::{PipelineDesc, SIGNATURE_BYTES, SealedArtifact, VerifiedPackage};
 use crate::settings::base::{BackendChoice, MetalApi, VulkanBinding};
 use crate::settings::memory::{GpuFlightSettings, ObjectOptions, within};
+use crate::settings::pipeline::{GpuPipelineCacheSettings, PipelineOptions};
 use crate::settings::surface::SurfaceOptions;
 use crate::settings::tape::TapeOptions;
 use crate::settings::watch::WatchOptions;
@@ -80,6 +83,8 @@ pub struct DeviceOptions {
     pub watch: WatchOptions,
     /// The table of its surfaces, and what a creation of a surface reads.
     pub surfaces: SurfaceOptions,
+    /// How its pipelines are made, and the folder of the cache of its driver.
+    pub pipelines: PipelineOptions,
 }
 
 impl DeviceOptions {
@@ -173,5 +178,93 @@ pub trait DeviceBackend:
     /// listing gave. Off the image: when a surface is made.
     fn drives_display(&self, _display: DisplayKey) -> Option<bool> {
         None
+    }
+
+    /// Verifies the signed table of a package of shaders by the boundary (§3.14, F8): the
+    /// signature under the key of the build, then the table read; the package it gives carries
+    /// the proof of the boundary, which `create_pipeline` reads back. No native call; off the
+    /// image, once per package. By default, the realization verifies none yet.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.artifact_unsealed`; by default `gpu.path_blocked`.
+    fn verify_package(
+        &self,
+        _table: &[u8],
+        _signature: &[u8; SIGNATURE_BYTES],
+    ) -> Result<VerifiedPackage, GpuError> {
+        Err(not_carried_yet("shader_seal"))
+    }
+
+    /// Makes the native object of the pipeline `desc` describes (§3.14): each stage compared with
+    /// the table of its package (its bytes, what it needs against what the device turned on at its
+    /// opening) before any native call. On a work of service of the module, as one indivisible
+    /// step, never on a worker of the image (amendment 67 line 7). By default, the realization
+    /// makes none yet.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.artifact_unsealed`, `gpu.artifact_needs_unsupported`,
+    /// `gpu.stencil_or_samples_unsupported`, `gpu.native_refused`; by default `gpu.path_blocked`.
+    fn create_pipeline(&self, _desc: &PipelineDesc<'_>) -> Result<NativeSlot, GpuError> {
+        Err(not_carried_yet("pipelines"))
+    }
+
+    /// Gives the API an archive of pipelines prepared off the game, sealed as an artifact (F27,
+    /// P118): its bytes compared with its table first. Off the image. By default, none is read.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.artifact_unsealed`; by default `gpu.path_blocked`.
+    fn load_sealed_archive(&self, _archive: &SealedArtifact<'_>) -> Result<(), GpuError> {
+        Err(not_carried_yet("pipeline_archive"))
+    }
+
+    /// Whether the device makes a pipeline from pieces made apart (§3.14, T-GPU-13). By default,
+    /// it does not.
+    fn carries_pipeline_pieces(&self) -> bool {
+        false
+    }
+
+    /// Whether the realization makes a pipeline that tests a stencil or draws several samples per
+    /// pixel (amendment 67 line 2 (d)): until it does, the layer refuses such a description before
+    /// any native call (`gpu.stencil_or_samples_unsupported`). By default, it makes neither.
+    fn makes_stencil_and_samples(&self) -> bool {
+        false
+    }
+
+    /// Reads the cache of the driver of `identity` (F27, P102, P117): the realization names its
+    /// file under the folder it received at its opening and reads it itself; a file it refuses
+    /// leaves the cache empty. At the opening, off the image. By default, it reads none.
+    fn load_pipeline_cache(
+        &self,
+        _identity: &DriverIdentity,
+        _settings: &GpuPipelineCacheSettings,
+    ) -> CacheLoad {
+        CacheLoad::Unsupported
+    }
+
+    /// Writes the cache of the driver of `identity` with what its API gives now (F27, P103): no
+    /// creation runs on the cache meanwhile, the layer holding it. Its bytes written. By default,
+    /// it writes none.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.native_refused` when the API or the system refused; by default `gpu.path_blocked`.
+    fn store_pipeline_cache(
+        &self,
+        _identity: &DriverIdentity,
+        _settings: &GpuPipelineCacheSettings,
+    ) -> Result<u64, GpuError> {
+        Err(not_carried_yet("native_pipeline_cache"))
+    }
+}
+
+/// The refusal of a method of the contract a realization does not write yet (`docs/design/gpu.md`
+/// amendment 10 lines 2 and 35): blocked by its name.
+fn not_carried_yet(capability: &'static str) -> GpuError {
+    GpuError::PathBlocked {
+        capability,
+        reason: "the realization does not carry it yet",
     }
 }

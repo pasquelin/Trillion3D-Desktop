@@ -533,12 +533,15 @@ impl<'d> PassRecorder<'d> {
         (self.pool.chunk_words() - LINK_WORDS - 1).min(MAX_COMMAND_WORDS)
     }
 
-    /// Binds `pipeline`.
+    /// Binds `pipeline`: one acquire load of its state, nothing waits (§3.14).
     ///
     /// # Errors
     ///
-    /// None yet: no pipeline is made before the lot of the pipelines; its state is read there.
+    /// `gpu.pipeline_not_ready` while its creation runs or after it failed, `gpu.stale_handle` for
+    /// a handle no pipeline of the device holds: nothing is recorded; the caller skips the draw or
+    /// binds a fallback.
     pub fn set_pipeline(&mut self, pipeline: PipelineId) -> Result<(), GpuError> {
+        self.device.check_pipeline_ready(pipeline)?;
         self.command(Opcode::SetPipeline, HandleWord::WORDS, |sink| {
             sink.handle(pipeline_word(pipeline));
         });

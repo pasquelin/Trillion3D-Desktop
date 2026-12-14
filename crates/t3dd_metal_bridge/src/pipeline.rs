@@ -30,7 +30,7 @@ use objc2_metal::{
     MTLPipelineOption, MTLPixelFormat, MTLPrimitiveType, MTLRenderPipelineDescriptor,
     MTLRenderPipelineState,
 };
-use t3dd_gpu_words::PUSH_DATA_HIGHEST_U32;
+use t3dd_gpu_words::{PUSH_DATA_HIGHEST_U32, WRITE_ALL};
 
 use crate::BridgeError;
 use crate::device::BridgeDevice;
@@ -49,130 +49,48 @@ pub struct ShaderEntry<'a> {
     pub function: &'a str,
 }
 
-/// How the vertices of a draw are put together.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PrimitiveKind {
-    /// Each vertex a point.
-    Points,
-    /// Each two vertices a line.
-    Lines,
-    /// Each vertex after the first ends a line.
-    LineStrip,
-    /// Each three vertices a triangle.
-    Triangles,
-    /// Each vertex after the second ends a triangle.
-    TriangleStrip,
-}
+pub use t3dd_gpu_words::{
+    BlendFactor, BlendOp, BlendState, BlendTerm, PrimitiveKind, WRITE_ALPHA, WRITE_BLUE,
+    WRITE_GREEN, WRITE_RED,
+};
 
-impl PrimitiveKind {
-    pub(crate) fn native(self) -> MTLPrimitiveType {
-        match self {
-            Self::Points => MTLPrimitiveType::Point,
-            Self::Lines => MTLPrimitiveType::Line,
-            Self::LineStrip => MTLPrimitiveType::LineStrip,
-            Self::Triangles => MTLPrimitiveType::Triangle,
-            Self::TriangleStrip => MTLPrimitiveType::TriangleStrip,
-        }
+/// The primitive of Metal of `kind`.
+pub(crate) fn native_primitive(kind: PrimitiveKind) -> MTLPrimitiveType {
+    match kind {
+        PrimitiveKind::Points => MTLPrimitiveType::Point,
+        PrimitiveKind::Lines => MTLPrimitiveType::Line,
+        PrimitiveKind::LineStrip => MTLPrimitiveType::LineStrip,
+        PrimitiveKind::Triangles => MTLPrimitiveType::Triangle,
+        PrimitiveKind::TriangleStrip => MTLPrimitiveType::TriangleStrip,
     }
 }
 
-/// What a term of a blending is multiplied by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BlendFactor {
-    /// Zero.
-    Zero,
-    /// One.
-    One,
-    /// The color the shader gives.
-    SourceColor,
-    /// One less the color the shader gives.
-    OneMinusSourceColor,
-    /// The alpha the shader gives.
-    SourceAlpha,
-    /// One less the alpha the shader gives.
-    OneMinusSourceAlpha,
-    /// The color held by the target.
-    DestinationColor,
-    /// One less the color held.
-    OneMinusDestinationColor,
-    /// The alpha held by the target.
-    DestinationAlpha,
-    /// One less the alpha held.
-    OneMinusDestinationAlpha,
-}
-
-impl BlendFactor {
-    fn native(self) -> MTLBlendFactor {
-        match self {
-            Self::Zero => MTLBlendFactor::Zero,
-            Self::One => MTLBlendFactor::One,
-            Self::SourceColor => MTLBlendFactor::SourceColor,
-            Self::OneMinusSourceColor => MTLBlendFactor::OneMinusSourceColor,
-            Self::SourceAlpha => MTLBlendFactor::SourceAlpha,
-            Self::OneMinusSourceAlpha => MTLBlendFactor::OneMinusSourceAlpha,
-            Self::DestinationColor => MTLBlendFactor::DestinationColor,
-            Self::OneMinusDestinationColor => MTLBlendFactor::OneMinusDestinationColor,
-            Self::DestinationAlpha => MTLBlendFactor::DestinationAlpha,
-            Self::OneMinusDestinationAlpha => MTLBlendFactor::OneMinusDestinationAlpha,
-        }
+/// The factor of Metal of `factor`.
+fn native_factor(factor: BlendFactor) -> MTLBlendFactor {
+    match factor {
+        BlendFactor::Zero => MTLBlendFactor::Zero,
+        BlendFactor::One => MTLBlendFactor::One,
+        BlendFactor::SourceColor => MTLBlendFactor::SourceColor,
+        BlendFactor::OneMinusSourceColor => MTLBlendFactor::OneMinusSourceColor,
+        BlendFactor::SourceAlpha => MTLBlendFactor::SourceAlpha,
+        BlendFactor::OneMinusSourceAlpha => MTLBlendFactor::OneMinusSourceAlpha,
+        BlendFactor::DestinationColor => MTLBlendFactor::DestinationColor,
+        BlendFactor::OneMinusDestinationColor => MTLBlendFactor::OneMinusDestinationColor,
+        BlendFactor::DestinationAlpha => MTLBlendFactor::DestinationAlpha,
+        BlendFactor::OneMinusDestinationAlpha => MTLBlendFactor::OneMinusDestinationAlpha,
     }
 }
 
-/// How the two terms of a blending are put together.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BlendOp {
-    /// Their sum.
-    Add,
-    /// The source less the destination.
-    Subtract,
-    /// The destination less the source.
-    ReverseSubtract,
-    /// The lower.
-    Min,
-    /// The higher.
-    Max,
-}
-
-impl BlendOp {
-    fn native(self) -> MTLBlendOperation {
-        match self {
-            Self::Add => MTLBlendOperation::Add,
-            Self::Subtract => MTLBlendOperation::Subtract,
-            Self::ReverseSubtract => MTLBlendOperation::ReverseSubtract,
-            Self::Min => MTLBlendOperation::Min,
-            Self::Max => MTLBlendOperation::Max,
-        }
+/// The operation of Metal of `op`.
+fn native_op(op: BlendOp) -> MTLBlendOperation {
+    match op {
+        BlendOp::Add => MTLBlendOperation::Add,
+        BlendOp::Subtract => MTLBlendOperation::Subtract,
+        BlendOp::ReverseSubtract => MTLBlendOperation::ReverseSubtract,
+        BlendOp::Min => MTLBlendOperation::Min,
+        BlendOp::Max => MTLBlendOperation::Max,
     }
 }
-
-/// One blending: the factors of the source and of the destination, and how they are put together.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BlendTerm {
-    /// The factor of the color the shader gives.
-    pub source: BlendFactor,
-    /// The factor of the color held.
-    pub destination: BlendFactor,
-    /// How the two are put together.
-    pub op: BlendOp,
-}
-
-/// The blending of a target: of its color, and of its alpha.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BlendState {
-    /// Of the color.
-    pub color: BlendTerm,
-    /// Of the alpha.
-    pub alpha: BlendTerm,
-}
-
-/// Fixed (format): the bits of `ColorTargetState::write_mask`: red, green, blue, alpha.
-pub const WRITE_RED: u8 = 1;
-/// See [`WRITE_RED`].
-pub const WRITE_GREEN: u8 = 1 << 1;
-/// See [`WRITE_RED`].
-pub const WRITE_BLUE: u8 = 1 << 2;
-/// See [`WRITE_RED`].
-pub const WRITE_ALPHA: u8 = 1 << 3;
 
 /// A target of color of a render pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -282,9 +200,6 @@ fn write_mask(mask: u8) -> MTLColorWriteMask {
         native | channel
     })
 }
-
-/// Fixed (format): the bits of `ColorTargetState::write_mask` that name a channel.
-const WRITE_ALL: u8 = WRITE_RED | WRITE_GREEN | WRITE_BLUE | WRITE_ALPHA;
 
 /// Checks the block of push data of a pipeline before any native call (P19, P45): at most
 /// [`PUSH_DATA_HIGHEST_U32`], the bytes of the block of zeros a pass binds in its place until a
@@ -441,12 +356,13 @@ impl BridgeDevice {
             match &color.blend {
                 Some(blend) => {
                     attachment.setBlendingState(MTL4BlendState::Enabled);
-                    attachment.setSourceRGBBlendFactor(blend.color.source.native());
-                    attachment.setDestinationRGBBlendFactor(blend.color.destination.native());
-                    attachment.setRgbBlendOperation(blend.color.op.native());
-                    attachment.setSourceAlphaBlendFactor(blend.alpha.source.native());
-                    attachment.setDestinationAlphaBlendFactor(blend.alpha.destination.native());
-                    attachment.setAlphaBlendOperation(blend.alpha.op.native());
+                    attachment.setSourceRGBBlendFactor(native_factor(blend.color.source));
+                    attachment.setDestinationRGBBlendFactor(native_factor(blend.color.destination));
+                    attachment.setRgbBlendOperation(native_op(blend.color.op));
+                    attachment.setSourceAlphaBlendFactor(native_factor(blend.alpha.source));
+                    attachment
+                        .setDestinationAlphaBlendFactor(native_factor(blend.alpha.destination));
+                    attachment.setAlphaBlendOperation(native_op(blend.alpha.op));
                 }
                 None => attachment.setBlendingState(MTL4BlendState::Disabled),
             }
@@ -480,12 +396,12 @@ impl BridgeDevice {
             attachment.setWriteMask(write_mask(color.write_mask));
             attachment.setBlendingEnabled(color.blend.is_some());
             if let Some(blend) = &color.blend {
-                attachment.setSourceRGBBlendFactor(blend.color.source.native());
-                attachment.setDestinationRGBBlendFactor(blend.color.destination.native());
-                attachment.setRgbBlendOperation(blend.color.op.native());
-                attachment.setSourceAlphaBlendFactor(blend.alpha.source.native());
-                attachment.setDestinationAlphaBlendFactor(blend.alpha.destination.native());
-                attachment.setAlphaBlendOperation(blend.alpha.op.native());
+                attachment.setSourceRGBBlendFactor(native_factor(blend.color.source));
+                attachment.setDestinationRGBBlendFactor(native_factor(blend.color.destination));
+                attachment.setRgbBlendOperation(native_op(blend.color.op));
+                attachment.setSourceAlphaBlendFactor(native_factor(blend.alpha.source));
+                attachment.setDestinationAlphaBlendFactor(native_factor(blend.alpha.destination));
+                attachment.setAlphaBlendOperation(native_op(blend.alpha.op));
             }
         }
         pipeline.setDepthAttachmentPixelFormat(

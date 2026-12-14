@@ -1,0 +1,848 @@
+//! The native pipelines of a device (`docs/design/gpu.md` §3.14, amendment 67): the layer
+//! compiles no shader; it makes the native object from the sealed artifacts `shader` gives, in the
+//! background, and keeps it.
+//!
+//! - **`create_pipeline` gives a handle at once**, `Pending`; the creation runs off the image as
+//!   an **indivisible step** of a work of the background of the module `gpu` (`JobTraits {
+//!   indivisible: true, blocking: false }`, `ordonnanceur.md` amendment 70, `core.md` amendment
+//!   86): the workers of service take it, never a worker of an image. It ends `Ready` or `Failed
+//!   { error }`, never fatal. Every API takes the same road (amendment 67 line 7): Metal 4 and
+//!   Metal 3 too, until a measure keeps their asynchronous form (line 6 (c)), Vulkan after its
+//!   creation by trial (line 8), and the reference backend.
+//! - **The works that create** (`gpu.pipeline.creation_works` of them at most) each take one
+//!   creation after another from one queue without a lock, one creation per step: the box of a
+//!   job is not made per pipeline, the works of a module stay within
+//!   `module.background_per_module`, and a loading of thousands of pipelines spreads on every
+//!   worker of service. NVIDIA advises to create the objects of pipelines "on worker threads
+//!   asynchronously", early (*Advanced API Performance: Pipeline State Objects*).
+//! - **A recording of a pipeline not ready is refused** (`gpu.pipeline_not_ready`), one acquire
+//!   load: what the caller does then (skip, bind a fallback) is the policy of `shader`. Nothing
+//!   waits.
+//! - **The counters of C-3** and `mark_loading_done`: a pipeline asked after the end of the
+//!   loading counts in `created_after_load`, and the module says it (`gpu.pipeline.created_after_load`).
+//! - **The end of a creation wakes who waits for it** (`watch_pipeline_ends`).
+//! - **The cache of the driver** is read at the opening, written at the end of the loading and at
+//!   the close, by one work that holds it alone while no creation runs (`cache.rs`).
+
+pub(crate) mod cache;
+pub(crate) mod desc;
+pub(crate) mod key;
+pub(crate) mod state;
+
+use core::mem;
+use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
+
+use t3dd_base::MonotonicClock;
+use t3dd_collections::{BoundedQueue, NameId};
+use t3dd_frame::conductor::WakeHandle;
+use t3dd_journal::journal;
+use t3dd_module::{
+    BackgroundContext, BackgroundStep, BackgroundWork, JobPriority, JobTraits, ModuleOpener,
+};
+
+use crate::backend::DeviceBackend;
+use crate::device::GpuDevice;
+use crate::model::error::GpuError;
+use crate::model::handles::PipelineId;
+use crate::model::identity::DriverIdentity;
+use crate::module::GPU_CHANNEL;
+use crate::pipeline::cache::CacheLoad;
+use crate::pipeline::desc::{
+    ConstantValue, FixedState, PieceUse, PipelineDesc, PipelineFallbacks, PipelineKind,
+    PipelineReads, SIGNATURE_BYTES, SealedArtifact, StageEntry, TARGET_SHAPE_COLORS_U32,
+    TargetShape, VerifiedPackage,
+};
+use crate::pipeline::state::{
+    EndWatchers, PipelineCountsReading, PipelineEnds, PipelineEntry, PipelineState, PipelineTable,
+};
+use crate::settings::pipeline::{GpuPipelineCacheSettings, PipelineOptions};
+
+/// A stage of a creation, owned: its bytes copied once at the request, its package shared.
+struct OwnedStage {
+    bytes: Box<[u8]>,
+    package: VerifiedPackage,
+    index: u32,
+    entry: NameId,
+}
+
+impl OwnedStage {
+    fn of(stage: &StageEntry<'_>) -> Self {
+        Self {
+            bytes: stage.artifact.bytes.into(),
+            package: stage.artifact.package.share(),
+            index: stage.artifact.index,
+            entry: stage.entry,
+        }
+    }
+
+    fn lent(&self) -> StageEntry<'_> {
+        StageEntry {
+            artifact: SealedArtifact {
+                bytes: &self.bytes,
+                package: &self.package,
+                index: self.index,
+            },
+            entry: self.entry,
+        }
+    }
+}
+
+/// The sort and the stages of a creation, owned.
+enum OwnedKind {
+    Render {
+        vertex: OwnedStage,
+        fragment: Option<OwnedStage>,
+    },
+    Mesh {
+        task: Option<OwnedStage>,
+        mesh: OwnedStage,
+        fragment: Option<OwnedStage>,
+    },
+    Compute {
+        kernel: OwnedStage,
+        group: [u32; t3dd_gpu_words::GROUP_AXES],
+    },
+    Tile {
+        tile: OwnedStage,
+    },
+}
+
+impl OwnedKind {
+    fn of(kind: &PipelineKind<'_>) -> Self {
+        match kind {
+            PipelineKind::Render { vertex, fragment } => Self::Render {
+                vertex: OwnedStage::of(vertex),
+                fragment: fragment.as_ref().map(OwnedStage::of),
+            },
+            PipelineKind::Mesh {
+                task,
+                mesh,
+                fragment,
+            } => Self::Mesh {
+                task: task.as_ref().map(OwnedStage::of),
+                mesh: OwnedStage::of(mesh),
+                fragment: fragment.as_ref().map(OwnedStage::of),
+            },
+            PipelineKind::Compute { kernel, group } => Self::Compute {
+                kernel: OwnedStage::of(kernel),
+                group: *group,
+            },
+            PipelineKind::Tile { tile } => Self::Tile {
+                tile: OwnedStage::of(tile),
+            },
+        }
+    }
+
+    fn lent(&self) -> PipelineKind<'_> {
+        match self {
+            Self::Render { vertex, fragment } => PipelineKind::Render {
+                vertex: vertex.lent(),
+                fragment: fragment.as_ref().map(OwnedStage::lent),
+            },
+            Self::Mesh {
+                task,
+                mesh,
+                fragment,
+            } => PipelineKind::Mesh {
+                task: task.as_ref().map(OwnedStage::lent),
+                mesh: mesh.lent(),
+                fragment: fragment.as_ref().map(OwnedStage::lent),
+            },
+            Self::Compute { kernel, group } => PipelineKind::Compute {
+                kernel: kernel.lent(),
+                group: *group,
+            },
+            Self::Tile { tile } => PipelineKind::Tile { tile: tile.lent() },
+        }
+    }
+}
+
+/// A creation asked and not yet run: its handle and its description, owned. Made at the request,
+/// off the image; its stages hold the bytes until the native object is made.
+struct Creation {
+    id: PipelineId,
+    name: NameId,
+    kind: OwnedKind,
+    constants: Box<[ConstantValue]>,
+    fixed: FixedState,
+    targets: TargetShape,
+    push_bytes: u32,
+    reads: PipelineReads,
+    pieces: PieceUse,
+    fallbacks: PipelineFallbacks,
+    account: t3dd_alloc::MemoryAccount,
+}
+
+impl Creation {
+    /// Makes the native object on `backend`: its description lent, its reads moved into it and
+    /// nothing copied.
+    fn make(
+        &mut self,
+        backend: &dyn DeviceBackend,
+    ) -> Result<crate::backend::objects::NativeSlot, GpuError> {
+        let reads = mem::take(&mut self.reads);
+        let desc = PipelineDesc {
+            name: self.name,
+            kind: self.kind.lent(),
+            constants: &self.constants,
+            fixed: self.fixed,
+            targets: self.targets,
+            push_bytes: self.push_bytes,
+            reads,
+            pieces: self.pieces,
+            fallbacks: self.fallbacks,
+            account: self.account,
+        };
+        backend.create_pipeline(&desc)
+    }
+}
+
+/// Who posts the works that create.
+enum Poster {
+    /// No module: every creation is refused, said by its state.
+    Unarmed,
+    /// The module `gpu`, for the life that opened the device.
+    Module(ModuleOpener),
+    /// The tests of the crate run each step themselves.
+    #[cfg(test)]
+    Manual,
+}
+
+/// What a step of a work that creates did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CreationStep {
+    /// A creation ran.
+    Ran,
+    /// None waits.
+    Empty,
+    /// The cache is being written: the creations wait for its end.
+    Held,
+}
+
+/// The cache of the driver as the layer holds it: the lock that keeps the creations off it while
+/// it is written, the request of a writing, what its reading at the opening gave.
+struct CacheHold {
+    /// Read by each creation, written by the work that writes the cache: no creation runs on the
+    /// cache while it is written (P103).
+    lock: RwLock<()>,
+    /// A writing is asked: the works that create take no new creation, so that it is not starved.
+    wanted: AtomicBool,
+    /// Created since the last writing.
+    dirty: AtomicBool,
+    /// The settings `gpu.pipeline_cache.*` in force.
+    settings: Mutex<GpuPipelineCacheSettings>,
+    /// What its reading at the opening gave.
+    loaded: CacheLoad,
+}
+
+/// What the pipelines of a device share with the works that create them.
+pub(crate) struct PipelineShared {
+    /// The table.
+    pub(crate) table: PipelineTable,
+    /// The creations asked and not yet taken: one per slot at most, never full.
+    queue: BoundedQueue<Box<Creation>>,
+    /// The works that create, running.
+    running: AtomicU32,
+    /// The works that create at most (`gpu.pipeline.creation_works`).
+    works: u32,
+    /// Who posts them.
+    poster: Mutex<Poster>,
+    /// The watchers of the ends.
+    ends: EndWatchers,
+    /// The ends a watcher holds.
+    ends_per_watcher: NonZeroUsize,
+    /// The cache of the driver.
+    cache: CacheHold,
+    /// The identity of the driver, the key of its cache.
+    identity: DriverIdentity,
+    /// The clock of the engine: the times of the creations.
+    clock: MonotonicClock,
+    /// The realization: the creations run it. Shared with the works that create, so that one that
+    /// ends after the device keeps it until then.
+    backend: Arc<dyn DeviceBackend>,
+}
+
+/// The part of a device that holds its pipelines.
+pub(crate) struct Pipelines {
+    pub(crate) shared: Arc<PipelineShared>,
+}
+
+impl Pipelines {
+    /// The pipelines of a device of `backend`, of `capacity` slots, reading `options`; its cache
+    /// read at once, off the image.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.processor_memory_refused` when its table is refused; `gpu.setting_out_of_range` for
+    /// a setting outside its range.
+    pub(crate) fn new(
+        capacity: u32,
+        options: &PipelineOptions,
+        identity: DriverIdentity,
+        clock: MonotonicClock,
+        backend: Arc<dyn DeviceBackend>,
+    ) -> Result<Self, GpuError> {
+        let works = options.creation_works()?.get();
+        let ends_per_watcher = options.ends_per_watcher()?;
+        options.cache.keep()?;
+        let loaded = if options.cache_folder.is_some() {
+            backend.load_pipeline_cache(&identity, &options.cache)
+        } else {
+            CacheLoad::Off
+        };
+        if let CacheLoad::Refused(refusal) = loaded {
+            journal!(
+                info,
+                GPU_CHANNEL,
+                "the cache of pipelines of the driver was refused ({}): it starts empty",
+                refusal.as_str()
+            );
+        }
+        let slots = NonZeroUsize::new(usize::try_from(capacity).unwrap_or(usize::MAX))
+            .unwrap_or(NonZeroUsize::MIN);
+        Ok(Self {
+            shared: Arc::new(PipelineShared {
+                table: PipelineTable::new(capacity)?,
+                queue: BoundedQueue::new(slots),
+                running: AtomicU32::new(0),
+                works,
+                poster: Mutex::new(Poster::Unarmed),
+                ends: EndWatchers::default(),
+                ends_per_watcher,
+                cache: CacheHold {
+                    lock: RwLock::new(()),
+                    wanted: AtomicBool::new(false),
+                    dirty: AtomicBool::new(false),
+                    settings: Mutex::new(options.cache.clone()),
+                    loaded,
+                },
+                identity,
+                clock,
+                backend,
+            }),
+        })
+    }
+}
+
+impl Drop for Pipelines {
+    /// Writes the cache at the close when a creation ran since its last writing: on the thread
+    /// the device ends on, its watcher's, never a worker of the image.
+    fn drop(&mut self) {
+        if self.shared.cache_to_write() {
+            self.shared.store_cache();
+        }
+    }
+}
+
+/// The work of the background that makes pipelines: one creation per step, as long as some wait.
+struct CreationWork {
+    shared: Arc<PipelineShared>,
+}
+
+impl BackgroundWork for CreationWork {
+    fn step(&mut self, ctx: &BackgroundContext<'_>) -> BackgroundStep {
+        if ctx.is_cancelled() {
+            self.shared.leave();
+            return BackgroundStep::Done;
+        }
+        match self.shared.run_one() {
+            CreationStep::Ran => BackgroundStep::Continue,
+            CreationStep::Held => {
+                self.shared.leave();
+                BackgroundStep::Done
+            }
+            CreationStep::Empty if self.shared.stay() => BackgroundStep::Continue,
+            CreationStep::Empty => BackgroundStep::Done,
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        "gpu.pipeline.create"
+    }
+}
+
+/// The work of the background that writes the cache of the driver, alone on it.
+struct CacheWork {
+    shared: Arc<PipelineShared>,
+}
+
+impl BackgroundWork for CacheWork {
+    fn step(&mut self, _ctx: &BackgroundContext<'_>) -> BackgroundStep {
+        self.shared.store_cache();
+        BackgroundStep::Done
+    }
+
+    fn name(&self) -> &'static str {
+        "gpu.pipeline_cache.write"
+    }
+}
+
+impl PipelineShared {
+    /// Whether the cache of the driver is to be written: read at the opening by a realization that
+    /// keeps one, and a creation ran since its last writing.
+    fn cache_to_write(&self) -> bool {
+        matches!(
+            self.cache.loaded,
+            CacheLoad::Absent | CacheLoad::Loaded { .. } | CacheLoad::Refused(_)
+        ) && self.cache.dirty.load(Ordering::Acquire)
+    }
+
+    fn poster(&self) -> MutexGuard<'_, Poster> {
+        self.poster.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The traits of the works that create: a person waits for the loading; after it, an
+    /// ordinary work.
+    fn creation_traits(&self) -> JobTraits {
+        JobTraits {
+            priority: if self.table.loading_done.load(Ordering::Acquire) {
+                JobPriority::Normal
+            } else {
+                JobPriority::Interactive
+            },
+            blocking: false,
+            indivisible: true,
+        }
+    }
+
+    /// Runs one creation waiting, unless the cache is being written.
+    pub(crate) fn run_one(&self) -> CreationStep {
+        if self.cache.wanted.load(Ordering::Acquire) {
+            return CreationStep::Held;
+        }
+        let guard = match self.cache.lock.try_read() {
+            Ok(guard) => guard,
+            Err(TryLockError::WouldBlock) => return CreationStep::Held,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        };
+        let Some(mut creation) = self.queue.pop() else {
+            return CreationStep::Empty;
+        };
+        let started = self.clock.now();
+        let made = creation.make(self.backend.as_ref());
+        drop(guard);
+        let took = self.clock.now().saturating_since(started);
+        self.table.end(creation.id, made, took);
+        self.cache.dirty.store(true, Ordering::Release);
+        self.ends.tell(creation.id);
+        // The bytes of its artifacts are given back here, on the worker of service.
+        drop(creation);
+        CreationStep::Ran
+    }
+
+    /// A work found nothing to create: whether it stays, taking again a creation asked between
+    /// its last look and its leaving. Leaves otherwise.
+    fn stay(&self) -> bool {
+        self.leave();
+        // A creation pushed after the look above and before the leave saw the work running and
+        // posted none: take its place again, while one is free.
+        !self.queue.is_empty() && self.enter()
+    }
+
+    /// A work leaves.
+    fn leave(&self) {
+        self.running.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    /// A place of a work taken, while one is free.
+    fn enter(&self) -> bool {
+        self.running
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |running| {
+                (running < self.works).then_some(running + 1)
+            })
+            .is_ok()
+    }
+
+    /// Posts the works that create, up to `gpu.pipeline.creation_works`, while creations wait.
+    /// Out of a step: at the request, or at node S3 after the cache was written.
+    pub(crate) fn post_works(self: &Arc<Self>) {
+        while !self.queue.is_empty() && !self.cache.wanted.load(Ordering::Acquire) && self.enter() {
+            let posted = match &*self.poster() {
+                Poster::Module(opener) => opener
+                    .spawn_background(
+                        Box::new(CreationWork {
+                            shared: Arc::clone(self),
+                        }),
+                        self.creation_traits(),
+                    )
+                    .map(|_| ())
+                    .map_err(|error| {
+                        journal!(
+                            warn,
+                            GPU_CHANNEL,
+                            "a work that creates pipelines was not posted ({}): the works running take the creations",
+                            error.code
+                        );
+                    }),
+                Poster::Unarmed => Err(()),
+                #[cfg(test)]
+                Poster::Manual => {
+                    self.leave();
+                    return;
+                }
+            };
+            if posted.is_err() {
+                self.leave();
+                if self.running.load(Ordering::Acquire) == 0 {
+                    self.fail_waiting();
+                }
+                return;
+            }
+        }
+    }
+
+    /// Fails every creation waiting: no work runs, and none may be posted.
+    fn fail_waiting(&self) {
+        let refused = GpuError::PathBlocked {
+            capability: "pipeline_creation",
+            reason: "no work of the background of the module gpu may make it: the module is stopped, or its works are all held",
+        };
+        while let Some(creation) = self.queue.pop() {
+            self.table.end(
+                creation.id,
+                Err(refused),
+                t3dd_base::NanoDuration::default(),
+            );
+            self.ends.tell(creation.id);
+        }
+    }
+
+    /// Writes the cache of the driver now, alone on it: the creations running end first, and no
+    /// new one starts until it is written. Off the image, on a work of service or at the close.
+    fn store_cache(&self) {
+        self.cache.wanted.store(true, Ordering::Release);
+        let guard = self
+            .cache
+            .lock
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let settings = self
+            .cache
+            .settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match self.backend.store_pipeline_cache(&self.identity, &settings) {
+            Ok(_) => self.cache.dirty.store(false, Ordering::Release),
+            Err(error) => journal!(
+                warn,
+                GPU_CHANNEL,
+                "the cache of pipelines of the driver was not written ({}): it is written again at the next end of a loading or at the close",
+                t3dd_base::HasErrorCode::code(&error)
+            ),
+        }
+        drop(guard);
+        self.cache.wanted.store(false, Ordering::Release);
+    }
+}
+
+/// The refusal of a description the layer itself makes before any native call.
+fn refused_early(desc: &PipelineDesc<'_>, device: &GpuDevice) -> Option<GpuError> {
+    let limits = &device.capabilities().profile().limits;
+    let carried = limits.color_targets.min(TARGET_SHAPE_COLORS_U32);
+    let asked = desc.targets.color_count();
+    if asked > carried {
+        return Some(GpuError::TargetsBeyondLimit { asked, carried });
+    }
+    let push_bytes = device
+        .tapes
+        .push_words
+        .saturating_mul(u32::try_from(size_of::<u32>()).unwrap_or(u32::MAX));
+    if desc.push_bytes > push_bytes {
+        return Some(GpuError::OutOfBounds {
+            what: t3dd_base::joined_text!(
+                "the pushed data of a pipeline, set by ",
+                crate::GpuPushSettings::PUSH_DATA_BYTES_NAME
+            ),
+        });
+    }
+    let fallbacks = [desc.fallbacks.branching, desc.fallbacks.neutral];
+    if fallbacks
+        .into_iter()
+        .flatten()
+        .any(|fallback| !device.pipelines.shared.table.is_live(fallback))
+    {
+        return Some(GpuError::StaleHandle {
+            object: "fallback pipeline",
+        });
+    }
+    let draws = !matches!(desc.kind, PipelineKind::Compute { .. });
+    if draws
+        && (desc.fixed.stencil.is_some() || desc.fixed.samples > 1)
+        && !device.backend_ref().makes_stencil_and_samples()
+    {
+        return Some(GpuError::StencilOrSamplesUnsupported);
+    }
+    if desc.pieces == PieceUse::Pieces && !device.backend_ref().carries_pipeline_pieces() {
+        return Some(GpuError::PathBlocked {
+            capability: "pipeline_pieces",
+            reason: "the device makes no pipeline from pieces",
+        });
+    }
+    None
+}
+
+impl GpuDevice {
+    /// Asks the pipeline `desc` describes (§3.14): its handle at once, `Pending`; the native object
+    /// is made off the image, by a work of the background of the module, and the pipeline ends
+    /// `Ready` or `Failed { error }`, never fatal (`pipeline_state`). Refused at once, its state
+    /// `Failed` before any native call: more targets than the device carries
+    /// (`gpu.targets_beyond_limit`), more pushed data than `gpu.push_data_bytes`
+    /// (`gpu.out_of_bounds`), a fallback that is not a live pipeline of this device
+    /// (`gpu.stale_handle`), pieces on a device that makes none (`gpu.path_blocked`); every slot
+    /// held: the handle of a slot that reads `gpu.table_full`. A pipeline asked after
+    /// `mark_loading_done` counts in `created_after_load` (C-3). Off the image: it copies the
+    /// bytes of its artifacts once, and posts a work while fewer than `gpu.pipeline.creation_works`
+    /// run.
+    pub fn create_pipeline(&self, desc: &PipelineDesc<'_>) -> PipelineId {
+        let shared = &self.pipelines.shared;
+        let after_load = shared.table.loading_done.load(Ordering::Acquire);
+        let entry = PipelineEntry {
+            name: desc.name,
+            sort: desc.kind.sort(),
+            targets: desc.targets,
+            reads: desc.reads.clone(),
+            fallbacks: desc.fallbacks,
+            account: desc.account,
+            after_load,
+            took: None,
+            error: None,
+        };
+        let Some(id) = shared.table.take(entry) else {
+            return PipelineTable::full_table_id();
+        };
+        shared.table.counts.asked.fetch_add(1, Ordering::Relaxed);
+        if after_load {
+            shared
+                .table
+                .counts
+                .after_load
+                .fetch_add(1, Ordering::Relaxed);
+            // The module says it at its service point (`gpu.pipeline.created_after_load`).
+            self.objects.ask_service();
+        }
+        if let Some(refusal) = refused_early(desc, self) {
+            shared
+                .table
+                .end(id, Err(refusal), t3dd_base::NanoDuration::default());
+            shared.ends.tell(id);
+            return id;
+        }
+        let creation = Box::new(Creation {
+            id,
+            name: desc.name,
+            kind: OwnedKind::of(&desc.kind),
+            constants: desc.constants.into(),
+            fixed: desc.fixed,
+            targets: desc.targets,
+            push_bytes: desc.push_bytes,
+            reads: desc.reads.clone(),
+            pieces: desc.pieces,
+            fallbacks: desc.fallbacks,
+            account: desc.account,
+        });
+        // One place per slot, and a slot is taken once: never full.
+        if shared.queue.push(creation).is_err() {
+            shared.table.end(
+                id,
+                Err(GpuError::TableFull {
+                    table: "creations of pipelines",
+                    capacity: t3dd_base::noise::saturated_u32(shared.queue.capacity()),
+                    setting: crate::GpuHandleSettings::MAX_PIPELINES_NAME,
+                }),
+                t3dd_base::NanoDuration::default(),
+            );
+            return id;
+        }
+        shared.post_works();
+        id
+    }
+
+    /// What the pipeline `id` is now: one acquire load, and the entry for a failure.
+    pub fn pipeline_state(&self, id: PipelineId) -> PipelineState {
+        self.pipelines.shared.table.state(id)
+    }
+
+    /// The table's word for `id`, for a recording: `gpu.pipeline_not_ready` while it is pending
+    /// or failed.
+    #[inline]
+    pub(crate) fn check_pipeline_ready(&self, id: PipelineId) -> Result<(), GpuError> {
+        self.pipelines.shared.table.check_ready(id)
+    }
+
+    /// What the pipeline `id` reads of the indices of resources (G-S2): a copy, off the image
+    /// (the compilation of a shape of the graph of rendering). `gpu.stale_handle` for a handle no
+    /// slot holds.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.stale_handle`.
+    pub fn pipeline_reads(&self, id: PipelineId) -> Result<PipelineReads, GpuError> {
+        self.pipeline_entry(id, |entry| entry.reads.clone())
+    }
+
+    /// The targets the pipeline `id` writes (G-S2), off the image.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.stale_handle`.
+    pub fn pipeline_targets(&self, id: PipelineId) -> Result<TargetShape, GpuError> {
+        self.pipeline_entry(id, |entry| entry.targets)
+    }
+
+    /// The two fallbacks given with the pipeline `id` (G-S2), off the image.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.stale_handle`.
+    pub fn pipeline_fallbacks(&self, id: PipelineId) -> Result<PipelineFallbacks, GpuError> {
+        self.pipeline_entry(id, |entry| entry.fallbacks)
+    }
+
+    /// What `read` reads of the entry of `id`: `gpu.stale_handle` for a handle no slot holds.
+    fn pipeline_entry<R>(
+        &self,
+        id: PipelineId,
+        read: impl FnOnce(&PipelineEntry) -> R,
+    ) -> Result<R, GpuError> {
+        self.pipelines
+            .shared
+            .table
+            .read_entry(id, read)
+            .ok_or(GpuError::StaleHandle { object: "pipeline" })
+    }
+
+    /// Verifies the signed table of a package of shaders (§3.14): its signature under the key of
+    /// the build, by the boundary of the realization; the package verified, its artifacts may be
+    /// given to `create_pipeline`. Off the image, once per package.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.artifact_unsealed` for a signature that does not verify, a table of another form or
+    /// that names a capability nobody knows; `gpu.path_blocked` on a realization that verifies no
+    /// package yet.
+    pub fn verify_package(
+        &self,
+        table: &[u8],
+        signature: &[u8; SIGNATURE_BYTES],
+    ) -> Result<VerifiedPackage, GpuError> {
+        self.backend_ref().verify_package(table, signature)
+    }
+
+    /// Gives the API an archive of pipelines prepared off the game and sealed as an artifact
+    /// (§3.14, F27, P118): its bytes compared with its table before the API reads them. Off the
+    /// image, at the loading.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.artifact_unsealed` for an archive outside its seal: nothing is given to the API;
+    /// `gpu.path_blocked` on a realization that reads no archive yet.
+    pub fn load_archive(&self, archive: &SealedArtifact<'_>) -> Result<(), GpuError> {
+        self.backend_ref().load_sealed_archive(archive)
+    }
+
+    /// Whether the device makes a pipeline from pieces made apart (`PieceUse::Pieces`): Vulkan's
+    /// libraries of pipelines, Metal 4's pipelines specialized from an unspecialized one, Direct3D
+    /// 12's partial programs, where the device carries them.
+    pub fn carries_pipeline_pieces(&self) -> bool {
+        self.backend_ref().carries_pipeline_pieces()
+    }
+
+    /// Says the loading ended (C-3): every pipeline asked from now on counts in
+    /// `created_after_load`. Called by the host once the scene is ready; the cache of the driver
+    /// is written then, by a work of the background. Once: a second call does nothing.
+    pub fn mark_loading_done(&self) {
+        let shared = &self.pipelines.shared;
+        if shared.table.loading_done.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if !shared.cache_to_write() {
+            return;
+        }
+        let traits = JobTraits {
+            priority: JobPriority::Normal,
+            blocking: true,
+            indivisible: true,
+        };
+        if let Poster::Module(opener) = &*shared.poster() {
+            let posted = opener.spawn_background(
+                Box::new(CacheWork {
+                    shared: Arc::clone(shared),
+                }),
+                traits,
+            );
+            if let Err(error) = posted {
+                journal!(
+                    warn,
+                    GPU_CHANNEL,
+                    "the writing of the cache of pipelines was not posted ({}): it is written at the close",
+                    error.code
+                );
+            }
+        }
+    }
+
+    /// The ends of the creations, from now on, for a watcher woken by `wake` at each end: what
+    /// `shader` takes at its installation, so that its gate of loading falls without polling.
+    pub fn watch_pipeline_ends(&self, wake: WakeHandle) -> PipelineEnds {
+        let shared = &self.pipelines.shared;
+        shared.ends.watch(shared.ends_per_watcher, wake)
+    }
+
+    /// What the counters of the pipelines say now (C-3).
+    pub fn pipeline_counts(&self) -> PipelineCountsReading {
+        self.pipelines.shared.table.counts()
+    }
+
+    /// What reading the cache of the driver at the opening gave.
+    pub fn pipeline_cache_load(&self) -> CacheLoad {
+        self.pipelines.shared.cache.loaded
+    }
+
+    /// Arms the creations of the device with the opener of the life of the module that opened it:
+    /// the works that create are posted under its name. Off the image, at the preparation.
+    pub(crate) fn arm_pipeline_creation(&self, opener: &ModuleOpener) {
+        *self.pipelines.shared.poster() = Poster::Module(opener.clone());
+    }
+
+    /// Takes the settings `gpu.pipeline_cache.*` changed while the device runs: the identities
+    /// kept and the largest cache, read at the next writing.
+    pub(crate) fn set_pipeline_cache_settings(&self, settings: &GpuPipelineCacheSettings) {
+        *self
+            .pipelines
+            .shared
+            .cache
+            .settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = settings.clone();
+    }
+
+    /// Posts again the works that create, once the cache was written: at node S3, after the end
+    /// of the work that wrote it.
+    pub(crate) fn resume_pipeline_creation(&self) {
+        self.pipelines.shared.post_works();
+    }
+}
+
+#[cfg(test)]
+impl GpuDevice {
+    /// For the tests: the creations are run by the test, step by step, as a work would.
+    pub(crate) fn create_by_hand(&self) {
+        *self.pipelines.shared.poster() = Poster::Manual;
+    }
+
+    /// For the tests: one step of a work that creates.
+    pub(crate) fn creation_step(&self) -> CreationStep {
+        self.pipelines.shared.run_one()
+    }
+
+    /// For the tests: writes the cache now, as the work of the end of the loading does.
+    pub(crate) fn store_pipeline_cache_now(&self) {
+        self.pipelines.shared.store_cache();
+    }
+}
+
+#[cfg(test)]
+mod tests;

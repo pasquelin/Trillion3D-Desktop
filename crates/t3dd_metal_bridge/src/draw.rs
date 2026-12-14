@@ -894,7 +894,7 @@ impl NativeBatch {
             encoder.setDepthStencilState(state);
         });
         work.pipeline = Some(PosedRender {
-            primitive: posed.primitive.native(),
+            primitive: crate::pipeline::native_primitive(posed.primitive),
             push_bytes: posed.push_bytes,
         });
         self.parts.native.work = OpenWork::Render(work);

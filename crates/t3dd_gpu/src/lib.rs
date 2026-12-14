@@ -57,6 +57,7 @@ mod model {
     pub(crate) mod path;
 }
 mod module;
+mod pipeline;
 mod queue;
 mod readback;
 #[cfg(any(test, feature = "reference-backend"))]
@@ -67,6 +68,7 @@ mod settings {
     pub(crate) mod base;
     pub(crate) mod memory;
     pub(crate) mod metal;
+    pub(crate) mod pipeline;
     pub(crate) mod surface;
     pub(crate) mod tape;
     pub(crate) mod timing;
@@ -146,6 +148,18 @@ pub use model::path::{
     BlockReason, Link, LinkSet, PathForces, PathId, PathRow, PathState, Technique,
 };
 pub use module::{GpuModule, MODULE_NAME, RefusedWhy, say_refused_adapter};
+pub use pipeline::cache::{
+    CacheLoad, CacheRefusal, cache_file, read_cache, write_cache, written_bytes,
+};
+pub use pipeline::desc::{
+    CompareOp, ConstantValue, CullMode, DepthBias, DepthState, FieldSource, FillMode, FixedState,
+    FrontFace, PieceUse, PipelineDesc, PipelineFallbacks, PipelineKind, PipelineReads,
+    PipelineSort, RasterState, ReadField, SIGNATURE_BYTES, SealedArtifact, ShaderStages,
+    StageEntry, StencilFace, StencilOp, StencilState, TARGET_SHAPE_COLORS, TargetBlend,
+    TargetShape, VerifiedPackage,
+};
+pub use pipeline::key::{DynamicStates, PipelineKey};
+pub use pipeline::state::{PipelineCountsReading, PipelineEnds, PipelineState};
 pub use queue::timeline::TimelinePoint;
 pub use queue::{QueueMap, QueueRole, QueueService};
 pub use readback::{ReadOutcome, ReadRefused, ReadSource, ReadTicket, ReadbackRing};
@@ -164,6 +178,9 @@ pub use settings::memory::{
     SAMPLER_SLOTS_LOWEST,
 };
 pub use settings::metal::{GpuMetalTimesSettings, PresentedTimes};
+pub use settings::pipeline::{
+    CACHE_BYTES_GROWTH, GpuPipelineCacheSettings, GpuPipelineSettings, PipelineOptions,
+};
 pub use settings::surface::{FinalCopyChoice, GpuSurfaceSettings, SurfaceOptions, WINDOW_MAX};
 pub use settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
@@ -177,6 +194,10 @@ pub use settings::watch::{
 pub use submit::{BackgroundState, BackgroundSubmit, BackgroundTicket, SubmitTask};
 pub use surface::{DisplayLinkControl, GpuSurface, MainThreadToken, PresentTicket, SurfaceImage};
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};
+pub use t3dd_gpu_words::{
+    BlendFactor, BlendOp, BlendState, BlendTerm, PathSet, PrimitiveKind, WRITE_ALL, WRITE_ALPHA,
+    WRITE_BLUE, WRITE_GREEN, WRITE_RED,
+};
 pub use tape::cut::{
     AccessMask, Layout, PassKinds, StageMask, SubresourceRange, SyncCut, read_cuts,
 };

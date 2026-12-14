@@ -720,6 +720,12 @@ setting gpu.objects.max_pipelines
 setting gpu.objects.max_textures
 setting gpu.objects.table_chunk_slots
 setting gpu.path.force.*
+setting gpu.pipeline.creation_works
+setting gpu.pipeline.ends_per_watcher
+setting gpu.pipeline_cache.enable
+setting gpu.pipeline_cache.folder
+setting gpu.pipeline_cache.keep_identities
+setting gpu.pipeline_cache.max_bytes
 setting gpu.pools.background
 setting gpu.pools.image_cases
 setting gpu.pools.max_growth_factor

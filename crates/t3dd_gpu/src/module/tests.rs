@@ -169,6 +169,7 @@ pub(crate) fn commands() -> Outcome<Arc<Registry>> {
         },
     );
     builder.add_set(&commands::memory::SET)?;
+    builder.add_set(&commands::pipeline::SET)?;
     Ok(Arc::new(builder.freeze()?))
 }
 
@@ -1287,6 +1288,7 @@ fn host_with_commands(
     );
     builder.add_set(&commands::SET)?;
     builder.add_set(&commands::memory::SET)?;
+    builder.add_set(&commands::pipeline::SET)?;
     builder.add_set(&commands::read::SET)?;
     builder.publish(Box::new(host.board()))?;
     let registry = Arc::new(builder.freeze()?);

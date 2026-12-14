@@ -21,15 +21,16 @@ use t3dd_ecs::World;
 use t3dd_journal::{JournalLevel, journal};
 use t3dd_module::codes::PREPARE_INTERRUPTED;
 use t3dd_module::{
-    FactOutbox, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
-    PreparedModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    BackgroundDone, FactOutbox, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener,
+    PrepareContext, PreparedModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
-use t3dd_settings::fact_names::{GPU_ADAPTER_COUNT, HOST_PROFILE, OS_VERSION};
+use t3dd_settings::fact_names::{GPU_ADAPTER_COUNT, HOST_PROFILE, OS_VERSION, USER_CACHE_DIR};
 use t3dd_settings::{DeclaredKey, FactSet, FactValue, FieldBits, SettingSetDecl, SettingSetValue};
 use t3dd_tasks::{DedicatedContext, DedicatedSpec, TaskError};
 
 use crate::backend::{BackendOptions, DeviceOptions, Realization};
 use crate::commands;
+use crate::commands::pipeline::PipelineService;
 use crate::commands::status::{GPU_RESOURCES, GpuState, OpenedBy, STATE_RESOURCE};
 use crate::device::GpuDevice;
 use crate::facts;
@@ -48,6 +49,9 @@ use crate::settings::memory::{
     GpuRetireSettings, GpuTableSettings, GpuUploadSettings, ObjectOptions, carry_memory_setting,
 };
 use crate::settings::metal::GpuMetalTimesSettings;
+use crate::settings::pipeline::{
+    GpuPipelineCacheSettings, GpuPipelineSettings, PipelineOptions, carry_pipeline_setting,
+};
 use crate::settings::surface::{GpuSurfaceSettings, SurfaceOptions, carry_surface_setting};
 use crate::settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
@@ -115,6 +119,8 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuSurfaceSettings::DECL,
     GpuTimingSettings::DECL,
     GpuMetalTimesSettings::DECL,
+    GpuPipelineSettings::DECL,
+    GpuPipelineCacheSettings::DECL,
 ];
 
 /// Fixed (format): the name of the thread that opens a device (amendment 52).
@@ -604,6 +610,7 @@ struct Values {
     tapes: TapeOptions,
     watch: WatchOptions,
     surfaces: SurfaceOptions,
+    pipelines: PipelineOptions,
     /// The clock of the engine the preparation gives; none outside a preparation.
     clock: Option<MonotonicClock>,
 }
@@ -651,6 +658,11 @@ impl Values {
                 timing: context.settings_or_default(GpuTimingSettings::DECL),
                 metal: context.settings_or_default(GpuMetalTimesSettings::DECL),
             },
+            pipelines: pipeline_options(
+                context.settings_or_default(GpuPipelineSettings::DECL),
+                context.settings_or_default(GpuPipelineCacheSettings::DECL),
+                context.facts(),
+            ),
             clock: Some(context.clock()),
         }
     }
@@ -689,11 +701,35 @@ impl Values {
             tapes: self.tapes.clone(),
             watch: self.watch.clone(),
             surfaces: self.surfaces.clone(),
+            pipelines: self.pipelines.clone(),
         };
         // The places of the reserves checked before any opening: refused here by the name of
         // the setting to change, as every opening refuses them again.
         options.image_case_bound()?;
         Ok(options)
+    }
+}
+
+/// What a device reads of its pipelines: the settings, and the folder of the cache of its driver
+/// under the folder of cache of the person the fact `os.user_cache_dir` gives, for this program.
+fn pipeline_options(
+    pipeline: GpuPipelineSettings,
+    cache: GpuPipelineCacheSettings,
+    facts: &FactSet,
+) -> PipelineOptions {
+    let user_cache = match facts.get(USER_CACHE_DIR) {
+        FactValue::Text(text) if !text.is_empty() => Some(std::path::PathBuf::from(&**text)),
+        _ => None,
+    };
+    let program = std::env::current_exe()
+        .ok()
+        .and_then(|path| Some(path.file_stem()?.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| crate::MODULE_NAME.0.to_owned());
+    let cache_folder = cache.folder_under(user_cache, &program);
+    PipelineOptions {
+        pipeline,
+        cache,
+        cache_folder,
     }
 }
 
@@ -743,6 +779,7 @@ impl ModuleDefinition for GpuModule {
         declared.commands(&commands::memory::SET);
         declared.commands(&commands::read::SET);
         declared.commands(&commands::surface::SET);
+        declared.commands(&commands::pipeline::SET);
         declared.resources(&GPU_RESOURCES);
         declared.stop_wait(GpuDeviceSettings::CLOSE_WAIT_MS_NAME);
         Ok(declared)
@@ -781,6 +818,8 @@ impl ModuleDefinition for GpuModule {
                 // What may fail is done on `Opened` whole: dropped, its device goes before its
                 // system.
                 let objects = ObjectService::new(context, &mut opened.device)?;
+                let pipelines = PipelineService::new(context)?;
+                opened.device.arm_pipeline_creation(context.opener());
                 let opener = context.opener();
                 opened
                     .device
@@ -810,6 +849,7 @@ impl ModuleDefinition for GpuModule {
                     allow_software,
                     adapter_count,
                     objects,
+                    pipelines,
                 };
                 Ok(Box::new(Prepared {
                     live: Some(live),
@@ -846,6 +886,8 @@ struct Live {
     adapter_count: u64,
     /// The service of the objects of the device.
     objects: ObjectService,
+    /// The service of its pipelines.
+    pipelines: PipelineService,
 }
 
 impl Drop for Live {
@@ -951,6 +993,15 @@ impl RunningModule for Running {
             carry_tape_setting(device, values);
             carry_watch_setting(device, values);
             carry_surface_setting(device, values);
+            carry_pipeline_setting(device, values);
+        }
+    }
+
+    fn background_done(&mut self, _done: BackgroundDone, _ctx: &mut ServiceContext<'_>) {
+        // Its works are the creations of pipelines and the writing of their cache: the end of one
+        // may let the creations held by a writing go on.
+        if let Some(device) = self.live.as_ref().and_then(|live| live.device.as_ref()) {
+            device.resume_pipeline_creation();
         }
     }
 
@@ -971,6 +1022,7 @@ impl RunningModule for Running {
         // wait for it: they find the reservoir grown.
         device.serve_tapes();
         live.objects.serve(device, state.as_mut());
+        live.pipelines.serve(device);
         if let Some(state) = &mut state
             && let Some(number) = state.reread_due()
         {

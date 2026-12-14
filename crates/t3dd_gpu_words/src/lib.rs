@@ -5,7 +5,8 @@
 //! the stages, the accesses and the sorts of passes of a cut, the names of the paths, the colour
 //! space of a surface, the metadata of a high dynamic range, what a time of presentation is, what
 //! a display link is made with, the two bounds of the settings a boundary holds as its structure,
-//! and the codes of the refusals of the domain `gpu`.
+//! the primitives and the blendings of the fixed state of a pipeline, and the codes of the
+//! refusals of the domain `gpu`.
 //!
 //! Data and their rules only: no state, no `unsafe`, no call to a system or to an API, no
 //! allocation. The layer re-exports every word under its own path; a boundary takes them as they
@@ -18,6 +19,7 @@ mod batch;
 mod bounds;
 mod memory;
 mod path;
+mod pipeline;
 mod queue;
 mod surface;
 mod sync;
@@ -25,7 +27,11 @@ mod sync;
 pub use batch::{BatchKind, GROUP_AXES};
 pub use bounds::{PUSH_DATA_HIGHEST, PUSH_DATA_HIGHEST_U32, SAMPLER_SLOTS_LOWEST};
 pub use memory::{BufferUsage, Footprint, MemoryKind, RegionOutcome, TextureFormat, TextureUsage};
-pub use path::PathId;
+pub use path::{PathId, PathSet};
+pub use pipeline::{
+    BlendFactor, BlendOp, BlendState, BlendTerm, PrimitiveKind, WRITE_ALL, WRITE_ALPHA, WRITE_BLUE,
+    WRITE_GREEN, WRITE_RED,
+};
 pub use queue::QueueRole;
 pub use surface::{
     DisplayLinkDesc, DisplayLinkSink, FrameRateRange, HdrMetadata, PresentedKind, SurfaceColorSpace,

@@ -3488,6 +3488,7 @@ version = "0.0.0"
 dependencies = [
  "allocation-counter",
  "atomic_refcell",
+ "ed25519-compact",
  "png",
  "raw-window-handle",
  "t3dd_alloc",

@@ -21,6 +21,7 @@ use crate::model::capability::{GpuCapabilities, step_of_limit, widen_limit};
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::{DriverIdentity, GpuAdapterInfo};
+use crate::pipeline::Pipelines;
 use crate::retire::{DeviceObjects, widen};
 use crate::submit::BackgroundWork;
 use crate::surface::table::SurfaceTable;
@@ -91,6 +92,8 @@ pub struct GpuDevice {
     /// The handle that asks the conductor for an image, taken by the module from the board of
     /// the outputs once per device: a service point that made a resource ready asks one.
     image_requests: OnceLock<ImageRequestHandle>,
+    /// Its pipelines: dropped before the realization, its cache written as they drop.
+    pub(crate) pipelines: Pipelines,
     /// The realization, shared with the watcher alone, which gives its share back before the
     /// watch above ends.
     pub(crate) backend: Arc<dyn DeviceBackend>,
@@ -115,7 +118,15 @@ impl GpuDevice {
         backend: Box<dyn DeviceBackend>,
         clock: MonotonicClock,
     ) -> Result<Self, GpuError> {
+        let backend: Arc<dyn DeviceBackend> = Arc::from(backend);
         let objects = DeviceObjects::new(&capabilities, options, backend.as_ref())?;
+        let pipelines = Pipelines::new(
+            objects.sizes.max_pipelines,
+            &options.pipelines,
+            identity,
+            clock,
+            Arc::clone(&backend),
+        )?;
         let natives = objects.queues.native_count();
         let in_flight = options.objects.flight.images_in_flight_capacity;
         let background = BackgroundWork::new(
@@ -155,8 +166,9 @@ impl GpuDevice {
             surfaces: Arc::new(SurfaceTable::new(&options.surfaces, in_flight)?),
             gate: Arc::new(ImageGate::new(options)?),
             image_requests: OnceLock::new(),
+            pipelines,
             capabilities,
-            backend: Arc::from(backend),
+            backend,
             system: BoundedQueue::new(NonZeroUsize::MIN),
         })
     }

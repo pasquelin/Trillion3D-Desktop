@@ -294,6 +294,12 @@ impl ReferenceObjects {
         self.ranks.fresh_taken()
     }
 
+    /// The number of its device, which its native slots carry: the pipelines of the device carry
+    /// it too.
+    pub(super) fn device(&self) -> u32 {
+        self.device
+    }
+
     /// Its slots: the ranks the shapes and the contents of the execution count too.
     pub(super) fn capacity(&self) -> u32 {
         t3dd_base::noise::saturated_u32(self.words.len())
