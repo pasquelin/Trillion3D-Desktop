@@ -1,7 +1,7 @@
 //! What opens, off the frame, what a background work keeps beyond its own end: lanes,
-//! dedicated threads, tasks of fixed payload, timers and priming tasks. A clonable handle on
-//! the shared state of the scheduler, given only to whom the owner of the scheduler hands it —
-//! never to a node of a step, where opening a lane would allocate.
+//! dedicated threads, tasks of fixed payload, timers, priming tasks and jobs in steps. A
+//! clonable handle on the shared state of the scheduler, given only to whom the owner of the
+//! scheduler hands it — never to a node of a step, where opening a lane would allocate.
 //!
 //! Each opening calls the very function `Scheduler` calls, so it refuses with the same errors.
 //! A thread or a timer may be opened for a module: the tables of the scheduler then note the
@@ -18,6 +18,7 @@ use t3dd_base::{ModuleName, NanoDuration};
 use t3dd_topology::ThreadClass;
 
 use crate::fixed::{TaskKind, TaskPayload};
+use crate::job::{JobHandle, JobTraits, SteppedJob, SteppedJobState};
 use crate::lane::{Lane, LaneSpec};
 use crate::participant::{AttachedThread, Shared, TaskError, attach_main, post_fixed_outside};
 use crate::priming::{Priming, PrimingSpec};
@@ -64,6 +65,40 @@ impl TaskOpener {
     /// The shared state, while the scheduler lives.
     fn shared(&self) -> Result<Arc<Shared>, TaskError> {
         self.shared.upgrade().ok_or(TaskError::Stopping)
+    }
+
+    /// Starts `job`, a job in steps of the engine, as `JobSpawner::spawn_job` — the same
+    /// function: the same errors, the same sense (`ordonnanceur.md` amendment 70 point 2). The
+    /// way `ModuleOpener` posts a work of the background in the name of a module.
+    ///
+    /// # Errors
+    ///
+    /// `task.job_table_full`, `task.blocking_without_worker`, `task.stopping` — the scheduler
+    /// gone included.
+    pub fn spawn_job(
+        &self,
+        job: Box<dyn SteppedJob>,
+        traits: JobTraits,
+    ) -> Result<JobHandle, TaskError> {
+        crate::job::spawn_stepped(&*self.shared()?, job, traits)
+    }
+
+    /// Cancels the job of `handle`, as `JobSpawner::cancel_job`: whether it was still there;
+    /// false once the scheduler is gone.
+    pub fn cancel_job(&self, handle: JobHandle) -> bool {
+        self.shared
+            .upgrade()
+            .is_some_and(|shared| crate::job::cancel_stepped(&shared, handle))
+    }
+
+    /// What the job of `handle` is now, as `JobSpawner::job_state`; `Finished` once the
+    /// scheduler is gone.
+    pub fn job_state(&self, handle: JobHandle) -> SteppedJobState {
+        self.shared
+            .upgrade()
+            .map_or(SteppedJobState::Finished, |shared| {
+                crate::job::stepped_state(&shared, handle)
+            })
     }
 
     /// Opens a lane, as `Scheduler::open_lane`: it allocates the queue of the lane.

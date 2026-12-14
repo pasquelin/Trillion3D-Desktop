@@ -13,6 +13,12 @@
 //! hold no place of the cap of the blocking tasks, then the blocking ones, which each hold one.
 //! Their takes, the release of a place of that cap, and the sleep of a waited worker follow the
 //! order of point 5 (h) of that amendment, written here once.
+//!
+//! An indivisible step (amendment 70) goes to the global shelf of the band `Deferred`, or to the
+//! shelves of the waited steps; neither is a frame worker's. While an indivisible job holds a
+//! place and a run of a frame band is open, an attached participant takes neither those global
+//! shelves nor counts them as its work (`indivisible_held_back`): a step it took then would keep
+//! the image waiting for its one piece. Its own queues and the other shelves stay its own.
 
 use core::sync::atomic::{Ordering, fence};
 
@@ -136,14 +142,20 @@ impl Seeker {
             .or_else(|| self.band(shared, Band::Frame, false))
             .or_else(|| {
                 if serves_service() {
+                    // Read once the bands of a frame are empty: one load while no indivisible
+                    // job lives.
+                    let held_back = indivisible_held_back(shared);
                     self.band(shared, Band::Service, false)
-                        .or_else(|| self.band(shared, Band::Deferred, false))
+                        .or_else(|| self.band_with(shared, Band::Deferred, false, !held_back))
                         .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
                         // What was posted for the workers of service before they went
                         // (amendment 24 point 11), or what they leave waiting: never left
                         // waiting for them.
                         .or_else(|| self.blocking(shared, Band::Service, capped))
                         .or_else(|| {
+                            if held_back {
+                                return None;
+                            }
                             waited_for_service(
                                 shared,
                                 capped.then(|| Releaser::of(self.occupant)),
@@ -176,6 +188,14 @@ impl Seeker {
     /// `tail`: a slow helper leaves the last task of a queue to the fast family.
     #[inline]
     fn band(&mut self, shared: &Shared, band: Band, tail: bool) -> Option<Found> {
+        self.band_with(shared, band, tail, true)
+    }
+
+    /// One band, as `band`; without `global`, its global shelf is left out — what an attached
+    /// participant does to the band `Deferred` while an indivisible step may wait there during
+    /// an open run (`indivisible_held_back`).
+    #[inline]
+    fn band_with(&mut self, shared: &Shared, band: Band, tail: bool, global: bool) -> Option<Found> {
         let found = |task| Found {
             task,
             band,
@@ -195,7 +215,8 @@ impl Seeker {
             return Some(task);
         }
         let shelf = Shelf::Band(band);
-        if (!tail || shared.globals.len(shelf) >= TAIL_LEAST)
+        if global
+            && (!tail || shared.globals.len(shelf) >= TAIL_LEAST)
             && let Some(task) = crate::job::take_shelf(shared, shelf)
         {
             return Some(found(task));
@@ -581,6 +602,16 @@ pub(crate) fn waited_leaves(shared: &Shared, counted_free: bool) {
     }
 }
 
+/// Whether an attached participant leaves the global shelf of the band `Deferred` and the
+/// shelves of the waited steps alone now: an indivisible job holds a place, and a run of a frame
+/// band is open (`ordonnanceur.md` amendment 70 point 1) — the reading `runs_open == 0` of
+/// `between_runs`, without the flag `task.frame_helps_background`, which rules the frame workers
+/// alone. One load while no indivisible job lives.
+#[inline]
+pub(crate) fn indivisible_held_back(shared: &Shared) -> bool {
+    shared.jobs.indivisible_live() && shared.runs_open.load(Ordering::Acquire) > 0
+}
+
 /// Whether the frame workers take background work now: allowed, and no run of a frame band
 /// open.
 #[inline]
@@ -672,6 +703,13 @@ pub(crate) enum SleeperWork {
 
 /// What a sleeper of `family` would take now (see `SleeperWork`).
 pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
+    sleeper_work_of(shared, family, false)
+}
+
+/// What a sleeper of `family` would take now; `held_back`, the global shelf of the band
+/// `Deferred` and the shelves of the waited steps left out, as an attached participant leaves
+/// them while an indivisible step may wait there during an open run (`indivisible_held_back`).
+fn sleeper_work_of(shared: &Shared, family: Family, held_back: bool) -> SleeperWork {
     match family {
         Family::Frame => {
             if shared.frame_waiting() {
@@ -690,10 +728,12 @@ pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
         Family::Service => {
             // The tasks of a frame it helps with first, in the order of `find` (amendment 11
             // point 2): one function says what a worker of service takes.
-            if service_helps_with_frame(shared)
-                || band_has(shared, Band::Service)
-                || band_has(shared, Band::Deferred)
-            {
+            let deferred = if held_back {
+                band_queues_hold(shared, Band::Deferred, 1)
+            } else {
+                band_has(shared, Band::Deferred)
+            };
+            if service_helps_with_frame(shared) || band_has(shared, Band::Service) || deferred {
                 return SleeperWork::Anyone;
             }
             let only_workers = if shared.family_size(Family::Service) > 0 {
@@ -711,7 +751,8 @@ pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
             // The waited steps, for a sleeper of service only while no waited worker is free:
             // those that do not block, and the blocking ones while a place is (amendment 42
             // point 6 (m)): never a wake for nothing.
-            if shared.waited_free.load(Ordering::SeqCst) == 0
+            if !held_back
+                && shared.waited_free.load(Ordering::SeqCst) == 0
                 && (!shared.globals.is_empty(Shelf::WaitedUncapped)
                     || (running < most && !shared.globals.is_empty(Shelf::Waited)))
             {
@@ -760,7 +801,8 @@ pub(crate) fn has_work(shared: &Shared, occupant: Occupant, place: usize) -> boo
             inbox_has()
                 || sleeper_work(shared, Family::Frame) == SleeperWork::Anyone
                 || (shared.family_size(Family::Service) == 0
-                    && sleeper_work(shared, Family::Service) == SleeperWork::Anyone)
+                    && sleeper_work_of(shared, Family::Service, indivisible_held_back(shared))
+                        == SleeperWork::Anyone)
         }
         // A waited worker reads `waited_has_work` in its own sleep, never this.
         Occupant::AttachedMain | Occupant::Free | Occupant::WaitedWorker => inbox_has(),

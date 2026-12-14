@@ -2376,6 +2376,16 @@ pub(crate) fn close_frame_run(shared: &Shared) {
     if before == Ok(1) && !shared.globals.is_empty(Shelf::DeferredForFrame) {
         notify(shared, Family::Frame, 0);
     }
+    // An indivisible step an attached participant left during the run, without a worker of
+    // service, is its own again (`ordonnanceur.md` amendment 70 point 1): one load while no
+    // indivisible job lives.
+    if before == Ok(1)
+        && shared.jobs.indivisible_live()
+        && shared.family_size(Family::Service) == 0
+        && !shared.globals.is_empty(Shelf::Band(crate::queue::Band::Deferred))
+    {
+        notify(shared, Family::Service, 0);
+    }
 }
 
 /// The timer slack of the calling thread (frame.md §3.16): under Linux and Android, by
