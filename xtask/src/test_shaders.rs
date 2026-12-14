@@ -75,7 +75,7 @@ const SLANGC_TARGET: [&str; 2] = ["-target", "metallib"];
 const SLANGC_OUTPUT_OPTION: &str = "-o";
 
 /// Fixed (format): the extension of a source of a shader.
-const SOURCE_EXTENSION: &str = "slang";
+const SOURCE_EXTENSION: &str = conformity_check::layout::SLANG_EXTENSION;
 
 /// Fixed (format): the extension of an artifact of Metal.
 const ARTIFACT_EXTENSION: &str = "metallib";
@@ -109,22 +109,16 @@ const OLD_SUFFIX: &str = "old";
 
 /// Fixed (format): what starts a line of the head of a source that names the capabilities it
 /// needs of the device, separated by commas (docs/design/workspace.md, amendment 50, point 6).
-const NEEDS_MARK: &str = "// t3dd-needs:";
+const NEEDS_MARK: &str =
+    t3dd_base::joined_text!(crate::rust_text::LINE_COMMENT, " ", NEEDS_WORD, ":");
 
 /// Fixed (format): the word of [`NEEDS_MARK`]: a line that holds it and cannot be read as one,
 /// or that lies past the head of its source, is refused.
 const NEEDS_WORD: &str = "t3dd-needs";
 
-/// Fixed (format): the mark of the order of the bytes a source may start with, skipped.
-const BYTE_ORDER_MARK: char = '\u{feff}';
-
 /// Fixed (structure): what is added to the name of the package for the file whose lock a seal
 /// holds while it reads, sweeps, makes and puts the package in place.
 const LOCK_SUFFIX: &str = "lock";
-
-/// Fixed (format): what starts a line of comment of a source: the head of a source is its first
-/// lines of comment, the empty lines among them skipped.
-const COMMENT_MARK: &str = "//";
 
 /// Fixed (format): what separates two capabilities on a line [`NEEDS_MARK`] starts.
 const NEEDS_SEPARATOR: char = ',';
@@ -591,11 +585,13 @@ pub fn version_numbers(version: &str) -> [u64; VERSION_NUMBERS] {
 /// judge: its list lives in `t3dd_gpu`, which the tooling does not take
 /// (docs/design/workspace.md, amendment 50, point 14).
 fn needs_of(shown: &str, text: &str) -> Result<Vec<String>> {
-    let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
+    let text = text
+        .strip_prefix(bench_runner::BYTE_ORDER_MARK)
+        .unwrap_or(text);
     let mut needs: Vec<String> = Vec::new();
     let mut in_head = true;
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        in_head = in_head && line.starts_with(COMMENT_MARK);
+        in_head = in_head && line.starts_with(crate::rust_text::LINE_COMMENT);
         if !line.contains(NEEDS_WORD) {
             continue;
         }
@@ -1054,6 +1050,7 @@ mod tests {
     use crate::settings::TestShadersSettings;
     #[cfg(unix)]
     use crate::test_support::TemporaryDirectory;
+    use crate::workspace::DEFAULT_BUILD_FOLDER;
 
     /// The outcome of a test: an error of the tool or of the system fails it.
     type Outcome = std::result::Result<(), Box<dyn std::error::Error>>;
@@ -1105,7 +1102,7 @@ mod tests {
         data: &Path,
         force: bool,
     ) -> std::result::Result<Sealed, SealError> {
-        let target = root.join("target");
+        let target = root.join(DEFAULT_BUILD_FOLDER);
         seal(&request(root, &target, settings, Some(data), true, force))
     }
 
@@ -1195,7 +1192,7 @@ mod tests {
                 needs: vec!["mesh_shader".to_owned()]
             }])?
         );
-        let mut beside = names(&root.join("target"))?;
+        let mut beside = names(&root.join(DEFAULT_BUILD_FOLDER))?;
         beside.sort();
         assert_eq!(
             beside,
@@ -1350,7 +1347,7 @@ mod tests {
         let folder = TestFolder::new("seal-skipped");
         let root = folder.path().join("repository");
         write_file(&root.join("shaders/triangle.slang"), "triangle");
-        let target = root.join("target");
+        let target = root.join(DEFAULT_BUILD_FOLDER);
         let data = folder.path().join("data");
         let settings = settings_of(&["shaders"], "");
         let without = passed(
@@ -1405,7 +1402,7 @@ mod tests {
         let folder = TestFolder::new("seal-named");
         let root = folder.path().join("repository");
         write_file(&root.join("tools/slangc"), "a program");
-        let target = root.join("target");
+        let target = root.join(DEFAULT_BUILD_FOLDER);
         let data = folder.path().join("data");
         let missing = settings_of(&["shaders"], "tools/missing");
         assert!(matches!(

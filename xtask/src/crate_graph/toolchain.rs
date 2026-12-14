@@ -294,7 +294,7 @@ mod tests {
             "tools/web-export/src/main.rs",
             "#![feature(thread_local)]\n",
         );
-        directory.write(".gitignore", "/ignored/\n");
+        directory.write(t3dd_project::IGNORE_FILE, "/ignored/\n");
         directory.write("ignored/rust-toolchain.toml", "");
         commit(&directory)?;
         let root = directory.path();

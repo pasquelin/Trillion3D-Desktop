@@ -62,16 +62,13 @@ const MODULE_FOLDER_FILES: &[&str] = &[MODULE_FILE, LIBRARY_ROOT, PROGRAM_ROOT];
 /// What separates the parts of the path of an item of Rust.
 pub const PATH_SEPARATOR: &str = "::";
 
-/// The manifest that makes a folder a package.
-const PACKAGE_MANIFEST: &str = "Cargo.toml";
-
 /// Fixed (standard): the folders of a package that Cargo gives to its tests, its benches and its
 /// examples, and the folder of builds that Cargo makes by default: none is the code of the
 /// engine (reglages.md §3.15), so a package named by a path is read without them.
-const PACKAGE_FOLDERS_LEFT_OUT: [&[&str]; 2] = [CRATE_ROOT_FOLDERS, &[BUILDS_FOLDER]];
-
-/// Fixed (standard): the folder of builds that Cargo makes by default, beside a manifest.
-const BUILDS_FOLDER: &str = "target";
+const PACKAGE_FOLDERS_LEFT_OUT: [&[&str]; 2] = [
+    CRATE_ROOT_FOLDERS,
+    &[crate::workspace::DEFAULT_BUILD_FOLDER],
+];
 
 /// The folder of the programs of a package, in its `src`, whose every file is the root of one.
 const PROGRAMS_FOLDER: &str = "bin";
@@ -383,7 +380,7 @@ pub(crate) fn crate_root(file: &Path) -> bool {
         return false;
     };
     let named = |place: &Path, wanted: &str| place.file_name().is_some_and(|held| held == wanted);
-    let package = |place: &Path| place.join(PACKAGE_MANIFEST).is_file();
+    let package = |place: &Path| place.join(crate::workspace::MANIFEST).is_file();
     let roots_folder = |place: &Path| {
         (named(place, PROGRAMS_FOLDER) && place.parent().is_some_and(|up| named(up, SOURCE_FOLDER)))
             || (CRATE_ROOT_FOLDERS.iter().any(|held| named(place, held))
@@ -457,7 +454,7 @@ fn plain_file(path: &Path) -> bool {
 /// folder that holds a manifest.
 fn modules_top(folder: &Path) -> bool {
     folder.file_name().is_some_and(|name| name == SOURCE_FOLDER)
-        || folder.join(PACKAGE_MANIFEST).is_file()
+        || folder.join(crate::workspace::MANIFEST).is_file()
 }
 
 /// The files, not among `files`, that declare the modules of `files`: the root of a library or
@@ -677,7 +674,7 @@ fn engine_files(folder: &Path) -> Result<Vec<PathBuf>> {
                     .iter()
                     .any(|folders| folders.contains(&name))
             })
-            && directory.join(PACKAGE_MANIFEST).is_file()
+            && directory.join(crate::workspace::MANIFEST).is_file()
     })
 }
 

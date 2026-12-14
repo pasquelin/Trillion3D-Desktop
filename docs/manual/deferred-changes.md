@@ -137,7 +137,7 @@ holds, at any depth, by what `map` gives for it, for a value outside the world (
 copy): it never enters a part of the value that holds no reference (a list of numbers costs
 one look, whatever its length). Ask `types.may_hold_references(key)` first: a type that holds
 none need not be walked at all. It refuses the value deeper than a path can name
-(`reflect.path_too_long`), after rewriting the references it met before: when you must change
+(`ecs.reflect_path_too_long`), after rewriting the references it met before: when you must change
 all or nothing, read every value first with `each_entity_reference` and fresh
 `ReferenceJudgments`, which refuses exactly the same values.
 
@@ -388,7 +388,7 @@ while !destination.apply_creation_batch(&mut batch, BatchOrigin::World)?.done() 
 - References and links inside the selection are kept; those to entities left behind become
   dangling, and are counted in `dangling_refs`. A value whose reference lies deeper than a
   path can name (one placed at once, never walked) refuses the passage with
-  `reflect.path_too_long`, counted in `world.status().values_refused`, and the source is left
+  `ecs.reflect_path_too_long`, counted in `world.status().values_refused`, and the source is left
   as it was, in `Move` as in `Copy`: in `Move`, every value that may hold a reference is read
   before the first entity leaves.
 - A component the destination does not know is left out and named in

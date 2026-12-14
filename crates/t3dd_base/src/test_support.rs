@@ -7,8 +7,10 @@
 //! ([`held_while`], [`held_until`]), the list of the Rust files of a folder, which the tests that
 //! read a crate's source walk, the check of a crate's list of error codes, what a program of the
 //! system prints, a file written with its folders, a folder of a test removed at its end
-//! ([`TestFolder`]), the run of a test body on a thread of its own under a bound, and the check
-//! that the `ALL` of an enumeration lists every variant.
+//! ([`TestFolder`]), the run of a test body on a thread of its own under a bound, the check
+//! that the `ALL` of an enumeration lists every variant, and the filters of the comments of a
+//! line of Rust that the tests reading a crate's source share ([`is_comment_line`],
+//! [`without_line_comment`]; core.md amendment 89 point 3 ter).
 //!
 //! The module is opened by the option `test-support`; one aid alone is opened by the option
 //! without the debug assertions, an exception of the rule of the two barriers (core.md amendment

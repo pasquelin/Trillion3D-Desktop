@@ -54,9 +54,6 @@ pub const DEFAULT_GAME: &str = "examples/p1-simulation";
 /// not exist yet.
 const TOOL_PROGRAM: &str = "crates/t3dd_cli/src/main.rs";
 
-/// The manifest of a game, in its folder.
-const GAME_MANIFEST: &str = "Cargo.toml";
-
 /// The file of the report, in its folder.
 pub const REPORT_FILE: &str = "settings-coverage.json";
 
@@ -172,7 +169,7 @@ pub const NO_GAME: &str = "no game is named: dev.crate_graph.game_workspaces is 
 
 /// The point of the game `game`, in the repository at `root`.
 pub fn game_point(root: &Path, game: &str) -> Result<GamePoint> {
-    if !root.join(game).join(GAME_MANIFEST).is_file() {
+    if !root.join(game).join(crate::workspace::MANIFEST).is_file() {
         return Ok(GamePoint::NotRun(format!(
             "the game `{game}` has no manifest in the workspace yet"
         )));
@@ -609,7 +606,7 @@ mod tests {
     #[test]
     fn a_report_not_asked_for_leaves_nothing_on_the_disk() -> Result<()> {
         let outside = TemporaryDirectory::create("coverage-kept");
-        outside.write(".gitignore", "ignored/\n");
+        outside.write(t3dd_project::IGNORE_FILE, "ignored/\n");
         commit(&outside)?;
         let folder = outside.path().join("ignored/report");
         let heard = std::cell::RefCell::new(Vec::new());
@@ -970,7 +967,7 @@ mod tests {
     #[test]
     fn the_report_is_written_once_and_never_where_git_sees_it() -> Result<()> {
         let root = TemporaryDirectory::create("coverage-report");
-        root.write(".gitignore", "ignored/\n");
+        root.write(t3dd_project::IGNORE_FILE, "ignored/\n");
         commit(&root)?;
         let test = super::TestRun {
             ran: true,
