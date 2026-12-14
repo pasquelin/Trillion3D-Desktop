@@ -108,8 +108,6 @@ const DEFAULT_WARMUP_MS: u64 = 300;
 const LEAST_WARMUP_MS: u64 = 1;
 const DEFAULT_SEED: u64 = 20_261_117;
 
-/// The loops of `kernels/src/cases.rs` (`LOOPS`), by name, in the order of the demand: a test
-/// (`the_loop_names_are_those_of_the_loops`) reads that file and fails when the two differ.
 /// The loop of the rotation of a series of vectors, which `wide` measures alone and compares to
 /// the method of trillion3d-math (DEC-123). A test checks it is one of `fields::LOOP_NAMES`.
 const ROTATION_LOOP: &str = fields::M4_ROTATE;

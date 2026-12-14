@@ -32,7 +32,7 @@ pub const WIDE: &str = "wide";
 // The other names both sides write, each held by a constant of its own name in capitals.
 pub const TRILLION3D_MATH: &str = "trillion3d-math";
 
-// The other names both sides write, each held by a constant of its own name in capitals.
+// The options of the measured program, each held by a constant named after it.
 pub const EXACTNESS_OPTION: &str = "--exactness";
 pub const LOOPS_OPTION: &str = "--loops";
 pub const ORDER_SEED_OPTION: &str = "--order-seed";
@@ -43,6 +43,8 @@ pub const SIZES_OPTION: &str = "--sizes";
 pub const TIMED_OPTION: &str = "--timed";
 pub const VARIANT_OPTION: &str = "--variant";
 pub const WARMUP_MS_OPTION: &str = "--warmup-ms";
+
+// The names of the loops, listed in their order by `LOOP_NAMES`.
 pub const M1: &str = "M1";
 pub const M10: &str = "M10";
 pub const M11: &str = "M11";
