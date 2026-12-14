@@ -433,7 +433,8 @@ fn alone_launch_past_its_deadline_times_out() -> Outcome {
     let run = trial.runs.start(launch)?;
     let end = trial.end_of(run)?;
     assert!(
-        matches!(end, ToolRunEnd::TimedOut { setting, .. } if setting == DEADLINE_SETTING),
+        matches!(end, ToolRunEnd::TimedOut { waited_ms, setting }
+            if setting == DEADLINE_SETTING && u128::from(waited_ms) >= ALONE_DEADLINE.as_millis()),
         "{end:?}"
     );
     trial.ended("child")?;
@@ -475,17 +476,26 @@ fn dropping_tool_runs_unregisters_sigchld() -> Outcome {
         .ok_or("the pair of the grouped wait was not kept")?;
     drop(trial);
     // Every write end closed, that of the handler on `SIGCHLD` among them: the pair reads its end.
+    // Under macOS a child that another test launches in the instant the pair is made inherits it
+    // (no socket pair is made closed on launch at once there), and holds it until it ends: the end
+    // is awaited, at most the limit of the tests.
     let mut byte = [0_u8; 1];
-    loop {
-        match pair.read(&mut byte) {
-            Ok(0) => return Ok(()),
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                return Err("a write end of the pair is still open: SIGCHLD still holds it".into());
+    let mut failed = None;
+    wait_until("the pair of the grouped wait reads its end", || {
+        loop {
+            match pair.read(&mut byte) {
+                Ok(0) => return true,
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return false,
+                Err(error) => {
+                    failed = Some(error);
+                    return true;
+                }
             }
-            Err(error) => return Err(error.into()),
         }
-    }
+    })
+    .map_err(|_| "a write end of the pair is still open: SIGCHLD still holds it")?;
+    failed.map_or(Ok(()), |error| Err(error.into()))
 }
 
 #[cfg(any(

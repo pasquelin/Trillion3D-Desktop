@@ -94,8 +94,9 @@ impl Backend {
         let requests = match requests {
             Ok(requests) => requests,
             Err(error) => {
-                // The files closed (with the command) before they are removed: Windows removes
-                // no open file.
+                // The files closed (with the command) before they are removed: the standard library
+                // opens them sharing their deletion (`FILE_SHARE_DELETE`), so the removal is
+                // accepted while they are open, but the name is freed only at their last close.
                 drop(command);
                 outputs.remove();
                 shared.end_now(run, ToolRunEnd::wait_not_made(&error));
