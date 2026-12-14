@@ -17,16 +17,17 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::{EngineError, NameKey, message};
+use t3dd_base::{EngineError, ModuleName, NameKey, message};
 
 use super::channel::PublishChannel;
 use crate::track::FrameError;
 
-/// One channel declared: its name, the type of its values and its name, and the account its lanes
-/// are counted under.
+/// One channel declared: its name, the module that declared it, the type of its values and its
+/// name, and the account its lanes are counted under.
 #[derive(Debug)]
 struct Declared {
     name: NameKey,
+    module: ModuleName,
     values: TypeId,
     type_name: &'static str,
     account: MemoryAccount,
@@ -41,8 +42,8 @@ pub(crate) struct ChannelView {
     pub(crate) name: NameKey,
     /// The type of its values.
     pub(crate) type_name: &'static str,
-    /// The account its lanes are counted under: the module that declared it names it.
-    pub(crate) account: MemoryAccount,
+    /// The module that declared it.
+    pub(crate) module: ModuleName,
 }
 
 /// The registry of the channels of publication (`OutputBoard::channels`): shared, `Send + Sync`,
@@ -68,9 +69,10 @@ impl ChannelRegistry {
         }
     }
 
-    /// Declares the channel `name` of values `T`, its lanes counted under `account`: the same rank
-    /// for the same name and the same type, so that a module that starts again finds its channel;
-    /// a new rank otherwise. Off the image: it takes the lock of the registry.
+    /// Declares the channel `name` of values `T` for `module`, its lanes counted under `account`:
+    /// the same rank for the same name and the same type, so that a module that starts again
+    /// finds its channel; a new rank otherwise. The module that declared it first is the one
+    /// `frame.channel.list` names. Off the image: it takes the lock of the registry.
     ///
     /// # Errors
     ///
@@ -79,6 +81,7 @@ impl ChannelRegistry {
     pub fn declare<T: Copy + Send + 'static>(
         &self,
         name: NameKey,
+        module: ModuleName,
         account: MemoryAccount,
     ) -> Result<PublishChannel<T>, FrameError> {
         // A declaration that panicked left nothing half written: every case is written whole by
@@ -114,6 +117,7 @@ impl ChannelRegistry {
         };
         let _ = case.set(Declared {
             name,
+            module,
             values: TypeId::of::<T>(),
             type_name: core::any::type_name::<T>(),
             account,
@@ -147,7 +151,7 @@ impl ChannelRegistry {
             rank,
             name: declared.name,
             type_name: declared.type_name,
-            account: declared.account,
+            module: declared.module,
         })
     }
 
@@ -203,8 +207,16 @@ mod tests {
         };
         let registry = ChannelRegistry::new(2);
         let (Ok(lights), Ok(again)) = (
-            registry.declare::<[f32; 4]>(name_key("lights"), account),
-            registry.declare::<[f32; 4]>(name_key("lights"), account),
+            registry.declare::<[f32; 4]>(
+                name_key("lights"),
+                t3dd_base::ModuleName("frame_test"),
+                account,
+            ),
+            registry.declare::<[f32; 4]>(
+                name_key("lights"),
+                t3dd_base::ModuleName("frame_test"),
+                account,
+            ),
         ) else {
             panic!("the same name twice");
         };
@@ -213,12 +225,28 @@ mod tests {
             again.rank(),
             "the same rank for the same name"
         );
-        let refused = registry.declare::<u32>(name_key("lights"), account);
+        let refused = registry.declare::<u32>(
+            name_key("lights"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        );
         assert!(
             refused.is_err_and(|error| error.code == super::super::codes::CHANNEL_TYPE_MISMATCH)
         );
-        assert!(registry.declare::<u32>(name_key("bones"), account).is_ok());
-        let full = registry.declare::<u32>(name_key("sounds"), account);
+        assert!(
+            registry
+                .declare::<u32>(
+                    name_key("bones"),
+                    t3dd_base::ModuleName("frame_test"),
+                    account
+                )
+                .is_ok()
+        );
+        let full = registry.declare::<u32>(
+            name_key("sounds"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        );
         assert!(full.is_err_and(|error| error.code == super::super::codes::CHANNELS_FULL));
         assert_eq!(registry.len(), 2);
         assert!(registry.declares(1, TypeId::of::<u32>()));
@@ -243,7 +271,11 @@ mod tests {
                                 .iter()
                                 .map(|name| {
                                     registry
-                                        .declare::<u32>(name_key(name), account)
+                                        .declare::<u32>(
+                                            name_key(name),
+                                            t3dd_base::ModuleName("frame_test"),
+                                            account,
+                                        )
                                         .map_or(u16::MAX, |channel| channel.rank().raw())
                                 })
                                 .collect()

@@ -255,8 +255,16 @@ fn a_channel_reads_each_step_apart() {
     );
     let channels = board.channels();
     let (Ok(lights), Ok(bones)) = (
-        channels.declare::<u32>(name_key("lights"), account),
-        channels.declare::<u64>(name_key("bones"), account),
+        channels.declare::<u32>(
+            name_key("lights"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        ),
+        channels.declare::<u64>(
+            name_key("bones"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        ),
     ) else {
         panic!("two channels");
     };

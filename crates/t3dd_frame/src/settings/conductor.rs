@@ -395,7 +395,9 @@ pub struct OutputBoardSettings {
     /// (`OutputBoard::add_stage`) and whose answer the module has not read yet. It bounds the
     /// queue of the requests and their cases of answer together, never the stages alive: a case
     /// comes back as soon as its module reads the answer. Past it, the request comes back whole
-    /// to its module, which asks again at its next point of service.
+    /// to its module, which asks again at its next point of service. **Not in effect yet**: the
+    /// host makes the board with the declared value until the lot `hote-tableau-sorties` gives it
+    /// this setting (`frame.md` amendment 56).
     #[reflect(range(1..=256), unit = "count(requests)")]
     #[setting(default = 16, machine = none,
               origin = "reasoning: an editor that opens its layout again asks its main window and its floating panels at once, about half a dozen, doubled for the margin; a request past the bound comes back to its module, which asks again, never lost (frame.md amendment 39 point 8)",

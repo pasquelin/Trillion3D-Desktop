@@ -21,7 +21,7 @@ pub use board::{
 pub(crate) use board::{TouchedMarks, count_of, word_of};
 pub use consumers::{
     ChannelList, ChannelListEntry, ConsumerChannelEntry, ConsumerList, ConsumerListEntry,
-    ConsumerStageEntry,
+    ConsumerStageEntry, WaitingLeaseEntry,
 };
 pub use declared::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,

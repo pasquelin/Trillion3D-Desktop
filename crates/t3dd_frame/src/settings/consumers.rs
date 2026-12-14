@@ -36,7 +36,9 @@ pub struct FrameConsumerSettings {
 
     /// The requests of inscription of a consumer in flight on the board: deposited and whose
     /// answer the module has not read yet. Past it, the consumer comes back whole to its module,
-    /// which asks again at its next point of service.
+    /// which asks again at its next point of service. **Not in effect yet**: the host makes the
+    /// board with the declared value until the lot `hote-tableau-sorties` gives it this setting
+    /// (`frame.md` amendment 56).
     #[reflect(range(1..=256), unit = "count(requests)")]
     #[setting(default = 16, machine = none,
               origin = "reasoning: the same rule as frame.output.stage_requests_max: a module that starts inscribes a consumer per stage it serves, a handful at once, doubled for the margin; a request past the bound comes back, never lost (frame.md amendment 55 point 9)",
@@ -83,6 +85,8 @@ pub struct FrameConsumerSettings {
 pub struct FrameChannelSettings {
     /// The ranks of the registry of the channels: its table is reserved with the board of the
     /// outputs, read without a lock. Past it, a declaration is refused (`frame.channels_full`).
+    /// **Not in effect yet**: the host makes the board with the declared value until the lot
+    /// `hote-tableau-sorties` gives it this setting (`frame.md` amendment 56).
     #[reflect(range(1..=1024), unit = "count(channels)")]
     #[setting(default = 64, machine = none,
               origin = "reasoning: each module of render, lights, animation, sound or interface declares a few channels, two for the render; 64 leave more than ten modules of four channels and a margin; the bound holds in the rank of a channel and bounds its table, a few tens of bytes per rank (frame.md amendment 55 point 9)",

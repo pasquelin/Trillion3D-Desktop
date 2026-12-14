@@ -259,10 +259,11 @@ impl Mover {
             0,
             &OutputBoardSettings::default(),
         );
-        let Ok(channel) = board
-            .channels()
-            .declare::<u64>(name_key("mover"), account())
-        else {
+        let Ok(channel) = board.channels().declare::<u64>(
+            name_key("mover"),
+            t3dd_base::ModuleName("frame_test"),
+            account(),
+        ) else {
             panic!("a channel");
         };
         Arc::new(Self {

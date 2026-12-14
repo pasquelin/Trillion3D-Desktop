@@ -624,7 +624,11 @@ mod tests {
         let Ok(account) = declare_account("test.frame.channel_release") else {
             panic!("an account");
         };
-        let Ok(bones) = ChannelRegistry::new(1).declare::<u32>(name_key("bones"), account) else {
+        let Ok(bones) = ChannelRegistry::new(1).declare::<u32>(
+            name_key("bones"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        ) else {
             panic!("a channel");
         };
         let mut publication = SlotPublication::new(2);

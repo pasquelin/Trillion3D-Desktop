@@ -1575,6 +1575,26 @@ impl<R> RequestDesk<R> {
         self.closed.store(true, Ordering::SeqCst);
     }
 
+    /// Each case taken, by its rank, and what it holds: what `frame.consumer.list` says of each
+    /// lease waiting. Off the image, without a lock; a case read as it changes says one state or
+    /// the other, never a mix (one word).
+    pub(crate) fn taken_cases(&self) -> impl Iterator<Item = (u16, CaseView)> + '_ {
+        self.cases.iter().enumerate().filter_map(|(rank, case)| {
+            let word = case.load(Ordering::Acquire);
+            let view = match word & CASE_STATE {
+                CASE_FREE => return None,
+                CASE_WAITING => CaseView::Waiting,
+                CASE_CANCELLED => CaseView::Cancelled,
+                _ => match final_of(word)? {
+                    LeaseHold::Added { place, generation } => CaseView::Added { place, generation },
+                    LeaseHold::Refused(code) => CaseView::Refused(code),
+                    LeaseHold::Case(_) => return None,
+                },
+            };
+            Some((u16::try_from(rank).ok()?, view))
+        })
+    }
+
     /// What `frame.status` and `frame.consumer.list` say of the requests of the desk.
     pub(crate) fn counts(&self) -> StageRequestCounts {
         StageRequestCounts {
@@ -1759,6 +1779,19 @@ pub enum StageState {
     },
     /// The request was refused by this code: nothing of it was kept.
     Refused(ErrorCode),
+}
+
+/// What a case of answer taken holds, as the commands read it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CaseView {
+    /// Its request waits for the conductor.
+    Waiting,
+    /// Added at `place` of `generation`, its answer not read yet.
+    Added { place: u16, generation: u32 },
+    /// Refused by this code, its answer not read yet.
+    Refused(ErrorCode),
+    /// Its lease dropped while it waited; the conductor gives the case back.
+    Cancelled,
 }
 
 /// What a lease holds: its case while its answer is not read, then the answer.

@@ -378,8 +378,16 @@ mod tests {
         };
         let registry = ChannelRegistry::new(2);
         let (Ok(lights), Ok(bones)) = (
-            registry.declare::<[f32; 4]>(name_key("lights"), account),
-            registry.declare::<u32>(name_key("bones"), account),
+            registry.declare::<[f32; 4]>(
+                name_key("lights"),
+                t3dd_base::ModuleName("frame_test"),
+                account,
+            ),
+            registry.declare::<u32>(
+                name_key("bones"),
+                t3dd_base::ModuleName("frame_test"),
+                account,
+            ),
         ) else {
             panic!("two channels");
         };
@@ -403,7 +411,11 @@ mod tests {
             panic!("an account");
         };
         let registry = ChannelRegistry::new(1);
-        let Ok(bones) = registry.declare::<u32>(name_key("bones"), account) else {
+        let Ok(bones) = registry.declare::<u32>(
+            name_key("bones"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        ) else {
             panic!("a channel");
         };
         let mut slot = SlotChannels::new(4);

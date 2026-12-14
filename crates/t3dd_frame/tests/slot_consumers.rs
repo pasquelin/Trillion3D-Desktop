@@ -38,7 +38,7 @@ use t3dd_ecs::{
     TypeRegistry, World, component_set, system,
 };
 use t3dd_frame::clock::SimClock;
-use t3dd_frame::commands::{ConsumerList, FRAME_SET};
+use t3dd_frame::commands::{ChannelList, ConsumerList, FRAME_SET};
 use t3dd_frame::conductor::{ConsumerLease, ConsumerState, FrameSettings, OutputId, OutputRedraw};
 use t3dd_frame::interp::DisplayInstant;
 use t3dd_frame::publish::{
@@ -1100,12 +1100,11 @@ fn a_reserve_made_for_other_channels_is_refused() {
         let Ok(account) = t3dd_alloc::declare_account("test.frame.consumers_odd") else {
             panic!("an account");
         };
-        let Ok(channel) = rig
-            .conductor
-            .output_board()
-            .channels()
-            .declare::<u32>(name_key("odd"), account)
-        else {
+        let Ok(channel) = rig.conductor.output_board().channels().declare::<u32>(
+            name_key("odd"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        ) else {
             panic!("a channel");
         };
         let mut odd = deposit(
@@ -1138,8 +1137,16 @@ fn channels_are_compared_as_sets() {
         };
         let board = rig.conductor.output_board();
         let (Ok(lights), Ok(bones)) = (
-            board.channels().declare::<u32>(name_key("lights"), account),
-            board.channels().declare::<u32>(name_key("bones"), account),
+            board.channels().declare::<u32>(
+                name_key("lights"),
+                t3dd_base::ModuleName("frame_test"),
+                account,
+            ),
+            board.channels().declare::<u32>(
+                name_key("bones"),
+                t3dd_base::ModuleName("frame_test"),
+                account,
+            ),
         ) else {
             panic!("two channels");
         };
@@ -1153,6 +1160,15 @@ fn channels_are_compared_as_sets() {
             ..Shape::of("scene")
         };
         let _follower = inscribe(&mut rig, second, second_generation, straight, start);
+        // Each channel names the module that declared it.
+        let list: ChannelList = result_now(&registry_of(&rig), "frame.channel.list", "{}")
+            .unwrap_or_else(|said| panic!("{said}"));
+        assert_eq!(list.channels.len(), 2);
+        assert!(
+            list.channels
+                .iter()
+                .all(|channel| channel.module == "frame_test")
+        );
     });
 }
 
@@ -1285,6 +1301,58 @@ fn the_list_of_a_stage_gone_says_it_unknown() {
         assert!(
             refused.is_err_and(|said| said.contains("frame.unknown_output")),
             "a stage that does not exist"
+        );
+    });
+}
+
+/// `frame.consumer.list` says the state of each lease that waits: a request not applied yet,
+/// then added and not read, or refused and not read with its code; read, it is said no more.
+#[test]
+fn the_list_says_each_lease_that_waits() {
+    within(|| {
+        let (world, _, _) = scene(0);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (output, generation, _) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let registry = registry_of(&rig);
+        let waiting = |registry: &t3dd_command::Registry| {
+            let list: ConsumerList = result_now(registry, "frame.consumer.list", "{}")
+                .unwrap_or_else(|said| panic!("{said}"));
+            list.waiting
+        };
+        let mut scene = deposit(&rig, output, generation, Shape::of("scene"));
+        let said = waiting(&registry);
+        assert_eq!(said.len(), 1, "{said:?}");
+        let first = said.first().cloned().unwrap_or_default();
+        assert_eq!(
+            (first.state.as_str(), first.output, first.generation),
+            ("waiting", u32::from(output.to_raw()), generation)
+        );
+        let mut other = deposit(&rig, output, generation, Shape::of("another_scene"));
+        rig.settle(start);
+        let said = waiting(&registry);
+        let states: Vec<(&str, Option<&str>)> = said
+            .iter()
+            .map(|lease| (lease.state.as_str(), lease.code.as_deref()))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ("added_unread", None),
+                ("refused_unread", Some("frame.consumer_conflict"))
+            ]
+        );
+        assert!(said.first().is_some_and(|lease| lease.consumer.is_some()));
+        assert_eq!(scene.lease.state(), ConsumerState::Added);
+        assert!(matches!(other.lease.state(), ConsumerState::Refused(_)));
+        assert!(
+            waiting(&registry).is_empty(),
+            "the answers read, nothing waits"
         );
     });
 }

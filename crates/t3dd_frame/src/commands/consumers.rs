@@ -2,7 +2,7 @@
 //! point 9): the consumers of the slots of each stage and the channels of the registry, read on
 //! the caller's thread from the board of the outputs, never in a frame.
 
-use crate::conductor::{ConsumerListed, OutputBoard, OutputId};
+use crate::conductor::{CaseView, ConsumerListed, OutputBoard, OutputId};
 use crate::publish::{ChannelRank, ChannelRegistry, ConsumerTracks};
 
 /// One channel a consumer takes, as `frame.consumer.list` gives it.
@@ -85,6 +85,31 @@ pub struct ConsumerList {
     /// The calls of a consumer that panicked: the journal says the first of each series, the
     /// others are counted here.
     pub consumer_panics: u64,
+    /// Each request of inscription whose answer is not read yet: the state of each lease that
+    /// waits.
+    pub waiting: Vec<WaitingLeaseEntry>,
+}
+
+/// A request of inscription whose answer is not read yet, as `frame.consumer.list` gives it.
+#[t3dd_command::command_result]
+#[reflect(name = "frame.consumer_waiting_lease", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WaitingLeaseEntry {
+    /// The rank of its case of answer.
+    pub case: u32,
+    /// The stage it names, by its number.
+    pub output: u32,
+    /// The generation of that stage it names.
+    pub generation: u32,
+    /// `waiting` (the conductor has not applied it), `added_unread`, `refused_unread` (its
+    /// module has not read the answer), or `cancelled` (its lease dropped while it waited).
+    #[reflect(trusted)]
+    pub state: String,
+    /// The place of the consumer added, when it was.
+    pub consumer: Option<u32>,
+    /// The code that refused it, when it was.
+    #[reflect(trusted)]
+    pub code: Option<String>,
 }
 
 /// One channel of the registry, as `frame.channel.list` gives it.
@@ -100,8 +125,7 @@ pub struct ChannelListEntry {
     /// The type of its values.
     #[reflect(untrusted)]
     pub value_type: String,
-    /// The module that declared it: the first part of the name of the account its lanes are
-    /// counted under.
+    /// The module that declared it (`ChannelRegistry::declare`).
     #[reflect(untrusted)]
     pub module: String,
     /// The consumers that take it, by their places.
@@ -183,6 +207,28 @@ pub(crate) fn consumer_list(board: &OutputBoard, output: Option<OutputId>) -> Co
         requests_cancelled: counts.cancelled,
         packages_thrown: desk.thrown(),
         consumer_panics: desk.panics(),
+        waiting: desk
+            .waiting_leases()
+            .into_iter()
+            .map(|lease| {
+                let (state, consumer, code) = match lease.state {
+                    CaseView::Waiting => ("waiting", None, None),
+                    CaseView::Added { place, .. } => ("added_unread", Some(u32::from(place)), None),
+                    CaseView::Refused(code) => {
+                        ("refused_unread", None, Some(code.as_str().to_owned()))
+                    }
+                    CaseView::Cancelled => ("cancelled", None, None),
+                };
+                WaitingLeaseEntry {
+                    case: u32::from(lease.case),
+                    output: u32::from(lease.output),
+                    generation: lease.generation,
+                    state: state.to_owned(),
+                    consumer,
+                    code,
+                }
+            })
+            .collect(),
     }
 }
 
@@ -199,15 +245,11 @@ pub(crate) fn channel_list(board: &OutputBoard) -> ChannelList {
                 .filter(|listed| listed.view.channels.contains(ChannelRank::of(view.rank)))
                 .map(|listed| u32::from(listed.place))
                 .collect();
-            let account = view.account.stats().name;
             ChannelListEntry {
                 rank: u32::from(view.rank),
                 name: view.name.as_str().to_owned(),
                 value_type: view.type_name.to_owned(),
-                module: account
-                    .split_once('.')
-                    .map_or(account, |(module, _)| module)
-                    .to_owned(),
+                module: view.module.0.to_owned(),
                 without_consumer: takers.is_empty(),
                 consumers: takers,
             }

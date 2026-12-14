@@ -6,7 +6,7 @@
 
 use core::any::Any;
 
-use t3dd_alloc::{FrameBuffer, MemoryAccount};
+use t3dd_alloc::MemoryAccount;
 use t3dd_base::{FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_collections::SequencedRing;
 use t3dd_command::{CallRecordEntry, CallSource, GlobalCommands};
@@ -17,7 +17,7 @@ use t3dd_settings::{PublishedCopies, SettingsEntry, SettingsPublisher};
 use t3dd_tasks::{BoundGraph, RunInput};
 
 use super::activity::OutputBoard;
-use super::consumers::{ConsumerEntry, FeedScratch, LateChannel};
+use super::consumers::{ConsumerEntry, FeedScratch, LateChannel, LateFiller};
 use super::mail::{
     RETURNS_PER_MAILBOX_SLOT, RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns,
     SettingsRoute, exchange_room, reserve_total,
@@ -28,7 +28,7 @@ use super::service::ServiceBundle;
 use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimClock, SimStep};
 use crate::commands::MainServiceCounts;
 use crate::interp::DisplayInstant;
-use crate::publish::{FeedReport, PublishCursor, TransformRecord};
+use crate::publish::{FeedReport, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceHook, SettingsFanout};
 use crate::step::{CLOCK_RELOADS, ClockWaits, TrackBoundary};
@@ -529,12 +529,13 @@ impl ImageInput {
     }
 
     /// The channel presented late of this image, emptied at its start: the stage fills it with a
-    /// record per entity presented late before it feeds its consumers (`feed_consumers`). Past
-    /// its reserve (`frame.consumers.late_reserve`), the records in excess are said
-    /// (`frame.late_overflow`) and the reserve grows at the next point of service of the stage.
+    /// record per entity presented late before it feeds its consumers (`feed_consumers`). It holds
+    /// its reserve (`frame.consumers.late_reserve`) and no more: a record past it is refused,
+    /// lost for this image and counted, said (`frame.late_overflow`) when the image is home, and
+    /// the reserve grows before the next image. Nothing grows in the image.
     #[inline]
-    pub fn late_mut(&mut self) -> &mut FrameBuffer<TransformRecord> {
-        &mut self.late.records
+    pub fn late_mut(&mut self) -> LateFiller<'_> {
+        self.late.filler()
     }
 
     /// Feeds each consumer of the slots of the stage, in the order of their inscription, once

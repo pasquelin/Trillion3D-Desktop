@@ -236,7 +236,9 @@ thread of the loop: the `Drop` of a stage must wait for nothing.
   in flight: deposited, and whose answer the module has not read yet. It never bounds the stages
   alive: a lease read gives its place back at once, so a module that keeps a thousand windows
   holds none. Past the bound, `add_stage` gives the request back whole, counted; the module asks
-  again at its next point of service. It is read when the loop is made.
+  again at its next point of service. It is read when the loop is made. **Not in effect yet**:
+  the host makes the board with its declared value until the lot `hote-tableau-sorties` gives
+  it this setting.
 - **Places and generations.** A stage takes a place among 65 536. A place left by a stage removed
   is taken again by the next stage added (whose bound of activity is the same), its generation one
   higher: an old lease, or an activity taken on the stage before, never touches the stage that
@@ -339,6 +341,8 @@ allocating, and without copying a single record.
   during an image; the lease it gets back (`ConsumerLease`) says `Added`, or `Refused` with a
   code. When the queue of requests is full (`frame.consumers.requests_max`, 16 by default), or
   the loop closed, the consumer comes back whole: ask again at the next point of service.
+  **Not in effect yet**: `frame.consumers.requests_max` and `frame.channels.max` keep their
+  declared values until the lot `hote-tableau-sorties` gives them to the board.
 - **What it receives.** Once per image of its stage, even when the image takes no slot (the
   instant shown and the channel presented late change at each image): the number of the image,
   the instant shown, the channel presented late, and the slots taken — for each, its track and
@@ -372,15 +376,17 @@ allocating, and without copying a single record.
   every stage: a consumer of a key held with other lanes or other channels is refused
   (`frame.consumer_conflict`). Two different keys that would take the same lanes on a track, or
   the same channel, are refused too (`frame.consumer_conflict`, the key that holds them named in
-  the journal). The reserve of a consumer is made for the channels it wants, in their order: one
+  the journal). The reserve of a consumer is made for the channels it wants, in any order: one
   made for others is refused (`frame.channel_type_mismatch`).
 - **A consumer added while the game runs** receives a complete publication of each track it
   follows at the next step of that track, as a display just added; an asleep track wakes for it.
 - **The channel presented late** (`ImageInput::late_mut`) holds, at each image, a record per
   entity the stage presents late, reserved when the stage is added
   (`frame.consumers.late_reserve`, 16 records by default). Its version moves only when a record
-  changes, so that a consumer skips rewriting it otherwise. Past its reserve, the records in
-  excess are said (`frame.late_overflow`) and the reserve grows before the next image.
+  changes, so that a consumer skips rewriting it otherwise. The stage fills it through a bounded
+  filler: a record past its reserve is refused, lost for this image and counted; the count is
+  said when the image is home (`frame.late_overflow`), and the reserve grows before the next
+  image. Nothing grows in the image.
 - **Leaving.** Dropping the lease takes the consumer out between two cycles, once the image of
   its stage is home; the consumer falls on the loop's thread, waiting for nothing. The stop of a
   module, its panic and a host dropped without a stop all drop the lease. A stage removed takes
@@ -391,15 +397,17 @@ takes at most `frame.consumers.max_channels` channels (8 by default); past them,
 is refused (`frame.consumers_full`, `frame.channels_full`).
 
 **Channels.** A module declares each channel it publishes beside the transforms once, by the
-registry of the channels (`OutputBoard::channels`, `ChannelRegistry::declare`): a name and the
+registry of the channels (`OutputBoard::channels`, `ChannelRegistry::declare`, with its module
+name, which `frame.channel.list` shows): a name and the
 type of its values give a rank. The same name and type give the same rank again, so a module that
 starts again finds its channels; the same name with another type is refused
 (`frame.channel_type_mismatch`); past `frame.channels.max` ranks (64 by default), a channel is
-refused (`frame.channels_full`).
+refused (`frame.channels_full`). A system of a module that writes a channel at each step, and
+the values of the last step in `frame.channel.list`, come with the lot `frame-canaux-modules`.
 
 | Command | What it tells |
 |---------|---------------|
-| `frame.consumer.list` | per stage (`output` for one), each consumer: its module, its key, the track it follows (all when absent), whether it takes the lanes of the transforms, its channels (rank, name, type), the images it was fed, the steps given to it, the packages it holds and the bytes its reserve holds (counted again at the image of its stage after each listing, so that no image pays for a count nobody reads), and the images a slot was lent to it; then the requests of inscription in flight, their bound, those refused and those cancelled, the packages thrown because a consumer panicked in its call (`packages_thrown`) and those calls (`consumer_panics`). A stage named that does not exist gives `frame.unknown_output` |
+| `frame.consumer.list` | per stage (`output` for one), each consumer: its module, its key, the track it follows (all when absent), whether it takes the lanes of the transforms, its channels (rank, name, type), the images it was fed, the steps given to it, the packages it holds and the bytes its reserve holds (counted again at the image of its stage after each listing, so that no image pays for a count nobody reads), and the images a slot was lent to it; then the requests of inscription in flight, their bound, those refused and those cancelled, the state of each lease that waits (`waiting`: its case, the stage and the generation it names, and `waiting`, `added_unread`, `refused_unread` with its code, or `cancelled`), the packages thrown because a consumer panicked in its call (`packages_thrown`) and those calls (`consumer_panics`). A stage named that does not exist gives `frame.unknown_output` |
 | `frame.channel.list` | each channel of the registry: its rank, its name, the type of its values, the module that declared it, the consumers that take it, and whether none does (what its module writes is then thrown when its slot is free again) |
 
 Each consumer inscribed emits `frame.consumer_added {output, consumer, generation}`; each that
@@ -442,10 +450,11 @@ step or an image, and never on the thread of the loop: everything below runs on 
   return nothing. A lane a consumer took is an empty lane of another slot: its room stands for
   its need.
 - **The reserves of the slot consumers** are not trimmed: they live with the stage, which only
-  the head of an image reaches. They hold at most as many vectors as the images in flight times
-  the slots an image takes, plus the margin, each of the size of the last lots; these vectors go
-  back to the slots at the next images, where the trim reaches them. `frame.consumer.list` shows
-  the bytes each reserve holds.
+  the head of an image reaches. A reserve holds at most the packages of the images in flight its
+  consumer said, plus `frame.consumers.reserve_growth_max_images` images (4 by default, the
+  margin included), times the slots an image takes, each of the size of the last lots; past that
+  bound its slots are lent, never held. Its vectors go back to the slots at the next images, where
+  the trim reaches them. `frame.consumer.list` shows the bytes each reserve holds.
 
 The journal says, at each trim, what the stores, the world and the free slots gave back.
 

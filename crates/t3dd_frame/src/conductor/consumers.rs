@@ -26,7 +26,7 @@ use t3dd_alloc::{FrameBuffer, MemoryAccount};
 use t3dd_base::{EngineError, ErrorCode, FrameIndex, NameKey, message};
 
 use super::activity::{
-    LeaseHold, PLACE_HELD, RequestDesk, left, place_generation, raise_leaving, room,
+    CaseView, LeaseHold, PLACE_HELD, RequestDesk, left, place_generation, raise_leaving, room,
 };
 use super::output::OutputId;
 use super::request::ImageRequests;
@@ -130,6 +130,23 @@ pub(crate) struct ConsumerDesk {
     panics: AtomicU64,
     /// The settings of the consumers where the copies of a stage say none.
     pub(crate) settings: FrameConsumerSettings,
+    /// By case of answer, the stage and the generation its last request named (the stage in the
+    /// high half, the generation in the low): what `frame.consumer.list` says of each lease that
+    /// waits. Written at the deposit, after the case is taken: a listing at that instant may name
+    /// the stage of the request before it.
+    named: Box<[AtomicU64]>,
+}
+
+/// A request of inscription whose answer is not read yet, as `frame.consumer.list` gives it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WaitingLease {
+    /// The rank of its case.
+    pub(crate) case: u16,
+    /// The stage it names, and the generation of that stage.
+    pub(crate) output: u16,
+    pub(crate) generation: u32,
+    /// What its case holds.
+    pub(crate) state: CaseView,
 }
 
 impl ConsumerDesk {
@@ -144,13 +161,42 @@ impl ConsumerDesk {
             leaving: AtomicBool::new(false),
             thrown: AtomicU64::new(0),
             panics: AtomicU64::new(0),
+            named: (0..room(settings.requests_max).max(1))
+                .map(|_| AtomicU64::new(0))
+                .collect(),
             settings,
         }
     }
 
-    /// Deposits `request` (`OutputBoard::add_consumer`).
+    /// Deposits `request` (`OutputBoard::add_consumer`), the stage it names noted by its case.
     pub(crate) fn deposit(&self, request: ConsumerRequest) -> Result<u16, ConsumerRequest> {
-        self.desk.deposit(request, &self.requests)
+        let named =
+            (u64::from(request.stage.to_raw()) << u32::BITS) | u64::from(request.generation);
+        let case = self.desk.deposit(request, &self.requests)?;
+        if let Some(word) = self.named.get(usize::from(case)) {
+            word.store(named, Ordering::Relaxed);
+        }
+        Ok(case)
+    }
+
+    /// Each request of inscription whose answer is not read yet, in the order of the cases: its
+    /// case, the stage it names and what its case holds. Off the image.
+    pub(crate) fn waiting_leases(&self) -> Vec<WaitingLease> {
+        self.desk
+            .taken_cases()
+            .map(|(case, state)| {
+                let named = self
+                    .named
+                    .get(usize::from(case))
+                    .map_or(0, |word| word.load(Ordering::Relaxed));
+                WaitingLease {
+                    case,
+                    output: u16::try_from(named >> u32::BITS).unwrap_or(u16::MAX),
+                    generation: u32::try_from(named & u64::from(u32::MAX)).unwrap_or(u32::MAX),
+                    state,
+                }
+            })
+            .collect()
     }
 
     /// The place `place`, when it is made.
@@ -590,13 +636,49 @@ impl FeedScratch {
 /// The channel presented late of an image, and the one of the image before: its version moves
 /// only when a record changes (`frame.md` amendment 55 point 4).
 pub(crate) struct LateChannel {
-    pub(crate) records: FrameBuffer<TransformRecord>,
+    records: FrameBuffer<TransformRecord>,
     shown: FrameBuffer<TransformRecord>,
     version: u64,
-    /// The records its reserve holds (`frame.consumers.late_reserve`).
+    /// The records its reserve holds (`frame.consumers.late_reserve`): the most an image takes.
     reserved: usize,
-    /// The records past the reserve at the last image, said once back.
+    /// The records refused at this image, past the reserve (`LateFiller::push`).
+    refused: u32,
+    /// The records refused at the last image fed, said once back (`frame.late_overflow`).
     over: u32,
+}
+
+/// What the stage fills the channel presented late of an image with (`ImageInput::late_mut`):
+/// bounded by its reserve (`frame.consumers.late_reserve`). A record past it is refused and
+/// counted, lost for this image, said by `frame.late_overflow` when the image is home, and the
+/// reserve grows before the next image: nothing grows in the image (`frame.md` amendment 56).
+pub struct LateFiller<'a> {
+    late: &'a mut LateChannel,
+}
+
+impl LateFiller<'_> {
+    /// Adds `record`, when the reserve has room; refused and counted otherwise. No allocation.
+    #[inline]
+    pub fn push(&mut self, record: TransformRecord) -> bool {
+        let late = &mut *self.late;
+        if late.records.len() >= late.reserved {
+            late.refused = late.refused.saturating_add(1);
+            return false;
+        }
+        late.records.push(record);
+        true
+    }
+
+    /// The records it holds at this image.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.late.records.len()
+    }
+
+    /// Whether it holds none at this image.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.late.records.is_empty()
+    }
 }
 
 impl LateChannel {
@@ -607,8 +689,15 @@ impl LateChannel {
             shown: FrameBuffer::new(account, reserved),
             version: 0,
             reserved,
+            refused: 0,
             over: 0,
         }
+    }
+
+    /// What the stage fills it with at this image, bounded by its reserve.
+    #[inline]
+    pub(crate) fn filler(&mut self) -> LateFiller<'_> {
+        LateFiller { late: self }
     }
 
     /// At the start of an image: the records of the image before kept to compare, the channel
@@ -617,6 +706,7 @@ impl LateChannel {
     pub(crate) fn restart(&mut self) {
         core::mem::swap(&mut self.records, &mut self.shown);
         self.records.recycle();
+        self.refused = 0;
         self.over = 0;
     }
 
@@ -635,11 +725,10 @@ impl LateChannel {
         if !same {
             self.version = self.version.wrapping_add(1);
         }
-        let past = self.records.len().saturating_sub(self.reserved);
-        self.over = t3dd_base::noise::saturated_u32(past);
+        self.over = self.refused;
     }
 
-    /// The records past the reserve at the last image.
+    /// The records refused past the reserve at the last image fed.
     #[inline]
     pub(crate) fn over(&self) -> u32 {
         self.over
@@ -655,6 +744,7 @@ impl LateChannel {
         self.records = FrameBuffer::new(account, self.reserved);
         self.shown = FrameBuffer::new(account, self.reserved);
         self.version = self.version.wrapping_add(1);
+        self.refused = 0;
         self.over = 0;
     }
 }
@@ -927,11 +1017,11 @@ fn conflict(holder: NameKey) -> FrameError {
     )
 }
 
-/// The reserve of the consumer made for other channels, or in another order, than it wants.
+/// The reserve of the consumer made for other channels than it wants.
 fn reserve_unlike_wants() -> FrameError {
     EngineError::new(
         crate::publish::codes::CHANNEL_TYPE_MISMATCH,
-        message!("the reserve of the consumer was made for other channels than it wants, or in another order: it is refused";
+        message!("the reserve of the consumer was made for other channels than it wants: it is refused";
                  hint = "make the reserve with what the consumer wants"),
     )
 }
@@ -1091,6 +1181,30 @@ mod tests {
         assert_eq!(held, Some(1), "only the package of this image held");
         assert_eq!(input.feed.take_thrown(), 0, "nothing left this time");
         assert_eq!(input.feed.take_panicked(), None, "every call returned");
+    }
+
+    /// The channel presented late holds its reserve and no more: a record past it is refused and
+    /// counted, nothing allocated in the image; the count is what `frame.late_overflow` says.
+    #[test]
+    fn the_late_channel_refuses_past_its_reserve() {
+        let mut late = LateChannel::new((account(), 2));
+        late.restart();
+        let room = late.records.capacity();
+        let counted = allocation_counter::measure(|| {
+            let mut filler = late.filler();
+            assert!(filler.push(TransformRecord::default()));
+            assert!(filler.push(TransformRecord::default()));
+            assert!(!filler.push(TransformRecord::default()), "past the reserve");
+            assert!(!filler.push(TransformRecord::default()), "past the reserve");
+        });
+        assert_eq!(counted.count_total, 0, "nothing grows in the image");
+        late.follow();
+        assert_eq!(late.over(), 2, "the records refused, counted");
+        assert_eq!(late.records.len(), 2);
+        assert_eq!(late.records.capacity(), room);
+        late.restart();
+        late.follow();
+        assert_eq!(late.over(), 0, "counted again at each image");
     }
 
     /// The version of the channel presented late follows the bits of its records: a `NaN` again
