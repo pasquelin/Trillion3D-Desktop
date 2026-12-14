@@ -304,7 +304,7 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "engine")]
-    use t3dd_base::mix::xorshift;
+    use t3dd_base::test_support::Draws;
 
     #[cfg(feature = "engine")]
     fn shaped(formatted: &str) -> String {
@@ -316,11 +316,11 @@ mod tests {
     #[cfg(feature = "engine")]
     #[test]
     fn float_text_shape_same_for_both_formatters() {
-        let mut state = 0x9e37_79b9_7f4a_7c15;
+        let mut draws = Draws::new(0x9e37_79b9_7f4a_7c15);
         let mut ryu_buffer = ryu::Buffer::new();
         let mut zmij_buffer = zmij::Buffer::new();
         for _ in 0..200_000 {
-            let bits = xorshift(&mut state);
+            let bits = draws.number();
             let single = f32::from_bits(u32::try_from(bits >> 32).unwrap_or_default());
             if single.is_finite() {
                 let by_ryu = shaped(ryu_buffer.format_finite(single));

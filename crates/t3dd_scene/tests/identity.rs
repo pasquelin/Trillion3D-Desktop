@@ -859,11 +859,10 @@ fn order_keys_total_and_stable() -> Outcome {
     // Insertions at places drawn by a fixed generator: every key strictly between its
     // neighbours, the same keys every run.
     let mut keys: Vec<String> = Vec::new();
-    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut draws = t3dd_base::test_support::Draws::new(0x9e37_79b9_7f4a_7c15);
     let mut key = String::new();
     for _ in 0..2_000 {
-        t3dd_base::mix::xorshift(&mut state);
-        let at = usize::try_from(state % (keys.len() as u64 + 1))?;
+        let at = draws.below(keys.len() + 1);
         let before = at
             .checked_sub(1)
             .and_then(|left| keys.get(left))
