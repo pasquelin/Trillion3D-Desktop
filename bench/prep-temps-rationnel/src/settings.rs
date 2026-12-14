@@ -4,7 +4,7 @@
 
 use crate::span::{FAMILIES, LARGEST_NOMINAL, rate_text, span};
 use bench_runner::NANOS_PER_SECOND;
-use bench_runner::{Stop, setting_text, whole_setting};
+use bench_runner::{Stop, known_names_in, setting_text, whole_setting};
 use serde_json::{Value, json};
 
 /// The parts, in the order they run by default.
@@ -21,7 +21,7 @@ const DEFAULT_SAMPLES: u64 = 21;
 const DEFAULT_WARMUP_ROUNDS: u64 = 2;
 const LEAST_WARMUP_ROUNDS: u64 = 1;
 /// The day of the demand, 24 h: the end of the indices of T1 `day_end`, the span of T2.
-const DEFAULT_DAY_SECONDS: u64 = 86_400;
+const DEFAULT_DAY_SECONDS: u64 = bench_runner::SECONDS_PER_DAY;
 
 /// The rates of T1: those of the demand. 120 is the default of a new game (DEC-116), 1000 the
 /// upper bound of `frame.sim.rate_hz`.
@@ -93,11 +93,6 @@ fn one_of<'a>(known: &'a [&'a str]) -> impl Fn(&str) -> Result<String, String> +
             Err(format!("unknown '{item}'; known: {}", known.join(", ")))
         }
     }
-}
-
-/// The names of a list setting, each one of `known`, none twice; the default when unset.
-fn names(name: &str, default: &str, known: &[&str]) -> Result<Vec<String>, Stop> {
-    items(name, default, one_of(known))
 }
 
 /// The items of a list setting, each read by `read`, none twice; the default when unset.
@@ -329,15 +324,17 @@ fn place_t1(
 /// Every setting of the bench, its default when unset; a trial lowers the least counts of a
 /// measure to one.
 pub fn read(trial: bool) -> Result<Settings, Stop> {
-    let mut parts = names("T3DD_PREP_TEMPS_PARTS", &PARTS.join(","), &PARTS)?;
     // Run in the order of the demand, whatever the order given.
-    parts.sort_by_key(|p| PARTS.iter().position(|q| q == p));
+    let parts: Vec<String> = known_names_in(&setting_text, "T3DD_PREP_TEMPS_PARTS", &PARTS)?
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     let seed = whole_setting("T3DD_PREP_TEMPS_SEED", DEFAULT_SEED, 0)?;
     let least = |measure: u64| if trial { 1 } else { measure };
     let samples = whole_setting(
         "T3DD_PREP_TEMPS_SAMPLES",
         DEFAULT_SAMPLES,
-        least(bench_runner::LEAST_SAMPLES),
+        bench_runner::least_samples(trial),
     )?;
     let warmup_rounds = whole_setting(
         "T3DD_PREP_TEMPS_WARMUP_ROUNDS",

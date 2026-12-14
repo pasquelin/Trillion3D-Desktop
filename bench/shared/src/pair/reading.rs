@@ -41,13 +41,14 @@ impl Summary {
         let mut sorted = values.to_vec();
         sorted.sort_by(f64::total_cmp);
         let q = |p| quantile(&sorted, p);
+        let (q1, q3) = (q(LOWER_QUARTILE), q(UPPER_QUARTILE));
         Summary {
             count: sorted.len(),
             p50: q(MEDIAN),
             p99: q(P99),
-            q1: q(LOWER_QUARTILE),
-            q3: q(UPPER_QUARTILE),
-            iqr: q(UPPER_QUARTILE) - q(LOWER_QUARTILE),
+            q1,
+            q3,
+            iqr: q3 - q1,
             min: sorted.first().copied().unwrap_or(f64::NAN),
             max: sorted.last().copied().unwrap_or(f64::NAN),
         }

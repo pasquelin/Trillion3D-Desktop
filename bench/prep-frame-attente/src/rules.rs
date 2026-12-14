@@ -320,7 +320,7 @@ fn corrected_cost(s: &Value) -> Option<f64> {
 }
 
 /// The share of the calls the corrected cost keeps, as the notes of Q-W3 and Q-W4 write it: the
-/// share part B ran with, or bench_runner::NOT_MEASURED when part B did not run, as for the clock's tick.
+/// share part B ran with, or "not measured" when part B did not run, as for the clock's tick.
 fn kept_share(b: &Value) -> String {
     b["result"]["kept_percent"].as_u64().map_or_else(
         || "share (kept_percent: not measured)".to_owned(),

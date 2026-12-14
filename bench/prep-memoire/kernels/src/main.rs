@@ -397,8 +397,7 @@ fn run(started: Startup) -> Result<(), String> {
 /// (`bench_runner::clock_step_ns`, over the changes of the setting of every bench,
 /// `bench_runner::clock_step_changes`).
 fn clock_step() -> Result<f64, String> {
-    bench_runner::clock_step_ns(bench_runner::clock_step_changes()?)
-        .ok_or_else(|| "the step of the clock could not be read".to_owned())
+    bench_runner::clock_step_or_refusal(bench_runner::clock_step_changes()?)
 }
 
 /// What this build was compiled for, the allocator it runs, the step of its clock, and the

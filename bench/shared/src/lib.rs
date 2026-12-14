@@ -1416,7 +1416,12 @@ fn arguments(args: &[String]) -> Result<(bool, Option<String>), Stop> {
                     )));
                 }
             },
-            other => return Err(Stop::Usage(format!("unknown argument '{other}'; {usage}"))),
+            other => {
+                return Err(Stop::Usage(format!(
+                    "{}; {usage}",
+                    unknown("argument", other)
+                )));
+            }
         }
     }
     Ok((trial, output))
@@ -2166,7 +2171,7 @@ fn locked_or_refused(file: &Path) -> Result<File, Stop> {
                 ),
             ))
         }
-        Err(TryLockError::Error(e)) => Err(Stop::Failed(format!("{}: {e}", file.display()))),
+        Err(TryLockError::Error(e)) => Err(failed_on(file)(e)),
     }
 }
 
@@ -3444,7 +3449,7 @@ pub fn timed_cargo(command: &mut Command) -> Result<(f64, std::process::Output),
     let started = Instant::now();
     let output = command
         .output()
-        .map_err(|e| Stop::Failed(format!("{CARGO}: {e}")))?;
+        .map_err(not_run(CARGO))?;
     Ok((started.elapsed().as_secs_f64(), output))
 }
 
@@ -4048,9 +4053,9 @@ pub fn least_samples(trial: bool) -> u64 {
 /// Fixed (math): the quantile of the median, the 50th percentile ([`quantile`]).
 pub const MEDIAN: f64 = 0.5;
 /// Fixed (math): the quantile of the lower quartile.
-pub const LOWER_QUARTILE: f64 = 0.25;
+pub(crate) const LOWER_QUARTILE: f64 = 0.25;
 /// Fixed (math): the quantile of the upper quartile.
-pub const UPPER_QUARTILE: f64 = 0.75;
+pub(crate) const UPPER_QUARTILE: f64 = 0.75;
 /// Fixed (math): the quantile of the 95th percentile.
 const P95: f64 = 0.95;
 /// Fixed (math): the quantile of the 99th percentile.

@@ -19,15 +19,15 @@ pub const DEFAULT_EXECUTIONS: u64 = 10;
 /// Setting bound (bench.*.lots): the lots kept in a launch of every bench of two builds, 100 lots kept at least
 /// in a launch of a measure, a bound of structure: the 99th percentile is read in each launch, and
 /// a lot at least must lie past it.
-pub(crate) const LEAST_LOTS: u64 = 100;
+const LEAST_LOTS: u64 = 100;
 /// Setting bound (bench.*.executions): the launches of each build of every bench of two builds, four launches at least
 /// of each build in a measure, a bound of structure: the 99th percentiles of the launches are
 /// compared by their median and their interquartile range, whose quartiles fall between distinct
 /// values only from four of them.
-pub(crate) const LEAST_EXECUTIONS: u64 = 4;
+const LEAST_EXECUTIONS: u64 = 4;
 /// Setting bound (bench.*.warmup_lots): the lots of warm-up of every bench of two builds, one lot at least set aside in
 /// a measure; none in a trial.
-pub(crate) const LEAST_WARMUP_LOTS: u64 = 1;
+const LEAST_WARMUP_LOTS: u64 = 1;
 /// Setting bound (bench.*.bands): the bands of an image of a bench of `t3dd_gpu`, one band at least.
 pub const LEAST_BANDS: u64 = 1;
 /// Setting bound (bench.*.parts): the parts an image of a bench of `t3dd_gpu` is encoded in, one part at least.
@@ -356,9 +356,7 @@ fn enough_for_a_tail(
     (lots, executions): (u64, u64),
     trial: bool,
 ) -> Result<(), Stop> {
-    // A trial lowers both to one lot and one launch: it proves the bench runs. The reason says
-    // the measure's least, whatever the bound in force.
-    let measure_executions = LEAST_EXECUTIONS;
+    // A trial lowers both to one lot and one launch: it proves the bench runs.
     let (least_lots, least_executions, what) = if trial {
         (LEAST_IN_A_TRIAL, LEAST_IN_A_TRIAL, "a trial")
     } else {
@@ -374,7 +372,7 @@ fn enough_for_a_tail(
     if executions < least_executions {
         return Err(Stop::Usage(format!(
             "{} must be at least {least_executions} in {what}, not {executions}: the quartiles \
-             of the 99th percentiles of the launches of a measure need {measure_executions} of \
+             of the 99th percentiles of the launches of a measure need {LEAST_EXECUTIONS} of \
              them",
             frame.executions
         )));

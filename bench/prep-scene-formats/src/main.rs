@@ -93,7 +93,7 @@ const VARIANTS: [Variant; 2] = [
     },
 ];
 
-/// The folder of the measured program, relative to the root, and the build folders.
+/// The folder and the program of `WORK_PROGRAM`, short names for their many uses.
 const WORK: &str = WORK_PROGRAM.folder;
 const PROGRAM: &str = WORK_PROGRAM.program;
 /// The winnow that toml_parser reads with, as `Cargo.lock` of `work/` pins it: its `simd`

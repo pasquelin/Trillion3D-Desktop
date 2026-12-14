@@ -149,11 +149,10 @@ fn local_figures(read: &[Image], work_most_us: u64) -> Value {
     let work: Vec<f64> = read.iter().map(|image| image.work_ms).collect();
     let bytes: Vec<f64> = read.iter().map(|image| image.bytes as f64).collect();
     let whole = read.iter().filter(|image| image.whole).count();
-    let mut sorted = work.clone();
-    sorted.sort_by(f64::total_cmp);
-    let median = bench_runner::quantile(&sorted, bench_runner::MEDIAN);
+    let work_ms = summary(&work);
+    let median = work_ms["median"].as_f64().unwrap_or(f64::NAN);
     json!({
-        "work_ms": summary(&work),
+        "work_ms": work_ms,
         "bytes_sent": summary(&bytes),
         "images_sent_whole": whole,
         "local_change": {
@@ -448,12 +447,7 @@ mod tests {
             Some(false),
             "the many fewer, beyond the noise"
         );
-        assert_eq!(
-            t_lat_2((f64::NAN, 0.0), (0.1, 0.0)).0,
-            None,
-            "{}",
-            bench_runner::NOT_MEASURED
-        );
+        assert_eq!(t_lat_2((f64::NAN, 0.0), (0.1, 0.0)).0, None, "not measured");
         let Ok(((median, range), _)) = spread(&[1.0, 2.0, 3.0, 4.0, 5.0]) else {
             panic!("a spread of five values");
         };

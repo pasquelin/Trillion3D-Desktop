@@ -130,7 +130,7 @@ fn cpu_step_ms() -> Result<f64, Stop> {
 fn cpu_time(pid: u32, step_ms: f64) -> Result<CpuTime, Stop> {
     let path = format!("/proc/{pid}/stat");
     // Read in bytes: the name of the program may hold bytes that are not text.
-    let stat = std::fs::read(&path).map_err(|error| Stop::Failed(format!("{path}: {error}")))?;
+    let stat = std::fs::read(&path).map_err(bench_runner::failed_on(Path::new(&path)))?;
     let ticks = proc_stat_ticks(&stat)
         .ok_or_else(|| Stop::Failed(format!("{path}: {:?}", String::from_utf8_lossy(&stat))))?;
     Ok(CpuTime {

@@ -294,12 +294,11 @@ fn make_copy(
     crate_commit: &str,
     into: PathBuf,
 ) -> Result<WorkCopy, Stop> {
-    let failed = |what: &Path, e: std::io::Error| Stop::Failed(format!("{}: {e}", what.display()));
-    fs::create_dir(&into).map_err(|e| failed(&into, e))?;
+    fs::create_dir(&into).map_err(crate::failed_on(&into))?;
     extract(repository, bench_commit, &[], &into)?;
     for dir in frame.crates {
         let measured = into.join(dir);
-        fs::remove_dir_all(&measured).map_err(|e| failed(&measured, e))?;
+        fs::remove_dir_all(&measured).map_err(crate::failed_on(&measured))?;
     }
     extract(repository, crate_commit, frame.crates, &into)?;
     for dir in frame.crates {

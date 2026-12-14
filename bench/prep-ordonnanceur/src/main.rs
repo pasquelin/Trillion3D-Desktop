@@ -38,24 +38,20 @@ mod rules;
 mod weight;
 
 use bench_runner::{
-    Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, SplitMix64, Stop, named_level,
-    recorded_versions, text_in,
+    Bench, CheckedBuild, Context, SplitMix64, Stop, TimedProgram, named_level, recorded_versions,
+    text_in,
 };
 use params::{PREFIX, Params, Run};
 use serde_json::{Map, Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, ExitCode};
 use std::time::{Duration, Instant};
 
-/// The folder of the measured program, relative to the root, and its build folder.
-const PROBE: &str = "bench/prep-ordonnanceur/probe";
-const PROBE_BUILD: &str = "target/bench/prep-ordonnanceur-probe";
-const PROBE_PROGRAM: &str = "prep-ordonnanceur-probe";
-
-/// A failure on `path`.
-fn failed(path: &Path, error: impl std::fmt::Display) -> Stop {
-    Stop::Failed(format!("{}: {error}", path.display()))
-}
+/// The measured program: its folder, its build folder and its name.
+const PROBE_BUILD: TimedProgram<'static> = bench_runner::timed_program!("probe", &[]);
+/// The folder of the measured program, relative to the root, and its name.
+const PROBE: &str = PROBE_BUILD.folder;
+const PROBE_PROGRAM: &str = PROBE_BUILD.program;
 
 /// The programs the bench runs and measures, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &[PROBE_PROGRAM, "prep-ordonnanceur-weight"];
@@ -221,20 +217,6 @@ impl PrepOrdonnanceur {
     }
 }
 
-/// The arguments of the build of the probe at `cpu`, for the host read, run in its folder.
-fn probe_build_args(cpu: &CpuLevel) -> Vec<String> {
-    bench_runner::release_build_args_with(
-        &bench_runner::back_to_root(PROBE, PROBE_BUILD),
-        cpu.rustflags_config(),
-        &PINNED_RELEASE,
-        "",
-    )
-}
-
-fn probe_program(root: &Path) -> PathBuf {
-    bench_runner::released_program(&root.join(PROBE_BUILD), PROBE_PROGRAM)
-}
-
 /// One launch of the probe: `part` with `args`, under `prefix` (`taskpolicy …`) when given;
 /// its JSON, kept in the raw folder as `<label>.json`.
 fn probe(
@@ -245,7 +227,7 @@ fn probe(
     prefix: &[&str],
 ) -> Result<Value, Stop> {
     let output = context.raw.join(format!("{label}.json"));
-    let program = probe_program(&context.root);
+    let program = PROBE_BUILD.program_path(&context.root);
     let mut command = match prefix.split_first() {
         Some((first, rest)) => {
             let mut c = Command::new(first);
@@ -863,7 +845,7 @@ impl PrepOrdonnanceur {
         let threads = p.whole("B4_LOAD_THREADS")?;
         // The load runs until stopped; its own limit only bounds a load left behind by a
         // command stopped meanwhile.
-        let mut load = Command::new(probe_program(&context.root))
+        let mut load = Command::new(PROBE_BUILD.program_path(&context.root))
             .arg("burn")
             .arg(bench_runner::OUTPUT_OPTION)
             .arg(context.raw.join("b4-load.json"))
@@ -1122,10 +1104,10 @@ impl Bench for PrepOrdonnanceur {
         let built = CheckedBuild {
             folder: &folder,
             from_root: Some(PROBE),
-            args: &probe_build_args(&cpu),
+            args: &PROBE_BUILD.build_args(&cpu),
             log: &context.raw.join("build-probe.log"),
             what: &cpu.build_named("the build of the probe"),
-            program: &probe_program(root),
+            program: &PROBE_BUILD.program_path(root),
             describe: &[bench_runner::DESCRIBE_OPTION],
         }
         .run(&|compiled| cpu.check_release_described(compiled))?;
@@ -1220,6 +1202,7 @@ impl Bench for PrepOrdonnanceur {
 mod tests {
     use super::*;
 
+    use bench_runner::PINNED_RELEASE;
     use bench_runner::test_support::{self, pinned_profile_mismatch};
 
     /// The command of `run`, as the bench writes it (`Bench::launch`), for settings that name it
@@ -1243,7 +1226,7 @@ mod tests {
     #[test]
     fn the_probe_is_built_for_the_host_read() {
         let cpu = test_support::x86_64_level("x86-64-v3", &[]);
-        let line = bench_runner::replay_in(PROBE, probe_build_args(&cpu));
+        let line = bench_runner::replay_in(PROBE, PROBE_BUILD.build_args(&cpu));
         assert!(line.contains(
             "'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=x86-64-v3\"]'"
         ));

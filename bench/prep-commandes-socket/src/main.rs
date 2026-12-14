@@ -321,7 +321,7 @@ impl Bench for PrepCommandesSocket {
         let program = TIMED.program_path(&context.root);
         let load_threads = p
             .load_threads
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get() as u64));
+            .unwrap_or_else(|| bench_runner::pair::units().unwrap_or(1));
         let args_of = |run: u64, output: &Path| -> Vec<String> {
             let mut args = vec!["run".to_owned()];
             let mut pair = |name: &str, value: String| {
@@ -456,7 +456,7 @@ enum Reader {
     Nobody,
 }
 
-/// The 50th and 99th percentiles of series `key`; missing, `"verdict": bench_runner::NOT_MEASURED` for a
+/// The 50th and 99th percentiles of series `key`; missing, `"verdict": "not measured"` for a
 /// series a verdict reads, `"measured": false` for one published without a verdict.
 fn published(series: &[Value], key: &str, reader: Reader) -> Value {
     match (p50_p99(series, key), reader) {

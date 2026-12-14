@@ -65,12 +65,12 @@ impl Asked {
         let forms = reader
             .texts("forms")?
             .iter()
-            .map(|f| Form::from_id(f).ok_or(bench_runner::unknown("form", f)))
+            .map(|f| Form::from_id(f).ok_or_else(|| bench_runner::unknown("form", f)))
             .collect::<Result<_, _>>()?;
         let writers = reader
             .texts("writers")?
             .iter()
-            .map(|w| Writer::from_id(w).ok_or(bench_runner::unknown("writer", w)))
+            .map(|w| Writer::from_id(w).ok_or_else(|| bench_runner::unknown("writer", w)))
             .collect::<Result<_, _>>()?;
         Ok(Asked {
             readers: reader.count("readers")?.max(1),

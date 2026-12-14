@@ -228,12 +228,10 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     let session = Session::open(&FRAME, root)?;
 
     let names: Vec<&str> = SHAPE_PATHS.iter().map(|(shape, _)| *shape).collect();
-    let given = known_names_in(&setting_text, SHAPES, &names)?;
     // In the order of the measured program, each once.
-    let shapes: Vec<String> = names
-        .iter()
-        .filter(|name| given.iter().any(|g| g == *name))
-        .map(|name| (*name).to_owned())
+    let shapes: Vec<String> = known_names_in(&setting_text, SHAPES, &names)?
+        .into_iter()
+        .map(str::to_owned)
         .collect();
     let bands = bounded_whole_setting(BANDS, DEFAULT_BANDS, pair::LEAST_BANDS, MOST_COUNT)?;
     let copies = bounded_whole_setting(COPIES, DEFAULT_COPIES, LEAST_COPIES, MOST_COUNT)?;
@@ -350,24 +348,24 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     let mut written = session.written(&FRAME, &control, &by_variable, executions);
     written["params"] = params.clone();
     written["defaults"] = json!({
-            "mainline": pair::DEFAULT_MAINLINE,
-            "shapes": names,
-            "bands": DEFAULT_BANDS,
-            "copies": DEFAULT_COPIES,
-            "parts": DEFAULT_PARTS,
-            "copy_bytes": DEFAULT_COPY_BYTES,
-            "row_texels": DEFAULT_ROW_TEXELS,
-            "images": DEFAULT_IMAGES,
-            "turns": DEFAULT_TURNS,
-            "lots": DEFAULT_LOTS,
-            "warmup_lots": DEFAULT_WARMUP_LOTS,
-            "executions": pair::DEFAULT_EXECUTIONS,
-            "wait_limit_ms": DEFAULT_WAIT_LIMIT_MS,
-            "side": DEFAULT_SIDE,
-            "rate_hz": DEFAULT_RATE_HZ,
-            "link_latency": DEFAULT_LINK_LATENCY,
-            "update_limit_ms": DEFAULT_UPDATE_LIMIT_MS,
-            "most_link_calls": DEFAULT_MOST_LINK_CALLS,
+        "mainline": pair::DEFAULT_MAINLINE,
+        "shapes": names,
+        "bands": DEFAULT_BANDS,
+        "copies": DEFAULT_COPIES,
+        "parts": DEFAULT_PARTS,
+        "copy_bytes": DEFAULT_COPY_BYTES,
+        "row_texels": DEFAULT_ROW_TEXELS,
+        "images": DEFAULT_IMAGES,
+        "turns": DEFAULT_TURNS,
+        "lots": DEFAULT_LOTS,
+        "warmup_lots": DEFAULT_WARMUP_LOTS,
+        "executions": pair::DEFAULT_EXECUTIONS,
+        "wait_limit_ms": DEFAULT_WAIT_LIMIT_MS,
+        "side": DEFAULT_SIDE,
+        "rate_hz": DEFAULT_RATE_HZ,
+        "link_latency": DEFAULT_LINK_LATENCY,
+        "update_limit_ms": DEFAULT_UPDATE_LIMIT_MS,
+        "most_link_calls": DEFAULT_MOST_LINK_CALLS,
     });
     Ok(Settings {
         common: PairSettings {

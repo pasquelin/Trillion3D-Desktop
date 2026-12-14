@@ -206,7 +206,6 @@ impl PrepReading {
         let output = context.raw.join(format!("{name}.json"));
         let raw = context.raw.join(format!("{name}-passes.json"));
         eprintln!("prep-reglages-lecture: {readers} readers");
-        let not_run = |e: std::io::Error| Stop::Failed(format!("{TIMED_PROGRAM}: {e}"));
         let mut child = Command::new(TIMED_BUILD.program_path(&context.root))
             .args([
                 bench_runner::PARAMS,
@@ -218,13 +217,13 @@ impl PrepReading {
             .arg(&raw)
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(not_run)?;
+            .map_err(bench_runner::not_run(TIMED_PROGRAM))?;
         let tail = child
             .stderr
             .take()
             .map(relay_error_output)
             .unwrap_or_default();
-        let status = child.wait().map_err(not_run)?;
+        let status = child.wait().map_err(bench_runner::not_run(TIMED_PROGRAM))?;
         if !status.success() {
             return Err(Stop::Failed(format!(
                 "the launch {name} failed ({status}); the end of its error output:\n{}",

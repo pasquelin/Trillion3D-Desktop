@@ -37,9 +37,10 @@ pub fn pose_at_birth(asked: &str) -> Result<Value, String> {
                 "read_after": bench_runner::thread_class(),
             }))
         }
-        _ => Err(format!(
-            "{}: {UNSET} or {CRITICAL}",
-            bench_runner::unknown("class", asked)
+        _ => Err(bench_runner::unknown_among(
+            "class",
+            asked,
+            &format!("{UNSET}, {CRITICAL}"),
         )),
     }
 }

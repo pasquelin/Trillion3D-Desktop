@@ -840,10 +840,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
             vec![Load::OneOwner(tasks), Load::EveryOwner(tasks)]
         }
         other => {
-            return Err(format!(
-                "{}: C4 or C5",
-                bench_runner::unknown("load", other)
-            ));
+            return Err(bench_runner::unknown_among("load", other, "C4, C5"));
         }
     };
     // The input of a block: the first chunk of D's input.

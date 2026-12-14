@@ -41,9 +41,9 @@
 //! | `T3DD_TRILLION3D_MOTOR` | `Trillion3D-Motor` beside the main working tree | the repository of Trillion3D |
 
 use bench_runner::{
-    Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, Replays, Stop, git, known_names_in,
-    machine_cpu, names_given_in, noise_gap, noise_rule_text, noise_threshold, quantile,
-    recorded_versions, setting_text, sorted_wholes_setting, whole_setting,
+    Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, Replays, Stop, TimedProgram, git,
+    known_names_in, machine_cpu, names_given_in, noise_gap, noise_rule_text, noise_threshold,
+    quantile, recorded_versions, setting_text, sorted_wholes_setting, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -87,9 +87,10 @@ const VARIANTS: [Variant; 3] = [
 const SIBLING: &str = "Trillion3D-Motor";
 /// The maths package in that repository.
 const PACKAGE: &str = "packages/math/rust";
-/// The folder of the loops, relative to the root, and the build folders relative to it.
-const KERNELS: &str = "bench/prep-maths/kernels";
-const BUILD_FOLDER: &str = "target/bench/prep-maths-kernels";
+/// The loops: their folder, their build folder and their program.
+const KERNELS_BUILD: TimedProgram<'static> = bench_runner::timed_program!("kernels", &[]);
+/// The folder of the loops, relative to the root.
+const KERNELS: &str = KERNELS_BUILD.folder;
 
 const DEFAULT_SIZES: &str = "16,1024,65536,1048576";
 const DEFAULT_SAMPLES: u64 = 21;
@@ -135,7 +136,7 @@ const OTHER_PARTIAL_OUTPUT: &str = "bench/resultats/P1/prep-maths-partial.json";
 const WIDEST_GROUP: u64 = 8;
 
 /// The program the bench runs and measures, as `ps` names it.
-const KERNELS_PROGRAM: &str = "prep-maths-kernels";
+const KERNELS_PROGRAM: &str = KERNELS_BUILD.program;
 
 /// The settings of the bench, as read.
 struct Params {
@@ -318,16 +319,11 @@ fn output_of_loops(loops: Option<&[&str]>) -> &'static str {
 /// The arguments of the build of `variant` at `cpu`, its level read on this machine, for the
 /// host read, run in the folder of the loops.
 fn build_args(variant: &Variant, cpu: &CpuLevel) -> Vec<String> {
-    bench_runner::release_build_args_with(
-        &bench_runner::back_to_root(KERNELS, &format!("{BUILD_FOLDER}/{}", variant.name)),
-        cpu.rustflags_config(),
-        &PINNED_RELEASE,
-        variant.features,
-    )
+    KERNELS_BUILD.variant_build_args(cpu, variant.name, &PINNED_RELEASE, variant.features)
 }
 
 fn program(root: &Path, variant: &Variant) -> PathBuf {
-    bench_runner::released_program(&root.join(BUILD_FOLDER).join(variant.name), KERNELS_PROGRAM)
+    KERNELS_BUILD.variant_path(root, variant.name)
 }
 
 /// Whether the build of `variant` is the one asked for, from what it says it was compiled for

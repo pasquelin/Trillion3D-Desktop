@@ -88,11 +88,9 @@ pub fn read(root: &Path, trial: bool) -> Result<PairSettings, Stop> {
     let session = Session::open(&FRAME, root)?;
 
     // In the order of the measured program, each once.
-    let given = known_names_in(&setting_text, SHAPES, SHAPE_NAMES)?;
-    let shapes: Vec<String> = SHAPE_NAMES
-        .iter()
-        .filter(|name| given.iter().any(|g| g == *name))
-        .map(|name| (*name).to_owned())
+    let shapes: Vec<String> = known_names_in(&setting_text, SHAPES, SHAPE_NAMES)?
+        .into_iter()
+        .map(str::to_owned)
         .collect();
     let bands = whole_setting(BANDS, DEFAULT_BANDS, pair::LEAST_BANDS)?;
     let parts = whole_setting(PARTS, DEFAULT_PARTS, pair::LEAST_PARTS)?;

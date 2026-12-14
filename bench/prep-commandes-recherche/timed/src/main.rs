@@ -28,10 +28,7 @@ fn main() -> ExitCode {
 fn run_mode() -> Result<(), String> {
     let args = Args::parse(std::env::args().skip(1))?;
     match args.mode() {
-        "describe" => {
-            println!("{}", describe());
-            Ok(())
-        }
+        "describe" => prep_commandes_probe::print_description(),
         "run" => run(&args),
         other => Err(bench_runner::unknown("mode", other)),
     }

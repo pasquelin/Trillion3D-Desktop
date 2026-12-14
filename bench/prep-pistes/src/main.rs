@@ -28,15 +28,15 @@ mod rules;
 mod settings;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, TimedBuild, TimedProgram, VariantOutput,
-    failed_on, text_in,
+    Bench, Context, PINNED_RELEASE, Stop, TimedBuild, TimedProgram, VariantOutput, failed_on,
+    text_in,
 };
 use serde_json::{Map, Value, json};
 use settings::Settings;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-/// The folder of the timed program, relative to the root, and its build folders.
+/// The folder and the program of `TIMED_PROGRAM`, and the build folder of its WebAssembly build.
 const TIMED: &str = TIMED_PROGRAM.folder;
 const WASM_BUILD_FOLDER: &str = "target/bench/prep-pistes-timed-wasm";
 const PROGRAM: &str = TIMED_PROGRAM.program;
@@ -228,10 +228,6 @@ impl PrepPistes {
         bench_runner::settings_read_before(&self.settings)
     }
 
-    fn cpu(&self) -> Result<&CpuLevel, Stop> {
-        self.built.cpu_level()
-    }
-
     /// Runs `part` of the native build with `params`; its output in the raw folder under `part`.
     fn run_part(&self, context: &Context, part: &str, params: &Value) -> Result<Value, Stop> {
         let output = context.raw.join(format!("{part}.json"));
@@ -250,7 +246,8 @@ impl PrepPistes {
             return Err(Stop::Failed(format!("the part {part} failed ({status})")));
         }
         let mut read = bench_runner::read_json(&output).map_err(Stop::Failed)?;
-        self.cpu()?
+        self.built
+            .cpu_level()?
             .check_release_described(&read["compiled"])
             .map_err(|why| {
                 Stop::Failed(format!(
@@ -372,7 +369,7 @@ impl Bench for PrepPistes {
             wasm = self.run_wasm(context, s, period)?;
             conditions.insert("wasm".into(), context.machine.conditions());
         }
-        let cpu = self.cpu()?;
+        let cpu = self.built.cpu_level()?;
         let x86_64 = if cpu.arch == "x86_64" {
             json!({ "status": "measured here", "reason": "this host is x86-64" })
         } else {

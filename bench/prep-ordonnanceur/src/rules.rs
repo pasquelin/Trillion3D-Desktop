@@ -4,7 +4,7 @@
 //! one that wins beyond the noise of DEC-103 is taken, whatever the gain, the fallback in the
 //! noise. The absolute budgets, and the series the rules read, are the demand's, not settings of
 //! the bench: changing one changes the question, not the measure. A rule whose figures are missing says
-//! bench_runner::NOT_MEASURED. A centile that the number of its samples does not let one read is
+//! "not measured". A centile that the number of its samples does not let one read is
 //! "indicative": no rule reads it.
 
 use crate::mixes::{FRAME_ALONE, MIX_BACKGROUND, MIX_UTILITY};
@@ -273,7 +273,7 @@ fn posed(series: &Value) -> bool {
     series["pose_failures"].as_u64() == Some(0)
 }
 
-/// Why a rule that reads `which`, where a class was not posed as asked, says bench_runner::NOT_MEASURED.
+/// Why a rule that reads `which`, where a class was not posed as asked, says "not measured".
 fn not_posed_because(which: &str) -> String {
     format!(
         "a class was not posed as asked in {which} (pose_failures): the series is not the one it says"
@@ -3832,7 +3832,7 @@ mod tests {
         );
     }
 
-    /// Whether `verdict` says bench_runner::NOT_MEASURED because a class was not posed as asked.
+    /// Whether `verdict` says "not measured" because a class was not posed as asked.
     fn not_posed_verdict(verdict: &Value) -> bool {
         let text = |v: &Value| v.as_str().map(str::to_owned);
         let said = match (text(&verdict["verdict"]), text(&verdict["why"])) {

@@ -4,8 +4,7 @@
 
 use bench_runner::pair::{self, Counts, PairSettings, Revision, Session};
 use bench_runner::{
-    ONE_STEP_FACTOR, Stop, clock_step_changes, clock_step_ns, git, setting_text, text,
-    whole_setting,
+    ONE_STEP_FACTOR, Stop, clock_step_changes, git, setting_text, text, whole_setting,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -117,8 +116,8 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
 
     // The step of the clock the measured program will read, read here once for the check of N:
     // the same clock, the same machine.
-    let step = clock_step_ns(clock_step_changes().map_err(Stop::Usage)?)
-        .ok_or_else(|| Stop::Failed("the step of the clock was not read".into()))?;
+    let step = bench_runner::clock_step_or_refusal(clock_step_changes().map_err(Stop::Usage)?)
+        .map_err(Stop::Failed)?;
     let resolutions: Vec<Value> = part
         .units
         .iter()

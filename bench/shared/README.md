@@ -656,7 +656,7 @@ amendement 52) :
   machine), `PARAMS`, `OUTPUT_OPTION`, `PART_OPTION`, `DESCRIBE_OPTION`, `CARGO`,
   `PREPARATORY_CPU_LEVEL` (le niveau que nomment les demandes des bancs préparatoires),
   `GAME_RELEASE`, `PINNED_DEV`, `REPOSITORY_CARGO_CONFIG`, `WORD_BYTES` (le mot des bancs de
-  `t3dd_gpu`), `MEDIAN`, `LOWER_QUARTILE`, `UPPER_QUARTILE`, `P99`, `WHOLE_PERCENT`,
+  `t3dd_gpu`), `MEDIAN`, `P99`, `WHOLE_PERCENT`,
   `SECONDS_PER_DAY`, `SECONDS_PER_MINUTE`.
 - **Les refus** : `unknown(sorte, nom)` et `unknown_among(sorte, nom, connus)` (« unknown part
   'x'; known: … »), `settings_read_before` et `cpu_level_read_before` (sur `read_before`),

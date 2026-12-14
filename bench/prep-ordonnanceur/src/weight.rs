@@ -9,7 +9,6 @@
 //! turns from one repetition to the next. Then one release build of each, for its size. The
 //! sources of the dependencies were fetched before the measure; the builds run `--offline`.
 
-use crate::failed;
 use crate::params::Params;
 use bench_runner::{Context, PINNED_RELEASE, Stop, config_args};
 use serde_json::{Value, json};
@@ -38,10 +37,10 @@ const EDIT: &str = "\n// An edit, for the incremental build of part F.\n";
 /// A fresh copy of the witness in `to`.
 fn copy_witness(root: &Path, to: &Path) -> Result<(), Stop> {
     let _absent = std::fs::remove_dir_all(to);
-    std::fs::create_dir_all(to.join("src")).map_err(|e| failed(to, e))?;
+    std::fs::create_dir_all(to.join("src")).map_err(bench_runner::failed_on(to))?;
     for file in FILES {
         let from = root.join(WITNESS).join(file);
-        std::fs::copy(&from, to.join(file)).map_err(|e| failed(&from, e))?;
+        std::fs::copy(&from, to.join(file)).map_err(bench_runner::failed_on(&from))?;
     }
     Ok(())
 }
@@ -127,13 +126,14 @@ pub fn run(context: &Context, p: &Params) -> Result<Value, Stop> {
             let kept = context
                 .raw
                 .join(format!("f-{name}-{repeat}-cold-timings.html"));
-            std::fs::copy(&timings, &kept).map_err(|e| failed(&timings, e))?;
+            std::fs::copy(&timings, &kept).map_err(bench_runner::failed_on(&timings))?;
             let main = folder.join("src/main.rs");
-            let mut source = std::fs::read_to_string(&main).map_err(|e| failed(&main, e))?;
+            let mut source =
+                std::fs::read_to_string(&main).map_err(bench_runner::failed_on(&main))?;
             source.push_str(EDIT);
-            std::fs::write(&main, source).map_err(|e| failed(&main, e))?;
+            std::fs::write(&main, source).map_err(bench_runner::failed_on(&main))?;
             incremental[k].push(build(&folder, features, false, &log("incremental"))?);
-            std::fs::remove_dir_all(&folder).map_err(|e| failed(&folder, e))?;
+            std::fs::remove_dir_all(&folder).map_err(bench_runner::failed_on(&folder))?;
         }
     }
     let mut variants = Vec::new();
@@ -144,9 +144,9 @@ pub fn run(context: &Context, p: &Params) -> Result<Value, Stop> {
         let seconds = build(&folder, features, true, &log)?;
         let program = folder.join("target/release").join(PROGRAM);
         let bytes = std::fs::metadata(&program)
-            .map_err(|e| failed(&program, e))?
+            .map_err(bench_runner::failed_on(&program))?
             .len();
-        std::fs::remove_dir_all(&folder).map_err(|e| failed(&folder, e))?;
+        std::fs::remove_dir_all(&folder).map_err(bench_runner::failed_on(&folder))?;
         variants.push(json!({
             "variant": name,
             "features": features,

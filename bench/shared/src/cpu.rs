@@ -18,13 +18,13 @@ use crate::{Stop, collect, collect_with_errors, command_in, start};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-/// How each part of a [`CpuLevel`] is read, written in a result with it.
 /// Fixed (format): the CPU level the demands of the preparatory benches of P1 name for their
 /// builds, the level of the measuring machine they were written for (an M2 Max): a name the
 /// compiler checks against the machine that runs them ([`CpuLevel::named`]), never a trait of a
 /// machine assumed (DEC-148).
 pub const PREPARATORY_CPU_LEVEL: &str = "apple-m2";
 
+/// How each part of a [`CpuLevel`] is read, written in a result with it.
 const HOST_READ_WITH: &str = "rustc -vV (the line host:)";
 const LEVEL_READ_WITH: &str = "rustc --print target-cpus (what native stands for)";
 const LEVEL_FEATURES_READ_WITH: &str =

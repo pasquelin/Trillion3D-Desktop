@@ -50,7 +50,7 @@ fn form(id: &str) -> Result<Form, String> {
             let margin_us: u64 = id
                 .strip_prefix("W3-")
                 .and_then(|m| m.parse().ok())
-                .ok_or(bench_runner::unknown("form", id))?;
+                .ok_or_else(|| bench_runner::unknown("form", id))?;
             Ok(Form::ParkThenSpin {
                 margin: Duration::from_micros(margin_us),
             })

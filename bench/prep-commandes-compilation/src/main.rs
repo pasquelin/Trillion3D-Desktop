@@ -83,8 +83,8 @@ struct Levels {
     /// release builds after the level, written once: none for a level given by
     /// `T3DD_PREP_COMMANDES_CPU`, and most often for the machine's.
     release_gap: Option<String>,
-    /// The `dev` builds': the floor of the host's target in [`REPOSITORY_CARGO_CONFIG`], none when it has
-    /// none (the target's default).
+    /// The `dev` builds': the floor of the host's target in [`REPOSITORY_CARGO_CONFIG`], none
+    /// when it has none (the target's default).
     dev_cpu: Option<String>,
     /// The release level as the result writes it (`Level::written`).
     written: Value,
@@ -109,8 +109,8 @@ impl Levels {
     }
 }
 
-/// The floor of `target` in [`REPOSITORY_CARGO_CONFIG`] (`config`, its text): the `target-cpu` of its
-/// `[target.<target>]` table, comments left out; `None` when it has none.
+/// The floor of `target` in [`REPOSITORY_CARGO_CONFIG`] (`config`, its text): the `target-cpu`
+/// of its `[target.<target>]` table, comments left out; `None` when it has none.
 fn floor_cpu<'a>(config: &'a str, target: &str) -> Option<&'a str> {
     let table = format!("[target.{target}]");
     config
@@ -371,10 +371,9 @@ fn timed_build(folder: &Path, args: &[String], log: &Path) -> Result<Built, Refu
 
 /// Copies the files of `from` that a build reads (manifests, lock files, sources) into `to`.
 fn copy_tree(from: &Path, to: &Path) -> Result<(), Stop> {
-    let fail = |e: std::io::Error, p: &Path| Stop::Failed(format!("{}: {e}", p.display()));
-    std::fs::create_dir_all(to).map_err(|e| fail(e, to))?;
-    for entry in std::fs::read_dir(from).map_err(|e| fail(e, from))? {
-        let entry = entry.map_err(|e| fail(e, from))?;
+    std::fs::create_dir_all(to).map_err(bench_runner::failed_on(to))?;
+    for entry in std::fs::read_dir(from).map_err(bench_runner::failed_on(from))? {
+        let entry = entry.map_err(bench_runner::failed_on(from))?;
         let name = entry.file_name();
         let path = entry.path();
         if path.is_dir() {
@@ -382,7 +381,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), Stop> {
                 copy_tree(&path, &to.join(&name))?;
             }
         } else {
-            std::fs::copy(&path, to.join(&name)).map_err(|e| fail(e, &path))?;
+            std::fs::copy(&path, to.join(&name)).map_err(bench_runner::failed_on(&path))?;
         }
     }
     Ok(())

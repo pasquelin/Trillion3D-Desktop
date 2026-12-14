@@ -538,7 +538,7 @@ impl Bench for PrepCommandesReveil {
         let p = self.params()?;
         let load_threads = p
             .load_threads
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get() as u64));
+            .unwrap_or_else(|| bench_runner::pair::units().unwrap_or(1));
         let step = common::step_ns(p.rate_hz);
         let program = TIMED.program_path(&context.root);
         // The paced series and the contention share the runs of the timed build; a series left

@@ -304,7 +304,11 @@ impl Scratch {
 /// The name of the folder of this run's temporary files for `bench`: one place, for
 /// [`Scratch::create`] and [`socket_room`].
 fn scratch_name(bench: &str) -> String {
-    format!("t3dd-{bench}-{}", std::process::id())
+    format!(
+        "{}-{}",
+        bench_runner::own_folder_name(bench),
+        std::process::id()
+    )
 }
 
 impl Drop for Scratch {

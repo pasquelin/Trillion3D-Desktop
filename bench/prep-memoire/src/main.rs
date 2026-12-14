@@ -42,8 +42,8 @@ use purge::{MIMALLOC_PREFIX, PURGE_DELAY_VARIABLE, PURGE_DELAY_ZERO};
 
 use bench_runner::{
     Bench, CheckedBuild, Context, CpuLevel, Gap, PINNED_RELEASE, Replays, SplitMix64, Stop,
-    named_level, noise_gap, noise_rule_text_with_the_clock, noise_threshold, quantile,
-    setting_text, text_in,
+    TimedProgram, named_level, noise_gap, noise_rule_text_with_the_clock, noise_threshold,
+    quantile, setting_text, text_in,
 };
 use bucket::bucket_value;
 use serde_json::{Map, Value, json};
@@ -196,12 +196,13 @@ const OTHER_PARTS: [&str; 7] = ["B", "C", "D1", "D2", "E", "F", "G"];
 /// target folder per build (`<BUILD_FOLDER>/<build>`, which holds its program), over one build
 /// folder of intermediate files shared by every build (`<BUILD_FOLDER>/<SHARED_BUILD>`, where
 /// Cargo keeps the artifacts of different features apart and builds what they share once).
-const KERNELS: &str = "bench/prep-memoire/kernels";
-const BUILD_FOLDER: &str = "target/bench/prep-memoire-kernels";
+const KERNELS_BUILD: TimedProgram<'static> = bench_runner::timed_program!("kernels", &[]);
+const KERNELS: &str = KERNELS_BUILD.folder;
+const BUILD_FOLDER: &str = KERNELS_BUILD.build_folder;
 const SHARED_BUILD: &str = "shared";
 
 /// The program the bench runs and measures, as `ps` names it.
-const KERNELS_PROGRAM: &str = "prep-memoire-kernels";
+const KERNELS_PROGRAM: &str = KERNELS_BUILD.program;
 
 // Beside what changes a Rust build (`bench_runner::changes_a_build`), this bench refuses the C
 // tools and their flags (`C_BUILD_VARIABLES`): mimalloc, snmalloc and jemalloc are C libraries
@@ -1133,12 +1134,8 @@ fn situates_the_allocators_build(n: &str) -> bool {
 /// The arguments of the build of `variant` at `cpu`, for the host read, run in the folder of
 /// the loads.
 fn build_args(variant: &Variant, cpu: &CpuLevel) -> Vec<String> {
-    let mut args = bench_runner::release_build_args_with(
-        &bench_runner::back_to_root(KERNELS, &format!("{BUILD_FOLDER}/{}", variant.name)),
-        cpu.rustflags_config(),
-        &PINNED_RELEASE,
-        variant.feature,
-    );
+    let mut args =
+        KERNELS_BUILD.variant_build_args(cpu, variant.name, &PINNED_RELEASE, variant.feature);
     args.extend([
         "--config".to_owned(),
         format!(
@@ -1150,7 +1147,7 @@ fn build_args(variant: &Variant, cpu: &CpuLevel) -> Vec<String> {
 }
 
 fn program(root: &Path, variant: &Variant) -> PathBuf {
-    bench_runner::released_program(&root.join(BUILD_FOLDER).join(variant.name), KERNELS_PROGRAM)
+    KERNELS_BUILD.variant_path(root, variant.name)
 }
 
 /// Whether the build of `variant` is the one asked for, from what it says (`--describe`), or
