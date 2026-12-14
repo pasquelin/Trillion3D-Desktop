@@ -25,8 +25,8 @@ use crate::ui::{Hit, Paint, Rect};
 use t3dd_controls::icons::Icon;
 use t3dd_controls::text::Style;
 use t3dd_controls::widgets::{
-    Cells, Column, ImagePane, MOST_PANES, PaneLayout, PaneSplit, PanelHead, PanelTitle, Segment,
-    Segmented, SplitEdge, Table, Tool,
+    Cells, Column, ImagePane, Intent, Look, MOST_PANES, PaneLayout, PaneSplit, PanelHead,
+    PanelNote, PanelTitle, Segment, Segmented, SplitEdge, Table, Tool,
 };
 use t3dd_gpu::BackendChoice;
 
@@ -300,6 +300,27 @@ pub(crate) enum Place {
     Window,
 }
 
+/// Fixed (format): in a list of views (`--open calibrator.<views>`), the sign between two views.
+const VIEWS_APART: char = ',';
+
+/// Fixed (format): in a list of views, the sign before the backend of a test image.
+const BACKEND_MARK: char = '@';
+
+/// The subjects of the list `views` (apart by commas, each the name of a test scene, `@` and a
+/// backend after it for a test image), every name read before any is used: the first that names
+/// nothing refuses the whole list (it is given back).
+pub(crate) fn subjects_named(views: &str) -> Result<Vec<Subject>, &str> {
+    views
+        .split(VIEWS_APART)
+        .map(|view| {
+            let (scene, backend) = view
+                .split_once(BACKEND_MARK)
+                .map_or((view, None), |(scene, backend)| (scene, Some(backend)));
+            Subject::named(scene, backend).ok_or(view)
+        })
+        .collect()
+}
+
 /// Fixed (format): the names of the places `editor.calibrator.open` takes.
 pub(crate) const PLACE_NAMES: [(Place, &str); 2] =
     [(Place::Pane, "pane"), (Place::Window, "window")];
@@ -321,6 +342,13 @@ impl View {
     /// amendment 23, point 10): no program makes an image nothing shows.
     pub(crate) fn plays(&self) -> bool {
         self.subject.plays() && !self.apart
+    }
+
+    /// Whether what the launch numbered `launch` delivered is for it: it plays, and that launch is
+    /// the one it waits for (an older launch, or one for a view gone to a window of its own, is
+    /// let go).
+    pub(crate) fn takes(&self, launch: u32) -> bool {
+        self.plays() && self.launches == launch
     }
 
     /// Where it is: a pane, or a window of its own.
@@ -478,7 +506,8 @@ impl CalibratorKept {
         Ok(())
     }
 
-    /// Puts the view `id` in a window of its own (`apart`), or back in the next free pane; the tab
+    /// Puts the view `id` in a window of its own (`apart`), or back in the next free pane, where
+    /// its program is launched anew (a launch numbered apart from the one before); the tab
     /// passes to the layout that holds its panes. Refused back in a tab whose four panes are taken.
     pub(crate) fn set_apart(&mut self, id: u32, apart: bool) -> Result<(), CalibratorRefusal> {
         let paned = self.paned_count();
@@ -496,6 +525,9 @@ impl CalibratorKept {
             // Back in the next free pane: after the views in panes.
             let mut view = self.views.remove(place);
             view.apart = false;
+            // A launch of its own: the thread of the launch before, still ending, never takes
+            // the folder or the image of this one.
+            view.launches = view.launches.wrapping_add(1);
             self.views.push(view);
         } else {
             self.views[place].apart = true;
@@ -706,6 +738,20 @@ pub(crate) struct CalibratorShown {
     laid: [Option<(u32, Rect)>; MOST_PANES],
     /// The shares of the boundaries as last set from what is kept.
     shares: Option<[f64; EDGE_NAMES.len()]>,
+    /// The run of the layouts: the one under the pointer, the one pressed.
+    pub(crate) layouts: Segmented,
+    /// Its words, measured once for a language and a look.
+    measured: Option<Measured>,
+}
+
+/// What the calibrator measured of its words, kept until the language or the look changes: the
+/// segments of its layouts, and the note of a test image.
+#[derive(Debug, Clone, Copy)]
+struct Measured {
+    language: Language,
+    look: Look,
+    layouts: [Segment<'static>; PaneLayout::ALL.len()],
+    note: PanelNote<'static>,
 }
 
 impl Default for CalibratorShown {
@@ -725,6 +771,35 @@ impl CalibratorShown {
             body: Rect::default(),
             laid: [None; MOST_PANES],
             shares: None,
+            layouts: Segmented::default(),
+            measured: None,
+        }
+    }
+
+    /// The words of the calibrator measured for `language` in `look`: measured again only when
+    /// either changed (the look is made again at each image, a zoom or a density changes it).
+    fn measured(
+        &mut self,
+        text: &t3dd_controls::text::Text,
+        look: &Look,
+        language: Language,
+    ) -> Measured {
+        match self.measured {
+            Some(measured) if measured.language == language && measured.look == *look => measured,
+            _ => {
+                let layouts = PaneLayout::ALL.map(|layout| {
+                    Segment::new(text, look, layout_label(layout).text(language), false)
+                });
+                let note = PanelNote::new(text, Label::TestImageFixed.text(language));
+                let measured = Measured {
+                    language,
+                    look: *look,
+                    layouts,
+                    note,
+                };
+                self.measured = Some(measured);
+                measured
+            }
         }
     }
 
@@ -959,41 +1034,75 @@ pub(crate) fn paint(paint: &mut Paint<'_>, rect: Rect, kept: &CalibratorKept) {
     }
 }
 
-/// The bar of the layouts at `bar`: a run of segments, the layout shown chosen, one that holds
-/// fewer panes than the views in panes greyed; each segment that plays noted as its layout.
-fn layout_bar(paint: &mut Paint<'_>, bar: Rect, kept: &CalibratorKept) {
-    let look = paint.inputs.look;
-    paint.ground(bar);
+/// The segments of the layouts of `measured`, as `kept` stands: one that holds fewer panes than
+/// the views in panes greyed; and the one shown.
+fn layout_segments(
+    layouts: [Segment<'static>; PaneLayout::ALL.len()],
+    kept: &CalibratorKept,
+) -> ([Segment<'static>; PaneLayout::ALL.len()], usize) {
     let paned = kept.paned_count();
-    let segments = PaneLayout::ALL.map(|layout| {
-        let words = paint.word(layout_label(layout));
-        Segment::new(paint.text, &look, words, layout.panes() < paned)
-    });
+    let mut segments = layouts;
+    for (segment, layout) in segments.iter_mut().zip(PaneLayout::ALL) {
+        segment.disabled = layout.panes() < paned;
+    }
     let chosen = PaneLayout::ALL
         .iter()
         .position(|layout| *layout == kept.layout())
         .unwrap_or(0);
+    (segments, chosen)
+}
+
+/// Gives `event` to the run of the layouts at `rect`, as `kept` stands: a layout chosen by a
+/// click, an arrow, Home or End is set by its command. Whether what it shows changed, and the
+/// command.
+pub(crate) fn layouts_event(
+    shown: &mut CalibratorShown,
+    event: t3dd_controls::widgets::Event<'_>,
+    (look, rect): (&Look, Rect),
+    kept: &CalibratorKept,
+) -> (bool, Option<Action>) {
+    let Some(measured) = shown.measured else {
+        return (false, None);
+    };
+    let (segments, chosen) = layout_segments(measured.layouts, kept);
+    let before = shown.layouts;
+    let action = match shown.layouts.event(event, look, rect, (&segments, chosen)) {
+        Intent::Chosen(index) => PaneLayout::ALL
+            .get(index)
+            .map(|layout| Action::CalibratorLayout(*layout)),
+        _ => None,
+    };
+    (shown.layouts != before || action.is_some(), action)
+}
+
+/// The bar of the layouts at `bar`: a run of segments, the layout shown chosen, one that holds
+/// fewer panes than the views in panes greyed. The run is noted as one piece (a click, the keys);
+/// a greyed segment over it as refused, saying why.
+fn layout_bar(paint: &mut Paint<'_>, bar: Rect, kept: &CalibratorKept) {
+    let look = paint.inputs.look;
+    paint.ground(bar);
+    let measured = paint
+        .inputs
+        .calibrator
+        .measured(paint.text, &look, paint.language);
+    let (segments, chosen) = layout_segments(measured.layouts, kept);
     let run = Rect::new(
         bar.x + look.gap,
         bar.y + look.gap,
         Segmented::width(&look, &segments),
         Segmented::height(&look),
     );
-    let mut lit = None;
-    let places = Segmented::places(&look, run, &segments);
-    for (index, (place, layout)) in places.zip(PaneLayout::ALL).enumerate() {
-        if Segmented::plays(&segments, chosen, index) {
-            let hit = Hit::Act(Action::CalibratorLayout(layout));
-            paint.note(place, hit);
-            lit = lit.or((paint.ui.hovered == Some(hit)).then_some(index));
+    paint.note(run, Hit::CalibratorLayouts);
+    for (place, segment) in Segmented::places(&look, run, &segments).zip(&segments) {
+        if segment.disabled {
+            paint.note(place, Hit::Refused(Label::LayoutTooFewPanes));
         }
     }
-    Segmented::draw(
+    paint.inputs.calibrator.layouts.draw(
         paint.canvas,
         (paint.text, &look),
         run,
         (&segments, chosen),
-        lit,
     );
 }
 
@@ -1051,11 +1160,15 @@ fn paint_view(paint: &mut Paint<'_>, pane: Rect, (id, chosen): (u32, bool)) {
     let from = usize::from(!plays);
     let (tools, hits) = (&tools[from..], &hits[from..]);
     let (lit, _) = paint.head_buttons(head, (tools, hits), Hit::Act(Action::CalibratorClose(id)));
-    // The fact that the image does not follow the settings yet (A1.14).
+    // The fact that the image does not follow the settings yet (A1.14), measured once.
     let note = if plays {
-        Label::TestImageFixed.text(paint.language)
+        paint
+            .inputs
+            .calibrator
+            .measured(paint.text, &look, paint.language)
+            .note
     } else {
-        ""
+        PanelNote::NONE
     };
     let glyph = if subject.timed() {
         Icon::Gauge

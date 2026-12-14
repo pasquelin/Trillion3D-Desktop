@@ -126,11 +126,8 @@ const COUNT_DIGITS: usize = 20;
 /// Fixed (math): the base of the decimal digits.
 const DECIMAL_BASE: u64 = 10;
 
-/// Fixed (format): the start of the value of `--open` that opens views in the calibrator, the
-/// sign between two views, and the sign before the backend of a test image.
+/// Fixed (format): the start of the value of `--open` that opens views in the calibrator.
 const CALIBRATOR_OPEN: &str = "calibrator.";
-const CALIBRATOR_VIEWS_APART: char = ',';
-const CALIBRATOR_BACKEND_MARK: char = '@';
 
 /// Fixed (structure): the clicks of a double click.
 const DOUBLE_CLICK: usize = 2;
@@ -3678,7 +3675,8 @@ impl Running {
     }
 
     /// The images and the failures of the programs of the test images that came, each shown in
-    /// its view if it is the launch its view waits for (an older launch is let go). Takes no
+    /// its view if the view plays and it is the launch the view waits for (an older launch, or
+    /// one for a view gone to a window of its own, is let go). Takes no
     /// wait: what has not come comes with the next wake.
     fn take_test_images(&mut self) {
         let Some(children) = self.children.as_mut() else {
@@ -3691,7 +3689,7 @@ impl Running {
         children.take(|delivered| {
             let current = kept
                 .view(delivered.view)
-                .is_some_and(|view| view.launches == delivered.launch);
+                .is_some_and(|view| view.takes(delivered.launch));
             let Some(view) = shown.view_mut(delivered.view).filter(|_| current) else {
                 return;
             };
@@ -3742,6 +3740,33 @@ impl Running {
         if changed {
             self.stale_calibrator(false);
         }
+    }
+
+    /// Gives `event` to the run of the layouts of the calibrator at `rect`: a layout chosen by a
+    /// click, an arrow, Home or End is set by its command. Whether the run took it (a key it
+    /// does not walk with goes on to the editor).
+    fn give_calibrator_layouts(&mut self, event: widgets::Event<'_>, rect: Rect) -> bool {
+        let (changed, action) = crate::calibrator::layouts_event(
+            &mut self.inputs.calibrator,
+            event,
+            (&self.inputs.look, rect),
+            &self.session.editor.kept().calibrator,
+        );
+        let walked = matches!(
+            event,
+            widgets::Event::Key(
+                widgets::Key::Left | widgets::Key::Right | widgets::Key::Home | widgets::Key::End,
+                _
+            )
+        );
+        if let Some(action) = action {
+            let source = if walked { Source::Key } else { Source::Mouse };
+            self.call(action, source);
+        }
+        if changed {
+            self.stale_calibrator(false);
+        }
+        walked || !matches!(event, widgets::Event::Key(..))
     }
 
     /// Gives `event` to the split of the calibrator: a boundary dragged is shown as it moves, and
@@ -6824,6 +6849,7 @@ impl Running {
                 self.give_calibrator_list(event, rect);
                 return true;
             }
+            Hit::CalibratorLayouts => return self.give_calibrator_layouts(event, rect),
             Hit::CalibratorSplit => {
                 self.give_calibrator_split(event);
                 return true;
@@ -7008,9 +7034,13 @@ impl Running {
     }
 
     /// Gives `event`, a move of the pointer or its leaving, to `hit`: the band of the tabs of the
-    /// documents, or the tiles of a library.
+    /// documents, the tiles of a library, or the run of the layouts of the calibrator.
     fn give_tabs_or_tiles(&mut self, hit: Hit, event: widgets::Event<'_>) {
         match hit {
+            Hit::CalibratorLayouts => {
+                let rect = self.ui.rect_of(hit).unwrap_or_default();
+                self.give_calibrator_layouts(event, rect);
+            }
             Hit::Tabs => {
                 let rect = self.ui.rect_of(hit).unwrap_or_default();
                 let setup = (&self.text, &self.inputs.look);
@@ -7376,6 +7406,8 @@ impl Running {
             Hit::Crumbs => inputs.crumbs.cursor(),
             Hit::Tabs => inputs.documents.cursor_at(setup, rect, point),
             Hit::CalibratorList => inputs.calibrator.list.cursor(),
+            // A button of the web's switch: the hand (a greyed one is noted refused over it).
+            Hit::CalibratorLayouts => Cursor::Pointer,
             Hit::CalibratorSplit => inputs
                 .calibrator
                 .split
@@ -9218,7 +9250,9 @@ impl App {
                 // The band of the tabs (the close of the tab under the pointer) and the tiles of a
                 // library (the tile under it), the same.
                 let under = match running.ui.at(at) {
-                    Some(hit @ (Hit::Tabs | Hit::LibraryTiles(_))) => Some(hit),
+                    Some(hit @ (Hit::Tabs | Hit::LibraryTiles(_) | Hit::CalibratorLayouts)) => {
+                        Some(hit)
+                    }
                     _ => None,
                 };
                 let left = running.over_tabs_or_tiles.filter(|hit| Some(*hit) != under);
@@ -9464,6 +9498,7 @@ impl App {
                     | Hit::Tools(_)
                     | Hit::Tabs
                     | Hit::CalibratorList
+                    | Hit::CalibratorLayouts
                     | Hit::CalibratorSplit
                     | Hit::Status(_)),
                 ) = under
@@ -10424,13 +10459,11 @@ impl App {
     /// test scene, `@` and a backend after it for a test image) in the calibrator, by the command
     /// its row of Tools › Debug plays, as a person would.
     fn open_calibrator(&mut self, views: &str) -> Result<(), String> {
+        // Every name read first: one that names nothing refuses the whole list, none opened.
+        let subjects = crate::calibrator::subjects_named(views)
+            .map_err(|view| format!("--open: no test scene {view} in the calibrator"))?;
         let running = self.running.as_mut().ok_or("no window")?;
-        for view in views.split(CALIBRATOR_VIEWS_APART) {
-            let (scene, backend) = view
-                .split_once(CALIBRATOR_BACKEND_MARK)
-                .map_or((view, None), |(scene, backend)| (scene, Some(backend)));
-            let subject = crate::calibrator::Subject::named(scene, backend)
-                .ok_or_else(|| format!("--open: no test scene {view} in the calibrator"))?;
+        for subject in subjects {
             running.call(Action::CalibratorOpen(subject), Source::Menu);
         }
         Ok(())
@@ -11211,6 +11244,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::FileList
         | Hit::Tabs
         | Hit::CalibratorList
+        | Hit::CalibratorLayouts
         | Hit::CalibratorSplit
         | Hit::Status(_)
         | Hit::Inert(_)

@@ -95,6 +95,43 @@ impl Choice {
     }
 }
 
+impl Choice {
+    /// Takes `event` as [`Self::event_under`] does, for answers in a row some of which cannot be
+    /// chosen now (`playable` says which can): the pointer finds none of those; `next` and `back`
+    /// move to the next answer that can be chosen, going round from the last to the first (and
+    /// back), Home and End to the first and the last that can. Gives [`Intent::Chosen`] for a new
+    /// answer.
+    pub(crate) fn event_walking(
+        &mut self,
+        event: Event<'_>,
+        (count, under, playable): (
+            usize,
+            impl Fn((f32, f32)) -> Option<usize>,
+            impl Fn(usize) -> bool,
+        ),
+        chosen: usize,
+        (next, back): (Key, Key),
+    ) -> Intent {
+        let Event::Key(key, _) = event else {
+            let under = |point| under(point).filter(|index| playable(*index));
+            return self.event_under(event, (count, under), chosen, (next, back));
+        };
+        // From the answer chosen, one step at a time, round the row.
+        let round =
+            |steps: &dyn Fn(usize) -> usize| (1..=count).map(steps).find(|at| playable(*at));
+        let target = match key {
+            Key::Home => (0..count).find(|at| playable(*at)),
+            Key::End => (0..count).rev().find(|at| playable(*at)),
+            _ if key == next => round(&|step| (chosen + step) % count),
+            _ if key == back => round(&|step| (chosen + count - step % count) % count),
+            _ => None,
+        };
+        target
+            .filter(|at| *at != chosen)
+            .map_or(Intent::None, Intent::Chosen)
+    }
+}
+
 /// An answer: a glyph, a word, or both.
 pub type Answer<'a> = (Option<Icon>, &'a str);
 
@@ -271,6 +308,48 @@ mod tests {
             choice.event(gone, (1, place), 0, keys);
             assert_eq!(choice.hover(), None, "{gone:?}");
         }
+    }
+
+    /// The fault: a row walked by the keys stopping at its end, or landing on an answer that
+    /// cannot be chosen; Home and End missing. Five answers, the second and the last greyed.
+    #[test]
+    fn a_row_walked_by_the_keys_goes_round_and_passes_over_what_cannot_be_chosen() {
+        let playable = |index: usize| index != 1 && index != 4;
+        let nowhere = |_| None;
+        let mut choice = Choice::default();
+        let mut key = |key, chosen| {
+            choice.event_walking(
+                Event::Key(key, NONE),
+                (5, nowhere, playable),
+                chosen,
+                (Key::Right, Key::Left),
+            )
+        };
+        assert_eq!(
+            key(Key::Right, 0),
+            Intent::Chosen(2),
+            "the greyed passed over"
+        );
+        assert_eq!(key(Key::Right, 3), Intent::Chosen(0), "round from the end");
+        assert_eq!(key(Key::Left, 0), Intent::Chosen(3), "round from the start");
+        assert_eq!(key(Key::Home, 3), Intent::Chosen(0));
+        assert_eq!(key(Key::End, 0), Intent::Chosen(3));
+        assert_eq!(key(Key::Home, 0), Intent::None, "already there");
+        assert_eq!(key(Key::Up, 0), Intent::None, "not a key of the row");
+    }
+
+    /// The fault: an answer that cannot be chosen lit or chosen by the pointer.
+    #[test]
+    fn the_pointer_finds_no_answer_that_cannot_be_chosen() {
+        let playable = |index: usize| index != 1;
+        let under = |point: (f32, f32)| Some(point.0 as usize / 10);
+        let mut choice = Choice::default();
+        let mut play =
+            |event| choice.event_walking(event, (3, under, playable), 0, (Key::Right, Key::Left));
+        play(Event::Down((15.0, 1.0), NONE));
+        assert_eq!(play(Event::Up((15.0, 1.0), NONE)), Intent::None);
+        play(Event::Down((25.0, 1.0), NONE));
+        assert_eq!(play(Event::Up((25.0, 1.0), NONE)), Intent::Chosen(2));
     }
 
     #[test]

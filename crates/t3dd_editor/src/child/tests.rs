@@ -420,3 +420,26 @@ fn crc(bytes: &[u8]) -> u32 {
     }
     !check
 }
+
+/// The fault: a program that ends what it says with many blank lines shows a pane that says
+/// nothing of why it failed. The blanks at the end are passed over; the words before them are read,
+/// within the bound of the end read.
+#[test]
+fn the_words_a_program_said_are_read_past_the_blanks_at_its_end() {
+    let folder = TestFolder::new("calibrator-said");
+    let path = folder.path().join("said.txt");
+    let words = "the device is lost";
+    let blanks = "\n \t".repeat(SAID_TAIL);
+    let said = format!("{}{words}{blanks}", "x".repeat(SAID_TAIL));
+    if let Err(error) = std::fs::write(&path, said) {
+        panic!("the words of the test are written: {error}");
+    }
+    let tail = said_tail(&path);
+    assert!(tail.ends_with(words), "{tail:?}");
+    assert!(tail.len() <= SAID_TAIL, "{} bytes", tail.len());
+    // Blanks alone: nothing said.
+    if let Err(error) = std::fs::write(&path, blanks) {
+        panic!("the blanks of the test are written: {error}");
+    }
+    assert_eq!(said_tail(&path), "");
+}

@@ -1,13 +1,16 @@
 //! A run of segments: one answer out of a few, side by side in a trough (the ways of laying out
 //! a tab, the views of one thing). The trough on the panel's ground, edged, its middle corners;
 //! the segments touching inside it, the height of a control, small corners, their words of a row
-//! with the space of a button at each end, each measured once as it is made; the one chosen on the accent, the others clear and muted, in the color of text under
-//! the pointer; one that cannot be played faded. Its host notes each segment that plays as the
-//! piece it plays ([`Segmented::places`], [`Segmented::plays`]) and says which one the pointer is
-//! over: the one chosen and one greyed play nothing.
+//! with the space of a button at each end, each measured once as it is made; the one chosen on
+//! the accent, the others clear and muted, in the color of text under the pointer; one that cannot
+//! be played faded, found by neither the pointer nor the keys. It plays as the switch of views of
+//! the web editor: a click chooses, the arrows walk round the run, Home and End go to its ends,
+//! through the one engine of a choice ([`super::choice`]). Its host notes the run as one piece,
+//! and a segment greyed over it as refused, with why.
 
+use super::choice::Choice;
 use super::marks::Words;
-use super::{Look, Rect, paint};
+use super::{Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::numbers::TWICE;
 use crate::text::Text;
@@ -35,8 +38,13 @@ impl<'a> Segment<'a> {
     }
 }
 
-/// A run of segments, one chosen.
-pub struct Segmented;
+/// A run of segments, one chosen: what it keeps is the segment under the pointer and the one
+/// pressed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Segmented {
+    /// The engine.
+    choice: Choice,
+}
 
 /// Where the segments of a run lie, read one by one from the first.
 #[derive(Clone, Copy)]
@@ -97,17 +105,38 @@ impl Segmented {
 
     /// Whether the segment `index` of `segments`, `chosen` chosen, plays: neither the one chosen
     /// (a press on it changes nothing) nor one that cannot be played.
-    pub fn plays(segments: &[Segment<'_>], chosen: usize, index: usize) -> bool {
+    fn plays(segments: &[Segment<'_>], chosen: usize, index: usize) -> bool {
         index != chosen && segments.get(index).is_some_and(|segment| !segment.disabled)
     }
 
-    /// Draws the run at `rect` of `segments`, `chosen` chosen, `lit` the one under the pointer.
+    /// Takes `event` for the run at `rect` of `segments`, `chosen` chosen: a click on a segment
+    /// that can be played, an arrow, Home or End gives [`Intent::Chosen`] for the segment.
+    pub fn event(
+        &mut self,
+        event: Event<'_>,
+        look: &Look,
+        rect: Rect,
+        (segments, chosen): (&[Segment<'_>], usize),
+    ) -> Intent {
+        let under =
+            |point| Self::places(look, rect, segments).position(|place| place.contains(point));
+        let playable = |index: usize| segments.get(index).is_some_and(|segment| !segment.disabled);
+        self.choice.event_walking(
+            event,
+            (segments.len(), under, playable),
+            chosen,
+            (Key::Right, Key::Left),
+        )
+    }
+
+    /// Draws the run at `rect` of `segments`, `chosen` chosen, the one under the pointer lit if it
+    /// can be played.
     pub fn draw(
+        &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
         (segments, chosen): (&[Segment<'_>], usize),
-        lit: Option<usize>,
     ) {
         paint::rounded(
             canvas,
@@ -116,6 +145,7 @@ impl Segmented {
             Some(look.panel),
             Some((look.border, look.edge)),
         );
+        let lit = self.choice.hover();
         for (index, (place, segment)) in
             Self::places(look, rect, segments).zip(segments).enumerate()
         {
@@ -147,7 +177,7 @@ impl Segmented {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_kit;
+    use super::super::test_kit::{self, NONE};
     use super::*;
 
     /// A side of a canvas, from a side in pixels.
@@ -223,8 +253,9 @@ mod tests {
             Segmented::height(&look),
         );
         let blank = || test_kit::filled_canvas(side(rect.w), side(rect.h), look.chassis);
+        let mut run_state = Segmented::default();
         let mut canvas = blank();
-        Segmented::draw(&mut canvas, (&text, &look), rect, (&segments, 0), None);
+        run_state.draw(&mut canvas, (&text, &look), rect, (&segments, 0));
         let places: Vec<Rect> = Segmented::places(&look, rect, &segments).collect();
         let x = places[0].x + places[0].w / 2;
         assert_eq!(canvas.pixel(x, places[0].y + 1), Some(look.accent));
@@ -241,22 +272,64 @@ mod tests {
                 .filter_map(|(x, y)| canvas.pixel(x, y))
                 .collect::<Vec<_>>()
         };
+        let over = |place: Rect| {
+            let (x, y) = place.centre();
+            Event::Move((x as f32, y as f32), NONE)
+        };
         if text.smooth() {
             assert!(inks(&canvas, places[0]).contains(&look.accent_content));
             assert!(inks(&canvas, places[1]).contains(&look.muted));
             let faded = look.faded(look.muted, true);
             assert!(inks(&canvas, places[3]).contains(&faded), "greyed, faded");
+            run_state.event(over(places[1]), &look, rect, (&segments, 0));
             let mut lit = blank();
-            Segmented::draw(&mut lit, (&text, &look), rect, (&segments, 0), Some(1));
+            run_state.draw(&mut lit, (&text, &look), rect, (&segments, 0));
             assert!(
                 inks(&lit, places[1]).contains(&look.text),
                 "lit under the pointer"
             );
             // A greyed one under the pointer stays faded.
+            run_state.event(over(places[3]), &look, rect, (&segments, 0));
             let mut greyed = blank();
-            Segmented::draw(&mut greyed, (&text, &look), rect, (&segments, 0), Some(3));
+            run_state.draw(&mut greyed, (&text, &look), rect, (&segments, 0));
             assert!(!inks(&greyed, places[3]).contains(&look.text));
         }
+    }
+
+    /// The fault: a greyed segment chosen by a click or by the keys; the keys stopping at an end.
+    /// A click chooses a segment that plays; the arrows walk round, Home and End go to the ends,
+    /// each passing over the greyed ones.
+    #[test]
+    fn a_run_is_played_by_a_click_and_walked_by_the_keys_as_the_web_switch() {
+        let (look, text) = (test_kit::look(1.0), test_kit::text(1.0));
+        let segments = run(&text, &look);
+        let rect = Rect::new(
+            0,
+            0,
+            Segmented::width(&look, &segments),
+            Segmented::height(&look),
+        );
+        let places: Vec<Rect> = Segmented::places(&look, rect, &segments).collect();
+        let mut state = Segmented::default();
+        let mut click = |place: Rect, chosen| {
+            let (x, y) = place.centre();
+            let at = (x as f32, y as f32);
+            state.event(Event::Down(at, NONE), &look, rect, (&segments, chosen));
+            state.event(Event::Up(at, NONE), &look, rect, (&segments, chosen))
+        };
+        assert_eq!(click(places[2], 0), Intent::Chosen(2));
+        assert_eq!(click(places[3], 0), Intent::None, "greyed");
+        assert_eq!(click(places[0], 0), Intent::None, "already chosen");
+        let mut key =
+            |key, chosen| state.event(Event::Key(key, NONE), &look, rect, (&segments, chosen));
+        assert_eq!(
+            key(Key::Right, 2),
+            Intent::Chosen(0),
+            "round past the greyed"
+        );
+        assert_eq!(key(Key::Left, 0), Intent::Chosen(2));
+        assert_eq!(key(Key::End, 0), Intent::Chosen(2));
+        assert_eq!(key(Key::Home, 2), Intent::Chosen(0));
     }
 
     /// The fault: drawing a run allocates at each image.
@@ -271,10 +344,11 @@ mod tests {
             Segmented::height(&look),
         );
         let mut canvas = test_kit::canvas(side(rect.w), side(rect.h));
+        let state = Segmented::default();
         // Once, so that the words are laid and kept.
-        Segmented::draw(&mut canvas, (&text, &look), rect, (&segments, 1), Some(0));
+        state.draw(&mut canvas, (&text, &look), rect, (&segments, 1));
         let counted = allocation_counter::measure(|| {
-            Segmented::draw(&mut canvas, (&text, &look), rect, (&segments, 1), Some(0));
+            state.draw(&mut canvas, (&text, &look), rect, (&segments, 1));
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
     }

@@ -1,7 +1,7 @@
 //! The head of a panel: its title at its start (13 points, semibold), in the accent when the
 //! panel is the one chosen among its kind (a view of several side by side), and after it, muted,
-//! a note on what it shows if it has one (in a narrow head, the title keeps at least half the room
-//! and both are cut); the buttons of its tools pushed to its end with a little
+//! a note on what it shows if it has one (in a narrow head, the title keeps at least its least
+//! share of the room, `panel_title_least`, and both are cut); the buttons of its tools pushed to its end with a little
 //! space between them, then a short rule and the button that closes the panel, always last. Its
 //! ground is the panel's; no rule under it. A button is clear and muted at rest, raised in the
 //! color of text under the pointer. Its host notes each button as the piece it plays
@@ -12,22 +12,22 @@ use super::toolbar::Tool;
 use super::{ButtonState, Event, Look, Mods, Rect, ToolButton, ToolHost};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
-use crate::numbers::HALVES;
+use crate::numbers::PERMILLE;
 use crate::text::{Cut, Style, Text};
 
 /// The head of a panel.
 pub struct PanelHead;
 
 /// The title of the head of a panel: its words, whether the panel is the one chosen among its
-/// kind (its words then in the accent), and a note after them (empty for none).
+/// kind (its words then in the accent), and a note after them ([`PanelNote::NONE`] for none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PanelTitle<'a> {
     /// Its words.
     pub words: &'a str,
     /// Whether the panel is the one chosen among its kind.
     pub chosen: bool,
-    /// The note after its words, muted; empty for none.
-    pub note: &'a str,
+    /// The note after its words, muted.
+    pub note: PanelNote<'a>,
 }
 
 impl<'a> PanelTitle<'a> {
@@ -36,7 +36,33 @@ impl<'a> PanelTitle<'a> {
         Self {
             words,
             chosen: false,
-            note: "",
+            note: PanelNote::NONE,
+        }
+    }
+}
+
+/// The note after the title of a head: its words, and their width, measured once as it is made
+/// (its host keeps it until the language or the look changes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelNote<'a> {
+    /// Its words; empty for none.
+    words: &'a str,
+    /// Their width, in the style of a row.
+    width: i64,
+}
+
+impl<'a> PanelNote<'a> {
+    /// No note.
+    pub const NONE: Self = Self {
+        words: "",
+        width: 0,
+    };
+
+    /// The note of `words`, measured with `text`.
+    pub fn new(text: &Text, words: &'a str) -> Self {
+        Self {
+            words,
+            width: text.width(Style::Row, words),
         }
     }
 }
@@ -163,13 +189,14 @@ impl PanelHead {
         };
         let room = Self::title_room(look, rect, tools.len());
         let ink = if title.chosen { look.accent } else { look.text };
-        // With a note, the title leaves it what the note needs, never less than half the room:
-        // in a narrow head both are cut, neither is lost.
-        let title_room = if title.note.is_empty() {
+        // With a note, the title leaves it what the note needs, never less than its least share
+        // of the room: in a narrow head both are cut, neither is lost.
+        let note = title.note;
+        let title_room = if note.words.is_empty() {
             room.w
         } else {
-            let note = look.gap + text.width(Style::Row, title.note);
-            (room.w - note).max(room.w / HALVES)
+            let least = room.w * look.panel_title_least / PERMILLE;
+            (room.w - look.gap - note.width).max(least)
         };
         let end = Words::write(
             canvas,
@@ -179,14 +206,14 @@ impl PanelHead {
             title.words,
             title_room,
         );
-        if !title.note.is_empty() {
+        if !note.words.is_empty() {
             let from = end + look.gap;
             Words::write(
                 canvas,
                 text,
                 (from, room.y, room.h),
                 (Style::Row, look.muted),
-                title.note,
+                note.words,
                 (room.right() - from).max(0),
             );
         }

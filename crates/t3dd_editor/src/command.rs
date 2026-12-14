@@ -2087,7 +2087,8 @@ pub mod commands {
             crate::calibrator::CalibratorRefusal::PanesTaken => refuse(
                 &codes::TOO_FEW_PANES,
                 t3dd_base::message!(
-                    "the four panes of the calibrator are taken: close a view in a pane first"
+                    "the {most} panes of the calibrator are taken: close a view in a pane first",
+                    most = t3dd_controls::widgets::MOST_PANES
                 ),
             ),
         }
@@ -2299,8 +2300,19 @@ pub mod commands {
         args: &ViewMoveArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        apart_named(&args.place)?;
+        let apart = apart_named(&args.place)?;
         view_known(ctx, args.view)?;
+        // Back to a pane from a window of its own: refused, as the call is, while the four panes
+        // are taken.
+        if let Some(session) = observed(ctx) {
+            let calibrator = &session.editor.kept().calibrator;
+            let in_window = calibrator.view(args.view).is_some_and(|view| view.apart);
+            if !apart && in_window {
+                calibrator
+                    .room_for(Some(crate::calibrator::Place::Pane))
+                    .map_err(|refusal| calibrator_refused(refusal, args.view))?;
+            }
+        }
         Ok(plan_of(format!(
             "the view {} goes to the {}",
             args.view, args.place

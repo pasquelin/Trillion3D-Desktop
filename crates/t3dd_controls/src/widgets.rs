@@ -59,9 +59,9 @@
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
 //! | `SettingLine` (with `SettingWords`) | a line of a window of settings: its name, after it a glyph (the lock) and the tag of the level its value comes from, its words that explain, its technical name in small under them, its note (an `ActionLine`) | `lay` once (its parts and its height, kept until the width or the words change), `at` at each place; then its control, its reset and the line of its note; `draw` |
 //! | `ActionLine` (with `ActionWords`) | a line that acts on what it says: its words, in their ink, wrapped or cut, and its button (an alert under a setting, the note of a setting) | under a setting at `SettingLine::alert_row` or `SettingLine::note`; `event` → `Pressed`; `draw`; `button_at` (where its button lies, no word of the line measured); `parts`, `height` (to lay it out) |
-//! | `PanelHead` (with `PanelTitle`) | the head of a panel: its title (in the accent for the one chosen among its kind, a muted note after it), its tools, the rule, the button that closes | `height`; `buttons` (where its tools and its close lie, which its host notes); `draw` with the one under the pointer; `draw_title` for a title alone |
+//! | `PanelHead` (with `PanelTitle`, `PanelNote`) | the head of a panel: its title (in the accent for the one chosen among its kind, a muted note after it, measured once, the title keeping at least `panel_title_least` of the room), its tools, the rule, the button that closes | `height`; `buttons` (where its tools and its close lie, which its host notes); `draw` with the one under the pointer; `draw_title` for a title alone |
 //! | `SectionHead` | the head of a section that folds | `event` → `Opened`, `Closed`, `Toggled` |
-//! | `Segmented` (with `Segment`) | one answer out of a few, side by side in a trough: the one chosen on the accent, one that cannot be played faded (the layouts of a tab) | `Segment::new` (measured once); `width`, `height`; `places` (the host notes each that `plays`: neither the one chosen nor one greyed); `draw` with the one under the pointer |
+//! | `Segmented` (with `Segment`) | one answer out of a few, side by side in a trough: the one chosen on the accent, one that cannot be played faded (the layouts of a tab) | `Segment::new` (measured once); `width`, `height`, `places`; `event` → `Chosen` (a click, the arrows round the run, Home, End; never a greyed one); `draw` |
 //! | `TabStrip`, `NavList` | tabs; the categories of a window, two levels, scrolling | `event` → `TabIntent`; `Chosen`; `event_pages` → `NavIntent` |
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
 //! | `ColumnHead` | the titles of columns that sort, over a table or a tree | `event` → the new sort |
@@ -203,7 +203,7 @@ pub use module_line::{ModuleLine, ModuleWords};
 pub use name::draw_unsaved_mark;
 pub use number::{NumberField, NumberSpec};
 pub use paint::{Shadow, floating};
-pub use panel_head::{PanelHead, PanelTitle, ToolPlaces};
+pub use panel_head::{PanelHead, PanelNote, PanelTitle, ToolPlaces};
 pub use panes::{MOST_PANES, PaneLayout, PaneSplit, PanesLaid, SplitEdge, SplitIntent};
 pub use progress::{draw_status_task, draw_task, status_task_width};
 pub use property::{
@@ -1045,6 +1045,9 @@ pub struct Look {
     pub modified_mark: i64,
     /// The space at each end of a chip.
     pub chip_padding: i64,
+    /// The least share of the room of the title of a head that holds a note the title keeps, in
+    /// thousandths ([`PanelHead`]).
+    pub panel_title_least: i64,
     /// The space inside the trough of a run of segments ([`Segmented`]), around them and between
     /// two.
     pub segment_inset: i64,
@@ -1310,6 +1313,7 @@ impl Look {
             folder_columns: (px(v.folder_column), px(v.folder_columns_least)),
             modified_mark: px(v.modified_mark),
             chip_padding: px(v.chip_padding),
+            panel_title_least: (v.panel_title_least_share * PERMILLE_F64) as i64,
             segment_inset: px(v.segment_inset),
             segment_style: Style::Row,
             chip_style: Style::Row,

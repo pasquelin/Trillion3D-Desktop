@@ -383,14 +383,30 @@ impl Waited {
 }
 
 /// The end of what the program said in `path`, at most [`SAID_TAIL`] bytes, cut at a boundary of
-/// a character: only that end is read.
+/// a character: only that end is read. The blanks at the end of the file are passed over first, a
+/// window at a time, so that they never take the room of the words before them.
 fn said_tail(path: &Path) -> String {
     let mut said = Vec::with_capacity(SAID_TAIL);
     if let Ok(mut file) = std::fs::File::open(path) {
-        let end = file.seek(SeekFrom::End(0)).unwrap_or(0);
-        let start = end.saturating_sub(SAID_TAIL as u64);
-        if file.seek(SeekFrom::Start(start)).is_ok() {
-            let _ = file.read_to_end(&mut said);
+        let mut end = file.seek(SeekFrom::End(0)).unwrap_or(0);
+        loop {
+            let start = end.saturating_sub(SAID_TAIL as u64);
+            said.clear();
+            let read = file.seek(SeekFrom::Start(start)).is_ok()
+                && Read::by_ref(&mut file)
+                    .take(end - start)
+                    .read_to_end(&mut said)
+                    .is_ok();
+            let blanks = said
+                .iter()
+                .rev()
+                .take_while(|byte| byte.is_ascii_whitespace())
+                .count();
+            // Words at the end of the window, nothing more to read, or blanks back to the start.
+            if !read || blanks == 0 || start == 0 && blanks == said.len() {
+                break;
+            }
+            end -= blanks as u64;
         }
     }
     let said = String::from_utf8_lossy(&said);

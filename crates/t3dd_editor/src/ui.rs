@@ -92,6 +92,8 @@ pub(crate) enum Hit {
     Tabs,
     /// The list of the test scenes in a free pane of the calibrator.
     CalibratorList,
+    /// The run of the layouts of the calibrator: a click, the arrows, Home and End choose one.
+    CalibratorLayouts,
     /// A gutter between the panes of the calibrator: a drag moves its boundary.
     CalibratorSplit,
     /// The head of the recent documents of the welcome, over their tiles: a click folds them.

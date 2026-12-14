@@ -5,7 +5,7 @@ use super::*;
 use crate::session::{Host, Session};
 use crate::ui::{Inputs, Ui};
 use t3dd_controls::widgets::test_kit::canvas as sized_canvas;
-use t3dd_controls::widgets::{Event, Mods};
+use t3dd_controls::widgets::{Event, Key, Mods};
 
 /// The registry of the commands and a session of the editor.
 fn opened() -> (Host, Session) {
@@ -36,6 +36,18 @@ fn called(
         envelope.error_code().map(|code| code.as_str().to_owned()),
         view,
     )
+}
+
+/// Plans the command `name` with `json`, as a dry run: its code of refusal, if refused.
+fn planned((host, session): (&mut Host, &mut Session), name: &str, json: &str) -> Option<String> {
+    if let Some(refused) = host.dry_json(name, json) {
+        return refused.error_code().map(|code| code.as_str().to_owned());
+    }
+    host.boundary(session);
+    let Some(envelope) = host.answer() else {
+        panic!("{name} answers its plan");
+    };
+    envelope.error_code().map(|code| code.as_str().to_owned())
 }
 
 /// Opens `name` (with `backend`, if given) in the calibrator by its command: the view it answers.
@@ -291,6 +303,16 @@ fn a_fifth_test_scene_opens_in_a_window_of_its_own() {
         &attach,
     );
     assert_eq!(code.as_deref(), Some("editor.too_few_panes"));
+    // Its plan says the same refusal, nothing applied.
+    assert_eq!(
+        planned(
+            (&mut host, &mut session),
+            "editor.calibrator.view.move",
+            &attach
+        )
+        .as_deref(),
+        Some("editor.too_few_panes")
+    );
     let close = format!(r#"{{"view": {}}}"#, views[0]);
     assert_eq!(
         called((&mut host, &mut session), "editor.calibrator.close", &close).0,
@@ -329,8 +351,24 @@ fn a_fifth_test_scene_opens_in_a_window_of_its_own() {
         Some(Place::Window),
     );
     assert!(kept.view(image).is_some_and(|view| !view.plays()));
+    let launch = kept.view(image).map(|view| view.launches);
     assert_eq!(kept.set_apart(image, false), Ok(()));
     assert!(kept.view(image).is_some_and(View::plays));
+    // A launch of its own: the thread of the one before never takes its folder or its image.
+    assert_ne!(kept.view(image).map(|view| view.launches), launch);
+    let Some(now) = kept.view(image).map(|view| view.launches) else {
+        panic!("the view is kept");
+    };
+    assert!(kept.view(image).is_some_and(|view| view.takes(now)));
+    assert!(
+        !kept
+            .view(image)
+            .is_some_and(|view| launch.is_some_and(|old| view.takes(old))),
+        "the image of the launch before is let go"
+    );
+    // Gone to a window of its own, it takes no image, even of the launch it waited for.
+    assert_eq!(kept.set_apart(image, true), Ok(()));
+    assert!(!kept.view(image).is_some_and(|view| view.takes(now)));
 }
 
 /// The fault: a test scene that times what the screen shows played in a pane. Each one opened has
@@ -516,11 +554,12 @@ fn the_details_describe_the_test_scene_chosen() {
     );
 }
 
-/// The fault: a layout that cannot hold the views in panes played by a press on its segment, or
-/// the layout shown played again; a pane whose head is drawn by hand, its buttons not noted. With
-/// two views side by side, « one » is greyed and plays nothing, the layout shown plays nothing,
-/// the three others play; each pane notes its settings and its close in its head, and a test
-/// scene, which runs no program, no button that launches one again.
+/// The fault: a layout that cannot hold the views in panes played by a press or by the keys, or
+/// silent on why; the layout shown played again; a pane whose head is drawn by hand, its buttons
+/// not noted. With two views side by side, « one » is greyed, noted refused with why, and plays
+/// nothing; the layout shown plays nothing; the others play by a click and by the arrows, Home and
+/// End; each pane notes its settings and its close in its head, and a test scene, which runs no
+/// program, no button that launches one again.
 #[test]
 fn a_greyed_layout_plays_nothing_and_each_pane_notes_the_buttons_of_its_head() {
     let (mut host, mut session) = opened();
@@ -528,23 +567,59 @@ fn a_greyed_layout_plays_nothing_and_each_pane_notes_the_buttons_of_its_head() {
     let second = open((&mut host, &mut session), "scale-core", None);
     let (mut inputs, mut ui) = (Inputs::new(), Ui::new());
     painted(&mut inputs, &mut ui, &session);
-    let noted = |layout| ui.rect_of(Hit::Act(Action::CalibratorLayout(layout)));
-    assert_eq!(noted(PaneLayout::Single), None, "greyed: too few panes");
+    let Some(run) = ui.rect_of(Hit::CalibratorLayouts) else {
+        panic!("the run of the layouts is noted as one piece");
+    };
+    let look = crate::test_kit::look(1.0);
+    let middle = |rect: Rect| {
+        let (x, y) = rect.centre();
+        (x as f32, y as f32)
+    };
+    // The places of the segments, as the run lays them.
+    let Some(measured) = inputs.calibrator.measured else {
+        panic!("the words of the run are measured once painted");
+    };
+    let kept = &session.editor.kept().calibrator;
+    let (segments, chosen) = layout_segments(measured.layouts, kept);
+    assert_eq!(chosen, 1, "two side by side shown");
+    let places: Vec<Rect> = Segmented::places(&look, run, &segments).collect();
+    // « One » greyed: refused over the run, saying why; it plays nothing.
+    let greyed = middle(places[0]);
     assert_eq!(
-        noted(PaneLayout::SideBySide),
+        ui.at((f64::from(greyed.0), f64::from(greyed.1))),
+        Some(Hit::Refused(Label::LayoutTooFewPanes))
+    );
+    let mut give = |event| layouts_event(&mut inputs.calibrator, event, (&look, run), kept).1;
+    let click = |give: &mut dyn FnMut(Event<'static>) -> Option<Action>, at| {
+        give(Event::Down(at, Mods::NONE));
+        give(Event::Up(at, Mods::NONE))
+    };
+    assert_eq!(click(&mut give, greyed), None, "greyed: too few panes");
+    assert_eq!(
+        click(&mut give, middle(places[1])),
         None,
         "shown: nothing to play"
     );
-    let playing: Vec<Rect> = PaneLayout::ALL[2..]
-        .iter()
-        .filter_map(|layout| noted(*layout))
-        .collect();
-    assert_eq!(playing.len(), PaneLayout::ALL.len() - 2, "the others play");
-    assert!(
-        playing.windows(2).all(|pair| pair[0].right() <= pair[1].x),
-        "in a row: {playing:?}"
+    assert_eq!(
+        click(&mut give, middle(places[3])),
+        Some(Action::CalibratorLayout(PaneLayout::Three))
     );
-    let look = crate::test_kit::look(1.0);
+    // The keys walk the run, passing over « one », round from the end.
+    let key = |key| Event::Key(key, Mods::NONE);
+    assert_eq!(
+        give(key(Key::Right)),
+        Some(Action::CalibratorLayout(PaneLayout::Stacked))
+    );
+    assert_eq!(
+        give(key(Key::End)),
+        Some(Action::CalibratorLayout(PaneLayout::Four))
+    );
+    assert_eq!(give(key(Key::Home)), None, "the first that plays is shown");
+    assert_eq!(
+        give(key(Key::Left)),
+        Some(Action::CalibratorLayout(PaneLayout::Four)),
+        "round from the start, past « one »"
+    );
     for view in [first, second] {
         let room = inputs.calibrator.laid_at(view);
         let head_bottom = room.y;
@@ -733,4 +808,22 @@ fn a_test_image_that_failed_says_why_in_its_pane() {
     };
     pane.set_state(ViewState::Failed(why.to_owned()), Language::English);
     assert!(pane.words().contains(why), "{}", pane.words());
+}
+
+/// The fault: a list of views of `--open calibrator.…` with a wrong name opens the views before it
+/// and stops halfway. Every name is read first: a wrong one refuses the whole list, named back.
+#[test]
+fn a_list_of_views_with_a_wrong_name_is_refused_whole() {
+    assert_eq!(
+        subjects_named("test-image@reference,test-image@metal"),
+        Ok(vec![
+            Subject::TestImage(BackendChoice::Reference),
+            Subject::TestImage(BackendChoice::Metal),
+        ])
+    );
+    assert_eq!(
+        subjects_named("test-image@reference,no-such-scene,test-image@metal"),
+        Err("no-such-scene")
+    );
+    assert_eq!(subjects_named("idle-core@metal"), Err("idle-core@metal"));
 }

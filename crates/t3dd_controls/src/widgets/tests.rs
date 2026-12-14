@@ -166,7 +166,7 @@ fn the_head_of_the_panel_chosen_has_its_title_in_the_accent_and_its_note_after_i
     let title = PanelTitle {
         words: "Reference",
         chosen: true,
-        note: "Not following the settings yet",
+        note: PanelNote::new(&text, "Not following the settings yet"),
     };
     let mut canvas = canvas_at(&look);
     PanelHead::draw(&mut canvas, (&text, &look), rect, (title, &tools), None);
@@ -203,6 +203,17 @@ fn the_head_of_the_panel_chosen_has_its_title_in_the_accent_and_its_note_after_i
         (half..narrow_tools).any(|x| (0..rect.h).any(|y| canvas.pixel(x, y) == Some(look.muted))),
         "the note seen in a narrow head"
     );
+    // The least share is the look's: the whole room to the title, and the note is not seen.
+    let whole = Look {
+        panel_title_least: crate::numbers::PERMILLE,
+        ..look
+    };
+    let mut canvas = canvas_at(&look);
+    PanelHead::draw(&mut canvas, (&text, &whole), narrow, (long, &tools), None);
+    assert!(
+        !(half..narrow_tools).any(|x| (0..rect.h).any(|y| canvas.pixel(x, y) == Some(look.muted))),
+        "the title takes the share the look gives it"
+    );
     // Not chosen, with no note: the title in the color of text, nothing after it.
     let mut canvas = canvas_at(&look);
     PanelHead::draw(
@@ -227,7 +238,7 @@ fn drawing_the_head_of_a_panel_allocates_nothing() {
     let title = PanelTitle {
         words: "Reference",
         chosen: true,
-        note: "Not following the settings yet",
+        note: PanelNote::new(&text, "Not following the settings yet"),
     };
     let mut canvas = canvas_at(&look);
     PanelHead::draw(&mut canvas, (&text, &look), rect, (title, &tools), Some(0));

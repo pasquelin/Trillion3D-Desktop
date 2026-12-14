@@ -700,6 +700,11 @@ pub const MODIFIED_MARK: f64 = 6.0;
 /// Setting default (controls.look.chip_padding): the space at each end of a chip.
 pub const CHIP_PADDING: f64 = 8.0;
 
+/// Setting default (controls.look.panel_title_least_share): the least share of the room of the
+/// title of a head that holds a note the title keeps, the note taking the rest: half, so that in
+/// a narrow head both are cut and neither is lost (docs/design/editeur.md, amendment 24).
+pub const PANEL_TITLE_LEAST_SHARE: f64 = 0.5;
+
 /// Setting default (controls.look.segment_inset): the space inside the trough of a run of
 /// segments, around them and between two (`p-0.5 gap-0.5` of the web editor's switch of views).
 pub const SEGMENT_INSET: f64 = 2.0;
