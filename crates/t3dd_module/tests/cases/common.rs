@@ -1380,6 +1380,7 @@ pub fn behind(scheduler: &Scheduler) -> Outcome<bool> {
         JobTraits {
             priority: JobPriority::Normal,
             blocking: true,
+            indivisible: false,
         },
     )?;
     Ok(until(|| ran.load(Ordering::Acquire)))
@@ -1431,6 +1432,7 @@ impl HeldPlaces {
         let traits = JobTraits {
             priority: JobPriority::Normal,
             blocking: true,
+            indivisible: false,
         };
         for _ in 0..places {
             spawner.spawn_job(
