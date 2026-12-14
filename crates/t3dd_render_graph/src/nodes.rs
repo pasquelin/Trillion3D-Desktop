@@ -17,9 +17,9 @@ use std::sync::{Arc, OnceLock};
 use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NameKey};
 use t3dd_collections::BoundedQueue;
 use t3dd_gpu::{
-    BindIndex, CommandTape, GpuDevice, ImageAccess, ImageTape, ImageTapesSlot, KeptTape,
-    LendTapesTask, NativeEncodeTask, PassHeader, PassKind, PassRegion, QueueRole, RenderPassDesc,
-    SubmitTask, TakeBackTapesTask, TimingLabel,
+    CommandTape, GpuDevice, ImageAccess, ImageTape, ImageTapesSlot, KeptTape, LendTapesTask,
+    NativeEncodeTask, PassHeader, PassKind, PassRegion, QueueRole, RenderPassDesc, SubmitTask,
+    TakeBackTapesTask, TimingLabel,
 };
 use t3dd_tasks::{
     BlockOutput, BoundGraph, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphCompiler, GraphSpec,
@@ -34,7 +34,7 @@ use crate::compile::form::FormPass;
 use crate::error::RenderGraphError;
 use crate::image::{ImagePlan, PassDecision, PlanSwitches};
 use crate::output::{OutputExtent, OutputHooks};
-use crate::record::{ImageFacts, PassContext};
+use crate::record::{ImageFacts, NeutralObjects, PassContext};
 
 /// Fixed (format): the names of the three nodes of this crate and of the nodes of the card it
 /// places, in the graph of an image.
@@ -116,7 +116,7 @@ pub struct OutputImage {
     claims: Arc<AtomicU64>,
     extent: OutputExtent,
     images_in_flight: u32,
-    neutral: BindIndex,
+    neutral: NeutralObjects,
     state: BoundedQueue<Box<ImageState>>,
     tapes: BlockOutput<Option<CommandTape>>,
     /// The positions of the passes to record at this image, and how many.
@@ -197,8 +197,8 @@ pub struct OutputImageParts<'a> {
     pub extent: OutputExtent,
     /// The images in flight of the output.
     pub images_in_flight: u32,
-    /// The index of the neutral texture of the device.
-    pub neutral: BindIndex,
+    /// The neutral objects of the device.
+    pub neutral: NeutralObjects,
     /// The switches of the plan.
     pub switches: PlanSwitches,
     /// The service of the module.
@@ -326,9 +326,9 @@ impl OutputImage {
         &self.form
     }
 
-    /// The index of the neutral texture its refusals give.
+    /// The neutral objects its refusals and its lost imports give.
     #[cfg(test)]
-    pub(crate) fn neutral(&self) -> BindIndex {
+    pub(crate) fn neutral(&self) -> NeutralObjects {
         self.neutral
     }
 

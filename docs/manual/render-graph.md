@@ -49,6 +49,11 @@ that can: it is what lets an unchanged image record nothing.
 
 A pass that reads an image block (the camera of a view) records at every image for now.
 
+An imported image or buffer whose producer is gone (another process ended) is read, until it
+comes back, through the neutral image or buffer of the card, all zeros: by its index, and by the
+texture, the buffer or the range a copy names. A pass that writes it is skipped. No image is lost
+for it.
+
 A pass that works on many items (`splittable(items)`) is cut into units recorded in parallel:
 as many as its recorded weight asks, at most as many as its items and the cores of the machine.
 `render_graph.record.split = false` keeps every pass in one unit.
@@ -70,7 +75,7 @@ needs any more is given back after `render_graph.memory.release_after_ms`.
 | `render_graph.compiled` | a new graph of an output is ready |
 | `render_graph.compile_failed` | a compilation was refused; the graph in place stays |
 | `render_graph.pass_skipped` | passes were skipped since the last service, counted |
-| `render_graph.import_lost` | an imported image lost its producer; a neutral image is read instead |
+| `render_graph.import_lost` | an imported image or buffer lost its producer; a neutral image or buffer, all zeros, is read instead, and a pass that writes it is skipped |
 | `render_graph.pass_state_changed` | an optional pass was switched on or off |
 | `render_graph.declared_unused` | a use a pass never bound during `render_graph.unused.window_ms` of its recordings; said only |
 

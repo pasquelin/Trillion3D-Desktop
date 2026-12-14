@@ -56,7 +56,9 @@ pub use module::{MODULE, MODULE_NAME, RenderGraphModule, RenderGraphState};
 pub use nodes::{BlockSlot, OutputCounts, OutputImage, OutputImageParts, image_graph};
 pub use output::{OutputDesc, OutputExtent, OutputHooks, capacity_for, fits, rendered_extent};
 pub use policy::{ArenaScope, MeasuredPolicy, PolicyChoice};
-pub use record::{ImageBlockAddress, ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
+pub use record::{
+    ImageBlockAddress, ImageFacts, NeutralObjects, PassContext, PassRecord, RecordFault, Stamp,
+};
 pub use version::VersionCell;
 
 // The crate of the module `gpu`, which `requires = ["gpu"]` asks as a dependency (`core.md`

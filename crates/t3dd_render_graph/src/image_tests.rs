@@ -303,18 +303,37 @@ fn optional_pass_switched_off_skips_its_group() -> Result<(), RenderGraphError> 
     Ok(())
 }
 
-/// An import whose producer is gone is counted, and no pass is skipped for it. Fault seen
-/// failing: the lost version taken for a change only, the loss never said.
+/// An import whose producer is gone is counted; the pass that writes it is skipped, and records
+/// again once the import is back, never taking back the tape it kept before the loss. Fault seen
+/// failing: a pass that writes a lost import recorded with the object of a producer gone; on its
+/// return, its tape kept before the loss taken back, the loss in none of its inputs.
 #[test]
-fn a_lost_import_from_another_process_is_counted_and_skips_nothing() -> Result<(), RenderGraphError>
-{
+fn a_lost_import_from_another_process_is_counted_and_skips_its_writer()
+-> Result<(), RenderGraphError> {
     let scene = scene(false)?;
     let mut plan = ImagePlan::new(&scene.form);
     let mut kept = Vec::new();
-    scene.output_version.mark_lost();
+    let interface = at(&scene.form, "interface");
     run(&mut plan, &scene.form, 1, &mut kept);
+    run(&mut plan, &scene.form, 2, &mut kept);
+    assert_eq!(plan.decision(interface), Some(PassDecision::Reuse));
+    scene.output_version.mark_lost();
+    run(&mut plan, &scene.form, 3, &mut kept);
     assert_eq!(plan.counts().imports_lost, 1);
-    assert_eq!(plan.counts().skipped, 0);
+    assert_eq!(
+        plan.decision(interface),
+        Some(PassDecision::Skip(SkipReason::ImportLost))
+    );
+    scene.output_version.publish(0);
+    run(&mut plan, &scene.form, 4, &mut kept);
+    assert_eq!(plan.counts().imports_lost, 0);
+    assert_eq!(
+        plan.decision(interface),
+        Some(PassDecision::Record),
+        "back: recorded, the tape kept before the loss not taken back"
+    );
+    run(&mut plan, &scene.form, 5, &mut kept);
+    assert_eq!(plan.decision(interface), Some(PassDecision::Reuse));
     Ok(())
 }
 

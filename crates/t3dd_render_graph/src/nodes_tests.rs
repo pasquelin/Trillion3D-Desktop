@@ -28,13 +28,26 @@ use crate::declare::{
 use crate::image::PlanSwitches;
 use crate::nodes::{OutputImage, OutputImageParts, image_graph};
 use crate::output::{OutputExtent, OutputHooks};
-use crate::record::{ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
+use crate::record::{ImageFacts, NeutralObjects, PassContext, PassRecord, RecordFault, Stamp};
 use crate::version::VersionCell;
 
 /// Fixed (test): the cores of the machine of the scheduler.
 const CORES: u16 = 4;
-/// Fixed (test): the neutral index of the output images of the tests, apart from every view.
-const NEUTRAL: BindIndex = BindIndex(u32::MAX - 1);
+/// Fixed (test): the neutral objects of the output images of the tests, apart from every
+/// object and every view the tests make.
+const NEUTRAL: NeutralObjects = NeutralObjects {
+    texture: TextureId::from_raw(t3dd_base::RawHandle::new(
+        u32::MAX - 1,
+        core::num::NonZeroU32::MIN,
+    )),
+    texture_index: BindIndex(u32::MAX - 1),
+    buffer: t3dd_gpu::BufferId::from_raw(t3dd_base::RawHandle::new(
+        u32::MAX - 2,
+        core::num::NonZeroU32::MIN,
+    )),
+    buffer_index: BindIndex(u32::MAX - 2),
+    buffer_bytes: 256,
+};
 /// Fixed (test): the side of the output of the tests.
 const SIDE: u32 = 8;
 
@@ -262,7 +275,11 @@ impl Rig {
             claims: Arc::default(),
             extent: OutputExtent::new([SIDE, SIDE]),
             images_in_flight: 1,
-            neutral: index,
+            neutral: NeutralObjects {
+                texture,
+                texture_index: index,
+                ..NEUTRAL
+            },
             switches: PlanSwitches {
                 skip_unchanged: true,
                 kept: true,
@@ -725,28 +742,21 @@ fn versioned_window(
     (out, vec![CardObject::Texture { texture, index }], version)
 }
 
-/// A pass that binds the token it is given and keeps the index, and faults while `fault` is set.
-struct Binds {
-    token: std::sync::OnceLock<crate::declare::UseToken>,
-    seen: Arc<AtomicU64>,
+/// A pass that faults while `fault` is set.
+struct Faults {
     fault: Arc<core::sync::atomic::AtomicBool>,
-    stamp: Arc<AtomicU64>,
 }
 
-impl PassRecord for Binds {
+impl PassRecord for Faults {
     fn stamp(&self, _image: &ImageFacts) -> Stamp {
-        Stamp(self.stamp.load(Ordering::Relaxed))
+        Stamp(1)
     }
 
     fn record(
         &self,
-        ctx: &mut PassContext<'_>,
+        _ctx: &mut PassContext<'_>,
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
-        if let Some(token) = self.token.get() {
-            self.seen
-                .store(u64::from(ctx.bind(*token).0), Ordering::Relaxed);
-        }
         if self.fault.load(Ordering::Relaxed) {
             return Err(RecordFault {
                 code: crate::codes::UNKNOWN_RESOURCE,
@@ -756,65 +766,217 @@ impl PassRecord for Binds {
     }
 }
 
-/// A clear of a versioned window by a pass that binds its own target, and that faults on demand.
-fn binding_clear(
+/// A clear of a versioned window by a pass that faults on demand.
+fn faulting_clear(
     device: &Arc<GpuDevice>,
-) -> (
-    Arc<OutputImage>,
-    VersionCell,
-    Arc<AtomicU64>,
-    Arc<core::sync::atomic::AtomicBool>,
-    BindIndex,
-) {
+) -> (Arc<OutputImage>, Arc<core::sync::atomic::AtomicBool>) {
     let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let (out, objects, version) = versioned_window(device, &mut builder);
-    let seen = Arc::new(AtomicU64::new(u64::MAX));
+    let (out, objects, _) = versioned_window(device, &mut builder);
     let fault = Arc::new(core::sync::atomic::AtomicBool::new(false));
-    let record = Binds {
-        token: std::sync::OnceLock::new(),
-        seen: Arc::clone(&seen),
-        fault: Arc::clone(&fault),
-        stamp: Arc::new(AtomicU64::new(1)),
-    };
     let mut pass = builder.pass(name_key("clear"));
-    let token = pass
-        .color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store)
-        .token();
-    let _ = record.token.set(token);
-    pass.record(Box::new(record));
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Faults {
+        fault: Arc::clone(&fault),
+    }));
     let set = builder
         .finish()
         .unwrap_or_else(|error| panic!("declared: {error}"));
-    let index = match objects.first() {
-        Some(CardObject::Texture { index, .. }) => *index,
-        _ => BindIndex(u32::MAX),
-    };
     let image = output_image(device, set, &[objects], Arc::default(), CutsMode::Precise);
     image.set_switches(PlanSwitches {
         skip_unchanged: true,
         kept: false,
         split: true,
     });
-    (image, version, seen, fault, index)
+    (image, fault)
 }
 
-/// An import whose producer is gone is read through the neutral texture: no pass skipped, no
-/// image lost; once it is back, its own index again. Fault seen failing: the lost import bound
-/// by its own index, the pass reading an image of a process gone.
+/// What a reading pass was given at its last recording: the index and the object of a texture
+/// and of a buffer, the range of the buffer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct Given {
+    texture_index: Option<BindIndex>,
+    texture: Option<TextureId>,
+    buffer_index: Option<BindIndex>,
+    buffer: Option<t3dd_gpu::BufferId>,
+    range: Option<t3dd_gpu::BufferRange>,
+}
+
+/// A pass that reads a texture and a buffer and notes what it was given for them.
+struct Reads {
+    texture: crate::declare::UseToken,
+    buffer: crate::declare::BufferRead,
+    given: Arc<Mutex<Given>>,
+}
+
+impl PassRecord for Reads {
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        let given = Given {
+            texture_index: Some(ctx.bind(self.texture)),
+            texture: ctx.texture(self.texture),
+            buffer_index: Some(ctx.bind(self.buffer.token())),
+            buffer: ctx.buffer(self.buffer.token()),
+            range: ctx.range(self.buffer),
+        };
+        *self.given.lock().unwrap_or_else(PoisonError::into_inner) = given;
+        Ok(())
+    }
+}
+
+/// A buffer of the reference device and its view.
+fn buffer(device: &GpuDevice) -> CardObject {
+    let account = t3dd_alloc::declare_account("render_graph.tests")
+        .unwrap_or_else(|error| panic!("an account: {error:?}"));
+    let name = t3dd_collections::intern("render_graph.tests.buffer")
+        .unwrap_or_else(|error| panic!("a name: {error:?}"));
+    let bytes = 64;
+    let buffer = device
+        .create_buffer(
+            &t3dd_gpu::BufferDesc {
+                bytes,
+                kind: t3dd_gpu::MemoryKind::Device,
+                usage: t3dd_gpu::BufferUsage::SHADER_READ,
+                account,
+                name,
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let view = device
+        .create_view(&ViewDesc {
+            resource: ViewResource::Buffer(buffer),
+            writable: false,
+        })
+        .unwrap_or_else(|error| panic!("a view: {error}"));
+    CardObject::Buffer {
+        buffer,
+        index: view.index(),
+        bytes,
+    }
+}
+
+/// An import whose producer is gone is read through the neutral object of its kind, at each
+/// image, until it is back: the neutral texture for a texture, the neutral buffer for a buffer,
+/// by `bind`, `texture`, `buffer` and `range` alike; the pass that writes it is skipped; no image
+/// is lost. Fault seen failing: the lost import bound by its own index, the pass reading an image
+/// of a process gone; a lost buffer given the index of a texture; `texture`, `buffer` and `range`
+/// giving nothing, the copies of the image refused; the pass that writes it recorded against an
+/// object gone.
 #[test]
 fn a_lost_import_from_another_process_reads_the_neutral_texture() {
     let (_scheduler, device) = reference();
-    let (image, version, seen, _fault, index) = binding_clear(&device);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let (window, mut objects, window_version) = versioned_window(&device, &mut builder);
+    let data_version = VersionCell::new();
+    let data_object = buffer(&device);
+    let data_buffer = match data_object {
+        CardObject::Buffer { buffer, .. } => buffer,
+        CardObject::Texture { .. } => panic!("a buffer"),
+    };
+    let data = builder.import_buffer(
+        name_key("data"),
+        crate::declare::ImportedBuffer::Fixed {
+            buffer: data_buffer,
+            version: data_version.clone(),
+        },
+        Use::StorageRead(ReadStage::Fragment),
+        Use::StorageRead(ReadStage::Fragment),
+    );
+    let (shown_texture, shown_index) = target(&device);
+    let shown = builder.import_texture(
+        name_key("shown"),
+        ImportedTexture::Fixed {
+            texture: shown_texture,
+            version: VersionCell::new(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let mut pass = builder.pass(name_key("paint"));
+    pass.color(window, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Clear {
+        log: Arc::default(),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    let given = Arc::new(Mutex::new(Given::default()));
+    let mut pass = builder.pass(name_key("look"));
+    let texture = pass.sample(window, ReadStage::Fragment, None).token();
+    let read = pass.storage_read_buffer(data, ReadStage::Fragment);
+    pass.color(shown, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Reads {
+        texture,
+        buffer: read,
+        given: Arc::clone(&given),
+    }));
+    let set = builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"));
+    let own = match objects.first() {
+        Some(&CardObject::Texture { texture, index }) => (texture, index),
+        _ => panic!("the window"),
+    };
+    objects.truncate(1);
+    let image = output_image(
+        &device,
+        set,
+        &[
+            objects,
+            vec![data_object],
+            vec![CardObject::Texture {
+                texture: shown_texture,
+                index: shown_index,
+            }],
+        ],
+        Arc::default(),
+        CutsMode::Precise,
+    );
+    let paint = image
+        .form()
+        .pass_names()
+        .position(|name| name == name_key("paint"))
+        .unwrap_or_else(|| panic!("the paint"));
+    let seen = || *given.lock().unwrap_or_else(PoisonError::into_inner);
     let _ = play(&image, &device, false);
-    assert_eq!(seen.load(Ordering::Relaxed), u64::from(index.0));
-    version.mark_lost();
+    let first = seen();
+    assert_eq!(first.texture, Some(own.0));
+    assert_eq!(first.texture_index, Some(own.1));
+    assert_eq!(first.buffer, Some(data_buffer));
+    window_version.mark_lost();
+    data_version.mark_lost();
     let _ = play(&image, &device, false);
-    assert_eq!(seen.load(Ordering::Relaxed), u64::from(NEUTRAL.0));
+    let lost = seen();
+    assert_eq!(lost.texture_index, Some(NEUTRAL.texture_index));
+    assert_eq!(lost.texture, Some(NEUTRAL.texture));
+    assert_eq!(lost.buffer_index, Some(NEUTRAL.buffer_index), "a buffer");
+    assert_eq!(lost.buffer, Some(NEUTRAL.buffer));
+    assert_eq!(
+        lost.range,
+        Some(t3dd_gpu::BufferRange {
+            buffer: t3dd_gpu::BufferRef::Buffer(NEUTRAL.buffer),
+            offset: 0,
+            bytes: NEUTRAL.buffer_bytes,
+        })
+    );
+    assert_eq!(
+        image.decision(paint),
+        Some(crate::image::PassDecision::Skip(
+            crate::image::SkipReason::ImportLost
+        ))
+    );
     assert_eq!(image.counts.images_lost.load(Ordering::Relaxed), 0);
-    assert_eq!(image.decision(0), Some(crate::image::PassDecision::Record));
-    version.publish(2);
+    assert_eq!(image.counts.tokens_refused.load(Ordering::Relaxed), 0);
+    window_version.publish(2);
+    data_version.publish(2);
     let _ = play(&image, &device, false);
-    assert_eq!(seen.load(Ordering::Relaxed), u64::from(index.0));
+    assert_eq!(seen(), first, "its own objects again");
+    assert_eq!(
+        image.decision(paint),
+        Some(crate::image::PassDecision::Record)
+    );
 }
 
 /// A recording that faults loses its image when what it writes leaves the graph, and that image
@@ -823,7 +985,7 @@ fn a_lost_import_from_another_process_reads_the_neutral_texture() {
 #[test]
 fn a_refused_tape_loses_one_image_at_most() {
     let (_scheduler, device) = reference();
-    let (image, _version, _seen, fault, _index) = binding_clear(&device);
+    let (image, fault) = faulting_clear(&device);
     let _ = play(&image, &device, false);
     fault.store(true, Ordering::Relaxed);
     open_regions(&device);

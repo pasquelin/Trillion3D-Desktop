@@ -541,7 +541,7 @@ fn a_token_of_another_contribution_resolves_to_nothing() {
     let neutral = image.neutral();
     assert_eq!(
         seen.foreign_index.load(Ordering::Relaxed),
-        u64::from(neutral.0),
+        u64::from(neutral.texture_index.0),
         "the neutral index"
     );
     assert_eq!(seen.foreign_block.load(Ordering::Relaxed), 0);
@@ -562,9 +562,10 @@ fn a_token_of_another_contribution_resolves_to_nothing() {
         assert!(
             case.bound.iter().all(|bound| match bound {
                 crate::record::Bound::Texture { index, .. }
-                | crate::record::Bound::Buffer { index, .. } => *index != neutral,
+                | crate::record::Bound::Buffer { index, .. } =>
+                    *index != neutral.texture_index && *index != neutral.buffer_index,
             }),
-            "the neutral texture is none of the form's"
+            "the neutral objects are none of the form's"
         );
     }
 }
@@ -1079,12 +1080,24 @@ fn replaced_heaps_wait_for_every_output_between_two_forms() {
 }
 
 /// The neutral texture of a device is given its value by a copy, then laid out for a read, under
-/// the APIs of layouts; under the others the copy and the wait alone. Fault seen failing: a
-/// neutral texture made for reads alone, its content undefined, read in a layout it never had.
+/// the APIs of layouts; under the others the copy and the wait alone; its neutral buffer is
+/// filled with zeros in the same tape. Fault seen failing: a neutral texture made for reads
+/// alone, its content undefined, read in a layout it never had; a lost buffer read through the
+/// index of a texture.
 #[test]
-fn the_neutral_texture_is_filled_and_laid_out_for_a_read() {
+fn the_neutral_objects_are_filled_and_laid_out_for_a_read() {
     let (_scheduler, device) = reference();
-    let (texture, _) = target(&device);
+    let mut made = crate::graphs::Made::default();
+    let objects = crate::graphs::neutral_objects(
+        &device,
+        t3dd_alloc::declare_account("render_graph.tests")
+            .unwrap_or_else(|error| panic!("an account: {error:?}")),
+        t3dd_collections::intern("render_graph.tests.neutral")
+            .unwrap_or_else(|error| panic!("a name: {error:?}")),
+        &mut made,
+    )
+    .unwrap_or_else(|error| panic!("the neutral objects: {error}"));
+    assert_ne!(objects.texture_index, objects.buffer_index);
     assert_eq!(
         device.begin_upload_region(0),
         Ok(t3dd_gpu::RegionOutcome::Opened)
@@ -1094,13 +1107,18 @@ fn the_neutral_texture_is_filled_and_laid_out_for_a_read() {
         (t3dd_gpu::ApiFamily::Metal, 0),
     ] {
         let tape =
-            crate::graphs::neutral_tape(&device, texture, t3dd_gpu::PassRegion::image(0), api)
+            crate::graphs::neutral_tape(&device, &objects, t3dd_gpu::PassRegion::image(0), api)
                 .unwrap_or_else(|error| panic!("the tape: {error}"));
         let copies = tape
             .read()
             .filter(|(opcode, _)| *opcode == t3dd_gpu::Opcode::CopyTexture)
             .count();
         assert_eq!(copies, 1, "{api:?}");
+        let fills = tape
+            .read()
+            .filter(|(opcode, _)| *opcode == t3dd_gpu::Opcode::FillBuffer)
+            .count();
+        assert_eq!(fills, 1, "{api:?}: the neutral buffer filled");
         let cuts: Vec<t3dd_gpu::SyncCut> = tape
             .read()
             .filter(|(opcode, _)| *opcode == t3dd_gpu::Opcode::Cuts)
@@ -1411,7 +1429,7 @@ fn undeclared_resource_cannot_be_bound() {
     run_once(&mut me, slot);
     assert_eq!(
         seen.foreign_index.load(Ordering::Relaxed),
-        u64::from(image.neutral().0)
+        u64::from(image.neutral().texture_index.0)
     );
     assert_eq!(image.counts.tokens_refused.load(Ordering::Relaxed), 1);
     assert_eq!(

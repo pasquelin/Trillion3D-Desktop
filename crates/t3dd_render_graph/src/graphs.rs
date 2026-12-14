@@ -46,9 +46,10 @@ use crate::image::PlanSwitches;
 use crate::nodes::{OutputImage, OutputImageParts, image_graph};
 use crate::output::{OutputDesc, OutputExtent, OutputHooks, capacity_for, fits, rendered_extent};
 use crate::policy::{ArenaScope, MeasuredPolicy};
+use crate::record::NeutralObjects;
 
 /// Fixed (format): the side of the neutral texture of a device, the one texel a refused token
-/// reads.
+/// or a lost import of a texture reads.
 const NEUTRAL_SIDE: u32 = 1;
 
 /// An output of the graph: its slot and the generation of the slot; a stale identifier is
@@ -245,32 +246,29 @@ const SHAPE_WORDS: usize = 11;
 /// Fixed (structure): the bytes of one word of a shape key.
 const WORD_BYTES: usize = core::mem::size_of::<u64>();
 
-/// Fixed (structure): the objects of the neutral texture of a device, its view and itself.
-const NEUTRAL_OBJECTS: usize = 2;
-
-/// The neutral texture of a device: what a token refused or an import lost reads, never an
+/// The neutral objects of a device: what a token refused or an import lost reads, never an
 /// object of a form.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 struct Neutral {
-    index: BindIndex,
-    texture: t3dd_gpu::TextureId,
-    objects: [DeviceObject; NEUTRAL_OBJECTS],
-    /// Whether its value was copied into it: tried again at each point of service until a
+    objects_read: NeutralObjects,
+    /// The texture, the buffer and their views, as made.
+    made: Made,
+    /// Whether their value was copied into them: tried again at each point of service until a
     /// background region of the upload ring is free for it.
     filled: bool,
 }
 
 impl Neutral {
-    /// Its value copied once, off the image, then laid out for a read: whether it is filled now.
-    /// A background region not free yet (the first point of service of the card opens them) is
-    /// tried again at the next point of service.
+    /// Their value copied once, off the image, then laid out for a read: whether they are filled
+    /// now. A background region not free yet (the first point of service of the card opens them)
+    /// is tried again at the next point of service.
     fn fill(&mut self, device: &GpuDevice) {
         let api = device.capabilities().profile().column;
-        let texture = self.texture;
+        let objects = self.objects_read;
         self.filled = device
             .begin_background_region()
             .and_then(|mut region| {
-                let tape = neutral_tape(device, texture, region.pass_region(), api)?;
+                let tape = neutral_tape(device, &objects, region.pass_region(), api)?;
                 device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut region))
             })
             .is_ok();
@@ -278,7 +276,7 @@ impl Neutral {
 }
 
 /// What the module holds of one device: the arena of its transients shared by its outputs, the
-/// claims of its cases of image, its neutral texture.
+/// claims of its cases of image, its neutral objects.
 #[derive(Debug)]
 struct DeviceArena {
     group: u32,
@@ -305,47 +303,34 @@ impl DeviceArena {
         self.generation += 1;
     }
 
-    /// The neutral texture of the device, made the first time it is asked.
+    /// The neutral objects of the device, made the first time they are asked; what was made is
+    /// given back on a refusal.
     fn neutral(
         &mut self,
         device: &GpuDevice,
         account: MemoryAccount,
-    ) -> Result<BindIndex, RenderGraphError> {
-        if let Some(neutral) = self.neutral {
-            return Ok(neutral.index);
+    ) -> Result<NeutralObjects, RenderGraphError> {
+        if let Some(neutral) = &self.neutral {
+            return Ok(neutral.objects_read);
         }
         let name = t3dd_collections::intern("render_graph.neutral").map_err(refused)?;
-        let texture = device
-            .create_texture(
-                &TextureDesc::one_level(
-                    [NEUTRAL_SIDE, NEUTRAL_SIDE],
-                    TextureFormat::Rgba8Unorm,
-                    TextureUsage::SHADER_READ.with(TextureUsage::COPY_DESTINATION),
-                    account,
-                    name,
-                ),
-                None,
-            )
-            .map_err(refused)?;
-        let view = match device.create_view(&ViewDesc {
-            resource: ViewResource::Texture(texture),
-            writable: false,
-        }) {
-            Ok(view) => view,
+        let mut made = Made::default();
+        let objects = neutral_objects(device, account, name, &mut made);
+        let objects_read = match objects {
+            Ok(objects) => objects,
             Err(error) => {
-                let _ = device.destroy(DeviceObject::Texture(texture));
+                give_back_objects(device, made);
                 return Err(refused(error));
             }
         };
         let mut neutral = Neutral {
-            index: view.index(),
-            texture,
-            objects: [DeviceObject::View(view), DeviceObject::Texture(texture)],
+            objects_read,
+            made,
             filled: false,
         };
         neutral.fill(device);
         self.neutral = Some(neutral);
-        Ok(neutral.index)
+        Ok(objects_read)
     }
 
     /// Copies the value of its neutral texture when it is not yet: at each point of service
@@ -369,20 +354,15 @@ impl DeviceArena {
             let _ = device.destroy(DeviceObject::Heap(heap));
         }
         self.heaps = [None; CLASSES];
-        for object in self
-            .neutral
-            .take()
-            .into_iter()
-            .flat_map(|neutral| neutral.objects)
-        {
-            let _ = device.destroy(object);
+        if let Some(neutral) = self.neutral.take() {
+            give_back_objects(&device, neutral.made);
         }
     }
 }
 
 /// The objects of the card a form made, given back when another replaces it.
 #[derive(Debug, Default)]
-struct Made {
+pub(crate) struct Made {
     objects: Vec<DeviceObject>,
 }
 
@@ -1435,22 +1415,76 @@ pub enum PolicyLine {
 /// Fixed (format): the value of the neutral texture, every channel zero: what a token refused
 /// or an import lost reads.
 const NEUTRAL_TEXEL: [u8; 4] = [0; 4];
+/// Fixed (format): the value of every word of the neutral buffer: what a lost import of a buffer
+/// reads.
+const NEUTRAL_WORD: u32 = 0;
+/// Fixed (format): the bytes of the neutral buffer, a multiple of the four bytes of its fill: a
+/// block of constants as large as a shader reads at once from one binding (16 vectors of four
+/// words); past them, a read finds zero by the robust access of the card.
+const NEUTRAL_BUFFER_BYTES: u64 = 256;
 
-/// The tape that gives the neutral texture `texture` its value, on the region `region` of the
-/// upload ring, under the API `api`: from a content undefined to the destination of a copy, the
-/// copy, then the layout of a read the shaders wait for.
+/// The neutral texture and buffer of a device and their views, each noted in `made`: their
+/// content undefined until `neutral_tape` fills them.
+pub(crate) fn neutral_objects(
+    device: &GpuDevice,
+    account: MemoryAccount,
+    name: t3dd_collections::NameId,
+    made: &mut Made,
+) -> Result<NeutralObjects, t3dd_gpu::GpuError> {
+    let texture = device.create_texture(
+        &TextureDesc::one_level(
+            [NEUTRAL_SIDE, NEUTRAL_SIDE],
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::SHADER_READ.with(TextureUsage::COPY_DESTINATION),
+            account,
+            name,
+        ),
+        None,
+    )?;
+    made.objects.push(DeviceObject::Texture(texture));
+    let texture_index = noted_view(device, ViewResource::Texture(texture), false, made)?;
+    let buffer = device.create_buffer(
+        &BufferDesc {
+            bytes: NEUTRAL_BUFFER_BYTES,
+            kind: MemoryKind::Device,
+            usage: BufferUsage::SHADER_READ.with(BufferUsage::COPY_DESTINATION),
+            account,
+            name,
+        },
+        None,
+    )?;
+    made.objects.push(DeviceObject::Buffer(buffer));
+    let buffer_index = noted_view(device, ViewResource::Buffer(buffer), false, made)?;
+    Ok(NeutralObjects {
+        texture,
+        texture_index,
+        buffer,
+        buffer_index,
+        buffer_bytes: NEUTRAL_BUFFER_BYTES,
+    })
+}
+
+/// The tape that gives the neutral objects `objects` their value, on the region `region` of the
+/// upload ring, under the API `api`: the texture from a content undefined to the destination of a
+/// copy, the copy, then the layout of a read the shaders wait for; the buffer filled with zeros,
+/// the same wait.
 pub(crate) fn neutral_tape(
     device: &GpuDevice,
-    texture: t3dd_gpu::TextureId,
+    objects: &NeutralObjects,
     region: PassRegion,
     api: t3dd_gpu::ApiFamily,
 ) -> Result<t3dd_gpu::CommandTape, t3dd_gpu::GpuError> {
-    let accesses = [t3dd_gpu::DeclaredAccess {
-        resource: DeviceObject::Texture(texture),
+    let texture = objects.texture;
+    let written = |resource| t3dd_gpu::DeclaredAccess {
+        resource,
         stages: StageMask::COPY,
         accesses: AccessMask::COPY_WRITE,
         writes: true,
-    }];
+    };
+    let accesses = [
+        written(DeviceObject::Texture(texture)),
+        written(DeviceObject::Buffer(objects.buffer)),
+    ];
     let header = PassHeader {
         pass: u32::MAX,
         queue: QueueRole::Main,
@@ -1474,6 +1508,14 @@ pub(crate) fn neutral_tape(
         [NEUTRAL_SIDE, NEUTRAL_SIDE],
         TextureFormat::Rgba8Unorm,
     )?;
+    recorder.fill_buffer(
+        t3dd_gpu::BufferRange {
+            buffer: t3dd_gpu::BufferRef::Buffer(objects.buffer),
+            offset: 0,
+            bytes: objects.buffer_bytes,
+        },
+        NEUTRAL_WORD,
+    );
     let read = SyncCut::Stages {
         before: StageMask::COPY,
         after: StageMask::VERTEX

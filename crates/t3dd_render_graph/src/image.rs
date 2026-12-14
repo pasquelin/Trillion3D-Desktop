@@ -4,7 +4,9 @@
 //! reserved when the form is installed (`ImagePlan::new`), off the image.
 //!
 //! - **Skip, forward**: a pass that keeps its output, whose stamp and read versions did not change
-//!   since it last ran; an optional pass switched off for the image, with its group.
+//!   since it last ran; an optional pass switched off for the image, with its group; a pass that
+//!   writes an import whose producer is gone, its kept tapes forgotten. A pass that reads one
+//!   reads the neutral object of its kind, the loss in its inputs.
 //! - **Skip, backwards**: a pass that writes nothing leaving the graph and whose every consumer is
 //!   skipped. An unchanged view kept submits none of its passes: neither the one that writes its
 //!   image nor what serves only it.
@@ -48,10 +50,12 @@ pub enum SkipReason {
     Optional,
     /// Every pass that reads what it writes is skipped.
     Unread,
+    /// It writes an import whose producer is gone: nothing of the producer is left to write.
+    ImportLost,
 }
 
 /// Fixed (structure): the kinds of decisions.
-const DECISION_KINDS: usize = 5;
+const DECISION_KINDS: usize = 6;
 
 /// Fixed (format): the decisions, each at the rank of its byte less one: the byte 0 says none.
 const BY_BYTE: [PassDecision; DECISION_KINDS] = [
@@ -60,6 +64,7 @@ const BY_BYTE: [PassDecision; DECISION_KINDS] = [
     PassDecision::Skip(SkipReason::Unchanged),
     PassDecision::Skip(SkipReason::Optional),
     PassDecision::Skip(SkipReason::Unread),
+    PassDecision::Skip(SkipReason::ImportLost),
 ];
 
 impl PassDecision {
@@ -88,6 +93,7 @@ impl PassDecision {
             Self::Skip(SkipReason::Unchanged) => "skipped_unchanged",
             Self::Skip(SkipReason::Optional) => "skipped_optional",
             Self::Skip(SkipReason::Unread) => "skipped_unread",
+            Self::Skip(SkipReason::ImportLost) => "skipped_import_lost",
         }
     }
 }
@@ -328,6 +334,20 @@ impl ImagePlan {
                 stamp.0
             };
             let uses = form.uses_at(position);
+            // The loss of an import enters the inputs of every pass that touches it, read or
+            // written: no kept tape is taken back across it. A write to it skips the pass.
+            let mut writes_lost = false;
+            for used in uses {
+                let lost = self
+                    .lost
+                    .get(usize::try_from(used.resource).unwrap_or(usize::MAX))
+                    .copied()
+                    .unwrap_or(false);
+                if lost {
+                    input = mix(input, LOST);
+                    writes_lost |= used.access.writes;
+                }
+            }
             for used in uses.iter().filter(|used| used.access.reads) {
                 let version = self
                     .versions
@@ -348,7 +368,9 @@ impl ImagePlan {
                 *slot = input;
             }
             let unchanged = self.last_inputs.get(position).copied().flatten() == Some(input);
-            let decision = if switches.skip_unchanged && pass.flags.keeps_output && unchanged {
+            let decision = if writes_lost {
+                PassDecision::Skip(SkipReason::ImportLost)
+            } else if switches.skip_unchanged && pass.flags.keeps_output && unchanged {
                 PassDecision::Skip(SkipReason::Unchanged)
             } else {
                 PassDecision::Record
@@ -400,8 +422,12 @@ impl ImagePlan {
             let Some(decision) = self.decisions.get(position).copied() else {
                 continue;
             };
-            if let PassDecision::Skip(_) = decision {
+            if let PassDecision::Skip(reason) = decision {
                 self.counts.skipped += 1;
+                // Its kept tapes wrote what is gone: never taken back once it returns.
+                if reason == SkipReason::ImportLost {
+                    self.forget(form, position);
+                }
                 continue;
             }
             let input = self.inputs.get(position).copied().unwrap_or(0);
