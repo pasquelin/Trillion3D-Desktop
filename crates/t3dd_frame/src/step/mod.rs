@@ -86,6 +86,10 @@ pub mod codes {
         pub TRACK_LOT_OUT = "frame.track_lot_out";
         /// A track whose graph of steps plays no command: its boundary has no table to open.
         pub TRACK_WITHOUT_COMMANDS = "frame.track_without_commands";
+        /// A system of the phase `publish` that changes the structure of the world, or is
+        /// exclusive: what the systems of publication read in that phase would change under
+        /// them. The graph is refused at its assembly.
+        pub STRUCTURE_IN_PUBLISH = "frame.structure_in_publish";
     }
 }
 
@@ -97,6 +101,16 @@ pub(crate) mod errors {
     use super::codes;
     use super::phase::PhaseName;
     use crate::track::FrameError;
+
+    /// The system `system`, of the phase `publish`, changes the structure of the world or is
+    /// exclusive (`frame.md` amendment 58 point 22).
+    pub(crate) fn structure_in_publish(system: &'static str) -> FrameError {
+        EngineError::new(
+            codes::STRUCTURE_IN_PUBLISH,
+            message!("the system {system} of the phase publish changes the structure of the world, or is exclusive: the systems of publication read the world as the step left it", system = system;
+                     hint = "declare the system in the phase simulate or react"),
+        )
+    }
 
     /// A system of a phase the template does not have.
     pub(crate) fn unknown_phase(system: &'static str, phase: &'static str) -> FrameError {

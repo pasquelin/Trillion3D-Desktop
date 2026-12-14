@@ -446,7 +446,8 @@ channel, without a copy.
   what they missed. Nothing is ever approximated.
 - **Rules.** `ChannelOut` and `PublishSince` are refused outside the phase `publish`, in a family,
   in a system that changes the structure, and `ChannelOut` before the query that gives its blocks;
-  each refusal says what to change. A graph without the board of the outputs
+  each refusal says what to change; no system of the phase `publish` changes the structure of
+  the world (`frame.structure_in_publish`). A graph without the board of the outputs
   (`StepTemplate::with_channels`), or for a world that publishes nothing, builds them at rest:
   the system never runs, and the journal says it once (`frame.channel_out_idle`).
 
@@ -671,3 +672,4 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `frame.consumers_full` | the stage holds `frame.consumers.max_per_stage` consumers already, every place of a consumer is held, or the reserve is made for more slots an image takes than `frame.tracks.limit` or more images in flight than a reserve holds (64): the inscription is refused |
 | `frame.channels_full` | every rank of the registry of the channels is taken (`frame.channels.max`), or a consumer wants more channels than `frame.consumers.max_channels`, or a channel its reserve was not made for |
 | `frame.channel_type_mismatch` | a channel declared again under its name with another type, or the lanes a consumer gives for a channel not of the type it is declared with, or a reserve made for other channels than the consumer wants (the order does not count) |
+| `frame.structure_in_publish` | a system of the phase `publish` changes the structure of the world, or is exclusive: the graph of the step is refused at its assembly; declare the system in `simulate` or `react` |

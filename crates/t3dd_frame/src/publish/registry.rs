@@ -14,10 +14,11 @@
 
 use core::any::TypeId;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::{EngineError, HasErrorCode, ModuleName, NameKey, message};
+use t3dd_ecs::WorldId;
 
 use super::channel::PublishChannel;
 use super::channel_out::ChannelValue;
@@ -63,6 +64,11 @@ pub struct ChannelRegistry {
     /// Raised by node 10 when a writer lost a value: the conductor reads this one word per cycle,
     /// and walks the counts only when it is raised (`say_losses`).
     losses_raised: AtomicBool,
+    /// For each world, the signature of the writers of the graph of steps that last handed a
+    /// round over (0 for none yet): what a graph that takes the place of another compares its own
+    /// with, to know whether it goes on from the resume or opens its channels complete. Locked at
+    /// the assembly of a graph only; each cell then read and written without a lock.
+    running_writers: Mutex<Vec<(WorldId, Arc<AtomicU64>)>>,
 }
 
 /// What the writers of one channel did (`frame.channel.list`, `frame.md` amendment 57 point 11):
@@ -107,6 +113,7 @@ impl ChannelRegistry {
             declaring: Mutex::new(()),
             counts: (0..ranks).map(|_| ChannelCounts::default()).collect(),
             losses_raised: AtomicBool::new(false),
+            running_writers: Mutex::new(Vec::new()),
         }
     }
 
@@ -130,6 +137,22 @@ impl ChannelRegistry {
             )
         })?;
         self.declare::<C::Value>(C::NAME, module, account)
+    }
+
+    /// The cell of the signature of the writers that last handed a round over in `world`, made
+    /// the first time a graph of that world is sealed. At the assembly of a graph, off the frame:
+    /// it takes the lock of the cells and may allocate.
+    pub(crate) fn running_writers(&self, world: WorldId) -> Arc<AtomicU64> {
+        let mut cells = self
+            .running_writers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, cell)) = cells.iter().find(|(held, _)| *held == world) {
+            return Arc::clone(cell);
+        }
+        let cell = Arc::new(AtomicU64::new(0));
+        cells.push((world, Arc::clone(&cell)));
+        cell
     }
 
     /// The counts of the channel of `rank`; none past the table.

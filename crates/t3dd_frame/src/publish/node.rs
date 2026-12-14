@@ -444,13 +444,20 @@ impl PublishFeed {
         // what a stage that may skip reads to know whether it goes on from where it was. Noted
         // once, through the older of the cursors of the placements and of the channels, so that a
         // resume read from the slot is never later than what the channels published (`frame.md`
-        // amendment 58 point 13).
+        // amendment 58 point 13). An `after` « never » says a complete publication to the stages
+        // that read the slot: it is noted only when the placements are complete too, never for
+        // the repair of a channel alone after a loss.
+        let placements_complete = placed.is_some_and(|(_, complete)| complete);
         let noted = match channels {
-            Some((channels_before, channels_after)) => Some((
-                PublishCursor::older(before, channels_before),
-                PublishCursor::older(self.cursor(), channels_after),
-            )),
-            None => placed.map(|through| (before, through)),
+            Some((channels_before, channels_after)) => {
+                let after = if channels_before == PublishCursor::NEVER && !placements_complete {
+                    before
+                } else {
+                    PublishCursor::older(before, channels_before)
+                };
+                Some((after, PublishCursor::older(self.cursor(), channels_after)))
+            }
+            None => placed.map(|(through, _)| (before, through)),
         };
         if let (Some((after, through)), Some(slot)) = (noted, slot) {
             slot.publication_mut().note_published(after, through);
@@ -459,13 +466,14 @@ impl PublishFeed {
     }
 
     /// The placements part of `hand_over`: the rows published sheared, and the cursor the
-    /// placements published through when they handed a round over, for the slot to note.
+    /// placements published through when they handed a round over, and whether it was a
+    /// complete publication, for the slot to note.
     #[inline]
     fn hand_placements(
         &self,
         slot: Option<&mut FrameSlot>,
         step: Option<VersionRange>,
-    ) -> Result<(u64, Option<PublishCursor>), OutputError> {
+    ) -> Result<(u64, Option<(PublishCursor, bool)>), OutputError> {
         let parts = self.output.cases();
         if parts == 0 {
             return Ok((0, None));
@@ -504,7 +512,7 @@ impl PublishFeed {
         }
         let through = PublishCursor::at(planned);
         self.move_cursor(through);
-        Ok((sheared, Some(through)))
+        Ok((sheared, Some((through, round & ROUND_COMPLETE != 0))))
     }
 
     /// Throws the first `parts` cases of a round never handed over, notices included: their

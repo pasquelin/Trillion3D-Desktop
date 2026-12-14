@@ -370,7 +370,7 @@ impl StepTemplate {
             .map_err(|error| errors::of_code(error.code(), "the publication"))?;
         // Lent to the building of each system: the writers of the channels join the feed of the
         // publication, sealed into it after the last system.
-        let host = ChannelHost::new(publication.as_ref().map(Publication::feed), channels);
+        let host = ChannelHost::new(id, publication.as_ref().map(Publication::feed), channels);
         let mut spec = GraphSpec::new(STEP_GRAPH_NAME, Vec::new());
         let mut gathered = GraphSystems::new(id, target.types);
         let mut awake = AwakeSystems::default();
@@ -907,10 +907,19 @@ impl Placing<'_, '_> {
             .with_authority(self.target.authority)
             .with_host(host);
         let mark = self.host.mark();
+        // A new building of a system: what its parameters said of their rest is said again.
+        crate::publish::start_building();
         let built = system
             .decl
             .build_for(&setup)
             .map_err(|error| errors::of_system(error, system.decl.name))?;
+        // The systems of publication read the world as the step left it: none of the phase
+        // `publish` changes its structure (`frame.md` amendment 58 point 22).
+        if PhaseName::of_system(system.decl.phase) == Some(PhaseName::Publish)
+            && (built.accesses.is_structural() || built.is_exclusive())
+        {
+            return Err(errors::structure_in_publish(system.decl.name));
+        }
         self.gathered
             .add(rank, system.decl, &built)
             .map_err(|error| errors::of_system(error, system.decl.name))?;
