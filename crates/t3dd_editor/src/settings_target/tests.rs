@@ -115,7 +115,7 @@ impl Alone {
 
     /// Where the file of settings of the project lies.
     fn project_path(&self) -> std::path::PathBuf {
-        self.folder.project().join("settings/project.toml")
+        self.folder.project().join(t3dd_settings::PROJECT_FILE)
     }
 
     /// Every file of the person's folder (the player's file of this project), as text, together.

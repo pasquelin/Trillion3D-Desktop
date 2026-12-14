@@ -88,7 +88,8 @@ impl Project {
             }
         }
         if let Some(text) = project_toml
-            && let Err(error) = std::fs::write(project.folder().join("settings/project.toml"), text)
+            && let Err(error) =
+                std::fs::write(project.folder().join(t3dd_settings::PROJECT_FILE), text)
         {
             panic!("the file of the project is written: {error}");
         }

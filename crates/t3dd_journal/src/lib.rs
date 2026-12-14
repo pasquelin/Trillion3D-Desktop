@@ -93,7 +93,8 @@ pub const CODE_SEPARATOR: &str = ": ";
 /// `journal!(level, channel, subject = handle, tick = tick, "text", values…)`, or, under a
 /// declared error code (a `t3dd_base::ErrorCode` constant), `journal!(level, channel, code =
 /// CODE, "text", values…)`, whose text is `domain.reason: text`, joined at compile time: the same
-/// bytes as written whole, nothing done at the run.
+/// bytes as written whole, nothing done at the run. The form `code =` does not combine with
+/// `subject =` and `tick =`: a record about an object at a step writes its code in its text.
 ///
 /// The level is `trace`, `debug`, `info`, `warn` (or `warning`) or `error`; the channel a
 /// `&'static str` known at compile time; the text too, written whole or joined from constants

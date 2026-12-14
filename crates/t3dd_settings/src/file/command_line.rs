@@ -14,6 +14,7 @@ use crate::codes;
 use crate::commands::edit::AUTHOR_EXTENSION_NAME;
 use crate::fact::fact_names::CPU_LEVELS;
 use crate::fact::{CpuLevel, FactValue};
+use crate::file::JSON_EXTENSION_NAME;
 use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
 use crate::file::text::{FLOAT_64_BITS, Plain, json_string, json_value};
@@ -30,8 +31,6 @@ pub const FACT_FLAG: &str = "--fact";
 pub const FILE_FLAG: &str = "--settings-file";
 /// Fixed (format): how deep the value of `cpu.levels` nests: an array of objects.
 const LEVELS_DEPTH: usize = 2;
-/// The extension of a file of the player.
-const JSON_EXTENSION: &str = "json";
 
 /// The syntax of a file named on the command line, from its extension.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -101,7 +100,7 @@ pub fn settings_file_format(
         .filter(|(stem, rest)| !stem.is_empty() && !rest.contains(['/', '\\']))
         .map(|(_, extension)| extension);
     match extension {
-        Some(extension) if extension.eq_ignore_ascii_case(JSON_EXTENSION) => {
+        Some(extension) if extension.eq_ignore_ascii_case(JSON_EXTENSION_NAME) => {
             Ok(SettingsFileFormat::Json)
         }
         Some(extension) if extension.eq_ignore_ascii_case(AUTHOR_EXTENSION_NAME) => {
@@ -115,7 +114,7 @@ pub fn settings_file_format(
             code: codes::FILE_FORMAT_UNKNOWN,
             argument,
             message: format!(
-                "{path}: a file of settings ends in .{AUTHOR_EXTENSION_NAME} or .{JSON_EXTENSION}"
+                "{path}: a file of settings ends in .{AUTHOR_EXTENSION_NAME} or .{JSON_EXTENSION_NAME}"
             )
             .into_boxed_str(),
         }),
