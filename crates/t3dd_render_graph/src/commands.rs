@@ -480,8 +480,11 @@ mod set {
     #[reflect(name = "render_graph.memory_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct MemoryResult {
-        /// The bytes of its arena of transients.
+        /// The bytes of its arenas of transients, one per region of the upload ring for an arena
+        /// per image in flight.
         pub arena_bytes: u64,
+        /// The bytes of the arena of one region; the whole arena when it is the device's.
+        pub region_arena_bytes: u64,
         /// The sum of the sizes live at its worst pass.
         pub lower_bound: u64,
         /// The sum of its transients, as if none shared.
@@ -509,6 +512,7 @@ mod set {
                     let form = image.form();
                     MemoryResult {
                         arena_bytes: form.arena_bytes(),
+                        region_arena_bytes: form.region_arena_bytes(),
                         lower_bound: form.lower_bound(),
                         transient_sum: form.transient_sum(),
                         kept_bytes: form.kept_bytes(),

@@ -264,11 +264,22 @@ impl<'r> PassContext<'r> {
         })
     }
 
-    /// The texture of the card `token` names in this pass, for a copy: the neutral texture for
-    /// an import whose producer is gone; `None` for a token of another pass, counted, or of a
-    /// buffer.
+    /// What `token` names for a copy: `None`, counted, for an import whose producer is gone: a
+    /// copy is never given the neutral object, whose extent is not the import's (the plan skips
+    /// a pass that copies from a lost import, and one that writes it).
+    fn copied(&self, token: UseToken) -> Option<Bound> {
+        let bound = self.resolve(token)?;
+        if self.lost(token) {
+            self.refuse();
+            return None;
+        }
+        Some(bound)
+    }
+
+    /// The texture of the card `token` names in this pass, for a copy; `None` for a token of
+    /// another pass, of a buffer or of an import whose producer is gone, counted.
     pub fn texture(&self, token: UseToken) -> Option<TextureId> {
-        match self.object(token)? {
+        match self.copied(token)? {
             Bound::Texture { texture, .. } => Some(texture),
             Bound::Buffer { .. } => {
                 self.refuse();
@@ -277,11 +288,10 @@ impl<'r> PassContext<'r> {
         }
     }
 
-    /// The buffer of the card `token` names in this pass, for a copy: the neutral buffer for an
-    /// import whose producer is gone; `None` for a token of another pass, counted, or of a
-    /// texture.
+    /// The buffer of the card `token` names in this pass, for a copy; `None` for a token of
+    /// another pass, of a texture or of an import whose producer is gone, counted.
     pub fn buffer(&self, token: UseToken) -> Option<BufferId> {
-        match self.object(token)? {
+        match self.copied(token)? {
             Bound::Buffer {
                 range:
                     BufferRange {
@@ -304,7 +314,9 @@ impl<'r> PassContext<'r> {
     }
 
     /// The buffer and the range of a read of a buffer: the whole neutral buffer for an import
-    /// whose producer is gone; `None` for a token of another pass, counted.
+    /// whose producer is gone, its bytes those of the neutral buffer, as is the view `bind`
+    /// gives for it: a shader that reads by this range never reads past them; `None` for a token
+    /// of another pass, counted.
     pub fn range(&self, token: BufferRead) -> Option<BufferRange> {
         match self.object(token.token())? {
             Bound::Buffer { range, .. } => Some(range),

@@ -80,6 +80,14 @@ pub(crate) struct FormPass {
     pub(crate) blocks: core::ops::Range<usize>,
 }
 
+impl FormPass {
+    /// Its turns of region: the regions of the upload ring when it touches a transient of an
+    /// arena per image in flight, whose object is the one of the region of the image; else one.
+    pub(crate) fn turns(&self) -> u32 {
+        (self.kept_places / self.cycle.max(1)).max(1)
+    }
+}
+
 impl core::fmt::Debug for FormPass {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("FormPass")
@@ -425,10 +433,14 @@ impl CompiledRenderGraph {
     /// The bytes of the arenas of its transients, every class of heap and every case of an
     /// arena per image in flight together.
     pub fn arena_bytes(&self) -> u64 {
-        self.arena
-            .iter()
-            .sum::<u64>()
+        self.region_arena_bytes()
             .saturating_mul(u64::from(self.arena_cases))
+    }
+
+    /// The bytes of the arena of its transients for one region, every class of heap together:
+    /// the whole arena when it is the device's.
+    pub fn region_arena_bytes(&self) -> u64 {
+        self.arena.iter().sum()
     }
 
     /// The sum of the sizes live at its worst pass: no placement of its order goes under it;

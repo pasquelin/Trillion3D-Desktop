@@ -1804,3 +1804,98 @@ fn the_shape_key_is_hashed_only_when_its_words_change() {
     assert_eq!(graphs.shape_hashes, 2, "hashed once for the change");
     assert_ne!(graphs.shape_key(id), key);
 }
+
+/// A scene drawn into a transient with a clear of a window of two images in flight, imported one
+/// texture per image, then copied into it: both passes have a cycle of two.
+fn varying_scene(device: &GpuDevice, log: &Log, permille: u32) -> PassSet {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Varying(vec![target(device).0, target(device).0]),
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let scene = builder.texture(
+        name_key("scene"),
+        &DeclaredTextureDesc {
+            extent: Extent::OutputScaled { permille },
+            format: TextureFormat::Rgba8Unorm,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+        },
+    );
+    // The scene drawn first by a pass of a cycle of two: it also clears the window.
+    let mut pass = builder.pass(name_key("draw"));
+    pass.color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Clear {
+        log: Arc::clone(log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    let mut pass = builder.pass(name_key("show"));
+    pass.copy_from(DeclaredResource::Texture(scene));
+    pass.copy_to(DeclaredResource::Texture(out));
+    pass.record(Box::new(Clear {
+        log: Arc::clone(log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"))
+}
+
+/// A pass whose cycle is longer than one takes the heaps over once per region, whatever case of
+/// its cycle the image of the region takes: the objects follow the region alone. Fault seen
+/// failing: one flag of taking over per case of the cycle times the regions, the cases no image
+/// visits never cleared, the takings over repeated past the first image of each region, and the
+/// gathering sweeping every pass at every image.
+#[test]
+fn a_new_form_takes_the_heaps_over_once_per_region_whatever_its_cycle() {
+    let (scheduler, device) = reference();
+    let regions = usize::try_from(device.upload_ring().regions()).unwrap_or(0);
+    let log: Log = Arc::default();
+    let mut graphs = graphs_per_image();
+    let id = graphs
+        .open_output(
+            OutputDesc {
+                name: name_key("window"),
+                access: device
+                    .image_access()
+                    .unwrap_or_else(|error| panic!("the gate: {error}")),
+                images_in_flight: 2,
+                extent: [16, 16],
+                guard_band_permille: 0,
+                views: 1,
+            },
+            Box::new(Hooks(Arc::clone(&log))),
+        )
+        .unwrap_or_else(|error| panic!("opened: {error}"));
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(
+        sink.deposit(id, varying_scene(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(id);
+    assert!(sink.deposit(id, varying_scene(&device, &log, 500)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(id);
+    let second = graphs.image(id).unwrap_or_else(|| panic!("a form"));
+    for region in 0..regions {
+        assert_eq!(
+            aliases(&second, &device).len(),
+            1,
+            "the scene takes the bytes of region {region} over"
+        );
+    }
+    for _ in 0..regions * 2 {
+        assert!(
+            aliases(&second, &device).is_empty(),
+            "taken over once per region"
+        );
+    }
+}

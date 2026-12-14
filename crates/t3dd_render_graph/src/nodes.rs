@@ -147,11 +147,14 @@ pub struct OutputImage {
     import_uses: Box<[(usize, u32)]>,
     /// Whether each pass recorded once.
     recorded_once: Box<[AtomicBool]>,
-    /// Whether each case of each pass, by its rank in the bound form, still has to run once
-    /// with its cuts of alias on heaps a form before used: set for a form placed in the heaps
-    /// of its output's form before, cleared by the gathering of the image that submits it.
+    /// Whether each pass, at each of its turns of region, still has to run once with its cuts
+    /// of alias on heaps a form before used: one flag per pass and per region, the object of a
+    /// transient depending on the region alone; set for a form placed in the heaps of its
+    /// output's form before, cleared by the gathering of the image that submits it.
     taking_over: Box<[AtomicBool]>,
-    /// The cases of `taking_over` still set: what spares the gathering its loop once none is.
+    /// The first flag of each pass in `taking_over`, by position.
+    taking_first: Box<[u32]>,
+    /// The flags of `taking_over` still set: what spares the gathering its loop once none is.
     takes_over: AtomicU32,
     /// The label of the range of time of the card of each pass, by position: none when
     /// `render_graph.timing.per_pass` is off.
@@ -234,9 +237,20 @@ impl OutputImage {
             .iter()
             .map(|pass| pass.max_units)
             .fold(0u32, u32::saturating_add);
-        let taking_over: Box<[AtomicBool]> = (0..parts.bound.case_count())
-            .map(|rank| AtomicBool::new(parts.takes_over && parts.bound.takes_over(rank)))
-            .collect();
+        // One flag per pass and per turn of region: whether a pass takes heaps over depends on
+        // its position alone, the same at each of its cases.
+        let mut taking_first = Vec::with_capacity(passes);
+        let mut taking_over = Vec::new();
+        for (position, pass) in parts.form.passes.iter().enumerate() {
+            taking_first.push(t3dd_base::noise::saturated_u32(taking_over.len()));
+            let takes = parts.takes_over
+                && parts
+                    .bound
+                    .case(position, 0)
+                    .is_some_and(|case| parts.bound.takes_over(case.rank));
+            taking_over.extend((0..pass.turns()).map(|_| AtomicBool::new(takes)));
+        }
+        let taking_over: Box<[AtomicBool]> = taking_over.into_boxed_slice();
         Arc::new(Self {
             bound: parts.bound,
             access: parts.access,
@@ -299,6 +313,7 @@ impl OutputImage {
                     .count(),
             )),
             taking_over,
+            taking_first: taking_first.into_boxed_slice(),
             labels: parts
                 .form
                 .passes
@@ -738,8 +753,7 @@ impl OutputImage {
         let mut recorder = recorder.ok()?;
         if first {
             let taking_over = self
-                .taking_over
-                .get(case.rank)
+                .taking_over_flag(pass, position, &facts)
                 .is_some_and(|flag| flag.load(Ordering::Relaxed));
             recorder.cuts(if taking_over {
                 case.taking_over
@@ -916,7 +930,7 @@ impl OutputImage {
                 .is_some_and(|flag| flag.load(Ordering::Relaxed))
     }
 
-    /// The flag of `taking_over` of the case the pass `pass` at `position` takes at the image
+    /// The flag of `taking_over` of the pass `pass` at `position` for the region of the image
     /// `facts`.
     fn taking_over_flag(
         &self,
@@ -924,9 +938,9 @@ impl OutputImage {
         position: usize,
         facts: &ImageFacts,
     ) -> Option<&AtomicBool> {
-        self.bound
-            .case(position, ImagePlan::case_of(pass, facts))
-            .and_then(|case| self.taking_over.get(case.rank))
+        let first = self.taking_first.get(position)?;
+        let at = first.checked_add(facts.region % pass.turns())?;
+        self.taking_over.get(usize::try_from(at).ok()?)
     }
 
     /// Clears the cases that took the heaps of the form before over at the image `facts`, now

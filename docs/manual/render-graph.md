@@ -51,8 +51,8 @@ A pass that reads an image block (the camera of a view) records at every image f
 
 An imported image or buffer whose producer is gone (another process ended) is read, until it
 comes back, through the neutral image or buffer of the card, all zeros: by its index, and by the
-texture, the buffer or the range a copy names. A pass that writes it is skipped. No image is lost
-for it.
+range of a buffer read (the 256 bytes of the neutral buffer). A pass that writes it, or copies
+from it, is skipped: a copy is never given a neutral object. No image is lost for it.
 
 A pass that works on many items (`splittable(items)`) is cut into units recorded in parallel:
 as many as its recorded weight asks, at most as many as its items and the cores of the machine.
@@ -75,7 +75,7 @@ needs any more is given back after `render_graph.memory.release_after_ms`.
 | `render_graph.compiled` | a new graph of an output is ready |
 | `render_graph.compile_failed` | a compilation was refused; the graph in place stays |
 | `render_graph.pass_skipped` | passes were skipped since the last service, counted |
-| `render_graph.import_lost` | an imported image or buffer lost its producer; a neutral image or buffer, all zeros, is read instead, and a pass that writes it is skipped |
+| `render_graph.import_lost` | an imported image or buffer lost its producer; a neutral image or buffer, all zeros, is read instead, and a pass that writes it or copies from it is skipped |
 | `render_graph.pass_state_changed` | an optional pass was switched on or off |
 | `render_graph.declared_unused` | a use a pass never bound during `render_graph.unused.window_ms` of its recordings; said only |
 
@@ -84,13 +84,13 @@ needs any more is given back after `render_graph.memory.release_after_ms`.
 | Command | What it does |
 |---------|--------------|
 | `render_graph.status` | the outputs, their refused compilations, what is blocked |
-| `render_graph.output.list` | the outputs: identifier, name, passes, capacity |
+| `render_graph.output.list` | the outputs: identifier, name, passes, capacity, `shape_key` (what shapes the graph, which changes only when the graph is compiled again) |
 | `render_graph.graph.get` | the compiled form of an output: its passes in order, their uses and cuts |
 | `render_graph.graph.check` | replays the form against the strictest model of the graphics APIs |
 | `render_graph.pass.list`, `render_graph.pass.get` | the passes, and what the last image did with each |
 | `render_graph.pass.enable`, `render_graph.pass.disable` | switches an optional pass and its group |
 | `render_graph.resource.list`, `render_graph.resource.get` | the resources: role, life, place in the arena |
-| `render_graph.memory.get` | the arena of an output, its lower bound, its kept resources |
+| `render_graph.memory.get` | the working memory of an output, all of it and for one image in flight (`region_arena_bytes`), its lower bound, its kept resources |
 | `render_graph.memory.trim` | gives back the arenas held past what the forms in place need |
 | `render_graph.stats.read` | the counts of the images of an output, and the passes culled |
 | `render_graph.timing.read` | the times of the passes on the card (once the card's timers are read) |

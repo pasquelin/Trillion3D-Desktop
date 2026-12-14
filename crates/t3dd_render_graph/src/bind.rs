@@ -1,6 +1,7 @@
 //! The form bound to the objects of the card (§3.7 point 1, §3.11, §6): once the point of service
 //! made the objects a form asks (its transients placed in the arena, its kept resources, the
-//! views of each), each pass gets, per case of image in flight or per layer of history, what an
+//! views of each), each pass gets, per case of image in flight, per layer of history and per
+//! region of the upload ring for a transient of an arena per image in flight, what an
 //! image only reads: the index of each use, the cuts of its boundary as the card names them, and
 //! the header of its tape (its resources and their accesses). Off the image; the image poses
 //! these lists, one write each.
@@ -151,11 +152,6 @@ impl BoundForm {
             colors: self.colors.get(ranges.colors.clone())?,
             depth: ranges.depth,
         })
-    }
-
-    /// The cases of every pass of the form.
-    pub(crate) fn case_count(&self) -> usize {
-        self.cases.len()
     }
 
     /// Whether the case of rank `rank` has cuts of its own on heaps a form before used.
@@ -352,7 +348,8 @@ fn taking_over(
 
 /// Binds `form` to `objects`, the objects of the card of each of its resources by rank: one for
 /// a resource of one object, one per case of image in flight for a varying import, one per layer
-/// for the two resources of a history (the same list for both).
+/// for the two resources of a history (the same list for both), one per region of the upload
+/// ring for a transient of an arena per image in flight.
 ///
 /// # Errors
 ///

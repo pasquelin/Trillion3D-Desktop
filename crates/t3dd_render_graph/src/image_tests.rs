@@ -153,13 +153,24 @@ fn facts(image: u64) -> ImageFacts {
 /// Plans `image` with the kept tapes of `kept`, then keeps the tape of every pass recorded or
 /// taken back, as the taking back of the list does.
 fn run(plan: &mut ImagePlan, form: &CompiledRenderGraph, image: u64, kept: &mut Vec<bool>) {
+    run_off(plan, form, image, kept, &[]);
+}
+
+/// `run`, the optional passes `off` switched off, by position.
+fn run_off(
+    plan: &mut ImagePlan,
+    form: &CompiledRenderGraph,
+    image: u64,
+    kept: &mut Vec<bool>,
+    off: &[core::sync::atomic::AtomicBool],
+) {
     let facts = facts(image);
     kept.resize(usize::try_from(form.kept_places()).unwrap_or(0), false);
     plan.plan(
         form,
         &facts,
         SWITCHES,
-        &[],
+        off,
         &mut |place| {
             kept.get_mut(usize::try_from(place).unwrap_or(usize::MAX))
                 .is_some_and(core::mem::take)
@@ -460,4 +471,80 @@ fn every_decision_reads_back_from_its_byte() {
         assert_eq!(PassDecision::of_byte(decision.byte()), Some(decision));
     }
     assert_eq!(PassDecision::of_byte(PassDecision::NONE_BYTE), None);
+}
+
+/// An optional pass that writes a lost import, switched off at the same image, forgets its kept
+/// tapes all the same: switched on again once the import is back, it records. Fault seen
+/// failing: the forgetting tied to the decision « import lost », which the switch of the optional
+/// pass overrode, the tape kept before the loss taken back.
+#[test]
+fn a_switched_off_writer_of_a_lost_import_forgets_its_tapes() -> Result<(), RenderGraphError> {
+    let version = VersionCell::new();
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture: TextureId::from_raw(t3dd_base::RawHandle::new(1, core::num::NonZeroU32::MIN)),
+            version: version.clone(),
+        },
+        Use::Present,
+        Use::Present,
+    );
+    let stamp = Arc::new(AtomicU64::new(1));
+    let mut pass = builder.pass(name_key("base"));
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Stamped(Arc::clone(&stamp))));
+    let mut pass = builder.pass(name_key("overlay"));
+    pass.color(out, LoadAction::Load, StoreAction::Store);
+    pass.optional();
+    pass.record(Box::new(Stamped(Arc::clone(&stamp))));
+    let form = compile(
+        &[builder.finish()?],
+        &CompileInput {
+            api: ApiFamily::Metal,
+            order: OrderMode::Declared,
+            cuts: CutsMode::Precise,
+            alias: true,
+            arena: crate::policy::ArenaScope::Device,
+            capacity: [8, 8],
+            images_in_flight: 2,
+            regions: 2,
+            budget_bytes: u64::MAX,
+            warn_permille: 250,
+            limit_passes: 64,
+            limit_resources: 64,
+            max_units: 4,
+            block_align: 256,
+        },
+        &Flat,
+    )?;
+    let overlay = at(&form, "overlay");
+    let off: Vec<core::sync::atomic::AtomicBool> = (0..form.passes.len())
+        .map(|_| core::sync::atomic::AtomicBool::new(false))
+        .collect();
+    let mut plan = ImagePlan::new(&form);
+    let mut kept = Vec::new();
+    run_off(&mut plan, &form, 1, &mut kept, &off);
+    run_off(&mut plan, &form, 2, &mut kept, &off);
+    assert_eq!(plan.decision(overlay), Some(PassDecision::Reuse));
+    version.mark_lost();
+    if let Some(flag) = off.get(overlay) {
+        flag.store(true, Ordering::Relaxed);
+    }
+    run_off(&mut plan, &form, 3, &mut kept, &off);
+    assert_eq!(
+        plan.decision(overlay),
+        Some(PassDecision::Skip(SkipReason::Optional))
+    );
+    version.publish(0);
+    if let Some(flag) = off.get(overlay) {
+        flag.store(false, Ordering::Relaxed);
+    }
+    run_off(&mut plan, &form, 4, &mut kept, &off);
+    assert_eq!(
+        plan.decision(overlay),
+        Some(PassDecision::Record),
+        "its tape kept before the loss forgotten"
+    );
+    Ok(())
 }

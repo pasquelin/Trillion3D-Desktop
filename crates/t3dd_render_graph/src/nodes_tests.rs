@@ -860,11 +860,12 @@ fn buffer(device: &GpuDevice) -> CardObject {
 
 /// An import whose producer is gone is read through the neutral object of its kind, at each
 /// image, until it is back: the neutral texture for a texture, the neutral buffer for a buffer,
-/// by `bind`, `texture`, `buffer` and `range` alike; the pass that writes it is skipped; no image
-/// is lost. Fault seen failing: the lost import bound by its own index, the pass reading an image
-/// of a process gone; a lost buffer given the index of a texture; `texture`, `buffer` and `range`
-/// giving nothing, the copies of the image refused; the pass that writes it recorded against an
-/// object gone.
+/// by `bind` and `range`; a copy is never given a neutral object (`texture` and `buffer` refuse
+/// it, counted), and the passes that write it or copy from it are skipped; no image is lost.
+/// Fault seen failing: the lost import bound by its own index, the pass reading an image of a
+/// process gone; a lost buffer given the index of a texture; a copy from a lost import given the
+/// neutral texture of one texel for an extent it does not have; the pass that writes it recorded
+/// against an object gone.
 #[test]
 fn a_lost_import_from_another_process_reads_the_neutral_texture() {
     let (_scheduler, device) = reference();
@@ -912,6 +913,14 @@ fn a_lost_import_from_another_process_reads_the_neutral_texture() {
         buffer: read,
         given: Arc::clone(&given),
     }));
+    let mut pass = builder.pass(name_key("grab"));
+    pass.copy_from(crate::declare::DeclaredResource::Texture(window));
+    pass.copy_to(crate::declare::DeclaredResource::Texture(shown));
+    pass.record(Box::new(Clear {
+        log: Arc::default(),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
     let set = builder
         .finish()
         .unwrap_or_else(|error| panic!("declared: {error}"));
@@ -934,11 +943,14 @@ fn a_lost_import_from_another_process_reads_the_neutral_texture() {
         Arc::default(),
         CutsMode::Precise,
     );
-    let paint = image
-        .form()
-        .pass_names()
-        .position(|name| name == name_key("paint"))
-        .unwrap_or_else(|| panic!("the paint"));
+    let at = |pass: &str| {
+        image
+            .form()
+            .pass_names()
+            .position(|name| name == name_key(pass))
+            .unwrap_or_else(|| panic!("the pass {pass}"))
+    };
+    let (paint, grab) = (at("paint"), at("grab"));
     let seen = || *given.lock().unwrap_or_else(PoisonError::into_inner);
     let _ = play(&image, &device, false);
     let first = seen();
@@ -950,9 +962,12 @@ fn a_lost_import_from_another_process_reads_the_neutral_texture() {
     let _ = play(&image, &device, false);
     let lost = seen();
     assert_eq!(lost.texture_index, Some(NEUTRAL.texture_index));
-    assert_eq!(lost.texture, Some(NEUTRAL.texture));
+    assert_eq!(
+        lost.texture, None,
+        "a copy is never given the neutral texture"
+    );
     assert_eq!(lost.buffer_index, Some(NEUTRAL.buffer_index), "a buffer");
-    assert_eq!(lost.buffer, Some(NEUTRAL.buffer));
+    assert_eq!(lost.buffer, None, "nor the neutral buffer");
     assert_eq!(
         lost.range,
         Some(t3dd_gpu::BufferRange {
@@ -961,22 +976,31 @@ fn a_lost_import_from_another_process_reads_the_neutral_texture() {
             bytes: NEUTRAL.buffer_bytes,
         })
     );
-    assert_eq!(
-        image.decision(paint),
-        Some(crate::image::PassDecision::Skip(
-            crate::image::SkipReason::ImportLost
-        ))
-    );
+    for skipped in [paint, grab] {
+        assert_eq!(
+            image.decision(skipped),
+            Some(crate::image::PassDecision::Skip(
+                crate::image::SkipReason::ImportLost
+            )),
+            "a write to a lost import, a copy from it"
+        );
+    }
     assert_eq!(image.counts.images_lost.load(Ordering::Relaxed), 0);
-    assert_eq!(image.counts.tokens_refused.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        image.counts.tokens_refused.load(Ordering::Relaxed),
+        2,
+        "the texture and the buffer asked for a copy, refused"
+    );
     window_version.publish(2);
     data_version.publish(2);
     let _ = play(&image, &device, false);
     assert_eq!(seen(), first, "its own objects again");
-    assert_eq!(
-        image.decision(paint),
-        Some(crate::image::PassDecision::Record)
-    );
+    for back in [paint, grab] {
+        assert_eq!(
+            image.decision(back),
+            Some(crate::image::PassDecision::Record)
+        );
+    }
 }
 
 /// A recording that faults loses its image when what it writes leaves the graph, and that image

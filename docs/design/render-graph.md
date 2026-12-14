@@ -1925,10 +1925,17 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     l'appareil, constantes pour sa vie : hors de la clé de forme). Le budget, son avertissement et
     `arena_bytes` comptent un réservoir par région (`an_arena_per_image_counts_every_case_against_the_budget`).
     **Une forme neuve placée dans les tas de la forme d'avant de sa sortie** (des tas assez grands,
-    gardés) les reprend : à la première image de chaque case de chaque passe, toute transitoire placée
-    qui n'a pas de coupure d'alias en reçoit une, depuis « tout ce qui précède » (ses octets sont ceux
-    d'un objet de la forme d'avant) ; les bandes de cette image ne sont pas gardées, et la case perd sa
-    reprise une fois son image soumise (`a_new_form_on_the_heaps_of_the_one_before_takes_them_over`).
+    gardés) les reprend : à la première image de chaque région, pour chaque passe, toute transitoire
+    placée qui n'a pas de coupure d'alias en reçoit une, depuis « tout ce qui précède » (ses octets sont
+    ceux d'un objet de la forme d'avant) ; les bandes de cette image ne sont pas gardées, et la passe
+    perd sa reprise sur cette région une fois son image soumise
+    (`a_new_form_on_the_heaps_of_the_one_before_takes_them_over`). La reprise se tient **par passe et
+    par région**, non par case : l'objet d'une transitoire ne dépend que de la région, et une passe d'un
+    cycle de plus d'une image ne visite pas toutes ses cases
+    (`a_new_form_takes_the_heaps_over_once_per_region_whatever_its_cycle`). `ImagePlan::case_of`
+    devient `pub(crate)` : il prend la passe (son cycle et ses tours de région), qui n'est pas publique.
+    `render_graph.memory.get` montre l'ensemble des réservoirs (`arena_bytes`) et celui d'une région
+    (`region_arena_bytes`).
     Les tas de chaque case sont rendus à la fermeture comme au changement de forme
     (`the_heaps_of_every_case_are_given_back`). La mesure qui choisit entre les deux portées
     (`render_graph.arena.measure`) reste au lot `graphe-politiques`.
@@ -2109,14 +2116,32 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     est compté comme un refus. Une unité et un compte d'unités tiennent seize bits : le nombre
     d'unités d'une passe y est borné à la compilation.
 
-47. **Une importation perdue** (son producteur parti) : une passe qui la **lit** reçoit l'objet neutre
-    de sa sorte (point 30) par `bind`, `texture`, `buffer` et `range` — la texture neutre pour une
-    texture, le tampon neutre (et sa plage entière) pour un tampon, jamais l'indice d'une texture pour un
-    tampon ; aucune image n'est perdue pour elle. Une passe qui l'**écrit** est sautée
-    (`SkipReason::ImportLost`, dite `skipped_import_lost`) et ses bandes gardées sont oubliées : elle
-    s'enregistre de nouveau à son retour. La perte entre dans les entrées de toute passe qui touche
-    l'importation, lue ou écrite : aucune bande gardée n'est reprise de part et d'autre de la perte
+47. **Une importation perdue** (son producteur parti) : une passe qui la **lit** par un shader reçoit
+    l'objet neutre de sa sorte (point 30) par `bind` et `range` — la texture neutre pour une texture, le
+    tampon neutre et sa plage entière pour un tampon, jamais l'indice d'une texture pour un tampon ;
+    aucune image n'est perdue pour elle. **Une copie n'en reçoit jamais** : `texture` et `buffer`
+    refusent une importation perdue, comptée (`tokens_refused`), l'étendue de l'objet neutre n'étant pas
+    celle de l'importation. Une passe qui l'**écrit** ou **copie depuis elle** est sautée
+    (`SkipReason::ImportLost`, dite `skipped_import_lost`) et ses bandes gardées sont oubliées dès que la
+    perte est vue, même si la passe, facultative, est éteinte à la même image
+    (`a_switched_off_writer_of_a_lost_import_forgets_its_tapes`) : elle s'enregistre de nouveau à son
+    retour. La perte entre dans les entrées de toute passe qui touche l'importation, lue ou écrite :
+    aucune bande gardée n'est reprise de part et d'autre de la perte
     (`a_lost_import_from_another_process_is_counted_and_skips_its_writer`).
+    **La lecture d'un tampon perdu est bornée** : la vue que `bind` donne est celle du tampon neutre
+    lui-même, de 256 octets, et `range` en rend la plage entière ; un shader qui lit par la plage qu'on
+    lui donne n'en sort jamais. Un shader qui lirait au-delà, d'après la taille qu'il suppose à
+    l'importation, sort de la vue liée : l'accès robuste de Vulkan et de Direct3D 12 y lit zéro ; sous
+    Metal, qui ne le garantit pas, la règle est de lire par la plage donnée.
+    **Notés, sans correction, faute d'appelant aujourd'hui** (relecture du 2026-12-14, tour 5) :
+    (a) un échec d'envoi d'une bande (`push` refusé) marque sa passe cassée, pas encore ses lecteurs,
+    qui liraient ce qu'elle n'a pas écrit — la règle à tenir : les marquer comme pour une faute ;
+    (b) les coupures et l'en-tête d'une passe qui lit une importation perdue nomment encore l'objet de
+    l'importation, et non l'objet neutre — la règle à tenir : des coupures et un en-tête de repli, liés
+    à l'objet neutre, choisis comme `taking_over` ; (c) une passe sautée parce qu'elle écrit une
+    importation perdue, qui écrit aussi une transitoire, laisse ses lecteurs lire des octets jamais
+    écrits — **la règle à tenir quand le premier appelant arrivera : sauter aussi le groupe de la
+    passe** (elle et ce qui lit ses transitoires, comme une passe facultative éteinte).
 48. **La clé de forme** (§3.7) : l'essai d'une sortie (`tried`) garde ses onze mots tels quels, comparés
     exactement à chaque point de service ; le hachage de contenu n'est calculé que quand ils changent,
     et `render_graph.output.list` le montre (`shape_key`, en hexadécimal). Rien n'est refait quand rien

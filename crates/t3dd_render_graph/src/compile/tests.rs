@@ -1615,6 +1615,7 @@ fn an_arena_per_image_counts_every_case_against_the_budget() -> Result<(), Rende
     let every = one * u64::from(regions) + kept;
     let form = compiled(chain(ReadStage::Fragment), &per_image(u64::MAX, 250))?;
     assert_eq!(form.arena_bytes(), one * u64::from(regions));
+    assert_eq!(form.region_arena_bytes(), one, "what one region weighs");
     assert!(matches!(
         compiled(chain(ReadStage::Fragment), &per_image(every - 1, 250)),
         Err(RenderGraphError::MemoryOverBudget { bytes }) if bytes == every

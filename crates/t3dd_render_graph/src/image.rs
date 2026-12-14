@@ -20,7 +20,7 @@ use t3dd_base::mix::mix_into as mix;
 
 use crate::compile::CompiledRenderGraph;
 use crate::compile::form::FormPass;
-use crate::declare::{ImportedBuffer, ImportedTexture, ResourceOrigin};
+use crate::declare::{ImportedBuffer, ImportedTexture, ResourceOrigin, UseKind};
 use crate::record::{ImageFacts, Stamp};
 use crate::version::LOST;
 
@@ -50,7 +50,8 @@ pub enum SkipReason {
     Optional,
     /// Every pass that reads what it writes is skipped.
     Unread,
-    /// It writes an import whose producer is gone: nothing of the producer is left to write.
+    /// It writes an import whose producer is gone, or copies from one: nothing of the producer
+    /// is left to write, nor to copy.
     ImportLost,
 }
 
@@ -199,9 +200,8 @@ impl ImagePlan {
     /// region still uses.
     pub(crate) fn case_of(pass: &FormPass, facts: &ImageFacts) -> u32 {
         let cycle = pass.cycle.max(1);
-        let turns = (pass.kept_places / cycle).max(1);
         let within = u32::try_from(facts.image % u64::from(cycle)).unwrap_or(0);
-        within.saturating_add(cycle.saturating_mul(facts.region % turns))
+        within.saturating_add(cycle.saturating_mul(facts.region % pass.turns()))
     }
 
     /// The place of the kept tape of the unit `unit` of the pass at `position` for the image
@@ -335,13 +335,14 @@ impl ImagePlan {
             };
             let uses = form.uses_at(position);
             // The loss of an import enters the inputs of every pass that touches it, read or
-            // written: no kept tape is taken back across it. A write to it skips the pass.
-            // Nothing to look for when no import is lost, the usual case.
+            // written: no kept tape is taken back across it. A write to it, or a copy from it,
+            // skips the pass: nothing of the producer is left to write, nor to copy. Nothing to
+            // look for when no import is lost, the usual case.
             let mut writes_lost = false;
             if self.counts.imports_lost > 0 {
                 for used in uses.iter().filter(|used| self.lost(used.resource)) {
                     input = mix(input, LOST);
-                    writes_lost |= used.access.writes;
+                    writes_lost |= used.access.writes || used.kind == UseKind::CopyFrom;
                 }
             }
             for used in uses.iter().filter(|used| used.access.reads) {
@@ -364,6 +365,11 @@ impl ImagePlan {
                 *slot = input;
             }
             let unchanged = self.last_inputs.get(position).copied().flatten() == Some(input);
+            // Its kept tapes wrote or copied what is gone: never taken back once it returns,
+            // even should the pass be switched off besides.
+            if writes_lost {
+                self.forget(form, position);
+            }
             let decision = if writes_lost {
                 PassDecision::Skip(SkipReason::ImportLost)
             } else if switches.skip_unchanged && pass.flags.keeps_output && unchanged {
@@ -418,12 +424,8 @@ impl ImagePlan {
             let Some(decision) = self.decisions.get(position).copied() else {
                 continue;
             };
-            if let PassDecision::Skip(reason) = decision {
+            if let PassDecision::Skip(_) = decision {
                 self.counts.skipped += 1;
-                // Its kept tapes wrote what is gone: never taken back once it returns.
-                if reason == SkipReason::ImportLost {
-                    self.forget(form, position);
-                }
                 continue;
             }
             let input = self.inputs.get(position).copied().unwrap_or(0);
