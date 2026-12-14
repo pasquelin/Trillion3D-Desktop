@@ -25,8 +25,8 @@ fn marker_text() -> String {
 
 /// File that tells git to ignore a build directory the tool creates, or finds empty: git
 /// neither walks it when the workspace is copied nor counts it as a change of the tree.
-/// It is written into no other directory.
-pub(crate) const IGNORE_FILE: &str = ".gitignore";
+/// It is written into no other directory. The name of git's, as the tooling of a project writes it.
+pub(crate) use t3dd_project::IGNORE_FILE;
 
 /// What the ignore file says: everything in the directory, itself included.
 pub(crate) const IGNORE_TEXT: &str = "*\n";

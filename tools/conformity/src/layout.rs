@@ -7,8 +7,15 @@ pub const MANIFEST: &str = "Cargo.toml";
 /// The extension of a file of Rust, as a path gives it.
 pub const RUST_EXTENSION: &str = "rs";
 
+/// The extension of a file of Slang, the language of the shaders of the engine.
+pub const SLANG_EXTENSION: &str = "slang";
+
 /// The end of the name of a file of Rust.
 pub const RUST_FILE_SUFFIX: &str = ".rs";
+
+/// What opens a comment to the end of its line, outside a string, in Rust and in the shading
+/// languages (Slang, WGSL, GLSL) alike.
+pub const LINE_COMMENT: &str = "//";
 
 /// What opens the heading of a section of a document (a design, a study), and so ends the
 /// section before it.

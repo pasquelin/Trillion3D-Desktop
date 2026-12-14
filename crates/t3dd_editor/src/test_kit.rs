@@ -211,7 +211,8 @@ impl HostTestFolder {
             held: Some(held),
         };
         if let Some(text) = project_toml
-            && let Err(error) = std::fs::write(folder.project().join("settings/project.toml"), text)
+            && let Err(error) =
+                std::fs::write(folder.project().join(t3dd_settings::PROJECT_FILE), text)
         {
             panic!("the file of the project is written: {error}");
         }

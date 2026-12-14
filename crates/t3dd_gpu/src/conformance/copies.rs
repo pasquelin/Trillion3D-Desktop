@@ -35,6 +35,9 @@ const MIDDLE: (u64, u64) = (16, 32);
 /// Fixed (format): the texels of the textures of the cases of copies, a width and a
 /// height that no API pads to.
 const TEXTURE_EXTENT: [u32; 2] = [3, 2];
+/// Fixed (format): the format of the textures of the cases of copies of texels, four bytes a
+/// texel, which every API copies alike.
+const COPIED_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 /// Fixed (format): the texels of the attachment the case of a clear clears.
 const CLEARED_EXTENT: [u32; 2] = [4, 4];
 /// Fixed (format): the colour of a clear, each channel 0 or 1, which every format writes
@@ -160,14 +163,23 @@ struct CopiedPair {
     pitch: u64,
 }
 
+/// A texture of the cases of copies of texels: `extent` texels of `COPIED_FORMAT`, a source and
+/// a destination of copies, destroyed when the case ends.
+fn copied_texture(stage: &mut Stage<'_>, extent: [u32; 2]) -> Result<TextureId, CaseFailure> {
+    stage.texture(
+        extent,
+        COPIED_FORMAT,
+        TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+    )
+}
+
 /// Opens the uploads of `stage` and makes the two textures of a case of texels, of
 /// `TEXTURE_EXTENT` in `Rgba8Unorm`, each a source and a destination of copies.
 fn copied_pair(stage: &mut Stage<'_>) -> Result<CopiedPair, CaseFailure> {
     stage.open_uploads()?;
-    let format = TextureFormat::Rgba8Unorm;
-    let usage = TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION);
-    let from = stage.texture(TEXTURE_EXTENT, format, usage)?;
-    let to = stage.texture(TEXTURE_EXTENT, format, usage)?;
+    let format = COPIED_FORMAT;
+    let from = copied_texture(stage, TEXTURE_EXTENT)?;
+    let to = copied_texture(stage, TEXTURE_EXTENT)?;
     let [width, height] = TEXTURE_EXTENT;
     let row = u64::from(width) * format.texel_bytes();
     // The rows uploaded, each on the step of the rows of a reading the profile asks.
@@ -353,9 +365,8 @@ fn spaced(texels: &[u8], row: u64, pitch: u64, rows: u64) -> Result<Vec<u8>, Cas
 /// row i lies at i × that step, its texels right.
 pub(super) fn narrow_texture_read_whole(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     stage.open_uploads()?;
-    let format = TextureFormat::Rgba8Unorm;
-    let usage = TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION);
-    let texture = stage.texture(NARROW_EXTENT, format, usage)?;
+    let format = COPIED_FORMAT;
+    let texture = copied_texture(stage, NARROW_EXTENT)?;
     let [width, height] = NARROW_EXTENT;
     let row = u64::from(width) * format.texel_bytes();
     let pitch = read_rows_step(stage, row);
@@ -404,9 +415,8 @@ pub(super) fn narrow_texture_read_whole(stage: &mut Stage<'_>) -> Result<CaseOut
 /// A buffer of one byte less: the copy is skipped, `gpu.out_of_bounds`.
 pub(super) fn packed_last_row(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     stage.open_uploads()?;
-    let format = TextureFormat::Rgba8Unorm;
-    let usage = TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION);
-    let texture = stage.texture(TEXTURE_EXTENT, format, usage)?;
+    let format = COPIED_FORMAT;
+    let texture = copied_texture(stage, TEXTURE_EXTENT)?;
     let [width, height] = TEXTURE_EXTENT;
     let row = u64::from(width) * format.texel_bytes();
     // A step past the row: the last row ends before a whole step.
@@ -625,8 +635,7 @@ fn rows_at(bytes: &[u8], offset: u64, (row, pitch): (u64, u64)) -> Vec<u8> {
 pub(super) fn texture_copy_offset_step(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     stage.open_uploads()?;
     let limits = stage.device.capabilities().profile().limits;
-    let format = TextureFormat::Rgba8Unorm;
-    let usage = TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION);
+    let format = COPIED_FORMAT;
     let texel = format.texel_bytes();
     let [width, height] = TEXTURE_EXTENT;
     let row = u64::from(width) * texel;
@@ -640,10 +649,10 @@ pub(super) fn texture_copy_offset_step(stage: &mut Stage<'_>) -> Result<CaseOutc
     let at_step = (texel + rows_bytes).next_multiple_of(from_step);
     let tight_at = at_step + rows_bytes.next_multiple_of(from_step);
     let out_bytes = (tight_at + rows_bytes).next_multiple_of(texel);
-    let texture = stage.texture(TEXTURE_EXTENT, format, usage)?;
+    let texture = copied_texture(stage, TEXTURE_EXTENT)?;
     let (first, second) = (
-        stage.texture(TEXTURE_EXTENT, format, usage)?,
-        stage.texture(TEXTURE_EXTENT, format, usage)?,
+        copied_texture(stage, TEXTURE_EXTENT)?,
+        copied_texture(stage, TEXTURE_EXTENT)?,
     );
     let depth = stage.texture(
         TEXTURE_EXTENT,

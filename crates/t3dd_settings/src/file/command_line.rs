@@ -11,6 +11,7 @@ use t3dd_base::{ErrorCode, NameKey};
 use t3dd_reflect::{TextSpan, ValueEvent};
 
 use crate::codes;
+use crate::commands::edit::{AUTHOR_EXTENSION, AUTHOR_EXTENSION_NAME};
 use crate::fact::fact_names::CPU_LEVELS;
 use crate::fact::{CpuLevel, FactValue};
 use crate::file::json::{self, JsonDocument, JsonKind};
@@ -29,8 +30,6 @@ pub const FACT_FLAG: &str = "--fact";
 pub const FILE_FLAG: &str = "--settings-file";
 /// Fixed (format): how deep the value of `cpu.levels` nests: an array of objects.
 const LEVELS_DEPTH: usize = 2;
-/// The extension of a file of the author.
-const TOML_EXTENSION: &str = "toml";
 /// The extension of a file of the player.
 const JSON_EXTENSION: &str = "json";
 
@@ -105,7 +104,7 @@ pub fn settings_file_format(
         Some(extension) if extension.eq_ignore_ascii_case(JSON_EXTENSION) => {
             Ok(SettingsFileFormat::Json)
         }
-        Some(extension) if extension.eq_ignore_ascii_case(TOML_EXTENSION) => {
+        Some(extension) if extension.eq_ignore_ascii_case(AUTHOR_EXTENSION_NAME) => {
             if cfg!(feature = "author-files") {
                 Ok(SettingsFileFormat::Toml)
             } else {
@@ -116,7 +115,7 @@ pub fn settings_file_format(
             code: codes::FILE_FORMAT_UNKNOWN,
             argument,
             message: format!(
-                "{path}: a file of settings ends in .{TOML_EXTENSION} or .{JSON_EXTENSION}"
+                "{path}: a file of settings ends in {AUTHOR_EXTENSION} or .{JSON_EXTENSION}"
             )
             .into_boxed_str(),
         }),

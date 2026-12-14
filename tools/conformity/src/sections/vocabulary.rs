@@ -28,7 +28,11 @@ use crate::words::{Words, identifiers};
 
 /// The extensions of the code the section reads, written in lower case: Rust, Slang, TOML,
 /// and the languages the section of the languages refuses.
-const CODE_EXTENSIONS: &[&str] = &["rs", "slang", "toml"];
+const CODE_EXTENSIONS: &[&str] = &[
+    crate::layout::RUST_EXTENSION,
+    crate::layout::SLANG_EXTENSION,
+    "toml",
+];
 
 /// The user documentation, part of the engine; the rest of `docs/` is the development
 /// documentation, where the studied engine is studied and compared.

@@ -75,7 +75,7 @@ const SLANGC_TARGET: [&str; 2] = ["-target", "metallib"];
 const SLANGC_OUTPUT_OPTION: &str = "-o";
 
 /// Fixed (format): the extension of a source of a shader.
-const SOURCE_EXTENSION: &str = "slang";
+const SOURCE_EXTENSION: &str = conformity_check::layout::SLANG_EXTENSION;
 
 /// Fixed (format): the extension of an artifact of Metal.
 const ARTIFACT_EXTENSION: &str = "metallib";
@@ -115,16 +115,9 @@ const NEEDS_MARK: &str = "// t3dd-needs:";
 /// or that lies past the head of its source, is refused.
 const NEEDS_WORD: &str = "t3dd-needs";
 
-/// Fixed (format): the mark of the order of the bytes a source may start with, skipped.
-const BYTE_ORDER_MARK: char = '\u{feff}';
-
 /// Fixed (structure): what is added to the name of the package for the file whose lock a seal
 /// holds while it reads, sweeps, makes and puts the package in place.
 const LOCK_SUFFIX: &str = "lock";
-
-/// Fixed (format): what starts a line of comment of a source: the head of a source is its first
-/// lines of comment, the empty lines among them skipped.
-const COMMENT_MARK: &str = "//";
 
 /// Fixed (format): what separates two capabilities on a line [`NEEDS_MARK`] starts.
 const NEEDS_SEPARATOR: char = ',';
@@ -591,11 +584,13 @@ pub fn version_numbers(version: &str) -> [u64; VERSION_NUMBERS] {
 /// judge: its list lives in `t3dd_gpu`, which the tooling does not take
 /// (docs/design/workspace.md, amendment 50, point 14).
 fn needs_of(shown: &str, text: &str) -> Result<Vec<String>> {
-    let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
+    let text = text
+        .strip_prefix(bench_runner::BYTE_ORDER_MARK)
+        .unwrap_or(text);
     let mut needs: Vec<String> = Vec::new();
     let mut in_head = true;
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        in_head = in_head && line.starts_with(COMMENT_MARK);
+        in_head = in_head && line.starts_with(crate::rust_text::LINE_COMMENT);
         if !line.contains(NEEDS_WORD) {
             continue;
         }

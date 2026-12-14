@@ -61,7 +61,7 @@ pub const TRIAL_ARGUMENT: &str = "trial";
 
 /// The target directory a replay names when a measure failed before saying its own: the one
 /// of a workspace that sets none.
-const FALLBACK_TARGET: &str = "target";
+const FALLBACK_TARGET: &str = crate::workspace::DEFAULT_BUILD_FOLDER;
 
 /// The extensions of the files of a series: its result, what the measure said, its result set
 /// aside, its result kept when it could not be written.

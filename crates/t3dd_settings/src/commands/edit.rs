@@ -76,8 +76,10 @@ use crate::source::{
     EntryValue, FileLayer, ParsedSettingsFile, PreparedSource, SourceSnapshot, prepare_source,
 };
 
-/// Fixed (format): the extension of a file of the author.
-pub const AUTHOR_EXTENSION: &str = ".toml";
+/// Fixed (format): the extension of a file of the author, as a path gives it, without its dot.
+pub(crate) const AUTHOR_EXTENSION_NAME: &str = "toml";
+/// Fixed (format): the extension of a file of the author, its dot written: the end of its name.
+pub const AUTHOR_EXTENSION: &str = t3dd_base::joined_text!(".", AUTHOR_EXTENSION_NAME);
 /// Fixed (format): the file of the project, in the project: a name of format, the one every
 /// project has, which the facade and the tooling read from here.
 pub const PROJECT_FILE: &str = "settings/project.toml";

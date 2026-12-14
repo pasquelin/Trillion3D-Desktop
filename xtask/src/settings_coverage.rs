@@ -54,9 +54,6 @@ pub const DEFAULT_GAME: &str = "examples/p1-simulation";
 /// not exist yet.
 const TOOL_PROGRAM: &str = "crates/t3dd_cli/src/main.rs";
 
-/// The manifest of a game, in its folder.
-const GAME_MANIFEST: &str = "Cargo.toml";
-
 /// The file of the report, in its folder.
 pub const REPORT_FILE: &str = "settings-coverage.json";
 
@@ -172,7 +169,7 @@ pub const NO_GAME: &str = "no game is named: dev.crate_graph.game_workspaces is 
 
 /// The point of the game `game`, in the repository at `root`.
 pub fn game_point(root: &Path, game: &str) -> Result<GamePoint> {
-    if !root.join(game).join(GAME_MANIFEST).is_file() {
+    if !root.join(game).join(crate::workspace::MANIFEST).is_file() {
         return Ok(GamePoint::NotRun(format!(
             "the game `{game}` has no manifest in the workspace yet"
         )));

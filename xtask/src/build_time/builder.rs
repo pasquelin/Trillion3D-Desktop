@@ -1598,8 +1598,11 @@ mod tests {
             for file in crate::math_api::rust_files(&tool.join(folder))? {
                 let text = fs::read_to_string(&file).map_err(Error::io("read", &file))?;
                 let code = || {
-                    text.lines()
-                        .filter(|line| !line.trim_start().starts_with("//"))
+                    text.lines().filter(|line| {
+                        !line
+                            .trim_start()
+                            .starts_with(crate::rust_text::LINE_COMMENT)
+                    })
                 };
                 if code().any(|line| system_waits.iter().any(|wait| line.contains(wait.as_str()))) {
                     writing_it.push(file.clone());

@@ -2,6 +2,7 @@
 //! (docs/regles/04-stack-imposee.md, "Langage"). C and C++ are refused by the provenance.
 
 use super::{Found, OWN_EXTENSIONS, extension_in};
+use crate::layout::LINE_COMMENT;
 use crate::maintainer_rules::{
     ADMITTED_SCRIPTS, OTHER_LANGUAGE_EXTENSIONS, SHADER_STAGE_EXTENSIONS,
 };
@@ -11,8 +12,6 @@ use crate::text::numbered_lines;
 /// What starts the version directive of a shading language.
 const VERSION_DIRECTIVE: &str = "#version";
 
-/// What starts a comment to the end of its line in a shader.
-const LINE_COMMENT: &str = "//";
 /// What opens and closes a block comment in a shader.
 const BLOCK_OPENS: &str = "/*";
 const BLOCK_CLOSES: &str = "*/";
