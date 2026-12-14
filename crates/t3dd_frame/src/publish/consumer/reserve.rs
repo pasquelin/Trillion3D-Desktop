@@ -196,6 +196,8 @@ pub struct ConsumerReserve {
     makers: Vec<Option<LaneMaker>>,
     empty: Vec<Package>,
     held: Vec<Package>,
+    /// The packages its consumer said: the images in flight times the slots an image takes.
+    said: usize,
     /// The slots an image takes, as its consumer said: what a margin of images is counted in.
     slots_per_image: usize,
     /// The index of the steps each package holds.
@@ -241,6 +243,7 @@ impl ConsumerReserve {
             makers,
             empty,
             held: Vec::with_capacity(packages),
+            said: packages,
             slots_per_image: usize::try_from(slots_per_image.get()).unwrap_or(usize::MAX),
             steps: 0,
             short: 0,
@@ -351,18 +354,38 @@ impl ConsumerReserve {
     }
 
     /// Grows the reserve by the packages of `images` images more (the slots an image takes, as
-    /// its consumer said, per image), and gives each package an index of `steps` steps at least:
-    /// the room of both lists follows, so that moving a package never allocates. Off the image: at
-    /// the inscription of the consumer, and at the point of service of its stage after an image
-    /// found it short.
-    pub(crate) fn grow(&mut self, images: usize, steps: usize) {
+    /// its consumer said, per image), never past `most` images more than its consumer said
+    /// (`frame.consumers.reserve_growth_max_images`): past them, its slots are lent and counted,
+    /// the vectors it holds bounded (`frame.md` amendment 55 point 14 (b)). Each package gets an
+    /// index of `steps` steps at least, and each new one the shape of the largest family of lanes
+    /// the reserve holds, so that the lots of steps that take it allocate nothing; the room of both
+    /// lists follows, so that moving a package never allocates. Off the image: at the
+    /// inscription of the consumer, and at the point of service of its stage after an image found
+    /// it short.
+    pub(crate) fn grow(&mut self, images: usize, steps: usize, most: usize) {
         self.steps = self.steps.max(steps);
-        let more = images.saturating_mul(self.slots_per_image);
-        let total = self.empty.len() + self.held.len() + more;
+        let packages = self.empty.len() + self.held.len();
+        let bound = self
+            .said
+            .saturating_add(most.saturating_mul(self.slots_per_image));
+        let more = images
+            .saturating_mul(self.slots_per_image)
+            .min(bound.saturating_sub(packages));
+        let total = packages + more;
         self.empty.reserve(total.saturating_sub(self.empty.len()));
         self.held.reserve(total.saturating_sub(self.held.len()));
+        let shape = if more > 0 {
+            self.widest_family()
+        } else {
+            Vec::new()
+        };
         for _ in 0..more {
-            self.empty.push(Package::new(&self.makers, self.steps));
+            let mut package = Package::new(&self.makers, self.steps);
+            package.transforms = shape
+                .iter()
+                .map(|&(account, room)| FrameBuffer::new(account, room))
+                .collect();
+            self.empty.push(package);
         }
         let steps = self.steps;
         for package in self.empty.iter_mut().chain(self.held.iter_mut()) {
@@ -371,6 +394,36 @@ impl ConsumerReserve {
             }
         }
         self.short_now = false;
+    }
+
+    /// The account and the room of each lane of the largest family of lanes of the transforms the
+    /// reserve holds: what a package made now is warmed to. Off the image.
+    fn widest_family(&self) -> Vec<(MemoryAccount, usize)> {
+        self.empty
+            .iter()
+            .chain(&self.held)
+            .max_by_key(|package| {
+                package
+                    .transforms
+                    .iter()
+                    .map(FrameBuffer::capacity)
+                    .sum::<usize>()
+            })
+            .map(|package| {
+                package
+                    .transforms
+                    .iter()
+                    .map(|lane| (lane.account(), lane.capacity()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The channels the consumer it was made for wants, in their order: what its inscription
+    /// compares with what the consumer says it wants.
+    #[inline]
+    pub(crate) fn channels(&self) -> &ChannelRanks {
+        &self.channels
     }
 
     /// The place among the channels it wants of a channel without lanes in the reserve, or whose

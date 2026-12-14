@@ -1020,17 +1020,21 @@ fn steps_room(tracks: &TrackTable) -> usize {
         .unwrap_or(0)
 }
 
-/// Takes the consumer at `at` out of `input` (`ConsumerHall::take_out`), says why
-/// (`frame.consumer_removed` `{output, consumer, generation, cause}`), and lets it fall here, on
-/// the conductor's thread, waiting for nothing. Off the image.
+/// Takes the consumer at `at` out of `input` (`ConsumerHall::take_out`), says why when `end`
+/// names it (`frame.consumer_removed` `{output, consumer, generation, cause}`; none for a
+/// consumer never said added), and lets it fall here, on the conductor's thread, waiting for
+/// nothing. Off the image.
 fn take_out_consumer(
     hall: &mut ConsumerHall,
     board: &OutputBoard,
     input: &mut ImageInput,
     at: usize,
-    end: ConsumerEnd,
+    end: Option<ConsumerEnd>,
 ) {
     let Some(entry) = hall.take_out(board.consumers(), input, at) else {
+        return;
+    };
+    let Some(end) = end else {
         return;
     };
     board.emit(
@@ -2773,24 +2777,30 @@ impl FrameConductor {
                             &board,
                             input,
                             at,
-                            ConsumerEnd::LeaseDropped,
+                            Some(ConsumerEnd::LeaseDropped),
                         );
                     } else {
                         at += 1;
                     }
                 }
             }
-            // A reserve short grows by the margin, and the steps an image lends with it.
-            let mut margin = None;
+            // A reserve short grows by the margin, one image at least (a margin of 0 asks none at
+            // the inscription, never none to a reserve short), never past its bound; and the
+            // steps an image lends with it.
+            let mut growth = None;
             for entry in &mut input.consumers {
                 if entry.short_now() {
-                    let margin = *margin.get_or_insert_with(|| {
-                        consumer_settings(&input.copies, &desk.settings).reserve_margin_images
+                    let (margin, most) = *growth.get_or_insert_with(|| {
+                        let settings = consumer_settings(&input.copies, &desk.settings);
+                        (
+                            room(settings.reserve_margin_images).max(1),
+                            room(settings.reserve_growth_max_images),
+                        )
                     });
-                    entry.grow(room(margin), steps);
+                    entry.grow(margin, steps, most);
                 }
             }
-            if margin.is_some() {
+            if growth.is_some() {
                 input.feed.reserve(input.taken.capacity(), steps);
             }
             let over = input.late.over();
@@ -2843,19 +2853,14 @@ impl FrameConductor {
         match self.consumer_hall.inscribe(desk, request, stage_of) {
             Ok((consumer, generation, tracks)) => {
                 if !desk.desk.answer_added(case, consumer, generation) {
-                    // Its lease dropped as it was inscribed: it leaves at once, fed nothing. It
-                    // is the last of its stage, just pushed.
+                    // Its lease dropped as it was inscribed: it leaves at once, fed nothing; never
+                    // said added, it is never said removed either. It is the last of its stage,
+                    // just pushed.
                     if let Some(input) = held_at_mut(&mut self.stages, place)
                         .and_then(|stage| image_input(&mut stage.carrier))
                         && let Some(at) = input.consumers.len().checked_sub(1)
                     {
-                        take_out_consumer(
-                            &mut self.consumer_hall,
-                            &board,
-                            input,
-                            at,
-                            ConsumerEnd::LeaseDropped,
-                        );
+                        take_out_consumer(&mut self.consumer_hall, &board, input, at, None);
                     }
                     return;
                 }
@@ -2973,7 +2978,7 @@ impl FrameConductor {
                     &self.board,
                     input,
                     last,
-                    ConsumerEnd::StageRemoved,
+                    Some(ConsumerEnd::StageRemoved),
                 );
             }
         }
@@ -5130,6 +5135,18 @@ impl FrameConductor {
                 }
                 self.consumer_news |= entry.short_now();
             }
+            let thrown = input.feed.take_thrown();
+            if thrown > 0 {
+                // A consumer panicked in its call: the packages it was handed are thrown.
+                desk.count_thrown(thrown);
+                t3dd_journal::journal!(
+                    warn,
+                    "frame",
+                    "a consumer of the stage {} panicked in its call: {} packages it was handed are thrown",
+                    output.0,
+                    thrown
+                );
+            }
             let over = input.late.over();
             if over > 0 {
                 self.board.emit(
@@ -6561,6 +6578,18 @@ impl FrameConductor {
                     entry.run_read = read_run(entry, rank, taken);
                 }
                 skipped = skipped.saturating_add(u64::from(older));
+            }
+            if !input.consumers.is_empty() {
+                // Slots of more steps than before (`frame.pipeline.max_pending_ticks` raised):
+                // the steps an image lends get their room now, before the image leaves; one
+                // comparison per slot otherwise.
+                let steps = input
+                    .taken
+                    .iter()
+                    .map(FrameSlot::capacity)
+                    .max()
+                    .unwrap_or(0);
+                input.feed.reserve(input.taken.capacity(), steps);
             }
         }
         let Some(stage) = held_at_mut(&mut self.stages, rank) else {

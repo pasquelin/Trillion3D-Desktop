@@ -491,6 +491,8 @@ pub struct ImageInput {
     /// The consumers of the slots of the stage, in the order of their inscription, the list
     /// reserved when the stage is added (`frame.md` amendment 55 point 2 (b)).
     pub(crate) consumers: Vec<ConsumerEntry>,
+    /// The most consumers the stage holds (`frame.consumers.max_per_stage` when it was added).
+    pub(crate) consumers_most: usize,
     /// What the head node of the image hands the consumers, reserved off the image.
     pub(crate) feed: FeedScratch,
     /// The channel presented late of this image, and the one of the image before: what its
@@ -520,6 +522,7 @@ impl ImageInput {
             copies,
             gpu_ns: None,
             consumers: Vec::with_capacity(consumers),
+            consumers_most: consumers,
             feed: FeedScratch::new(slots),
             late: LateChannel::new(late),
         }

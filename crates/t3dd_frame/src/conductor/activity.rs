@@ -741,6 +741,14 @@ impl OutputBoard {
         self.board.give_place_back(place)
     }
 
+    /// Whether a stage holds the place of `output`: what `frame.consumer.list` asks of a stage
+    /// named.
+    pub(crate) fn holds_stage(&self, output: OutputId) -> bool {
+        self.board
+            .stage(usize::from(output.to_raw()))
+            .is_some_and(|activity| activity.life.load(Ordering::Acquire) & PLACE_HELD != 0)
+    }
+
     /// Whether the lease of the stage of the place `place`, of generation `generation`, dropped:
     /// read by the conductor at a news of the stages.
     pub(crate) fn leaving(&self, place: u16, generation: u32) -> bool {

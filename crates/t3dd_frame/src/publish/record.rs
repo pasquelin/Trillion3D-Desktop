@@ -120,6 +120,32 @@ impl TransformRecord {
         }
     }
 
+    /// Whether `other` holds the same bits, word for word, as the card reads them: a `NaN` equals
+    /// itself, `-0.0` differs from `0.0`.
+    #[inline]
+    pub(crate) fn same_bits(&self, other: &Self) -> bool {
+        let bits = |record: &Self| {
+            let mut words = [0_u32; TRANSFORM_RECORD_BYTES / size_of::<u32>()];
+            let floats = record
+                .position_high
+                .iter()
+                .chain(&record.position_low)
+                .chain(&record.rotation)
+                .chain(&record.scale);
+            let [instance, flags, rest @ ..] = &mut words;
+            *instance = record.instance;
+            *flags = record.flags;
+            for (word, float) in rest.iter_mut().zip(floats) {
+                *word = float.to_bits();
+            }
+            if let Some(last) = words.last_mut() {
+                *last = record._reserved;
+            }
+            words
+        };
+        bits(self) == bits(other)
+    }
+
     /// Whether the record carries every flag of `mask`.
     #[inline]
     pub const fn has(&self, mask: u32) -> bool {

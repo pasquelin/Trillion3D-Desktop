@@ -124,6 +124,8 @@ pub(crate) struct ConsumerDesk {
     made: AtomicUsize,
     /// Whether a lease dropped since the conductor last looked.
     leaving: AtomicBool,
+    /// The packages thrown because a consumer panicked in its call, every stage together.
+    thrown: AtomicU64,
     /// The settings of the consumers where the copies of a stage say none.
     pub(crate) settings: FrameConsumerSettings,
 }
@@ -138,6 +140,7 @@ impl ConsumerDesk {
             places: core::array::from_fn(|_| OnceLock::new()),
             made: AtomicUsize::new(0),
             leaving: AtomicBool::new(false),
+            thrown: AtomicU64::new(0),
             settings,
         }
     }
@@ -210,6 +213,16 @@ impl ConsumerDesk {
     pub(crate) fn leaving(&self, place: u16, generation: u32) -> bool {
         self.place(place)
             .is_some_and(|held| left(&held.life, generation))
+    }
+
+    /// Counts `packages` thrown because a consumer panicked in its call: by the conductor.
+    pub(crate) fn count_thrown(&self, packages: u64) {
+        self.thrown.fetch_add(packages, Ordering::Relaxed);
+    }
+
+    /// The packages thrown because a consumer panicked in its call.
+    pub(crate) fn thrown(&self) -> u64 {
+        self.thrown.load(Ordering::Relaxed)
     }
 
     /// Whether a lease dropped since the last look: read and lowered by the conductor.
@@ -371,6 +384,11 @@ impl ConsumerEntry {
         (image, instant, late): (FrameIndex, DisplayInstant, &LateChannel),
         report: &mut FeedReport,
     ) {
+        if !scratch.packages.is_empty() {
+            // A consumer panicked in its call: the packages it was handed never reached its
+            // reserve. They are thrown, counted, never given to another consumer.
+            scratch.throw_left();
+        }
         scratch.entries.clear();
         scratch.lent_steps.clear();
         let reserve = self.consumer.reserve();
@@ -401,6 +419,9 @@ impl ConsumerEntry {
                     report.slots_taken = report.slots_taken.saturating_add(1);
                 }
                 None => {
+                    // Lent, it is taken all the same: a consumer of the same key on a stage after
+                    // never takes it again.
+                    slot.publication_mut().mark_taken(&self.taking);
                     let from = scratch.lend_steps(slot);
                     scratch.entries.push(FeedEntry::Lent {
                         slot: at,
@@ -440,10 +461,11 @@ impl ConsumerEntry {
         self.consumer.reserve().short_now()
     }
 
-    /// Grows its reserve by the packages of `images` images, each holding the index of `steps`
-    /// steps: at the point of service of its stage after an image found it short. Off the image.
-    pub(crate) fn grow(&mut self, images: usize, steps: usize) {
-        self.consumer.reserve().grow(images, steps);
+    /// Grows its reserve by the packages of `images` images, never past `most` images more than
+    /// its consumer said, each holding the index of `steps` steps: at the point of service of its
+    /// stage after an image found it short. Off the image.
+    pub(crate) fn grow(&mut self, images: usize, steps: usize, most: usize) {
+        self.consumer.reserve().grow(images, steps, most);
     }
 }
 
@@ -454,6 +476,11 @@ pub(crate) struct FeedScratch {
     packages: Vec<Package>,
     entries: Vec<FeedEntry>,
     lent_steps: Vec<TakenStep>,
+    /// The steps of a slot the steps lent have room for, at each slot it may take.
+    steps_room: usize,
+    /// The packages thrown since the conductor last read it: those a consumer that panicked in
+    /// its call never received into its reserve.
+    thrown: u64,
 }
 
 impl FeedScratch {
@@ -463,18 +490,53 @@ impl FeedScratch {
             packages: Vec::with_capacity(slots),
             entries: Vec::with_capacity(slots),
             lent_steps: Vec::new(),
+            steps_room: 0,
+            thrown: 0,
         }
     }
 
-    /// Room for `slots` slots of `steps` steps each, lent or taken already. Off the image.
+    /// Room for `slots` slots of `steps` steps each, lent or taken already. Off the image: at an
+    /// inscription, and before an image leaves, when the slots it takes hold more steps than
+    /// before (`frame.pipeline.max_pending_ticks` raised): one comparison otherwise.
+    #[inline]
     pub(crate) fn reserve(&mut self, slots: usize, steps: usize) {
+        if slots <= self.entries.capacity() && steps <= self.steps_room {
+            return;
+        }
+        self.reserve_more(slots, steps);
+    }
+
+    /// The cold path of `reserve`.
+    #[cold]
+    #[inline(never)]
+    fn reserve_more(&mut self, slots: usize, steps: usize) {
+        self.steps_room = self.steps_room.max(steps);
         self.packages
             .reserve(slots.saturating_sub(self.packages.len()));
         self.entries
             .reserve(slots.saturating_sub(self.entries.len()));
-        let room = slots.saturating_mul(steps);
+        let room = slots
+            .max(self.entries.capacity())
+            .saturating_mul(self.steps_room);
         self.lent_steps
             .reserve(room.saturating_sub(self.lent_steps.len()));
+    }
+
+    /// Throws the packages a consumer that panicked in its call left, counted. On the path of a
+    /// panic only.
+    #[cold]
+    #[inline(never)]
+    fn throw_left(&mut self) {
+        let left = u64::try_from(self.packages.len()).unwrap_or(u64::MAX);
+        self.thrown = self.thrown.saturating_add(left);
+        self.packages.clear();
+    }
+
+    /// The packages thrown since the last read, read and set back to zero: by the conductor,
+    /// when the image is home.
+    #[inline]
+    pub(crate) fn take_thrown(&mut self) -> u64 {
+        core::mem::take(&mut self.thrown)
     }
 
     /// Copies the index of `slot` into the steps lent: where its steps start.
@@ -529,7 +591,15 @@ impl LateChannel {
     /// its reserve counted.
     #[inline]
     pub(crate) fn follow(&mut self) {
-        if self.records[..] != self.shown[..] {
+        // Compared bit for bit: a record with a `NaN` is the same record again, and `-0.0` is
+        // not `0.0` to the card.
+        let same = self.records.len() == self.shown.len()
+            && self
+                .records
+                .iter()
+                .zip(self.shown.iter())
+                .all(|(record, shown)| record.same_bits(shown));
+        if !same {
             self.version = self.version.wrapping_add(1);
         }
         let past = self.records.len().saturating_sub(self.reserved);
@@ -613,18 +683,26 @@ impl ConsumerHall {
         } = stage;
         let mut request = request;
         let wants = *request.consumer.wants();
-        if input.consumers.len() >= input.consumers.capacity() {
-            return Err(Box::new(consumers_full(input.consumers.capacity())));
+        if input.consumers.len() >= input.consumers_most {
+            return Err(Box::new(consumers_full(input.consumers_most)));
         }
         let most = room(settings.max_channels);
         if wants.channels.as_slice().len() > most {
             return Err(Box::new(too_many_channels(most)));
+        }
+        // Its reserve was made for these channels, in this order: the place of a channel in the
+        // packages is its place in what the consumer wants.
+        if request.consumer.reserve().channels() != &wants.channels {
+            return Err(Box::new(reserve_unlike_wants()));
         }
         if let Some(rank) = request.consumer.reserve().lanes_unlike(registry) {
             return Err(Box::new(type_mismatch_of_rank(rank)));
         }
         if let Some(holder) = self.conflict(&wants) {
             return Err(Box::new(conflict(holder)));
+        }
+        if let Some(key) = self.key_wants_otherwise(&wants) {
+            return Err(Box::new(key_wants_otherwise(key)));
         }
         let view = ConsumerView {
             stage: input.output().to_raw(),
@@ -642,10 +720,11 @@ impl ConsumerHall {
             placements: wants.placements,
             channels: wants.channels,
         };
-        request
-            .consumer
-            .reserve()
-            .grow(room(settings.reserve_margin_images), steps);
+        request.consumer.reserve().grow(
+            room(settings.reserve_margin_images),
+            steps,
+            room(settings.reserve_growth_max_images),
+        );
         input.feed.reserve(input.taken.capacity(), steps);
         self.claims.push(Claim {
             place,
@@ -688,6 +767,25 @@ impl ConsumerHall {
             .iter()
             .find(|(_, number)| *number == held.taking.key)
             .map(|(key, _)| key.0)
+    }
+
+    /// The key of `wants`, when a consumer of that key already takes other families or other
+    /// channels: a key is one scene, which takes the same things on every stage, so that what it
+    /// took of a slot on one stage is all it wants of it on the next (`took_before`).
+    fn key_wants_otherwise(&self, wants: &ConsumerWants) -> Option<NameKey> {
+        let number = self
+            .keys
+            .iter()
+            .find(|(key, _)| *key == wants.key)
+            .map(|(_, number)| *number)?;
+        self.claims
+            .iter()
+            .any(|claim| {
+                claim.taking.key == number
+                    && (claim.taking.placements != wants.placements
+                        || claim.taking.channels != wants.channels)
+            })
+            .then_some(wants.key.0)
     }
 
     /// The number of `key`: the one it holds, or a new one.
@@ -783,6 +881,24 @@ fn conflict(holder: NameKey) -> FrameError {
     )
 }
 
+/// The reserve of the consumer made for other channels, or in another order, than it wants.
+fn reserve_unlike_wants() -> FrameError {
+    EngineError::new(
+        crate::publish::codes::CHANNEL_TYPE_MISMATCH,
+        message!("the reserve of the consumer was made for other channels than it wants, or in another order: it is refused";
+                 hint = "make the reserve with what the consumer wants"),
+    )
+}
+
+/// A consumer of `key` already takes other families or other channels.
+fn key_wants_otherwise(key: NameKey) -> FrameError {
+    EngineError::new(
+        crate::publish::codes::CONSUMER_CONFLICT,
+        message!("a consumer of the key {key} already takes other lanes or other channels: one key takes the same on every stage", key = key.as_str();
+                 hint = "give the consumer the same wants as the others of its key, or another key"; hint_command = "frame.consumer.list"),
+    )
+}
+
 /// Why a module stopped being fed, in the words of `frame.consumer_removed`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ConsumerEnd {
@@ -799,5 +915,162 @@ impl ConsumerEnd {
             Self::LeaseDropped => 0,
             Self::StageRemoved => 1,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroU32;
+
+    use t3dd_alloc::declare_account;
+    use t3dd_base::test_support::name_key;
+    use t3dd_base::{ModuleName, SimInstant, TrackId};
+    use t3dd_math::{Quat, Vec3, WorldPosition};
+    use t3dd_settings::PublishedCopies;
+
+    use super::*;
+    use crate::clock::SimClock;
+    use crate::conductor::lot::ImageInput;
+    use crate::publish::ConsumerReserve;
+
+    /// A consumer that panics in its call while `panics` is set.
+    struct Panicky {
+        wants: ConsumerWants,
+        reserve: ConsumerReserve,
+        panics: Arc<AtomicBool>,
+    }
+
+    impl SlotConsumer for Panicky {
+        fn wants(&self) -> &ConsumerWants {
+            &self.wants
+        }
+
+        fn reserve(&mut self) -> &mut ConsumerReserve {
+            &mut self.reserve
+        }
+
+        fn receive(&mut self, _: &SlotFeed<'_>) {
+            assert!(
+                !self.panics.load(Ordering::Acquire),
+                "the consumer panics, as the test asks"
+            );
+        }
+    }
+
+    /// The account of these tests.
+    fn account() -> MemoryAccount {
+        declare_account("test.frame.consumers_unit").unwrap_or_else(|_| panic!("an account"))
+    }
+
+    /// A slot of one step that published one record.
+    fn published_slot() -> FrameSlot {
+        let mut slot = FrameSlot::new(TrackId::MAIN, 4);
+        let mut case = FrameBuffer::new(account(), 1);
+        case.push(TransformRecord::default());
+        slot.publication_mut().transforms_mut().exchange(&mut case);
+        assert!(slot.close_tick(SimClock::default()).is_ok());
+        slot
+    }
+
+    /// The instant of the images of these tests.
+    const SHOWN: DisplayInstant = DisplayInstant {
+        tau: SimInstant(0),
+        fraction: 0.0,
+    };
+
+    /// A consumer that panicked in its call leaves the packages it was handed in the scratch of
+    /// the image: the next image throws them, counted, and never gives them to a reserve.
+    #[test]
+    fn a_panic_in_a_call_leaves_no_package_behind() {
+        let wants = ConsumerWants {
+            key: ConsumerKey(name_key("scene")),
+            module: ModuleName("consumers_unit"),
+            tracks: ConsumerTracks::All,
+            placements: true,
+            channels: ChannelRanks::new(),
+        };
+        let (Some(images), Some(slots)) = (NonZeroU32::new(4), NonZeroU32::new(1)) else {
+            panic!("a reserve");
+        };
+        let mut reserve =
+            ConsumerReserve::new(&wants, images, slots).unwrap_or_else(|error| panic!("{error}"));
+        reserve.grow(0, 4, 4);
+        let panics = Arc::new(AtomicBool::new(true));
+        let mut input = ImageInput::new(
+            OutputId::from_raw(0),
+            PublishedCopies::default(),
+            1,
+            (2, 1, (account(), 0)),
+        );
+        input.feed.reserve(2, 4);
+        input.consumers.push(ConsumerEntry {
+            consumer: Box::new(Panicky {
+                wants,
+                reserve,
+                panics: Arc::clone(&panics),
+            }),
+            place: 0,
+            generation: 0,
+            tracks: ConsumerTracks::All,
+            taking: Taking {
+                key: 1,
+                placements: true,
+                channels: ChannelRanks::new(),
+            },
+            images: 0,
+            steps: 0,
+            short_image: false,
+        });
+        input.taken.push(published_slot());
+        let unwound = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            input.feed_consumers(SHOWN);
+        }));
+        assert!(unwound.is_err(), "the call panicked");
+        // The next image: another slot, the consumer calm again.
+        input.taken.clear();
+        input.taken.push(published_slot());
+        panics.store(false, Ordering::Release);
+        let report = input.feed_consumers(SHOWN);
+        assert_eq!(report.slots_taken, 1);
+        let held = input
+            .consumers
+            .first_mut()
+            .map(|entry| entry.consumer.reserve().held());
+        assert_eq!(held, Some(1), "only the package of this image held");
+        assert_eq!(
+            input.feed.take_thrown(),
+            1,
+            "the package left by the panic is thrown"
+        );
+    }
+
+    /// The version of the channel presented late follows the bits of its records: a `NaN` again
+    /// is no change, `-0.0` after `0.0` is one.
+    #[test]
+    fn the_late_channel_compares_bits() {
+        let mut late = LateChannel::new((account(), 4));
+        let record = |x: f64| {
+            TransformRecord::new(
+                1,
+                0,
+                WorldPosition::from_array([x, 0.0, 0.0]),
+                Quat::IDENTITY,
+                Vec3::ONE,
+            )
+        };
+        let show = |late: &mut LateChannel, x: f64| {
+            late.restart();
+            late.records.push(record(x));
+            late.follow();
+            late.version
+        };
+        let first = show(&mut late, f64::NAN);
+        assert_eq!(
+            show(&mut late, f64::NAN),
+            first,
+            "a NaN again changes nothing"
+        );
+        let zero = show(&mut late, 0.0);
+        assert_ne!(show(&mut late, -0.0), zero, "-0.0 is not 0.0 to the card");
     }
 }

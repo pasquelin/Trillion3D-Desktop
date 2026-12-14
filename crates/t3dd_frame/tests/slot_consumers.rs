@@ -43,7 +43,7 @@ use t3dd_frame::conductor::{ConsumerLease, ConsumerState, FrameSettings, OutputI
 use t3dd_frame::interp::DisplayInstant;
 use t3dd_frame::publish::{
     ChannelRanks, ConsumerKey, ConsumerReserve, ConsumerTracks, ConsumerWants, DISPLAY_SET_TYPES,
-    SlotConsumer, SlotFeed, TransformRecord, flags,
+    PublishChannel, SlotConsumer, SlotFeed, TransformRecord, flags,
 };
 use t3dd_frame::settings::PUBLISH_SETS;
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTemplate};
@@ -409,6 +409,8 @@ struct Shape {
     slots: u32,
     lag: Option<u64>,
     record: bool,
+    /// A channel the consumer says it wants, which its reserve was not made for.
+    odd_channel: Option<PublishChannel<u32>>,
 }
 
 impl Shape {
@@ -422,6 +424,7 @@ impl Shape {
             slots: 2,
             lag: Some(2),
             record: true,
+            odd_channel: None,
         }
     }
 }
@@ -442,6 +445,12 @@ fn deposit(rig: &Rig, output: OutputId, generation: u32, shape: Shape) -> Inscri
     };
     let reserve = ConsumerReserve::new(&wants, images, slots)
         .unwrap_or_else(|error| panic!("a reserve: {error}"));
+    let mut wants = wants;
+    if let Some(channel) = shape.odd_channel
+        && wants.channels.push(channel).is_err()
+    {
+        panic!("room for one channel");
+    }
     let seen = Arc::new(Mutex::new(Seen::default()));
     let calls = Arc::new(AtomicU64::new(0));
     let dropped = Arc::new(AtomicBool::new(false));
@@ -1036,6 +1045,208 @@ fn a_skipped_slot_is_repaired_for_the_consumer() {
             consumer.seen().rows,
             truth,
             "the consumer holds what the slots taken back held"
+        );
+    });
+}
+
+/// The registry of the commands `frame.*` with the board of `rig` published.
+fn registry_of(rig: &Rig) -> t3dd_command::Registry {
+    test_registry(&[&FRAME_SET], vec![Box::new(rig.conductor.output_board())])
+        .unwrap_or_else(|said| panic!("{said}"))
+}
+
+/// A consumer whose reserve was made for other channels than it says it wants is refused: the
+/// place of a channel in its packages would not be its place in what it wants.
+#[test]
+fn a_reserve_made_for_other_channels_is_refused() {
+    within(|| {
+        let (world, _, _) = scene(0);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (output, generation, _) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let Ok(account) = t3dd_alloc::declare_account("test.frame.consumers_odd") else {
+            panic!("an account");
+        };
+        let Ok(channel) = rig
+            .conductor
+            .output_board()
+            .channels()
+            .declare::<u32>(name_key("odd"), account)
+        else {
+            panic!("a channel");
+        };
+        let mut odd = deposit(
+            &rig,
+            output,
+            generation,
+            Shape {
+                odd_channel: Some(channel),
+                ..Shape::of("scene")
+            },
+        );
+        rig.settle(start);
+        assert_eq!(
+            odd.lease.state(),
+            ConsumerState::Refused(t3dd_frame::publish::codes::CHANNEL_TYPE_MISMATCH)
+        );
+    });
+}
+
+/// A consumer of a key already held with other wants is refused: a key takes the same on every
+/// stage, so that what it took on one is all it wants on the next.
+#[test]
+fn a_key_with_other_wants_is_refused() {
+    within(|| {
+        let (world, _, _) = scene(0);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (first, first_generation, _) = add_stage(
+            &mut rig,
+            "consumers_first",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let (second, second_generation, _) = add_stage(
+            &mut rig,
+            "consumers_second",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let _scene = inscribe(&mut rig, first, first_generation, Shape::of("scene"), start);
+        let mut other = deposit(
+            &rig,
+            second,
+            second_generation,
+            Shape {
+                placements: false,
+                ..Shape::of("scene")
+            },
+        );
+        rig.settle(start);
+        assert_eq!(
+            other.lease.state(),
+            ConsumerState::Refused(t3dd_frame::publish::codes::CONSUMER_CONFLICT)
+        );
+    });
+}
+
+/// A reserve that never gets its packages back grows only up to its bound
+/// (`frame.consumers.reserve_growth_max_images` images past what its consumer said): past it,
+/// its slots are lent and counted, and the vectors it holds stay bounded.
+#[test]
+fn a_short_reserve_grows_no_further_than_its_bound() {
+    within(|| {
+        let (world, _, _) = scene(48);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (output, generation, _) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let shape = Shape {
+            lag: None,
+            images: 1,
+            slots: 1,
+            ..Shape::of("scene")
+        };
+        let _consumer = inscribe(&mut rig, output, generation, shape, start);
+        trial::play(&mut rig, start, 0..60);
+        let list: ConsumerList = result_now(&registry_of(&rig), "frame.consumer.list", "{}")
+            .unwrap_or_else(|said| panic!("{said}"));
+        let Some(entry) = list
+            .outputs
+            .first()
+            .and_then(|stage| stage.consumers.first())
+        else {
+            panic!("one consumer listed");
+        };
+        let most = u64::from(
+            1 + t3dd_frame::settings::FrameConsumerSettings::default().reserve_growth_max_images,
+        );
+        assert_eq!(
+            entry.packages, most,
+            "it holds its bound of packages, no more"
+        );
+        assert!(entry.lent > 0, "past it, slots are lent");
+    });
+}
+
+/// A slot lent to a consumer whose reserve is short is taken all the same: a consumer of the same
+/// key on a stage after never takes it again.
+#[test]
+fn a_slot_lent_is_taken_for_its_key() {
+    within(|| {
+        let (world, _, _) = scene(48);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (first, first_generation, _) = add_stage(
+            &mut rig,
+            "consumers_first",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let (second, second_generation, _) = add_stage(
+            &mut rig,
+            "consumers_second",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let short = Shape {
+            lag: None,
+            images: 1,
+            slots: 1,
+            ..Shape::of("scene")
+        };
+        let taker = inscribe(&mut rig, first, first_generation, short, start);
+        let follower = inscribe(
+            &mut rig,
+            second,
+            second_generation,
+            Shape::of("scene"),
+            start,
+        );
+        trial::play(&mut rig, start, 0..40);
+        assert!(
+            taker.seen().slots.iter().any(|slot| !slot.held),
+            "the first stage lent slots"
+        );
+        assert!(
+            follower.seen().slots.iter().all(|slot| slot.already),
+            "every slot, lent or held, is taken by its key"
+        );
+    });
+}
+
+/// `frame.consumer.list` on a stage that does not exist says so.
+#[test]
+fn the_list_of_a_stage_gone_says_it_unknown() {
+    within(|| {
+        let (world, _, _) = scene(0);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (output, _, _) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let registry = registry_of(&rig);
+        let held = format!("{{\"output\":{}}}", output.to_raw());
+        assert!(result_now::<ConsumerList>(&registry, "frame.consumer.list", &held).is_ok());
+        let none = format!("{{\"output\":{}}}", output.to_raw() + 1);
+        let refused = result_now::<ConsumerList>(&registry, "frame.consumer.list", &none);
+        assert!(
+            refused.is_err_and(|said| said.contains("frame.unknown_output")),
+            "a stage that does not exist"
         );
     });
 }

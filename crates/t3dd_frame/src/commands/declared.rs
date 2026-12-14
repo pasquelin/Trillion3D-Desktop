@@ -753,6 +753,11 @@ mod set {
     ) -> Result<ConsumerList, CommandError> {
         let board = output_board_of(ctx.registry())?;
         let output = args.output.map(output_of).transpose()?;
+        if let Some(output) = output
+            && !board.holds_stage(output)
+        {
+            return Err(no_output(u32::from(output.to_raw())));
+        }
         Ok(super::super::consumers::consumer_list(board, output))
     }
 

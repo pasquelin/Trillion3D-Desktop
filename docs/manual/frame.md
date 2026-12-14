@@ -355,12 +355,22 @@ allocating, and without copying a single record.
   flight than it said), the slot is lent for the call only (`TakenSlot::held` is false): the
   consumer copies what it keeps of it. It is counted, said once per image
   (`frame.consumer_reserve_short`), and the reserve grows before the next image by
-  `frame.consumers.reserve_margin_images` packages (1 by default).
+  `frame.consumers.reserve_margin_images` images of packages (1 by default; one image at least,
+  even at 0). It never grows past `frame.consumers.reserve_growth_max_images` images more than its
+  consumer said (4 by default): past them, its slots are lent and counted, so that what a
+  consumer that never gives its packages back holds stays bounded. A slot lent is taken all the
+  same: a consumer of the same key after it never takes it again.
+- **A panic in a call.** The packages a consumer was handed at the image its call panicked never
+  reach its reserve: the next image throws them, and `frame.consumer.list` counts them
+  (`packages_thrown`); the journal says it.
 - **One taking per key.** What a key took of a slot is no longer in it for the stages after: a
   consumer of the same key on another stage of the same device receives the numbers of the steps
-  (`already_taken`) and nothing else, its scene having them already. Two different keys that
-  would take the same lanes on a track, or the same channel, are refused
-  (`frame.consumer_conflict`, the key that holds them named in the journal).
+  (`already_taken`) and nothing else, its scene having them already. A key takes the same on
+  every stage: a consumer of a key held with other lanes or other channels is refused
+  (`frame.consumer_conflict`). Two different keys that would take the same lanes on a track, or
+  the same channel, are refused too (`frame.consumer_conflict`, the key that holds them named in
+  the journal). The reserve of a consumer is made for the channels it wants, in their order: one
+  made for others is refused (`frame.channel_type_mismatch`).
 - **A consumer added while the game runs** receives a complete publication of each track it
   follows at the next step of that track, as a display just added; an asleep track wakes for it.
 - **The channel presented late** (`ImageInput::late_mut`) holds, at each image, a record per
@@ -386,7 +396,7 @@ refused (`frame.channels_full`).
 
 | Command | What it tells |
 |---------|---------------|
-| `frame.consumer.list` | per stage (`output` for one), each consumer: its module, its key, the track it follows (all when absent), whether it takes the lanes of the transforms, its channels (rank, name, type), the images it was fed, the steps given to it, the packages it holds and the bytes its reserve holds (counted again at the image of its stage after each listing, so that no image pays for a count nobody reads), and the images a slot was lent to it; then the requests of inscription in flight, their bound, those refused and those cancelled |
+| `frame.consumer.list` | per stage (`output` for one), each consumer: its module, its key, the track it follows (all when absent), whether it takes the lanes of the transforms, its channels (rank, name, type), the images it was fed, the steps given to it, the packages it holds and the bytes its reserve holds (counted again at the image of its stage after each listing, so that no image pays for a count nobody reads), and the images a slot was lent to it; then the requests of inscription in flight, their bound, those refused and those cancelled, and the packages thrown because a consumer panicked in its call. A stage named that does not exist gives `frame.unknown_output` |
 | `frame.channel.list` | each channel of the registry: its rank, its name, the type of its values, the module that declared it, the consumers that take it, and whether none does (what its module writes is then thrown when its slot is free again) |
 
 Each consumer inscribed emits `frame.consumer_added {output, consumer, generation}`; each that

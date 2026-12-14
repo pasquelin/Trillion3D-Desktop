@@ -79,6 +79,9 @@ pub struct ConsumerList {
     pub requests_refused: u64,
     /// The requests whose lease dropped while they waited.
     pub requests_cancelled: u64,
+    /// The packages thrown because a consumer panicked in its call: they never reached its
+    /// reserve.
+    pub packages_thrown: u64,
 }
 
 /// One channel of the registry, as `frame.channel.list` gives it.
@@ -175,6 +178,7 @@ pub(crate) fn consumer_list(board: &OutputBoard, output: Option<OutputId>) -> Co
         requests_max: counts.bound,
         requests_refused: counts.refused,
         requests_cancelled: counts.cancelled,
+        packages_thrown: desk.thrown(),
     }
 }
 

@@ -268,6 +268,19 @@ impl SlotChannels {
         self.kept(rank).map_or(0, |kept| kept.taken_by)
     }
 
+    /// Notes `key` took the lane of the channel of `rank`, nothing exchanged: a slot lent to a
+    /// consumer whose reserve was short. A channel the slot holds no lane of is left.
+    #[inline]
+    pub(crate) fn mark_taken(&mut self, rank: u16, key: u32) {
+        if let Some(kept) = self
+            .lanes
+            .get_mut(usize::from(rank))
+            .and_then(Option::as_mut)
+        {
+            kept.taken_by = key;
+        }
+    }
+
     /// Exchanges the lane of the channel of `rank`, its values and the ends of its steps, against
     /// `empty`, a lane of the same type emptied, which the slot keeps for its next lot of steps,
     /// its index saying the steps closed already wrote nothing in it: the lane taken comes back

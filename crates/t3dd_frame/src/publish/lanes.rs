@@ -332,6 +332,19 @@ impl SlotPublication {
         }
     }
 
+    /// Marks what `taking` takes of the slot as taken by its key, nothing exchanged: a slot lent
+    /// to a consumer whose reserve was short (`frame.md` amendment 56), which a consumer of the
+    /// same key further on must not take again.
+    #[inline]
+    pub(crate) fn mark_taken(&mut self, taking: &super::consumer::Taking) {
+        if taking.placements {
+            self.transforms_taken_by = taking.key;
+        }
+        for rank in taking.channels.as_slice() {
+            self.channels.mark_taken(rank.raw(), taking.key);
+        }
+    }
+
     /// The lanes of the transforms.
     pub fn transforms(&self) -> &Lanes {
         &self.transforms
