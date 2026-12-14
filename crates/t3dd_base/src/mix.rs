@@ -57,9 +57,11 @@ pub const fn mix_into(state: u64, value: u64) -> u64 {
 }
 
 /// The next number of the sequence of xorshift of 64 bits held in `state`, and the new state.
-/// `state` is never 0: from 0 it stays 0. The same on every machine.
+/// `state` must not be 0: from 0 it stays 0, which the debug builds refuse; from any other state
+/// it never reaches 0. The same on every machine.
 #[inline]
 pub const fn xorshift(state: &mut u64) -> u64 {
+    debug_assert!(*state != 0, "a state of xorshift is never 0");
     *state ^= *state << XORSHIFT_SHIFTS[0];
     *state ^= *state >> XORSHIFT_SHIFTS[1];
     *state ^= *state << XORSHIFT_SHIFTS[2];
@@ -97,7 +99,15 @@ mod tests {
         assert_eq!(xorshift(&mut state), 0x4082_2041);
         assert_eq!(state, 0x4082_2041, "the state is the number drawn");
         assert_eq!(xorshift(&mut state), 0x1000_4106_0C01_1441);
+    }
+
+    /// A state of 0, where the sequence would stay, is refused by the debug builds. Fault seen
+    /// failing: the check of the state removed.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "a state of xorshift is never 0")]
+    fn xorshift_refuses_a_state_of_zero() {
         let mut zero = 0;
-        assert_eq!(xorshift(&mut zero), 0, "zero stays");
+        let _ = xorshift(&mut zero);
     }
 }
