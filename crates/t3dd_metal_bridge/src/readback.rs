@@ -83,7 +83,6 @@ const CHAIN_END: u64 = u64::MAX;
 
 /// The state of a readback slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u32)]
 enum ReadState {
     /// No batch writes it, no borrow reads it.
     Free,
@@ -109,13 +108,9 @@ t3dd_base::define_choice_table!(pub(crate) ReadState {
     Dropped
 } read);
 
-impl ReadState {
-    /// The state the word of a slot holds; `None` for a word no state has.
-    #[inline]
-    fn of_word(word: u32) -> Option<Self> {
-        usize::try_from(word).ok().and_then(Self::from_rank)
-    }
-}
+// Its word in a slot and the state a word holds (`None` for a word no state has): the one writing
+// of the passage between a closed choice and its word.
+t3dd_gpu_words::tape_word!(ReadState, read);
 
 /// One readback slot.
 #[derive(Debug)]
@@ -137,7 +132,7 @@ impl ReadbackSlot {
     #[inline]
     fn swap(&self, from: ReadState, to: ReadState, success: Ordering) -> Result<(), u32> {
         self.state
-            .compare_exchange(from as u32, to as u32, success, Ordering::Relaxed)
+            .compare_exchange(from.word(), to.word(), success, Ordering::Relaxed)
             .map(|_| ())
     }
 
@@ -188,7 +183,7 @@ impl ReadbackSlot {
     /// a writer took the slot first, which is as good. Nothing of the processor is published by
     /// this transition: the GPU is done.
     fn reclaim(&self, ring: &ReadbackRing, values: &dyn TimelineValues) {
-        let freed = self.state.load(Ordering::Acquire) == ReadState::Dropped as u32
+        let freed = self.state.load(Ordering::Acquire) == ReadState::Dropped.word()
             && self.writer_done(values)
             && self
                 .swap(ReadState::Dropped, ReadState::Free, Ordering::Relaxed)
@@ -344,7 +339,7 @@ impl ReadbackRing {
             all_dropped,
             slots: (0..count)
                 .map(|_| ReadbackSlot {
-                    state: AtomicU32::new(ReadState::Free as u32),
+                    state: AtomicU32::new(ReadState::Free.word()),
                     queue: AtomicUsize::new(0),
                     value: AtomicU64::new(0),
                     bytes: AtomicU64::new(0),
@@ -440,10 +435,10 @@ impl<'r> RingView<'r> {
         let target = self.0.slot(slot.index)?;
         let taken = match target.swap(ReadState::Free, ReadState::Writing, Ordering::SeqCst) {
             Ok(()) => true,
-            Err(state) if state == ReadState::Dropped as u32 => {
+            Err(state) if state == ReadState::Dropped.word() => {
                 // The failed swap read `Dropped` with `Relaxed`: read it again with `Acquire`
                 // before the queue and the value it publishes.
-                let taken = target.state.load(Ordering::Acquire) == ReadState::Dropped as u32
+                let taken = target.state.load(Ordering::Acquire) == ReadState::Dropped.word()
                     && target.writer_done(values)
                     && target
                         .swap(ReadState::Dropped, ReadState::Writing, Ordering::SeqCst)
@@ -461,7 +456,7 @@ impl<'r> RingView<'r> {
         if self.0.closing.load(Ordering::SeqCst) {
             target
                 .state
-                .store(ReadState::Free as u32, Ordering::Release);
+                .store(ReadState::Free.word(), Ordering::Release);
             return Err(BridgeError::ReadbackUnavailable);
         }
         // The slot is this writer's alone while `Writing`; published by its next state.
@@ -595,7 +590,7 @@ impl ReadbackSlots {
         let busy = ring
             .slots
             .iter()
-            .any(|slot| slot.state.load(Ordering::SeqCst) != ReadState::Free as u32);
+            .any(|slot| slot.state.load(Ordering::SeqCst) != ReadState::Free.word());
         if busy {
             ring.closing.store(false, Ordering::SeqCst);
             return Err(BridgeError::ReadbackInUse);
@@ -817,7 +812,7 @@ impl ReadbackSlots {
             }
             if target
                 .state
-                .compare_exchange(state, to as u32, Ordering::Relaxed, Ordering::Relaxed)
+                .compare_exchange(state, to.word(), Ordering::Relaxed, Ordering::Relaxed)
                 .is_ok()
             {
                 return Ok(());
@@ -960,7 +955,7 @@ impl Drop for MappedRead<'_> {
         if let Ok(ring) = self.ring.ring()
             && let Ok(slot) = ring.0.slot(self.index)
         {
-            slot.state.store(ReadState::Free as u32, Ordering::Release);
+            slot.state.store(ReadState::Free.word(), Ordering::Release);
         }
     }
 }
@@ -1241,7 +1236,7 @@ mod tests {
         for ((ring, index), state) in expected {
             assert_eq!(
                 state_and_end(&slots, at(ring, index)),
-                (state as u32, true),
+                (state.word(), true),
                 "slot {index} of ring {ring}"
             );
         }

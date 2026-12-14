@@ -68,9 +68,10 @@ use crate::memory::NativeObject;
 use crate::table::NativeSlot;
 
 /// The logical queue of the rank `rank` a record holds in its bits of a queue ([`QUEUE_MASK`]):
-/// every such rank names one of the logical queues.
+/// every such rank names one of the logical queues. The rank is read through the mask, which it
+/// already fits: the index is known in bounds, and no check is paid per access judged.
 fn queue_of(rank: u8) -> QueueRole {
-    QueueRole::ALL[usize::from(rank)]
+    QueueRole::ALL[usize::from(rank) & QUEUE_MASK as usize]
 }
 
 // Two bits of a queue name every logical queue, and only them.
