@@ -132,9 +132,10 @@ macro_rules! decimal_text {
     }};
 }
 
-/// Checks at compile time that each name a crate below a declaration gives a setting or a fact
-/// is the name of that declaration: `declared => below`, each a constant `&str`. A crate that
-/// does not see the declaration of a name it cites holds the name once, in a small constant;
+/// Checks at compile time that each name or code a crate below a declaration cites (the name of
+/// a setting, a fact or a module, the code of an error) is the one of that declaration:
+/// `declared => below`, each a constant `&str`. A crate that does not see the declaration of a
+/// name or a code it cites holds it once, in a small constant;
 /// the crate that sees both writes this check beside the declaration, so that a renaming on
 /// one side alone does not compile, and the failure names the pair that differs. Nothing is
 /// left to the run.

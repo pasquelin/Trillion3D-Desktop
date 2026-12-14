@@ -100,8 +100,9 @@ impl core::fmt::Debug for InputModule {
 }
 
 /// Fixed (format): the name a project takes the module under, as its manifest writes it
-/// (`[package.metadata.t3dd.module]` of `t3dd_input`).
-pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("input");
+/// (`[package.metadata.t3dd.module]` of `t3dd_input`): the owner of the reserved domain
+/// `input` the grammar declares, so that the name is written once.
+pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_command::grammar::INPUT_MODULE;
 
 /// What every refusal of a preparation of the module begins with, its name the declaration's.
 const PREPARATION_FAILED: &str = t3dd_base::joined_text!(

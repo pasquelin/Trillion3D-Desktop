@@ -28,8 +28,9 @@ use crate::sample_data::Samples;
 use crate::space::Camera;
 use crate::swarm::Swarm;
 
-/// The module of the commands of the editor, as the registry knows it.
-pub(crate) const MODULE: ModuleName = ModuleName("editor");
+/// The module of the commands of the editor, as the registry knows it: the owner of the
+/// reserved domain `editor` the grammar declares, so that the name is written once.
+pub(crate) const MODULE: ModuleName = t3dd_command::grammar::EDITOR_MODULE;
 
 /// The modules the registry knows: the editor's.
 static DIRECTORY: &[KnownModule] = &[KnownModule {
