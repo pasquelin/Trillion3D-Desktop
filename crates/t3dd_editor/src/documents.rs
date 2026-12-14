@@ -111,6 +111,11 @@ impl DocumentsKept {
         there
     }
 
+    /// The document of the tab `tab`, if it is open.
+    pub(crate) fn document(&self, tab: usize) -> Option<usize> {
+        self.open.get(tab).copied()
+    }
+
     /// Whether no document is open: the welcome shows.
     pub(crate) fn none_open(&self) -> bool {
         self.open.is_empty()

@@ -1370,6 +1370,9 @@ struct Running {
     children: Option<crate::child::Children>,
     /// What the calibrator was last shown as: drawn again when what is kept of it moves.
     calibrator_seen: crate::calibrator::CalibratorKept,
+    /// Whether the calibrator was the document in front as the documents were last followed: the
+    /// details, which show its view chosen then, drawn again when it changes.
+    calibrator_in_front: bool,
     /// The question asked, waiting to be shown; then the question open, an alert of the system
     /// attached to the window that asked (its answer read at each turn), which alone takes the
     /// input while it is open; and who asked it.
@@ -3555,9 +3558,15 @@ impl Running {
             .documents
             .follow(&kept.documents, (recent_folded, offset))
         {
+            let calibrator = self.inputs.documents.calibrator_shown();
             self.layer_stale = true;
             self.woken = true;
             self.sync_front();
+            // The details follow the calibrator in front or not, in a window of their own too.
+            if calibrator != self.calibrator_in_front {
+                self.calibrator_in_front = calibrator;
+                self.stale_panel(PanelId::Properties);
+            }
         }
     }
 
@@ -3593,6 +3602,16 @@ impl Running {
         // The programs of the views gone stop; the editor does not wait for them.
         if let Some(children) = self.children.as_mut() {
             children.stop_where(|view| kept.view(view).is_none_or(|kept| !kept.plays()));
+        }
+        // A view that plays no more (put in a window of its own) describes itself again; its image
+        // is let go.
+        for view in kept.views().iter().filter(|view| !view.plays()) {
+            if let Some(shown) = self.inputs.calibrator.view_mut(view.id)
+                && shown.set_state(crate::calibrator::ViewState::Describing, self.language)
+            {
+                shown.image = t3dd_controls::widgets::ImagePane::new();
+                changed = true;
+            }
         }
         for view in kept.views().iter().filter(|view| view.plays()) {
             let Some(backend) = view.subject.backend() else {
@@ -7832,7 +7851,9 @@ impl Running {
             });
             // The room of each test image in its pane, as laid: its program scales its next image
             // to it, off the loop.
-            if let Some(children) = self.children.as_ref() {
+            if let Some(children) = self.children.as_ref()
+                && paint.inputs.documents.calibrator_shown()
+            {
                 for (view, room) in paint.inputs.calibrator.laid() {
                     children.set_room(view, room);
                 }
@@ -8618,6 +8639,7 @@ impl App {
             proxy: self.proxy.clone(),
             children: None,
             calibrator_seen: crate::calibrator::CalibratorKept::new(),
+            calibrator_in_front: false,
             asked: None,
             question: None,
             asker: Asker::Settings,

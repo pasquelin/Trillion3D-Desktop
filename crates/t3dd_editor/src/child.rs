@@ -138,6 +138,9 @@ pub(crate) struct Children {
     sent: Sender<Delivered>,
     came: Receiver<Delivered>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// Whether the editor closed: the folder of its images is then removed by the last thread
+    /// too, which a launch stopped as the editor closed may have made again.
+    closed: Arc<AtomicBool>,
 }
 
 impl Children {
@@ -150,6 +153,7 @@ impl Children {
             sent,
             came,
             wake,
+            closed: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -195,18 +199,22 @@ impl Children {
             folder: self.setup.folder.join(format!("{view}-{launch}")),
             sent: self.sent.clone(),
             wake: Arc::clone(&self.wake),
+            closed: Arc::clone(&self.closed),
         };
         // The thread is never joined: it ends with its program, the editor never waits for it.
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name(THREAD.to_owned())
-            .spawn(move || waited.run(look))
-            .map_err(|error| format!("its thread did not start: {error}"))?;
+            .spawn(move || waited.run(look));
+        // Kept even when its thread did not start: the launch is not asked again at each write,
+        // only by a launch asked anew.
         self.runs.push(Run {
             view,
             launch,
             shared,
         });
-        Ok(())
+        thread
+            .map(drop)
+            .map_err(|error| format!("its thread did not start: {error}"))
     }
 
     /// Stops the program of each view `gone` says, if one runs: it is killed, its folder removed
@@ -238,6 +246,7 @@ impl Drop for Children {
     /// The editor closes: every program it launched is stopped, and the folder of its images
     /// removed (the closing of the editor, not an image).
     fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
         for run in &self.runs {
             run.shared.stop();
         }
@@ -255,6 +264,7 @@ struct Waited {
     folder: PathBuf,
     sent: Sender<Delivered>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    closed: Arc<AtomicBool>,
 }
 
 impl Waited {
@@ -265,12 +275,15 @@ impl Waited {
     fn run(self, look: Look) {
         let image = self.made(look);
         let _ = std::fs::remove_dir_all(&self.folder);
+        // The editor closed: the folder of its images goes too once empty, which this launch may
+        // have made again after the editor removed it. Never while it runs: another launch may
+        // be making its own folder in it.
+        if self.closed.load(Ordering::Acquire)
+            && let Some(images) = self.folder.parent()
+        {
+            let _ = std::fs::remove_dir(images);
+        }
         let Some(image) = image else {
-            // Stopped: the folder of the editor's images goes too once empty, which a launch
-            // stopped as the editor closed may have made again after the editor removed it.
-            if let Some(images) = self.folder.parent() {
-                let _ = std::fs::remove_dir(images);
-            }
             return;
         };
         let delivered = Delivered {

@@ -314,6 +314,23 @@ fn a_fifth_test_scene_opens_in_a_window_of_its_own() {
             .is_some_and(|view| !view.apart),
         "back in the pane freed"
     );
+    // Asked in a pane while the four are taken: refused, never put in a window unasked.
+    let (code, _) = called(
+        (&mut host, &mut session),
+        "editor.calibrator.open",
+        r#"{"name": "shadows", "place": "pane"}"#,
+    );
+    assert_eq!(code.as_deref(), Some("editor.too_few_panes"));
+    // A test image in a window of its own plays nothing until that window shows it; back in a
+    // pane, it plays.
+    let mut kept = CalibratorKept::new();
+    let image = kept.open(
+        Subject::TestImage(BackendChoice::Reference),
+        Some(Place::Window),
+    );
+    assert!(kept.view(image).is_some_and(|view| !view.plays()));
+    assert_eq!(kept.set_apart(image, false), Ok(()));
+    assert!(kept.view(image).is_some_and(View::plays));
 }
 
 /// The fault: a test scene that times what the screen shows played in a pane. Each one opened has
@@ -439,6 +456,19 @@ fn the_calibrator_closed_leaves_nothing_running() {
     assert!(kept.views().iter().all(|view| !view.plays()));
     let (code, _) = called((&mut host, &mut session), "editor.calibrator.status", "{}");
     assert_eq!(code, None);
+    // The tab closed by its ×: its views close with it, no program left for a tab not shown.
+    open((&mut host, &mut session), "test-image", Some("reference"));
+    let documents = &session.editor.kept().documents;
+    let tab = (0..documents.count())
+        .find(|tab| documents.document(*tab) == Some(CALIBRATOR_DOCUMENT))
+        .unwrap_or(usize::MAX);
+    let (code, _) = called(
+        (&mut host, &mut session),
+        "editor.document.close",
+        &format!(r#"{{"tab": {tab}}}"#),
+    );
+    assert_eq!(code, None);
+    assert!(session.editor.kept().calibrator.views().is_empty());
 }
 
 /// The fault: the details of a test scene chosen missing, or lent to the scene. With the calibrator

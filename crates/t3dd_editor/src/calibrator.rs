@@ -315,9 +315,11 @@ pub(crate) struct View {
 }
 
 impl View {
-    /// Whether its program runs: a test image whose backend the program takes.
+    /// Whether its program runs: a test image whose backend the program takes, in a pane. A view
+    /// in a window of its own plays nothing until that window shows it (docs/design/editeur.md,
+    /// amendment 23, point 10): no program makes an image nothing shows.
     pub(crate) fn plays(&self) -> bool {
-        self.subject.plays()
+        self.subject.plays() && !self.apart
     }
 }
 
@@ -339,8 +341,10 @@ pub(crate) struct CalibratorKept {
 pub(crate) enum CalibratorRefusal {
     /// No view has that number.
     NoView,
-    /// The layout holds fewer panes than the views in panes; or every pane is taken.
+    /// The layout holds fewer panes than the views in panes.
     TooFewPanes,
+    /// Every pane of the tab is taken.
+    PanesTaken,
 }
 
 impl Default for CalibratorKept {
@@ -394,6 +398,15 @@ impl CalibratorKept {
     /// The view chosen.
     pub(crate) fn chosen(&self) -> Option<u32> {
         self.chosen
+    }
+
+    /// Refused for a view asked in a pane (`place`) while every pane is taken: past them, a view
+    /// asked nowhere opens in a window of its own.
+    pub(crate) fn room_for(&self, place: Option<Place>) -> Result<(), CalibratorRefusal> {
+        if place == Some(Place::Pane) && self.paned_count() >= MOST_PANES {
+            return Err(CalibratorRefusal::PanesTaken);
+        }
+        Ok(())
     }
 
     /// Opens `subject` in a new view, at `place` (none: the next free pane, else a window of its
@@ -461,7 +474,7 @@ impl CalibratorKept {
         }
         if !apart {
             if paned >= MOST_PANES {
-                return Err(CalibratorRefusal::TooFewPanes);
+                return Err(CalibratorRefusal::PanesTaken);
             }
             if self.layout.panes() <= paned {
                 self.layout = PaneLayout::holding(paned + 1).unwrap_or(PaneLayout::Four);
@@ -677,6 +690,8 @@ pub(crate) struct CalibratorShown {
     /// view in a pane, which a test image is scaled for off the loop.
     pub(crate) body: Rect,
     laid: [Option<(u32, Rect)>; MOST_PANES],
+    /// The shares of the boundaries as last set from what is kept.
+    shares: Option<[f64; EDGE_NAMES.len()]>,
 }
 
 impl Default for CalibratorShown {
@@ -695,6 +710,7 @@ impl CalibratorShown {
             language: None,
             body: Rect::default(),
             laid: [None; MOST_PANES],
+            shares: None,
         }
     }
 
@@ -736,9 +752,14 @@ impl CalibratorShown {
             changed = true;
         }
         self.split.set_layout(kept.layout());
-        for (edge, _) in EDGE_NAMES {
-            self.split
-                .set_share(edge, kept.share(edge).unwrap_or(share));
+        // The boundaries set again only when what is kept of them, or the share of a new split,
+        // moved: a boundary being dragged is never put back by a write of something else.
+        let shares = EDGE_NAMES.map(|(edge, _)| kept.share(edge).unwrap_or(share));
+        if self.shares != Some(shares) {
+            self.shares = Some(shares);
+            for ((edge, _), share) in EDGE_NAMES.into_iter().zip(shares) {
+                self.split.set_share(edge, share);
+            }
         }
         changed
     }
@@ -995,8 +1016,10 @@ fn paint_list(paint: &mut Paint<'_>, pane: Rect) {
 fn paint_view(paint: &mut Paint<'_>, pane: Rect, (id, chosen): (u32, bool)) {
     let look = paint.inputs.look;
     let (head, area) = pane.split_top(look.control);
-    // Under its buttons: a press on the pane chooses its view.
-    paint.note(pane, Hit::Act(Action::CalibratorChoose(id)));
+    // Under its buttons: a press on the pane chooses its view, if it is not chosen already.
+    if !chosen {
+        paint.note(pane, Hit::Act(Action::CalibratorChoose(id)));
+    }
     paint.ground(head);
     let Some(view) = paint.inputs.calibrator.view(id) else {
         return;

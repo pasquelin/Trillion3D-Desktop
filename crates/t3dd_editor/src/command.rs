@@ -2028,7 +2028,8 @@ pub mod commands {
     /// Close the tab of a document open.
     ///
     /// The tab after it comes in front in its place, else the one before; with none left, the
-    /// welcome. Nothing is lost: no document is saved yet, so none has work to lose.
+    /// welcome. Nothing is lost: no document is saved yet, so none has work to lose. The tab of
+    /// the calibrator closes its views with it.
     #[command(name = "editor.document.close", effect = control, errors(codes::UNKNOWN),
               example(args = r#"{"tab": 0}"#))]
     pub(crate) fn document_close(
@@ -2036,11 +2037,16 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let kept = session(ctx)?.editor.kept_mut(writ());
-        if !kept
-            .documents
-            .close(usize::try_from(args.tab).unwrap_or(usize::MAX))
-        {
+        let tab = usize::try_from(args.tab).unwrap_or(usize::MAX);
+        let calibrator =
+            kept.documents.document(tab) == Some(crate::calibrator::CALIBRATOR_DOCUMENT);
+        if !kept.documents.close(tab) {
             return Err(unknown("tab", args.tab));
+        }
+        // The calibrator closed costs nothing: its views close with it, their programs stopped
+        // and their images let go.
+        if calibrator {
+            kept.calibrator.close_all();
         }
         // The centre empty: the welcome's library back on the scenes.
         if kept.documents.none_open() {
@@ -2076,6 +2082,12 @@ pub mod commands {
                 t3dd_base::message!(
                     "the layout holds fewer panes than the views in panes: close one, or put one \
                      in a window of its own"
+                ),
+            ),
+            crate::calibrator::CalibratorRefusal::PanesTaken => refuse(
+                &codes::TOO_FEW_PANES,
+                t3dd_base::message!(
+                    "the four panes of the calibrator are taken: close a view in a pane first"
                 ),
             ),
         }
@@ -2136,10 +2148,11 @@ pub mod commands {
     /// `name` is a test scene of the catalogue, or `test-image` with its `backend` (the reference
     /// when none). It opens in the next free pane of the tab of the calibrator, which passes to
     /// the layout that holds it, or past four panes, or with `place` `window`, in a window of its
-    /// own. A test scene the engine does not play yet, or a backend the program of the test image
+    /// own; asked in a `pane` while the four are taken, it is refused. A test scene the engine does not play yet, or a backend the program of the test image
     /// does not take, opens a pane that describes it and says why, launching nothing. The tab of
     /// the calibrator comes in front. Answers the number of the view.
-    #[command(name = "editor.calibrator.open", effect = control, errors(codes::UNKNOWN_NAME),
+    #[command(name = "editor.calibrator.open", effect = control,
+              errors(codes::UNKNOWN_NAME, codes::TOO_FEW_PANES),
               example(args = r#"{"name": "test-image", "backend": "reference"}"#))]
     pub(crate) fn calibrator_open(
         args: &TestSceneOpenArgs,
@@ -2147,7 +2160,14 @@ pub mod commands {
     ) -> Result<ViewResult, CommandError> {
         let subject = subject_of(args)?;
         let place = place_of(args)?;
-        let kept = session(ctx)?.editor.kept_mut(writ());
+        let session = session(ctx)?;
+        session
+            .editor
+            .kept()
+            .calibrator
+            .room_for(place)
+            .map_err(|refusal| calibrator_refused(refusal, 0))?;
+        let kept = session.editor.kept_mut(writ());
         let view = kept.calibrator.open(subject, place);
         kept.documents
             .open_document(crate::calibrator::CALIBRATOR_DOCUMENT);
@@ -2156,10 +2176,18 @@ pub mod commands {
     #[plan]
     fn calibrator_open_plan(
         args: &TestSceneOpenArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         let subject = subject_of(args)?;
-        place_of(args)?;
+        let place = place_of(args)?;
+        if let Some(session) = observed(ctx) {
+            session
+                .editor
+                .kept()
+                .calibrator
+                .room_for(place)
+                .map_err(|refusal| calibrator_refused(refusal, 0))?;
+        }
         Ok(plan_of(format!(
             "the test scene {name} opens in the calibrator",
             name = subject.name()
@@ -2477,10 +2505,16 @@ pub mod commands {
                     name: view.subject.name().to_owned(),
                     backend: view.subject.backend().map(|one| one.as_str().to_owned()),
                     place: place.to_owned(),
+                    // Not yet heard by the window: what it will show at its next boundary.
                     state: state
-                        .map_or(crate::calibrator::ViewState::Describing.name(), |state| {
-                            state.name()
-                        })
+                        .map_or(
+                            if view.plays() {
+                                crate::calibrator::ViewState::Making.name()
+                            } else {
+                                crate::calibrator::ViewState::Describing.name()
+                            },
+                            crate::calibrator::ViewState::name,
+                        )
                         .to_owned(),
                     why,
                     launches: view.launches,
