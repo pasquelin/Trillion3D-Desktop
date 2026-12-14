@@ -1131,7 +1131,7 @@ mod tests {
     /// the segment that holds the version counts whole, a bound from above; a version the log
     /// lost says so, as a read of the log would.
     #[test]
-    fn the_removals_after_a_version_are_counted_without_a_record_read() -> Outcome {
+    fn the_log_counts_its_removals_and_says_its_gap() -> Outcome {
         let mut log = log("test.ecs.log.removals_after")?;
         let removal = StructureRecord::new(EntityHandle::DANGLING, None, StructureKind::Destroy, 0);
         // Two removals in the step from 10, three and a creation in the step from 20.

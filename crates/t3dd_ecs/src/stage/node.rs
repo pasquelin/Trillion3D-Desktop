@@ -200,6 +200,10 @@ struct NodeState<S> {
     /// (`NeedBuild::want_block_runs`), filled by the plan of that query, written only when it
     /// sums its archetypes again.
     block_runs: Option<Vec<BlockRun>>,
+    /// Whether the last plan gave one block for a query that planned none, a parameter having
+    /// asked it (`NeedBuild::call_without_blocks`): its task is given the blocks `0..0`. False
+    /// at each plan before its parameters.
+    empty_run: bool,
     /// The version the run of the last plan reads the changes after, when a parameter gave one
     /// (`NeedPlan::read_changes_since`); `None` at each plan before its parameters. `seen`
     /// never takes it.
@@ -352,6 +356,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         let state = &mut *guard;
         state.failure = None;
         state.began = false;
+        state.empty_run = false;
         state.reads_since = None;
         // The step of the last plan was abandoned: the state before it comes back. One plain
         // read when no step was.
@@ -389,9 +394,10 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         let mut work = plan.work.unwrap_or(ONE_BLOCK);
         state.walk = work.blocks;
         if work.blocks == 0 && self.without_blocks {
-            // One block for the scheduler, none for the task (`state.walk` stays 0): the
-            // parameter that asked says what it has to say without a row.
+            // One block for the scheduler, none for the task: the parameter that asked says
+            // what it has to say without a row.
             work = ONE_BLOCK;
+            state.empty_run = true;
         }
         if self.single {
             // One task walks every block: two at once would refuse each other the parameter.
@@ -441,8 +447,10 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             return Err(failure);
         }
         // The one task of a node never cut walks every block of its first query; a call
-        // without blocks (none planned) walks none, whatever block the scheduler gave it.
-        let walked = if self.single || (self.without_blocks && state.walk == 0) {
+        // without blocks walks none, whatever block the scheduler gave it.
+        let walked = if state.empty_run {
+            0..0
+        } else if self.single {
             0..state.walk
         } else {
             blocks.clone()
@@ -655,6 +663,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
             failure: None,
             held: DeadlineWords::NONE,
             block_runs: block_runs.then(Vec::new),
+            empty_run: false,
             reads_since: None,
         }),
     };

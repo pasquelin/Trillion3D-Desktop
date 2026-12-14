@@ -209,7 +209,7 @@ pub(crate) struct WorldCells {
     /// The bytes the nodes of the step `trim` gave back, summed by their shares, since the
     /// world last read them (`World::take_trimmed_by_nodes`).
     pub(crate) trimmed_by_nodes: AtomicU64,
-    /// The trims of the world (`World::trim`), counted: a parameter that holds room of its own
+    /// The trims of the world that succeeded (`World::trim`), counted: a parameter that holds room of its own
     /// gives it back at the first plan that sees the count move (`StorageShare::trims`).
     pub(crate) trims: AtomicU64,
     /// "A trim is asked" (`World::set_trim_requested`): set by the exclusive node before the
@@ -1777,12 +1777,9 @@ impl World {
     /// the spare room of the index, and the room of what the world keeps between two calls.
     /// Where memory never returns to the system (`memory.returns_to_system` false), the
     /// reserve is kept and only what passes the memory budget is given back, never the room
-    /// kept between two calls: giving more would return nothing. Each call moves the count of
-    /// the trims (`trims`).
+    /// kept between two calls: giving more would return nothing. Each trim that succeeds moves
+    /// the count of the trims (`trims`); one that fails does not.
     pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport) -> Result<(), EcsError> {
-        // Each call counts, whatever it gives back: the parameters that hold room of their own
-        // give theirs back at their next plan (`StorageShare::trims`).
-        self.cells.trims.fetch_add(1, Ordering::Release);
         let facts = self.rules.facts;
         let resident = self.resident_bytes();
         // What may be given back: everything where memory returns, only the bytes past the
@@ -1839,10 +1836,13 @@ impl World {
         if log_given_back > 0 {
             report.record(LOG_ACCOUNT, log_given_back);
         }
+        // A trim that succeeded counts, whatever it gave back: the parameters that hold room of
+        // their own give theirs back at their next plan (`StorageShare::trims`).
+        self.cells.trims.fetch_add(1, Ordering::Release);
         Ok(())
     }
 
-    /// The trims of the world so far (`trim`): one word, as `StorageShare::trims`.
+    /// The trims of the world that succeeded so far (`trim`): one word, as `StorageShare::trims`.
     pub fn trims(&self) -> u64 {
         self.cells.trims.load(Ordering::Acquire)
     }
@@ -3993,7 +3993,7 @@ impl StorageShare {
         })
     }
 
-    /// The trims of the world so far (`World::trim`): one word, read by a parameter at its plan
+    /// The trims of the world that succeeded so far (`World::trim`): one word, read by a parameter at its plan
     /// to give back the room it holds at the first plan that sees it move.
     pub fn trims(&self) -> u64 {
         self.cells.trims.load(Ordering::Acquire)

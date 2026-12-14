@@ -740,6 +740,23 @@ fn no_hook(mut counts: Query<'_, &Count>) -> Result<(), EcsError> {
     })
 }
 
+#[system(module = "hooks")]
+fn every_hook_on_nothing(
+    mut marks: Query<'_, &Mark>,
+    _hooks: EveryHook<'_>,
+) -> Result<(), EcsError> {
+    marks.for_each_chunk(|view| {
+        QUIET_READ.fetch_add(u64::from(view.block()), Ordering::Relaxed);
+    })
+}
+
+#[system(module = "hooks", always)]
+fn no_hook_on_nothing(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|view| {
+        QUIET_READ.fetch_add(view.len() as u64, Ordering::Relaxed);
+    })
+}
+
 /// Fixed (test): the runs of each system before the one measured: the first builds and binds
 /// its node, and its plan makes the room of the vector of the rows per block.
 const WARM_RUNS: u32 = 3;
@@ -771,9 +788,23 @@ fn the_plan_hooks_allocate_nothing() -> Outcome {
     for _ in 0..WARM_RUNS {
         world.run_alone_at(&EVERY_HOOK, NodeRank(0))?;
         world.run_alone_at(&NO_HOOK, NodeRank(1))?;
+        world.run_alone_at(&EVERY_HOOK_ON_NOTHING, NodeRank(2))?;
+        world.run_alone_at(&NO_HOOK_ON_NOTHING, NodeRank(3))?;
     }
+    // The sums of the last plan given again.
     let hooked = measured_run(&mut world, &EVERY_HOOK, 0)?;
     let plain = measured_run(&mut world, &NO_HOOK, 1)?;
     assert_eq!(hooked, plain, "the hooks allocate");
+    // A query of no block: the call without blocks.
+    let hooked = measured_run(&mut world, &EVERY_HOOK_ON_NOTHING, 2)?;
+    let plain = measured_run(&mut world, &NO_HOOK_ON_NOTHING, 3)?;
+    assert_eq!(hooked, plain, "the call without blocks allocates");
+    // A row more in an archetype matched, out of the measure, before each run: each plan sums
+    // again, and the rows per block are written again in their room.
+    world.create_now(&mut ReflectedValues(&[(Count::DECL, &Count(0))]))?;
+    let hooked = measured_run(&mut world, &EVERY_HOOK, 0)?;
+    world.create_now(&mut ReflectedValues(&[(Count::DECL, &Count(0))]))?;
+    let plain = measured_run(&mut world, &NO_HOOK, 1)?;
+    assert_eq!(hooked, plain, "the sums made again allocate");
     Ok(())
 }

@@ -265,6 +265,10 @@ pub struct NeedPlan<'s> {
     pub(crate) share: &'s StorageShare,
     pub(crate) version: WorldVersion,
     pub(crate) work: Option<WorkPlan>,
+    /// The blocks a query that took the blocks of the node planned in this plan (a query
+    /// first among the parameters): what `blocks` and `block_runs` answer for, never the work
+    /// another parameter that plans the blocks of the node gives (the propagation).
+    pub(crate) query_blocks: Option<u32>,
     /// The vector of the node the query that gives the blocks fills, for a node a parameter of
     /// which asked it (`NeedBuild::want_block_runs`); `None` otherwise.
     pub(crate) block_runs: Option<&'s mut Vec<BlockRun>>,
@@ -285,6 +289,7 @@ impl<'s> NeedPlan<'s> {
             share,
             version,
             work: None,
+            query_blocks: None,
             block_runs,
             reads_since: None,
         }
@@ -302,17 +307,18 @@ impl NeedPlan<'_> {
         self.version
     }
 
-    /// The blocks the query that gives the blocks of the node planned in this plan; `None`
-    /// before it is planned, and for a system without a query.
+    /// The blocks the query that took the blocks of the node (its first query) planned in this
+    /// plan; `None` before it is planned, and for a system whose blocks no query took (no
+    /// query, or blocks given by another parameter, such as the propagation of the placement).
     pub fn blocks(&self) -> Option<u32> {
-        self.work.map(|work| work.blocks)
+        self.query_blocks
     }
 
-    /// The blocks of each archetype the query that gives the blocks planned in this plan, in
-    /// its order, with the rows a block of each holds at most; empty when no parameter asked
-    /// them (`NeedBuild::want_block_runs`), or before the query is planned.
+    /// The blocks of each archetype the query that took the blocks of the node planned in this
+    /// plan, in its order, with the rows a block of each holds at most; empty when no parameter
+    /// asked them (`NeedBuild::want_block_runs`), and whenever `blocks` is `None`.
     pub fn block_runs(&self) -> &[BlockRun] {
-        match (&self.work, &self.block_runs) {
+        match (self.query_blocks, &self.block_runs) {
             (Some(_), Some(runs)) => runs,
             _ => &[],
         }
@@ -436,6 +442,7 @@ where
         state.blocks = work.blocks;
         if state.drives {
             plan.work = Some(work);
+            plan.query_blocks = Some(work.blocks);
         }
         Ok(())
     }

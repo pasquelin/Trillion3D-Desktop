@@ -481,7 +481,7 @@ any of it pays nothing for it.
 
 | What it asks | Where | What it gets |
 |--------------|-------|--------------|
-| the blocks of the run | `NeedPlan::blocks()` | how many blocks the query that gives the blocks of the system (its first query) planned in this plan; `None` before that query is planned, so write the parameter after it, and for a system without a query |
+| the blocks of the run | `NeedPlan::blocks()` | how many blocks the query that gives the blocks of the system (its first query) planned in this plan; `None` before that query is planned, so write the parameter after it, and for a system whose blocks no query gives |
 | the rows per block, archetype by archetype | `NeedBuild::want_block_runs()` at its building, then `NeedPlan::block_runs()` | for each archetype that query planned, in its order, its range of blocks and the rows a block of it holds at most: enough to reserve one output per block before the tasks run. The list is kept by the system and written again only when the archetypes or their blocks changed |
 | the rank of the block being walked | `ChunkView::block()`, on a view of the first query | the rank of the block among the blocks of the plan, whatever the range of the task: the index of the output to write. The view of another query says the rank in the plan of that query |
 | a call when there is no row | `NeedBuild::call_without_blocks()` | when the first query plans no block, the system still runs once, its task given the blocks `0..0`: the parameter can say what it has to say without a row (that everything was removed, for instance). Refused to a system that changes the structure (`ecs.declaration_refused`): write the structure in another system |
@@ -489,7 +489,7 @@ any of it pays nothing for it.
 | the changes since a version of its own | `NeedPlan::read_changes_since(version)` | the filters of changes of the queries and `RowsAdded` read the changes after that version for this run (`RunCtx::since`), 0 for every row; asked by two parameters, the oldest wins. When the system runs is not changed by it |
 | what the graph was built with | `NeedBuild::blocks_claimed()`, `phase()`, `module()`, `host()` | whether a query before it gives the blocks; the phase and the module of its system, to refuse a phase it does not serve or to declare under its module; and the object the one that assembles the graph lent every building (`SystemSetup::with_host`), to convert to the type it knows |
 | the removals waiting | `StorageShare::removals_after(version)` | at most how many entities were destroyed or components removed after a version, and whether the log of the structure still keeps them all, without reading a record: enough to reserve room before reading them |
-| the trims | `StorageShare::trims()` | a count that moves at each trim of the world (`World::trim`): a parameter that holds room of its own gives it back at the first plan that sees it move |
+| the trims | `StorageShare::trims()` | a count that moves at each trim of the world that succeeds (`World::trim`): a parameter that holds room of its own gives it back at the first plan that sees it move |
 
 None of these allocates once the first plan is made.
 
