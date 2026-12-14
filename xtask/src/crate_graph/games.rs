@@ -41,8 +41,9 @@ const SERVER_HOST: &str = "server";
 /// server host (`core.md` §3.12).
 const SERVER_MODULE: &str = "server";
 
-/// The feature of a game that every build for development turns on (`core.md` §3.2).
-const DEVELOPMENT_FEATURE: &str = "t3dd-development";
+/// The feature of a game that every build for development turns on (`core.md` §3.2): the
+/// coverage of the settings builds a game with it, to call it through the tool `t3dd`.
+pub(crate) const DEVELOPMENT_FEATURE: &str = "t3dd-development";
 
 /// The feature of a game that the output for test turns on alone (`core.md` §3.2).
 const TEST_FEATURE: &str = "t3dd-test";

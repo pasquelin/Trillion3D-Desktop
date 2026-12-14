@@ -146,6 +146,44 @@ pub struct SettingsCoverageSettings {
               origin = "reasoning: a call by hand keeps its report for the report of the work package; the steps of the checks write none (docs/design/workspace.md, amendment 19, point 2)",
               sources = "project, session", writer = author)]
     pub write_report: bool,
+
+    /// The longest wait, in milliseconds, for a game the check launched to answer the tool
+    /// `t3dd`: past it, the point of the games fails, the game stopped and its folders removed.
+    /// Never 0, which would give a game up before it starts.
+    #[reflect(range(GAME_WAIT_LEAST..=u32::MAX), unit = "ms")]
+    #[setting(default = 60_000, machine = none,
+              origin = "reasoning: a game built for development announces itself within a second on the machine of measure; a minute outlasts a machine loaded by the other steps of the checks, and is only reached by a game that will never answer",
+              sources = "project, session", writer = author)]
+    pub game_wait_ms: u32,
+
+    /// The pause, in milliseconds, between two calls of the tool to a game the check launched
+    /// that does not answer yet: how late its first answer is read. Never 0, which would call
+    /// without a pause.
+    #[reflect(range(GAME_LOOK_LEAST..=u32::MAX), unit = "ms")]
+    #[setting(default = 100, machine = none,
+              origin = "reasoning: a call of the tool to a game not announced yet costs a start of the tool, a fraction of a second; a tenth of a second between two calls keeps the machine for the start of the game",
+              sources = "project, session", writer = author)]
+    pub game_look_ms: u32,
+}
+
+/// Setting bound (dev.settings_coverage.game_wait_ms): the shortest wait for a game launched by
+/// the check, a millisecond: a wait of nothing would give the game up before it starts.
+pub const GAME_WAIT_LEAST: u32 = 1;
+
+/// Setting bound (dev.settings_coverage.game_look_ms): the shortest pause between two calls to a
+/// game that does not answer yet, a millisecond: a pause of nothing would call without a pause.
+pub const GAME_LOOK_LEAST: u32 = 1;
+
+impl SettingsCoverageSettings {
+    /// The longest wait for a game launched by the check to answer the tool.
+    pub fn game_wait(&self) -> Duration {
+        Duration::from_millis(u64::from(self.game_wait_ms))
+    }
+
+    /// The pause between two calls to a game that does not answer yet.
+    pub fn game_look(&self) -> Duration {
+        Duration::from_millis(u64::from(self.game_look_ms))
+    }
 }
 
 /// The settings of `dev.shipped_build.check`.

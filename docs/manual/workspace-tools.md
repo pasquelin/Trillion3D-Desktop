@@ -129,6 +129,8 @@ format = "t3dd.settings.v1"
 | `dev.hardcoded.threads` | the threads of `dev.hardcoded.check`, of the reading of the files borrowed by `dev.build_settings.check`, and of the reading of the sources by `dev.crate_graph.check`, which takes the project's value only (it reads no session value), `0` for one per core, never more than the cores | `0` | `0` to `4294967295` | project, session |
 | `dev.settings_coverage.report_dir` | the folder of the report of `dev.settings_coverage.check` | `bench/resultats/brut/settings-coverage/<date>/` | `1` to `4096` characters | project, session |
 | `dev.settings_coverage.write_report` | whether `dev.settings_coverage.check` writes its dated report; its result holds what the report holds, written or not | `true` | — | project, session |
+| `dev.settings_coverage.game_wait_ms` | the longest wait, in milliseconds, for a game `dev.settings_coverage.check` launched to answer the tool `t3dd`: past it, the point of the games fails, the game stopped and its folders removed. Never `0`, which would give a game up before it starts | `60000` | `1` to `4294967295` | project, session |
+| `dev.settings_coverage.game_look_ms` | the pause, in milliseconds, between two calls of the tool to a game `dev.settings_coverage.check` launched that does not answer yet: how late its first answer is read. Never `0`, which would call without a pause | `100` | `1` to `4294967295` | project, session |
 | `dev.shipped_build.target_dir` | the build directory of the analysis of `dev.shipped_build.check`, relative to the target directory of the workspace and under it: folder names only, never `..` nor an absolute path; apart from the build of the step `release` | `shipped-check` | `1` to `4096` characters | project |
 | `dev.crate_graph.game_workspaces` | the games whose graph `dev.crate_graph.check` reads, and the games of `dev.settings_coverage.check`; a merge never takes a value typed for one call | `["examples/p1-simulation"]` | `0` to `64` items | project |
 | `dev.build_time.cargo_color` | the color of the timed builds | `never` | — | project, session |
@@ -1552,10 +1554,23 @@ synthetic machine. The command, in four points, each the event
    `<setting> (<kind>) <- <path written>`;
 2. it checks the game `game`, or, when the call names none, the games of the workspace (the
    setting `dev.crate_graph.game_workspaces`, which the project file may change), with
-   `setting.coverage.check`, through the tool `t3dd`, without a window. Until a game and the
-   tool exist in the workspace, the point says it was not run, and why for each game
-   (`game_said`), and its event says « not run », never « passed »; once both exist, the point
-   fails until the call is written, so that the check never passes over a game it did not read;
+   `setting.coverage.check`, through the tool `t3dd`, without a window: it builds the tool and
+   each game for development (`cargo build --locked`, the game with its feature
+   `t3dd-development`); it launches the game in folders of its own, under the temporary folder
+   of the system (its project and the folders of the person, given as facts); the tool calls
+   it (`t3dd --attach <process> call setting.coverage.check --json`, with the same folders)
+   until it answers, a pause of `dev.settings_coverage.game_look_ms` between two calls, within
+   `dev.settings_coverage.game_wait_ms`; then the game is stopped and its folders removed,
+   whatever the call gave, a failure included (an interruption from the terminal, `Ctrl-C`,
+   reaches the game too, in the group of processes of the check, and stops it; its folder then
+   stays in the temporary folder of the system, to its cleaning). A game that ends
+   or does not answer in time fails the point, with what it wrote on its error stream; so does
+   a declaration of a game incomplete, each named with what it lacks. The point says, for each
+   game, the settings it declares, its defaults still to measure and the constants its
+   declarations name (`game_said`). Until a game and the tool exist in the workspace, the point
+   says it was not run, and why for each game, and its event says « not run », never
+   « passed »; a game that cannot be read while another one can fails the point, before
+   anything is built, so that the check never passes over a game it did not read;
 3. it joins the constants of settings that `dev.hardcoded.check` lists (`Setting default
    (<key>):`, `Setting bound (<key>):`, under `dev.hardcoded.paths`) to the constants the
    declarations name, as the test of point 1 printed them: a constant is joined when the
@@ -1572,12 +1587,12 @@ synthetic machine. The command, in four points, each the event
    names it, the code of tests left out. A path that names two constants listed, of one
    name, setting and kind in two modules of a crate, fails the point: it joins neither. The
    test
-   freezes the declarations of `t3dd_settings` only: today the constants of the other crates
-   are joined by nothing, and are said unverified (`unverified_setting_constants`, `<key>
-   (<kind>) <- <path> (<file>:<line>)`), without a failure. Once the point of the games reads
-   the declarations of the games, which register the sets of every crate, the constants those
-   declarations name are joined too, and from then on a constant not joined fails the point;
-   a manifest of a game on the disk alone fails nothing. The same
+   freezes the declarations of `t3dd_settings` only; the constants the declarations of the
+   games name, as point 2 reads them, are joined too. A game registers the sets of its hosts
+   only: the constants of the other crates, of the benches and of the tooling are joined by
+   nothing, and are said unverified (`unverified_setting_constants`, `<key> (<kind>) <- <path>
+   (<file>:<line>)`), without a failure, until the declarations of every set of every host are
+   given; from then on a constant not joined fails the point. The same
    point fails when two keys of build settings give the same variable of the build (`a.b_c`
    and `a_b.c` both give `T3DD_A_B_C`): it compares the variables written beside the keys in
    the calls of `build_setting!`, which the compilation checks are those of their keys;

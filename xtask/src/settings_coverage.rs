@@ -11,31 +11,42 @@
 //!    calls the one rule of the coverage, that of `setting.coverage.check`, on the
 //!    declarations present, on every profile of host and every synthetic machine;
 //! 2. `setting.coverage.check` on each game checked (the one the call names, or those of
-//!    `dev.crate_graph.game_workspaces`), without a window, through the tool `t3dd`: until a
-//!    game and the tool exist in the workspace, the point says it was not run and why; once
-//!    both exist and the call is not written, the point fails, so that the check never passes
-//!    in silence over a game it did not read;
+//!    `dev.crate_graph.game_workspaces`), without a window, through the tool `t3dd`: the game,
+//!    built for development, and the tool are built; the game is launched in folders of its
+//!    own, under the temporary folder of the system, and the tool calls it until it answers,
+//!    within `dev.settings_coverage.game_wait_ms`; the game is then stopped and its folders
+//!    removed, whatever the call gave. A declaration of the game incomplete fails the point;
+//!    the constants its declarations name go to point 3. Until a game and the tool exist in the
+//!    workspace, the point says it was not run and why; a game named that is not read while
+//!    another one is fails it, so that the check never passes in silence over a game it did not
+//!    read;
 //! 3. the join of the listed constants of a default or a bound of a setting
 //!    (`Setting default (<key>):`, `Setting bound (<key>):`, listed by `dev.hardcoded.check`)
 //!    to the constants the declarations name, as the test of point 1 prints them (reglages.md,
-//!    amendment 19, points 16 and 59 (c)), and to those the declarations of the games name once
-//!    point 2 reads them: until then, the constants not joined are said
-//!    `unverified_setting_constants`, without a failure; from then on, one not joined fails the
-//!    point. Two keys of numeric build settings that give the same variable fail it too;
+//!    amendment 19, points 16 and 59 (c)), and to those the declarations of the games name, as
+//!    point 2 reads them. The games register the sets of their hosts only: the constants not
+//!    joined are said `unverified_setting_constants`, without a failure, until the declarations
+//!    of every set are given (`core-LT6`); from then on, one not joined fails the point. Two
+//!    keys of numeric build settings that give the same variable fail it too;
 //! 4. the dated report, written in the folder of `dev.settings_coverage.report_dir` (ignored by
 //!    git), never over one that exists, for the report of the work package to copy.
 //!
 //! The coverage is 100 % when the test passed and no point failed.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Instant;
 
 use bench_runner::serde_json::{self, Value, json};
 use bench_runner::{Reason, refused};
 
 use crate::error::{Error, Result};
 use crate::hardcoded::PATH_SEPARATOR;
+use crate::process::{capture, cargo, say, spawn_error};
+use crate::settings::SettingsCoverageSettings;
 
 /// The package of the test of the coverage.
 pub const TEST_PACKAGE: &str = "t3dd_settings";
@@ -50,9 +61,96 @@ pub const TEST_NAME: &str = "settings_coverage";
 /// when the call names none: the one game of the workspace in P1.
 pub const DEFAULT_GAME: &str = "examples/p1-simulation";
 
+/// The folder of the package of the tool `t3dd`, relative to the root of the repository.
+const TOOL_PACKAGE_DIR: &str = "crates/t3dd_cli";
+
 /// The program of the tool `t3dd`, in the folder of its package: without it, the tool does
 /// not exist yet.
-const TOOL_PROGRAM: &str = "crates/t3dd_cli/src/main.rs";
+const TOOL_PROGRAM: &str = "src/main.rs";
+
+/// Fixed (format): the arguments of Cargo that build a package for development, its programs
+/// said as JSON on the standard output, the lock file of the workspace kept as it is; the
+/// manifest of the package follows.
+const BUILD_ARGUMENTS: &[&str] = &[
+    "build",
+    "--locked",
+    "--message-format=json",
+    "--manifest-path",
+];
+
+/// Fixed (format): the option of Cargo that turns a feature of the package on.
+const FEATURES_OPTION: &str = "--features";
+
+/// Fixed (format): the message of Cargo that says an artifact built, its kind, and its fields
+/// read here: the manifest of its package, its target, and its program.
+const ARTIFACT_REASON: &str = "compiler-artifact";
+/// See [`ARTIFACT_REASON`].
+const REASON_FIELD: &str = "reason";
+/// See [`ARTIFACT_REASON`].
+const MANIFEST_FIELD: &str = "manifest_path";
+/// See [`ARTIFACT_REASON`].
+const EXECUTABLE_FIELD: &str = "executable";
+
+/// Fixed (format): the argument of the facade that names the folder of the project, for the game
+/// and the tool alike (docs/design/core.md §3.2).
+const PROJECT_FLAG: &str = "--project";
+
+/// The folders of a launch of a game, under its own folder: the project, then the folders of
+/// the person, each given as the fact that names it.
+const PROJECT_FOLDER: &str = "project";
+/// See [`PROJECT_FOLDER`].
+const USER_FOLDERS: &[(&str, &str)] = &[
+    (t3dd_settings::fact_names::USER_CONFIG_DIR, "config"),
+    (t3dd_settings::fact_names::USER_DATA_DIR, "data"),
+    (t3dd_settings::fact_names::USER_CACHE_DIR, "cache"),
+    (t3dd_settings::fact_names::USER_RUNTIME_DIR, "run"),
+];
+
+/// The file, in the folder of a launch, that keeps what the game wrote on its error stream: said
+/// when it does not answer.
+const GAME_ERRORS_FILE: &str = "game.err";
+
+/// What starts the name of the folder of a launch, in the temporary folder of the system; the
+/// number of the process of the check and the place of the game in its list follow. Short: the
+/// door of the game lives under it, and a path of a local socket is bounded by the system.
+const RUN_FOLDER_PREFIX: &str = "t3dd-coverage-";
+
+/// Fixed (format): the words of the tool that call a command of the host it attaches to, by its
+/// name, its envelope written as JSON (docs/design/commandes.md §3.12.1).
+const ATTACH_OPTION: &str = "--attach";
+/// See [`ATTACH_OPTION`].
+const CALL_WORD: &str = "call";
+/// See [`ATTACH_OPTION`].
+const JSON_OPTION: &str = "--json";
+
+/// The command of the game that reports its coverage.
+const COVERAGE_COMMAND: &str = "setting.coverage.check";
+
+/// Fixed (format): the code of the tool for a host it does not reach: a game launched answers it
+/// until it has announced itself.
+const HOST_UNREACHABLE: &str = "host.unreachable";
+
+/// Fixed (format): the fields of the envelope of the tool read here (`t3dd.result.v1`).
+const RESULT_FIELD: &str = "result";
+/// See [`RESULT_FIELD`].
+const ERROR_FIELD: &str = "error";
+/// See [`RESULT_FIELD`].
+const CODE_FIELD: &str = "code";
+/// See [`RESULT_FIELD`].
+const MESSAGE_FIELD: &str = "message";
+
+/// Fixed (format): the fields of the result of `setting.coverage.check` read here.
+const SETTINGS_FIELD: &str = "settings";
+/// See [`SETTINGS_FIELD`].
+const INCOMPLETE_FIELD: &str = "incomplete";
+/// See [`SETTINGS_FIELD`].
+const NAME_FIELD: &str = "name";
+/// See [`SETTINGS_FIELD`].
+const LACKS_FIELD: &str = "lacks";
+/// See [`SETTINGS_FIELD`].
+const TO_MEASURE_FIELD: &str = "to_measure";
+/// See [`SETTINGS_FIELD`].
+const NAMED_FIELD: &str = "named_constants";
 
 /// The manifest of a game, in its folder.
 const GAME_MANIFEST: &str = "Cargo.toml";
@@ -123,6 +221,14 @@ pub fn announced<T>(
 pub enum GamePoint {
     /// Not run, for the reason said: the game or the tool is not in the workspace yet.
     NotRun(String),
+    /// Every game named read through the tool: what each one gave, and the constants their
+    /// declarations name, all games together.
+    Read {
+        /// What each game gave, in the order of the list.
+        games: Vec<GameRead>,
+        /// The constants the declarations of the games name.
+        named: Vec<NamedConstant>,
+    },
 }
 
 impl GamePoint {
@@ -130,65 +236,394 @@ impl GamePoint {
     pub fn said(&self) -> String {
         match self {
             Self::NotRun(reason) => format!("not run: {reason}"),
+            Self::Read { games, .. } => {
+                let each: Vec<String> = games.iter().map(GameRead::said).collect();
+                format!("read: {}", each.join("; "))
+            }
         }
     }
 
-    /// The outcome of the point, as the payload of the event writes it.
+    /// The outcome of the point, as the payload of the event writes it: a game read passed, a
+    /// declaration incomplete having failed the point already.
     pub fn outcome(&self) -> u64 {
         match self {
             Self::NotRun(_) => NOT_RUN,
+            Self::Read { .. } => PASSED,
         }
     }
 
-    /// The constants the declarations of the game name, for the join of the constants of
-    /// settings, once the point has read them: none while it is not run. Once the point reads
-    /// the game, it gives them here, and a constant they do not join fails the join
-    /// (reglages.md, amendment 19, point 59 (c)).
+    /// Whether the games were read.
+    pub fn read(&self) -> bool {
+        matches!(self, Self::Read { .. })
+    }
+
+    /// The constants the declarations of the games name, for the join of the constants of
+    /// settings, once the point has read them: none while it is not run. The games register the
+    /// sets of their hosts only: the join fails for a constant joined by none once the
+    /// declarations of every set are given too (reglages.md, amendment 19, point 59 (c);
+    /// commandes.md, amendment of `commandes-L6`, point 22 (f)).
     pub fn declarations_named(&self) -> Option<&[NamedConstant]> {
         match self {
             Self::NotRun(_) => None,
+            Self::Read { named, .. } => Some(named),
         }
     }
 }
 
-/// The point of the games `games`, in the repository at `root`: not run while none of them can
-/// be read, and why for each.
-pub fn games_point(root: &Path, games: &[String]) -> Result<GamePoint> {
+/// What `setting.coverage.check` gave for a game, read through the tool, the constants its
+/// declarations name apart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GameRead {
+    /// The game, relative to the root of the repository.
+    pub game: String,
+    /// The settings it declares.
+    pub settings: u64,
+    /// The defaults still to measure.
+    pub to_measure: usize,
+    /// How many constants its declarations name.
+    pub named: usize,
+}
+
+impl GameRead {
+    /// The game as the point says it.
+    fn said(&self) -> String {
+        format!(
+            "`{}`, {} settings, {} defaults to measure, {} constants named",
+            self.game, self.settings, self.to_measure, self.named
+        )
+    }
+}
+
+/// The point of the games `games`, in the repository at `root`, the waits of `held`, what it
+/// does said on `echo`: not run while no game nor the tool is in the workspace, and why for
+/// each; else each game read through the tool. A game not read while another one is fails the
+/// point: the check never passes over a game it did not read.
+pub fn games_point(
+    root: &Path,
+    games: &[String],
+    held: &SettingsCoverageSettings,
+    echo: &mut dyn Write,
+) -> Result<GamePoint> {
     if games.is_empty() {
         return Ok(GamePoint::NotRun(NO_GAME.to_owned()));
     }
-    let mut reasons = Vec::new();
-    for game in games {
-        match game_point(root, game)? {
-            GamePoint::NotRun(reason) => reasons.push(reason),
-        }
+    let reasons: Vec<String> = games
+        .iter()
+        .filter_map(|game| missing(root, game))
+        .collect();
+    if reasons.len() == games.len() {
+        return Ok(GamePoint::NotRun(reasons.join("; ")));
     }
-    Ok(GamePoint::NotRun(reasons.join("; ")))
+    if !reasons.is_empty() {
+        return Err(Error::Failed {
+            message: format!(
+                "some games can be read and others cannot: {}; the coverage never passes over a \
+                 game it did not read",
+                reasons.join("; ")
+            ),
+        });
+    }
+    let tool = built_program(root, TOOL_PACKAGE_DIR, &[], echo)?;
+    let mut read = Vec::new();
+    let mut named = Vec::new();
+    for (place, game) in games.iter().enumerate() {
+        let (game_read, game_named) = read_game(root, game, &tool, place, held, echo)?;
+        read.push(game_read);
+        named.extend(game_named);
+    }
+    Ok(GamePoint::Read { games: read, named })
 }
 
 /// What the coverage says when it is given no game, for the point of the games and for its dry
 /// run alike.
 pub const NO_GAME: &str = "no game is named: dev.crate_graph.game_workspaces is empty";
 
-/// The point of the game `game`, in the repository at `root`.
-pub fn game_point(root: &Path, game: &str) -> Result<GamePoint> {
+/// Why the game `game`, in the repository at `root`, cannot be read yet: its manifest, or the
+/// program of the tool, is not in the workspace.
+fn missing(root: &Path, game: &str) -> Option<String> {
     if !root.join(game).join(GAME_MANIFEST).is_file() {
-        return Ok(GamePoint::NotRun(format!(
+        return Some(format!(
             "the game `{game}` has no manifest in the workspace yet"
-        )));
+        ));
     }
-    if !root.join(TOOL_PROGRAM).is_file() {
-        return Ok(GamePoint::NotRun(format!(
-            "the tool `t3dd` has no program in the workspace yet (`{TOOL_PROGRAM}`)"
-        )));
+    let tool = Path::new(TOOL_PACKAGE_DIR).join(TOOL_PROGRAM);
+    if !root.join(&tool).is_file() {
+        return Some(format!(
+            "the tool `t3dd` has no program in the workspace yet (`{}`)",
+            tool.display()
+        ));
     }
-    Err(Error::Failed {
-        message: format!(
-            "the game `{game}` and the tool `t3dd` exist, and the call of `setting.coverage.check` \
-             through the tool is not written in this check yet: the coverage of the game is not \
-             read"
+    None
+}
+
+/// Builds the package whose folder is `package`, relative to the root `root`, with `more`
+/// arguments of Cargo, what it does said on `echo`: its one program.
+fn built_program(
+    root: &Path,
+    package: &str,
+    more: &[&str],
+    echo: &mut dyn Write,
+) -> Result<PathBuf> {
+    let manifest = root.join(package).join(GAME_MANIFEST);
+    // Cargo says the manifest of an artifact by its canonical path.
+    let manifest = manifest
+        .canonicalize()
+        .map_err(Error::io("resolve", &manifest))?;
+    say(echo, &format!("building {package}"))?;
+    let mut command = cargo();
+    command
+        .current_dir(root)
+        .args(BUILD_ARGUMENTS)
+        .arg(&manifest)
+        .args(more);
+    let said = capture(&mut command)?;
+    let programs: Vec<PathBuf> = said
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|message| {
+            message[REASON_FIELD] == ARTIFACT_REASON
+                && message[MANIFEST_FIELD].as_str().map(Path::new) == Some(manifest.as_path())
+        })
+        .filter_map(|message| message[EXECUTABLE_FIELD].as_str().map(PathBuf::from))
+        .collect();
+    match programs.as_slice() {
+        [program] => Ok(program.clone()),
+        _ => Err(Error::Failed {
+            message: format!(
+                "the build of {package} gave {} programs where one was awaited",
+                programs.len()
+            ),
+        }),
+    }
+}
+
+/// A game launched by the check in a folder of its own: stopped, and its folder removed, when
+/// dropped, whatever the end of the call.
+struct GameRun {
+    folder: PathBuf,
+    game: Option<Child>,
+}
+
+impl GameRun {
+    /// The folder of the launch of the game at `place` in the list, made empty, with the folders
+    /// of the launch in it: never one a former check left, whose process had this number.
+    fn new(place: usize) -> Result<Self> {
+        let name = format!("{RUN_FOLDER_PREFIX}{}-{place}", std::process::id());
+        let run = Self {
+            folder: std::env::temp_dir().join(name),
+            game: None,
+        };
+        if run.folder.exists() {
+            std::fs::remove_dir_all(&run.folder).map_err(Error::io("remove", &run.folder))?;
+        }
+        let folders =
+            std::iter::once(PROJECT_FOLDER).chain(USER_FOLDERS.iter().map(|(_, name)| *name));
+        for name in folders {
+            let folder = run.folder.join(name);
+            std::fs::create_dir_all(&folder).map_err(Error::io("create", &folder))?;
+        }
+        Ok(run)
+    }
+
+    /// The arguments of the facade for the game and the tool alike: the project and the folders
+    /// of the person, all in the folder of the launch.
+    fn arguments(&self) -> Vec<OsString> {
+        let mut arguments = vec![
+            OsString::from(PROJECT_FLAG),
+            self.folder.join(PROJECT_FOLDER).into_os_string(),
+        ];
+        for (fact, name) in USER_FOLDERS {
+            let mut argument =
+                OsString::from(format!("{}={fact}=", t3dd_settings::file::FACT_FLAG));
+            argument.push(self.folder.join(name));
+            arguments.push(argument);
+        }
+        arguments
+    }
+
+    /// Launches `program` with `arguments`, without a window, its error stream kept in the
+    /// folder of the launch: its process number.
+    fn launch(&mut self, program: &Path, arguments: &[OsString]) -> Result<u32> {
+        let kept = self.folder.join(GAME_ERRORS_FILE);
+        let errors = std::fs::File::create(&kept).map_err(Error::io("create", &kept))?;
+        let mut command = Command::new(program);
+        command
+            .args(arguments)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(errors);
+        let child = command.spawn().map_err(spawn_error(&command))?;
+        let pid = child.id();
+        self.game = Some(child);
+        Ok(pid)
+    }
+
+    /// Why the game does not answer: it ended, with its status, or it did not answer within the
+    /// wait; what it wrote on its error stream follows.
+    fn silent(
+        &self,
+        game: &str,
+        ended: Option<std::process::ExitStatus>,
+        held: &SettingsCoverageSettings,
+    ) -> Error {
+        let kept = self.folder.join(GAME_ERRORS_FILE);
+        let wrote = std::fs::read_to_string(&kept).unwrap_or_default();
+        let why = match ended {
+            Some(status) => {
+                format!("the game `{game}` ended ({status}) before it answered the tool")
+            }
+            None => format!(
+                "the game `{game}` did not answer the tool within {} ms \
+                 (dev.settings_coverage.game_wait_ms)",
+                held.game_wait_ms
+            ),
+        };
+        Error::Failed {
+            message: format!("{why}; it wrote: {}", wrote.trim()),
+        }
+    }
+}
+
+impl Drop for GameRun {
+    fn drop(&mut self) {
+        if let Some(mut game) = self.game.take() {
+            // A game already ended is only taken back.
+            let _stopped = game.kill();
+            let _ended = game.wait();
+        }
+        // A folder that cannot be removed is left to the cleaning of the temporary folder of the
+        // system: the outcome of the check does not depend on it.
+        let _removed = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// Reads the game `game`, at `place` in the list, in the repository at `root`, through the tool
+/// `tool`, the waits of `held`, what it does said on `echo`: built for development, launched in a
+/// folder of its own, called by the tool until it answers, then stopped. What it gave, and the
+/// constants its declarations name.
+fn read_game(
+    root: &Path,
+    game: &str,
+    tool: &Path,
+    place: usize,
+    held: &SettingsCoverageSettings,
+    echo: &mut dyn Write,
+) -> Result<(GameRead, Vec<NamedConstant>)> {
+    let features = [FEATURES_OPTION, crate::crate_graph::DEVELOPMENT_FEATURE];
+    let program = built_program(root, game, &features, echo)?;
+    let mut run = GameRun::new(place)?;
+    let arguments = run.arguments();
+    say(
+        echo,
+        &format!(
+            "launching {game} without a window, then calling {COVERAGE_COMMAND} through the tool"
         ),
-    })
+    )?;
+    let pid = run.launch(&program, &arguments)?.to_string();
+    let deadline = Instant::now() + held.game_wait();
+    let mut command = Command::new(tool);
+    command
+        .args(&arguments)
+        .args([
+            ATTACH_OPTION,
+            &pid,
+            CALL_WORD,
+            COVERAGE_COMMAND,
+            JSON_OPTION,
+        ])
+        .stdin(Stdio::null());
+    let envelope = loop {
+        let output = command.output().map_err(spawn_error(&command))?;
+        let envelope: Value =
+            serde_json::from_slice(&output.stdout).map_err(|_| Error::Failed {
+                message: format!(
+                    "the tool gave no envelope for {COVERAGE_COMMAND} on `{game}`: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+            })?;
+        if envelope[ERROR_FIELD][CODE_FIELD] != HOST_UNREACHABLE {
+            if !output.status.success() {
+                return Err(Error::Failed {
+                    message: format!(
+                        "{COVERAGE_COMMAND} on `{game}` failed: {} ({})",
+                        envelope[ERROR_FIELD][MESSAGE_FIELD], envelope[ERROR_FIELD][CODE_FIELD]
+                    ),
+                });
+            }
+            break envelope;
+        }
+        let ended = match run.game.as_mut() {
+            Some(child) => child.try_wait().map_err(Error::io("wait for", &program))?,
+            None => None,
+        };
+        if ended.is_some() || Instant::now() >= deadline {
+            return Err(run.silent(game, ended, held));
+        }
+        std::thread::sleep(held.game_look());
+    };
+    // Stopped, its folder removed, before the answer is read.
+    drop(run);
+    game_read(game, &envelope[RESULT_FIELD])
+}
+
+/// What the result `result` of `setting.coverage.check` on the game `game` gives: a declaration
+/// incomplete fails the point, each named with what it lacks; a field missing, or a constant
+/// named that does not read, fails it too.
+fn game_read(game: &str, result: &Value) -> Result<(GameRead, Vec<NamedConstant>)> {
+    let unread = |field: &str| Error::Failed {
+        message: format!(
+            "the result of {COVERAGE_COMMAND} on `{game}` has no field `{field}` as awaited"
+        ),
+    };
+    let settings = result[SETTINGS_FIELD]
+        .as_u64()
+        .ok_or_else(|| unread(SETTINGS_FIELD))?;
+    let incomplete = result[INCOMPLETE_FIELD]
+        .as_array()
+        .ok_or_else(|| unread(INCOMPLETE_FIELD))?;
+    if !incomplete.is_empty() {
+        let rows: Vec<String> = incomplete
+            .iter()
+            .map(|row| {
+                let lacks: Vec<&str> = row[LACKS_FIELD]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                format!(
+                    "{}: {}",
+                    row[NAME_FIELD].as_str().unwrap_or_default(),
+                    lacks.join(", ")
+                )
+            })
+            .collect();
+        return Err(Error::Failed {
+            message: format!(
+                "the game `{game}` declares {} settings incomplete: {}",
+                rows.len(),
+                rows.join("; ")
+            ),
+        });
+    }
+    let to_measure = result[TO_MEASURE_FIELD]
+        .as_array()
+        .ok_or_else(|| unread(TO_MEASURE_FIELD))?
+        .len();
+    let origin = format!("{COVERAGE_COMMAND} on `{game}`");
+    let named = result[NAMED_FIELD]
+        .as_array()
+        .ok_or_else(|| unread(NAMED_FIELD))?
+        .iter()
+        .map(|line| named_line(line.as_str().unwrap_or_default(), &origin))
+        .collect::<Result<Vec<_>>>()?;
+    let read = GameRead {
+        game: game.to_owned(),
+        settings,
+        to_measure,
+        named: named.len(),
+    };
+    Ok((read, named))
 }
 
 /// The line after which the test `settings_coverage` prints the constants its declarations
@@ -246,24 +681,28 @@ fn named_constants(printed: &[String]) -> Result<Option<Vec<NamedConstant>>> {
         .map(|line| line.trim())
         // An empty list is printed as a line of spaces.
         .filter(|line| !line.is_empty())
-        .map(|line| {
-            let read = line.split_once(NAMED_ARROW).and_then(|(setting, written)| {
-                let (key, kind) = setting.rsplit_once(KIND_OPENING)?;
-                Some(NamedConstant {
-                    key: key.to_owned(),
-                    kind: kind.strip_suffix(KIND_CLOSING)?.to_owned(),
-                    written: written.to_owned(),
-                })
-            });
-            read.ok_or_else(|| Error::Failed {
-                message: format!(
-                    "the test {TEST_NAME} printed a constant named that does not read as \
-                     `<setting> (<kind>) <- <path>`: `{line}`"
-                ),
-            })
-        })
+        .map(|line| named_line(line, &format!("the test {TEST_NAME}")))
         .collect::<Result<Vec<_>>>()
         .map(Some)
+}
+
+/// The constant named by the line `line`, `<setting> (<kind>) <- <path written>`, as `origin`
+/// gave it: a line that does not read is an error, the join never passes over it.
+fn named_line(line: &str, origin: &str) -> Result<NamedConstant> {
+    let read = line.split_once(NAMED_ARROW).and_then(|(setting, written)| {
+        let (key, kind) = setting.rsplit_once(KIND_OPENING)?;
+        Some(NamedConstant {
+            key: key.to_owned(),
+            kind: kind.strip_suffix(KIND_CLOSING)?.to_owned(),
+            written: written.to_owned(),
+        })
+    });
+    read.ok_or_else(|| Error::Failed {
+        message: format!(
+            "{origin} gave a constant named that does not read as `<setting> (<kind>) <- <path>`: \
+             `{line}`"
+        ),
+    })
 }
 
 /// The constants the declarations of the test name, for the join, from what it `printed`: none
@@ -314,16 +753,17 @@ fn crate_of(listed: &crate::hardcoded::ListedConstant) -> Option<&str> {
 
 /// The point of the constants of settings `constants`: a constant is joined when the
 /// declaration of the setting it cites names it, for what it holds, by any path that names it
-/// (`named`, the texts of the declarations the test reads and the bounds the checks of the sets
-/// name, and `game_named`, those of the game once its declarations are read; reglages.md
-/// amendment 19 points 15, 16, 46 and 59 (c)); each other one as `<key> (<kind>) <- <path>
-/// (<file>:<line>)`, unverified while the declarations of the game are not read, a failure once
-/// they are. A path that names two constants listed, of one name, setting and kind in two
-/// modules, fails the point: it joins neither (point 59 (c)).
+/// (`named`, the texts of the declarations the test reads, the bounds the checks of the sets
+/// name and the texts the games read give, and `every_set`, those of the declarations of every
+/// set of every host once a game gives them; reglages.md amendment 19 points 15, 16, 46 and 59
+/// (c)); each other one as `<key> (<kind>) <- <path> (<file>:<line>)`, unverified while the
+/// declarations of every set are not given, a failure once they are. A path that names two
+/// constants listed, of one name, setting and kind in two modules, fails the point: it joins
+/// neither (point 59 (c)).
 pub fn constants_point(
     constants: &[crate::hardcoded::ListedConstant],
     named: &[NamedConstant],
-    game_named: Option<&[NamedConstant]>,
+    every_set: Option<&[NamedConstant]>,
 ) -> Result<Vec<String>> {
     let mut crates: Vec<&str> = constants.iter().filter_map(crate_of).collect();
     crates.sort_unstable();
@@ -338,7 +778,7 @@ pub fn constants_point(
     }
     let mut joined: HashSet<usize> = HashSet::new();
     let mut ambiguous: Vec<String> = Vec::new();
-    for named in named.iter().chain(game_named.unwrap_or_default()) {
+    for named in named.iter().chain(every_set.unwrap_or_default()) {
         let hits: Vec<(usize, &crate::hardcoded::ListedConstant)> = by_key
             .get(named.key.as_str())
             .into_iter()
@@ -389,10 +829,10 @@ pub fn constants_point(
             )
         })
         .collect();
-    if game_named.is_some() && !unverified.is_empty() {
+    if every_set.is_some() && !unverified.is_empty() {
         return Err(Error::Failed {
             message: format!(
-                "the declarations of the game are read, and {} constants of settings are named \
+                "the declarations of every set are read, and {} constants of settings are named \
                  by no declaration of the setting they cite: {}",
                 unverified.len(),
                 unverified.join("; ")
@@ -522,7 +962,7 @@ pub fn report_of(
         },
         "games": {
             "paths": games,
-            "checked": false,
+            "checked": point.read(),
             "said": point.said(),
         },
         "unverified_setting_constants": unverified,
@@ -597,9 +1037,8 @@ pub fn write_report(root: &Path, folder: &Path, report: &Value) -> Result<PathBu
 mod tests {
     use super::{
         FAILED, GamePoint, NAMED_HEADING, NOT_RUN, NamedConstant, PASSED, REPORT_FILE,
-        REPORT_POINT, TEST_POINT, announced, constants_point, declared_names, game_point,
-        games_point, printed_lines, report_kept, report_of, test_selection, variables_point,
-        write_report,
+        REPORT_POINT, TEST_POINT, announced, constants_point, declared_names, games_point,
+        printed_lines, report_kept, report_of, test_selection, variables_point, write_report,
     };
     use crate::error::{Error, Result};
     use crate::test_support::{TemporaryDirectory, commit};
@@ -888,11 +1327,11 @@ mod tests {
         assert!(variables_point(&[]).is_ok());
     }
 
-    /// The constants of settings not joined are unverified while the declarations of the game
-    /// are not read, whatever is on the disk; once they are read, the constants they name are
+    /// The constants of settings not joined are unverified while the declarations of every set
+    /// are not given, whatever is on the disk; once they are, the constants they name are
     /// joined, and one left unjoined fails the join rather than pass in silence.
     #[test]
-    fn the_join_fails_only_once_the_declarations_of_the_game_are_read() -> Result<()> {
+    fn the_join_fails_only_once_the_declarations_of_every_set_are_given() -> Result<()> {
         let root = TemporaryDirectory::create("coverage-constants");
         let listed = |name: &str| crate::hardcoded::ListedConstant {
             file: "crates/t3dd_alloc/src/lib.rs".to_owned(),
@@ -909,7 +1348,7 @@ mod tests {
         let both = [listed("LEAST"), listed("MOST")];
         // The example of the game on the disk reads no declaration: nothing fails.
         root.write("examples/game/Cargo.toml", "");
-        let point = game_point(root.path(), "examples/game")?;
+        let point = point_of(root.path(), &["examples/game"])?;
         assert_eq!(
             constants_point(&both, &[], point.declarations_named())?,
             [
@@ -917,8 +1356,8 @@ mod tests {
                 "memory.budget_bytes (bound) <- t3dd_alloc::MOST (crates/t3dd_alloc/src/lib.rs:3)",
             ]
         );
-        // The declarations of the game read, as the point of the game will give them: one of
-        // the two named, the other one fails the join.
+        // The declarations of every set given: one of the two named, the other one fails the
+        // join.
         let game = [NamedConstant {
             key: "memory.budget_bytes".to_owned(),
             kind: "bound".to_owned(),
@@ -940,29 +1379,111 @@ mod tests {
     #[test]
     fn the_point_of_the_games_not_run_is_said_not_run() -> Result<()> {
         let root = TemporaryDirectory::create("coverage-games-point");
-        let none = games_point(root.path(), &[])?;
+        let none = point_of(root.path(), &[])?;
         assert_eq!(none.outcome(), NOT_RUN);
         assert!(none.said().contains("dev.crate_graph.game_workspaces"));
-        let games = ["examples/a".to_owned(), "examples/b".to_owned()];
-        let missing = games_point(root.path(), &games)?;
+        let missing = point_of(root.path(), &["examples/a", "examples/b"])?;
         assert_eq!(missing.outcome(), NOT_RUN);
         assert!(missing.said().contains("examples/a") && missing.said().contains("examples/b"));
         Ok(())
     }
 
+    /// The point of the games `games` in the repository at `root`, with the default waits, what
+    /// it does said nowhere.
+    fn point_of(root: &std::path::Path, games: &[&str]) -> Result<GamePoint> {
+        let games: Vec<String> = games.iter().map(|game| (*game).to_owned()).collect();
+        let held = crate::settings::SettingsCoverageSettings::default();
+        games_point(root, &games, &held, &mut std::io::sink())
+    }
+
+    /// Until the game and the tool are in the workspace, the point is not run and says what is
+    /// missing; a game that cannot be read while another one can fails it, before anything is
+    /// built.
     #[test]
     fn the_game_point_says_what_is_missing() -> Result<()> {
         let root = TemporaryDirectory::create("coverage-game");
-        let said = game_point(root.path(), "examples/game")?;
+        let said = point_of(root.path(), &["examples/game"])?;
         assert!(matches!(&said, GamePoint::NotRun(reason) if reason.contains("examples/game")));
         root.write("examples/game/Cargo.toml", "");
-        let said = game_point(root.path(), "examples/game")?;
+        let said = point_of(root.path(), &["examples/game"])?;
         assert!(matches!(&said, GamePoint::NotRun(reason) if reason.contains("t3dd")));
-        // Both there: the call is not written, and the point fails rather than pass in silence.
         root.write("crates/t3dd_cli/src/main.rs", "");
         assert!(matches!(
-            game_point(root.path(), "examples/game"),
-            Err(Error::Failed { .. })
+            point_of(root.path(), &["examples/game", "examples/absent"]),
+            Err(Error::Failed { message }) if message.contains("examples/absent")
+        ));
+        Ok(())
+    }
+
+    /// The game of the workspace is read through the tool: built, launched without a window in
+    /// folders of its own, asked `setting.coverage.check` by `t3dd`, then stopped, its folders
+    /// removed; the point passes, and gives the constants its declarations name.
+    #[test]
+    fn the_game_is_read_through_the_tool_and_nothing_is_left() -> Result<()> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let point = point_of(&root, &[super::DEFAULT_GAME])?;
+        assert_eq!(point.outcome(), PASSED, "{}", point.said());
+        assert!(
+            point.said().contains(super::DEFAULT_GAME),
+            "{}",
+            point.said()
+        );
+        assert!(
+            point
+                .declarations_named()
+                .is_some_and(|named| !named.is_empty())
+        );
+        let folder = std::env::temp_dir().join(format!(
+            "{}{}-0",
+            super::RUN_FOLDER_PREFIX,
+            std::process::id()
+        ));
+        assert!(!folder.exists(), "{} is left", folder.display());
+        Ok(())
+    }
+
+    /// The result of `setting.coverage.check` on a game: its constants named read, a declaration
+    /// incomplete, a field missing or a constant that does not read failing the point.
+    #[test]
+    fn the_result_of_a_game_is_read_or_fails_the_point() -> Result<()> {
+        let whole = bench_runner::serde_json::json!({
+            "settings": 2,
+            "incomplete": [],
+            "to_measure": ["a.b: bench/x"],
+            "measured_without_machine": [],
+            "named_constants": ["a.b (default) <- B_DEFAULT", "a.c (bound) <- t3dd_a::C_MOST"],
+        });
+        let (read, named) = super::game_read("examples/game", &whole)?;
+        assert_eq!(
+            read,
+            super::GameRead {
+                game: "examples/game".to_owned(),
+                settings: 2,
+                to_measure: 1,
+                named: 2,
+            }
+        );
+        assert_eq!(named[1].key, "a.c");
+        assert_eq!(named[1].kind, "bound");
+        assert_eq!(named[1].written, "t3dd_a::C_MOST");
+        let mut incomplete = whole.clone();
+        incomplete["incomplete"] =
+            bench_runner::serde_json::json!([{ "name": "a.b", "lacks": ["unit", "description"] }]);
+        assert!(matches!(
+            super::game_read("examples/game", &incomplete),
+            Err(Error::Failed { message }) if message.contains("a.b: unit, description")
+        ));
+        let mut unread = whole.clone();
+        unread["named_constants"] = bench_runner::serde_json::json!(["B_DEFAULT"]);
+        assert!(matches!(
+            super::game_read("examples/game", &unread),
+            Err(Error::Failed { message }) if message.contains("B_DEFAULT")
+        ));
+        let mut missing = whole;
+        missing["settings"] = bench_runner::serde_json::Value::Null;
+        assert!(matches!(
+            super::game_read("examples/game", &missing),
+            Err(Error::Failed { message }) if message.contains("settings")
         ));
         Ok(())
     }

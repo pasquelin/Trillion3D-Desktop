@@ -39,6 +39,7 @@ use std::path::{Path, PathBuf};
 use crate::error::Result;
 use crate::workspace::Workspace;
 
+pub(crate) use self::games::DEVELOPMENT_FEATURE;
 use self::justification::Sections;
 use self::manifest::Package;
 use self::read::Declarations;
