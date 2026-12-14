@@ -224,7 +224,7 @@ pub static GENERAL: &[&ErrorCode] = &[
 ];
 
 /// The codes of a call refused, which end a program with the status of a refusal.
-const REFUSED_CODES: [ErrorCode; 6] = [
+const REFUSED_CODES: &[ErrorCode] = &[
     PERMISSION_DENIED,
     NEEDS_CONFIRMATION,
     UNAVAILABLE,
