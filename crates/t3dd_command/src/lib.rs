@@ -196,7 +196,7 @@ pub use play::{
 pub use play_log::{PlayLog, ReplayReport, replay_logged_inputs};
 pub use record::{
     CallRecordEntry, CallsPage, LineResult, SCRIPT_FORMAT, Script, ScriptCall, ScriptCheckpoint,
-    ScriptHeader, ScriptLine, ScriptRun,
+    ScriptHeader, ScriptJobEnd, ScriptLine, ScriptRun,
 };
 pub use registry::{
     HostFacts, ModuleWait, OutboundWaker, Registry, RegistryBuilder, ServiceWaker, ShippedOutput,

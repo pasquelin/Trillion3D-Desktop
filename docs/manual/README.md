@@ -28,6 +28,7 @@ Each work package adds the pages for what it ships.
 | [Presentation](present.md) | the module present, what happens to the surface of a window, its commands, events and settings, the test of a real window |
 | [The entry point of a host](link.md) | the module `link`: switch it on and off, what it costs, where it listens and who may connect, why it may refuse to start |
 | [Following the engine from an AI agent](mcp.md) | the topics of events as MCP resources: list, read, subscribe at both revisions, be told when they change, the settings `mcp.*` of the subscriptions |
+| [Recording a session and replaying it](session-scripts.md) | what the record of a session keeps, jobs and their ends included, export it as a script, replay it, the lines of a provider, the settings `session.*` |
 | [The settings host](settings-host.md) | serve every setting of the engine to an MCP client from a program without a window: launch it, read and write a setting, what takes effect when |
 | [Reading the graphics card back](gpu-readback.md) | wait for a point of the card's work, read the bytes of a buffer or a texture, write a texture into a PNG file, the refusals and the settings that bound them |
 | [The tapes of an image and their waits](gpu-tapes.md) | the two ways a queue waits for another, the order of folded queues, the cycles refused and their counts |
