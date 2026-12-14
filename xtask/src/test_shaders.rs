@@ -862,18 +862,9 @@ fn make_package(
     write(TABLE_FILE, &table)?;
     write(SIGNATURE_FILE, signature.as_ref())?;
     write(RECORD_FILE, record.as_bytes())?;
-    let theirs = put_in_place(&made, folder, || {
-        whole_package(folder, record, &key.pk, sources)
-    })
-    .map_err(SealError::Write)?;
-    match theirs {
-        // Theirs is kept: the guard removes what was made here.
-        Some(theirs) => Ok(theirs),
-        None => {
-            guard.0 = None;
-            Ok(artifacts)
-        }
-    }
+    put_in_place(&made, folder).map_err(SealError::Write)?;
+    guard.0 = None;
+    Ok(artifacts)
 }
 
 /// Removes the folders a stopped call left beside the package `folder`, made (`.new-*`) or set
@@ -919,15 +910,10 @@ fn lock_package(folder: &Path) -> Result<fs::File> {
     Ok(file)
 }
 
-/// Puts the package made in `made` at `folder`: the old one set aside, the new one renamed, the
-/// old one removed. When the rename fails because another call put a whole package there in the
-/// meantime, what `theirs` reads of it is given back, `made` left to its caller; otherwise the
-/// old one is put back and the failure said.
-fn put_in_place(
-    made: &Path,
-    folder: &Path,
-    theirs: impl FnOnce() -> Option<Vec<SealedArtifact>>,
-) -> Result<Option<Vec<SealedArtifact>>> {
+/// Puts the package made in `made` at `folder`, under the lock of the package: the old one set
+/// aside, the new one renamed, the old one removed. When the rename fails, the old one is put
+/// back and the failure said, `made` left to its caller.
+fn put_in_place(made: &Path, folder: &Path) -> Result<()> {
     let aside = beside(folder, OLD_SUFFIX);
     let set_aside = match fs::rename(folder, &aside) {
         Ok(()) => true,
@@ -944,20 +930,14 @@ fn put_in_place(
     match fs::rename(made, folder) {
         Ok(()) => {
             remove_aside();
-            Ok(None)
+            Ok(())
         }
-        Err(error) => match theirs() {
-            Some(read) => {
-                remove_aside();
-                Ok(Some(read))
+        Err(error) => {
+            if set_aside {
+                let _put_back = fs::rename(&aside, folder).is_ok();
             }
-            None => {
-                if set_aside {
-                    let _put_back = fs::rename(&aside, folder).is_ok();
-                }
-                Err(Error::io("rename", made)(error))
-            }
-        },
+            Err(Error::io("rename", made)(error))
+        }
     }
 }
 
@@ -1067,11 +1047,11 @@ mod tests {
     use t3dd_base::test_support::{TestFolder, write_file};
 
     use super::{
-        KEY_FOLDER, SEED_FILE, SealError, SealRequest, Sealed, SealedArtifact, Skipped, TableEntry,
-        machine_key, seal, sign, table_bytes,
+        KEY_FOLDER, SEED_FILE, SealError, SealRequest, Sealed, Skipped, TableEntry, machine_key,
+        seal, sign, table_bytes,
     };
     use crate::settings::TestShadersSettings;
-    #[cfg(target_vendor = "apple")]
+    #[cfg(unix)]
     use crate::test_support::TemporaryDirectory;
 
     /// The outcome of a test: an error of the tool or of the system fails it.
@@ -1136,7 +1116,7 @@ mod tests {
     /// A `slangc` of the tests, a script in `folder`: `-v` writes the text of the file `version`
     /// of `folder`; a compilation copies its source into its artifact and adds a line to the file
     /// `runs`, which counts them. Its path, as a setting names it.
-    #[cfg(target_vendor = "apple")]
+    #[cfg(unix)]
     fn fake_slangc(folder: &TemporaryDirectory, version: &str) -> crate::error::Result<String> {
         folder.write("version", version);
         crate::test_support::executable_script(
@@ -1152,7 +1132,7 @@ mod tests {
     }
 
     /// The compilations the `slangc` of the tests in `folder` ran.
-    #[cfg(target_vendor = "apple")]
+    #[cfg(unix)]
     fn runs(folder: &Path) -> usize {
         std::fs::read_to_string(folder.join("runs")).map_or(0, |runs| runs.lines().count())
     }
@@ -1160,7 +1140,7 @@ mod tests {
     /// A second call does not run `slangc` when nothing changed; a source changed, or `force`,
     /// makes the package again. Fault posed: the record of the package left out of the
     /// comparison, the second call compiles.
-    #[cfg(target_vendor = "apple")]
+    #[cfg(unix)]
     #[test]
     fn seal_makes_the_package_once() -> Outcome {
         let folder = TestFolder::new("seal-once");
@@ -1224,8 +1204,84 @@ mod tests {
         Ok(())
     }
 
+    /// The seal from end to end, on a system with Metal and the real `slangc` (`T3DD_SLANGC`, or
+    /// the first of the `PATH`): a source of a triangle compiled into a `metallib` of Metal, the
+    /// table holding its hash, signed by the key of the machine of the test. Elsewhere it says
+    /// `skipped:` and passes (docs/design/workspace.md, amendment 49, point 10, the criterion of
+    /// the end of the lot).
+    #[test]
+    fn the_real_slangc_seals_a_triangle() -> Outcome {
+        // A relative `T3DD_SLANGC` is read from the root of the repository, as the seal reads it.
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let found = super::find_slangc(
+            &repository,
+            "",
+            std::env::var_os(super::SLANGC_VARIABLE).as_deref(),
+            std::env::var_os("PATH").as_deref(),
+        )?;
+        let Some(slangc) = found.filter(|_| super::host_has_metal()) else {
+            println!("skipped: no slangc on a system with Metal");
+            return Ok(());
+        };
+        let folder = TestFolder::new("seal-real");
+        let root = folder.path().join("repository");
+        write_file(
+            &root.join("shaders/triangle.slang"),
+            "// A triangle of one color.\n\
+             struct VertexOut { float4 position : SV_Position; };\n\
+             [shader(\"vertex\")]\n\
+             VertexOut vertexMain(uint id : SV_VertexID)\n\
+             {\n    VertexOut o;\n\
+                 float2 p = float2(float(id & 1u), float(id >> 1u));\n\
+                 o.position = float4(p * 2.0 - 1.0, 0.0, 1.0);\n    return o;\n}\n\
+             [shader(\"fragment\")]\n\
+             float4 fragmentMain() : SV_Target { return float4(1.0, 0.0, 0.0, 1.0); }\n",
+        );
+        let settings = settings_of(&["shaders"], &slangc.to_string_lossy());
+        let data = folder.path().join("data");
+        let sealed = passed(
+            sealed(&root, &settings, &data, false),
+            "the seal by the real slangc",
+        );
+        let package = &sealed.package_dir;
+        let metallib = std::fs::read(package.join("triangle.metallib"))?;
+        assert_eq!(
+            metallib.get(..4),
+            Some(b"MTLB".as_slice()),
+            "a library of Metal"
+        );
+        let hash = t3dd_collections::ContentHash::of(&metallib);
+        assert_eq!(sealed.artifacts[0].hash, hash.to_string());
+        let table = std::fs::read(package.join(super::TABLE_FILE))?;
+        assert_eq!(
+            table,
+            table_bytes(&[TableEntry {
+                hash: hash.0,
+                needs: Vec::new()
+            }])?
+        );
+        let signature = ed25519_compact::Signature::from_slice(&std::fs::read(
+            package.join(super::SIGNATURE_FILE),
+        )?)
+        .unwrap_or_else(|_| panic!("the signature reads"));
+        assert!(
+            machine_key(Some(&data))?
+                .pk
+                .verify(&table, &signature)
+                .is_ok()
+        );
+        println!(
+            "sealed by {} into {}: triangle.metallib {} bytes, table {} bytes",
+            slangc.display(),
+            package.display(),
+            metallib.len(),
+            table.len()
+        );
+        Ok(())
+    }
+
     /// A new version of `slangc` makes the package again.
-    #[cfg(target_vendor = "apple")]
+    #[cfg(unix)]
     #[test]
     fn seal_redoes_the_package_when_slangc_changes() -> Outcome {
         let folder = TestFolder::new("seal-slangc");
@@ -1458,9 +1514,8 @@ mod tests {
         Ok(())
     }
 
-    /// The new package is put in its place and the old one removed; when the rename fails and
-    /// another call put a whole package there, what it read is given back; otherwise the old one
-    /// is put back. Fault posed: the old one removed before the rename, it is lost.
+    /// The new package is put in its place and the old one removed; when the rename fails, the
+    /// old one is put back. Fault posed: the old one removed before the rename, it is lost.
     #[test]
     fn the_package_is_put_in_place_whole() -> Outcome {
         let folder = TestFolder::new("seal-place");
@@ -1468,23 +1523,14 @@ mod tests {
         let made = folder.path().join("made");
         write_file(&package.join("table"), "old");
         write_file(&made.join("table"), "new");
-        assert_eq!(super::put_in_place(&made, &package, || None)?, None);
+        super::put_in_place(&made, &package)?;
         assert_eq!(std::fs::read_to_string(package.join("table"))?, "new");
         assert_eq!(names(folder.path())?, ["package"], "nothing left beside");
         // The rename fails (nothing was made): the old one comes back.
         let gone = folder.path().join("gone");
-        assert!(super::put_in_place(&gone, &package, || None).is_err());
+        assert!(super::put_in_place(&gone, &package).is_err());
         assert_eq!(std::fs::read_to_string(package.join("table"))?, "new");
-        // The rename fails and another call's package is whole there: what it read is given.
-        let theirs = vec![SealedArtifact {
-            source: "theirs.slang".to_owned(),
-            bytes: 1,
-            hash: "00".to_owned(),
-        }];
-        assert_eq!(
-            super::put_in_place(&gone, &package, || Some(theirs.clone()))?,
-            Some(theirs)
-        );
+        assert_eq!(names(folder.path())?, ["package"], "nothing left beside");
         Ok(())
     }
 

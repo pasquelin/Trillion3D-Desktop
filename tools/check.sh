@@ -98,6 +98,12 @@ unsealed_steps="fmt conformity deny advisories release shipped-build"
 # The crates whose sealed tests the step `sealed-draw` runs, each in a module `sealed_tests`.
 sealed_crates="t3dd_metal_bridge t3dd_gpu_metal"
 
+# Those of `sealed_crates` that must have sealed tests: on a host of Apple where the seal compiled,
+# such a crate with none fails the step, never passes it with nothing run. Empty until
+# `metal-pont-dessin` writes the first sealed tests: that lot adds `t3dd_metal_bridge` here, and
+# `metal-dessin` adds `t3dd_gpu_metal` (docs/design/workspace.md, amendment 50, point 16).
+sealed_required_crates=""
+
 # What the seal gave: empty until it ran, then `passed` or `failed`; the code of its failure; why
 # it compiled nothing (`not_apple`, `no_slangc`), empty when it compiled, read from its result.
 seal_state=""
@@ -418,6 +424,14 @@ sealed_draw() {
         listed="$(cargo test -p "$crate" --lib -- --ignored --list sealed_tests::)" || return 1
         count="$(printf '%s\n' "$listed" | grep -c ': test$')"
         if [ "$count" -eq 0 ]; then
+            case " $sealed_required_crates " in
+                *" $crate "*)
+                    if [ -z "$seal_skipped" ]; then
+                        printf 'sealed-draw: %s must have sealed tests, and has none\n' \
+                            "$crate" >&2
+                        return 1
+                    fi ;;
+            esac
             printf 'sealed-draw: %s has no sealed test yet\n' "$crate"
             continue
         fi
