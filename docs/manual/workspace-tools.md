@@ -1724,7 +1724,7 @@ makes it, before they are built.
   only by their case are refused: they would make one artifact on a system that ignores case.
 - **What a shader needs.** The table names, for each artifact, the capabilities of the device it
   needs: the first lines of comment of its source may hold `// t3dd-needs: <name>, <name>`
-  (lowercase letters, digits and `_`). The boundary refuses an artifact whose device lacks one.
+  (a lowercase letter, then lowercase letters, digits and `_`). The boundary refuses an artifact whose device lacks one.
 - **`slangc`** is the path of `dev.test_shaders.slangc`, read from the root of the repository
   when it is relative; when it is empty, the one the variable `T3DD_SLANGC` names; when that is
   not set, the first `slangc` of the `PATH`. A path named, by the setting or the variable, that
@@ -1743,10 +1743,7 @@ by hand, which take the place of the settings of the same names. Its result:
   "slangc": "<path> <version>",
   "resealed": false,
   "artifacts": [{"source": "<path>", "bytes": "<count>", "hash": "<64 hexadecimal digits>"}],
-  "shell_exports": [
-    "export T3DD_GPU_SHADER_TRUST_KEY=<key>",
-    "export T3DD_TEST_SHADERS=<package_dir>"
-  ]
+  "shell_exports": "export T3DD_GPU_SHADER_TRUST_KEY=<key>\nexport T3DD_TEST_SHADERS=<package_dir>"
 }
 ```
 
@@ -1764,8 +1761,8 @@ the sources it would compile, the folder of the package, and whether the key exi
 nothing.
 
 **The two variables.** `tools/check.sh` runs the command once, before the first step it runs
-that takes the seal, reads the folder and the key as the text of their fields (`--result-text`),
-and exports for those steps `T3DD_GPU_SHADER_TRUST_KEY` (the public key) and `T3DD_TEST_SHADERS`
+that takes the seal, evaluates the text of its field `shell_exports` (`--result-text`), and so
+exports for those steps `T3DD_GPU_SHADER_TRUST_KEY` (the public key) and `T3DD_TEST_SHADERS`
 (the folder of the package). Every step takes it, named or by default, but those that build
 nothing (`fmt`, `conformity`, `deny`, `advisories`), which never run it, and `release` and
 `shipped-build`, which run without the two variables. When the seal fails, the steps that need it fail, each saying

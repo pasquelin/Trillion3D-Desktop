@@ -95,9 +95,10 @@ pub struct SealResult {
     pub resealed: bool,
     /// The artifacts, by source: none when there is no source yet.
     pub artifacts: Vec<ArtifactEntry>,
-    /// The two lines `export` a launch of the tests by hand takes again.
+    /// The two lines `export` a launch of the tests by hand takes again, one text, which
+    /// `tools/check.sh` evaluates.
     #[reflect(untrusted)]
-    pub shell_exports: Vec<String>,
+    pub shell_exports: String,
 }
 
 impl SealResult {
@@ -271,9 +272,10 @@ pub mod commands {
         let (root, held, workspace) = asked(args)?;
         let package = test_shaders::package_dir(&workspace.target_directory, &held)
             .map_err(|error| command_error(&error, WRITE_FAILED))?;
-        let sources = test_shaders::sources_of(&root, &settings::texts(&held.sources))
+        // The paths only: a dry run reads no source.
+        let sources = test_shaders::listed_sources(&root, &settings::texts(&held.sources))
             .map_err(|error| command_error(&error, SOURCES_INVALID))?;
-        let shown: Vec<&str> = sources.iter().map(|source| source.shown.as_str()).collect();
+        let shown: Vec<&str> = sources.iter().map(|(shown, _, _)| shown.as_str()).collect();
         let key = if test_shaders::development_public_key(surroundings().data_folder.as_deref())
             .is_some()
         {

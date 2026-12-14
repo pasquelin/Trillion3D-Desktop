@@ -339,19 +339,20 @@ needs_seal() {
     return 0
 }
 
-# Seals the test shaders once (`dev.test_shaders.generate`): the folder of the package and the
-# public key are read as the text of their fields (`--result-text`), never parsed here; why
-# nothing was compiled, from the word `skipped` of its event, on its error stream, shown as it
-# is. A failed call writes its envelope there: its code, a word of letters, dots and `_`, is kept
-# in `seal_failure`. The key is empty only on a system without Metal where it could not be drawn,
-# which signs nothing (amendment 50, point 10). Exports the two variables.
+# Seals the test shaders once (`dev.test_shaders.generate`), in one call: the text of its field
+# `shell_exports`, the two lines `export` of the public key and of the folder of the package,
+# each value quoted for a shell by the tool, is evaluated, never parsed here; why nothing was
+# compiled, from the word `skipped` of its event, on its error stream, shown as it is. A failed
+# call writes its envelope there: its code, a word of letters, dots and `_`, is kept in
+# `seal_failure`. The key is empty only on a system without Metal where it could not be drawn,
+# which signs nothing (amendment 50, point 10).
 seal_test_shaders() {
-    local said status key package
+    local said status exports
     said="$(mktemp "${system_temporary%/}/t3dd-seal.XXXXXX")" || {
         seal_failure="no temporary file for what the seal says"
         return 1
     }
-    package="$(cargo xtask call dev.test_shaders.generate --result-text package_dir 2>"$said")"
+    exports="$(cargo xtask call dev.test_shaders.generate --result-text shell_exports 2>"$said")"
     status=$?
     cat "$said" >&2
     case "$(sed -n 's/^dev\.test_shaders\.sealed .* skipped=\([0-9]*\)$/\1/p' "$said")" in
@@ -366,15 +367,12 @@ seal_test_shaders() {
         return 1
     fi
     rm -f "$said"
-    key="$(cargo xtask call dev.test_shaders.generate --result-text trust_key)" || {
-        seal_failure="its public key could not be read"
-        return 1
-    }
-    if [ -z "$package" ]; then
+    unset T3DD_GPU_SHADER_TRUST_KEY T3DD_TEST_SHADERS
+    eval "$exports"
+    if [ -z "${T3DD_TEST_SHADERS:-}" ]; then
         seal_failure="the folder of its package could not be read"
         return 1
     fi
-    export T3DD_GPU_SHADER_TRUST_KEY="$key" T3DD_TEST_SHADERS="$package"
     if [ -n "$seal_skipped" ]; then
         printf 'test shaders: nothing compiled (%s); the key is exported all the same\n' "$seal_skipped"
     fi

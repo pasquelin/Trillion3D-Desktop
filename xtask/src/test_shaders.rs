@@ -27,6 +27,7 @@
 //! (docs/design/gpu.md, amendment 62, line 13 (b)): its one reader is the boundary of each API
 //! (`verify_package`).
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -389,23 +390,25 @@ fn make_key_folder(folder: &Path) -> Result<()> {
     }
 }
 
+/// The start of the name of what is made beside `path`, marked by `suffix`: the one writing of
+/// that name, which [`beside`] draws and [`sweep_fresh_seeds`] looks for.
+fn beside_prefix(path: &Path, suffix: &str) -> OsString {
+    let mut prefix = path.file_name().unwrap_or(OsStr::new(suffix)).to_owned();
+    prefix.push(format!(".{suffix}-"));
+    prefix
+}
+
 /// A path beside `path`, marked by `suffix`, of a name this process never draws twice: for what
 /// it makes before putting it at `path` ([`MADE_SUFFIX`]), or what it sets aside
 /// ([`OLD_SUFFIX`]).
 fn beside(path: &Path, suffix: &str) -> PathBuf {
-    let mut made = path.file_name().unwrap_or(OsStr::new(suffix)).to_owned();
+    let mut made = beside_prefix(path, suffix);
     made.push(format!(
-        ".{suffix}-{}-{}",
+        "{}-{}",
         std::process::id(),
         MADE.fetch_add(1, Ordering::Relaxed)
     ));
     path.with_file_name(made)
-}
-
-/// The start of the name of a file made beside the seed `path` by [`publish_seed`].
-fn fresh_seed_prefix(path: &Path) -> String {
-    let name = path.file_name().unwrap_or(OsStr::new(SEED_FILE));
-    format!("{}.{MADE_SUFFIX}-", name.to_string_lossy())
 }
 
 /// Removes the files a stopped call left beside the seed `path`, once a seed is there: a call
@@ -417,9 +420,10 @@ fn sweep_fresh_seeds(path: &Path) {
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };
-    let prefix = fresh_seed_prefix(path);
+    let prefix = beside_prefix(path, MADE_SUFFIX);
+    let prefix = prefix.as_encoded_bytes();
     for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+        if entry.file_name().as_encoded_bytes().starts_with(prefix) {
             // One that cannot be removed now is tried again by the next call.
             let _removed = fs::remove_file(entry.path()).is_ok();
         }
@@ -492,7 +496,7 @@ pub fn development_public_key(data: Option<&Path>) -> Option<String> {
 /// variable `T3DD_SLANGC` names (`variable`); when that is not set, the first `slangc` of the
 /// folders of `path`. A path named that is not a file is an error: only when nothing is named is
 /// a missing `slangc` a reason to compile nothing (`None`).
-pub fn find_slangc(
+fn find_slangc(
     root: &Path,
     setting: &str,
     variable: Option<&OsStr>,
@@ -565,9 +569,9 @@ pub fn version_numbers(version: &str) -> [u64; VERSION_NUMBERS] {
 }
 
 /// The capabilities the head of `text`, a source, says it needs: each line [`NEEDS_MARK`] starts
-/// among its first lines of comment, its names separated by commas. A name that is empty or holds
-/// another character than a lowercase letter, a digit or `_` is refused; a name said twice is
-/// kept once.
+/// among its first lines of comment, its names separated by commas. A name that is not one
+/// segment of a name of the engine (`[a-z][a-z0-9_]*`, [`t3dd_base::is_name_segment`]) is
+/// refused; a name said twice is kept once.
 fn needs_of(shown: &str, text: &str) -> Result<Vec<String>> {
     let mut needs: Vec<String> = Vec::new();
     for line in text
@@ -579,14 +583,10 @@ fn needs_of(shown: &str, text: &str) -> Result<Vec<String>> {
             continue;
         };
         for name in names.split(NEEDS_SEPARATOR).map(str::trim) {
-            let named = !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
-            if !named {
+            if !t3dd_base::is_name_segment(name) {
                 return Err(failed(format!(
-                    "{shown}: `{line}` names `{name}`, which is not a capability: lowercase \
-                     letters, digits and `_`, separated by commas"
+                    "{shown}: `{line}` names `{name}`, which is not a capability: a lowercase \
+                     letter, then lowercase letters, digits and `_`; separated by commas"
                 )));
             }
             if !needs.iter().any(|need| need == name) {
@@ -599,11 +599,13 @@ fn needs_of(shown: &str, text: &str) -> Result<Vec<String>> {
 
 /// The sources the setting `entries` names under `root`, in their order, each folder read in the
 /// order of its names: a folder gives its `.slang` files, a file itself, a path where nothing
-/// lies nothing. Each is read once: the hash of its bytes, the capabilities its head needs. Two
-/// sources that would make one artifact, their names compared without case as a system that
-/// ignores it would, are refused.
-pub fn sources_of(root: &Path, entries: &[String]) -> Result<Vec<Source>> {
-    let mut sources: Vec<Source> = Vec::new();
+/// lies nothing. Their paths only, nothing read: each shown, its path and the name of its
+/// artifact. Two sources that would make one artifact, their names compared without case as a
+/// system that ignores it would, are refused.
+pub fn listed_sources(root: &Path, entries: &[String]) -> Result<Vec<(String, PathBuf, String)>> {
+    let mut listed = Vec::new();
+    // The name of each artifact without case, and the source that makes it.
+    let mut artifacts: HashMap<String, String> = HashMap::new();
     for entry in entries {
         let path = root.join(entry);
         let mut found: Vec<(String, PathBuf)> = Vec::new();
@@ -625,29 +627,35 @@ pub fn sources_of(root: &Path, entries: &[String]) -> Result<Vec<Source>> {
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let folded = stem.to_lowercase();
-            if let Some(before) = sources
-                .iter()
-                .find(|source| source.stem.to_lowercase() == folded)
-            {
+            if let Some(before) = artifacts.insert(stem.to_lowercase(), shown.clone()) {
                 return Err(failed(format!(
-                    "{shown} and {} would both make the artifact `{stem}.{ARTIFACT_EXTENSION}`, \
-                     on a system that ignores case: rename one",
-                    before.shown
+                    "{shown} and {before} would both make the artifact \
+                     `{stem}.{ARTIFACT_EXTENSION}`, on a system that ignores case: rename one"
                 )));
             }
+            listed.push((shown, path, stem));
+        }
+    }
+    Ok(listed)
+}
+
+/// The sources [`listed_sources`] gives, each read once: the hash of its bytes, the capabilities
+/// its head needs.
+pub fn sources_of(root: &Path, entries: &[String]) -> Result<Vec<Source>> {
+    listed_sources(root, entries)?
+        .into_iter()
+        .map(|(shown, path, stem)| {
             let bytes = fs::read(&path).map_err(Error::io("read", &path))?;
             let needs = needs_of(&shown, &String::from_utf8_lossy(&bytes))?;
-            sources.push(Source {
+            Ok(Source {
                 shown,
                 path,
                 stem,
                 hash: ContentHash::of(&bytes),
                 needs,
-            });
-        }
-    }
-    Ok(sources)
+            })
+        })
+        .collect()
 }
 
 /// The signed table of `entries` (docs/design/gpu.md, amendment 62, line 13 (b)): the one writing
@@ -836,14 +844,20 @@ fn make_package(
         whole_package(folder, record, &key.pk, sources)
     })
     .map_err(SealError::Write)?;
-    guard.0 = None;
-    Ok(theirs.unwrap_or(artifacts))
+    match theirs {
+        // Theirs is kept: the guard removes what was made here.
+        Some(theirs) => Ok(theirs),
+        None => {
+            guard.0 = None;
+            Ok(artifacts)
+        }
+    }
 }
 
 /// Puts the package made in `made` at `folder`: the old one set aside, the new one renamed, the
 /// old one removed. When the rename fails because another call put a whole package there in the
-/// meantime, what `theirs` reads of it is given back, and `made` removed; otherwise the old one
-/// is put back and the failure said.
+/// meantime, what `theirs` reads of it is given back, `made` left to its caller; otherwise the
+/// old one is put back and the failure said.
 fn put_in_place(
     made: &Path,
     folder: &Path,
@@ -870,7 +884,6 @@ fn put_in_place(
         Err(error) => match theirs() {
             Some(read) => {
                 remove_aside();
-                let _removed = fs::remove_dir_all(made).is_ok();
                 Ok(Some(read))
             }
             None => {
@@ -957,19 +970,14 @@ pub fn seal(request: &SealRequest<'_>) -> std::result::Result<Sealed, SealError>
     })
 }
 
-/// The two lines a launch of the tests by hand takes again, `export` of the two variables, each
-/// value quoted for a shell.
-pub fn shell_exports(sealed: &Sealed) -> Vec<String> {
-    vec![
-        format!(
-            "export {TRUST_KEY_VARIABLE}={}",
-            bench_runner::quote(&sealed.trust_key)
-        ),
-        format!(
-            "export {PACKAGE_VARIABLE}={}",
-            bench_runner::quote(&sealed.package_dir.to_string_lossy())
-        ),
-    ]
+/// The two lines a launch of the tests by hand takes again, and `tools/check.sh` evaluates:
+/// `export` of the two variables, each value quoted for a shell, one text.
+pub fn shell_exports(sealed: &Sealed) -> String {
+    format!(
+        "export {TRUST_KEY_VARIABLE}={}\nexport {PACKAGE_VARIABLE}={}",
+        bench_runner::quote(&sealed.trust_key),
+        bench_runner::quote(&sealed.package_dir.to_string_lossy())
+    )
 }
 
 #[cfg(test)]
@@ -988,6 +996,13 @@ mod tests {
 
     /// The outcome of a test: an error of the tool or of the system fails it.
     type Outcome = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    /// The names of what the folder `path` holds.
+    fn names(path: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
+        std::fs::read_dir(path)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect()
+    }
 
     /// The settings of a test: the sources of `sources`, `slangc` the compiler named (empty:
     /// none), the package in `test-shaders`.
@@ -1121,10 +1136,11 @@ mod tests {
                 needs: vec!["mesh_shader".to_owned()]
             }])?
         );
-        let beside: Vec<_> = std::fs::read_dir(root.join("target"))?
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect::<std::io::Result<_>>()?;
-        assert_eq!(beside, ["test-shaders"], "the old package is removed");
+        assert_eq!(
+            names(&root.join("target"))?,
+            ["test-shaders"],
+            "the old package is removed"
+        );
         Ok(())
     }
 
@@ -1328,10 +1344,11 @@ mod tests {
                 panic!("round {round}: both callers have a key: {keys:?}");
             };
             assert_eq!(first, second, "round {round}");
-            let left: Vec<_> = std::fs::read_dir(data.join(KEY_FOLDER))?
-                .map(|entry| entry.map(|entry| entry.file_name()))
-                .collect::<std::io::Result<_>>()?;
-            assert_eq!(left, [SEED_FILE], "round {round}: one file, the seed");
+            assert_eq!(
+                names(&data.join(KEY_FOLDER))?,
+                [SEED_FILE],
+                "round {round}: one file, the seed"
+            );
         }
         Ok(())
     }
@@ -1364,11 +1381,6 @@ mod tests {
         write_file(&made.join("table"), "new");
         assert_eq!(super::put_in_place(&made, &package, || None)?, None);
         assert_eq!(std::fs::read_to_string(package.join("table"))?, "new");
-        let names = |path: &Path| -> std::io::Result<Vec<_>> {
-            std::fs::read_dir(path)?
-                .map(|entry| entry.map(|entry| entry.file_name()))
-                .collect()
-        };
         assert_eq!(names(folder.path())?, ["package"], "nothing left beside");
         // The rename fails (nothing was made): the old one comes back.
         let gone = folder.path().join("gone");
