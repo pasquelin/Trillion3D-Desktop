@@ -124,6 +124,11 @@ pub enum RenderGraphError {
         /// The pass.
         pass: NameKey,
     },
+    /// A range named on an import, whose levels the graph does not hold.
+    RangeOnImport {
+        /// The pass.
+        pass: NameKey,
+    },
     /// The device of the output ends: its gate is closed.
     DeviceEnded,
     /// What another layer refused (the card, the scheduler), by its own code.
@@ -165,6 +170,7 @@ impl HasErrorCode for RenderGraphError {
             Self::ContributionQueueFull => codes::CONTRIBUTION_QUEUE_FULL,
             Self::UndeclaredPipeline { .. } => codes::UNDECLARED_PIPELINE,
             Self::NotOptional { .. } => codes::NOT_OPTIONAL,
+            Self::RangeOnImport { .. } => codes::RANGE_ON_IMPORT,
             Self::DeviceEnded => codes::DEVICE_ENDED,
             Self::Refused { code } => *code,
         }
@@ -184,7 +190,8 @@ impl fmt::Display for RenderGraphError {
             | Self::ForeignToken { pass }
             | Self::Cycle { pass }
             | Self::UndeclaredPipeline { pass }
-            | Self::NotOptional { pass } => write!(f, "{code}: pass {}", pass.as_str()),
+            | Self::NotOptional { pass }
+            | Self::RangeOnImport { pass } => write!(f, "{code}: pass {}", pass.as_str()),
             Self::ReadBeforeWrite { pass, resource }
             | Self::ConflictingUses { pass, resource }
             | Self::ImportMismatch { pass, resource }

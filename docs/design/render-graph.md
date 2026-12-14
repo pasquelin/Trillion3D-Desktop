@@ -1946,22 +1946,29 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     son dernier usage dans l'ordre compilé, et y rentre de même : jamais « indéfinie » (une disposition
     depuis l'indéfini jetterait son contenu). Elle reste dans le graphe : aucune coupure de sortie. Une
     importation, une exportation, un historique sortent (`exits`) ; leurs coupures de sortie portent
-    les écritures d'avant, celles de la passe ou d'une passe antérieure, vers l'usage de sortie ; une
-    ressource seulement lue, qui sort dans la même disposition vers une lecture, n'en porte aucune.
+    les écritures d'avant, celles de la passe ou d'une passe antérieure, vers l'usage de sortie, et,
+    quand cet usage la réécrit (une écriture, un changement de disposition), toutes les lectures depuis
+    la dernière écriture qui la couvre entière, comme l'entrée d'une passe ; une ressource seulement
+    lue, qui sort dans la même disposition vers une lecture, n'en porte aucune.
 26. **Un changement de disposition compte comme une écriture** pour les étapes, entre deux lectures
     comme vers `Present` (une coupure vers un usage sans étage, la présentation, ordonne quand même le
     changement après la passe) ; le rejeu strict le vérifie, ainsi que la sortie de chaque ressource.
-27. **La coupure d'alias** nomme l'unique ancien occupant des octets quand il n'y en a qu'un, fini
-    avant dans l'image ; sinon aucun (« tout ce qui précède »). Avec `render_graph.arena.scope = image`,
-    seule une transitoire dont les octets en recouvrent une autre porte une coupure d'alias.
-    `CompileInput` porte la portée du réservoir. Un `Discard` d'entrée ne se pose que sur une texture.
+27. **La coupure d'alias** est posée à la première passe de toute transitoire placée, quelle que soit la
+    portée du réservoir : ses octets sont ceux des images en vol d'avant, et, en portée `device`, ceux
+    des autres sorties. Elle nomme l'unique ancien occupant quand il n'y en a qu'un, fini avant dans
+    l'image et tenant **tous** ses octets ; sinon aucun (« tout ce qui précède »). Le rejeu strict
+    refuse une transitoire placée sans sa coupure. Un `Discard` d'entrée ne se pose que sur une texture.
 28. **Une passe qui touche une importation variable et un historique** a pour places le plus petit
     commun multiple de leurs cases ; l'image `n` prend la place `n mod places` et chaque objet son tour
     `n mod cases` (au lieu du plus grand des deux).
-29. **Les couches d'un historique neuf** passent une fois, hors de l'image, de l'indéfini à la
-    disposition que leur première image suppose (une bande de fond, `submit_background`, au point de
-    service qui les crée), sous Direct3D 12, Vulkan et une console ; sous Metal, rien.
-30. **La texture neutre est celle de l'appareil, faite par le module** (1 × 1, lue) : la couche n'en
+29. **Les couches d'un historique neuf, et toute texture gardée ou exportée** faite avec sa forme,
+    passent une fois, hors de l'image, de l'indéfini à la disposition que leur première image suppose
+    (une bande de fond, `submit_background`, au point de service qui les crée), sous Direct3D 12, Vulkan
+    et une console ; sous Metal, rien.
+30. **La texture neutre est celle de l'appareil, faite par le module** (1 × 1, lue et destination de
+    copie) : sa valeur (zéro) y est copiée une fois hors de l'image, par une bande de fond, puis elle
+    passe à la disposition d'une lecture ; tant qu'aucune région de fond de l'anneau n'est libre (le
+    premier service de `gpu` les ouvre), la copie est retentée à chaque point de service. La couche n'en
     publie pas. Demande à `gpu.md` (G8, faible) : une texture et un tampon neutres publics de la couche
     rendraient celle-ci inutile.
 31. **Les régions de l'anneau d'envoi des images** ne s'ouvrent qu'au point de service (`gpu.md`
@@ -1973,7 +1980,8 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     image suivante (`gpu.md` §3.10, vérifié dans `t3dd_gpu`).
 32. **Les réglages et leur lecteur** : `render_graph.unused.window_ms` est lu par l'observation des
     usages jamais liés (§3.6), écrite dans ce lot avec l'événement `render_graph.declared_unused` (une
-    cible, posée par le graphe lui-même, n'est jamais dite) ; `render_graph.timing.per_pass` pose une
+    cible, posée par le graphe lui-même, n'est jamais dite ; la fenêtre d'une passe part de son premier
+    enregistrement) ; `render_graph.timing.per_pass` pose une
     portée de temps par unité enregistrée, nommée par la passe (`begin_timing`) ; **la lecture de ces
     temps et l'anneau de `render_graph.stats.history_ms`** attendent la lecture des horodatages de la
     couche (`gpu-L7`) : leur lecteur est ce lot-là, ou un lot de ce design qui le suit ;
@@ -2004,14 +2012,19 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     (`OutputImage::block_slot(name)`), puis se lit à chaque image (`block_address(slot)`, deux lectures
     atomiques) ; la tranche des blocs n'est plus remise à zéro à chaque image : chaque bloc est écrit par
     son auteur ou par le verrou (§3.16). Précise le point 13.
-38. **L'ordre à pic mémoire bas, pistes du banc** (DEC-313 ; la recherche sur internet reste à faire par
-    le banc, cet implémenteur n'ayant pas d'accès au réseau) : le programme linéaire en nombres entiers
-    d'arXiv 2308.13898 (ordre et placement optimaux d'un graphe de calcul), MemoriaNova (2025), les ordres
-    certifiés d'arXiv 2610.23328 ; `bench/graphe-rendu` compare leurs pics à celui de l'ordre `memory`.
+38. **L'ordre à pic mémoire bas, pistes du banc** (DEC-313, sources vérifiées) : le programme linéaire
+    en nombres entiers d'arXiv 2308.13898 (Zhong et al., 2023 : l'ordre optimal d'un graphe de calcul,
+    l'ordre seulement), MemoriaNova (ACM TACO 22(1), 2025), les ordres certifiés d'arXiv 2610.23328
+    (Fomin et al., 2026) ; `bench/graphe-rendu` compare leurs pics à celui de l'ordre `memory`.
     **`lower_bound` est le pic de l'ordre retenu** (la somme des tailles vivantes à sa pire passe), la
     borne basse du placement de cet ordre, **pas l'optimum** sur tous les ordres.
 39. **Une passe sans usage** est une passe de calcul, jamais une copie ; **`PassKind` est celui de
     `t3dd_gpu`**, et la table de politique prend `Option` pour « par la table » (pas de type propre).
+40. **Une plage sur une importation est refusée** (`render_graph.range_on_import`) : `import_texture`
+    ne porte pas les niveaux et couches de l'importation (point 5 (e)), si bien qu'une importation
+    s'emploie entière, jusqu'à ce que sa déclaration les porte.
+41. **Une image perdue rend sa prise** seulement si aucune autre prise n'est venue entre-temps
+    (`compare_exchange`) ; sinon rien n'est défait, le tour avance.
 
 ## 16. Validation
 

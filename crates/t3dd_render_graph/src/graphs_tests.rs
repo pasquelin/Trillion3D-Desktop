@@ -789,6 +789,9 @@ fn withdrawing_every_contribution_stops_the_form() {
     assert_eq!(graphs.serve(&compiler, 0).compiled, 1, "an empty form");
     let passes = graphs.image(id).map(|image| image.form().passes.len());
     assert_eq!(passes, Some(0));
+    // The arena waits for the owner to take the empty graph: the old one still uses it.
+    assert_eq!(graphs.serve(&compiler, 10_000).arenas_released, 0);
+    assert!(graphs.take_ready_graph(id).is_some());
     assert_eq!(graphs.serve(&compiler, 10).arenas_released, 0);
     assert_eq!(graphs.serve(&compiler, 10_000).arenas_released, 1);
 }
@@ -1022,7 +1025,136 @@ fn an_output_is_found_by_its_text() {
     let mut graphs = graphs(4);
     let id = open(&mut graphs, &device, "window", [16, 16], &log);
     assert!(id.is_text(&id.to_text()));
-    for wrong in ["", "v", "0", "0v", "x1", "0v99", "99v1", "0v1v1"] {
+    for wrong in [
+        "", "v", "0", "0v", "x1", "0v99", "99v1", "0v1v1", "+0v1", "00v1", "0v01", " 0v1", "0v+1",
+    ] {
         assert!(!id.is_text(wrong) || wrong == id.to_text(), "{wrong}");
     }
+}
+
+/// The heaps of the tests' account the device holds and does not retire.
+fn live_heaps(device: &GpuDevice) -> usize {
+    let account = t3dd_alloc::declare_account("render_graph.tests")
+        .unwrap_or_else(|error| panic!("an account: {error:?}"));
+    let mut out = Vec::new();
+    let _ = device.resource_list(
+        Some(t3dd_gpu::ResourceSort::Heap),
+        Some(account),
+        0,
+        64,
+        &mut out,
+    );
+    out.iter().filter(|entry| !entry.retiring).count()
+}
+
+/// The heaps an arena replaced stay while an output whose new form needs no arena has not taken
+/// its graph: its old graph, still in the stage, places its objects in them. Fault seen failing:
+/// only the outputs whose new form holds the arena counted, the heaps of the old graph given
+/// back under it.
+#[test]
+fn replaced_heaps_wait_for_every_output_between_two_forms() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).arenas, 1);
+    let _ = graphs.take_ready_graph(id);
+    assert_eq!(live_heaps(&device), 1);
+    // A new form without transients, not taken: the old graph still places its scene.
+    assert!(sink.deposit(id, with_glow(&device, &log, 1)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert!(graphs.trim() > 0);
+    let _ = graphs.serve(&compiler, 0);
+    assert_eq!(live_heaps(&device), 1, "kept under the old graph");
+    assert!(graphs.take_ready_graph(id).is_some());
+    let _ = graphs.serve(&compiler, 0);
+    assert_eq!(
+        live_heaps(&device),
+        0,
+        "given back once the new graph is taken"
+    );
+}
+
+/// The neutral texture of a device is given its value by a copy, then laid out for a read, under
+/// the APIs of layouts; under the others the copy and the wait alone. Fault seen failing: a
+/// neutral texture made for reads alone, its content undefined, read in a layout it never had.
+#[test]
+fn the_neutral_texture_is_filled_and_laid_out_for_a_read() {
+    let (_scheduler, device) = reference();
+    let (texture, _) = target(&device);
+    assert_eq!(
+        device.begin_upload_region(0),
+        Ok(t3dd_gpu::RegionOutcome::Opened)
+    );
+    for (api, layouts) in [
+        (t3dd_gpu::ApiFamily::Vulkan, 2),
+        (t3dd_gpu::ApiFamily::Metal, 0),
+    ] {
+        let tape =
+            crate::graphs::neutral_tape(&device, texture, t3dd_gpu::PassRegion::image(0), api)
+                .unwrap_or_else(|error| panic!("the tape: {error}"));
+        let copies = tape
+            .read()
+            .filter(|(opcode, _)| *opcode == t3dd_gpu::Opcode::CopyTexture)
+            .count();
+        assert_eq!(copies, 1, "{api:?}");
+        let cuts: Vec<t3dd_gpu::SyncCut> = tape
+            .read()
+            .filter(|(opcode, _)| *opcode == t3dd_gpu::Opcode::Cuts)
+            .flat_map(|(_, words)| t3dd_gpu::read_cuts(words))
+            .collect();
+        let laid = cuts
+            .iter()
+            .filter(|cut| matches!(cut, t3dd_gpu::SyncCut::Layout { .. }))
+            .count();
+        assert_eq!(laid, layouts, "{api:?}: {cuts:?}");
+        assert!(
+            cuts.iter().any(|cut| matches!(
+                cut,
+                t3dd_gpu::SyncCut::Stages { after_access, .. }
+                    if after_access.contains(t3dd_gpu::AccessMask::SHADER_READ)
+            )),
+            "{api:?}: the shaders wait for the copy"
+        );
+    }
+}
+
+/// The window of the watch of a pass begins at its first recording, not at its form: a pass
+/// recorded long after its form is not said at once. Fault seen failing: the window counted from
+/// the form, a pass said unbound at its first recording.
+#[test]
+fn the_window_of_an_unbound_use_begins_at_its_first_recording() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let _ = graphs.serve(&compiler, 0);
+    let _ = graphs.serve(&compiler, 5_000);
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph"));
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    let unused = |graphs: &mut RenderGraphs| {
+        graphs
+            .take_said()
+            .filter(|said| matches!(said, crate::graphs::Said::Unused { .. }))
+            .count()
+    };
+    let _ = unused(&mut graphs);
+    let _ = graphs.serve(&compiler, 5_100);
+    assert_eq!(unused(&mut graphs), 0, "its window begins now");
+    let _ = graphs.serve(&compiler, 6_200);
+    assert!(unused(&mut graphs) > 0, "said once its window passed");
 }

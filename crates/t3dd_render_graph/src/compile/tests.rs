@@ -18,7 +18,6 @@ use crate::declare::{
     ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use,
 };
 use crate::error::RenderGraphError;
-use crate::policy::ArenaScope;
 use crate::record::{PassContext, PassRecord, RecordFault};
 use crate::version::VersionCell;
 
@@ -76,7 +75,6 @@ fn input(api: ApiFamily) -> CompileInput {
         order: OrderMode::Memory,
         cuts: CutsMode::Precise,
         alias: true,
-        arena: ArenaScope::Device,
         capacity: CAPACITY,
         images_in_flight: 2,
         budget_bytes: u64::MAX,
@@ -990,33 +988,39 @@ fn a_resource_read_last_leaves_with_its_writes() -> Result<(), RenderGraphError>
     Ok(())
 }
 
-/// With an arena per output, a transient whose bytes no other one shares carries no cut of
-/// alias; one that shares them does. Fault seen failing: a cut of alias posed for every
-/// transient of an arena that no other output reads.
+/// Every transient placed carries its cut of alias at its first pass, even one whose bytes no
+/// other transient of its form shares: its object is shared by every image in flight, whatever
+/// the scope of its arena; the strict replay sees one missing. Fault seen failing: in an arena of
+/// the output's own, a transient alone in its bytes left without a cut, its image racing the
+/// image before on the same object.
 #[test]
-fn an_arena_of_its_own_aliases_only_what_overlaps() -> Result<(), RenderGraphError> {
-    let image = CompileInput {
-        arena: ArenaScope::Image,
+fn every_placed_transient_carries_its_alias() -> Result<(), RenderGraphError> {
+    let alone = CompileInput {
         alias: false,
         ..input(ApiFamily::D3d12)
     };
-    let form = compiled(chain(ReadStage::Fragment), &image)?;
-    assert!(
-        !form
-            .cuts
-            .iter()
-            .any(|cut| matches!(cut, FormCut::Alias { .. })),
-        "nothing shares its bytes"
-    );
+    let mut form = compiled(chain(ReadStage::Fragment), &alone)?;
+    let placed = form
+        .resources
+        .iter()
+        .filter(|resource| resource.placed.is_some())
+        .count();
+    let aliases = form
+        .cuts
+        .iter()
+        .filter(|cut| matches!(cut, FormCut::Alias { .. }))
+        .count();
+    assert_eq!(aliases, placed, "one cut of alias per transient placed");
     assert!(replay(&form).is_empty(), "{:?}", replay(&form));
-    let shared = compiled(
-        chain(ReadStage::Fragment),
-        &CompileInput {
-            alias: true,
-            ..image
-        },
-    )?;
-    assert!(replay(&shared).is_empty(), "{:?}", replay(&shared));
+    form.cuts
+        .retain(|cut| !matches!(cut, FormCut::Alias { .. }));
+    let findings = replay(&form);
+    assert!(
+        findings
+            .iter()
+            .any(|finding| matches!(finding, ReplayFinding::AliasWithoutCut { .. })),
+        "{findings:?}"
+    );
     Ok(())
 }
 
@@ -1234,5 +1238,119 @@ fn a_use_of_an_unknown_resource_is_refused_by_its_code() {
     assert!(matches!(
         builder.finish(),
         Err(RenderGraphError::UnknownResource)
+    ));
+}
+
+/// A resource that leaves for a use that rewrites it waits for every read since its last write,
+/// not only for its last pass: two reads in a row have no cut between them. Fault seen failing:
+/// the exit waiting for the last pass and the last write alone, the read of the pass before
+/// racing the write outside.
+#[test]
+fn a_rewriting_leave_waits_for_every_read_since_the_write() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let view = builder.texture(name_key("view"), &whole(TextureFormat::Rgba8Unorm));
+    builder.export_texture(view, Use::StorageWrite(ReadStage::Compute))?;
+    clear(&mut builder, "draw", view);
+    let mut first = builder.pass(name_key("first"));
+    first.sample(view, ReadStage::Fragment, None);
+    first.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    first.record(Box::new(Nothing));
+    let mut second = builder.pass(name_key("second"));
+    second.sample(view, ReadStage::Vertex, None);
+    second.color(out, LoadAction::Load, StoreAction::Store);
+    second.record(Box::new(Nothing));
+    let form = compiled(
+        builder.finish()?,
+        &CompileInput {
+            order: OrderMode::Declared,
+            ..input(ApiFamily::Vulkan)
+        },
+    )?;
+    let waits = form.exit_at(position(&form, "second")).iter().any(
+        |cut| matches!(cut, FormCut::Stages { before, .. } if before.contains(StageMask::FRAGMENT)),
+    );
+    assert!(waits, "{:?}", form.exit_at(position(&form, "second")));
+    assert!(replay(&form).is_empty(), "{:?}", replay(&form));
+    Ok(())
+}
+
+/// A transient that takes bytes held before by one other names it only when that one held all
+/// of them. Fault seen failing: an occupant of a part of the bytes named, the rest of them left
+/// unordered after what held them in the image before.
+#[test]
+fn an_alias_names_an_occupant_only_of_all_its_bytes() -> Result<(), RenderGraphError> {
+    let half = DeclaredTextureDesc {
+        extent: Extent::OutputScaled { permille: 500 },
+        ..whole(TextureFormat::Rgba8Unorm)
+    };
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let one = builder.texture(name_key("one"), &half);
+    let middle = builder.texture(name_key("middle"), &half);
+    let big = builder.texture(name_key("big"), &whole(TextureFormat::Rgba16Float));
+    clear(&mut builder, "make", one);
+    let mut join = builder.pass(name_key("join"));
+    join.sample(one, ReadStage::Fragment, None);
+    join.color(middle, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    join.record(Box::new(Nothing));
+    let mut grow = builder.pass(name_key("grow"));
+    grow.sample(middle, ReadStage::Fragment, None);
+    grow.color(big, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    grow.record(Box::new(Nothing));
+    copy(&mut builder, "present", big, out);
+    let form = compiled(
+        builder.finish()?,
+        &CompileInput {
+            order: OrderMode::Declared,
+            ..input(ApiFamily::D3d12)
+        },
+    )?;
+    let placed = |name: &str| {
+        form.resources
+            .iter()
+            .find(|resource| resource.name == name_key(name))
+            .and_then(|resource| resource.placed)
+            .unwrap_or_else(|| panic!("{name} is placed"))
+    };
+    assert!(placed("big").overlaps(placed("one")) && !placed("one").covers(placed("big")));
+    let alias = form
+        .entry_at(position(&form, "grow"))
+        .iter()
+        .find_map(|cut| match cut {
+            FormCut::Alias { before, after } if *after == 3 => Some(*before),
+            _ => None,
+        });
+    assert_eq!(
+        alias,
+        Some(None),
+        "{:?}",
+        form.entry_at(position(&form, "grow"))
+    );
+    Ok(())
+}
+
+/// A range on an import is refused by its own code: the graph does not hold the levels of an
+/// import. Fault seen failing: a range on an import cut as if it had one level and one layer,
+/// its cut of layout over a range it may not have.
+#[test]
+fn a_range_on_an_import_is_refused() {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let mut pass = builder.pass(name_key("read"));
+    pass.sample(
+        out,
+        ReadStage::Fragment,
+        Some(SubresourceRange {
+            first_mip: 1,
+            mips: 1,
+            first_layer: 0,
+            layers: 1,
+        }),
+    );
+    pass.record(Box::new(Nothing));
+    assert!(matches!(
+        builder.finish(),
+        Err(RenderGraphError::RangeOnImport { .. })
     ));
 }

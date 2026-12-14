@@ -47,7 +47,6 @@ pub use form::{CompiledRenderGraph, PassSummary};
 
 use crate::declare::PassSet;
 use crate::error::RenderGraphError;
-use crate::policy::ArenaScope;
 
 /// The order the compilation gives the passes (`render_graph.order`, §3.8).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -144,9 +143,6 @@ pub struct CompileInput {
     pub cuts: CutsMode,
     /// Whether the transients share memory (`render_graph.alias.mode`, resolved).
     pub alias: bool,
-    /// The scope of the arena the transients are placed in (`render_graph.arena.scope`,
-    /// resolved): shared by every output of the device, or the output's own.
-    pub arena: ArenaScope,
     /// The capacity of extent of the output: the largest extent the form accepts.
     pub capacity: [u32; t3dd_gpu::EXTENT_AXES],
     /// The images in flight: the cases of a varying import.

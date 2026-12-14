@@ -126,6 +126,9 @@ pub mod codes {
         pub UNDECLARED_PIPELINE = "render_graph.undeclared_pipeline";
         /// A pass switched on or off that is not optional.
         pub NOT_OPTIONAL = "render_graph.not_optional";
+        /// A range of levels or layers named on an import, whose levels the graph does not hold:
+        /// an import is used whole.
+        pub RANGE_ON_IMPORT = "render_graph.range_on_import";
         /// The device of the output ends: its gate is closed.
         pub DEVICE_ENDED = "render_graph.device_ended";
     }

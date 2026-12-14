@@ -187,6 +187,11 @@ impl Placed {
         self.offset.saturating_add(self.bytes)
     }
 
+    /// Whether it holds every byte of `other`, in the same heap.
+    pub(crate) const fn covers(self, other: Self) -> bool {
+        self.class == other.class && self.offset <= other.offset && other.end() <= self.end()
+    }
+
     /// Whether the two share a byte of a heap.
     pub(crate) const fn overlaps(self, other: Self) -> bool {
         self.class == other.class && self.offset < other.end() && other.offset < self.end()

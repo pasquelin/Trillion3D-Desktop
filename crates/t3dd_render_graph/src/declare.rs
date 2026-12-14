@@ -954,10 +954,18 @@ impl PassDecl<'_> {
         range: Option<SubresourceRange>,
         texture: Option<bool>,
     ) -> UseToken {
-        let matches = usize::try_from(resource)
+        let entry = usize::try_from(resource)
             .ok()
-            .and_then(|rank| self.builder.set.resources.get(rank))
-            .map(|entry| texture.is_none_or(|texture| entry.origin.is_texture() == texture));
+            .and_then(|rank| self.builder.set.resources.get(rank));
+        let matches =
+            entry.map(|entry| texture.is_none_or(|texture| entry.origin.is_texture() == texture));
+        // An import is used whole: the graph does not hold its levels.
+        let imported = entry.is_some_and(|entry| {
+            matches!(
+                entry.origin,
+                ResourceOrigin::ImportedTexture(_) | ResourceOrigin::ImportedBuffer(_)
+            )
+        });
         let pass_rank = self.rank;
         let contribution = self.builder.set.contribution;
         let Some(pass) = self.pass() else {
@@ -973,6 +981,9 @@ impl PassDecl<'_> {
             keep_declared: false,
         });
         let refusal = match (matches, rank) {
+            (Some(true), _) if imported && range.is_some() => {
+                RenderGraphError::RangeOnImport { pass: name }
+            }
             (Some(true), Ok(rank)) => return UseToken::of(contribution, pass_rank, rank),
             (Some(true), Err(_)) => RenderGraphError::TooMany { name },
             (Some(false), _) => RenderGraphError::WrongResourceKind { pass: name },

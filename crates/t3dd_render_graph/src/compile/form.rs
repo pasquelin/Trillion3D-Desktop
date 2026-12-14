@@ -15,7 +15,6 @@ use crate::compile::order::Order;
 use crate::compile::{BOUNDS, CompileInput, ResourceShape, rank, to_index};
 use crate::declare::{ContributionId, PassFlags, ResourceOrigin, Use, UseAccess, UseKind};
 use crate::error::RenderGraphError;
-use crate::policy::ArenaScope;
 use crate::record::PassRecord;
 
 /// The least common multiple of `one` and `other`, both at least one: saturated, never past
@@ -121,8 +120,6 @@ pub(crate) struct FormResource {
 /// The compiled form of an output: what every image of it reads, made once.
 pub struct CompiledRenderGraph {
     pub(crate) api: ApiFamily,
-    /// The scope of the arena its transients are placed in.
-    pub(crate) scope: ArenaScope,
     pub(crate) passes: Vec<FormPass>,
     pub(crate) uses: Vec<FormUse>,
     pub(crate) resources: Vec<FormResource>,
@@ -207,7 +204,6 @@ impl CompiledRenderGraph {
         let position_of = |pass: u32| positions.get(to_index(pass)).copied().flatten();
         let mut form = Self {
             api: input.api,
-            scope: input.arena,
             passes: Vec::with_capacity(order.len()),
             uses: Vec::new(),
             resources: Vec::with_capacity(graph.resources.len()),

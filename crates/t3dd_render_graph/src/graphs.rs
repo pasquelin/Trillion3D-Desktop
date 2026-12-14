@@ -24,9 +24,9 @@ use t3dd_alloc::MemoryAccount;
 use t3dd_base::{ModuleName, NameKey};
 use t3dd_collections::BoundedQueue;
 use t3dd_gpu::{
-    BindIndex, BufferDesc, BufferUsage, DeviceObject, GpuDevice, HeapDesc, HeapId, ImageAccess,
-    MemoryKind, PassHeader, PassRegion, Placement, QueueRole, TextureDesc, TextureFormat,
-    TextureUsage, ViewDesc, ViewResource,
+    AccessMask, BindIndex, BufferDesc, BufferUsage, DeviceObject, GpuDevice, HeapDesc, HeapId,
+    ImageAccess, Layout, MemoryKind, PassHeader, PassRegion, Placement, QueueRole, StageMask,
+    SyncCut, TextureDesc, TextureFormat, TextureUsage, ViewDesc, ViewResource,
 };
 use t3dd_module::ServiceRequester;
 use t3dd_tasks::{BoundGraph, GraphCompiler};
@@ -61,7 +61,7 @@ impl RenderOutputId {
     /// without making a text.
     pub(crate) fn is_text(self, text: &str) -> bool {
         text.split_once('v').is_some_and(|(slot, generation)| {
-            slot.parse() == Ok(self.slot) && generation.parse() == Ok(self.generation)
+            number(slot) == Some(self.slot) && number(generation) == Some(self.generation)
         })
     }
 
@@ -69,6 +69,16 @@ impl RenderOutputId {
     pub fn to_text(self) -> String {
         format!("{}v{}", self.slot, self.generation)
     }
+}
+
+/// The number `text` writes in decimal digits alone, without a zero ahead of another digit, as
+/// `to_text` writes it; `None` for any other text.
+fn number(text: &str) -> Option<u32> {
+    let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let leading_zero = text.len() > 1 && text.starts_with('0');
+    (digits && !leading_zero)
+        .then(|| text.parse().ok())
+        .flatten()
 }
 
 /// What comes through the queue of the contributions: a contribution for an output; an empty
@@ -212,6 +222,17 @@ pub enum Said {
     },
 }
 
+/// Where the watch of the uses never bound of one pass stands (§3.6, the observation).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum UnusedWatch {
+    /// The pass has not recorded yet: its window has not begun.
+    NotRecorded,
+    /// Seen recorded at this point of service, on the clock of the engine: its window began.
+    Since(u64),
+    /// Its uses never bound were said, once.
+    Said,
+}
+
 /// The heaps of an arena, one per class of heap: each its heap and its bytes.
 type Heaps = [Option<(HeapId, u64)>; CLASSES];
 
@@ -223,7 +244,28 @@ const NEUTRAL_OBJECTS: usize = 2;
 #[derive(Clone, Copy, Debug)]
 struct Neutral {
     index: BindIndex,
+    texture: t3dd_gpu::TextureId,
     objects: [DeviceObject; NEUTRAL_OBJECTS],
+    /// Whether its value was copied into it: tried again at each point of service until a
+    /// background region of the upload ring is free for it.
+    filled: bool,
+}
+
+impl Neutral {
+    /// Its value copied once, off the image, then laid out for a read: whether it is filled now.
+    /// A background region not free yet (the first point of service of the card opens them) is
+    /// tried again at the next point of service.
+    fn fill(&mut self, device: &GpuDevice) {
+        let api = device.capabilities().profile().column;
+        let texture = self.texture;
+        self.filled = device
+            .begin_background_region()
+            .and_then(|mut region| {
+                let tape = neutral_tape(device, texture, region.pass_region(), api)?;
+                device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut region))
+            })
+            .is_ok();
+    }
 }
 
 /// What the module holds of one device: the arena of its transients shared by its outputs, the
@@ -269,7 +311,7 @@ impl DeviceArena {
                 &TextureDesc::one_level(
                     [NEUTRAL_SIDE, NEUTRAL_SIDE],
                     TextureFormat::Rgba8Unorm,
-                    TextureUsage::SHADER_READ,
+                    TextureUsage::SHADER_READ.with(TextureUsage::COPY_DESTINATION),
                     account,
                     name,
                 ),
@@ -286,12 +328,26 @@ impl DeviceArena {
                 return Err(refused(error));
             }
         };
-        let neutral = Neutral {
+        let mut neutral = Neutral {
             index: view.index(),
+            texture,
             objects: [DeviceObject::View(view), DeviceObject::Texture(texture)],
+            filled: false,
         };
+        neutral.fill(device);
         self.neutral = Some(neutral);
         Ok(neutral.index)
+    }
+
+    /// Copies the value of its neutral texture when it is not yet: at each point of service
+    /// until a background region is free.
+    fn fill_neutral(&mut self) {
+        let Some(neutral) = self.neutral.as_mut().filter(|neutral| !neutral.filled) else {
+            return;
+        };
+        if let Some(device) = self.access.enter() {
+            neutral.fill(&device);
+        }
     }
 
     /// Gives back every object it holds: at the end of the module.
@@ -350,14 +406,28 @@ struct Output {
     skipped_said: u64,
     /// Whether a lost import was said.
     lost_said: bool,
-    /// Since when the uses of the form in place are watched, on the clock of the engine; `None`
-    /// once those never bound were said.
-    unused_since: Option<u64>,
+    /// The watch of the uses never bound of each pass of the form in place, by position.
+    unused: Vec<UnusedWatch>,
     /// The optional passes switched off, by name: applied again to each new form.
     switched_off: Vec<NameKey>,
 }
 
+/// Whether `output` may still have an image on heaps `arena` replaced: its form in place bound on
+/// an older generation of them, or, whatever the scope of its new form, a graph not taken yet or
+/// the objects of the form it replaced not given back (the old graph still in its stage).
+fn holds_old_heaps(output: &Output, arena: &DeviceArena) -> bool {
+    output.desc.access.group() == arena.group
+        && (output.holds_device_arena() && output.arena_generation != arena.generation
+            || output.in_passage())
+}
+
 impl Output {
+    /// Whether it is between two forms: a graph made and not taken, or the objects of the form
+    /// replaced not given back.
+    fn in_passage(&self) -> bool {
+        self.ready.is_some() || !self.retiring.objects.is_empty()
+    }
+
     /// Whether its form in place has transients placed in the arena of its device.
     fn holds_device_arena(&self) -> bool {
         self.scope == ArenaScope::Device
@@ -611,7 +681,7 @@ impl RenderGraphs {
             oversized_since: None,
             skipped_said: 0,
             lost_said: false,
-            unused_since: None,
+            unused: Vec::new(),
             switched_off: Vec::new(),
         };
         let slot = match self.outputs.iter().position(Option::is_none) {
@@ -732,6 +802,9 @@ impl RenderGraphs {
             self.serve_output(slot, compiler, &mut report);
         }
         self.open_regions();
+        for arena in &mut self.arenas {
+            arena.fill_neutral();
+        }
         self.watch_images();
         self.watch_unused();
         // The stale heaps are given back at its end.
@@ -778,21 +851,29 @@ impl RenderGraphs {
             let Some(output) = output.as_mut() else {
                 continue;
             };
-            let (Some(image), Some(since)) = (&output.image, output.unused_since) else {
+            let Some(image) = &output.image else {
                 continue;
             };
-            if now.saturating_sub(since) < window {
-                continue;
-            }
             let id = id_at(&self.generations, slot);
-            for (position, rank) in image.unbound_uses() {
-                self.said.push(Said::Unused {
-                    output: id,
-                    position,
-                    rank,
-                });
+            for (position, watch) in output.unused.iter_mut().enumerate() {
+                let since = match *watch {
+                    UnusedWatch::NotRecorded if image.recorded(position) => now,
+                    UnusedWatch::Since(since) => since,
+                    UnusedWatch::NotRecorded | UnusedWatch::Said => continue,
+                };
+                *watch = UnusedWatch::Since(since);
+                if now.saturating_sub(since) < window {
+                    continue;
+                }
+                let at = t3dd_base::noise::saturated_u32(position);
+                self.said
+                    .extend(image.unbound_uses(position).map(|rank| Said::Unused {
+                        output: id,
+                        position: at,
+                        rank,
+                    }));
+                *watch = UnusedWatch::Said;
             }
-            output.unused_since = None;
         }
     }
 
@@ -803,13 +884,11 @@ impl RenderGraphs {
             if arena.stale.is_empty() {
                 continue;
             }
-            let held = self.outputs.iter().flatten().any(|output| {
-                output.desc.access.group() == arena.group
-                    && output.holds_device_arena()
-                    && (output.arena_generation != arena.generation
-                        || output.ready.is_some()
-                        || !output.retiring.objects.is_empty())
-            });
+            let held = self
+                .outputs
+                .iter()
+                .flatten()
+                .any(|output| holds_old_heaps(output, arena));
             if held {
                 continue;
             }
@@ -829,7 +908,8 @@ impl RenderGraphs {
         let after = self.settings.release_after_ns;
         for arena in &mut self.arenas {
             let needed = self.outputs.iter().flatten().any(|output| {
-                output.desc.access.group() == arena.group && output.holds_device_arena()
+                output.desc.access.group() == arena.group
+                    && (output.holds_device_arena() || output.in_passage())
             });
             if needed || arena.heaps.iter().all(Option::is_none) {
                 arena.idle_since = None;
@@ -866,7 +946,11 @@ impl RenderGraphs {
             .outputs
             .iter()
             .flatten()
-            .filter_map(|output| output.unused_since)
+            .flat_map(|output| output.unused.iter())
+            .filter_map(|watch| match watch {
+                UnusedWatch::Since(since) => Some(*since),
+                UnusedWatch::NotRecorded | UnusedWatch::Said => None,
+            })
             .map(|since| since.saturating_add(self.settings.unused_window_ns));
         shrink.chain(release).chain(unused).min()
     }
@@ -1096,7 +1180,6 @@ impl RenderGraphs {
             order: self.settings.order,
             cuts,
             alias: self.settings.alias,
-            arena: scope,
             capacity,
             images_in_flight: output.desc.images_in_flight,
             budget_bytes: profile.memory.budget_bytes,
@@ -1176,7 +1259,7 @@ impl RenderGraphs {
                 return Err(RenderGraphError::Refused { code });
             }
         };
-        let now = self.now_ns;
+        let passes = image.form().passes.len();
         let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) else {
             return Err(RenderGraphError::UnknownOutput);
         };
@@ -1199,7 +1282,7 @@ impl RenderGraphs {
         output.capacity = capacity;
         output.scope = scope;
         output.arena_generation = generation;
-        output.unused_since = Some(now);
+        output.unused = vec![UnusedWatch::NotRecorded; passes];
         Ok(arena_made)
     }
 
@@ -1329,6 +1412,64 @@ pub enum PolicyLine {
     Cuts(Option<CutsMode>),
     /// The scope of the arena.
     Arena(Option<ArenaScope>),
+}
+
+/// Fixed (format): the value of the neutral texture, every channel zero: what a token refused
+/// or an import lost reads.
+const NEUTRAL_TEXEL: [u8; 4] = [0; 4];
+
+/// The tape that gives the neutral texture `texture` its value, on the region `region` of the
+/// upload ring, under the API `api`: from a content undefined to the destination of a copy, the
+/// copy, then the layout of a read the shaders wait for.
+pub(crate) fn neutral_tape(
+    device: &GpuDevice,
+    texture: t3dd_gpu::TextureId,
+    region: PassRegion,
+    api: t3dd_gpu::ApiFamily,
+) -> Result<t3dd_gpu::CommandTape, t3dd_gpu::GpuError> {
+    let accesses = [t3dd_gpu::DeclaredAccess {
+        resource: DeviceObject::Texture(texture),
+        stages: StageMask::COPY,
+        accesses: AccessMask::COPY_WRITE,
+        writes: true,
+    }];
+    let header = PassHeader {
+        pass: u32::MAX,
+        queue: QueueRole::Main,
+        region,
+        accesses: &accesses,
+    };
+    let layout = |from, to| SyncCut::Layout {
+        texture,
+        range: t3dd_gpu::SubresourceRange::FIRST_LEVEL,
+        from,
+        to,
+    };
+    let layouts = crate::compile::cuts::has_layouts(api);
+    let mut recorder = device.begin_copy(&header)?;
+    if layouts {
+        recorder.cuts(&[layout(Layout::Undefined, Layout::CopyDestination)]);
+    }
+    recorder.upload_texels(
+        &NEUTRAL_TEXEL,
+        texture,
+        [NEUTRAL_SIDE, NEUTRAL_SIDE],
+        TextureFormat::Rgba8Unorm,
+    )?;
+    let read = SyncCut::Stages {
+        before: StageMask::COPY,
+        after: StageMask::VERTEX
+            .with(StageMask::FRAGMENT)
+            .with(StageMask::COMPUTE),
+        before_access: AccessMask::COPY_WRITE,
+        after_access: AccessMask::SHADER_READ,
+    };
+    if layouts {
+        recorder.cuts(&[read, layout(Layout::CopyDestination, Layout::ShaderRead)]);
+    } else {
+        recorder.cuts(&[read]);
+    }
+    recorder.finish()
 }
 
 /// The heaps a form needs past `held`, made anew, or `None` when `held` holds it. A `shared`

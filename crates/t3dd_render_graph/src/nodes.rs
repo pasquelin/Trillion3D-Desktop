@@ -366,38 +366,33 @@ impl OutputImage {
         Ok((t3dd_base::noise::saturated_u32(position), before != off))
     }
 
-    /// The uses never bound by the recordings of their pass, each by the position of its pass
-    /// and its rank in it, among the passes that recorded: off the image. A target is posed by
-    /// the graph itself, never bound by the code of its pass: never said.
-    pub(crate) fn unbound_uses(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
-        self.form
-            .passes
-            .iter()
-            .enumerate()
-            .filter(|(position, _)| {
-                self.recorded_once
-                    .get(*position)
-                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
-            })
-            .flat_map(move |(position, pass)| {
-                pass.uses.clone().enumerate().filter_map(move |(rank, at)| {
-                    let target = self
-                        .form
-                        .uses
-                        .get(at)
-                        .is_some_and(|used| used.kind.is_target());
-                    let bound = self
-                        .bound_uses
-                        .get(at)
-                        .is_some_and(|flag| flag.load(Ordering::Relaxed));
-                    (!bound && !target).then(|| {
-                        (
-                            t3dd_base::noise::saturated_u32(position),
-                            t3dd_base::noise::saturated_u32(rank),
-                        )
-                    })
-                })
-            })
+    /// Whether the pass at `position` recorded once.
+    pub(crate) fn recorded(&self, position: usize) -> bool {
+        self.recorded_once
+            .get(position)
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+
+    /// The uses of the pass at `position` never bound by its recordings, each by its rank in it:
+    /// off the image. A target is posed by the graph itself, never bound by the code of its
+    /// pass: never said.
+    pub(crate) fn unbound_uses(&self, position: usize) -> impl Iterator<Item = u32> + '_ {
+        let uses = self
+            .form
+            .pass_at(position)
+            .map_or(0..0, |pass| pass.uses.clone());
+        uses.enumerate().filter_map(move |(rank, at)| {
+            let target = self
+                .form
+                .uses
+                .get(at)
+                .is_some_and(|used| used.kind.is_target());
+            let bound = self
+                .bound_uses
+                .get(at)
+                .is_some_and(|flag| flag.load(Ordering::Relaxed));
+            (!bound && !target).then(|| t3dd_base::noise::saturated_u32(rank))
+        })
     }
 
     /// What the last image did with the pass at `position`; `None` before the first image. Read
@@ -458,10 +453,16 @@ impl OutputImage {
         let claim = self.claims.fetch_add(1, Ordering::Relaxed);
         let region = u32::try_from(claim % regions).unwrap_or(0);
         // A refusal from here on gives the claim back: the next image takes the same region, in
-        // turn. One image of the device at a time: no other claim came between. The reserves a
+        // turn; only when no other claim came between (one image of the device at a time keeps
+        // it so; should another have come, nothing is undone, the turn moves on). The reserves a
         // claim took stay with their region, free for its next image (`gpu.md` §3.10).
         let unclaim = || {
-            self.claims.fetch_sub(1, Ordering::Relaxed);
+            let _ = self.claims.compare_exchange(
+                claim.wrapping_add(1),
+                claim,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
             self.lose()
         };
         if device.claim_image_cases(region).is_err() {

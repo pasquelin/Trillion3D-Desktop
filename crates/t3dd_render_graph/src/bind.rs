@@ -217,10 +217,10 @@ fn card_cut(
     })
 }
 
-/// The changes of layout that put the layers of every history of `form`, just made by the card,
-/// in the layout their first image assumes they left the image before with: from a content
-/// undefined, once, off the image; and the accesses their tape declares. Nothing under an API
-/// without layouts.
+/// The changes of layout that put the layers of every history of `form` and every texture it
+/// keeps or exports, just made by the card, in the layout their first image assumes they left
+/// the image before with: from a content undefined, once, off the image; and the accesses their
+/// tape declares. Nothing under an API without layouts.
 pub(crate) fn first_layouts(
     form: &CompiledRenderGraph,
     objects: &[Vec<CardObject>],
@@ -230,8 +230,11 @@ pub(crate) fn first_layouts(
     if !has_layouts(form.api) {
         return (cuts, accesses);
     }
+    // The layers of a history, a texture kept or exported: made with each form, they enter
+    // its first image as the image before would have left them.
     for (resource, list) in form.resources.iter().zip(objects) {
-        if resource.role != ResourceRole::HistoryCurrent {
+        let kept_texture = resource.role == ResourceRole::Kept && resource.origin.is_texture();
+        if resource.role != ResourceRole::HistoryCurrent && !kept_texture {
             continue;
         }
         let Some(entering) = entering_access(resource.role, resource.enter, resource.leave) else {
@@ -436,7 +439,6 @@ mod tests {
                 order: OrderMode::Declared,
                 cuts: CutsMode::Precise,
                 alias: true,
-                arena: crate::policy::ArenaScope::Device,
                 capacity: [8, 8],
                 images_in_flight: 2,
                 budget_bytes: u64::MAX,
@@ -511,7 +513,6 @@ mod tests {
                 order: OrderMode::Declared,
                 cuts: CutsMode::Precise,
                 alias: true,
-                arena: crate::policy::ArenaScope::Device,
                 capacity: [8, 8],
                 images_in_flight: 3,
                 budget_bytes: u64::MAX,
@@ -561,9 +562,10 @@ mod tests {
         Ok(())
     }
 
-    /// The layers of a history just made enter their first image from a content undefined, in
-    /// the layout the form assumes: once, off the image. Fault seen failing: the first image of a
-    /// history changing the layout of a layer from the layout of a read it never had.
+    /// The layers of a history and a texture exported, just made, enter their first image from a
+    /// content undefined, in the layout the form assumes: once, off the image. Fault seen failing:
+    /// the first image of a form changing the layout of a texture from the layout of a read it
+    /// never had.
     #[test]
     fn the_layers_of_a_new_history_are_laid_out_once() -> Result<(), RenderGraphError> {
         let desc = DeclaredTextureDesc {
@@ -585,7 +587,6 @@ mod tests {
             order: OrderMode::Declared,
             cuts: CutsMode::Precise,
             alias: true,
-            arena: crate::policy::ArenaScope::Device,
             capacity: [8, 8],
             images_in_flight: 2,
             budget_bytes: u64::MAX,
@@ -613,6 +614,24 @@ mod tests {
                 ..
             }
         )));
+        let mut builder = PassSetBuilder::new(ContributionId(2), 0);
+        let view = builder.texture(name_key("view"), &desc);
+        builder.export_texture(view, Use::Sampled(ReadStage::Fragment))?;
+        let mut pass = builder.pass(name_key("draw"));
+        pass.color(view, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+        pass.record(Box::new(Nothing));
+        let kept = compile(&[builder.finish()?], &input(ApiFamily::Vulkan), &Flat)?;
+        let (cuts, _) = first_layouts(&kept, &[vec![texture(3)]]);
+        assert_eq!(
+            cuts,
+            [SyncCut::Layout {
+                texture: handle(3),
+                range: SubresourceRange::FIRST_LEVEL,
+                from: Layout::Undefined,
+                to: Layout::ShaderRead,
+            }],
+            "an export, made with its form, laid out once"
+        );
         let metal = compile(&[set], &input(ApiFamily::Metal), &Flat)?;
         assert!(first_layouts(&metal, &objects).0.is_empty());
         Ok(())
