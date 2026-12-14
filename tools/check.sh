@@ -321,9 +321,11 @@ command_parity() {
 # (docs/design/gpu.md amendment 31 line 6). Its output is echoed as it comes. The first leaves
 # out every test under a module named `by_hand`: the measures, ignored too, run by their name
 # alone, never by a check; and every test under a module named `sealed_tests`, which the step
-# `sealed-draw` runs, so that no test runs twice.
+# `sealed-draw` runs, so that no test runs twice. Like `sealed-draw`, the first fails on a line
+# `skipped:`: a test that read no package, or found no adapter, never passes the step without
+# having run (docs/design/gpu.md amendment 65 line 2).
 bridge_alloc() {
-    local host expected_passed=0
+    local host expected_passed=0 output
     host="$(rustc -vV | sed -n 's/^host: //p')"
     if [ -z "$host" ]; then
         printf 'bridge-alloc: the line `host:` of `rustc -vV` could not be read\n' >&2
@@ -332,13 +334,20 @@ bridge_alloc() {
     case "$host" in
         *apple*) expected_passed=3 ;;
     esac
-    cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 \
-        --skip ::by_hand:: --skip sealed_tests:: \
-        && (
-            set -o pipefail
-            cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices:: 2>&1 \
-                | tee /dev/stderr | grep "^test result: ok\. $expected_passed passed" >/dev/null
-        )
+    output="$(
+        set -o pipefail
+        cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored \
+            --test-threads=1 --skip ::by_hand:: --skip sealed_tests:: 2>&1 | tee /dev/stderr
+    )" || return 1
+    if printf '%s\n' "$output" | grep -q 'skipped:'; then
+        printf 'bridge-alloc: a test was skipped\n' >&2
+        return 1
+    fi
+    (
+        set -o pipefail
+        cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices:: 2>&1 \
+            | tee /dev/stderr | grep "^test result: ok\. $expected_passed passed" >/dev/null
+    )
 }
 
 # Whether the step `$1` takes the seal of the test shaders: every step but `unsealed_steps`.
@@ -524,10 +533,11 @@ step() {
             set -- command_parity ;;
         bridge-alloc)
             # The boundary crates that exist and the realizations on them; each chooses its
-            # platform by `cfg`, and says "skipped" on a machine without a GPU at the floor
-            # (docs/design/gpu.md, amendment 2, line 23; amendment 22, line 2).
-            description="the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line host: of rustc -vV names apple), none elsewhere, where the library of the realization of Metal is empty"
-            shown="cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --skip ::by_hand:: --skip sealed_tests::; then cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::, which must say \"3 passed\" on a host of Apple's systems and \"0 passed\" elsewhere"
+            # platform by `cfg`, and says "skipped" on a machine without a GPU at the floor,
+            # which fails the step (docs/design/gpu.md, amendment 2, line 23; amendment 22,
+            # line 2; amendment 65 line 2).
+            description="the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line host: of rustc -vV names apple), none elsewhere, where the library of the realization of Metal is empty; a line skipped: fails the step"
+            shown="cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --skip ::by_hand:: --skip sealed_tests::, which must say no line skipped:; then cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::, which must say \"3 passed\" on a host of Apple's systems and \"0 passed\" elsewhere"
             set -- bridge_alloc ;;
         sealed-draw)
             description="the sealed tests of drawing of the boundary of Metal and of its realization, which read the package of the test shaders: their count N listed for each crate, then their run one at a time, which must say N passed and no line skipped:; none off Apple's systems; not run, and said, on a host of Apple without slangc"

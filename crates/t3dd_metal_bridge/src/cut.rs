@@ -363,7 +363,8 @@ mod tests {
     }
 
     /// `a_cut_after_a_short_pass_waits_for_the_long_one_before` (§3.9; amendment 65 line 14, M1
-    /// of the conformity), on the card, under Metal 3: a long render pass A clears a large target, a
+    /// of the conformity), on the card, under Metal 3: a long render pass A clears a target of a
+    /// hundredth of the budget of the memory the device reads (at most 16,384 texels a side), a
     /// short pass of copy B fills a small buffer without a cut, then a cut from the render passes
     /// to the copies, then a pass of copy C reads the last texel A cleared: C reads it cleared,
     /// every time. The risk it watches: the chain removed (a pass waits for the fence only at a
@@ -374,9 +375,15 @@ mod tests {
     /// the one the check approves on every Metal 3 device (amendment 65 line 14).
     #[test]
     fn a_cut_after_a_short_pass_waits_for_the_long_one_before() {
-        /// The side of the target A clears, in texels: enough for the clearing to last well past
-        /// the short pass.
-        const LONG_SIDE: u32 = 8192;
+        /// The thousandths of the budget of the memory of the device, read at the start, the
+        /// target A clears takes: enough for the clearing to last well past the short pass, on
+        /// any device, never a size written.
+        const TARGET_PERMILLE: u64 = 10;
+        /// The thousandths of a whole.
+        const PERMILLE: u64 = 1000;
+        /// The widest side of a 2D texture on every device of the floor (Apple3 and later:
+        /// 16,384 texels, *Metal Feature Set Tables*, read on 2026-12-14).
+        const WIDEST_SIDE: u64 = 16_384;
         /// The bytes B fills.
         const SHORT_BYTES: u64 = 64;
         /// The bytes of one texel of the target.
@@ -393,12 +400,17 @@ mod tests {
                 continue;
             }
             let mut stage = Stage::new(api);
+            let budget = stage.device().memory_budget().budget_bytes;
+            let side = (budget / PERMILLE * TARGET_PERMILLE / TEXEL_BYTES)
+                .isqrt()
+                .min(WIDEST_SIDE);
+            let long_side = u32::try_from(side).must();
             let short = stage.buffer(SHORT_BYTES);
             let target = stage
                 .device()
                 .create_texture(&TextureDesc {
-                    width: LONG_SIDE,
-                    height: LONG_SIDE,
+                    width: long_side,
+                    height: long_side,
                     format: TextureFormat::Rgba32Float,
                     usage: TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
                     kind: MemoryKind::Device,
@@ -422,7 +434,7 @@ mod tests {
                 batch.cut(stage.device(), &RENDER_TO_COPY).must();
                 let last = ReadSource::Texture {
                     texture: target,
-                    origin: [LONG_SIDE - 1, LONG_SIDE - 1],
+                    origin: [long_side - 1, long_side - 1],
                     extent: [1, 1],
                     bytes_per_row: TEXEL_BYTES,
                 };
