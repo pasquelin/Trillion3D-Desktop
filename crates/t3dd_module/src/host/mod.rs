@@ -420,6 +420,7 @@ impl ModuleHost {
             });
         }
         check_names(&modules)?;
+        check_depot_loops(&modules)?;
         check_offers(&modules)?;
         let suppliers: Vec<Vec<SupplierOffer>> = modules
             .iter()
@@ -600,7 +601,7 @@ impl ModuleHost {
             main_step: None,
             min_gap: None,
             wait_look: None,
-            loading: HostLoading::default(),
+            loading: HostLoading::for_modules(count),
         })
     }
 
@@ -616,9 +617,10 @@ impl ModuleHost {
     }
 
     /// Gives the host the relay of the window of loading, `relay`, and arms the first window: it
-    /// opens, of the kind `LoadingScreen`, at the first service point after which every module of
-    /// the start is installed (`docs/design/core.md` amendment 90 point 2 (a)); the service point
-    /// is asked. By the facade at its start.
+    /// opens, of the kind `LoadingScreen`, at the first service point after which every module
+    /// asked on runs or failed (`docs/design/core.md` amendment 90 point 2 (a)): a module asked on
+    /// that waits blocked — a device missing — keeps it shut until it runs or fails. The service
+    /// point is asked. By the facade at its start.
     pub fn open_first_loading(&mut self, relay: Box<dyn LoadingRelay>) {
         self.loading.relay = Some(relay);
         self.loading.first_armed = true;
@@ -1068,6 +1070,7 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
                 + declared.families().len()
                 + declared.keyed_sets().len()
                 + declared.codes().len()
+                + declared.depots_taken().len()
         })
         .sum();
     let mut seen: FastMap<(&'static str, &str), ModuleName> =
@@ -1141,6 +1144,93 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
         }
     }
     Ok(())
+}
+
+/// Refuses depots of loading that close a loop (`module.loading_depot_cycle`): a module that
+/// posts in a depot it takes from, or modules each posting in a depot the next one takes from,
+/// back to the first. A taker says the window done after each of its posters
+/// (`docs/design/core.md` amendment 90 point 2 (c)): in a loop, each would wait for the other, and
+/// the window would never close. A walk in depth of the modules, at the launch only; nothing walked
+/// when no module posts in a depot.
+fn check_depot_loops(modules: &[Hosted]) -> Result<(), EngineError> {
+    if modules
+        .iter()
+        .all(|module| module.declarations.depots_posted().is_empty())
+    {
+        return Ok(());
+    }
+    // Whether the module at `from` posts in a depot the module at `to` takes from.
+    let feeds = |from: usize, to: usize| {
+        let taken = modules[to].declarations.depots_taken();
+        modules[from]
+            .declarations
+            .depots_posted()
+            .iter()
+            .any(|name| taken.contains(name))
+    };
+    let count = modules.len();
+    let mut state = vec![Walk::NotReached; count];
+    // The path walked: each module, and the next module it is looked at against.
+    let mut path: Vec<(usize, usize)> = Vec::with_capacity(count);
+    for start in 0..count {
+        if state[start] != Walk::NotReached {
+            continue;
+        }
+        state[start] = Walk::OnPath;
+        path.push((start, 0));
+        while let Some(&(at, next)) = path.last() {
+            if next == count {
+                state[at] = Walk::Walked;
+                path.pop();
+                continue;
+            }
+            if let Some(last) = path.last_mut() {
+                last.1 = next + 1;
+            }
+            if !feeds(at, next) {
+                continue;
+            }
+            match state[next] {
+                Walk::NotReached => {
+                    state[next] = Walk::OnPath;
+                    path.push((next, 0));
+                }
+                Walk::OnPath => {
+                    let from = path.iter().position(|&(on, _)| on == next).unwrap_or(0);
+                    let names: Vec<&str> = path[from..]
+                        .iter()
+                        .map(|&(on, _)| modules[on].present.name.0)
+                        .collect();
+                    return Err(depot_loop(&names.join(", ")));
+                }
+                Walk::Walked => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Where the walk of `check_depot_loops` is with a module.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Walk {
+    /// Not reached yet.
+    NotReached,
+    /// On the path walked.
+    OnPath,
+    /// Every way from it walked: no loop through it.
+    Walked,
+}
+
+/// The refusal of depots of loading that close a loop between `modules`.
+fn depot_loop(modules: &str) -> EngineError {
+    EngineError::new(
+        codes::LOADING_DEPOT_LOOP,
+        t3dd_base::message!(
+            "the depots of loading close a loop between the modules {modules}: each taker waits for its posters, and the window would never close",
+            modules = modules;
+            hint = "post in a depot a module does not take from, directly or through another"
+        ),
+    )
 }
 
 /// Refuses an offer declared twice by its module (`module.declared_twice`: it would hold two

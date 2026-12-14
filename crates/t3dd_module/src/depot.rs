@@ -114,13 +114,17 @@ impl Depot {
         slots: NonZeroUsize,
         drop_left: &mut dyn FnMut(Box<dyn Any + Send>),
     ) {
-        let kept = self
-            .queue()
-            .is_some_and(|queue| queue.capacity() == slots.get());
-        if !kept {
-            let made = self.queues.push(BoundedQueue::new(slots));
-            self.current.store(made.saturating_add(1), Ordering::SeqCst);
-        }
+        // A queue of as many places, made for an earlier start, is taken again: a size that comes
+        // back never makes another.
+        let rank = self
+            .queues
+            .iter()
+            .find(|(_, queue)| queue.capacity() == slots.get())
+            .map_or_else(
+                || self.queues.push(BoundedQueue::new(slots)),
+                |(rank, _)| rank,
+            );
+        self.current.store(rank.saturating_add(1), Ordering::SeqCst);
         self.drop_every_left(drop_left);
         self.taker_life.store(instance, Ordering::SeqCst);
     }
@@ -144,6 +148,34 @@ impl Depot {
             while let Some((_, value)) = queue.pop() {
                 drop_left(value);
             }
+        }
+    }
+
+    /// The oldest value posted for the life `instance` of its taker: a value of an earlier life
+    /// is dropped through `drop_left`; a value of a later life — the taker started again while
+    /// this life takes — is put back for it, and nothing is taken: never destroyed by a life it
+    /// was not posted for (lives only grow). `None` when none waits.
+    fn pop_for(
+        &self,
+        instance: u32,
+        drop_left: &mut dyn FnMut(Box<dyn Any + Send>),
+    ) -> Option<Box<dyn Any + Send>> {
+        let queue = self.queue()?;
+        loop {
+            let (life, value) = queue.pop()?;
+            if life == instance {
+                return Some(value);
+            }
+            if life < instance {
+                drop_left(value);
+                continue;
+            }
+            // Put back for its life; a queue filled meanwhile drops it, its poster posting it
+            // again at the change of life it reads.
+            if let Err((_, value)) = queue.push((life, value)) {
+                drop_left(value);
+            }
+            return None;
         }
     }
 
@@ -299,17 +331,13 @@ impl LoadingDepotIntake {
         if depot.taker_life() != self.instance {
             return None;
         }
-        let queue = depot.queue()?;
-        loop {
-            let (life, value) = queue.pop()?;
-            if depot.any_full.load(Ordering::SeqCst) {
-                self.wake_full_posters(depot);
-            }
-            if life == self.instance {
-                return Some(value);
-            }
+        let taken = depot.pop_for(self.instance, &mut |value| {
             drop_caught(&self.board.counts, self.module, value);
+        });
+        if depot.any_full.load(Ordering::SeqCst) {
+            self.wake_full_posters(depot);
         }
+        taken
     }
 
     /// Asks the service of each poster that found the box full.
@@ -362,4 +390,58 @@ pub(crate) fn undeclared(module: ModuleName, name: &str, side: &str) -> EngineEr
             hint = "declare it in the step declare of the module"
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use core::any::Any;
+    use core::num::NonZeroUsize;
+
+    use super::Depot;
+
+    /// A depot of the tests, taken by the place 0, posted in by the place 1.
+    fn depot() -> Depot {
+        Depot::new("test.depot", Some(0), Box::new([1]))
+    }
+
+    /// `n` places.
+    fn places(n: usize) -> NonZeroUsize {
+        NonZeroUsize::new(n).unwrap_or(NonZeroUsize::MIN)
+    }
+
+    /// A size that comes back takes again the queue made for it: three starts of sizes A, B, A
+    /// make two queues (fault planted: a queue made at each change of size; three).
+    #[test]
+    fn a_size_that_comes_back_takes_its_queue_again() {
+        let depot = depot();
+        let mut dropped = |_: Box<dyn Any + Send>| {};
+        depot.start_taker(1, places(16), &mut dropped);
+        depot.start_taker(2, places(32), &mut dropped);
+        depot.start_taker(3, places(16), &mut dropped);
+        assert_eq!(depot.queues.count(), 2);
+        assert_eq!(depot.queue().map(|queue| queue.capacity()), Some(16));
+    }
+
+    /// A value posted for a later life of the taker is never destroyed by an earlier life that
+    /// takes: it is put back, and the later life takes it; a value of an earlier life is dropped
+    /// (fault planted: every value of another life dropped).
+    #[test]
+    fn a_value_of_a_later_life_is_put_back() {
+        let depot = depot();
+        let mut dropped = 0;
+        depot.start_taker(5, places(16), &mut |_| {});
+        let queue = depot.queue();
+        assert!(queue.is_some_and(|queue| queue.push((4, Box::new(1_u64))).is_ok()));
+        assert!(queue.is_some_and(|queue| queue.push((6, Box::new(2_u64))).is_ok()));
+        assert!(depot.pop_for(5, &mut |_| dropped += 1).is_none());
+        assert_eq!(dropped, 1, "the value of the earlier life");
+        let later = depot.pop_for(6, &mut |_| dropped += 1);
+        assert_eq!(
+            later
+                .and_then(|value| value.downcast::<u64>().ok())
+                .map(|value| *value),
+            Some(2)
+        );
+        assert_eq!(dropped, 1);
+    }
 }

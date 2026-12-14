@@ -17,12 +17,39 @@ pub enum WindowKind {
     InPlay,
 }
 
+t3dd_base::define_choice_table!(WindowKind { LoadingScreen, InPlay } read byte);
+
 impl WindowKind {
-    /// Its name, as the arguments of the commands write it.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::LoadingScreen => "loading_screen",
-            Self::InPlay => "in_play",
+    /// Its word in an event and in an atomic word: its rank in `ALL`, the one numbering.
+    pub const fn word(self) -> u64 {
+        self.byte() as u64
+    }
+
+    /// Its name, as the arguments of the commands write it: the name its reflection gives,
+    /// read of the one description of the type.
+    pub fn name(self) -> &'static str {
+        use t3dd_reflect::Reflect as _;
+        self.type_desc()
+            .variants
+            .get(self.rank())
+            .map_or("", |variant| variant.name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WindowKind;
+
+    /// Each kind has its own word and its own name, read back from its byte, the names as the
+    /// arguments of the commands write them.
+    #[test]
+    fn each_kind_has_one_word_and_one_name() {
+        for kind in WindowKind::ALL {
+            assert_eq!(WindowKind::from_byte(kind.byte()), Some(kind));
         }
+        assert_eq!(WindowKind::LoadingScreen.word(), 0);
+        assert_eq!(WindowKind::InPlay.word(), 1);
+        assert_eq!(WindowKind::LoadingScreen.name(), "loading_screen");
+        assert_eq!(WindowKind::InPlay.name(), "in_play");
     }
 }

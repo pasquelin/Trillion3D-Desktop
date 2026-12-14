@@ -2974,18 +2974,21 @@ impl ModuleHost {
 
 impl ModuleHost {
     /// The window of loading at a pass that worked, at `now` (`docs/design/core.md` amendment 90
-    /// point 2): the first window opened once no module of the start prepares or waits for its
-    /// installation; then, when something moved, the window open said to the relay once, its
+    /// point 2): the first window opened once every module asked on runs, or failed and is asked
+    /// no more — a module that prepares, waits for its installation, waits to start or waits
+    /// blocked keeps it shut —; then, when something moved, the window open said to the relay once, its
     /// holds read — two words per module, no lock — and the window closed once each living hold
     /// said it done, and each taker of a depot after every poster of it; a taker that said it too
     /// early is asked again. At the closing, the relay is told and every module that watches or
     /// holds is woken. At rest, the load of one flag; nothing allocated.
     fn serve_loading(&mut self, registry: Option<&SettingsRegistry>, now: Nanos) {
+        // Every module asked on is running, or failed and is asked no more: a module asked on
+        // that prepares, waits for its installation, waits to start or waits blocked keeps the
+        // first window shut, until it runs or fails.
         if self.loading.first_armed
-            && !self
-                .modules
-                .iter()
-                .any(|module| matches!(module.phase, Phase::Preparing | Phase::Prepared(_)))
+            && (0..self.modules.len()).all(|place| {
+                !self.rules.asked(place) || matches!(self.modules[place].phase, Phase::On(_))
+            })
         {
             self.loading.first_armed = false;
             // A window opened meanwhile, by a command or a module, stands for the first: the
@@ -3077,27 +3080,32 @@ impl ModuleHost {
         let Some((epoch, open_rank)) = self.board.loading.open() else {
             return;
         };
-        let early: Vec<usize> = self
-            .takers_too_early(open_rank)
-            .map(|(taker, _)| taker)
-            .collect();
-        let held: Vec<LoadingHeld> = self
-            .board
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(place, entry)| {
-                entry.holds_loading()
-                    && (entry.loading.done_rank(open_rank).is_none() || early.contains(place))
-            })
-            .map(|(_, entry)| LoadingHeld {
-                module: entry.name,
-                pending: entry.loading.pending(),
-            })
-            .collect();
+        // The lists reserved at the birth of the host for every module present: filled here
+        // without an allocation.
+        let mut early = core::mem::take(&mut self.loading.early);
+        let mut held = core::mem::take(&mut self.loading.held);
+        early.clear();
+        held.clear();
+        early.extend(self.takers_too_early(open_rank).map(|(taker, _)| taker));
+        held.extend(
+            self.board
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(place, entry)| {
+                    entry.holds_loading()
+                        && (entry.loading.done_rank(open_rank).is_none() || early.contains(place))
+                })
+                .map(|(_, entry)| LoadingHeld {
+                    module: entry.name,
+                    pending: entry.loading.pending(),
+                }),
+        );
         if let Some(relay) = &mut self.loading.relay {
             relay.late(epoch, &held);
         }
+        self.loading.early = early;
+        self.loading.held = held;
     }
 
     /// The life of the module at `place`, just installed, starts taking from each depot it takes

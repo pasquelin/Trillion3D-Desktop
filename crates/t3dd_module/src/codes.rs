@@ -152,6 +152,11 @@ t3dd_base::error_codes! {
     /// A life of a module asks a second hold of the window of loading while it keeps the first:
     /// one hold per module.
     pub LOADING_HOLD_TWICE = "module.loading_hold_twice";
+    /// The depots of loading the modules declare close a loop: a module posts in a depot it
+    /// takes from, or modules each post in a depot the next one takes from, back to the first.
+    /// Each taker says the window done after its posters, so the window would never close: the
+    /// host is not born. The error names the modules of the loop.
+    pub LOADING_DEPOT_LOOP = "module.loading_depot_loop";
 }
 
 /// The codes of the window of loading in the domain `engine`, written by the board of the

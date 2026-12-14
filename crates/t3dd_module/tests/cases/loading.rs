@@ -16,14 +16,15 @@ use t3dd_base::test_support::Outcome;
 use t3dd_base::{EngineError, ModuleName, NanoDuration, TrackId};
 use t3dd_module::{
     ChangeCause, LoadingDepot, LoadingDepotIntake, LoadingHeld, LoadingHold, LoadingPhase,
-    LoadingRelay, LoadingWatch, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
-    PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext,
+    LoadingRelay, LoadingWatch, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleHostValues,
+    ModuleState, PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext,
 };
 use t3dd_settings::SettingsRegistry;
 use t3dd_tasks::{Scheduler, WindowKind};
 
 use super::common::{
-    KeptOpener, closed, present, rest, said_host, scheduler, serve, switch_and_serve, until, world,
+    DIRECTORY, KeptOpener, closed, present, rest, said_host, scheduler, serve, switch_and_serve,
+    until, values, world,
 };
 
 /// What a module of the tests that takes part in the window sees and is asked: its opener, its
@@ -81,6 +82,8 @@ struct Part {
     /// The depot it takes from; at its service under `takes_at_service`.
     takes: Option<&'static str>,
     takes_at_service: bool,
+    /// Its first preparation says it blocked; prepared again, it runs.
+    blocks_first: bool,
 }
 
 /// Nothing in the window.
@@ -90,7 +93,11 @@ const NOTHING: Part = Part {
     posts: None,
     takes: None,
     takes_at_service: false,
+    blocks_first: false,
 };
+
+/// Fixed (structure): what a module of the tests that waits blocked misses.
+const BLOCKED_CARD: &str = "test.loading_card";
 
 /// A module of the tests that takes part in the window.
 struct Loader {
@@ -116,6 +123,14 @@ impl ModuleDefinition for Loader {
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         let opener = context.opener();
         self.seen.opener.keep(opener);
+        if self.part.blocks_first && context.take_kept().is_none() {
+            return Err(context.blocked(
+                BLOCKED_CARD,
+                t3dd_base::message!("no card of the tests yet"),
+                Some(Box::new(())),
+            ));
+        }
+        let opener = context.opener();
         self.seen
             .taken
             .lock()
@@ -1267,5 +1282,202 @@ fn restarted_taker_receives_them_again() -> Outcome {
     drop((depot, poster));
     drop(AGAIN_TAKER_SEEN.opener.take());
     assert!(bench.end(&mut ctx, &[&AGAIN_POSTER_SEEN, &AGAIN_TAKER_SEEN]));
+    Ok(())
+}
+
+static BLOCKED_SEEN: Seen = Seen::new();
+static BLOCKED: Loader = Loader {
+    seen: &BLOCKED_SEEN,
+    part: Part {
+        holds: true,
+        blocks_first: true,
+        ..NOTHING
+    },
+};
+static P_BLOCKED: PresentModule = present("load_blocked", &[], &BLOCKED);
+
+/// A module asked on that waits blocked — a device missing — keeps the first window shut: it
+/// opens once the module runs, held by it, and closes when it says it done (fault planted: the
+/// first window opened once no module prepares nor waits for its installation; it opens, and
+/// closes, before the module runs).
+#[test]
+fn first_window_waits_for_a_blocked_module() -> Outcome {
+    let mut bench = Bench::of(&[&P_BLOCKED])?;
+    let heard = Arc::new(Heard::default());
+    bench.host.open_first_loading(Box::new(Relay {
+        heard: Arc::clone(&heard),
+        late_after: NEVER_LATE,
+    }));
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TrackId::MAIN,
+        world: &mut world,
+        output: None,
+    };
+    assert!(rest(&mut bench.host, &mut ctx));
+    assert!(matches!(
+        bench.host.board().state_of("load_blocked"),
+        Some(ModuleState::Blocked { .. })
+    ));
+    assert_eq!(
+        bench.host.board().loading_phase(),
+        LoadingPhase::Closed { epoch: 0 },
+        "the first window waits for the module blocked"
+    );
+    assert_eq!(heard.opened.load(Ordering::Acquire), 0);
+    // What it missed comes: prepared again, it runs and holds the first window.
+    BLOCKED_SEEN.opener.take()?.request_service();
+    assert!(serve_until_seen(&mut bench.host, &mut ctx, |host| {
+        host.board().loading_phase() == LoadingPhase::Open { epoch: 1 }
+    }));
+    assert!(rest(&mut bench.host, &mut ctx));
+    assert_eq!(
+        bench.host.board().loading_phase(),
+        LoadingPhase::Open { epoch: 1 },
+        "held by the module that runs now"
+    );
+    let opener = BLOCKED_SEEN.opener.take()?;
+    BLOCKED_SEEN.ready.store(true, Ordering::Release);
+    opener.request_service();
+    assert!(serve_until_seen(&mut bench.host, &mut ctx, closed_window));
+    assert_eq!(heard.closed.load(Ordering::Acquire), 1);
+    drop(opener);
+    assert!(bench.end(&mut ctx, &[&BLOCKED_SEEN]));
+    Ok(())
+}
+
+static SELF_LOOP: Loader = Loader {
+    seen: &SELF_LOOP_SEEN,
+    part: Part {
+        posts: Some("test.self_loop"),
+        takes: Some("test.self_loop"),
+        ..NOTHING
+    },
+};
+static SELF_LOOP_SEEN: Seen = Seen::new();
+static P_SELF_LOOP: PresentModule = present("load_self_loop", &[], &SELF_LOOP);
+static LOOP_A_SEEN: Seen = Seen::new();
+static LOOP_A: Loader = Loader {
+    seen: &LOOP_A_SEEN,
+    part: Part {
+        posts: Some("test.loop_one"),
+        takes: Some("test.loop_two"),
+        ..NOTHING
+    },
+};
+static P_LOOP_A: PresentModule = present("load_loop_a", &[], &LOOP_A);
+static LOOP_B_SEEN: Seen = Seen::new();
+static LOOP_B: Loader = Loader {
+    seen: &LOOP_B_SEEN,
+    part: Part {
+        posts: Some("test.loop_two"),
+        takes: Some("test.loop_one"),
+        ..NOTHING
+    },
+};
+static P_LOOP_B: PresentModule = present("load_loop_b", &[], &LOOP_B);
+static LOOP_C_SEEN: Seen = Seen::new();
+static LOOP_C: Loader = Loader {
+    seen: &LOOP_C_SEEN,
+    part: Part {
+        posts: Some("test.loop_one"),
+        ..NOTHING
+    },
+};
+static P_LOOP_C: PresentModule = present("load_loop_c", &[], &LOOP_C);
+
+/// The code a host of `present` is refused with, if any.
+fn refused(present: &[&'static PresentModule], values: ModuleHostValues) -> Option<String> {
+    ModuleHost::declare(
+        present,
+        DIRECTORY,
+        values,
+        t3dd_base::MonotonicClock::start(),
+    )
+    .err()
+    .map(|error| error.code.as_str().to_owned())
+}
+
+/// Depots of loading that close a loop are refused at the launch, the modules named: a module
+/// that posts in the depot it takes from, or two modules each posting in the depot the other
+/// takes from; a poster that takes nothing closes none (fault planted: the loops not looked at;
+/// the host is born, and its window would never close).
+#[test]
+fn depots_that_close_a_loop_are_refused() {
+    let code = Some(t3dd_module::codes::LOADING_DEPOT_LOOP.as_str().to_owned());
+    assert_eq!(refused(&[&P_SELF_LOOP], values()), code);
+    assert_eq!(refused(&[&P_LOOP_A, &P_LOOP_B], values()), code);
+    assert_eq!(refused(&[&P_LOOP_A, &P_LOOP_C], values()), None);
+}
+
+static LATE_SEEN: Seen = Seen::new();
+static LATE: Loader = Loader {
+    seen: &LATE_SEEN,
+    part: Part {
+        holds: true,
+        ..NOTHING
+    },
+};
+static P_LATE: PresentModule = present("load_late", &[], &LATE);
+
+/// A relay of the tests that only counts the windows said late, allocating nothing.
+struct CountsLate {
+    late: Arc<AtomicU32>,
+}
+
+impl LoadingRelay for CountsLate {
+    fn opened(
+        &mut self,
+        _epoch: u64,
+        _kind: WindowKind,
+        _registry: Option<&SettingsRegistry>,
+    ) -> NanoDuration {
+        NanoDuration::from_duration(LATE_AFTER)
+    }
+
+    fn late(&mut self, _epoch: u64, held: &[LoadingHeld]) {
+        if held.len() == 1 {
+            self.late.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    fn closed(&mut self, _epoch: u64, _kind: WindowKind, _lasted: NanoDuration) {}
+}
+
+/// The pass that says a window late allocates nothing: its lists are reserved at the birth of
+/// the host for every module (fault planted: the lists made in the pass).
+#[test]
+fn a_late_window_is_said_without_allocation() -> Outcome {
+    let mut bench = Bench::of(&[&P_LATE])?;
+    let late = Arc::new(AtomicU32::new(0));
+    bench.host.open_first_loading(Box::new(CountsLate {
+        late: Arc::clone(&late),
+    }));
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TrackId::MAIN,
+        world: &mut world,
+        output: None,
+    };
+    assert!(rest(&mut bench.host, &mut ctx));
+    let mut counted = None;
+    assert!(until(|| {
+        let measured = allocation_counter::measure(|| {
+            serve(&mut bench.host, &mut ctx);
+        });
+        if late.load(Ordering::Acquire) > 0 {
+            counted = Some(measured.count_total);
+            true
+        } else {
+            false
+        }
+    }));
+    assert_eq!(
+        counted,
+        Some(0),
+        "the pass that said the window late allocated"
+    );
+    drop(LATE_SEEN.opener.take());
+    assert!(bench.end(&mut ctx, &[&LATE_SEEN]));
     Ok(())
 }

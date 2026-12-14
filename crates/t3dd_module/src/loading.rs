@@ -67,28 +67,6 @@ const OPEN: u64 = 1;
 /// Fixed (format): the state of a window that opens: its rank drawn, not yet published.
 const OPENING: u64 = 2;
 
-/// Fixed (format): the byte of a window of the kind `LoadingScreen`.
-const KIND_LOADING_SCREEN: u8 = 0;
-/// Fixed (format): the byte of a window of the kind `InPlay`.
-const KIND_IN_PLAY: u8 = 1;
-
-/// The byte of `kind`.
-const fn kind_byte(kind: WindowKind) -> u8 {
-    match kind {
-        WindowKind::LoadingScreen => KIND_LOADING_SCREEN,
-        WindowKind::InPlay => KIND_IN_PLAY,
-    }
-}
-
-/// The kind of `byte`.
-const fn kind_of(byte: u8) -> WindowKind {
-    if byte == KIND_IN_PLAY {
-        WindowKind::InPlay
-    } else {
-        WindowKind::LoadingScreen
-    }
-}
-
 /// The word of the window `epoch` in `state`.
 const fn word(epoch: u64, state: u64) -> u64 {
     (epoch << STATE_BITS) | state
@@ -120,7 +98,7 @@ impl LoadingWindow {
     pub(crate) const fn new() -> Self {
         Self {
             phase: AtomicU64::new(word(0, CLOSED)),
-            kind: AtomicU8::new(KIND_LOADING_SCREEN),
+            kind: AtomicU8::new(WindowKind::LoadingScreen.byte()),
             open_rank: AtomicU64::new(0),
             ranks: AtomicU64::new(0),
             changed_at: AtomicU64::new(0),
@@ -182,7 +160,7 @@ impl LoadingWindow {
         };
         let rank = self.draw_rank();
         self.open_rank.store(rank, Ordering::SeqCst);
-        self.kind.store(kind_byte(kind), Ordering::SeqCst);
+        self.kind.store(kind.byte(), Ordering::SeqCst);
         self.changed_at.store(now.0, Ordering::SeqCst);
         self.phase.store(word(epoch, OPEN), Ordering::SeqCst);
         self.raise_moved();
@@ -213,7 +191,7 @@ impl LoadingWindow {
 
     /// The kind of the window open, or of the last one.
     pub(crate) fn kind(&self) -> WindowKind {
-        kind_of(self.kind.load(Ordering::SeqCst))
+        WindowKind::from_byte(self.kind.load(Ordering::SeqCst)).unwrap_or_default()
     }
 
     /// The instant of its last opening or closing.
@@ -297,9 +275,13 @@ impl HoldWords {
     }
 
     /// Notes a `done` of rank `rank` for the window `epoch`: the ranks and the windows only grow.
+    /// A rank under the base of the hold belongs to an earlier hold: its window is not noted
+    /// either, so that the commands never say done a hold that is not.
     fn note_done(&self, rank: u64, epoch: u64) {
         self.rank.fetch_max(rank, Ordering::SeqCst);
-        self.done_epoch.fetch_max(epoch, Ordering::SeqCst);
+        if rank > self.base.load(Ordering::SeqCst) {
+            self.done_epoch.fetch_max(epoch, Ordering::SeqCst);
+        }
     }
 
     /// The last window the hold said done, `None` for none.
@@ -527,8 +509,8 @@ pub struct LoadingDepotRow {
 }
 
 /// The state of the window the host keeps for itself, at its service points: the relay, whether
-/// the first window waits for the modules of the start, the last window it said open, and the
-/// instant past which the window open is said late.
+/// the first window waits for the modules of the start, the last window it said open, the
+/// instant past which the window open is said late, and the two lists that saying fills.
 #[derive(Default)]
 pub(crate) struct HostLoading {
     pub(crate) relay: Option<Box<dyn LoadingRelay>>,
@@ -537,10 +519,26 @@ pub(crate) struct HostLoading {
     pub(crate) late_due: Option<Nanos>,
     /// The key of `module.loading_depot_slots` in the registry, once looked up.
     pub(crate) slots_key: Option<t3dd_settings::SettingKey>,
+    /// The takers that said the window done before a poster, and the modules that hold it: the
+    /// lists of a window said late, reserved at the birth of the host for every module present,
+    /// so that saying it allocates nothing in the lot.
+    pub(crate) early: Vec<usize>,
+    pub(crate) held: Vec<LoadingHeld>,
+}
+
+impl HostLoading {
+    /// The state of a host of `modules` modules, its lists reserved for all of them.
+    pub(crate) fn for_modules(modules: usize) -> Self {
+        Self {
+            early: Vec::with_capacity(modules),
+            held: Vec::with_capacity(modules),
+            ..Self::default()
+        }
+    }
 }
 
 /// The refusal of an opening while the window `open` is open: `engine.loading_already_open`.
-pub(crate) fn already_open(open: u64) -> EngineError {
+pub fn already_open(open: u64) -> EngineError {
     EngineError::new(
         codes::loading::LOADING_ALREADY_OPEN,
         t3dd_base::message!(
@@ -562,4 +560,24 @@ pub(crate) fn hold_twice(module: ModuleName) -> EngineError {
             hint = "keep the first hold, or let it go before taking another"
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HoldWords;
+
+    /// A `done` whose rank lies under the base of the hold — a `done` of an earlier hold that
+    /// crossed the taking of this one — notes no window: the commands never say done a hold that
+    /// is not (fault planted: the window noted whatever the rank).
+    #[test]
+    fn a_done_under_the_base_notes_no_window() {
+        let words = HoldWords::default();
+        assert!(words.take(2, 10));
+        words.note_done(5, 3);
+        assert_eq!(words.done_epoch(), None);
+        assert_eq!(words.done_rank(0), None);
+        words.note_done(11, 3);
+        assert_eq!(words.done_epoch(), Some(3));
+        assert_eq!(words.done_rank(0), Some(11));
+    }
 }
