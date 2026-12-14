@@ -299,6 +299,11 @@ impl EndListener {
 
     /// Empties the pair, before the leaders are asked: a `SIGCHLD` that comes after is a byte
     /// more, never lost. Whether a byte of the handler came, and whether a nudge came.
+    ///
+    /// A drain that reads a whole buffer or more counts for a byte of `SIGCHLD` too: the pair may
+    /// have been full of nudges, and a full pair refuses the byte of the handler; every leader is
+    /// then asked, and no end is lost. A full pair holds far more than one buffer, so this never
+    /// misses one; a burst of that many nudges in one round costs one question per launch.
     fn drain(&mut self) -> (bool, bool) {
         let mut bytes = [0_u8; DRAIN_BYTES];
         let (mut signalled, mut nudged) = (false, false);
@@ -313,6 +318,7 @@ impl EndListener {
             if read < DRAIN_BYTES {
                 break;
             }
+            signalled = true;
         }
         (signalled, nudged)
     }

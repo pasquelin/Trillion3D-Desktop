@@ -476,12 +476,9 @@ fn dropping_tool_runs_unregisters_sigchld() -> Outcome {
         .ok_or("the pair of the grouped wait was not kept")?;
     drop(trial);
     // Every write end closed, that of the handler on `SIGCHLD` among them: the pair reads its end.
-    // Under macOS a child that another test launches in the instant the pair is made inherits it
-    // (no socket pair is made closed on launch at once there), and holds it until it ends: the end
-    // is awaited, at most the limit of the tests.
     let mut byte = [0_u8; 1];
     let mut failed = None;
-    wait_until("the pair of the grouped wait reads its end", || {
+    let mut reads_its_end = || {
         loop {
             match pair.read(&mut byte) {
                 Ok(0) => return true,
@@ -493,8 +490,22 @@ fn dropping_tool_runs_unregisters_sigchld() -> Outcome {
                 }
             }
         }
-    })
-    .map_err(|_| "a write end of the pair is still open: SIGCHLD still holds it")?;
+    };
+    // On Apple's systems a child that another test launches in the instant the pair is made
+    // inherits it (no socket pair is made closed on launch at once there), and holds it until it
+    // ends: the end is awaited, at most the limit of the tests. Elsewhere, the pair is made closed
+    // on launch: it reads its end at once.
+    #[cfg(target_vendor = "apple")]
+    let closed = wait_until(
+        "the pair of the grouped wait reads its end",
+        &mut reads_its_end,
+    )
+    .is_ok();
+    #[cfg(not(target_vendor = "apple"))]
+    let closed = reads_its_end();
+    if !closed {
+        return Err("a write end of the pair is still open: SIGCHLD still holds it".into());
+    }
     failed.map_or(Ok(()), |error| Err(error.into()))
 }
 

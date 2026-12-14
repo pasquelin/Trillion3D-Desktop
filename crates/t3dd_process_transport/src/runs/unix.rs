@@ -36,13 +36,25 @@ pub(crate) struct Run {
     deadline: Option<(Instant, RunDeadline)>,
     /// How it ends once its leader ends, when it was stopped: `TimedOut` or `Cancelled`.
     stopped: Option<ToolRunEnd>,
-    /// The watch of the grouped wait; none for a launch watched by a thread of its own.
+    /// Who watches the end of its leader.
+    follow: Follow,
+    /// The watch of the grouped wait (Linux: the descriptor of the leader); none for a launch
+    /// watched by a thread of its own.
     watch: Option<Watch>,
     /// What the thread of its own said of the end of its leader.
     alone_end: Option<io::Result<()>>,
     /// Its leader, watched by a thread of its own, was seen ended past its deadline: its end comes
     /// from that thread, and its deadline no longer counts.
     end_seen: bool,
+}
+
+/// Who watches the end of the leader of a launch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Follow {
+    /// The thread of every end: it asks the leader whether it ended.
+    EndThread,
+    /// A thread of its own, which says the end (`alone_end`): the thread of every end never asks.
+    OwnThread,
 }
 
 /// The waiting side under Unix, born at the first launch.
@@ -133,6 +145,10 @@ impl Backend {
         };
         let leader = tree.leader();
         let started = Instant::now();
+        let follow = match signals.way() {
+            EndWay::Grouped => Follow::EndThread,
+            EndWay::ThreadPerRun => Follow::OwnThread,
+        };
         locked(&shared.table).hold(
             run,
             Run {
@@ -140,6 +156,7 @@ impl Backend {
                 started,
                 deadline: deadline.map(|deadline| (started + deadline.after, deadline)),
                 stopped: None,
+                follow,
                 watch: None,
                 alone_end: None,
                 end_seen: false,
@@ -162,7 +179,15 @@ impl Backend {
                 }
                 Err(error) => {
                     said_alone_once(&error);
-                    true
+                    // Handed to a thread of its own while the thread of every end has not ended
+                    // it already (it may have, its leader asked in the meantime).
+                    match locked(&shared.table).run_mut(run) {
+                        Some(live) => {
+                            live.follow = Follow::OwnThread;
+                            true
+                        }
+                        None => false,
+                    }
                 }
             },
             EndWay::ThreadPerRun => true,
@@ -220,6 +245,11 @@ impl Run {
     /// Whether its deadline still counts: not stopped, no end said by its own thread, no end seen.
     fn counts_its_deadline(&self) -> bool {
         self.stopped.is_none() && self.alone_end.is_none() && !self.end_seen
+    }
+
+    /// Whether it is past its deadline at `now`, a deadline that still counts.
+    fn is_due(&self, now: Instant) -> bool {
+        self.counts_its_deadline() && self.deadline.is_some_and(|(at, _)| at <= now)
     }
 
     /// Whether its leader ended already, asked without reaping it: said by its own thread, or by
@@ -444,14 +474,9 @@ fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListen
         if next_deadline.is_some_and(|at| at <= now) {
             name_the_due(&mut table, now, &mut rounds.due);
         }
-        name_the_asked(&mut table, woken, &mut rounds);
+        name_the_asked(&mut table, woken, now, &mut rounds);
         if !rounds.asked.is_empty() || !rounds.due.is_empty() {
             drop(table);
-            // A launch both named and past its deadline is asked once, as past its deadline.
-            let Rounds { asked, due, .. } = &mut rounds;
-            if !due.is_empty() {
-                asked.retain(|(run, _)| !due.iter().any(|(past, _, _)| past == run));
-            }
             // The waits without reaping, outside the lock: only this thread reaps, so each number
             // stays its leader's. A leader past its deadline that ended keeps its own end.
             for &(run, leader) in &rounds.asked {
@@ -510,9 +535,10 @@ fn wait_every_end(shared: &Shared, signals: &EndSignals, mut listener: EndListen
 }
 
 /// Names in `rounds` the leaders to ask, and takes the ends a thread of their own said: the
-/// launches of the table's list, every launch watched after a byte of `SIGCHLD`, and under Linux
-/// those whose descriptor is ready.
-fn name_the_asked(table: &mut Table, woken: grouped::Woken, rounds: &mut Rounds) {
+/// launches of the table's list, every launch watched by the thread of every end after a byte of
+/// `SIGCHLD`, and under Linux those whose descriptor is ready. A launch past its deadline at `now`
+/// is left to [`name_the_due`], which asks it once.
+fn name_the_asked(table: &mut Table, woken: grouped::Woken, now: Instant, rounds: &mut Rounds) {
     let Rounds {
         ready,
         listed,
@@ -524,7 +550,7 @@ fn name_the_asked(table: &mut Table, woken: grouped::Woken, rounds: &mut Rounds)
     let mut name = |run: ToolRunId, live: &mut Run| {
         if let Some(end) = live.alone_end.take() {
             ended.push((run, end));
-        } else if live.watch.is_some() {
+        } else if live.follow == Follow::EndThread && !live.is_due(now) {
             asked.push((run, live.tree.leader()));
         }
     };
@@ -550,12 +576,14 @@ fn name_the_asked(table: &mut Table, woken: grouped::Woken, rounds: &mut Rounds)
     }
 }
 
-/// Names in `due` the leaders of the launches past their deadline at `now`, not stopped yet, to
-/// ask without the lock. A launch whose own thread said its end is in the table's list already.
+/// Names in `due` the leaders of the launches past their deadline at `now` whose deadline still
+/// counts (`Run::counts_its_deadline`: not stopped, no end said by their own thread, no end seen),
+/// to ask without the lock, each with whether a thread of its own watches it (its end then comes
+/// from that thread). A launch whose own thread said its end is in the table's list already.
 fn name_the_due(table: &mut Table, now: Instant, due: &mut Vec<(ToolRunId, Pid, bool)>) {
     for (run, live) in table.runs_mut() {
-        if live.counts_its_deadline() && live.deadline.is_some_and(|(at, _)| at <= now) {
-            due.push((run, live.tree.leader(), live.watch.is_none()));
+        if live.is_due(now) {
+            due.push((run, live.tree.leader(), live.follow == Follow::OwnThread));
         }
     }
 }
@@ -565,7 +593,11 @@ fn name_the_due(table: &mut Table, now: Instant, due: &mut Vec<(ToolRunId, Pid, 
 fn stop_past_deadline(table: &mut Table, now: Instant, running: &[(ToolRunId, Pid, bool)]) {
     for &(run, _, _) in running {
         // A leader whose own thread said its end may be reaped by the system (a launcher that
-        // ignores `SIGCHLD`): nothing is sent to a number that may be another's.
+        // ignores `SIGCHLD`): nothing is sent to a number that may be another's. The limit left,
+        // with such a launcher: a leader that ends and is reaped by the system in the few
+        // microseconds between the question asked without the lock and this signal; without a
+        // descriptor of the process (`pidfd`, Linux alone, which this way does not take), no
+        // remedy closes that window.
         if let Some(live) = table.run_mut(run)
             && live.stopped.is_none()
             && live.alone_end.is_none()
@@ -600,7 +632,8 @@ fn close_every_run(table: &mut Table, signals: &EndSignals) {
     }
 }
 
-/// When the nearest deadline of a launch not stopped yet passes: none without one.
+/// When the nearest deadline that still counts passes (`Run::counts_its_deadline`: not stopped,
+/// no end said by its own thread, no end seen): none without one.
 fn nearest_deadline(table: &mut Table) -> Option<Instant> {
     table
         .runs_mut()

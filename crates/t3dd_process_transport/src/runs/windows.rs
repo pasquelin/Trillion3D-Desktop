@@ -94,9 +94,9 @@ impl Backend {
         let requests = match requests {
             Ok(requests) => requests,
             Err(error) => {
-                // The files closed (with the command) before they are removed: the standard library
-                // opens them sharing their deletion (`FILE_SHARE_DELETE`), so the removal is
-                // accepted while they are open, but the name is freed only at their last close.
+                // The command holds the files open: closed first, so that their removal frees their
+                // name and their room at once, on every system and file system (a file removed
+                // while open lives on until its last handle closes).
                 drop(command);
                 outputs.remove();
                 shared.end_now(run, ToolRunEnd::wait_not_made(&error));
