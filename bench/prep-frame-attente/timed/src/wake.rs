@@ -448,7 +448,7 @@ fn latencies_read(mechanism: Mechanism, awake: bool) -> bool {
 }
 
 /// The quantile read of each round's latencies: its p99.
-const ROUND_QUANTILE: f64 = 0.99;
+const ROUND_QUANTILE: f64 = bench_runner::P99;
 
 /// The p99 of the latencies of each round (`frame.md` amendment 32 point 3, the entry of the
 /// rule of the latency of B1F against B1): each round's latencies sorted apart, its p99 decided by

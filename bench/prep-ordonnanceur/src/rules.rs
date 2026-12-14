@@ -10,7 +10,7 @@
 use crate::mixes::{FRAME_ALONE, MIX_BACKGROUND, MIX_UTILITY};
 use crate::params::{CHASE_LEV, FIXED_CAPACITY, LOADS, PAIRS, Params, SERVICE_SERIES};
 use bench_runner::{
-    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, MEDIAN, ONE_STEP_FACTOR, P90, P999, Stop, noise_gap,
+    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, MEDIAN, ONE_STEP_FACTOR, P90, P99, P999, Stop, noise_gap,
     noise_gap_of_means, noise_iqrs, noise_rule_text_with_the_clock, noise_threshold, quantile,
     written_p50_iqr,
 };
@@ -1137,7 +1137,7 @@ fn primitive(park: &[&Value]) -> Value {
             .is_some_and(|a| PRIMITIVE_SLEEPS_US.contains(&a));
         let case_posed = posed(&case["result"]);
         match call["p99"].as_f64() {
-            Some(p99) if in_rule && case_posed && readable(call, 0.99) => {
+            Some(p99) if in_rule && case_posed && readable(call, P99) => {
                 worst = worst.max(p99);
                 read.push(entry);
             }
@@ -1222,7 +1222,7 @@ fn spin(b: &Value, p: &Params) -> Result<Value, Stop> {
         _ if cap_case.is_some_and(|c| !posed(&c["result"])) => not_posed(&format!(
             "the case of {B1} frame-frame asleep {ROTATION_CAP_SLEEP_US} µs"
         )),
-        Some((l, Some(p99))) if readable(l, 0.99) => {
+        Some((l, Some(p99))) if readable(l, P99) => {
             let verdict = if cap_ns > p99 {
                 format!(
                     "the cap (1/{denominator} of the frame period at {rate} frames a second) is above the p99 of a wake asleep {ROTATION_CAP_SLEEP_US} µs: 1/{denominator} stays"
