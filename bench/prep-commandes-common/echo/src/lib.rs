@@ -85,6 +85,11 @@ impl Form {
         }
     }
 
+    /// The refusal of this form in a build that does not have it.
+    fn not_compiled(self) -> String {
+        format!("form {self:?} is not compiled in this build")
+    }
+
     /// The forms this build has.
     pub fn compiled() -> Vec<Self> {
         let mut forms = Vec::new();
@@ -164,9 +169,7 @@ pub fn serve(config: &Config) -> io::Result<()> {
         #[cfg(feature = "form-c")]
         Form::C => form_c::serve(config),
         #[cfg(not(all(feature = "form-a", feature = "form-b", feature = "form-c")))]
-        form => Err(io::Error::other(format!(
-            "form {form:?} is not compiled in this build"
-        ))),
+        form => Err(io::Error::other(form.not_compiled())),
     }
 }
 
@@ -308,7 +311,7 @@ pub fn host_config(
     }
     let form = form.ok_or("--form is needed: this build has several forms")?;
     if !compiled.contains(&form) {
-        return Err(format!("form {form:?} is not compiled in this build"));
+        return Err(form.not_compiled());
     }
     Ok(Config {
         form,

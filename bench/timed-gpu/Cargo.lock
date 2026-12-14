@@ -762,8 +762,10 @@ dependencies = [
 name = "t3dd_command"
 version = "0.0.0"
 dependencies = [
+ "arc-swap",
  "serde",
  "serde_json",
+ "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command_macros",
@@ -843,6 +845,7 @@ dependencies = [
  "t3dd_ecs",
  "t3dd_frame",
  "t3dd_journal",
+ "t3dd_math",
  "t3dd_module",
  "t3dd_reflect",
  "t3dd_settings",
@@ -895,8 +898,10 @@ name = "t3dd_reflect"
 version = "0.0.0"
 dependencies = [
  "serde",
+ "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
+ "t3dd_journal",
  "t3dd_math",
  "t3dd_reflect_macros",
 ]
@@ -916,6 +921,7 @@ name = "t3dd_settings"
 version = "0.0.0"
 dependencies = [
  "serde_json",
+ "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command",

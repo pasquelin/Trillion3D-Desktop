@@ -20,6 +20,9 @@
 
 mod rules;
 mod settings;
+// The names both sides write, one file for both.
+#[path = "../timed/src/fields.rs"]
+mod fields;
 
 use bench_runner::{Bench, Context, Stop, TimedBuild, TimedProgram, VariantOutput};
 use serde_json::{Value, json};
@@ -29,24 +32,12 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
-/// The folder of the timed program, relative to the root, and the build folder.
-const TIMED: &str = "bench/prep-reglages-lecture/timed";
-const BUILD_FOLDER: &str = "target/bench/prep-reglages-lecture-timed";
-
 /// The timed program, its folders and the packages its result records.
-const TIMED_BUILD: TimedProgram<'static> = TimedProgram {
-    bench: "prep-reglages-lecture",
-    folder: TIMED,
-    build_folder: BUILD_FOLDER,
-    recorded_packages: &RECORDED_PACKAGES,
-    program: TIMED_PROGRAM,
-};
-/// Where the CPU level of the build is read, written in the result with it.
-const CPU_READ_IN: &str = "the folder of the timed program (its toolchain)";
+const TIMED_BUILD: TimedProgram<'static> =
+    bench_runner::timed_program!("timed", &RECORDED_PACKAGES);
 
 /// The program the bench runs and measures, as Cargo builds it and `ps` names it.
-const TIMED_PROGRAM: &str = "prep-reglages-lecture-timed";
-const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
+const TIMED_PROGRAM: &str = TIMED_BUILD.program;
 
 /// The packages whose version and licence the result writes.
 const RECORDED_PACKAGES: [&str; 4] = [
@@ -62,7 +53,7 @@ const TARGETED_ARCHITECTURES: [&str; 2] = ["aarch64", "x86_64"];
 
 /// The result file: `bench/resultats/P1/prep-reglages-lecture.json` with the defaults; otherwise
 /// named after the variant (`Settings::variant_parts`).
-static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-reglages-lecture.json");
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
 
 #[derive(Default)]
 struct PrepReading {
@@ -117,7 +108,7 @@ fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> 
         let verb = if topology.logical == 1 {
             "counts"
         } else {
-            "count"
+            fields::COUNT
         };
         format!(
             "the levels of the cores were not read on this machine: its {} {verb} as one level",
@@ -127,7 +118,7 @@ fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> 
     let readers = if most_readers == 1 {
         "reader"
     } else {
-        "readers"
+        fields::READERS
     };
     let all = logical_processors(topology.logical);
     // What this machine could still launch, by setting the counts: up to all its logical
@@ -140,7 +131,8 @@ fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> 
         };
         format!(
             "; this machine can launch more, up to its {all}, by setting \
-             T3DD_PREP_REGLAGES_LECTURE_READERS{past_the_level}"
+             {}{past_the_level}",
+            settings::READERS
         )
     } else {
         String::new()
@@ -150,8 +142,9 @@ fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> 
         "measured": false,
         "why": format!(
             "this run launched {most_readers} {readers} at most; {cores}; by default the counts \
-             follow that level (T3DD_PREP_REGLAGES_LECTURE_READERS=auto){room}; past its {all}, \
-             a machine with more measures them"
+             follow that level ({}=auto){room}; past its {all}, \
+             a machine with more measures them",
+            settings::READERS
         ),
     }));
     json!(entries)
@@ -164,7 +157,7 @@ fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> 
 /// traffic of that line instead of the read.
 fn lines_hold(machine_line: &Result<u64, String>, compiled: &Value) -> Result<(), String> {
     let line = line_read(machine_line)?;
-    match compiled["own_line_bytes"].as_u64() {
+    match compiled[fields::OWN_LINE_BYTES].as_u64() {
         Some(own) if line <= own => Ok(()),
         Some(own) => Err(format!(
             "the cache line of this machine is {line} bytes, wider than the {own} the timed \
@@ -172,7 +165,7 @@ fn lines_hold(machine_line: &Result<u64, String>, compiled: &Value) -> Result<()
         )),
         None => Err(format!(
             "the timed program reports no alignment of its sources ({})",
-            compiled["own_line_bytes"]
+            compiled[fields::OWN_LINE_BYTES]
         )),
     }
 }
@@ -207,7 +200,7 @@ fn relay_error_output(from: impl Read) -> Vec<String> {
 
 impl PrepReading {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        bench_runner::read_before(&self.settings, "the settings")
+        bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)
     }
 
     /// Runs one launch of the timed program, for `readers` readers; its summary. What the program
@@ -217,22 +210,25 @@ impl PrepReading {
         let name = format!("readers-{readers}");
         let output = context.raw.join(format!("{name}.json"));
         let raw = context.raw.join(format!("{name}-passes.json"));
-        eprintln!("prep-reglages-lecture: {readers} readers");
-        let not_run = |e: std::io::Error| Stop::Failed(format!("{TIMED_PROGRAM}: {e}"));
+        bench_runner::say!("{readers} readers");
         let mut child = Command::new(TIMED_BUILD.program_path(&context.root))
-            .args(["--params", &s.params(readers).to_string(), "--output"])
+            .args([
+                bench_runner::PARAMS,
+                &s.params(readers).to_string(),
+                bench_runner::OUTPUT_OPTION,
+            ])
             .arg(&output)
-            .arg("--raw")
+            .arg(fields::RAW_OPTION)
             .arg(&raw)
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(not_run)?;
+            .map_err(bench_runner::not_run(TIMED_PROGRAM))?;
         let tail = child
             .stderr
             .take()
             .map(relay_error_output)
             .unwrap_or_default();
-        let status = child.wait().map_err(not_run)?;
+        let status = child.wait().map_err(bench_runner::not_run(TIMED_PROGRAM))?;
         if !status.success() {
             return Err(Stop::Failed(format!(
                 "the launch {name} failed ({status}); the end of its error output:\n{}",
@@ -242,7 +238,7 @@ impl PrepReading {
         let mut read = bench_runner::read_json(&output).map_err(Stop::Failed)?;
         Ok(json!({
             "launch": name,
-            "readers": readers,
+            fields::READERS: readers,
             "result": read["result"].take(),
             "conditions_after": context.machine.conditions(),
         }))
@@ -250,20 +246,9 @@ impl PrepReading {
 }
 
 impl Bench for PrepReading {
-    fn name(&self) -> &'static str {
-        "prep-reglages-lecture"
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT.get()
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    bench_runner::bench_identity! {
+        default_output: OUTPUT.get(),
+        programs: &[TIMED_PROGRAM],
     }
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -271,10 +256,8 @@ impl Bench for PrepReading {
         // A cache line not read is refused here, before the lock and the build: nothing to wait
         // for. A line wider than the alignment needs the build's word (`--describe`), below.
         line_read(&s.topology.cache_line).map_err(Stop::Usage)?;
-        self.built.environment = bench_runner::rust_build_environment_or_stop()?;
         OUTPUT.name(&s.variant_parts());
-        let mut written = s.written();
-        written["build_environment"] = json!(self.built.environment);
+        let written = TimedBuild::with_build_environment(s.written())?;
         self.settings = Some(s);
         Ok(written)
     }
@@ -294,19 +277,14 @@ impl Bench for PrepReading {
             .iter()
             .map(|&readers| self.run_readers(context, s, readers))
             .collect::<Result<Vec<_>, _>>()?;
-        let cpu = bench_runner::read_before(&self.built.cpu, "the CPU level")?;
+        let cpu = self.built.cpu_level()?;
         // The counts are sorted (`settings.rs`, `auto_readers` and `readers_in`): the last is the
         // most.
         let most_readers = *s
             .readers
             .last()
             .ok_or_else(|| Stop::Failed("no count of readers was launched".into()))?;
-        Ok(json!({
-            "toolchain": self.built.toolchain,
-            "resolved_versions": self.built.versions,
-            "cpu_level": cpu.written_with_default_check(&self.built.compiled, CPU_READ_IN),
-            "build": self.built.replay,
-            "compiled": self.built.compiled,
+        self.built.result_with(json!({
             "noise_rule": rules::noise_rule(),
             "readings": rules::read(&launches),
             "designed_not_measured": designed_not_measured(&cpu.arch, most_readers, &s.topology),
@@ -319,7 +297,7 @@ impl Bench for PrepReading {
 mod tests {
     use super::*;
     use bench_runner::PINNED_RELEASE;
-    use bench_runner::test_support::{aarch64_level, pinned_profile_mismatch};
+    use bench_runner::test_support::pinned_profile_mismatch;
 
     #[test]
     fn the_pinned_profile_is_the_one_of_the_timed_program() {
@@ -327,17 +305,6 @@ mod tests {
         assert_eq!(
             pinned_profile_mismatch(manifest, "release", &PINNED_RELEASE),
             None
-        );
-    }
-
-    /// The build of the timed program is made in its folder, its target folder at the root
-    /// (the level of the line, `bench_runner::release_build_args`).
-    #[test]
-    fn the_build_line_is_made_in_the_folder_of_the_timed_program() {
-        let m2 = aarch64_level("apple-m2", &["neon"]);
-        assert!(
-            bench_runner::replay_in(TIMED, TIMED_BUILD.build_args(&m2))
-                .starts_with("(cd bench/prep-reglages-lecture/timed && cargo build")
         );
     }
 

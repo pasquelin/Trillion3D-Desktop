@@ -3,6 +3,7 @@
 //! the calling thread, which starts each pass for every reader at once, waits for all of them,
 //! and writes R1 between two passes. Who writes is decided once ([`Writing::of`]).
 
+use crate::fields;
 use crate::forms::{Form, Sources};
 use bench_runner::NANOS_PER_SECOND;
 use bench_runner::whole_nanos;
@@ -38,9 +39,9 @@ impl Writer {
     /// Its name, as the settings and the result write it.
     pub fn id(self) -> &'static str {
         match self {
-            Writer::None => "none",
-            Writer::Rate => "rate",
-            Writer::Continuous => "continuous",
+            Writer::None => fields::NONE,
+            Writer::Rate => fields::RATE,
+            Writer::Continuous => fields::CONTINUOUS,
         }
     }
 

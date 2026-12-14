@@ -30,6 +30,7 @@
 //! The series (C1 at each size, C2 and C3 at each count of producers) run in an order drawn from
 //! the seed the bench's command gives.
 
+use crate::fields;
 use crate::participants;
 use crate::platform::{self, Class};
 use crate::stats::{
@@ -47,18 +48,18 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 pub fn run(args: &Args) -> Result<Value, String> {
-    let sizes: Vec<u64> = args.values("sizes")?;
-    let frames: u64 = args.value("frames")?;
-    let warmup: u64 = args.value("warmup-frames")?;
-    let stealers: usize = args.value("stealers")?;
-    let producers: Vec<usize> = args.values("producers")?;
-    let consumers: usize = args.value("consumers")?;
-    let items: u64 = args.value("items")?;
-    let capacity: usize = args.value("capacity")?;
-    let packet_items: u64 = args.value("packet-items")?;
-    let packet_ops: u64 = args.value("packet-ops")?;
-    let packet_room: usize = args.value("packet-room")?;
-    let seed: u64 = args.value("seed")?;
+    let sizes: Vec<u64> = args.values(fields::SIZES)?;
+    let frames: u64 = args.value(fields::FRAMES)?;
+    let warmup: u64 = args.value(fields::WARMUP_FRAMES)?;
+    let stealers: usize = args.value(fields::STEALERS)?;
+    let producers: Vec<usize> = args.values(fields::PRODUCERS)?;
+    let consumers: usize = args.value(fields::CONSUMERS)?;
+    let items: u64 = args.value(fields::ITEMS)?;
+    let capacity: usize = args.value(fields::CAPACITY)?;
+    let packet_items: u64 = args.value(fields::PACKET_ITEMS)?;
+    let packet_ops: u64 = args.value(fields::PACKET_OPS)?;
+    let packet_room: usize = args.value(fields::PACKET_ROOM)?;
+    let seed: u64 = args.value(fields::SEED)?;
     if producers.contains(&0) || consumers == 0 || capacity == 0 || frames == 0 {
         return Err("producers, consumers, capacity and frames must be positive".into());
     }
@@ -137,25 +138,25 @@ pub fn run(args: &Args) -> Result<Value, String> {
             Series::C3Fitting(p, c) => {
                 // Its producers and consumers are those of its run.
                 c3_fitting = json!({
-                    "processors": processors,
-                    "fits": processors.is_some_and(|n| p + c <= n),
-                    "reading": "producers and consumers together no more than the processors given to the process, in the proportion of the most producers and the consumers asked (rounded to the nearest), at least one of each: on one processor the series does not fit (fits false) and no rule reads it",
-                    "run": array_queue(p, c),
+                    fields::PROCESSORS: processors,
+                    fields::FITS: processors.is_some_and(|n| p + c <= n),
+                    fields::READING: "producers and consumers together no more than the processors given to the process, in the proportion of the most producers and the consumers asked (rounded to the nearest), at least one of each: on one processor the series does not fit (fits false) and no rule reads it",
+                    fields::RUN: array_queue(p, c),
                 });
             }
         }
     }
     Ok(json!({
-        "c3_fitting": c3_fitting,
-        "order_seed": seed,
-        "order": ran,
-        "clock_step": step,
+        fields::C3_FITTING: c3_fitting,
+        fields::ORDER_SEED: seed,
+        fields::ORDER: ran,
+        fields::CLOCK_STEP: step,
         "c1_packet_items": packet_items,
         "c2_c3_packet_operations": packet_ops,
         "c2_c3_unbounded_packet_room": packet_room,
-        "c1_worker_and_stealers": c1,
-        "c2_injector": c2,
-        "c3_array_queue": { "capacity": capacity, "runs": c3 },
+        fields::C1_WORKER_AND_STEALERS: c1,
+        fields::C2_INJECTOR: c2,
+        fields::C3_ARRAY_QUEUE: { fields::CAPACITY: capacity, fields::RUNS: c3 },
     }))
 }
 
@@ -375,16 +376,16 @@ fn worker_and_stealers(
             let result = json!({
                 "owner_posed": posed,
                 "owner_class_read": class,
-                "owner_clock_overhead_ns": clock,
-                "push_ns_per_item": summary(&mut pushes),
-                "pop_ns_per_item": summary(&mut pops),
-                "push_plus_pop_ns_per_item": summary(&mut pushes_plus_pops),
-                "pop_frames_kept": pop_frames_kept,
-                "popped_kept": popped_kept,
-                "allocations_steady": {
+                fields::OWNER_CLOCK_OVERHEAD_NS: clock,
+                fields::PUSH_NS_PER_ITEM: summary(&mut pushes),
+                fields::POP_NS_PER_ITEM: summary(&mut pops),
+                fields::PUSH_PLUS_POP_NS_PER_ITEM: summary(&mut pushes_plus_pops),
+                fields::POP_FRAMES_KEPT: pop_frames_kept,
+                fields::POPPED_KEPT: popped_kept,
+                fields::ALLOCATIONS_STEADY: {
                     "total": total_allocated,
-                    "frames_with_allocations": frames_allocating,
-                    "per_frame": summary(&mut allocated),
+                    fields::FRAMES_WITH_ALLOCATIONS: frames_allocating,
+                    fields::PER_FRAME: summary(&mut allocated),
                 },
                 "popped_by_owner": popped_total,
             });
@@ -415,20 +416,20 @@ fn worker_and_stealers(
             classes.push(class);
         }
         let [success, empty, retry] = &mut per_steal;
-        result["pose_failures"] = json!(platform::pose_failures(&poses));
-        result["items_per_frame"] = json!(n);
-        result["frames"] = json!(frames);
+        result[fields::POSE_FAILURES] = json!(platform::pose_failures(&poses));
+        result[fields::ITEMS_PER_FRAME] = json!(n);
+        result[fields::FRAMES] = json!(frames);
         result["frames_kept"] = json!(frames_kept);
         result["frames_not_kept_after_the_last_full_packet"] = json!(frames - frames_kept);
         result["warmup_frames"] = json!(warmup);
-        result["stealers"] = json!(stealers);
+        result[fields::STEALERS] = json!(stealers);
         result["frames_per_packet"] = json!(frames_per_packet);
         result["timing"] = json!(
             "per full packet of frames: the sum of the packet's timings divided by their count (per stealer for the steals); the statistics are over the packets; the cost of the clock is included here: one pair of reads per steal (steal_clock_overhead_ns, measured in every stealer), one per frame for the pushes and one per frame that popped for the pops (owner_clock_overhead_ns, measured in the owner)"
         );
         result["stealer_classes_read"] = json!(classes);
-        result["steal_clock_overhead_ns"] = clock_summary(&mut steal_clock);
-        result["steal_success_ns"] = summary(success);
+        result[fields::STEAL_CLOCK_OVERHEAD_NS] = clock_summary(&mut steal_clock);
+        result[fields::STEAL_SUCCESS_NS] = summary(success);
         result["steal_empty_ns"] = summary(empty);
         result["steal_retry_ns"] = summary(retry);
         result["steal_attempts_kept"] = json!({
@@ -437,7 +438,7 @@ fn worker_and_stealers(
             "retry": attempts[2],
         });
         result["stolen"] = json!(stolen);
-        result["every_item_taken_once"] = json!(popped + stolen == n * (warmup + frames));
+        result[fields::EVERY_ITEM_TAKEN_ONCE] = json!(popped + stolen == n * (warmup + frames));
         result
     })
 }
@@ -541,10 +542,10 @@ fn per_operation(packets: &mut [Packets], clock: Option<f64>) -> Value {
     }
     let mut means: Vec<f64> = packets.iter_mut().flat_map(|p| p.means.drain(..)).collect();
     let figures = summary(&mut means);
-    let less = figures["p50"].as_f64().zip(clock).map(|(m, k)| m - k);
+    let less = figures[fields::P50].as_f64().zip(clock).map(|(m, k)| m - k);
     json!({
-        "per_packet_ns": figures,
-        "p50_less_the_clock_ns": less,
+        fields::PER_PACKET_NS: figures,
+        fields::P50_LESS_THE_CLOCK_NS: less,
         "packet_operations_at_the_end": { "least": least, "most": most },
         "pooled_packet_operations": most,
         "orphan_means_left_out": orphans,
@@ -739,37 +740,37 @@ fn shared_queue(
         let producer_clock = clock_summary(&mut producer_clock);
         let consumer_clock = clock_summary(&mut consumer_clock);
         let (push_clock, pop_clock) = (
-            producer_clock["kept_mean"].as_f64(),
-            consumer_clock["kept_mean"].as_f64(),
+            producer_clock[fields::KEPT_MEAN].as_f64(),
+            consumer_clock[fields::KEPT_MEAN].as_f64(),
         );
         let [mut pushed, mut refused] = by_outcome(producer_packets);
         let [mut items_got, mut empties, mut retries] = by_outcome(consumer_packets);
         json!({
-            "producers": producers,
-            "consumers": consumers,
-            "items": items,
-            "seconds": seconds,
-            "pose_failures": platform::pose_failures(&poses),
-            "push_ns": pushes.summary(),
+            fields::PRODUCERS: producers,
+            fields::CONSUMERS: consumers,
+            fields::ITEMS: items,
+            fields::SECONDS: seconds,
+            fields::POSE_FAILURES: platform::pose_failures(&poses),
+            fields::PUSH_NS: pushes.summary(),
             "push_refused_full": refusals.count(),
             "push_refused_full_ns": refusals.summary(),
             "wait_for_room_ns": waits.summary(),
             "wait_for_room": "from the first try of an item that met a full queue to its accepted push, the bench's own work between two tries included (each refusal recorded in its histogram and its packet, and a fold of the room of the refusals' packets), the same for C2 and C3; published, read by no rule",
-            "pop_item_ns": got.summary(),
+            fields::POP_ITEM_NS: got.summary(),
             "pop_empty_ns": empty.summary(),
             "pop_retry_ns": retry.summary(),
             "packet_operations": packet_ops,
-            "per_operation": {
-                "push": per_operation(&mut pushed, push_clock),
+            fields::PER_OPERATION: {
+                fields::PUSH: per_operation(&mut pushed, push_clock),
                 "push_refused_full": per_operation(&mut refused, push_clock),
-                "pop_item": per_operation(&mut items_got, pop_clock),
+                fields::POP_ITEM: per_operation(&mut items_got, pop_clock),
                 "pop_empty": per_operation(&mut empties, pop_clock),
                 "pop_retry": per_operation(&mut retries, pop_clock),
             },
             "producer_clock_overhead_ns": producer_clock,
             "consumer_clock_overhead_ns": consumer_clock,
             "timing": "each operation timed alone by its own pair of reads of the clock: the histograms (push_ns, pop_item_ns…) are of single operations, multiples of a step of the clock (the part's clock_step), and give the tail; per_operation sums the same timings, on each thread and for each outcome, over full packets of packet_operations operations at first, the packets of an outcome whose room fills (refusals, empties, retries) doubling at each fold of the room (per_operation.<outcome>.packet_operations_at_the_end), every thread folded to the largest size before the means are pooled (pooled_packet_operations), and gives the statistics of the packets' means, each carrying one pair of reads (producer_clock_overhead_ns, consumer_clock_overhead_ns, measured in every thread), the median also given less its mean (p50_less_the_clock_ns); the operations after the last full packet of a thread are not kept",
-            "allocations_per_1000_items": allocated as f64 * 1000.0 / items as f64,
+            fields::ALLOCATIONS_PER_1000_ITEMS: allocated as f64 * 1000.0 / items as f64,
             "every_item_taken": got.count() == items,
         })
     })

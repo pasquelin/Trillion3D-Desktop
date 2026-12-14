@@ -5,7 +5,11 @@
 //!
 //! Nothing here is timed: every helper runs before or after a timed region.
 
-use bench_runner::busy_round;
+mod classes;
+mod fields;
+
+use bench_runner::busy_rounds;
+use classes::CLASSES;
 use serde_json::{Map, Value, json};
 use std::hint::black_box;
 use std::process::Command;
@@ -58,10 +62,10 @@ impl Series {
     /// The series as the run writes it.
     pub fn to_json(&self) -> Value {
         json!({
-            "id": self.id,
-            "info": self.info,
-            "samples": self.samples,
-            "counters": self.counters,
+            fields::ID: self.id,
+            fields::INFO: self.info,
+            fields::SAMPLES: self.samples,
+            fields::COUNTERS: self.counters,
         })
     }
 }
@@ -146,14 +150,6 @@ impl Drop for Spawned {
     }
 }
 
-/// The number of logical cores the system gives this process.
-pub fn logical_cores() -> usize {
-    thread::available_parallelism().map_or(1, usize::from)
-}
-
-/// Rounds of the load loop between two looks at the stop flag: a few microseconds.
-const ROUNDS_PER_LOOK: u32 = 4096;
-
 /// Load threads that occupy cores with pure computation: an arithmetic chain on registers, no
 /// allocation, no memory shared but the stop flag, no system call. Default class (the class a
 /// thread of the process gets when it sets none): the « normal priority » of the demand.
@@ -192,19 +188,10 @@ impl Load {
 fn compute_until(stop: &AtomicBool, seed: u64) -> u64 {
     let mut x = seed;
     while !stop.load(Ordering::Relaxed) {
-        for _ in 0..ROUNDS_PER_LOOK {
-            x = busy_round(x);
-        }
-        x = black_box(x);
+        x = busy_rounds(x);
     }
     x
 }
-
-/// Five of the six thread classes of `ordonnanceur.md`, each posed by one level of `gdt-cpus`
-/// (its table §3.4), or `unset`: the thread keeps the class it was born with. The sixth,
-/// `FixedRealtime`, is left out: it takes the thread out of the classes for good, and the
-/// design never makes it a default.
-pub const CLASSES: [&str; 6] = ["critical", "prompt", "standard", "economy", "idle", "unset"];
 
 /// Whether `name` is a class this module poses.
 pub fn is_class(name: &str) -> bool {
@@ -378,9 +365,9 @@ pub fn describe() -> Value {
     // The description every measured program gives (its build, the extensions the command
     // checks against the level read), and what this one adds.
     let mut described = bench_runner::build_description();
-    described["counts_allocations"] = json!(COUNTS_ALLOCATIONS);
+    described[fields::COUNTS_ALLOCATIONS] = json!(COUNTS_ALLOCATIONS);
     described["clock_read_ns"] = json!(clock_read_ns(CLOCK_READ_TRIES));
-    described["logical_cores"] = json!(logical_cores());
+    described["logical_cores"] = json!(bench_runner::pair::units_or_one());
     described["pid"] = json!(std::process::id());
     let changes = bench_runner::clock_step_changes();
     if let Err(message) = &changes {
@@ -390,6 +377,13 @@ pub fn describe() -> Value {
         fields.extend(clock_fields(changes, bench_runner::clock_step_ns));
     }
     described
+}
+
+/// Prints [`describe`]: the mode `describe` of every measured program of the benches of commands
+/// that takes it.
+pub fn print_description() -> Result<(), String> {
+    println!("{}", describe());
+    Ok(())
 }
 
 /// The field of the step of the clock, in nanoseconds.

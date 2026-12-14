@@ -84,7 +84,7 @@ pub mod timing;
 mod variables;
 mod variant;
 
-pub use busy_round::{MMIX_INCREMENT, MMIX_MULTIPLIER, busy_round};
+pub use busy_round::{MMIX_INCREMENT, MMIX_MULTIPLIER, ROUNDS_PER_LOOK, busy_rounds};
 pub use cache_line::{
     CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, PAGE_READ_WITH, bytes_from, cache_line_by_sysctl,
     page_by_getconf,
@@ -92,35 +92,42 @@ pub use cache_line::{
 pub use checked_build::{Built, CheckedBuild, Replays, printed_json};
 pub use clock::{
     DEFAULT_CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES, MOST_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR,
-    clock_step_ns,
+    clock_step_ns, clock_step_or_refusal,
 };
-pub use cpu::{CpuLevel, check_no_debug_assertions, machine_cpu, named_level};
-pub use date::{rfc3339_utc, utc_now, utc_stamp};
+pub use cpu::{
+    CpuLevel, PREPARATORY_CPU_LEVEL, check_no_debug_assertions, machine_cpu, named_level,
+};
+pub use date::{
+    SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE, rfc3339_utc, utc_now, utc_stamp,
+};
 pub use fnv::{FNV_OFFSET_BASIS, fnv1a};
 pub use launch::{
-    TimedLaunch, checked_program_exit, printed_launch, program_exit, program_exit_with,
+    DESCRIBE_OPTION, PART_OPTION, TimedLaunch, checked_program_exit, printed_launch, program_exit,
+    program_exit_with,
 };
 pub use load_limit::{
     CoreLevels, DEFAULT_SAME_LEVEL_PERCENT, DERIVED, LEAST_LOAD_LIMIT_PERCENT, LoadLimit,
-    MOST_SAME_LEVEL_PERCENT, ONE_CORE_PERCENT, load_limit_rule, machine_core_levels,
+    MOST_SAME_LEVEL_PERCENT, ONE_CORE_PERCENT, WHOLE_PERCENT, load_limit_rule, machine_core_levels,
 };
 pub use noise::{
-    BELOW_THE_CLOCK, DEFAULT_NOISE_IQR_PERMILLE, GAP_NOT_MEASURED, Gap, IN_THE_NOISE,
-    LEAST_NOISE_IQR_PERMILLE, MOST_NOISE_IQR_PERMILLE, noise_gap, noise_gap_of_means, noise_iqrs,
-    noise_rule_text, noise_rule_text_with_the_clock, noise_threshold,
+    BELOW_THE_CLOCK, DEFAULT_NOISE_IQR_PERMILLE, DESIGNED_NOT_MEASURED_HERE, Gap, IN_THE_NOISE,
+    LEAST_NOISE_IQR_PERMILLE, MOST_NOISE_IQR_PERMILLE, NOT_MEASURED, case_not_measured,
+    machine_blocked_here, noise_gap, noise_gap_of_means, noise_iqrs, noise_rule_text,
+    noise_rule_text_with_the_clock, noise_threshold,
 };
 pub use params_reader::{
-    MILLIS_PER_SECOND, NANOS_PER_MICRO, NANOS_PER_MILLI, NANOS_PER_SECOND, ParamsReader,
+    MILLIS_PER_SECOND, NANOS_PER_MICRO, NANOS_PER_MILLI, NANOS_PER_SECOND, PARAMS, ParamsReader,
     millis_to_nanos,
 };
 pub use profile::{
-    PINNED_GAME_RELEASE, PINNED_RELEASE, PINNED_RELEASE_STRIP, back_to_root, cargo_line,
-    config_args, pinned_release_stripped, release_build_args, release_build_args_with,
-    released_program, replay_in,
+    GAME_RELEASE, PINNED_DEV, PINNED_GAME_RELEASE, PINNED_RELEASE, PINNED_RELEASE_STRIP,
+    REPOSITORY_CARGO_CONFIG, back_to_root, cargo_line, config_args, pinned_release_stripped,
+    release_build_args, release_build_args_with, released_program, replay_in,
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
 pub use split_mix::{SPLIT_MIX_STEP, SplitMix64, order_by, shuffle_by};
+pub use thermal::notified_thermal_level;
 pub use thread_class::{CLASS_NAMES, CLASS_NOT_READ, thread_class};
 #[cfg(target_os = "macos")]
 pub use thread_class::{class_name, thread_class_raw};
@@ -159,8 +166,12 @@ pub struct Context {
     pub settings: MachineSettings,
 }
 
+/// The part of a run that most benches judge at rest ([`Context::not_at_rest_around`]): one
+/// launch of a measured program.
+pub const THE_LAUNCH: &str = "the launch";
+
 impl Context {
-    /// Why the machine was not at rest around a part `what` of the run (« the launch »), from
+    /// Why the machine was not at rest around a part `what` of the run ([`THE_LAUNCH`]), from
     /// its conditions `before` and `after` it ([`Machine::conditions`]): the rule a run is
     /// judged by, with the limits in force for this run; empty when at rest. A thermal pressure
     /// the system does not give is not held against the machine.
@@ -204,6 +215,37 @@ pub trait Bench {
     fn run(&mut self, context: &Context) -> Result<Value, Stop>;
 }
 
+/// The methods of an `impl Bench` that only name the bench, written once: [`Bench::name`], the
+/// name of the package of the crate that writes the macro (`env!("CARGO_PKG_NAME")`, which
+/// `bench_runner::main` holds to the name of its program and `dev.bench.check` to its folder),
+/// [`Bench::programs`] (`programs`), [`Bench::manifest_dir`], the folder of that manifest
+/// (`env!("CARGO_MANIFEST_DIR")`), both read where the macro is expanded, which a function of this
+/// crate could not read, and [`Bench::default_output`] when its file does not depend on the
+/// settings read (`default_output`, optional: a bench whose file the settings choose writes that
+/// method itself).
+#[macro_export]
+macro_rules! bench_identity {
+    ($(default_output: $output:expr,)? programs: $programs:expr $(,)?) => {
+        fn name(&self) -> &'static str {
+            env!("CARGO_PKG_NAME")
+        }
+
+        $(
+            fn default_output(&self) -> &'static str {
+                $output
+            }
+        )?
+
+        fn manifest_dir(&self) -> &'static str {
+            env!("CARGO_MANIFEST_DIR")
+        }
+
+        fn programs(&self) -> &'static [&'static str] {
+            $programs
+        }
+    };
+}
+
 /// The words that follow Cargo when `dev.bench.run` launches the bench `name` from the root of
 /// the repository, before the words of the bench: its project (`bench/<name>`), the versions of
 /// its lock file and never others (`--locked`), into its own build folder
@@ -227,6 +269,12 @@ pub fn launch_line(name: &str) -> String {
     format!("{CARGO} {}", launch_words(name).join(" "))
 }
 
+/// Fixed (format): the bytes of the word of four bytes the benches of `t3dd_gpu` fill and copy: a
+/// band fills one, and a copy of buffer holds whole ones (`FILL_ALIGN` of `t3dd_gpu`, which a test of
+/// `bench/timed-gpu` holds equal to this one, against the crate of the current tree); the
+/// command, which never links the crate, checks its settings with it.
+pub const WORD_BYTES: u64 = 4;
+
 /// Fixed (structure): the folder of the benches, under the root of the repository: the one of
 /// the tooling.
 pub const BENCH_FOLDER: &str = "bench";
@@ -235,8 +283,8 @@ pub const BENCH_FOLDER: &str = "bench";
 /// (`target/bench/<name>`).
 pub const BENCH_TARGET: &str = "target/bench";
 
-/// Fixed (structure): the program that builds and runs a bench.
-const CARGO: &str = "cargo";
+/// Fixed (structure): the program that builds and runs a bench, and every build of the benches.
+pub const CARGO: &str = "cargo";
 
 /// Why a run stopped, and its exit status.
 #[derive(Debug)]
@@ -647,10 +695,27 @@ pub const NOT_ALLOWED: &str = "0";
 /// `<name>: <message>`: how a tool that runs the bench finds that line among the others.
 pub const AFTER_THE_NAME: &str = ": ";
 
+/// Writes a line of progress on the error output, `<package>: <text>` ([`AFTER_THE_NAME`]), the
+/// package whose crate writes the macro naming itself (`env!("CARGO_PKG_NAME")`) and `text`
+/// written as `format!` writes it: the one writing of the head of such a line, for a bench and
+/// for the programs it measures.
+#[macro_export]
+macro_rules! say {
+    ($($text:tt)+) => {
+        eprintln!(
+            "{}{}{}",
+            env!("CARGO_PKG_NAME"),
+            $crate::AFTER_THE_NAME,
+            format_args!($($text)+)
+        )
+    };
+}
+
 /// The option of a bench that makes its run a trial.
 pub const TRIAL_OPTION: &str = "--trial";
 
-/// The option of a bench that names the file of its result.
+/// The option of a bench that names the file of its result, and the word of the launch of a
+/// measured program that names the file of its own.
 pub const OUTPUT_OPTION: &str = "--output";
 
 /// Runs `bench` with the machine side around it; the exit status of the process.
@@ -730,13 +795,11 @@ pub fn build_environment_or_stop(
     environment_or_stop(variables::process_environment(), refuses, records, what)
 }
 
-/// What a bench that builds one timed program keeps between its steps: the environment its
-/// build sees, the versions and the toolchain it was built with, the CPU level of the machine
-/// (read in its build) and what the program says it was compiled for.
+/// What a bench that builds one timed program keeps between its steps: the versions and the
+/// toolchain it was built with, the CPU level of the machine (read in its build) and what the
+/// program says it was compiled for.
 #[derive(Default)]
 pub struct TimedBuild {
-    /// The environment of the build, refused or recorded ([`rust_build_environment_or_stop`]).
-    pub environment: Map<String, Value>,
     /// The versions of what the program is built with.
     pub versions: Value,
     /// The toolchain of the build.
@@ -747,6 +810,82 @@ pub struct TimedBuild {
     pub compiled: Value,
     /// The build, as a line that runs again from the root (`Built::replay`).
     pub replay: String,
+}
+
+/// The timed program `part` (a text written in the source) of the bench whose crate writes the
+/// macro, named by its package (`env!("CARGO_PKG_NAME")`, the bench's name): its project in
+/// `bench/<bench>/<part>` ([`BENCH_FOLDER`]), built into `target/bench/<bench>-<part>`
+/// ([`BENCH_TARGET`]), the program `<bench>-<part>`, and the packages whose version its result
+/// records (`recorded`). The one writing of the names of a timed program from its bench's name, in
+/// a constant (`concat!`, which only texts written in the source take: a test holds the two
+/// folders to [`BENCH_FOLDER`] and [`BENCH_TARGET`]).
+#[macro_export]
+macro_rules! timed_program {
+    ($part:literal, $recorded:expr $(,)?) => {
+        $crate::TimedProgram {
+            bench: env!("CARGO_PKG_NAME"),
+            folder: $crate::timed_folder!($part),
+            build_folder: $crate::timed_build_folder!($part),
+            recorded_packages: $recorded,
+            program: $crate::timed_program_name!($part),
+        }
+    };
+}
+
+/// The result file of the bench whose crate writes the macro, relative to the root of the
+/// repository: `bench/resultats/<site>/<bench><end>.json` ([`RESULTS`]), `site` the folder of its
+/// building site (`"P1"`), `end` what names one of its results apart (`"-tour2"`; none by
+/// default), the bench named by its package (`env!("CARGO_PKG_NAME")`). The one writing of it, in
+/// a constant (`concat!`).
+#[macro_export]
+macro_rules! result_file {
+    ($site:literal) => {
+        $crate::result_file!($site, "")
+    };
+    ($site:literal, $end:literal) => {
+        concat!(
+            "bench/resultats/",
+            $site,
+            "/",
+            env!("CARGO_PKG_NAME"),
+            $end,
+            ".json"
+        )
+    };
+}
+
+/// The folder of the timed program `part` (a text written in the source) of the bench whose crate
+/// writes the macro, or any other folder or file of the bench (a witness, its data), relative to
+/// the root of the repository: `bench/<bench>/<part>` ([`BENCH_FOLDER`]), the bench named by its
+/// package (`env!("CARGO_PKG_NAME")`). The one writing of it, in a constant (`concat!`), for
+/// [`timed_program!`], the frame of a bench of two builds (`pair::Frame`) and the benches.
+#[macro_export]
+macro_rules! timed_folder {
+    ($part:literal) => {
+        concat!("bench/", env!("CARGO_PKG_NAME"), "/", $part)
+    };
+}
+
+/// The build folder of the timed program `part` (a text written in the source) of the bench whose
+/// crate writes the macro, relative to the root of the repository: `target/bench/<bench>-<part>`
+/// ([`BENCH_TARGET`]), named after its program ([`timed_program_name!`]). The one writing of it, in
+/// a constant (`concat!`); a build of the same program in another form adds its own end to it.
+#[macro_export]
+macro_rules! timed_build_folder {
+    ($part:literal) => {
+        concat!("target/bench/", $crate::timed_program_name!($part))
+    };
+}
+
+/// The program of the timed program `part` (a text written in the source) of the bench whose crate
+/// writes the macro, as Cargo builds it and `ps` names it: `<bench>-<part>`, the bench named by its
+/// package. The one writing of it, in a constant (`concat!`), for [`timed_program!`] and the frame
+/// of a bench of two builds (`pair::Frame`).
+#[macro_export]
+macro_rules! timed_program_name {
+    ($part:literal) => {
+        concat!(env!("CARGO_PKG_NAME"), "-", $part)
+    };
 }
 
 /// The timed program of a bench, as [`TimedBuild::build_at_machine_level`] builds it: built for
@@ -776,6 +915,14 @@ impl TimedProgram<'_> {
         released_program(&root.join(self.build_folder), self.program)
     }
 
+    /// The command that launches the program built under `root` on its part `part`, given
+    /// `params` ([`add_part`]); the caller adds what else it gives.
+    pub fn part_command(&self, root: &Path, part: &str, params: &Value) -> Command {
+        let mut command = Command::new(self.program_path(root));
+        add_part(&mut command, part, &params.to_string());
+        command
+    }
+
     /// The arguments of `cargo`, run in the folder of the program, that build its variant
     /// `variant` for the host and at the level of `cpu`, into a folder of its own under the build
     /// folder, with the pinned profile `pinned` and the features `features` (none when empty).
@@ -802,7 +949,47 @@ impl TimedProgram<'_> {
     }
 }
 
+/// Where the CPU level of the build of a timed program is read, written in the result with it
+/// ([`TimedBuild::result_with`]).
+const TIMED_CPU_READ_IN: &str = "the folder of the timed program (its toolchain)";
+
 impl TimedBuild {
+    /// `written`, the settings of the bench as its result writes them, with the environment its
+    /// build will see (`build_environment`): refused when a variable would change the build
+    /// ([`rust_build_environment_or_stop`]).
+    pub fn with_build_environment(mut written: Value) -> Result<Value, Stop> {
+        written["build_environment"] = json!(rust_build_environment_or_stop()?);
+        Ok(written)
+    }
+
+    /// The CPU level of the build, read by [`build_at_machine_level`](Self::build_at_machine_level).
+    pub fn cpu_level(&self) -> Result<&CpuLevel, Stop> {
+        read_before(&self.cpu, THE_CPU_LEVEL)
+    }
+
+    /// The result of a bench of one timed program: what its build was (`toolchain`,
+    /// `resolved_versions`, `cpu_level`, `build`, `compiled`), then the fields of `rest`, an
+    /// object, in their order.
+    pub fn result_with(&self, rest: Value) -> Result<Value, Stop> {
+        let cpu = self.cpu_level()?;
+        let mut result = Map::new();
+        result.insert("toolchain".into(), self.toolchain.clone());
+        result.insert("resolved_versions".into(), self.versions.clone());
+        result.insert(
+            "cpu_level".into(),
+            cpu.written_with_default_check(&self.compiled, TIMED_CPU_READ_IN),
+        );
+        result.insert("build".into(), json!(self.replay));
+        result.insert("compiled".into(), self.compiled.clone());
+        let Value::Object(rest) = rest else {
+            return Err(Stop::Failed(format!(
+                "the result of a timed program is an object, not {rest}"
+            )));
+        };
+        result.extend(rest);
+        Ok(Value::Object(result))
+    }
+
     /// Builds `timed` at the CPU level of the machine, the log of the build in `raw`: keeps the
     /// versions of the recorded packages, the toolchain, the CPU level and what the program says
     /// it was compiled for, refused when it is not the build asked for.
@@ -826,7 +1013,7 @@ impl TimedBuild {
             log: &context.raw.join("build.log"),
             what: &cpu.build_named("the build"),
             program: &timed.program_path(&context.root),
-            describe: &["--describe"],
+            describe: &[DESCRIBE_OPTION],
         }
         .run(&|compiled| cpu.check_release_described(compiled))?;
         let compiled = built.compiled;
@@ -1310,7 +1497,12 @@ fn arguments(args: &[String]) -> Result<(bool, Option<String>), Stop> {
                     )));
                 }
             },
-            other => return Err(Stop::Usage(format!("unknown argument '{other}'; {usage}"))),
+            other => {
+                return Err(Stop::Usage(format!(
+                    "{}; {usage}",
+                    unknown("argument", other)
+                )));
+            }
         }
     }
     Ok((trial, output))
@@ -1346,7 +1538,7 @@ fn drive(bench: &mut dyn Bench) -> Result<String, Stop> {
     let cooldown = settings.cooldown_seconds();
     let kept = settings.clone();
     let session = Session::open(&root, trial, settings, bench.programs(), &machine_lock())?;
-    fs::create_dir_all(&raw).map_err(|e| Stop::Failed(format!("{}: {e}", raw.display())))?;
+    fs::create_dir_all(&raw).map_err(failed_on(&raw))?;
     let context = Context {
         root: root.clone(),
         raw,
@@ -1682,7 +1874,7 @@ fn verdicts(seen: &Observed) -> (Vec<String>, Vec<String>, Vec<String>) {
 
     let mut not_at_rest = Vec::new();
     if seen.trial {
-        not_at_rest.push("a trial does not wait for a quiet machine".to_owned());
+        not_at_rest.push(TRIAL_NOT_AT_REST.to_owned());
     }
     if !seen.wait.quiet {
         not_at_rest.push(format!(
@@ -1713,6 +1905,8 @@ fn verdicts(seen: &Observed) -> (Vec<String>, Vec<String>, Vec<String>) {
     (not_at_rest, integrity, not_read)
 }
 
+/// Why a trial is never read at rest: it does not wait.
+const TRIAL_NOT_AT_REST: &str = "a trial does not wait for a quiet machine";
 /// The total load of the other programs in the conditions, in percent of one core; `null`
 /// when not read.
 const LOAD_PERCENT: &str = "load_percent";
@@ -1786,7 +1980,7 @@ fn conditions_not_at_rest(
 ) -> Vec<String> {
     let mut because = Vec::new();
     if trial {
-        because.push("a trial does not wait for a quiet machine".to_owned());
+        because.push(TRIAL_NOT_AT_REST.to_owned());
     }
     for &(when, conditions) in readings {
         match conditions[LOAD_PERCENT].as_u64() {
@@ -1903,15 +2097,15 @@ fn variables_named(
 /// `text` into a file that does not exist yet: never over a file that appeared meanwhile.
 pub fn write_new(target: &Path, text: &str) -> Result<(), String> {
     if let Some(folder) = target.parent() {
-        fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        fs::create_dir_all(folder).map_err(io_failed_on(folder))?;
     }
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(target)
-        .map_err(|e| format!("{}: {e}", target.display()))?;
+        .map_err(io_failed_on(target))?;
     file.write_all(text.as_bytes())
-        .map_err(|e| format!("{}: {e}", target.display()))
+        .map_err(io_failed_on(target))
 }
 
 /// Writes `value` to `path`, one field per line, ending with a line break, in place of what was
@@ -1920,7 +2114,7 @@ pub fn write_new(target: &Path, text: &str) -> Result<(), String> {
 pub fn write_json(path: &Path, value: &Value) -> Result<(), String> {
     File::create(path)
         .and_then(|mut file| stream_json(&mut file, value, true))
-        .map_err(|e| format!("{}: {e}", path.display()))
+        .map_err(io_failed_on(path))
 }
 
 /// The JSON of `file`, or why it is not read, the file named: the one reading of a JSON file of
@@ -1930,7 +2124,7 @@ pub fn read_json(file: &Path) -> Result<Value, String> {
     std::fs::read_to_string(file)
         .map_err(|e| e.to_string())
         .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
-        .map_err(|e| format!("{}: {e}", file.display()))
+        .map_err(|e| said_on(file, &e))
 }
 
 /// Writes `value` to `out`, one field per line when `pretty`, ending with a line break: streamed
@@ -2015,8 +2209,7 @@ impl MachineLock {
         let handle = locked_or_refused(file)?;
         let holder = holder_file(file);
         // Written while the lock is held: no other run writes it meanwhile.
-        fs::write(&holder, std::process::id().to_string())
-            .map_err(|e| Stop::Failed(format!("{}: {e}", holder.display())))?;
+        fs::write(&holder, std::process::id().to_string()).map_err(failed_on(&holder))?;
         Ok(MachineLock {
             file: handle,
             holder,
@@ -2032,9 +2225,7 @@ impl MachineLock {
 pub fn machine_free(lock: &Path) -> Result<(), Stop> {
     let handle = locked_or_refused(lock)?;
     // Released before the file is closed, as a [`MachineLock`] is.
-    handle
-        .unlock()
-        .map_err(|e| Stop::Failed(format!("{}: {e}", lock.display())))
+    handle.unlock().map_err(failed_on(lock))
 }
 
 /// The file `file`, opened and locked; refused when another run holds the lock, with the process
@@ -2046,7 +2237,7 @@ fn locked_or_refused(file: &Path) -> Result<File, Stop> {
         .create(true)
         .truncate(false)
         .open(file)
-        .map_err(|e| Stop::Failed(format!("{}: {e}", file.display())))?;
+        .map_err(failed_on(file))?;
     match handle.try_lock() {
         Ok(()) => Ok(handle),
         Err(TryLockError::WouldBlock) => {
@@ -2063,7 +2254,7 @@ fn locked_or_refused(file: &Path) -> Result<File, Stop> {
                 ),
             ))
         }
-        Err(TryLockError::Error(e)) => Err(Stop::Failed(format!("{}: {e}", file.display()))),
+        Err(TryLockError::Error(e)) => Err(failed_on(file)(e)),
     }
 }
 
@@ -2646,13 +2837,13 @@ pub fn stat_fields_after_name(line: &[u8]) -> Option<(u32, std::str::SplitWhites
 /// its file is not listed.
 #[cfg(any(target_os = "linux", test))]
 fn proc_lineage(folder: &Path) -> Result<Vec<Lineage>, String> {
-    let entries = fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let entries = fs::read_dir(folder).map_err(io_failed_on(folder))?;
     let mut members = Vec::new();
     // One path and one buffer, reused for every process.
     let mut path = folder.to_path_buf();
     let mut bytes = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|e| format!("{}: {e}", folder.display()))?;
+        let entry = entry.map_err(io_failed_on(folder))?;
         let name = entry.file_name();
         if name.to_str().and_then(|n| n.parse::<u32>().ok()).is_none() {
             continue;
@@ -3083,9 +3274,9 @@ pub fn machine_facts() -> Value {
     json!({
         "model": sysctl("hw.model"),
         "chip": sysctl("machdep.cpu.brand_string"),
-        "performance_cores": sysctl("hw.perflevel0.physicalcpu"),
+        "performance_cores": sysctl(PERFORMANCE_CORES_KEY),
         "efficiency_cores": sysctl("hw.perflevel1.physicalcpu"),
-        "memory_bytes": sysctl("hw.memsize"),
+        "memory_bytes": sysctl(MEMORY_BYTES_KEY),
         "os": { "name": sw("-productName"), "version": sw("-productVersion"), "build": sw("-buildVersion") },
     })
 }
@@ -3112,6 +3303,38 @@ pub fn git_command(folder: &Path) -> Command {
 /// What `program` prints, trimmed; its error, when it cannot run or fails.
 pub fn text(program: &str, args: &[&str]) -> Result<String, String> {
     output_of(program, Command::new(program).args(args))
+}
+
+/// The cases of `next`, a later run of the same `of` (a build, a variant), each with the case of
+/// `base` of the same rank, both runs holding `cases`: refused when one has none, when their
+/// counts differ, or when two cases of the same rank do not have the same `id`. A missing case is
+/// a failure, never a skip. The one pairing of the runs of the benches that merge them.
+pub fn paired_cases<'a>(
+    base: &'a mut Value,
+    next: &'a Value,
+    of: &str,
+) -> Result<Vec<(&'a mut Value, &'a Value)>, String> {
+    let (Some(cases), Some(others)) = (base["cases"].as_array_mut(), next["cases"].as_array())
+    else {
+        return Err("a run has no cases".into());
+    };
+    if cases.len() != others.len() {
+        return Err(format!("two runs of a {of} have different cases"));
+    }
+    cases
+        .iter_mut()
+        .zip(others)
+        .map(|(case, other)| {
+            if case["id"] == other["id"] {
+                Ok((case, other))
+            } else {
+                Err(format!(
+                    "two runs differ: {} and {}",
+                    case["id"], other["id"]
+                ))
+            }
+        })
+        .collect()
 }
 
 /// Adds the samples of `other`, a later run of the same timing, to `timing`: its samples under
@@ -3159,6 +3382,18 @@ pub fn joined(values: &[u64], separator: &str) -> String {
         .collect::<Vec<_>>()
         .join(separator)
 }
+
+/// The key of `sysctl` that gives the physical cores of the fastest level, on the systems of
+/// Apple.
+pub const PERFORMANCE_CORES_KEY: &str = "hw.perflevel0.physicalcpu";
+/// The key of `sysctl` that gives the logical cores of the fastest level, on the systems of Apple.
+pub const PERFORMANCE_LOGICAL_CORES_KEY: &str = "hw.perflevel0.logicalcpu";
+/// The key of `sysctl` that gives the count of levels of cores, on the systems of Apple.
+pub const CORE_LEVELS_KEY: &str = "hw.nperflevels";
+/// The key of `sysctl` that gives the cache line, in bytes (macOS and the BSDs).
+pub const CACHE_LINE_KEY: &str = "hw.cachelinesize";
+/// The key of `sysctl` that gives the memory of the machine, in bytes, on the systems of Apple.
+pub const MEMORY_BYTES_KEY: &str = "hw.memsize";
 
 /// The whole number the system gives for `key` (`sysctl -n`, on macOS and the BSDs); `None` when
 /// it is not read or not a number.
@@ -3225,6 +3460,39 @@ pub fn read_before<'a, T>(slot: &'a Option<T>, what: &str) -> Result<&'a T, Stop
     slot.as_ref().ok_or_else(|| not_read_before(what))
 }
 
+/// Adds to `command` its part `part` and the settings `params` it is given ([`PART_OPTION`],
+/// [`PARAMS`]): the one writing of a launch of a part of a measured program, whatever launches
+/// it; the caller adds what else it gives.
+pub fn add_part<'c>(command: &'c mut Command, part: &str, params: &str) -> &'c mut Command {
+    command.args([PART_OPTION, part, PARAMS, params])
+}
+
+/// What names the settings of a bench, which [`Bench::settings`] read, in the refusal of
+/// [`read_before`]: the one name of them for every bench.
+pub const THE_SETTINGS: &str = "the settings";
+/// What names the CPU level of a build in the refusal of [`read_before`]: the one name of it for
+/// every bench.
+pub const THE_CPU_LEVEL: &str = "the CPU level";
+
+/// The refusal of a name of the kind `kind` (a part, a mode, a shape…) that is none of those
+/// known: `unknown <kind> '<name>'`, the one writing of it for the benches and their measured
+/// programs.
+pub fn unknown(kind: &str, name: &str) -> String {
+    format!("unknown {kind} '{name}'")
+}
+
+/// [`unknown`] in a measured program, which lists the words it knows at the head of its source:
+/// `unknown <kind> '<name>'; see the head of src/main.rs`.
+pub fn unknown_in_program(kind: &str, name: &str) -> String {
+    format!("{}; see the head of src/main.rs", unknown(kind, name))
+}
+
+/// [`unknown`], then the names known (`known`, as the caller lists them): `unknown <kind>
+/// '<name>'; known: <known>`.
+pub fn unknown_among(kind: &str, name: &str, known: &str) -> String {
+    format!("{}; known: {known}", unknown(kind, name))
+}
+
 /// The refusal of a step that reads `what` (the settings, the CPU level, a build) before the
 /// step that writes it ran: only a fault of the bench's order; `what` named, so that the fault
 /// is found.
@@ -3251,7 +3519,7 @@ pub fn recorded_versions_with(
 ) -> Result<Vec<Value>, Stop> {
     let mut args = vec!["metadata", "--format-version", "1", "--locked"];
     args.extend_from_slice(more);
-    let metadata = text_in(folder, "cargo", &args).map_err(Stop::Failed)?;
+    let metadata = text_in(folder, CARGO, &args).map_err(Stop::Failed)?;
     let metadata = json_of("cargo metadata", &metadata)?;
     let mut versions: Vec<Value> = metadata["packages"]
         .as_array()
@@ -3264,18 +3532,35 @@ pub fn recorded_versions_with(
     Ok(versions)
 }
 
+/// Fixed (format): what starts a progress line of Cargo for a crate it compiles.
+const COMPILING: &str = "Compiling ";
+
+/// The crates a build of Cargo compiled, from the progress lines of its log `log`, in their order:
+/// the one reading of those lines of the benches.
+pub fn compiled_crates(log: &str) -> impl Iterator<Item = &str> {
+    log.lines()
+        .filter_map(|line| line.trim_start().strip_prefix(COMPILING))
+        .filter_map(|line| line.split_whitespace().next())
+}
+
+/// Runs `cargo`, `command` as its caller set it up, to its end: its seconds, wall clock, and what
+/// it said; refused when it does not start. The one timing of a build of Cargo of the benches.
+pub fn timed_cargo(command: &mut Command) -> Result<(f64, std::process::Output), Stop> {
+    let started = Instant::now();
+    let output = command.output().map_err(not_run(CARGO))?;
+    Ok((started.elapsed().as_secs_f64(), output))
+}
+
 /// Runs `cargo` with `args` in `folder` to its end, its standard input closed, and keeps what it
 /// said, output then errors, in `log`: its seconds, wall clock. A build that fails is refused,
 /// `what` failed, its log named.
 pub fn logged_cargo(folder: &Path, args: &[String], log: &Path, what: &str) -> Result<f64, Stop> {
-    let started = Instant::now();
-    let output = Command::new("cargo")
-        .args(args)
-        .current_dir(folder)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-    let seconds = started.elapsed().as_secs_f64();
+    let (seconds, output) = timed_cargo(
+        Command::new(CARGO)
+            .args(args)
+            .current_dir(folder)
+            .stdin(Stdio::null()),
+    )?;
     let mut text = output.stdout;
     text.extend(output.stderr);
     fs::write(log, &text).map_err(failed_on(log))?;
@@ -3288,9 +3573,26 @@ pub fn logged_cargo(folder: &Path, args: &[String], log: &Path, what: &str) -> R
     Ok(seconds)
 }
 
+/// The refusal of the program `program` that could not be run, which names it.
+pub fn not_run(program: &str) -> impl FnOnce(std::io::Error) -> Stop + '_ {
+    move |e| Stop::Failed(format!("{program}: {e}"))
+}
+
+/// The words of the failure `e` on the file `path`, which name it: `<path>: <e>`, the one writing
+/// of them ([`failed_on`], [`io_failed_on`]).
+fn said_on(path: &Path, e: &dyn std::fmt::Display) -> String {
+    format!("{}: {e}", path.display())
+}
+
 /// The refusal of a failure on the file `path`, which names it.
 pub fn failed_on<E: std::fmt::Display>(path: &Path) -> impl FnOnce(E) -> Stop + '_ {
-    move |e| Stop::Failed(format!("{}: {e}", path.display()))
+    move |e| Stop::Failed(said_on(path, &e))
+}
+
+/// The words of a failure of the system on the file `path`, which name it, for what answers with
+/// words rather than a [`Stop`] (a measured program, a step that reads its own folder).
+pub fn io_failed_on(path: &Path) -> impl FnOnce(std::io::Error) -> String + '_ {
+    move |e| said_on(path, &e)
 }
 
 /// The order of `count` variants in run `run`: A, B, C, then B, C, A… so that no variant
@@ -3374,8 +3676,7 @@ pub(crate) fn hidden_json(value: &Value) -> Result<String, String> {
 
 /// Writes `value` to `path` as a result writes it (`hidden_json`), in place of what was there.
 pub fn write_hidden_json(path: &Path, value: &Value) -> Result<(), String> {
-    hidden_json(value)
-        .and_then(|text| std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display())))
+    hidden_json(value).and_then(|text| std::fs::write(path, text).map_err(io_failed_on(path)))
 }
 
 /// `text` with the system's temporary folder written `<temp>` (under both of its names: as the
@@ -3550,7 +3851,7 @@ impl Resolved {
 
 /// The folder the setting `setting` gives for a bench's files: its text, or the system's
 /// temporary folder when it is not set, made absolute against the current folder.
-pub fn given_folder(setting: &str) -> Result<PathBuf, Stop> {
+fn given_folder(setting: &str) -> Result<PathBuf, Stop> {
     let given = match setting_text(setting)? {
         Some(path) => PathBuf::from(path),
         None => env::temp_dir(),
@@ -3563,16 +3864,38 @@ pub fn given_folder(setting: &str) -> Result<PathBuf, Stop> {
         .join(given))
 }
 
+/// Fixed (structure): where Linux mounts its folder of devices, read for the levels of the cores
+/// (`load_limit`) and the thermal zones (`thermal`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) const DEVICES_ROOT: &str = "/sys";
+
+/// Fixed (structure): what starts the name of a bench's own folder outside the repository, the
+/// name of the bench following ([`own_folder_name`]).
+const OWN_FOLDER_PREFIX: &str = "t3dd-";
+
+/// The name of the own folder of the bench `bench` outside the repository: `t3dd-<bench>`, the
+/// one writing of it.
+pub fn own_folder_name(bench: &str) -> String {
+    format!("{OWN_FOLDER_PREFIX}{bench}")
+}
+
+/// The own folder of the bench `bench` ([`own_folder_name`]) in the folder the setting `setting`
+/// gives (`given_folder`: the system's temporary folder by default), resolved and refused
+/// inside the repository at `root` (`bench_folder_in`).
+pub fn bench_folder(root: &Path, setting: &str, bench: &str) -> Result<Resolved, Stop> {
+    bench_folder_in(
+        root,
+        setting,
+        &given_folder(setting)?,
+        &own_folder_name(bench),
+    )
+}
+
 /// The bench's own folder `name` in the folder `given` (absolute) that the setting `setting`
 /// gives, as the system will resolve it ([`resolved`]): refused with a `..` after a folder not
 /// made yet, or inside the repository at `root`. The bench's folder is the one compared, the one
 /// the bench makes and works in: a link of that name in `given` could lead into the repository.
-pub fn bench_folder(
-    root: &Path,
-    setting: &str,
-    given: &Path,
-    name: &str,
-) -> Result<Resolved, Stop> {
+fn bench_folder_in(root: &Path, setting: &str, given: &Path, name: &str) -> Result<Resolved, Stop> {
     let own = resolved(&given.join(name)).map_err(|e| Stop::Usage(format!("{setting}: {e}")))?;
     if in_repository(root, &own.folder) {
         return Err(Stop::Usage(format!(
@@ -3582,6 +3905,13 @@ pub fn bench_folder(
     }
     Ok(own)
 }
+
+/// Fixed (structure): the name of a run folder in a bench's own folder ([`RunFolder::make_marked`]):
+/// this, then the number of the process.
+const RUN_PREFIX: &str = "run-";
+/// Fixed (structure): what ends the name of the mark of a run folder, after a dot and the name of
+/// the bench ([`RunFolder::make_marked`]).
+const RUN_MARK_SUFFIX: &str = "-run";
 
 /// A run folder in a bench's own folder, removed when dropped, whatever the end of the run;
 /// then the folders that making the bench's folder made, the bench's folder among them, while
@@ -3597,23 +3927,22 @@ pub struct RunFolder {
 impl RunFolder {
     /// Makes the bench's folder, removes there the run folders an interrupted run left, then
     /// makes the run folder of this process and marks it, the same step: the run folder is
-    /// `prefix` then the number of the process, and its mark the empty file `marker` in it. A
-    /// left run folder is one whose name starts with `prefix` and that holds `marker`: never a
-    /// folder of another name, nor one without the mark. The bench holds the machine's lock
-    /// ([`main`]), so no other run of it is going on. `who` names the bench in a message; gives
-    /// the folder and the names removed.
+    /// `RUN_PREFIX` then the number of the process, and its mark the empty file `.<who>-run` in
+    /// it, `who` the bench, which a message names too. A left run folder is one whose name starts
+    /// with `RUN_PREFIX` and that holds the mark: never a folder of another name, nor one
+    /// without the mark. The bench holds the machine's lock ([`main`]), so no other run of it is
+    /// going on. Gives the folder and the names removed.
     pub fn make_marked(
         bench: &Resolved,
-        prefix: &str,
-        marker: &str,
         who: &'static str,
     ) -> Result<(RunFolder, Vec<String>), Stop> {
-        let run_name = format!("{prefix}{}", std::process::id());
-        let left = |own: &Path| remove_marked_runs(own, prefix, marker);
+        let run_name = format!("{RUN_PREFIX}{}", std::process::id());
+        let marker = format!(".{who}{RUN_MARK_SUFFIX}");
+        let left = |own: &Path| remove_marked_runs(own, RUN_PREFIX, &marker);
         let (folder, removed) = RunFolder::make_with(bench, &run_name, who, left)?;
-        let mark = folder.run.join(marker);
+        let mark = folder.run.join(&marker);
         // Dropped on a failure: the run folder is removed with it.
-        fs::write(&mark, "").map_err(|e| Stop::Failed(format!("{}: {e}", mark.display())))?;
+        fs::write(&mark, "").map_err(failed_on(&mark))?;
         Ok((folder, removed))
     }
 
@@ -3634,10 +3963,9 @@ impl RunFolder {
             bench: bench.clone(),
             who,
         };
-        fs::create_dir_all(own).map_err(|e| Stop::Failed(format!("{}: {e}", own.display())))?;
+        fs::create_dir_all(own).map_err(failed_on(own))?;
         let left = left_runs(own)?;
-        fs::create_dir(&folder.run)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", folder.run.display())))?;
+        fs::create_dir(&folder.run).map_err(failed_on(&folder.run))?;
         folder.run_made = true;
         Ok((folder, left))
     }
@@ -3679,8 +4007,7 @@ fn remove_marked_runs(own: &Path, prefix: &str, marker: &str) -> Result<Vec<Stri
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
         if name.starts_with(prefix) && path.join(marker).is_file() {
-            fs::remove_dir_all(&path)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
+            fs::remove_dir_all(&path).map_err(failed_on(&path))?;
             removed.push(name);
         }
     }
@@ -3793,36 +4120,6 @@ fn identity(_path: &Path) -> Option<(u64, u64)> {
     None
 }
 
-/// The list `name` as a Rust source declares it (`const NAME: [&str; N] = ["A", OTHER];`), each
-/// item a string or the name of a `const OTHER: &str` of the same source; `None` when it is not
-/// found so. For the tests that keep a list of a bench together with its twin elsewhere in the
-/// repository, read as text: a list copied by hand drifts without one.
-pub fn listed_in_source(source: &str, name: &str) -> Option<Vec<String>> {
-    let body = declared(source, name)?;
-    let inner = body.strip_prefix('[')?.strip_suffix(']')?;
-    let without_comments: Vec<&str> = inner
-        .lines()
-        .map(|line| line.split("//").next().unwrap_or(""))
-        .collect();
-    without_comments
-        .join("\n")
-        .split(',')
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(|item| match item.strip_prefix('"') {
-            Some(quoted) => quoted.strip_suffix('"').map(str::to_owned),
-            None => string_in_source(source, item),
-        })
-        .collect()
-}
-
-/// The string `name` as a Rust source declares it (`const NAME: &str = "...";`), `None` when it
-/// is not found so.
-pub fn string_in_source(source: &str, name: &str) -> Option<String> {
-    let body = declared(source, name)?;
-    Some(body.strip_prefix('"')?.strip_suffix('"')?.to_owned())
-}
-
 /// The whole number `name` as a Rust source declares it (`const NAME: usize = 12;`), `None`
 /// when it is not found so.
 pub fn whole_in_source(source: &str, name: &str) -> Option<u64> {
@@ -3851,9 +4148,102 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
 }
 
-/// Fixed (math): the ranks of the first quartile, the median, the third quartile and the 95th
-/// percentile, as fractions of the sorted samples.
-const SPREAD_RANKS: [f64; 4] = [0.25, 0.5, 0.75, 0.95];
+/// Fixed (structure): the least samples of a measure: a median and an interquartile range are read on
+/// ten at least (the demands of the preparatory benches of P1), the noise rule reading quartiles.
+const LEAST_SAMPLES: u64 = 10;
+/// Fixed (structure): the least of a count in a trial, which proves that the bench runs and
+/// measures nothing: one.
+const LEAST_IN_A_TRIAL: u64 = 1;
+/// Fixed (structure): the least values a 99th percentile is read on in a measure, 100: one value
+/// at least lies past it.
+pub const LEAST_P99_SAMPLES: u64 = 100;
+
+/// The least of a count of a run: one in a trial, `measure` in a measure; the one choice between
+/// the two for every bench.
+pub fn least_in(trial: bool, measure: u64) -> u64 {
+    if trial { LEAST_IN_A_TRIAL } else { measure }
+}
+
+/// The least samples of a run ([`least_in`]): ten in a measure.
+pub fn least_samples(trial: bool) -> u64 {
+    least_in(trial, LEAST_SAMPLES)
+}
+
+/// The count of the setting `name`, a whole number of one at least, or `None` when it is unset or
+/// [`DERIVED`], the count then read on the machine by the bench: the one reading of such a
+/// setting.
+pub fn derived_or_whole(name: &str) -> Result<Option<u64>, Stop> {
+    match setting_text(name)?.as_deref() {
+        None | Some(DERIVED) => Ok(None),
+        Some(text) => match text.parse::<u64>() {
+            Ok(n) if n >= 1 => Ok(Some(n)),
+            _ => Err(Stop::Usage(format!(
+                "{name} must be '{DERIVED}' or a whole number of one at least, not '{text}'"
+            ))),
+        },
+    }
+}
+
+/// Fixed (math): the quantile of the 10th percentile ([`quantile`]).
+pub const P10: f64 = 0.1;
+/// Fixed (math): the quantile of the median, the 50th percentile ([`quantile`]).
+pub const MEDIAN: f64 = 0.5;
+/// Fixed (math): the quantile of the lower quartile.
+pub const LOWER_QUARTILE: f64 = 0.25;
+/// Fixed (math): the quantile of the upper quartile.
+pub const UPPER_QUARTILE: f64 = 0.75;
+/// Fixed (math): the quantile of the 90th percentile.
+pub const P90: f64 = 0.9;
+/// Fixed (math): the quantile of the 95th percentile.
+pub const P95: f64 = 0.95;
+/// Fixed (math): the quantile of the 99th percentile.
+pub const P99: f64 = 0.99;
+/// Fixed (math): the quantile of the 99.9th percentile.
+pub const P999: f64 = 0.999;
+
+/// The first quartile, the median and the third quartile of `sorted` values ([`quantile`]), in
+/// that order: the one reading of the three for every summary of the benches.
+pub fn quartiles(sorted: &[f64]) -> (f64, f64, f64) {
+    (
+        quantile(sorted, LOWER_QUARTILE),
+        quantile(sorted, MEDIAN),
+        quantile(sorted, UPPER_QUARTILE),
+    )
+}
+
+/// The median and the interquartile range of `sorted` values ([`quartiles`]): the two numbers the
+/// noise rule reads.
+pub fn median_iqr(sorted: &[f64]) -> (f64, f64) {
+    let (q1, median, q3) = quartiles(sorted);
+    (median, q3 - q1)
+}
+
+/// The median and the interquartile range a summary writes (its fields `median` and `iqr`, as
+/// [`spread`] writes them), when it holds both as numbers: the one reading of them.
+pub fn written_median_iqr(summary: &Value) -> Option<(f64, f64)> {
+    written_with_iqr(summary, "median")
+}
+
+/// The median and the interquartile range a summary writes under the keys `p50` and `iqr`, when
+/// it holds both as numbers: the one reading of them.
+pub fn written_p50_iqr(summary: &Value) -> Option<(f64, f64)> {
+    written_with_iqr(summary, "p50")
+}
+
+/// The numbers of the list `list` a result writes, in its order, what is not a number left out;
+/// none when it is not a list: the one reading of such a list.
+pub fn written_numbers(list: &Value) -> Vec<f64> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_f64)
+        .collect()
+}
+
+/// The figure under `key` and the interquartile range `iqr` of `summary`, both numbers.
+fn written_with_iqr(summary: &Value, key: &str) -> Option<(f64, f64)> {
+    Some((summary[key].as_f64()?, summary["iqr"].as_f64()?))
+}
 
 /// The spread of `samples`: median, quartiles, interquartile range, 95th percentile, extremes and
 /// count ([`quantile`]); `null` when there is none.
@@ -3863,13 +4253,13 @@ pub fn spread(samples: &[f64]) -> Value {
     }
     let mut sorted = samples.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let [q1, median, q3, p95] = SPREAD_RANKS.map(|rank| quantile(&sorted, rank));
+    let (q1, median, q3) = quartiles(&sorted);
     json!({
         "median": median,
         "q1": q1,
         "q3": q3,
         "iqr": q3 - q1,
-        "p95": p95,
+        "p95": quantile(&sorted, P95),
         "min": sorted[0],
         "max": sorted[sorted.len() - 1],
         "count": sorted.len(),
@@ -4188,6 +4578,26 @@ mod tests {
         assert_eq!(at(false, &listing_unread, &calm).len(), 1);
     }
 
+    /// The names of a timed program and of a result file are those of their bench, under the
+    /// folders of the tooling.
+    #[test]
+    fn a_timed_program_is_named_after_its_bench() {
+        let timed: TimedProgram<'static> = crate::timed_program!("timed", &[]);
+        let bench = env!("CARGO_PKG_NAME");
+        assert_eq!(timed.folder, format!("{BENCH_FOLDER}/{bench}/timed"));
+        assert_eq!(timed.build_folder, format!("{BENCH_TARGET}/{bench}-timed"));
+        assert_eq!(timed.program, format!("{bench}-timed"));
+        assert_eq!(timed.bench, bench);
+        assert_eq!(
+            crate::result_file!("P1"),
+            format!("{RESULTS}/P1/{bench}.json")
+        );
+        assert_eq!(
+            crate::result_file!("P1", "-x"),
+            format!("{RESULTS}/P1/{bench}-x.json")
+        );
+    }
+
     /// A run folder made marked removes the marked run folders of the bench left behind, and
     /// only them, and holds its own mark.
     #[test]
@@ -4197,15 +4607,15 @@ mod tests {
         let made = ["run-7", "run-8", "other-9"]
             .iter()
             .try_for_each(|name| fs::create_dir_all(own.join(name)))
-            .and_then(|()| fs::write(own.join("run-7").join(".mark"), ""))
-            .and_then(|()| fs::write(own.join("other-9").join(".mark"), ""));
+            .and_then(|()| fs::write(own.join("run-7").join(".test-run"), ""))
+            .and_then(|()| fs::write(own.join("other-9").join(".test-run"), ""));
         let run = resolved(&own)
             .map_err(Stop::Failed)
-            .and_then(|b| RunFolder::make_marked(&b, "run-", ".mark", "test"));
+            .and_then(|b| RunFolder::make_marked(&b, "test"));
         let removed = run.as_ref().ok().map(|(_, removed)| removed.clone());
         let marked = run
             .as_ref()
-            .is_ok_and(|(r, _)| r.path().join(".mark").is_file());
+            .is_ok_and(|(r, _)| r.path().join(".test-run").is_file());
         let named = run.as_ref().is_ok_and(|(r, _)| {
             r.path().file_name() == Some(format!("run-{}", std::process::id()).as_ref())
         });
@@ -4353,12 +4763,12 @@ mod tests {
             .and_then(|()| fs::create_dir_all(&given))
             .and_then(|()| std::os::unix::fs::symlink(&repo, given.join("own")));
         // The folder given is outside, the bench's folder in it a link into the repository.
-        let through_a_link = match bench_folder(&repo, "SETTING", &given, "own") {
+        let through_a_link = match bench_folder_in(&repo, "SETTING", &given, "own") {
             Err(Stop::Usage(message)) => Some(message),
             _ => None,
         };
         let canonical_repo = repo.canonicalize();
-        let elsewhere = bench_folder(&repo, "SETTING", &base.join("other"), "own");
+        let elsewhere = bench_folder_in(&repo, "SETTING", &base.join("other"), "own");
         let canonical_base = base.canonicalize();
         assert!(made.is_ok(), "{made:?}");
         // The message says why, and names the folder compared, where the link leads, not the
@@ -4620,20 +5030,11 @@ mod tests {
     }
 
     #[test]
-    fn lists_are_read_from_a_source() {
-        let source = "const ONE: &str = \"a=b,c\";\nconst LIST: [&str; 3] = [\n    \"x\", // first\n    ONE,\n    \"y\",\n];\n";
-        assert_eq!(string_in_source(source, "ONE").as_deref(), Some("a=b,c"));
+    fn wholes_are_read_from_a_source() {
+        let source = "const ONE: &str = \"a=b,c\";\n";
+        assert_eq!(whole_in_source(source, "MISSING"), None);
         assert_eq!(whole_in_source("pub const N: usize = 12;\n", "N"), Some(12));
         assert_eq!(whole_in_source(source, "ONE"), None);
-        assert_eq!(
-            listed_in_source(source, "LIST"),
-            Some(owned(&["x", "a=b,c", "y"]))
-        );
-        assert_eq!(listed_in_source(source, "MISSING"), None);
-        assert_eq!(
-            listed_in_source("const L: [&str; 1] = [NOWHERE];", "L"),
-            None
-        );
     }
 
     #[test]

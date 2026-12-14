@@ -18,6 +18,12 @@ pub const EDITOR: &str = "t3dd-editor";
 /// Fixed (format): the milliseconds of a second.
 pub const MILLI: f64 = 1000.0;
 
+/// What names the build of the editor in a message: its log, a step that reads it.
+pub const THE_EDITOR_BUILD: &str = "the build of the editor";
+
+/// What starts the fact of the journal of the editor that says an image was made.
+pub const IMAGE_FACT: &str = "main: image by ";
+
 /// The package of the editor in the engine's workspace.
 const EDITOR_PACKAGE: &str = "t3dd_editor";
 
@@ -41,7 +47,7 @@ pub fn build_editor(context: &Context, build_folder: &str) -> Result<BuiltEditor
         &context.root,
         &args,
         &context.raw.join("build.log"),
-        "the build of the editor",
+        THE_EDITOR_BUILD,
     )?;
     Ok(BuiltEditor {
         program: released_program(&context.root.join(build_folder), EDITOR),
