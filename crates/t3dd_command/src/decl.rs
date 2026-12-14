@@ -799,10 +799,6 @@ pub struct EventWords {
     pub words: Vec<u64>,
 }
 
-/// The words an event carries as it is written: `EVENT_PAYLOAD_WORDS` of them, those not
-/// said 0. `EventWords` is their schema, as a command reads them.
-pub type EventPayload = [u64; crate::events::EVENT_PAYLOAD_WORDS];
-
 /// The commands and topics of one module, or of the foundation.
 #[derive(Clone, Copy, Debug)]
 pub struct CommandSet {

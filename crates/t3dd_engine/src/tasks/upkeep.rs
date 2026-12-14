@@ -126,7 +126,7 @@ impl WorkerPanicWatch {
 
 /// A panic of a worker caught under `task.panic.on_system = stop` stops the engine in order,
 /// its words those of `task.worker_panicked`.
-fn stop_on_worker_panic(commands: &Registry, words: &[u64; t3dd_command::EVENT_PAYLOAD_WORDS]) {
+fn stop_on_worker_panic(commands: &Registry, words: &t3dd_command::EventPayload) {
     crate::engine_commands::stop_on_panic(
         commands,
         crate::engine_commands::PanicSource::Worker,

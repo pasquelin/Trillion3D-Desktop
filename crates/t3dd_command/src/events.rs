@@ -25,6 +25,10 @@ use std::sync::Mutex;
 /// command, the event carries its identifier.
 pub const EVENT_PAYLOAD_WORDS: usize = 6;
 
+/// The words an event carries as it is written: `EVENT_PAYLOAD_WORDS` of them, those not
+/// said 0. `EventWords` is their schema, as a command reads them.
+pub type EventPayload = [u64; EVENT_PAYLOAD_WORDS];
+
 /// Fixed (format): the words of the record of an event before its payload: its number, its
 /// topic, track and call, its step, its source.
 const EVENT_HEADER_WORDS: usize = 4;
@@ -107,7 +111,7 @@ pub struct EventRecord {
     /// The call that caused it.
     pub invocation: (u64, u32),
     /// The payload.
-    pub payload: [u64; EVENT_PAYLOAD_WORDS],
+    pub payload: EventPayload,
 }
 
 impl EventRecord {
@@ -118,7 +122,7 @@ impl EventRecord {
         track: TrackId,
         tick: TickIndex,
         invocation: InvocationId,
-        payload: [u64; EVENT_PAYLOAD_WORDS],
+        payload: EventPayload,
     ) -> Self {
         Self {
             seq: 0,
@@ -730,7 +734,7 @@ impl Registry {
         track: TrackId,
         tick: TickIndex,
         invocation: InvocationId,
-        payload: [u64; EVENT_PAYLOAD_WORDS],
+        payload: EventPayload,
     ) -> bool {
         if self.subscribers(topic) == 0 {
             return false;
@@ -750,7 +754,7 @@ impl Registry {
         track: TrackId,
         tick: TickIndex,
         invocation: InvocationId,
-        payload: [u64; EVENT_PAYLOAD_WORDS],
+        payload: EventPayload,
     ) -> bool {
         let Some(count) = self.events.readers_of(topic) else {
             return false;
@@ -788,7 +792,7 @@ impl Registry {
         track: TrackId,
         tick: TickIndex,
         invocation: InvocationId,
-        payload: [u64; EVENT_PAYLOAD_WORDS],
+        payload: EventPayload,
     ) -> bool {
         let Some(state) = self.events.topics.get(usize::from(topic.0)) else {
             return false;
