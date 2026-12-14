@@ -3593,6 +3593,18 @@ impl Running {
         let share = self.inputs.look.panes.1;
         let kept = &self.session.editor.kept().calibrator;
         let mut changed = self.inputs.calibrator.follow(kept, self.language, share);
+        // The share of a column of its list, as the setting stands.
+        let column_share = self
+            .session
+            .settings
+            .followed()
+            .calibrator
+            .now()
+            .list_column_share;
+        if self.inputs.calibrator.column_share != column_share {
+            self.inputs.calibrator.column_share = column_share;
+            changed = true;
+        }
         // The details show the test scene of the view chosen, and that alone: drawn again when it
         // changes, not at each step of a boundary dragged.
         let mut details = false;
@@ -3632,15 +3644,19 @@ impl Running {
             {
                 continue;
             }
+            // What a failure quotes at most: the setting as it stands at each launch.
+            let said = self.session.settings.followed().calibrator.now().said_bytes;
+            let said = usize::try_from(said).unwrap_or(usize::MAX);
             let children = self.children.get_or_insert_with(|| {
                 let proxy = self.proxy.clone();
                 crate::child::Children::new(
-                    crate::child::ChildSetup::beside_the_editor(),
+                    crate::child::ChildSetup::beside_the_editor(said),
                     std::sync::Arc::new(move || {
                         let _ = proxy.send_event(Wake::TestImage);
                     }),
                 )
             });
+            children.quote_at_most(said);
             let pane = self.inputs.calibrator.laid_at(view.id);
             let launched =
                 children.launch((view.id, view.launches), backend, (self.inputs.look, pane));
@@ -5240,6 +5256,10 @@ impl Running {
             bar: self.bar_tip(),
             scene: &self.texts.scene_tip,
             readout: &self.texts.readout.bubble,
+            layout: self
+                .ui
+                .rect_of(Hit::CalibratorLayouts)
+                .and_then(|run| self.inputs.calibrator.layout_tip(&self.inputs.look, run)),
             recent: self
                 .ui
                 .rect_of(Hit::LibraryTiles(crate::ui::LibraryPlace::Start))
@@ -10890,6 +10910,8 @@ struct TipSources<'a> {
     /// The tile of the recent document of the welcome under the pointer, and what it says of
     /// itself: its kind in its folder.
     recent: Option<(Rect, &'a str)>,
+    /// The layout of the calibrator under the pointer, and what showing it gives.
+    layout: Option<(Rect, &'a str)>,
     /// The list of the categories of the things to place, if under the pointer.
     categories: Option<Rect>,
     /// The thing to place under the pointer that waits, greyed, where it lies, and why.
@@ -11036,6 +11058,17 @@ fn tip_asked(
             explains: Label::PlaceCategoryHint.text(language),
         };
         return Some((list, widgets::Placement::Bottom, tip, false));
+    }
+    // A layout of the calibrator: what showing it gives, as the web's switch says it.
+    if hit == Hit::CalibratorLayouts
+        && let Some((segment, hint)) = sources.layout
+    {
+        let tip = widgets::Tip {
+            name: hint,
+            shortcut: "",
+            explains: "",
+        };
+        return Some((segment, widgets::Placement::Bottom, tip, false));
     }
     // A recent document of the welcome: its kind in its folder.
     if hit == Hit::LibraryTiles(crate::ui::LibraryPlace::Start)

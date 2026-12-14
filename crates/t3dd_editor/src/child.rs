@@ -57,26 +57,29 @@ const FOLDER_PREFIX: &str = "t3dd-editor-test-images-";
 /// hold.
 const MOST_INFLATION: usize = 1032;
 
-/// Fixed (structure): the bytes of the end of what a program said that a failure quotes: the
-/// last lines of an error, never a whole journal in a pane.
-const SAID_TAIL: usize = 600;
-
-/// Where the program of the test image is, and the folder its launches write in.
+/// Where the program of the test image is, the folder its launches write in, and the most bytes
+/// of the end of what it said that a failure quotes (`editor.calibrator.said_bytes`).
 #[derive(Debug, Clone)]
 pub(crate) struct ChildSetup {
     pub(crate) program: PathBuf,
     pub(crate) folder: PathBuf,
+    pub(crate) said_bytes: usize,
 }
 
 impl ChildSetup {
-    /// The program beside the editor's, and a folder of this process in the temporary folder.
-    pub(crate) fn beside_the_editor() -> Self {
+    /// The program beside the editor's, a folder of this process in the temporary folder, and
+    /// `said_bytes` of what a program said quoted at most.
+    pub(crate) fn beside_the_editor(said_bytes: usize) -> Self {
         let program = std::env::current_exe()
             .ok()
             .and_then(|editor| editor.parent().map(|folder| folder.join(PROGRAM)))
             .unwrap_or_else(|| PathBuf::from(PROGRAM));
         let folder = std::env::temp_dir().join(format!("{FOLDER_PREFIX}{}", std::process::id()));
-        Self { program, folder }
+        Self {
+            program,
+            folder,
+            said_bytes,
+        }
     }
 }
 
@@ -157,6 +160,12 @@ impl Children {
         }
     }
 
+    /// The most bytes of what a program said that a failure of the launches from now on quotes:
+    /// the setting as it stands at each launch.
+    pub(crate) fn quote_at_most(&mut self, said_bytes: usize) {
+        self.setup.said_bytes = said_bytes;
+    }
+
     /// Whether the launch `launch` of the view `view` runs or ran.
     pub(crate) fn launched(&self, view: u32, launch: u32) -> bool {
         self.runs
@@ -197,6 +206,7 @@ impl Children {
             shared: Arc::clone(&shared),
             program: self.setup.program.clone(),
             folder: self.setup.folder.join(format!("{view}-{launch}")),
+            said_bytes: self.setup.said_bytes,
             sent: self.sent.clone(),
             wake: Arc::clone(&self.wake),
             closed: Arc::clone(&self.closed),
@@ -262,6 +272,7 @@ struct Waited {
     shared: Arc<Shared>,
     program: PathBuf,
     folder: PathBuf,
+    said_bytes: usize,
     sent: Sender<Delivered>,
     wake: Arc<dyn Fn() + Send + Sync>,
     closed: Arc<AtomicBool>,
@@ -331,7 +342,7 @@ impl Waited {
                 }),
             Some(Ok(status)) => Err(format!(
                 "the program ended with {status}: {}",
-                said_tail(&self.folder.join(SAID_FILE))
+                said_tail(&self.folder.join(SAID_FILE), self.said_bytes)
             )),
             Some(Err(error)) => Err(format!("its end could not be read: {error}")),
             None => Err("it was stopped".to_owned()),
@@ -382,15 +393,15 @@ impl Waited {
     }
 }
 
-/// The end of what the program said in `path`, at most [`SAID_TAIL`] bytes, cut at a boundary of
+/// The end of what the program said in `path`, at most `most` bytes, cut at a boundary of
 /// a character: only that end is read. The blanks at the end of the file are passed over first, a
 /// window at a time, so that they never take the room of the words before them.
-fn said_tail(path: &Path) -> String {
-    let mut said = Vec::with_capacity(SAID_TAIL);
+fn said_tail(path: &Path, most: usize) -> String {
+    let mut said = Vec::with_capacity(most);
     if let Ok(mut file) = std::fs::File::open(path) {
         let mut end = file.seek(SeekFrom::End(0)).unwrap_or(0);
         loop {
-            let start = end.saturating_sub(SAID_TAIL as u64);
+            let start = end.saturating_sub(most as u64);
             said.clear();
             let read = file.seek(SeekFrom::Start(start)).is_ok()
                 && Read::by_ref(&mut file)

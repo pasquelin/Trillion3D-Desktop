@@ -25,8 +25,8 @@ use crate::ui::{Hit, Paint, Rect};
 use t3dd_controls::icons::Icon;
 use t3dd_controls::text::Style;
 use t3dd_controls::widgets::{
-    Cells, Column, ImagePane, Intent, Look, MOST_PANES, PaneLayout, PaneSplit, PanelHead,
-    PanelNote, PanelTitle, Segment, Segmented, SplitEdge, Table, Tool,
+    ActionLine, ActionWords, Cells, Column, ImagePane, Intent, Look, MOST_PANES, PaneLayout,
+    PaneSplit, PanelHead, PanelNote, PanelTitle, Segment, Segmented, SplitEdge, Table, Tool,
 };
 use t3dd_gpu::BackendChoice;
 
@@ -244,6 +244,17 @@ pub(crate) const fn layout_label(layout: PaneLayout) -> Label {
         PaneLayout::Stacked => Label::LayoutDown,
         PaneLayout::Three => Label::LayoutThree,
         PaneLayout::Four => Label::LayoutFour,
+    }
+}
+
+/// The bubble of the layout `layout`: what showing it gives.
+pub(crate) const fn layout_hint(layout: PaneLayout) -> Label {
+    match layout {
+        PaneLayout::Single => Label::LayoutOneHint,
+        PaneLayout::SideBySide => Label::LayoutAcrossHint,
+        PaneLayout::Stacked => Label::LayoutDownHint,
+        PaneLayout::Three => Label::LayoutThreeHint,
+        PaneLayout::Four => Label::LayoutFourHint,
     }
 }
 
@@ -742,6 +753,14 @@ pub(crate) struct CalibratorShown {
     pub(crate) layouts: Segmented,
     /// Its words, measured once for a language and a look.
     measured: Option<Measured>,
+    /// The views waiting for their window of their own (docs/design/editeur.md, amendment 23,
+    /// point 10): the first of them and how many, and the line that says so, written when they
+    /// change.
+    waiting: Option<(u32, usize)>,
+    waiting_words: String,
+    /// The share of the width of its list each column but the name takes
+    /// (`editor.calibrator.list_column_share`).
+    pub(crate) column_share: f64,
 }
 
 /// What the calibrator measured of its words, kept until the language or the look changes: the
@@ -773,7 +792,16 @@ impl CalibratorShown {
             shares: None,
             layouts: Segmented::default(),
             measured: None,
+            waiting: None,
+            waiting_words: String::new(),
+            column_share: crate::settings::CalibratorSettings::default().list_column_share,
         }
+    }
+
+    /// The bubble of the layout under the pointer in the run at `rect`, and where it lies.
+    pub(crate) fn layout_tip(&self, look: &Look, rect: Rect) -> Option<(Rect, &'static str)> {
+        let measured = self.measured.as_ref()?;
+        self.layouts.tip(look, rect, &measured.layouts)
     }
 
     /// The words of the calibrator measured for `language` in `look`: measured again only when
@@ -788,7 +816,8 @@ impl CalibratorShown {
             Some(measured) if measured.language == language && measured.look == *look => measured,
             _ => {
                 let layouts = PaneLayout::ALL.map(|layout| {
-                    Segment::new(text, look, layout_label(layout).text(language), false)
+                    let (words, hint) = (layout_label(layout), layout_hint(layout));
+                    Segment::new(text, look, (words.text(language), hint.text(language)))
                 });
                 let note = PanelNote::new(text, Label::TestImageFixed.text(language));
                 let measured = Measured {
@@ -837,6 +866,24 @@ impl CalibratorShown {
             for shown in &mut self.views {
                 shown.title = shown.subject.title(language);
                 shown.write_words(language);
+            }
+            changed = true;
+        }
+        // The views waiting for their window: the line says how many, written when it changes.
+        let apart = kept.views().iter().filter(|view| view.apart);
+        let waiting = apart.fold(None, |held: Option<(u32, usize)>, view| {
+            Some(held.map_or((view.id, 1), |(first, count)| (first, count + 1)))
+        });
+        if self.waiting != waiting || before.1 != Some(language) {
+            self.waiting = waiting;
+            self.waiting_words.clear();
+            if let Some((_, count)) = waiting {
+                let count = count.to_string();
+                labels::fill(
+                    &mut self.waiting_words,
+                    Label::ViewsWaitWindow.text(language),
+                    &[count.as_str()],
+                );
             }
             changed = true;
         }
@@ -960,7 +1007,7 @@ pub(crate) fn list_event(
     (look, language): (&t3dd_controls::widgets::Look, Language),
     rect: Rect,
 ) -> (bool, Option<Action>) {
-    let columns = list_columns(language, column_width(rect));
+    let columns = list_columns(language, column_width(rect, shown.column_share));
     let before = shown.list;
     let intent = shown
         .list
@@ -979,10 +1026,11 @@ pub(crate) fn list_event(
     (shown.list != before || action.is_some(), action)
 }
 
-/// The width of a column of the list but the first, in a table at `rect`: a quarter of its width
-/// each, the name of the test scene taking what they leave (half of it).
-fn column_width(rect: Rect) -> i64 {
-    rect.w / crate::numbers::QUARTERS
+/// The width of a column of the list but the first, in a table at `rect`: its `share` of the
+/// width each (`editor.calibrator.list_column_share`), the name of the test scene taking what they
+/// leave.
+fn column_width(rect: Rect, share: f64) -> i64 {
+    (rect.w as f64 * share) as i64
 }
 
 /// Paints the tab of the calibrator at `rect`, as `kept` stands: the bar of its layouts, then its
@@ -1034,27 +1082,17 @@ pub(crate) fn paint(paint: &mut Paint<'_>, rect: Rect, kept: &CalibratorKept) {
     }
 }
 
-/// The segments of the layouts of `measured`, as `kept` stands: one that holds fewer panes than
-/// the views in panes greyed; and the one shown.
-fn layout_segments(
-    layouts: [Segment<'static>; PaneLayout::ALL.len()],
-    kept: &CalibratorKept,
-) -> ([Segment<'static>; PaneLayout::ALL.len()], usize) {
-    let paned = kept.paned_count();
-    let mut segments = layouts;
-    for (segment, layout) in segments.iter_mut().zip(PaneLayout::ALL) {
-        segment.disabled = layout.panes() < paned;
-    }
-    let chosen = PaneLayout::ALL
+/// The place of the layout `kept` shows among the segments of the layouts.
+fn layout_chosen(kept: &CalibratorKept) -> usize {
+    PaneLayout::ALL
         .iter()
         .position(|layout| *layout == kept.layout())
-        .unwrap_or(0);
-    (segments, chosen)
+        .unwrap_or(0)
 }
 
 /// Gives `event` to the run of the layouts at `rect`, as `kept` stands: a layout chosen by a
-/// click, an arrow, Home or End is set by its command. Whether what it shows changed, and the
-/// command.
+/// click, an arrow, Home or End is set by its command, which refuses, saying why, one that holds
+/// fewer panes than the views in panes. Whether what it shows changed, and the command.
 pub(crate) fn layouts_event(
     shown: &mut CalibratorShown,
     event: t3dd_controls::widgets::Event<'_>,
@@ -1064,9 +1102,12 @@ pub(crate) fn layouts_event(
     let Some(measured) = shown.measured else {
         return (false, None);
     };
-    let (segments, chosen) = layout_segments(measured.layouts, kept);
+    let chosen = layout_chosen(kept);
     let before = shown.layouts;
-    let action = match shown.layouts.event(event, look, rect, (&segments, chosen)) {
+    let action = match shown
+        .layouts
+        .event(event, look, rect, (&measured.layouts, chosen))
+    {
         Intent::Chosen(index) => PaneLayout::ALL
             .get(index)
             .map(|layout| Action::CalibratorLayout(*layout)),
@@ -1075,9 +1116,8 @@ pub(crate) fn layouts_event(
     (shown.layouts != before || action.is_some(), action)
 }
 
-/// The bar of the layouts at `bar`: a run of segments, the layout shown chosen, one that holds
-/// fewer panes than the views in panes greyed. The run is noted as one piece (a click, the keys);
-/// a greyed segment over it as refused, saying why.
+/// The bar of the layouts at `bar`: a run of segments, the layout shown chosen, noted as one
+/// piece (a click, the keys).
 fn layout_bar(paint: &mut Paint<'_>, bar: Rect, kept: &CalibratorKept) {
     let look = paint.inputs.look;
     paint.ground(bar);
@@ -1085,24 +1125,40 @@ fn layout_bar(paint: &mut Paint<'_>, bar: Rect, kept: &CalibratorKept) {
         .inputs
         .calibrator
         .measured(paint.text, &look, paint.language);
-    let (segments, chosen) = layout_segments(measured.layouts, kept);
     let run = Rect::new(
         bar.x + look.gap,
         bar.y + look.gap,
-        Segmented::width(&look, &segments),
+        Segmented::width(&look, &measured.layouts),
         Segmented::height(&look),
     );
     paint.note(run, Hit::CalibratorLayouts);
-    for (place, segment) in Segmented::places(&look, run, &segments).zip(&segments) {
-        if segment.disabled {
-            paint.note(place, Hit::Refused(Label::LayoutTooFewPanes));
-        }
+    // The views waiting for their window of their own, after the run: how many, and the button
+    // that brings the first back to a pane.
+    if let Some((first, _)) = paint.inputs.calibrator.waiting {
+        let start = run.right() + look.gap * crate::numbers::TWICE;
+        let row = Rect::new(
+            start,
+            run.centred_y(look.control),
+            (bar.right() - look.gap - start).max(0),
+            look.control,
+        );
+        let words = ActionWords {
+            words: paint.inputs.calibrator.waiting_words.as_str(),
+            action: paint.word(Label::BringBackToPane),
+            ink: look.muted,
+            wrap: false,
+        };
+        let (button, _) = ActionLine::button_at(paint.text, &look, row, words.action);
+        let hit = Hit::Act(Action::CalibratorToPane(first));
+        let over = paint.ui.hovered == Some(hit);
+        ActionLine::lit(over).draw(paint.canvas, (paint.text, &look), row, &words);
+        paint.note(button, hit);
     }
     paint.inputs.calibrator.layouts.draw(
         paint.canvas,
         (paint.text, &look),
         run,
-        (&segments, chosen),
+        (&measured.layouts, layout_chosen(kept)),
     );
 }
 
@@ -1124,7 +1180,10 @@ fn paint_list(paint: &mut Paint<'_>, pane: Rect) {
     let table = list_rect(paint, pane);
     paint.note(table, Hit::CalibratorList);
     let language = paint.language;
-    let columns = list_columns(language, column_width(table));
+    let columns = list_columns(
+        language,
+        column_width(table, paint.inputs.calibrator.column_share),
+    );
     paint.inputs.calibrator.list.draw(
         paint.canvas,
         paint.text,

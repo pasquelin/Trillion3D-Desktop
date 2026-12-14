@@ -455,6 +455,7 @@ fn every_row_of_the_debug_menu_plays_a_command() {
         Action::CalibratorSettings(1),
         Action::CalibratorRestart(1),
         Action::CalibratorChoose(1),
+        Action::CalibratorToPane(1),
         Action::CalibratorShare(SplitEdge::Across, 0.5),
     ]);
     actions.extend(PaneLayout::ALL.map(Action::CalibratorLayout));
@@ -554,14 +555,14 @@ fn the_details_describe_the_test_scene_chosen() {
     );
 }
 
-/// The fault: a layout that cannot hold the views in panes played by a press or by the keys, or
-/// silent on why; the layout shown played again; a pane whose head is drawn by hand, its buttons
-/// not noted. With two views side by side, « one » is greyed, noted refused with why, and plays
-/// nothing; the layout shown plays nothing; the others play by a click and by the arrows, Home and
-/// End; each pane notes its settings and its close in its head, and a test scene, which runs no
-/// program, no button that launches one again.
+/// The fault: a layout that cannot be chosen by a click or the keys, as the web's switch can; one
+/// that cannot hold the views in panes set without a word; the layout shown played again; a pane
+/// whose head is drawn by hand, its buttons not noted. With two views side by side, every layout
+/// plays by a click and by the arrows, Home and End, but the layout shown; « one » is refused by
+/// its command, saying why; each pane notes its settings and its close in its head, and a test
+/// scene, which runs no program, no button that launches one again.
 #[test]
-fn a_greyed_layout_plays_nothing_and_each_pane_notes_the_buttons_of_its_head() {
+fn every_layout_plays_and_its_command_refuses_and_each_pane_notes_the_buttons_of_its_head() {
     let (mut host, mut session) = opened();
     let first = open((&mut host, &mut session), "idle-core", None);
     let second = open((&mut host, &mut session), "scale-core", None);
@@ -580,21 +581,18 @@ fn a_greyed_layout_plays_nothing_and_each_pane_notes_the_buttons_of_its_head() {
         panic!("the words of the run are measured once painted");
     };
     let kept = &session.editor.kept().calibrator;
-    let (segments, chosen) = layout_segments(measured.layouts, kept);
-    assert_eq!(chosen, 1, "two side by side shown");
-    let places: Vec<Rect> = Segmented::places(&look, run, &segments).collect();
-    // « One » greyed: refused over the run, saying why; it plays nothing.
-    let greyed = middle(places[0]);
-    assert_eq!(
-        ui.at((f64::from(greyed.0), f64::from(greyed.1))),
-        Some(Hit::Refused(Label::LayoutTooFewPanes))
-    );
+    assert_eq!(layout_chosen(kept), 1, "two side by side shown");
+    let places: Vec<Rect> = Segmented::places(&look, run, &measured.layouts).collect();
     let mut give = |event| layouts_event(&mut inputs.calibrator, event, (&look, run), kept).1;
     let click = |give: &mut dyn FnMut(Event<'static>) -> Option<Action>, at| {
         give(Event::Down(at, Mods::NONE));
         give(Event::Up(at, Mods::NONE))
     };
-    assert_eq!(click(&mut give, greyed), None, "greyed: too few panes");
+    // Every segment plays, as the web's switch: « one » too, refused by its command below.
+    assert_eq!(
+        click(&mut give, middle(places[0])),
+        Some(Action::CalibratorLayout(PaneLayout::Single))
+    );
     assert_eq!(
         click(&mut give, middle(places[1])),
         None,
@@ -604,7 +602,7 @@ fn a_greyed_layout_plays_nothing_and_each_pane_notes_the_buttons_of_its_head() {
         click(&mut give, middle(places[3])),
         Some(Action::CalibratorLayout(PaneLayout::Three))
     );
-    // The keys walk the run, passing over « one », round from the end.
+    // The keys walk the run, round from the ends.
     let key = |key| Event::Key(key, Mods::NONE);
     assert_eq!(
         give(key(Key::Right)),
@@ -614,11 +612,25 @@ fn a_greyed_layout_plays_nothing_and_each_pane_notes_the_buttons_of_its_head() {
         give(key(Key::End)),
         Some(Action::CalibratorLayout(PaneLayout::Four))
     );
-    assert_eq!(give(key(Key::Home)), None, "the first that plays is shown");
+    assert_eq!(
+        give(key(Key::Home)),
+        Some(Action::CalibratorLayout(PaneLayout::Single))
+    );
     assert_eq!(
         give(key(Key::Left)),
-        Some(Action::CalibratorLayout(PaneLayout::Four)),
-        "round from the start, past « one »"
+        Some(Action::CalibratorLayout(PaneLayout::Single)),
+        "the one before the shown"
+    );
+    // The layout that cannot hold the two views: refused by its command, saying why.
+    let (code, _) = called(
+        (&mut host, &mut session),
+        "editor.calibrator.layout.set",
+        r#"{"layout": "one"}"#,
+    );
+    assert_eq!(code.as_deref(), Some("editor.too_few_panes"));
+    assert_eq!(
+        session.editor.kept().calibrator.layout(),
+        PaneLayout::SideBySide
     );
     for view in [first, second] {
         let room = inputs.calibrator.laid_at(view);
@@ -826,4 +838,48 @@ fn a_list_of_views_with_a_wrong_name_is_refused_whole() {
         Err("no-such-scene")
     );
     assert_eq!(subjects_named("idle-core@metal"), Err("idle-core@metal"));
+}
+
+/// The fault: a view gone to a window of its own, which does not exist yet, shown nowhere and
+/// out of reach. The tab says how many views wait for their window, and its button brings the
+/// first back to a pane, by its command; none waiting, the line is gone.
+#[test]
+fn the_views_waiting_for_their_window_are_said_and_brought_back_to_a_pane() {
+    let (mut host, mut session) = opened();
+    let view = open((&mut host, &mut session), "idle-core", None);
+    let (mut inputs, mut ui) = (Inputs::new(), Ui::new());
+    painted(&mut inputs, &mut ui, &session);
+    let back = Hit::Act(Action::CalibratorToPane(view));
+    assert_eq!(ui.rect_of(back), None, "nothing waits");
+    let away = format!(r#"{{"view": {view}, "place": "window"}}"#);
+    let (code, _) = called(
+        (&mut host, &mut session),
+        "editor.calibrator.view.move",
+        &away,
+    );
+    assert_eq!(code, None);
+    painted(&mut inputs, &mut ui, &session);
+    assert!(ui.rect_of(back).is_some(), "its button is noted");
+    assert!(
+        inputs.calibrator.waiting_words.ends_with(": 1"),
+        "{}",
+        inputs.calibrator.waiting_words
+    );
+    // The button plays the command of the move, back to a pane.
+    let name = Action::CalibratorToPane(view).with_args(false, |name, _| name);
+    assert_eq!(name, "editor.calibrator.view.move");
+    let back_json = format!(r#"{{"view": {view}, "place": "pane"}}"#);
+    let (code, _) = called((&mut host, &mut session), name, &back_json);
+    assert_eq!(code, None);
+    assert!(
+        session
+            .editor
+            .kept()
+            .calibrator
+            .view(view)
+            .is_some_and(|kept| !kept.apart),
+        "back in a pane"
+    );
+    painted(&mut inputs, &mut ui, &session);
+    assert_eq!(ui.rect_of(back), None, "the line gone");
 }

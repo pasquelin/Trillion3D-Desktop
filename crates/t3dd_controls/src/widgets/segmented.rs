@@ -15,24 +15,24 @@ use crate::canvas::Canvas;
 use crate::numbers::TWICE;
 use crate::text::Text;
 
-/// A segment of a run: its words, whether it cannot be played now, and its width, measured once
-/// as it is made.
+/// A segment of a run: its words, its bubble (what showing it gives, never its words again), and
+/// its width, measured once as it is made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment<'a> {
     /// Its words.
-    pub words: &'a str,
-    /// Whether it cannot be played now (faded, playing nothing).
-    pub disabled: bool,
+    words: &'a str,
+    /// Its bubble.
+    hint: &'a str,
     /// Its width: its words and the space of a button at each end.
     width: i64,
 }
 
 impl<'a> Segment<'a> {
-    /// A segment of `words`, `disabled` or not, measured with `text` in `look`.
-    pub fn new(text: &Text, look: &Look, words: &'a str, disabled: bool) -> Self {
+    /// A segment of `words` and of the bubble `hint`, measured with `text` in `look`.
+    pub fn new(text: &Text, look: &Look, (words, hint): (&'a str, &'a str)) -> Self {
         Self {
             words,
-            disabled,
+            hint,
             width: TWICE * look.button_padding + text.width(look.segment_style, words),
         }
     }
@@ -103,14 +103,8 @@ impl Segmented {
         }
     }
 
-    /// Whether the segment `index` of `segments`, `chosen` chosen, plays: neither the one chosen
-    /// (a press on it changes nothing) nor one that cannot be played.
-    fn plays(segments: &[Segment<'_>], chosen: usize, index: usize) -> bool {
-        index != chosen && segments.get(index).is_some_and(|segment| !segment.disabled)
-    }
-
-    /// Takes `event` for the run at `rect` of `segments`, `chosen` chosen: a click on a segment
-    /// that can be played, an arrow, Home or End gives [`Intent::Chosen`] for the segment.
+    /// Takes `event` for the run at `rect` of `segments`, `chosen` chosen: a click on another
+    /// segment, an arrow, Home or End gives [`Intent::Chosen`] for the segment.
     pub fn event(
         &mut self,
         event: Event<'_>,
@@ -120,17 +114,28 @@ impl Segmented {
     ) -> Intent {
         let under =
             |point| Self::places(look, rect, segments).position(|place| place.contains(point));
-        let playable = |index: usize| segments.get(index).is_some_and(|segment| !segment.disabled);
         self.choice.event_walking(
             event,
-            (segments.len(), under, playable),
+            (segments.len(), under),
             chosen,
             (Key::Right, Key::Left),
         )
     }
 
-    /// Draws the run at `rect` of `segments`, `chosen` chosen, the one under the pointer lit if it
-    /// can be played.
+    /// The bubble of the segment under the pointer of the run at `rect` of `segments`, and where
+    /// that segment lies.
+    pub fn tip<'a>(
+        &self,
+        look: &Look,
+        rect: Rect,
+        segments: &[Segment<'a>],
+    ) -> Option<(Rect, &'a str)> {
+        let index = self.choice.hover()?;
+        let place = Self::places(look, rect, segments).nth(index)?;
+        Some((place, segments.get(index)?.hint))
+    }
+
+    /// Draws the run at `rect` of `segments`, `chosen` chosen, another under the pointer lit.
     pub fn draw(
         &self,
         canvas: &mut Canvas,
@@ -150,15 +155,9 @@ impl Segmented {
             Self::places(look, rect, segments).zip(segments).enumerate()
         {
             let ink = if index == chosen {
-                paint::rounded(
-                    canvas,
-                    place,
-                    look.radius_small,
-                    Some(look.faded(look.accent, segment.disabled)),
-                    None,
-                );
+                paint::rounded(canvas, place, look.radius_small, Some(look.accent), None);
                 look.accent_content
-            } else if lit == Some(index) && Self::plays(segments, chosen, index) {
+            } else if lit == Some(index) {
                 look.text
             } else {
                 look.muted
@@ -167,7 +166,7 @@ impl Segmented {
                 canvas,
                 text,
                 (place.x + look.button_padding, place.y, place.h),
-                (look.segment_style, look.faded(ink, segment.disabled)),
+                (look.segment_style, ink),
                 segment.words,
                 (place.w - TWICE * look.button_padding).max(0),
             );
@@ -185,15 +184,15 @@ mod tests {
         u32::try_from(pixels).unwrap_or(0)
     }
 
-    /// Five segments, the last two greyed.
+    /// Five segments, each with its bubble.
     fn run(text: &Text, look: &Look) -> [Segment<'static>; 5] {
-        let segment = |words, disabled| Segment::new(text, look, words, disabled);
+        let segment = |words| Segment::new(text, look, (words, "What it shows"));
         [
-            segment("One", false),
-            segment("Two side by side", false),
-            segment("Two one over the other", false),
-            segment("Three", true),
-            segment("Four", true),
+            segment("One"),
+            segment("Two side by side"),
+            segment("Two one over the other"),
+            segment("Three"),
+            segment("Four"),
         ]
     }
 
@@ -225,25 +224,10 @@ mod tests {
         );
     }
 
-    /// The fault: a greyed segment, or the one chosen, played by a press.
+    /// The fault: the one chosen not on the accent, a segment under the pointer not lit, or without
+    /// its bubble.
     #[test]
-    fn a_greyed_segment_and_the_one_chosen_play_nothing() {
-        let (look, text) = (test_kit::look(1.0), test_kit::text(1.0));
-        let segments = run(&text, &look);
-        let playing: Vec<bool> = (0..segments.len())
-            .map(|index| Segmented::plays(&segments, 1, index))
-            .collect();
-        assert_eq!(playing, [true, false, true, false, false]);
-        assert!(
-            !Segmented::plays(&segments, 0, segments.len()),
-            "none past the run"
-        );
-    }
-
-    /// The fault: the one chosen not on the accent, a greyed one not faded, a segment under the
-    /// pointer not lit.
-    #[test]
-    fn the_chosen_segment_is_on_the_accent_and_a_greyed_one_is_faded() {
+    fn the_chosen_segment_is_on_the_accent_and_the_one_under_the_pointer_is_lit_with_its_bubble() {
         let (look, text) = (test_kit::look(1.0), test_kit::text(1.0));
         let segments = run(&text, &look);
         let rect = Rect::new(
@@ -279,8 +263,6 @@ mod tests {
         if text.smooth() {
             assert!(inks(&canvas, places[0]).contains(&look.accent_content));
             assert!(inks(&canvas, places[1]).contains(&look.muted));
-            let faded = look.faded(look.muted, true);
-            assert!(inks(&canvas, places[3]).contains(&faded), "greyed, faded");
             run_state.event(over(places[1]), &look, rect, (&segments, 0));
             let mut lit = blank();
             run_state.draw(&mut lit, (&text, &look), rect, (&segments, 0));
@@ -288,17 +270,16 @@ mod tests {
                 inks(&lit, places[1]).contains(&look.text),
                 "lit under the pointer"
             );
-            // A greyed one under the pointer stays faded.
-            run_state.event(over(places[3]), &look, rect, (&segments, 0));
-            let mut greyed = blank();
-            run_state.draw(&mut greyed, (&text, &look), rect, (&segments, 0));
-            assert!(!inks(&greyed, places[3]).contains(&look.text));
         }
+        run_state.event(over(places[2]), &look, rect, (&segments, 0));
+        assert_eq!(
+            run_state.tip(&look, rect, &segments),
+            Some((places[2], "What it shows"))
+        );
     }
 
-    /// The fault: a greyed segment chosen by a click or by the keys; the keys stopping at an end.
-    /// A click chooses a segment that plays; the arrows walk round, Home and End go to the ends,
-    /// each passing over the greyed ones.
+    /// The fault: a click that chooses nothing, or the one chosen again; the keys stopping at an
+    /// end. A click chooses another segment; the arrows walk round, Home and End go to the ends.
     #[test]
     fn a_run_is_played_by_a_click_and_walked_by_the_keys_as_the_web_switch() {
         let (look, text) = (test_kit::look(1.0), test_kit::text(1.0));
@@ -318,17 +299,13 @@ mod tests {
             state.event(Event::Up(at, NONE), &look, rect, (&segments, chosen))
         };
         assert_eq!(click(places[2], 0), Intent::Chosen(2));
-        assert_eq!(click(places[3], 0), Intent::None, "greyed");
+        assert_eq!(click(places[3], 0), Intent::Chosen(3));
         assert_eq!(click(places[0], 0), Intent::None, "already chosen");
         let mut key =
             |key, chosen| state.event(Event::Key(key, NONE), &look, rect, (&segments, chosen));
-        assert_eq!(
-            key(Key::Right, 2),
-            Intent::Chosen(0),
-            "round past the greyed"
-        );
-        assert_eq!(key(Key::Left, 0), Intent::Chosen(2));
-        assert_eq!(key(Key::End, 0), Intent::Chosen(2));
+        assert_eq!(key(Key::Right, 4), Intent::Chosen(0), "round from the end");
+        assert_eq!(key(Key::Left, 0), Intent::Chosen(4));
+        assert_eq!(key(Key::End, 0), Intent::Chosen(4));
         assert_eq!(key(Key::Home, 2), Intent::Chosen(0));
     }
 

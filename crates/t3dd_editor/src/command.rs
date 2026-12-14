@@ -3864,6 +3864,8 @@ pub(crate) enum Action {
     CalibratorRestart(u32),
     /// The window of settings opened on what a view of the calibrator judges.
     CalibratorSettings(u32),
+    /// A view of the calibrator in a window of its own brought back to a pane.
+    CalibratorToPane(u32),
     /// The layout of the calibrator.
     CalibratorLayout(t3dd_controls::widgets::PaneLayout),
     /// A boundary of the calibrator at a share of its room.
@@ -4148,6 +4150,17 @@ impl Action {
                 commands::CalibratorSettingsCommand::REF.name,
                 &ViewSettingsArgs { view, own: false },
             ),
+            Self::CalibratorToPane(view) => visit(
+                commands::CalibratorViewMoveCommand::REF.name,
+                &ViewMoveArgs {
+                    view,
+                    place: crate::calibrator::name_of(
+                        &crate::calibrator::PLACE_NAMES,
+                        crate::calibrator::Place::Pane,
+                    )
+                    .to_owned(),
+                },
+            ),
             Self::CalibratorLayout(layout) => visit(
                 commands::CalibratorLayoutSetCommand::REF.name,
                 &CalibratorLayoutArgs {
@@ -4317,6 +4330,7 @@ impl Action {
             | Self::CalibratorChoose(_) => Label::CalibratorTitle,
             Self::CalibratorCloseAll => Label::CloseAllScenes,
             Self::CalibratorSettings(_) => Label::SettingsItJudges,
+            Self::CalibratorToPane(_) => Label::BringBackToPane,
             Self::CalibratorLayout(layout) => crate::calibrator::layout_label(layout),
             Self::CalibratorShare(..) => Label::CalibratorTitle,
             Self::Maximize(_) | Self::ToggleMaximize => Label::MenuMaximize,
@@ -6395,11 +6409,12 @@ mod tests {
             Action::CalibratorLayout(_) => 64,
             Action::CalibratorShare(..) => 65,
             Action::CalibratorChoose(_) => 66,
+            Action::CalibratorToPane(_) => 67,
         }
     }
 
     /// How many kinds of actions [`kind_rank`] ranks.
-    const ACTION_KINDS: usize = 67;
+    const ACTION_KINDS: usize = 68;
 
     /// One action of each kind [`kind_rank`] ranks, on an entity that is not there.
     fn one_of_each_action() -> Vec<Action> {
@@ -6479,6 +6494,7 @@ mod tests {
             Action::CalibratorLayout(t3dd_controls::widgets::PaneLayout::SideBySide),
             Action::CalibratorShare(t3dd_controls::widgets::SplitEdge::Down, 0.25),
             Action::CalibratorChoose(1),
+            Action::CalibratorToPane(1),
         ]
     }
 

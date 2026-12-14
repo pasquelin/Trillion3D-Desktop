@@ -13,6 +13,9 @@ use t3dd_controls::canvas::{Pixel, rgb};
 /// machine under load: past it, a fault.
 const BOUND: Duration = Duration::from_secs(20);
 
+/// Fixed (structure): the bytes of what a program said quoted at most, as the setting's default.
+const SAID: usize = 600;
+
 /// Fixed (structure): the pause between two looks of such a wait.
 const PAUSE: Duration = Duration::from_millis(5);
 
@@ -36,6 +39,7 @@ fn children(program: PathBuf, folder: &Path) -> (Children, Arc<std::sync::atomic
     let setup = ChildSetup {
         program,
         folder: folder.join("images"),
+        said_bytes: SAID,
     };
     let wake = Arc::new(move || {
         count.fetch_add(1, Ordering::Relaxed);
@@ -175,6 +179,7 @@ fn a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on() {
     let missing = ChildSetup {
         program: folder.path().join("no-such-program"),
         folder: folder.path().join("images"),
+        said_bytes: SAID,
     };
     let mut lost = Children::new(missing, Arc::new(|| {}));
     assert_eq!(
@@ -289,17 +294,29 @@ fn the_editor_never_waits_on_a_child() {
     let folder = TestFolder::new("calibrator-wait");
     let program = script(folder.path(), "long", "exec sleep 30");
     let (mut children, _) = children(program, folder.path());
+    // The bound: one image of the editor, at the rate it assumes of a screen that says none.
+    let period = Duration::from_secs_f32(
+        crate::presenter::period_at(crate::settings::PresentSettings::default().assumed_rate_hz)
+            / 1000.0,
+    );
     let started = std::time::Instant::now();
     assert_eq!(
         children.launch((1, 1), BackendChoice::Reference, pane()),
         Ok(())
     );
-    children.take(|_| {});
-    children.stop_where(|view| view == 1);
+    let launched = started.elapsed();
     assert!(
-        started.elapsed() < Duration::from_secs(30) / 3,
-        "launched and stopped in {:?}, never waited for its end",
-        started.elapsed()
+        launched < period,
+        "launched in {launched:?}, more than an image ({period:?}): its thread made off the loop"
+    );
+    children.take(|_| {});
+    // Stopped while it runs: the lock and the kill, never a wait for its end.
+    let started = std::time::Instant::now();
+    children.stop_where(|view| view == 1);
+    let stopped = started.elapsed();
+    assert!(
+        stopped < period,
+        "stopped in {stopped:?}, more than an image ({period:?}): never waited for its end"
     );
     // A large image decoded and scaled on its thread: the loop only takes the pane.
     let file = folder.path().join("large.png");
@@ -429,17 +446,17 @@ fn the_words_a_program_said_are_read_past_the_blanks_at_its_end() {
     let folder = TestFolder::new("calibrator-said");
     let path = folder.path().join("said.txt");
     let words = "the device is lost";
-    let blanks = "\n \t".repeat(SAID_TAIL);
-    let said = format!("{}{words}{blanks}", "x".repeat(SAID_TAIL));
+    let blanks = "\n \t".repeat(SAID);
+    let said = format!("{}{words}{blanks}", "x".repeat(SAID));
     if let Err(error) = std::fs::write(&path, said) {
         panic!("the words of the test are written: {error}");
     }
-    let tail = said_tail(&path);
+    let tail = said_tail(&path, SAID);
     assert!(tail.ends_with(words), "{tail:?}");
-    assert!(tail.len() <= SAID_TAIL, "{} bytes", tail.len());
+    assert!(tail.len() <= SAID, "{} bytes", tail.len());
     // Blanks alone: nothing said.
     if let Err(error) = std::fs::write(&path, blanks) {
         panic!("the blanks of the test are written: {error}");
     }
-    assert_eq!(said_tail(&path), "");
+    assert_eq!(said_tail(&path, SAID), "");
 }
