@@ -18,8 +18,9 @@ const HOST_FILE_PREFIX: &str = "h";
 const SOCKET_SUFFIX: &str = ".sock";
 /// Fixed (format): the end of the name of the announcement: a file of JSON.
 const ANNOUNCEMENT_SUFFIX: &str = t3dd_base::JSON_EXTENSION;
-/// Fixed (format): the end of the name of the file of the token.
-const TOKEN_SUFFIX: &str = ".token";
+/// Fixed (format): the end of the name of the file of a token: the host's, and the one of the
+/// server of the tool.
+pub const TOKEN_SUFFIX: &str = ".token";
 
 /// Fixed (format): the start of the name of the fallback folder, followed by the number of the
 /// user (§3.9.1).
@@ -72,6 +73,11 @@ pub fn announcement_file_name(pid: u32) -> String {
     host_file_name(pid, ANNOUNCEMENT_SUFFIX)
 }
 
+/// The name of the file of the token of the host of process `pid` in its private folder.
+pub fn token_file_name(pid: u32) -> String {
+    host_file_name(pid, TOKEN_SUFFIX)
+}
+
 /// The paths of the files of one host in its private folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HostFiles {
@@ -88,11 +94,10 @@ pub(crate) struct HostFiles {
 impl HostFiles {
     /// The files of the process `pid` in `dir`.
     fn in_dir(dir: PathBuf, pid: u32) -> Self {
-        let name = |suffix: &str| dir.join(host_file_name(pid, suffix));
         Self {
-            socket: name(SOCKET_SUFFIX),
-            announcement: name(ANNOUNCEMENT_SUFFIX),
-            token: name(TOKEN_SUFFIX),
+            socket: dir.join(host_file_name(pid, SOCKET_SUFFIX)),
+            announcement: dir.join(announcement_file_name(pid)),
+            token: dir.join(token_file_name(pid)),
             dir,
         }
     }
@@ -380,7 +385,7 @@ mod tests {
         ));
         // A file of the host is the user's alone, and goes with what made it.
         let mut made = MadeFiles::new();
-        let token = good.join("h7.token");
+        let token = good.join(token_file_name(7));
         write_private_file(&token, b"a token of the test")?;
         made.made(token.clone());
         assert_eq!(
