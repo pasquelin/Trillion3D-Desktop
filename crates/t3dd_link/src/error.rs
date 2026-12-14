@@ -156,13 +156,19 @@ impl LinkError {
 
 /// The way out of a private folder refused or absent, said by the error and by the refusal of
 /// the module alike.
-pub(crate) const OWN_DIR_HINT: &str =
-    t3dd_base::joined_text!("set ", LinkSettings::SOCKET_DIR_NAME, " to a folder of yours alone");
+pub(crate) const OWN_DIR_HINT: &str = t3dd_base::joined_text!(
+    "set ",
+    LinkSettings::SOCKET_DIR_NAME,
+    " to a folder of yours alone"
+);
 
 /// The way out of a socket path too long, said by the error and by the refusal of the module
 /// alike.
-pub(crate) const SHORTER_DIR_HINT: &str =
-    t3dd_base::joined_text!("set ", LinkSettings::SOCKET_DIR_NAME, " to a shorter folder");
+pub(crate) const SHORTER_DIR_HINT: &str = t3dd_base::joined_text!(
+    "set ",
+    LinkSettings::SOCKET_DIR_NAME,
+    " to a shorter folder"
+);
 
 impl fmt::Display for LinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

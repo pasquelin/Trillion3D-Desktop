@@ -153,6 +153,7 @@ pub struct TrackTable {
 
 /// A limit of the table is at most `u16::MAX`, so that every place has an identifier: the
 /// setting arrives checked against its bounds.
+#[track_caller]
 fn debug_check_limit(limit: usize) {
     debug_assert!(
         limit <= TRACK_IDS,

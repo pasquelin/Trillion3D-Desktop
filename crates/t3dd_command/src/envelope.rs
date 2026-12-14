@@ -67,8 +67,8 @@ pub enum Status {
 t3dd_base::define_choice_table!(pub(crate) Status { Done, Unchanged, Failed, Pending });
 
 impl Status {
-    /// The text form: a status is spelt once, here; [`Status::of_text`] reads it back, and the
-    /// schema of the envelope (`schema.rs`) reads every one through [`Status::ALL`].
+    /// The text form: a status is spelt once, here; `Status::of_text` reads it back, and the
+    /// schema of the envelope (`schema.rs`) reads every one through `Status::ALL`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Done => "done",

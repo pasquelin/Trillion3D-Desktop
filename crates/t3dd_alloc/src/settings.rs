@@ -606,8 +606,10 @@ pub fn direct_buffer_policy_in_force() -> DirectBufferPolicy {
 
 /// The names of the settings and facts this crate names, which the facade declares (this crate
 /// lies below the settings): its refusals cite them, and the check of the pressure names the
-/// settings it refuses. The facade checks at compile time that each of its declarations holds
-/// the same name, so that a reader here takes this constant, never a copy.
+/// settings it refuses. The facade checks at compile time that each of its declarations of a
+/// setting holds the same name, and `t3dd_settings` (`fact.rs`) checks the fact
+/// `MEMORY_RETURNS_TO_SYSTEM` against its own, so that a reader here takes this constant, never
+/// a copy.
 pub mod names {
     /// `memory.pool.default_overflow`.
     pub const MEMORY_POOL_DEFAULT_OVERFLOW: &str = "memory.pool.default_overflow";

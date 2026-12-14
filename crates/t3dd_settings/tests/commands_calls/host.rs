@@ -553,7 +553,7 @@ pub fn config_folder() -> String {
 pub fn all_projects_path() -> StoragePath {
     match StoragePath::new(
         StorageRoot::User,
-        t3dd_settings::commands::ALL_PROJECTS_FILE_NAME,
+        t3dd_settings::commands::ALL_PROJECTS_FILE_PATH,
     ) {
         Some(path) => path,
         None => panic!("the file for all the projects has a path"),

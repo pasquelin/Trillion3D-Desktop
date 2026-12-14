@@ -50,14 +50,10 @@ pub use token::{NoRandom, SessionToken, TOKEN_BYTES, TOKEN_TEXT_BYTES};
 
 /// Fixed (format): the name a project takes the module under, as its manifest writes it
 /// (`[package.metadata.t3dd.module]` of `t3dd_link`); its channel of the journal, `CHANNEL`,
-/// is another name that happens to be the same word.
-pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("link");
-
-// The owner `t3dd_command` gives the codes of a link broken, which it writes without seeing this
-// crate, beside the name of the module.
-t3dd_base::named_below! {
-    MODULE_NAME.0 => t3dd_command::codes::LINK_CODES_OWNER.0,
-}
+/// is another name that happens to be the same word. It is the owner `t3dd_command` gives the
+/// codes of a link broken, which it writes without seeing this crate: the name is written once,
+/// there.
+pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_command::codes::LINK_CODES_OWNER;
 
 /// Fixed (format): the channel of the journal of the module `link`.
 pub const CHANNEL: &str = "link";

@@ -201,7 +201,7 @@ pub mod defaults {
 /// The names of the settings this crate names, which the facade declares (`t3dd_settings`
 /// depends on this crate): those its refusals of a value out of range cite
 /// ([`CommandSettingsValues::out_of_range`], [`field_weights_refusal`], the limits of the play
-/// of [`crate::PlayValues::out_of_range`]), and `job.max_running`, which crates below the facade
+/// of [`crate::PlayLimits::out_of_range`]), and `job.max_running`, which crates below the facade
 /// read too. The facade checks at compile time that each of its declarations holds the same
 /// name, so that a reader here or below takes this constant, never a copy.
 pub mod names {

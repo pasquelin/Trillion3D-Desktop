@@ -304,12 +304,14 @@ pub(crate) mod errors {
     pub(super) fn no_player_zero() -> FrameError {
         EngineError::new(
             t3dd_command::codes::TOO_MANY_PLAYERS,
-            message!("the table of the players of a track being born has no place for its player 0";
-            hint = t3dd_base::joined_text!(
-                "give `",
-                t3dd_command::settings::names::COMMAND_PLAY_MAX_PLAYERS,
-                "` at least one player for the track"
-            )),
+            message!(
+                "the table of the players of a track being born has no place for its player 0";
+                hint = t3dd_base::joined_text!(
+                    "give `",
+                    t3dd_command::settings::names::COMMAND_PLAY_MAX_PLAYERS,
+                    "` at least one player for the track"
+                )
+            ),
         )
     }
 
