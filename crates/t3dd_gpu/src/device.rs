@@ -17,7 +17,7 @@ use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::encode::ImageWork;
 use crate::image_gate::ImageGate;
 use crate::memory::kinds::TextureFormat;
-use crate::model::capability::{GpuCapabilities, widen_limit};
+use crate::model::capability::{GpuCapabilities, step_of_limit, widen_limit};
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::{DriverIdentity, GpuAdapterInfo};
@@ -28,9 +28,6 @@ use crate::system::GpuSystem;
 use crate::tape::chunk_pool::Tapes;
 use crate::tape::format::EXTENT_AXES;
 use crate::watch::DeviceWatch;
-
-/// Every texel holds in 32 bits: the step of a row of texels is a multiple of two steps of 32 bits.
-const _: () = assert!(TextureFormat::LARGEST_TEXEL <= u32::MAX as u64);
 
 /// How texels sent from the processor lie in the upload ring (`GpuDevice::texels_staging`), in
 /// bytes, each count already in the type its reader takes: nothing left to convert.
@@ -260,8 +257,8 @@ impl GpuDevice {
     pub(crate) fn read_row_step(&self) -> u64 {
         let limits = &self.capabilities.profile().limits;
         steps_multiple(
-            limits.upload_align_bytes.max(1),
-            limits.copy_row_pitch_align_bytes.max(1),
+            step_of_limit(limits.upload_align_bytes),
+            step_of_limit(limits.copy_row_pitch_align_bytes),
         )
     }
 
@@ -296,14 +293,14 @@ impl GpuDevice {
         }
         let texel = format.texel_bytes().max(1);
         // Two steps of 32 bits, whose multiple always fits 64 bits: no check left to a recording.
-        // A texel holds in 32 bits, checked at compile time above.
         let step = steps_multiple(
-            self.capabilities
-                .profile()
-                .limits
-                .copy_row_pitch_align_bytes
-                .max(1),
-            texel as u32,
+            step_of_limit(
+                self.capabilities
+                    .profile()
+                    .limits
+                    .copy_row_pitch_align_bytes,
+            ),
+            format.texel_step(),
         );
         let packed = u64::from(width).checked_mul(texel)?;
         let pitch = packed.checked_next_multiple_of(step)?;

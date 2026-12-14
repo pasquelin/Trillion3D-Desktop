@@ -46,9 +46,16 @@ pub struct GpuLimits {
     pub copy_row_pitch_align_bytes: u32,
 }
 
-/// A limit of bytes as a step, at least 1.
+/// A limit of bytes as a step: a limit of zero counts as one, the one writing of that rule.
+#[inline]
+pub(crate) const fn step_of_limit(limit: u32) -> u32 {
+    if limit == 0 { 1 } else { limit }
+}
+
+/// A limit of bytes as a step of 64 bits, at least 1 ([`step_of_limit`]).
+#[inline]
 pub(crate) const fn widen_limit(limit: u32) -> u64 {
-    if limit == 0 { 1 } else { limit as u64 }
+    step_of_limit(limit) as u64
 }
 
 /// The memory of an adapter, read at the listing.

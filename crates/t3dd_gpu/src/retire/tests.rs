@@ -42,7 +42,7 @@ use crate::memory::kinds::{
 use crate::memory::range_buffer::{PENDING_ALIGN, PENDING_BYTES, RangeBuffer, RangeId, SPAN_BYTES};
 use crate::memory::suballoc::SubAllocator;
 use crate::memory::upload_bytes::UploadBytes;
-use crate::model::capability::{CapabilityProfile, GpuCapabilities};
+use crate::model::capability::{CapabilityProfile, GpuCapabilities, step_of_limit};
 use crate::model::error::{GpuError, codes};
 use crate::model::handles::{AdapterId, BindIndex, BufferId, HeapId};
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
@@ -122,8 +122,8 @@ pub(crate) fn device_with_uploads_on_texel_steps(
 ) -> GpuDevice {
     let mut profile = texel_steps_profile(steps);
     let upload = steps_multiple(
-        profile.limits.upload_align_bytes.max(1),
-        profile.limits.buffer_to_texture_align_bytes.max(1),
+        step_of_limit(profile.limits.upload_align_bytes),
+        step_of_limit(profile.limits.buffer_to_texture_align_bytes),
     );
     profile.limits.upload_align_bytes = t3dd_base::noise::saturated_u32_of(upload);
     device_on(Box::new(reference_backend_on(profile)), options)

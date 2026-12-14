@@ -10,7 +10,7 @@ use crate::conformance::{
 };
 use crate::memory::kinds::{TextureFormat, TextureUsage};
 use crate::memory::range_buffer::RangeBuffer;
-use crate::model::capability::widen_limit;
+use crate::model::capability::{step_of_limit, widen_limit};
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, TextureId};
 use crate::queue::QueueRole;
@@ -582,13 +582,14 @@ pub(super) fn empty_texel_copies(stage: &mut Stage<'_>) -> Result<CaseOutcome, C
 /// `texel` bytes: the least multiple of the texel and of the step of the rows of the device that
 /// holds a row, two steps of 32 bits whose multiple always fits 64 bits.
 fn texel_rows_step(stage: &Stage<'_>, row: u64, texel: u32) -> u64 {
-    let rows = stage
-        .device
-        .capabilities()
-        .profile()
-        .limits
-        .copy_row_pitch_align_bytes
-        .max(1);
+    let rows = step_of_limit(
+        stage
+            .device
+            .capabilities()
+            .profile()
+            .limits
+            .copy_row_pitch_align_bytes,
+    );
     row.next_multiple_of(steps_multiple(texel, rows))
 }
 
@@ -633,14 +634,20 @@ pub(super) fn texture_copy_offset_step(stage: &mut Stage<'_>) -> Result<CaseOutc
     stage.open_uploads()?;
     let limits = stage.device.capabilities().profile().limits;
     let texel = COPIED_FORMAT.texel_bytes();
-    // A texel holds in 32 bits: the steps below are multiples of two steps of 32 bits.
-    let texel_step = texel as u32;
+    // The steps below are multiples of two steps of 32 bits.
+    let texel_step = COPIED_FORMAT.texel_step();
     let [width, height] = TEXTURE_EXTENT;
     let row = u64::from(width) * texel;
     let pitch = texel_rows_step(stage, row, texel_step);
     let row_bytes = t3dd_base::noise::saturated_u32_of(pitch);
-    let from_step = steps_multiple(limits.texture_to_buffer_align_bytes.max(1), texel_step);
-    let to_step = steps_multiple(limits.buffer_to_texture_align_bytes.max(1), texel_step);
+    let from_step = steps_multiple(
+        step_of_limit(limits.texture_to_buffer_align_bytes),
+        texel_step,
+    );
+    let to_step = steps_multiple(
+        step_of_limit(limits.buffer_to_texture_align_bytes),
+        texel_step,
+    );
     let rows_bytes = u64::from(height) * pitch;
     // Where the copies from the texture write in the buffer read whole: at one texel, then two
     // places on the step, apart.

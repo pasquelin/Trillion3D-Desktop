@@ -172,6 +172,15 @@ impl TextureFormat {
         multiple as u32
     }
 
+    /// The bytes of one texel as a step of 32 bits, the count a copy's steps are reckoned in:
+    /// the one narrowing, which never cuts a bit, every texel fitting 32 bits (checked when it
+    /// compiles, on [`TextureFormat::LARGEST_TEXEL`]).
+    #[inline]
+    pub const fn texel_step(self) -> u32 {
+        const { assert!(TextureFormat::LARGEST_TEXEL <= u32::MAX as u64) };
+        self.texel_bytes() as u32
+    }
+
     /// The bytes of one texel.
     pub const fn texel_bytes(self) -> u64 {
         TEXEL_BYTES[self.rank()]
@@ -226,6 +235,7 @@ mod tests {
         assert_eq!(TextureFormat::texel_alignment(3), 48);
         assert_eq!(TextureFormat::texel_alignment(16), 16);
         assert_eq!(TextureFormat::LARGEST_TEXEL, 16);
+        assert_eq!(TextureFormat::Rgba32Float.texel_step(), 16);
     }
 
     #[test]
