@@ -469,29 +469,42 @@ impl ChannelRounds {
 /// words of the graph, no shared write otherwise.
 #[inline]
 fn say_values(sealed: &Sealed) {
+    // The values of the writers of a channel summed into its lead, which comes before them: one
+    // walk of the writers.
+    for (at, &lead) in sealed.leads.iter().enumerate() {
+        if lead == at {
+            continue;
+        }
+        let (Some(handed), Some(into)) = (sealed.handed.get(at), sealed.handed.get(lead)) else {
+            continue;
+        };
+        let handed = handed.load(Ordering::Relaxed);
+        if handed != u64::MAX {
+            let held = into.load(Ordering::Relaxed);
+            let sum = if held == u64::MAX {
+                handed
+            } else {
+                held.saturating_add(handed)
+            };
+            into.store(sum, Ordering::Relaxed);
+        }
+    }
     for (lead, said) in sealed.said.iter().enumerate() {
         if sealed.leads.get(lead) != Some(&lead) {
             continue;
         }
-        let mut wrote = false;
-        let mut values = 0_u64;
-        for (at, handed) in sealed.handed.iter().enumerate() {
-            if sealed.leads.get(at) != Some(&lead) {
-                continue;
-            }
-            let handed = handed.load(Ordering::Relaxed);
-            if handed != u64::MAX {
-                wrote = true;
-                values = values.saturating_add(handed);
-            }
-        }
-        if wrote && said.swap(values, Ordering::Relaxed) != values {
-            if let Some(writer) = sealed.writers.get(lead) {
-                sealed
-                    .board
-                    .channels()
-                    .note_values_last_step(writer.rank(), values);
-            }
+        let values = sealed
+            .handed
+            .get(lead)
+            .map_or(u64::MAX, |handed| handed.load(Ordering::Relaxed));
+        if values != u64::MAX
+            && said.swap(values, Ordering::Relaxed) != values
+            && let Some(writer) = sealed.writers.get(lead)
+        {
+            sealed
+                .board
+                .channels()
+                .note_values_last_step(writer.rank(), values);
         }
     }
 }
@@ -766,7 +779,7 @@ pub struct ChannelOut<'w, C: ChannelValue> {
     _channel: PhantomData<fn() -> C>,
 }
 
-impl<C: ChannelValue> ChannelOut<'_, C> {
+impl<'w, C: ChannelValue> ChannelOut<'w, C> {
     /// Fills the case of `block` by `f`, the rank the view of the query that gives the blocks says
     /// (`ChunkView::block`): taken once per run of rows the walk gives, so several times for a
     /// block given in several runs, the case keeping what it took in the round. `None` for a block
@@ -823,7 +836,7 @@ impl<C: ChannelValue> ChannelOut<'_, C> {
     /// The removals of the structure log after the version the run reads the changes after:
     /// what the head case says is gone. None for a complete publication.
     #[inline]
-    pub fn removals(&self) -> ChannelRemovals<'_> {
+    pub fn removals(&self) -> ChannelRemovals<'w> {
         ChannelRemovals {
             share: self.share,
             since: self.since,
@@ -1045,4 +1058,1041 @@ fn give_head_room_back<T>(head: &mut ChannelCase<T>, last: usize, need: usize, k
     let keep = TrimShare::OfNeed { keep_permille }.kept(last, 0).max(need);
     head.values.recycle();
     let _ = head.values.release_capacity(keep);
+}
+
+#[cfg(test)]
+mod tests {
+    //! The channels of a module on the test's thread (`frame.md` amendment 57 point 12): what a
+    //! writer hands over at each step, in which order, after which cursor, at what cost; the graph
+    //! runs where the allocations are counted.
+
+    use core::sync::atomic::Ordering;
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use t3dd_alloc::{TrimReport, TrimScope};
+    use t3dd_base::test_support::Outcome;
+    use t3dd_base::{TickIndex, TrackId};
+    use t3dd_ecs::change::{VersionRange, WorldVersion};
+    use t3dd_ecs::query::{QueryState, RowsChanged};
+    use t3dd_ecs::settings::EcsSpatialSettings;
+    use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
+    use t3dd_ecs::{
+        Component, ComponentSet, DeferredWriter, EcsError, EntityHandle, Query, ReflectedValues,
+        StructureKind, SystemSetup, TypeRegistry, World, component_set, system,
+    };
+    use t3dd_tasks::{GraphSlot, NodeRank, RunInput, RunOutcome, VersionBase};
+
+    use super::super::{DISPLAY_SET_TYPES, PublishCursor, PublishFeed};
+    use super::{ChannelOut, ChannelValue, Writer, WriterCases};
+    use crate::conductor::{OutputBoard, TrackLot, WakeHandle};
+    use crate::publish::{PublishChannel, PublishSince, SlotChannels};
+    use crate::settings::{FramePublishSettings, OutputBoardSettings};
+    use crate::step::tests::settings::TrialSettings;
+    use crate::step::tests::{TestScheduler, arm, lot_in, play, scheduler, step_lot};
+    use crate::step::{
+        PublishPolicy, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate, StepVariant,
+    };
+
+    /// A cache of first level small enough that a few hundred entities fill several blocks.
+    const SMALL_L1D: u32 = 4 * 1024;
+
+    /// The module of the tests.
+    const MODULE: t3dd_base::ModuleName = t3dd_base::ModuleName("channel_test");
+
+    /// What the writers of the tests say: the head of a step, a removal, or a row.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    struct Said {
+        kind: u32,
+        index: u32,
+    }
+
+    /// Fixed (test): the head of a step that publishes the changes after a version.
+    const HEAD_SINCE: u32 = 0;
+    /// Fixed (test): the head of a complete publication.
+    const HEAD_COMPLETE: u32 = 1;
+    /// Fixed (test): an entity destroyed.
+    const GONE: u32 = 2;
+    /// Fixed (test): a row changed.
+    const ROW: u32 = 3;
+
+    /// The glow of an entity, marked by row: what the writers of the tests publish, and the extra
+    /// values a row says past its shape (a writer that passes its form).
+    #[derive(Clone, Copy, Default, PartialEq, t3dd_reflect::Reflect, Component)]
+    #[reflect(name = "channel_test.glow")]
+    #[component(tracking = "rows")]
+    struct Glow {
+        level: u32,
+        extra: u32,
+    }
+
+    /// The types of the tests.
+    static GLOW_TYPES: ComponentSet = component_set!(channel_test: Glow);
+
+    /// The channel of the glows: one value a row, one a removal, one head of a step.
+    struct Glows;
+
+    impl ChannelValue for Glows {
+        type Value = Said;
+        const NAME: t3dd_base::NameKey = match t3dd_base::NameKey::new("channel_test_glows") {
+            Ok(name) => name,
+            Err(_) => panic!("the name of the channel of the tests"),
+        };
+        const ACCOUNT: &'static str = "channel_test.glows";
+        const MOST_PER_ROW: u32 = 1;
+        const PER_REMOVAL: u32 = 1;
+        const HEAD: u32 = 1;
+    }
+
+    /// The channel of a burst of removals, under an account of its own: what its bytes say.
+    struct Bursts;
+
+    impl ChannelValue for Bursts {
+        type Value = Said;
+        const NAME: t3dd_base::NameKey = match t3dd_base::NameKey::new("channel_test_bursts") {
+            Ok(name) => name,
+            Err(_) => panic!("the name of the channel of the tests"),
+        };
+        const ACCOUNT: &'static str = "channel_test.bursts";
+        const MOST_PER_ROW: u32 = 1;
+        const PER_REMOVAL: u32 = 1;
+        const HEAD: u32 = 1;
+    }
+
+    /// Writes the head of the step and the removals in the head case of `out`, then each row
+    /// `rows` keeps in the case of its block, by run of rows: the index of each, plus its extra
+    /// values.
+    fn write<C: ChannelValue<Value = Said>>(
+        rows: &mut Query<'_, &Glow, RowsChanged<Glow>>,
+        since: PublishSince,
+        out: &mut ChannelOut<'_, C>,
+    ) -> Result<(), EcsError> {
+        let gone = out.removals();
+        let mut read = Ok(());
+        out.head(|fill| {
+            let kind = if since.since().is_none() {
+                HEAD_COMPLETE
+            } else {
+                HEAD_SINCE
+            };
+            fill.push(Said { kind, index: 0 });
+            read = gone.read(&mut |record| {
+                if record.kind() == StructureKind::Destroy {
+                    fill.push(Said {
+                        kind: GONE,
+                        index: record.entity().raw().index(),
+                    });
+                }
+            });
+        });
+        read?;
+        rows.for_each_run(|view| {
+            let block = view.block();
+            let entities = view.entities();
+            let glows = view.split();
+            out.fill(block, |fill| {
+                for (entity, glow) in entities.iter().zip(glows) {
+                    for _ in 0..=glow.extra {
+                        fill.push(Said {
+                            kind: ROW,
+                            index: entity.raw().index(),
+                        });
+                    }
+                }
+            });
+        })
+    }
+
+    /// The writer of the glows.
+    #[system(module = "channel_test", phase = "publish")]
+    fn write_glows(
+        mut rows: Query<'_, &Glow, RowsChanged<Glow>>,
+        since: PublishSince,
+        mut out: ChannelOut<'_, Glows>,
+    ) -> Result<(), EcsError> {
+        write(&mut rows, since, &mut out)
+    }
+
+    /// The writer of the bursts.
+    #[system(module = "channel_test", phase = "publish")]
+    fn write_bursts(
+        mut rows: Query<'_, &Glow, RowsChanged<Glow>>,
+        since: PublishSince,
+        mut out: ChannelOut<'_, Bursts>,
+    ) -> Result<(), EcsError> {
+        write(&mut rows, since, &mut out)
+    }
+
+    /// The step at which `glow_late` changes the glow of the entities of index 1.
+    const LATE_TICK: u64 = 5;
+
+    /// Changes the glow of the entity of index 1 at `LATE_TICK`, after the writers: in the phase
+    /// `send`.
+    #[system(module = "channel_test", phase = "send")]
+    fn glow_late(
+        clock: t3dd_ecs::ResourceRead<'_, crate::clock::SimClock>,
+        mut rows: Query<'_, &mut Glow>,
+    ) -> Result<(), EcsError> {
+        if clock.tick.0 != LATE_TICK {
+            return Ok(());
+        }
+        rows.for_each_chunk(|view| {
+            let entities = view.entities();
+            let mut glows = view.split();
+            for (at, entity) in entities.iter().enumerate() {
+                if entity.raw().index() == 1
+                    && let Some(mut row) = glows.row_mut(at)
+                {
+                    let mut glow = *row;
+                    glow.level += 1;
+                    row.set_if_changed(glow);
+                }
+            }
+        })
+    }
+
+    /// The step at which `break_late` fails its step, after the writers: the first of the second
+    /// lot of eight steps.
+    const BREAK_TICK: u64 = 8;
+
+    /// Every third row brighter, at each step.
+    #[system(module = "channel_test", always)]
+    fn brighten_thirds(mut rows: Query<'_, &mut Glow>) -> Result<(), EcsError> {
+        rows.for_each_chunk(|view| {
+            let entities = view.entities();
+            let mut glows = view.split();
+            for (at, entity) in entities.iter().enumerate() {
+                if entity.raw().index() % 3 == 0
+                    && let Some(mut row) = glows.row_mut(at)
+                {
+                    let mut glow = *row;
+                    glow.level += 1;
+                    row.set_if_changed(glow);
+                }
+            }
+        })
+    }
+
+    /// Fails the step `BREAK_TICK`, after the writers: in the phase `send`.
+    #[system(module = "channel_test", phase = "send")]
+    fn break_late(
+        clock: t3dd_ecs::ResourceRead<'_, crate::clock::SimClock>,
+    ) -> Result<(), EcsError> {
+        if clock.tick.0 == BREAK_TICK {
+            return Err(EcsError::Full);
+        }
+        Ok(())
+    }
+
+    /// A writer outside the phase `publish`.
+    #[system(module = "channel_test")]
+    fn writes_in_simulate(rows: Query<'_, &Glow>, _out: ChannelOut<'_, Glows>) {
+        let _ = rows;
+    }
+
+    /// A writer in a family.
+    #[system(
+        module = "channel_test",
+        phase = "publish",
+        family = "channel_test_crowd"
+    )]
+    fn writes_in_a_family(rows: Query<'_, &Glow>, _out: ChannelOut<'_, Glows>) {
+        let _ = rows;
+    }
+
+    /// A writer before its query.
+    #[system(module = "channel_test", phase = "publish")]
+    fn writes_before_its_query(_out: ChannelOut<'_, Glows>, rows: Query<'_, &Glow>) {
+        let _ = rows;
+    }
+
+    /// A writer that changes the structure.
+    #[system(module = "channel_test", phase = "publish")]
+    fn writes_and_destroys(
+        rows: Query<'_, &Glow>,
+        _out: ChannelOut<'_, Glows>,
+        _deferred: &mut DeferredWriter<'_>,
+    ) {
+        let _ = rows;
+    }
+
+    /// A system of the core, without a flag of presence.
+    fn core(decl: &'static t3dd_ecs::SystemDecl) -> StepSystem {
+        StepSystem {
+            decl,
+            presence: None,
+        }
+    }
+
+    /// A world of the placement, the display sets, the glows and the resources of the step, its
+    /// blocks sized for a small cache: `first` entities of one archetype, then `second` of another
+    /// (their global placement left out), each with a glow. The world and its entities.
+    fn scene(first: u32, second: u32) -> Outcome<(World, Vec<EntityHandle>)> {
+        let mut types = TypeRegistry::new();
+        types.declare(&SPATIAL_TYPES);
+        types.declare_resources(&SPATIAL_RESOURCES);
+        types.declare(&DISPLAY_SET_TYPES);
+        types.declare(&GLOW_TYPES);
+        types.declare_resources(&STEP_RESOURCES);
+        let mut world = World::new(
+            &types.freeze()?,
+            &t3dd_ecs::test_support::test_rules_with_l1d(SMALL_L1D),
+        )?;
+        let mut entities = Vec::new();
+        for _ in 0..first {
+            entities.push(world.create_now(&mut ReflectedValues(&[
+                (Placement::DECL, &Placement::default()),
+                (GlobalPlacement::DECL, &GlobalPlacement::default()),
+                (Glow::DECL, &Glow::default()),
+            ]))?);
+        }
+        for _ in 0..second {
+            entities.push(world.create_now(&mut ReflectedValues(&[
+                (Placement::DECL, &Placement::default()),
+                (Glow::DECL, &Glow::default()),
+            ]))?);
+        }
+        Ok((world, entities))
+    }
+
+    /// Changes the glow of `entities` of `world` by `change`, out of a step.
+    fn glow(
+        world: &mut World,
+        entities: &BTreeSet<EntityHandle>,
+        change: fn(&mut Glow),
+    ) -> Outcome {
+        let mut query = QueryState::<&mut Glow>::new(world.types())?;
+        let since = world.version();
+        world.query(&mut query, since)?.for_each_chunk(|view| {
+            let rows = view.entities();
+            let mut glows = view.split();
+            for (at, entity) in rows.iter().enumerate() {
+                if entities.contains(entity)
+                    && let Some(mut row) = glows.row_mut(at)
+                {
+                    let mut changed = *row;
+                    change(&mut changed);
+                    row.set_if_changed(changed);
+                }
+            }
+        })?;
+        Ok(())
+    }
+
+    /// One more level.
+    fn brighter(glow: &mut Glow) {
+        glow.level += 1;
+    }
+
+    /// What a step handed over of a channel: its head values, the values of its blocks, and its
+    /// lanes of blocks.
+    #[derive(Clone, Debug, Default, PartialEq)]
+    struct StepSeen {
+        head: Vec<Said>,
+        blocks: Vec<Said>,
+        block_lanes: Vec<usize>,
+        head_rooms: Vec<usize>,
+    }
+
+    impl StepSeen {
+        /// The indices of the rows its blocks say, in their order.
+        fn rows(&self) -> Vec<u32> {
+            self.blocks
+                .iter()
+                .filter(|said| said.kind == ROW)
+                .map(|said| said.index)
+                .collect()
+        }
+
+        /// Whether its head says a complete publication.
+        fn complete(&self) -> bool {
+            self.head
+                .first()
+                .is_some_and(|said| said.kind == HEAD_COMPLETE)
+        }
+    }
+
+    /// A graph of steps with channels on the test's thread, and the lot it plays.
+    struct Bench {
+        test: TestScheduler,
+        graph: GraphSlot,
+        input: Option<Box<dyn RunInput>>,
+        base: VersionBase,
+        next: u64,
+        feed: Arc<PublishFeed>,
+        board: OutputBoard,
+    }
+
+    impl Bench {
+        /// The graph of `template` (`with_channels` given the board when `channels`) with
+        /// `systems` in `world`, its copies of the settings of the publication installed.
+        fn new(
+            mut world: World,
+            template: StepTemplate,
+            channels: bool,
+            systems: &[StepSystem],
+        ) -> Outcome<Self> {
+            let copies = TrialSettings::of(&[
+                ("frame", FramePublishSettings::DECL),
+                ("ecs", EcsSpatialSettings::DECL),
+            ])
+            .track_born(TrackId::MAIN, "channel_world");
+            world.install_settings(copies)?;
+            let board = OutputBoard::new(
+                WakeHandle::of_current_thread(),
+                t3dd_base::MonotonicClock::start(),
+                0,
+                &OutputBoardSettings::default(),
+            );
+            let template = if channels {
+                template.with_channels(board.clone())
+            } else {
+                template
+            };
+            let test = scheduler()?;
+            let base = world.version().0;
+            let graph = template.assemble(&StepTarget::of(&world), systems)?;
+            let feed = Arc::clone(graph.publication().ok_or("a world that publishes")?);
+            let bound = graph
+                .compile(&test.0, None)?
+                .bind(&mut world)
+                .map_err(|refused| refused.error.to_string())?;
+            let slot = test.0.reserve_graph_slot()?;
+            if test.0.install_graph(slot, bound).is_err() {
+                return Err("the graph was not installed".into());
+            }
+            Ok(Self {
+                test,
+                graph: slot,
+                input: Some(Box::new(step_lot(world))),
+                base: VersionBase(base),
+                next: 0,
+                feed,
+                board,
+            })
+        }
+
+        /// The ordinary graph with channels of `systems` in `world`.
+        fn of(world: World, systems: &[StepSystem]) -> Outcome<Self> {
+            Self::new(world, StepTemplate::ordinary(), true, systems)
+        }
+
+        /// The lot of the bench.
+        fn lot(&mut self) -> Outcome<&mut TrackLot> {
+            lot_in(&mut **self.input.as_mut().ok_or("the lot is home")?)
+        }
+
+        /// Plays a lot of `ticks` steps, `before` given the lot first, off the count: how it
+        /// ended, and the allocations it made.
+        fn launch(
+            &mut self,
+            ticks: u32,
+            before: impl FnOnce(&mut TrackLot) -> Outcome,
+        ) -> Outcome<(RunOutcome, u64)> {
+            let first = TickIndex(self.next);
+            let lot = self.lot()?;
+            arm(lot, first, ticks);
+            before(lot)?;
+            let input = self.input.take().ok_or("the lot is home")?;
+            let (_, me, port, keep) = &mut self.test;
+            let (graph, base) = (self.graph, self.base);
+            let mut back = None;
+            let counted = allocation_counter::measure(|| {
+                back = Some(play(me, *port, keep, graph, base, input));
+            });
+            let back = back.ok_or("the lot came back")??;
+            self.base = back.report.version_base_end;
+            self.input = Some(back.input);
+            self.next += u64::from(ticks);
+            Ok((back.outcome, counted.count_total))
+        }
+
+        /// Plays a lot of `ticks` steps, `before` given the lot first: what each step handed over
+        /// of the channel `channel`, and the allocations of the lot.
+        fn play<C: ChannelValue<Value = Said>>(
+            &mut self,
+            ticks: u32,
+            before: impl FnOnce(&mut TrackLot) -> Outcome,
+        ) -> Outcome<(Vec<StepSeen>, u64)> {
+            let (outcome, allocations) = self.launch(ticks, before)?;
+            if !matches!(outcome, RunOutcome::Done) {
+                return Err(format!("the lot ended in {outcome:?}").into());
+            }
+            let channel = self.channel::<C>()?;
+            Ok((self.seen(channel)?, allocations))
+        }
+
+        /// What each step of the slot of the lot handed over of `channel`.
+        fn seen(&mut self, channel: PublishChannel<Said>) -> Outcome<Vec<StepSeen>> {
+            let slot = self.lot()?.slot.as_ref().ok_or("the slot of the lot")?;
+            let channels = slot.publication().channels();
+            Ok(slot
+                .steps()
+                .map(|step| {
+                    let lanes = channels.of_step(channel, step.rank);
+                    StepSeen {
+                        head: lanes
+                            .head
+                            .iter()
+                            .flat_map(|lane| lane.iter().copied())
+                            .collect(),
+                        blocks: lanes
+                            .blocks
+                            .iter()
+                            .flat_map(|lane| lane.iter().copied())
+                            .collect(),
+                        block_lanes: lanes.blocks.iter().map(|lane| lane.capacity()).collect(),
+                        head_rooms: lanes.head.iter().map(|lane| lane.capacity()).collect(),
+                    }
+                })
+                .collect())
+        }
+
+        /// The channel of `C` in the registry of the board.
+        fn channel<C: ChannelValue<Value = Said>>(&self) -> Outcome<PublishChannel<Said>> {
+            Ok(self.board.channels().declare_value::<C>(MODULE)?)
+        }
+
+        /// The four counts of the channel of `C`.
+        fn tally<C: ChannelValue<Value = Said>>(
+            &self,
+        ) -> Outcome<super::super::registry::ChannelTally> {
+            let channel = self.channel::<C>()?;
+            Ok(self.board.channels().tally(channel.rank().raw()))
+        }
+
+        /// Trims the world of the lot and the lanes of its slot, keeping nothing, as the lot of
+        /// service does at its node S5 with its slots free.
+        fn trim(&mut self) -> Outcome {
+            let lot = self.lot()?;
+            let mut report = TrimReport::new();
+            lot.world.trim(TrimScope::All, &mut report)?;
+            let slot = lot.slot.as_mut().ok_or("the slot of the lot")?;
+            let _ = slot.release_capacity_keeping(0);
+            Ok(())
+        }
+    }
+
+    /// Nothing before a lot.
+    fn nothing(_: &mut TrackLot) -> Outcome {
+        Ok(())
+    }
+
+    /// Fixed (test): the lots that warm a writer: each case of block takes the buffers of its own
+    /// column of lanes in turn, one more each lot, until every one has its room.
+    const WARM_LOTS: u32 = 12;
+
+    #[test]
+    fn channel_out_allocates_nothing_once_warm() -> Outcome {
+        let (world, entities) = scene(600, 60)?;
+        let mut gone = entities.iter().rev().copied();
+        let mut bench = Bench::of(world, &[core(&BRIGHTEN_THIRDS), core(&WRITE_GLOWS)])?;
+        // Each step: every third row brighter (several runs of rows in a block, by `fill`); each
+        // lot: two entities destroyed (the head case says them).
+        let mut lot_of = |bench: &mut Bench, before: &mut dyn FnMut(&mut TrackLot) -> Outcome| {
+            let mut doomed = [None, None];
+            for place in &mut doomed {
+                *place = gone.next();
+            }
+            bench.play::<Glows>(8, |lot| {
+                for entity in doomed.into_iter().flatten() {
+                    lot.world.destroy_now(entity)?;
+                }
+                before(lot)
+            })
+        };
+        for _ in 0..WARM_LOTS {
+            let _ = lot_of(&mut bench, &mut nothing)?;
+        }
+        let (seen, allocations) = lot_of(&mut bench, &mut nothing)?;
+        assert!(
+            seen.iter().all(|step| !step.blocks.is_empty()),
+            "every step wrote rows"
+        );
+        assert!(
+            seen.first().is_some_and(|step| step.head.len() == 3),
+            "the head and two removals"
+        );
+        assert_eq!(allocations, 0, "a lot once warm");
+        // A complete publication posed after the warmth: its cases already hold the rows of their
+        // blocks.
+        let (seen, allocations) = lot_of(&mut bench, &mut |lot| {
+            lot.resume = Some(PublishCursor::NEVER);
+            Ok(())
+        })?;
+        assert!(seen.first().is_some_and(StepSeen::complete), "{seen:?}");
+        assert_eq!(allocations, 0, "a complete publication once warm");
+        // The trim of the point of service: the lanes that come back to the cases are completed at
+        // the plans of the lots of steps, each growth counted, never in a task nor an image; the
+        // growths stop, and the lots after allocate nothing.
+        let grown = bench.tally::<Glows>()?.cases_grown;
+        bench.trim()?;
+        let mut lots = Vec::new();
+        for _ in 0..WARM_LOTS {
+            let before = bench.tally::<Glows>()?.cases_grown;
+            let (_, allocations) = lot_of(&mut bench, &mut nothing)?;
+            let growths = bench.tally::<Glows>()?.cases_grown - before;
+            lots.push((allocations, growths));
+        }
+        assert!(
+            bench.tally::<Glows>()?.cases_grown > grown,
+            "the cases reserved again"
+        );
+        let first_still = lots
+            .iter()
+            .position(|&(allocations, _)| allocations == 0)
+            .ok_or_else(|| format!("the growths never stop: {lots:?}"))?;
+        assert!(
+            lots.get(first_still..)
+                .is_some_and(|after| after.iter().all(|&(allocations, _)| allocations == 0)),
+            "{lots:?}"
+        );
+        assert!(
+            lots.iter()
+                .all(|&(allocations, growths)| allocations == 0 || growths > 0),
+            "every allocation after the trim is a growth counted: {lots:?}"
+        );
+        assert_eq!(bench.tally::<Glows>()?.values_lost, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn the_channel_cursor_stops_before_the_first_writer() -> Outcome {
+        let (world, entities) = scene(40, 0)?;
+        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS), core(&GLOW_LATE)])?;
+        let late = entities.get(1).ok_or("an entity of index 1")?.raw().index();
+        // The step `LATE_TICK` changes a glow after the writer: the step after it reads it.
+        let (seen, _) = bench.play::<Glows>(8, nothing)?;
+        let tick = usize::try_from(LATE_TICK).unwrap_or(usize::MAX);
+        let after = seen.get(tick + 1).ok_or("the step after the late change")?;
+        assert_eq!(after.rows(), [late], "{seen:?}");
+        // The cursor is just before the version of the writer at the last step.
+        let cursor = bench.feed.rounds().cursor().since().ok_or("a cursor")?;
+        let end = bench.lot()?.world.version();
+        assert!(cursor < end);
+        Ok(())
+    }
+
+    #[test]
+    fn a_round_never_handed_is_written_again() -> Outcome {
+        let (world, entities) = scene(40, 0)?;
+        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS), core(&BREAK_LATE)])?;
+        let _ = bench.play::<Glows>(8, nothing)?;
+        // The step `BREAK_TICK` fails after the writer ran: its round is never handed over.
+        let changed = BTreeSet::from([*entities.get(4).ok_or("an entity")?]);
+        let (outcome, _) = bench.launch(8, |lot| glow(&mut lot.world, &changed, brighter))?;
+        assert!(!matches!(outcome, RunOutcome::Done), "{outcome:?}");
+        // The hook of end of a lot leaves the step its world is still in, as the conductor does.
+        bench.lot()?.world.abandon_step();
+        let redone = bench.tally::<Glows>()?.rounds_redone;
+        // Nothing moves any more: the writer runs again all the same, and says the row.
+        let (seen, _) = bench.play::<Glows>(1, nothing)?;
+        let index = entities.get(4).ok_or("an entity")?.raw().index();
+        assert_eq!(
+            seen.first().map(StepSeen::rows),
+            Some(vec![index]),
+            "{seen:?}"
+        );
+        assert!(bench.tally::<Glows>()?.rounds_redone > redone);
+        Ok(())
+    }
+
+    #[test]
+    fn channel_writers_rest_with_nothing_to_write() -> Outcome {
+        // Without a slot, the step is never open to the writers.
+        let (world, entities) = scene(40, 0)?;
+        let all: BTreeSet<EntityHandle> = entities.iter().copied().collect();
+        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let (outcome, _) = bench.launch(4, |lot| {
+            lot.slot = None;
+            glow(&mut lot.world, &all, brighter)
+        })?;
+        assert!(matches!(outcome, RunOutcome::Done), "{outcome:?}");
+        assert_eq!(
+            bench.feed.rounds().opened.load(Ordering::Relaxed),
+            0,
+            "no round opened without a slot"
+        );
+        // Under « the last step of a lot », the writer runs at that step only.
+        let (world, entities) = scene(40, 0)?;
+        let all: BTreeSet<EntityHandle> = entities.iter().copied().collect();
+        let variant = StepVariant {
+            publish: PublishPolicy::LastOfLot,
+            ..StepVariant::default()
+        };
+        let mut bench = Bench::new(
+            world,
+            StepTemplate::new(variant),
+            true,
+            &[core(&WRITE_GLOWS)],
+        )?;
+        let _ = bench.play::<Glows>(4, nothing)?;
+        let (seen, _) = bench.play::<Glows>(4, |lot| glow(&mut lot.world, &all, brighter))?;
+        let wrote: Vec<bool> = seen.iter().map(|step| !step.head.is_empty()).collect();
+        assert_eq!(wrote, [false, false, false, true]);
+        assert_eq!(seen.last().map(|step| step.rows().len()), Some(all.len()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_channel_after_a_gap_of_the_log_is_complete() -> Outcome {
+        let (world, entities) = scene(40, 0)?;
+        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let _ = bench.play::<Glows>(4, nothing)?;
+        // A removal after the cursor, then more steps than the log keeps, the writer shut out by
+        // lots without a slot: the log loses the removal.
+        let doomed = *entities.first().ok_or("an entity")?;
+        let window = bench.lot()?.world.rules().log_window();
+        let mut first = true;
+        for _ in 0..=window / 8 + 1 {
+            let (outcome, _) = bench.launch(8, |lot| {
+                lot.slot = None;
+                if core::mem::take(&mut first) {
+                    lot.world.destroy_now(doomed)?;
+                }
+                Ok(())
+            })?;
+            assert!(matches!(outcome, RunOutcome::Done), "{outcome:?}");
+        }
+        let (seen, _) = bench.play::<Glows>(1, |lot| {
+            let mut slot = crate::ring::FrameSlot::new(TrackId::MAIN, 64);
+            slot.restart(lot.plan.first);
+            lot.slot = Some(slot);
+            Ok(())
+        })?;
+        let step = seen.first().ok_or("a step")?;
+        assert!(step.complete(), "{seen:?}");
+        assert_eq!(step.rows().len(), entities.len() - 1, "every row");
+        Ok(())
+    }
+
+    #[test]
+    fn a_world_that_empties_says_its_step() -> Outcome {
+        let (mut world, entities) = scene(12, 0)?;
+        // An entity the query of the writer never sees: its removal moves none of its types.
+        let stranger = world.create_now(&mut ReflectedValues(&[(
+            Placement::DECL,
+            &Placement::default(),
+        )]))?;
+        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let _ = bench.play::<Glows>(2, nothing)?;
+        // A removal alone asks the writer to run: its head says it.
+        let (seen, _) = bench.play::<Glows>(1, |lot| Ok(lot.world.destroy_now(stranger)?))?;
+        let step = seen.first().ok_or("a step")?;
+        assert_eq!(
+            step.head.get(1),
+            Some(&Said {
+                kind: GONE,
+                index: stranger.raw().index()
+            }),
+            "{seen:?}"
+        );
+        // Every entity destroyed: no block is left, the writer is called once, without a row,
+        // and its head says the step and the removals.
+        let (seen, _) = bench.play::<Glows>(1, |lot| {
+            for &entity in &entities {
+                lot.world.destroy_now(entity)?;
+            }
+            Ok(())
+        })?;
+        let step = seen.first().ok_or("a step")?;
+        assert!(step.blocks.is_empty());
+        assert_eq!(step.head.first().map(|said| said.kind), Some(HEAD_SINCE));
+        let gone: BTreeSet<u32> = step
+            .head
+            .iter()
+            .filter(|said| said.kind == GONE)
+            .map(|said| said.index)
+            .collect();
+        let all: BTreeSet<u32> = entities.iter().map(|entity| entity.raw().index()).collect();
+        assert_eq!(gone, all);
+        // A complete publication of the empty world: its head alone, which says « complete ».
+        let (seen, _) = bench.play::<Glows>(1, |lot| {
+            lot.resume = Some(PublishCursor::NEVER);
+            Ok(())
+        })?;
+        let step = seen.first().ok_or("a step")?;
+        assert_eq!(
+            step.head,
+            [Said {
+                kind: HEAD_COMPLETE,
+                index: 0
+            }]
+        );
+        assert!(step.blocks.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn many_removals_fit_the_head_case() -> Outcome {
+        let burst = 3_000;
+        let (world, entities) = scene(burst + 40, 0)?;
+        let account = t3dd_alloc::declare_account(Bursts::ACCOUNT)?;
+        let mut bench = Bench::of(world, &[core(&WRITE_BURSTS)])?;
+        let _ = bench.play::<Bursts>(2, nothing)?;
+        let before = account.stats().reserved_bytes;
+        let doomed: Vec<EntityHandle> = entities.iter().take(3_000).copied().collect();
+        let room_of_burst = usize::try_from(burst / 2).unwrap_or(usize::MAX);
+        let (seen, _) = bench.play::<Bursts>(2, |lot| {
+            for &entity in &doomed {
+                lot.world.destroy_now(entity)?;
+            }
+            Ok(())
+        })?;
+        let step = seen.first().ok_or("a step")?;
+        let gone = step.head.iter().filter(|said| said.kind == GONE).count();
+        assert_eq!(gone, doomed.len(), "every removal in the head case");
+        assert_eq!(bench.tally::<Bursts>()?.values_lost, 0, "nothing lost");
+        // A lot that writes at each step: the buffer of the burst comes back to the head case.
+        let rest: BTreeSet<EntityHandle> = entities.iter().skip(doomed.len()).copied().collect();
+        let _ = bench.play::<Bursts>(2, |lot| glow(&mut lot.world, &rest, brighter))?;
+        let peak = account.stats().reserved_bytes;
+        assert!(peak > before, "the head reserved for the burst");
+        // The trim of the point of service gives the room of the burst back: the lanes of the slot
+        // at the trim, the head case at the first plan after it; no head lane holds it after.
+        bench.trim()?;
+        let (seen, _) = bench.play::<Bursts>(2, |lot| glow(&mut lot.world, &rest, brighter))?;
+        let rooms: Vec<usize> = seen
+            .iter()
+            .flat_map(|step| step.head_rooms.iter().copied())
+            .collect();
+        assert!(!rooms.is_empty(), "the writer ran after the trim");
+        assert!(
+            rooms.iter().all(|&room| room < room_of_burst),
+            "a head that keeps the room of a burst: {rooms:?}"
+        );
+        assert!(account.stats().reserved_bytes < peak);
+        Ok(())
+    }
+
+    #[test]
+    fn a_lost_value_is_repaired_by_a_complete_publication() -> Outcome {
+        let (world, entities) = scene(200, 0)?;
+        let all: BTreeSet<EntityHandle> = entities.iter().copied().collect();
+        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let _ = bench.play::<Glows>(2, nothing)?;
+        let grown = bench.tally::<Glows>()?.cases_grown;
+        // Every row brighter, and one row that says far more than its shape: the values past the
+        // room of its case are lost, counted, and the next step is a complete publication, which
+        // fits its grown case and is not repeated.
+        let loud = BTreeSet::from([*entities.get(3).ok_or("an entity")?]);
+        let (seen, _) = bench.play::<Glows>(3, |lot| {
+            glow(&mut lot.world, &all, brighter)?;
+            glow(&mut lot.world, &loud, |glow| glow.extra = 1_000)
+        })?;
+        let lost = bench.tally::<Glows>()?.values_lost;
+        assert!(lost > 0, "values lost");
+        let completes: Vec<bool> = seen.iter().map(StepSeen::complete).collect();
+        assert_eq!(completes, [false, true, false], "{seen:?}");
+        assert_eq!(
+            bench.tally::<Glows>()?.values_lost,
+            lost,
+            "the repair lost nothing"
+        );
+        assert!(
+            bench.tally::<Glows>()?.cases_grown > grown,
+            "the case grew by what it missed"
+        );
+        let repaired = seen.get(1).ok_or("the repair")?;
+        assert!(
+            repaired.rows().len() >= entities.len(),
+            "every row, the loud one too"
+        );
+        // The loss is said once, by the conductor between two cycles, never by node 10.
+        let mut said = Vec::new();
+        bench
+            .board
+            .channels()
+            .say_losses(&mut |channel, values| said.push((channel.rank, values)));
+        assert_eq!(said.len(), 1, "{said:?}");
+        let mut again = 0;
+        bench.board.channels().say_losses(&mut |_, _| again += 1);
+        assert_eq!(again, 0, "said once per run of losses");
+        Ok(())
+    }
+
+    #[test]
+    fn two_runs_of_a_block_fill_one_case() -> Outcome {
+        let (world, entities) = scene(40, 0)?;
+        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let _ = bench.play::<Glows>(2, nothing)?;
+        let picked: Vec<EntityHandle> = [2, 3, 7, 8]
+            .iter()
+            .filter_map(|&at| entities.get(at).copied())
+            .collect();
+        let changed: BTreeSet<EntityHandle> = picked.iter().copied().collect();
+        let (seen, _) = bench.play::<Glows>(1, |lot| glow(&mut lot.world, &changed, brighter))?;
+        let step = seen.first().ok_or("a step")?;
+        let indices: Vec<u32> = picked.iter().map(|entity| entity.raw().index()).collect();
+        assert_eq!(step.rows(), indices, "both runs, in order");
+        assert_eq!(step.block_lanes.len(), 1, "one case, one lane");
+        assert_eq!(
+            step.blocks.len(),
+            indices.len(),
+            "the length of the lane is their count"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn head_and_block_lanes_never_mix() -> Outcome {
+        let burst = 2_000_usize;
+        let (world, entities) = scene(2_100, 0)?;
+        let rest: BTreeSet<EntityHandle> = entities.iter().skip(burst).copied().collect();
+        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let _ = bench.play::<Glows>(2, nothing)?;
+        let doomed: Vec<EntityHandle> = entities.iter().take(burst).copied().collect();
+        let _ = bench.play::<Glows>(8, |lot| {
+            for &entity in &doomed {
+                lot.world.destroy_now(entity)?;
+            }
+            Ok(())
+        })?;
+        for _ in 0..4 {
+            let (seen, _) = bench.play::<Glows>(8, |lot| glow(&mut lot.world, &rest, brighter))?;
+            for step in &seen {
+                assert!(
+                    step.block_lanes.iter().all(|&room| room < burst),
+                    "a lane of blocks with the room of a head: {:?}",
+                    step.block_lanes
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The error of assembling `system` in a world of the tests with channels.
+    fn refused(system: &'static t3dd_ecs::SystemDecl) -> Outcome<t3dd_base::EngineError> {
+        let (world, _) = scene(4, 0)?;
+        match StepTemplate::ordinary().assemble(&StepTarget::of(&world), &[core(system)]) {
+            Ok(_) => Err(format!("{} is refused", system.name).into()),
+            Err(error) => Ok(error),
+        }
+    }
+
+    #[test]
+    fn channel_out_outside_publish_in_a_family_before_its_query_or_in_a_structural_system_is_refused()
+    -> Outcome {
+        let (world, _) = scene(4, 0)?;
+        for (system, reason) in [
+            (&WRITES_IN_SIMULATE, super::OUTSIDE_PUBLISH),
+            (&WRITES_IN_A_FAMILY, super::IN_A_FAMILY),
+            (&WRITES_BEFORE_ITS_QUERY, super::BEFORE_ITS_QUERY),
+        ] {
+            let setup = SystemSetup::new(world.id(), world.types(), NodeRank(1));
+            let Err(error) = system.build_for(&setup) else {
+                return Err(format!("{} is refused", system.name).into());
+            };
+            assert_eq!(
+                error,
+                EcsError::DeclarationRefused {
+                    ty: system.name,
+                    reason
+                }
+            );
+        }
+        let setup = SystemSetup::new(world.id(), world.types(), NodeRank(1));
+        let built = WRITES_AND_DESTROYS.build_for(&setup);
+        assert!(
+            matches!(built, Err(EcsError::DeclarationRefused { .. })),
+            "a system that changes the structure is not called without blocks"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_channel_out_says_what_to_change() -> Outcome {
+        for (system, remedy) in [
+            (
+                &WRITES_IN_SIMULATE,
+                "declare the system in the phase publish",
+            ),
+            (
+                &WRITES_BEFORE_ITS_QUERY,
+                "write ChannelOut after the query that gives its blocks",
+            ),
+        ] {
+            let error = refused(system)?;
+            assert_eq!(error.code, t3dd_ecs::codes::DECLARATION_REFUSED);
+            let text = error.to_string();
+            assert!(
+                text.contains(system.name) && text.contains(remedy),
+                "{text}"
+            );
+            assert!(!text.contains("take the quota away"), "{text}");
+            assert_eq!(
+                error.message.template().hint,
+                Some("the reason says what to change")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_channel_out_without_a_host_rests() -> Outcome {
+        let (world, entities) = scene(40, 0)?;
+        let all: BTreeSet<EntityHandle> = entities.iter().copied().collect();
+        // A template not given the board: the writer is built at rest, the graph assembled.
+        let mut bench = Bench::new(
+            world,
+            StepTemplate::ordinary(),
+            false,
+            &[core(&WRITE_GLOWS)],
+        )?;
+        let (seen, _) = bench.play::<Glows>(4, |lot| glow(&mut lot.world, &all, brighter))?;
+        assert!(
+            seen.iter()
+                .all(|step| step.head.is_empty() && step.blocks.is_empty())
+        );
+        assert_eq!(
+            bench.feed.rounds().opened.load(Ordering::Relaxed),
+            0,
+            "it never ran"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn node_ten_hands_the_cases_over_without_a_copy() -> Outcome {
+        let account = t3dd_alloc::declare_account("channel_test.exchange")?;
+        let registry = super::super::ChannelRegistry::new(1);
+        let channel = registry.declare::<u32>(Glows::NAME, MODULE, account)?;
+        let cases = WriterCases::new(channel);
+        let round = 7_u64;
+        cases.round.store(round, Ordering::Relaxed);
+        let mut written = Vec::new();
+        {
+            let mut output = cases.blocks.try_borrow_mut().map_err(|_| "the output")?;
+            output.grow(3, || super::ChannelCase::new(account));
+            output.begin(3)?;
+            for block in 0..3_u32 {
+                output.write(block, |case| {
+                    let _ = case.reserve(4);
+                    let case = case.for_round(round);
+                    case.values.push(block);
+                    case.values.push(block + 10);
+                    written.push(case.values.as_ptr().addr());
+                })?;
+            }
+        }
+        let writer: Writer = Arc::new(cases);
+        let mut slot = SlotChannels::new(2);
+        let handed = writer.hand_over(
+            &mut slot,
+            VersionRange {
+                start: WorldVersion(round),
+                end: WorldVersion(round + 1),
+            },
+        );
+        assert_eq!(handed.values, Some(6));
+        let lanes = slot.lane(channel);
+        let given: Vec<usize> = lanes
+            .blocks
+            .iter()
+            .map(|lane| lane.as_ptr().addr())
+            .collect();
+        assert_eq!(given, written, "the very buffers the writer filled");
+        assert!(lanes.values().copied().eq([0, 10, 1, 11, 2, 12]));
+        Ok(())
+    }
 }
