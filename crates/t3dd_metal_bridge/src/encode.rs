@@ -2766,12 +2766,12 @@ impl BridgeDevice {
     /// Submits `batches` as [`Self::submit`] says, `declared` judged first by the check of the
     /// declared accesses (§3.9, DEC-241; F18; amendment 62 lines 3 (f) and 4), before any native
     /// call: once the batches and the waits are checked, each access of each pass against the
-    /// record of its resource, refused by `gpu.cut_missing` (the pass, the index of the access, the last access) when neither
-    /// the cut at the border of its pass nor a wait of the submission orders it after the last
-    /// one; the records written as they are judged, put back if the submission fails before its
-    /// commit, and given the value signaled once it is committed. Nothing is judged for
-    /// [`SubmitEntry::NONE`] (one read of a length), nor without a table reserved
-    /// ([`Self::reserve_access_check`]). The token of the table is held from the judgment to the
+    /// record of its resource, refused by `gpu.cut_missing` (the pass, the index of the access,
+    /// the last access) when neither the cut at the border of its pass nor a wait of the
+    /// submission orders it after the last one; the records of a pass written once all its
+    /// accesses are judged, put back if the submission fails before its commit, and given the
+    /// value signaled once it is committed. Nothing is judged for [`SubmitEntry::NONE`] (one read
+    /// of a length), nor without a table reserved ([`Self::reserve_access_check`]). The token of the table is held from the judgment to the
     /// commit: a second submitter that declares something meanwhile is refused (`gpu.queue_busy`),
     /// nothing touched.
     ///
