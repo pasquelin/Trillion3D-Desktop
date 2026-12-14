@@ -159,6 +159,7 @@ impl FormResource {
 }
 
 /// The compiled form of an output: what every image of it reads, made once.
+#[derive(Clone)]
 pub struct CompiledRenderGraph {
     pub(crate) api: ApiFamily,
     /// The scope of the arena its transients are placed in.
@@ -227,6 +228,25 @@ impl CompiledRenderGraph {
         } else {
             Err(RenderGraphError::NotOptional { pass: name })
         }
+    }
+
+    /// The form, the code of each of its passes taken from the contributions `sets`, whose
+    /// declarations are its own: each pass finds its code by its contribution, its rank in it and
+    /// its name. Off the image, at the point of service; nothing compiled.
+    pub(crate) fn with_records(&self, sets: &[crate::declare::PassSet]) -> Self {
+        let mut form = self.clone();
+        for pass in &mut form.passes {
+            let record = sets
+                .iter()
+                .find(|set| set.contribution == pass.contribution)
+                .and_then(|set| set.passes.get(usize::from(pass.local)))
+                .filter(|declared| declared.name == pass.name)
+                .and_then(|declared| declared.record.clone());
+            if let Some(record) = record {
+                pass.record = record;
+            }
+        }
+        form
     }
 
     /// Assembles the form from the results of the steps.

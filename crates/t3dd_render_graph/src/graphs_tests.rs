@@ -1908,9 +1908,32 @@ fn a_new_form_takes_the_heaps_over_once_per_region_whatever_its_cycle() {
     }
 }
 
-/// A clear of the window `texture`, read through the cell `version`, stamped: the same
-/// declarations at each call.
-fn same_clear(texture: t3dd_gpu::TextureId, version: &VersionCell, log: &Log) -> PassSet {
+/// A pass that says `word` at each recording.
+struct Says(Log, &'static str);
+
+impl crate::record::PassRecord for Says {
+    fn stamp(&self, _image: &crate::record::ImageFacts) -> crate::record::Stamp {
+        crate::record::Stamp(1)
+    }
+
+    fn record(
+        &self,
+        _ctx: &mut crate::record::PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), crate::record::RecordFault> {
+        crate::nodes_tests::note(&self.0, self.1);
+        Ok(())
+    }
+}
+
+/// A clear of the window `texture`, read through the cell `version`, its code saying `word`
+/// at each recording, stamped alike: the same declarations at each call.
+fn same_clear(
+    texture: t3dd_gpu::TextureId,
+    version: &VersionCell,
+    log: &Log,
+    word: &'static str,
+) -> PassSet {
     let mut builder = PassSetBuilder::new(ContributionId(1), 0);
     let out = builder.import_texture(
         name_key("window"),
@@ -1923,22 +1946,36 @@ fn same_clear(texture: t3dd_gpu::TextureId, version: &VersionCell, log: &Log) ->
     );
     let mut pass = builder.pass(name_key("clear"));
     pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    pass.record(Box::new(Clear {
-        log: Arc::clone(log),
-        stamp: Arc::new(AtomicU64::new(1)),
-        block: None,
-    }));
+    pass.record(Box::new(Says(Arc::clone(log), word)));
     builder
         .finish()
         .unwrap_or_else(|error| panic!("declared: {error}"))
 }
 
-/// A contribution deposited again with the same declarations compiles nothing, and the form in
-/// place keeps its kept tapes; one whose declarations differ (another cell of version) compiles.
-/// Fault seen failing: the shape key made of the number of the deposit, every deposit compiling
-/// the output again and dropping its kept tapes.
+/// The words the code of the passes said since the log was last read, the log emptied.
+fn said(log: &Log) -> Vec<&'static str> {
+    log.lock()
+        .map(|mut said| {
+            let words = said
+                .iter()
+                .copied()
+                .filter(|word| *word != "head" && *word != "lock" && *word != "notice")
+                .collect();
+            said.clear();
+            words
+        })
+        .unwrap_or_default()
+}
+
+/// A contribution deposited again with the same declarations compiles nothing, keeps the form,
+/// its objects and its placement, and takes the new code of its passes: it is the new code that
+/// records, at once, and its tape is the one taken back after; the tape of the old code is never
+/// replayed. One whose declarations differ (another cell of version) compiles. Fault seen
+/// failing: the shape key made of the number of the deposit, every deposit compiling the output
+/// again; then, the declarations alone compared, the old code of the form in place left running,
+/// an image wrong without a sign.
 #[test]
-fn the_same_contribution_deposited_again_keeps_its_form_and_its_tapes() {
+fn the_same_contribution_deposited_again_keeps_its_form_and_takes_its_code() {
     let (scheduler, device) = reference();
     let log: Log = Arc::default();
     let mut graphs = graphs(4);
@@ -1947,39 +1984,56 @@ fn the_same_contribution_deposited_again_keeps_its_form_and_its_tapes() {
     let version = VersionCell::new();
     let compiler = scheduler.graph_compiler();
     let sink = graphs.sink();
+    let mut me = attach(&scheduler);
+    let slot = scheduler
+        .reserve_graph_slot()
+        .unwrap_or_else(|error| panic!("a slot: {error}"));
+    let take = |graphs: &mut RenderGraphs| {
+        let graph = graphs
+            .take_ready_graph(id)
+            .unwrap_or_else(|| panic!("a graph"));
+        let _ = scheduler.clear_graph(slot);
+        if let Err(refused) = scheduler.install_graph(slot, graph) {
+            panic!("installed: {}", refused.error);
+        }
+    };
     assert!(
-        sink.deposit(id, same_clear(texture, &version, &log))
+        sink.deposit(id, same_clear(texture, &version, &log, "old"))
             .is_ok()
     );
     assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
-    let graph = graphs
-        .take_ready_graph(id)
-        .unwrap_or_else(|| panic!("a graph"));
-    let mut me = attach(&scheduler);
-    let slot = install(&scheduler, graph);
+    take(&mut graphs);
     run_once(&mut me, slot);
+    run_once(&mut me, slot);
+    assert_eq!(
+        said(&log),
+        ["old"],
+        "recorded once, then its tape taken back"
+    );
     let key = graphs.shape_key(id);
+    let live_before = live(&device);
     assert!(
-        sink.deposit(id, same_clear(texture, &version, &log))
+        sink.deposit(id, same_clear(texture, &version, &log, "new"))
             .is_ok()
     );
+    let report = graphs.serve(&compiler, 1);
     assert_eq!(
-        graphs.serve(&compiler, 1).compiled,
-        0,
+        (report.compiled, report.codes_taken),
+        (0, 1),
         "the same declarations"
     );
     assert_eq!(graphs.shape_key(id), key);
-    if let Ok(mut said) = log.lock() {
-        said.clear();
-    }
+    assert_eq!(live(&device), live_before, "nothing made");
+    take(&mut graphs);
     run_once(&mut me, slot);
-    let records = log
-        .lock()
-        .map(|said| said.iter().filter(|what| **what == "record").count())
-        .unwrap_or_default();
-    assert_eq!(records, 0, "its kept tape taken back");
+    run_once(&mut me, slot);
+    assert_eq!(
+        said(&log),
+        ["new"],
+        "the new code records, its tape taken back after"
+    );
     assert!(
-        sink.deposit(id, same_clear(texture, &VersionCell::new(), &log))
+        sink.deposit(id, same_clear(texture, &VersionCell::new(), &log, "new"))
             .is_ok()
     );
     assert_eq!(graphs.serve(&compiler, 2).compiled, 1, "another cell");

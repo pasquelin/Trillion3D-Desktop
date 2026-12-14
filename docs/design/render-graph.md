@@ -2170,12 +2170,18 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
 48. **La clé de forme** (§3.7) : son premier mot est le **contenu des déclarations** des
     contributions (`content_word`, le hachage de contenu de leurs ressources, importations et cellules
     de version, passes, usages, drapeaux, pipelines, ancres, blocs de l'image), et non un numéro de
-    dépôt : **une contribution identique déposée de nouveau ne recompile rien et la forme en place garde
-    ses bandes gardées** (D16), et une variante se retrouvera par sa clé (`graphe-variantes`). Le code
-    d'une passe n'est pas du contenu : celui de la forme en place reste ; un auteur qui veut que son
-    code lise autre chose le dit par son empreinte, ou par ses déclarations. Un dépôt prend la place de
-    la contribution d'avant, à son rang : l'ordre, donc le contenu, ne bouge pas
-    (`the_same_contribution_deposited_again_keeps_its_form_and_its_tapes`). L'essai d'une sortie
+    dépôt : **une contribution identique déposée de nouveau ne recompile rien** et garde la forme, ses
+    objets et son placement (D16) ; une variante se retrouvera par sa clé (`graphe-variantes`). **Le
+    code des passes, lui, est toujours pris du nouveau dépôt** (décision de l'agent qui conduit,
+    2026-12-14) : au point de service, hors de l'image, le module fait une nouvelle image de la même
+    forme, où chaque passe reçoit le code de son rang (sa contribution, son rang dans elle, son nom),
+    sur les mêmes objets et les mêmes tables liées ; son propriétaire la prend comme tout graphe neuf
+    (`ServeReport::codes_taken`). **Les bandes gardées de l'ancien code ne sont jamais rejouées** : le
+    §3.13 fait de l'empreinte ce dont l'enregistrement dépend *hors du graphe* et ne dit pas qu'elle
+    couvre un changement du code lui-même ; le plus sûr est retenu — la nouvelle image part sans bande
+    gardée, chaque passe s'enregistre une fois avec son nouveau code, puis garde sa bande comme avant.
+    Un dépôt prend la place de la contribution d'avant, à son rang : l'ordre, donc le contenu, ne bouge
+    pas (`the_same_contribution_deposited_again_keeps_its_form_and_takes_its_code`). L'essai d'une sortie
     (`tried`) garde ses onze mots tels quels, comparés exactement à chaque point de service ; la clé
     (le hachage des onze mots) n'est calculée que quand ils changent, et `render_graph.output.list` la
     montre (`shape_key`, en hexadécimal). Rien n'est refait quand rien ne change

@@ -210,6 +210,9 @@ pub struct ServeReport {
     pub arenas: u32,
     /// Arenas given back after `render_graph.memory.release_after_ms` without a form.
     pub arenas_released: u32,
+    /// Forms kept whose code of passes was taken from a contribution deposited again with the
+    /// same declarations: a new image of the same form, nothing compiled, nothing made.
+    pub codes_taken: u32,
 }
 
 /// What the module says of its outputs at its point of service, each by its event.
@@ -444,6 +447,9 @@ struct Output {
     skipped_said: u64,
     /// The forms made and the compilations refused since it opened.
     compiles: [u64; COMPILE_COUNTS],
+    /// Whether a contribution was deposited since the last point of service: its code is taken
+    /// even when its declarations are those of the form in place.
+    code_deposited: bool,
     /// Whether a lost import was said.
     lost_said: bool,
     /// The watch of the uses never bound of each pass of the form in place, by position.
@@ -770,6 +776,7 @@ impl RenderGraphs {
             oversized_since: None,
             skipped_said: 0,
             compiles: [0; COMPILE_COUNTS],
+            code_deposited: false,
             lost_said: false,
             unused: Vec::new(),
             switched_off: Vec::new(),
@@ -904,6 +911,7 @@ impl RenderGraphs {
                     (None, true) => {}
                 }
                 output.content = crate::content::content_word(&output.sets);
+                output.code_deposited = true;
             }
         }
         for slot in 0..self.outputs.len() {
@@ -1199,14 +1207,32 @@ impl RenderGraphs {
         let Some(output) = self.outputs.get(slot).and_then(Option::as_ref) else {
             return;
         };
-        // Nothing to make, or what was tried already.
-        if output.tried == Some((words, generation))
-            || output.sets.is_empty() && output.image.is_none()
-        {
+        // What was tried already: nothing to compile; a contribution deposited again with the
+        // same declarations gives its code to the form in place all the same.
+        if output.tried == Some((words, generation)) {
+            if output.code_deposited && output.image.is_some() {
+                let id = id_at(&self.generations, slot);
+                match self.take_code(slot, compiler) {
+                    Ok(()) => report.codes_taken += 1,
+                    Err(error) => {
+                        report.failed += 1;
+                        self.said.push(Said::Refused { output: id, error });
+                    }
+                }
+            }
+            if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+                output.code_deposited = false;
+            }
+            return;
+        }
+        if output.sets.is_empty() && output.image.is_none() {
             return;
         }
         let id = id_at(&self.generations, slot);
         let made = self.make(slot, capacity, (cuts, scope), compiler);
+        if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+            output.code_deposited = false;
+        }
         let made_generation = self.generation(group);
         match made {
             Ok(arena_made) => {
@@ -1251,6 +1277,62 @@ impl RenderGraphs {
             }
             output.tried = Some((words, generation));
         }
+    }
+
+    /// Gives the form in place of the output at `slot` the code of the passes of its
+    /// contributions, deposited again with the same declarations: a new image of the same form —
+    /// its objects, its placement, its bound tables kept, nothing compiled, nothing made — whose
+    /// graph its owner takes as any other. Its kept tapes start empty: a tape the old code
+    /// recorded is never taken back by the new one; each pass records once.
+    ///
+    /// # Errors
+    ///
+    /// What the card or the scheduler refused, by its code: the image in place stays.
+    fn take_code(&mut self, slot: usize, compiler: &GraphCompiler) -> Result<(), RenderGraphError> {
+        let output = self
+            .outputs
+            .get(slot)
+            .and_then(Option::as_ref)
+            .ok_or(RenderGraphError::UnknownOutput)?;
+        let old = output
+            .image
+            .as_ref()
+            .ok_or(RenderGraphError::UnknownOutput)?;
+        let form = old.form().with_records(&output.sets);
+        let access = output.desc.access.clone();
+        let tapes = t3dd_gpu::ImageTapesSlot::new(&access, form.kept_places()).map_err(refused)?;
+        let claims = self
+            .arenas
+            .iter()
+            .find(|arena| arena.group == access.group())
+            .map(|arena| Arc::clone(&arena.claims))
+            .ok_or(RenderGraphError::UnknownOutput)?;
+        let image = OutputImage::new(OutputImageParts {
+            form,
+            bound: old.bound().clone(),
+            access,
+            slot: tapes,
+            claims,
+            extent: output.extent.clone(),
+            images_in_flight: output.desc.images_in_flight,
+            neutral: old.neutral(),
+            switches: self.settings.switches,
+            service: Arc::clone(&self.service),
+            switched_off: &output.switched_off,
+            timing: self.settings.timing,
+            timing_images: self.settings.timing_images,
+            takes_over: old.still_taking_over(),
+        });
+        let graph = image_graph(compiler, &image, output.hooks.as_ref(), self.module)
+            .map_err(|code| RenderGraphError::Refused { code })?;
+        let output = self
+            .outputs
+            .get_mut(slot)
+            .and_then(Option::as_mut)
+            .ok_or(RenderGraphError::UnknownOutput)?;
+        output.image = Some(image);
+        output.ready = Some(graph);
+        Ok(())
     }
 
     /// The arena of the device of `access`, made the first time.

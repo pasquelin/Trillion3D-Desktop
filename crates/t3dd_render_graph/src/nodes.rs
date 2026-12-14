@@ -387,15 +387,18 @@ impl OutputImage {
     }
 
     /// The neutral objects its refusals and its lost imports give.
-    #[cfg(test)]
     pub(crate) fn neutral(&self) -> NeutralObjects {
         self.neutral
     }
 
     /// The form bound to the objects of the card.
-    #[cfg(test)]
     pub(crate) fn bound(&self) -> &BoundForm {
         &self.bound
+    }
+
+    /// Whether a case still has to take the heaps of the form before over.
+    pub(crate) fn still_taking_over(&self) -> bool {
+        self.takes_over.load(Ordering::Relaxed) > 0
     }
 
     /// The tape the unit `block` of this image recorded, taken out of its case.

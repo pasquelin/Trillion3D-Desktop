@@ -108,5 +108,7 @@ Settings window of the editor once the editor's engine runs the render graph (wi
 its windows going through the graph); until then they are changed by `setting.set`.
 
 A contribution deposited again with the same declarations (the same resources, imports and their
-version cells, passes and uses) compiles nothing: the graph in place keeps its recorded commands. Its
-passes keep the code of the first deposit; give a pass a new stamp to make it record again.
+version cells, passes and uses) compiles nothing: the graph keeps its working memory and its
+resources. The code of its passes is always the one of the new deposit: each pass records once with
+it at the next image, then keeps its commands as before; commands recorded by the old code are never
+replayed.
