@@ -3,23 +3,49 @@
 //! folder of their temporary files, the run of a measured program, the merge of its runs and
 //! the statistics. The machine side is `bench-runner`'s (`bench/shared/`).
 
+#[path = "../probe/src/classes.rs"]
+mod classes;
+// What the tests of the benches of commands share (`Ground::for_tests`), behind two barriers: the
+// option `test-support`, which only a `[dev-dependencies]` asks, and the debug assertions, which no
+// build of a measure has.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+mod test_support;
+// The names both sides write, one file for both.
+#[path = "../probe/src/fields.rs"]
+mod fields;
+
 use bench_runner::{
     CheckedBuild, Context, CpuLevel, Gap, PINNED_RELEASE, Stop, machine_cpu, mean,
     noise_rule_text_with_the_clock, quantile, setting_text,
 };
+pub use classes::CLASSES;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// The folder of the echo server, relative to the root: a copy of the leaves of
+/// `prep-commandes-compilation` takes it, at its place beside them.
+pub const ECHO_FOLDER: &str = bench_runner::timed_folder!("echo");
+
+/// The name of [`CPU_SETTING`] as a literal, which [`GIVEN_LEVEL_READ_WITH`], made at compile
+/// time (`concat!`), takes too.
+macro_rules! cpu_setting {
+    () => {
+        "T3DD_PREP_COMMANDES_CPU"
+    };
+}
+
 /// The setting of the CPU level at which every measured program is built in release; unset or
 /// empty, the level of the machine, read by `bench_runner::machine_cpu` (DEC-105, DEC-148:
 /// nothing of a machine is written in a bench).
-pub const CPU_SETTING: &str = "T3DD_PREP_COMMANDES_CPU";
+pub const CPU_SETTING: &str = cpu_setting!();
 
 /// How a level given by [`CPU_SETTING`] is read, written in a result in place of how the
 /// machine's name is.
-const GIVEN_LEVEL_READ_WITH: &str =
-    "T3DD_PREP_COMMANDES_CPU, checked against rustc --print target-cpus and what rustc says of it";
+const GIVEN_LEVEL_READ_WITH: &str = concat!(
+    cpu_setting!(),
+    ", checked against rustc --print target-cpus and what rustc says of it"
+);
 /// How the features a build is checked against are read for a level given by [`CPU_SETTING`],
 /// written in a result in place of how native's are: the given level's own, with no gap.
 const GIVEN_FEATURES_READ_WITH: &str =
@@ -67,12 +93,15 @@ impl Level {
     /// repository), and, for a level given by [`CPU_SETTING`], how its name and its features
     /// were read.
     pub fn written(&self) -> Value {
-        let mut written = self.cpu.written(LEVEL_READ_IN);
         if self.given {
-            written["level_read_with"] = json!(GIVEN_LEVEL_READ_WITH);
-            written["native_features_read_with"] = json!(GIVEN_FEATURES_READ_WITH);
+            self.cpu.written_given(
+                LEVEL_READ_IN,
+                GIVEN_LEVEL_READ_WITH,
+                GIVEN_FEATURES_READ_WITH,
+            )
+        } else {
+            self.cpu.written(LEVEL_READ_IN)
         }
-        written
     }
 }
 
@@ -102,15 +131,64 @@ pub fn target_flags_config(target: &str, cpu: Option<&str>, more: &[&str]) -> St
     flags.extend(more.iter().map(|f| format!("\"{f}\"")));
     // The host quoted, as `CpuLevel::rustflags_config` writes it: a host with a dot in its name
     // stays one key.
-    format!("target.\"{target}\".rustflags=[{}]", flags.join(","))
+    format!(
+        "target.\"{target}\".rustflags=[{}]",
+        flags.join(bench_runner::LIST_SEPARATOR)
+    )
 }
 
 /// The feature of a measured program that counts its allocations (`prep-commandes-probe`).
-const COUNT_ALLOCATIONS: &str = "count-allocations";
+pub const COUNT_ALLOCATIONS: &str = "count-allocations";
 
-/// The environment of the builds: refused when it would change a build, recorded otherwise.
-pub fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::rust_build_environment_or_stop()
+/// Where a run of a bench of commands puts its temporary files, and the environment its builds
+/// see: read once with the settings, written once in them.
+pub struct Ground {
+    /// The folder of the run's temporary files ([`temporary_folder`]).
+    pub temporary: PathBuf,
+    /// The environment of the builds: refused when it would change a build, recorded otherwise.
+    pub recorded: Map<String, Value>,
+}
+
+impl Ground {
+    /// The folder of the temporary files under `root`'s rules, then the environment of the builds.
+    pub fn read(root: &Path) -> Result<Self, Stop> {
+        Self::with_environment(temporary_folder(root)?)
+    }
+
+    /// The folder of the temporary files `temporary`, read before ([`temporary_folder`]), then
+    /// the environment of the builds, read here: for a bench that reads other settings between
+    /// the two, in that order.
+    pub fn with_environment(temporary: PathBuf) -> Result<Self, Stop> {
+        Ok(Self {
+            temporary,
+            recorded: bench_runner::rust_build_environment_or_stop()?,
+        })
+    }
+
+    /// Writes both in the settings of a result, `written`, after its own fields.
+    pub fn write_into(&self, written: &mut Value) {
+        written["temporary_folder"] = json!(self.temporary.display().to_string());
+        written["build_environment"] = json!(self.recorded);
+    }
+}
+
+/// The build `name` (a text written in the source) of the measured program of the bench whose
+/// crate writes the macro, named by its package (`env!("CARGO_PKG_NAME")`, the bench's name), with
+/// the features `features`: its manifest `bench/<bench>/timed/Cargo.toml`, its build folder
+/// `target/bench/<bench>-<name>`, its program `<bench>-timed`. The one writing of these names from
+/// the bench's, in a constant (`concat!`); a test holds them to `bench_runner::BENCH_FOLDER` and
+/// `bench_runner::BENCH_TARGET`.
+#[macro_export]
+macro_rules! timed_build {
+    ($name:literal, $features:expr $(,)?) => {
+        $crate::Build {
+            name: $name,
+            manifest: concat!(::bench_runner::timed_folder!("timed"), "/Cargo.toml"),
+            folder: ::bench_runner::timed_build_folder!($name),
+            features: $features,
+            program: ::bench_runner::timed_program_name!("timed"),
+        }
+    };
 }
 
 /// One release build of a measured program.
@@ -187,7 +265,7 @@ impl Build {
 /// those of the level for one given by [`CPU_SETTING`]; one of them at least on); then, its
 /// own: no debug assertions; the allocations counted as asked.
 fn built_as_asked(described: &Value, cpu: &CpuLevel, counts: bool) -> Result<(), String> {
-    cpu.check_release_with(described, &json!({ "counts_allocations": counts }))
+    cpu.check_release_with(described, &json!({ fields::COUNTS_ALLOCATIONS: counts }))
 }
 
 /// The resolved version and licence of the packages named, in the graph of `manifest` with
@@ -248,7 +326,7 @@ impl Scratch {
     /// Creates `t3dd-<bench>-<process>` in `folder`; refused if it exists.
     pub fn create(folder: &Path, bench: &str) -> Result<Self, Stop> {
         let path = folder.join(scratch_name(bench));
-        std::fs::create_dir(&path).map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
+        std::fs::create_dir(&path).map_err(bench_runner::failed_on(&path))?;
         Ok(Self { path })
     }
 
@@ -261,7 +339,11 @@ impl Scratch {
 /// The name of the folder of this run's temporary files for `bench`: one place, for
 /// [`Scratch::create`] and [`socket_room`].
 fn scratch_name(bench: &str) -> String {
-    format!("t3dd-{bench}-{}", std::process::id())
+    format!(
+        "{}-{}",
+        bench_runner::own_folder_name(bench),
+        std::process::id()
+    )
 }
 
 impl Drop for Scratch {
@@ -297,18 +379,15 @@ fn socket_path_bytes(folder: &Path, bench: &str, longest_name: usize) -> usize {
 /// Runs a measured program with `args`, its output and errors in `log`; reads the JSON it
 /// writes to `output`.
 fn run_program(program: &Path, args: &[String], output: &Path, log: &Path) -> Result<Value, Stop> {
-    let log_file =
-        std::fs::File::create(log).map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
-    let errors = log_file
-        .try_clone()
-        .map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
+    let log_file = std::fs::File::create(log).map_err(bench_runner::failed_on(log))?;
+    let errors = log_file.try_clone().map_err(bench_runner::failed_on(log))?;
     let status = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(log_file)
         .stderr(errors)
         .status()
-        .map_err(|e| Stop::Failed(format!("{}: {e}", program.display())))?;
+        .map_err(bench_runner::failed_on(program))?;
     if !status.success() {
         return Err(Stop::Failed(format!(
             "{} failed ({status}); its log: {}",
@@ -435,7 +514,7 @@ fn merged(
     let merged = merge_runs(outputs).map_err(Stop::Failed)?;
     let whole = context.raw.join(format!("{label}-merged.json"));
     let text = serde_json::to_string(&merged).map_err(|e| Stop::Failed(e.to_string()))?;
-    std::fs::write(&whole, text).map_err(|e| Stop::Failed(format!("{}: {e}", whole.display())))?;
+    std::fs::write(&whole, text).map_err(bench_runner::failed_on(&whole))?;
     Ok(Runs {
         merged,
         describe,
@@ -448,7 +527,10 @@ static ABSENT: Value = Value::Null;
 
 /// The series of identifier `id` in `series`, `null` when absent.
 pub fn series_of<'a>(series: &'a [Value], id: &str) -> &'a Value {
-    series.iter().find(|s| s["id"] == id).unwrap_or(&ABSENT)
+    series
+        .iter()
+        .find(|s| s[fields::ID] == id)
+        .unwrap_or(&ABSENT)
 }
 
 /// The statistics of `metric` in the series `id` of `series`, `null` when absent.
@@ -469,11 +551,11 @@ fn merge_runs(runs: Vec<Value>) -> Result<Vec<Value>, String> {
             return Err("a run has no series".to_owned());
         };
         for mut series in all {
-            let id = series["id"]
+            let id = series[fields::ID]
                 .as_str()
                 .ok_or("a series has no identifier")?
                 .to_owned();
-            match merged.iter_mut().find(|m| m["id"] == id) {
+            match merged.iter_mut().find(|m| m[fields::ID] == id) {
                 None => {
                     series["runs"] = json!(1);
                     merged.push(series);
@@ -481,9 +563,9 @@ fn merge_runs(runs: Vec<Value>) -> Result<Vec<Value>, String> {
                 Some(base) => {
                     let merged_runs = base["runs"].as_u64().unwrap_or(0);
                     base["runs"] = json!(merged_runs + 1);
-                    let info = series["info"].take();
-                    if base.get("info_by_run").is_none() && info != base["info"] {
-                        let first = vec![base["info"].clone(); merged_runs as usize];
+                    let info = series[fields::INFO].take();
+                    if base.get("info_by_run").is_none() && info != base[fields::INFO] {
+                        let first = vec![base[fields::INFO].clone(); merged_runs as usize];
                         base["info_by_run"] = Value::Array(first);
                     }
                     // Looked up, not indexed: indexing would insert the key.
@@ -491,7 +573,7 @@ fn merge_runs(runs: Vec<Value>) -> Result<Vec<Value>, String> {
                     {
                         by_run.push(info);
                     }
-                    let samples = match series["samples"].take() {
+                    let samples = match series[fields::SAMPLES].take() {
                         Value::Object(samples) => samples,
                         _ => Map::new(),
                     };
@@ -500,15 +582,16 @@ fn merge_runs(runs: Vec<Value>) -> Result<Vec<Value>, String> {
                             Value::Array(more) => more,
                             _ => Vec::new(),
                         };
-                        match base["samples"][&metric].as_array_mut() {
+                        match base[fields::SAMPLES][&metric].as_array_mut() {
                             Some(list) => list.extend(more),
                             None => return Err(format!("{id}: a run lacks {metric}")),
                         }
                     }
-                    for (name, value) in series["counters"].as_object().into_iter().flatten() {
-                        let sum = base["counters"][name].as_u64().unwrap_or(0)
+                    for (name, value) in series[fields::COUNTERS].as_object().into_iter().flatten()
+                    {
+                        let sum = base[fields::COUNTERS][name].as_u64().unwrap_or(0)
                             + value.as_u64().unwrap_or(0);
-                        base["counters"][name] = json!(sum);
+                        base[fields::COUNTERS][name] = json!(sum);
                     }
                 }
             }
@@ -525,17 +608,12 @@ pub fn summarised(series: &Value) -> Value {
     };
     let mut out: Map<String, Value> = fields
         .iter()
-        .filter(|(name, _)| name.as_str() != "samples")
+        .filter(|(name, _)| name.as_str() != fields::SAMPLES)
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     let mut metrics = Map::new();
-    for (metric, values) in series["samples"].as_object().into_iter().flatten() {
-        let mut numbers: Vec<f64> = values
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_f64)
-            .collect();
+    for (metric, values) in series[fields::SAMPLES].as_object().into_iter().flatten() {
+        let mut numbers: Vec<f64> = bench_runner::written_numbers(values);
         metrics.insert(metric.clone(), summary(&mut numbers));
     }
     out.insert("metrics".into(), Value::Object(metrics));
@@ -549,11 +627,7 @@ pub fn summary(values: &mut [f64]) -> Value {
         return json!({ "count": 0 });
     }
     values.sort_by(f64::total_cmp);
-    let (q1, p50, q3) = (
-        quantile(values, 0.25),
-        quantile(values, 0.5),
-        quantile(values, 0.75),
-    );
+    let (q1, p50, q3) = bench_runner::quartiles(values);
     json!({
         "count": values.len(),
         "min": values[0],
@@ -561,8 +635,8 @@ pub fn summary(values: &mut [f64]) -> Value {
         "q1": q1,
         "q3": q3,
         "iqr": q3 - q1,
-        "p99": quantile(values, 0.99),
-        "p999": quantile(values, 0.999),
+        "p99": quantile(values, bench_runner::P99),
+        "p999": quantile(values, bench_runner::P999),
         "max": values[values.len() - 1],
         "mean": mean(values),
     })
@@ -600,7 +674,9 @@ pub fn named_verdict(
     first_lower: &'static str,
     second_lower: &'static str,
 ) -> &'static str {
-    gap.map_or("not measured", |g| g.words(first_lower, second_lower))
+    gap.map_or(bench_runner::NOT_MEASURED, |g| {
+        g.words(first_lower, second_lower)
+    })
 }
 
 /// The verdict of [`noise_verdict`], typed: the rule between the medians of the summaries `a`
@@ -716,9 +792,6 @@ pub fn choice_setting(name: &str, default: &str, allowed: &[&str]) -> Result<Str
     Ok(value)
 }
 
-/// The thread classes of `ordonnanceur.md` a setting may name (`prep-commandes-probe`).
-pub const CLASSES: [&str; 6] = ["critical", "prompt", "standard", "economy", "idle", "unset"];
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -772,7 +845,10 @@ mod tests {
         assert_eq!(noise_verdict(&s(10.0, 1.0), &s(12.0, 0.5)), "in the noise");
         assert_eq!(noise_verdict(&s(10.0, 1.0), &s(12.5, 0.5)), "a faster");
         assert_eq!(noise_verdict(&s(12.5, 1.0), &s(10.0, 0.5)), "b faster");
-        assert_eq!(noise_verdict(&json!({}), &s(1.0, 0.0)), "not measured");
+        assert_eq!(
+            noise_verdict(&json!({}), &s(1.0, 0.0)),
+            bench_runner::NOT_MEASURED
+        );
         // The rule as the result writes it: the common words, then where the step is read.
         assert!(noise_rule().starts_with(&noise_rule_text_with_the_clock()));
     }
@@ -894,6 +970,24 @@ mod tests {
         );
     }
 
+    /// The names of a build are those of its bench, under the folders of the tooling.
+    #[test]
+    fn a_build_is_named_after_its_bench() {
+        let build = crate::timed_build!("counting", COUNT_ALLOCATIONS);
+        let bench = env!("CARGO_PKG_NAME");
+        assert_eq!(
+            build.manifest,
+            format!("{}/{bench}/timed/Cargo.toml", bench_runner::BENCH_FOLDER)
+        );
+        assert_eq!(
+            build.folder,
+            format!("{}/{bench}-counting", bench_runner::BENCH_TARGET)
+        );
+        assert_eq!(build.name, "counting");
+        assert_eq!(build.program, format!("{bench}-timed"));
+        assert!(build.counts_allocations());
+    }
+
     #[test]
     fn a_build_replays_from_the_root() {
         let build = Build {
@@ -937,17 +1031,6 @@ mod tests {
                 .filter(|a| *a == "--config")
                 .count(),
             1 + PINNED_RELEASE.len()
-        );
-    }
-
-    /// The classes a setting may name are those the measured side poses.
-    #[test]
-    fn the_classes_are_those_of_the_probe() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("probe/src/lib.rs");
-        let source = std::fs::read_to_string(&path).unwrap_or_default();
-        assert_eq!(
-            bench_runner::listed_in_source(&source, "CLASSES"),
-            Some(CLASSES.map(str::to_owned).to_vec())
         );
     }
 

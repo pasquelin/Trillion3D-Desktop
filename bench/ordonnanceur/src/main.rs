@@ -27,6 +27,9 @@ mod copies;
 mod parts;
 mod rules;
 mod settings;
+// The names both sides write, one file for both.
+#[path = "../timed/src/fields.rs"]
+mod fields;
 
 use bench_runner::pair::{Fields, PairCommand, Rules};
 use bench_runner::{Bench, Context, Stop, VariantOutput};
@@ -35,9 +38,6 @@ use parts::Part;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::ExitCode;
-
-/// The programs the bench runs and measures, as `ps` names them.
-const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
 
 /// The result file of each part, in the order of `Part::ALL`: its published file with the
 /// defaults (`bench/resultats/P1/ordonnanceur-tir.json` for `fire`); otherwise named after the
@@ -89,38 +89,25 @@ fn main() -> ExitCode {
 fn designed_not_measured_here(arch: &str, part: Part) -> Vec<Value> {
     let mut blocked = Vec::new();
     if arch != "x86_64" {
-        blocked.push(json!({
-            "machine": "x86-64",
-            "status": "blocked here",
-            "why": "not this machine's architecture; the same bench, run on an x86-64 machine, \
+        blocked.push(bench_runner::machine_blocked_here(
+            "x86-64",
+            "not this machine's architecture; the same bench, run on an x86-64 machine, \
                     measures it (docs/design/ordonnanceur.md, amendment 34, point 31)",
-        }));
+        ));
     }
     if let Some(why) = part.not_measured() {
-        blocked.push(json!({
-            "case": part.name(),
-            "status": "not measured",
-            "why": why,
-        }));
+        blocked.push(bench_runner::case_not_measured(part.name(), why));
     }
     blocked
 }
 
 impl Bench for Ordonnanceur {
-    fn name(&self) -> &'static str {
-        FRAME.bench
+    bench_runner::bench_identity! {
+        programs: &[TIMED_PROGRAM],
     }
 
     fn default_output(&self) -> &'static str {
         result_file_of(self.part.unwrap_or(Part::DEFAULT)).get()
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -135,7 +122,7 @@ impl Bench for Ordonnanceur {
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let part = bench_runner::read_before(&self.part, "the settings")?.to_owned();
+        let part = bench_runner::read_before(&self.part, bench_runner::THE_SETTINGS)?.to_owned();
         let paths: &[String] = self.command.read().map_or(&[], |s| s.paths.as_slice());
         let rules = Rules {
             rule: rules::RULE,
@@ -145,11 +132,11 @@ impl Bench for Ordonnanceur {
         };
         let pairs = part.contrasts(paths);
         self.command.run(context, &rules, &|launches, cpu| Fields {
-            after_decision: vec![("part", json!(part.name()))],
+            after_decision: vec![(fields::PART, json!(part.name()))],
             after_paths: vec![("contrasts", json!(rules::contrasts(&pairs, launches)))],
-            after_builds: vec![("scheduler_config", rules::scheduler_configs(launches))],
+            after_builds: vec![(fields::SCHEDULER_CONFIG, rules::scheduler_configs(launches))],
             last: vec![(
-                "designed_not_measured_here",
+                bench_runner::DESIGNED_NOT_MEASURED_HERE,
                 json!(designed_not_measured_here(&cpu.arch, part)),
             )],
         })

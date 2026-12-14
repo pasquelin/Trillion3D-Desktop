@@ -6,6 +6,7 @@
 //! first one is an allocation, the others reallocations). It runs on the main thread, alone,
 //! then while `others` threads allocate and free without pause.
 
+use crate::fields;
 use crate::global::{self, Count};
 use crate::harness::{Record, low_byte};
 use bench_runner::ParamsReader;
@@ -103,17 +104,17 @@ fn verdict(known: Known, count: Option<Count>) -> (bool, serde_json::Value) {
     let name = global::COUNTER.unwrap_or("");
     let exact = match name {
         // `stats_alloc` adds the bytes of each allocation, and what each reallocation adds.
-        "stats_alloc" => {
+        fields::STATS_ALLOC => {
             c.allocations == Some(known.allocations)
                 && c.reallocations == Some(known.reallocations)
                 && c.deallocations == Some(known.deallocations)
                 && c.bytes == Some(known.allocated_bytes + known.grown_bytes)
         }
         // `cap` adds the bytes of each allocation, and the new size of each reallocation.
-        "cap" => c.bytes == Some(known.allocated_bytes + known.reallocated_bytes),
+        fields::CAP => c.bytes == Some(known.allocated_bytes + known.reallocated_bytes),
         // `allocation-counter` counts a reallocation as one allocation of the new size (the
         // trait's default reallocation allocates, copies and frees).
-        "allocation-counter" => {
+        fields::ALLOCATION_COUNTER => {
             c.allocations == Some(known.allocations + known.reallocations)
                 && c.bytes == Some(known.allocated_bytes + known.reallocated_bytes)
         }
@@ -125,7 +126,7 @@ fn verdict(known: Known, count: Option<Count>) -> (bool, serde_json::Value) {
             "allocations": known.allocations,
             "reallocations": known.reallocations,
             "deallocations": known.deallocations,
-            "allocated_bytes": known.allocated_bytes,
+            fields::ALLOCATED_BYTES: known.allocated_bytes,
             "reallocated_bytes": known.reallocated_bytes,
             "grown_bytes": known.grown_bytes,
         },
@@ -136,20 +137,20 @@ fn verdict(known: Known, count: Option<Count>) -> (bool, serde_json::Value) {
 
 /// Part E's exactness, alone and among `others` busy threads.
 pub fn exactness(p: &ParamsReader) -> Result<Vec<Record>, String> {
-    let blocks = p.count("e_exact_blocks")?;
-    let grow_bytes = p.count("e_exact_grow_bytes")?;
-    let others = p.count("e_other_threads")?;
-    let busy_bytes = p.count("e_busy_bytes")?.max(1);
+    let blocks = p.count(fields::E_EXACT_BLOCKS)?;
+    let grow_bytes = p.count(fields::E_EXACT_GROW_BYTES)?;
+    let others = p.count(fields::E_OTHER_THREADS)?;
+    let busy_bytes = p.count(fields::E_BUSY_BYTES)?.max(1);
     let counter = global::COUNTER.unwrap_or("none");
     let mut holder: Vec<Vec<u8>> = Vec::with_capacity(blocks);
     // Once untimed and uncounted: any allocation made once by the first use of a path is done.
     known_work(blocks, grow_bytes, &mut holder);
 
-    let mut alone = Record::new("E-exact", counter, json!({ "other_threads": 0 }));
+    let mut alone = Record::new(fields::E_EXACT, counter, json!({ "other_threads": 0 }));
     let (known, count) = count_once(blocks, grow_bytes, &mut holder);
     record_verdict(&mut alone, known, count);
 
-    let mut crowded = Record::new("E-exact", counter, json!({ "other_threads": others }));
+    let mut crowded = Record::new(fields::E_EXACT, counter, json!({ "other_threads": others }));
     let stop = AtomicBool::new(false);
     let started = AtomicUsize::new(0);
     let (known, count) = std::thread::scope(|scope| {

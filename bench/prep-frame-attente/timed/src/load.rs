@@ -2,28 +2,17 @@
 //! memory traffic beyond its own stack, no system call. The load threads of part A run it
 //! until told to stop; the loaded waker of part B runs it for a set time.
 
-use bench_runner::busy_round;
+use bench_runner::busy_rounds;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-
-/// Rounds of the loop between two looks at the stop flag or at the clock: a few microseconds,
-/// so that a stop is seen at once and the clock is not read often enough to matter.
-pub const ROUNDS_PER_LOOK: u32 = 4096;
-
-fn rounds(mut x: u64) -> u64 {
-    for _ in 0..ROUNDS_PER_LOOK {
-        x = busy_round(x);
-    }
-    black_box(x)
-}
 
 /// Computes until `stop` is set; returns the number of looks, so that nothing is dropped.
 pub fn until(stop: &AtomicBool, seed: u64) -> u64 {
     let mut x = seed;
     let mut looks = 0u64;
     while !stop.load(Ordering::Relaxed) {
-        x = rounds(x);
+        x = busy_rounds(x);
         looks += 1;
     }
     black_box(x) ^ looks
@@ -34,7 +23,7 @@ pub fn during(duration: Duration, seed: u64) -> u64 {
     let end = Instant::now() + duration;
     let mut x = seed;
     while Instant::now() < end {
-        x = rounds(x);
+        x = busy_rounds(x);
     }
     black_box(x)
 }

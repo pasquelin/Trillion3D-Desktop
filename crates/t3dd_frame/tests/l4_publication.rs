@@ -291,8 +291,16 @@ fn a_channel_reads_each_step_apart() {
         .steps()
         .map(|step| {
             (
-                channels.of_step(lights, step.rank).to_vec(),
-                channels.of_step(bones, step.rank).to_vec(),
+                channels
+                    .of_step(lights, step.rank)
+                    .values()
+                    .copied()
+                    .collect(),
+                channels
+                    .of_step(bones, step.rank)
+                    .values()
+                    .copied()
+                    .collect(),
             )
         })
         .collect();
@@ -300,14 +308,20 @@ fn a_channel_reads_each_step_apart() {
         by_step,
         [(vec![1, 2], vec![]), (vec![], vec![]), (vec![3], vec![9])]
     );
-    assert_eq!(channels.lane(lights), [1, 2, 3]);
+    assert!(channels.lane(lights).values().copied().eq([1, 2, 3]));
     // Started again, nothing of the former steps is read; the lanes keep their capacity.
     slot.restart(TickIndex(3));
     let alloc = allocation_counter::measure(|| {
         for round in 0..1_000_u32 {
             write(&mut slot, &[round]);
             assert!(slot.close_tick(l4_common::step_clock(3, STEP_NS)).is_ok());
-            assert_eq!(slot.publication().channels().of_step(lights, 0), [round]);
+            assert!(
+                slot.publication()
+                    .channels()
+                    .of_step(lights, 0)
+                    .values()
+                    .eq([round].iter())
+            );
             slot.restart(TickIndex(3));
         }
     });

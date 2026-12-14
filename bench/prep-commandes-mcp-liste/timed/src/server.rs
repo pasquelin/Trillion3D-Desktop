@@ -23,6 +23,7 @@
 //! input, or as the answer to `GET /stats`.
 
 use crate::catalog::{self, ECHO};
+use crate::fields;
 use bench_runner::whole_nanos;
 use bytes::Bytes;
 use http::{Request, Response, header};
@@ -102,7 +103,7 @@ impl Records {
             done.iter()
                 .map(|r| {
                     json!({
-                        "server_ns": r.server_ns,
+                        fields::SERVER_NS: r.server_ns,
                         "bytes_out": r.bytes_out,
                         "allocations": r.allocations.map(|a| a.allocations),
                         "reallocations": r.allocations.map(|a| a.reallocations),
@@ -366,9 +367,6 @@ fn error(id: &Value, message: &str) -> Vec<u8> {
         .into_bytes()
 }
 
-/// The servers of the bench, by the names of its settings: `rmcp` first, then the witnesses.
-pub const SERVERS: [&str; 3] = ["rmcp", "bytes", "serialize"];
-
 /// The server's mode.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -380,10 +378,10 @@ pub enum Mode {
 impl Mode {
     pub fn parse(text: &str) -> Result<Self, String> {
         match text {
-            "rmcp" => Ok(Self::Rmcp),
-            "bytes" => Ok(Self::Bytes),
-            "serialize" => Ok(Self::Serialize),
-            _ => Err(format!("unknown mode '{text}'")),
+            fields::RMCP => Ok(Self::Rmcp),
+            fields::BYTES => Ok(Self::Bytes),
+            fields::SERIALIZE => Ok(Self::Serialize),
+            _ => Err(bench_runner::unknown("mode", text)),
         }
     }
 }

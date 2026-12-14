@@ -4,6 +4,7 @@
 //! `bench_runner::SplitMix64`, each the one every bench shares.
 
 use crate::bucket::bucket_value;
+use crate::fields;
 use bench_runner::SplitMix64;
 use serde_json::{Map, Value, json};
 use std::fmt::Write;
@@ -182,13 +183,13 @@ impl Record {
     fn metric(&mut self, name: &str, unit: &str, kind: &str) -> Option<&mut Vec<Value>> {
         self.metrics
             .entry(name.to_owned())
-            .or_insert_with(|| json!({ "unit": unit, kind: [] }))[kind]
+            .or_insert_with(|| json!({ fields::UNIT: unit, kind: [] }))[kind]
             .as_array_mut()
     }
 
     /// Appends samples to the metric `name`, in `unit`.
     pub fn samples(&mut self, name: &str, unit: &str, values: &[f64]) {
-        if let Some(list) = self.metric(name, unit, "samples") {
+        if let Some(list) = self.metric(name, unit, fields::SAMPLES) {
             list.extend(values.iter().map(|v| json!(v)));
         }
     }
@@ -206,7 +207,7 @@ impl Record {
 
     /// Adds the counts of `histogram` to the metric `name`, in nanoseconds.
     pub fn histogram(&mut self, name: &str, histogram: &Histogram) {
-        if let Some(list) = self.metric(name, "ns", "histogram") {
+        if let Some(list) = self.metric(name, "ns", fields::HISTOGRAM) {
             list.extend(histogram.buckets());
         }
     }
@@ -216,10 +217,10 @@ impl Record {
     /// The command writes no ratio for a median at or below it.
     pub fn resolution(&mut self, name: &str, value: f64) {
         if let Some(metric) = self.metrics.get_mut(name) {
-            let coarsest = metric["resolution"]
+            let coarsest = metric[fields::RESOLUTION]
                 .as_f64()
                 .map_or(value, |kept| kept.max(value));
-            metric["resolution"] = json!(coarsest);
+            metric[fields::RESOLUTION] = json!(coarsest);
         }
     }
 
@@ -230,12 +231,12 @@ impl Record {
 
     pub fn to_json(&self) -> Value {
         json!({
-            "id": self.id,
-            "part": self.part,
-            "candidate": self.candidate,
-            "params": self.params,
-            "metrics": self.metrics,
-            "info": self.info,
+            fields::ID: self.id,
+            fields::PART: self.part,
+            fields::CANDIDATE: self.candidate,
+            fields::PARAMS: self.params,
+            fields::METRICS: self.metrics,
+            fields::INFO: self.info,
         })
     }
 }
@@ -257,7 +258,7 @@ pub fn interleave(
     for round in 0..rounds {
         for k in shuffle.order(cases.len()) {
             let (record, job) = &mut cases[k];
-            eprintln!("prep-memoire-kernels: round {round}: {}", record.id);
+            bench_runner::say!("round {round}: {}", record.id);
             job(record, round)?;
         }
     }

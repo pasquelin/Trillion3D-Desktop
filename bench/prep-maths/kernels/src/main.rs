@@ -27,6 +27,8 @@
 mod cases;
 mod data;
 mod exact;
+mod fields;
+mod group;
 mod kernel;
 mod model;
 
@@ -38,10 +40,6 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
-
-/// The widest group of elements a structure-of-arrays loop takes at once: every size is a
-/// multiple of it, and holds at least two groups.
-const WIDEST_GROUP: usize = 8;
 
 struct Params {
     variant: String,
@@ -64,57 +62,56 @@ struct Params {
 fn params() -> Result<Option<Params>, String> {
     let line = bench_runner::TimedLaunch::read_with_flags(
         &[
-            "--variant",
-            "--timed",
-            "--sizes",
-            "--samples",
-            "--sample-ms",
-            "--warmup-ms",
-            "--seed",
-            "--order-seed",
-            "--output",
-            "--loops",
+            fields::VARIANT_OPTION,
+            fields::TIMED_OPTION,
+            fields::SIZES_OPTION,
+            fields::SAMPLES_OPTION,
+            fields::SAMPLE_MS_OPTION,
+            fields::WARMUP_MS_OPTION,
+            fields::SEED_OPTION,
+            fields::ORDER_SEED_OPTION,
+            bench_runner::OUTPUT_OPTION,
+            fields::LOOPS_OPTION,
         ],
-        &["--exactness"],
+        &[fields::EXACTNESS_OPTION],
     )?;
     if line.describes() {
         return Ok(None);
     }
-    let timed = line.text("--timed")?;
-    let mut sizes = line.counts("--sizes")?;
+    let timed = line.text(fields::TIMED_OPTION)?;
+    let mut sizes = line.counts(fields::SIZES_OPTION)?;
     sizes.sort_unstable();
     sizes.dedup();
+    // A count of elements past 64 bits, which no machine holds, is refused with the rest.
     if sizes.is_empty()
         || sizes
             .iter()
-            .any(|n| *n < 2 * WIDEST_GROUP || n % WIDEST_GROUP != 0)
+            .map(|&n| u64::try_from(n).unwrap_or(u64::MAX))
+            .any(|n| n < 2 * group::WIDEST_GROUP || n % group::WIDEST_GROUP != 0)
     {
-        return Err(format!(
-            "every size must be a multiple of {WIDEST_GROUP}, at least {}",
-            2 * WIDEST_GROUP
-        ));
+        return Err(group::sizes_rule());
     }
-    let samples = line.count("--samples")?;
-    let sample_ms = line.whole("--sample-ms")?;
-    let warmup_ms = line.whole("--warmup-ms")?;
+    let samples = line.count(fields::SAMPLES_OPTION)?;
+    let sample_ms = line.whole(fields::SAMPLE_MS_OPTION)?;
+    let warmup_ms = line.whole(fields::WARMUP_MS_OPTION)?;
     if samples == 0 || sample_ms == 0 || warmup_ms == 0 {
         return Err("--samples, --sample-ms and --warmup-ms must be at least 1".into());
     }
-    let loops = match line.given("--loops") {
+    let loops = match line.given(fields::LOOPS_OPTION) {
         None => LOOPS.iter().collect(),
-        Some(_) => chosen_loops(&line.texts("--loops")?)?,
+        Some(_) => chosen_loops(&line.texts(fields::LOOPS_OPTION)?)?,
     };
     Ok(Some(Params {
-        variant: line.text("--variant")?.to_owned(),
+        variant: line.text(fields::VARIANT_OPTION)?.to_owned(),
         timed: Timed::parse(timed).ok_or(format!("--timed: unknown '{timed}'"))?,
         sizes,
         samples,
         sample_ms,
         warmup_ms,
-        seed: line.whole("--seed")?,
-        order_seed: line.whole("--order-seed")?,
-        output: line.text("--output")?.into(),
-        exactness: line.flag("--exactness"),
+        seed: line.whole(fields::SEED_OPTION)?,
+        order_seed: line.whole(fields::ORDER_SEED_OPTION)?,
+        output: line.text(bench_runner::OUTPUT_OPTION)?.into(),
+        exactness: line.flag(fields::EXACTNESS_OPTION),
         loops,
     }))
 }
@@ -130,8 +127,8 @@ fn chosen_loops(names: &[&str]) -> Result<Vec<&'static model::Loop>, String> {
         .find(|n| !LOOPS.iter().any(|lp| lp.name == **n))
     {
         return Err(format!(
-            "--loops: unknown loop '{unknown}'; known: {}",
-            LOOPS.map(|lp| lp.name).join(", ")
+            "--loops: {}",
+            bench_runner::unknown_among("loop", unknown, &LOOPS.map(|lp| lp.name).join(", "))
         ));
     }
     Ok(LOOPS.iter().filter(|lp| names.contains(&lp.name)).collect())
@@ -146,7 +143,7 @@ fn main() -> ExitCode {
         Some(p) => run(&p),
     });
     bench_runner::checked_program_exit(
-        "prep-maths-kernels",
+        env!("CARGO_PKG_NAME"),
         "a loop failed its result check; see `check_failed` in the output",
         outcome,
     )
@@ -246,27 +243,27 @@ fn run(p: &Params) -> Result<bool, String> {
     }
     let passed = records.iter().all(|r| r.check_failed.is_empty());
     let result = json!({
-        "variant": p.variant,
+        fields::VARIANT: p.variant,
         "compiled": compiled(),
         "params": {
-            "sizes": p.sizes,
-            "samples": p.samples,
-            "sample_ms": p.sample_ms,
-            "warmup_ms": p.warmup_ms,
-            "seed": p.seed,
+            fields::SIZES: p.sizes,
+            fields::SAMPLES: p.samples,
+            fields::SAMPLE_MS: p.sample_ms,
+            fields::WARMUP_MS: p.warmup_ms,
+            fields::SEED: p.seed,
             "order_seed": p.order_seed,
-            "timed": p.timed.name(),
+            fields::TIMED: p.timed.name(),
             "exactness_measured_at": p.exactness.then_some(largest),
-            "loops": p.loops.iter().map(|lp| lp.name).collect::<Vec<_>>(),
+            fields::LOOPS: p.loops.iter().map(|lp| lp.name).collect::<Vec<_>>(),
         },
-        "coverage": coverage,
-        "protocol": data::protocol(),
-        "cases": records.into_iter().map(|r| {
+        fields::COVERAGE: coverage,
+        fields::PROTOCOL: data::protocol(),
+        fields::CASES: records.into_iter().map(|r| {
             let mut out = r.case_meta;
-            out["id"] = json!(r.id);
-            out["timings"] = json!(r.timings);
+            out[fields::ID] = json!(r.id);
+            out[fields::TIMINGS] = json!(r.timings);
             out["exactness"] = json!(r.exactness);
-            out["check_failed"] = json!(r.check_failed);
+            out[fields::CHECK_FAILED] = json!(r.check_failed);
             out
         }).collect::<Vec<_>>(),
     });
@@ -289,9 +286,9 @@ fn provided(case: &Case) -> Value {
 
 fn meta(case: &Case, timed: Timed) -> Value {
     json!({
-        "op": case.op,
-        "precision": case.precision.name(),
-        "candidate": case.candidate.name(),
+        fields::OP: case.op,
+        fields::PRECISION: case.precision.name(),
+        fields::CANDIDATE: case.candidate.name(),
         "form": case.form,
         "layout": case.layout.name(),
         "provided": provided(case),
@@ -316,9 +313,9 @@ fn loop_coverage(lp: &model::Loop, records: &[Record]) -> Result<Vec<Value>, Str
                 )
                 .collect();
             let mut cell = json!({
-                "op": lp.name,
-                "precision": precision.name(),
-                "candidate": candidate.name(),
+                fields::OP: lp.name,
+                fields::PRECISION: precision.name(),
+                fields::CANDIDATE: candidate.name(),
             });
             match (forms.is_empty(), lp.absent_reason(precision, candidate)) {
                 (false, None) => cell["forms"] = json!(forms),
@@ -348,7 +345,7 @@ fn compiled() -> Value {
     let mut compiled = bench_runner::build_description();
     compiled["target_features"]["fp16"] = json!(cfg!(target_feature = "fp16"));
     compiled["target_features"]["dotprod"] = json!(cfg!(target_feature = "dotprod"));
-    compiled["glam_scalar_math"] = json!(cfg!(feature = "glam-scalar"));
+    compiled[fields::GLAM_SCALAR_MATH] = json!(cfg!(feature = "glam-scalar"));
     compiled
 }
 
@@ -405,12 +402,12 @@ fn measure(cases: &mut [Case], n: usize, name: &str, p: &Params) -> Vec<Option<V
     for (((i, kernel), s), passes) in timed.into_iter().zip(samples).zip(passes) {
         let (read, written) = kernel.bytes();
         timings[i] = Some(json!({
-            "n": n,
-            "passes_per_sample": passes,
+            fields::N: n,
+            fields::PASSES_PER_SAMPLE: passes,
             "bytes_read_per_pass": read,
             "bytes_written_per_pass": written,
             "padding_bytes_per_pass": kernel.padding(),
-            "samples_ns_per_element": s,
+            fields::SAMPLES_NS_PER_ELEMENT: s,
         }));
     }
     timings

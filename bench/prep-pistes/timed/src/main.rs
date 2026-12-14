@@ -13,7 +13,9 @@
 mod curves;
 mod eval;
 mod evaluate;
+mod fields;
 mod params;
+mod rate_text;
 mod roundtrip;
 
 use serde_json::{Value, json};
@@ -28,18 +30,22 @@ fn compiled() -> Value {
 }
 
 fn run() -> Result<(), String> {
-    let launch = bench_runner::TimedLaunch::read(&["--part", "--params", "--output"])?;
+    let launch = bench_runner::TimedLaunch::read(&[
+        bench_runner::PART_OPTION,
+        bench_runner::PARAMS,
+        bench_runner::OUTPUT_OPTION,
+    ])?;
     launch.answer(
         &compiled,
-        Some("--output"),
-        &|reader| match launch.text("--part")? {
-            "evaluate" => evaluate::run(reader),
-            "roundtrip" => roundtrip::run(reader),
-            part => Err(format!("unknown part '{part}'")),
+        Some(bench_runner::OUTPUT_OPTION),
+        &|reader| match launch.text(bench_runner::PART_OPTION)? {
+            fields::EVALUATE => evaluate::run(reader),
+            fields::ROUNDTRIP => roundtrip::run(reader),
+            part => Err(bench_runner::unknown("part", part)),
         },
     )
 }
 
 fn main() -> ExitCode {
-    bench_runner::program_exit("prep-pistes-timed", run())
+    bench_runner::program_exit(env!("CARGO_PKG_NAME"), run())
 }

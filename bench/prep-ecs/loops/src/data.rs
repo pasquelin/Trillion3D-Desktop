@@ -151,12 +151,20 @@ pub fn mixed_floats(n: usize, seed: u64, exponent: f64) -> Vec<f32> {
         .collect()
 }
 
+/// A range of coordinates as the protocol writes it: each a magnitude in `range`, its sign drawn.
+fn signed_range(range: (f32, f32)) -> String {
+    format!(
+        "each coordinate a magnitude in [{}, {}] with a random sign",
+        range.0, range.1
+    )
+}
+
 /// The protocol of the inputs, for the result.
 pub fn protocol() -> Value {
     json!({
         "generator": "SplitMix64, one stream per load (the seed mixed with the load's name by FNV-1a)",
-        "position_range": format!("each coordinate a magnitude in [{}, {}] with a random sign", POSITION_RANGE.0, POSITION_RANGE.1),
-        "velocity_range": format!("each coordinate a magnitude in [{}, {}] with a random sign", VELOCITY_RANGE.0, VELOCITY_RANGE.1),
+        "position_range": signed_range(POSITION_RANGE),
+        "velocity_range": signed_range(VELOCITY_RANGE),
         "health_range": format!("[{}, {}]", HEALTH_RANGE.0, HEALTH_RANGE.1),
         "tags": format!("one of {TAGS} tags per entity, uniform"),
         "step": "1/60, its sign alternating from one pass to the next",

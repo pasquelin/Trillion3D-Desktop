@@ -10,6 +10,7 @@
 //! loops returning the index or the instant) are timed with the others: what a call costs on top
 //! of each.
 
+use crate::fields;
 use crate::forms::{
     Rate, reference_integer, reference_integer_inverse, reference_rational,
     reference_rational_den1, reference_rational_den1_inverse, reference_rational_inverse,
@@ -17,7 +18,7 @@ use crate::forms::{
 use crate::params::RateParams;
 use crate::span::{Span, span, uses_64_bits};
 use crate::stats::{nanos, series, stream, tag};
-use bench_runner::{ParamsReader, clock_step_changes, clock_step_ns};
+use bench_runner::{ParamsReader, clock_step_changes, clock_step_or_refusal};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::time::Instant;
@@ -53,9 +54,9 @@ impl Form {
         match self {
             Form::LoopAlone => "loop_alone",
             Form::LoopAloneInverse => "loop_alone_inverse",
-            Form::Integer => "reference_integer",
-            Form::Rational => "reference_rational",
-            Form::RationalDen1 => "reference_rational_den1",
+            Form::Integer => fields::REFERENCE_INTEGER,
+            Form::Rational => fields::REFERENCE_RATIONAL,
+            Form::RationalDen1 => fields::REFERENCE_RATIONAL_DEN1,
             Form::IntegerInverse => "reference_integer_inverse",
             Form::RationalInverse => "reference_rational_inverse",
             Form::RationalDen1Inverse => "reference_rational_den1_inverse",
@@ -171,19 +172,19 @@ fn inverse(form: impl Fn(u64, Rate) -> u64, rate: Rate, span: &Span) -> u64 {
 
 /// Part T1.
 pub fn run(r: &ParamsReader) -> Result<Value, String> {
-    let rates = r.rates("rates")?;
-    let families = r.texts("families")?;
-    let start_index = r.whole("start_index")?;
-    let day_seconds = r.whole("day_seconds")?;
-    let calls = r.whole("calls")?;
-    let samples = r.whole("samples")?;
-    let warmup_rounds = r.whole("warmup_rounds")?;
-    let seed = r.whole("seed")?;
+    let rates = r.rates(fields::RATES)?;
+    let families = r.texts(fields::FAMILIES)?;
+    let start_index = r.whole(fields::START_INDEX)?;
+    let day_seconds = r.whole(fields::DAY_SECONDS)?;
+    let calls = r.whole(fields::CALLS)?;
+    let samples = r.whole(fields::SAMPLES)?;
+    let warmup_rounds = r.whole(fields::WARMUP_ROUNDS)?;
+    let seed = r.whole(fields::SEED)?;
     if calls == 0 || samples == 0 {
         return Err("calls and samples must be at least 1".into());
     }
     let changes = clock_step_changes()?;
-    let step = clock_step_ns(changes).ok_or("the step of the clock cannot be read")?;
+    let step = clock_step_or_refusal(changes)?;
     let mut groups = Vec::new();
     for &rate in &rates {
         for family in &families {
@@ -208,18 +209,18 @@ pub fn run(r: &ParamsReader) -> Result<Value, String> {
             let timed: Vec<Value> = forms
                 .iter()
                 .zip(&taken)
-                .map(|(form, ns)| json!({ "form": form.name(), "ns_per_call": series(ns) }))
+                .map(|(form, ns)| json!({ fields::FORM: form.name(), fields::NS_PER_CALL: series(ns) }))
                 .collect();
             let mut group = span.written();
             for (key, value) in [
-                ("rate", json!(rate.text())),
-                ("num", json!(rate.num)),
-                ("den", json!(rate.den)),
-                ("family", json!(family)),
+                (fields::RATE, json!(rate.text())),
+                (fields::NUM, json!(rate.num)),
+                (fields::DEN, json!(rate.den)),
+                (fields::FAMILY, json!(family)),
                 ("forms_agree", json!(true)),
-                ("tick_ns_per_call", json!(step / span.calls as f64)),
+                (fields::TICK_NS_PER_CALL, json!(step / span.calls as f64)),
                 ("warmup_ns", json!(warmup_ns)),
-                ("forms", json!(timed)),
+                (fields::FORMS, json!(timed)),
             ] {
                 group[key] = value;
             }
@@ -229,7 +230,7 @@ pub fn run(r: &ParamsReader) -> Result<Value, String> {
     Ok(json!({
         "clock_step_ns": step,
         "clock_step_changes": changes,
-        "groups": groups,
+        fields::GROUPS: groups,
     }))
 }
 

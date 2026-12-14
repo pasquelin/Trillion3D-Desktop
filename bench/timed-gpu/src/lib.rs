@@ -17,7 +17,10 @@ mod graph;
 mod lots;
 
 pub use graph::{Bands, GraphNames, ImageGraph, push};
-pub use lots::{LotCounts, LotSums, Refused, play_lots};
+pub use lots::{LotCounts, LotSums, Refused, play_lots, with_clock_step};
+/// The name of a module, as [`graph_names!`] writes the module of a program's nodes: taken here, so
+/// that a program that writes the macro needs no path of its own to it.
+pub use t3dd_base::ModuleName;
 /// The topology of the machine, read on it: that of every measured program of the scheduler
 /// (`bench/timed-tasks`).
 pub use timed_tasks::machine;
@@ -28,8 +31,10 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::ModuleName;
-use t3dd_gpu::{DeviceOptions, GpuDevice, GpuError, GpuPoolSettings, NativeEncodeTask, SubmitTask};
+use t3dd_gpu::{
+    DeviceOptions, GpuDevice, GpuError, GpuPoolSettings, NativeEncodeTask, PassHeader,
+    PassRecorder, PassRegion, SubmitTask,
+};
 use t3dd_tasks::{
     Choice, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSlot, NodeKind, NodeSpec, PlanInput,
     RunInput, Scheduler, SchedulerConfig, TaskContext, TaskFault, WorkPlan,
@@ -37,6 +42,33 @@ use t3dd_tasks::{
 
 /// Fixed (structure): one plan and one submission per image: the graph runs each node once.
 pub const ONE_PER_IMAGE: u64 = 1;
+/// Fixed (structure): the first number of pass: a pass is numbered from 1, one per band.
+const FIRST_PASS: u32 = 1;
+
+/// The copy pass of the band `band` on `device`, numbered from [`FIRST_PASS`], without a region:
+/// the pass every program records a band in.
+///
+/// # Errors
+///
+/// The pass refused by the device, said so.
+pub fn band_pass(device: &GpuDevice, band: u32) -> Result<PassRecorder<'_>, String> {
+    let header = PassHeader::main(FIRST_PASS.saturating_add(band), PassRegion::without());
+    device
+        .begin_copy(&header)
+        .map_err(|e| format!("a pass: {e}"))
+}
+
+/// Refuses, in the settings a command gives (`--params`), parts that do not divide the bands: the
+/// plan shares equal bands in as many blocks as parts only then. The one check of every program.
+pub fn parts_divide_bands(parts: u32, bands: u32) -> Result<(), String> {
+    if bands.is_multiple_of(parts) {
+        return Ok(());
+    }
+    Err(format!(
+        "--params: the parts ({parts}) must divide the bands ({bands}): the plan shares equal \
+         bands in as many blocks as parts only then"
+    ))
+}
 
 /// What the wrapped nodes read of one image: written by the thread that plans, by the
 /// participants that run the parts and by the thread that submits, read by the thread of the
@@ -233,6 +265,7 @@ pub(crate) fn install(
 /// makes the cases a growth of the workers asks, and the plan never shares an image in more parts
 /// than cases were taken.
 pub fn options_for(parts: u32) -> Result<DeviceOptions, String> {
+    let refused = |e: GpuError| format!("the options of the device: {e}");
     let mut options = DeviceOptions::default();
     options.tapes.pools.image_cases = options.tapes.pools.image_cases.max(parts);
     match options.image_case_bound() {
@@ -243,17 +276,24 @@ pub fn options_for(parts: u32) -> Result<DeviceOptions, String> {
             options.tapes.pools.max_per_queue = u32::try_from(lowest)
                 .map_err(|_| format!("{key}: its floor {lowest} is past 32 bits"))?;
         }
-        Err(e) => return Err(format!("the options of the device: {e}")),
+        Err(e) => return Err(refused(e)),
     }
-    options
-        .image_case_bound()
-        .map_err(|e| format!("the options of the device: {e}"))?;
+    options.image_case_bound().map_err(refused)?;
     Ok(options)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The word the commands of the benches check their settings with
+    /// (`bench_runner::WORD_BYTES`) is the word of a fill and of a copy of the crate of the
+    /// current tree. Held by a test, which only the current tree builds, never by the program:
+    /// the frame of two builds builds it also against a reference older than `FILL_ALIGN`.
+    #[test]
+    fn the_word_of_the_benches_is_the_word_of_a_fill() {
+        assert_eq!(bench_runner::WORD_BYTES, t3dd_gpu::FILL_ALIGN);
+    }
 
     #[test]
     fn an_image_not_as_asked_is_refused() {

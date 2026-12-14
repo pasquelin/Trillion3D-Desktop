@@ -22,6 +22,10 @@ pub const PINNED_RELEASE: [&str; 7] = [
     "profile.release.incremental=false",
 ];
 
+/// Fixed (format): the name of the profile of a shipped game, `game-release` (root `Cargo.toml`,
+/// DEC-204), whose keys [`PINNED_GAME_RELEASE`] pins.
+pub const GAME_RELEASE: &str = "game-release";
+
 /// Fixed (format): the `game-release` profile of the engine (root `Cargo.toml`, DEC-204): the
 /// release profile, which it inherits, but a panic that unwinds, as the `--config` settings Cargo
 /// reads; the profile of a shipped game, for a bench whose measure must see the code a game
@@ -35,6 +39,23 @@ pub const PINNED_GAME_RELEASE: [&str; 7] = [
     "profile.game-release.overflow-checks=false",
     "profile.game-release.incremental=false",
 ];
+
+/// Fixed (format): the development profile of the engine (root `Cargo.toml`, `[profile.dev]` and
+/// `[profile.dev.package."*"]`), as the `--config` settings Cargo reads, given again to a `dev`
+/// build of a bench as [`PINNED_RELEASE`] is to a release one: a copy of the manifest, which the
+/// tests of the benches that pin it check (`prep-commandes-compilation`, `prep-reglages-formats`).
+pub const PINNED_DEV: [&str; 5] = [
+    "profile.dev.opt-level=1",
+    "profile.dev.debug=\"line-tables-only\"",
+    "profile.dev.incremental=true",
+    "profile.dev.package.\"*\".opt-level=3",
+    "profile.dev.package.\"*\".debug=false",
+];
+
+/// Fixed (structure): the configuration file of Cargo of the repository, relative to its root: the
+/// floor of each target, the CPU level of a `dev` build of the engine (a copy outside the
+/// repository does not read it).
+pub const REPOSITORY_CARGO_CONFIG: &str = ".cargo/config.toml";
 
 /// `strip` of the release profile of the engine, as a `--config` setting: pinned by a bench
 /// that reads the size of what it builds, beside [`PINNED_RELEASE`].
@@ -184,7 +205,7 @@ pub fn back_to_root(folder: &str, path: &str) -> String {
 
 /// `cargo` with `args`, as a command line.
 pub fn cargo_line(args: Vec<String>) -> String {
-    let mut words = vec!["cargo".to_owned()];
+    let mut words = vec![crate::CARGO.to_owned()];
     words.extend(args);
     crate::command_line(&words)
 }

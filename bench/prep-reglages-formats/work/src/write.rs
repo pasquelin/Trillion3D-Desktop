@@ -2,6 +2,7 @@
 //! items of a load): it builds its own document from it, then produces the text.
 
 use crate::data::{Item, Load, Node, Val};
+use crate::fields;
 
 /// A writer of the bench.
 pub type Writer = fn(&Load) -> Result<String, String>;
@@ -10,12 +11,12 @@ pub type Writer = fn(&Load) -> Result<String, String>;
 /// text written, outside the timed region).
 pub fn candidates() -> Vec<(&'static str, Writer)> {
     let mut all: Vec<(&'static str, Writer)> =
-        vec![("toml_edit", toml_edit), (crate::read::KDL, kdl)];
+        vec![(fields::TOML_EDIT, toml_edit), (crate::read::KDL, kdl)];
     if !cfg!(feature = "kdl-span") {
         all.extend([
-            ("toml", toml_serde as Writer),
-            ("serde_json", json),
-            ("ron", ron_serde),
+            (fields::TOML, toml_serde as Writer),
+            (fields::SERDE_JSON, json),
+            (fields::RON, ron_serde),
         ]);
     }
     all

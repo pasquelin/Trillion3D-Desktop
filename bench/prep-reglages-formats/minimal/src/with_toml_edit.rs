@@ -21,7 +21,7 @@ fn positions(table: &toml_edit::Table) -> usize {
 pub fn read_write(text: &str) -> Result<String, String> {
     let doc = toml_edit::Document::parse(text).map_err(|e| e.to_string())?;
     if positions(doc.as_table()) == 0 {
-        return Err("no position".into());
+        return Err(crate::NO_POSITION.into());
     }
     let mut doc = doc.into_mut();
     let slot = doc["values"]
@@ -30,7 +30,7 @@ pub fn read_write(text: &str) -> Result<String, String> {
             t.iter_mut()
                 .find_map(|(_, i)| i.as_value_mut().filter(|v| v.is_integer()))
         })
-        .ok_or("no integer setting")?;
+        .ok_or(crate::NO_INTEGER_SETTING)?;
     let changed = slot.as_integer().unwrap_or_default().wrapping_add(MARK + 1);
     let decor = std::mem::take(slot.decor_mut());
     *slot = toml_edit::Value::from(changed);

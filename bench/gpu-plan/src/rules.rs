@@ -9,21 +9,21 @@
 //! hold the execution of the reference backend, and the kept paths an upper bound of the gain of
 //! line 8 (README.md).
 
-use bench_runner::noise_rule_text_with_the_clock;
+use crate::fields;
 use bench_runner::pair::reading::SUMMARY;
 use bench_runner::pair::{TickRule, Words};
 
 /// What each launch writes of each of its paths, in this order, the summary of its values where
 /// [`SUMMARY`] stands.
 pub const LAUNCH_FIELDS: &[&str] = &[
-    "units_per_lot",
+    fields::UNITS_PER_LOT,
     "resolution_ns",
-    "readings_per_unit",
-    "participants_seen",
+    fields::READINGS_PER_UNIT,
+    fields::PARTICIPANTS_SEEN,
     SUMMARY,
-    "refused",
-    "table",
-    "scheduler_config",
+    fields::REFUSED,
+    fields::TABLE,
+    fields::SCHEDULER_CONFIG,
 ];
 
 /// How the step of a path is read: a value sums `readings_per_unit` readings of the clock, so
@@ -36,20 +36,16 @@ pub fn words() -> Words {
     Words::plain()
 }
 
+/// What this bench's rule says of its own: how the step of a path is given.
+const OWN_RULE: &str = "the step given is the resolution of the value of one image: the largest step of the clock the \
+     launches wrote, times the readings of the clock that value sums (one for a plan or a \
+     submission, the calls of the parts of an image for the parts); a path `*-submit` holds the \
+     execution of the reference backend, and the kept paths read an upper bound of the gain of \
+     line 8, a band kept never chosen";
+
 /// The rule as the result writes it: the common text, then what is this bench's own.
 pub fn noise_rule() -> String {
-    format!(
-        "{}; the step given is the resolution of the value of one image: the largest step of \
-         the clock the launches wrote, times the readings of the clock that value sums (one for \
-         a plan or a submission, the calls of the parts of an image for the parts); a path \
-         `*-submit` holds the execution of the reference backend, and the kept paths read an \
-         upper bound of the gain of line 8, a band kept never chosen; the head is first, the \
-         reference second; at p50, the median of all the values of a build with their \
-         interquartile range; at p99, the median of the 99th percentiles of the executions of a \
-         build, each from its own lots, with the interquartile range of those percentiles; no \
-         relative threshold (DEC-130)",
-        noise_rule_text_with_the_clock()
-    )
+    bench_runner::pair::noise_rule(OWN_RULE)
 }
 
 #[cfg(test)]

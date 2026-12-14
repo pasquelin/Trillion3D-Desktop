@@ -5,6 +5,7 @@
 
 use crate::components::step_of_pass;
 use crate::data::Population;
+use crate::fields;
 use crate::kernel::{Case, Metric, sampled_ranks, simple};
 use glam::{DVec3, Vec3};
 use serde_json::json;
@@ -26,9 +27,9 @@ impl Layout {
 
     fn name(self) -> &'static str {
         match self {
-            Layout::OneColumn => "dvec3-one-column",
-            Layout::ThreeColumns => "f64-three-columns",
-            Layout::SingleF32 => "vec3-f32",
+            Layout::OneColumn => fields::DVEC3_ONE_COLUMN,
+            Layout::ThreeColumns => fields::F64_THREE_COLUMNS,
+            Layout::SingleF32 => fields::VEC3_F32,
         }
     }
 }
@@ -222,18 +223,18 @@ fn extract(s: &mut Positions, layout: Layout) {
 /// The cases of loop `op` (`C1`, `C2` or `C3`) at `n` positions; `near`, the point and the
 /// distance of C2.
 pub fn cases(op: &'static str, n: usize, seed: u64, near: Near) -> Result<Vec<Case>, String> {
-    let pop = Population::draw(n, seed, "C");
+    let pop = Population::draw(n, seed, fields::C);
     let mut cases = Vec::new();
     for layout in Layout::ALL {
-        let state = Positions::new(&pop, layout, op == "C3");
+        let state = Positions::new(&pop, layout, op == fields::C3);
         let kernel = match op {
-            "C1" => {
+            fields::C1 => {
                 let start: Vec<(usize, DVec3, Vec3)> = sampled_ranks(n)
                     .filter_map(|i| Some((i, state.at(layout, i)?, *state.velocities.get(i)?)))
                     .collect();
                 simple(
                     state,
-                    Metric::new("pass", "position", n),
+                    Metric::new(fields::PASS, "position", n),
                     move |s, dt| {
                         integrate(s, layout, dt);
                         black_box(&mut *s);
@@ -264,11 +265,11 @@ pub fn cases(op: &'static str, n: usize, seed: u64, near: Near) -> Result<Vec<Ca
                     },
                 )
             }
-            "C2" => {
+            fields::C2 => {
                 let expected = near.expected(&pop, layout);
                 simple(
                     state,
-                    Metric::new("pass", "position", n),
+                    Metric::new(fields::PASS, "position", n),
                     move |s, _| {
                         s.count = black_box(count_near(black_box(&*s), layout, near));
                         true
@@ -282,9 +283,9 @@ pub fn cases(op: &'static str, n: usize, seed: u64, near: Near) -> Result<Vec<Ca
                     },
                 )
             }
-            "C3" => simple(
+            fields::C3 => simple(
                 state,
-                Metric::new("pass", "position", n),
+                Metric::new(fields::PASS, "position", n),
                 move |s, _| {
                     extract(s, layout);
                     black_box(&mut s.out);
@@ -302,17 +303,17 @@ pub fn cases(op: &'static str, n: usize, seed: u64, near: Near) -> Result<Vec<Ca
             other => return Err(format!("part C has no loop {other}")),
         };
         cases.push(Case {
-            part: "C",
+            part: fields::C,
             op,
             n,
-            candidate: "glam",
+            candidate: fields::GLAM,
             form: layout.name().to_owned(),
             how: "reference loop with glam 0.34.3 types (or plain f64 for the three columns)",
             config: json!({
                 "layout": layout.name(),
                 "velocity": "glam::Vec3, single precision",
-                "c2_point": near.point,
-                "c2_radius": near.radius,
+                fields::C2_POINT: near.point,
+                fields::C2_RADIUS: near.radius,
             }),
             kernel,
             classes: None,

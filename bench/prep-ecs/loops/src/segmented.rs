@@ -349,6 +349,13 @@ pub struct SegmentedWorld {
 }
 
 impl SegmentedWorld {
+    /// The witness T1, `world`, arranged by segments ([`from_world`](Self::from_world)); refused,
+    /// said so, when it cannot be.
+    pub fn of_the_witness(world: World, segment_blocks: usize) -> Result<SegmentedWorld, String> {
+        Self::from_world(world, segment_blocks)
+            .ok_or_else(|| "the witness T1 could not be arranged by segments".to_owned())
+    }
+
     /// The world `world` converted, `segment_blocks` chunks to a segment (a power of two);
     /// `None` when it has no chunks (one `Vec` per column already), the count is not a power
     /// of two, or the rows of a segment would not be counted on 32 bits.

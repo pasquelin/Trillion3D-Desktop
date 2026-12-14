@@ -433,6 +433,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         compiler: scheduler.graph_compiler(),
         commands: Arc::clone(&commands),
         cases,
+        outputs: conductor.output_board(),
     });
     let compiled = recipes.compile(&recipe);
     let generation = recipe.generation();

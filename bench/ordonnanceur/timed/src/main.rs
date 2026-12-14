@@ -16,6 +16,7 @@
 
 mod bound;
 mod common;
+mod fields;
 mod fire;
 mod grain;
 mod pump;
@@ -31,12 +32,12 @@ use t3dd_base::sync::MutexThroughPoison;
 /// The part `part` played with `params`.
 fn play(part: &str, params: &ParamsReader) -> Result<Value, String> {
     match part {
-        "fire" => fire::run(params),
-        "bound" => bound::run(params),
-        "grain" => grain::run(params),
-        "steal" => steal::run(params),
-        "retake" => retake::run(params),
-        other => Err(format!("unknown part '{other}'")),
+        fields::FIRE => fire::run(params),
+        fields::BOUND => bound::run(params),
+        fields::GRAIN => grain::run(params),
+        fields::STEAL => steal::run(params),
+        fields::RETAKE => retake::run(params),
+        other => Err(bench_runner::unknown(fields::PART, other)),
     }
 }
 
@@ -44,9 +45,9 @@ fn main() -> ExitCode {
     // The profile of a shipped game unwinds: its cleanup pads are what the measure looks at, and
     // the command checks the panic strategy described.
     bench_runner::program_exit(
-        "ordonnanceur-timed",
-        bench_runner::printed_launch(&["--params"], &|_, reader| {
-            play(reader.text("program_part")?, reader)
+        env!("CARGO_PKG_NAME"),
+        bench_runner::printed_launch(&[bench_runner::PARAMS], &|_, reader| {
+            play(reader.text(fields::PROGRAM_PART)?, reader)
         }),
     )
 }
