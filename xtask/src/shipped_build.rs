@@ -642,7 +642,11 @@ mod tests {
     }
 
     fn files(text: &str, root: &str) -> Result<Vec<FileFound>> {
-        files_built(text, root, &[&Path::new(root).join("target")])
+        files_built(
+            text,
+            root,
+            &[&Path::new(root).join(crate::workspace::DEFAULT_BUILD_FOLDER)],
+        )
     }
 
     #[test]

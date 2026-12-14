@@ -200,7 +200,10 @@ impl HostTestFolder {
         let root = std::env::temp_dir().join(format!("{FOLDER_PREFIX}{name}"));
         // A folder of an earlier program under the same number of process, left: its lock is ours.
         let _stale = std::fs::remove_dir_all(&root);
-        for made in [root.join("project").join("settings"), root.join("user")] {
+        for made in [
+            root.join("project").join(t3dd_settings::SETTINGS_FOLDER),
+            root.join("user"),
+        ] {
             if let Err(error) = std::fs::create_dir_all(&made) {
                 panic!("the folder of a test is made: {error}");
             }
@@ -211,7 +214,8 @@ impl HostTestFolder {
             held: Some(held),
         };
         if let Some(text) = project_toml
-            && let Err(error) = std::fs::write(folder.project().join("settings/project.toml"), text)
+            && let Err(error) =
+                std::fs::write(folder.project().join(t3dd_settings::PROJECT_FILE), text)
         {
             panic!("the file of the project is written: {error}");
         }

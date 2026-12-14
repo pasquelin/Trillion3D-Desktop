@@ -36,9 +36,10 @@ use crate::workspace::{MANIFEST, METADATA_FORMAT_VERSION};
 const MEMBER: &str = "shared";
 /// The folder under `bench/` of the build directories, which holds no project; the results of
 /// the benches (`bench_runner::RESULTS`) hold none either.
-const BUILD_FOLDER: &str = "target";
+const BUILD_FOLDER: &str = crate::workspace::DEFAULT_BUILD_FOLDER;
 /// Where the builds of the check go, under the target directory of the root.
-pub(crate) const CHECK_TARGET: &str = "target/bench/check";
+pub(crate) const CHECK_TARGET: &str =
+    t3dd_base::joined_text!(crate::workspace::DEFAULT_BUILD_FOLDER, "/bench/check");
 /// The configuration of cargo-deny at the root, whose licences each project is checked with.
 const DENY_CONFIGURATION: &str = "deny.toml";
 

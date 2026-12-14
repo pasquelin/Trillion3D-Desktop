@@ -669,7 +669,7 @@ fn codes_in(source: &str) -> Vec<String> {
             open_braces += braces(line);
             continue;
         }
-        if line.starts_with("//") || line.is_empty() {
+        if t3dd_base::test_support::is_comment_line(line) || line.is_empty() {
             continue;
         }
         if line == "#[cfg(test)]" {
@@ -3173,10 +3173,7 @@ fn listening(registry: &Registry) -> Result<Heard, String> {
 
 /// Every event of `engine.stopped_on_panic` `ears` heard on `registry` so far; an event lost
 /// fails the test.
-fn stops_on_panic(
-    registry: &Registry,
-    ears: &mut Heard,
-) -> Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
+fn stops_on_panic(registry: &Registry, ears: &mut Heard) -> Vec<t3dd_command::EventPayload> {
     ears.all(registry, EVENTS_READ_AT_MOST)
         .into_iter()
         .map(|(_, words)| words)

@@ -738,7 +738,7 @@ fn meshlet_header_follows_its_slang_source() -> Outcome {
         .ok_or("the structure is in its source")?;
     let fields: Vec<(&str, &str)> = body
         .lines()
-        .map(|line| line.split("//").next().unwrap_or_default().trim())
+        .map(|line| t3dd_base::test_support::without_line_comment(line).trim())
         .filter(|line| !line.is_empty())
         .map(|line| {
             line.trim_end_matches(';')

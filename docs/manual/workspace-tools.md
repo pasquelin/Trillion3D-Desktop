@@ -131,6 +131,8 @@ format = "t3dd.settings.v1"
 | `dev.hardcoded.threads` | the threads of `dev.hardcoded.check`, of the reading of the files borrowed by `dev.build_settings.check`, and of the reading of the sources by `dev.crate_graph.check`, which takes the project's value only (it reads no session value), `0` for one per core, never more than the cores | `0` | `0` to `4294967295` | project, session |
 | `dev.settings_coverage.report_dir` | the folder of the report of `dev.settings_coverage.check` | `bench/resultats/brut/settings-coverage/<date>/` | `1` to `4096` characters | project, session |
 | `dev.settings_coverage.write_report` | whether `dev.settings_coverage.check` writes its dated report; its result holds what the report holds, written or not | `true` | — | project, session |
+| `dev.settings_coverage.game_wait_ms` | the longest wait, in milliseconds, for a game `dev.settings_coverage.check` launched to answer the tool `t3dd`: past it, the point of the games fails, the game stopped and its folders removed. Never `0`, which would give a game up before it starts | `60000` | `1` to `4294967295` | project, session |
+| `dev.settings_coverage.game_look_ms` | the pause, in milliseconds, between two calls of the tool to a game `dev.settings_coverage.check` launched that does not answer yet: how late its first answer is read. Never `0`, which would call without a pause | `100` | `1` to `4294967295` | project, session |
 | `dev.shipped_build.target_dir` | the build directory of the analysis of `dev.shipped_build.check`, relative to the target directory of the workspace and under it: folder names only, never `..` nor an absolute path; apart from the build of the step `release` | `shipped-check` | `1` to `4096` characters | project |
 | `dev.test_shaders.sources` | the sources of the test shaders `dev.test_shaders.generate` seals, relative to the root of the repository: each a folder, whose `.slang` files are read, or one `.slang` file; a path where nothing lies gives no source | `["crates/t3dd_metal_bridge/tests/shaders"]` | `1` to `16` items | project, session |
 | `dev.test_shaders.target_dir` | the folder of the sealed package, relative to the target directory Cargo gives and under it (`CARGO_TARGET_DIR`, `--target-dir` and `build.target-dir` followed): folder names only, never `..` nor an absolute path; `cargo clean` removes it | `t3dd-test-shaders` | `1` to `4096` characters | project, session |
@@ -1557,10 +1559,23 @@ synthetic machine. The command, in four points, each the event
    `<setting> (<kind>) <- <path written>`;
 2. it checks the game `game`, or, when the call names none, the games of the workspace (the
    setting `dev.crate_graph.game_workspaces`, which the project file may change), with
-   `setting.coverage.check`, through the tool `t3dd`, without a window. Until a game and the
-   tool exist in the workspace, the point says it was not run, and why for each game
-   (`game_said`), and its event says « not run », never « passed »; once both exist, the point
-   fails until the call is written, so that the check never passes over a game it did not read;
+   `setting.coverage.check`, through the tool `t3dd`, without a window: it builds the tool and
+   each game for development (`cargo build --locked`, the game with its feature
+   `t3dd-development`); it launches the game in folders of its own, under the temporary folder
+   of the system (its project and the folders of the person, given as facts); the tool calls
+   it (`t3dd --attach <process> call setting.coverage.check --json`, with the same folders)
+   until it answers, a pause of `dev.settings_coverage.game_look_ms` between two calls, within
+   `dev.settings_coverage.game_wait_ms`; then the game is stopped and its folders removed,
+   whatever the call gave, a failure included (an interruption from the terminal, `Ctrl-C`,
+   reaches the game too, in the group of processes of the check, and stops it; its folder then
+   stays in the temporary folder of the system, to its cleaning). A game that ends
+   or does not answer in time fails the point, with what it wrote on its error stream; so does
+   a declaration of a game incomplete, each named with what it lacks. The point says, for each
+   game, the settings it declares, its defaults still to measure and the constants its
+   declarations name (`game_said`). Until a game and the tool exist in the workspace, the point
+   says it was not run, and why for each game, and its event says « not run », never
+   « passed »; a game that cannot be read while another one can fails the point, before
+   anything is built, so that the check never passes over a game it did not read;
 3. it joins the constants of settings that `dev.hardcoded.check` lists (`Setting default
    (<key>):`, `Setting bound (<key>):`, under `dev.hardcoded.paths`) to the constants the
    declarations name, as the test of point 1 printed them: a constant is joined when the
@@ -1577,12 +1592,12 @@ synthetic machine. The command, in four points, each the event
    names it, the code of tests left out. A path that names two constants listed, of one
    name, setting and kind in two modules of a crate, fails the point: it joins neither. The
    test
-   freezes the declarations of `t3dd_settings` only: today the constants of the other crates
-   are joined by nothing, and are said unverified (`unverified_setting_constants`, `<key>
-   (<kind>) <- <path> (<file>:<line>)`), without a failure. Once the point of the games reads
-   the declarations of the games, which register the sets of every crate, the constants those
-   declarations name are joined too, and from then on a constant not joined fails the point;
-   a manifest of a game on the disk alone fails nothing. The same
+   freezes the declarations of `t3dd_settings` only; the constants the declarations of the
+   games name, as point 2 reads them, are joined too. A game registers the sets of its hosts
+   only: the constants of the other crates, of the benches and of the tooling are joined by
+   nothing, and are said unverified (`unverified_setting_constants`, `<key> (<kind>) <- <path>
+   (<file>:<line>)`), without a failure, until the declarations of every set of every host are
+   given; from then on a constant not joined fails the point. The same
    point fails when two keys of build settings give the same variable of the build (`a.b_c`
    and `a_b.c` both give `T3DD_A_B_C`): it compares the variables written beside the keys in
    the calls of `build_setting!`, which the compilation checks are those of their keys;
@@ -2165,7 +2180,7 @@ Without an argument, the script runs these steps in this order:
 | `settings-no-default` | lints and tests of the settings as a shipped game builds them, without the files of the author: no other step builds them so; then their graph without options holds neither `toml_edit` nor `toml_parser` | `cargo clippy --all-targets`, then `cargo test`, `--package t3dd_settings --no-default-features`; then `cargo xtask call dev.bare_graph.check` |
 | `doc` | documentation of the workspace's crates, every feature permitted on this system on | `cargo doc --workspace --no-deps $(cargo xtask call dev.features.list --result-text argument)` |
 | `profiling-full` | lints and tests of the profiler recording from the start: with every feature on, it records on demand | `cargo clippy --all-targets`, then `cargo test`, `--package t3dd_profiling --package p0-profilage --features p0-profilage/instrumentation`: the feature of the example turns on the profiler's, and runs the example's test of the exchange with a profiler |
-| `command-parity` | the catalogue of the tooling follows the schema of the catalogue, and each command of the tooling is in it, in its help and in its gate; the parity tests of the surfaces of the tool `t3dd` join this step with their lots | `cargo xtask call dev.ignored_test.run` on the test `commands::tests::parity_dev_commands_reach_every_surface_of_the_tool` of `xtask` |
+| `command-parity` | the catalogue of the tooling follows the schema of the catalogue, and each command of the tooling is in it, in its help and in its gate; the parity tests of the surfaces of the tool `t3dd` join this step with their lots | `cargo xtask call dev.ignored_test.run` on the test `commands::tests::parity_dev_commands_reach_every_surface_of_the_tool` of `xtask`, then on `parity_mcp_schemas` of `t3dd_mcp`, then on `terminal::tests::parity_terminal` and `parity_terminal_to_catalog` of `t3dd_cli` |
 | `settings-coverage` | the coverage of the settings (C-9), writing no report | `cargo xtask call dev.settings_coverage.check --arg write_report false` |
 | `conformity` | rules of the project: provenance, languages, documentation, structure, validation gate, vocabulary, clean code | `cargo run --quiet --package conformity-check` |
 | `deny` | licences, sources and bans of the dependencies | `cargo deny check bans licenses sources` |

@@ -5,7 +5,7 @@
 //! walks are those of the components (`t3dd_ecs::each_entity_reference`,
 //! `t3dd_ecs::map_entity_references`): one way to find a reference, one judgment of what to
 //! enter, one bound. Both refuse a value whose reference lies deeper than a path can name
-//! (`reflect.path_too_long`): with fresh verdicts, the one that reads refuses exactly the values
+//! (`ecs.reflect_path_too_long`): with fresh verdicts, the one that reads refuses exactly the values
 //! the one that writes refuses.
 
 use t3dd_base::RawHandle;

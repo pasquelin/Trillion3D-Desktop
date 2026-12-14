@@ -1227,7 +1227,7 @@ fn stage_events_are_emitted() {
         rig.settle(Nanos(start.0 + MS));
         events.sort_events(&mut sorter);
         // The words of each event of the topic of rank `rank` in `topics`.
-        let words_of = |rank: usize| -> Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
+        let words_of = |rank: usize| -> Vec<t3dd_command::EventPayload> {
             events
                 .read_events(topics.get(rank..=rank).unwrap_or_default(), 0, usize::MAX)
                 .events

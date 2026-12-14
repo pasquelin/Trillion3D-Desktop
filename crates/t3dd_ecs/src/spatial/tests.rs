@@ -348,11 +348,7 @@ fn plan_and_run(
     version: WorldVersion,
     table: Option<&HierarchyTable>,
 ) -> Result<u32, EcsError> {
-    let mut plan = NeedPlan {
-        share,
-        version,
-        work: None,
-    };
+    let mut plan = NeedPlan::new(share, version, None);
     Propagation::plan(state, &mut plan)?;
     let blocks = plan.work.map_or(0, |work| work.blocks);
     if let Some(table) = table {

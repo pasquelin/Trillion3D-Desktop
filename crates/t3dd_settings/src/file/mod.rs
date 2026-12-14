@@ -89,6 +89,11 @@ pub use text::json_string;
 /// The identifier of the format of every file of settings, in its first key `format`.
 pub const FORMAT: &str = "t3dd.settings.v1";
 
+/// Fixed (format): the extension of a file of JSON, as a path gives it, without its dot: a
+/// file of the player named on the command line, the file of a user profile; the tooling's
+/// measures write theirs with it (`xtask`).
+pub const JSON_EXTENSION_NAME: &str = "json";
+
 /// The section of a file of settings that gives values, the author's and the player's: a word
 /// of the format.
 pub(crate) const VALUES: &str = "values";
@@ -352,22 +357,21 @@ impl From<Oversize> for SettingsFileError {
     }
 }
 
-/// Fixed (standard): the byte-order mark, in UTF-8 (U+FEFF).
-const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
+/// Fixed (standard): the byte-order mark (U+FEFF), as text.
+const BYTE_ORDER_MARK_TEXT: &str = "\u{feff}";
+
+/// The byte-order mark, in UTF-8: the bytes of [`BYTE_ORDER_MARK_TEXT`].
+const BYTE_ORDER_MARK: &[u8] = BYTE_ORDER_MARK_TEXT.as_bytes();
 
 /// The byte the first line of `text` starts at: past a byte-order mark that begins it.
 fn first_line_start(text: &str) -> usize {
-    if text.starts_with('\u{feff}') {
-        BYTE_ORDER_MARK.len()
-    } else {
-        0
-    }
+    text.len() - without_byte_order_mark(text).len()
 }
 
 /// `text` without its byte-order mark: positions count from after it, as an editor shows
 /// them.
 fn without_byte_order_mark(text: &str) -> &str {
-    text.strip_prefix('\u{feff}').unwrap_or(text)
+    text.strip_prefix(BYTE_ORDER_MARK_TEXT).unwrap_or(text)
 }
 
 /// Whether `text` says, by the key `format` of its root, that a newer engine wrote it. Read

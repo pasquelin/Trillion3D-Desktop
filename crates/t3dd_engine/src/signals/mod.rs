@@ -29,6 +29,16 @@ use elsewhere as system;
 #[cfg(all(test, any(unix, windows)))]
 mod tests;
 
+/// The stop signals the facade listens to in this process (`docs/design/core.md` amendment 53
+/// point 4): `SIGTERM`, and `SIGINT` and `SIGHUP` unless the launcher of the program ignores them,
+/// read once at the first listening; none before a host listened. What a server of a program that
+/// hears the same signals beside the facade listens to, so that a signal the launcher ignores
+/// stays ignored (the tool `t3dd`, `docs/design/commandes.md`).
+#[cfg(unix)]
+pub fn stop_signals_listened() -> Vec<i32> {
+    unix::listened()
+}
+
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 
 use t3dd_command::Registry;

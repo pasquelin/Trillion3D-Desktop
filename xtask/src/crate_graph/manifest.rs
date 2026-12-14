@@ -196,7 +196,12 @@ impl Package {
     /// feature and no dependency ([`Package::of_test`]).
     #[cfg(test)]
     pub fn member_of_test(root: &Path, folder: &str, name: &str) -> Self {
-        Self::of_test(name, root.join(folder).join("Cargo.toml"), &[], Vec::new())
+        Self::of_test(
+            name,
+            root.join(folder).join(crate::workspace::MANIFEST),
+            &[],
+            Vec::new(),
+        )
     }
 
     /// A package of the tests named `name`, its manifest at `manifest`, with `features` (each
