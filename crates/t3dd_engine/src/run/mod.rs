@@ -9,6 +9,7 @@
 
 mod births;
 mod costs;
+mod loading;
 mod main_thread;
 mod modules;
 mod pressure;
