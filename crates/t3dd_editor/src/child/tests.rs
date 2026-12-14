@@ -4,6 +4,7 @@
 //! fault it catches.
 
 use super::*;
+use crate::labels::Language;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 use t3dd_base::test_support::{TestFolder, until_within};
@@ -113,7 +114,7 @@ fn the_test_image_shown_is_the_file_the_example_wrote() {
     assert_eq!((one.view, one.launch), (1, 1));
     // Drawn at its own size, at the corner of a canvas of its size.
     let mut shown = ImagePane::new();
-    let decoded = read_image(&file).unwrap_or_else(|error| panic!("{error}"));
+    let decoded = read_image(&file).unwrap_or_else(|error| panic!("{error:?}"));
     assert_eq!(decoded.0, (width, height));
     assert_eq!(decoded.1, rgba, "the file read as written");
     if let Err(error) = shown.show(decoded.0, &decoded.1) {
@@ -169,12 +170,18 @@ fn a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on() {
         Ok(())
     );
     let came = delivered(&mut children);
-    let why = came
-        .first()
-        .and_then(|one| one.image.as_ref().err())
-        .cloned()
-        .unwrap_or_default();
-    assert!(why.contains("the device would not open"), "{why}");
+    let Some(why) = came.first().and_then(|one| one.image.as_ref().err()) else {
+        panic!("the launch failed");
+    };
+    assert_eq!(why.what, Failed::Ended);
+    assert!(why.said.contains("the device would not open"), "{why:?}");
+    // Said in the language of the window, what the program said kept as it said it.
+    let french = why.words(Language::French);
+    assert!(
+        french.starts_with("le programme s’est terminé en échec"),
+        "{french}"
+    );
+    assert!(french.contains("the device would not open"), "{french}");
     // A program that is not there: its pane says how to build it.
     let missing = ChildSetup {
         program: folder.path().join("no-such-program"),
@@ -189,7 +196,7 @@ fn a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on() {
     let refused = delivered(&mut lost)
         .first()
         .and_then(|one| one.image.as_ref().err())
-        .cloned()
+        .map(|why| why.words(Language::English))
         .unwrap_or_default();
     assert!(
         refused.contains("cargo build -p p2-image-d-essai"),
@@ -398,7 +405,7 @@ fn a_png_whose_sides_its_file_cannot_hold_is_refused() {
     assert!(
         refused
             .as_ref()
-            .is_err_and(|why| why.contains("larger than its file can hold")),
+            .is_err_and(|why| why.what == Failed::TooLarge),
         "{:?}",
         refused.map(|(size, _)| size)
     );
@@ -413,7 +420,9 @@ fn a_png_whose_sides_its_file_cannot_hold_is_refused() {
         .and_then(|mut writer| writer.write_image_data(&[0, 1, 2, 3]));
     assert!(written.is_ok(), "the grey file is written");
     let refused = read_image(&grey);
-    assert!(refused.is_err_and(|why| why.contains("not red, green, blue and alpha")));
+    assert!(
+        refused.is_err_and(|why| why.what == Failed::NotRgba && why.said.contains("Grayscale"))
+    );
 }
 
 /// Fixed (format): where the header of a PNG file has its kind (past the eight bytes of the

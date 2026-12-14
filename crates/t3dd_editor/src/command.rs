@@ -2503,7 +2503,7 @@ pub mod commands {
             .map(|view| {
                 let state = session.editor.calibrator_state(view.id);
                 let why = match state {
-                    Some(crate::calibrator::ViewState::Failed(why)) => Some(why.clone()),
+                    Some(crate::calibrator::ViewState::Failed(why)) => Some(why.words(english)),
                     _ => view.subject.greyed().map(|greyed| greyed.words(english)),
                 };
                 let place =

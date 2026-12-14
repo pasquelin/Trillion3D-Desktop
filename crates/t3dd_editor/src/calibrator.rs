@@ -707,7 +707,7 @@ pub(crate) enum ViewState {
     /// The image its program made is shown.
     Shown,
     /// Its program failed: why. The editor goes on.
-    Failed(String),
+    Failed(crate::child::Failure),
 }
 
 impl ViewState {
@@ -941,7 +941,10 @@ impl ViewShown {
     /// Writes the words of its empty pane in `language`, as its state stands.
     fn write_words(&mut self, language: Language) {
         self.words = match &self.state {
-            ViewState::Failed(why) => labels::filled(Label::TestImageFailed.text(language), &[why]),
+            ViewState::Failed(why) => labels::filled(
+                Label::TestImageFailed.text(language),
+                &[why.words(language).as_str()],
+            ),
             _ => self.subject.described(language),
         };
     }

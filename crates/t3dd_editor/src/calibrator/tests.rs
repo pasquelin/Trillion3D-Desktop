@@ -818,8 +818,17 @@ fn a_test_image_that_failed_says_why_in_its_pane() {
     let Some(pane) = shown.view_mut(view) else {
         panic!("the view is shown");
     };
-    pane.set_state(ViewState::Failed(why.to_owned()), Language::English);
+    let failure = crate::child::Failure {
+        what: crate::child::Failed::Ended,
+        said: why.to_owned(),
+    };
+    pane.set_state(ViewState::Failed(failure), Language::French);
     assert!(pane.words().contains(why), "{}", pane.words());
+    assert!(
+        pane.words().contains("le programme s’est terminé en échec"),
+        "said in the language of the window: {}",
+        pane.words()
+    );
 }
 
 /// The fault: a list of views of `--open calibrator.…` with a wrong name opens the views before it

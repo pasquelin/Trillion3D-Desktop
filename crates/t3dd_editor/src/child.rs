@@ -33,6 +33,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use t3dd_controls::widgets::{ImagePane, Look, Rect};
 use t3dd_gpu::BackendChoice;
 
+use crate::labels::{Label, Language};
+
 /// Fixed (format): the name of the program of the test image, beside the editor's (both built
 /// in the same folder: `cargo build -p p2-image-d-essai`).
 pub(crate) const PROGRAM: &str = "p2-image-d-essai";
@@ -88,7 +90,80 @@ impl ChildSetup {
 pub(crate) struct Delivered {
     pub(crate) view: u32,
     pub(crate) launch: u32,
-    pub(crate) image: Result<ImagePane, String>,
+    pub(crate) image: Result<ImagePane, Failure>,
+}
+
+/// What failed in a launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Failed {
+    /// Its thread did not start.
+    Thread,
+    /// Its folder could not be made.
+    Folder,
+    /// The file of what it says could not be made.
+    Journal,
+    /// The program did not start: it is not built beside the editor.
+    Program,
+    /// The program ended with a failure.
+    Ended,
+    /// Its end could not be read.
+    EndUnread,
+    /// It was stopped.
+    Stopped,
+    /// Its file could not be read.
+    Unreadable,
+    /// Its file is no PNG.
+    NotPng,
+    /// Its image is not red, green, blue and alpha of eight bits.
+    NotRgba,
+    /// Its image says it is larger than its file can hold.
+    TooLarge,
+    /// Its image could not be read or shown.
+    Image,
+}
+
+impl Failed {
+    /// What it says, `{}` where what the system or the program said goes (and, for a program not
+    /// built, its name after).
+    const fn label(self) -> Label {
+        match self {
+            Self::Thread => Label::FailedThread,
+            Self::Folder => Label::FailedFolder,
+            Self::Journal => Label::FailedJournal,
+            Self::Program => Label::FailedProgram,
+            Self::Ended => Label::FailedEnded,
+            Self::EndUnread => Label::FailedEndUnread,
+            Self::Stopped => Label::FailedStopped,
+            Self::Unreadable => Label::FailedUnreadable,
+            Self::NotPng => Label::FailedNotPng,
+            Self::NotRgba => Label::FailedNotRgba,
+            Self::TooLarge => Label::FailedTooLarge,
+            Self::Image => Label::FailedImage,
+        }
+    }
+}
+
+/// Why a launch made no image: what failed, said in the language of the window, and what the
+/// system or the program said, as they said it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Failure {
+    pub(crate) what: Failed,
+    pub(crate) said: String,
+}
+
+impl Failure {
+    /// `what` failed, the system or the program saying `said`.
+    fn new(what: Failed, said: impl std::fmt::Display) -> Self {
+        Self {
+            what,
+            said: said.to_string(),
+        }
+    }
+
+    /// What it says in `language`.
+    pub(crate) fn words(&self, language: Language) -> String {
+        crate::labels::filled(self.what.label().text(language), &[&self.said, PROGRAM])
+    }
 }
 
 /// What the loop and the thread of a launch share: the program until it is reaped (put under the
@@ -192,7 +267,7 @@ impl Children {
         (view, launch): (u32, u32),
         backend: BackendChoice,
         (look, pane): (Look, Rect),
-    ) -> Result<(), String> {
+    ) -> Result<(), Failure> {
         self.stop_where(|run| run == view);
         let shared = Arc::new(Shared {
             child: Mutex::new(None),
@@ -224,7 +299,7 @@ impl Children {
         });
         thread
             .map(drop)
-            .map_err(|error| format!("its thread did not start: {error}"))
+            .map_err(|error| Failure::new(Failed::Thread, error))
     }
 
     /// Stops the program of each view `gone` says, if one runs: it is killed, its folder removed
@@ -308,7 +383,7 @@ impl Waited {
     }
 
     /// The image of the program, or why there is none; none at all when it was stopped.
-    fn made(&self, look: Look) -> Option<Result<ImagePane, String>> {
+    fn made(&self, look: Look) -> Option<Result<ImagePane, Failure>> {
         let output = match self.spawned() {
             Ok(output) => output?,
             Err(why) => return Some(Err(why)),
@@ -336,31 +411,38 @@ impl Waited {
                     let mut image = ImagePane::new();
                     image
                         .show(size, &rgba)
-                        .map_err(|error| format!("its image: {error}"))?;
+                        .map_err(|error| Failure::new(Failed::Image, error))?;
                     image.prepare(&look, unpacked(self.shared.room.load(Ordering::Relaxed)));
                     Ok(image)
                 }),
-            Some(Ok(status)) => Err(format!(
-                "the program ended with {status}: {}",
-                said_tail(&self.folder.join(SAID_FILE), self.said_bytes)
+            Some(Ok(status)) => Err(Failure::new(
+                Failed::Ended,
+                format_args!(
+                    "{status}: {}",
+                    said_tail(&self.folder.join(SAID_FILE), self.said_bytes)
+                ),
             )),
-            Some(Err(error)) => Err(format!("its end could not be read: {error}")),
-            None => Err("it was stopped".to_owned()),
+            Some(Err(error)) => Err(Failure::new(Failed::EndUnread, error)),
+            None => Err(Failure::new(Failed::Stopped, "")),
         })
     }
 
     /// Makes the folder of the launch and spawns the program in it, put under the lock unless it
     /// was stopped by then (killed and reaped at once). Its standard output once it runs; none
     /// when stopped; why it could not start.
-    fn spawned(&self) -> Result<Option<Option<std::process::ChildStdout>>, String> {
+    fn spawned(&self) -> Result<Option<Option<std::process::ChildStdout>>, Failure> {
         if self.shared.stopped.load(Ordering::Acquire) {
             return Ok(None);
         }
         let folder = &self.folder;
-        std::fs::create_dir_all(folder)
-            .map_err(|error| format!("its folder {}: {error}", folder.display()))?;
+        std::fs::create_dir_all(folder).map_err(|error| {
+            Failure::new(
+                Failed::Folder,
+                format_args!("{}: {error}", folder.display()),
+            )
+        })?;
         let said = std::fs::File::create(folder.join(SAID_FILE))
-            .map_err(|error| format!("its journal: {error}"))?;
+            .map_err(|error| Failure::new(Failed::Journal, error))?;
         let mut child = Command::new(&self.program)
             .arg("--project")
             .arg(folder)
@@ -370,10 +452,9 @@ impl Waited {
             .stderr(Stdio::from(said))
             .spawn()
             .map_err(|error| {
-                format!(
-                    "the program {} did not start ({error}): build it beside the editor, \
-                     cargo build -p {PROGRAM}",
-                    self.program.display()
+                Failure::new(
+                    Failed::Program,
+                    format_args!("{}, {error}", self.program.display()),
                 )
             })?;
         let output = child.stdout.take();
@@ -431,22 +512,22 @@ fn said_tail(path: &Path, most: usize) -> String {
 /// blue, alpha of eight bits, rows packed top to bottom, as the program of the test image writes
 /// them (`t3dd_gpu`, its file of a texture); any other kind of PNG is refused, and so is one whose
 /// sides ask more than its file can hold ([`MOST_INFLATION`]), before anything is allocated.
-pub(crate) fn read_image(path: &Path) -> Result<((u32, u32), Vec<u8>), String> {
-    let file = std::fs::File::open(path)
-        .map_err(|error| format!("its file {}: {error}", path.display()))?;
-    let length = file
-        .metadata()
-        .map_err(|error| format!("its file {}: {error}", path.display()))?
-        .len();
+pub(crate) fn read_image(path: &Path) -> Result<((u32, u32), Vec<u8>), Failure> {
+    let unreadable = |error| {
+        Failure::new(
+            Failed::Unreadable,
+            format_args!("{}: {error}", path.display()),
+        )
+    };
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    let length = file.metadata().map_err(unreadable)?.len();
     let decoder = png::Decoder::new(std::io::BufReader::new(file));
     let mut reader = decoder
         .read_info()
-        .map_err(|error| format!("its file is no PNG: {error}"))?;
+        .map_err(|error| Failure::new(Failed::NotPng, error))?;
     let kind = reader.output_color_type();
     if kind != (png::ColorType::Rgba, png::BitDepth::Eight) {
-        return Err(format!(
-            "its image is {kind:?}, not red, green, blue and alpha of eight bits"
-        ));
+        return Err(Failure::new(Failed::NotRgba, format_args!("{kind:?}")));
     }
     let most = usize::try_from(length)
         .unwrap_or(usize::MAX)
@@ -454,11 +535,11 @@ pub(crate) fn read_image(path: &Path) -> Result<((u32, u32), Vec<u8>), String> {
     let size = reader
         .output_buffer_size()
         .filter(|size| *size <= most)
-        .ok_or_else(|| "its image says it is larger than its file can hold".to_owned())?;
+        .ok_or_else(|| Failure::new(Failed::TooLarge, ""))?;
     let mut rgba = vec![0; size];
     let frame = reader
         .next_frame(&mut rgba)
-        .map_err(|error| format!("its image: {error}"))?;
+        .map_err(|error| Failure::new(Failed::Image, error))?;
     rgba.truncate(frame.buffer_size());
     Ok(((frame.width, frame.height), rgba))
 }
