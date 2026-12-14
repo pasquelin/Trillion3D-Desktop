@@ -3,31 +3,50 @@
 //! with an executor `current_thread` and `hyper`.
 //!
 //! - **Who may call**: a bearer token always asked (RFC 6750), drawn when the server starts and
-//!   written, with the port, in the announcement of the tool in the private folder (0600); the
-//!   header `Host` restricted to the local loopback, against the rebinding of DNS; a request that
-//!   carries an `Origin` outside `http.allowed_origins` refused `403`, as MCP asks of a server of
-//!   HTTP; at most `http.max_requests_per_s` requests a second per connection, past it `429`.
+//!   written, with the port, in the announcement of the tool in the private folder (0600), last,
+//!   once the server listens, each file by a file beside it renamed over it; the header `Host`
+//!   restricted to the local loopback, against the rebinding of DNS; a request that carries an
+//!   `Origin` outside `http.allowed_origins` refused `403`, as MCP asks of a server of HTTP; at
+//!   most `http.max_requests_per_s` requests a second per connection, past it `429`.
+//! - **What it holds**: at most `http.max_connections` connections at once, one more waiting at
+//!   the door; a connection silent past `http.idle_timeout_ms` — headers or a body that do not
+//!   come, or nothing between two requests — closed (the timer of `hyper` is given, without which
+//!   its wait of the headers does not run). The calls of the host run on threads of blocking, at
+//!   most `McpSettings::blocking_threads`.
 //! - **What is served**: `POST /mcp`, MCP over HTTP ([`t3dd_mcp::answer_http`]); `POST
 //!   /v1/commands/<name>` (`?dry_run=true`), the route of the `http` template of the manual of
-//!   UTCP, its body the arguments; `GET /utcp`, the manual.
+//!   UTCP, its body the arguments; `GET /utcp`, the manual. A request that panics is answered
+//!   `500` with an envelope of error.
 //! - **Nothing held while a call waits**: the server of MCP is locked only to read an exchange
 //!   and to make its answer; the call of the host runs on a thread of blocking, holding nothing.
 //! - **The body is read bounded**: past `mcp.max_message_bytes`, nothing more is read.
+//! - **Its stop waits for nothing**: the files go first, then the mark is raised and the loop
+//!   woken; the thread ends its executor without waiting for a call in flight, so that
+//!   `http.disable` called through the server itself ends. An error of the system on an accept
+//!   is said in the journal, and the loop accepts again after `http.accept_retry_ms`.
 
+use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use hyper::body::{Body, Incoming};
 use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST, ORIGIN, WWW_AUTHENTICATE};
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use t3dd_base::MessageTemplate;
+use t3dd_command::codes;
 use t3dd_link::SessionToken;
-use t3dd_mcp::{HostCall, HttpExchange, HttpStep, McpHost, McpServer, answer_http, finish_http};
+use t3dd_mcp::{
+    HostCall, HttpExchange, HttpStep, McpHost, McpServer, SettingsInbox, answer_http, finish_http,
+};
+use t3dd_utcp::refusal_of;
+use tokio::sync::Notify;
 
 use crate::commands::locked;
 use crate::relay::ToolHost;
@@ -41,48 +60,73 @@ const COMMANDS_ROUTE: &str = t3dd_command::COMMANDS_ROUTE;
 const MANUAL_ROUTE: &str = "/utcp";
 /// Fixed (format): the command that gives the manual of UTCP.
 const GET_MANUAL: &str = "utcp.get_manual";
+/// Fixed (format): the field of the manual in the result of `utcp.get_manual`.
+const MANUAL_FIELD: &str = "manual";
 /// Fixed (standard): the scheme of a bearer token (RFC 6750, §2.1).
 const BEARER: &str = "Bearer ";
 /// Fixed (standard): the type of a body of JSON.
 const JSON_TYPE: &str = t3dd_command::JSON_MEDIA_TYPE;
 /// Fixed (standard): the names of the local loopback a header `Host` may give.
 const LOOPBACK_NAMES: &[&str] = &["127.0.0.1", "localhost"];
+/// Fixed (format): the values of the parameter of a dry run.
+const DRY_RUN_VALUES: [(&str, bool); 2] = [("true", true), ("false", false)];
 /// Fixed (format): the start of the names of the files of the tool in the private folder.
 const TOOL_FILE_PREFIX: &str = "t";
 /// Fixed (format): the end of the name of the announcement of the server of the tool.
 const ANNOUNCEMENT_SUFFIX: &str = ".http.json";
 /// Fixed (format): the end of the name of the file of its token.
 const TOKEN_SUFFIX: &str = ".http.token";
-/// Fixed (standard): the rights of the files of the server, the user's alone.
-#[cfg(unix)]
-const PRIVATE_FILE_MODE: u32 = 0o600;
+/// Fixed (format): what the name of a file being written adds, before it is renamed over its
+/// place: a reader never sees half a file.
+const BESIDE_SUFFIX: &str = ".new";
 /// Fixed (format): the name of the thread of the server.
 const HTTP_THREAD: &str = "t3dd-cli-http";
 /// Fixed (structure): the length of the window in which the requests of a connection are
 /// counted against `http.max_requests_per_s`.
 const RATE_WINDOW: Duration = Duration::from_secs(1);
 
+/// The answer of a request whose handling panicked.
+static PANICKED: MessageTemplate = MessageTemplate::checked(
+    "the tool failed while it served this request; nothing more is known of its effect",
+    &[],
+    Some("read the state before calling again"),
+    None,
+);
+
 /// What the server serves: the gate of the tool for HTTP, its server of MCP, its settings.
 pub(crate) struct HttpGate {
     pub(crate) host: Arc<ToolHost>,
     pub(crate) mcp: Mutex<McpServer>,
-    pub(crate) settings: HttpSettings,
+    /// The box of the settings of its server of MCP: each new copy of `mcp.*` is posted there.
+    pub(crate) inbox: SettingsInbox,
+    /// `http.*`, as the registry published it last.
+    pub(crate) settings: Arc<Mutex<HttpSettings>>,
+    /// The threads of blocking of its executor: `McpSettings::blocking_threads`.
+    pub(crate) blocking_threads: usize,
 }
 
 impl std::fmt::Debug for HttpGate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HttpGate")
-            .field("settings", &self.settings)
-            .finish_non_exhaustive()
+        f.debug_struct("HttpGate").finish_non_exhaustive()
     }
 }
 
-/// A server of HTTP that runs.
+/// What the thread of the server shares with the tool.
+#[derive(Default)]
+struct Shared {
+    /// Raised: the loop ends at its next look.
+    stopped: AtomicBool,
+    /// Wakes the loop: its stop, or a connection that ended.
+    woken: Notify,
+    /// The connections served now.
+    connections: AtomicU64,
+}
+
+/// A server of HTTP that runs; stopped when dropped.
 pub(crate) struct HttpRunning {
     address: SocketAddr,
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-    connections: Arc<AtomicU64>,
+    gate: Arc<HttpGate>,
+    shared: Arc<Shared>,
     /// Its announcement and the file of its token, removed when it stops.
     files: Vec<PathBuf>,
 }
@@ -101,113 +145,218 @@ impl HttpRunning {
         self.address
     }
 
-    /// The connections it serves now.
-    pub(crate) fn connections(&self) -> u64 {
-        self.connections.load(Ordering::Acquire)
+    /// What it serves.
+    pub(crate) fn gate(&self) -> &HttpGate {
+        &self.gate
     }
 
-    /// Stops it: its connections are cut, its files removed.
-    pub(crate) fn stop(mut self) {
-        self.stop.store(true, Ordering::Release);
-        // The loop waits in `accept`: a connection wakes it to read the mark.
-        let _woken = std::net::TcpStream::connect(self.address);
-        if let Some(thread) = self.thread.take() {
-            let _joined = thread.join();
-        }
+    /// The connections it serves now.
+    pub(crate) fn connections(&self) -> u64 {
+        self.shared.connections.load(Ordering::Acquire)
+    }
+
+    /// Stops it: its files removed first, then its loop told; its connections are cut by its
+    /// thread, which waits for no call in flight. Never waits itself.
+    pub(crate) fn stop(self) {
+        drop(self);
+    }
+}
+
+impl Drop for HttpRunning {
+    fn drop(&mut self) {
         for file in &self.files {
             let _removed = std::fs::remove_file(file);
         }
+        self.shared.stopped.store(true, Ordering::Release);
+        self.shared.woken.notify_one();
     }
 }
 
-/// Writes `bytes` at `path`, readable by the user alone.
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, PRIVATE_FILE_MODE);
-    io::Write::write_all(&mut options.open(path)?, bytes)
+/// Writes `bytes` at `path`, readable by the user alone, by a file beside it renamed over it: a
+/// reader finds the whole file or none.
+fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(BESIDE_SUFFIX);
+    let beside = PathBuf::from(beside);
+    t3dd_link::write_private_file(&beside, bytes).map_err(io::Error::other)?;
+    std::fs::rename(&beside, path).inspect_err(|_| {
+        let _removed = std::fs::remove_file(&beside);
+    })
 }
 
 /// Starts the server of `gate` on the port `port` of `127.0.0.1` (0: one the system gives), its
-/// announcement and its token written in `dir`.
+/// token and then its announcement written in `dir`, last, once it listens.
 pub(crate) fn start(gate: Arc<HttpGate>, port: u16, dir: &Path) -> io::Result<HttpRunning> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     let address = listener.local_addr()?;
+    listener.set_nonblocking(true)?;
     let token = SessionToken::draw().map_err(|_| io::Error::other("no random of the system"))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(gate.blocking_threads)
+        .build()?;
+    let shared = Arc::new(Shared::default());
     let name = format!("{TOOL_FILE_PREFIX}{}", std::process::id());
     let token_file = dir.join(format!("{name}{TOKEN_SUFFIX}"));
     let announcement = dir.join(format!("{name}{ANNOUNCEMENT_SUFFIX}"));
-    std::fs::create_dir_all(dir)?;
-    write_private(&token_file, token.to_text().as_bytes())?;
+    // The server is a value from here: a failure below stops it, its files removed.
+    let running = HttpRunning {
+        address,
+        gate: Arc::clone(&gate),
+        shared: Arc::clone(&shared),
+        files: vec![announcement.clone(), token_file.clone()],
+    };
+    let served_token = Arc::new(token);
+    let served = Served {
+        gate,
+        token: Arc::clone(&served_token),
+        shared,
+        port: address.port(),
+    };
+    std::thread::Builder::new()
+        .name(HTTP_THREAD.to_owned())
+        .spawn(move || {
+            runtime.block_on(accept(listener, served));
+            // Its connections and the calls they wait for are let go, never waited for.
+            runtime.shutdown_background();
+        })?;
+    t3dd_link::make_private(dir).map_err(io::Error::other)?;
+    write_whole(&token_file, served_token.to_text().as_bytes())?;
     let text = serde_json::json!({
         "pid": std::process::id(),
         "address": address.to_string(),
         "token_file": token_file.to_string_lossy(),
     });
-    write_private(&announcement, text.to_string().as_bytes())?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let connections = Arc::new(AtomicU64::new(0));
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    listener.set_nonblocking(true)?;
-    let (told, counted) = (Arc::clone(&stop), Arc::clone(&connections));
-    let token = Arc::new(token);
-    let thread = std::thread::Builder::new()
-        .name(HTTP_THREAD.to_owned())
-        .spawn(move || {
-            runtime.block_on(accept(listener, gate, token, told, counted));
-        })?;
-    Ok(HttpRunning {
-        address,
-        stop,
-        thread: Some(thread),
-        connections,
-        files: vec![announcement, token_file],
-    })
+    write_whole(&announcement, text.to_string().as_bytes())?;
+    Ok(running)
 }
 
-/// Accepts connections until the mark `stop` is raised; each is served on a task of its own.
-async fn accept(
-    listener: TcpListener,
+/// What each connection of the server reads.
+#[derive(Clone)]
+struct Served {
     gate: Arc<HttpGate>,
     token: Arc<SessionToken>,
-    stop: Arc<AtomicBool>,
-    connections: Arc<AtomicU64>,
-) {
-    let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
-        return;
-    };
-    let port = listener
-        .local_addr()
-        .map(|address| address.port())
-        .unwrap_or_default();
-    while let Ok((stream, _peer)) = listener.accept().await {
-        if stop.load(Ordering::Acquire) {
-            break;
+    shared: Arc<Shared>,
+    port: u16,
+}
+
+/// `work` until it ends, `None` when the server is woken first (its stop, or a connection that
+/// ended) or is stopped already.
+async fn work_or_woken<T>(
+    shared: &Shared,
+    mut work: Pin<&mut impl Future<Output = T>>,
+) -> Option<T> {
+    let mut woken = pin!(shared.woken.notified());
+    // Enabled before the mark is read: a stop raised after the read wakes this wait.
+    woken.as_mut().enable();
+    if shared.stopped.load(Ordering::Acquire) {
+        return None;
+    }
+    std::future::poll_fn(|context| {
+        if let Poll::Ready(done) = work.as_mut().poll(context) {
+            return Poll::Ready(Some(done));
         }
-        let (gate, token, connections) = (
-            Arc::clone(&gate),
-            Arc::clone(&token),
-            Arc::clone(&connections),
-        );
+        woken.as_mut().poll(context).map(|()| None)
+    })
+    .await
+}
+
+/// `work` until it ends, `None` when the server stops first; a wake of another cause (a
+/// connection that ended) lets it go on.
+async fn unless_stopped<T>(shared: &Shared, work: impl Future<Output = T>) -> Option<T> {
+    let mut work = pin!(work);
+    loop {
+        if let Some(done) = work_or_woken(shared, work.as_mut()).await {
+            return Some(done);
+        }
+        if shared.stopped.load(Ordering::Acquire) {
+            return None;
+        }
+    }
+}
+
+/// Counts a connection while it lives: given back when its task ends, or is dropped by the stop.
+struct Counted(Arc<Shared>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.connections.fetch_sub(1, Ordering::AcqRel);
+        self.0.woken.notify_one();
+    }
+}
+
+/// Accepts connections until the stop of the server, at most `http.max_connections` at once;
+/// each is served on a task of its own. An error of the system is said, and the loop accepts
+/// again after `http.accept_retry_ms`.
+async fn accept(listener: TcpListener, served: Served) {
+    let listener = match tokio::net::TcpListener::from_std(listener) {
+        Ok(listener) => listener,
+        Err(error) => {
+            t3dd_journal::journal!(
+                error,
+                crate::CHANNEL,
+                "the server of HTTP does not listen: {}",
+                error.to_string().as_str()
+            );
+            return;
+        }
+    };
+    let shared = Arc::clone(&served.shared);
+    loop {
+        // Room first: past the bound, the next connection waits at the door.
+        loop {
+            let most = locked(&served.gate.settings).max_connections();
+            if shared.connections.load(Ordering::Acquire) < most {
+                break;
+            }
+            let _woken = work_or_woken(&shared, pin!(std::future::pending::<()>())).await;
+            if shared.stopped.load(Ordering::Acquire) {
+                return;
+            }
+        }
+        let Some(accepted) = unless_stopped(&shared, listener.accept()).await else {
+            return;
+        };
+        let stream = match accepted {
+            Ok((stream, _peer)) => stream,
+            Err(error) => {
+                let retry = locked(&served.gate.settings).accept_retry();
+                t3dd_journal::journal!(
+                    warn,
+                    crate::CHANNEL,
+                    "the server of HTTP could not accept a connection: {}; it accepts again in {} ms",
+                    error.to_string().as_str(),
+                    u64::try_from(retry.as_millis()).unwrap_or(u64::MAX)
+                );
+                if unless_stopped(&shared, tokio::time::sleep(retry))
+                    .await
+                    .is_none()
+                {
+                    return;
+                }
+                continue;
+            }
+        };
+        shared.connections.fetch_add(1, Ordering::AcqRel);
+        let counted = Counted(Arc::clone(&shared));
+        let served = served.clone();
         tokio::spawn(async move {
-            connections.fetch_add(1, Ordering::AcqRel);
+            let _counted = counted;
+            let idle = locked(&served.gate.settings).idle_timeout();
             let rate = Arc::new(Mutex::new((Instant::now(), 0_u32)));
             let service = hyper::service::service_fn(move |request| {
-                let (gate, token, rate) =
-                    (Arc::clone(&gate), Arc::clone(&token), Arc::clone(&rate));
+                let (served, rate) = (served.clone(), Arc::clone(&rate));
                 async move {
                     Ok::<_, std::convert::Infallible>(
-                        serve(request, &gate, &token, &rate, port).await,
+                        answer_or_internal(request, served, rate).await,
                     )
                 }
             });
             let _served = hyper::server::conn::http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(idle)
                 .serve_connection(TokioIo::new(stream), service)
                 .await;
-            connections.fetch_sub(1, Ordering::AcqRel);
         });
     }
 }
@@ -247,13 +396,47 @@ fn within_rate(rate: &Mutex<(Instant, u32)>, most: u32) -> bool {
     rate.1 <= most
 }
 
+/// Whether the query of a route of a command asks a dry run: each pair split on `&`; `None` for
+/// any parameter but `dry_run`, or a value of it but `true` and `false` (C8).
+fn dry_run_of(query: Option<&str>) -> Option<bool> {
+    let mut dry_run = false;
+    for pair in query
+        .unwrap_or_default()
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+    {
+        let (name, value) = pair.split_once('=')?;
+        if name != t3dd_command::DRY_RUN_PARAMETER {
+            return None;
+        }
+        dry_run = DRY_RUN_VALUES
+            .iter()
+            .find(|(written, _)| *written == value)?
+            .1;
+    }
+    Some(dry_run)
+}
+
+/// How a body was read.
+enum Read {
+    /// Whole, or cut one byte past the bound.
+    Body(Vec<u8>),
+    /// The connection failed within it.
+    Broken,
+    /// It did not come within `http.idle_timeout_ms`.
+    Silent,
+}
+
 /// The body of a request, read at most `most` bytes and one more: a body longer than `most` is
-/// read no further, and is known so by its length.
-async fn bounded_body(mut body: Incoming, most: usize) -> Option<Vec<u8>> {
+/// read no further, and is known so by its length; each part waited for `idle` at most.
+async fn bounded_body(mut body: Incoming, most: usize, idle: Duration) -> Read {
     let mut read = Vec::new();
     while read.len() <= most {
-        let frame =
-            std::future::poll_fn(|context| std::pin::Pin::new(&mut body).poll_frame(context)).await;
+        let next =
+            std::future::poll_fn(|context| std::pin::Pin::new(&mut body).poll_frame(context));
+        let Ok(frame) = tokio::time::timeout(idle, next).await else {
+            return Read::Silent;
+        };
         match frame {
             None => break,
             Some(Ok(frame)) => {
@@ -262,28 +445,53 @@ async fn bounded_body(mut body: Incoming, most: usize) -> Option<Vec<u8>> {
                     read.extend_from_slice(&data[..data.len().min(room)]);
                 }
             }
-            Some(Err(_)) => return None,
+            Some(Err(_)) => return Read::Broken,
         }
     }
-    Some(read)
+    Read::Body(read)
 }
 
 /// Calls the host for `name` with `args`, on a thread of blocking: nothing of the server is held.
-async fn call_off_the_executor(host: Arc<ToolHost>, name: String, args: String) -> Vec<u8> {
+/// `None` when the call panicked.
+async fn call_off_the_executor(host: Arc<ToolHost>, name: String, args: String) -> Option<Vec<u8>> {
     tokio::task::spawn_blocking(move || host.call(&HostCall::new(&name, &args)))
         .await
-        .unwrap_or_default()
+        .ok()
+}
+
+/// The answer of a request that panicked: `500`, with an envelope of error (C9).
+fn internal(host: &ToolHost) -> Response<String> {
+    answer(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        text_of(host.refused(refusal_of(codes::INTERNAL, &PANICKED, Vec::new()))),
+    )
+}
+
+/// Serves one request on a task of its own: one that panics is answered `500`, with an envelope
+/// of error.
+async fn answer_or_internal(
+    request: Request<Incoming>,
+    served: Served,
+    rate: Arc<Mutex<(Instant, u32)>>,
+) -> Response<String> {
+    let host = Arc::clone(&served.gate.host);
+    tokio::spawn(serve(request, served, rate))
+        .await
+        .unwrap_or_else(|_| internal(&host))
 }
 
 /// Serves one request.
 async fn serve(
     request: Request<Incoming>,
-    gate: &HttpGate,
-    token: &SessionToken,
-    rate: &Mutex<(Instant, u32)>,
-    port: u16,
+    served: Served,
+    rate: Arc<Mutex<(Instant, u32)>>,
 ) -> Response<String> {
-    if !within_rate(rate, gate.settings.max_requests_per_s()) {
+    let gate = &served.gate;
+    let (most_per_s, idle) = {
+        let settings = locked(&gate.settings);
+        (settings.max_requests_per_s(), settings.idle_timeout())
+    };
+    if !within_rate(&rate, most_per_s) {
         return answer(StatusCode::TOO_MANY_REQUESTS, String::new());
     }
     let (parts, body) = request.into_parts();
@@ -293,16 +501,16 @@ async fn serve(
             .get(name)
             .and_then(|value: &hyper::header::HeaderValue| value.to_str().ok())
     };
-    if !header(HOST.as_str()).is_some_and(|host| local_host(host, port)) {
+    if !header(HOST.as_str()).is_some_and(|host| local_host(host, served.port)) {
         return answer(StatusCode::FORBIDDEN, String::new());
     }
     if let Some(origin) = header(ORIGIN.as_str())
-        && !gate.settings.admits_origin(origin)
+        && !locked(&gate.settings).admits_origin(origin)
     {
         return answer(StatusCode::FORBIDDEN, String::new());
     }
     let bearer = header(AUTHORIZATION.as_str()).and_then(|given| given.strip_prefix(BEARER));
-    if !bearer.is_some_and(|given| token.matches(given.as_bytes())) {
+    if !bearer.is_some_and(|given| served.token.matches(given.as_bytes())) {
         let mut refused = answer(StatusCode::UNAUTHORIZED, String::new());
         refused.headers_mut().insert(
             WWW_AUTHENTICATE,
@@ -312,12 +520,12 @@ async fn serve(
     }
     let method = &parts.method;
     let path = parts.uri.path();
-    let dry_run = parts.uri.query().and_then(|query| query.split_once('='))
-        == Some((t3dd_command::DRY_RUN_PARAMETER, "true"));
     let most =
         usize::try_from(locked(&gate.mcp).settings().max_message_bytes()).unwrap_or(usize::MAX);
-    let Some(body) = bounded_body(body, most).await else {
-        return answer(StatusCode::BAD_REQUEST, String::new());
+    let body = match bounded_body(body, most, idle).await {
+        Read::Body(body) => body,
+        Read::Broken => return answer(StatusCode::BAD_REQUEST, String::new()),
+        Read::Silent => return answer(StatusCode::REQUEST_TIMEOUT, String::new()),
     };
     if path == MCP_ROUTE {
         return serve_mcp(
@@ -333,14 +541,17 @@ async fn serve(
         return answer(StatusCode::PAYLOAD_TOO_LARGE, String::new());
     }
     if method == Method::GET && path == MANUAL_ROUTE {
-        let envelope = call_off_the_executor(
+        let Some(envelope) = call_off_the_executor(
             Arc::clone(&gate.host),
             GET_MANUAL.to_owned(),
             "{}".to_owned(),
         )
-        .await;
+        .await
+        else {
+            return internal(&gate.host);
+        };
         let manual = t3dd_command::WrittenEnvelope::read(&envelope)
-            .and_then(|read| read.result_text("manual").map(str::to_owned));
+            .and_then(|read| read.result_text(MANUAL_FIELD).map(str::to_owned));
         return match manual {
             Some(manual) => answer(StatusCode::OK, manual),
             None => answer(StatusCode::INTERNAL_SERVER_ERROR, text_of(envelope)),
@@ -351,13 +562,20 @@ async fn serve(
             .strip_prefix(COMMANDS_ROUTE)
             .filter(|name| !name.is_empty())
     {
+        let Some(dry_run) = dry_run_of(parts.uri.query()) else {
+            return answer(StatusCode::BAD_REQUEST, String::new());
+        };
         let args = if body.is_empty() {
             "{}".to_owned()
         } else {
             text_of(body)
         };
         let call = crate::terminal::made_call_text(name, args, dry_run);
-        let envelope = call_off_the_executor(Arc::clone(&gate.host), call.name, call.args).await;
+        let Some(envelope) =
+            call_off_the_executor(Arc::clone(&gate.host), call.name, call.args).await
+        else {
+            return internal(&gate.host);
+        };
         return answer(StatusCode::OK, text_of(envelope));
     }
     answer(StatusCode::NOT_FOUND, String::new())
@@ -388,7 +606,7 @@ async fn serve_mcp(
             }
             HttpStep::Call(call) => {
                 let Ok(called) = tokio::task::spawn_blocking(move || call.call_host()).await else {
-                    return answer(StatusCode::INTERNAL_SERVER_ERROR, String::new());
+                    return internal(&gate.host);
                 };
                 step = finish_http(&mut locked(&gate.mcp), called);
             }
@@ -415,5 +633,17 @@ mod tests {
         assert!(within_rate(&rate, 2));
         assert!(within_rate(&rate, 2));
         assert!(!within_rate(&rate, 2));
+    }
+
+    /// A parameter beside `dry_run` is refused, never read as no dry run (C8).
+    #[test]
+    fn a_query_with_another_parameter_is_refused() {
+        assert_eq!(dry_run_of(None), Some(false));
+        assert_eq!(dry_run_of(Some("dry_run=true")), Some(true));
+        assert_eq!(dry_run_of(Some("dry_run=false")), Some(false));
+        assert_eq!(dry_run_of(Some("dry_run=true&x=1")), None);
+        assert_eq!(dry_run_of(Some("x=1&dry_run=true")), None);
+        assert_eq!(dry_run_of(Some("dry_run=yes")), None);
+        assert_eq!(dry_run_of(Some("dry_run")), None);
     }
 }

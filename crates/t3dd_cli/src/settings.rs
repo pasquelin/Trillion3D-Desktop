@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use t3dd_command::{Effect, Grants};
-use t3dd_mcp::{ConfirmedClass, GrantedScope};
+use t3dd_mcp::{CONFIRMED_CLASS_CHOICES, ConfirmedClass, GRANTED_SCOPE_CHOICES, GrantedScope};
 use t3dd_process_transport::{
     CALL_WAIT_MS_LEAST, CALL_WAIT_MS_MOST, CallSettings, ERROR_TAIL_BYTES_LEAST,
     ERROR_TAIL_BYTES_MOST, EVENT_LINE_BYTES_LEAST, EVENT_LINE_BYTES_MOST, QUEUE_CAPACITY_LEAST,
@@ -26,6 +26,11 @@ const ENGINE_SUBDIR: &str = t3dd_link::ENGINE_SUBDIR;
 /// Setting bound (cli.catalog_cache_dir): the cell of a path of `t3dd_command`, in the width of a
 /// length.
 pub use t3dd_link::PATH_BYTES_MOST;
+
+/// Setting bound (cli.timeout_margin_ms): the least margin; and the least wait the tool asks a
+/// host for (`job.wait`, `event.read`), whatever the margin leaves of `cli.call_timeout_ms`, so
+/// that a wait is never asked at zero and called again at once.
+pub const TIMEOUT_MARGIN_MS_LEAST: u32 = 100;
 
 /// How the terminal writes an answer (`cli.output`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
@@ -82,7 +87,7 @@ pub struct CliSettings {
     call_timeout_ms: u32,
 
     /// What the tool keeps of `cli.call_timeout_ms` to write and carry an answer.
-    #[reflect(range(100..=60_000), unit = "ms")]
+    #[reflect(range(TIMEOUT_MARGIN_MS_LEAST..=60_000), unit = "ms")]
     #[setting(default = 1_000, machine = none,
               origin = "reasoning: writing and carrying an answer, under the second; to_measure: bench/commandes-latence, the slowest writing seen, doubled",
               sources = "user, session", writer = author, takes_effect = next_boundary)]
@@ -104,6 +109,14 @@ pub struct CliSettings {
               origin = "reasoning: a host announces itself once its module link is on, tens to hundreds of milliseconds after its launch; a look costs the reading of a small folder",
               sources = "user, session", writer = author, takes_effect = next_boundary)]
     launch_look_ms: u32,
+
+    /// How long the tool waits before it reads again a catalogue of the host it could not read;
+    /// meanwhile it lists its own commands only.
+    #[reflect(range(10..=60_000), unit = "ms")]
+    #[setting(default = 1_000, machine = none,
+              origin = "reasoning: a host that does not give its catalogue is busy or stopping; reading it again at each call would double the cost of every call",
+              sources = "user, session", writer = author, takes_effect = next_boundary)]
+    catalog_retry_ms: u32,
 }
 
 impl CliSettings {
@@ -123,9 +136,17 @@ impl CliSettings {
     }
 
     /// The longest wait a call may ask the host for (`job.wait`, `event.read`): what
-    /// `cli.call_timeout_ms` leaves once `cli.timeout_margin_ms` is kept.
+    /// `cli.call_timeout_ms` leaves once `cli.timeout_margin_ms` is kept, never under
+    /// [`TIMEOUT_MARGIN_MS_LEAST`] (a margin as long as the deadline leaves no wait).
     pub fn longest_host_wait_ms(&self) -> u32 {
-        self.call_timeout_ms.saturating_sub(self.timeout_margin_ms)
+        self.call_timeout_ms
+            .saturating_sub(self.timeout_margin_ms)
+            .max(TIMEOUT_MARGIN_MS_LEAST)
+    }
+
+    /// How long the tool waits before it reads again a catalogue of the host it could not read.
+    pub fn catalog_retry(&self) -> Duration {
+        Duration::from_millis(u64::from(self.catalog_retry_ms))
     }
 
     /// How often the tool looks for the announcement of a host it launched.
@@ -249,7 +270,7 @@ pub struct HttpSettings {
               origin = "reasoning: what an agent may do without a person (§3.9.2); what is destroyed or leaves the machine waits for one",
               sources = "user, session", writer = author, admin,
               takes_effect = reload(host, reason = "the scopes of a connection are set when the server starts"))]
-    #[reflect(length(0..=7))]
+    #[reflect(length(0..=GRANTED_SCOPE_CHOICES))]
     grants: SettingList<GrantedScope>,
 
     /// The classes of effect that wait for a person.
@@ -258,8 +279,31 @@ pub struct HttpSettings {
               origin = "reasoning: what takes the work of a person away in a block, or leaves the machine, waits for a person (§3.9.2)",
               sources = "user, session", writer = author, admin,
               takes_effect = reload(host, reason = "the scopes of a connection are set when the server starts"))]
-    #[reflect(length(0..=6))]
+    #[reflect(length(0..=CONFIRMED_CLASS_CHOICES))]
     confirm_classes: SettingList<ConfirmedClass>,
+
+    /// The connections the server serves at once; one more waits to be accepted until one ends.
+    #[reflect(range(1..=4_096), unit = "count(connections)")]
+    #[setting(default = 64, machine = none,
+              origin = "reasoning: a few agents and a page of tools at once hold a few connections each; a client that opens connections in a loop waits at the door instead of taking every descriptor of the process",
+              sources = "user", writer = author, takes_effect = next_boundary)]
+    max_connections: u32,
+
+    /// How long a connection may stay silent: past it, a request whose headers or body do not
+    /// come, or a connection kept open between two requests, is closed.
+    #[reflect(range(1_000..=3_600_000), unit = "ms")]
+    #[setting(default = 30_000, machine = none,
+              origin = "standard: the wait of the headers of a request of hyper 1, 30 seconds",
+              sources = "user", writer = author, takes_effect = next_boundary)]
+    idle_timeout_ms: u32,
+
+    /// The pause after a connection the system refused to accept, before the next one: a refusal
+    /// for want of descriptors passes once connections close.
+    #[reflect(range(10..=60_000), unit = "ms")]
+    #[setting(default = 1_000, machine = none,
+              origin = "reasoning: the descriptors come back as connections close, within a second; trying again at once would only spin",
+              sources = "user", writer = author, takes_effect = next_boundary)]
+    accept_retry_ms: u32,
 }
 
 impl HttpSettings {
@@ -273,12 +317,27 @@ impl HttpSettings {
         self.allowed_origins.texts()
     }
 
-    /// Whether `origin` is one of `http.allowed_origins`, read without a list made.
+    /// Whether `origin` is one of `http.allowed_origins`, read without a list made; the scheme and
+    /// the host of an origin are compared without their case (RFC 6454 §4).
     pub fn admits_origin(&self, origin: &str) -> bool {
-        self.allowed_origins
-            .values()
-            .iter()
-            .any(|value| matches!(value, SettingValue::Text(text) if &**text == origin))
+        self.allowed_origins.values().iter().any(
+            |value| matches!(value, SettingValue::Text(text) if text.eq_ignore_ascii_case(origin)),
+        )
+    }
+
+    /// `http.max_connections`.
+    pub fn max_connections(&self) -> u64 {
+        u64::from(self.max_connections)
+    }
+
+    /// `http.idle_timeout_ms`.
+    pub fn idle_timeout(&self) -> Duration {
+        Duration::from_millis(u64::from(self.idle_timeout_ms))
+    }
+
+    /// `http.accept_retry_ms`.
+    pub fn accept_retry(&self) -> Duration {
+        Duration::from_millis(u64::from(self.accept_retry_ms))
     }
 
     /// `http.max_requests_per_s`.
@@ -350,6 +409,7 @@ mod tests {
         assert_eq!(cli.color(), ColorMode::Auto);
         assert_eq!(cli.call_timeout(), Duration::from_secs(60));
         assert_eq!(cli.longest_host_wait_ms(), 59_000);
+        assert_eq!(cli.catalog_retry(), Duration::from_secs(1));
         let provider = ProviderSettings::default().call_settings();
         assert_eq!(provider.call_wait, Duration::from_secs(600));
         assert_eq!(provider.call_wait_setting, CALL_WAIT_SETTING);
@@ -361,6 +421,29 @@ mod tests {
         let grants = http.grants();
         assert!(grants.grants(Effect::Persist) && !grants.grants(Effect::Destroy));
         assert!(grants.confirms(Effect::Destroy) && !grants.admin() && !grants.approve());
+    }
+
+    /// A margin as long as the deadline leaves the least wait, never a wait at zero called again
+    /// at once (A9).
+    #[test]
+    fn a_margin_past_the_deadline_leaves_the_least_wait() {
+        let cli = CliSettings {
+            call_timeout_ms: 1_000,
+            timeout_margin_ms: 60_000,
+            ..CliSettings::default()
+        };
+        assert_eq!(cli.longest_host_wait_ms(), TIMEOUT_MARGIN_MS_LEAST);
+    }
+
+    /// An origin is admitted whatever the case of its scheme and its host.
+    #[test]
+    fn an_origin_is_compared_without_its_case() {
+        let http = HttpSettings {
+            allowed_origins: SettingList::of(&["http://Tools.Local".to_owned()]),
+            ..HttpSettings::default()
+        };
+        assert!(http.admits_origin("HTTP://tools.local"));
+        assert!(!http.admits_origin("http://tools.local.evil"));
     }
 
     /// `cli.catalog_cache_dir` is marked `admin`: the tool reads again what it finds there.

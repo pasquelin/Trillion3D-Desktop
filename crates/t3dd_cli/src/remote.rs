@@ -1,18 +1,19 @@
 //! The host the tool is attached to, through the link (docs/design/commandes.md §3.1, §3.12;
 //! amendment 27 point 2; amendment 43 point 9): connections made on demand and kept idle, one per
 //! call in flight, so that no lock is held while a call waits for its answer; the catalogue read
-//! once per fingerprint and kept on the disk; the bound of the host compared to the tool's.
+//! once per fingerprint and kept on the disk; the bound of the host compared to the tool's. When
+//! the tool stops, every call in flight is cut ([`RemoteHost::cut`]): none waits for its answer
+//! past the stop.
 
-use std::borrow::Cow;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::commands::locked;
 use t3dd_link::{
-    ClientCall, ClientIdentity, HostAnnouncement, LinkClient, LinkError, SessionToken,
+    ClientCall, ClientIdentity, HostAnnouncement, LinkClient, LinkCutter, LinkError, SessionToken,
 };
 
 /// Fixed (format): the command that gives the catalogue of a host, by its name in the catalogue
@@ -39,6 +40,12 @@ pub struct RemoteHost {
     idle: Mutex<Vec<LinkClient>>,
     /// The generation of the catalogue of the host, as its last welcome said it.
     generation: AtomicU64,
+    /// What cuts each call in flight, by the number the call took.
+    in_flight: Mutex<Vec<(u64, LinkCutter)>>,
+    /// The number of the next call.
+    next_call: AtomicU64,
+    /// Cut: every call in flight was cut, every call after is refused `Interrupted`.
+    cut: AtomicBool,
 }
 
 impl std::fmt::Debug for RemoteHost {
@@ -72,7 +79,20 @@ impl RemoteHost {
             timeout,
             idle: Mutex::new(vec![first]),
             generation,
+            in_flight: Mutex::new(Vec::new()),
+            next_call: AtomicU64::new(0),
+            cut: AtomicBool::new(false),
         })
+    }
+
+    /// Cuts every call in flight, and every call after: each ends `Interrupted` at once, none
+    /// waits for its answer. What the tool does when it stops.
+    pub fn cut(&self) {
+        self.cut.store(true, Ordering::Release);
+        for (_, cutter) in locked(&self.in_flight).drain(..) {
+            cutter.cut();
+        }
+        locked(&self.idle).clear();
     }
 
     /// What the host announced.
@@ -99,6 +119,9 @@ impl RemoteHost {
     /// What the link says: the host not reached, the link broken (`Interrupted`), no answer in
     /// time (`TimedOut`), a call too long for the host (`TooLarge`, nothing sent).
     pub fn call(&self, call: &ClientCall<'_>) -> Result<Vec<u8>, LinkError> {
+        if self.cut.load(Ordering::Acquire) {
+            return Err(LinkError::Interrupted);
+        }
         let taken = locked(&self.idle).pop();
         let mut client = match taken {
             Some(client) => client,
@@ -111,14 +134,30 @@ impl RemoteHost {
             }
         };
         client.set_read_timeout(Some(self.timeout))?;
+        // Known before it waits: a cut that comes while it waits ends it; one that came before
+        // it was known is seen just after.
+        let number = self.next_call.fetch_add(1, Ordering::Relaxed);
+        locked(&self.in_flight).push((number, client.cutter()?));
+        if self.cut.load(Ordering::Acquire) {
+            self.forget(number);
+            return Err(LinkError::Interrupted);
+        }
         let answered = client.call(call);
+        self.forget(number);
         match &answered {
-            Ok(_) | Err(LinkError::TooLarge { .. } | LinkError::Refused { .. }) => {
+            Ok(_) | Err(LinkError::TooLarge { .. } | LinkError::Refused { .. })
+                if !self.cut.load(Ordering::Acquire) =>
+            {
                 locked(&self.idle).push(client);
             }
-            Err(_) => {}
+            _ => {}
         }
         answered.map(|envelope| envelope.bytes().to_vec())
+    }
+
+    /// The call `number` is no longer in flight.
+    fn forget(&self, number: u64) {
+        locked(&self.in_flight).retain(|(known, _)| *known != number);
     }
 
     /// The whole catalogue of the host, `t3dd.catalog.v1`, as JSON: read from `cache` when a
@@ -132,7 +171,11 @@ impl RemoteHost {
             &self.call(&ClientCall::new(COMMAND_GET_CATALOG, FINGERPRINT_ONLY))?,
             "fingerprint",
         )?;
-        let kept = cache.map(|dir| kept_catalog(dir, &fingerprint));
+        // A fingerprint is a name of a file of the folder: one that is not hexadecimal is never
+        // kept nor read there.
+        let kept = cache
+            .filter(|_| plain_fingerprint(&fingerprint))
+            .map(|dir| kept_catalog(dir, &fingerprint));
         if let Some(Ok(bytes)) = kept.as_ref().map(std::fs::read) {
             return Ok(bytes);
         }
@@ -147,6 +190,11 @@ impl RemoteHost {
         }
         Ok(catalog)
     }
+}
+
+/// Whether `fingerprint` is hexadecimal, and so a name of file that names nothing else (C10).
+fn plain_fingerprint(fingerprint: &str) -> bool {
+    !fingerprint.is_empty() && fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// The path of the catalogue of `fingerprint` kept in `dir`.
@@ -180,23 +228,6 @@ fn catalog_field(envelope: &[u8], field: &'static str) -> Result<String, LinkErr
         })
 }
 
-/// The name of the command a call reaches: the one `command.call` names in its arguments, or
-/// its own name.
-pub(crate) fn called_name<'a>(name: &'a str, args: &str) -> Cow<'a, str> {
-    if name != t3dd_command::CALL_BY_NAME {
-        return Cow::Borrowed(name);
-    }
-    serde_json::from_str::<serde_json::Value>(args)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("name")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        })
-        .map_or(Cow::Borrowed(name), Cow::Owned)
-}
-
 #[cfg(test)]
 mod tests {
     use t3dd_base::test_support::TestFolder;
@@ -216,13 +247,11 @@ mod tests {
         Ok(())
     }
 
+    /// A fingerprint that is not hexadecimal never names a file of the folder (C10).
     #[test]
-    fn a_call_by_name_reaches_the_command_it_names() {
-        assert_eq!(called_name("session.info", "{}"), "session.info");
-        assert_eq!(
-            called_name("command.call", r#"{"name":"host.list","args":{}}"#),
-            "host.list"
-        );
-        assert_eq!(called_name("command.call", "not json"), "command.call");
+    fn a_fingerprint_names_a_file_only_when_hexadecimal() {
+        assert!(plain_fingerprint("0a1B"));
+        assert!(!plain_fingerprint("../../etc/x"));
+        assert!(!plain_fingerprint(""));
     }
 }

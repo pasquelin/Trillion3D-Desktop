@@ -5,32 +5,92 @@
 //! registry.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use t3dd_command::{command_args, command_result};
+use t3dd_command::{CommandError, command_args, command_result};
+use t3dd_mcp::{McpSettings, SettingsInbox};
+use t3dd_utcp::{TEMPLATES_MOST, UtcpSettings};
 
+use crate::http::{HttpGate, HttpRunning};
 use crate::relay::ToolHost;
+use crate::settings::{CliSettings, HttpSettings, PATH_BYTES_MOST, ProviderSettings};
 
-/// What the commands of the tool read of its process.
-#[derive(Debug)]
+/// What makes the gate the server of HTTP serves, at each `http.enable`: its own source of the
+/// tool's registry, of the scopes `http.*`, and its own connection to the host the tool is
+/// attached to, made only then.
+pub(crate) type HttpMaker = Box<dyn Fn() -> Result<Arc<HttpGate>, CommandError> + Send + Sync>;
+
+/// What the commands of the tool read of its process, and the running copies of its settings,
+/// followed at each lot that changes them.
 pub(crate) struct ToolContext {
     /// The private folder where the hosts announce themselves (`link.socket_dir`); `None` when
     /// the system gives none.
     pub(crate) private_dir: Option<PathBuf>,
-    /// How long `host.launch` waits for the announcement of the host it launched.
-    pub(crate) launch_wait: Duration,
-    /// How often it looks for that announcement.
-    pub(crate) launch_look: Duration,
+    /// `cli.*`, as the registry published it last.
+    pub(crate) cli: Mutex<CliSettings>,
+    /// `utcp.*`, as the registry published it last.
+    pub(crate) utcp: Mutex<UtcpSettings>,
+    /// `http.*`, as the registry published it last; the server reads it at each request.
+    pub(crate) http_settings: Arc<Mutex<HttpSettings>>,
+    /// `cli.provider.*`, as the registry published it last; the launch of the provider `dev`
+    /// reads it at each call.
+    pub(crate) provider: Arc<Mutex<ProviderSettings>>,
+    /// `mcp.*`, as the registry published it last: what a server of MCP made later starts with.
+    pub(crate) mcp: Mutex<McpSettings>,
+    /// The box of the settings of the server of MCP of the standard input, in `t3dd mcp`.
+    pub(crate) mcp_inbox: OnceLock<SettingsInbox>,
     /// The gate the tool serves: what `utcp.get_manual` reads the catalogue from.
-    pub(crate) host: OnceLock<Weak<ToolHost>>,
-    /// The values of `utcp.*`, the copy the registry published last.
-    pub(crate) utcp: Mutex<t3dd_utcp::UtcpSettings>,
-    /// What the server of HTTP serves, made when the tool serves (`t3dd serve`, `t3dd mcp`);
-    /// none in a call of the terminal, which ends with its answer.
-    pub(crate) http_gate: OnceLock<std::sync::Arc<crate::http::HttpGate>>,
+    pub(crate) host: Mutex<Weak<ToolHost>>,
+    /// What makes the gate of the server of HTTP, where the tool serves (`t3dd serve`,
+    /// `t3dd mcp`); none in a call of the terminal, which ends with its answer.
+    pub(crate) http_maker: OnceLock<HttpMaker>,
     /// The server of HTTP, while it runs.
-    pub(crate) http: Mutex<Option<crate::http::HttpRunning>>,
+    pub(crate) http: Mutex<Option<HttpRunning>>,
+    /// What ends what the server waits for when the tool stops.
+    pub(crate) stops: Mutex<Stops>,
+}
+
+/// What ends what the server of the tool waits for, when the tool stops: a stop signal heard
+/// beside the facade, or the stop of the host itself (`engine.stop`, a signal under Windows).
+#[derive(Default)]
+pub(crate) struct Stops {
+    /// The tool stops: an action given from now on runs at once.
+    stopped: bool,
+    /// The actions given, run once at the stop.
+    actions: Vec<crate::stop::OnStop>,
+}
+
+impl ToolContext {
+    /// Runs `action` when the tool stops, or now when it stops already.
+    pub(crate) fn on_stop(&self, action: crate::stop::OnStop) {
+        let mut stops = locked(&self.stops);
+        if stops.stopped {
+            drop(stops);
+            action();
+        } else {
+            stops.actions.push(action);
+        }
+    }
+
+    /// The tool stops: every action given runs, once.
+    pub(crate) fn stop(&self) {
+        let actions = {
+            let mut stops = locked(&self.stops);
+            stops.stopped = true;
+            std::mem::take(&mut stops.actions)
+        };
+        for action in actions {
+            action();
+        }
+    }
+
+    /// How long `host.launch` waits for the announcement of the host it launched, and how often
+    /// it looks for it: `cli.call_timeout_ms` and `cli.launch_look_ms`, as they are now.
+    pub(crate) fn launch_wait_and_look(&self) -> (Duration, Duration) {
+        let cli = locked(&self.cli);
+        (cli.call_timeout(), cli.launch_look())
+    }
 }
 
 /// The context of the commands of the tool, set once by the process when it starts serving.
@@ -77,7 +137,7 @@ pub struct HostList {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LaunchArgs {
     /// The program of the host: a path, or a name found on the search path.
-    #[reflect(length(1..=4096))]
+    #[reflect(length(1..=PATH_BYTES_MOST))]
     pub program: String,
     /// Its arguments.
     #[reflect(length(0..=256))]
@@ -105,7 +165,7 @@ pub struct Launched {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ManualArgs {
     /// The templates to write (`cli`, `http`, `sse`); none: those of `utcp.templates`.
-    #[reflect(length(0..=3))]
+    #[reflect(length(0..=TEMPLATES_MOST))]
     pub templates: Vec<String>,
 }
 
@@ -161,10 +221,10 @@ pub(crate) fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExportManualArgs {
     /// The file, a logical path `root:relative`.
-    #[reflect(length(1..=crate::settings::PATH_BYTES_MOST), path)]
+    #[reflect(length(1..=PATH_BYTES_MOST), path)]
     pub path: String,
     /// The templates to write (`cli`, `http`, `sse`); none: those of `utcp.templates`.
-    #[reflect(length(0..=3))]
+    #[reflect(length(0..=TEMPLATES_MOST))]
     pub templates: Vec<String>,
 }
 
@@ -192,13 +252,13 @@ pub mod tool_commands {
         StoragePath, codes,
     };
     use t3dd_mcp::McpHost as _;
-    use t3dd_utcp::{Template, TemplateSet, utcp_manual};
+    use t3dd_utcp::{Template, TemplateSet, refusal_of, utcp_manual};
 
     use super::{
         CONTEXT, ExportManualArgs, ExportedManual, HostList, HostRow, HttpEnableArgs, HttpState,
         LaunchArgs, Launched, Manual, ManualArgs, ToolContext, locked,
     };
-    use crate::hosts::{announced_hosts, launch_host, refusal};
+    use crate::hosts::{announced_hosts, launch_host, reap_when_it_ends, unreadable};
 
     /// The refusal of a command of the tool called before the tool serves.
     static NOT_SERVING: MessageTemplate =
@@ -210,14 +270,6 @@ pub mod tool_commands {
         &[],
         Some("set link.socket_dir"),
         Some("setting.set"),
-    );
-
-    /// The refusal of a folder that cannot be read.
-    static UNREADABLE: MessageTemplate = MessageTemplate::checked(
-        "the private folder {folder} cannot be read: {why}",
-        &["folder", "why"],
-        None,
-        None,
     );
 
     /// The refusal of a template unknown.
@@ -232,7 +284,7 @@ pub mod tool_commands {
     fn context() -> Result<&'static ToolContext, CommandError> {
         CONTEXT
             .get()
-            .ok_or_else(|| refusal(codes::UNAVAILABLE, &NOT_SERVING, &[]))
+            .ok_or_else(|| refusal_of(codes::UNAVAILABLE, &NOT_SERVING, Vec::new()))
     }
 
     /// The private folder of the hosts.
@@ -240,7 +292,7 @@ pub mod tool_commands {
         context
             .private_dir
             .as_deref()
-            .ok_or_else(|| refusal(codes::UNAVAILABLE, &NO_FOLDER, &[]))
+            .ok_or_else(|| refusal_of(codes::UNAVAILABLE, &NO_FOLDER, Vec::new()))
     }
 
     /// List the hosts announced in the private folder, and say which answer.
@@ -260,16 +312,7 @@ pub mod tool_commands {
         _ctx: &ObserveCtx<'_>,
     ) -> Result<HostList, CommandError> {
         let dir = private_dir(context()?)?;
-        let hosts = announced_hosts(dir).map_err(|error| {
-            refusal(
-                codes::IO_FAILED,
-                &UNREADABLE,
-                &[
-                    ("folder", dir.to_string_lossy().into_owned()),
-                    ("why", error.to_string()),
-                ],
-            )
-        })?;
+        let hosts = announced_hosts(dir).map_err(|error| unreadable(dir, &error))?;
         Ok(HostList {
             folder: dir.to_string_lossy().into_owned(),
             hosts: hosts
@@ -288,9 +331,10 @@ pub mod tool_commands {
 
     /// Launch a host as a child of the tool and wait for its announcement.
     ///
-    /// The program runs with its standard input closed; it outlives the tool. The call ends when
-    /// the host announces itself in the private folder, within `cli.call_timeout_ms`; a host that
-    /// does not is stopped. Reserved to `admin`: it chooses a program the tool runs.
+    /// The program runs with its standard input closed; it outlives the tool, which waits for its
+    /// end on a thread of its own while it runs. The call ends when the host announces itself in
+    /// the private folder, within `cli.call_timeout_ms`; a host that does not is stopped.
+    /// Reserved to `admin`: it chooses a program the tool runs.
     #[command(
         name = "host.launch",
         effect = control,
@@ -306,16 +350,12 @@ pub mod tool_commands {
         let context = context()?;
         let dir = private_dir(context)?;
         let arguments: Vec<OsString> = args.args.iter().map(OsString::from).collect();
-        let launched = launch_host(
-            Path::new(&args.program),
-            &arguments,
-            dir,
-            context.launch_wait,
-            context.launch_look,
-        )?;
+        let (wait, look) = context.launch_wait_and_look();
+        let launched = launch_host(Path::new(&args.program), &arguments, dir, wait, look)?;
         out.pid = launched.announcement.pid;
         out.kind = launched.announcement.host;
         out.project = launched.announcement.project;
+        reap_when_it_ends(launched.child);
         Ok(Applied::Done)
     }
 
@@ -353,18 +393,16 @@ pub mod tool_commands {
     /// those of `utcp.templates`), the server of HTTP offered while it runs.
     fn manual_of(templates: &[String]) -> Result<Vec<u8>, CommandError> {
         let context = context()?;
-        let host = context
-            .host
-            .get()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| refusal(codes::UNAVAILABLE, &NOT_SERVING, &[]))?;
+        let host = locked(&context.host)
+            .upgrade()
+            .ok_or_else(|| refusal_of(codes::UNAVAILABLE, &NOT_SERVING, Vec::new()))?;
         let mut asked = None;
         for name in templates {
             let template = Template::from_name(name).ok_or_else(|| {
-                refusal(
+                refusal_of(
                     codes::INVALID_ARGUMENTS,
                     &UNKNOWN_TEMPLATE,
-                    &[("template", name.clone())],
+                    vec![("template", name.clone())],
                 )
             })?;
             asked = Some(asked.unwrap_or(TemplateSet::NONE).with(template));
@@ -373,9 +411,7 @@ pub mod tool_commands {
             .as_ref()
             .and_then(|running| t3dd_utcp::HttpEndpoint::loopback(running.address()).ok());
         let endpoints = locked(&context.utcp).endpoints(asked, http)?;
-        Ok(utcp_manual(&host.catalog(), &endpoints)?
-            .as_bytes()
-            .to_vec())
+        Ok(utcp_manual(&host.catalog(), &endpoints)?.into_bytes())
     }
 
     /// Write the manual of UTCP of the catalogue the tool serves to a file.
@@ -395,10 +431,10 @@ pub mod tool_commands {
         ctx: &mut PersistCtx<'_>,
     ) -> HandlerResult {
         let path = StoragePath::parse(&args.path).ok_or_else(|| {
-            refusal(
+            refusal_of(
                 codes::INVALID_ARGUMENTS,
                 &NOT_A_PATH,
-                &[("path", args.path.clone())],
+                vec![("path", args.path.clone())],
             )
         })?;
         let manual = manual_of(&args.templates)?;
@@ -450,9 +486,7 @@ pub mod tool_commands {
 
     /// What the server of HTTP is.
     fn http_state(context: &ToolContext) -> HttpState {
-        let running = locked(&context.http);
-        let settings = context.http_gate.get().map(|gate| &gate.settings);
-        let (on, address, port, connections) = match running.as_ref() {
+        let (on, address, port, connections) = match locked(&context.http).as_ref() {
             Some(running) => (
                 true,
                 running.address().to_string(),
@@ -466,15 +500,11 @@ pub mod tool_commands {
             address,
             port,
             connections,
-            allowed_origins: settings
-                .map(|settings| {
-                    settings
-                        .allowed_origins()
-                        .iter()
-                        .map(|origin| (*origin).to_owned())
-                        .collect()
-                })
-                .unwrap_or_default(),
+            allowed_origins: locked(&context.http_settings)
+                .allowed_origins()
+                .iter()
+                .map(|origin| (*origin).to_owned())
+                .collect(),
         }
     }
 
@@ -496,10 +526,10 @@ pub mod tool_commands {
         _ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let context = context()?;
-        let gate = context
-            .http_gate
+        let make = context
+            .http_maker
             .get()
-            .ok_or_else(|| refusal(codes::UNAVAILABLE, &NO_SERVER, &[]))?;
+            .ok_or_else(|| refusal_of(codes::UNAVAILABLE, &NO_SERVER, Vec::new()))?;
         let dir = private_dir(context)?;
         let mut running = locked(&context.http);
         if running.is_some() {
@@ -508,17 +538,16 @@ pub mod tool_commands {
             return Ok(Applied::Unchanged);
         }
         let port = match u16::try_from(args.port) {
-            Ok(0) | Err(_) => gate.settings.port(),
+            Ok(0) | Err(_) => locked(&context.http_settings).port(),
             Ok(port) => port,
         };
-        let started =
-            crate::http::start(std::sync::Arc::clone(gate), port, dir).map_err(|error| {
-                refusal(
-                    codes::IO_FAILED,
-                    &NOT_STARTED,
-                    &[("why", error.to_string())],
-                )
-            })?;
+        let started = crate::http::start(make()?, port, dir).map_err(|error| {
+            refusal_of(
+                codes::IO_FAILED,
+                &NOT_STARTED,
+                vec![("why", error.to_string())],
+            )
+        })?;
         *running = Some(started);
         drop(running);
         *out = http_state(context);
@@ -539,8 +568,9 @@ pub mod tool_commands {
 
     /// Switch off the HTTP server of the tool.
     ///
-    /// Its connections are cut, its calls in flight answered cut; its announcement and its token
-    /// removed. The answer gives the port it had, which `http.enable` takes again.
+    /// Its announcement and its token are removed first; then its connections are cut and its
+    /// calls in flight let go, without waiting for them: called through the server itself, it
+    /// ends all the same. The answer gives the port it had, which `http.enable` takes again.
     #[command(
         name = "http.disable",
         effect = control,

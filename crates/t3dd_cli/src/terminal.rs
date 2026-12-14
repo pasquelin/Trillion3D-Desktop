@@ -16,7 +16,7 @@ use t3dd_command::{
 };
 
 use crate::codes::{HOST_AMBIGUOUS, HOST_NONE, HOST_UNREACHABLE};
-use crate::hosts::refusal;
+use t3dd_utcp::refusal_of;
 
 /// Fixed (format): the key of the commands of a catalogue `t3dd.catalog.v1`.
 pub(crate) const COMMANDS_KEY: &str = "commands";
@@ -45,8 +45,30 @@ pub(crate) const JSON: &str = "json";
 pub(crate) const ATTACH: &str = "attach";
 /// Fixed (structure): the subcommand that calls a command by its name.
 pub(crate) const CALL: &str = "call";
-/// Fixed (structure): the argument of `call` that names the command.
+/// Fixed (format): the field of `command.call` that names the command, and of its dry run.
 const NAME: &str = "name";
+/// Fixed (format): the field of `command.call` that asks a dry run.
+const DRY_RUN_FIELD: &str = "dry_run";
+
+/// Fixed (structure): the identifiers of the tool's own options and arguments in the tree of
+/// `clap`. A field of a schema is an option whose identifier is its name, an identifier of the
+/// grammar (no `:`): none of these is ever one, so that a field named `name`, `args`, `attach` or
+/// `file` is read from its own option, never from the tool's (A1).
+pub(crate) const ARGS_ID: &str = "t3dd:args";
+/// See [`ARGS_ID`].
+pub(crate) const DRY_RUN_ID: &str = "t3dd:dry-run";
+/// See [`ARGS_ID`].
+pub(crate) const JSON_ID: &str = "t3dd:json";
+/// See [`ARGS_ID`].
+pub(crate) const ATTACH_ID: &str = "t3dd:attach";
+/// See [`ARGS_ID`].
+const NAME_ID: &str = "t3dd:name";
+/// See [`ARGS_ID`].
+const FILE_ID: &str = "t3dd:file";
+/// See [`ARGS_ID`].
+const TOPICS_ID: &str = "t3dd:topics";
+/// See [`ARGS_ID`].
+const AFTER_ID: &str = "t3dd:after";
 
 /// Fixed (structure): the exit status of `done` or `unchanged` (§3.12.1).
 pub const STATUS_DONE: u8 = 0;
@@ -72,8 +94,6 @@ const AFTER: &str = "after";
 /// Fixed (structure): the commands whose one text field the terminal fills from a file given as
 /// its positional argument (`t3dd script run <file>`), and that field.
 pub const FILE_FIELDS: &[(&str, &str)] = &[("script.run", "script")];
-/// Fixed (structure): the positional argument of a file.
-const FILE: &str = "file";
 
 /// A shortcut of the terminal to a command of the catalogue (§3.12.1, the table of the terminal):
 /// its words, the command, and the field its one positional argument fills.
@@ -167,14 +187,14 @@ fn fields_of(command: &Value) -> Option<&Map<String, Value>> {
 pub(crate) fn global_arguments(command: Command) -> Command {
     command
         .arg(
-            Arg::new(JSON)
+            Arg::new(JSON_ID)
                 .long(JSON)
                 .global(true)
                 .action(ArgAction::SetTrue)
                 .help("Write the envelope as JSON, whatever cli.output says"),
         )
         .arg(
-            Arg::new(ATTACH)
+            Arg::new(ATTACH_ID)
                 .long(ATTACH)
                 .global(true)
                 .value_name("HOST")
@@ -183,10 +203,12 @@ pub(crate) fn global_arguments(command: Command) -> Command {
                 ),
         )
         .args(crate::entry::HOST_FLAGS.iter().map(|flag| {
-            Arg::new(flag.name)
+            // Read by the facade, never by the tool: taken as the system gives it.
+            Arg::new(flag.id)
                 .long(flag.name)
                 .global(true)
                 .value_name(flag.value)
+                .value_parser(clap::value_parser!(std::ffi::OsString))
                 .action(ArgAction::Append)
                 .help(flag.help)
         }))
@@ -196,12 +218,12 @@ pub(crate) fn global_arguments(command: Command) -> Command {
 fn call_arguments(command: Command) -> Command {
     command
         .arg(
-            Arg::new(ARGS).long(ARGS).value_name("JSON").help(
+            Arg::new(ARGS_ID).long(ARGS).value_name("JSON").help(
                 "The arguments, as a JSON object; a field given as an option replaces its value",
             ),
         )
         .arg(
-            Arg::new(DRY_RUN)
+            Arg::new(DRY_RUN_ID)
                 .long(DRY_RUN)
                 .action(ArgAction::SetTrue)
                 .help("Say what the call would do, and do nothing"),
@@ -225,14 +247,14 @@ fn leaf(verb: &'static str, command: &'static Value) -> Command {
     let fields = fields_of(command);
     if let Some((_, filled)) = FILE_FIELDS.iter().find(|(command, _)| *command == name) {
         leaf = leaf.arg(
-            Arg::new(FILE)
+            Arg::new(FILE_ID)
                 .value_name("FILE")
                 .help(format!("A file whose text fills the field {filled}")),
         );
     }
     for (field, schema) in fields.into_iter().flatten() {
-        // A field named as an option of every subcommand is given by `--args`.
-        if field == ARGS || field == DRY_RUN || field == FILE || global_word(field) {
+        // A field named as an option of the tool is given by `--args`.
+        if field == ARGS || global_word(field) {
             continue;
         }
         leaf = leaf.arg(
@@ -268,7 +290,7 @@ fn place(node: Command, path: &[&'static str], command: &'static Value) -> Comma
     }
 }
 
-/// Whether `word` names an option every subcommand takes.
+/// Whether `word` is the long name of an option every subcommand takes.
 fn global_word(word: &str) -> bool {
     word == JSON
         || word == ATTACH
@@ -300,7 +322,7 @@ pub fn cli_tree(catalog: &'static Value) -> Command {
     tree = tree.subcommand(call_arguments(
         Command::new(CALL)
             .about("Call a command by its name")
-            .arg(Arg::new(NAME).required(true).value_name("COMMAND")),
+            .arg(Arg::new(NAME_ID).required(true).value_name("COMMAND")),
     ));
     for shortcut in SHORTCUTS {
         let mut sub = call_arguments(Command::new(shortcut.words).about(shortcut.command));
@@ -309,7 +331,9 @@ pub fn cli_tree(catalog: &'static Value) -> Command {
         }
         tree = tree.subcommand(sub);
     }
-    tree = tree.subcommand(crate::entry::mcp_subcommand());
+    tree = tree
+        .subcommand(crate::entry::mcp_subcommand())
+        .subcommand(crate::entry::serve_subcommand());
     tree = tree.subcommand(
         Command::new(FOLLOW.0)
             .about(FOLLOW.2)
@@ -318,14 +342,19 @@ pub fn cli_tree(catalog: &'static Value) -> Command {
                 Command::new(FOLLOW.1)
                     .about("Write each event of the topics as one line of JSON, as they come")
                     .arg(
-                        Arg::new(TOPICS)
+                        Arg::new(TOPICS_ID)
                             .long(TOPICS)
                             .required(true)
                             .value_delimiter(',')
                             .action(ArgAction::Append)
                             .help("The topics, separated by commas"),
                     )
-                    .arg(Arg::new(AFTER).long(AFTER).help("The number to read after")),
+                    .arg(
+                        Arg::new(AFTER_ID)
+                            .long(AFTER)
+                            .value_parser(clap::value_parser!(u64))
+                            .help("The number to read after"),
+                    ),
             ),
     );
     for command in commands(catalog) {
@@ -373,21 +402,21 @@ fn arguments_of(
     matches: &ArgMatches,
     command: Option<&'static Value>,
 ) -> Result<Map<String, Value>, CommandError> {
-    let mut args = match matches.get_one::<String>(ARGS) {
+    let mut args = match matches.get_one::<String>(ARGS_ID) {
         Some(given) => match serde_json::from_str::<Value>(given) {
             Ok(Value::Object(object)) => object,
             Ok(_) => {
-                return Err(refusal(
+                return Err(refusal_of(
                     codes::INVALID_ARGUMENTS,
                     &NOT_AN_OBJECT,
-                    &[("why", "another JSON value".to_owned())],
+                    vec![("why", "another JSON value".to_owned())],
                 ));
             }
             Err(error) => {
-                return Err(refusal(
+                return Err(refusal_of(
                     codes::INVALID_ARGUMENTS,
                     &NOT_AN_OBJECT,
-                    &[("why", error.to_string())],
+                    vec![("why", error.to_string())],
                 ));
             }
         },
@@ -427,7 +456,7 @@ fn made_call_of(name: &str, args: Value, dry_run: bool) -> TerminalCall {
         let mut wrapped = Map::new();
         wrapped.insert(NAME.to_owned(), Value::String(name.to_owned()));
         wrapped.insert(ARGS.to_owned(), args);
-        wrapped.insert("dry_run".to_owned(), Value::Bool(true));
+        wrapped.insert(DRY_RUN_FIELD.to_owned(), Value::Bool(true));
         return TerminalCall {
             name: CALL_BY_NAME.to_owned(),
             args: Value::Object(wrapped).to_string(),
@@ -458,9 +487,9 @@ pub fn call_of(
         return Ok(None);
     };
     if first == CALL {
-        let name = sub.get_one::<String>(NAME).cloned().unwrap_or_default();
+        let name = sub.get_one::<String>(NAME_ID).cloned().unwrap_or_default();
         let args = arguments_of(sub, command_named(catalog, &name))?;
-        return Ok(Some(made_call(&name, args, sub.get_flag(DRY_RUN))));
+        return Ok(Some(made_call(&name, args, sub.get_flag(DRY_RUN_ID))));
     }
     if let Some(shortcut) = SHORTCUTS.iter().find(|shortcut| shortcut.words == first) {
         let mut args = arguments_of(sub, command_named(catalog, shortcut.command))?;
@@ -472,7 +501,7 @@ pub fn call_of(
         return Ok(Some(made_call(
             shortcut.command,
             args,
-            sub.get_flag(DRY_RUN),
+            sub.get_flag(DRY_RUN_ID),
         )));
     }
     if first == FOLLOW.0
@@ -491,18 +520,18 @@ pub fn call_of(
     let name = path.join(".");
     let mut args = arguments_of(leaf, command_named(catalog, &name))?;
     if let Some((_, field)) = FILE_FIELDS.iter().find(|(command, _)| *command == name)
-        && let Ok(Some(file)) = leaf.try_get_one::<String>(FILE)
+        && let Ok(Some(file)) = leaf.try_get_one::<String>(FILE_ID)
     {
         let text = std::fs::read_to_string(file).map_err(|error| {
-            refusal(
+            refusal_of(
                 codes::INVALID_ARGUMENTS,
                 &UNREAD_FILE,
-                &[("file", file.clone()), ("why", error.to_string())],
+                vec![("file", file.clone()), ("why", error.to_string())],
             )
         })?;
         args.insert((*field).to_owned(), Value::String(text));
     }
-    Ok(Some(made_call(&name, args, leaf.get_flag(DRY_RUN))))
+    Ok(Some(made_call(&name, args, leaf.get_flag(DRY_RUN_ID))))
 }
 
 /// What `t3dd events follow` asks: its topics, and the number to read after.
@@ -512,11 +541,8 @@ pub fn follow_of(matches: &ArgMatches) -> Option<(Vec<String>, u64)> {
         return None;
     }
     let (_, follow) = sub.subcommand()?;
-    let topics = follow.get_many::<String>(TOPICS)?.cloned().collect();
-    let after = follow
-        .get_one::<String>(AFTER)
-        .and_then(|after| after.parse().ok())
-        .unwrap_or_default();
+    let topics = follow.get_many::<String>(TOPICS_ID)?.cloned().collect();
+    let after = follow.get_one::<u64>(AFTER_ID).copied().unwrap_or_default();
     Some((topics, after))
 }
 
@@ -581,26 +607,55 @@ pub fn code_status(code: &str) -> u8 {
     }
 }
 
+/// Fixed (standard): the sequences of ECMA-48 (SGR) a terminal reads as a style: red, bold, and
+/// back to plain.
+const RED: &str = "\x1b[31m";
+/// See [`RED`].
+const BOLD: &str = "\x1b[1m";
+/// See [`RED`].
+const PLAIN: &str = "\x1b[0m";
+
+/// How a text for a person is styled: in colour (`cli.color`), or plain.
+#[derive(Clone, Copy)]
+struct Style(bool);
+
+impl Style {
+    /// `text` written in `style`, when in colour.
+    fn write(self, out: &mut String, style: &str, text: &str) {
+        if self.0 {
+            out.push_str(style);
+            out.push_str(text);
+            out.push_str(PLAIN);
+        } else {
+            out.push_str(text);
+        }
+    }
+}
+
 /// The envelope written for a person: its status, its result as `key: value` or a table, its
-/// error and its hint.
-pub fn for_a_person(envelope: &[u8]) -> String {
+/// error and its hint; in colour when `colour` (`cli.color`): the error in red, the keys and the
+/// heads of the columns in bold.
+pub fn for_a_person(envelope: &[u8], colour: bool) -> String {
+    let style = Style(colour);
     let Ok(value) = serde_json::from_slice::<Value>(envelope) else {
         return String::from_utf8_lossy(envelope).into_owned();
     };
     let mut out = String::new();
     if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
-        out.push_str(&format!(
-            "error {}: {}\n",
+        let said = format!(
+            "error {}: {}",
             text_of(error.get("code")),
             text_of(error.get("message"))
-        ));
+        );
+        style.write(&mut out, RED, &said);
+        out.push('\n');
         if let Some(hint) = error.get("hint").and_then(Value::as_str) {
             out.push_str(&format!("hint: {hint}\n"));
         }
         return out;
     }
     match value.get("result") {
-        Some(Value::Object(fields)) => write_object(&mut out, fields),
+        Some(Value::Object(fields)) => write_object(&mut out, fields, style),
         Some(Value::Null) | None => {
             out.push_str(&format!("{}\n", text_of(value.get(RESULT_STATUS_KEY))));
         }
@@ -619,21 +674,22 @@ fn text_of(value: Option<&Value>) -> String {
 }
 
 /// `fields` as `key: value` lines; a list of objects as a table under its key.
-fn write_object(out: &mut String, fields: &Map<String, Value>) {
+fn write_object(out: &mut String, fields: &Map<String, Value>, style: Style) {
     for (key, value) in fields {
+        style.write(out, BOLD, key);
         match value {
             Value::Array(rows) if rows.iter().all(Value::is_object) && !rows.is_empty() => {
-                out.push_str(&format!("{key}:\n"));
-                write_table(out, rows);
+                out.push_str(":\n");
+                write_table(out, rows, style);
             }
-            other => out.push_str(&format!("{key}: {}\n", text_of(Some(other)))),
+            other => out.push_str(&format!(": {}\n", text_of(Some(other)))),
         }
     }
 }
 
 /// `rows`, objects, as a table: one column per key of the first, each as wide as its widest
-/// cell.
-fn write_table(out: &mut String, rows: &[Value]) {
+/// cell, the heads of the columns in bold.
+fn write_table(out: &mut String, rows: &[Value], style: Style) {
     let columns: Vec<&String> = rows
         .first()
         .and_then(Value::as_object)
@@ -660,20 +716,24 @@ fn write_table(out: &mut String, rows: &[Value]) {
                 .unwrap_or_default()
         })
         .collect();
-    let line = |out: &mut String, row: &[String]| {
+    let line = |out: &mut String, row: &[String], cell_style: Option<&str>| {
         let written: Vec<String> = row
             .iter()
             .zip(&widths)
             .map(|(cell, width)| format!("{cell:<width$}"))
             .collect();
         out.push_str("  ");
-        out.push_str(written.join("  ").trim_end());
+        let text = written.join("  ");
+        match cell_style {
+            Some(chosen) => style.write(out, chosen, text.trim_end()),
+            None => out.push_str(text.trim_end()),
+        }
         out.push('\n');
     };
     let header: Vec<String> = columns.iter().map(|column| (*column).clone()).collect();
-    line(out, &header);
+    line(out, &header, Some(BOLD));
     for row in &cells {
-        line(out, row);
+        line(out, row, None);
     }
 }
 
@@ -689,7 +749,10 @@ mod tests {
         {"name":"command.provider.enable","summary":"Enable.","effect":"control",
          "input_schema":{"type":"object","properties":{"name":{"type":"string"}}}},
         {"name":"host.list","summary":"List.","effect":"observe",
-         "input_schema":{"type":"object","properties":{}}}]}"#;
+         "input_schema":{"type":"object","properties":{}}},
+        {"name":"host.launch","summary":"Launch.","effect":"control",
+         "input_schema":{"type":"object","properties":{
+            "program":{"type":"string"},"args":{"type":"array"},"attach":{"type":"string"}}}}]}"#;
 
     fn parsed(words: &[&str]) -> Result<Option<TerminalCall>, String> {
         let catalog = leak_catalog(CATALOG.as_bytes());
@@ -824,6 +887,7 @@ mod tests {
     fn an_answer_is_written_for_a_person() {
         let written = for_a_person(
             br#"{"status":"done","result":{"folder":"/f","hosts":[{"pid":7,"kind":"game"},{"pid":12,"kind":"editor"}]}}"#,
+            false,
         );
         assert_eq!(
             written,
@@ -831,7 +895,53 @@ mod tests {
         );
         let failed = for_a_person(
             br#"{"status":"failed","error":{"code":"host.none","message":"no host","hint":"launch one"}}"#,
+            false,
         );
         assert_eq!(failed, "error host.none: no host\nhint: launch one\n");
+    }
+
+    /// In colour, the error is red and the keys bold; never so without it (`cli.color`).
+    #[test]
+    fn an_answer_for_a_person_is_in_colour_when_asked() {
+        let failed = for_a_person(
+            br#"{"status":"failed","error":{"code":"host.none","message":"no host"}}"#,
+            true,
+        );
+        assert_eq!(failed, format!("{RED}error host.none: no host{PLAIN}\n"));
+        let done = for_a_person(br#"{"status":"done","result":{"on":true}}"#, true);
+        assert_eq!(done, format!("{BOLD}on{PLAIN}: true\n"));
+    }
+
+    /// A field named as an argument of the tool is read from its own option, never from the
+    /// tool's: `name` of `call`, `args` of `--args`, `attach` of `--attach` (A1).
+    #[test]
+    fn a_field_named_as_an_argument_of_the_tool_is_read_apart() -> Result<(), String> {
+        let call = parsed(&[
+            "t3dd",
+            "call",
+            "command.provider.enable",
+            "--args",
+            r#"{"name":"dev"}"#,
+        ])?;
+        assert_eq!(
+            call.map(|call| call.args),
+            Some(r#"{"name":"dev"}"#.to_owned())
+        );
+        let launch = parsed(&["t3dd", "host", "launch", "--program", "p", "--attach", "12"])?;
+        assert_eq!(
+            launch.map(|call| call.args),
+            Some(r#"{"program":"p"}"#.to_owned())
+        );
+        Ok(())
+    }
+
+    /// `--after` is read as a number by the tree: a word that is not one is refused, never read
+    /// as 0.
+    #[test]
+    fn after_is_read_as_a_number() {
+        let catalog = leak_catalog(CATALOG.as_bytes());
+        let refused = cli_tree(catalog)
+            .try_get_matches_from(["t3dd", "events", "follow", "--topics", "a", "--after", "x"]);
+        assert!(refused.is_err());
     }
 }

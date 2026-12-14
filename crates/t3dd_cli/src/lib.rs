@@ -10,19 +10,22 @@
 //!   never a game: its own registry holds its commands (`host.*`, `utcp.*`), the federation of
 //!   the providers outside it, and the settings it inscribes ([`TOOL_SETS`]).
 //! - **[`ToolHost`]**: the gate as the surfaces see it: the commands of the tool's domains go to
-//!   its registry, the others to the host it is attached to, through the link; the catalogue is
-//!   the merge of the two.
+//!   its registry, by a source of the scopes of the surface that the gate of the registry judges
+//!   at each call; the others to the host it is attached to, through the link, judged first by
+//!   the tool through every command they hold; the catalogue is the merge of the two.
 //! - **The terminal** ([`cli_tree`]): a tree of subcommands built at run time from the catalogue,
 //!   one per command, a field an option; the envelope as JSON, or for a person; a stable exit
 //!   status ([`exit_status`]).
 //! - **The entry points of the process** ([`PROCESS_ENTRY_POINTS`]): `t3dd mcp` makes the standard
-//!   input and output of the process its channel of MCP; `--help` and `--version`.
+//!   input and output of the process its channel of MCP; `t3dd serve` keeps the tool alive as a
+//!   server of HTTP; `--help` and `--version`.
 
 mod codes;
 mod commands;
 mod entry;
 mod hosts;
 mod http;
+mod local_gate;
 mod relay;
 mod remote;
 mod settings;
@@ -37,7 +40,7 @@ pub use relay::ToolHost;
 pub use remote::RemoteHost;
 pub use settings::{
     CliSettings, ColorMode, HttpSettings, OutputMode, PATH_BYTES_MOST, PORT_MOST, ProviderSettings,
-    TOOL_SETS,
+    TIMEOUT_MARGIN_MS_LEAST, TOOL_SETS,
 };
 pub use terminal::{
     ALIASES, FILE_FIELDS, FOLLOW, PROCESS_ENTRY_POINTS, ProcessEntryPoint, SHORTCUTS, STATUS_DONE,

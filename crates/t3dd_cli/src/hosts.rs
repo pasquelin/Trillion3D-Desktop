@@ -5,14 +5,14 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use t3dd_base::{BuiltDetail, MessageTemplate};
-use t3dd_command::CommandError;
-use t3dd_link::{AnnouncedTransport, HostAnnouncement};
+use t3dd_base::MessageTemplate;
+use t3dd_command::{CommandError, codes};
+use t3dd_link::{HostAnnouncement, answers};
+use t3dd_utcp::refusal_of;
 
 use crate::codes::{HOST_AMBIGUOUS, HOST_NONE, HOST_UNREACHABLE};
 
@@ -81,20 +81,6 @@ pub(crate) fn announced_hosts_where(
     Ok(hosts)
 }
 
-/// Whether the socket or the port of a host takes a connection; nothing is sent, the host closes
-/// a connection that never greets.
-fn answers(transport: &AnnouncedTransport) -> bool {
-    match transport {
-        #[cfg(unix)]
-        AnnouncedTransport::Unix(path) => std::os::unix::net::UnixStream::connect(path).is_ok(),
-        #[cfg(not(unix))]
-        AnnouncedTransport::Unix(_) => false,
-        AnnouncedTransport::Tcp(port) => {
-            TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, *port))).is_ok()
-        }
-    }
-}
-
 /// The refusal of a call when no host answers.
 static NO_HOST: MessageTemplate = MessageTemplate::checked(
     "no host answers in the private folder {dir}",
@@ -112,30 +98,31 @@ static SEVERAL_HOSTS: MessageTemplate = MessageTemplate::checked(
 );
 
 /// The refusal of a host named and not reached.
-pub(crate) static NOT_REACHED: MessageTemplate = MessageTemplate::checked(
+static NOT_REACHED: MessageTemplate = MessageTemplate::checked(
     "the host {host} is not reached",
     &["host"],
     Some("`t3dd hosts` lists the hosts announced and says which answer"),
     Some("host.list"),
 );
 
-/// The error of `code` whose message is `template`, each mark `{name}` replaced by its value,
-/// each value a detail too.
-pub(crate) fn refusal(
-    code: t3dd_base::ErrorCode,
-    template: &'static MessageTemplate,
-    values: &[(&'static str, String)],
-) -> CommandError {
-    let text = values
-        .iter()
-        .fold(template.text.to_owned(), |text, (name, value)| {
-            text.replace(&format!("{{{name}}}"), value)
-        });
-    let details = values
-        .iter()
-        .map(|(name, value)| (*name, BuiltDetail::Text(value.clone())))
-        .collect();
-    CommandError::built(code, template, text, details)
+/// The refusal of a private folder that cannot be read.
+static UNREADABLE: MessageTemplate = MessageTemplate::checked(
+    "the private folder {folder} cannot be read: {why}",
+    &["folder", "why"],
+    Some("check the rights of the folder, or set link.socket_dir"),
+    Some("setting.set"),
+);
+
+/// The refusal of the private folder `dir`, which cannot be read.
+pub(crate) fn unreadable(dir: &Path, error: &io::Error) -> CommandError {
+    refusal_of(
+        codes::IO_FAILED,
+        &UNREADABLE,
+        vec![
+            ("folder", dir.to_string_lossy().into_owned()),
+            ("why", error.to_string()),
+        ],
+    )
 }
 
 /// The host a call goes to, among `hosts` (announced in `dir`): the one `asked` names — its
@@ -169,25 +156,25 @@ pub fn choose_host(
     let mut reachable = hosts.iter().filter(|host| host.reachable);
     match (reachable.next(), reachable.count()) {
         (Some(host), 0) => Ok(host.announcement.clone()),
-        (Some(_), more) => Err(refusal(
+        (Some(_), more) => Err(refusal_of(
             HOST_AMBIGUOUS,
             &SEVERAL_HOSTS,
-            &[("count", (more + 1).to_string())],
+            vec![("count", (more + 1).to_string())],
         )),
-        (None, _) => Err(refusal(
+        (None, _) => Err(refusal_of(
             HOST_NONE,
             &NO_HOST,
-            &[("dir", dir.to_string_lossy().into_owned())],
+            vec![("dir", dir.to_string_lossy().into_owned())],
         )),
     }
 }
 
 /// The refusal of the host `asked`, not reached.
-fn not_reached(asked: &str) -> CommandError {
-    refusal(
+pub(crate) fn not_reached(asked: &str) -> CommandError {
+    refusal_of(
         HOST_UNREACHABLE,
         &NOT_REACHED,
-        &[("host", asked.to_owned())],
+        vec![("host", asked.to_owned())],
     )
 }
 
@@ -219,12 +206,13 @@ static NOT_ANNOUNCED: MessageTemplate = MessageTemplate::checked(
 /// Launches `program` with `arguments` as a child of the tool, its standard input closed and
 /// its standard output sent to the error stream of the tool (which a server of MCP keeps for its
 /// channel), and waits for its announcement in `dir`, looking every `look` until `wait` has
-/// passed. A host that ends or does not announce itself in time is stopped.
+/// passed. A host that ends or does not announce itself in time is stopped; a private folder that
+/// cannot be read stops it at once.
 ///
 /// # Errors
 ///
 /// `host.unreachable`: the program could not be launched, it ended, or it did not announce itself
-/// in time.
+/// in time; `command.io_failed`: the private folder cannot be read.
 pub fn launch_host(
     program: &Path,
     arguments: &[OsString],
@@ -234,10 +222,10 @@ pub fn launch_host(
 ) -> Result<LaunchedHost, CommandError> {
     let shown = program.to_string_lossy().into_owned();
     let not_launched = |why: String| {
-        refusal(
+        refusal_of(
             HOST_UNREACHABLE,
             &NOT_LAUNCHED,
-            &[("program", shown.clone()), ("why", why)],
+            vec![("program", shown.clone()), ("why", why)],
         )
     };
     let mut child = Command::new(program)
@@ -248,10 +236,19 @@ pub fn launch_host(
         .map_err(|error| not_launched(error.to_string()))?;
     let pid = child.id();
     let started = Instant::now();
+    // Stopped and awaited: no host is left behind without an announcement.
+    let stop = |child: &mut Child| {
+        let _stopped = child.kill();
+        let _awaited = child.wait();
+    };
     loop {
-        let found = announced_hosts_where(dir, |_, announcement| announcement.pid == pid)
-            .ok()
-            .and_then(|hosts| hosts.into_iter().find(|host| host.reachable));
+        let found = match announced_hosts_where(dir, |_, announcement| announcement.pid == pid) {
+            Ok(hosts) => hosts.into_iter().find(|host| host.reachable),
+            Err(error) => {
+                stop(&mut child);
+                return Err(unreadable(dir, &error));
+            }
+        };
         if let Some(host) = found {
             return Ok(LaunchedHost {
                 child,
@@ -264,13 +261,11 @@ pub fn launch_host(
             )));
         }
         if started.elapsed() >= wait {
-            // Stopped and awaited: no host is left behind without an announcement.
-            let _stopped = child.kill();
-            let _awaited = child.wait();
-            return Err(refusal(
+            stop(&mut child);
+            return Err(refusal_of(
                 HOST_UNREACHABLE,
                 &NOT_ANNOUNCED,
-                &[
+                vec![
                     ("program", shown),
                     ("dir", dir.to_string_lossy().into_owned()),
                     ("wait_ms", wait.as_millis().to_string()),
@@ -281,10 +276,26 @@ pub fn launch_host(
     }
 }
 
+/// Fixed (format): the name of the thread that waits for the end of a host the tool launched.
+const REAP_THREAD: &str = "t3dd-cli-reap";
+
+/// Leaves `child`, a host launched, to run on: a thread of its own waits for its end, so that no
+/// ended host stays a process of the tool's (B3). A thread that does not start leaves the child
+/// to the system when the tool ends.
+pub(crate) fn reap_when_it_ends(mut child: Child) {
+    let _spawned = std::thread::Builder::new()
+        .name(REAP_THREAD.to_owned())
+        .spawn(move || {
+            let _ended = child.wait();
+        });
+}
+
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
     use t3dd_base::test_support::{Outcome, TestFolder};
-    use t3dd_command::codes;
+    use t3dd_link::AnnouncedTransport;
 
     use super::*;
 
@@ -309,10 +320,8 @@ mod tests {
         let dir = folder.path();
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let open = listener.local_addr()?.port();
-        let closed = {
-            let gone = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-            gone.local_addr()?.port()
-        };
+        // The port 0 is never listened on: no connection to it is ever taken.
+        let closed = 0;
         let write = |pid: u32, port: u16| -> io::Result<()> {
             let text = format!(
                 r#"{{"wire":"t3dd.link.v1","pid":{pid},"host":"game","project":"demo","transport":"tcp","port":{port},"token_file":"t","max_message_bytes":65536}}"#

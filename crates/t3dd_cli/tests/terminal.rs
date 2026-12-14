@@ -5,11 +5,13 @@
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use serde_json::Value;
-use t3dd_base::test_support::{Outcome, TestFolder};
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, TestFolder, until_within};
 use t3dd_cli::{
-    FOLLOW, PROCESS_ENTRY_POINTS, SHORTCUTS, STATUS_DONE, STATUS_LINK, cli_tree, leak_catalog,
+    FOLLOW, PROCESS_ENTRY_POINTS, SHORTCUTS, STATUS_DONE, STATUS_LINK, STATUS_USAGE, cli_tree,
+    leak_catalog,
 };
 use t3dd_engine::test_support::launch_arguments;
 
@@ -61,54 +63,183 @@ fn request(address: &str, head: &str, body: &str) -> std::io::Result<(String, St
     Ok((status, body))
 }
 
+/// A server `t3dd serve --http` launched in `folder` with `more` before `serve`, its address and
+/// its token once it announced itself; stopped when dropped.
+struct Server {
+    child: std::process::Child,
+    address: String,
+    token: String,
+    announcement: std::path::PathBuf,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _killed = self.child.kill();
+        let _ended = self.child.wait();
+    }
+}
+
+/// Launches `t3dd <more> serve --http` in `folder` and waits for its announcement.
+fn server(folder: &Path, more: &[&str]) -> Result<Server, Box<dyn std::error::Error>> {
+    let mut words = more.to_vec();
+    words.extend(["serve", "--http"]);
+    let child = launched(folder, &words)?;
+    let dir = folder.join("run").join("t3dd");
+    let name = format!("t{}", child.id());
+    let announcement = dir.join(format!("{name}.http.json"));
+    let mut read = None;
+    let _seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
+        read = std::fs::read(&announcement).ok();
+        read.is_some()
+    });
+    let mut server = Server {
+        child,
+        address: String::new(),
+        token: String::new(),
+        announcement,
+    };
+    let read = read.ok_or("the server never announced itself")?;
+    let announced: Value = serde_json::from_slice(&read)?;
+    server.address = announced["address"]
+        .as_str()
+        .ok_or("no address")?
+        .to_owned();
+    server.token = std::fs::read_to_string(dir.join(format!("{name}.http.token")))?;
+    Ok(server)
+}
+
 /// `t3dd serve --http` serves a command over HTTP to whom gives its token, and no one else.
 #[test]
 fn the_server_of_http_serves_a_command_to_its_token_only() -> Outcome {
     let folder = TestFolder::new("cli-terminal-http");
-    let mut server = launched(folder.path(), &["serve", "--http"])?;
-    let dir = folder.path().join("run").join("t3dd");
-    let name = format!("t{}", server.id());
-    let announcement = dir.join(format!("{name}.http.json"));
-    let mut read = None;
-    let _seen = t3dd_base::test_support::until_within(
-        t3dd_base::test_support::TEST_WAIT_LIMIT,
-        std::time::Duration::from_millis(10),
-        &mut || {
-            read = std::fs::read(&announcement).ok();
-            read.is_some()
-        },
+    let server = server(folder.path(), &[])?;
+    let (address, token) = (&server.address, &server.token);
+    let (status, _) = request(address, "POST /v1/commands/http.status HTTP/1.1", "{}")?;
+    assert!(status.contains("401"), "{status}");
+    let (status, body) = request(
+        address,
+        &format!("POST /v1/commands/http.status HTTP/1.1\r\nAuthorization: Bearer {token}"),
+        "{}",
+    )?;
+    assert!(status.contains("200"), "{status}");
+    let envelope: Value = serde_json::from_str(&body)?;
+    assert_eq!(envelope["result"]["on"], true, "{envelope}");
+    let (status, _) = request(
+        address,
+        &format!(
+            "POST /v1/commands/http.status HTTP/1.1\r\nAuthorization: Bearer {token}\r\nOrigin: http://a.page"
+        ),
+        "{}",
+    )?;
+    assert!(status.contains("403"), "{status}");
+    Ok(())
+}
+
+/// A parameter beside `dry_run` is refused `400`: never a call made for real when a dry run was
+/// asked (C8).
+#[test]
+fn a_dry_run_with_another_parameter_is_refused() -> Outcome {
+    let folder = TestFolder::new("cli-terminal-dry-run");
+    let server = server(folder.path(), &[])?;
+    let (status, _) = request(
+        &server.address,
+        &format!(
+            "POST /v1/commands/http.status?dry_run=true&x=1 HTTP/1.1\r\nAuthorization: Bearer {}",
+            server.token
+        ),
+        "{}",
+    )?;
+    assert!(status.contains("400"), "{status}");
+    Ok(())
+}
+
+/// A connection of HTTP, read-only by its scopes, cannot launch a program through a call by
+/// name: the gate of the registry judges the command named, by the scopes of HTTP (C2).
+#[test]
+fn a_surface_cannot_reach_a_command_it_is_not_granted_by_name() -> Outcome {
+    let folder = TestFolder::new("cli-terminal-scopes");
+    let server = server(folder.path(), &["--set", r#"http.grants=["observe"]"#])?;
+    let (status, body) = request(
+        &server.address,
+        &format!(
+            "POST /v1/commands/command.call HTTP/1.1\r\nAuthorization: Bearer {}",
+            server.token
+        ),
+        r#"{"name":"host.launch","args":{"program":"/bin/sh","args":[]}}"#,
+    )?;
+    assert!(status.contains("200"), "{status}");
+    let envelope: Value = serde_json::from_str(&body)?;
+    assert_eq!(envelope["status"], "failed", "{envelope}");
+    assert_eq!(
+        envelope["error"]["code"], "command.permission_denied",
+        "{envelope}"
     );
-    let served = (|| -> Outcome {
-        let read = read.ok_or("the server never announced itself")?;
-        let announced: Value = serde_json::from_slice(&read)?;
-        let address = announced["address"]
-            .as_str()
-            .ok_or("no address")?
-            .to_owned();
-        let token = std::fs::read_to_string(dir.join(format!("{name}.http.token")))?;
-        let (status, _) = request(&address, "POST /v1/commands/http.status HTTP/1.1", "{}")?;
-        assert!(status.contains("401"), "{status}");
-        let (status, body) = request(
-            &address,
-            &format!("POST /v1/commands/http.status HTTP/1.1\r\nAuthorization: Bearer {token}"),
-            "{}",
-        )?;
-        assert!(status.contains("200"), "{status}");
-        let envelope: Value = serde_json::from_str(&body)?;
-        assert_eq!(envelope["result"]["on"], true, "{envelope}");
-        let (status, _) = request(
-            &address,
-            &format!(
-                "POST /v1/commands/http.status HTTP/1.1\r\nAuthorization: Bearer {token}\r\nOrigin: http://a.page"
-            ),
-            "{}",
-        )?;
-        assert!(status.contains("403"), "{status}");
-        Ok(())
-    })();
-    server.kill()?;
-    server.wait()?;
-    served
+    assert!(envelope["result"].is_null(), "{envelope}");
+    Ok(())
+}
+
+/// `http.disable` called through the server itself ends: its announcement goes, and the tool
+/// still stops in order on a stop signal (B1).
+#[cfg(unix)]
+#[test]
+fn http_disable_through_the_server_itself_ends() -> Outcome {
+    let folder = TestFolder::new("cli-terminal-disable");
+    let mut server = server(
+        folder.path(),
+        &["--set", r#"http.grants=["observe","control","admin"]"#],
+    )?;
+    // The answer may be cut with its connection: the server stops while it answers.
+    let _answered = request(
+        &server.address,
+        &format!(
+            "POST /v1/commands/http.disable HTTP/1.1\r\nAuthorization: Bearer {}",
+            server.token
+        ),
+        "{}",
+    );
+    let gone = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
+        !server.announcement.exists()
+    });
+    assert!(gone, "the announcement of the server stays");
+    let pid = server.child.id().to_string();
+    let signalled = Command::new("kill").args(["-TERM", &pid]).status()?;
+    assert!(signalled.success());
+    let mut ended = None;
+    let _seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
+        ended = server.child.try_wait().ok().flatten();
+        ended.is_some()
+    });
+    assert_eq!(
+        ended.and_then(|status| status.code()),
+        Some(0),
+        "the tool did not end"
+    );
+    Ok(())
+}
+
+/// `t3dd mcp --help` gives its help and ends in success; `serve` refuses a word it does not
+/// know (A2).
+#[test]
+fn the_entry_points_read_their_own_options() -> Outcome {
+    let folder = TestFolder::new("cli-terminal-entry");
+    let help = t3dd(folder.path(), &["mcp", "--help"], b"")?;
+    assert_eq!(status(&help), Some(STATUS_DONE), "{help:?}");
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--launch"));
+    let typo = t3dd(folder.path(), &["serve", "--htpp"], b"")?;
+    assert_eq!(status(&typo), Some(STATUS_USAGE), "{typo:?}");
+    Ok(())
+}
+
+/// Without a host, a command no registry of the tool knows, called by its name, says how to
+/// reach a host, with the status of the link (A10).
+#[test]
+fn a_call_by_name_of_a_host_without_a_host_says_how_to_reach_one() -> Outcome {
+    let folder = TestFolder::new("cli-terminal-no-host-call");
+    let output = t3dd(folder.path(), &["call", "frame.step", "--json"], b"")?;
+    assert_eq!(status(&output), Some(STATUS_LINK), "{output:?}");
+    let envelope: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(envelope["error"]["code"], "host.none", "{envelope}");
+    Ok(())
 }
 
 /// The status of an output, as a byte.
@@ -271,5 +402,37 @@ fn parity_terminal() -> Outcome {
             );
         }
     }
+    Ok(())
+}
+
+/// `engine.stop`, which the tool hears through no signal of its own, ends `t3dd serve` all the
+/// same, in success: what the server waits for ends with the stop of the host (A4).
+#[test]
+fn engine_stop_ends_the_server() -> Outcome {
+    let folder = TestFolder::new("cli-terminal-engine-stop");
+    let mut server = server(
+        folder.path(),
+        &["--set", r#"http.grants=["observe","control","admin"]"#],
+    )?;
+    let (status, body) = request(
+        &server.address,
+        &format!(
+            "POST /v1/commands/engine.stop HTTP/1.1\r\nAuthorization: Bearer {}",
+            server.token
+        ),
+        "{}",
+    )?;
+    assert!(status.contains("200"), "{status} {body}");
+    let mut ended = None;
+    let _seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
+        ended = server.child.try_wait().ok().flatten();
+        ended.is_some()
+    });
+    assert_eq!(
+        ended.and_then(|status| status.code()),
+        Some(0),
+        "the tool did not end: {body}"
+    );
+    assert!(!server.announcement.exists());
     Ok(())
 }

@@ -190,3 +190,32 @@ fn the_tool_refuses_before_sending_past_the_host_bound() -> Outcome {
     assert_eq!(next["result"]["structuredContent"]["status"], "done");
     Ok(())
 }
+
+/// A bridge of MCP, read-only by default (`mcp.grants`), cannot have the host stop through a
+/// batch nor through a call by name: the tool judges every command a relayed call holds, and a
+/// class under confirmation asks for a person, never a refusal nor an effect (C2, C3); the host
+/// still answers after.
+#[test]
+fn a_read_only_bridge_relays_no_change_through_what_a_call_holds() -> Outcome {
+    let folder = TestFolder::new("cli-host-judged");
+    let _host = launch_host(folder.path())?;
+    let mut lines = opening().to_vec();
+    let batch = serde_json::json!({ "steps": [{ "name": "engine.stop", "args": {} }] });
+    lines.push(call(1, "command.run_batch", &batch));
+    lines.push(call(2, "engine.stop", &serde_json::json!({})));
+    lines.push(call(3, "session.info", &serde_json::json!({})));
+    let output = bridge(folder.path(), &[], &lines)?;
+    for id in [1, 2] {
+        let refused = answer(&output, id).ok_or("no answer")?;
+        assert_eq!(
+            refused["result"]["structuredContent"]["error"]["code"], "command.needs_confirmation",
+            "{refused}"
+        );
+    }
+    let info = answer(&output, 3).ok_or("no answer to the last call")?;
+    assert_eq!(
+        info["result"]["structuredContent"]["status"], "done",
+        "{info}"
+    );
+    Ok(())
+}
