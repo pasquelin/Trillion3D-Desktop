@@ -395,16 +395,16 @@ mod set {
                     .collect(),
                 blocked: vec![
                     blocked(
-                        "gpu.footprint (gpu.md, demand G6)",
-                        "the footprints of the resources are not read from the card yet: a form with resources of its own is refused by its budget",
+                        "the footprints of the resources, read from the graphics card",
+                        "not read yet: a graph with working images or buffers of its own is refused by its memory budget",
                     ),
                     blocked(
-                        "the measures of the table of policy (lot graphe-politiques)",
-                        "every card takes its unmeasured lines",
+                        "the measures of the table of policy of a graphics card",
+                        "not made yet: every graphics card takes the lines it takes unmeasured",
                     ),
                     blocked(
-                        "the background work of a module (lot graphe-compilation-de-fond)",
-                        "a form compiles at the point of service of the module, never in the background yet",
+                        "the compilation of a graph in the background",
+                        "not yet: a graph compiles at the point of service of the module, which waits for it; images never do",
                     ),
                 ],
                 ..StatusResult::default()
@@ -510,9 +510,9 @@ mod set {
         pub contribution: u32,
         /// Its kind, from its uses.
         pub kind: String,
-        /// Its queue: `main` (the asynchronous queue arrives with the lot graphe-politiques).
+        /// Its queue: `main` (no pass is given the asynchronous queue yet).
         pub queue: String,
-        /// Its fused chain: empty (the chains arrive with the lot graphe-tuiles).
+        /// Its fused chain: empty (no pass is fused with another yet).
         pub chain: String,
         /// Its position in the order of submission.
         pub position: u32,
@@ -531,7 +531,7 @@ mod set {
         pub group: Vec<String>,
         /// The stamp it gave at the last image, in hexadecimal; empty in a list or before.
         pub stamp: String,
-        /// Its times on the card: none until they are read back (`gpu-L7`).
+        /// Its times on the card: none until the timers of the card are read back.
         pub card_ns: Vec<u64>,
     }
 
@@ -637,7 +637,7 @@ mod set {
 
     /// One pass of an output: its uses, its cuts, its group of skip, its stamp.
     ///
-    /// Its times on the card come with their reading back (`gpu-L7`).
+    /// Its times on the card are not read back yet: none are given.
     #[command(name = "render_graph.pass.get", effect = observe, scope = global, idempotent, errors(UNKNOWN_OUTPUT, UNKNOWN_RESOURCE), example(args = "{\"output\":\"0v1\",\"pass\":\"draw\"}"))]
     fn render_graph_pass_get(
         args: &PassArgs,
@@ -1145,7 +1145,7 @@ mod set {
 
     /// The times of an output: the times of the processor of its three nodes, per image.
     ///
-    /// The times of the card per pass come with their reading back (`gpu-L7`).
+    /// The times of the card per pass are measured but not read back yet: none are given.
     #[command(name = "render_graph.timing.read", effect = observe, scope = global, idempotent, errors(UNKNOWN_OUTPUT), example(args = "{\"output\":\"0v1\"}"), example(args = "{\"output\":\"0v1\",\"images\":4}"))]
     fn render_graph_timing_read(
         args: &TimingArgs,
@@ -1172,8 +1172,9 @@ mod set {
             Ok(TimingResult {
                 images: read,
                 card_ns: Vec::new(),
-                card_why: "the ranges of time of the card are posed, read back with the lot gpu-L7"
-                    .to_owned(),
+                card_why:
+                    "the times of the card per pass are measured, but not read back from the card yet"
+                        .to_owned(),
             })
         })?
     }
@@ -1523,11 +1524,16 @@ mod set {
     #[reflect(name = "render_graph.trimmed", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct Trimmed {
-        /// The bytes given back.
+        /// The bytes held past what the forms in place need: given back once every output of the
+        /// device has taken its graph bound to the arena made anew.
         pub bytes: u64,
     }
 
-    /// Gives back the arenas of transients past the largest form in place on their device.
+    /// Gives back the arena of a device held past what its forms in place need.
+    ///
+    /// The arena is made anew at their size at the next point of service; the outputs on the
+    /// device are bound to it and record once. The arenas of an output per image in flight are
+    /// not touched.
     #[command(name = "render_graph.memory.trim", effect = control, scope = global, example(args = "{}"))]
     fn render_graph_memory_trim(
         _args: &NoArgs,
@@ -1547,7 +1553,7 @@ mod set {
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         Ok(Plan {
-            summary: "the arenas past the largest form in place would be made smaller at the next service".to_owned(),
+            summary: "the arena of each device held past what its forms need would be given up, then made anew at their size at the next point of service; its outputs bound again".to_owned(),
             ..Plan::default()
         })
     }

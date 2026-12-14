@@ -51,7 +51,8 @@ A pass that reads an image block (the camera of a view) records at every image f
 
 An imported image or buffer whose producer is gone (another process ended) is read, until it
 comes back, through the neutral image or buffer of the card, all zeros: by its index, and by the
-range of a buffer read (the 256 bytes of the neutral buffer). A pass that writes it, or copies
+range of a buffer read (the bytes of the neutral buffer, `render_graph.neutral.buffer_bytes`,
+256 by default). A pass that writes it, or copies
 from it, is skipped: a copy is never given a neutral object. No image is lost for it.
 
 A pass that works on many items (`splittable(items)`) is cut into units recorded in parallel:

@@ -1,9 +1,11 @@
 //! The content of the contributions of an output, the first word of its shape key (§3.7): the
-//! content hash of their declarations — resources, imports and the cells of their versions,
-//! passes, uses, flags, pipelines, anchors, image blocks — never the number of a deposit. A
-//! contribution deposited again with the same declarations gives the same word: its output is
-//! not compiled again and keeps its kept tapes (D16); a variant is found again by its key. The
-//! code of a pass is not content: the one of the form in place stays.
+//! content hash of their declarations — resources, imports and the numbers of the cells of their
+//! versions, passes, uses, flags, pipelines, anchors, image blocks — never the number of a
+//! deposit. A contribution deposited again with the same declarations gives the same word: its
+//! output is not compiled again, its form, objects and placement kept (D16); a variant is found
+//! again by its key. The code of a pass is not content: a deposit of the same declarations gives
+//! its new code to the form in place, compiled from that same content, in a new image of it whose
+//! passes record once (`RenderGraphs::take_code`).
 
 use core::hash::{Hash, Hasher};
 
