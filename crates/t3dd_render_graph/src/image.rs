@@ -134,6 +134,8 @@ pub struct ImagePlan {
     last_by_case: Vec<Option<(u64, u32)>>,
     /// The version of each resource at this image.
     versions: Vec<u64>,
+    /// Whether each resource is an import whose producer is gone at this image.
+    lost: Vec<bool>,
     /// Whether each pass gave a stamp of its own at this image: only such a tape is kept.
     stamped: Vec<bool>,
     /// The units to record at this image, in the order of submission: the plan of the
@@ -154,6 +156,7 @@ impl ImagePlan {
             last_inputs: vec![None; passes],
             last_by_case: vec![None; usize::try_from(form.kept_places()).unwrap_or(0)],
             versions: vec![0; form.resources.len()],
+            lost: vec![false; form.resources.len()],
             stamped: vec![false; passes],
             units: Vec::with_capacity(
                 form.passes
@@ -224,6 +227,15 @@ impl ImagePlan {
         )
     }
 
+    /// Whether the resource of rank `resource` is an import whose producer is gone at the last
+    /// image planned: read through the neutral texture (§3.6).
+    pub(crate) fn lost(&self, resource: u32) -> bool {
+        self.lost
+            .get(usize::try_from(resource).unwrap_or(usize::MAX))
+            .copied()
+            .unwrap_or(false)
+    }
+
     /// The units of the pass at `position` at the last image planned.
     pub(crate) fn units_of(&self, position: usize) -> u32 {
         self.last_units.get(position).copied().unwrap_or(1)
@@ -274,26 +286,29 @@ impl ImagePlan {
         self.units.clear();
         // The versions of what enters the graph.
         for (index, resource) in form.resources.iter().enumerate() {
-            let version = match &resource.origin {
-                ResourceOrigin::ImportedTexture(ImportedTexture::Fixed { version, .. })
-                | ResourceOrigin::ImportedBuffer(ImportedBuffer::Fixed { version, .. }) => {
-                    let read = version.read();
-                    if read == LOST {
-                        self.counts.imports_lost += 1;
-                    }
-                    read
-                }
+            let read = resource.version().map(crate::version::VersionCell::read);
+            let lost = read == Some(LOST);
+            if lost {
+                self.counts.imports_lost += 1;
+            }
+            let version = read.unwrap_or_else(|| match &resource.origin {
                 // A varying import, the layer of the image before of a history: new at each
                 // image.
                 ResourceOrigin::ImportedTexture(ImportedTexture::Varying(_))
                 | ResourceOrigin::ImportedBuffer(ImportedBuffer::Varying(_))
                 | ResourceOrigin::HistoryPrevious(..) => mix(facts.image, u64::MAX),
-                ResourceOrigin::Texture(_)
+                // A fixed import whose version was read above; what the graph makes.
+                ResourceOrigin::ImportedTexture(ImportedTexture::Fixed { .. })
+                | ResourceOrigin::ImportedBuffer(ImportedBuffer::Fixed { .. })
+                | ResourceOrigin::Texture(_)
                 | ResourceOrigin::Buffer(_)
                 | ResourceOrigin::HistoryCurrent(..) => 0,
-            };
+            });
             if let Some(slot) = self.versions.get_mut(index) {
                 *slot = version;
+            }
+            if let Some(slot) = self.lost.get_mut(index) {
+                *slot = lost;
             }
         }
         // Forward: stamps, inputs, versions of what each pass writes, the first skips.

@@ -198,13 +198,9 @@ impl<'r> PassContext<'r> {
     /// }
     /// ```
     pub fn bind(&self, token: UseToken) -> BindIndex {
-        match self.resolve(token) {
-            Some(Bound::Texture { index, .. } | Bound::Buffer { index, .. })
-                if !self.lost(token) =>
-            {
-                index
-            }
-            Some(_) | None => self.neutral,
+        match self.object(token) {
+            Some(Bound::Texture { index, .. } | Bound::Buffer { index, .. }) => index,
+            None => self.neutral,
         }
     }
 

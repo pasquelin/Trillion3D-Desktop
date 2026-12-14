@@ -237,6 +237,12 @@ enum UnusedWatch {
 /// The heaps of an arena, one per class of heap: each its heap and its bytes.
 type Heaps = [Option<(HeapId, u64)>; CLASSES];
 
+/// Fixed (structure): the words of a shape key: the version of the sets, the capacity, the images
+/// in flight, the order, the alias, the cuts, the scope, the warning, the two limits, the timing.
+const SHAPE_WORDS: usize = 11;
+/// Fixed (structure): the bytes of one word of a shape key.
+const WORD_BYTES: usize = core::mem::size_of::<u64>();
+
 /// Fixed (structure): the objects of the neutral texture of a device, its view and itself.
 const NEUTRAL_OBJECTS: usize = 2;
 
@@ -1034,7 +1040,7 @@ impl RenderGraphs {
         scope: ArenaScope,
     ) -> u64 {
         let settings = &self.settings;
-        let words = [
+        let words: [u64; SHAPE_WORDS] = [
             output.version,
             crate::output::pack(capacity),
             u64::from(output.desc.images_in_flight),
@@ -1047,12 +1053,13 @@ impl RenderGraphs {
             u64::from(settings.limit_resources),
             u64::from(settings.timing),
         ];
-        // The content hash of the foundation (§3.7): a key of shape is computed off the image.
-        let mut hasher = t3dd_collections::ContentHasher::new();
-        for word in words {
-            hasher.update(&word.to_le_bytes());
+        // The content hash of the foundation (§3.7), over the words laid out once on the stack:
+        // one call of the hash at each point of service.
+        let mut bytes = [0_u8; SHAPE_WORDS * WORD_BYTES];
+        for (chunk, word) in bytes.as_chunks_mut::<WORD_BYTES>().0.iter_mut().zip(words) {
+            *chunk = word.to_le_bytes();
         }
-        hasher.finish().head_word()
+        t3dd_collections::ContentHash::of(&bytes).head_word()
     }
 
     /// The generation of the arena of the device `group`.
@@ -1216,11 +1223,11 @@ impl RenderGraphs {
                     }
                     None => false,
                 };
-                (vec![arena.heaps], None, made)
+                (vec![arena.heaps], false, made)
             }
             ArenaScope::Image => match grown_cases(&device, &own, cases, &form, account)? {
-                Some(heaps) => (heaps.clone(), Some(heaps), false),
-                None => (own, None, false),
+                Some(heaps) => (heaps, true, false),
+                None => (own, false, false),
             },
         };
         let (claims, generation) = (Arc::clone(&arena.claims), arena.generation);
@@ -1235,7 +1242,7 @@ impl RenderGraphs {
         let (bound, tapes) = match built {
             Ok(built) => built,
             Err(error) => {
-                undo(&device, made, fresh_own);
+                undo(&device, made, fresh_own.then_some(&heaps));
                 return Err(error);
             }
         };
@@ -1261,7 +1268,7 @@ impl RenderGraphs {
             Ok(graph) => graph,
             Err(code) => {
                 if let Some(device) = access.enter().as_deref() {
-                    undo(device, made, fresh_own);
+                    undo(device, made, fresh_own.then_some(&heaps));
                 }
                 return Err(RenderGraphError::Refused { code });
             }
@@ -1279,8 +1286,10 @@ impl RenderGraphs {
             output.retiring.objects.extend(replaced.objects);
         }
         // Its own heaps replaced, or none kept once its transients are in the arena of the device.
-        if let Some(heaps) = fresh_own.or((scope == ArenaScope::Device).then(Vec::new)) {
+        if fresh_own {
             retire_heaps(output, heaps);
+        } else if scope == ArenaScope::Device {
+            retire_heaps(output, Vec::new());
         }
         output.image = Some(image);
         output.ready = Some(graph);
@@ -1570,9 +1579,9 @@ fn give_back_heaps(device: &GpuDevice, heaps: &Heaps) {
 
 /// Gives back what a refused `make` made on `device`: its objects `made`, and its own heaps
 /// `fresh_own` when it made them.
-fn undo(device: &GpuDevice, made: Made, fresh_own: Option<Vec<Heaps>>) {
+fn undo(device: &GpuDevice, made: Made, fresh_own: Option<&Vec<Heaps>>) {
     give_back_objects(device, made);
-    for heaps in fresh_own.iter().flatten() {
+    for heaps in fresh_own.into_iter().flatten() {
         give_back_heaps(device, heaps);
     }
 }

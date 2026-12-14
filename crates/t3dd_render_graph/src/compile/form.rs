@@ -13,10 +13,14 @@ use crate::compile::graph::{Graph, Interval, ResourceRole};
 use crate::compile::memory::{CLASSES, Lives, Placed, Placement, Sizes, align_up};
 use crate::compile::order::Order;
 use crate::compile::{BOUNDS, CompileInput, ResourceShape, rank, to_index};
-use crate::declare::{ContributionId, PassFlags, ResourceOrigin, Use, UseAccess, UseKind};
+use crate::declare::{
+    ContributionId, ImportedBuffer, ImportedTexture, PassFlags, ResourceOrigin, Use, UseAccess,
+    UseKind,
+};
 use crate::error::RenderGraphError;
 use crate::policy::ArenaScope;
 use crate::record::PassRecord;
+use crate::version::VersionCell;
 
 /// The least common multiple of `one` and `other`, both at least one: saturated, never past
 /// `u32::MAX`.
@@ -123,16 +127,12 @@ pub(crate) struct FormResource {
 
 impl FormResource {
     /// The cell of the version its owner publishes, for an import of one object.
-    pub(crate) fn version(&self) -> Option<&crate::version::VersionCell> {
+    pub(crate) fn version(&self) -> Option<&VersionCell> {
         match &self.origin {
-            ResourceOrigin::ImportedTexture(crate::declare::ImportedTexture::Fixed {
-                version,
-                ..
-            })
-            | ResourceOrigin::ImportedBuffer(crate::declare::ImportedBuffer::Fixed {
-                version,
-                ..
-            }) => Some(version),
+            ResourceOrigin::ImportedTexture(ImportedTexture::Fixed { version, .. })
+            | ResourceOrigin::ImportedBuffer(ImportedBuffer::Fixed { version, .. }) => {
+                Some(version)
+            }
             _ => None,
         }
     }

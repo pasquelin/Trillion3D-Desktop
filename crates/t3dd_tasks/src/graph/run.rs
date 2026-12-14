@@ -1123,7 +1123,7 @@ impl<'a> Exec<'a> {
         let count = range.len();
         let offset = match self.tunables.shuffle() {
             Some(seed) if count > 1 => {
-                let mixed = mix(seed ^ self.version(node));
+                let mixed = t3dd_base::mix::split_mix(seed ^ self.version(node));
                 usize::try_from(mixed % count as u64).unwrap_or(0)
             }
             _ => 0,
@@ -1310,7 +1310,9 @@ impl<'a> Exec<'a> {
             while end - start > batch {
                 // The middle rounded up: `start < end`, so `start + 1` never overflows.
                 let mid = (start + 1).midpoint(end);
-                let upper_kept = seed.is_some_and(|seed| mix(seed ^ u64::from(start)) & 1 == 1);
+                let upper_kept = seed.is_some_and(|seed| {
+                    t3dd_base::mix::split_mix(seed ^ u64::from(start)) & 1 == 1
+                });
                 let (kept, given) = if upper_kept {
                     ((mid, end), (start, mid))
                 } else {
@@ -1926,12 +1928,6 @@ fn start_armed(shared: &Shared, first: u64) {
 fn fit_to_blocks(fit: f64) -> u32 {
     // Clamped to the range of a count of blocks first: the conversion only drops the fraction.
     fit.clamp(1.0, f64::from(MOST_BLOCKS)) as u32
-}
-
-/// A step of a mixer of 64 bits, the one of the foundation (`t3dd_base::mix`): the mixed orders
-/// of `task.test.shuffle_seed`.
-fn mix(value: u64) -> u64 {
-    t3dd_base::mix::split_mix(value)
 }
 
 #[cfg(test)]

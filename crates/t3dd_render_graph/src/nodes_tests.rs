@@ -880,18 +880,9 @@ impl PassRecord for Ranges {
 fn recording_spreads_over_participants() {
     let (_scheduler, device) = reference();
     for (participants, units) in [(1u32, 1u32), (4, 4)] {
-        let (texture, index) = target(&device);
         let ranges = Arc::new(Mutex::new(Vec::new()));
         let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-        let out = builder.import_texture(
-            name_key("window"),
-            ImportedTexture::Fixed {
-                texture,
-                version: VersionCell::new(),
-            },
-            Use::Undefined,
-            Use::Sampled(ReadStage::Fragment),
-        );
+        let (out, objects, _) = versioned_window(&device, &mut builder);
         let mut pass = builder.pass(name_key("long"));
         pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
         pass.splittable(64);
@@ -902,7 +893,7 @@ fn recording_spreads_over_participants() {
         let image = output_image_of(
             &device,
             set,
-            &[vec![CardObject::Texture { texture, index }]],
+            core::slice::from_ref(&objects),
             Arc::default(),
             CutsMode::Precise,
             participants,
@@ -945,17 +936,8 @@ fn recording_spreads_over_participants() {
 #[test]
 fn lock_node_rewrites_the_camera_block_seen_by_every_pass() {
     let (_scheduler, device) = reference();
-    let (texture, index) = target(&device);
     let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Fixed {
-            texture,
-            version: VersionCell::new(),
-        },
-        Use::Undefined,
-        Use::Sampled(ReadStage::Fragment),
-    );
+    let (out, objects, _) = versioned_window(&device, &mut builder);
     let camera = builder.image_block(name_key("camera"), 64);
     let seen: Vec<Arc<AtomicU64>> = (0..2).map(|_| Arc::new(AtomicU64::new(u64::MAX))).collect();
     for (rank, seen) in seen.iter().enumerate() {
@@ -978,7 +960,7 @@ fn lock_node_rewrites_the_camera_block_seen_by_every_pass() {
     let image = output_image(
         &device,
         set,
-        &[vec![CardObject::Texture { texture, index }]],
+        core::slice::from_ref(&objects),
         Arc::default(),
         CutsMode::Precise,
     );
@@ -1005,17 +987,8 @@ fn lock_node_rewrites_the_camera_block_seen_by_every_pass() {
 #[test]
 fn image_graph_allocates_nothing_with_kept_tapes_and_a_block() {
     let (_scheduler, device) = reference();
-    let (texture, index) = target(&device);
     let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Fixed {
-            texture,
-            version: VersionCell::new(),
-        },
-        Use::Undefined,
-        Use::Sampled(ReadStage::Fragment),
-    );
+    let (out, objects, _) = versioned_window(&device, &mut builder);
     let camera = builder.image_block(name_key("camera"), 64);
     let mut pass = builder.pass(name_key("clear"));
     pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
@@ -1029,7 +1002,7 @@ fn image_graph_allocates_nothing_with_kept_tapes_and_a_block() {
     let image = output_image(
         &device,
         set,
-        &[vec![CardObject::Texture { texture, index }]],
+        core::slice::from_ref(&objects),
         Arc::default(),
         CutsMode::Precise,
     );

@@ -516,17 +516,6 @@ impl OutputImage {
             }
         }
         drop(device);
-        // The imports whose producer is gone, read through the neutral texture at this image.
-        for &(at, resource) in &self.import_uses {
-            let lost = self
-                .form
-                .resource(resource)
-                .and_then(crate::compile::form::FormResource::version)
-                .is_some_and(|version| version.read() == crate::version::LOST);
-            if let Some(flag) = self.lost_uses.get(at) {
-                flag.store(lost, Ordering::Relaxed);
-            }
-        }
         let capacity = self.form.capacity();
         let asked = self.extent.read();
         let extent = [asked[0].min(capacity[0]), asked[1].min(capacity[1])];
@@ -567,6 +556,13 @@ impl OutputImage {
             },
             unit_counts,
         );
+        // The imports whose producer the plan found gone, read through the neutral texture at
+        // this image.
+        for &(at, resource) in &self.import_uses {
+            if let Some(flag) = self.lost_uses.get(at) {
+                flag.store(plan.lost(resource), Ordering::Relaxed);
+            }
+        }
         let units = plan.units();
         for (at, &unit) in units.iter().enumerate() {
             if let Some(word) = self.units.get(at) {
