@@ -6,6 +6,7 @@
 use core::num::NonZeroU32;
 
 use t3dd_base::RawHandle;
+use t3dd_gpu_words::tape_word;
 pub use t3dd_gpu_words::{AccessMask, PassKinds, StageMask};
 
 use crate::binding::{SamplerId, ViewId};
@@ -146,7 +147,7 @@ t3dd_base::define_choice_table!(pub(crate) Layout {
     Present
 } read);
 
-t3dd_gpu_words::tape_word!(Layout, read);
+tape_word!(Layout, read);
 
 /// Levels and layers of a texture.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -238,7 +239,7 @@ t3dd_base::define_choice_table!(pub(crate) CutKind {
     Discard
 } read);
 
-t3dd_gpu_words::tape_word!(CutKind, read);
+tape_word!(CutKind, read);
 
 /// Fixed (format): where the second field of a packed word of a cut starts.
 const SECOND_SHIFT: u32 = 8;
@@ -288,7 +289,7 @@ t3dd_base::define_choice_table!(pub(crate) ObjectKind {
     Sampler
 } read);
 
-t3dd_gpu_words::tape_word!(ObjectKind, read);
+tape_word!(ObjectKind, read);
 
 /// The kind of `object` as a word, and its handle.
 pub(crate) const fn object_word(object: DeviceObject) -> (u32, RawHandle) {

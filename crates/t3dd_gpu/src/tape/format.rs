@@ -40,8 +40,8 @@ pub const EXTENT_AXES: usize = t3dd_math::PAIR_PARTS;
 pub const CHANNELS: usize = 4;
 /// Fixed (format): the fields of a place in a texture after its handle: level, layer, x, y.
 pub const PLACE_FIELDS: usize = 4;
-/// Fixed (format): the axes of a count of groups.
-pub const GROUP_AXES: usize = 3;
+/// The axes of a count of groups: the three axes of space, the foundation's (`t3dd_math::AXES`).
+pub const GROUP_AXES: usize = t3dd_math::AXES;
 /// Fixed (format): a fill starts and ends on a word of four bytes, the word it repeats, on every
 /// realization (Metal asks it under macOS: `docs/design/gpu.md` amendment 10 line 206).
 pub const FILL_ALIGN: u64 = 4;
