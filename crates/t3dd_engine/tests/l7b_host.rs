@@ -4381,6 +4381,9 @@ fn loading_window(registry: &Registry) -> Option<(u64, bool)> {
     ))
 }
 
+/// Fixed (test): the topics two windows tell, each opened and closed.
+const TOPICS_OF_TWO_WINDOWS: usize = 4;
+
 /// In a running engine, the window of loading goes by its commands and its topics: the first
 /// window, held by a module, closes once it says it done; `engine.loading.open` opens the second,
 /// of the kind asked; a second opening while it is held is refused with
@@ -4425,11 +4428,20 @@ fn the_window_of_loading_goes_by_its_commands_and_topics() {
         wait_until(lent, "the second window closes", |registry| {
             loading_window(registry) == Some((2, false))
         })?;
-        let told: Vec<(usize, u64, u64)> = heard
-            .all(lent, EVENTS_READ_AT_MOST)
-            .into_iter()
-            .map(|(topic, words)| (topic, words[0], if topic == 0 { words[2] } else { 0 }))
-            .collect();
+        // The window is closed as soon as the host decides it, at its service point; its topic is
+        // told just after, and heard once the host sorted it: the four topics are awaited, never
+        // read at the closing.
+        let mut told: Vec<(usize, u64, u64)> = Vec::new();
+        wait_until(
+            lent,
+            "the topics of the two windows are heard",
+            |registry| {
+                told.extend(heard.since(registry, EVENTS_READ_AT_MOST).into_iter().map(
+                    |(topic, words)| (topic, words[0], if topic == 0 { words[2] } else { 0 }),
+                ));
+                told.len() >= TOPICS_OF_TWO_WINDOWS
+            },
+        )?;
         let kind_in_play = t3dd_tasks::WindowKind::InPlay.word();
         if told != [(0, 1, 0), (1, 1, 0), (0, 2, kind_in_play), (1, 2, 0)] {
             return Err(format!("the topics of the two windows, in order: {told:?}"));
