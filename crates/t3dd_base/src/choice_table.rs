@@ -15,7 +15,9 @@ pub const CHOICE_RANKS: usize = u8::MAX as usize + 1;
 /// an atomic or a packed word holds, and back. With the word `word` (`read word`, `read byte
 /// word`, or `word` alone), it writes `word`, the rank as a number of 32 bits, and with `read`
 /// `from_word`, the variant of such a number: the same passage for a choice held in a word of 32
-/// bits (an atomic, a word of a tape of commands). What is stored of a choice is its rank, written
+/// bits (an atomic, a word of a tape of commands). `pub(crate)` before the type with `read word
+/// pub` after its variants keeps the table inside its crate but for `from_word`, public: a choice
+/// another crate reads from a word without ever naming it by its rank. What is stored of a choice is its rank, written
 /// by `rank` (or `byte`, `word`) and read back by `from_rank` (or `from_byte`, `from_word`): one
 /// numbering, never the number of a variant on one side and its place in a table on the other.
 /// `pub(crate)` before the type keeps the table inside its crate, for a type nothing outside it
@@ -233,6 +235,12 @@ macro_rules! define_choice_table {
         $crate::define_choice_table!(@words [pub] $ty [byte]);
         $crate::define_choice_table!(@from_byte [pub] $ty);
     };
+    (pub(crate) $ty:ident { $($variant:ident),+ $(,)? } read word pub) => {
+        $crate::define_choice_table!(@table [pub(crate)] $ty [$($variant)+]);
+        $crate::define_choice_table!(@words [pub(crate)] $ty [read]);
+        $crate::define_choice_table!(@words [pub(crate)] $ty [word]);
+        $crate::define_choice_table!(@from_word [pub] $ty);
+    };
     (pub(crate) $ty:ident { $($variant:ident),+ $(,)? } $($word:ident)*) => {
         $crate::define_choice_table!(@table [pub(crate)] $ty [$($variant)+]);
         $crate::define_choice_table!(@words [pub(crate)] $ty [$($word)*]);
@@ -328,7 +336,11 @@ macro_rules! define_choice_table {
         impl $ty {
             /// The choice of the number `word`, as `word` gives it; `None` past the last.
             $($vis)+ const fn from_word(word: u32) -> ::core::option::Option<Self> {
-                Self::from_rank(word as usize)
+                if word < Self::ALL.len() as u32 {
+                    Self::from_rank(word as usize)
+                } else {
+                    ::core::option::Option::None
+                }
             }
         }
     };
