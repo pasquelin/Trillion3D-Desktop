@@ -56,20 +56,21 @@ proc-macro2 = { workspace = true, features = ["span-locations"] }
 # manifests share (docs/design/workspace.md, §15.7, §15.12).
 conformity-check = { path = "../tools/conformity" }
 
-# The wait for the end of a timed build that leaves it to be taken back (`waitid` with `WNOWAIT`),
-# through the safe interface of `rustix`, a key of the workspace: the number of the build stays
-# its own while the stop of a build past its limit signals it (docs/design/workspace.md,
-# amendment 43).
+# The signals that freeze and end the tree of a timed build past its limit, through the safe
+# interface of `rustix`, a key of the workspace (docs/design/workspace.md, amendments 42 and 43).
+# The wait for the end of that build without taking it back, its number its own while the stop
+# signals it, is the one of the repository, written once in `t3dd_process_transport`; without its
+# option `provider`, the wait alone (docs/design/core.md, amendment 74, point 13).
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"] }
+t3dd_process_transport = { path = "../crates/t3dd_process_transport", default-features = false }
 
 [dev-dependencies]
 # The aids of the tests of the machine side: a list of the processes written by a test
 # (`test_support::process_list`), for the tests of the stop of a timed build.
 bench-runner = { path = "../bench/shared", features = ["test-support"] }
 # The folder of a test, removed at its end (`t3dd_base::test_support::TestFolder`), a file written
-# with its folders (`write_file`), and the one wait for a fact (`until_within`) under the bound of
-# a wait of the tests (`TEST_WAIT_LIMIT`).
+# with its folders (`write_file`), and the one wait for a fact (`until_within`).
 t3dd_base = { path = "../crates/t3dd_base", features = ["test-support"] }
 # The examples of each command validated against the schema of its arguments in the
 # catalogue, by a validator that is not ours.
