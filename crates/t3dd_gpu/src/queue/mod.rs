@@ -5,44 +5,9 @@
 pub(crate) mod fold;
 pub(crate) mod timeline;
 
+pub use t3dd_gpu_words::QueueRole;
+
 use crate::backend::objects::NativeQueue;
-
-/// A logical queue.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum QueueRole {
-    /// Graphics, compute and copies.
-    Main,
-    /// Asynchronous compute.
-    Compute,
-    /// Transfers.
-    Copy,
-    /// Compute in the background, at low priority.
-    Background,
-}
-
-t3dd_base::define_choice_table!(pub(crate) QueueRole {
-    Main,
-    Compute,
-    Copy,
-    Background
-} read);
-
-crate::tape::format::tape_word!(pub(crate) QueueRole, read pub(crate));
-
-impl QueueRole {
-    /// Fixed (structure): the logical queues of the model.
-    pub const COUNT: usize = QueueRole::ALL.len();
-
-    /// The text form, for the commands.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Main => "main",
-            Self::Compute => "compute",
-            Self::Copy => "copy",
-            Self::Background => "background",
-        }
-    }
-}
 
 /// How a logical queue is served.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

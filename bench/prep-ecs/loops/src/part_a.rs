@@ -5,6 +5,8 @@
 
 use crate::components::{Health, HealthSummarised, Mass, Position, Velocity};
 use crate::data::{Population, Rng, rank_of};
+use crate::expected;
+use crate::fields;
 use crate::kernel::{
     Case, GroupFields, IntegrationCheck, Kernel, Metric, check_exact, simple, timed_passes,
 };
@@ -31,7 +33,7 @@ pub(crate) fn integrate_kernel<S: 'static>(
     let check = IntegrationCheck::new(&pop.positions, &pop.velocities);
     simple(
         state,
-        Metric::new("pass", "entity", pop.len()),
+        Metric::new(fields::PASS, "entity", pop.len()),
         step,
         move |state, passes| check.verify(passes, |i| position_of(state, i)),
     )
@@ -44,7 +46,12 @@ pub(crate) fn pass_kernel<S: 'static>(
     n: usize,
     step: impl FnMut(&mut S, f32) -> bool + 'static,
 ) -> Box<dyn Kernel> {
-    simple(state, Metric::new("pass", "entity", n), step, |_, _| Ok(()))
+    simple(
+        state,
+        Metric::new(fields::PASS, "entity", n),
+        step,
+        |_, _| Ok(()),
+    )
 }
 
 /// A component of an entity of the witness T1.
@@ -97,9 +104,9 @@ pub enum T1Form {
 impl T1Form {
     fn name(self) -> &'static str {
         match self {
-            T1Form::RawSlices => "slices-raw",
+            T1Form::RawSlices => fields::SLICES_RAW,
             T1Form::TrackedSlices => "slices-tracked",
-            T1Form::Rows => "rows",
+            T1Form::Rows => fields::ROWS,
             T1Form::RawSlicesSegmented => "slices-raw-segmented",
         }
     }
@@ -138,14 +145,14 @@ pub fn integration_cases(
         part,
         op,
         n,
-        config: json!({ "shape": shape.name(), "chunk": label, "chunk_layout": worlds::chunk_layout(rule, shape, false)?.json() }),
+        config: json!({ "shape": shape.name(), fields::CHUNK: label, "chunk_layout": worlds::chunk_layout(rule, shape, false)?.json() }),
     };
     let mut cases = Vec::new();
     let case = labelled_case(&group, label);
     if forms.t0 {
         let t0 = worlds::t0(pop, shape);
         cases.push(case(
-            "t0",
+            fields::T0,
             "slices",
             "reference loop: one Vec per type, zipped",
             integrate_kernel(
@@ -171,10 +178,9 @@ pub fn integration_cases(
         let archetypes = w.matching(bits);
         let tracking = match form {
             T1Form::RawSlicesSegmented => {
-                let s = SegmentedWorld::from_world(w, rule.segment_blocks)
-                    .ok_or("the witness T1 could not be arranged by segments")?;
+                let s = SegmentedWorld::of_the_witness(w, rule.segment_blocks)?;
                 cases.push(case(
-                    "t1",
+                    fields::T1,
                     form.name(),
                     "reference loop over the chunks of the witness, the chunks of a column side by side in segments of a fixed capacity, each chunk a range of its segment cut by `chunks_mut`, marked at once",
                     integrate_kernel(
@@ -193,7 +199,7 @@ pub fn integration_cases(
             T1Form::Rows => Some(t1::Tracking::Rows),
         };
         cases.push(case(
-            "t1",
+            fields::T1,
             form.name(),
             "reference loop over the chunks of the witness",
             integrate_kernel(
@@ -225,8 +231,8 @@ pub fn integration_cases(
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("T1-B: {e:?}"))?;
         cases.push(case(
-            "t1b",
-            "slices-raw",
+            fields::T1B,
+            fields::SLICES_RAW,
             "reference loop over the chunks, each store and chunk borrowed through its cell",
             integrate_kernel(
                 (cells, archetypes, counts, handles, 1u64),
@@ -297,8 +303,8 @@ fn library_integration(
 ) -> Result<Vec<Case>, String> {
     Ok(vec![
         case(
-            "bevy_ecs",
-            "rows",
+            fields::BEVY_ECS,
+            fields::ROWS,
             "its query, entity by entity (`QueryState::iter_mut`), each row marked by `Mut`",
             integrate_kernel(
                 bevy_state(pop, shape)?,
@@ -312,7 +318,7 @@ fn library_integration(
             ),
         ),
         case(
-            "bevy_ecs",
+            fields::BEVY_ECS,
             "slices",
             "its contiguous query (`QueryState::contiguous_iter_mut`), slices of each table, every row marked",
             integrate_kernel(
@@ -334,8 +340,8 @@ fn library_integration(
             ),
         ),
         case(
-            "hecs",
-            "rows",
+            fields::HECS,
+            fields::ROWS,
             "its prepared query on `&mut World` (`PreparedQuery::query_mut`), entity by entity, no run-time borrow",
             integrate_kernel(
                 hecs_state(pop, shape)?,
@@ -349,7 +355,7 @@ fn library_integration(
             ),
         ),
         case(
-            "hecs",
+            fields::HECS,
             "rows-shared",
             "its prepared query on `&World` (`PreparedQuery::query`), the form of the switch: borrows checked at run time",
             integrate_kernel(
@@ -365,7 +371,7 @@ fn library_integration(
             ),
         ),
         case(
-            "hecs",
+            fields::HECS,
             "slices-shared",
             "the columns of each archetype on `&World` (`Archetype::get`), borrowed at run time, zipped",
             integrate_kernel(
@@ -403,7 +409,7 @@ struct Reads<S, F> {
 
 impl<S, F: FnMut(&mut S) -> Option<f32>> Kernel for Reads<S, F> {
     fn metrics(&self) -> Vec<Metric> {
-        vec![Metric::new("pass", "read", self.n)]
+        vec![Metric::new(fields::PASS, fields::READ, self.n)]
     }
 
     fn run(&mut self, passes: u64, times: &mut [Duration]) {
@@ -465,9 +471,9 @@ pub fn read_cases(
     let expected = order.iter().fold(0.0f32, |s, &i| s + pop.healths[i].0);
     let group = GroupFields {
         part,
-        op: "A3",
+        op: fields::A3,
         n,
-        config: json!({ "shape": Shape::Tagged.name(), "order": "shuffled", "chunk": label, "chunk_layout": worlds::chunk_layout(rule, Shape::Tagged, false)?.json() }),
+        config: json!({ "shape": Shape::Tagged.name(), "order": "shuffled", fields::CHUNK: label, "chunk_layout": worlds::chunk_layout(rule, Shape::Tagged, false)?.json() }),
     };
     let case = labelled_case(&group, label);
     let mut cases = Vec::new();
@@ -475,7 +481,7 @@ pub fn read_cases(
         let (w, handles) = worlds::t1(pop, Shape::Tagged, rule)?;
         let hs: Vec<Handle> = order.iter().map(|&i| handles[i]).collect();
         cases.push(case(
-            "t1",
+            fields::T1,
             "get",
             "reference loop: entity table, the store's column of the archetype, chunk, row",
             reads((w, hs), n, expected, |s: &mut (t1::World, Vec<Handle>)| {
@@ -495,7 +501,7 @@ pub fn read_cases(
         let hs: Vec<Handle> = order.iter().map(|&i| handles[i]).collect();
         let table: PreparedTable<Health> = Vec::with_capacity(w.archetypes.len());
         cases.push(case(
-            "t1",
+            fields::T1,
             "get-prepared",
             "reference loop: the prepared query of the design, made once per pass and timed with it (for each archetype, the chunks of its column, or nothing); then entity table, prepared table, chunk, row",
             reads(
@@ -518,7 +524,7 @@ pub fn read_cases(
         let (w, handles) = worlds::t1(pop, Shape::Tagged, rule)?;
         let hs: Vec<Handle> = order.iter().map(|&i| handles[i]).collect();
         cases.push(case(
-            "t1b",
+            fields::T1B,
             "get",
             "reference loop: the store borrowed once, each chunk borrowed shared per read",
             reads(
@@ -532,7 +538,7 @@ pub fn read_cases(
         let hs: Vec<Handle> = order.iter().map(|&i| handles[i]).collect();
         let table: t1b::CellTable<Health> = Vec::with_capacity(w.archetypes.len());
         cases.push(case(
-            "t1b",
+            fields::T1B,
             "get-prepared",
             "reference loop: the store borrowed once, the prepared query made once per pass and timed with it, then each chunk borrowed shared per read",
             reads(
@@ -546,7 +552,7 @@ pub fn read_cases(
         ));
         let t0 = worlds::t0(pop, Shape::Tagged);
         cases.push(case(
-            "t0",
+            fields::T0,
             "index",
             "reference loop: an index into one Vec",
             reads(
@@ -566,7 +572,7 @@ pub fn read_cases(
         let es: Vec<_> = order.iter().map(|&i| entities[i]).collect();
         let state = w.query::<&Health>();
         cases.push(case(
-            "bevy_ecs",
+            fields::BEVY_ECS,
             "get",
             "its query's `get` (`QueryState::query_manual`, then `Query::get`)",
             reads(
@@ -624,7 +630,7 @@ pub fn read_cases(
                 )
             };
             cases.push(case(
-                "hecs",
+                fields::HECS,
                 if shared { "view-shared" } else { "view" },
                 if shared {
                     "its view on `&World` (`World::view`), the form of the switch: one borrow per pass"
@@ -652,7 +658,7 @@ struct Changes<S, F, H> {
 
 impl<S, F: FnMut(&mut S, bool) -> bool, H: Fn(&mut S) -> usize> Kernel for Changes<S, F, H> {
     fn metrics(&self) -> Vec<Metric> {
-        vec![Metric::new("pass", "change", 2 * self.picked)]
+        vec![Metric::new(fields::PASS, "change", 2 * self.picked)]
     }
 
     fn run(&mut self, passes: u64, times: &mut [Duration]) {
@@ -696,10 +702,17 @@ fn changes<S: 'static>(
     })
 }
 
-/// The key of a case's configuration that says how many heap allocations and reallocations a
-/// pass of it must make in steady state (the corrected forms of T1 in A4 and A5: none); the
-/// count of the allocations reads it (`main.rs`).
-pub const ALLOCATIONS_EXPECTED: &str = "allocations_expected_per_pass";
+/// The check after a round of destructions: `alive` of the `handles` kept still alive, and the
+/// world holding `entities`, all of them; refused otherwise, with the three counts.
+fn all_alive(alive: usize, handles: usize, entities: usize) -> Result<usize, String> {
+    if alive == handles && entities == alive {
+        Ok(alive)
+    } else {
+        Err(format!(
+            "{alive} of {handles} handles alive, {entities} entities"
+        ))
+    }
+}
 
 /// `rule` with every chunk a column empties kept in its reserve, without a ceiling (second
 /// round, correction 3: the design gives memory back at its step `trim` only).
@@ -732,13 +745,13 @@ pub fn change_cases(
     let picked = Rng::new(seed, "A4 picked").pick(n, count);
     let group = GroupFields {
         part,
-        op: "A4",
+        op: fields::A4,
         n,
         config: json!({
             "shape": Shape::Living.name(),
-            "fraction": fraction,
+            fields::FRACTION: fraction,
             "changed_entities": count,
-            "chunk": label,
+            fields::CHUNK: label,
             "chunk_layout": worlds::chunk_layout(rule, Shape::Living, false)?.json(),
             // The archetype the changed entities go through, one column more.
             "chunk_layout_with_mass": worlds::chunk_layout(rule, Shape::Living, true)?.json(),
@@ -761,7 +774,7 @@ pub fn change_cases(
             )
         };
         let mut made = case(
-            "t1",
+            fields::T1,
             form,
             how,
             changes(
@@ -786,7 +799,7 @@ pub fn change_cases(
             ),
         );
         if kept {
-            made.config[ALLOCATIONS_EXPECTED] = json!(0);
+            made.config[expected::ALLOCATIONS_EXPECTED] = json!(0);
         }
         cases.push(made);
     }
@@ -794,7 +807,7 @@ pub fn change_cases(
         let (w, entities) = worlds::hecs(pop, Shape::Living)?;
         let es: Vec<_> = picked.iter().map(|&i| (entities[i], mass_of(i))).collect();
         cases.push(case(
-            "hecs",
+            fields::HECS,
             "insert-remove",
             "`World::insert_one` and `World::remove_one` on `&mut World`, entity by entity in the order of the list, no command buffer: the form of the switch",
             changes(
@@ -816,7 +829,7 @@ pub fn change_cases(
         let (w, entities) = worlds::bevy(pop, Shape::Living)?;
         let es: Vec<_> = picked.iter().map(|&i| (entities[i], mass_of(i))).collect();
         cases.push(case(
-            "bevy_ecs",
+            fields::BEVY_ECS,
             "commands",
             "its command queue (`Commands` over a `CommandQueue`), applied by `CommandQueue::apply`",
             changes(
@@ -847,7 +860,7 @@ pub fn change_cases(
         let es: Arc<[(bevy_ecs::entity::Entity, Mass)]> =
             picked.iter().map(|&i| (entities[i], mass_of(i))).collect();
         cases.push(case(
-            "bevy_ecs",
+            fields::BEVY_ECS,
             "commands-batch",
             "its command queue: the additions by one `Commands::insert_batch` (which takes its list by value, `'static`: the list kept behind an `Arc`, read by an iterator that holds it and an index, nothing copied), the removals by `remove` per entity; applied by `CommandQueue::apply`",
             changes(
@@ -879,7 +892,7 @@ pub fn change_cases(
         let (w, entities) = worlds::hecs(pop, Shape::Living)?;
         let es: Vec<_> = picked.iter().map(|&i| (entities[i], mass_of(i))).collect();
         cases.push(case(
-            "hecs",
+            fields::HECS,
             "command-buffer",
             "its command buffer (`CommandBuffer::insert_one`, `remove_one`), applied by `run_on`",
             changes(
@@ -953,8 +966,8 @@ where
 {
     fn metrics(&self) -> Vec<Metric> {
         vec![
-            Metric::new("create", "creation", self.fresh.len()),
-            Metric::new("destroy", "destruction", self.picks.len()),
+            Metric::new(fields::CREATE, "creation", self.fresh.len()),
+            Metric::new(fields::DESTROY, "destruction", self.picks.len()),
         ]
     }
 
@@ -998,8 +1011,8 @@ pub fn lifecycle_cases(
     let mut rng = Rng::new(seed, "A5 picks");
     let picks: Vec<u64> = (0..churn).map(|_| rng.next_u64()).collect();
     let group = GroupFields {
-        part: "A",
-        op: "A5",
+        part: fields::A,
+        op: fields::A5,
         n,
         config: json!({ "shape": Shape::Living.name(), "created_and_destroyed_per_pass": churn, "chunk_layout": worlds::chunk_layout(rule, Shape::Living, false)?.json() }),
     };
@@ -1010,7 +1023,7 @@ pub fn lifecycle_cases(
     {
         let (w, handles) = worlds::t1(pop, Shape::Living, rule)?;
         cases.push(case(
-            "t1",
+            fields::T1,
             "one-by-one",
             "reference loop: `spawn` per entity (the witness has no batch creation), `despawn` per entity",
             boxed_lifecycle(
@@ -1035,15 +1048,7 @@ pub fn lifecycle_cases(
                 },
                 |s: &(t1::World, Vec<Handle>)| {
                     let alive = s.1.iter().filter(|&&h| s.0.locate(h).is_some()).count();
-                    if alive == s.1.len() && s.0.len() == alive {
-                        Ok(alive)
-                    } else {
-                        Err(format!(
-                            "{alive} of {} handles alive, {} entities",
-                            s.1.len(),
-                            s.0.len()
-                        ))
-                    }
+                    all_alive(alive, s.1.len(), s.0.len())
                 },
                 &fresh,
                 &picks,
@@ -1055,7 +1060,7 @@ pub fn lifecycle_cases(
         let (w, handles) = worlds::t1(pop, Shape::Living, keeping(rule))?;
         let gone: Vec<Handle> = Vec::with_capacity(churn);
         let mut made = case(
-            "t1",
+            fields::T1,
             "batch",
             "reference loop (second round, correction 3): creation by batch (the handles taken in order in one pass over the entity table, then each store pushes its rows at once); the entities to destroy drawn as in the other forms, then destroyed grouped by store (the rows placed and sorted from the last, each store drops them by swaps that never move one still to drop); every chunk a column empties kept in its reserve, without a ceiling",
             boxed_lifecycle(
@@ -1107,7 +1112,7 @@ pub fn lifecycle_cases(
             ),
         );
         // The corrected form of T1 must allocate nothing in steady state.
-        made.config[ALLOCATIONS_EXPECTED] = json!(0);
+        made.config[expected::ALLOCATIONS_EXPECTED] = json!(0);
         cases.push(made);
     }
     for batch in [false, true] {
@@ -1121,7 +1126,7 @@ pub fn lifecycle_cases(
         };
         let (w, entities) = worlds::bevy(pop, Shape::Living)?;
         cases.push(case(
-            "bevy_ecs",
+            fields::BEVY_ECS,
             form,
             how,
             boxed_lifecycle(
@@ -1164,7 +1169,7 @@ pub fn lifecycle_cases(
         ));
         let (w, entities) = worlds::hecs(pop, Shape::Living)?;
         cases.push(case(
-            "hecs",
+            fields::HECS,
             form,
             how,
             boxed_lifecycle(
@@ -1191,15 +1196,11 @@ pub fn lifecycle_cases(
                 },
                 |s: &(hecs::World, Vec<hecs::Entity>)| {
                     let alive = s.1.iter().filter(|&&e| s.0.contains(e)).count();
-                    if alive == s.1.len() && s.0.len() as usize == alive {
-                        Ok(alive)
-                    } else {
-                        Err(format!(
-                            "{alive} of {} handles alive, {} entities",
-                            s.1.len(),
-                            s.0.len()
-                        ))
-                    }
+                    all_alive(
+                        alive,
+                        s.1.len(),
+                        usize::try_from(s.0.len()).unwrap_or(usize::MAX),
+                    )
                 },
                 &fresh,
                 &picks,
@@ -1256,11 +1257,11 @@ struct ChangeRead<S, W, R> {
 
 impl<S, W: FnMut(&mut S), R: FnMut(&mut S) -> (usize, f32)> Kernel for ChangeRead<S, W, R> {
     fn metrics(&self) -> Vec<Metric> {
-        let reader = Metric::new("reader", "entity in the world", self.n);
+        let reader = Metric::new(fields::READER, "entity in the world", self.n);
         if self.writes == 0 {
             vec![
                 reader,
-                Metric::new("writer-alone", "entity in the world", self.n),
+                Metric::new(fields::WRITER_ALONE, "entity in the world", self.n),
             ]
         } else {
             vec![reader]
@@ -1359,10 +1360,10 @@ pub fn change_detection_cases(
     let writes = (n as f64 * fraction).round() as usize;
     let picked = Rng::new(seed, "A6 written").pick(n, writes);
     let group = GroupFields {
-        part: "A",
-        op: "A6",
+        part: fields::A,
+        op: fields::A6,
         n,
-        config: json!({ "shape": Shape::Living.name(), "fraction_written": fraction, "rows_written": writes, "chunk_layout": worlds::chunk_layout(rule, Shape::Living, false)?.json() }),
+        config: json!({ "shape": Shape::Living.name(), fields::FRACTION_WRITTEN: fraction, "rows_written": writes, "chunk_layout": worlds::chunk_layout(rule, Shape::Living, false)?.json() }),
     };
     let mut cases = Vec::new();
     let mut case =
@@ -1379,8 +1380,8 @@ pub fn change_detection_cases(
         let hs: Vec<Handle> = picked.iter().map(|&i| handles[i]).collect();
         let since = w.version;
         case(
-            "t1",
-            "versions",
+            fields::T1,
+            fields::VERSIONS,
             "reference loop: the store's version, then each column's, then each chunk's, then the row marks",
             change_read(
                 (w, hs, since, Vec::with_capacity(n)),
@@ -1415,7 +1416,7 @@ pub fn change_detection_cases(
         let es: Vec<_> = picked.iter().map(|&i| entities[i]).collect();
         let state = w.query_filtered::<&Health, bevy_ecs::query::Changed<Health>>();
         case(
-            "bevy_ecs",
+            fields::BEVY_ECS,
             "changed",
             "its query filtered by `Changed<Health>` (`QueryState::iter`): each row's tick compared",
             change_read(
@@ -1444,8 +1445,8 @@ pub fn change_detection_cases(
         let es: Vec<_> = picked.iter().map(|&i| entities[i]).collect();
         let state = w.query::<bevy_ecs::change_detection::Ref<HealthSummarised>>();
         case(
-            "bevy_ecs",
-            "summary-tick",
+            fields::BEVY_ECS,
+            fields::SUMMARY_TICK,
             "its contiguous query over `Ref<T>` of a type with `#[component(summary_tick)]`: an unchanged table skipped by its summary tick, then each row's tick compared",
             change_read(
                 (w, es, state, Vec::with_capacity(n)),
@@ -1488,7 +1489,7 @@ pub fn change_detection_cases(
         // done once, before any measure.
         drop(tracker.track(&mut w));
         case(
-            "hecs",
+            fields::HECS,
             "change-tracker",
             "its `ChangeTracker<Health>` (`track`, then `changed`): every row compared with its copy",
             change_read(
@@ -1533,7 +1534,7 @@ fn resident() -> Result<usize, String> {
 /// candidate: the difference of the process's resident memory before and after they are
 /// created, the inputs already drawn. One launch, one candidate: a fresh process.
 pub fn memory(candidate: &str, n: usize, seed: u64, rule: ChunkRule) -> Result<Value, String> {
-    let pop = Population::draw(n, seed, "A8");
+    let pop = Population::draw(n, seed, fields::A8);
     let before = resident()?;
     // The resident memory while `world` is alive (it is dropped after the read).
     fn resident_with<W>(world: &W) -> Result<usize, String> {
@@ -1542,37 +1543,42 @@ pub fn memory(candidate: &str, n: usize, seed: u64, rule: ChunkRule) -> Result<V
         Ok(after)
     }
     let after = match candidate {
-        "t0" => resident_with(&worlds::t0(&pop, Shape::Living))?,
-        "t1" => resident_with(&worlds::t1_reserved(&pop, rule)?)?,
-        "t1b" => {
+        fields::T0 => resident_with(&worlds::t0(&pop, Shape::Living))?,
+        fields::T1 => resident_with(&worlds::t1_reserved(&pop, rule)?)?,
+        fields::T1B => {
             let (mut w, handles) = worlds::t1_reserved(&pop, rule)?;
             // `from_world` drops the archetypes, which a whole world of T1-B keeps: they stay
             // alive beside the cells while the memory is read, as in T1.
             let archetypes = std::mem::take(&mut w.archetypes);
             resident_with(&(CellWorld::from_world(w), archetypes, handles))?
         }
-        "bevy_ecs" => resident_with(&worlds::bevy_batch(&pop))?,
-        "hecs" => resident_with(&worlds::hecs_batch(&pop))?,
-        other => return Err(format!("A8: unknown candidate '{other}'")),
+        fields::BEVY_ECS => resident_with(&worlds::bevy_batch(&pop))?,
+        fields::HECS => resident_with(&worlds::hecs_batch(&pop))?,
+        other => {
+            return Err(format!(
+                "A8: {}",
+                bench_runner::unknown(fields::CANDIDATE, other)
+            ));
+        }
     };
     Ok(json!({
-        "candidate": candidate,
-        "n": n,
+        fields::CANDIDATE: candidate,
+        fields::N: n,
         "resident_before": before,
         "resident_after": after,
-        "bytes_per_entity": (after as f64 - before as f64) / n as f64,
+        fields::BYTES_PER_ENTITY: (after as f64 - before as f64) / n as f64,
         // The chunks T1 and T1-B really built (read once the memory is read); the others have
         // none.
-        "chunk_layout": if matches!(candidate, "t1" | "t1b") {
+        "chunk_layout": if matches!(candidate, fields::T1 | fields::T1B) {
             worlds::chunk_layout(rule, Shape::Living, false)?.json()
         } else {
             Value::Null
         },
         "handles_included": "the Vec of the handles the bench keeps (8 bytes per entity for bevy_ecs, hecs, T1 and T1-B; none for T0) is counted",
         "filled": match candidate {
-            "bevy_ecs" | "hecs" => "World::spawn_batch: the columns reserved once, exactly",
-            "t0" => "the drawn Vecs copied, exactly",
-            "t1" => "World::reserve, then spawn per entity: the entity table, the archetype's list of entities and its lists of chunks reserved once, exactly; the chunks of a fixed capacity",
+            fields::BEVY_ECS | fields::HECS => "World::spawn_batch: the columns reserved once, exactly",
+            fields::T0 => "the drawn Vecs copied, exactly",
+            fields::T1 => "World::reserve, then spawn per entity: the entity table, the archetype's list of entities and its lists of chunks reserved once, exactly; the chunks of a fixed capacity",
             _ => "as T1, then its stores and chunks put behind cells; its archetypes (with their lists of entities) kept alive beside them, as a whole world of T1-B keeps them",
         },
     }))
@@ -1662,7 +1668,7 @@ mod tests {
         let expecting: Vec<String> = changes
             .iter()
             .chain(&lives)
-            .filter(|c| c.config[ALLOCATIONS_EXPECTED] == 0)
+            .filter(|c| c.config[expected::ALLOCATIONS_EXPECTED] == 0)
             .map(Case::id)
             .collect();
         assert_eq!(

@@ -39,6 +39,20 @@ pub struct GraphNames {
     pub attached: &'static str,
 }
 
+/// The names of the graph of a program whose module is `$module` (a text written in the source,
+/// `bench.<bench>`): the module of its nodes, the graph `<module>.image`, the role of its thread
+/// attached, the module itself. The one writing of these names for every program.
+#[macro_export]
+macro_rules! graph_names {
+    ($module:literal) => {
+        $crate::GraphNames {
+            module: $crate::ModuleName($module),
+            graph: concat!($module, ".image"),
+            attached: $module,
+        }
+    };
+}
+
 /// The bands of an image, as a program makes them: lent to each image, taken back after it.
 pub trait Bands {
     /// Puts the bands of the next image into `tapes` ([`push`]).

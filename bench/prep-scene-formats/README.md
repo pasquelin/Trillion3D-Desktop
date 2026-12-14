@@ -300,7 +300,7 @@ ses budgets (`result.results.reading_aid`), et chaque comparaison avec son verdi
   La partie « machine » (verrou, refus, pause, attente, conditions, JSON) est celle de
   `bench/shared/`, inchangée ; le dossier de travail en vient aussi désormais : son choix,
   son contrôle hors du dépôt et le dossier de lancement avec son nettoyage
-  (`given_folder`, `bench_folder`, `RunFolder` : voir sa fiche, « Le dossier de travail hors
+  (`bench_folder`, `RunFolder` : voir sa fiche, « Le dossier de travail hors
   du dépôt »). Chaque projet porte les lints du workspace
   (`unsafe_code = "forbid"`), et, comme les autres bancs, `rust-version = "1.100"` (la
   toolchain du dépôt, DEC-118) et `[lints.cargo] unused_dependencies = "deny"` : une

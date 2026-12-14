@@ -5,6 +5,7 @@
 
 use crate::class::Tally;
 use crate::components::{Position, Velocity, step_of_pass};
+use crate::fields;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -190,14 +191,14 @@ impl Case {
 
     pub fn meta(&self) -> Value {
         json!({
-            "id": self.id(),
-            "part": self.part,
-            "op": self.op,
-            "n": self.n,
-            "candidate": self.candidate,
-            "form": self.form,
+            fields::ID: self.id(),
+            fields::PART: self.part,
+            fields::OP: self.op,
+            fields::N: self.n,
+            fields::CANDIDATE: self.candidate,
+            fields::FORM: self.form,
             "how": self.how,
-            "config": self.config,
+            fields::CONFIG: self.config,
         })
     }
 }

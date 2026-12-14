@@ -19,7 +19,7 @@ pub const CACHE_LINE_ELSEWHERE: &str = "gdt-cpus: the widest line of its caches 
 
 /// The cache line read by `sysctl -n hw.cachelinesize`, or why none.
 pub fn cache_line_by_sysctl() -> Result<u64, String> {
-    line_from_sysctl(text("sysctl", &["-n", "hw.cachelinesize"]))
+    line_from_sysctl(text("sysctl", &["-n", crate::CACHE_LINE_KEY]))
 }
 
 /// The cache line from the text of `sysctl -n hw.cachelinesize`, or why none.

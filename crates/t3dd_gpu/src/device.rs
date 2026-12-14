@@ -9,6 +9,7 @@ use std::sync::{Arc, OnceLock};
 use t3dd_base::{DisplayKey, MonotonicClock};
 use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::{ImageRequestHandle, OutputBoard};
+use t3dd_math::integer::steps_multiple;
 
 use crate::backend::objects::NativeTableReading;
 use crate::backend::submit::ReadRingId;
@@ -16,7 +17,7 @@ use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::encode::ImageWork;
 use crate::image_gate::ImageGate;
 use crate::memory::kinds::TextureFormat;
-use crate::model::capability::{GpuCapabilities, least_common_multiple, widen_limit};
+use crate::model::capability::{GpuCapabilities, step_of_limit, widen_limit};
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::{DriverIdentity, GpuAdapterInfo};
@@ -255,9 +256,9 @@ impl GpuDevice {
     /// (`GpuLimits::copy_row_pitch_align_bytes`), each one at least.
     pub(crate) fn read_row_step(&self) -> u64 {
         let limits = &self.capabilities.profile().limits;
-        least_common_multiple(
-            widen_limit(limits.upload_align_bytes),
-            widen_limit(limits.copy_row_pitch_align_bytes),
+        steps_multiple(
+            step_of_limit(limits.upload_align_bytes),
+            step_of_limit(limits.copy_row_pitch_align_bytes),
         )
     }
 
@@ -291,14 +292,15 @@ impl GpuDevice {
             return None;
         }
         let texel = format.texel_bytes().max(1);
-        let step = least_common_multiple(
-            widen_limit(
+        // Two steps of 32 bits, whose multiple always fits 64 bits: no check left to a recording.
+        let step = steps_multiple(
+            step_of_limit(
                 self.capabilities
                     .profile()
                     .limits
                     .copy_row_pitch_align_bytes,
             ),
-            texel,
+            format.texel_step(),
         );
         let packed = u64::from(width).checked_mul(texel)?;
         let pitch = packed.checked_next_multiple_of(step)?;

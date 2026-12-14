@@ -34,6 +34,7 @@ t3dd_process_transport	P1	5	docs/design/core.md	lib	The transport of a command p
 t3dd_platform	P2	2	docs/design/presentation.md	lib	Windowing and OS event pump.
 t3dd_window_buttons_plan	P2	2	docs/design/presentation.md	lib	The readings, writings and plans of the three buttons of the system in the header of a window, shared by the boundary that reads and writes them and the platform that decides.
 t3dd_input	P2	2	docs/design/presentation.md	lib	Raw input, gamepads and late input sampling.
+t3dd_gpu_words	P2	2	docs/design/gpu.md	lib	The words of the GPU layer shared by the layer and its boundaries: kinds of memory, uses, formats, colour spaces, the metadata of a display, and the codes of the refusals of the domain gpu.
 t3dd_gpu	P2	2	docs/design/gpu.md	lib	Thin bindless GPU abstraction: types and backend interface.
 t3dd_gpu_metal	P2	2	docs/design/gpu.md	lib	Metal backend of t3dd_gpu.
 t3dd_gpu_vulkan	P2	2	docs/design/gpu.md	lib	Vulkan backend of t3dd_gpu.
@@ -41,7 +42,7 @@ t3dd_gpu_d3d12	P2	2	docs/design/gpu.md	lib	Direct3D 12 backend of t3dd_gpu.
 t3dd_metal_bridge	P2	2	docs/design/gpu.md	lib	Boundary crate to Metal and its presentation layer: safe calls over the native API, sole owner of the native objects.
 t3dd_gpu_module	P2	2	docs/design/gpu.md	lib	The module gpu: the GPU layer with the realizations of its platform.
 t3dd_shader	P2	2	docs/design/shaders-et-pipelines.md	lib	Shader front ends (Slang and Rust), pipeline creation at load time and on-disk pipeline cache.
-t3dd_render_graph	P2	2	docs/design/render-graph.md	lib	Render graph with automatic barriers, transient aliasing and async compute scheduling.
+t3dd_render_graph	P2	2	docs/design/render-graph.md	lib	Render graph: passes declared once, compiled off the image, recorded only when they change; aliasing, tile fusion, cuts and async by measured policy.
 t3dd_present	P2	2	docs/design/presentation.md	lib	Presentation, frame pacing, FPS limiter and latency markers.
 t3dd_geometry	P3	3	docs/design/renderer.md	lib	Meshlet building, quantization, level-of-detail chains and offline cluster hierarchy, ours.
 t3dd_renderer	P3	3	docs/design/renderer.md	lib	GPU-driven renderer: GPU scene, two-pass culling, visibility buffer.

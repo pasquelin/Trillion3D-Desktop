@@ -50,6 +50,9 @@ test-support = []
 # `serde_json` (§3.3.1). No derivation of serde: only its traits, through the adapters.
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
+# The folder of the engine in the folders of the person, where the kept copies and the
+# checkpoints of jobs go by default.
+t3dd_user_folders = { path = "../t3dd_user_folders" }
 # The alignment of a cache line (`CacheAligned`): the marks of the events that every emitter
 # reads and the sorter writes live alone on their line.
 t3dd_alloc = { path = "../t3dd_alloc" }

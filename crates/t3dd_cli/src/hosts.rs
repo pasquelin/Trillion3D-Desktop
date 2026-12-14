@@ -16,9 +16,6 @@ use t3dd_utcp::refusal_of;
 
 use crate::codes::{HOST_AMBIGUOUS, HOST_NONE, HOST_UNREACHABLE};
 
-/// Fixed (format): the extension of the file of an announcement, as a host writes it.
-const ANNOUNCEMENT_EXTENSION: &str = "json";
-
 /// A host announced in the private folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AnnouncedHost {
@@ -60,7 +57,8 @@ pub(crate) fn announced_hosts_where(
     let mut hosts = Vec::new();
     for entry in entries {
         let file = entry?.path();
-        if file.extension().and_then(|extension| extension.to_str()) != Some(ANNOUNCEMENT_EXTENSION)
+        if file.extension().and_then(|extension| extension.to_str())
+            != Some(t3dd_base::JSON_EXTENSION_NAME)
         {
             continue;
         }
@@ -459,7 +457,7 @@ mod tests {
             host: "game".to_owned(),
             project: "demo".to_owned(),
             transport,
-            token_file: dir.join(format!("h{pid}.token")),
+            token_file: dir.join(t3dd_link::token_file_name(pid)),
             max_message_bytes: 65_536,
         }
     }
@@ -478,12 +476,12 @@ mod tests {
             let text = format!(
                 r#"{{"wire":"t3dd.link.v1","pid":{pid},"host":"game","project":"demo","transport":"tcp","port":{port},"token_file":"t","max_message_bytes":65536}}"#
             );
-            std::fs::write(dir.join(format!("h{pid}.json")), text)
+            std::fs::write(dir.join(t3dd_link::announcement_file_name(pid)), text)
         };
         write(20, closed)?;
         write(10, open)?;
         std::fs::write(dir.join("notes.json"), b"[1]")?;
-        std::fs::write(dir.join("h30.token"), b"secret")?;
+        std::fs::write(dir.join(t3dd_link::token_file_name(30)), b"secret")?;
         let hosts = announced_hosts(dir)?;
         let read: Vec<(u32, bool)> = hosts
             .iter()
@@ -509,7 +507,7 @@ mod tests {
         let dir = Path::new("/nowhere");
         let row = |pid| AnnouncedHost {
             announcement: announcement(pid, AnnouncedTransport::Tcp(1), dir),
-            file: dir.join(format!("h{pid}.json")),
+            file: dir.join(t3dd_link::announcement_file_name(pid)),
             reachable: true,
         };
         let none = choose_host(&[], None, dir).err();
@@ -625,7 +623,7 @@ mod tests {
         let launched = launch_host(
             Path::new("/bin/sh"),
             &words,
-            &runtime.join("t3dd"),
+            &runtime.join(t3dd_user_folders::ENGINE_USER_FOLDER),
             (TEST_WAIT_LIMIT, Duration::from_millis(10)),
             &|| false,
         )?;

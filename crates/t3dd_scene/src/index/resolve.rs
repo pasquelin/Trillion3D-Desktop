@@ -346,7 +346,7 @@ mod tests {
         assert!(is_document_path("scenes/level.scene.toml"));
         assert!(is_document_path("scenes/city.scene/scene.toml"));
         assert!(!is_document_path("scenes/city.scene/objects/0a.toml"));
-        assert!(!is_document_path("settings/project.toml"));
+        assert!(!is_document_path(t3dd_settings::PROJECT_FILE));
         assert!(!is_document_path("scene.toml"));
     }
 

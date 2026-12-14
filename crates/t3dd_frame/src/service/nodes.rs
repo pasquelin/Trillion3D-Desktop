@@ -298,7 +298,7 @@ fn say_notes(service: &SettingsService) {
         t3dd_journal::journal!(
             warn,
             "setting",
-            "{}: {}",
+            t3dd_journal::joined_text!("{}", t3dd_journal::CODE_SEPARATOR, "{}"),
             note.code.as_str(),
             &*note.message
         );

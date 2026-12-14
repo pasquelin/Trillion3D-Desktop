@@ -601,7 +601,8 @@ fn a_player_file_of_any_name_is_read_as_json() -> Outcome {
     assert!(
         list.files
             .iter()
-            .any(|row| row.path == "user:player/prefs.cfg" && row.format == "json"),
+            .any(|row| row.path == "user:player/prefs.cfg"
+                && row.format == t3dd_base::JSON_EXTENSION_NAME),
         "{list:?}"
     );
     Ok(())
@@ -806,7 +807,7 @@ fn a_build_without_author_files_refuses_one_before_any_job() {
     let mut host = Host::new(Start::default());
     let migrate = host.run(
         "setting.file.migrate",
-        r#"{"path":"project:settings/project.toml"}"#,
+        &crate::host::path_args(&crate::host::project_file_text()),
     );
     assert_eq!(
         migrate.error_code(),

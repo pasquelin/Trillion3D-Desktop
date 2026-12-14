@@ -817,10 +817,7 @@ impl ModuleDefinition for Budgeted {
         declared.family(t3dd_frame::family::SystemFamily {
             name,
             cadence: t3dd_frame::family::FamilyCadence::EveryStep,
-            default_budget: t3dd_settings::key_default!(
-                ModuleName("budgeted"),
-                BUDGETED_FAMILY_BUDGET
-            ),
+            default_budget: t3dd_settings::key_default!(BUDGETED.name, BUDGETED_FAMILY_BUDGET),
             passes: None,
         });
         Ok(declared)
@@ -2769,7 +2766,10 @@ fn energy_follows_simulated_power_facts_with_a_conductor() {
         call_asleep(
             lent,
             "setting.fact.simulate",
-            r#"{"facts":[{"name":"power.low_power_mode","value":"true"}]}"#,
+            &format!(
+                r#"{{"facts":[{{"name":"{}","value":"true"}}]}}"#,
+                t3dd_settings::fact_names::POWER_LOW_POWER_MODE
+            ),
         )?;
         wait_until(
             lent,

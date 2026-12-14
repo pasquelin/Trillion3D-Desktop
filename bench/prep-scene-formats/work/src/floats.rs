@@ -4,6 +4,8 @@
 
 use crate::data::{self, Rng, Scene};
 use crate::events;
+use crate::fields;
+use crate::forms;
 use bench_runner::timing::{self, Protocol, Timed};
 use serde_json::{Value, json};
 use std::fmt::{Debug, Display, Write as _};
@@ -77,14 +79,19 @@ impl FloatText for Zmij {
 }
 
 /// The formatters, by name, as the whole-file writer calls them.
-pub const WRITERS: [&str; 4] = ["std-display", "std-debug", "ryu", "zmij"];
+pub const WRITERS: [&str; 4] = [
+    fields::STD_DISPLAY,
+    fields::STD_DEBUG,
+    fields::RYU,
+    fields::ZMIJ,
+];
 
 pub fn writer(name: &str) -> Option<Box<dyn FloatText>> {
     Some(match name {
-        "std-display" => Box::new(StdDisplay),
-        "std-debug" => Box::new(StdDebug),
-        "ryu" => Box::new(Ryu(ryu::Buffer::new())),
-        "zmij" => Box::new(Zmij(zmij::Buffer::new())),
+        fields::STD_DISPLAY => Box::new(StdDisplay),
+        fields::STD_DEBUG => Box::new(StdDebug),
+        fields::RYU => Box::new(Ryu(ryu::Buffer::new())),
+        fields::ZMIJ => Box::new(Zmij(zmij::Buffer::new())),
         _ => return None,
     })
 }
@@ -105,7 +112,7 @@ trait Kind: Copy + Display + Debug + FromStr + ryu::Float + zmij::Float + Partia
 }
 
 impl Kind for f32 {
-    const NAME: &'static str = "f32";
+    const NAME: &'static str = fields::F32;
     fn bits(self) -> u64 {
         u64::from(self.to_bits())
     }
@@ -158,7 +165,7 @@ impl Kind for f32 {
 }
 
 impl Kind for f64 {
-    const NAME: &'static str = "f64";
+    const NAME: &'static str = fields::F64;
     fn bits(self) -> u64 {
         self.to_bits()
     }
@@ -210,14 +217,13 @@ impl Kind for f64 {
 /// them, the rest. Written once here; the result quotes them.
 const ANY_PERCENT: u64 = 70;
 const SUBNORMAL_PERCENT: u64 = 20;
-const ALL_PERCENT: u64 = 100;
 
 fn exactness_set<T: Kind>(count: usize, seed: u64) -> Vec<T> {
     let mut rng = Rng::new(seed, &format!("exactness {}", T::NAME));
     let mut out = T::specials();
     out.truncate(count);
     while out.len() < count {
-        let pick = rng.next_u64() % ALL_PERCENT;
+        let pick = rng.next_u64() % bench_runner::WHOLE_PERCENT;
         let bits = rng.next_u64();
         out.push(if pick < ANY_PERCENT {
             T::any(bits)
@@ -241,7 +247,7 @@ fn timing_sets<T: Kind>(count: usize, seed: u64) -> [(&'static str, Vec<T>); 2] 
             any.push(v);
         }
     }
-    [("scene", scene), ("any-finite", any)]
+    [(fields::SCENE, scene), (fields::ANY_FINITE, any)]
 }
 
 /// Whether `text` is a TOML 1.1 float as written: sign, digits without leading zero, a
@@ -276,13 +282,13 @@ fn format_one<T: Kind>(
     z: &mut zmij::Buffer,
 ) {
     match name {
-        "std-display" => {
+        fields::STD_DISPLAY => {
             let _ = write!(out, "{value}");
         }
-        "std-debug" => {
+        fields::STD_DEBUG => {
             let _ = write!(out, "{value:?}");
         }
-        "ryu" => out.push_str(r.format(value)),
+        fields::RYU => out.push_str(r.format(value)),
         _ => out.push_str(z.format(value)),
     }
 }
@@ -292,15 +298,15 @@ fn format_one<T: Kind>(
 fn pass<T: Kind>(name: &str, values: &[T], out: &mut String) -> usize {
     out.clear();
     match name {
-        "std-display" => values.iter().for_each(|v| {
+        fields::STD_DISPLAY => values.iter().for_each(|v| {
             let _ = write!(out, "{v}");
             out.push('\n');
         }),
-        "std-debug" => values.iter().for_each(|v| {
+        fields::STD_DEBUG => values.iter().for_each(|v| {
             let _ = write!(out, "{v:?}");
             out.push('\n');
         }),
-        "ryu" => {
+        fields::RYU => {
             let mut buffer = ryu::Buffer::new();
             values.iter().for_each(|&v| {
                 out.push_str(buffer.format(v));
@@ -353,11 +359,11 @@ fn exactness<T: Kind>(name: &str, values: &[T]) -> Value {
         }
     }
     json!({
-        "formatter": name,
-        "type": T::NAME,
+        fields::FORMATTER: name,
+        fields::TYPE: T::NAME,
         "values": values.len(),
         "read_back_to_the_bit": exact,
-        "not_read_back": wrong,
+        fields::NOT_READ_BACK: wrong,
         "not_read_back_examples": wrong_examples,
         "nan": nans,
         "nan_read_as_nan": nan_kept,
@@ -397,7 +403,7 @@ fn per_value<T: Kind>(
         p,
         &format!("floats {}", T::NAME),
     )? {
-        timing["values_per_pass"] = json!(count);
+        timing[fields::VALUES_PER_PASS] = json!(count);
         out.push(timing);
     }
     Ok(())
@@ -416,20 +422,20 @@ pub fn floats(
     let mut exact = Vec::new();
     let narrow = exactness_set::<f32>(exact_values, seed);
     for name in WRITERS {
-        eprintln!("prep-scene-formats-work: exactness f32 {name}");
+        bench_runner::say!("exactness f32 {name}");
         exact.push(exactness(name, &narrow));
     }
     drop(narrow);
     let wide = exactness_set::<f64>(exact_values, seed);
     for name in WRITERS {
-        eprintln!("prep-scene-formats-work: exactness f64 {name}");
+        bench_runner::say!("exactness f64 {name}");
         exact.push(exactness(name, &wide));
     }
     Ok(json!({
         "protocol": p.to_json(),
-        "timing_values": timing_values,
-        "timing_sets": {
-            "scene": format!(
+        fields::TIMING_VALUES: timing_values,
+        fields::TIMING_SETS: {
+            fields::SCENE: format!(
                 "f32: one in two a rotation component uniform in [{}, {}), else a scale uniform in [{}, {}); f64: a position component uniform in [-{p}, {p})",
                 data::ROTATION_RANGE.0,
                 data::ROTATION_RANGE.1,
@@ -437,16 +443,16 @@ pub fn floats(
                 data::SCALE_RANGE.1,
                 p = data::POSITION_RANGE,
             ),
-            "any-finite": "uniform over the bit patterns, non-finite values drawn again",
+            fields::ANY_FINITE: "uniform over the bit patterns, non-finite values drawn again",
         },
-        "exactness_set": {
+        fields::EXACTNESS_SET: {
             "values_per_type": exact_values,
             "special_values_first": "zeros of both signs, ±1, smallest normal, largest finite, epsilon, smallest and largest subnormal, infinities, NaN with and without payload, the neighbours of MAX, MIN_POSITIVE, 1 and 0.1",
-            "then_percent": { "any_bit_pattern": ANY_PERCENT, "subnormal": SUBNORMAL_PERCENT, "scene": ALL_PERCENT - ANY_PERCENT - SUBNORMAL_PERCENT },
+            "then_percent": { "any_bit_pattern": ANY_PERCENT, "subnormal": SUBNORMAL_PERCENT, fields::SCENE: bench_runner::WHOLE_PERCENT - ANY_PERCENT - SUBNORMAL_PERCENT },
             "read_back_by": "str::parse of the same type",
         },
-        "timings": timings,
-        "exactness": exact,
+        fields::TIMINGS: timings,
+        fields::EXACTNESS: exact,
     }))
 }
 
@@ -460,7 +466,7 @@ pub fn whole_file(scene: &Scene, p: Protocol) -> Result<Value, String> {
     for (name, out) in WRITERS.iter().zip(outputs.iter_mut()) {
         let mut floats = writer(name).ok_or("unknown formatter")?;
         let order = &order;
-        cases.push(Timed::new(format!("toml-file/{name}"), move || {
+        cases.push(Timed::new(forms::toml_file_case(name), move || {
             out.clear();
             data::write_toml(scene, order, None, floats.as_mut(), out);
             Ok(())
@@ -470,7 +476,7 @@ pub fn whole_file(scene: &Scene, p: Protocol) -> Result<Value, String> {
     drop(cases);
     let reference = WRITERS
         .iter()
-        .position(|n| *n == "std-debug")
+        .position(|n| *n == fields::STD_DEBUG)
         .and_then(|k| outputs.get(k));
     let mut files = Vec::new();
     for ((name, out), mut timing) in WRITERS.iter().zip(&outputs).zip(timings) {
@@ -478,16 +484,16 @@ pub fn whole_file(scene: &Scene, p: Protocol) -> Result<Value, String> {
         if let Some(problem) = read.differs(&expected, &format!("the file written by {name}")) {
             return Err(problem);
         }
-        timing["bytes"] = json!(out.len());
-        timing["same_bytes_as_std_debug"] = json!(reference == Some(out));
+        timing[fields::BYTES] = json!(out.len());
+        timing[fields::SAME_BYTES_AS_STD_DEBUG] = json!(reference == Some(out));
         files.push(timing);
     }
     Ok(json!({
         "protocol": p.to_json(),
-        "objects": scene.objects.len(),
+        fields::OBJECTS: scene.objects.len(),
         "expected_checksum": expected.to_json(),
-        "read_back": "each file read by toml_parser (direct form): checksum equal to the expected one",
-        "timings": files,
+        fields::READ_BACK: "each file read by toml_parser (direct form): checksum equal to the expected one",
+        fields::TIMINGS: files,
     }))
 }
 

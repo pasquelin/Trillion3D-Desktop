@@ -7,6 +7,7 @@ use std::thread;
 
 use t3dd_math::draw;
 
+use t3dd_base::Fnv;
 use t3dd_base::test_support::Outcome;
 
 /// The fixture: the published vectors, the first cases and the fold of every case.
@@ -14,10 +15,6 @@ const FIXTURE: &str = include_str!("fixtures/counter_draw.txt");
 
 /// The number of keys and counters of the fixture.
 const CASES: u64 = 10_000;
-
-/// The start and the multiplier of the fold of every word (those of FNV-1a on 64 bits).
-const FOLD_START: u64 = 0xCBF2_9CE4_8422_2325;
-const FOLD_MULTIPLIER: u64 = 0x0000_0100_0000_01B3;
 
 /// Case `i` of the fixture: a key and a counter spread over all their bits.
 fn case(i: u64) -> (u64, u128) {
@@ -70,14 +67,15 @@ fn counter_random_matches_fixture() -> Outcome {
     }
     assert_eq!(published, 3);
     assert!(first_cases > 0);
-    let mut fold = FOLD_START;
+    // The fold of every word: FNV-1a on 64 bits, each word mixed whole (the one of the engine).
+    let mut fold = Fnv::start();
     for i in 0..CASES {
         let (key, counter) = case(i);
         for w in draw::block(key, counter) {
-            fold = (fold ^ u64::from(w)).wrapping_mul(FOLD_MULTIPLIER);
+            fold = fold.whole(u64::from(w));
         }
     }
-    assert_eq!(Some(fold), digest);
+    assert_eq!(Some(fold.value()), digest);
     Ok(())
 }
 

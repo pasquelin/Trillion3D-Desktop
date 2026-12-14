@@ -31,7 +31,7 @@ fn opening_cost_under_the_system_allocator() {
             "objc2 checks every message under debug assertions, which allocates: run under the profile bridge-alloc"
         );
     }
-    let Some(first) = fresh_series(TEST, Series::Defaults) else {
+    let Some([first]) = fresh_series(TEST, [Series::Defaults]) else {
         eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
         return;
     };

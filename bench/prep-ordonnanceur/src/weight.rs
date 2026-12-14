@@ -9,18 +9,21 @@
 //! turns from one repetition to the next. Then one release build of each, for its size. The
 //! sources of the dependencies were fetched before the measure; the builds run `--offline`.
 
-use crate::failed;
-use crate::params::Params;
+use crate::fields;
+use crate::params::{F_REPEATS_SETTING, Params};
+use crate::percentiles::add_percentiles;
 use bench_runner::{Context, PINNED_RELEASE, Stop, config_args};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 /// The witness, relative to the root.
-pub const WITNESS: &str = "bench/prep-ordonnanceur/weight";
+pub const WITNESS: &str = bench_runner::timed_folder!("weight");
 /// Where its copies are built, relative to the root.
-const BUILDS: &str = "target/bench/prep-ordonnanceur-weight";
+const BUILDS: &str = bench_runner::timed_build_folder!("weight");
 /// The program the witness builds.
-const PROGRAM: &str = "prep-ordonnanceur-weight";
+const PROGRAM: &str = bench_runner::timed_program_name!("weight");
+/// Fixed (structure): the build folder of a copy, in its own folder.
+const TARGET: &str = "target";
 /// The files of the witness that a copy needs.
 const FILES: [&str; 3] = ["Cargo.toml", "Cargo.lock", "src/main.rs"];
 /// The three variants of the demand: name, features.
@@ -38,10 +41,10 @@ const EDIT: &str = "\n// An edit, for the incremental build of part F.\n";
 /// A fresh copy of the witness in `to`.
 fn copy_witness(root: &Path, to: &Path) -> Result<(), Stop> {
     let _absent = std::fs::remove_dir_all(to);
-    std::fs::create_dir_all(to.join("src")).map_err(|e| failed(to, e))?;
+    std::fs::create_dir_all(to.join("src")).map_err(bench_runner::failed_on(to))?;
     for file in FILES {
         let from = root.join(WITNESS).join(file);
-        std::fs::copy(&from, to.join(file)).map_err(|e| failed(&from, e))?;
+        std::fs::copy(&from, to.join(file)).map_err(bench_runner::failed_on(&from))?;
     }
     Ok(())
 }
@@ -53,7 +56,7 @@ fn build_args(folder: &Path, features: &str, release: bool) -> Vec<String> {
         "--locked".to_owned(),
         "--offline".to_owned(),
         "--target-dir".to_owned(),
-        folder.join("target").to_string_lossy().into_owned(),
+        folder.join(TARGET).to_string_lossy().into_owned(),
     ];
     if release {
         args.push("--release".to_owned());
@@ -88,32 +91,27 @@ fn build(folder: &Path, features: &str, release: bool, log: &Path) -> Result<f64
 fn statistics(values: &[f64]) -> Value {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let q = |p: f64| bench_runner::quantile(&sorted, p);
-    json!({
-        "count": sorted.len(),
-        "samples": values,
-        "mean": bench_runner::mean(values),
-        "min": sorted.first(),
-        "p10": q(0.10),
-        "q1": q(0.25),
-        "p50": q(0.50),
-        "q3": q(0.75),
-        "p90": q(0.90),
-        "p99": q(0.99),
-        "p999": q(0.999),
-        "max": sorted.last(),
-        "iqr": q(0.75) - q(0.25),
-    })
+    let mut out = Map::new();
+    out.insert(fields::COUNT.into(), json!(sorted.len()));
+    out.insert("samples".into(), json!(values));
+    out.insert(fields::MEAN.into(), json!(bench_runner::mean(values)));
+    out.insert(fields::MIN.into(), json!(sorted.first()));
+    add_percentiles(
+        &mut out,
+        &|p| bench_runner::quantile(&sorted, p),
+        json!(sorted.last()),
+    );
+    Value::Object(out)
 }
 
 pub fn run(context: &Context, p: &Params) -> Result<Value, Stop> {
-    let stamp = context
-        .raw
-        .file_name()
-        .map_or_else(|| "run".to_owned(), |n| n.to_string_lossy().into_owned());
+    let stamp = context.raw.file_name().map_or_else(
+        || fields::RUN.to_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    );
     let copies = Copies(context.root.join(BUILDS).join(stamp));
     let base = &copies.0;
-    let repeats = usize::try_from(p.whole("F_REPEATS")?).unwrap_or(1);
+    let repeats = usize::try_from(p.whole(F_REPEATS_SETTING)?).unwrap_or(1);
     let mut cold: Vec<Vec<f64>> = vec![Vec::new(); VARIANTS.len()];
     let mut incremental: Vec<Vec<f64>> = vec![Vec::new(); VARIANTS.len()];
     for repeat in 0..repeats {
@@ -123,17 +121,18 @@ pub fn run(context: &Context, p: &Params) -> Result<Value, Stop> {
             copy_witness(&context.root, &folder)?;
             let log = |what: &str| context.raw.join(format!("f-{name}-{repeat}-{what}.log"));
             cold[k].push(build(&folder, features, false, &log("cold"))?);
-            let timings = folder.join("target/cargo-timings/cargo-timing.html");
+            let timings = folder.join(TARGET).join("cargo-timings/cargo-timing.html");
             let kept = context
                 .raw
                 .join(format!("f-{name}-{repeat}-cold-timings.html"));
-            std::fs::copy(&timings, &kept).map_err(|e| failed(&timings, e))?;
+            std::fs::copy(&timings, &kept).map_err(bench_runner::failed_on(&timings))?;
             let main = folder.join("src/main.rs");
-            let mut source = std::fs::read_to_string(&main).map_err(|e| failed(&main, e))?;
+            let mut source =
+                std::fs::read_to_string(&main).map_err(bench_runner::failed_on(&main))?;
             source.push_str(EDIT);
-            std::fs::write(&main, source).map_err(|e| failed(&main, e))?;
+            std::fs::write(&main, source).map_err(bench_runner::failed_on(&main))?;
             incremental[k].push(build(&folder, features, false, &log("incremental"))?);
-            std::fs::remove_dir_all(&folder).map_err(|e| failed(&folder, e))?;
+            std::fs::remove_dir_all(&folder).map_err(bench_runner::failed_on(&folder))?;
         }
     }
     let mut variants = Vec::new();
@@ -142,11 +141,11 @@ pub fn run(context: &Context, p: &Params) -> Result<Value, Stop> {
         copy_witness(&context.root, &folder)?;
         let log = context.raw.join(format!("f-{name}-release.log"));
         let seconds = build(&folder, features, true, &log)?;
-        let program = folder.join("target/release").join(PROGRAM);
+        let program = bench_runner::released_program(&folder.join(TARGET), PROGRAM);
         let bytes = std::fs::metadata(&program)
-            .map_err(|e| failed(&program, e))?
+            .map_err(bench_runner::failed_on(&program))?
             .len();
-        std::fs::remove_dir_all(&folder).map_err(|e| failed(&folder, e))?;
+        std::fs::remove_dir_all(&folder).map_err(bench_runner::failed_on(&folder))?;
         variants.push(json!({
             "variant": name,
             "features": features,

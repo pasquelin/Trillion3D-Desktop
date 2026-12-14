@@ -61,6 +61,10 @@ use crate::spatial::table::{HierarchyTable, NONE, NodeEntry, Slot, UNPLACED};
 use crate::storage::as_index;
 use crate::{BundleValue, BundleVisitor, ComponentBundle};
 
+/// Fixed (format): the name the journal lines of a table of the hierarchy that could not follow
+/// start with.
+const HIERARCHY_NOT_KEPT_LINE: &str = "spatial.hierarchy_not_kept";
+
 /// The keys of the types of the module `spatial` in a build, read at each call.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SpatialKeys {
@@ -298,7 +302,8 @@ impl StructureObserver for HierarchyKeeper {
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
-                "spatial.hierarchy_not_kept: the table of the hierarchy could not read an application of changes of structure ({}); it is as it was before it",
+                line = HIERARCHY_NOT_KEPT_LINE,
+                "the table of the hierarchy could not read an application of changes of structure ({}); it is as it was before it",
                 t3dd_base::HasErrorCode::code(&error)
             );
         }
@@ -315,7 +320,8 @@ impl StructureObserver for HierarchyKeeper {
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
-                "spatial.hierarchy_not_kept: the table of the hierarchy could not follow the rows that changed place ({}); the propagation reads their former places until the next move",
+                line = HIERARCHY_NOT_KEPT_LINE,
+                "the table of the hierarchy could not follow the rows that changed place ({}); the propagation reads their former places until the next move",
                 t3dd_base::HasErrorCode::code(&error)
             );
         }

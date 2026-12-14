@@ -6,24 +6,25 @@
 //! `prep-reglages-lecture` (`gdt-cpus`, the library `ordonnanceur.md` retains; the cache line on
 //! macOS by `sysctl`, the page by `getconf`), and the memory by `sysctl hw.memsize` on macOS.
 
+use crate::fields;
 use bench_runner::{CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS};
 use serde_json::{Value, json};
 
 /// A trait as the result writes it: its value, or why it was not read.
 fn written(read: Result<Value, String>) -> Value {
     match read {
-        Ok(value) => json!({ "read": true, "value": value }),
+        Ok(value) => json!({ "read": true, fields::VALUE: value }),
         Err(why) => json!({ "read": false, "why": why }),
     }
 }
 
 /// The physical memory of this machine: `sysctl -n hw.memsize` on macOS; elsewhere the pages of
 /// the memory times their size (`getconf _PHYS_PAGES`, `getconf PAGESIZE`). How it was read.
-fn memory(page: &Result<u64, String>) -> (Result<u64, String>, &'static str) {
+fn memory(page: &Result<u64, String>) -> (Result<u64, String>, String) {
     if cfg!(target_os = "macos") {
-        let how = "sysctl -n hw.memsize";
-        let read = bench_runner::text("sysctl", &["-n", "hw.memsize"]);
-        (bench_runner::bytes_from(read, how, "a size"), how)
+        let how = format!("sysctl -n {}", bench_runner::MEMORY_BYTES_KEY);
+        let read = bench_runner::text("sysctl", &["-n", bench_runner::MEMORY_BYTES_KEY]);
+        (bench_runner::bytes_from(read, &how, "a size"), how)
     } else {
         let how = "getconf _PHYS_PAGES times getconf PAGESIZE";
         let pages = bench_runner::bytes_from(
@@ -38,7 +39,7 @@ fn memory(page: &Result<u64, String>) -> (Result<u64, String>, &'static str) {
             (Err(e), _) => Err(e),
             (_, Err(e)) => Err(format!("{how}: the page: {e}")),
         };
-        (bytes, how)
+        (bytes, how.to_owned())
     }
 }
 
@@ -56,7 +57,7 @@ fn levels_of(info: &gdt_cpus::CpuInfo) -> Value {
     let per_kind: Vec<Value> = KINDS
         .iter()
         .filter(|kind| info.kind_core_counts[kind.index()] > 0)
-        .map(|kind| json!({ "kind": kind.to_string(), "cores": info.kind_core_counts[kind.index()] }))
+        .map(|kind| json!({ fields::KIND: kind.to_string(), "cores": info.kind_core_counts[kind.index()] }))
         .collect();
     json!({
         "levels": per_kind.len(),
@@ -66,6 +67,9 @@ fn levels_of(info: &gdt_cpus::CpuInfo) -> Value {
                       logical processors of the performance kind",
     })
 }
+
+/// Why a cache is unread: `gdt-cpus` read its size as 0, its word for a value it did not read.
+const NO_SIZE: &str = "gdt-cpus read no size (0)";
 
 /// One cache as `gdt-cpus` read it, its line being `line` when the bench reads the line itself
 /// (macOS): unread when its size or its line is 0, `gdt-cpus`'s word for a value it did not
@@ -77,7 +81,7 @@ fn cache_of(c: &gdt_cpus::CacheInfo, line: Option<&Result<u64, String>>) -> Valu
         None => Ok(u64::from(c.line_bytes)),
     };
     written(match line {
-        _ if c.size_bytes == 0 => Err("gdt-cpus read no size (0)".to_owned()),
+        _ if c.size_bytes == 0 => Err(NO_SIZE.to_owned()),
         Ok(0) => Err("gdt-cpus read no line (0)".to_owned()),
         Ok(line) => Ok(json!({ "size_bytes": c.size_bytes, "line_bytes": line })),
         Err(why) => Err(format!("the line: {why}")),
@@ -105,7 +109,7 @@ fn caches_of(
             .map(|c| u64::from(c.line_bytes))
             .fold(widest, u64::max);
         per_kind.push(json!({
-            "kind": kind.to_string(),
+            fields::KIND: kind.to_string(),
             "l1d": cache_of(read[0], line),
             "l1i": cache_of(read[1], line),
             "l2": cache_of(read[2], line),
@@ -116,7 +120,7 @@ fn caches_of(
         .iter()
         .map(|d| {
             written(if d.size_bytes == 0 {
-                Err("gdt-cpus read no size (0)".to_owned())
+                Err(NO_SIZE.to_owned())
             } else {
                 Ok(json!(d.size_bytes))
             })

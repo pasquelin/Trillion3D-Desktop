@@ -1,0 +1,115 @@
+# The render graph
+
+The render graph orders the work of the graphics card for each image of an output (a window, or
+an image rendered off screen). Each pass says once what it reads and writes; the graph deduces
+the order of the passes, the synchronizations between them and the memory of their working
+images. It is the module `render_graph`, which requires the module `gpu`.
+
+## What it does for you
+
+- **Compiled once, kept.** The graph of an output is compiled when its passes change, never at
+  each image. An image whose passes did not change records nothing again: unchanged passes reuse
+  their commands of the image before.
+- **Nothing drawn twice.** A view that keeps its output (the 3D view of the editor, say) and
+  whose inputs did not change is not submitted at all, nor are the passes that serve only it.
+- **Shared memory.** Working images that do not live at the same time share their memory, on
+  every graphics API, in one arena per graphics card shared by all its windows.
+- **Synchronizations by measure.** Whether the synchronizations are precise or coarse is decided
+  per graphics card by a table of policy; a card never measured takes the precise ones.
+
+## Declaring passes
+
+A module that draws gives an output a *contribution*: its working images and buffers, the
+resources it imports from outside the graph (the image of a window), the ones it exports (the
+image of a view), and its passes. Each use of a pass is a typed call that gives back a token;
+the token is the only way to the index a shader reads the resource by, or to the texture or the
+buffer a copy names. A token resolves only in its own pass, of its own contribution: any other
+gives the neutral image of the card, and is counted.
+
+```rust
+let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+let scene = builder.texture(name("scene"), &desc);
+let window = builder.import_texture(name("window"), imported, Use::Undefined, Use::Present);
+let mut pass = builder.pass(name("draw"));
+pass.color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+pass.record(Box::new(Draw));
+let mut pass = builder.pass(name("show"));
+pass.copy_from(DeclaredResource::Texture(scene));
+pass.copy_to(DeclaredResource::Texture(window));
+pass.record(Box::new(Show));
+sink.deposit(output, builder.finish()?)?;
+```
+
+Withdrawing a contribution (`sink.withdraw`) is depositing it empty; once an output has no
+contribution left, its graph stops and its working memory is given back.
+
+A pass gives a *stamp* of what its recording depends on besides the graph. A pass without one
+records at every image (always right, counted by `render_graph.status`). Give one to every pass
+that can: it is what lets an unchanged image record nothing.
+
+A pass that reads an image block (the camera of a view) records at every image for now.
+
+An imported image or buffer whose producer is gone (another process ended) is read, until it
+comes back, through the neutral image or buffer of the card, all zeros: by its index, and by the
+range of a buffer read (the bytes of the neutral buffer, `render_graph.neutral.buffer_bytes`,
+256 by default). A pass that writes it, or copies
+from it, is skipped: a copy is never given a neutral object. No image is lost for it.
+
+A pass that works on many items (`splittable(items)`) is cut into units recorded in parallel:
+as many as its recorded weight asks, at most as many as its items and the cores of the machine.
+`render_graph.record.split = false` keeps every pass in one unit.
+
+An optional pass switched off (`render_graph.pass.disable`) stays off in the graphs compiled
+after, until it is switched on again; the switch is taken at the next image, even while an image
+runs.
+
+## Memory over time
+
+A window made smaller keeps the capacity of its graph for `render_graph.extent.shrink_after_ms`,
+then a smaller graph gives the memory back. The working memory of a graphics card that no window
+needs any more is given back after `render_graph.memory.release_after_ms`.
+
+## Events
+
+| Event | When |
+|-------|------|
+| `render_graph.compiled` | a new graph of an output is ready |
+| `render_graph.compile_failed` | a compilation was refused; the graph in place stays |
+| `render_graph.pass_skipped` | passes were skipped since the last service, counted |
+| `render_graph.import_lost` | an imported image or buffer lost its producer; a neutral image or buffer, all zeros, is read instead, and a pass that writes it or copies from it is skipped |
+| `render_graph.pass_state_changed` | an optional pass was switched on or off |
+| `render_graph.declared_unused` | a use a pass never bound during `render_graph.unused.window_ms` of its recordings; said only |
+
+## Commands
+
+| Command | What it does |
+|---------|--------------|
+| `render_graph.status` | each graphics card and its working memory; each output with its `shape_key`, extent, capacity, last refused compilation (its code, pass and resource) and counts; what is blocked, and what it waits for |
+| `render_graph.output.list` | the outputs: identifier, name, graphics card, contributions, passes, capacity, `shape_key` (what shapes the graph, which changes only when the graph is compiled again) |
+| `render_graph.graph.get` | the compiled graph of an output; `detail` says how much: `summary` (its counts and memory, the default), `passes` (its passes in order, their units), `full` (their uses, the synchronizations of each boundary, the resources) |
+| `render_graph.graph.check` | replays the graph against the strictest model of the graphics APIs |
+| `render_graph.pass.list` | the passes: contribution, kind, queue, units, what the last image did with each, the size of its recorded commands |
+| `render_graph.pass.get` | one pass, named by `pass`: its uses, synchronizations, group of skip and stamp |
+| `render_graph.pass.enable`, `render_graph.pass.disable` | switches an optional pass, named by `pass`, and its group |
+| `render_graph.resource.list` | the resources: kind, description, life, place in the working memory, the resources sharing it |
+| `render_graph.resource.get` | one resource, named by `resource`, and the passes that use it |
+| `render_graph.memory.get` | the working memory of each graphics card and of each output, or of one `output`: all of it and for one image in flight (`region_arena_bytes`), its lower bound, its resources by range |
+| `render_graph.memory.trim` | gives back the working memory held past what the graphs in place need |
+| `render_graph.stats.read` | the counts of the images and of the compilations of an output, each named, and the passes culled |
+| `render_graph.timing.read` | the processor time of the plan, the recording and the gathering of each recent image, at most `images`; the times of the passes on the card once the card's timers are read |
+| `render_graph.policy.list`, `render_graph.policy.set` | the table of policy of each graphics card, or of one `device`: each line its kind, choice, how it was decided and its measured gain; forcing one of its lines, in the words the list writes |
+
+A setting that changes the shape of the graphs (`order`, `alias.mode`, `cuts.mode`,
+`arena.scope`, `memory.warn_permille`, `limits.*`, `timing.per_pass`) compiles them again; the
+others (`kept.enabled`, `skip_unchanged`, `record.split`) are read by the next image, without a
+compilation.
+
+The settings `render_graph.*` are listed with their defaults by `setting.list`. They enter the
+Settings window of the editor once the editor's engine runs the render graph (with the output of
+its windows going through the graph); until then they are changed by `setting.set`.
+
+A contribution deposited again with the same declarations (the same resources, imports and their
+version cells, passes and uses) compiles nothing: the graph keeps its working memory and its
+resources. The code of its passes is always the one of the new deposit: each pass records once with
+it at the next image, then keeps its commands as before; commands recorded by the old code are never
+replayed.

@@ -2295,7 +2295,7 @@ impl Space {
 /// its stride.
 #[cfg(any(test, feature = "self-test"))]
 pub(crate) fn fingerprint(canvas: &Canvas, viewport: Rect) -> u64 {
-    let mut hash = t3dd_reflect::shape::Fnv::start();
+    let mut hash = t3dd_base::Fnv::start();
     for y in (viewport.y..viewport.bottom()).step_by(FINGERPRINT_STRIDE) {
         for x in (viewport.x..viewport.right()).step_by(FINGERPRINT_STRIDE) {
             hash = hash.bytes(&canvas.pixel(x, y).unwrap_or_default());

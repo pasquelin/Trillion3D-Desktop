@@ -46,25 +46,16 @@ pub struct GpuLimits {
     pub copy_row_pitch_align_bytes: u32,
 }
 
-/// A limit of bytes as a step, at least 1.
-pub(crate) const fn widen_limit(limit: u32) -> u64 {
-    if limit == 0 { 1 } else { limit as u64 }
+/// A limit of bytes as a step: a limit of zero counts as one, the one writing of that rule.
+#[inline]
+pub(crate) const fn step_of_limit(limit: u32) -> u32 {
+    if limit == 0 { 1 } else { limit }
 }
 
-/// The least common multiple of `a` and `b`, both at least 1, by Euclid's algorithm: no power of
-/// two is assumed.
-pub(crate) const fn least_common_multiple(a: u64, b: u64) -> u64 {
-    let (mut x, mut y) = (a, b);
-    while y != 0 {
-        let rest = x % y;
-        x = y;
-        y = rest;
-    }
-    // `x` is 0 only when both are: their multiple is then 0 too.
-    match a.checked_div(x) {
-        Some(part) => part * b,
-        None => 0,
-    }
+/// A limit of bytes as a step of 64 bits, at least 1 ([`step_of_limit`]).
+#[inline]
+pub(crate) const fn widen_limit(limit: u32) -> u64 {
+    step_of_limit(limit) as u64
 }
 
 /// The memory of an adapter, read at the listing.

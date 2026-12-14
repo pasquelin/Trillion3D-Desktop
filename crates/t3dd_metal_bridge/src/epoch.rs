@@ -35,6 +35,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+pub use t3dd_gpu_words::BatchKind;
+
 use crate::BridgeError;
 use crate::device::DeviceId;
 use crate::queue::{NativeQueue, TimelineValues};
@@ -61,17 +63,6 @@ const NOT_BLOCKED: u64 = 0;
 fn parity(epoch: u64) -> usize {
     // `OPEN_EPOCHS` is 2: the remainder fits any index type.
     (epoch % OPEN_EPOCHS as u64) as usize
-}
-
-/// What a batch is, for the report of a blocked epoch: a batch of an image closes within its
-/// image; a batch of loading or of background work may stay open long without fault, and has
-/// its own delay (`gpu.epoch.stall_ms`, `gpu.epoch.background_stall_ms`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BatchKind {
-    /// A batch encoded in an image.
-    Frame,
-    /// A batch of loading, of background work, or of a kept form encoded off the image.
-    Background,
 }
 
 /// The epochs of one device.
@@ -705,7 +696,7 @@ pub(crate) mod tests {
         let epochs = epochs(1, 4);
         let timelines = QueueTimelines::new(1, 0);
         let values = TestValues::new(&timelines);
-        let guard = epochs.open(BatchKind::Frame);
+        let guard = epochs.open(BatchKind::Image);
         assert_eq!(guard.epoch(), FIRST_EPOCH);
         // Epoch 0 had no batch: it closes, E moves to 2.
         let report = epochs.service(&values).must();
@@ -740,7 +731,7 @@ pub(crate) mod tests {
             "an epoch closed before any submission is reached"
         );
         // E = 3: a batch of epoch 3 submits on queue 1.
-        let guard = epochs.open(BatchKind::Frame);
+        let guard = epochs.open(BatchKind::Image);
         let signaled = submit(&timelines, 1);
         drop(guard);
         epochs.service(&values).must(); // closes 2, E = 4
@@ -766,7 +757,7 @@ pub(crate) mod tests {
         let timelines = QueueTimelines::new(1, 0);
         let values = TestValues::new(&timelines);
         for _ in 0..6 {
-            let guard = epochs.open(BatchKind::Frame);
+            let guard = epochs.open(BatchKind::Image);
             submit(&timelines, 0);
             drop(guard);
             epochs.service(&values).must();
@@ -984,10 +975,10 @@ pub(crate) mod tests {
                 } else if guard.is_none() {
                     match step % 3 {
                         0 => read = epochs.open_read(),
-                        1 => epochs.open_count(read, BatchKind::Frame),
+                        1 => epochs.open_count(read, BatchKind::Image),
                         _ => {
-                            if epochs.open_confirm(read, BatchKind::Frame) {
-                                guard = Some(epochs.guard(read, BatchKind::Frame));
+                            if epochs.open_confirm(read, BatchKind::Image) {
+                                guard = Some(epochs.guard(read, BatchKind::Image));
                             }
                         }
                     }

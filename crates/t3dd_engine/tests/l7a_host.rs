@@ -396,7 +396,7 @@ fn file_value_out_of_bounds_reported_with_its_range() {
         Err(error) => t3dd_engine::error_text(&error),
     };
     assert!(refused.contains("engine.file_refused"), "{refused}");
-    assert!(refused.contains("settings/project.toml"), "{refused}");
+    assert!(refused.contains(t3dd_settings::PROJECT_FILE), "{refused}");
     assert!(
         refused.contains(&NAME_MAX_BYTES_HIGHEST.to_string()),
         "the range is said: {refused}"
@@ -2166,7 +2166,8 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
         &mut host,
         "setting.project.set",
         &format!(
-            r#"{{"name":"memory.pressure.available_critical_cap_bytes","value":"{}"}}"#,
+            r#"{{"name":"{}","value":"{}"}}"#,
+            MemoryPressureSettings::AVAILABLE_CRITICAL_CAP_BYTES_NAME,
             cap + 2
         ),
     );

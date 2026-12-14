@@ -3,19 +3,17 @@
 
 use crate::checksum::Checksum;
 use crate::events::{self, Blocks, Form};
+use crate::fields;
+use crate::forms::{self, FORMS};
 use crate::{serde_forms, trees};
 use bench_runner::timing::{self, Protocol, Timed};
 use memchr::memmem;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-/// The file forms, by extension.
-pub const FORMS: [&str; 4] = ["toml", "jsonl", "ron", "kdl"];
-
-/// One candidate reading: its id, the form it reads, and how.
+/// One candidate reading: its id, and how; the form it reads follows from its id.
 pub struct Case {
     pub id: &'static str,
-    pub form: &'static str,
     how: How,
 }
 
@@ -29,45 +27,38 @@ enum How {
     KdlTree,
 }
 
-pub const CASES: [Case; 8] = [
+/// The cases, each read by its place in [`forms::READ_CASES`], the one list of their ids.
+pub const CASES: [Case; forms::READ_CASES.len()] = [
     Case {
-        id: "toml_parser/direct/whole",
-        form: "toml",
+        id: forms::READ_CASES[0],
         how: How::Whole(Form::Direct),
     },
     Case {
-        id: "toml_parser/direct/blocks",
-        form: "toml",
+        id: forms::READ_CASES[1],
         how: How::Blocks(Form::Direct),
     },
     Case {
-        id: "toml_parser/value-events/whole",
-        form: "toml",
+        id: forms::READ_CASES[2],
         how: How::Whole(Form::ValueEvents),
     },
     Case {
-        id: "toml_parser/value-events/blocks",
-        form: "toml",
+        id: forms::READ_CASES[3],
         how: How::Blocks(Form::ValueEvents),
     },
     Case {
-        id: "toml/tree",
-        form: "toml",
+        id: forms::READ_CASES[4],
         how: How::TomlTree,
     },
     Case {
-        id: "serde_json/jsonl",
-        form: "jsonl",
+        id: forms::READ_CASES[5],
         how: How::Jsonl,
     },
     Case {
-        id: "ron/serde",
-        form: "ron",
+        id: forms::READ_CASES[6],
         how: How::Ron,
     },
     Case {
-        id: "kdl/tree",
-        form: "kdl",
+        id: forms::READ_CASES[7],
         how: How::KdlTree,
     },
 ];
@@ -77,6 +68,11 @@ pub fn case(id: &str) -> Option<&'static Case> {
 }
 
 impl Case {
+    /// The file form it reads.
+    pub fn form(&self) -> &'static str {
+        forms::form_of(self.id)
+    }
+
     /// One reading of `text`.
     pub fn read(
         &self,
@@ -105,7 +101,7 @@ pub fn expected_file(dir: &Path, objects: usize) -> PathBuf {
 }
 
 pub fn load(path: &Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+    std::fs::read_to_string(path).map_err(bench_runner::io_failed_on(path))
 }
 
 /// The expected checksum written by the generation.
@@ -118,8 +114,8 @@ pub fn expected(dir: &Path, objects: usize) -> Result<Checksum, String> {
             .ok_or(format!("{}: no {key}", path.display()))
     };
     Ok(Checksum {
-        objects: whole("objects")?,
-        blocks: whole("blocks")?,
+        objects: whole(fields::OBJECTS)?,
+        blocks: whole(fields::BLOCKS)?,
         numbers: whole("numbers")?,
         number_bits: value["number_bits"]
             .as_str()
@@ -149,11 +145,11 @@ pub fn read(
             .map(|id| case(id).ok_or(format!("unknown case {id}")))
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
-            .filter(|c| !skip.contains(&format!("{}@{n}", c.id)))
+            .filter(|c| !skip.contains(&forms::sized_case(c.id, n)))
             .collect();
         let mut texts: Vec<(&str, String)> = Vec::new();
         for form in FORMS {
-            if chosen.iter().any(|c| c.form == form) {
+            if chosen.iter().any(|c| c.form() == form) {
                 texts.push((form, load(&file(dir, n, form))?));
             }
         }
@@ -166,7 +162,7 @@ pub fn read(
         };
         let mut cases = Vec::new();
         for c in &chosen {
-            let text = text_of(c.form);
+            let text = text_of(c.form());
             let mut blocks = Blocks::default();
             let finder = &finder;
             let expected = &expected;
@@ -181,9 +177,9 @@ pub fn read(
             .iter()
             .map(|(f, t)| ((*f).to_owned(), json!(t.len())))
             .collect();
-        out.push(json!({ "objects": n, "bytes": bytes, "timings": timings }));
+        out.push(json!({ fields::OBJECTS: n, fields::BYTES: bytes, fields::TIMINGS: timings }));
     }
-    Ok(json!({ "protocol": p.to_json(), "block_chunk_bytes": chunk, "sizes": out }))
+    Ok(json!({ "protocol": p.to_json(), "block_chunk_bytes": chunk, fields::SIZES: out }))
 }
 
 /// One reading of `id` (or, for `baseline/<form>`, the file loaded and nothing read): the
@@ -191,14 +187,24 @@ pub fn read(
 pub fn peak(dir: &Path, n: usize, id: &str, chunk: usize) -> Result<Value, String> {
     if let Some(form) = id.strip_prefix("baseline/") {
         let text = load(&file(dir, n, form))?;
-        return Ok(json!({ "case": id, "bytes": std::hint::black_box(text).len() }));
+        return Ok(json!({ fields::CASE: id, fields::BYTES: std::hint::black_box(text).len() }));
     }
     let c = case(id).ok_or(format!("unknown case {id}"))?;
-    let text = load(&file(dir, n, c.form))?;
+    let text = load(&file(dir, n, c.form()))?;
     let expected = expected(dir, n)?;
     let sum = c.read(&text, chunk, &mut Blocks::default(), &events::finder());
     if let Some(problem) = sum.differs(&expected, id) {
         return Err(problem);
     }
-    Ok(json!({ "case": id, "bytes": text.len(), "checksum": sum.to_json() }))
+    Ok(json!({ fields::CASE: id, fields::BYTES: text.len(), "checksum": sum.to_json() }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_case_is_read_in_the_order_of_the_one_list_of_ids() {
+        assert_eq!(CASES.map(|c| c.id), forms::READ_CASES);
+    }
 }

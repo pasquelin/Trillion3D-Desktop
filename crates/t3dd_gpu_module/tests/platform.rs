@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock};
+use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock};
 use t3dd_command::{Capabilities, HostFacts};
 use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
 use t3dd_gpu::{BackendChoice, GpuSettings};
@@ -22,7 +22,7 @@ static DIRECTORY: &[KnownModule] = &[];
 
 /// The module `gpu` of the platform, written by hand (`PresentModule::new`).
 static PRESENT: PresentModule = PresentModule::new(
-    ModuleName("gpu"),
+    t3dd_gpu::MODULE_NAME,
     &[],
     HostSet::of(&[HostKind::Game]),
     &t3dd_gpu_module::MODULE,
@@ -80,7 +80,7 @@ fn prepared_api(backend: BackendChoice) -> Option<FactValue> {
     let api = match published.get(GPU_API) {
         FactValue::Absent => {
             assert_eq!(
-                host.board().state_of("gpu"),
+                host.board().state_of(t3dd_gpu::MODULE_NAME.0),
                 Some(ModuleState::Blocked {
                     capability: "gpu.adapter"
                 }),

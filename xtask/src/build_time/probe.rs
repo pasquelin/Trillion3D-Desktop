@@ -222,7 +222,7 @@ mod tests {
         // An option to correct: status 2, for a measure alone as for a series.
         assert_eq!(
             absent.err().map(|error| error.exit_status()),
-            Some(crate::error::EXIT_USAGE)
+            Some(t3dd_base::exit_status::USAGE)
         );
 
         // A member a plain build leaves out is refused, unless the build is told more.

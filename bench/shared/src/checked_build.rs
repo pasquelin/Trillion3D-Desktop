@@ -88,7 +88,7 @@ impl CpuLevel {
     pub fn toolchain(&self) -> Result<Value, Stop> {
         Ok(json!({
             "rustc": self.version,
-            "cargo": text_in(&self.read_in, "cargo", &["-V"]).map_err(Stop::Failed)?,
+            "cargo": text_in(&self.read_in, crate::CARGO, &["-V"]).map_err(Stop::Failed)?,
         }))
     }
 }
