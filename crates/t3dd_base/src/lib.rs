@@ -1,8 +1,9 @@
 //! Foundation types: handles, ids, time, errors, module names and hosts, the units every
 //! crate counts in, the one reading of a numeric build setting, the one reading of the
 //! text of a caught panic, the one writing of a set of flags (`define_flags!`) and of the
-//! table of a closed choice (`define_choice_table!`), and the placement of the frame workers
-//! (`Placement`), a choice the reflection and the settings name.
+//! table of a closed choice (`define_choice_table!`), the placement of the frame workers
+//! (`Placement`), a choice the reflection and the settings name, and the one taking of a lock of
+//! the standard library through poison (`sync`).
 //!
 //! Work package P1. Design: `docs/design/core.md` (§3.3, §3.12, §3.13, §3.16, §4;
 //! amendments 2 and 3, §15).
@@ -35,6 +36,8 @@ pub mod noise;
 mod panic_text;
 mod placement;
 mod rate;
+// The locks of the standard library taken through poison, written once (core.md amendment 91).
+pub mod sync;
 // The aids the tests share: the bound of a wait with the option alone, the others behind the
 // debug assertions too (core.md amendment 69 point 7).
 #[cfg(any(test, feature = "test-support"))]
