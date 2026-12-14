@@ -43,15 +43,15 @@ use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{Component, ReflectedValues, TypeRegistry};
 use t3dd_frame::clock::RealAnchor;
-use t3dd_frame::conductor::FrameSettings;
+use t3dd_frame::conductor::{FrameSettings, OutputBoard, WakeHandle};
 use t3dd_frame::publish::{
-    ChannelDecls, CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, SettingsExtraction,
-    SlotSettings, TransformRecord, copy_saturation_threads, flags,
+    CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, SettingsExtraction, SlotSettings,
+    TransformRecord, copy_saturation_threads, flags,
 };
 use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
 use t3dd_frame::settings::{
     COPY_SATURATION_FACT, FrameCadenceSettings, FramePublishProbeSettings, FramePublishSettings,
-    PUBLISH_SETS, publish_threads,
+    OutputBoardSettings, PUBLISH_SETS, publish_threads,
 };
 use t3dd_frame::step::{STEP_RESOURCES, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
@@ -247,9 +247,25 @@ fn display_sets_are_switches_of_the_world() {
 #[test]
 fn a_channel_reads_each_step_apart() {
     let account = account();
-    let mut decls = ChannelDecls::new();
-    let (Ok(lights), Ok(bones)) = (decls.declare::<u32>(account), decls.declare::<u64>(account))
-    else {
+    let board = OutputBoard::new(
+        WakeHandle::of_current_thread(),
+        t3dd_base::MonotonicClock::start(),
+        0,
+        &OutputBoardSettings::default(),
+    );
+    let channels = board.channels();
+    let (Ok(lights), Ok(bones)) = (
+        channels.declare::<u32>(
+            name_key("lights"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        ),
+        channels.declare::<u64>(
+            name_key("bones"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        ),
+    ) else {
         panic!("two channels");
     };
     let mut slot = FrameSlot::new(TrackId::MAIN, 4);

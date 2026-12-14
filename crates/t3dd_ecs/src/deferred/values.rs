@@ -343,7 +343,7 @@ pub(super) fn step_bytes(rank: usize) -> usize {
 /// Bounded, without an allocation for a value the bound admits: the verdicts kept in a fixed
 /// room (`ecs.deferred.judged_room`), the depth by `ecs.deferred.reference_depth`.
 ///
-/// Refused (`reflect.path_too_long`) for a reference deeper than a path can name
+/// Refused (`ecs.reflect_path_too_long`) for a reference deeper than a path can name
 /// (`FIELD_PATH_BYTES`), or for a value whose walk would enter more than `FIELD_PATH_BYTES` ×
 /// (1 + `ecs.deferred.reference_depth`) values one inside the other (docs/design/ecs.md
 /// amendment 34 point 13): the references met before are written, the value is to be dropped.
@@ -419,7 +419,7 @@ fn walk_references(
 /// caller keeps for the values it reads in one pass (the rows of a column): each description
 /// is judged once for them all.
 ///
-/// Refused as `map_entity_references` refuses (`reflect.path_too_long`), the references met
+/// Refused as `map_entity_references` refuses (`ecs.reflect_path_too_long`), the references met
 /// before given: with fresh verdicts (`ReferenceJudgments::new`), it refuses exactly the values
 /// `map_entity_references` refuses, so that a caller that must write all or nothing reads
 /// every value first.

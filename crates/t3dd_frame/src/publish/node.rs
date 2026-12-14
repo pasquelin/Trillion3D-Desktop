@@ -558,8 +558,8 @@ pub(crate) fn say_cases_short(cases: NonZeroU32, places: u32) -> bool {
         t3dd_journal::journal!(
             info,
             "frame",
-            "{}: the publication of a graph of steps holds {} cases for {} places of participants: it runs in {} parts at most",
-            super::codes::PUBLISH_CASES_SHORT.as_str(),
+            code = super::codes::PUBLISH_CASES_SHORT,
+            "the publication of a graph of steps holds {} cases for {} places of participants: it runs in {} parts at most",
             cases.get(),
             places,
             cases.get()
@@ -1098,8 +1098,8 @@ impl Publication {
             t3dd_journal::journal!(
                 info,
                 "frame",
-                "{}: a world without the placement or the display sets publishes nothing: its graph of steps holds no publication",
-                super::codes::PUBLISH_ABSENT.as_str()
+                code = super::codes::PUBLISH_ABSENT,
+                "a world without the placement or the display sets publishes nothing: its graph of steps holds no publication"
             );
             return Ok(None);
         };

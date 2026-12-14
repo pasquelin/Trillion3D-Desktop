@@ -626,8 +626,15 @@ setting event.sort_interval_us
 setting event.source_subscriptions_divisor
 setting frame.cadence.lock
 setting frame.cadence.lock_tolerance_ppm
+setting frame.channels.max
 setting frame.clock.external_timeout_periods
 setting frame.clock_mode
+setting frame.consumers.late_reserve
+setting frame.consumers.max_channels
+setting frame.consumers.max_per_stage
+setting frame.consumers.requests_max
+setting frame.consumers.reserve_growth_max_images
+setting frame.consumers.reserve_margin_images
 setting frame.family.*.budget_permille
 setting frame.family.quota_weight
 setting frame.idle.sleep

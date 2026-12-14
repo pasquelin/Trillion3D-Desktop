@@ -33,8 +33,8 @@ const WORKSPACE_DEPENDENCIES_TABLE: &str = "workspace.dependencies";
 /// The directory of the designs, under the workspace root.
 const DESIGN_DIRECTORY: &str = "docs/design";
 
-/// Extension of a design.
-const DESIGN_EXTENSION: &str = "md";
+/// Extension of a design: a file of Markdown.
+const DESIGN_EXTENSION: &str = conformity_check::layout::MARKDOWN_EXTENSION;
 
 /// The heading of the section of a design that lists its dependencies.
 const STACK_HEADING: &str = "## 10. Stack et dépendances";

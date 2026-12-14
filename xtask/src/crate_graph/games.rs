@@ -41,13 +41,6 @@ const SERVER_HOST: &str = "server";
 /// server host (`core.md` §3.12).
 const SERVER_MODULE: &str = "server";
 
-/// The feature of a game that every build for development turns on (`core.md` §3.2): the
-/// coverage of the settings builds a game with it, to call it through the tool `t3dd`.
-pub(crate) const DEVELOPMENT_FEATURE: &str = "t3dd-development";
-
-/// The feature of a game that the output for test turns on alone (`core.md` §3.2).
-const TEST_FEATURE: &str = "t3dd-test";
-
 /// Where the description comes from, for error messages.
 const ORIGIN: &str = "the resolved graph printed by `cargo metadata`";
 
@@ -248,9 +241,9 @@ fn marks(game: &Package) -> BTreeMap<&str, &'static str> {
         }
         let mark = if !dependency.optional {
             all
-        } else if turned_on_by(TEST_FEATURE, dependency.local_name()) {
+        } else if turned_on_by(t3dd_project::TEST_FEATURE, dependency.local_name()) {
             test
-        } else if turned_on_by(DEVELOPMENT_FEATURE, dependency.local_name()) {
+        } else if turned_on_by(t3dd_project::DEVELOPMENT_FEATURE, dependency.local_name()) {
             development
         } else {
             continue;
@@ -330,7 +323,7 @@ mod tests {
     /// and the effects.
     fn write_workspace(directory: &TemporaryDirectory) -> Result<()> {
         directory.write(
-            "Cargo.toml",
+            crate::workspace::MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\", \"games/*\"]\n",
         );
         let modules = [

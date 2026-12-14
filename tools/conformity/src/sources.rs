@@ -10,7 +10,7 @@
 //! A source file added to the package and not listed here makes every binary refuse, a fresh
 //! one included: the list follows the package, and a test says when it does not.
 
-use conformity_check::layout::{MANIFEST, RUST_FILE_SUFFIX};
+use conformity_check::layout::{MANIFEST, MARKDOWN_EXTENSION, RUST_FILE_SUFFIX, has_extension};
 use conformity_check::{FileFingerprint, fingerprint};
 
 /// The package, relative to the root of the repository, with its last `/`.
@@ -20,7 +20,7 @@ const PACKAGE: &str = "tools/conformity/";
 const CODE_FOLDER: &str = "src/";
 /// The folder of its templates, and the extensions of a template.
 const TEMPLATE_FOLDER: &str = "templates/";
-const TEMPLATE_EXTENSIONS: &[&str] = &[".md", ".txt"];
+const TEMPLATE_EXTENSIONS: &[&str] = &[MARKDOWN_EXTENSION, "txt"];
 
 /// The source at `$path`, relative to the package, with the fingerprint of the bytes of
 /// `$file` when the binary was built: a constant of its own each, so that no evaluation at
@@ -78,7 +78,7 @@ pub fn is_source(path: &str) -> bool {
     let template = rest.starts_with(TEMPLATE_FOLDER)
         && TEMPLATE_EXTENSIONS
             .iter()
-            .any(|extension| rest.ends_with(extension));
+            .any(|extension| has_extension(rest, extension));
     rest == MANIFEST || (!hidden && (code || template))
 }
 

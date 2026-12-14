@@ -150,9 +150,6 @@ const TO_MEASURE_FIELD: &str = "to_measure";
 /// See [`SETTINGS_FIELD`].
 const NAMED_FIELD: &str = "named_constants";
 
-/// The manifest of a game, in its folder.
-const GAME_MANIFEST: &str = "Cargo.toml";
-
 /// The file of the report, in its folder.
 pub const REPORT_FILE: &str = "settings-coverage.json";
 
@@ -347,7 +344,7 @@ pub const NO_GAME: &str = "no game is named: dev.crate_graph.game_workspaces is 
 /// Why the game `game`, in the repository at `root`, cannot be read yet: its manifest is not in
 /// the workspace.
 fn missing(root: &Path, game: &str) -> Option<String> {
-    (!root.join(game).join(GAME_MANIFEST).is_file())
+    (!root.join(game).join(crate::workspace::MANIFEST).is_file())
         .then(|| format!("the game `{game}` has no manifest in the workspace yet"))
 }
 
@@ -359,7 +356,7 @@ fn built_program(
     more: &[&str],
     echo: &mut dyn Write,
 ) -> Result<PathBuf> {
-    let manifest = root.join(package).join(GAME_MANIFEST);
+    let manifest = root.join(package).join(crate::workspace::MANIFEST);
     // Cargo says the manifest of an artifact by its canonical path.
     let manifest = manifest
         .canonicalize()
@@ -553,7 +550,7 @@ fn read_game(
     held: &SettingsCoverageSettings,
     echo: &mut dyn Write,
 ) -> Result<(GameRead, Vec<NamedConstant>)> {
-    let features = [FEATURES_OPTION, crate::crate_graph::DEVELOPMENT_FEATURE];
+    let features = [FEATURES_OPTION, t3dd_project::DEVELOPMENT_FEATURE];
     let program = built_program(root, game, &features, echo)?;
     let folder = RunFolder::new(place)?;
     let arguments = folder.arguments();
@@ -1096,7 +1093,7 @@ mod tests {
     #[test]
     fn a_report_not_asked_for_leaves_nothing_on_the_disk() -> Result<()> {
         let outside = TemporaryDirectory::create("coverage-kept");
-        outside.write(".gitignore", "ignored/\n");
+        outside.write(t3dd_project::IGNORE_FILE, "ignored/\n");
         commit(&outside)?;
         let folder = outside.path().join("ignored/report");
         let heard = std::cell::RefCell::new(Vec::new());
@@ -1518,7 +1515,7 @@ mod tests {
     #[test]
     fn the_report_is_written_once_and_never_where_git_sees_it() -> Result<()> {
         let root = TemporaryDirectory::create("coverage-report");
-        root.write(".gitignore", "ignored/\n");
+        root.write(t3dd_project::IGNORE_FILE, "ignored/\n");
         commit(&root)?;
         let test = super::TestRun {
             ran: true,

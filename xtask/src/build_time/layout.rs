@@ -25,8 +25,8 @@ fn marker_text() -> String {
 
 /// File that tells git to ignore a build directory the tool creates, or finds empty: git
 /// neither walks it when the workspace is copied nor counts it as a change of the tree.
-/// It is written into no other directory.
-pub(crate) const IGNORE_FILE: &str = ".gitignore";
+/// It is written into no other directory. The name of git's, as the tooling of a project writes it.
+pub(crate) use t3dd_project::IGNORE_FILE;
 
 /// What the ignore file says: everything in the directory, itself included.
 pub(crate) const IGNORE_TEXT: &str = "*\n";
@@ -551,6 +551,7 @@ mod tests {
     use crate::build_time::Measure;
     use crate::build_time::fixture::{described, fixture, options};
     use crate::test_support::{self, TemporaryDirectory};
+    use crate::workspace::DEFAULT_BUILD_FOLDER;
 
     /// A build directory that is a file, or under one, or not text, is an option to correct
     /// (status 2), refused before anything is written.
@@ -591,16 +592,16 @@ mod tests {
         options.build_directory = None;
         // Planned, nothing is written yet: the directory comes with the preparation.
         let layout = Layout::plan(&workspace, directory.path(), &options)?;
-        assert!(!directory.path().join("target").exists());
+        assert!(!directory.path().join(DEFAULT_BUILD_FOLDER).exists());
         layout.prepare()?;
         assert_eq!(
             layout.build,
-            Path::new("target").join(DEFAULT_BUILD_SUBDIRECTORY)
+            Path::new(DEFAULT_BUILD_FOLDER).join(DEFAULT_BUILD_SUBDIRECTORY)
         );
         assert_eq!(layout.measure, layout.build.join("cold"));
         assert_eq!(
             layout.main_tree().manifest,
-            layout.measure.join("workspace").join("Cargo.toml")
+            layout.measure.join("workspace").join(MANIFEST)
         );
         assert_eq!(layout.target, layout.measure.join("target"));
         assert!(layout.path(&layout.build).is_dir());
@@ -865,7 +866,10 @@ mod tests {
             "kept"
         );
         assert!(copy.join("crates/leaf/src/lib.rs").is_file());
-        assert!(!copy.join("target").exists(), "an ignored file was copied");
+        assert!(
+            !copy.join(DEFAULT_BUILD_FOLDER).exists(),
+            "an ignored file was copied"
+        );
         assert!(
             !copy.join("measures").exists(),
             "the build directory copied itself"

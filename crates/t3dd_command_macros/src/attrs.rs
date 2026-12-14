@@ -154,16 +154,43 @@ pub(crate) struct ExampleAttr {
     pub(crate) result: Option<LitStr>,
 }
 
-/// How a set names its module: its name written, or the path of the constant that declares
-/// it (`module = crate::MODULE_NAME`, a `ModuleName`), so that the name is written once.
-pub(crate) enum ModuleAttr {
+/// How a set names its module, or a topic its name: the name written, or the path of the
+/// constant that declares it (`module = crate::MODULE_NAME`, a `ModuleName`; `name =
+/// crate::TOPIC`, a `&str`), so that the name is written once.
+pub(crate) enum NameAttr {
     Text(LitStr),
     Declared(Path),
+}
+
+impl NameAttr {
+    /// Where the name is written, for a refusal.
+    pub(crate) fn span(&self) -> Span {
+        match self {
+            Self::Text(text) => text.span(),
+            Self::Declared(path) => path.span(),
+        }
+    }
+}
+
+/// Reads `= "<name>"` or `= <path>`; any other value is refused by `form`.
+fn name_value(meta: &ParseNestedMeta, form: &str) -> syn::Result<NameAttr> {
+    let value = meta.value()?;
+    if value.peek(LitStr) {
+        Ok(NameAttr::Text(value.parse()?))
+    } else if let Ok(path) = value.parse::<Path>() {
+        Ok(NameAttr::Declared(path))
+    } else {
+        Err(meta.error(form))
+    }
 }
 
 /// The refusal of a value of `module` that is neither a text nor a path.
 const MODULE_FORM: &str = "`module` takes the name of the module or the path of its constant: \
                            write `module = \"<name>\"` or `module = <path of its ModuleName>`";
+
+/// The refusal of a key a topic does not take, or of a name neither a text nor a path.
+const TOPIC_FORM: &str = "a topic takes `name = \"<domain>.<event>\"` or `name = <path of the \
+                          constant of its name>`";
 
 /// The refusal of a key a set does not take.
 const SET_FORM: &str = "a set takes `module = \"<name>\"` or `module = <path of its ModuleName>`, \
@@ -173,7 +200,7 @@ const SET_FORM: &str = "a set takes `module = \"<name>\"` or `module = <path of 
 #[derive(Default)]
 pub(crate) struct SetAttrs {
     /// The module whose commands these are; none for the foundation and the tool.
-    pub(crate) module: Option<ModuleAttr>,
+    pub(crate) module: Option<NameAttr>,
 }
 
 /// What the attribute of a command says.
@@ -259,7 +286,7 @@ fn ending_value(meta: &ParseNestedMeta) -> syn::Result<EndingAttr> {
 /// What the attribute of a topic says.
 #[derive(Default)]
 pub(crate) struct TopicAttrs {
-    pub(crate) name: Option<LitStr>,
+    pub(crate) name: Option<NameAttr>,
 }
 
 /// The word of `value` among `words`.
@@ -447,14 +474,7 @@ impl SetAttrs {
         let mut read = Self::default();
         let parser = syn::meta::parser(|meta| {
             if meta.path.is_ident("module") {
-                let value = meta.value()?;
-                let module = if value.peek(LitStr) {
-                    ModuleAttr::Text(value.parse()?)
-                } else if let Ok(path) = value.parse::<Path>() {
-                    ModuleAttr::Declared(path)
-                } else {
-                    return Err(meta.error(MODULE_FORM));
-                };
+                let module = name_value(&meta, MODULE_FORM)?;
                 set_once(&mut read.module, module, &meta)
             } else {
                 Err(meta.error(SET_FORM))
@@ -607,9 +627,10 @@ impl TopicAttrs {
         }
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("name") {
-                set_once(&mut read.name, text_value(&meta)?, &meta)
+                let name = name_value(&meta, TOPIC_FORM)?;
+                set_once(&mut read.name, name, &meta)
             } else {
-                Err(meta.error("a topic takes `name = \"<domain>.<event>\"`"))
+                Err(meta.error(TOPIC_FORM))
             }
         })?;
         Ok(read)
