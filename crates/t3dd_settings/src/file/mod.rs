@@ -89,11 +89,6 @@ pub use text::json_string;
 /// The identifier of the format of every file of settings, in its first key `format`.
 pub const FORMAT: &str = "t3dd.settings.v1";
 
-// The extension of a file of JSON (a file of the player named on the command line, the file of
-// a user profile), written once in the base for every crate that names a file of JSON; kept
-// here under the paths of the settings, which their callers name.
-pub use t3dd_base::{JSON_EXTENSION, JSON_EXTENSION_NAME};
-
 /// Fixed (format): the extension of a file of the author, as a path gives it, without its dot.
 pub const AUTHOR_EXTENSION_NAME: &str = "toml";
 /// Fixed (format): the extension of a file of the author, its dot written: the end of its name.

@@ -477,7 +477,7 @@ fn a_path_too_long_is_refused_as_an_argument() {
         envelope.error_code() == Some(t3dd_command::codes::INVALID_ARGUMENTS)
     };
     // A path as long as a path holds is taken; one character more is refused.
-    let extension = t3dd_settings::JSON_EXTENSION;
+    let extension = t3dd_base::JSON_EXTENSION;
     let relative = 4096 - "project:".len() - extension.len();
     let full = format!("project:{}{extension}", "a".repeat(relative));
     assert_eq!(full.len(), 4096);

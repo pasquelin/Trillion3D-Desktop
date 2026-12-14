@@ -9,14 +9,13 @@
 //! local, outside the project, one per project for a host of development, so that a setting
 //! tried on one project does not leak onto another.
 
+use t3dd_base::JSON_EXTENSION;
 use t3dd_collections::ContentHash;
 use t3dd_command::{StorageCalls, StoragePath, StorageRoot};
 
 use crate::address::UserProfileId;
 use crate::codes;
-use crate::file::{
-    BYTE_ORDER_MARK, FileLimits, JSON_EXTENSION, LineIndex, SettingsFileError, newer_format_in,
-};
+use crate::file::{BYTE_ORDER_MARK, FileLimits, LineIndex, SettingsFileError, newer_format_in};
 use crate::source::{FileError, FileLayer, FileOrigin, ParsedSettingsFile};
 
 /// The name of the file of the user: JSON (`prep-reglages-formats`, rule 2).

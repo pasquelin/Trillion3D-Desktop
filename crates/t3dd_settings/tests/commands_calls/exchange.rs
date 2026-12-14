@@ -602,7 +602,7 @@ fn a_player_file_of_any_name_is_read_as_json() -> Outcome {
         list.files
             .iter()
             .any(|row| row.path == "user:player/prefs.cfg"
-                && row.format == t3dd_settings::JSON_EXTENSION_NAME),
+                && row.format == t3dd_base::JSON_EXTENSION_NAME),
         "{list:?}"
     );
     Ok(())

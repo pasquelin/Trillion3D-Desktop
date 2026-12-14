@@ -58,7 +58,7 @@ pub use fact::{
     CpuLevel, DEVICE_CLASSES, FactMembers, FactSet, FactValue, FactView, KNOWN_FACTS, KnownFact,
     Means, PRESSURE_LEVELS, THERMAL_STATES, fact_names, fact_providers, known_fact, name_matches,
 };
-pub use file::{AUTHOR_EXTENSION, AUTHOR_EXTENSION_NAME, JSON_EXTENSION, JSON_EXTENSION_NAME};
+pub use file::{AUTHOR_EXTENSION, AUTHOR_EXTENSION_NAME};
 pub use index::{DeclIndex, DeclaredKey, KeyDefault, Lookup, SettingKey, Suggestions};
 pub use own::{ProfileLimitPolicy, RegistrySettings};
 pub use registry::kind::{ScalarKind, SettingKind, Shape};
