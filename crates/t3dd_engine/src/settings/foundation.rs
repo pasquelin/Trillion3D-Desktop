@@ -525,7 +525,7 @@ pub const FOUNDATION_CHANNELS: [(&str, &str); 8] = [
     ("engine", super::FACADE_MODULE.0),
     ("frame", t3dd_frame::step::FRAME_MODULE.0),
     ("task", t3dd_tasks::TASK_MODULE.0),
-    ("ecs", t3dd_ecs::MODULE_NAME.0),
+    (t3dd_ecs::CHANNEL, t3dd_ecs::MODULE_NAME.0),
     ("setting", t3dd_settings::commands::SETTING_MODULE.0),
     ("command", "command"),
     ("module", "module"),
@@ -619,6 +619,13 @@ pub fn apply_channel_levels(journal: &JournalSettings) {
         // A channel the table does not hold is not one of the keys: nothing to set.
         let _known = t3dd_journal::set_channel_level(channel.name(), *level);
     }
+}
+
+// The names `t3dd_collections` and `t3dd_journal` give the settings declared here that they
+// name (their refusals, their records), each beside the name of its declaration.
+t3dd_base::named_below! {
+    NameSettings::MAX_BYTES_NAME => t3dd_collections::settings::names::NAME_MAX_BYTES,
+    JournalSettings::RINGS_MAX_BYTES_NAME => journal::names::JOURNAL_RINGS_MAX_BYTES,
 }
 
 #[cfg(test)]

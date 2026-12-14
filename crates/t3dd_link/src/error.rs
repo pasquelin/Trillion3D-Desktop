@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use t3dd_base::ErrorCode;
 use t3dd_command::{Envelope, InvocationId, codes as command_codes};
 
+use crate::settings::LinkSettings;
+
 /// The codes of the module `link` (docs/design/commandes.md §9.1); `link.interrupted` is
 /// written by `t3dd_command` with the envelope that carries it (`Envelope::link_interrupted`).
 pub mod codes {
@@ -152,25 +154,43 @@ impl LinkError {
     }
 }
 
+/// The way out of a private folder refused or absent, said by the error and by the refusal of
+/// the module alike.
+pub(crate) const OWN_DIR_HINT: &str = t3dd_base::joined_text!(
+    "set ",
+    LinkSettings::SOCKET_DIR_NAME,
+    " to a folder of yours alone"
+);
+
+/// The way out of a socket path too long, said by the error and by the refusal of the module
+/// alike.
+pub(crate) const SHORTER_DIR_HINT: &str = t3dd_base::joined_text!(
+    "set ",
+    LinkSettings::SOCKET_DIR_NAME,
+    " to a shorter folder"
+);
+
 impl fmt::Display for LinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsafeDir { path, why } => write!(
                 f,
-                "the private folder {} is refused: {why}; set link.socket_dir to a folder of yours alone, in 0700",
-                path.display()
+                "the private folder {} is refused: {why}; {OWN_DIR_HINT}, in 0700",
+                path.display(),
             ),
-            Self::NoPrivateDir => f.write_str(
-                "no private folder of the user: set link.socket_dir to a folder of yours alone",
-            ),
+            Self::NoPrivateDir => f.write_str(t3dd_base::joined_text!(
+                "no private folder of the user: ",
+                OWN_DIR_HINT,
+            )),
             Self::SocketPathTooLong { path } => write!(
                 f,
-                "the path of the socket {} is too long for the system, and so is its fallback; set link.socket_dir to a shorter folder",
-                path.display()
+                "the path of the socket {} is too long for the system, and so is its fallback; {SHORTER_DIR_HINT}",
+                path.display(),
             ),
             Self::LocalTransportUnavailable { why } => write!(
                 f,
-                "the socket of the Unix domain asked by link.local_transport is not available: {why}; set it to unix_then_tcp or tcp"
+                "the socket of the Unix domain asked by {setting} is not available: {why}; set it to unix_then_tcp or tcp",
+                setting = LinkSettings::LOCAL_TRANSPORT_NAME,
             ),
             Self::NoRandom => f.write_str("the system gave no random bytes for the token"),
             Self::WakerTaken => f.write_str(
@@ -187,7 +207,8 @@ impl fmt::Display for LinkError {
             Self::Malformed { why } => write!(f, "a message of the wire is malformed: {why}"),
             Self::TooLarge { bytes, most } => write!(
                 f,
-                "a message of {bytes} bytes is longer than link.max_message_bytes, {most}: it was not sent"
+                "a message of {bytes} bytes is longer than {setting}, {most}: it was not sent",
+                setting = LinkSettings::MAX_MESSAGE_BYTES_NAME,
             ),
             Self::AnswerTooLarge { bytes, most } => write!(
                 f,

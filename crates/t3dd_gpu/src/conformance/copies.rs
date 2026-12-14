@@ -473,7 +473,10 @@ pub(super) fn packed_last_row(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
     stage.reach(QueueRole::Main, value)?;
     holds(
         matches!(report.first_skip, Some(GpuError::OutOfBounds { .. })),
-        "a last row past its buffer is refused, gpu.out_of_bounds",
+        t3dd_base::joined_text!(
+            "a last row past its buffer is refused, ",
+            crate::model::error::codes::OUT_OF_BOUNDS.as_str()
+        ),
     )?;
     Ok(CaseOutcome::Played {
         footprint: footprint(&read),

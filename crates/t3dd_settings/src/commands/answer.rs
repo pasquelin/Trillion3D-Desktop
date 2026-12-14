@@ -159,7 +159,10 @@ pub(crate) fn refusal_text(refusal: &Refusal, close: &[&str]) -> String {
             .collect::<Vec<_>>()
             .join("; "),
         Refusal::TextTooLong { max } => {
-            format!("a text past {max} bytes (setting.max_text_bytes)")
+            format!(
+                "a text past {max} bytes ({setting})",
+                setting = crate::RegistrySettings::MAX_TEXT_BYTES_NAME
+            )
         }
         Refusal::ListTooLong { max } => ListCapText { max: *max }.to_string(),
         Refusal::NotPerTrack => String::from("no value per world; write it without `@`"),

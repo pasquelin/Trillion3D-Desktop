@@ -14,6 +14,7 @@
 ))]
 
 mod adapter;
+mod bridge_codes;
 mod device;
 mod encode_base;
 mod image_cases;

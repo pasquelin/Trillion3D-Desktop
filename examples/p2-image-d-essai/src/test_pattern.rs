@@ -192,7 +192,8 @@ fn size_fits(
     if sent.is_none_or(|bytes| bytes > region) {
         return Err(format!(
             "a test pattern of {width}x{height} passes what a background region of the upload ring holds, \
-             {region} bytes (gpu.upload.bytes_per_image)"
+             {region} bytes ({setting})",
+            setting = t3dd_gpu::GpuUploadSettings::BYTES_PER_IMAGE_NAME,
         ));
     }
     Ok(())

@@ -125,7 +125,11 @@ impl SignalRoute {
             t3dd_journal::journal!(
                 warn,
                 "engine",
-                "the system asks the stop ({}): the engine stops in order, as engine.stop does; another signal during the stop ends the process {} ms after it (engine.stop.second_signal_exit_ms)",
+                t3dd_base::joined_text!(
+                    "the system asks the stop ({}): the engine stops in order, as engine.stop does; another signal during the stop ends the process {} ms after it (",
+                    StopSettings::SECOND_SIGNAL_EXIT_MS_NAME,
+                    ")"
+                ),
                 signal,
                 self.exit_after_ms
             );
@@ -223,7 +227,11 @@ impl SignalWatch {
             t3dd_journal::journal!(
                 info,
                 "engine",
-                "the stop signals of the system are not listened to (engine.stop.system_signals is off): the system's default ends the process"
+                t3dd_base::joined_text!(
+                    "the stop signals of the system are not listened to (",
+                    StopSettings::SYSTEM_SIGNALS_NAME,
+                    " is off): the system's default ends the process"
+                )
             );
             return None;
         }

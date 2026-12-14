@@ -62,43 +62,25 @@ pub enum Status {
     Pending,
 }
 
-/// Fixed (format): the text of [`Status::Done`], written by [`Status::as_str`] and read by
-/// [`Status::of_text`], as each text below: a status is spelt once, in this module; the schema
-/// of the envelope (`schema.rs`) reads them through [`Status::ALL`].
-const DONE_TEXT: &str = "done";
-
-/// Fixed (format): the text of [`Status::Unchanged`].
-const UNCHANGED_TEXT: &str = "unchanged";
-
-/// Fixed (format): the text of [`Status::Failed`].
-const FAILED_TEXT: &str = "failed";
-
-/// Fixed (format): the text of [`Status::Pending`].
-const PENDING_TEXT: &str = "pending";
+// Its table: every status, in the order the schema of the envelope lists them, each at its
+// rank, checked against the enumeration by the compiler.
+t3dd_base::define_choice_table!(pub(crate) Status { Done, Unchanged, Failed, Pending });
 
 impl Status {
-    /// Fixed (format): every status, in the order the schema of the envelope lists them.
-    pub(crate) const ALL: [Status; 4] = [Self::Done, Self::Unchanged, Self::Failed, Self::Pending];
-
-    /// The text form.
+    /// The text form: a status is spelt once, here; `Status::of_text` reads it back, and the
+    /// schema of the envelope (`schema.rs`) reads every one through `Status::ALL`.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Done => DONE_TEXT,
-            Self::Unchanged => UNCHANGED_TEXT,
-            Self::Failed => FAILED_TEXT,
-            Self::Pending => PENDING_TEXT,
+            Self::Done => "done",
+            Self::Unchanged => "unchanged",
+            Self::Failed => "failed",
+            Self::Pending => "pending",
         }
     }
 
     /// The status a text names, as [`Status::as_str`] writes it; `None` for any other text.
     fn of_text(text: &str) -> Option<Self> {
-        match text {
-            DONE_TEXT => Some(Self::Done),
-            UNCHANGED_TEXT => Some(Self::Unchanged),
-            FAILED_TEXT => Some(Self::Failed),
-            PENDING_TEXT => Some(Self::Pending),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|status| status.as_str() == text)
     }
 }
 
@@ -2044,12 +2026,7 @@ mod tests {
     /// Every status reads back from the text the writer gives it, and no other text does.
     #[test]
     fn every_status_reads_back_from_its_text() {
-        for status in [
-            Status::Done,
-            Status::Unchanged,
-            Status::Failed,
-            Status::Pending,
-        ] {
+        for status in Status::ALL {
             assert_eq!(Status::of_text(status.as_str()), Some(status));
         }
         assert_eq!(Status::of_text("Done"), None);

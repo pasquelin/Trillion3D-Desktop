@@ -28,9 +28,9 @@ use syn::{
 
 use crate::Refusals;
 use crate::attrs::{
-    CommandAttrs, Description, EffectWord, EndingAttr, ExampleAttr, ModuleOffWord, PhaseWord,
-    PlayWord, PriorityWord, ResumableWord, ScopeWord, SetAttrs, TopicAttrs, UndoWord, Words,
-    check_plan_attribute, word_named, word_of,
+    CommandAttrs, Description, EffectWord, EndingAttr, ExampleAttr, ModuleAttr, ModuleOffWord,
+    PhaseWord, PlayWord, PriorityWord, ResumableWord, ScopeWord, SetAttrs, TopicAttrs, UndoWord,
+    Words, check_plan_attribute, word_named, word_of,
 };
 
 /// The name of the static list of a set.
@@ -1660,6 +1660,21 @@ fn segment_check(text: &LitStr, refusal: &str) -> TokenStream {
     check_at(text.span(), &quote!(#r::is_name_segment(#text)), refusal)
 }
 
+/// A path as it is written, `crate::MODULE_NAME`, for a documentation or a refusal.
+fn path_text(path: &syn::Path) -> String {
+    let segments: Vec<String> = path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect();
+    let joined = segments.join("::");
+    if path.leading_colon.is_some() {
+        format!("::{joined}")
+    } else {
+        joined
+    }
+}
+
 /// The check that `ty` is `Copy`, by the rule of the copy, its refusal written where the type
 /// is: the arguments of a game action taken by reference (taken by value, the copy of the shim
 /// checks them).
@@ -1909,7 +1924,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
         });
     }
     let (module, set_doc) = match &set.module {
-        Some(module) => {
+        Some(ModuleAttr::Text(module)) => {
             let check = segment_check(
                 module,
                 &format!(
@@ -1924,6 +1939,27 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
                     "The commands and topics of the module `{}`: what its step `declare` gives the \
                      registry.",
                     module.value()
+                ),
+            )
+        }
+        Some(ModuleAttr::Declared(path)) => {
+            // The name is the declaration's, read where it is written: the set checks it as it
+            // would a name written here, and its documentation names the constant.
+            let shown = path_text(path);
+            let check = check_at(
+                path.span(),
+                &quote!(#r::is_name_segment((#path).0)),
+                &format!(
+                    "the module that `{shown}` names is outside `[a-z][a-z0-9_]*`: a module is named \
+                     by one segment"
+                ),
+            );
+            written.extend(quote!(const _: () = { #check };));
+            (
+                quote!(::core::option::Option::Some(#path)),
+                format!(
+                    "The commands and topics of the module that `{shown}` names: what its step \
+                     `declare` gives the registry."
                 ),
             )
         }

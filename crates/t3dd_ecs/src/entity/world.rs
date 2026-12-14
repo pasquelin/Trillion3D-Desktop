@@ -539,15 +539,23 @@ impl World {
         let origin = if rules.chunk_target_bytes.is_none() {
             "the rule on the fallback"
         } else {
-            "the size ecs.chunk.target_bytes gives"
+            t3dd_base::joined_text!(
+                "the size ",
+                crate::settings::EcsChunkSettings::TARGET_BYTES_NAME,
+                " gives"
+            )
         };
         rules.check()?;
         let rules = *rules;
         if !rules.chunk_rule_read_the_cache() {
             t3dd_journal::journal!(
                 warn,
-                "ecs",
-                "the first-level data cache of the frame workers is unknown: chunks aim at {} bytes, {}; the rule takes {} bytes for the cache (ecs.chunk.unread_l1d_bytes)",
+                crate::CHANNEL,
+                t3dd_base::joined_text!(
+                    "the first-level data cache of the frame workers is unknown: chunks aim at {} bytes, {}; the rule takes {} bytes for the cache (",
+                    crate::settings::EcsChunkSettings::UNREAD_L1D_BYTES_NAME,
+                    ")"
+                ),
                 rules.chunk_target(),
                 origin,
                 rules.chunk_unread_l1d_bytes

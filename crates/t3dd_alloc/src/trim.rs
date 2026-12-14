@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use t3dd_base::{ErrorCode, HasErrorCode, Nanos};
 
 use crate::codes;
-use crate::settings::{MemorySettingsValues, ReleaseOn};
+use crate::settings::{MemorySettingsValues, ReleaseOn, names};
 
 /// What a trim covers.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -145,12 +145,16 @@ impl HasErrorCode for ReleaseUnavailable {
 impl fmt::Display for ReleaseUnavailable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ReleaseOff => f.write_str(
-                "the global allocator is not asked to give memory back while the setting `memory.release.on` is `never`; set it to `trim` to add this scope to every trim",
-            ),
-            Self::NeverShrinks => f.write_str(
-                "memory never returns to the system on this target (`memory.returns_to_system` is false): the engine reuses what it holds",
-            ),
+            Self::ReleaseOff => f.write_str(t3dd_base::joined_text!(
+                "the global allocator is not asked to give memory back while the setting `",
+                names::MEMORY_RELEASE_ON,
+                "` is `never`; set it to `trim` to add this scope to every trim",
+            )),
+            Self::NeverShrinks => f.write_str(t3dd_base::joined_text!(
+                "memory never returns to the system on this target (`",
+                names::MEMORY_RETURNS_TO_SYSTEM,
+                "` is false): the engine reuses what it holds",
+            )),
         }
     }
 }

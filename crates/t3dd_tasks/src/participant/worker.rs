@@ -1053,7 +1053,11 @@ impl Frontier {
                 (false, crate::diagnostics::PanicSource::Application) => t3dd_journal::journal!(
                     error,
                     "task",
-                    "the worker {} ({}) caught a panic of the application, not taken up under `task.panic.on_system = stop`: it gives its place back and leaves: {}",
+                    t3dd_base::joined_text!(
+                        "the worker {} ({}) caught a panic of the application, not taken up under `",
+                        crate::TaskPanicSettings::ON_SYSTEM_NAME,
+                        " = stop`: it gives its place back and leaves: {}"
+                    ),
                     place,
                     role,
                     message

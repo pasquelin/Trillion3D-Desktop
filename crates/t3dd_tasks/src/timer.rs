@@ -703,7 +703,7 @@ pub(crate) fn set_service_deadline(
     };
     let entry = TimerEntry {
         name: "task.keeper.deadline",
-        module: ModuleName("task"),
+        module: crate::TASK_MODULE,
         kind,
         payload,
     };

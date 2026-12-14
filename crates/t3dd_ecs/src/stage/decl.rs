@@ -10,7 +10,7 @@ use crate::deferred::AuthorityCheck;
 use crate::entity::world::WorldId;
 use crate::query::AccessMode;
 use crate::registry::decl::{ComponentDecl, Role};
-use crate::registry::error::EcsError;
+use crate::registry::error::{EcsError, codes};
 use crate::registry::frozen::FrozenTypes;
 use crate::stage::access::{AccessKey, AccessList};
 use crate::stage::node::{EventReaders, StageNode, WriterCell};
@@ -85,10 +85,18 @@ impl ReachRule {
     pub const fn reason(self) -> &'static str {
         match self {
             Self::NotCosmetic => {
-                "a system `cosmetic` writes, touches and destroys only types `cosmetic` (`ecs.cosmetic_write_refused`): declare the type `cosmetic`, or take it out of `touches` and `destroys_with`"
+                t3dd_base::joined_text!(
+                    "a system `cosmetic` writes, touches and destroys only types `cosmetic` (`",
+                    codes::COSMETIC_WRITE_REFUSED.as_str(),
+                    "`): declare the type `cosmetic`, or take it out of `touches` and `destroys_with`"
+                )
             }
             Self::NotDerived => {
-                "a system `derived` writes, touches and destroys only types of the role `derived` (`ecs.derived_write_refused`): declare the type `derived`, or take it out of `touches` and `destroys_with`"
+                t3dd_base::joined_text!(
+                    "a system `derived` writes, touches and destroys only types of the role `derived` (`",
+                    codes::DERIVED_WRITE_REFUSED.as_str(),
+                    "`): declare the type `derived`, or take it out of `touches` and `destroys_with`"
+                )
             }
         }
     }
@@ -150,7 +158,7 @@ pub struct SystemDecl {
     /// then the declaration is trusted.
     pub destroys_with: Option<&'static [&'static ComponentDecl]>,
     /// The key of the setting that gives the count of passes the system is compiled in
-    /// (`#[system(passes = "ecs.spatial.depth_passes")]`, docs/design/ecs.md amendment 27
+    /// (`#[system(passes = EcsSpatialSettings::DEPTH_PASSES_NAME)]`, docs/design/ecs.md amendment 27
     /// points 2 and 22 (b)): one node per pass, built with `SystemSetup::pass` from 0, in the
     /// order of the passes, without a part of the step, a budget nor a quota; the count read
     /// when the graph is compiled, a change of it compiling the graph again. `None`: one node.

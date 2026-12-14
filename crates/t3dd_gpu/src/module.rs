@@ -63,8 +63,15 @@ use crate::system::{AdapterChoice, GpuSystem};
 /// Fixed (format): the name a project takes the module under, as its manifest writes it
 /// (`[package.metadata.t3dd.module]` of `t3dd_gpu_module`).
 pub const MODULE_NAME: ModuleName = ModuleName("gpu");
-/// Fixed (format): the journal channel of the module.
+/// Fixed (format): the journal channel of the module: another name than `MODULE_NAME`, a channel
+/// of the journal, that happens to be the same word; one may change without the other.
 pub(crate) const GPU_CHANNEL: &str = "gpu";
+
+// The settings, under this module, name it as the provider of its facts without seeing this
+// declaration: the two names held equal (docs/design/reglages.md, amendment 61).
+t3dd_base::named_below! {
+    MODULE_NAME.0 => t3dd_settings::fact_providers::GPU,
+}
 /// Setting default (journal.level.gpu): what the module says of its devices and of its
 /// refusals, read in development; a shipped game keeps its warnings only, the default of the
 /// host being the quieter there (the rule of `journal_level_keys` of the facade).

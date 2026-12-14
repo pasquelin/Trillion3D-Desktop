@@ -924,24 +924,10 @@ impl CommandCoreSettings {
     }
 }
 
-/// Checks at compile time that each name `t3dd_command` gives a setting declared here is the
-/// name of its declaration: a renaming on one side alone does not compile, and the failure names
-/// the pair that differs.
-macro_rules! named_below {
-    ($($declared:expr => $below:expr),+ $(,)?) => {
-        $(
-            const _: () = assert!(
-                t3dd_base::same_text($declared.as_bytes(), $below.as_bytes()),
-                concat!(stringify!($declared), " differs from ", stringify!($below)),
-            );
-        )+
-    };
-}
-
 // The names `t3dd_command` gives the settings declared here that it names (its refusals of a
 // value out of range) or that crates below the facade read (`job.max_running`), each beside the
 // name of its declaration.
-named_below! {
+t3dd_base::named_below! {
     CommandSettings::BATCH_MAX_STEPS_NAME => n::COMMAND_BATCH_MAX_STEPS,
     CommandSettings::INBOUND_CAPACITY_NAME => n::COMMAND_INBOUND_CAPACITY,
     CommandSettings::LIST_LIMIT_NAME => n::COMMAND_LIST_LIMIT,
@@ -951,6 +937,10 @@ named_below! {
     CommandLocalSettings::SOURCES_MAX_NAME => n::COMMAND_LOCAL_SOURCES_MAX,
     CommandSettings::MAX_WAITING_CALLS_NAME => n::COMMAND_MAX_WAITING_CALLS,
     CommandSettings::OUTBOUND_CAPACITY_NAME => n::COMMAND_OUTBOUND_CAPACITY,
+    CommandPlaySettings::MAX_PER_TICK_NAME => n::COMMAND_PLAY_MAX_PER_TICK,
+    CommandPlaySettings::MAX_PLAYERS_NAME => n::COMMAND_PLAY_MAX_PLAYERS,
+    CommandPlaySettings::PENDING_CAPACITY_NAME => n::COMMAND_PLAY_PENDING_CAPACITY,
+    CommandPlaySettings::SEQ_SOURCES_PER_PLAYER_NAME => n::COMMAND_PLAY_SEQ_SOURCES_PER_PLAYER,
     CommandSettings::REQUEST_KEYS_BYTES_NAME => n::COMMAND_REQUEST_KEYS_BYTES,
     CommandSettings::REQUEST_KEYS_KEPT_NAME => n::COMMAND_REQUEST_KEYS_KEPT,
     CommandSearchSettings::BM25_B_NAME => n::COMMAND_SEARCH_BM25_B,
@@ -991,7 +981,7 @@ named_below! {
 
 // The settings of the providers, declared under the option `federation` only.
 #[cfg(feature = "federation")]
-named_below! {
+t3dd_base::named_below! {
     CommandProviderSettings::COMMANDS_MAX_NAME => n::COMMAND_PROVIDER_COMMANDS_MAX,
     CommandProviderSettings::READ_BYTES_MAX_NAME => n::COMMAND_PROVIDER_READ_BYTES_MAX,
 }

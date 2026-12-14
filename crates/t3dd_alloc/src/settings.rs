@@ -604,6 +604,43 @@ pub fn direct_buffer_policy_in_force() -> DirectBufferPolicy {
     }
 }
 
+/// The names of the settings and facts this crate names, which the facade declares (this crate
+/// lies below the settings): its refusals cite them, and the check of the pressure names the
+/// settings it refuses. The facade checks at compile time that each of its declarations of a
+/// setting holds the same name, and `t3dd_settings` (`fact.rs`) checks the fact
+/// `MEMORY_RETURNS_TO_SYSTEM` against its own, so that a reader here takes this constant, never
+/// a copy.
+pub mod names {
+    /// `memory.pool.default_overflow`.
+    pub const MEMORY_POOL_DEFAULT_OVERFLOW: &str = "memory.pool.default_overflow";
+    /// `memory.pool.layout`.
+    pub const MEMORY_POOL_LAYOUT: &str = "memory.pool.layout";
+    /// `memory.pool.max_bytes`.
+    pub const MEMORY_POOL_MAX_BYTES: &str = "memory.pool.max_bytes";
+    /// `memory.pressure.available_critical_bytes`.
+    pub const MEMORY_PRESSURE_AVAILABLE_CRITICAL_BYTES: &str =
+        "memory.pressure.available_critical_bytes";
+    /// `memory.pressure.available_warning_bytes`.
+    pub const MEMORY_PRESSURE_AVAILABLE_WARNING_BYTES: &str =
+        "memory.pressure.available_warning_bytes";
+    /// `memory.pressure.idle_backoff_factor`.
+    pub const MEMORY_PRESSURE_IDLE_BACKOFF_FACTOR: &str = "memory.pressure.idle_backoff_factor";
+    /// `memory.pressure.idle_poll_max_ms`.
+    pub const MEMORY_PRESSURE_IDLE_POLL_MAX_MS: &str = "memory.pressure.idle_poll_max_ms";
+    /// `memory.pressure.poll_interval_ms`.
+    pub const MEMORY_PRESSURE_POLL_INTERVAL_MS: &str = "memory.pressure.poll_interval_ms";
+    /// `memory.pressure.psi_critical_percent`.
+    pub const MEMORY_PRESSURE_PSI_CRITICAL_PERCENT: &str = "memory.pressure.psi_critical_percent";
+    /// `memory.pressure.psi_warning_percent`.
+    pub const MEMORY_PRESSURE_PSI_WARNING_PERCENT: &str = "memory.pressure.psi_warning_percent";
+    /// `memory.release.on`.
+    pub const MEMORY_RELEASE_ON: &str = "memory.release.on";
+    /// The fact `memory.returns_to_system`.
+    pub const MEMORY_RETURNS_TO_SYSTEM: &str = "memory.returns_to_system";
+    /// `memory.unread_total_bytes`.
+    pub const MEMORY_UNREAD_TOTAL_BYTES: &str = "memory.unread_total_bytes";
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
