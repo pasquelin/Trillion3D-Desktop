@@ -356,6 +356,7 @@
 - **DEC-317** : nuit du 2026-12-13 au 14, le mainteneur absent (questionnaire, trois recommandations prises) : l'agent qui conduit **valide lui-même `renderer.md`** après trois relectures de conformité (porte STOP-design déléguée pour ce design, chaque choix consigné ; le mainteneur le relit à son retour) ; **cinq agents au plus** pour la nuit ; **nouvelles bibliothèques permises** si leur licence est dans la liste blanche de `deny.toml`, version épinglée, raison écrite dans le design. Détail : archive.
 - **DEC-318** : matin du 2026-12-14, questionnaire, quatre recommandations prises : les lots du chemin de la première image 3D se fusionnent avant la porte de P1 (question 10 de `renderer.md`) ; tonalité par défaut **neutre**, « film » en réglage du projet (question 12) ; l'agent qui conduit valide `shaders-et-pipelines.md` après trois conformités ; `--open` et `--snapshot` restent dans l'éditeur livré.
 - **DEC-319** : 2026-12-14, second questionnaire : **la géométrie massive est avancée** (une part de P10) pour ne jamais perdre face à Unreal sur CMP-2, au prix d'une première image 3D plus tardive ; téléchargements de la nuit gardés ; Ctrl-C sous Windows dans son lot ; traductions des mires gardées, à relire avant une sortie publique.
+- **DEC-320** : 2026-12-14, l'agent qui conduit (DEC-233, DEC-090) : écart à T-IO-6 pour la géométrie dense — un bloc de taille variable par groupe de paquets, une variante du conteneur sous Apple ; `renderer.md` amendement 3 validé
 
 ## Décisions de préparation
 
