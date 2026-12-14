@@ -357,12 +357,15 @@ allocating, and without copying a single record.
   (`frame.consumer_reserve_short`), and the reserve grows before the next image by
   `frame.consumers.reserve_margin_images` images of packages (1 by default; one image at least,
   even at 0). It never grows past `frame.consumers.reserve_growth_max_images` images more than its
-  consumer said (4 by default): past them, its slots are lent and counted, so that what a
-  consumer that never gives its packages back holds stays bounded. A slot lent is taken all the
-  same: a consumer of the same key after it never takes it again.
+  consumer said (4 by default), the margin of its inscription cut by it too: past them, its
+  slots are lent and only counted (said once, as it reaches that bound), so that what a consumer
+  that never gives its packages back holds stays bounded. A slot lent is had all the same: a
+  consumer of the same key after it never takes it again; it stays the slot's own, so a trim
+  gives back its memory as for any slot.
 - **A panic in a call.** The packages a consumer was handed at the image its call panicked never
-  reach its reserve: the next image throws them, and `frame.consumer.list` counts them
-  (`packages_thrown`); the journal says it.
+  reach its reserve: they are thrown when the image is home, and `frame.consumer.list` counts them
+  (`packages_thrown`) and the calls that panicked (`consumer_panics`). The journal says the first
+  panic of a consumer, and nothing more until one of its calls returns.
 - **One taking per key.** What a key took of a slot is no longer in it for the stages after: a
   consumer of the same key on another stage of the same device receives the numbers of the steps
   (`already_taken`) and nothing else, its scene having them already. A key takes the same on
@@ -396,7 +399,7 @@ refused (`frame.channels_full`).
 
 | Command | What it tells |
 |---------|---------------|
-| `frame.consumer.list` | per stage (`output` for one), each consumer: its module, its key, the track it follows (all when absent), whether it takes the lanes of the transforms, its channels (rank, name, type), the images it was fed, the steps given to it, the packages it holds and the bytes its reserve holds (counted again at the image of its stage after each listing, so that no image pays for a count nobody reads), and the images a slot was lent to it; then the requests of inscription in flight, their bound, those refused and those cancelled, and the packages thrown because a consumer panicked in its call. A stage named that does not exist gives `frame.unknown_output` |
+| `frame.consumer.list` | per stage (`output` for one), each consumer: its module, its key, the track it follows (all when absent), whether it takes the lanes of the transforms, its channels (rank, name, type), the images it was fed, the steps given to it, the packages it holds and the bytes its reserve holds (counted again at the image of its stage after each listing, so that no image pays for a count nobody reads), and the images a slot was lent to it; then the requests of inscription in flight, their bound, those refused and those cancelled, the packages thrown because a consumer panicked in its call (`packages_thrown`) and those calls (`consumer_panics`). A stage named that does not exist gives `frame.unknown_output` |
 | `frame.channel.list` | each channel of the registry: its rank, its name, the type of its values, the module that declared it, the consumers that take it, and whether none does (what its module writes is then thrown when its slot is free again) |
 
 Each consumer inscribed emits `frame.consumer_added {output, consumer, generation}`; each that
@@ -601,13 +604,13 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `frame.activity_modules_full` | the board of the outputs counts no more module: the activity of a module it never saw is refused |
 | `frame.unknown_activity_holder` | no place of the stage has this holder of this module (or the place was given back and taken again since): `frame.output.activity.list` names each module and holder |
 | `frame.activity_holder_taken` | the module already holds a place of the stage under this holder: a place is named by its module and its holder, once |
-| `frame.unknown_output` | no output stage has this number, or the stage of an activity left (its place may be held by another stage since) |
+| `frame.unknown_output` | no output stage has this number, or the stage of an activity left (its place may be held by another stage since); `frame.consumer.list` gives it for a stage named that does not exist, and an inscription for a stage gone |
 | `frame.scheduler_refused` | the scheduler refused what the loop asked: a slot of graph, the installation of a graph, the port, a thread, at its start or when a track or a stage was added; the code of the scheduler is in the message |
 | `frame.output_places_full` | every one of the 65 536 places of an output stage is held: the stage asked is refused, nothing of it kept |
 | `frame.conductor_closed` | the loop closed: the stage asked is refused, and every stage it held left |
 | `frame.board_of_another_wait` | the board of the outputs given to the loop was made with the wake of another wait: its requests would never wake the loop |
 | `frame.board_served` | the board of the outputs given to the loop was served by another loop already: a board serves one loop, its requests closed with it; make one board per loop |
-| `frame.consumer_conflict` | a consumer of another key already takes the same lanes on a track the consumer follows, or the same channel: the inscription is refused, and the journal names the key that holds them |
+| `frame.consumer_conflict` | a consumer of another key already takes the same lanes on a track the consumer follows, or the same channel; or a consumer of its own key takes other lanes or other channels (a key takes the same on every stage): the inscription is refused, and the journal names the key. A consumer whose lease dropped holds nothing any more |
 | `frame.consumers_full` | the stage holds `frame.consumers.max_per_stage` consumers already, or every place of a consumer is held: the inscription is refused |
 | `frame.channels_full` | every rank of the registry of the channels is taken (`frame.channels.max`), or a consumer wants more channels than `frame.consumers.max_channels`, or a channel its reserve was not made for |
-| `frame.channel_type_mismatch` | a channel declared again under its name with another type, or the lanes a consumer gives for a channel not of the type it is declared with |
+| `frame.channel_type_mismatch` | a channel declared again under its name with another type, or the lanes a consumer gives for a channel not of the type it is declared with, or a reserve made for other channels than the consumer wants (the order does not count) |

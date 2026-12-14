@@ -5120,18 +5120,30 @@ impl FrameConductor {
             // Its lease dropped while its image was out: it leaves now that the image is home.
             self.stage_news = true;
         }
+        // A consumer panicked in its call: the packages it was handed are thrown and counted here,
+        // on the conductor's thread, even when the stage is removed next. The journal says the
+        // first panic of a series of the consumer, the others are counted.
+        input.feed.throw_left();
         let thrown = input.feed.take_thrown();
-        if thrown > 0 {
-            // A consumer panicked in its call: the packages it was handed are thrown, counted
-            // even when no consumer is left on the stage.
-            self.board.consumers().count_thrown(thrown);
-            t3dd_journal::journal!(
-                warn,
-                "frame",
-                "a consumer of the stage {} panicked in its call: {} packages it was handed are thrown",
-                output.0,
-                thrown
-            );
+        if let Some(panicked) = input.feed.take_panicked() {
+            let desk = self.board.consumers();
+            desk.count_thrown(thrown);
+            desk.count_panic();
+            if let Some(entry) = input
+                .consumers
+                .iter_mut()
+                .find(|entry| entry.place == panicked)
+                && !core::mem::replace(&mut entry.panic_said, true)
+            {
+                t3dd_journal::journal!(
+                    warn,
+                    "frame",
+                    "the consumer {} of the stage {} panicked in its call: {} packages it was handed are thrown; its next panics are counted only (frame.consumer.list)",
+                    panicked,
+                    output.0,
+                    thrown
+                );
+            }
         }
         if !input.consumers.is_empty() {
             // What its consumers were given, for the commands; a reserve short or a channel

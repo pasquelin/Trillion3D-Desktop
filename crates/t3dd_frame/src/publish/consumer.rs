@@ -141,6 +141,13 @@ impl ChannelRanks {
     pub(crate) fn contains(&self, rank: ChannelRank) -> bool {
         self.as_slice().contains(&rank)
     }
+
+    /// Whether `other` names the same channels, in any order: each rank is kept once (`push`), so
+    /// the same count and each rank of one in the other say it.
+    #[inline]
+    pub(crate) fn same_set(&self, other: &Self) -> bool {
+        self.len == other.len && self.as_slice().iter().all(|&rank| other.contains(rank))
+    }
 }
 
 /// What a consumer wants, said once at its inscription.

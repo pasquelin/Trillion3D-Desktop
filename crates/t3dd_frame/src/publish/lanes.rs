@@ -183,6 +183,10 @@ pub struct SlotPublication {
     /// family (`frame.md` amendment 55 point 5), set back to 0 when the slot is free again. The
     /// marks of the channels are in their lanes.
     transforms_taken_by: u32,
+    /// The consumer key the slot was lent to, its reserve short, 0 for none: a mark apart from
+    /// the taking, which the trim never reads, the lanes staying the slot's (`frame.md`
+    /// amendment 56).
+    transforms_lent_to: u32,
 }
 
 /// A resume node 1 noted in a slot (`SlotPublication::note_resumed`): the resume, the `after`
@@ -308,13 +312,14 @@ impl SlotPublication {
             channels: SlotChannels::new(steps),
             settings: SlotSettings::default(),
             transforms_taken_by: 0,
+            transforms_lent_to: 0,
         }
     }
 
-    /// The consumer key that took the family of the transforms of this slot; 0 for none.
+    /// Whether the key `key` took the family of the transforms of this slot, or had it lent.
     #[inline]
-    pub(crate) fn transforms_taken_by(&self) -> u32 {
-        self.transforms_taken_by
+    pub(crate) fn transforms_had_by(&self, key: u32) -> bool {
+        self.transforms_taken_by == key || self.transforms_lent_to == key
     }
 
     /// Exchanges the vector of the lanes of the transforms against `lanes`, emptied, and notes
@@ -332,16 +337,17 @@ impl SlotPublication {
         }
     }
 
-    /// Marks what `taking` takes of the slot as taken by its key, nothing exchanged: a slot lent
+    /// Marks what `taking` takes of the slot as lent to its key, nothing exchanged: a slot lent
     /// to a consumer whose reserve was short (`frame.md` amendment 56), which a consumer of the
-    /// same key further on must not take again.
+    /// same key further on must not take again. A mark apart from the taking: the trim reads the
+    /// taking alone, the lanes of a slot lent staying its own, their need measured.
     #[inline]
-    pub(crate) fn mark_taken(&mut self, taking: &super::consumer::Taking) {
+    pub(crate) fn mark_lent(&mut self, taking: &super::consumer::Taking) {
         if taking.placements {
-            self.transforms_taken_by = taking.key;
+            self.transforms_lent_to = taking.key;
         }
         for rank in taking.channels.as_slice() {
-            self.channels.mark_taken(rank.raw(), taking.key);
+            self.channels.mark_lent(rank.raw(), taking.key);
         }
     }
 
@@ -514,6 +520,7 @@ impl SlotPublication {
         self.noted = None;
         self.real = None;
         self.transforms_taken_by = 0;
+        self.transforms_lent_to = 0;
         self.channels.restart();
         if !keep_settings {
             self.settings.restart();
@@ -661,6 +668,28 @@ mod tests {
             }
             lanes.exchange(case);
         }
+    }
+
+    /// A slot lent to a consumer keeps its lanes, their need measured: the mark of the loan is
+    /// never read by the trim, which gives back the room past that need (`frame.md` amendment
+    /// 56). A slot taken would keep a share of the room of the lanes it got instead.
+    #[test]
+    fn a_slot_lent_gives_its_memory_back() {
+        let mut publication = SlotPublication::new(2);
+        let mut case = FrameBuffer::new(lanes_account(), 256);
+        lot_of(&mut publication.transforms, &mut case, &[8]);
+        publication.mark_lent(&super::super::consumer::Taking {
+            key: 1,
+            placements: true,
+            channels: super::super::ChannelRanks::new(),
+        });
+        publication.release_capacity_keeping(TrimShare::OfNeed { keep_permille: 500 });
+        let room = publication
+            .transforms
+            .lanes
+            .first()
+            .map_or(0, FrameBuffer::capacity);
+        assert!(room <= 8, "the room past the need given back: {room}");
     }
 
     /// A lane out of the last lot of the slot held only an older lot, a peak: a trim gives its

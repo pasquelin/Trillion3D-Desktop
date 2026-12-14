@@ -122,6 +122,9 @@ pub(crate) struct KeptLane {
     values: Box<dyn ChannelLane>,
     ends: Vec<u32>,
     taken_by: u32,
+    /// The consumer key the slot was lent to, its reserve short, 0 for none: a mark of its own,
+    /// which the trim never reads, the lane staying the slot's own (`frame.md` amendment 56).
+    lent_to: u32,
 }
 
 impl KeptLane {
@@ -132,6 +135,7 @@ impl KeptLane {
             values: Box::new(FrameBuffer::<T>::new(account, 0)),
             ends: Vec::with_capacity(steps),
             taken_by: 0,
+            lent_to: 0,
         }
     }
 
@@ -174,6 +178,7 @@ impl KeptLane {
         self.values.recycle();
         self.ends.clear();
         self.taken_by = 0;
+        self.lent_to = 0;
     }
 
     /// The bytes its values and its index hold.
@@ -261,23 +266,25 @@ impl SlotChannels {
         self.lanes.get(usize::from(rank))?.as_ref()
     }
 
-    /// The consumer key that took the lane of the channel of `rank` in this slot; 0 for none, or
-    /// when the slot holds no lane of it.
+    /// Whether the key `key` took the lane of the channel of `rank`, or had it lent.
     #[inline]
-    pub(crate) fn taken_by(&self, rank: u16) -> u32 {
-        self.kept(rank).map_or(0, |kept| kept.taken_by)
+    pub(crate) fn had_by(&self, rank: u16, key: u32) -> bool {
+        self.kept(rank)
+            .is_some_and(|kept| kept.taken_by == key || kept.lent_to == key)
     }
 
-    /// Notes `key` took the lane of the channel of `rank`, nothing exchanged: a slot lent to a
-    /// consumer whose reserve was short. A channel the slot holds no lane of is left.
+    /// Notes the lane of the channel of `rank` was lent to `key`, nothing exchanged: a slot lent
+    /// to a consumer whose reserve was short. A mark apart from the taking, which the trim never
+    /// reads: the lane stays the slot's, its need measured. A channel the slot holds no lane of is
+    /// left.
     #[inline]
-    pub(crate) fn mark_taken(&mut self, rank: u16, key: u32) {
+    pub(crate) fn mark_lent(&mut self, rank: u16, key: u32) {
         if let Some(kept) = self
             .lanes
             .get_mut(usize::from(rank))
             .and_then(Option::as_mut)
         {
-            kept.taken_by = key;
+            kept.lent_to = key;
         }
     }
 
@@ -303,6 +310,7 @@ impl SlotChannels {
         kept.ends.resize(closed, 0);
         kept.taken_by = key;
         empty.taken_by = 0;
+        empty.lent_to = 0;
         true
     }
 
@@ -348,6 +356,7 @@ impl SlotChannels {
                 share.of_room()
             };
             kept.taken_by = 0;
+            kept.lent_to = 0;
             given += kept.values.release_capacity_keeping(share);
         }
         given
@@ -411,7 +420,7 @@ mod tests {
         assert!(slot.take_lane(bones.rank().raw(), &mut empty, 3));
         assert_eq!(empty.of_step::<u32>(0), [7]);
         assert_eq!(empty.of_step::<u32>(1), [8, 9]);
-        assert_eq!(slot.taken_by(bones.rank().raw()), 3);
+        assert!(slot.had_by(bones.rank().raw(), 3));
         assert!(slot.of_step(bones, 1).is_empty());
         if let Some(lane) = slot.lane_mut(bones) {
             lane.push(10);
@@ -419,6 +428,6 @@ mod tests {
         slot.close_step();
         assert_eq!(slot.of_step(bones, 2), [10]);
         slot.restart();
-        assert_eq!(slot.taken_by(bones.rank().raw()), 0);
+        assert!(!slot.had_by(bones.rank().raw(), 3));
     }
 }

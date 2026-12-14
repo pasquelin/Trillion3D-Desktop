@@ -411,6 +411,8 @@ struct Shape {
     record: bool,
     /// A channel the consumer says it wants, which its reserve was not made for.
     odd_channel: Option<PublishChannel<u32>>,
+    /// Two channels its reserve is made for in this order, which it wants in the other.
+    two_channels: Option<(PublishChannel<u32>, PublishChannel<u32>)>,
 }
 
 impl Shape {
@@ -425,6 +427,7 @@ impl Shape {
             lag: Some(2),
             record: true,
             odd_channel: None,
+            two_channels: None,
         }
     }
 }
@@ -443,9 +446,30 @@ fn deposit(rig: &Rig, output: OutputId, generation: u32, shape: Shape) -> Inscri
     else {
         panic!("a reserve of images and slots");
     };
-    let reserve = ConsumerReserve::new(&wants, images, slots)
-        .unwrap_or_else(|error| panic!("a reserve: {error}"));
     let mut wants = wants;
+    let mut made_for = wants;
+    if let Some((first, second)) = shape.two_channels {
+        // The reserve made for the two in one order, the consumer wanting them in the other.
+        for (channels, order) in [
+            (&mut made_for.channels, [first, second]),
+            (&mut wants.channels, [second, first]),
+        ] {
+            for channel in order {
+                if channels.push(channel).is_err() {
+                    panic!("room for two channels");
+                }
+            }
+        }
+    }
+    let mut reserve = ConsumerReserve::new(&made_for, images, slots)
+        .unwrap_or_else(|error| panic!("a reserve: {error}"));
+    if let Some((first, second)) = shape.two_channels {
+        for channel in [first, second] {
+            reserve
+                .add_channel(channel)
+                .unwrap_or_else(|error| panic!("a channel: {error}"));
+        }
+    }
     if let Some(channel) = shape.odd_channel
         && wants.channels.push(channel).is_err()
     {
@@ -1101,6 +1125,37 @@ fn a_reserve_made_for_other_channels_is_refused() {
     });
 }
 
+/// The channels a consumer wants are a set: a reserve made for the same channels in another
+/// order is taken, and so is a consumer of the same key that names them in another order.
+#[test]
+fn channels_are_compared_as_sets() {
+    within(|| {
+        let (world, _, _) = scene(0);
+        let (mut rig, _, start) = rig_of(world, false);
+        let ((first, first_generation), (second, second_generation)) = two_stages(&mut rig, start);
+        let Ok(account) = t3dd_alloc::declare_account("test.frame.consumers_sets") else {
+            panic!("an account");
+        };
+        let board = rig.conductor.output_board();
+        let (Ok(lights), Ok(bones)) = (
+            board.channels().declare::<u32>(name_key("lights"), account),
+            board.channels().declare::<u32>(name_key("bones"), account),
+        ) else {
+            panic!("two channels");
+        };
+        let reversed = Shape {
+            two_channels: Some((lights, bones)),
+            ..Shape::of("scene")
+        };
+        let _taker = inscribe(&mut rig, first, first_generation, reversed, start);
+        let straight = Shape {
+            two_channels: Some((bones, lights)),
+            ..Shape::of("scene")
+        };
+        let _follower = inscribe(&mut rig, second, second_generation, straight, start);
+    });
+}
+
 /// A consumer of a key already held with other wants is refused: a key takes the same on every
 /// stage, so that what it took on one is all it wants on the next.
 #[test]
@@ -1197,8 +1252,13 @@ fn a_slot_lent_is_taken_for_its_key() {
             taker.seen().slots.iter().any(|slot| !slot.held),
             "the first stage lent slots"
         );
+        let follower = follower.seen();
         assert!(
-            follower.seen().slots.iter().all(|slot| slot.already),
+            !follower.slots.is_empty(),
+            "the second stage read the slots"
+        );
+        assert!(
+            follower.slots.iter().all(|slot| slot.already),
             "every slot, lent or held, is taken by its key"
         );
     });

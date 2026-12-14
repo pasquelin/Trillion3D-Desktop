@@ -126,6 +126,8 @@ pub(crate) struct ConsumerDesk {
     leaving: AtomicBool,
     /// The packages thrown because a consumer panicked in its call, every stage together.
     thrown: AtomicU64,
+    /// The calls of a consumer that panicked, every stage together.
+    panics: AtomicU64,
     /// The settings of the consumers where the copies of a stage say none.
     pub(crate) settings: FrameConsumerSettings,
 }
@@ -141,6 +143,7 @@ impl ConsumerDesk {
             made: AtomicUsize::new(0),
             leaving: AtomicBool::new(false),
             thrown: AtomicU64::new(0),
+            panics: AtomicU64::new(0),
             settings,
         }
     }
@@ -218,6 +221,16 @@ impl ConsumerDesk {
     /// Counts `packages` thrown because a consumer panicked in its call: by the conductor.
     pub(crate) fn count_thrown(&self, packages: u64) {
         self.thrown.fetch_add(packages, Ordering::Relaxed);
+    }
+
+    /// Counts a call of a consumer that panicked: by the conductor.
+    pub(crate) fn count_panic(&self) {
+        self.panics.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The calls of a consumer that panicked.
+    pub(crate) fn panics(&self) -> u64 {
+        self.panics.load(Ordering::Relaxed)
     }
 
     /// The packages thrown because a consumer panicked in its call.
@@ -358,18 +371,21 @@ pub(crate) struct ConsumerEntry {
     /// Whether its last image lent it a slot, its reserve short: said once, when the image is
     /// home.
     pub(crate) short_image: bool,
+    /// Whether the journal said its last panic: said once while it panics at each image, the
+    /// panics after it counted only; lowered by a call that returns.
+    pub(crate) panic_said: bool,
 }
 
 /// Whether the key of `taking` took already, in a stage before, what it takes of `slot`.
 #[inline]
 fn took_before(slot: &FrameSlot, taking: &Taking) -> bool {
     let publication = slot.publication();
-    (taking.placements && publication.transforms_taken_by() == taking.key)
+    (taking.placements && publication.transforms_had_by(taking.key))
         || taking
             .channels
             .as_slice()
             .iter()
-            .any(|rank| publication.channels().taken_by(rank.raw()) == taking.key)
+            .any(|rank| publication.channels().had_by(rank.raw(), taking.key))
 }
 
 impl ConsumerEntry {
@@ -414,9 +430,9 @@ impl ConsumerEntry {
                     report.slots_taken = report.slots_taken.saturating_add(1);
                 }
                 None => {
-                    // Lent, it is taken all the same: a consumer of the same key on a stage after
-                    // never takes it again.
-                    slot.publication_mut().mark_taken(&self.taking);
+                    // Lent, it is had all the same: a consumer of the same key on a stage after
+                    // never takes it again. A mark of its own, which the trim never reads.
+                    slot.publication_mut().mark_lent(&self.taking);
                     let from = scratch.lend_steps(slot);
                     scratch.entries.push(FeedEntry::Lent {
                         slot: at,
@@ -427,10 +443,7 @@ impl ConsumerEntry {
                 }
             }
         }
-        if short {
-            reserve.note_short();
-        }
-        self.short_image = short;
+        self.short_image = short && reserve.note_short();
         let feed = SlotFeed {
             image,
             instant,
@@ -442,8 +455,13 @@ impl ConsumerEntry {
             lent_steps: &scratch.lent_steps,
             channels: &self.taking.channels,
         };
+        // Noted before the call and lowered after it: a call that panics leaves it raised, so the
+        // conductor knows which consumer panicked when the image is home.
+        scratch.calling = Some(self.place);
         self.consumer.receive(&feed);
         self.consumer.reserve().hold(scratch.packages.drain(..));
+        scratch.calling = None;
+        self.panic_said = false;
         self.images = self.images.saturating_add(1);
         self.steps = self.steps.saturating_add(u64::from(steps));
         report.consumers = report.consumers.saturating_add(1);
@@ -476,6 +494,9 @@ pub(crate) struct FeedScratch {
     /// The packages thrown since the conductor last read it: those a consumer that panicked in
     /// its call never received into its reserve.
     thrown: u64,
+    /// The place of the consumer in its call: still set when the image is home, its call
+    /// panicked.
+    calling: Option<u16>,
 }
 
 impl FeedScratch {
@@ -487,7 +508,15 @@ impl FeedScratch {
             lent_steps: Vec::new(),
             steps_room: 0,
             thrown: 0,
+            calling: None,
         }
+    }
+
+    /// The place of the consumer whose call panicked at the image just home, read and lowered:
+    /// by the conductor. None when every call returned.
+    #[inline]
+    pub(crate) fn take_panicked(&mut self) -> Option<u16> {
+        self.calling.take()
     }
 
     /// Room for `slots` slots of `steps` steps each, lent or taken already. Off the image: at an
@@ -517,9 +546,9 @@ impl FeedScratch {
             .reserve(room.saturating_sub(self.lent_steps.len()));
     }
 
-    /// At the start of an image: the packages a consumer that panicked in its call left never
-    /// reached its reserve; they are thrown, counted, never given to another consumer. One test
-    /// otherwise.
+    /// When the image is home, on the conductor's thread, and again at the start of the next: the
+    /// packages a consumer that panicked in its call left never reached its reserve; they are
+    /// thrown, counted, never given to another consumer. One test otherwise.
     #[inline]
     pub(crate) fn throw_left(&mut self) {
         if !self.packages.is_empty() {
@@ -634,6 +663,7 @@ impl LateChannel {
 #[derive(Clone, Copy, Debug)]
 struct Claim {
     place: u16,
+    generation: u32,
     tracks: ConsumerTracks,
     taking: Taking,
 }
@@ -694,18 +724,19 @@ impl ConsumerHall {
         if wants.channels.as_slice().len() > most {
             return Err(Box::new(too_many_channels(most)));
         }
-        // Its reserve was made for these channels, in this order: the place of a channel in the
-        // packages is its place in what the consumer wants.
-        if request.consumer.reserve().channels() != &wants.channels {
+        // Its reserve was made for these channels, in any order: the consumer takes them in the
+        // order of its reserve, the place of a channel in its packages.
+        let channels = *request.consumer.reserve().channels();
+        if !channels.same_set(&wants.channels) {
             return Err(Box::new(reserve_unlike_wants()));
         }
         if let Some(rank) = request.consumer.reserve().lanes_unlike(registry) {
             return Err(Box::new(type_mismatch_of_rank(rank)));
         }
-        if let Some(holder) = self.conflict(&wants) {
+        if let Some(holder) = self.conflict(desk, &wants) {
             return Err(Box::new(conflict(holder)));
         }
-        if let Some(key) = self.key_wants_otherwise(&wants) {
+        if let Some(key) = self.key_wants_otherwise(desk, &wants) {
             return Err(Box::new(key_wants_otherwise(key)));
         }
         let view = ConsumerView {
@@ -722,7 +753,7 @@ impl ConsumerHall {
         let taking = Taking {
             key: self.key_of(wants.key),
             placements: wants.placements,
-            channels: wants.channels,
+            channels,
         };
         request.consumer.reserve().grow(
             room(settings.reserve_margin_images),
@@ -732,6 +763,7 @@ impl ConsumerHall {
         input.feed.reserve(input.taken.capacity(), steps);
         self.claims.push(Claim {
             place,
+            generation,
             tracks: wants.tracks,
             taking,
         });
@@ -744,15 +776,25 @@ impl ConsumerHall {
             images: 0,
             steps: 0,
             short_image: false,
+            panic_said: false,
         });
         Ok((place, generation, wants.tracks))
     }
 
+    /// The claims of the consumers whose lease has not dropped: one that leaves takes nothing any
+    /// more for what is inscribed now.
+    fn standing<'a>(&'a self, desk: &'a ConsumerDesk) -> impl Iterator<Item = &'a Claim> + 'a {
+        self.claims
+            .iter()
+            .filter(|claim| !desk.leaving(claim.place, claim.generation))
+    }
+
     /// The key that holds what `wants` would take, when it is another key's: the same family of
-    /// the transforms on a track in common, or the same channel on a track in common.
-    fn conflict(&self, wants: &ConsumerWants) -> Option<NameKey> {
+    /// the transforms on a track in common, or the same channel on a track in common. A consumer
+    /// whose lease dropped holds nothing.
+    fn conflict(&self, desk: &ConsumerDesk, wants: &ConsumerWants) -> Option<NameKey> {
         let own = self.number_of(wants.key);
-        let held = self.claims.iter().find(|claim| {
+        let held = self.standing(desk).find(|claim| {
             Some(claim.taking.key) != own
                 && claim.tracks.meets(wants.tracks)
                 && ((claim.taking.placements && wants.placements)
@@ -771,15 +813,15 @@ impl ConsumerHall {
 
     /// The key of `wants`, when a consumer of that key already takes other families or other
     /// channels: a key is one scene, which takes the same things on every stage, so that what it
-    /// took of a slot on one stage is all it wants of it on the next (`took_before`).
-    fn key_wants_otherwise(&self, wants: &ConsumerWants) -> Option<NameKey> {
+    /// took of a slot on one stage is all it wants of it on the next (`took_before`). The channels
+    /// are compared as sets; a consumer whose lease dropped holds nothing.
+    fn key_wants_otherwise(&self, desk: &ConsumerDesk, wants: &ConsumerWants) -> Option<NameKey> {
         let number = self.number_of(wants.key)?;
-        self.claims
-            .iter()
+        self.standing(desk)
             .any(|claim| {
                 claim.taking.key == number
                     && (claim.taking.placements != wants.placements
-                        || claim.taking.channels != wants.channels)
+                        || !claim.taking.channels.same_set(&wants.channels))
             })
             .then_some(wants.key.0)
     }
@@ -1024,12 +1066,18 @@ mod tests {
             images: 0,
             steps: 0,
             short_image: false,
+            panic_said: false,
         });
         input.taken.push(published_slot());
         let unwound = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
             input.feed_consumers(SHOWN);
         }));
         assert!(unwound.is_err(), "the call panicked");
+        // The image home, as the conductor takes it: the package left thrown and counted, the
+        // consumer that panicked named.
+        input.feed.throw_left();
+        assert_eq!(input.feed.take_thrown(), 1, "the package left is thrown");
+        assert_eq!(input.feed.take_panicked(), Some(0), "the consumer named");
         // The next image: another slot, the consumer calm again.
         input.taken.clear();
         input.taken.push(published_slot());
@@ -1041,11 +1089,8 @@ mod tests {
             .first_mut()
             .map(|entry| entry.consumer.reserve().held());
         assert_eq!(held, Some(1), "only the package of this image held");
-        assert_eq!(
-            input.feed.take_thrown(),
-            1,
-            "the package left by the panic is thrown"
-        );
+        assert_eq!(input.feed.take_thrown(), 0, "nothing left this time");
+        assert_eq!(input.feed.take_panicked(), None, "every call returned");
     }
 
     /// The version of the channel presented late follows the bits of its records: a `NaN` again

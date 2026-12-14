@@ -737,7 +737,13 @@ mod set {
     /// lanes of the transforms, its channels (rank, name, type), the images it was fed, the steps
     /// given to it, the packages it holds and the bytes its reserve holds, and the images a slot
     /// was lent to it, its reserve short. Then the requests of inscription in flight, their
-    /// bound, those refused and those cancelled.
+    /// bound, those refused and those cancelled, the packages thrown because a consumer panicked
+    /// in its call, and those calls. A stage named that does not exist gives
+    /// `frame.unknown_output`. An inscription is refused when the stage holds its most consumers
+    /// (`frame.consumers_full`), when the consumer wants more channels than one takes or a channel
+    /// its reserve has no room for (`frame.channels_full`), when its reserve was made for other
+    /// channels or with lanes of another type (`frame.channel_type_mismatch`), or when another
+    /// key takes the same, or its own key is held with other wants (`frame.consumer_conflict`).
     #[command(
         name = "frame.consumer.list",
         effect = observe,

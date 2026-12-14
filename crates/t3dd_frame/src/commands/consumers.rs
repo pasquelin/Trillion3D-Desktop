@@ -82,6 +82,9 @@ pub struct ConsumerList {
     /// The packages thrown because a consumer panicked in its call: they never reached its
     /// reserve.
     pub packages_thrown: u64,
+    /// The calls of a consumer that panicked: the journal says the first of each series, the
+    /// others are counted here.
+    pub consumer_panics: u64,
 }
 
 /// One channel of the registry, as `frame.channel.list` gives it.
@@ -179,6 +182,7 @@ pub(crate) fn consumer_list(board: &OutputBoard, output: Option<OutputId>) -> Co
         requests_refused: counts.refused,
         requests_cancelled: counts.cancelled,
         packages_thrown: desk.thrown(),
+        consumer_panics: desk.panics(),
     }
 }
 

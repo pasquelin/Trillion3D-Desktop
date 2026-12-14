@@ -206,6 +206,13 @@ pub struct ConsumerReserve {
     short: u64,
     /// Whether an image found it short since the conductor last grew it.
     short_now: bool,
+    /// Whether its index of steps was found too short for a slot since it last grew.
+    steps_wanted: bool,
+    /// Whether it holds its bound of packages (`frame.consumers.reserve_growth_max_images`):
+    /// a slot lent then is only counted.
+    at_bound: bool,
+    /// Whether an image said it short at its bound: said once.
+    bound_said: bool,
 }
 
 impl core::fmt::Debug for ConsumerReserve {
@@ -248,6 +255,9 @@ impl ConsumerReserve {
             steps: 0,
             short: 0,
             short_now: false,
+            steps_wanted: false,
+            at_bound: false,
+            bound_said: false,
         })
     }
 
@@ -328,16 +338,26 @@ impl ConsumerReserve {
         {
             return self.empty.pop();
         }
-        self.steps = self.steps.max(steps);
+        if steps > self.steps {
+            // An index too short for the slots, whatever the count of packages: it grows.
+            self.steps = steps;
+            self.steps_wanted = true;
+        }
         None
     }
 
-    /// Notes an image that found it short: counted once per image, grown at the next point of
-    /// service of its stage.
+    /// Notes an image that found it short: counted once per image; below its bound, or with an
+    /// index too short, grown at the next point of service of its stage. At its bound, the slot
+    /// lent is only counted: no growth asked, nothing told again. Whether the image says it
+    /// (`frame.consumer_reserve_short`): below its bound, and once as it reaches it.
     #[inline]
-    pub(crate) fn note_short(&mut self) {
+    pub(crate) fn note_short(&mut self) -> bool {
         self.short = self.short.saturating_add(1);
+        if self.at_bound && !self.steps_wanted {
+            return !core::mem::replace(&mut self.bound_said, true);
+        }
         self.short_now = true;
+        true
     }
 
     /// Whether an image found it short since it last grew.
@@ -394,6 +414,8 @@ impl ConsumerReserve {
             }
         }
         self.short_now = false;
+        self.steps_wanted = false;
+        self.at_bound = total >= bound;
     }
 
     /// The account and the room of each lane of the largest family of lanes of the transforms the
@@ -465,4 +487,49 @@ fn not_wanted(rank: u16) -> FrameError {
         message!("the consumer does not want the channel of rank {rank}: its reserve holds the channels it wants, and no other", rank = rank;
                  hint = "add the channel to what the consumer wants"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::ModuleName;
+    use t3dd_base::test_support::name_key;
+
+    use super::*;
+    use crate::publish::{ConsumerKey, ConsumerTracks};
+
+    /// A reserve below its bound asks to grow at each image found short; at its bound, a slot
+    /// lent is only counted: it says it once as it reaches the bound, and asks nothing more.
+    #[test]
+    fn at_its_bound_a_reserve_is_only_counted() {
+        let wants = ConsumerWants {
+            key: ConsumerKey(name_key("scene")),
+            module: ModuleName("reserve_unit"),
+            tracks: ConsumerTracks::All,
+            placements: true,
+            channels: ChannelRanks::new(),
+        };
+        let Some(one) = NonZeroU32::new(1) else {
+            panic!("a reserve");
+        };
+        let steps = 4;
+        let mut reserve =
+            ConsumerReserve::new(&wants, one, one).unwrap_or_else(|error| panic!("{error}"));
+        // Said one package, bound two: one image more at most.
+        reserve.grow(0, steps, 1);
+        let taken = reserve.take_empty(steps);
+        reserve.hold(taken.into_iter());
+        assert!(reserve.take_empty(steps).is_none());
+        assert!(reserve.note_short(), "below its bound, said");
+        assert!(reserve.short_now(), "below its bound, grown");
+        reserve.grow(1, steps, 1);
+        let taken = reserve.take_empty(steps);
+        reserve.hold(taken.into_iter());
+        assert!(reserve.take_empty(steps).is_none());
+        assert!(reserve.note_short(), "said once as it reaches its bound");
+        assert!(!reserve.short_now(), "at its bound, no growth asked");
+        assert!(!reserve.note_short(), "never said again");
+        assert!(!reserve.short_now());
+        assert_eq!(reserve.short(), 3, "every slot lent counted");
+        assert_eq!(reserve.held(), 2, "no package past its bound");
+    }
 }

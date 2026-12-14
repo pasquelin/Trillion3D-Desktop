@@ -44,8 +44,9 @@ pub struct FrameConsumerSettings {
               takes_effect = reload(host, reason = "the queue of the board is reserved with the board, before the conductor runs"))]
     pub requests_max: u32,
 
-    /// The packages a reserve holds past the images in flight its consumer says, and the step a
-    /// short reserve grows by.
+    /// The images of packages a reserve holds past the images in flight its consumer says, and the
+    /// step a short reserve grows by (one image at least, even at 0). Cut at its inscription, as
+    /// at each growth, by `frame.consumers.reserve_growth_max_images`.
     #[reflect(range(0..=8), unit = "count(images)")]
     #[setting(default = 1, machine = none,
               origin = "reasoning: one image more than the images the graphics card holds in flight; eight more would mean a card so far behind that the latency says it first (frame.md amendment 55 point 9)",
@@ -54,8 +55,9 @@ pub struct FrameConsumerSettings {
     pub reserve_margin_images: u32,
 
     /// The images a reserve grows by at most past the images in flight its consumer said, the
-    /// margin included: past them, a slot is lent and counted, and the reserve grows no more, so
-    /// that the vectors a consumer holds stay bounded (`frame.md` amendment 55 point 14 (b)).
+    /// margin included: the margin of its inscription is cut by it too. Past them, a slot is lent
+    /// and only counted, said once, and the reserve grows no more, so that the vectors a consumer
+    /// holds stay bounded (`frame.md` amendment 55 point 14 (b)).
     #[reflect(range(1..=64), unit = "count(images)")]
     #[setting(default = 4, machine = none,
               origin = "reasoning: a card four images behind what its consumer said is late enough that the latency says it first (C-7); a reserve that grew more would hold vectors without bound for a consumer that never gives them back (frame.md amendment 56)",
