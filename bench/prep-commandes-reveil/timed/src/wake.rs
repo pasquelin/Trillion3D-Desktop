@@ -16,6 +16,7 @@
 //! what its candidate queues (C1, C3), and only then says it saw the wake: the waker sends the
 //! next one after that, so that no wake is emptied unseen.
 
+use crate::fields;
 use bench_runner::whole_nanos;
 use prep_commandes_probe::set_class;
 use serde_json::Value;
@@ -395,7 +396,7 @@ pub fn start(candidate: &str, shared: &Arc<Shared>, r: &Receiving) -> Result<Sta
                 thread,
             })
         }
-        other => Err(bench_runner::unknown("candidate", other)),
+        other => Err(bench_runner::unknown(fields::CANDIDATE, other)),
     }
 }
 

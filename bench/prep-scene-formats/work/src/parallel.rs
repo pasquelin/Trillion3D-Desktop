@@ -8,6 +8,7 @@
 
 use crate::checksum::Checksum;
 use crate::events::{self, Cut, Form};
+use crate::fields;
 use crate::forms;
 use crate::read::{expected, file, load};
 use crate::serde_forms;
@@ -71,8 +72,8 @@ pub fn parallel(
     p: Protocol,
 ) -> Result<Value, String> {
     let expected = expected(dir, n)?;
-    let toml = load(&file(dir, n, "toml"))?;
-    let jsonl = load(&file(dir, n, "jsonl"))?;
+    let toml = load(&file(dir, n, fields::TOML))?;
+    let jsonl = load(&file(dir, n, fields::JSONL))?;
     let finder = events::finder();
     // The blocks counted once, for the result; the parallel passes find their slices by probing.
     let mut starts = Vec::new();
@@ -128,13 +129,13 @@ pub fn parallel(
     let timings = timing::measure(crate::PROGRAM, &mut cases, p, &format!("parallel {n}"))?;
     Ok(json!({
         "protocol": p.to_json(),
-        "objects": n,
-        "bytes": { "toml": toml.len(), "jsonl": jsonl.len() },
-        "blocks": blocks,
+        fields::OBJECTS: n,
+        fields::BYTES: { fields::TOML: toml.len(), fields::JSONL: jsonl.len() },
+        fields::BLOCKS: blocks,
         "slices_in_the_pass": "each parallel pass finds its slices first, on one thread, searching from chunk bytes past each slice's start: toml_parser the next block by memmem (`\\n[[object]]`, its comments with it), JSON Lines the next line end",
-        "chunks": chunks,
-        "threads": threads,
-        "timings": timings,
+        fields::CHUNKS: chunks,
+        fields::THREADS: threads,
+        fields::TIMINGS: timings,
     }))
 }
 

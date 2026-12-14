@@ -17,6 +17,7 @@
 //! fires. The fires are counted by the timers themselves, never by what `pump` reports, and a
 //! lot whose fires are not all there is refused: the path stops on it.
 
+use crate::fields;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -72,9 +73,9 @@ impl Path {
     /// Its name, in the settings and the result.
     pub fn name(self) -> &'static str {
         match self {
-            Path::PeriodicGiven => "periodic-given",
-            Path::OneShot => "one-shot",
-            Path::PeriodicDerived => "periodic-derived",
+            Path::PeriodicGiven => fields::PERIODIC_GIVEN,
+            Path::OneShot => fields::ONE_SHOT,
+            Path::PeriodicDerived => fields::PERIODIC_DERIVED,
         }
     }
 
@@ -214,7 +215,7 @@ fn play_on(
         values,
         refused,
         table: json!({
-            "rounds": table.rounds,
+            fields::ROUNDS: table.rounds,
             "fired": table.fired,
             "skipped_periods": table.skipped_periods,
         }),
@@ -226,10 +227,10 @@ fn play_on(
 /// clock read once, outside any lot.
 pub fn run(params: &ParamsReader) -> Result<Value, String> {
     let paths = common::paths_of(params, Path::ALL, Path::name)?;
-    let timers = params.whole_u32("timers")?;
-    let rounds = params.whole("rounds")?;
-    let period_ns = params.whole("period_ns")?;
-    let tolerance_ns = params.whole("tolerance_ns")?;
+    let timers = params.whole_u32(fields::TIMERS)?;
+    let rounds = params.whole(fields::ROUNDS)?;
+    let period_ns = params.whole(fields::PERIOD_NS)?;
+    let tolerance_ns = params.whole(fields::TOLERANCE_NS)?;
     let (lots, warmup_lots) = bench_runner::pair::read_lots(params)?;
     let fire = Fire {
         timers,
@@ -238,15 +239,15 @@ pub fn run(params: &ParamsReader) -> Result<Value, String> {
         tolerance_ns,
         lots,
         warmup_lots,
-        pump_budget_ns: params.whole("pump_budget_ns")?,
+        pump_budget_ns: params.whole(fields::PUMP_BUDGET_NS)?,
     };
     let changes = common::clock_step_changes(params)?;
     let topology = common::machine()?;
     let mut played = Vec::new();
     for path in paths {
         let mut one = play(path, &fire, &topology)?.written(path.name());
-        one["rounds"] = json!(path.rounds(fire.rounds));
-        one["timers"] = json!(fire.timers);
+        one[fields::ROUNDS] = json!(path.rounds(fire.rounds));
+        one[fields::TIMERS] = json!(fire.timers);
         played.push(one);
     }
     common::result(changes, played)

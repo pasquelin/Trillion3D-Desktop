@@ -3,6 +3,7 @@
 //! allocator (`stats_alloc`) in front of the system's. Its counters are atomics that every
 //! allocation of every thread touches: the timed builds do not have it.
 
+use crate::fields;
 use serde_json::{Value, json};
 
 #[cfg(any(test, feature = "count-allocations"))]
@@ -46,12 +47,12 @@ pub fn per_pass(passes: u64, f: impl FnOnce()) -> Option<Value> {
     let per = |x: u64| x as f64 / passes.max(1) as f64;
     Some(json!({
         "passes": passes,
-        "allocations": allocations,
+        fields::ALLOCATIONS: allocations,
         "reallocations": reallocations,
         "deallocations": deallocations,
         "bytes_allocated": bytes,
-        "allocations_per_pass": per(allocations),
-        "reallocations_per_pass": per(reallocations),
+        fields::ALLOCATIONS_PER_PASS: per(allocations),
+        fields::REALLOCATIONS_PER_PASS: per(reallocations),
         "bytes_allocated_per_pass": per(bytes),
     }))
 }

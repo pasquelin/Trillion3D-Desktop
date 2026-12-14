@@ -2,17 +2,24 @@
 //! lock and the build (README.md, « Réglages »). The machine side's own settings are
 //! `bench-runner`'s. A trial has smaller defaults, given second in the table of README.md.
 
+use crate::fields;
 use bench_runner::{
     Lookup, Stop, known_names_in, setting_text, whole_setting_in, wholes_setting_in,
 };
 use serde_json::{Value, json};
 
 /// The parts, in the order they run.
-pub const PARTS: [&str; 3] = ["evaluate", "roundtrip", "wasm"];
+pub const PARTS: [&str; 3] = [fields::EVALUATE, fields::ROUNDTRIP, "wasm"];
 /// The kinds of curve P1 evaluates (`scene.md` §3.20), and `mixed`: each curve's kind drawn among
 /// the four, as a sequence holds them.
-pub const KINDS: [&str; 5] = ["step", "linear", "hermite", "bezier", "mixed"];
-pub const READINGS: [&str; 2] = ["sequential", "random"];
+pub const KINDS: [&str; 5] = [
+    fields::STEP,
+    fields::LINEAR,
+    fields::HERMITE,
+    fields::BEZIER,
+    fields::MIXED,
+];
+pub const READINGS: [&str; 2] = [fields::SEQUENTIAL, fields::RANDOM];
 
 /// The study's load (`etude-usages-hors-jeu.md` §12, B4): 10⁵ curves of 10 keys.
 const DEFAULT_CURVES: u64 = 100_000;
@@ -145,45 +152,49 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     read_in(&setting_text, trial)
 }
 
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `parts`.
+pub(crate) const PARTS_VAR: &str = "T3DD_PREP_PISTES_PARTS";
+/// The variable of the setting `frame_rate`.
+const FRAME_RATE_VAR: &str = "T3DD_PREP_PISTES_FRAME_RATE";
+/// The variable of the setting `seconds`.
+const SECONDS_VAR: &str = "T3DD_PREP_PISTES_SECONDS";
+/// The variable of the setting `wasm_runner`.
+pub(crate) const WASM_RUNNER_VAR: &str = "T3DD_PREP_PISTES_WASM_RUNNER";
+
 /// The settings, read from `lookup`: the one place every default is given.
 fn read_in(lookup: Lookup, trial: bool) -> Result<Settings, Stop> {
     let pick = |measure: u64, in_trial: u64| if trial { in_trial } else { measure };
     let whole =
         |name: &str, default: u64, least: u64| whole_setting_in(lookup, name, default, least);
-    let parts = known_names_in(lookup, "T3DD_PREP_PISTES_PARTS", &PARTS)?;
+    let parts = known_names_in(lookup, PARTS_VAR, &PARTS)?;
     let keys = u32_setting(lookup, "T3DD_PREP_PISTES_KEYS", DEFAULT_KEYS, 2)?;
     let curve_rates = rates(lookup, "T3DD_PREP_PISTES_CURVE_RATES", DEFAULT_CURVE_RATES)?;
-    let frame_rate =
-        lookup("T3DD_PREP_PISTES_FRAME_RATE")?.unwrap_or_else(|| DEFAULT_FRAME_RATE.into());
+    let frame_rate = lookup(FRAME_RATE_VAR)?.unwrap_or_else(|| DEFAULT_FRAME_RATE.into());
     if rate(&frame_rate).is_none() {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_PISTES_FRAME_RATE: a rate is 'num/den' or 'num', not '{frame_rate}'"
+            "{FRAME_RATE_VAR}: a rate is 'num/den' or 'num', not '{frame_rate}'"
         )));
     }
-    let seconds = whole("T3DD_PREP_PISTES_SECONDS", DEFAULT_SECONDS, 1)?;
-    keys_fit(keys, &curve_rates, seconds, "T3DD_PREP_PISTES_SECONDS")?;
+    let seconds = whole(SECONDS_VAR, DEFAULT_SECONDS, 1)?;
+    keys_fit(keys, &curve_rates, seconds, SECONDS_VAR)?;
     // The images of the sequence: one at least, at most an i64.
-    keys_fit(
-        1,
-        std::slice::from_ref(&frame_rate),
-        seconds,
-        "T3DD_PREP_PISTES_SECONDS",
-    )?;
+    keys_fit(1, std::slice::from_ref(&frame_rate), seconds, SECONDS_VAR)?;
     let roundtrip = "T3DD_PREP_PISTES_ROUNDTRIP_SECONDS";
     let roundtrip_seconds = wholes_setting_in(lookup, roundtrip, DEFAULT_ROUNDTRIP_SECONDS, 1)?;
     for &s in &roundtrip_seconds {
         keys_fit(keys, &curve_rates, s, roundtrip)?;
     }
     let least_samples = bench_runner::least_samples(trial);
-    let wasm_runner: Vec<String> = lookup("T3DD_PREP_PISTES_WASM_RUNNER")?
+    let wasm_runner: Vec<String> = lookup(WASM_RUNNER_VAR)?
         .unwrap_or_else(|| DEFAULT_WASM_RUNNER.into())
         .split_whitespace()
         .map(str::to_owned)
         .collect();
     if wasm_runner.is_empty() {
-        return Err(Stop::Usage(
-            "T3DD_PREP_PISTES_WASM_RUNNER: a program, perhaps with its arguments".into(),
-        ));
+        return Err(Stop::Usage(format!(
+            "{WASM_RUNNER_VAR}: a program, perhaps with its arguments"
+        )));
     }
     Ok(Settings {
         parts,
@@ -248,31 +259,31 @@ impl Settings {
     /// The parameters of the part `evaluate`, as the timed program reads them.
     pub fn evaluate(&self) -> Value {
         json!({
-            "curves": self.curves,
-            "keys": self.keys,
-            "kinds": self.kinds,
-            "readings": self.readings,
-            "curve_rates": self.curve_rates,
-            "frame_rate": self.frame_rate,
-            "seconds": self.seconds,
-            "samples": self.samples,
-            "sample_ms": self.sample_ms,
-            "warmup_ms": self.warmup_ms,
-            "seed": self.seed,
-            "bezier_steps": self.bezier_steps,
-            "check_frames": self.check_images,
+            fields::CURVES: self.curves,
+            fields::KEYS: self.keys,
+            fields::KINDS: self.kinds,
+            fields::READINGS: self.readings,
+            fields::CURVE_RATES: self.curve_rates,
+            fields::FRAME_RATE: self.frame_rate,
+            fields::SECONDS: self.seconds,
+            fields::SAMPLES: self.samples,
+            fields::SAMPLE_MS: self.sample_ms,
+            fields::WARMUP_MS: self.warmup_ms,
+            fields::SEED: self.seed,
+            fields::BEZIER_STEPS: self.bezier_steps,
+            fields::CHECK_FRAMES: self.check_images,
         })
     }
 
     /// The parameters of the part `roundtrip`.
     pub fn roundtrip(&self) -> Value {
         json!({
-            "curves": self.roundtrip_curves,
-            "keys": self.keys,
-            "curve_rates": self.curve_rates,
-            "frame_rate": self.frame_rate,
-            "durations": self.roundtrip_seconds,
-            "seed": self.seed,
+            fields::CURVES: self.roundtrip_curves,
+            fields::KEYS: self.keys,
+            fields::CURVE_RATES: self.curve_rates,
+            fields::FRAME_RATE: self.frame_rate,
+            fields::DURATIONS: self.roundtrip_seconds,
+            fields::SEED: self.seed,
         })
     }
 
@@ -293,8 +304,8 @@ impl Settings {
         let Ok(d) = measure_defaults() else {
             return vec![UNREAD_DEFAULTS.to_owned()];
         };
-        let evaluated = self.runs("evaluate") || self.runs("wasm");
-        let round_trip = self.runs("roundtrip");
+        let evaluated = self.runs(fields::EVALUATE) || self.runs("wasm");
+        let round_trip = self.runs(fields::ROUNDTRIP);
         let mut out = Vec::new();
         if self.parts != d.parts {
             out.push(self.parts.join("-"));
@@ -329,13 +340,18 @@ impl Settings {
             rate_name(&self.frame_rate),
             rate_name(&d.frame_rate),
         );
-        named(true, "keys", text(self.keys), text(d.keys));
-        named(true, "seed", text(self.seed), text(d.seed));
-        named(evaluated, "curves", text(self.curves), text(d.curves));
-        named(evaluated, "seconds", text(self.seconds), text(d.seconds));
+        named(true, fields::KEYS, text(self.keys), text(d.keys));
+        named(true, fields::SEED, text(self.seed), text(d.seed));
+        named(evaluated, fields::CURVES, text(self.curves), text(d.curves));
         named(
             evaluated,
-            "bezier",
+            fields::SECONDS,
+            text(self.seconds),
+            text(d.seconds),
+        );
+        named(
+            evaluated,
+            fields::BEZIER,
             text(self.bezier_steps),
             text(d.bezier_steps),
         );
@@ -387,8 +403,8 @@ impl Settings {
     pub fn written(&self) -> Value {
         json!({
             "parts": self.parts,
-            "evaluate": self.evaluate(),
-            "roundtrip": self.roundtrip(),
+            fields::EVALUATE: self.evaluate(),
+            fields::ROUNDTRIP: self.roundtrip(),
             "wasm_target": self.wasm_target,
             "wasm_runner": self.wasm_runner,
         })

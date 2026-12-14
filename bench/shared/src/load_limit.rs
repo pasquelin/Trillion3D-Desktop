@@ -152,7 +152,7 @@ mod platform {
     /// level is not read here.
     pub(super) fn core_levels(_same_level_percent: u64) -> CoreLevels {
         let read = crate::sysctl_number;
-        let logical_cores = read("hw.nperflevels")
+        let logical_cores = read(crate::CORE_LEVELS_KEY)
             .map(|levels| {
                 (0..levels)
                     .map_while(|level| read(&format!("hw.perflevel{level}.logicalcpu")))

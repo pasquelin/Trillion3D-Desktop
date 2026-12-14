@@ -67,11 +67,11 @@ fn exactness(rate: Rate, day_seconds: u64, examples: u64) -> Result<Value, Strin
     Ok(json!({
         "indices_checked": last + 1,
         "first_index_of_next_day": last,
-        "instants_not_the_floor": not_floor,
+        fields::INSTANTS_NOT_THE_FLOOR: not_floor,
         fields::LARGEST_GAP_TO_THE_FLOOR: largest_gap,
-        "index_at_instant_k_not_k": instant_not_in_its_image,
+        fields::INDEX_AT_INSTANT_K_NOT_K: instant_not_in_its_image,
         fields::INDEX_BEFORE_THE_NEXT_NOT_K: end_not_in_its_image,
-        "images_lost_or_doubled": lost_or_doubled,
+        fields::IMAGES_LOST_OR_DOUBLED: lost_or_doubled,
         "first_cases": first_cases,
     }))
 }
@@ -165,28 +165,28 @@ fn played_against(played: Rate, against: Rate, checkpoints: &[u64]) -> Value {
             })
         })
         .collect();
-    json!({ "played": played.text(), "against": against.text(), "checkpoints": out })
+    json!({ fields::PLAYED: played.text(), fields::AGAINST: against.text(), "checkpoints": out })
 }
 
 /// Part T2.
 pub fn run(r: &ParamsReader) -> Result<Value, String> {
-    let rates = r.rates("rates")?;
-    let day_seconds = r.whole("day_seconds")?;
-    let checkpoints = r.wholes("checkpoints_seconds")?;
-    let examples = r.whole("examples")?;
+    let rates = r.rates(fields::RATES)?;
+    let day_seconds = r.whole(fields::DAY_SECONDS)?;
+    let checkpoints = r.wholes(fields::CHECKPOINTS_SECONDS)?;
+    let examples = r.whole(fields::EXAMPLES)?;
     let mut per_rate = Vec::new();
     for &rate in &rates {
         per_rate.push(json!({
-            "rate": rate.text(),
-            "num": rate.num,
-            "den": rate.den,
-            "rational": exactness(rate, day_seconds, examples)?,
+            fields::RATE: rate.text(),
+            fields::NUM: rate.num,
+            fields::DEN: rate.den,
+            fields::RATIONAL: exactness(rate, day_seconds, examples)?,
             "witnesses": witnesses(rate, &checkpoints),
         }));
     }
     Ok(json!({
-        "rates": per_rate,
-        "played_against": played_against(r.rate("played")?, r.rate("against")?, &checkpoints),
+        fields::RATES: per_rate,
+        "played_against": played_against(r.rate(fields::PLAYED)?, r.rate(fields::AGAINST)?, &checkpoints),
     }))
 }
 

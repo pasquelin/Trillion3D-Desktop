@@ -170,9 +170,9 @@ impl Name {
             "slope_out" => Name::Slope(OUT),
             "handle_in" => Name::Handle(IN),
             "handle_out" => Name::Handle(OUT),
-            "kind" => Name::Kind,
+            fields::KIND => Name::Kind,
             "rate" => Name::Rate,
-            "keys" => Name::Keys,
+            fields::KEYS => Name::Keys,
             "before" | "after" | "component" | "field" | "id" | "format" => Name::Text,
             _ => Name::Other,
         }
@@ -491,9 +491,9 @@ fn case(w: &Forms, frame_rate: Rate, seconds: u64) -> Vec<Value> {
         .map(|&form| {
             let (c, bytes) = round_trip(w, form, frame_rate);
             json!({
-                "curve_rate": w.shape.rate.text(),
-                "seconds": seconds,
-                "form": form.name(),
+                fields::CURVE_RATE: w.shape.rate.text(),
+                fields::SECONDS: seconds,
+                fields::FORM: form.name(),
                 "bytes": bytes,
                 "curves_written": curves,
                 "keys_written": keys,
@@ -511,12 +511,12 @@ fn case(w: &Forms, frame_rate: Rate, seconds: u64) -> Vec<Value> {
 }
 
 pub fn run(p: &ParamsReader) -> Result<Value, String> {
-    let curves = p.count("curves")?;
-    let keys = p.count("keys")?;
-    let curve_rates = p.rates("curve_rates")?;
-    let frame_rate = p.rate("frame_rate")?;
-    let durations = p.wholes("durations")?;
-    let seed = p.whole("seed")?;
+    let curves = p.count(fields::CURVES)?;
+    let keys = p.count(fields::KEYS)?;
+    let curve_rates = p.rates(fields::CURVE_RATES)?;
+    let frame_rate = p.rate(fields::FRAME_RATE)?;
+    let durations = p.wholes(fields::DURATIONS)?;
+    let seed = p.whole(fields::SEED)?;
     let mut cases = Vec::new();
     for &rate in &curve_rates {
         for &seconds in &durations {
@@ -528,12 +528,12 @@ pub fn run(p: &ParamsReader) -> Result<Value, String> {
         }
     }
     Ok(json!({
-        "curves": curves,
-        "keys": keys,
-        "frame_rate": frame_rate.text(),
-        "float_writers": { "f32": "ryu", "f64": "zmij" },
+        fields::CURVES: curves,
+        fields::KEYS: keys,
+        fields::FRAME_RATE: frame_rate.text(),
+        "float_writers": { "f32": fields::RYU, "f64": fields::ZMIJ },
         "reader": "toml_parser (events), with its simd option, block by block",
-        "cases": cases,
+        fields::CASES: cases,
     }))
 }
 

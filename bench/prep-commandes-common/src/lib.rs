@@ -10,6 +10,9 @@ mod classes;
 // build of a measure has.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 mod test_support;
+// The names both sides write, one file for both.
+#[path = "../probe/src/fields.rs"]
+mod fields;
 
 use bench_runner::{
     CheckedBuild, Context, CpuLevel, Gap, PINNED_RELEASE, Stop, machine_cpu, mean,
@@ -24,15 +27,25 @@ use std::process::{Command, Stdio};
 /// `prep-commandes-compilation` takes it, at its place beside them.
 pub const ECHO_FOLDER: &str = bench_runner::timed_folder!("echo");
 
+/// The name of [`CPU_SETTING`] as a literal, which [`GIVEN_LEVEL_READ_WITH`], made at compile
+/// time (`concat!`), takes too.
+macro_rules! cpu_setting {
+    () => {
+        "T3DD_PREP_COMMANDES_CPU"
+    };
+}
+
 /// The setting of the CPU level at which every measured program is built in release; unset or
 /// empty, the level of the machine, read by `bench_runner::machine_cpu` (DEC-105, DEC-148:
 /// nothing of a machine is written in a bench).
-pub const CPU_SETTING: &str = "T3DD_PREP_COMMANDES_CPU";
+pub const CPU_SETTING: &str = cpu_setting!();
 
 /// How a level given by [`CPU_SETTING`] is read, written in a result in place of how the
 /// machine's name is.
-const GIVEN_LEVEL_READ_WITH: &str =
-    "T3DD_PREP_COMMANDES_CPU, checked against rustc --print target-cpus and what rustc says of it";
+const GIVEN_LEVEL_READ_WITH: &str = concat!(
+    cpu_setting!(),
+    ", checked against rustc --print target-cpus and what rustc says of it"
+);
 /// How the features a build is checked against are read for a level given by [`CPU_SETTING`],
 /// written in a result in place of how native's are: the given level's own, with no gap.
 const GIVEN_FEATURES_READ_WITH: &str =
@@ -249,7 +262,7 @@ impl Build {
 /// those of the level for one given by [`CPU_SETTING`]; one of them at least on); then, its
 /// own: no debug assertions; the allocations counted as asked.
 fn built_as_asked(described: &Value, cpu: &CpuLevel, counts: bool) -> Result<(), String> {
-    cpu.check_release_with(described, &json!({ "counts_allocations": counts }))
+    cpu.check_release_with(described, &json!({ fields::COUNTS_ALLOCATIONS: counts }))
 }
 
 /// The resolved version and licence of the packages named, in the graph of `manifest` with
@@ -511,7 +524,10 @@ static ABSENT: Value = Value::Null;
 
 /// The series of identifier `id` in `series`, `null` when absent.
 pub fn series_of<'a>(series: &'a [Value], id: &str) -> &'a Value {
-    series.iter().find(|s| s["id"] == id).unwrap_or(&ABSENT)
+    series
+        .iter()
+        .find(|s| s[fields::ID] == id)
+        .unwrap_or(&ABSENT)
 }
 
 /// The statistics of `metric` in the series `id` of `series`, `null` when absent.
@@ -532,11 +548,11 @@ fn merge_runs(runs: Vec<Value>) -> Result<Vec<Value>, String> {
             return Err("a run has no series".to_owned());
         };
         for mut series in all {
-            let id = series["id"]
+            let id = series[fields::ID]
                 .as_str()
                 .ok_or("a series has no identifier")?
                 .to_owned();
-            match merged.iter_mut().find(|m| m["id"] == id) {
+            match merged.iter_mut().find(|m| m[fields::ID] == id) {
                 None => {
                     series["runs"] = json!(1);
                     merged.push(series);
@@ -544,9 +560,9 @@ fn merge_runs(runs: Vec<Value>) -> Result<Vec<Value>, String> {
                 Some(base) => {
                     let merged_runs = base["runs"].as_u64().unwrap_or(0);
                     base["runs"] = json!(merged_runs + 1);
-                    let info = series["info"].take();
-                    if base.get("info_by_run").is_none() && info != base["info"] {
-                        let first = vec![base["info"].clone(); merged_runs as usize];
+                    let info = series[fields::INFO].take();
+                    if base.get("info_by_run").is_none() && info != base[fields::INFO] {
+                        let first = vec![base[fields::INFO].clone(); merged_runs as usize];
                         base["info_by_run"] = Value::Array(first);
                     }
                     // Looked up, not indexed: indexing would insert the key.
@@ -554,7 +570,7 @@ fn merge_runs(runs: Vec<Value>) -> Result<Vec<Value>, String> {
                     {
                         by_run.push(info);
                     }
-                    let samples = match series["samples"].take() {
+                    let samples = match series[fields::SAMPLES].take() {
                         Value::Object(samples) => samples,
                         _ => Map::new(),
                     };
@@ -563,15 +579,16 @@ fn merge_runs(runs: Vec<Value>) -> Result<Vec<Value>, String> {
                             Value::Array(more) => more,
                             _ => Vec::new(),
                         };
-                        match base["samples"][&metric].as_array_mut() {
+                        match base[fields::SAMPLES][&metric].as_array_mut() {
                             Some(list) => list.extend(more),
                             None => return Err(format!("{id}: a run lacks {metric}")),
                         }
                     }
-                    for (name, value) in series["counters"].as_object().into_iter().flatten() {
-                        let sum = base["counters"][name].as_u64().unwrap_or(0)
+                    for (name, value) in series[fields::COUNTERS].as_object().into_iter().flatten()
+                    {
+                        let sum = base[fields::COUNTERS][name].as_u64().unwrap_or(0)
                             + value.as_u64().unwrap_or(0);
-                        base["counters"][name] = json!(sum);
+                        base[fields::COUNTERS][name] = json!(sum);
                     }
                 }
             }
@@ -588,11 +605,11 @@ pub fn summarised(series: &Value) -> Value {
     };
     let mut out: Map<String, Value> = fields
         .iter()
-        .filter(|(name, _)| name.as_str() != "samples")
+        .filter(|(name, _)| name.as_str() != fields::SAMPLES)
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     let mut metrics = Map::new();
-    for (metric, values) in series["samples"].as_object().into_iter().flatten() {
+    for (metric, values) in series[fields::SAMPLES].as_object().into_iter().flatten() {
         let mut numbers: Vec<f64> = bench_runner::written_numbers(values);
         metrics.insert(metric.clone(), summary(&mut numbers));
     }

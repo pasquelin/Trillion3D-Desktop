@@ -16,6 +16,7 @@
 
 mod bound;
 mod common;
+mod fields;
 mod fire;
 mod grain;
 mod pump;
@@ -29,12 +30,12 @@ use std::process::ExitCode;
 /// The part `part` played with `params`.
 fn play(part: &str, params: &ParamsReader) -> Result<Value, String> {
     match part {
-        "fire" => fire::run(params),
-        "bound" => bound::run(params),
-        "grain" => grain::run(params),
-        "steal" => steal::run(params),
-        "retake" => retake::run(params),
-        other => Err(bench_runner::unknown("part", other)),
+        fields::FIRE => fire::run(params),
+        fields::BOUND => bound::run(params),
+        fields::GRAIN => grain::run(params),
+        fields::STEAL => steal::run(params),
+        fields::RETAKE => retake::run(params),
+        other => Err(bench_runner::unknown(fields::PART, other)),
     }
 }
 
@@ -44,7 +45,7 @@ fn main() -> ExitCode {
     bench_runner::program_exit(
         env!("CARGO_PKG_NAME"),
         bench_runner::printed_launch(&[bench_runner::PARAMS], &|_, reader| {
-            play(reader.text("program_part")?, reader)
+            play(reader.text(fields::PROGRAM_PART)?, reader)
         }),
     )
 }

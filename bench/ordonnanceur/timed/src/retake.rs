@@ -23,6 +23,7 @@
 //! The posters meet at a barrier that spins, its wait bounded by the wait limit: a barrier that
 //! slept would start each poster after its own wake, and the chains would overlap less.
 
+use crate::fields::{self, RETAKE_PREFIX};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::time::Instant;
@@ -43,8 +44,6 @@ use crate::common::{
 };
 use crate::pump::PumpOutcome as _;
 
-/// The prefix of the name of a path: then the posters.
-const PATH_PREFIX: &str = "retake-";
 /// The name of a poster, as the list of threads shows it.
 const POSTER: &str = "bench.ordonnanceur.poster";
 
@@ -81,12 +80,12 @@ static LINK: TaskKind = TaskKind {
 
 /// The name of the path of `posters` posters.
 pub fn name(posters: u32) -> String {
-    format!("{PATH_PREFIX}{posters}")
+    format!("{RETAKE_PREFIX}{posters}")
 }
 
 /// The posters of the path `name`.
 fn posters_of(name: &str) -> Option<u32> {
-    name.strip_prefix(PATH_PREFIX)?
+    name.strip_prefix(fields::RETAKE_PREFIX)?
         .parse()
         .ok()
         .filter(|p| *p > 0)
@@ -287,7 +286,7 @@ pub fn play(posters: u32, retake: &Retake, topology: &CpuTopology) -> Result<Pla
         refused,
         table: json!({
             "posters": posters,
-            "chain": retake.chain,
+            fields::CHAIN: retake.chain,
             "tasks_per_lot": units,
             "links_cut": CUT.load(Ordering::Acquire),
             "foreign_links": threads.iter().map(|t| t.foreign).collect::<Vec<_>>(),
@@ -309,13 +308,13 @@ pub fn play(posters: u32, retake: &Retake, topology: &CpuTopology) -> Result<Pla
 /// The part: the paths named in `params`, by their posters, in the order given.
 pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
     let mut posters = Vec::new();
-    for name in params.texts("paths")? {
-        posters.push(posters_of(&name).ok_or_else(|| bench_runner::unknown("path", &name))?);
+    for name in params.texts(fields::PATHS)? {
+        posters.push(posters_of(&name).ok_or_else(|| bench_runner::unknown(fields::PATH, &name))?);
     }
     let retake = Retake {
-        chain: params.whole("chain")?,
+        chain: params.whole(fields::CHAIN)?,
         lots: Lots::read(params)?,
-        pump_budget_ns: params.whole("pump_budget_ns")?,
+        pump_budget_ns: params.whole(fields::PUMP_BUDGET_NS)?,
     };
     let changes = common::clock_step_changes(params)?;
     let topology = common::machine()?;

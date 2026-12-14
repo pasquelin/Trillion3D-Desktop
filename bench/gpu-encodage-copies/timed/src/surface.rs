@@ -25,6 +25,7 @@
 //! within its limit (the screen asleep or locked, the window hidden), the launch stops with the
 //! reason: the path is not measured on this machine now.
 
+use crate::fields;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::collections::BTreeMap;
@@ -266,12 +267,12 @@ impl Presenter {
         let table = json!({
             "turns_per_lot": self.setup.turns,
             "extent": surface.extent(),
-            "path": format!("{:?}", surface.path()),
+            fields::PATH: format!("{:?}", surface.path()),
             "presented_times_held": surface.presented_times().len(),
             "counters": format!("{:?}", surface.counters()),
             "rate_hz_asked": self.setup.rate_hz,
-            "link_latency": self.setup.link_latency,
-            "most_link_calls": self.setup.most_link_calls,
+            fields::LINK_LATENCY: self.setup.link_latency,
+            fields::MOST_LINK_CALLS: self.setup.most_link_calls,
             "turns_by_calls_of_link_update": self
                 .calls_per_turn
                 .iter()
@@ -473,13 +474,13 @@ pub fn play(setup: &Setup) -> Result<Value, String> {
         json!(lots.most_readings)
     };
     Ok(json!({
-        "path": Shape::Surface.path(),
-        "units_per_lot": setup.turns,
+        fields::PATH: Shape::Surface.path(),
+        fields::UNITS_PER_LOT: setup.turns,
         "values": lots.values,
-        "readings_per_unit": readings,
-        "commands_per_unit": Value::Null,
-        "refused": lots.refused,
-        "table": table,
+        fields::READINGS_PER_UNIT: readings,
+        fields::COMMANDS_PER_UNIT: Value::Null,
+        fields::REFUSED: lots.refused,
+        fields::TABLE: table,
     }))
 }
 

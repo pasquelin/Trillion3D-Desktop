@@ -5,6 +5,7 @@
 
 use crate::data::{self, Id, Ids, Object, Rng, Scene, Tree};
 use crate::events::{self, Form};
+use crate::fields;
 use crate::floats::StdDebug;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -28,7 +29,7 @@ const SIBLINGS: [(&str, data::Siblings); 2] = [
     ("e-children-list", data::Siblings::List),
 ];
 /// The fields an author changes, one per changed object, drawn among these.
-const CHANGED_FIELDS: [&str; 4] = ["name", "position", "rotation", "scale"];
+const CHANGED_FIELDS: [&str; 4] = [fields::NAME, "position", "rotation", "scale"];
 /// The z of a two-sided 95 % interval.
 const Z95: f64 = 1.959_963_984_540_054;
 
@@ -94,7 +95,7 @@ const GIT_NO_USER_CONFIG: (&str, &str) = ("GIT_CONFIG_GLOBAL", "/dev/null");
 fn change(object: &mut Object, field: &str, rng: &mut Rng) {
     let (position, rotation, scale) = data::placement(rng);
     match field {
-        "name" => object.name = data::name(rng),
+        fields::NAME => object.name = data::name(rng),
         "position" => object.position = position,
         "rotation" => object.rotation = rotation,
         _ => object.scale = scale,
@@ -159,7 +160,7 @@ fn merge_file(
             "-L",
             "ours",
             "-L",
-            "base",
+            fields::BASE,
             "-L",
             "theirs",
         ])
@@ -225,11 +226,11 @@ impl Tally {
     fn to_json(&self, name: &str) -> Value {
         let (low, high) = wilson(self.in_conflict, self.trials);
         json!({
-            "layout": name,
+            fields::LAYOUT: name,
             "trials": self.trials,
-            "in_conflict": self.in_conflict,
-            "share_in_conflict": share(self.in_conflict, self.trials),
-            "share_in_conflict_95": [low, high],
+            fields::IN_CONFLICT: self.in_conflict,
+            fields::SHARE_IN_CONFLICT: share(self.in_conflict, self.trials),
+            fields::SHARE_IN_CONFLICT_95: [low, high],
             "conflict_blocks": self.conflict_blocks,
             "conflict_blocks_per_trial": share(self.conflict_blocks, self.trials),
             // A clean merge that equals the file written from the two authors' changes, as a
@@ -421,26 +422,26 @@ pub fn merge(p: &Params) -> Result<Value, String> {
         total.neighbours.absorb(&part.neighbours);
     }
     Ok(json!({
-        "git": version,
+        fields::GIT: version,
         "command": "git merge-file -p -L ours -L base -L theirs ours.toml base.toml theirs.toml",
         "command_environment": format!(
             "{}={} {}={}: the system's and the user's git configuration set aside",
             GIT_NO_SYSTEM_CONFIG.0, GIT_NO_SYSTEM_CONFIG.1, GIT_NO_USER_CONFIG.0, GIT_NO_USER_CONFIG.1
         ),
         "trials": p.trials,
-        "threads": p.threads,
+        fields::THREADS: p.threads,
         "base_objects": p.base_objects,
         "added_per_author": p.added,
         "changed_per_author": p.changed,
         "changed_fields": CHANGED_FIELDS,
         "floats_written_by": "std-debug ({:?})",
         "conflict_interval": "Wilson score interval at 95 %",
-        "layouts": names
+        fields::LAYOUTS: names
             .iter()
             .zip(&total.layouts)
             .map(|((name, _, _), t)| t.to_json(name))
             .collect::<Vec<_>>(),
-        "neighbouring_fields": total
+        fields::NEIGHBOURING_FIELDS: total
             .neighbours
             .to_json("a-by-id+d-order-key, position and rotation of the same block"),
     }))

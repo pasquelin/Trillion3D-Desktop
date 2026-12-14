@@ -124,10 +124,14 @@ impl BeforeMain {
     /// Its samples, in `record`, for the builds that count.
     fn write(self, record: &mut Record) {
         if let Some(bytes) = self.bytes_allocated {
-            record.samples("bytes_allocated_before_main", "bytes", &[bytes as f64]);
+            record.samples(
+                "bytes_allocated_before_main",
+                fields::BYTES,
+                &[bytes as f64],
+            );
         }
         if let Some(bytes) = self.bytes_live {
-            record.samples("bytes_live_at_main", "bytes", &[bytes as f64]);
+            record.samples("bytes_live_at_main", fields::BYTES, &[bytes as f64]);
         }
     }
 }
@@ -187,7 +191,7 @@ impl Startup {
             "first_large_bytes": FIRST_LARGE_BYTES,
         });
         if in_a5 {
-            params["mode"] = json!(p.text("a5_mode")?);
+            params[fields::MODE] = json!(p.text(fields::A5_MODE)?);
         }
         let mut r = Record::new("A6", global::ALLOCATOR, params);
         let mib = harness::mib_or_nan;
@@ -295,7 +299,7 @@ fn run(started: Startup) -> Result<(), String> {
         } => (params, source, output),
     };
     let p = ParamsReader::from_source(&values, &source);
-    let allocator = p.text("allocator")?;
+    let allocator = p.text(fields::ALLOCATOR)?;
     if allocator != global::ALLOCATOR {
         return Err(format!(
             "this build runs {}, the parameters are for {allocator}",
@@ -305,7 +309,7 @@ fn run(started: Startup) -> Result<(), String> {
     // A launch of the mode `purge-zero` is one only if its process received the delay at zero
     // (the command gives it to that process alone); the others are checked by the command, from
     // what the output says this process saw.
-    if p.flag("purge_delay_zero")? && !global::sees_purge_delay_zero() {
+    if p.flag(fields::PURGE_DELAY_ZERO)? && !global::sees_purge_delay_zero() {
         return Err(format!(
             "a launch of the mode purge-zero must receive {}={} and no other variable of \
              mimalloc; it received {}",
@@ -314,20 +318,20 @@ fn run(started: Startup) -> Result<(), String> {
             Value::Object(global::allocator_environment())
         ));
     }
-    let parts = p.texts("parts")?;
+    let parts = p.texts(fields::PARTS)?;
     let has = |name: &str| parts.iter().any(|x| x == name);
     let clock_step_ns = clock_step()?;
     // The cache line of the machine, read once by a launch of B or G alone, before its loads:
     // the line they are checked against is the one published.
     let mut machine_line: Option<Result<u64, String>> = None;
     let timing = Timing {
-        samples: p.count("samples")?,
-        rounds: p.count("rounds")?.max(1),
-        sample: p.millis("sample_ms")?,
-        warmup: p.millis("warmup_ms")?,
+        samples: p.count(fields::SAMPLES)?,
+        rounds: p.count(fields::ROUNDS)?.max(1),
+        sample: p.millis(fields::SAMPLE_MS)?,
+        warmup: p.millis(fields::WARMUP_MS)?,
         clock_step_ns,
     };
-    let order_seed = p.whole("order_seed")?;
+    let order_seed = p.whole(fields::ORDER_SEED)?;
     let counting = global::COUNTER.is_some();
     let mut records: Vec<Record> = Vec::new();
 
@@ -387,9 +391,9 @@ fn run(started: Startup) -> Result<(), String> {
     }
     let result = json!({
         "compiled": compiled(clock_step_ns, machine_line.as_ref()),
-        "allocator_environment": global::allocator_environment(),
-        "params": p.value(),
-        "cases": records.iter().map(Record::to_json).collect::<Vec<_>>(),
+        fields::ALLOCATOR_ENVIRONMENT: global::allocator_environment(),
+        fields::PARAMS: p.value(),
+        fields::CASES: records.iter().map(Record::to_json).collect::<Vec<_>>(),
     });
     bench_runner::write_json(&output, &result)
 }
@@ -406,21 +410,23 @@ fn clock_step() -> Result<f64, String> {
 /// that runs neither B nor G, which does not read it).
 fn compiled(clock_step_ns: f64, machine_line: Option<&Result<u64, String>>) -> Value {
     let mut compiled = bench_runner::build_description();
-    compiled["allocator"] = json!(global::ALLOCATOR);
+    compiled[fields::ALLOCATOR] = json!(global::ALLOCATOR);
     compiled["counter"] = json!(global::COUNTER);
     // The step every resolution reads: the mean of the changes of one step
     // (`bench_runner::clock_step_ns`). Published before as `clock_step_median_ns` (a median of
     // probes, with the smallest gap beside it, `clock_step_smallest_ns`), and by the first measure
     // as `clock_step_ns` (the smallest gap alone).
     compiled["clock_step_mean_ns"] = json!(clock_step_ns);
-    compiled["mimalloc_version"] = json!(global::mimalloc_version());
+    compiled[fields::MIMALLOC_VERSION] = json!(global::mimalloc_version());
     // What each thread of B and G writes is aligned to the first; the machine's line is the
     // second (`null` when unread or not read; the command refuses a build of B or G whose
     // `--describe` gives none).
-    compiled["own_line_bytes"] = json!(harness::LINE_BYTES);
-    compiled["machine_cache_line_bytes"] = json!(machine_line.and_then(|line| line.as_ref().ok()));
+    compiled[fields::OWN_LINE_BYTES] = json!(harness::LINE_BYTES);
+    compiled[fields::MACHINE_CACHE_LINE_BYTES] =
+        json!(machine_line.and_then(|line| line.as_ref().ok()));
     // Why it could not be read, when it was read and failed, as `pressure_reading` says.
-    compiled["machine_cache_line_error"] = json!(machine_line.and_then(|line| line.as_ref().err()));
+    compiled[fields::MACHINE_CACHE_LINE_ERROR] =
+        json!(machine_line.and_then(|line| line.as_ref().err()));
     compiled
 }
 
@@ -432,10 +438,10 @@ fn describe(sizes: &[usize], sysctl: &str) -> Result<Value, String> {
     let blocks: Vec<Vec<u8>> = sizes.iter().map(|&n| vec![1u8; n]).collect();
     black_box(&blocks);
     let mut out = compiled(clock_step()?, Some(&platform::cache_line_bytes()));
-    out["allocator_environment"] = Value::Object(global::allocator_environment());
+    out[fields::ALLOCATOR_ENVIRONMENT] = Value::Object(global::allocator_environment());
     out["malloc_zones"] = platform::malloc_zones();
-    out["pressure_reading"] = match platform::read_sysctl_whole(sysctl) {
-        Ok(value) => json!({ "name": sysctl, "value": value }),
+    out[fields::PRESSURE_READING] = match platform::read_sysctl_whole(sysctl) {
+        Ok(value) => json!({ "name": sysctl, fields::VALUE: value }),
         Err(error) => json!({ "name": sysctl, "error": error }),
     };
     Ok(out)

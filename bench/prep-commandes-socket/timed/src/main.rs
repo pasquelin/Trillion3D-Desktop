@@ -13,6 +13,7 @@
 //! The answers are compared byte for byte outside them, on the same connection: those of the
 //! warm-up, and those of the round trips checked after the timed ones.
 
+mod fields;
 mod relay;
 mod resources;
 
@@ -35,10 +36,10 @@ fn main() -> ExitCode {
 fn run_mode() -> Result<(), String> {
     let args = Args::parse(std::env::args().skip(1))?;
     match args.mode() {
-        "describe" => prep_commandes_probe::print_description(),
+        fields::DESCRIBE => prep_commandes_probe::print_description(),
         "server" => server(&args),
         "relay" => relay::main(&args),
-        "run" => Plan::read(&args)?.run(),
+        fields::RUN => Plan::read(&args)?.run(),
         other => Err(bench_runner::unknown("mode", other)),
     }
 }
@@ -61,11 +62,11 @@ fn server(args: &Args) -> Result<(), String> {
     }
     let _ = SERVER_CLASS.set(class);
     let config = Config {
-        form: Form::parse(args.text("form")?)?,
+        form: Form::parse(args.text(fields::FORM)?)?,
         endpoint: Endpoint::parse(args.text("endpoint")?)?,
-        max_connections: args.value("max-connections")?,
-        max_frame_bytes: args.value("max-frame-bytes")?,
-        read_buffer_bytes: args.value("read-buffer-bytes")?,
+        max_connections: args.value(fields::MAX_CONNECTIONS)?,
+        max_frame_bytes: args.value(fields::MAX_FRAME_BYTES)?,
+        read_buffer_bytes: args.value(fields::READ_BUFFER_BYTES)?,
         on_thread_start: pose_server_class,
         on_ready: announce,
     };
@@ -131,7 +132,11 @@ impl Case {
     fn id(&self, form: &str, transport: &str) -> String {
         format!(
             "{}/{form}/{transport}/{}hop/{}c/{}",
-            if self.saturated { "saturated" } else { "idle" },
+            if self.saturated {
+                fields::SATURATED
+            } else {
+                fields::IDLE
+            },
             self.hops,
             self.clients,
             self.size
@@ -142,29 +147,29 @@ impl Case {
 impl Plan {
     fn read(args: &Args) -> Result<Self, String> {
         Ok(Self {
-            output: args.text("output")?.to_owned(),
-            scratch: args.text("scratch")?.to_owned(),
-            forms: args.list("forms")?,
-            transports: args.list("transports")?,
-            sizes: args.values("sizes")?,
-            round_trips: args.value("round-trips")?,
-            warmup: args.value("warmup")?,
-            clients: args.values("clients")?,
-            hops: args.values("hops")?,
-            saturated_sizes: args.values("saturated-sizes")?,
-            saturated_round_trips: args.value("saturated-round-trips")?,
-            load_threads: args.value("load-threads")?,
-            server_class: args.text("server-class")?.to_owned(),
-            relay_class: args.text("relay-class")?.to_owned(),
-            max_connections: args.value("max-connections")?,
-            max_frame_bytes: args.value("max-frame-bytes")?,
-            read_buffer_bytes: args.value("read-buffer-bytes")?,
-            checked_round_trips: args.value::<u64>("checked-round-trips")?.max(1),
-            seed: args.value("seed")?,
-            run: args.value("run")?,
-            runs: args.value("runs")?,
-            connect_tries: args.value("connect-tries")?,
-            connect_pause: Duration::from_millis(args.value("connect-pause-ms")?),
+            output: args.text(fields::OUTPUT)?.to_owned(),
+            scratch: args.text(fields::SCRATCH)?.to_owned(),
+            forms: args.list(fields::FORMS)?,
+            transports: args.list(fields::TRANSPORTS)?,
+            sizes: args.values(fields::SIZES)?,
+            round_trips: args.value(fields::ROUND_TRIPS_OPTION)?,
+            warmup: args.value(fields::WARMUP)?,
+            clients: args.values(fields::CLIENTS)?,
+            hops: args.values(fields::HOPS)?,
+            saturated_sizes: args.values(fields::SATURATED_SIZES)?,
+            saturated_round_trips: args.value(fields::SATURATED_ROUND_TRIPS)?,
+            load_threads: args.value(fields::LOAD_THREADS_OPTION)?,
+            server_class: args.text(fields::SERVER_CLASS)?.to_owned(),
+            relay_class: args.text(fields::RELAY_CLASS)?.to_owned(),
+            max_connections: args.value(fields::MAX_CONNECTIONS)?,
+            max_frame_bytes: args.value(fields::MAX_FRAME_BYTES)?,
+            read_buffer_bytes: args.value(fields::READ_BUFFER_BYTES)?,
+            checked_round_trips: args.value::<u64>(fields::CHECKED_ROUND_TRIPS)?.max(1),
+            seed: args.value(fields::SEED)?,
+            run: args.value(fields::RUN)?,
+            runs: args.value(fields::RUNS)?,
+            connect_tries: args.value(fields::CONNECT_TRIES)?,
+            connect_pause: Duration::from_millis(args.value(fields::CONNECT_PAUSE_MS)?),
         })
     }
 
@@ -213,15 +218,15 @@ impl Plan {
         for (form, transport) in groups {
             let started = Instant::now();
             series.extend(self.group(form, transport)?);
-            log.push(json!({ "form": form, "transport": transport,
+            log.push(json!({ fields::FORM: form, fields::TRANSPORT: transport,
                              "seconds": started.elapsed().as_secs_f64() }));
         }
         bench_runner::write_json(
             std::path::Path::new(&self.output),
             &json!({
-                "describe": prep_commandes_probe::describe(),
+                fields::DESCRIBE: prep_commandes_probe::describe(),
                 "groups": log,
-                "series": series.iter().map(Series::to_json).collect::<Vec<_>>(),
+                fields::SERIES: series.iter().map(Series::to_json).collect::<Vec<_>>(),
             }),
         )
     }
@@ -234,9 +239,9 @@ impl Plan {
     /// Where a server or a relay listens.
     fn endpoint(&self, transport: &str, name: &str) -> Result<String, String> {
         match transport {
-            "unix" => Ok(format!("unix:{}", self.socket_path(name))),
-            "tcp" => Ok("tcp:127.0.0.1:0".to_owned()),
-            other => Err(bench_runner::unknown("transport", other)),
+            fields::UNIX => Ok(format!("unix:{}", self.socket_path(name))),
+            fields::TCP => Ok("tcp:127.0.0.1:0".to_owned()),
+            other => Err(bench_runner::unknown(fields::TRANSPORT, other)),
         }
     }
 
@@ -296,17 +301,17 @@ impl Plan {
             }
             let (samples, counters) = measured?;
             let mut series = Series::new(case.id(form, transport))
-                .info("form", json!(form))
-                .info("transport", json!(transport))
-                .info("hops", json!(case.hops))
-                .info("clients", json!(case.clients))
-                .info("bytes", json!(case.size))
-                .info("saturated", json!(case.saturated))
+                .info(fields::FORM, json!(form))
+                .info(fields::TRANSPORT, json!(transport))
+                .info(fields::HOPS, json!(case.hops))
+                .info(fields::CLIENTS, json!(case.clients))
+                .info(fields::BYTES, json!(case.size))
+                .info(fields::SATURATED, json!(case.saturated))
                 .info(
-                    "load_threads",
+                    fields::LOAD_THREADS,
                     json!(if case.saturated { self.load_threads } else { 0 }),
                 )
-                .samples("round_trip_ns", &samples);
+                .samples(fields::ROUND_TRIP_NS, &samples);
             for (name, value) in counters {
                 series = series.counter(name, value);
             }
@@ -426,9 +431,9 @@ impl Plan {
             }
         }
         let mut counters = vec![
-            ("round_trips", case.clients as u64 * timed),
-            ("answers_compared", checks.compared),
-            ("answers_differing", checks.differing),
+            (fields::ROUND_TRIPS, case.clients as u64 * timed),
+            (fields::ANSWERS_COMPARED, checks.compared),
+            (fields::ANSWERS_DIFFERING, checks.differing),
         ];
         counters.extend(host_counters(&used, poll_wakes));
         Ok((samples, counters))

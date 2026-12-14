@@ -6,6 +6,7 @@
 //! Nothing here is timed: every helper runs before or after a timed region.
 
 mod classes;
+mod fields;
 
 use bench_runner::busy_rounds;
 use classes::CLASSES;
@@ -61,10 +62,10 @@ impl Series {
     /// The series as the run writes it.
     pub fn to_json(&self) -> Value {
         json!({
-            "id": self.id,
-            "info": self.info,
-            "samples": self.samples,
-            "counters": self.counters,
+            fields::ID: self.id,
+            fields::INFO: self.info,
+            fields::SAMPLES: self.samples,
+            fields::COUNTERS: self.counters,
         })
     }
 }
@@ -364,7 +365,7 @@ pub fn describe() -> Value {
     // The description every measured program gives (its build, the extensions the command
     // checks against the level read), and what this one adds.
     let mut described = bench_runner::build_description();
-    described["counts_allocations"] = json!(COUNTS_ALLOCATIONS);
+    described[fields::COUNTS_ALLOCATIONS] = json!(COUNTS_ALLOCATIONS);
     described["clock_read_ns"] = json!(clock_read_ns(CLOCK_READ_TRIES));
     described["logical_cores"] = json!(bench_runner::pair::units_or_one());
     described["pid"] = json!(std::process::id());

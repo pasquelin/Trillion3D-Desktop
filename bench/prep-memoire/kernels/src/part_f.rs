@@ -2,6 +2,7 @@
 //! library's table (SipHash 1-3, random keys), and `hashbrown` with `rustc-hash`'s hasher.
 
 use crate::Timing;
+use crate::fields;
 use crate::harness::{Job, Record, laid_out, split};
 use bench_runner::ParamsReader;
 use bench_runner::SplitMix64;
@@ -12,7 +13,11 @@ use std::hint::black_box;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const CANDIDATES: [&str; 3] = ["hashbrown-foldhash", "std-siphash", "hashbrown-rustc-hash"];
+const CANDIDATES: [&str; 3] = [
+    fields::HASHBROWN_FOLDHASH,
+    fields::STD_SIPHASH,
+    fields::HASHBROWN_RUSTC_HASH,
+];
 const OPERATIONS: [&str; 3] = ["insert", "lookup_hit", "lookup_miss"];
 
 /// What the bench asks of a table.
@@ -88,18 +93,18 @@ fn key32(rng: &mut SplitMix64) -> [u8; 32] {
 
 /// The cases of part F, as one group.
 pub fn cases<'a>(p: &ParamsReader, timing: &'a Timing) -> Result<Vec<(Record, Job<'a>)>, String> {
-    let seed = p.whole("seed")?;
+    let seed = p.whole(fields::SEED)?;
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
-    for &n in &p.counts("f_counts")? {
+    for &n in &p.counts(fields::F_COUNTS)? {
         let mut rng = SplitMix64::labelled(seed, &format!("part F u64 {n}"));
         let small = Rc::new(draw_keys(n, &mut rng, SplitMix64::next_u64));
         let mut rng = SplitMix64::labelled(seed, &format!("part F 32 bytes {n}"));
         let wide = Rc::new(draw_keys(n, &mut rng, key32));
         for candidate in CANDIDATES {
-            let params = json!({ "count": n, "key": "u64" });
+            let params = json!({ fields::COUNT: n, "key": "u64" });
             let case = candidate_job(candidate, small.clone(), timing);
             out.push((Record::new("F", candidate, params), case));
-            let params = json!({ "count": n, "key": "32 bytes" });
+            let params = json!({ fields::COUNT: n, "key": "32 bytes" });
             let case = candidate_job(candidate, wide.clone(), timing);
             out.push((Record::new("F", candidate, params), case));
         }
@@ -114,8 +119,8 @@ fn candidate_job<'a, K: Hash + Eq + Copy + 'a>(
     timing: &'a Timing,
 ) -> Job<'a> {
     match candidate {
-        "hashbrown-foldhash" => job::<K, hashbrown::HashMap<K, u64>>(keys, timing),
-        "std-siphash" => job::<K, std::collections::HashMap<K, u64>>(keys, timing),
+        fields::HASHBROWN_FOLDHASH => job::<K, hashbrown::HashMap<K, u64>>(keys, timing),
+        fields::STD_SIPHASH => job::<K, std::collections::HashMap<K, u64>>(keys, timing),
         _ => job::<K, hashbrown::HashMap<K, u64, rustc_hash::FxBuildHasher>>(keys, timing),
     }
 }

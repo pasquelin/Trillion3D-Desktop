@@ -1,6 +1,7 @@
 //! The percentiles every summary of the bench writes, in their order, which the probe and the
 //! command write the same way (`#[path]`): written once.
 
+use crate::fields;
 use bench_runner::{LOWER_QUARTILE, MEDIAN, P10, P90, P99, P999, UPPER_QUARTILE};
 use core::ops::Sub;
 use serde_json::{Map, Value};
@@ -8,13 +9,13 @@ use serde_json::{Map, Value};
 /// Fixed (format): each percentile of a summary with its key, in the order a result writes them:
 /// p10, the first quartile, the median, the third quartile, p90, p99 and p99.9.
 const PERCENTILES: [(&str, f64); 7] = [
-    ("p10", P10),
+    (fields::P10, P10),
     ("q1", LOWER_QUARTILE),
-    ("p50", MEDIAN),
+    (fields::P50, MEDIAN),
     ("q3", UPPER_QUARTILE),
-    ("p90", P90),
-    ("p99", P99),
-    ("p999", P999),
+    (fields::P90, P90),
+    (fields::P99, P99),
+    (fields::P999, P999),
 ];
 /// Fixed (format): the places of the first and the third quartile in [`PERCENTILES`], whose gap
 /// is the interquartile range.
@@ -32,7 +33,7 @@ where
     for ((key, _), value) in PERCENTILES.iter().zip(values) {
         out.insert((*key).into(), value.into());
     }
-    out.insert("max".into(), max);
+    out.insert(fields::MAX.into(), max);
     let (q1, q3) = QUARTILE_PLACES;
-    out.insert("iqr".into(), (values[q3] - values[q1]).into());
+    out.insert(fields::IQR.into(), (values[q3] - values[q1]).into());
 }

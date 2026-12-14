@@ -57,7 +57,7 @@ impl Load {
         LOADS
             .into_iter()
             .find(|l| l.name() == name)
-            .ok_or_else(|| bench_runner::unknown("load", name))
+            .ok_or_else(|| bench_runner::unknown(fields::LOAD, name))
     }
 
     fn name(self) -> &'static str {
@@ -71,18 +71,18 @@ impl Load {
 }
 
 /// The candidates that run D3 only.
-const D3_ONLY: [&str; 2] = ["rayon-core-scope", "forte-scope"];
+const D3_ONLY: [&str; 2] = [fields::RAYON_CORE_SCOPE, fields::FORTE_SCOPE];
 
 /// The candidates whose pool is left without work, untimed, `settle` after it starts (see
 /// `Shape::settle`): those whose threads sleep on a lock and a condition made on their first use
 /// (`rayon-core`; `bevy_tasks`, whose threads wait in `futures-lite`'s `block_on`), and `forte`,
 /// for the same footing.
 const SETTLED: [&str; 5] = [
-    "rayon-core",
-    "rayon-core-scope",
-    "forte",
-    "forte-scope",
-    "bevy-tasks",
+    fields::RAYON_CORE,
+    fields::RAYON_CORE_SCOPE,
+    fields::FORTE,
+    fields::FORTE_SCOPE,
+    fields::BEVY_TASKS,
 ];
 
 /// The pool of `forte`: a static, as `forte` makes its pools (`ThreadPool::new` is `const`, and
@@ -687,10 +687,10 @@ fn frames(
     }
     let frames_allocating = allocated.iter().filter(|a| **a > 0.0).count();
     let mut result = json!({
-        "load": load.name(),
-        "frame_ns": summary(&mut frame_ns),
-        "allocations_per_frame": summary(&mut allocated),
-        "frames_with_allocations": frames_allocating,
+        fields::LOAD: load.name(),
+        fields::FRAME_NS: summary(&mut frame_ns),
+        fields::ALLOCATIONS_PER_FRAME: summary(&mut allocated),
+        fields::FRAMES_WITH_ALLOCATIONS: frames_allocating,
     });
     if let Some(ramp_target) = ramp {
         result["ramp_target_threads"] = json!(ramp_target);
@@ -710,7 +710,7 @@ fn classes_seen() -> Value {
         .map(|c| bench_runner::class_name(c.load(Ordering::Relaxed) as isize))
         .collect();
     names.sort_unstable();
-    json!({ "threads_seen": seen, "classes": names })
+    json!({ "threads_seen": seen, fields::CLASSES: names })
 }
 
 fn reset_classes() {
@@ -746,11 +746,11 @@ fn candidate(
     ramp_threads: usize,
 ) -> Result<Value, String> {
     let ramp_target = Some(threads.min(ramp_threads));
-    if name.starts_with("forte") && threads > FORTE_MOST_MEMBERS {
+    if name.starts_with(fields::FORTE) && threads > FORTE_MOST_MEMBERS {
         return Ok(json!({
-            "candidate": name,
-            "threads": threads,
-            "not_run": format!("a pool of forte holds at most {FORTE_MOST_MEMBERS} threads"),
+            fields::CANDIDATE: name,
+            fields::THREADS: threads,
+            fields::NOT_RUN: format!("a pool of forte holds at most {FORTE_MOST_MEMBERS} threads"),
         }));
     }
     // The loads this candidate runs.
@@ -775,15 +775,15 @@ fn candidate(
                 let mut not_posed = 0;
                 begin_candidate();
                 match name {
-                    "sequential" => {
+                    fields::SEQUENTIAL => {
                         for &load in loads {
                             results.push(frames(load, shape, None, &mut |_| {
                                 seq_frame(load, &mut data, shape);
                             }));
                         }
                     }
-                    "rayon-core" | "rayon-core-scope" => {
-                        let scoped = name == "rayon-core-scope";
+                    fields::RAYON_CORE | fields::RAYON_CORE_SCOPE => {
+                        let scoped = name == fields::RAYON_CORE_SCOPE;
                         let mut made = Vec::new();
                         let pool = rayon_core::ThreadPoolBuilder::new()
                             .num_threads(threads)
@@ -832,8 +832,8 @@ fn candidate(
                                 .map_err(|_| "a thread of rayon-core panicked".to_owned())?;
                         }
                     }
-                    "forte" | "forte-scope" => {
-                        let scoped = name == "forte-scope";
+                    fields::FORTE | fields::FORTE_SCOPE => {
+                        let scoped = name == fields::FORTE_SCOPE;
                         // The driver joins the pool as one of its members: one worker fewer.
                         FORTE.resize_to(threads - 1);
                         FORTE.with_worker(|worker| {
@@ -860,7 +860,7 @@ fn candidate(
                         });
                         FORTE.depopulate();
                     }
-                    "bevy-tasks" => {
+                    fields::BEVY_TASKS => {
                         // The driver runs tasks of the pool while it waits for its scope: one
                         // thread of the pool fewer.
                         let pool_threads = threads - 1;
@@ -895,7 +895,7 @@ fn candidate(
                         });
                         drop(pool);
                     }
-                    "chili" => {
+                    fields::CHILI => {
                         let count = NonZero::new(threads).ok_or("threads must be positive")?;
                         let config = chili::Config {
                             thread_count: Some(count),
@@ -927,7 +927,7 @@ fn candidate(
                             "threads_posed": threads_posed,
                             // chili's heartbeat thread runs no leaf and gives no hook: neither
                             // posed nor read back, it stays in the class it was made in.
-                            "heartbeat_thread_class": CHILI_HEARTBEAT_CLASS,
+                            fields::HEARTBEAT_THREAD_CLASS: CHILI_HEARTBEAT_CLASS,
                         });
                         classes = read_classes(|| {
                             chili_frame(&mut s, Load::D1, &mut data, shape, Watch::Classes);
@@ -943,7 +943,7 @@ fn candidate(
                         drop(s);
                         drop(pool);
                     }
-                    other => return Err(bench_runner::unknown("candidate", other)),
+                    other => return Err(bench_runner::unknown(fields::CANDIDATE, other)),
                 }
                 black_box(&data.first);
                 black_box(&data.second);
@@ -955,21 +955,21 @@ fn candidate(
                 // bevy_tasks).
                 let in_another_class = threads_out_of_the_class(not_posed, threads);
                 Ok(json!({
-                    "candidate": name,
-                    "threads": threads,
-                    "pose_failures": usize::from(platform::pose_failed(&posed)),
+                    fields::CANDIDATE: name,
+                    fields::THREADS: threads,
+                    fields::POSE_FAILURES: usize::from(platform::pose_failed(&posed)),
                     fields::POOL_THREADS_IN_ANOTHER_CLASS: in_another_class,
                     "driver_posed": posed,
                     "driver_class_read": driver_class,
-                    "pool_classes_read": classes,
-                    "pool_classes_read_at_end": classes_at_end,
+                    fields::POOL_CLASSES_READ: classes,
+                    fields::POOL_CLASSES_READ_AT_END: classes_at_end,
                     "pool_pose_failures": POOL_POSE_FAILURES.load(Ordering::Relaxed),
-                    "posing_passes": posing,
-                    "pool_threads_not_posed": not_posed,
+                    fields::POSING_PASSES: posing,
+                    fields::POOL_THREADS_NOT_POSED: not_posed,
                     // The distinct threads the readbacks and the posing passes saw, over all the
                     // passes (each given one index for the candidate): at most `threads`.
                     "pool_threads_seen": NEXT_THREAD.load(Ordering::Relaxed),
-                    "loads": results,
+                    fields::LOADS: results,
                 }))
             })
             .join()
@@ -980,36 +980,36 @@ fn candidate(
 pub fn run(args: &Args) -> Result<Value, String> {
     // The counts as the machine says them (DEC-148): numbers, `fast`, `all`.
     let machine = Machine::read();
-    let asked: Vec<String> = args.values("threads")?;
+    let asked: Vec<String> = args.values(fields::THREADS)?;
     let threads = machine.counts(&asked)?;
     let loads = args
-        .values::<String>("loads")?
+        .values::<String>(fields::LOADS)?
         .iter()
         .map(|l| Load::named(l))
         .collect::<Result<Vec<_>, _>>()?;
-    let candidates: Vec<String> = args.values("candidates")?;
-    let ramp_asked = args.text("ramp-threads")?;
+    let candidates: Vec<String> = args.values(fields::CANDIDATES)?;
+    let ramp_asked = args.text(fields::RAMP_THREADS)?;
     let ramp_threads = machine.count(ramp_asked)?;
-    let seed: u64 = args.value("seed")?;
+    let seed: u64 = args.value(fields::SEED)?;
     let shape = Shape {
-        chunk_len: args.value("chunk-len")?,
-        chunks: args.value("chunks")?,
-        fmas: args.value("fmas")?,
-        leaf_chunks: args.value("leaf-chunks")?,
-        chains: args.value("chains")?,
-        chain_len: args.value("chain-len")?,
-        pause: Duration::from_millis(args.value("pause-ms")?),
-        frames: args.value("frames")?,
-        warmup: args.value("warmup-frames")?,
-        pose_passes: args.value("pose-passes")?,
-        settle: Duration::from_millis(args.value("settle-ms")?),
+        chunk_len: args.value(fields::CHUNK_LEN)?,
+        chunks: args.value(fields::CHUNKS)?,
+        fmas: args.value(fields::FMAS)?,
+        leaf_chunks: args.value(fields::LEAF_CHUNKS)?,
+        chains: args.value(fields::CHAINS)?,
+        chain_len: args.value(fields::CHAIN_LEN)?,
+        pause: Duration::from_millis(args.value(fields::PAUSE_MS)?),
+        frames: args.value(fields::FRAMES)?,
+        warmup: args.value(fields::WARMUP_FRAMES)?,
+        pose_passes: args.value(fields::POSE_PASSES)?,
+        settle: Duration::from_millis(args.value(fields::SETTLE_MS_OPTION)?),
     };
     if shape.chunk_len == 0 || shape.chunks == 0 || shape.leaf_chunks == 0 || shape.chains == 0 {
         return Err("chunk-len, chunks, leaf-chunks and chains must be positive".into());
     }
     for c in &candidates {
         if !CANDIDATES.contains(&c.as_str()) {
-            return Err(bench_runner::unknown("candidate", c));
+            return Err(bench_runner::unknown(fields::CANDIDATE, c));
         }
     }
     let heartbeat = chili::Config::default().heartbeat_interval;
@@ -1017,7 +1017,11 @@ pub fn run(args: &Args) -> Result<Value, String> {
     let mut series: Vec<(&str, usize)> = candidates
         .iter()
         .flat_map(|c| {
-            let counts: &[usize] = if c == "sequential" { &[1] } else { &threads };
+            let counts: &[usize] = if c == fields::SEQUENTIAL {
+                &[1]
+            } else {
+                &threads
+            };
             counts.iter().map(move |&t| (c.as_str(), t))
         })
         .collect();
@@ -1028,24 +1032,24 @@ pub fn run(args: &Args) -> Result<Value, String> {
     }
     Ok(json!({
         "elements_per_chunk": shape.chunk_len,
-        "chunks": shape.chunks,
+        fields::CHUNKS: shape.chunks,
         crate::stats::MULTIPLY_ADDS_PER_ELEMENT: shape.fmas,
         "chunks_per_leaf": shape.leaf_chunks,
-        "chains": shape.chains,
+        fields::CHAINS: shape.chains,
         "tasks_per_chain": shape.chain_len,
         "pause_between_frames_ms_d4": to_u64(shape.pause.as_millis()),
-        "frames": shape.frames,
+        fields::FRAMES: shape.frames,
         "warmup_frames": shape.warmup,
-        "settle_ms": to_u64(shape.settle.as_millis()),
+        fields::SETTLE_MS: to_u64(shape.settle.as_millis()),
         "settled_candidates": SETTLED,
         "chili_heartbeat_interval_us": to_u64(heartbeat.as_micros()),
         "forte_most_members": FORTE_MOST_MEMBERS,
-        "threads_resolved": machine.described(&asked, &threads),
+        fields::THREADS_RESOLVED: machine.described(&asked, &threads),
         "ramp_threads": ramp_threads,
         "ramp_threads_asked": ramp_asked,
-        "order_seed": seed,
-        "order": "the runs in the order they ran (drawn from the seed); the loads of a run in the order asked",
-        "runs": runs,
+        fields::ORDER_SEED: seed,
+        fields::ORDER: "the runs in the order they ran (drawn from the seed); the loads of a run in the order asked",
+        fields::RUNS: runs,
     }))
 }
 

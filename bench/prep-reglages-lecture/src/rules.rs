@@ -8,6 +8,7 @@
 //! the time of a pass, pooled over the readers and the rounds, with the step of the clock the
 //! launch read. No threshold of the bench's own (DEC-130).
 
+use crate::fields;
 use crate::settings::{FORMS, WRITERS};
 use bench_runner::{Gap, noise_gap, noise_rule_text_with_the_clock, noise_threshold};
 use serde_json::{Value, json};
@@ -59,17 +60,17 @@ fn writing() -> &'static [&'static str] {
 
 /// The series of `form` under `writer` in a launch.
 fn series<'a>(launch: &'a Value, form: &str, writer: &str) -> Option<&'a Value> {
-    launch["result"]["series"]
+    launch["result"][fields::SERIES]
         .as_array()?
         .iter()
-        .find(|s| s["form"] == form && s["writer"] == writer)
+        .find(|s| s[fields::FORM] == form && s[fields::WRITER] == writer)
 }
 
 /// The median and interquartile range of `figure` of a series (`pass_ns`, `read_ns`).
 fn median_and_range(series: &Value, figure: &str) -> Option<(f64, f64)> {
     Some((
-        series[figure]["p50"].as_f64()?,
-        series[figure]["iqr"].as_f64()?,
+        series[figure][fields::P50].as_f64()?,
+        series[figure][fields::IQR].as_f64()?,
     ))
 }
 
@@ -87,10 +88,10 @@ fn compare(
 ) -> Value {
     let figures = || {
         Some((
-            median_and_range(first, "pass_ns")?,
-            median_and_range(second, "pass_ns")?,
-            median_and_range(first, "read_ns")?,
-            median_and_range(second, "read_ns")?,
+            median_and_range(first, fields::PASS_NS)?,
+            median_and_range(second, fields::PASS_NS)?,
+            median_and_range(first, fields::READ_NS)?,
+            median_and_range(second, fields::READ_NS)?,
         ))
     };
     let Some((a, b, read_a, read_b)) = figures() else {
@@ -119,8 +120,8 @@ pub fn read(launches: &[Value]) -> Value {
     let mut r1_dearer = Vec::new();
     let mut r1_cheaper = Vec::new();
     for launch in launches {
-        let readers = &launch["readers"];
-        let step = launch["result"]["clock_step_ns"].as_f64();
+        let readers = &launch[fields::READERS];
+        let step = launch["result"][fields::CLOCK_STEP_NS].as_f64();
         let control = series(launch, CONTROL, NO_WRITER);
         for writer in WRITERS {
             let Some(r1) = series(launch, PUBLISHED, writer) else {
@@ -141,14 +142,14 @@ pub fn read(launches: &[Value]) -> Value {
             // A gap beyond the noise either way is said: R1 dearer than R0 costs more than one
             // load; R1 cheaper than R0 means the control itself is off (it cannot cost less than
             // a value in a register), and nothing is read against it until it is explained.
-            let named = json!({ "readers": readers, "writer": writer });
+            let named = json!({ fields::READERS: readers, fields::WRITER: writer });
             if reading[SECOND_LOWER] == true {
                 r1_dearer.push(named);
             } else if reading[FIRST_LOWER] == true {
                 r1_cheaper.push(named);
             }
             r1_against_r0.push(json!({
-                "readers": readers,
+                fields::READERS: readers,
                 "r1_writer": writer,
                 "reading": reading,
             }));
@@ -157,9 +158,9 @@ pub fn read(launches: &[Value]) -> Value {
                     continue;
                 };
                 against_r1.push(json!({
-                    "readers": readers,
-                    "writer": writer,
-                    "form": rival,
+                    fields::READERS: readers,
+                    fields::WRITER: writer,
+                    fields::FORM: rival,
                     "reading": compare(other, r1, step, "the rival lower", "R1 lower"),
                 }));
             }
@@ -174,20 +175,26 @@ pub fn read(launches: &[Value]) -> Value {
                     continue;
                 };
                 writer_effect.push(json!({
-                    "readers": readers,
-                    "form": form,
-                    "writer": writer,
+                    fields::READERS: readers,
+                    fields::FORM: form,
+                    fields::WRITER: writer,
                     "reading": compare(written, quiet, step, "lower with the writer", "lower without a writer"),
                 }));
             }
         }
-        for s in launch["result"]["series"].as_array().into_iter().flatten() {
-            let named = json!({ "readers": readers, "form": s["form"], "writer": s["writer"] });
-            if s["allocations"]["passes_with_any"].as_u64() != Some(0) {
-                allocating.push(json!({ "series": named, "allocations": s["allocations"] }));
+        for s in launch["result"][fields::SERIES]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let named = json!({ fields::READERS: readers, fields::FORM: s[fields::FORM], fields::WRITER: s[fields::WRITER] });
+            if s[fields::ALLOCATIONS][fields::PASSES_WITH_ANY].as_u64() != Some(0) {
+                allocating.push(
+                    json!({ fields::SERIES: named, fields::ALLOCATIONS: s[fields::ALLOCATIONS] }),
+                );
             }
-            if s["cut_short"] == true {
-                cut_short.push(json!({ "series": named, "kept_passes_per_reader": s["kept_passes_per_reader"] }));
+            if s[fields::CUT_SHORT] == true {
+                cut_short.push(json!({ fields::SERIES: named, fields::KEPT_PASSES_PER_READER: s[fields::KEPT_PASSES_PER_READER] }));
             }
         }
     }

@@ -26,6 +26,7 @@
 //! while the poster takes from it. Under the noise, point 5 cannot pay at a post; past it, it may, and only
 //! the head against the reference, point 5 coded, tells its share.
 
+use crate::fields;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -87,9 +88,9 @@ impl Path {
     /// Its name, in the settings and the result.
     pub fn name(self) -> &'static str {
         match self {
-            Path::BoundNodes => "bound-nodes",
-            Path::InboxWaiting => "inbox-waiting",
-            Path::InboxAway => "inbox-away",
+            Path::BoundNodes => fields::BOUND_NODES,
+            Path::InboxWaiting => fields::INBOX_WAITING,
+            Path::InboxAway => fields::INBOX_AWAY,
         }
     }
 }
@@ -254,7 +255,7 @@ fn bound_nodes(
         table: json!({
             "pairs": bound.nodes,
             "runs_per_lot": bound.rounds,
-            "workers": bound.workers,
+            fields::WORKERS: bound.workers,
         }),
         scheduler_config,
     })
@@ -492,7 +493,7 @@ fn inbox_posts(
         table: json!({
             "posts_per_lot": bound.posts,
             "untimed_first_post": first_post,
-            "workers": bound.workers,
+            fields::WORKERS: bound.workers,
             "conductor": match path {
                 Path::InboxWaiting => "waits for a run held open, spinning, woken by an untimed first post",
                 _ => "away from the scheduler, waiting on a condition variable of the system",
@@ -506,12 +507,12 @@ fn inbox_posts(
 pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
     let paths = common::paths_of(params, Path::ALL, Path::name)?;
     let bound = Bound {
-        workers: params.whole_u32("workers")?,
-        nodes: params.whole_u32("nodes")?,
-        rounds: params.whole("rounds")?,
-        posts: params.whole_u32("posts")?,
+        workers: params.whole_u32(fields::WORKERS)?,
+        nodes: params.whole_u32(fields::NODES)?,
+        rounds: params.whole(fields::ROUNDS)?,
+        posts: params.whole_u32(fields::POSTS)?,
         lots: Lots::read(params)?,
-        pump_budget_ns: params.whole("pump_budget_ns")?,
+        pump_budget_ns: params.whole(fields::PUMP_BUDGET_NS)?,
     };
     let changes = common::clock_step_changes(params)?;
     let topology = common::machine()?;

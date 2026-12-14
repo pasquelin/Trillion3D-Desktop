@@ -3,6 +3,7 @@
 
 use crate::checksum::Checksum;
 use crate::events::{self, Blocks, Form};
+use crate::fields;
 use crate::forms::{self, FORMS};
 use crate::{serde_forms, trees};
 use bench_runner::timing::{self, Protocol, Timed};
@@ -27,45 +28,46 @@ enum How {
     KdlTree,
 }
 
-pub const CASES: [Case; 8] = [
+/// The cases, each read by its place in [`forms::READ_CASES`], the one list of their ids.
+pub const CASES: [Case; forms::READ_CASES.len()] = [
     Case {
-        id: forms::DIRECT_WHOLE,
-        form: "toml",
+        id: forms::READ_CASES[0],
+        form: fields::TOML,
         how: How::Whole(Form::Direct),
     },
     Case {
-        id: forms::DIRECT_BLOCKS,
-        form: "toml",
+        id: forms::READ_CASES[1],
+        form: fields::TOML,
         how: How::Blocks(Form::Direct),
     },
     Case {
-        id: forms::VALUE_EVENTS_WHOLE,
-        form: "toml",
+        id: forms::READ_CASES[2],
+        form: fields::TOML,
         how: How::Whole(Form::ValueEvents),
     },
     Case {
-        id: forms::VALUE_EVENTS_BLOCKS,
-        form: "toml",
+        id: forms::READ_CASES[3],
+        form: fields::TOML,
         how: How::Blocks(Form::ValueEvents),
     },
     Case {
-        id: forms::TOML_TREE,
-        form: "toml",
+        id: forms::READ_CASES[4],
+        form: fields::TOML,
         how: How::TomlTree,
     },
     Case {
-        id: forms::JSONL,
-        form: "jsonl",
+        id: forms::READ_CASES[5],
+        form: fields::JSONL,
         how: How::Jsonl,
     },
     Case {
-        id: forms::RON,
-        form: "ron",
+        id: forms::READ_CASES[6],
+        form: fields::RON,
         how: How::Ron,
     },
     Case {
-        id: forms::KDL_TREE,
-        form: "kdl",
+        id: forms::READ_CASES[7],
+        form: fields::KDL,
         how: How::KdlTree,
     },
 ];
@@ -116,8 +118,8 @@ pub fn expected(dir: &Path, objects: usize) -> Result<Checksum, String> {
             .ok_or(format!("{}: no {key}", path.display()))
     };
     Ok(Checksum {
-        objects: whole("objects")?,
-        blocks: whole("blocks")?,
+        objects: whole(fields::OBJECTS)?,
+        blocks: whole(fields::BLOCKS)?,
         numbers: whole("numbers")?,
         number_bits: value["number_bits"]
             .as_str()
@@ -179,9 +181,9 @@ pub fn read(
             .iter()
             .map(|(f, t)| ((*f).to_owned(), json!(t.len())))
             .collect();
-        out.push(json!({ "objects": n, "bytes": bytes, "timings": timings }));
+        out.push(json!({ fields::OBJECTS: n, fields::BYTES: bytes, fields::TIMINGS: timings }));
     }
-    Ok(json!({ "protocol": p.to_json(), "block_chunk_bytes": chunk, "sizes": out }))
+    Ok(json!({ "protocol": p.to_json(), "block_chunk_bytes": chunk, fields::SIZES: out }))
 }
 
 /// One reading of `id` (or, for `baseline/<form>`, the file loaded and nothing read): the
@@ -189,7 +191,7 @@ pub fn read(
 pub fn peak(dir: &Path, n: usize, id: &str, chunk: usize) -> Result<Value, String> {
     if let Some(form) = id.strip_prefix("baseline/") {
         let text = load(&file(dir, n, form))?;
-        return Ok(json!({ "case": id, "bytes": std::hint::black_box(text).len() }));
+        return Ok(json!({ fields::CASE: id, fields::BYTES: std::hint::black_box(text).len() }));
     }
     let c = case(id).ok_or(format!("unknown case {id}"))?;
     let text = load(&file(dir, n, c.form))?;
@@ -198,5 +200,15 @@ pub fn peak(dir: &Path, n: usize, id: &str, chunk: usize) -> Result<Value, Strin
     if let Some(problem) = sum.differs(&expected, id) {
         return Err(problem);
     }
-    Ok(json!({ "case": id, "bytes": text.len(), "checksum": sum.to_json() }))
+    Ok(json!({ fields::CASE: id, fields::BYTES: text.len(), "checksum": sum.to_json() }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_case_is_read_in_the_order_of_the_one_list_of_ids() {
+        assert_eq!(CASES.map(|c| c.id), forms::READ_CASES);
+    }
 }

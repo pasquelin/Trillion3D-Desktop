@@ -56,17 +56,17 @@ fn run(words: &[String]) -> Result<(), String> {
     let args = bench_runner::arguments::Args::parse(words.iter().cloned())?;
     let output = args.text("output")?;
     let result = match args.mode() {
-        "placement" => placement::run(&args)?,
-        "wake" => wake::run(&args)?,
-        "calibrate" => wake::calibrate(&args)?,
-        "burn" => wake::burn(&args)?,
-        "queues" => queues::run(&args)?,
-        "stealing" => stealing::run(&args)?,
-        "throttle" => throttle::run(&args)?,
-        "pools" => pools::run(&args)?,
-        "topology" => topology::run(&args)?,
-        "energy" => platform::energy(),
-        other => return Err(bench_runner::unknown("part", other)),
+        fields::PLACEMENT => placement::run(&args)?,
+        fields::WAKE => wake::run(&args)?,
+        fields::CALIBRATE => wake::calibrate(&args)?,
+        fields::BURN => wake::burn(&args)?,
+        fields::QUEUES => queues::run(&args)?,
+        fields::STEALING => stealing::run(&args)?,
+        fields::THROTTLE => throttle::run(&args)?,
+        fields::POOLS => pools::run(&args)?,
+        fields::TOPOLOGY => topology::run(&args)?,
+        fields::ENERGY => platform::energy(),
+        other => return Err(bench_runner::unknown(fields::PART, other)),
     };
     args.finish()?;
     bench_runner::write_json(std::path::Path::new(&output), &result)

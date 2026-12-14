@@ -192,6 +192,14 @@ fn settled(
     Ok((images, times))
 }
 
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `in_flight_few`.
+const IN_FLIGHT_FEW_VAR: &str = "T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_FEW";
+/// The variable of the setting `in_flight_many`.
+const IN_FLIGHT_MANY_VAR: &str = "T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_MANY";
+/// The variable of the setting `settle_ms`.
+const SETTLE_MS_VAR: &str = "T3DD_EDITEUR_INTERFACE_LOCALE_SETTLE_MS";
+
 impl Bench for LocalChange {
     bench_runner::bench_identity! {
         default_output: OUTPUT,
@@ -200,14 +208,10 @@ impl Bench for LocalChange {
 
     fn settings(&mut self, _root: &Path, _trial: bool) -> Result<Value, Stop> {
         let seconds = whole_setting("T3DD_EDITEUR_INTERFACE_LOCALE_SECONDS", SECONDS_DEFAULT, 1)?;
-        let settle_ms = whole_setting(
-            "T3DD_EDITEUR_INTERFACE_LOCALE_SETTLE_MS",
-            SETTLE_MS_DEFAULT,
-            0,
-        )?;
+        let settle_ms = whole_setting(SETTLE_MS_VAR, SETTLE_MS_DEFAULT, 0)?;
         if settle_ms as f64 >= seconds as f64 * MILLI {
             return Err(Stop::Usage(format!(
-                "T3DD_EDITEUR_INTERFACE_LOCALE_SETTLE_MS {settle_ms} leaves nothing of a launch of \
+                "{SETTLE_MS_VAR} {settle_ms} leaves nothing of a launch of \
                  {seconds} s"
             )));
         }
@@ -233,22 +237,16 @@ impl Bench for LocalChange {
                 SPIN_RUNS_LEAST,
             )?,
             in_flight: (
-                in_flight(
-                    "T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_MANY",
-                    IN_FLIGHT_MANY_DEFAULT,
-                )?,
-                in_flight(
-                    "T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_FEW",
-                    IN_FLIGHT_FEW_DEFAULT,
-                )?,
+                in_flight(IN_FLIGHT_MANY_VAR, IN_FLIGHT_MANY_DEFAULT)?,
+                in_flight(IN_FLIGHT_FEW_VAR, IN_FLIGHT_FEW_DEFAULT)?,
             ),
         };
         // T-LAT-2 compares fewer images in flight with more: the same, or more, compares nothing.
         let (many, few) = settings.in_flight;
         if few >= many {
             return Err(Stop::Usage(format!(
-                "T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_FEW {few} is not fewer than \
-                 T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_MANY {many}"
+                "{IN_FLIGHT_FEW_VAR} {few} is not fewer than \
+                 {IN_FLIGHT_MANY_VAR} {many}"
             )));
         }
         self.settings = Some(settings);

@@ -47,6 +47,9 @@ mod summary;
 // What the measured program writes of each fault, one file for both.
 #[path = "../work/src/verdicts.rs"]
 mod verdicts;
+// The names both sides write, one file for both.
+#[path = "../work/src/fields.rs"]
+mod fields;
 
 use bench_runner::{
     Bench, CheckedBuild, Context, CpuLevel, PINNED_DEV, REPOSITORY_CARGO_CONFIG, Replays, Resolved,
@@ -71,12 +74,12 @@ const SIMD: &str = "simd";
 const VARIANTS: [Variant; 3] = [
     // Every candidate, kdl without its positions, the parser of TOML with `simd`.
     Variant {
-        name: "base",
-        features: "simd",
+        name: fields::BASE,
+        features: SIMD,
     },
     // kdl with its positions, `toml_edit` beside it.
     Variant {
-        name: "kdl-span",
+        name: fields::KDL_SPAN_OPTION,
         features: "simd,kdl-span",
     },
     // Every candidate, the parser of TOML without `simd`: for information, no rule reads it.
@@ -104,19 +107,23 @@ const COMMON_STD: &str = "common-std";
 /// also without it, for information.
 const BUILD_SETS: [(&str, &str, &str); 8] = [
     ("none", "", "src/main.rs"),
-    ("serde_json", "json", "src/with_json.rs"),
-    ("toml_edit", "toml-edit,simd", "src/with_toml_edit.rs"),
+    (fields::SERDE_JSON, fields::JSON, "src/with_json.rs"),
+    (fields::TOML_EDIT, "toml-edit,simd", "src/with_toml_edit.rs"),
     ("toml_edit-no-simd", "toml-edit", "src/with_toml_edit.rs"),
-    ("toml", "toml,simd", "src/with_toml.rs"),
-    ("ron", "ron", "src/with_ron.rs"),
-    ("kdl", "kdl", "src/with_kdl.rs"),
-    ("kdl-span", "kdl-span", "src/with_kdl.rs"),
+    (fields::TOML, "toml,simd", "src/with_toml.rs"),
+    (fields::RON, fields::RON, "src/with_ron.rs"),
+    (fields::KDL, fields::KDL, "src/with_kdl.rs"),
+    (
+        fields::KDL_SPAN_OPTION,
+        fields::KDL_SPAN_OPTION,
+        "src/with_kdl.rs",
+    ),
 ];
 /// The sets of candidates of F6: `serde_json` alone, then with each candidate (the first three
 /// are the demand's; the others are written for information, `toml_edit` without the parser's
 /// `simd` among them).
 const SIZE_SETS: [(&str, &str); 8] = [
-    ("serde_json", "json"),
+    (fields::SERDE_JSON, fields::JSON),
     (summary::F6_TOML_EDIT, "json,toml-edit,simd"),
     ("serde_json+kdl", "json,kdl"),
     (summary::F6_TOML_EDIT_NO_SIMD, "json,toml-edit"),
@@ -161,16 +168,16 @@ impl Params {
     /// The settings of a run of the measured program.
     fn work_settings(&self, samples: u64, run: u64) -> String {
         json!({
-            "seed": self.seed,
-            "order_seed": self.seed.wrapping_add(run),
-            "samples": samples,
-            "warmup_samples": self.warmup_samples,
-            "sample_ms": self.sample_ms,
-            "flat_sizes": self.flat_sizes,
-            "profiles": self.profiles,
-            "profile_keys": self.profile_keys,
-            "user_keys": self.user_keys,
-            "edit_keys": self.edit_keys,
+            fields::SEED: self.seed,
+            fields::ORDER_SEED: self.seed.wrapping_add(run),
+            fields::SAMPLES: samples,
+            fields::WARMUP_SAMPLES: self.warmup_samples,
+            fields::SAMPLE_MS: self.sample_ms,
+            fields::FLAT_SIZES: self.flat_sizes,
+            fields::PROFILES: self.profiles,
+            fields::PROFILE_KEYS: self.profile_keys,
+            fields::USER_KEYS: self.user_keys,
+            fields::EDIT_KEYS: self.edit_keys,
         })
         .to_string()
     }
@@ -204,16 +211,22 @@ const EDIT_KEYS_LEAST: u64 = 12;
 /// The setting of the scratch folder.
 const SCRATCH_SETTING: &str = "T3DD_PREP_REGLAGES_FORMATS_SCRATCH";
 
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `runs`.
+const RUNS_VAR: &str = "T3DD_PREP_REGLAGES_FORMATS_RUNS";
+/// The variable of the setting `samples`.
+const SAMPLES_VAR: &str = "T3DD_PREP_REGLAGES_FORMATS_SAMPLES";
+
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let name = "T3DD_PREP_REGLAGES_FORMATS_FLAT_SIZES";
     // At least one size (an empty list is not read), none of them 0.
     let flat_sizes = bench_runner::sorted_wholes_setting(name, "100,1000,10000", 1)?;
     let least = bench_runner::least_samples(trial);
-    let samples = mode_setting("T3DD_PREP_REGLAGES_FORMATS_SAMPLES", trial, 30, 3, least)?;
-    let runs = mode_setting("T3DD_PREP_REGLAGES_FORMATS_RUNS", trial, 3, 1, 1)?;
+    let samples = mode_setting(SAMPLES_VAR, trial, 30, 3, least)?;
+    let runs = mode_setting(RUNS_VAR, trial, 3, 1, 1)?;
     if runs > samples {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_REGLAGES_FORMATS_RUNS ({runs}) must not exceed T3DD_PREP_REGLAGES_FORMATS_SAMPLES ({samples})"
+            "{RUNS_VAR} ({runs}) must not exceed {SAMPLES_VAR} ({samples})"
         )));
     }
     let least_builds = bench_runner::least_in(trial, LEAST_BUILD_SAMPLES);
@@ -288,7 +301,7 @@ fn minimal_build_line(features: &str, release: bool) -> String {
 /// The build of the minimal program with the candidates `features`, in release or dev, into
 /// `target`, run in its copy.
 fn minimal_build_args(features: &str, release: bool, target: &Path) -> Vec<String> {
-    let mut args: Vec<String> = ["build", "--frozen", "--no-default-features"]
+    let mut args: Vec<String> = [fields::BUILD, "--frozen", "--no-default-features"]
         .map(str::to_owned)
         .to_vec();
     if release {
@@ -326,7 +339,7 @@ fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> Result
     let has = |option: &str| bench_runner::list_items(variant.features).any(|f| f == option);
     cpu.check_release_with(
         compiled,
-        &json!({ "kdl_span": has("kdl-span"), "toml_parser_simd": has(SIMD) }),
+        &json!({ fields::KDL_SPAN: has(fields::KDL_SPAN_OPTION), fields::TOML_PARSER_SIMD: has(SIMD) }),
     )
 }
 
@@ -357,7 +370,8 @@ fn floor_cpu(config: &str) -> Option<&str> {
 /// them (bytes, sections filled with zeros left out: they take no room in the file); and their
 /// total.
 fn section_sizes(path: &Path) -> Result<(Map<String, Value>, u64), Stop> {
-    let text = output_of("size", Command::new("size").arg("-m").arg(path)).map_err(Stop::Failed)?;
+    let text = output_of(fields::SIZE, Command::new(fields::SIZE).arg("-m").arg(path))
+        .map_err(Stop::Failed)?;
     let sizes = sections_of(&text);
     let total = sizes.values().filter_map(Value::as_u64).sum();
     Ok((sizes, total))
@@ -451,11 +465,11 @@ impl PrepReglagesFormats {
                     .map_err(Stop::Failed)?;
                 of_set[base] = json!({
                     "features": features,
-                    "bytes": bytes,
+                    fields::BYTES: bytes,
                     "section_bytes": section_bytes,
                     "section_bytes_by_segment": sections,
                     "output_bytes": printed.len(),
-                    "build": minimal_build_line(&features, true),
+                    fields::BUILD: minimal_build_line(&features, true),
                 });
             }
             sets.push(of_set);
@@ -463,15 +477,20 @@ impl PrepReglagesFormats {
         for (base, _) in BASES {
             let alone = sets
                 .iter()
-                .find(|s| s["set"] == "serde_json")
-                .map(|s| (s[base]["bytes"].as_u64(), s[base]["section_bytes"].as_u64()));
+                .find(|s| s["set"] == fields::SERDE_JSON)
+                .map(|s| {
+                    (
+                        s[base][fields::BYTES].as_u64(),
+                        s[base]["section_bytes"].as_u64(),
+                    )
+                });
             let Some((Some(alone), Some(alone_sections))) = alone else {
                 continue;
             };
             for s in &mut sets {
                 let one = &mut s[base];
                 if let (Some(bytes), Some(sections)) =
-                    (one["bytes"].as_u64(), one["section_bytes"].as_u64())
+                    (one[fields::BYTES].as_u64(), one["section_bytes"].as_u64())
                 {
                     one[summary::BYTES_ADDED] = json!(bytes as i64 - alone as i64);
                     one[summary::SECTION_BYTES_ADDED] =
@@ -481,7 +500,7 @@ impl PrepReglagesFormats {
         }
         Ok(json!({
             "cpu": self.floor_cpu,
-            "size": "bytes: the length of the file, which the linker lays out in whole pages of 16 KiB; section_bytes: the sections of its segments, from `size -m`, to the byte",
+            fields::SIZE: "bytes: the length of the file, which the linker lays out in whole pages of 16 KiB; section_bytes: the sections of its segments, from `size -m`, to the byte",
             (summary::F6_JUDGED_BASE): "each set does only its candidates' work: against serde_json alone, the letter of the demand, which the rule 2 reads",
             (summary::F6_INFORMATION_BASE): "each set also does what a game already takes from the standard library (a float read and written as text, a hash map with a random seed): for information, no rule reads these",
             "sets": sets,
@@ -562,7 +581,7 @@ impl PrepReglagesFormats {
                     "incremental_ms": summary::statistics(&incremental[k]),
                     "cold_samples_ms": cold[k],
                     "incremental_samples_ms": incremental[k],
-                    "build": minimal_build_line(features, false),
+                    fields::BUILD: minimal_build_line(features, false),
                 })
             })
             .collect();
@@ -581,15 +600,15 @@ impl PrepReglagesFormats {
 /// The versions of the candidates a project resolves, with their licence.
 fn resolved_versions(folder: &Path) -> Result<Value, Stop> {
     let wanted = [
-        "toml_edit",
-        "toml",
+        fields::TOML_EDIT,
+        fields::TOML,
         "toml_parser",
         "toml_writer",
         "toml_datetime",
         "winnow",
-        "serde_json",
-        "ron",
-        "kdl",
+        fields::SERDE_JSON,
+        fields::RON,
+        fields::KDL,
         "miette",
         "serde",
         "serde_core",
@@ -606,18 +625,18 @@ impl Bench for PrepReglagesFormats {
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
         let written = json!({
-            "flat_sizes": p.flat_sizes,
-            "profiles": p.profiles,
-            "profile_keys": p.profile_keys,
-            "user_keys": p.user_keys,
-            "edit_keys": p.edit_keys,
-            "samples": p.samples,
-            "warmup_samples": p.warmup_samples,
+            fields::FLAT_SIZES: p.flat_sizes,
+            fields::PROFILES: p.profiles,
+            fields::PROFILE_KEYS: p.profile_keys,
+            fields::USER_KEYS: p.user_keys,
+            fields::EDIT_KEYS: p.edit_keys,
+            fields::SAMPLES: p.samples,
+            fields::WARMUP_SAMPLES: p.warmup_samples,
             "runs": p.runs,
-            "sample_ms": p.sample_ms,
+            fields::SAMPLE_MS: p.sample_ms,
             "build_samples": p.build_samples,
             "build_warmup": p.build_warmup,
-            "seed": p.seed,
+            fields::SEED: p.seed,
             "scratch": bench_runner::hide_personal(&p.scratch.folder.display().to_string()),
             "build_environment": p.recorded,
         });
@@ -694,13 +713,13 @@ impl Bench for PrepReglagesFormats {
         }
         self.toolchain = cpu.toolchain()?;
 
-        let loads = self.run_folder()?.join("loads");
+        let loads = self.run_folder()?.join(fields::LOADS);
         std::fs::create_dir_all(&loads).map_err(bench_runner::failed_on(&loads))?;
         let printed = bench_runner::printed_json(
             PROGRAM,
             bench_runner::add_part(
                 &mut Command::new(work_program(root, &VARIANTS[0])),
-                "loads",
+                fields::LOADS,
                 &self.params()?.work_settings(1, 0),
             )
             .arg("--folder")
@@ -724,7 +743,7 @@ impl Bench for PrepReglagesFormats {
                 let output = context.raw.join(format!("{}-run{run}.json", variant.name));
                 let status = bench_runner::add_part(
                     &mut Command::new(work_program(&context.root, variant)),
-                    "measure",
+                    fields::MEASURE,
                     &p.work_settings(samples, run),
                 )
                 .arg(bench_runner::OUTPUT_OPTION)
@@ -739,8 +758,8 @@ impl Bench for PrepReglagesFormats {
                 }
                 runs_log.push(json!({
                     "run": run,
-                    "build": variant.name,
-                    "samples": samples,
+                    fields::BUILD: variant.name,
+                    fields::SAMPLES: samples,
                     "conditions_after": context.machine.conditions(),
                 }));
                 outputs.push((k, output));
@@ -771,7 +790,7 @@ impl Bench for PrepReglagesFormats {
                 Command::new(work_program(&context.root, variant))
                     .args([
                         bench_runner::PART_OPTION,
-                        "faults",
+                        fields::FAULTS,
                         bench_runner::OUTPUT_OPTION,
                     ])
                     .arg(&output),
@@ -803,10 +822,10 @@ impl Bench for PrepReglagesFormats {
             .zip(merged)
             .map(|(v, result)| {
                 Ok(json!({
-                    "name": v.name,
+                    fields::NAME: v.name,
                     "features": v.features,
                     "cpu": bench_runner::PREPARATORY_CPU_LEVEL,
-                    "build": self.replays.line(v.name)?,
+                    fields::BUILD: self.replays.line(v.name)?,
                     "result": result,
                 }))
             })
@@ -824,7 +843,7 @@ impl Bench for PrepReglagesFormats {
             "comparisons": comparisons,
             "f5_build_times": build_times,
             "f6_sizes": self.sizes,
-            "f7_faults": faults.into_iter().map(|(b, f)| json!({ "build": b, "record": f })).collect::<Vec<_>>(),
+            "f7_faults": faults.into_iter().map(|(b, f)| json!({ fields::BUILD: b, "record": f })).collect::<Vec<_>>(),
             "rules": rules,
         }))
     }

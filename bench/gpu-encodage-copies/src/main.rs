@@ -26,6 +26,9 @@
 mod copies;
 mod rules;
 mod settings;
+// The names both sides write, one file for both.
+#[path = "../timed/src/fields.rs"]
+mod fields;
 
 use bench_runner::pair::{Fields, PairCommand, Rules};
 use bench_runner::{Bench, Context, Stop, VariantOutput};
@@ -65,8 +68,11 @@ fn designed_not_measured_here() -> Vec<Value> {
     // Not measured by default only: a run that sets its setting measures it.
     let mut parts = bench_runner::case_not_measured(
         "an encoding in several parts on the threads of the machine",
-        "one part by default, the cost per command without the threads of a machine (DEC-148); \
-         a run sets T3DD_GPU_COPIES_PARTS, named apart",
+        &format!(
+            "one part by default, the cost per command without the threads of a machine \
+             (DEC-148); a run sets {}, named apart",
+            settings::PARTS
+        ),
     );
     parts["status"] = json!("not measured by default");
     vec![
@@ -153,9 +159,17 @@ mod tests {
     #[test]
     fn the_paths_read_are_those_of_the_measured_program() {
         let program = include_str!("../timed/src/setup.rs");
+        // Written in the program, or taken from the file both share.
+        let read = |name: &str| {
+            program.contains(&format!("\"{name}\""))
+                || program.contains(&format!(
+                    "fields::{}",
+                    name.replace('-', "_").to_uppercase()
+                ))
+        };
         for (shape, path) in SHAPE_PATHS {
-            assert!(program.contains(&format!("\"{shape}\"")), "{shape}");
-            assert!(program.contains(&format!("\"{path}\"")), "{path}");
+            assert!(read(shape), "{shape}");
+            assert!(read(path), "{path}");
         }
     }
 }

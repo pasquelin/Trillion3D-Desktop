@@ -20,19 +20,41 @@
 //! A pressure not read never makes a machine "not at rest": the result says it was not read,
 //! and on which system, and the run goes on.
 
+/// The program that reads the level of thermal pressure macOS publishes, as a literal: its
+/// constant and the words that say how the level is read, made at compile time (`concat!`), take
+/// it.
+macro_rules! notify_program {
+    () => {
+        "notifyutil"
+    };
+}
+/// The option of that program that reads a notification once, as a literal (the same two).
+macro_rules! get_option {
+    () => {
+        "-g"
+    };
+}
+/// The name of that level, among the notifications of the system, as a literal (the same two).
+macro_rules! level_name {
+    () => {
+        "com.apple.system.thermalpressurelevel"
+    };
+}
 /// The program that reads the level of thermal pressure macOS publishes.
-const NOTIFY_PROGRAM: &str = "notifyutil";
-/// The name of that level, among the notifications of the system.
-const LEVEL_NAME: &str = "com.apple.system.thermalpressurelevel";
+const NOTIFY_PROGRAM: &str = notify_program!();
+
+/// The command that reads that level once: the program, then the name of the level.
+fn level_command() -> std::process::Command {
+    let mut command = std::process::Command::new(NOTIFY_PROGRAM);
+    command.args([get_option!(), level_name!()]);
+    command
+}
 
 /// The level of thermal pressure macOS publishes, read at once by `notifyutil` (0: nominal);
 /// `None` where it cannot be read: off macOS, the program is not found. The reading of the
 /// conditions of a run, for a measured program that reads it between its series.
 pub fn notified_thermal_level() -> Option<u64> {
-    let out = std::process::Command::new(NOTIFY_PROGRAM)
-        .args(["-g", LEVEL_NAME])
-        .output()
-        .ok()?;
+    let out = level_command().output().ok()?;
     level_of(&String::from_utf8_lossy(&out.stdout))
 }
 
@@ -88,18 +110,15 @@ fn not_read(why: &str, read_with: &'static str, zones: Option<Vec<String>>) -> P
 mod platform {
     //! macOS publishes its level of thermal pressure under a name of its notifications.
 
-    use super::{LEVEL_NAME, NOTIFY_PROGRAM, Pressure};
-    use std::process::{Child, Command};
+    use super::{NOTIFY_PROGRAM, Pressure, level_command};
+    use std::process::Child;
     /// How it is read here.
-    const READ_WITH: &str = "notifyutil -g com.apple.system.thermalpressurelevel";
+    const READ_WITH: &str = concat!(notify_program!(), " ", get_option!(), " ", level_name!());
 
     pub(super) type Started = Result<Child, String>;
 
     pub(super) fn start() -> Started {
-        crate::start(
-            NOTIFY_PROGRAM,
-            Command::new(NOTIFY_PROGRAM).args(["-g", LEVEL_NAME]),
-        )
+        crate::start(NOTIFY_PROGRAM, &mut level_command())
     }
 
     /// The level: the last word of what the program prints (`<name> <level>`); none when it

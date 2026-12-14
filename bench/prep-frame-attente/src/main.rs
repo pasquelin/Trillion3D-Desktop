@@ -135,7 +135,11 @@ fn tell(to: &mut ChildStdin, word: &str) -> Result<(), Stop> {
 /// `top` in between.
 fn sleeper(context: &Context, s: &Settings, period_ns: u64) -> Result<Value, Stop> {
     let mut child = TIMED_BUILD
-        .part_command(&context.root, "sleeper", &json!({ "period_ns": period_ns }))
+        .part_command(
+            &context.root,
+            fields::SLEEPER,
+            &json!({ fields::PERIOD_NS: period_ns }),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -161,10 +165,10 @@ fn watch(
         return Err(Stop::Failed("the sleeper has no pipes".into()));
     };
     let mut output = BufReader::new(output);
-    hear(&mut output, "ready")?;
+    hear(&mut output, fields::READY)?;
     std::thread::sleep(Duration::from_secs(s.c_settle_s));
-    tell(&mut input, "start")?;
-    hear(&mut output, "started")?;
+    tell(&mut input, fields::START)?;
+    hear(&mut output, fields::STARTED)?;
     let samples = s.c_seconds / s.c_top_interval_s + 1;
     let top = output_of(
         "top",
@@ -182,7 +186,7 @@ fn watch(
         ]),
     )
     .map_err(Stop::Failed)?;
-    tell(&mut input, "stop")?;
+    tell(&mut input, fields::STOP)?;
     let said = bench_runner::json_of("the sleeper", &hear(&mut output, "")?)?;
     let name = if period_ns == 0 {
         "c-none".to_owned()
@@ -194,8 +198,8 @@ fn watch(
     let seen = read_top(&top, child.id(), s.c_top_interval_s);
     Ok(json!({
         "launch": name,
-        "period_ns": period_ns,
-        "sleeper": said,
+        fields::PERIOD_NS: period_ns,
+        fields::SLEEPER: said,
         "top": seen,
     }))
 }
@@ -281,7 +285,7 @@ fn read_top(text: &str, pid: u32, interval_s: u64) -> Value {
         }
     };
     json!({
-        "samples": rows.len(),
+        fields::SAMPLES: rows.len(),
         "span_seconds": span,
         "span_from": span_from,
         CONTEXT_SWITCHES_PER_SECOND: per_second(&csw),
@@ -320,12 +324,17 @@ impl Bench for PrepFrame {
                 "A" => {
                     for (load, threads) in &s.loads {
                         let mut params = s.a.clone();
-                        params["load"] = json!(load);
-                        params["load_threads"] = json!(threads);
-                        a.push(self.run_part(context, "waits", &format!("a-{load}"), &params)?);
+                        params[fields::LOAD] = json!(load);
+                        params[fields::LOAD_THREADS] = json!(threads);
+                        a.push(self.run_part(
+                            context,
+                            fields::WAITS,
+                            &format!("a-{load}"),
+                            &params,
+                        )?);
                     }
                 }
-                "B" => b = self.run_part(context, "wakes", "b", &s.b)?,
+                "B" => b = self.run_part(context, fields::WAKES, "b", &s.b)?,
                 // The periods in an order drawn from the seed: the one with no deadline, which
                 // every other is read against, is not always first.
                 "C" => {
@@ -335,7 +344,7 @@ impl Bench for PrepFrame {
                         c.push(sleeper(context, s, period)?);
                     }
                 }
-                _ => d = self.run_part(context, "memory", "d", &s.d)?,
+                _ => d = self.run_part(context, fields::MEMORY, "d", &s.d)?,
             }
         }
         let questions = rules::read(s, &a, &b, &c, &d);

@@ -2,6 +2,7 @@
 //! name; read and checked before the lock and the build (README.md, « Réglages »). The settings
 //! of each part are in `parts.rs`. The machine side's own settings are `bench-runner`'s.
 
+use crate::fields;
 use bench_runner::pair::{self, Counts, PairSettings, Revision, Session};
 use bench_runner::{
     ONE_STEP_FACTOR, Stop, clock_step_changes, git, setting_text, text, whole_setting,
@@ -10,7 +11,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 use crate::copies::{FRAME, TASKS_CRATE};
-use crate::parts::{self, PROGRAM_PART, Part};
+use crate::parts::{self, Part};
 
 /// The revision of the build under test (bench.ordonnanceur.head): no default, a run names it.
 pub const HEAD: &str = "T3DD_ORDONNANCEUR_HEAD";
@@ -80,9 +81,9 @@ pub fn resolution(path: &str, units: u64, step: f64, cycle_mhz: u64) -> Value {
     // The nanoseconds of a microsecond over the cycles of a microsecond (MHz).
     let cycle = bench_runner::NANOS_PER_MICRO as f64 / cycle_mhz as f64;
     json!({
-        "path": path,
-        "units_per_lot": units,
-        "resolution_ns": step,
+        fields::PATH: path,
+        fields::UNITS_PER_LOT: units,
+        fields::RESOLUTION_NS: step,
         "one_step_factor": ONE_STEP_FACTOR,
         "resolution_per_unit_ns": per_unit,
         "cycle_ns": cycle,
@@ -156,10 +157,10 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     let mut params = part.params.clone();
     // The part as the result names it, and the part of the measured program that plays it, apart:
     // `task-end` plays the chain of `retake`.
-    params["part"] = json!(part.part.name());
-    params[PROGRAM_PART] = json!(part.part.timed());
+    params[fields::PART] = json!(part.part.name());
+    params[fields::PROGRAM_PART] = json!(part.part.timed());
     counts.write_params(&mut params);
-    params["pump_budget_ns"] = json!(pump_budget_ns);
+    params[fields::PUMP_BUDGET_NS] = json!(pump_budget_ns);
     // Every setting of the bench by its variable, as in force: what a control of the session
     // must share with its measure, but the reference and the control's file.
     let mut by_variable = session.by_variable(&FRAME, control_named.as_deref());
@@ -173,10 +174,10 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     let mut defaults = all.defaults.clone();
     defaults["mainline"] = json!(pair::DEFAULT_MAINLINE);
     counts.write_defaults(&mut defaults);
-    defaults["pump_budget_ns"] = json!(DEFAULT_PUMP_BUDGET_NS);
+    defaults[fields::PUMP_BUDGET_NS] = json!(DEFAULT_PUMP_BUDGET_NS);
     defaults["cycle_mhz"] = json!(DEFAULT_CYCLE_MHZ);
     let mut written = session.written(&FRAME, &control, &by_variable, counts.executions);
-    written["part"] = json!(part.part.name());
+    written[fields::PART] = json!(part.part.name());
     written["params"] = params.clone();
     written["cycle_mhz"] = json!(cycle_mhz);
     written["cycle"] = cycle;
@@ -351,10 +352,10 @@ mod tests {
     fn the_step_of_the_clock_is_read_against_one_cycle_per_unit() {
         // 24 MHz: 41.67 ns; 1.5 steps over 1 024 fires is 0.061 ns, under 0.271 ns at 3 696 MHz.
         let step = 125.0 / 3.0;
-        let one_shot = resolution(parts::ONE_SHOT, 1024, step, DEFAULT_CYCLE_MHZ);
+        let one_shot = resolution(fields::ONE_SHOT, 1024, step, DEFAULT_CYCLE_MHZ);
         assert_eq!(one_shot["under_one_cycle"], json!(true));
         // Over 8 fires, 7.8 ns: far over one cycle.
-        let few = resolution(parts::ONE_SHOT, 8, step, DEFAULT_CYCLE_MHZ);
+        let few = resolution(fields::ONE_SHOT, 8, step, DEFAULT_CYCLE_MHZ);
         assert_eq!(few["under_one_cycle"], json!(false));
         // A burst read within a sweep of 1 µs over 16 384 takes: 0.092 ns, under a cycle; within
         // 10 µs, 0.92 ns, over it.

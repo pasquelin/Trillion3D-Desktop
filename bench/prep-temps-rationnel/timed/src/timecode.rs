@@ -235,8 +235,8 @@ impl Checked {
 
     fn written(&self) -> Value {
         json!({
-            "values": self.values,
-            "round_trips_wrong": self.round_trips_wrong,
+            fields::VALUES: self.values,
+            fields::ROUND_TRIPS_WRONG: self.round_trips_wrong,
         })
     }
 }
@@ -270,8 +270,8 @@ fn days_apart(format: Format, days: u64) -> Value {
         })
         .count();
     json!({
-        "images_per_day_expected": expected,
-        "images_per_day_right": format.per_day() == expected,
+        fields::IMAGES_PER_DAY_EXPECTED: expected,
+        fields::IMAGES_PER_DAY_RIGHT: format.per_day() == expected,
         fields::LAST_IMAGE_OF_A_DAY_RIGHT: last.is_some()
             && reference_timecode_of_frame(expected - 1, format).ok() == last,
         "first_images_of_a_day_checked": days,
@@ -282,7 +282,7 @@ fn days_apart(format: Format, days: u64) -> Value {
 /// Every code of a day that names a skipped number: how many, how many refused as skipped.
 fn skipped_codes(format: Format) -> Value {
     if format.dropped == 0 {
-        return json!({ "codes": 0, "refused_as_skipped": 0 });
+        return json!({ fields::CODES: 0, fields::REFUSED_AS_SKIPPED: 0 });
     }
     let (mut codes, mut refused) = (0u64, 0u64);
     for hours in 0..HOURS_PER_DAY {
@@ -296,7 +296,7 @@ fn skipped_codes(format: Format) -> Value {
             }
         }
     }
-    json!({ "codes": codes, "refused_as_skipped": refused })
+    json!({ fields::CODES: codes, fields::REFUSED_AS_SKIPPED: refused })
 }
 
 /// The public values of `format`, each both ways.
@@ -308,11 +308,11 @@ fn published(format: Format) -> Vec<Value> {
             let to_code = reference_timecode_of_frame(p.frame, format);
             let to_frame = reference_frame_of_timecode(p.code, format);
             json!({
-                "frame": p.frame,
+                fields::FRAME: p.frame,
                 "code": p.code.text(p.dropped),
                 "code_of_frame": to_code.ok().map(|c| c.text(p.dropped)),
                 "frame_of_code": to_frame.ok(),
-                "both_ways_right": to_code == Ok(p.code) && to_frame == Ok(p.frame),
+                fields::BOTH_WAYS_RIGHT: to_code == Ok(p.code) && to_frame == Ok(p.frame),
             })
         })
         .collect()
@@ -416,19 +416,19 @@ fn one(format: Format, r: &Settings) -> Result<Value, String> {
         }
     }
     Ok(json!({
-        "format": format.text(),
-        "num": format.rate.num,
-        "den": format.rate.den,
-        "nominal": format.nominal,
-        "dropped": format.dropped,
+        fields::FORMAT: format.text(),
+        fields::NUM: format.rate.num,
+        fields::DEN: format.rate.den,
+        fields::NOMINAL: format.nominal,
+        fields::DROPPED: format.dropped,
         "images_per_day": per_day,
-        "in_a_row_from_0": in_a_row.written(),
-        "drawn_over_a_day": over_a_day.written(),
+        fields::IN_A_ROW_FROM_0: in_a_row.written(),
+        fields::DRAWN_OVER_A_DAY: over_a_day.written(),
         fields::AROUND_EACH_CHANGE_OF_MINUTE: minute_changes.written(),
         fields::AROUND_EACH_CHANGE_OF_DAY: day_changes.written(),
-        "days_apart": days_apart(format, r.days),
-        "skipped_codes": skipped_codes(format),
-        "published_values": published(format),
+        fields::DAYS_APART: days_apart(format, r.days),
+        fields::SKIPPED_CODES: skipped_codes(format),
+        fields::PUBLISHED_VALUES: published(format),
         "warmup_ns": warmup_ns,
         "tick_ns_per_conversion": r.step / drawn.len() as f64,
         "ns_per_conversion": {
@@ -453,22 +453,22 @@ struct Settings {
 fn format_of(v: &Value) -> Option<Format> {
     Some(Format {
         rate: crate::params::rate(v)?,
-        nominal: v.get("nominal")?.as_u64()?,
-        dropped: v.get("dropped")?.as_u64()?,
+        nominal: v.get(fields::NOMINAL)?.as_u64()?,
+        dropped: v.get(fields::DROPPED)?.as_u64()?,
     })
 }
 
 /// Part T3.
 pub fn run(r: &ParamsReader) -> Result<Value, String> {
-    let formats = r.list("formats", "a format", format_of)?;
+    let formats = r.list(fields::FORMATS, "a format", format_of)?;
     let changes = clock_step_changes()?;
     let settings = Settings {
-        values: r.whole("values")?,
-        window: r.whole("minute_window")?,
-        days: r.whole("days")?,
-        samples: r.whole("samples")?,
-        warmup_rounds: r.whole("warmup_rounds")?,
-        seed: r.whole("seed")?,
+        values: r.whole(fields::VALUES)?,
+        window: r.whole(fields::MINUTE_WINDOW)?,
+        days: r.whole(fields::DAYS)?,
+        samples: r.whole(fields::SAMPLES)?,
+        warmup_rounds: r.whole(fields::WARMUP_ROUNDS)?,
+        seed: r.whole(fields::SEED)?,
         step: clock_step_or_refusal(changes)?,
     };
     if settings.values == 0 || settings.samples == 0 {
@@ -481,7 +481,7 @@ pub fn run(r: &ParamsReader) -> Result<Value, String> {
     Ok(json!({
         "clock_step_ns": settings.step,
         "clock_step_changes": changes,
-        "formats": per_format,
+        fields::FORMATS: per_format,
     }))
 }
 

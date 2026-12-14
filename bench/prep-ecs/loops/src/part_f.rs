@@ -14,6 +14,7 @@
 //! chunks, each chunk's result in its own slot, the slots read in order).
 
 use crate::data::mixed_floats;
+use crate::fields;
 use crate::kernel::{Case, Kernel, Metric, check_exact};
 use crate::pool::{CacheLine, Pool, Task};
 use atomic_refcell::AtomicRefCell;
@@ -42,9 +43,9 @@ impl Sum {
 
     pub fn name(self) -> &'static str {
         match self {
-            Sum::Sequential => "a-sequential",
-            Sum::PairwiseSimple => "b-pairwise-simple",
-            Sum::PairwiseLevels => "b-pairwise-levels",
+            Sum::Sequential => fields::A_SEQUENTIAL,
+            Sum::PairwiseSimple => fields::B_PAIRWISE_SIMPLE,
+            Sum::PairwiseLevels => fields::B_PAIRWISE_LEVELS,
             Sum::SequentialF64 => "c-sequential-f64",
         }
     }
@@ -243,7 +244,7 @@ impl SumKernel {
 
 impl Kernel for SumKernel {
     fn metrics(&self) -> Vec<Metric> {
-        vec![Metric::new("pass", "row", self.n)]
+        vec![Metric::new(fields::PASS, "row", self.n)]
     }
 
     fn run(&mut self, passes: u64, times: &mut [Duration]) {
@@ -264,10 +265,10 @@ impl Kernel for SumKernel {
     fn facts(&mut self) -> Value {
         let r = self.last.unwrap_or(f64::NAN);
         json!({
-            "result": r,
-            "result_bits": format!("{:016x}", r.to_bits()),
-            "exact": self.exact,
-            "relative_error": ((r - self.exact) / self.exact).abs(),
+            fields::RESULT: r,
+            fields::RESULT_BITS: format!("{:016x}", r.to_bits()),
+            fields::EXACT: self.exact,
+            fields::RELATIVE_ERROR: ((r - self.exact) / self.exact).abs(),
         })
     }
 }
@@ -337,7 +338,7 @@ pub fn cases(
                 candidate: "safe-rust",
                 form: format!("{}@{threads}-threads@{label}", sum.name()),
                 how: "reference loop: the chunks of a column of f32, each chunk's result in its slot, the slots combined in order",
-                config: json!({ "sum": sum.name(), "threads": threads, "rows_per_chunk": rows, "chunk": label }),
+                config: json!({ fields::SUM: sum.name(), fields::THREADS: threads, "rows_per_chunk": rows, fields::CHUNK: label }),
                 kernel: Box::new(SumKernel {
                     column,
                     pool,

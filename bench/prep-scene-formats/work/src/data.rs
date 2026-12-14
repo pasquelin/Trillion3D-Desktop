@@ -3,6 +3,7 @@
 //! gives.
 
 use crate::checksum::Checksum;
+use crate::fields;
 use crate::floats::FloatText;
 use bench_runner::SplitMix64;
 use std::collections::HashMap;
@@ -50,7 +51,14 @@ pub const ORDER_ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh
 /// The alphabet of the names: no character that a form would have to escape.
 const NAME_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_";
 const COMMENT_WORDS: [&str; 8] = [
-    "crate", "on", "the", "floor", "light", "near", "door", "tree",
+    "crate",
+    fields::ON,
+    "the",
+    "floor",
+    "light",
+    "near",
+    "door",
+    fields::TREE,
 ];
 
 /// The names of the blocks, sorted (the canonical form sorts the blocks by type name).

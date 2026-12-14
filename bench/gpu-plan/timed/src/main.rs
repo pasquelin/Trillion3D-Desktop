@@ -14,6 +14,7 @@
 //! output. Nothing is
 //! written to a file.
 
+mod fields;
 mod image;
 
 use std::process::ExitCode;

@@ -2,6 +2,7 @@
 //! name; read and checked before the lock and the build (README.md, « Réglages »). The machine
 //! side's own settings are `bench-runner`'s.
 
+use crate::fields;
 use bench_runner::pair::{self, Counts, PairSettings, Session};
 use bench_runner::{Stop, known_names_in, setting_text, whole_setting};
 use serde_json::json;
@@ -39,10 +40,10 @@ pub const EXECUTIONS: &str = "T3DD_GPU_PLAN_EXECUTIONS";
 const WAIT_LIMIT_MS: &str = "T3DD_GPU_PLAN_WAIT_LIMIT_MS";
 /// The shapes of an image, in the order a launch plays them: the names of the measured program
 /// (`timed/src/image.rs`, `Shape::name`).
-pub const SHAPE_NAMES: &[&str] = &["plain", "kept"];
+pub const SHAPE_NAMES: &[&str] = &[fields::PLAIN, fields::KEPT];
 /// The stages of a shape whose time is read: each shape gives one path per stage,
 /// `<shape>-<stage>`.
-pub const STAGES: &[&str] = &["plan", "parts", "submit"];
+pub const STAGES: &[&str] = &[fields::PLAN, fields::PARTS, fields::SUBMIT];
 
 /// Setting default (bench.gpu_plan.bands): the bands of an image, 64: the image the design names
 /// for this bench (docs/design/gpu.md, amendment 34, line 7 (c)).
@@ -100,8 +101,8 @@ pub fn read(root: &Path, trial: bool) -> Result<PairSettings, Stop> {
 
     let same_crate = session.same_crate();
     let mut differing = pair::differing(&[
-        ("bands", bands, DEFAULT_BANDS),
-        ("parts", parts, DEFAULT_PARTS),
+        (fields::BANDS, bands, DEFAULT_BANDS),
+        (fields::PARTS, parts, DEFAULT_PARTS),
         ("images", images, DEFAULT_IMAGES),
     ]);
     differing.extend(pair::differing(&counts.differing()));
@@ -112,13 +113,13 @@ pub fn read(root: &Path, trial: bool) -> Result<PairSettings, Stop> {
         same_crate,
     );
     let mut params = json!({
-        "shapes": shapes,
-        "bands": bands,
-        "parts": parts,
+        fields::SHAPES: shapes,
+        fields::BANDS: bands,
+        fields::PARTS: parts,
         "images": images,
     });
     counts.write_params(&mut params);
-    params["wait_limit_ms"] = json!(wait_limit_ms);
+    params[fields::WAIT_LIMIT_MS] = json!(wait_limit_ms);
     // Every setting of the bench by its variable, as in force: what a control of the session
     // must share with its measure, but the reference and the control's file.
     let mut by_variable = session.by_variable(&FRAME, control_named.as_deref());
@@ -133,13 +134,13 @@ pub fn read(root: &Path, trial: bool) -> Result<PairSettings, Stop> {
     written["params"] = params.clone();
     let mut defaults = json!({
         "mainline": pair::DEFAULT_MAINLINE,
-        "shapes": SHAPE_NAMES,
-        "bands": DEFAULT_BANDS,
-        "parts": DEFAULT_PARTS,
+        fields::SHAPES: SHAPE_NAMES,
+        fields::BANDS: DEFAULT_BANDS,
+        fields::PARTS: DEFAULT_PARTS,
         "images": DEFAULT_IMAGES,
     });
     counts.write_defaults(&mut defaults);
-    defaults["wait_limit_ms"] = json!(DEFAULT_WAIT_LIMIT_MS);
+    defaults[fields::WAIT_LIMIT_MS] = json!(DEFAULT_WAIT_LIMIT_MS);
     written["defaults"] = defaults;
     Ok(PairSettings {
         session,

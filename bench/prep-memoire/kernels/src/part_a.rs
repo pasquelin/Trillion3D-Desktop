@@ -1,7 +1,7 @@
 //! Part A: the global allocator of this build, under the loads A1 to A5 (A6 is read at the
 //! start of `main`).
 
-use crate::fields;
+use crate::fields::{self, ACTIVE, IDLE, NUDGE, PURGE_ZERO};
 use crate::harness::{Job, Record, difference_mib, low_byte, mib, on_threads, sample, split, warm};
 use crate::platform::{Kinds, Memory, footprint, kinds, memory};
 use crate::{Timing, global};
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 /// `purge-zero` (mimalloc told to purge at once), the same allocator is another candidate: its
 /// cases pair with those of the default delay, same parameters.
 fn candidate(p: &ParamsReader) -> Result<String, String> {
-    Ok(if p.flag("purge_delay_zero")? {
+    Ok(if p.flag(fields::PURGE_DELAY_ZERO)? {
         format!("{}{}", global::ALLOCATOR, global::PURGE_ZERO_SUFFIX)
     } else {
         global::ALLOCATOR.to_owned()
@@ -33,18 +33,18 @@ pub fn cases<'a>(
     let candidate = candidate(p)?;
     let candidate = candidate.as_str();
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
-    let threads = p.counts("a_threads")?;
+    let threads = p.counts(fields::A_THREADS)?;
     // Which launch: the loads of every allocator (`allocators`), or A1 at the threads of the
     // counting builds (`counting`), the same launch in each build Q-E compares.
-    let set = p.text("a_set")?.to_owned();
+    let set = p.text(fields::A_SET)?.to_owned();
     if has("A1") {
-        for &batch in &p.counts("a1_batches")? {
-            for &size in &p.counts("a1_sizes")? {
+        for &batch in &p.counts(fields::A1_BATCHES)? {
+            for &size in &p.counts(fields::A1_SIZES)? {
                 for order in [FreeOrder::Lifo, FreeOrder::Fifo] {
                     for &n in &threads {
                         let params = json!({
-                            "batch": batch, "bytes": size, "free_order": order.name(),
-                            "set": set, "threads": n,
+                            fields::BATCH: batch, fields::BYTES: size, "free_order": order.name(),
+                            fields::SET: set, fields::THREADS: n,
                         });
                         out.push((
                             Record::new("A1", candidate, params),
@@ -57,14 +57,13 @@ pub fn cases<'a>(
     }
     if has("A2") {
         let load = CrossLoad {
-            capacity: p.count("a2_queue_capacity")?,
-            per_sample: p.count("a2_objects_per_sample")?,
-            warmup_samples: p.count("a2_warmup_samples")?,
+            capacity: p.count(fields::A2_QUEUE_CAPACITY)?,
+            per_sample: p.count(fields::A2_OBJECTS_PER_SAMPLE)?,
+            warmup_samples: p.count(fields::A2_WARMUP_SAMPLES)?,
         };
-        for &size in &p.counts("a1_sizes")? {
-            for &pairs in &p.counts("a2_pairs")? {
-                let params =
-                    json!({ "bytes": size, "pairs": pairs, "set": set, "threads": 2 * pairs });
+        for &size in &p.counts(fields::A1_SIZES)? {
+            for &pairs in &p.counts(fields::A2_PAIRS)? {
+                let params = json!({ fields::BYTES: size, fields::PAIRS: pairs, fields::SET: set, fields::THREADS: 2 * pairs });
                 out.push((
                     Record::new("A2", candidate, params),
                     a2(size, pairs, load, timing),
@@ -73,20 +72,20 @@ pub fn cases<'a>(
         }
     }
     let cycles = Cycles {
-        per_run: p.count("a3_cycles")?,
-        warmup: p.count("a3_warmup_cycles")?,
-        push_bytes: p.count("a3_push_bytes")?.max(1),
+        per_run: p.count(fields::A3_CYCLES)?,
+        warmup: p.count(fields::A3_WARMUP_CYCLES)?,
+        push_bytes: p.count(fields::A3_PUSH_BYTES)?.max(1),
     };
     for (part, keep) in [("A3", false), ("A4", true)] {
         if !has(part) {
             continue;
         }
         let mut targets: Vec<Target> = p
-            .counts("a3_targets")?
+            .counts(fields::A3_TARGETS)?
             .into_iter()
             .map(Target::Grow)
             .collect();
-        let alternate = p.counts("a3_alternate")?;
+        let alternate = p.counts(fields::A3_ALTERNATE)?;
         if let [a, b] = alternate[..] {
             targets.push(Target::Alternate(a, b));
         } else if !alternate.is_empty() {
@@ -94,7 +93,8 @@ pub fn cases<'a>(
         }
         for target in targets {
             for &n in &threads {
-                let params = json!({ "set": set, "target": target.name(), "threads": n });
+                let params =
+                    json!({ fields::SET: set, fields::TARGET: target.name(), fields::THREADS: n });
                 out.push((
                     Record::new(part, candidate, params),
                     a3(target, keep, n, cycles, timing),
@@ -116,8 +116,8 @@ enum FreeOrder {
 impl FreeOrder {
     fn name(self) -> &'static str {
         match self {
-            FreeOrder::Lifo => "reverse",
-            FreeOrder::Fifo => "same",
+            FreeOrder::Lifo => fields::REVERSE,
+            FreeOrder::Fifo => fields::SAME,
         }
     }
 }
@@ -158,7 +158,12 @@ fn a1<'a>(size: usize, batch: usize, order: FreeOrder, threads: usize, t: &'a Ti
             }
             out
         })?;
-        record.timed_samples("ns_per_pair", "ns", &per_thread.concat(), t.clock_step_ns);
+        record.timed_samples(
+            fields::NS_PER_PAIR,
+            "ns",
+            &per_thread.concat(),
+            t.clock_step_ns,
+        );
         Ok(())
     })
 }
@@ -214,10 +219,10 @@ fn a2<'a>(size: usize, pairs: usize, load: CrossLoad, t: &'a Timing) -> Job<'a> 
             }
             out
         })?;
-        record.samples("ns_per_pair", "ns", &per_thread.concat());
+        record.samples(fields::NS_PER_PAIR, "ns", &per_thread.concat());
         // A sample is one timing of `per_sample` blocks.
         record.resolution(
-            "ns_per_pair",
+            fields::NS_PER_PAIR,
             t.clock_step_ns / load.per_sample.max(1) as f64,
         );
         Ok(())
@@ -333,16 +338,16 @@ fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) 
         })?;
         let after = memory();
         let (times, full): (Vec<_>, Vec<_>) = per_thread.into_iter().unzip();
-        record.samples("us_per_cycle", "us", &times.concat());
-        record.resolution("us_per_cycle", t.clock_step_ns / 1e3);
+        record.samples(fields::US_PER_CYCLE, "us", &times.concat());
+        record.resolution(fields::US_PER_CYCLE, t.clock_step_ns / 1e3);
         record.samples(fields::FOOTPRINT_GROWTH_AT_FULL, "MiB", &full.concat());
         record.samples(
-            "footprint_kept_after_mib",
+            fields::FOOTPRINT_KEPT_AFTER_MIB,
             "MiB",
             &[difference_mib(after.footprint, before.footprint)],
         );
         record.samples(
-            "resident_kept_after_mib",
+            fields::RESIDENT_KEPT_AFTER_MIB,
             "MiB",
             &[difference_mib(after.resident, before.resident)],
         );
@@ -368,12 +373,6 @@ pub enum Mode {
     /// its own, so that a purge whose delay has passed can start.
     Nudge { bytes: usize, after_ms: u64 },
 }
-
-/// The names of the modes of A5, as the command gives them.
-const IDLE: &str = "idle";
-const ACTIVE: &str = "active";
-const PURGE_ZERO: &str = "purge-zero";
-const NUDGE: &str = "nudge";
 
 impl Mode {
     fn name(self) -> &'static str {
@@ -410,26 +409,29 @@ pub struct Release {
 
 impl Release {
     pub fn read(p: &ParamsReader, output: &Path, clock_step_ns: f64) -> Result<Self, String> {
-        let name = p.text("a5_mode")?;
+        let name = p.text(fields::A5_MODE)?;
         let mode = match name {
             IDLE => Mode::Idle,
             ACTIVE => Mode::Active,
             PURGE_ZERO => Mode::PurgeZero,
             NUDGE => Mode::Nudge {
-                bytes: p.count("a5_nudge_bytes")?.max(1),
-                after_ms: p.whole("a5_nudge_delay_ms")?,
+                bytes: p.count(fields::A5_NUDGE_BYTES)?.max(1),
+                after_ms: p.whole(fields::A5_NUDGE_DELAY_MS)?,
             },
             other => return Err(format!("a5_mode: unknown '{other}'")),
         };
         // The delay at zero is the mode `purge-zero`, and that mode is the delay at zero.
-        let zero = p.flag("purge_delay_zero")?;
+        let zero = p.flag(fields::PURGE_DELAY_ZERO)?;
         if matches!(mode, Mode::PurgeZero) != zero {
             return Err(format!(
                 "a5_mode {name} with purge_delay_zero {zero}: the mode purge-zero, and it \
                  alone, runs with the purge delay at zero"
             ));
         }
-        let (bytes, block) = (p.count("a5_bytes")?, p.count("a5_block_bytes")?.max(1));
+        let (bytes, block) = (
+            p.count(fields::A5_BYTES)?,
+            p.count(fields::A5_BLOCK_BYTES)?.max(1),
+        );
         if bytes < block {
             return Err(format!(
                 "a5_bytes {bytes} is below a5_block_bytes {block}: A5 allocates whole blocks, \
@@ -439,11 +441,11 @@ impl Release {
         Ok(Self {
             bytes,
             block,
-            times_ms: p.counts("a5_times_ms")?,
+            times_ms: p.counts(fields::A5_TIMES_MS)?,
             mode,
-            activity: p.millis("a5_activity_ms")?,
-            activity_bytes: p.count("a5_activity_bytes")?,
-            moot_share: p.number("q_a4_moot_share")?,
+            activity: p.millis(fields::A5_ACTIVITY_MS)?,
+            activity_bytes: p.count(fields::A5_ACTIVITY_BYTES)?,
+            moot_share: p.number(fields::Q_A4_MOOT_SHARE)?,
             output: output.to_owned(),
             clock_step_ns,
         })
@@ -466,11 +468,11 @@ impl Release {
     fn params(&self) -> Value {
         match self.mode {
             Mode::Nudge { bytes, after_ms } => json!({
-                "mode": NUDGE,
+                fields::MODE: NUDGE,
                 "nudge_bytes": bytes,
                 "nudge_delay_ms": after_ms,
             }),
-            mode => json!({ "mode": mode.name() }),
+            mode => json!({ fields::MODE: mode.name() }),
         }
     }
 
@@ -569,7 +571,7 @@ pub fn a5(r: &Release) -> Record {
         let (at, took) = nudged.map_or((f64::NAN, f64::NAN), |(at, took)| {
             (at.as_secs_f64() * 1e3, took.as_secs_f64() * 1e6)
         });
-        record.samples("nudge_at_ms", "ms", &[at]);
+        record.samples(fields::NUDGE_AT_MS, "ms", &[at]);
         record.samples("nudge_us", "us", &[took]);
         record.resolution("nudge_us", r.clock_step_ns / 1e3);
     }
@@ -600,12 +602,12 @@ pub fn a5(r: &Release) -> Record {
         );
         record.samples(
             &format!("returned_share_footprint_at_{ms}ms"),
-            "share",
+            fields::SHARE,
             &[returned_footprint],
         );
         record.samples(
             &format!("returned_share_resident_at_{ms}ms"),
-            "share",
+            fields::SHARE,
             &[returned_resident],
         );
         readings.push(json!({
@@ -619,7 +621,7 @@ pub fn a5(r: &Release) -> Record {
         reusable_share(r, &peak, series.last(), &kinds_before, &kinds_after);
     record.samples(
         &fields::reclaimable_gain_share(last),
-        "share",
+        fields::SHARE,
         &[gain_share],
     );
     for (when, reading) in [
@@ -640,13 +642,13 @@ pub fn a5(r: &Release) -> Record {
         });
         record.samples(
             &format!("footprint_by_tool_less_phys_footprint_{when}_bytes"),
-            "bytes",
+            fields::BYTES,
             &[gap.unwrap_or(f64::NAN)],
         );
     }
     let why = |reading: &Result<Kinds, String>| reading.as_ref().err().cloned();
     record.note(json!({
-        "allocated_bytes": r.allocated(),
+        fields::ALLOCATED_BYTES: r.allocated(),
         "blocks": count,
         "before": before.to_json(),
         "peak": peak.to_json(),

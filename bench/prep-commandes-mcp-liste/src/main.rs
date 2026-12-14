@@ -39,6 +39,9 @@
 mod series_ids;
 #[path = "../timed/src/servers.rs"]
 mod servers;
+// The names both sides write, one file for both.
+#[path = "../timed/src/fields.rs"]
+mod fields;
 
 use bench_runner::{Bench, Context, Gap, Stop, whole_setting};
 use prep_commandes_common::{
@@ -68,7 +71,7 @@ const RULE_PAGE_SIZE: u64 = 100;
 /// [`RULE_PAGE_SIZE`] (21 pages).
 const RULE_WALK_PAGES: u64 = (RULE_TOOLS + 1).div_ceil(RULE_PAGE_SIZE);
 /// The transports the rule reads: each of the two, whatever the settings.
-const RULE_TRANSPORTS: [&str; 2] = ["stdio", "http"];
+const RULE_TRANSPORTS: [&str; 2] = [fields::STDIO, fields::HTTP];
 /// The result of `prep-commandes-socket`, for the cost of `tools/call` beside it.
 const SOCKET_RESULT: &str = "bench/resultats/P1/prep-commandes-socket.json";
 
@@ -101,25 +104,35 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepCommandesMcpListe::default())
 }
 
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `kinds`.
+const KINDS_VAR: &str = "T3DD_PREP_MCP_LISTE_KINDS";
+/// The variable of the setting `requests`.
+const REQUESTS_VAR: &str = "T3DD_PREP_MCP_LISTE_REQUESTS";
+/// The variable of the setting `runs`.
+const RUNS_VAR: &str = "T3DD_PREP_MCP_LISTE_RUNS";
+/// The variable of the setting `servers`.
+const SERVERS_VAR: &str = "T3DD_PREP_MCP_LISTE_SERVERS";
+
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let least = bench_runner::least_in(trial, bench_runner::LEAST_P99_SAMPLES);
-    let runs = whole_setting("T3DD_PREP_MCP_LISTE_RUNS", 3, 1)?;
-    let requests = whole_setting("T3DD_PREP_MCP_LISTE_REQUESTS", 1000, least)?;
+    let runs = whole_setting(RUNS_VAR, 3, 1)?;
+    let requests = whole_setting(REQUESTS_VAR, 1000, least)?;
     if runs > requests {
-        return Err(Stop::Usage(
-            "T3DD_PREP_MCP_LISTE_RUNS must not exceed T3DD_PREP_MCP_LISTE_REQUESTS".into(),
-        ));
+        return Err(Stop::Usage(format!(
+            "{RUNS_VAR} must not exceed {REQUESTS_VAR}"
+        )));
     }
     let servers = list_setting(
-        "T3DD_PREP_MCP_LISTE_SERVERS",
+        SERVERS_VAR,
         &SERVERS.join(","),
         &SERVERS,
         EmptyList::Refused,
     )?;
-    if !servers.iter().any(|s| s == "rmcp") || servers.len() < 2 {
-        return Err(Stop::Usage(
-            "T3DD_PREP_MCP_LISTE_SERVERS: rmcp and at least one witness".into(),
-        ));
+    if !servers.iter().any(|s| s == fields::RMCP) || servers.len() < 2 {
+        return Err(Stop::Usage(format!(
+            "{SERVERS_VAR}: rmcp and at least one witness"
+        )));
     }
     if let Some(warning) = order_warning(runs, servers.len()) {
         bench_runner::say!("{warning}");
@@ -129,7 +142,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         transports: list_setting(
             "T3DD_PREP_MCP_LISTE_TRANSPORTS",
             "stdio,http",
-            &["stdio", "http"],
+            &[fields::STDIO, fields::HTTP],
             EmptyList::Refused,
         )?,
         tools: numbers_setting(
@@ -139,9 +152,9 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             EmptyList::Refused,
         )?,
         kinds: list_setting(
-            "T3DD_PREP_MCP_LISTE_KINDS",
+            KINDS_VAR,
             "page,cursor,full,call",
-            &["page", "cursor", "full", "call"],
+            &[fields::PAGE, fields::CURSOR, fields::FULL, fields::CALL],
             EmptyList::Refused,
         )?,
         requests,
@@ -163,9 +176,9 @@ fn order_warning(runs: u64, servers: usize) -> Option<String> {
     let servers = servers as u64;
     (servers > 0 && !runs.is_multiple_of(servers)).then(|| {
         format!(
-            "T3DD_PREP_MCP_LISTE_RUNS = {runs} is not a multiple of the {servers} servers: they \
+            "{RUNS_VAR} = {runs} is not a multiple of the {servers} servers: they \
              do not all open the order of a group as many times (the first {} of \
-             T3DD_PREP_MCP_LISTE_SERVERS open it once more)",
+             {SERVERS_VAR} open it once more)",
             runs % servers
         )
     })
@@ -178,21 +191,21 @@ impl PrepCommandesMcpListe {
 }
 
 fn words(p: &Params, scratch: &Path, requests: u64, run: u64, output: &Path) -> Vec<String> {
-    let mut words = vec!["run".to_owned()];
+    let mut words = vec![fields::RUN.to_owned()];
     for (name, value) in [
-        ("output", output.display().to_string()),
-        ("scratch", scratch.display().to_string()),
-        ("servers", p.servers.join(",")),
-        ("transports", p.transports.join(",")),
-        ("tools", bench_runner::joined(&p.tools, ",")),
-        ("kinds", p.kinds.join(",")),
-        ("requests", requests.to_string()),
-        ("warmup", p.warmup.to_string()),
-        ("page-size", p.page_size.to_string()),
-        ("seed", p.seed.to_string()),
-        ("ttl-ms", p.ttl_ms.to_string()),
-        ("arguments-bytes", p.arguments_bytes.to_string()),
-        ("run", run.to_string()),
+        (fields::OUTPUT, output.display().to_string()),
+        (fields::SCRATCH, scratch.display().to_string()),
+        (fields::SERVERS, p.servers.join(",")),
+        (fields::TRANSPORTS, p.transports.join(",")),
+        (fields::TOOLS, bench_runner::joined(&p.tools, ",")),
+        (fields::KINDS, p.kinds.join(",")),
+        (fields::REQUESTS, requests.to_string()),
+        (fields::WARMUP, p.warmup.to_string()),
+        (fields::PAGE_SIZE_OPTION, p.page_size.to_string()),
+        (fields::SEED, p.seed.to_string()),
+        (fields::TTL_MS, p.ttl_ms.to_string()),
+        (fields::ARGUMENTS_BYTES, p.arguments_bytes.to_string()),
+        (fields::RUN, run.to_string()),
     ] {
         words.push(format!("--{name}"));
         words.push(value);
@@ -210,18 +223,18 @@ impl Bench for PrepCommandesMcpListe {
         let p = read_params(root, trial)?;
         let level = Level::read(root)?;
         let mut written = json!({
-            "servers": p.servers,
-            "transports": p.transports,
-            "tools": p.tools,
-            "kinds": p.kinds,
-            "requests": p.requests,
-            "warmup": p.warmup,
-            "page_size": p.page_size,
+            fields::SERVERS: p.servers,
+            fields::TRANSPORTS: p.transports,
+            fields::TOOLS: p.tools,
+            fields::KINDS: p.kinds,
+            fields::REQUESTS: p.requests,
+            fields::WARMUP: p.warmup,
+            fields::PAGE_SIZE: p.page_size,
             "ttl_ms": p.ttl_ms,
             "arguments_bytes": p.arguments_bytes,
             "runs": p.runs,
             "alloc_requests": p.alloc_requests,
-            "seed": p.seed,
+            fields::SEED: p.seed,
         });
         p.ground.write_into(&mut written);
         written["cpu_level"] = level.written();
@@ -238,16 +251,16 @@ impl Bench for PrepCommandesMcpListe {
             COUNTING.manifest,
             COUNTING.features,
             &[
-                "rmcp",
+                fields::RMCP,
                 "tokio",
                 "hyper",
                 "hyper-util",
                 "serde",
                 "serde_json",
-                "http",
+                fields::HTTP,
                 "http-body",
                 "http-body-util",
-                "bytes",
+                fields::BYTES,
                 "tower-service",
                 "stats_alloc",
             ],
@@ -286,7 +299,7 @@ impl Bench for PrepCommandesMcpListe {
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
             "builds": self.builds,
-            "describe": timed.describe,
+            fields::DESCRIBE: timed.describe,
             "noise_rule": common::noise_rule(),
             "runs": timed.log,
             "counting_runs": counted.log,
@@ -294,9 +307,9 @@ impl Bench for PrepCommandesMcpListe {
                 "list_time": list,
                 "allocation_growth": allocations_published(&counted_series, p),
                 "plan_b_pre_serialized_pages": plan_b,
-                "call": call_costs(&series, &counted_series, p, socket.as_ref()),
+                fields::CALL: call_costs(&series, &counted_series, p, socket.as_ref()),
             },
-            "series": series,
+            fields::SERIES: series,
             "counting_series": counted_series,
             "raw_samples": context.raw.join("timed-merged.json").display().to_string(),
         }))
@@ -311,9 +324,13 @@ fn spread(metric: &Value) -> Value {
 /// Whether a series of `kind`, by its `info`, is served as the rule asks: pages of
 /// [`RULE_PAGE_SIZE`] tools and, for the walk, [`RULE_WALK_PAGES`] requests per sample.
 fn as_the_rule_asks(info: &Value, kind: &str) -> bool {
-    let requests = if kind == "cursor" { RULE_WALK_PAGES } else { 1 };
-    info["page_size"].as_u64() == Some(RULE_PAGE_SIZE)
-        && info["requests_per_sample"].as_u64() == Some(requests)
+    let requests = if kind == fields::CURSOR {
+        RULE_WALK_PAGES
+    } else {
+        1
+    };
+    info[fields::PAGE_SIZE].as_u64() == Some(RULE_PAGE_SIZE)
+        && info[fields::REQUESTS_PER_SAMPLE].as_u64() == Some(requests)
 }
 
 /// A verdict of `rmcp` against the plan B by the noise rule (`common::noise_gap_of`, on the
@@ -335,18 +352,21 @@ fn list_rule(series: &[Value]) -> Value {
     let mut cases = Vec::new();
     let mut decided: Vec<Option<bool>> = Vec::new();
     for transport in RULE_TRANSPORTS {
-        for (kind, limit) in [("page", PAGE_P99_NS), ("cursor", WALK_P99_NS)] {
+        for (kind, limit) in [(fields::PAGE, PAGE_P99_NS), (fields::CURSOR, WALK_P99_NS)] {
             let server = |mode: &str| {
                 metric(
                     series,
                     &series_id(transport, mode, RULE_TOOLS, kind),
-                    "server_ns",
+                    fields::SERVER_NS,
                 )
             };
-            let rmcp_id = series_id(transport, "rmcp", RULE_TOOLS, kind);
+            let rmcp_id = series_id(transport, fields::RMCP, RULE_TOOLS, kind);
             let info = &common::series_of(series, &rmcp_id)["info"];
-            let plan_b_id = series_id(transport, "bytes", RULE_TOOLS, kind);
-            let (rmcp, plan_b) = (metric(series, &rmcp_id, "server_ns"), server("bytes"));
+            let plan_b_id = series_id(transport, fields::BYTES, RULE_TOOLS, kind);
+            let (rmcp, plan_b) = (
+                metric(series, &rmcp_id, fields::SERVER_NS),
+                server(fields::BYTES),
+            );
             let over = rmcp["p99"]
                 .as_f64()
                 .filter(|_| as_the_rule_asks(info, kind))
@@ -364,16 +384,16 @@ fn list_rule(series: &[Value]) -> Value {
             };
             decided.push(takes);
             cases.push(json!({
-                "transport": transport,
-                "kind": kind,
-                "series": &rmcp_id,
-                "page_size": info["page_size"],
-                "requests_per_sample": info["requests_per_sample"],
+                fields::TRANSPORT: transport,
+                fields::KIND: kind,
+                fields::SERIES: &rmcp_id,
+                fields::PAGE_SIZE: info[fields::PAGE_SIZE],
+                fields::REQUESTS_PER_SAMPLE: info[fields::REQUESTS_PER_SAMPLE],
                 "limit_ns": limit,
                 "rmcp_server_ns": spread(rmcp),
-                "rmcp_round_trip_ns": spread(metric(series, &rmcp_id, "round_trip_ns")),
+                "rmcp_round_trip_ns": spread(metric(series, &rmcp_id, fields::ROUND_TRIP_NS)),
                 "bytes_server_ns": spread(plan_b),
-                "serialize_server_ns": spread(server("serialize")),
+                "serialize_server_ns": spread(server(fields::SERIALIZE)),
                 "rmcp_over_the_limit_at_p99": over,
                 "rmcp_against_plan_b": rmcp_against_plan_b_words(gap),
                 "takes_plan_b": takes.map_or(json!(bench_runner::NOT_MEASURED), |t| json!(t)),
@@ -390,9 +410,9 @@ fn list_rule(series: &[Value]) -> Value {
     let full: Vec<Value> = RULE_TRANSPORTS
         .iter()
         .map(|transport| {
-            let server = |mode: &str| spread(metric(series, &series_id(transport, mode, RULE_TOOLS, "full"), "server_ns"));
-            json!({ "transport": transport, "rmcp_server_ns": server("rmcp"),
-                    "bytes_server_ns": server("bytes"), "serialize_server_ns": server("serialize") })
+            let server = |mode: &str| spread(metric(series, &series_id(transport, mode, RULE_TOOLS, fields::FULL), fields::SERVER_NS));
+            json!({ fields::TRANSPORT: transport, "rmcp_server_ns": server(fields::RMCP),
+                    "bytes_server_ns": server(fields::BYTES), "serialize_server_ns": server(fields::SERIALIZE) })
         })
         .collect();
     json!({
@@ -415,21 +435,21 @@ fn allocations_published(counted: &[Value], p: &Params) -> Value {
                     .iter()
                     .map(|mode| {
                         let series = series_id(transport, mode, tools, kind);
-                        let count = metric(counted, &series, "server_allocations");
-                        let grown = metric(counted, &series, "server_reallocations");
-                        let bytes = metric(counted, &series, "server_bytes_allocated");
+                        let count = metric(counted, &series, fields::SERVER_ALLOCATIONS);
+                        let grown = metric(counted, &series, fields::SERVER_REALLOCATIONS);
+                        let bytes = metric(counted, &series, fields::SERVER_BYTES_ALLOCATED);
                         (mode.clone(), json!({ "allocations_mean": count["mean"], "allocations_p50": count["p50"],
                                                "reallocations_mean": grown["mean"], "reallocations_p50": grown["p50"],
                                                "bytes_mean": bytes["mean"], "bytes_p50": bytes["p50"] }))
                     })
                     .collect();
-                out.push(json!({ "transport": transport, "kind": kind, "tools": tools, "per_request": by_server }));
+                out.push(json!({ fields::TRANSPORT: transport, fields::KIND: kind, fields::TOOLS: tools, "per_request": by_server }));
             }
         }
     }
     json!({
         "rule": "published without a threshold (the demand): allocations, reallocations (every reallocation of a block, growing or shrinking it, which the counting allocator never counts as an allocation) and bytes allocated (those of the allocations, and what a reallocation grows a block by) per request on the server's side, for rmcp and for the witnesses (a walk by the cursor: the sum over its pages)",
-        "series": out,
+        fields::SERIES: out,
     })
 }
 
@@ -439,37 +459,37 @@ fn allocations_published(counted: &[Value], p: &Params) -> Value {
 /// standard I/O as the closest), without a threshold.
 fn call_costs(series: &[Value], counted: &[Value], p: &Params, socket: Option<&Value>) -> Value {
     const RULE: &str = "published without a threshold: it enters the latency budget of the design";
-    if !p.kinds.iter().any(|k| k == "call") {
+    if !p.kinds.iter().any(|k| k == fields::CALL) {
         return json!({
             "rule": RULE,
-            "series": "not measured: T3DD_PREP_MCP_LISTE_KINDS has no call",
+            fields::SERIES: format!("not measured: {KINDS_VAR} has no call"),
         });
     }
     let socket_series_list = socket.map(|s| {
-        s["result"]["series"]
+        s[fields::RESULT][fields::SERIES]
             .as_array()
             .map_or(&[][..], Vec::as_slice)
     });
     let mut out = Vec::new();
     for transport in &p.transports {
         for &n in &p.tools {
-            let id = |mode: &str| series_id(transport, mode, n, "call");
+            let id = |mode: &str| series_id(transport, mode, n, fields::CALL);
             let (rt, server) = (
-                metric(series, &id("rmcp"), "round_trip_ns"),
-                metric(series, &id("rmcp"), "server_ns"),
+                metric(series, &id(fields::RMCP), fields::ROUND_TRIP_NS),
+                metric(series, &id(fields::RMCP), fields::SERVER_NS),
             );
             let witnesses: Map<String, Value> = p
                 .servers
                 .iter()
-                .filter(|m| *m != "rmcp")
+                .filter(|m| *m != fields::RMCP)
                 .map(|m| {
-                    let w = metric(series, &id(m), "round_trip_ns");
+                    let w = metric(series, &id(m), fields::ROUND_TRIP_NS);
                     (m.clone(), json!({ "p50": w["p50"], "p99": w["p99"] }))
                 })
                 .collect();
-            let allocations = metric(counted, &id("rmcp"), "server_allocations");
-            let reallocations = metric(counted, &id("rmcp"), "server_reallocations");
-            let socket_series = if transport == "http" {
+            let allocations = metric(counted, &id(fields::RMCP), fields::SERVER_ALLOCATIONS);
+            let reallocations = metric(counted, &id(fields::RMCP), fields::SERVER_REALLOCATIONS);
+            let socket_series = if transport == fields::HTTP {
                 "idle/c/tcp/1hop/1c/256"
             } else {
                 "idle/c/unix/1hop/1c/256"
@@ -477,17 +497,17 @@ fn call_costs(series: &[Value], counted: &[Value], p: &Params, socket: Option<&V
             let beside = socket_series_list.map_or_else(
                 || json!("not measured: prep-commandes-socket has no result in bench/resultats/P1/"),
                 |list| {
-                    let m = metric(list, socket_series, "round_trip_ns");
-                    json!({ "series": socket_series, "p50": m["p50"], "p99": m["p99"],
+                    let m = metric(list, socket_series, fields::ROUND_TRIP_NS);
+                    json!({ fields::SERIES: socket_series, "p50": m["p50"], "p99": m["p99"],
                             "over_it_p50": rt["p50"].as_f64().zip(m["p50"].as_f64()).map(|(a, b)| a - b),
                             "over_it_p99": rt["p99"].as_f64().zip(m["p99"].as_f64()).map(|(a, b)| a - b) })
                 },
             );
             out.push(json!({
-                "transport": transport,
-                "tools": n,
-                "round_trip_ns": { "p50": rt["p50"], "p99": rt["p99"] },
-                "server_ns": { "p50": server["p50"], "p99": server["p99"] },
+                fields::TRANSPORT: transport,
+                fields::TOOLS: n,
+                fields::ROUND_TRIP_NS: { "p50": rt["p50"], "p99": rt["p99"] },
+                fields::SERVER_NS: { "p50": server["p50"], "p99": server["p99"] },
                 "server_allocations_mean": allocations["mean"],
                 "server_reallocations_mean": reallocations["mean"],
                 "witnesses_round_trip_ns": witnesses,
@@ -497,7 +517,7 @@ fn call_costs(series: &[Value], counted: &[Value], p: &Params, socket: Option<&V
     }
     json!({
         "rule": RULE,
-        "series": out,
+        fields::SERIES: out,
     })
 }
 

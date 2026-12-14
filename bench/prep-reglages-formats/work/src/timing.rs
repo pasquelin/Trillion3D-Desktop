@@ -3,6 +3,7 @@
 //! warm-up, not kept.
 
 use crate::data::Rng;
+use crate::fields;
 use bench_runner::timing::{Call, Timed, passes_per_sample, sample_in_rounds};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -77,9 +78,9 @@ pub fn measure(cases: Vec<Case>, p: Protocol) -> Result<Vec<Value>, String> {
         .zip(samples)
         .zip(passes)
         .map(|(((mut out, case), s), count)| {
-            out["id"] = json!(case.id);
-            out["passes_per_sample"] = json!(count);
-            out["samples_ns_per_pass"] = json!(s);
+            out[fields::ID] = json!(case.id);
+            out[fields::PASSES_PER_SAMPLE] = json!(count);
+            out[fields::SAMPLES_NS_PER_PASS] = json!(s);
             out
         })
         .collect())

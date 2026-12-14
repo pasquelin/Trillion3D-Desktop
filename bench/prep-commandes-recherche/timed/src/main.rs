@@ -13,6 +13,7 @@
 //! `catalogue` (pairs of a name and a text), `synonyms` (the text of the table, or `null`),
 //! `series` (`id`, `synonyms`).
 
+mod fields;
 use bench_runner::whole_nanos;
 use prep_commandes_probe::{Args, Series, describe};
 use prep_commandes_recherche_ranking::{Bm25, Document, Fingerprint, Index, Searcher, Synonyms};
@@ -28,8 +29,8 @@ fn main() -> ExitCode {
 fn run_mode() -> Result<(), String> {
     let args = Args::parse(std::env::args().skip(1))?;
     match args.mode() {
-        "describe" => prep_commandes_probe::print_description(),
-        "run" => run(&args),
+        fields::DESCRIBE => prep_commandes_probe::print_description(),
+        fields::RUN => run(&args),
         other => Err(bench_runner::unknown("mode", other)),
     }
 }
@@ -70,11 +71,11 @@ fn read_workload(text: &str) -> Result<Workload, String> {
         v.as_f64()
             .ok_or_else(|| format!("the workload's {what} is not a number"))
     };
-    let queries = list_of(&w["queries"], "queries")?
+    let queries = list_of(&w[fields::QUERIES], fields::QUERIES)?
         .iter()
-        .map(|q| text_of(q, "query"))
+        .map(|q| text_of(q, fields::QUERY))
         .collect::<Result<_, _>>()?;
-    let catalogue = list_of(&w["catalogue"], "catalogue")?
+    let catalogue = list_of(&w[fields::CATALOGUE], fields::CATALOGUE)?
         .iter()
         .map(|pair| {
             Ok(Document {
@@ -83,16 +84,16 @@ fn read_workload(text: &str) -> Result<Workload, String> {
             })
         })
         .collect::<Result<_, String>>()?;
-    let synonyms = match &w["synonyms"] {
+    let synonyms = match &w[fields::SYNONYMS] {
         Value::Null => None,
-        table => Some(Synonyms::parse(&text_of(table, "synonyms")?)?),
+        table => Some(Synonyms::parse(&text_of(table, fields::SYNONYMS)?)?),
     };
-    let series = list_of(&w["series"], "series")?
+    let series = list_of(&w[fields::SERIES], fields::SERIES)?
         .iter()
         .map(|s| {
             Ok(Plan {
-                id: text_of(&s["id"], "series id")?,
-                synonyms: s["synonyms"]
+                id: text_of(&s[fields::ID], "series id")?,
+                synonyms: s[fields::SYNONYMS]
                     .as_bool()
                     .ok_or("a series does not say whether it expands")?,
             })
@@ -103,10 +104,10 @@ fn read_workload(text: &str) -> Result<Workload, String> {
     }
     Ok(Workload {
         bm25: Bm25 {
-            k1: number(&w["bm25"]["k1"], "k1")?,
-            b: number(&w["bm25"]["b"], "b")?,
+            k1: number(&w[fields::BM25][fields::K1], fields::K1)?,
+            b: number(&w[fields::BM25][fields::B], fields::B)?,
         },
-        depth: w["depth"]
+        depth: w[fields::DEPTH]
             .as_u64()
             .and_then(|d| usize::try_from(d).ok())
             .ok_or("the workload's depth is not a whole number")?,
@@ -122,9 +123,9 @@ fn run(args: &Args) -> Result<(), String> {
     let text =
         std::fs::read_to_string(workload_file).map_err(|e| format!("{workload_file}: {e}"))?;
     let workload = read_workload(&text)?;
-    let passes: u64 = args.value("passes")?;
-    let warmup: u64 = args.value("warmup")?;
-    let run: u64 = args.value("run")?;
+    let passes: u64 = args.value(fields::PASSES)?;
+    let warmup: u64 = args.value(fields::WARMUP)?;
+    let run: u64 = args.value(fields::RUN)?;
     let index = Index::build(&workload.catalogue, workload.bm25)?;
     let mut order: Vec<&Plan> = workload.series.iter().collect();
     if run % 2 == 1 {
@@ -134,10 +135,10 @@ fn run(args: &Args) -> Result<(), String> {
         .into_iter()
         .map(|plan| time_series(&workload, &index, plan, (passes, warmup)))
         .collect();
-    series.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    series.sort_by(|a, b| a[fields::ID].as_str().cmp(&b[fields::ID].as_str()));
     bench_runner::write_json(
         std::path::Path::new(args.text("output")?),
-        &json!({ "describe": describe(), "series": series }),
+        &json!({ fields::DESCRIBE: describe(), fields::SERIES: series }),
     )
 }
 
@@ -173,11 +174,11 @@ fn time_series(
         }
     }
     Series::new(plan.id.clone())
-        .info("documents", json!(index.len()))
-        .info("queries", json!(workload.queries.len()))
-        .info("synonyms", json!(plan.synonyms))
-        .info("results_fingerprint", json!(fingerprint.hex()))
-        .samples("search_ns", &samples)
+        .info(fields::DOCUMENTS, json!(index.len()))
+        .info(fields::QUERIES, json!(workload.queries.len()))
+        .info(fields::SYNONYMS, json!(plan.synonyms))
+        .info(fields::RESULTS_FINGERPRINT, json!(fingerprint.hex()))
+        .samples(fields::SEARCH_NS, &samples)
         .to_json()
 }
 

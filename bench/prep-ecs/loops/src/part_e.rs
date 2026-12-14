@@ -8,6 +8,7 @@
 //! after it.
 
 use crate::data::Population;
+use crate::fields;
 use crate::kernel::{Case, Kernel};
 use crate::part_a::{self, Forms, T1Form, t1b_position};
 use crate::pool::{CacheLine, Pool, Task};
@@ -31,8 +32,8 @@ pub enum Spread {
 impl Spread {
     fn name(self) -> &'static str {
         match self {
-            Spread::Contiguous => "contiguous",
-            Spread::Interleaved => "interleaved",
+            Spread::Contiguous => fields::CONTIGUOUS,
+            Spread::Interleaved => fields::INTERLEAVED,
         }
     }
 }
@@ -51,9 +52,9 @@ pub enum Probe {
 impl Probe {
     fn name(self) -> &'static str {
         match self {
-            Probe::Loop => "loop",
-            Probe::BorrowsOnly => "borrows-only",
-            Probe::ClaimsOnly => "claims-only",
+            Probe::Loop => fields::LOOP,
+            Probe::BorrowsOnly => fields::BORROWS_ONLY,
+            Probe::ClaimsOnly => fields::CLAIMS_ONLY,
         }
     }
 }
@@ -166,7 +167,7 @@ pub fn cases(
         &format!("1-thread@{label}"),
     )?;
     for case in &mut cases {
-        case.config["threads"] = json!(1);
+        case.config[fields::THREADS] = json!(1);
     }
     let bits = t1::bit(t1::POSITION) | t1::bit(t1::VELOCITY);
     let layout = worlds::chunk_layout(rule, Shape::Moving, false)?.json();
@@ -230,7 +231,7 @@ pub fn cases(
                 part: "E",
                 op: "A1",
                 n,
-                candidate: "t1b",
+                candidate: fields::T1B,
                 form: format!("{form}@m{m}@{workers}-threads@{label}"),
                 how: match probe {
                     Probe::Loop => "reference loop on persistent workers, batches claimed by an atomic cursor, chunks reached through their cells, the stores taken once per task",
@@ -238,13 +239,13 @@ pub fn cases(
                     Probe::ClaimsOnly => "the same scheduler, its claims alone: no borrow, no loop",
                 },
                 config: json!({
-                    "threads": workers,
-                    "spread": spread.name(),
-                    "least_chunks_per_batch": m,
+                    fields::THREADS: workers,
+                    fields::SPREAD: spread.name(),
+                    fields::LEAST_CHUNKS_PER_BATCH: m,
                     "chunks": chunks,
-                    "chunk": label,
+                    fields::CHUNK: label,
                     "chunk_layout": layout,
-                    "probe": probe.name(),
+                    fields::PROBE: probe.name(),
                 }),
                 kernel,
                 classes: None,

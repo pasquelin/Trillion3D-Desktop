@@ -9,20 +9,21 @@
 //! hold the execution of the reference backend, and the kept paths an upper bound of the gain of
 //! line 8 (README.md).
 
+use crate::fields;
 use bench_runner::pair::reading::SUMMARY;
 use bench_runner::pair::{TickRule, Words};
 
 /// What each launch writes of each of its paths, in this order, the summary of its values where
 /// [`SUMMARY`] stands.
 pub const LAUNCH_FIELDS: &[&str] = &[
-    "units_per_lot",
+    fields::UNITS_PER_LOT,
     "resolution_ns",
-    "readings_per_unit",
-    "participants_seen",
+    fields::READINGS_PER_UNIT,
+    fields::PARTICIPANTS_SEEN,
     SUMMARY,
-    "refused",
-    "table",
-    "scheduler_config",
+    fields::REFUSED,
+    fields::TABLE,
+    fields::SCHEDULER_CONFIG,
 ];
 
 /// How the step of a path is read: a value sums `readings_per_unit` readings of the clock, so

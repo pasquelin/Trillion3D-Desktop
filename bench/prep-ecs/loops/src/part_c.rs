@@ -5,6 +5,7 @@
 
 use crate::components::step_of_pass;
 use crate::data::Population;
+use crate::fields;
 use crate::kernel::{Case, Metric, sampled_ranks, simple};
 use glam::{DVec3, Vec3};
 use serde_json::json;
@@ -26,9 +27,9 @@ impl Layout {
 
     fn name(self) -> &'static str {
         match self {
-            Layout::OneColumn => "dvec3-one-column",
-            Layout::ThreeColumns => "f64-three-columns",
-            Layout::SingleF32 => "vec3-f32",
+            Layout::OneColumn => fields::DVEC3_ONE_COLUMN,
+            Layout::ThreeColumns => fields::F64_THREE_COLUMNS,
+            Layout::SingleF32 => fields::VEC3_F32,
         }
     }
 }
@@ -233,7 +234,7 @@ pub fn cases(op: &'static str, n: usize, seed: u64, near: Near) -> Result<Vec<Ca
                     .collect();
                 simple(
                     state,
-                    Metric::new("pass", "position", n),
+                    Metric::new(fields::PASS, "position", n),
                     move |s, dt| {
                         integrate(s, layout, dt);
                         black_box(&mut *s);
@@ -268,7 +269,7 @@ pub fn cases(op: &'static str, n: usize, seed: u64, near: Near) -> Result<Vec<Ca
                 let expected = near.expected(&pop, layout);
                 simple(
                     state,
-                    Metric::new("pass", "position", n),
+                    Metric::new(fields::PASS, "position", n),
                     move |s, _| {
                         s.count = black_box(count_near(black_box(&*s), layout, near));
                         true
@@ -284,7 +285,7 @@ pub fn cases(op: &'static str, n: usize, seed: u64, near: Near) -> Result<Vec<Ca
             }
             "C3" => simple(
                 state,
-                Metric::new("pass", "position", n),
+                Metric::new(fields::PASS, "position", n),
                 move |s, _| {
                     extract(s, layout);
                     black_box(&mut s.out);
@@ -305,14 +306,14 @@ pub fn cases(op: &'static str, n: usize, seed: u64, near: Near) -> Result<Vec<Ca
             part: "C",
             op,
             n,
-            candidate: "glam",
+            candidate: fields::GLAM,
             form: layout.name().to_owned(),
             how: "reference loop with glam 0.34.3 types (or plain f64 for the three columns)",
             config: json!({
                 "layout": layout.name(),
                 "velocity": "glam::Vec3, single precision",
-                "c2_point": near.point,
-                "c2_radius": near.radius,
+                fields::C2_POINT: near.point,
+                fields::C2_RADIUS: near.radius,
             }),
             kernel,
             classes: None,

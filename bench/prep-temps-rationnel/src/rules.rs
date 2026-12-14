@@ -22,11 +22,11 @@ pub fn noise_rule() -> String {
 
 /// The median and the interquartile range of `form` in a group of T1.
 fn of(group: &Value, form: &str) -> Option<(f64, f64)> {
-    let timed = group["forms"]
+    let timed = group[fields::FORMS]
         .as_array()?
         .iter()
-        .find(|f| f["form"] == form)?;
-    bench_runner::written_median_iqr(&timed["ns_per_call"])
+        .find(|f| f[fields::FORM] == form)?;
+    bench_runner::written_median_iqr(&timed[fields::NS_PER_CALL])
 }
 
 /// One case of rule 2: a whole rate in a family of the demand, its three forms read.
@@ -54,16 +54,16 @@ fn rule_2(t1: Option<&Value>) -> Value {
     };
     let mut cases: Vec<Case> = Vec::new();
     let mut skipped: Vec<Value> = Vec::new();
-    for group in t1["groups"].as_array().into_iter().flatten() {
-        let family = group["family"].as_str().unwrap_or("");
-        if group["den"] != 1 || !READ_FAMILIES.contains(&family) {
+    for group in t1[fields::GROUPS].as_array().into_iter().flatten() {
+        let family = group[fields::FAMILY].as_str().unwrap_or("");
+        if group[fields::DEN] != 1 || !READ_FAMILIES.contains(&family) {
             continue;
         }
-        let tick = group["tick_ns_per_call"].as_f64();
+        let tick = group[fields::TICK_NS_PER_CALL].as_f64();
         let forms = [
-            "reference_rational",
-            "reference_integer",
-            "reference_rational_den1",
+            fields::REFERENCE_RATIONAL,
+            fields::REFERENCE_INTEGER,
+            fields::REFERENCE_RATIONAL_DEN1,
         ];
         let read = forms.map(|f| of(group, f));
         let [Some(rational), Some(integer), Some(den1)] = read else {
@@ -74,16 +74,16 @@ fn rule_2(t1: Option<&Value>) -> Value {
                 .filter(|(_, r)| r.is_none())
                 .map(|(f, _)| *f)
                 .collect();
-            skipped.push(json!({ "rate": group["rate"], "family": family, "missing": missing }));
+            skipped.push(json!({ fields::RATE: group[fields::RATE], fields::FAMILY: family, "missing": missing }));
             continue;
         };
         let case = json!({
-            "rate": group["rate"],
-            "family": family,
+            fields::RATE: group[fields::RATE],
+            fields::FAMILY: family,
             "reference_rational_ns": rational.0,
             "reference_integer_ns": integer.0,
             "reference_rational_den1_ns": den1.0,
-            "tick_ns_per_call": tick,
+            fields::TICK_NS_PER_CALL: tick,
         });
         cases.push(Case {
             case,
@@ -138,8 +138,8 @@ fn rule_2(t1: Option<&Value>) -> Value {
             .map(|s| {
                 format!(
                     "{} {}",
-                    s["rate"].as_str().unwrap_or("?"),
-                    s["family"].as_str().unwrap_or("?")
+                    s[fields::RATE].as_str().unwrap_or("?"),
+                    s[fields::FAMILY].as_str().unwrap_or("?")
                 )
             })
             .collect();
@@ -242,10 +242,18 @@ fn rule_3(t2: Option<&Value>, t3: Option<&Value>) -> Value {
     let mut r = Reading::default();
     let (mut forward, mut inverse, mut timecode) = (false, false, false);
     if let Some(t2) = t2 {
-        for rate in r.list(t2, "T2", &["rates"]) {
-            let name = r.text(rate, "T2", &["rate"]);
-            let not_floor = r.count(rate, name, &["rational", "instants_not_the_floor"]);
-            let gap_ns = r.count(rate, name, &["rational", fields::LARGEST_GAP_TO_THE_FLOOR]);
+        for rate in r.list(t2, "T2", &[fields::RATES]) {
+            let name = r.text(rate, "T2", &[fields::RATE]);
+            let not_floor = r.count(
+                rate,
+                name,
+                &[fields::RATIONAL, fields::INSTANTS_NOT_THE_FLOOR],
+            );
+            let gap_ns = r.count(
+                rate,
+                name,
+                &[fields::RATIONAL, fields::LARGEST_GAP_TO_THE_FLOOR],
+            );
             // A count above 0 is a fault, whether the other is known or not.
             if not_floor.is_some_and(|n| n > 0) || gap_ns.is_some_and(|n| n > 0) {
                 forward = true;
@@ -256,12 +264,20 @@ fn rule_3(t2: Option<&Value>, t3: Option<&Value>) -> Value {
                     shown(gap_ns)
                 ));
             }
-            let lost = r.count(rate, name, &["rational", "images_lost_or_doubled"]);
-            let at_k = r.count(rate, name, &["rational", "index_at_instant_k_not_k"]);
+            let lost = r.count(
+                rate,
+                name,
+                &[fields::RATIONAL, fields::IMAGES_LOST_OR_DOUBLED],
+            );
+            let at_k = r.count(
+                rate,
+                name,
+                &[fields::RATIONAL, fields::INDEX_AT_INSTANT_K_NOT_K],
+            );
             let at_end = r.count(
                 rate,
                 name,
-                &["rational", fields::INDEX_BEFORE_THE_NEXT_NOT_K],
+                &[fields::RATIONAL, fields::INDEX_BEFORE_THE_NEXT_NOT_K],
             );
             // One image lost or doubled is enough; a detail not found is said not measured.
             if let Some(lost) = lost
@@ -283,32 +299,37 @@ fn rule_3(t2: Option<&Value>, t3: Option<&Value>) -> Value {
         }
     }
     if let Some(t3) = t3 {
-        for format in r.list(t3, "T3", &["formats"]) {
-            let name = r.text(format, "T3", &["format"]);
+        for format in r.list(t3, "T3", &[fields::FORMATS]) {
+            let name = r.text(format, "T3", &[fields::FORMAT]);
             let before = r.gaps.len();
             for family in [
-                "in_a_row_from_0",
-                "drawn_over_a_day",
+                fields::IN_A_ROW_FROM_0,
+                fields::DRAWN_OVER_A_DAY,
                 fields::AROUND_EACH_CHANGE_OF_MINUTE,
                 fields::AROUND_EACH_CHANGE_OF_DAY,
             ] {
-                if let Some(n) = r.count(format, name, &[family, "round_trips_wrong"])
+                if let Some(n) = r.count(format, name, &[family, fields::ROUND_TRIPS_WRONG])
                     && n > 0
                 {
                     r.gaps
                         .push(format!("{name}, {family}: {n} round trips wrong"));
                 }
             }
-            if r.flag(format, name, &["days_apart", "images_per_day_right"]) == Some(false) {
+            if r.flag(
+                format,
+                name,
+                &[fields::DAYS_APART, fields::IMAGES_PER_DAY_RIGHT],
+            ) == Some(false)
+            {
                 r.gaps.push(format!(
                     "{name}: a day does not hold {} images",
-                    format["days_apart"]["images_per_day_expected"]
+                    format[fields::DAYS_APART][fields::IMAGES_PER_DAY_EXPECTED]
                 ));
             }
             if r.flag(
                 format,
                 name,
-                &["days_apart", fields::LAST_IMAGE_OF_A_DAY_RIGHT],
+                &[fields::DAYS_APART, fields::LAST_IMAGE_OF_A_DAY_RIGHT],
             ) == Some(false)
             {
                 r.gaps.push(format!(
@@ -319,15 +340,19 @@ fn rule_3(t2: Option<&Value>, t3: Option<&Value>) -> Value {
             if let Some(wrong) = r.count(
                 format,
                 name,
-                &["days_apart", fields::FIRST_IMAGES_OF_A_DAY_WRONG],
+                &[fields::DAYS_APART, fields::FIRST_IMAGES_OF_A_DAY_WRONG],
             ) && wrong > 0
             {
                 r.gaps.push(format!(
                     "{name}: {wrong} first images of a day not given their days apart"
                 ));
             }
-            let codes = r.count(format, name, &["skipped_codes", "codes"]);
-            let refused = r.count(format, name, &["skipped_codes", "refused_as_skipped"]);
+            let codes = r.count(format, name, &[fields::SKIPPED_CODES, fields::CODES]);
+            let refused = r.count(
+                format,
+                name,
+                &[fields::SKIPPED_CODES, fields::REFUSED_AS_SKIPPED],
+            );
             if let (Some(codes), Some(refused)) = (codes, refused)
                 && refused != codes
             {
@@ -337,9 +362,9 @@ fn rule_3(t2: Option<&Value>, t3: Option<&Value>) -> Value {
                 ));
             }
             let mut missed = 0;
-            for value in r.list(format, name, &["published_values"]) {
-                let which = format!("{name}, published value of frame {}", value["frame"]);
-                if r.flag(value, &which, &["both_ways_right"]) == Some(false) {
+            for value in r.list(format, name, &[fields::PUBLISHED_VALUES]) {
+                let which = format!("{name}, published value of frame {}", value[fields::FRAME]);
+                if r.flag(value, &which, &[fields::BOTH_WAYS_RIGHT]) == Some(false) {
                     missed += 1;
                 }
             }

@@ -188,13 +188,16 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepCommandesCompilation::default())
 }
 
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `leaves`.
+const LEAVES_VAR: &str = "T3DD_PREP_COMPILATION_LEAVES";
+/// The variable of the setting `rule_min_trials`.
+const RULE_MIN_TRIALS_VAR: &str = "T3DD_PREP_COMPILATION_RULE_MIN_TRIALS";
+/// The variable of the setting `trials`.
+const TRIALS_VAR: &str = "T3DD_PREP_COMPILATION_TRIALS";
+
 fn read_params(root: &Path) -> Result<Params, Stop> {
-    let leaves = list_setting(
-        "T3DD_PREP_COMPILATION_LEAVES",
-        &LEAVES.join(","),
-        &LEAVES,
-        EmptyList::Refused,
-    )?;
+    let leaves = list_setting(LEAVES_VAR, &LEAVES.join(","), &LEAVES, EmptyList::Refused)?;
     // By default, the weighed leaves that are measured (none, when none is); a list given by
     // hand names only leaves measured.
     let release_leaves = list_setting(
@@ -206,18 +209,14 @@ fn read_params(root: &Path) -> Result<Params, Stop> {
     if let Some(leaf) = release_leaves.iter().find(|l| !leaves.contains(l)) {
         return Err(Stop::Usage(format!(
             "{RELEASE_LEAVES_SETTING}: '{leaf}' is not among the leaves measured \
-             (T3DD_PREP_COMPILATION_LEAVES)"
+             ({LEAVES_VAR})"
         )));
     }
-    let trials = whole_setting("T3DD_PREP_COMPILATION_TRIALS", 5, 1)?;
+    let trials = whole_setting(TRIALS_VAR, 5, 1)?;
     // At least one: the precaution against a first trial that may find the machine cold.
     let warmup_trials = whole_setting(WARMUP_TRIALS_SETTING, DEFAULT_WARMUP_TRIALS, 1)?;
     // At least two: one trial has no spread.
-    let rule_min_trials = whole_setting(
-        "T3DD_PREP_COMPILATION_RULE_MIN_TRIALS",
-        DEFAULT_RULE_MIN_TRIALS,
-        2,
-    )?;
+    let rule_min_trials = whole_setting(RULE_MIN_TRIALS_VAR, DEFAULT_RULE_MIN_TRIALS, 2)?;
     if let Some(warning) = trials_warning(trials, rule_min_trials) {
         bench_runner::say!("{warning}");
     }
@@ -254,8 +253,8 @@ fn read_levels(root: &Path) -> Result<Levels, Stop> {
 fn trials_warning(trials: u64, rule_min_trials: u64) -> Option<String> {
     (trials < rule_min_trials).then(|| {
         format!(
-            "T3DD_PREP_COMPILATION_TRIALS = {trials} is under \
-             T3DD_PREP_COMPILATION_RULE_MIN_TRIALS = {rule_min_trials}: every build is made, \
+            "{TRIALS_VAR} = {trials} is under \
+             {RULE_MIN_TRIALS_VAR} = {rule_min_trials}: every build is made, \
              and rule (a) can only say `not measured`"
         )
     })

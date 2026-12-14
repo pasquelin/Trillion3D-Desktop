@@ -99,8 +99,8 @@ const RECORDED_PACKAGES: [&str; 6] = [
     "toml_parser",
     "winnow",
     "memchr",
-    "ryu",
-    "zmij",
+    fields::RYU,
+    fields::ZMIJ,
     "serde_json",
 ];
 
@@ -201,7 +201,10 @@ fn wasm_blocked(timed: &Path, s: &Settings) -> Vec<Missing> {
     let runner = &s.wasm_runner[0];
     if !found(runner) {
         missing.push(Missing {
-            why: format!("the runner '{runner}' (T3DD_PREP_PISTES_WASM_RUNNER) is not found"),
+            why: format!(
+                "the runner '{runner}' ({}) is not found",
+                settings::WASM_RUNNER_VAR
+            ),
             install: if s.wasm_runner_is_default() {
                 WASMTIME_INSTALL.to_owned()
             } else {
@@ -263,7 +266,7 @@ impl PrepPistes {
             Some(Wasm::Blocked(missing)) => Ok(wasm_blocked_written(missing, s)),
             Some(Wasm::Built { program, compiled }) => {
                 let mut runner = under_runner(s, program);
-                bench_runner::add_part(&mut runner, "evaluate", &s.evaluate().to_string())
+                bench_runner::add_part(&mut runner, fields::EVALUATE, &s.evaluate().to_string())
                     .args([bench_runner::OUTPUT_OPTION, "-"]);
                 let mut read =
                     bench_runner::printed_json("the part evaluate under the runner", &mut runner)?;
@@ -275,7 +278,7 @@ impl PrepPistes {
                     "runner": s.wasm_runner,
                     "build": replay_wasm_build(&s.wasm_target),
                     "compiled": compiled,
-                    "evaluate": rules::evaluate(&read["result"].take(), period_ns),
+                    fields::EVALUATE: rules::evaluate(&read["result"].take(), period_ns),
                 }))
             }
         }
@@ -347,15 +350,19 @@ impl Bench for PrepPistes {
         let period = period_ns(&s.frame_rate);
         let (mut evaluate, mut roundtrip, mut wasm) = (Value::Null, Value::Null, Value::Null);
         let mut conditions = Map::new();
-        if s.runs("evaluate") {
+        if s.runs(fields::EVALUATE) {
             bench_runner::say!("part evaluate");
-            evaluate = rules::evaluate(&self.run_part(context, "evaluate", &s.evaluate())?, period);
-            conditions.insert("evaluate".into(), context.machine.conditions());
+            evaluate = rules::evaluate(
+                &self.run_part(context, fields::EVALUATE, &s.evaluate())?,
+                period,
+            );
+            conditions.insert(fields::EVALUATE.into(), context.machine.conditions());
         }
-        if s.runs("roundtrip") {
+        if s.runs(fields::ROUNDTRIP) {
             bench_runner::say!("part roundtrip");
-            roundtrip = rules::roundtrip(&self.run_part(context, "roundtrip", &s.roundtrip())?);
-            conditions.insert("roundtrip".into(), context.machine.conditions());
+            roundtrip =
+                rules::roundtrip(&self.run_part(context, fields::ROUNDTRIP, &s.roundtrip())?);
+            conditions.insert(fields::ROUNDTRIP.into(), context.machine.conditions());
         }
         if s.runs("wasm") {
             wasm = self.run_wasm(context, s, period)?;
@@ -377,15 +384,15 @@ impl Bench for PrepPistes {
         };
         let webassembly = match &self.wasm {
             None => {
-                json!({ "status": "not asked", "reason": "T3DD_PREP_PISTES_PARTS has no wasm" })
+                json!({ "status": "not asked", "reason": format!("{} has no wasm", settings::PARTS_VAR) })
             }
             Some(Wasm::Blocked(missing)) => wasm_blocked_written(missing, s),
             Some(Wasm::Built { .. }) => json!({ "status": "measured here", "reason": "part wasm" }),
         };
         self.built.result_with(json!({
             "noise_rule": rules::noise_rule(),
-            "evaluate": evaluate,
-            "roundtrip": roundtrip,
+            fields::EVALUATE: evaluate,
+            fields::ROUNDTRIP: roundtrip,
             "wasm": wasm,
             "conditions_after_each_part": conditions,
             "machine_traits": self.traits,

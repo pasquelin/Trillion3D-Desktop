@@ -27,6 +27,7 @@
 //! arrived, the source's word at every place written; otherwise commands were skipped at their
 //! encoding, and the launch stops, measuring nothing.
 
+use crate::fields;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -403,7 +404,7 @@ pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value
     }
     let defaults = DeviceOptions::default();
     let table = json!({
-        "bands": setup.bands,
+        fields::BANDS: setup.bands,
         "copies_per_band": setup.copies,
         "parts_asked": setup.parts,
         "images_per_lot": setup.counts.images,
@@ -412,7 +413,7 @@ pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value
             Destination::Rows(_) => u64::from(setup.row_texels) * ROWS_FORMAT.texel_bytes(),
         },
         "source_step_bytes": objects.step,
-        "row_texels": if shape == Shape::Rows { json!(setup.row_texels) } else { Value::Null },
+        fields::ROW_TEXELS: if shape == Shape::Rows { json!(setup.row_texels) } else { Value::Null },
         "image_cases_default": defaults.tapes.pools.image_cases,
         "image_cases_opened": options.tapes.pools.image_cases,
         "max_per_queue_default": defaults.tapes.pools.max_per_queue,
@@ -430,13 +431,13 @@ pub fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Value
         json!(played.most_part_calls)
     };
     Ok(json!({
-        "path": shape.path(),
-        "units_per_lot": setup.counts.images,
+        fields::PATH: shape.path(),
+        fields::UNITS_PER_LOT: setup.counts.images,
         "values": played.values,
-        "readings_per_unit": readings,
-        "commands_per_unit": setup.commands_per_image(),
-        "refused": refused,
-        "table": table,
+        fields::READINGS_PER_UNIT: readings,
+        fields::COMMANDS_PER_UNIT: setup.commands_per_image(),
+        fields::REFUSED: refused,
+        fields::TABLE: table,
     }))
 }
 

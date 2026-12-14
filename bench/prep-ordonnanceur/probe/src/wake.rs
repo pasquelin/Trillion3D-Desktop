@@ -15,6 +15,7 @@
 //! that it is running, not waking itself, when it wakes the other. The cases and the bursts
 //! run in an order drawn from the seed the bench's command gives.
 
+use crate::fields;
 use crate::placement::{CHAIN_ADDEND, CHAIN_MULTIPLIER, CHAIN_START, chain};
 use crate::platform::{self, Class};
 use crate::stats::{allocations, clock_overhead, now_ns, summary, summary_u64, to_u64};
@@ -31,15 +32,15 @@ use std::time::{Duration, Instant};
 
 /// The class pairs of the demand: waker, then sleeper. Frame: interactive; service: utility.
 const PAIRS: [(&str, Class, Class); 3] = [
-    ("frame-frame", Class::Interactive, Class::Interactive),
-    ("frame-service", Class::Interactive, Class::Utility),
-    ("service-frame", Class::Utility, Class::Interactive),
+    (fields::FRAME_FRAME, Class::Interactive, Class::Interactive),
+    (fields::FRAME_SERVICE, Class::Interactive, Class::Utility),
+    (fields::SERVICE_FRAME, Class::Utility, Class::Interactive),
 ];
 
-const PRIMITIVES: [&str; 3] = ["std-park", "parker", "spin"];
+const PRIMITIVES: [&str; 3] = [fields::STD_PARK, fields::PARKER, fields::SPIN];
 
 /// The two ways of waking several sleepers: by name, and whether each sleeper wakes the next.
-const POLICIES: [(&str, bool); 2] = [("burst", false), ("chain", true)];
+const POLICIES: [(&str, bool); 2] = [(fields::BURST, false), (fields::CHAIN, true)];
 
 /// How the sleeper sleeps and the waker wakes it.
 enum Sleep {
@@ -125,28 +126,28 @@ fn wait_from(since: Instant, asleep: Duration, spin_tail: Duration) {
 }
 
 pub fn run(args: &Args) -> Result<Value, String> {
-    let primitives: Vec<String> = args.values("primitives")?;
-    let pairs: Vec<String> = args.values("pairs")?;
-    let sleeps_us: Vec<u64> = args.values("sleeps-us")?;
-    let wakes: Vec<u64> = args.values("wakes")?;
-    let warmups: Vec<u64> = args.values("warmup-wakes")?;
+    let primitives: Vec<String> = args.values(fields::PRIMITIVES)?;
+    let pairs: Vec<String> = args.values(fields::PAIRS)?;
+    let sleeps_us: Vec<u64> = args.values(fields::SLEEPS_US)?;
+    let wakes: Vec<u64> = args.values(fields::WAKES)?;
+    let warmups: Vec<u64> = args.values(fields::WARMUP_WAKES)?;
     if sleeps_us.len() != wakes.len() || warmups.len() != wakes.len() {
         return Err("--sleeps-us, --wakes and --warmup-wakes must have as many items".into());
     }
     if warmups.contains(&0) {
         return Err("--warmup-wakes: at least one wake of warm-up each".into());
     }
-    let spin_tail = Duration::from_micros(args.value("waker-spin-us")?);
-    let burst_sizes: Vec<usize> = args.values("burst-sizes")?;
-    let burst_rounds: u64 = args.value("burst-rounds")?;
-    let burst_sleep = Duration::from_micros(args.value("burst-sleep-us")?);
-    let burst_warmup: u64 = args.value("burst-warmup-rounds")?;
+    let spin_tail = Duration::from_micros(args.value(fields::WAKER_SPIN_US)?);
+    let burst_sizes: Vec<usize> = args.values(fields::BURST_SIZES)?;
+    let burst_rounds: u64 = args.value(fields::BURST_ROUNDS)?;
+    let burst_sleep = Duration::from_micros(args.value(fields::BURST_SLEEP_US)?);
+    let burst_warmup: u64 = args.value(fields::BURST_WARMUP_ROUNDS)?;
     if burst_warmup == 0 {
         return Err("--burst-warmup-rounds: at least one".into());
     }
     for p in &primitives {
         if !PRIMITIVES.contains(&p.as_str()) {
-            return Err(bench_runner::unknown("primitive", p));
+            return Err(bench_runner::unknown(fields::PRIMITIVE, p));
         }
     }
     let chosen_pairs = pairs
@@ -156,11 +157,11 @@ pub fn run(args: &Args) -> Result<Value, String> {
                 .iter()
                 .find(|(n, _, _)| n == name)
                 .copied()
-                .ok_or_else(|| bench_runner::unknown("pair", name))
+                .ok_or_else(|| bench_runner::unknown(fields::PAIR, name))
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    let seed: u64 = args.value("seed")?;
+    let seed: u64 = args.value(fields::SEED)?;
 
     // Every pair at every sleep with every primitive, then every burst, each in the order
     // drawn from the seed.
@@ -185,12 +186,12 @@ pub fn run(args: &Args) -> Result<Value, String> {
             spin_tail,
         );
         cases.push(json!({
-            "primitive": primitive,
-            "pair": pair,
-            "asleep_us": sleep_us,
+            fields::PRIMITIVE: primitive,
+            fields::PAIR: pair,
+            fields::ASLEEP_US: sleep_us,
             "warmup_wakes": warmup,
-            "wakes": count,
-            "result": case,
+            fields::WAKES: count,
+            fields::RESULT: case,
         }));
     }
     let mut runs: Vec<(usize, (&str, bool))> = burst_sizes
@@ -209,22 +210,22 @@ pub fn run(args: &Args) -> Result<Value, String> {
             spin_tail,
         );
         bursts.push(json!({
-            "primitive": "std-park",
-            "sleepers": k,
-            "policy": policy,
-            "asleep_us": to_u64(burst_sleep.as_micros()),
+            fields::PRIMITIVE: fields::STD_PARK,
+            fields::SLEEPERS: k,
+            fields::POLICY: policy,
+            fields::ASLEEP_US: to_u64(burst_sleep.as_micros()),
             "warmup_rounds": burst_warmup,
             "rounds": burst_rounds,
-            "result": result,
+            fields::RESULT: result,
         }));
     }
     Ok(json!({
         "waker_spin_tail_us": to_u64(spin_tail.as_micros()),
         "clock_overhead_ns": clock_overhead(),
-        "order_seed": seed,
-        "order": "the cases, then the bursts, in the order they ran (drawn from the seed)",
-        "cases": cases,
-        "bursts": bursts,
+        fields::ORDER_SEED: seed,
+        fields::ORDER: "the cases, then the bursts, in the order they ran (drawn from the seed)",
+        fields::CASES: cases,
+        fields::BURSTS: bursts,
     }))
 }
 
@@ -243,12 +244,12 @@ fn one_pair(
     let counted = AtomicBool::new(false);
     let total = warmup + count;
     let (sleep, parker_waker) = match primitive {
-        "parker" => {
+        fields::PARKER => {
             let parker = Parker::new();
             let unparker = parker.unparker().clone();
             (Sleep::Parker(parker), Some(unparker))
         }
-        "spin" => (Sleep::Spin, None),
+        fields::SPIN => (Sleep::Spin, None),
         _ => (Sleep::Park, None),
     };
     std::thread::scope(|scope| {
@@ -263,10 +264,10 @@ fn one_pair(
             while !counted.load(Ordering::Acquire) {
                 std::thread::yield_now();
             }
-            json!({ "posed": posed, "class_read": [read, bench_runner::thread_class()] })
+            json!({ fields::POSED: posed, "class_read": [read, bench_runner::thread_class()] })
         });
         let wake = match (primitive, parker_waker) {
-            ("spin", _) => Wake::Nothing,
+            (fields::SPIN, _) => Wake::Nothing,
             (_, Some(unparker)) => Wake::Parker(unparker),
             _ => Wake::Thread(sleeper.thread().clone()),
         };
@@ -296,20 +297,20 @@ fn one_pair(
             let allocated = allocations() - allocations_kept;
             counted.store(true, Ordering::Release);
             json!({
-                "posed": posed,
+                fields::POSED: posed,
                 "class_read": [read, bench_runner::thread_class()],
-                "call_ns": summary_u64(&calls),
-                "latency_ns": summary_u64(&latencies),
-                "allocations_per_wake": allocated as f64 / count.max(1) as f64,
+                fields::CALL_NS: summary_u64(&calls),
+                fields::LATENCY_NS: summary_u64(&latencies),
+                fields::ALLOCATIONS_PER_WAKE: allocated as f64 / count.max(1) as f64,
             })
         });
         let sleeper = sleeper.join().unwrap_or(Value::Null);
         let mut waker = waker.join().unwrap_or(Value::Null);
         // A thread lost (it panicked, in a build that unwinds: the release build aborts) gave no
         // pose back: it counts as a failure.
-        waker["pose_failures"] = json!(platform::pose_failures([
-            &waker["posed"],
-            &sleeper["posed"]
+        waker[fields::POSE_FAILURES] = json!(platform::pose_failures([
+            &waker[fields::POSED],
+            &sleeper[fields::POSED]
         ]));
         waker["sleeper"] = sleeper;
         waker
@@ -393,7 +394,7 @@ fn burst(
             let allocated = allocations() - allocations_kept;
             json!({
                 "waker_calls_ns": summary_u64(&calls),
-                "all_running_ns": summary_u64(&all_running),
+                fields::ALL_RUNNING_NS: summary_u64(&all_running),
                 "allocations_per_round": allocated as f64 / rounds.max(1) as f64,
                 "waker_class_read": bench_runner::thread_class(),
                 "waker_posed": posed,
@@ -406,7 +407,7 @@ fn burst(
         let mut result = waker.join().unwrap_or(Value::Null);
         // A thread lost (it panicked, in a build that unwinds: the release build aborts) gave no
         // pose back: it counts as a failure.
-        result["pose_failures"] = json!(platform::pose_failures(
+        result[fields::POSE_FAILURES] = json!(platform::pose_failures(
             posed.iter().chain([&result["waker_posed"]])
         ));
         result["sleeper_classes_read"] = json!(classes);
@@ -420,21 +421,21 @@ fn burst(
 /// same process would run warm, after the first. The bench's command launches one process per
 /// count of round trips of a start.
 pub fn calibrate(args: &Args) -> Result<Value, String> {
-    let round_trips: u64 = args.value("round-trips")?;
-    let spread_factor: f64 = args.value("spread-factor")?;
-    let fallback_percentile: f64 = args.value("fallback-percentile")?;
-    let frame_rate: f64 = args.value("frame-rate")?;
+    let round_trips: u64 = args.value(fields::ROUND_TRIPS_OPTION)?;
+    let spread_factor: f64 = args.value(fields::SPREAD_FACTOR)?;
+    let fallback_percentile: f64 = args.value(fields::FALLBACK_PERCENTILE)?;
+    let frame_rate: f64 = args.value(fields::FRAME_RATE)?;
     let denominator: f64 = args.value(crate::probe_options::SPIN_FRACTION_DENOMINATOR)?;
     let cap_ns = 1e9 / frame_rate / denominator;
     // The method: back to back (the design's today), or each wake after the sleeper has slept a
     // short time (`asleep-us`, the waker spinning its last `waker-spin-us` as in part B).
-    let asleep_us: u64 = args.value("asleep-us")?;
-    let spin_tail = Duration::from_micros(args.value("waker-spin-us")?);
+    let asleep_us: u64 = args.value(fields::ASLEEP_US_OPTION)?;
+    let spin_tail = Duration::from_micros(args.value(fields::WAKER_SPIN_US)?);
     let asleep = (asleep_us > 0).then(|| (Duration::from_micros(asleep_us), spin_tail));
     let method = if asleep.is_some() {
-        "after-a-short-sleep"
+        fields::AFTER_A_SHORT_SLEEP
     } else {
-        "back-to-back"
+        fields::BACK_TO_BACK
     };
     let started = Instant::now();
     let (wakes, pose_failures) = ping_pong(round_trips, asleep);
@@ -448,24 +449,24 @@ pub fn calibrate(args: &Args) -> Result<Value, String> {
     let used_fallback = p90 > spread_factor * median;
     let value = if used_fallback { fallback } else { median };
     Ok(json!({
-        "process": std::process::id(),
-        "pose_failures": pose_failures,
+        fields::PROCESS: std::process::id(),
+        fields::POSE_FAILURES: pose_failures,
         "spread_factor": spread_factor,
         "fallback_percentile": fallback_percentile,
         "frame_rate": frame_rate,
         "spin_fraction_denominator": denominator,
-        "calibrations": [{
-            "method": method,
-            "asleep_us": asleep_us,
-            "round_trips": round_trips,
-            "duration_ms": duration_ms,
+        fields::CALIBRATIONS: [{
+            fields::METHOD: method,
+            fields::ASLEEP_US: asleep_us,
+            fields::ROUND_TRIPS: round_trips,
+            fields::DURATION_MS: duration_ms,
             "wake_latency_ns": figures,
             "median_ns": median,
             "p90_ns": p90,
-            "fallback_percentile_ns": fallback,
-            "used_fallback": used_fallback,
-            "value_ns": value,
-            "cap_ns": cap_ns,
+            fields::FALLBACK_PERCENTILE_NS: fallback,
+            fields::USED_FALLBACK: used_fallback,
+            fields::VALUE_NS: value,
+            fields::CAP_NS: cap_ns,
             "capped_value_ns": value.min(cap_ns),
         }],
     }))
@@ -554,12 +555,14 @@ pub fn load(threads: usize, started: &AtomicUsize, going: &(dyn Fn() -> bool + S
 
 /// The load of B4 on a busy machine, for `seconds` (the bench's command stops it sooner).
 pub fn burn(args: &Args) -> Result<Value, String> {
-    let threads: usize = args.value("threads")?;
-    let seconds: u64 = args.value("seconds")?;
+    let threads: usize = args.value(fields::THREADS)?;
+    let seconds: u64 = args.value(fields::SECONDS)?;
     let until = Duration::from_secs(seconds);
     let start = Instant::now();
     load(threads, &AtomicUsize::new(0), &|| start.elapsed() < until);
-    Ok(json!({ "threads": threads, "seconds": seconds, "steps_between_clock_reads": BURN_STEPS }))
+    Ok(
+        json!({ fields::THREADS: threads, fields::SECONDS: seconds, "steps_between_clock_reads": BURN_STEPS }),
+    )
 }
 
 #[cfg(test)]

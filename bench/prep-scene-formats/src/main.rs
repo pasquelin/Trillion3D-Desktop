@@ -60,6 +60,9 @@
 #[path = "../work/src/forms.rs"]
 mod forms;
 mod summary;
+// The names both sides write, one file for both.
+#[path = "../work/src/fields.rs"]
+mod fields;
 
 use bench_runner::{
     Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, Resolved, RunFolder, Stop,
@@ -84,14 +87,14 @@ struct Variant {
 
 const VARIANTS: [Variant; 2] = [
     Variant {
-        name: "base",
+        name: fields::BASE,
         features: "",
         simd: false,
     },
     // toml_parser's vectorised path (Q-SC1, rule 7): only its cases are timed in this build.
     Variant {
-        name: "simd",
-        features: "simd",
+        name: fields::SIMD,
+        features: fields::SIMD,
         simd: true,
     },
 ];
@@ -103,32 +106,26 @@ const PROGRAM: &str = WORK_PROGRAM.program;
 /// feature is what the `simd` option turns on.
 const PARSER_WINNOW: &str = "winnow@1.0.5";
 
-/// The reading cases of `work/src/read.rs` (a test reads them there), the toml_parser ones
-/// first: those are the only ones the `simd` build times.
-pub(crate) const READ_CASES: [&str; 8] = [
-    forms::DIRECT_WHOLE,
-    forms::DIRECT_BLOCKS,
-    forms::VALUE_EVENTS_WHOLE,
-    forms::VALUE_EVENTS_BLOCKS,
-    forms::TOML_TREE,
-    forms::JSONL,
-    forms::RON,
-    forms::KDL_TREE,
-];
 /// The start of the ids of the toml_parser cases.
 pub(crate) const PARSER_CASES: &str = "toml_parser/";
 
 pub(crate) fn form_of(case: &str) -> &'static str {
     match case.split('/').next() {
-        Some("serde_json") => "jsonl",
-        Some("ron") => "ron",
-        Some("kdl") => "kdl",
-        _ => "toml",
+        Some("serde_json") => fields::JSONL,
+        Some(fields::RON) => fields::RON,
+        Some(fields::KDL) => fields::KDL,
+        _ => fields::TOML,
     }
 }
 
 const PARTS: [&str; 7] = [
-    "read", "peak", "parallel", "floats", "write", "merge", "durable",
+    fields::READ,
+    fields::PEAK,
+    fields::PARALLEL,
+    fields::FLOATS,
+    fields::WRITE,
+    fields::MERGE,
+    fields::DURABLE,
 ];
 
 /// The settings of the bench, as read.
@@ -176,7 +173,7 @@ impl Params {
     }
 
     fn variants(&self) -> impl Iterator<Item = &'static Variant> {
-        let simd = self.runs_part("read");
+        let simd = self.runs_part(fields::READ);
         VARIANTS.iter().filter(move |v| !v.simd || simd)
     }
 }
@@ -195,37 +192,37 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepSceneFormats::default())
 }
 
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `kdl_first_factor`.
+const KDL_FIRST_FACTOR_VAR: &str = "T3DD_PREP_SCENE_FORMATS_KDL_FIRST_FACTOR";
+/// The variable of the setting `merge_base_objects`.
+const MERGE_BASE_OBJECTS_VAR: &str = "T3DD_PREP_SCENE_FORMATS_MERGE_BASE_OBJECTS";
+/// The variable of the setting `merge_changed`.
+const MERGE_CHANGED_VAR: &str = "T3DD_PREP_SCENE_FORMATS_MERGE_CHANGED";
+/// The variable of the setting `runs`.
+const RUNS_VAR: &str = "T3DD_PREP_SCENE_FORMATS_RUNS";
+/// The variable of the setting `samples`.
+const SAMPLES_VAR: &str = "T3DD_PREP_SCENE_FORMATS_SAMPLES";
+
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let pick =
         |measure: &'static str, in_trial: &'static str| if trial { in_trial } else { measure };
     // Always in the order of PARTS, each once: the peak part sets what the reading skips.
     let parts = known_names_in(&setting_text, "T3DD_PREP_SCENE_FORMATS_PARTS", &PARTS)?;
     let least_samples = bench_runner::least_samples(trial);
-    let samples = mode_setting(
-        "T3DD_PREP_SCENE_FORMATS_SAMPLES",
-        trial,
-        15,
-        2,
-        least_samples,
-    )?;
-    let runs = mode_setting("T3DD_PREP_SCENE_FORMATS_RUNS", trial, 3, 2, 1)?;
+    let samples = mode_setting(SAMPLES_VAR, trial, 15, 2, least_samples)?;
+    let runs = mode_setting(RUNS_VAR, trial, 3, 2, 1)?;
     if runs > samples {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_SCENE_FORMATS_RUNS ({runs}) must not exceed T3DD_PREP_SCENE_FORMATS_SAMPLES ({samples})"
+            "{RUNS_VAR} ({runs}) must not exceed {SAMPLES_VAR} ({samples})"
         )));
     }
-    let merge_base_objects = mode_setting(
-        "T3DD_PREP_SCENE_FORMATS_MERGE_BASE_OBJECTS",
-        trial,
-        10_000,
-        1000,
-        1,
-    )?;
-    let merge_changed = whole_setting("T3DD_PREP_SCENE_FORMATS_MERGE_CHANGED", 50, 1)?;
+    let merge_base_objects = mode_setting(MERGE_BASE_OBJECTS_VAR, trial, 10_000, 1000, 1)?;
+    let merge_changed = whole_setting(MERGE_CHANGED_VAR, 50, 1)?;
     if 2 * merge_changed >= merge_base_objects {
-        return Err(Stop::Usage(
-            "T3DD_PREP_SCENE_FORMATS_MERGE_BASE_OBJECTS must exceed twice T3DD_PREP_SCENE_FORMATS_MERGE_CHANGED".into(),
-        ));
+        return Err(Stop::Usage(format!(
+            "{MERGE_BASE_OBJECTS_VAR} must exceed twice {MERGE_CHANGED_VAR}"
+        )));
     }
     let (merge_threads, merge_threads_from) =
         match bench_runner::derived_or_whole("T3DD_PREP_SCENE_FORMATS_MERGE_THREADS")? {
@@ -264,7 +261,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         block_chunk: whole_setting("T3DD_PREP_SCENE_FORMATS_BLOCK_CHUNK", 1_048_576, 1)?,
         peak_runs: mode_setting("T3DD_PREP_SCENE_FORMATS_PEAK_RUNS", trial, 3, 1, 1)?,
         kdl_memory_limit: whole_setting("T3DD_PREP_SCENE_FORMATS_KDL_MEMORY_LIMIT", 8 << 30, 1)?,
-        kdl_first_factor: whole_setting("T3DD_PREP_SCENE_FORMATS_KDL_FIRST_FACTOR", 100, 1)?,
+        kdl_first_factor: whole_setting(KDL_FIRST_FACTOR_VAR, 100, 1)?,
         float_timing_values: mode_setting(
             "T3DD_PREP_SCENE_FORMATS_FLOAT_TIMING_VALUES",
             trial,
@@ -311,7 +308,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         durable_dir: own_folder(root, "T3DD_PREP_SCENE_FORMATS_DURABLE_DIR")?,
         time: setting_text("T3DD_PREP_SCENE_FORMATS_TIME")?
             .unwrap_or_else(|| "/usr/bin/time".into()),
-        git: setting_text("T3DD_PREP_SCENE_FORMATS_GIT")?.unwrap_or_else(|| "git".into()),
+        git: setting_text("T3DD_PREP_SCENE_FORMATS_GIT")?.unwrap_or_else(|| fields::GIT.into()),
         recorded: bench_runner::rust_build_environment_or_stop()?,
     })
 }
@@ -334,7 +331,7 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
 /// or why not: at the level `cpu`, its extensions on exactly as the compiler sets them there, no
 /// debug assertions (`CpuLevel::check_release_with`, DEC-148); its `simd` option as asked.
 fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> Result<(), String> {
-    cpu.check_release_with(compiled, &json!({ "simd": variant.simd }))
+    cpu.check_release_with(compiled, &json!({ fields::SIMD: variant.simd }))
 }
 
 /// Whether `cargo tree` shows winnow's `simd` feature on.
@@ -410,13 +407,13 @@ impl Runner<'_> {
             )));
         }
         let mut value = bench_runner::read_json(&output).map_err(Stop::Failed)?;
-        if let Err(why) = built_as_asked(self.cpu, variant, &value["compiled"]) {
+        if let Err(why) = built_as_asked(self.cpu, variant, &value[fields::COMPILED]) {
             return Err(Stop::Failed(format!(
                 "the part {part} ran a build other than {}: {why}",
                 variant.name
             )));
         }
-        Ok(value["result"].take())
+        Ok(value[fields::RESULT].take())
     }
 
     fn data(&self) -> PathBuf {
@@ -449,14 +446,14 @@ impl Bench for PrepSceneFormats {
         let p = read_params(root, trial)?;
         let written = json!({
             "parts": p.parts,
-            "sizes": p.sizes,
-            "samples": p.samples,
+            fields::SIZES: p.sizes,
+            fields::SAMPLES: p.samples,
             "runs": p.runs,
             "sample_ms": p.sample_ms,
             "warmup_ms": p.warmup_ms,
-            "seed": p.seed,
-            "chunks": p.chunks,
-            "threads": p.threads,
+            fields::SEED: p.seed,
+            fields::CHUNKS: p.chunks,
+            fields::THREADS: p.threads,
             "block_chunk": p.block_chunk,
             "peak_runs": p.peak_runs,
             "kdl_memory_limit": p.kdl_memory_limit,
@@ -473,10 +470,10 @@ impl Bench for PrepSceneFormats {
             "durable_bytes": p.durable_bytes,
             "durable_samples": p.durable_samples,
             "durable_warmup_rounds": p.durable_warmup_rounds,
-            "scratch": p.scratch.folder.display().to_string(),
+            fields::SCRATCH: p.scratch.folder.display().to_string(),
             "durable_dir": p.durable_dir.folder.display().to_string(),
             "time": p.time,
-            "git": p.git,
+            fields::GIT: p.git,
             "cpu": bench_runner::PREPARATORY_CPU_LEVEL,
             "build_environment": p.recorded,
         });
@@ -488,12 +485,12 @@ impl Bench for PrepSceneFormats {
         let work = context.root.join(WORK);
         let wanted = [
             "toml_parser",
-            "toml",
+            fields::TOML,
             "serde_json",
-            "ron",
-            "kdl",
-            "zmij",
-            "ryu",
+            fields::RON,
+            fields::KDL,
+            fields::ZMIJ,
+            fields::RYU,
             "memchr",
             "rustix",
             "winnow",
@@ -518,10 +515,17 @@ impl Bench for PrepSceneFormats {
                     variant.name, variant.simd
                 )),
                 program: &program(&context.root, variant),
-                describe: &["describe"],
+                describe: &[fields::DESCRIBE],
             }
             .run(&|compiled| built_as_asked(&cpu, variant, compiled))?;
-            let mut tree_args = vec!["tree", "--locked", "-e", "features", "-i", PARSER_WINNOW];
+            let mut tree_args = vec![
+                fields::TREE,
+                "--locked",
+                "-e",
+                "features",
+                "-i",
+                PARSER_WINNOW,
+            ];
             if !variant.features.is_empty() {
                 tree_args.extend(["--features", variant.features]);
             }
@@ -532,15 +536,15 @@ impl Bench for PrepSceneFormats {
                     "the build of {}: winnow's simd feature is {} ({PARSER_WINNOW}); cargo tree \
                      says:\n{tree}",
                     variant.name,
-                    if variant.simd { "off" } else { "on" }
+                    if variant.simd { "off" } else { fields::ON }
                 )));
             }
             self.builds.push(json!({
-                "name": variant.name,
+                fields::NAME: variant.name,
                 "features": variant.features,
                 "cpu": bench_runner::PREPARATORY_CPU_LEVEL,
                 "build": built.replay,
-                "compiled": built.compiled,
+                fields::COMPILED: built.compiled,
                 "parser_winnow_simd": parser_winnow_simd,
             }));
         }
@@ -607,7 +611,7 @@ fn kept_on_failure(stop: Stop, progress: &Progress, context: &Context) -> Stop {
     let kept = json!({ "results": progress.out, "parts": progress.log });
     let listed = |names: Vec<&str>| {
         if names.is_empty() {
-            "none".to_owned()
+            fields::NONE.to_owned()
         } else {
             names.join(", ")
         }
@@ -619,7 +623,7 @@ fn kept_on_failure(stop: Stop, progress: &Progress, context: &Context) -> Stop {
                 progress
                     .log
                     .iter()
-                    .map(|entry| entry["part"].as_str().unwrap_or("?"))
+                    .map(|entry| entry[fields::PART].as_str().unwrap_or("?"))
                     .collect()
             ),
             listed(progress.out.keys().map(String::as_str).collect()),
@@ -638,7 +642,7 @@ impl PrepSceneFormats {
         let (scratch_run, left) = RunFolder::make_marked(&p.scratch, WHO)?;
         // Q-SC6's own run folder, unless its folder is the scratch's.
         let (durable_run, durable_left) =
-            if p.runs_part("durable") && p.durable_dir.folder != p.scratch.folder {
+            if p.runs_part(fields::DURABLE) && p.durable_dir.folder != p.scratch.folder {
                 let (folder, left) = RunFolder::make_marked(&p.durable_dir, WHO)?;
                 (Some(folder), left)
             } else {
@@ -655,13 +659,13 @@ impl PrepSceneFormats {
         let base = &VARIANTS[0];
         progress.clock = Instant::now();
 
-        let needs_files = ["read", "peak", "parallel"]
+        let needs_files = [fields::READ, fields::PEAK, fields::PARALLEL]
             .iter()
             .any(|part| p.runs_part(part));
         let generated = if needs_files {
             let value = runner.part(
                 base,
-                "generate",
+                fields::GENERATE,
                 &[
                     "--dir".into(),
                     runner.data().display().to_string(),
@@ -670,9 +674,9 @@ impl PrepSceneFormats {
                     "--seed".into(),
                     p.seed.to_string(),
                 ],
-                "generate",
+                fields::GENERATE,
             )?;
-            progress.done(context, json!({ "part": "generate" }))?;
+            progress.done(context, json!({ fields::PART: fields::GENERATE }))?;
             value
         } else {
             Value::Null
@@ -682,7 +686,7 @@ impl PrepSceneFormats {
         // the limit is not read by kdl (the demand). The foresight adds to kdl's own peak the
         // other forms of the size, which the reading holds alongside.
         let mut kdl_skipped: Vec<u64> = Vec::new();
-        if p.runs_part("read") || p.runs_part("peak") {
+        if p.runs_part(fields::READ) || p.runs_part(fields::PEAK) {
             let mut kdl_by_size = Vec::new();
             let mut last: Option<(u64, u64)> = None;
             for &n in &p.sizes {
@@ -697,17 +701,17 @@ impl PrepSceneFormats {
                 let (alone, from) = match last {
                     Some((size, peak)) => (
                         peak.saturating_mul(n) / size.max(1),
-                        "kdl's peak measured at the size below, times the objects",
+                        "kdl's peak measured at the size below, times the objects".to_owned(),
                     ),
                     None => (
                         bytes(form_of(forms::KDL_TREE)).saturating_mul(p.kdl_first_factor),
-                        "the kdl file times T3DD_PREP_SCENE_FORMATS_KDL_FIRST_FACTOR",
+                        format!("the kdl file times {KDL_FIRST_FACTOR_VAR}"),
                     ),
                 };
                 let foreseen = alone.saturating_add(alongside);
                 let skipped = foreseen > p.kdl_memory_limit;
                 let mut entry = json!({
-                    "objects": n,
+                    fields::OBJECTS: n,
                     "foreseen_peak_footprint": foreseen,
                     "foreseen_kdl_alone": alone,
                     "foreseen_from": from,
@@ -727,30 +731,30 @@ impl PrepSceneFormats {
                 kdl_by_size.push(entry);
                 progress.keep(context, "kdl_by_size", "kdl-by-size", json!(kdl_by_size))?;
             }
-            progress.done(context, json!({ "part": "kdl-peak" }))?;
+            progress.done(context, json!({ fields::PART: "kdl-peak" }))?;
         }
 
-        if p.runs_part("peak") {
+        if p.runs_part(fields::PEAK) {
             let n = p.largest();
             let mut cases = Vec::new();
-            for case in READ_CASES.iter().filter(|c| **c != forms::KDL_TREE) {
-                cases.push(json!({ "case": case, "objects": n, "measured": peak_runs(&runner, p, n, case)? }));
+            for case in forms::READ_CASES.iter().filter(|c| **c != forms::KDL_TREE) {
+                cases.push(json!({ fields::CASE: case, fields::OBJECTS: n, "measured": peak_runs(&runner, p, n, case)? }));
             }
             let mut baselines = Vec::new();
             for form in FORMS {
                 let case = format!("baseline/{form}");
-                baselines.push(json!({ "form": form, "objects": n, "measured": peak_runs(&runner, p, n, &case)? }));
+                baselines.push(json!({ "form": form, fields::OBJECTS: n, "measured": peak_runs(&runner, p, n, &case)? }));
             }
             progress.keep(
                 context,
                 "q_sc3_raw",
-                "peak",
-                json!({ "cases": cases, "baselines": baselines }),
+                fields::PEAK,
+                json!({ fields::CASES: cases, "baselines": baselines }),
             )?;
-            progress.done(context, json!({ "part": "peak" }))?;
+            progress.done(context, json!({ fields::PART: fields::PEAK }))?;
         }
 
-        if p.runs_part("read") {
+        if p.runs_part(fields::READ) {
             let variants: Vec<&Variant> = p.variants().collect();
             let skip: Vec<String> = kdl_skipped
                 .iter()
@@ -758,7 +762,7 @@ impl PrepSceneFormats {
                 .collect();
             // The toml_parser cases, the same list in both builds (rule 7 compares them), the
             // builds in turn; then the other cases, in the base build, in a launch of their own.
-            let (parser_cases, other_cases): (Vec<&str>, Vec<&str>) = READ_CASES
+            let (parser_cases, other_cases): (Vec<&str>, Vec<&str>) = forms::READ_CASES
                 .iter()
                 .copied()
                 .partition(|c| c.starts_with(PARSER_CASES));
@@ -788,24 +792,24 @@ impl PrepSceneFormats {
                     args.extend(runner.timed(samples, p.seed.wrapping_add(run)));
                     let result = runner.part(
                         variant,
-                        "read",
+                        fields::READ,
                         &args,
                         &format!("read-{}-{group}-run{run}", variant.name),
                     )?;
-                    runs.push(json!({ "build": variant.name, "cases": group, "run": run, "samples": samples, "result": result }));
+                    runs.push(json!({ "build": variant.name, fields::CASES: group, "run": run, fields::SAMPLES: samples, fields::RESULT: result }));
                     progress.out.insert(
                         "q_sc1_raw".into(),
                         json!({ "runs": runs, "kdl_skipped_at": kdl_skipped }),
                     );
                     progress.done(
                         context,
-                        json!({ "part": "read", "build": variant.name, "cases": group, "run": run }),
+                        json!({ fields::PART: fields::READ, "build": variant.name, fields::CASES: group, "run": run }),
                     )?;
                 }
             }
         }
 
-        if p.runs_part("parallel") {
+        if p.runs_part(fields::PARALLEL) {
             let mut args = vec![
                 "--dir".into(),
                 runner.data().display().to_string(),
@@ -817,12 +821,12 @@ impl PrepSceneFormats {
                 bench_runner::joined(&p.threads, ","),
             ];
             args.extend(runner.timed(p.samples, p.seed));
-            let value = runner.part(base, "parallel", &args, "parallel")?;
+            let value = runner.part(base, fields::PARALLEL, &args, fields::PARALLEL)?;
             progress.out.insert("q_sc2_raw".into(), value);
-            progress.done(context, json!({ "part": "parallel" }))?;
+            progress.done(context, json!({ fields::PART: fields::PARALLEL }))?;
         }
 
-        if p.runs_part("floats") {
+        if p.runs_part(fields::FLOATS) {
             let mut args = vec![
                 "--timing-values".into(),
                 p.float_timing_values.to_string(),
@@ -832,12 +836,12 @@ impl PrepSceneFormats {
                 p.seed.to_string(),
             ];
             args.extend(runner.timed(p.samples, p.seed));
-            let value = runner.part(base, "floats", &args, "floats")?;
+            let value = runner.part(base, fields::FLOATS, &args, fields::FLOATS)?;
             progress.out.insert("q_sc4_floats_raw".into(), value);
-            progress.done(context, json!({ "part": "floats" }))?;
+            progress.done(context, json!({ fields::PART: fields::FLOATS }))?;
         }
 
-        if p.runs_part("write") {
+        if p.runs_part(fields::WRITE) {
             let mut args = vec![
                 "--objects".into(),
                 p.largest().to_string(),
@@ -845,12 +849,12 @@ impl PrepSceneFormats {
                 p.seed.to_string(),
             ];
             args.extend(runner.timed(p.samples, p.seed));
-            let value = runner.part(base, "write", &args, "write")?;
+            let value = runner.part(base, fields::WRITE, &args, fields::WRITE)?;
             progress.out.insert("q_sc4_write_raw".into(), value);
-            progress.done(context, json!({ "part": "write" }))?;
+            progress.done(context, json!({ fields::PART: fields::WRITE }))?;
         }
 
-        if p.runs_part("merge") {
+        if p.runs_part(fields::MERGE) {
             let args = vec![
                 "--trials".into(),
                 p.merge_trials.to_string(),
@@ -863,22 +867,26 @@ impl PrepSceneFormats {
                 "--seed".into(),
                 p.seed.to_string(),
                 "--scratch".into(),
-                runner.run_folder.join("merge").display().to_string(),
+                runner.run_folder.join(fields::MERGE).display().to_string(),
                 "--git".into(),
                 p.git.clone(),
                 "--threads".into(),
                 p.merge_threads.to_string(),
             ];
-            let value = runner.part(base, "merge", &args, "merge")?;
+            let value = runner.part(base, fields::MERGE, &args, fields::MERGE)?;
             progress.out.insert("q_sc5".into(), value);
-            progress.done(context, json!({ "part": "merge" }))?;
+            progress.done(context, json!({ fields::PART: fields::MERGE }))?;
         }
 
-        let durable_filesystem = if p.runs_part("durable") {
+        let durable_filesystem = if p.runs_part(fields::DURABLE) {
             let run_folder = durable_run.as_ref().unwrap_or(&scratch_run);
             let args = vec![
                 "--dir".into(),
-                run_folder.path().join("durable").display().to_string(),
+                run_folder
+                    .path()
+                    .join(fields::DURABLE)
+                    .display()
+                    .to_string(),
                 "--counts".into(),
                 bench_runner::joined(&p.durable_counts, ","),
                 "--sizes".into(),
@@ -891,9 +899,9 @@ impl PrepSceneFormats {
                 p.seed.to_string(),
             ];
             let filesystem = filesystem_of(&p.durable_dir.folder);
-            let value = runner.part(base, "durable", &args, "durable")?;
+            let value = runner.part(base, fields::DURABLE, &args, fields::DURABLE)?;
             progress.out.insert("q_sc6_raw".into(), value);
-            progress.done(context, json!({ "part": "durable" }))?;
+            progress.done(context, json!({ fields::PART: fields::DURABLE }))?;
             filesystem
         } else {
             Value::Null
@@ -906,14 +914,14 @@ impl PrepSceneFormats {
             "builds": self.builds,
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
-            "scratch": {
-                "folder": p.scratch.folder.display().to_string(),
+            fields::SCRATCH: {
+                fields::FOLDER: p.scratch.folder.display().to_string(),
                 "filesystem": filesystem,
                 LEFT_AND_REMOVED: left,
                 "removed_at_the_end": true,
             },
-            "durable": {
-                "folder": p.durable_dir.folder.display().to_string(),
+            fields::DURABLE: {
+                fields::FOLDER: p.durable_dir.folder.display().to_string(),
                 "filesystem": durable_filesystem,
                 LEFT_AND_REMOVED: durable_left,
             },
@@ -956,7 +964,7 @@ fn peak_runs(runner: &Runner, p: &Params, n: u64, case: &str) -> Result<Value, S
         let output = Command::new(&p.time)
             .arg("-l")
             .arg(program(&runner.context.root, base))
-            .args(["peak", "--dir"])
+            .args([fields::PEAK, "--dir"])
             .arg(runner.data())
             .args([
                 "--objects",
@@ -982,13 +990,13 @@ fn peak_runs(runner: &Runner, p: &Params, n: u64, case: &str) -> Result<Value, S
             &format!("the peak of {case} at {n}"),
             &String::from_utf8_lossy(&output.stdout),
         )?;
-        if let Err(why) = built_as_asked(runner.cpu, base, &printed["compiled"]) {
+        if let Err(why) = built_as_asked(runner.cpu, base, &printed[fields::COMPILED]) {
             return Err(Stop::Failed(format!(
                 "the peak of {case} at {n} ran a build other than {}: {why}",
                 base.name
             )));
         }
-        reading = printed["result"].take();
+        reading = printed[fields::RESULT].take();
     }
     let value = json!({
         "footprint": bench_runner::spread(&footprints),
@@ -1023,12 +1031,18 @@ mod tests {
             .unwrap_or("");
         // Each case's form, in the order of the table, without the spaces rustfmt puts.
         let flat: String = table.split_whitespace().collect();
-        let found: Vec<&str> = flat
-            .split("form:\"")
+        // Each form is a name of the file both share (`fields::JSONL`), or written (`"toml"`).
+        let found: Vec<String> = flat
+            .split("form:")
             .skip(1)
-            .filter_map(|c| c.split('"').next())
+            .filter_map(|c| c.split(',').next())
+            .map(|c| {
+                c.trim_start_matches("fields::")
+                    .trim_matches('"')
+                    .to_lowercase()
+            })
             .collect();
-        let ours: Vec<&str> = READ_CASES.iter().map(|c| form_of(c)).collect();
+        let ours: Vec<&str> = forms::READ_CASES.iter().map(|c| form_of(c)).collect();
         assert_eq!(found, ours);
     }
 

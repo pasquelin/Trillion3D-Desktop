@@ -1,6 +1,7 @@
 //! The settings of the bench: each one a variable with a default, read and checked before the
 //! lock and the build. The machine side's own settings are `bench-runner`'s.
 
+use crate::fields;
 use bench_runner::{DERIVED, Stop, setting_text, whole_setting, wholes_setting_in};
 use serde_json::{Value, json};
 
@@ -15,17 +16,17 @@ pub const FORMS: [&str; 5] = ["W1", "W2", "W3", "W4-default", "W4-spin-hint"];
 /// (`frame.md` amendment 32 point 3).
 pub const WAKES: [&str; 5] = ["B1", "B2", "B3", "B1F", "B1F-store"];
 /// The states of the waker of part B: sleeping, or computing, between two wakes.
-pub const WAKER_STATES: [&str; 2] = ["idle", "computing"];
+pub const WAKER_STATES: [&str; 2] = [fields::IDLE, fields::COMPUTING];
 /// The states of the conductor of part B when the wake comes: in its wait, or spinning.
-pub const CONDUCTOR_STATES: [&str; 2] = ["asleep", "awake"];
+pub const CONDUCTOR_STATES: [&str; 2] = [fields::ASLEEP, fields::AWAKE];
 pub const PASSES: [&str; 2] = ["D1", "D2"];
 /// The classes of the waiting threads of part A, one thread each: none posed (the class of a new
 /// thread), or the highest of the platform (`frame.md` §3.5, Q-W2). Two classes are measured in
 /// the same launch, in turn, and read against each other (`rules.rs`, `conductor_class`).
-pub const CONDUCTOR_CLASSES: [&str; 2] = ["unset", "critical"];
+pub const CONDUCTOR_CLASSES: [&str; 2] = [fields::UNSET, fields::CRITICAL];
 /// The classes by default: none posed, on a new thread; the published measure waited on the
 /// main thread.
-const DEFAULT_CONDUCTOR_CLASSES: [&str; 1] = ["unset"];
+const DEFAULT_CONDUCTOR_CLASSES: [&str; 1] = [fields::UNSET];
 /// "No deadline" in the list of periods of part C.
 pub const NO_DEADLINE: &str = "none";
 
@@ -136,11 +137,35 @@ fn count(name: &str, auto: u64) -> Result<(u64, String), Stop> {
     })
 }
 
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `a_conductor_classes`.
+const A_CONDUCTOR_CLASSES_VAR: &str = "T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES";
+/// The variable of the setting `b_kept_percent`.
+const B_KEPT_PERCENT_VAR: &str = "T3DD_PREP_FRAME_B_KEPT_PERCENT";
+/// The variable of the setting `b_round_wakes`.
+const B_ROUND_WAKES_VAR: &str = "T3DD_PREP_FRAME_B_ROUND_WAKES";
+/// The variable of the setting `b_wakes`.
+const B_WAKES_VAR: &str = "T3DD_PREP_FRAME_B_WAKES";
+/// The variable of the setting `c_periods_ns`.
+const C_PERIODS_NS_VAR: &str = "T3DD_PREP_FRAME_C_PERIODS_NS";
+/// The variable of the setting `c_seconds`.
+const C_SECONDS_VAR: &str = "T3DD_PREP_FRAME_C_SECONDS";
+/// The variable of the setting `c_top_interval_s`.
+const C_TOP_INTERVAL_S_VAR: &str = "T3DD_PREP_FRAME_C_TOP_INTERVAL_S";
+/// The variable of the setting `d_runs`.
+const D_RUNS_VAR: &str = "T3DD_PREP_FRAME_D_RUNS";
+/// The variable of the setting `d_samples`.
+const D_SAMPLES_VAR: &str = "T3DD_PREP_FRAME_D_SAMPLES";
+/// The variable of the setting `d_sizes`.
+const D_SIZES_VAR: &str = "T3DD_PREP_FRAME_D_SIZES";
+/// The variable of the setting `parts`.
+const PARTS_VAR: &str = "T3DD_PREP_FRAME_PARTS";
+
 /// `T3DD_PREP_FRAME_B_KEPT_PERCENT` as read, refused past the whole.
 fn at_most_whole(kept_percent: u64) -> Result<u64, Stop> {
     if kept_percent > bench_runner::WHOLE_PERCENT {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_FRAME_B_KEPT_PERCENT must be at most {}, not {kept_percent}",
+            "{B_KEPT_PERCENT_VAR} must be at most {}, not {kept_percent}",
             bench_runner::WHOLE_PERCENT
         )));
     }
@@ -153,8 +178,8 @@ fn at_most_whole(kept_percent: u64) -> Result<u64, Stop> {
 fn whole_rounds(wakes: u64, round_wakes: u64) -> Result<(u64, u64), Stop> {
     if wakes > round_wakes && !wakes.is_multiple_of(round_wakes) {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_FRAME_B_WAKES ({wakes}) must be a multiple of \
-             T3DD_PREP_FRAME_B_ROUND_WAKES ({round_wakes}): a shorter last round would weigh as \
+            "{B_WAKES_VAR} ({wakes}) must be a multiple of \
+             {B_ROUND_WAKES_VAR} ({round_wakes}): a shorter last round would weigh as \
              much as a whole one in the p99 per round"
         )));
     }
@@ -179,8 +204,8 @@ fn variant_parts(parts: &[&str], conductor_classes: &[&str]) -> Vec<String> {
 fn classes_need_part_a(parts: &[&str], conductor_classes: &[&str]) -> Result<(), Stop> {
     if conductor_classes != DEFAULT_CONDUCTOR_CLASSES && !parts.contains(&"A") {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES={} asks for part A, which \
-             T3DD_PREP_FRAME_PARTS leaves out",
+            "{A_CONDUCTOR_CLASSES_VAR}={} asks for part A, which \
+             {PARTS_VAR} leaves out",
             conductor_classes.join(",")
         )));
     }
@@ -190,11 +215,11 @@ fn classes_need_part_a(parts: &[&str], conductor_classes: &[&str]) -> Result<(),
 /// The performance cores, as the system gives them; `None` on a machine with one kind of core
 /// or none read.
 fn performance_cores() -> Option<u64> {
-    bench_runner::sysctl_number("hw.perflevel0.logicalcpu").filter(|&n| n >= 1)
+    bench_runner::sysctl_number(bench_runner::PERFORMANCE_LOGICAL_CORES_KEY).filter(|&n| n >= 1)
 }
 
 pub fn read(trial: bool) -> Result<Settings, Stop> {
-    let parts = names("T3DD_PREP_FRAME_PARTS", &PARTS, &PARTS)?;
+    let parts = names(PARTS_VAR, &PARTS, &PARTS)?;
     let seed = whole_setting("T3DD_PREP_FRAME_SEED", DEFAULT_SEED, 0)?;
     let steps_per_second = whole_setting(
         "T3DD_PREP_FRAME_STEPS_PER_SECOND",
@@ -241,60 +266,60 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         .collect();
     let least_waits = bench_runner::least_in(trial, LEAST_WAITS);
     let conductor_classes = names(
-        "T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES",
+        A_CONDUCTOR_CLASSES_VAR,
         &DEFAULT_CONDUCTOR_CLASSES,
         &CONDUCTOR_CLASSES,
     )?;
     classes_need_part_a(&parts, &conductor_classes)?;
     let tick_change_count = bench_runner::own_clock_step_changes(TICK_CHANGES, &setting_text)?;
     let a = json!({
-        "conductor_classes": conductor_classes,
-        "tick_changes": tick_change_count,
-        "forms": forms,
+        fields::CONDUCTOR_CLASSES: conductor_classes,
+        fields::TICK_CHANGES: tick_change_count,
+        fields::FORMS: forms,
         "margins_us": margins,
-        "deadlines_ns": wholes_setting_in(&setting_text, "T3DD_PREP_FRAME_A_DEADLINES_NS", DEFAULT_DEADLINES_NS, 1)?,
-        "waits": whole_setting("T3DD_PREP_FRAME_A_WAITS", DEFAULT_WAITS, least_waits)?,
-        "series_limit_ns": whole_setting("T3DD_PREP_FRAME_A_SERIES_LIMIT_S", DEFAULT_SERIES_LIMIT_S, 1)?
+        fields::DEADLINES_NS: wholes_setting_in(&setting_text, "T3DD_PREP_FRAME_A_DEADLINES_NS", DEFAULT_DEADLINES_NS, 1)?,
+        fields::WAITS: whole_setting("T3DD_PREP_FRAME_A_WAITS", DEFAULT_WAITS, least_waits)?,
+        fields::SERIES_LIMIT_NS: whole_setting("T3DD_PREP_FRAME_A_SERIES_LIMIT_S", DEFAULT_SERIES_LIMIT_S, 1)?
             .saturating_mul(NANOS_PER_SECOND),
-        "round_waits": whole_setting("T3DD_PREP_FRAME_A_ROUND_WAITS", DEFAULT_ROUND_WAITS, 1)?,
-        "grid_hz": wholes_setting_in(&setting_text, "T3DD_PREP_FRAME_A_GRID_HZ", DEFAULT_GRID_HZ, 1)?,
-        "grid_seconds": whole_setting("T3DD_PREP_FRAME_A_GRID_SECONDS", DEFAULT_GRID_SECONDS, 1)?,
-        "warmup_waits": whole_setting("T3DD_PREP_FRAME_A_WARMUP_WAITS", DEFAULT_WARMUP_WAITS, 0)?,
-        "settle_ms": whole_setting("T3DD_PREP_FRAME_A_SETTLE_MS", DEFAULT_SETTLE_MS, 0)?,
-        "p99_9_least_waits": LEAST_WAITS,
-        "seed": seed,
+        fields::ROUND_WAITS: whole_setting("T3DD_PREP_FRAME_A_ROUND_WAITS", DEFAULT_ROUND_WAITS, 1)?,
+        fields::GRID_HZ: wholes_setting_in(&setting_text, "T3DD_PREP_FRAME_A_GRID_HZ", DEFAULT_GRID_HZ, 1)?,
+        fields::GRID_SECONDS: whole_setting("T3DD_PREP_FRAME_A_GRID_SECONDS", DEFAULT_GRID_SECONDS, 1)?,
+        fields::WARMUP_WAITS: whole_setting("T3DD_PREP_FRAME_A_WARMUP_WAITS", DEFAULT_WARMUP_WAITS, 0)?,
+        fields::SETTLE_MS: whole_setting("T3DD_PREP_FRAME_A_SETTLE_MS", DEFAULT_SETTLE_MS, 0)?,
+        fields::P99_9_LEAST_WAITS: LEAST_WAITS,
+        fields::SEED: seed,
     });
 
     // Part B.
     let least_wakes = bench_runner::least_in(trial, LEAST_B_WAKES);
     let kept_percent = at_most_whole(whole_setting(
-        "T3DD_PREP_FRAME_B_KEPT_PERCENT",
+        B_KEPT_PERCENT_VAR,
         DEFAULT_B_KEPT_PERCENT,
         1,
     )?)?;
     let (wakes, round_wakes) = whole_rounds(
-        whole_setting("T3DD_PREP_FRAME_B_WAKES", DEFAULT_B_WAKES, least_wakes)?,
-        whole_setting("T3DD_PREP_FRAME_B_ROUND_WAKES", DEFAULT_B_ROUND_WAKES, 1)?,
+        whole_setting(B_WAKES_VAR, DEFAULT_B_WAKES, least_wakes)?,
+        whole_setting(B_ROUND_WAKES_VAR, DEFAULT_B_ROUND_WAKES, 1)?,
     )?;
     let b = json!({
-        "mechanisms": names("T3DD_PREP_FRAME_B_WAKES_COMPARED", &WAKES, &WAKES)?,
-        "waker_states": names("T3DD_PREP_FRAME_B_WAKER_STATES", &WAKER_STATES, &WAKER_STATES)?,
-        "conductor_states": names("T3DD_PREP_FRAME_B_CONDUCTOR_STATES", &CONDUCTOR_STATES, &CONDUCTOR_STATES)?,
-        "wakes": wakes,
-        "round_wakes": round_wakes,
-        "warmup_wakes": whole_setting("T3DD_PREP_FRAME_B_WARMUP_WAKES", DEFAULT_B_WARMUP_WAKES, 0)?,
-        "settle_us": whole_setting("T3DD_PREP_FRAME_B_SETTLE_US", DEFAULT_B_SETTLE_US, 1)?,
-        "channel_capacity": whole_setting("T3DD_PREP_FRAME_B_CHANNEL_CAPACITY", DEFAULT_B_CHANNEL_CAPACITY, 1)?,
-        "timeout_ms": whole_setting("T3DD_PREP_FRAME_B_TIMEOUT_MS", DEFAULT_B_TIMEOUT_MS, 1)?,
-        "clock_pairs": whole_setting("T3DD_PREP_FRAME_B_CLOCK_PAIRS", DEFAULT_B_CLOCK_PAIRS, 1)?,
-        "kept_percent": kept_percent,
-        "tick_changes": tick_change_count,
-        "seed": seed,
+        fields::MECHANISMS: names("T3DD_PREP_FRAME_B_WAKES_COMPARED", &WAKES, &WAKES)?,
+        fields::WAKER_STATES: names("T3DD_PREP_FRAME_B_WAKER_STATES", &WAKER_STATES, &WAKER_STATES)?,
+        fields::CONDUCTOR_STATES: names("T3DD_PREP_FRAME_B_CONDUCTOR_STATES", &CONDUCTOR_STATES, &CONDUCTOR_STATES)?,
+        fields::WAKES: wakes,
+        fields::ROUND_WAKES: round_wakes,
+        fields::WARMUP_WAKES: whole_setting("T3DD_PREP_FRAME_B_WARMUP_WAKES", DEFAULT_B_WARMUP_WAKES, 0)?,
+        fields::SETTLE_US: whole_setting("T3DD_PREP_FRAME_B_SETTLE_US", DEFAULT_B_SETTLE_US, 1)?,
+        fields::CHANNEL_CAPACITY: whole_setting("T3DD_PREP_FRAME_B_CHANNEL_CAPACITY", DEFAULT_B_CHANNEL_CAPACITY, 1)?,
+        fields::TIMEOUT_MS: whole_setting("T3DD_PREP_FRAME_B_TIMEOUT_MS", DEFAULT_B_TIMEOUT_MS, 1)?,
+        fields::CLOCK_PAIRS: whole_setting("T3DD_PREP_FRAME_B_CLOCK_PAIRS", DEFAULT_B_CLOCK_PAIRS, 1)?,
+        fields::KEPT_PERCENT: kept_percent,
+        fields::TICK_CHANGES: tick_change_count,
+        fields::SEED: seed,
     });
 
     // Part C: "none" is written 0 for the sleeper.
-    let periods_text = setting_text("T3DD_PREP_FRAME_C_PERIODS_NS")?
-        .unwrap_or_else(|| DEFAULT_C_PERIODS_NS.into());
+    let periods_text =
+        setting_text(C_PERIODS_NS_VAR)?.unwrap_or_else(|| DEFAULT_C_PERIODS_NS.into());
     let mut c_periods_ns = Vec::new();
     for item in bench_runner::list_items(&periods_text) {
         let period = if item == NO_DEADLINE {
@@ -304,7 +329,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
                 Ok(n) if n >= 1 => n,
                 _ => {
                     return Err(Stop::Usage(format!(
-                        "T3DD_PREP_FRAME_C_PERIODS_NS: '{item}' is neither '{NO_DEADLINE}' nor a \
+                        "{C_PERIODS_NS_VAR}: '{item}' is neither '{NO_DEADLINE}' nor a \
                          whole number of nanoseconds"
                     )));
                 }
@@ -314,18 +339,14 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
             c_periods_ns.push(period);
         }
     }
-    let c_seconds = whole_setting("T3DD_PREP_FRAME_C_SECONDS", DEFAULT_C_SECONDS, 1)?;
-    let c_top_interval_s = whole_setting(
-        "T3DD_PREP_FRAME_C_TOP_INTERVAL_S",
-        DEFAULT_C_TOP_INTERVAL_S,
-        1,
-    )?;
+    let c_seconds = whole_setting(C_SECONDS_VAR, DEFAULT_C_SECONDS, 1)?;
+    let c_top_interval_s = whole_setting(C_TOP_INTERVAL_S_VAR, DEFAULT_C_TOP_INTERVAL_S, 1)?;
     // `top` takes `seconds / interval + 1` samples: the interval must divide the duration, or
     // fewer seconds would be watched than announced.
     if c_seconds % c_top_interval_s != 0 {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_FRAME_C_TOP_INTERVAL_S ({c_top_interval_s}) must divide \
-             T3DD_PREP_FRAME_C_SECONDS ({c_seconds})"
+            "{C_TOP_INTERVAL_S_VAR} ({c_top_interval_s}) must divide \
+             {C_SECONDS_VAR} ({c_seconds})"
         )));
     }
     let c_settle_s = whole_setting("T3DD_PREP_FRAME_C_SETTLE_S", DEFAULT_C_SETTLE_S, 0)?;
@@ -349,7 +370,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     )?;
     if frame_workers_from == DERIVED {
         frame_workers_from = match performance {
-            Some(_) => format!("{DERIVED}: hw.perflevel0.logicalcpu"),
+            Some(_) => format!("{DERIVED}: {}", bench_runner::PERFORMANCE_LOGICAL_CORES_KEY),
             None => format!("{DERIVED}: available parallelism"),
         };
     }
@@ -358,36 +379,32 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         threads.push(frame_workers);
     }
     threads.sort_unstable();
-    let sizes = wholes_setting_in(&setting_text, "T3DD_PREP_FRAME_D_SIZES", DEFAULT_D_SIZES, 1)?;
+    let sizes = wholes_setting_in(&setting_text, D_SIZES_VAR, DEFAULT_D_SIZES, 1)?;
     if let Some(big) = sizes.iter().find(|&&n| n > LARGEST_D_SIZE) {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_FRAME_D_SIZES: {big} is above {LARGEST_D_SIZE}"
+            "{D_SIZES_VAR}: {big} is above {LARGEST_D_SIZE}"
         )));
     }
     let least_samples = bench_runner::least_in(trial, LEAST_D_SAMPLES);
-    let samples = whole_setting(
-        "T3DD_PREP_FRAME_D_SAMPLES",
-        DEFAULT_D_SAMPLES,
-        least_samples,
-    )?;
-    let runs = whole_setting("T3DD_PREP_FRAME_D_RUNS", DEFAULT_D_RUNS, 1)?;
+    let samples = whole_setting(D_SAMPLES_VAR, DEFAULT_D_SAMPLES, least_samples)?;
+    let runs = whole_setting(D_RUNS_VAR, DEFAULT_D_RUNS, 1)?;
     if runs > samples {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_FRAME_D_RUNS ({runs}) must not exceed T3DD_PREP_FRAME_D_SAMPLES ({samples})"
+            "{D_RUNS_VAR} ({runs}) must not exceed {D_SAMPLES_VAR} ({samples})"
         )));
     }
     let d = json!({
-        "passes": names("T3DD_PREP_FRAME_D_PASSES", &PASSES, &PASSES)?,
-        "sizes": sizes,
-        "threads": threads,
-        "runs": runs,
-        "samples": samples,
-        "sample_ms": whole_setting("T3DD_PREP_FRAME_D_SAMPLE_MS", DEFAULT_D_SAMPLE_MS, 1)?,
-        "warmup_ms": whole_setting("T3DD_PREP_FRAME_D_WARMUP_MS", DEFAULT_D_WARMUP_MS, 1)?,
-        "warmup_batches_compared": whole_setting("T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED", DEFAULT_D_WARMUP_BATCHES_COMPARED, 1)?,
-        "least_batch_us": whole_setting("T3DD_PREP_FRAME_D_LEAST_BATCH_US", DEFAULT_D_LEAST_BATCH_US, 1)?,
-        "tick_changes": tick_change_count,
-        "seed": seed,
+        fields::PASSES: names("T3DD_PREP_FRAME_D_PASSES", &PASSES, &PASSES)?,
+        fields::SIZES: sizes,
+        fields::THREADS: threads,
+        fields::RUNS: runs,
+        fields::SAMPLES: samples,
+        fields::SAMPLE_MS: whole_setting("T3DD_PREP_FRAME_D_SAMPLE_MS", DEFAULT_D_SAMPLE_MS, 1)?,
+        fields::WARMUP_MS: whole_setting("T3DD_PREP_FRAME_D_WARMUP_MS", DEFAULT_D_WARMUP_MS, 1)?,
+        fields::WARMUP_BATCHES_COMPARED: whole_setting("T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED", DEFAULT_D_WARMUP_BATCHES_COMPARED, 1)?,
+        fields::LEAST_BATCH_US: whole_setting("T3DD_PREP_FRAME_D_LEAST_BATCH_US", DEFAULT_D_LEAST_BATCH_US, 1)?,
+        fields::TICK_CHANGES: tick_change_count,
+        fields::SEED: seed,
     });
 
     Ok(Settings {
@@ -420,11 +437,11 @@ impl Settings {
     pub fn written(&self) -> Value {
         json!({
             "parts": self.parts,
-            "seed": self.seed,
+            fields::SEED: self.seed,
             "steps_per_second": self.steps_per_second,
             "images_per_second": self.images_per_second,
             "a": self.a,
-            "a_loads": self.loads.iter().map(|(l, t)| json!({ "load": l, "load_threads": t })).collect::<Vec<_>>(),
+            "a_loads": self.loads.iter().map(|(l, t)| json!({ fields::LOAD: l, fields::LOAD_THREADS: t })).collect::<Vec<_>>(),
             "b": self.b,
             "c": {
                 "periods_ns": self.c_periods_ns,
@@ -436,7 +453,7 @@ impl Settings {
             "d": self.d,
             "d_frame_workers": self.frame_workers,
             "d_frame_workers_from": self.frame_workers_from,
-            "available_parallelism": bench_runner::pair::units_or_one(),
+            fields::AVAILABLE_PARALLELISM: bench_runner::pair::units_or_one(),
         })
     }
 }

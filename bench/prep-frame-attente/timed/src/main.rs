@@ -54,7 +54,7 @@ fn compiled() -> Value {
         "native_accuracy_ns": sleeper.native_accuracy_ns(),
         "spin_strategy": format!("{:?}", sleeper.spin_strategy()),
     });
-    compiled["available_parallelism"] = json!(bench_runner::pair::units());
+    compiled[fields::AVAILABLE_PARALLELISM] = json!(bench_runner::pair::units());
     compiled
 }
 
@@ -67,14 +67,14 @@ fn run() -> Result<(), String> {
     ])?;
     // The sleeper answers on the standard input and output, as its bench speaks to it: no result
     // to write.
-    if !launch.describes() && launch.text(bench_runner::PART_OPTION)? == "sleeper" {
+    if !launch.describes() && launch.text(bench_runner::PART_OPTION)? == fields::SLEEPER {
         return sleeper::run(&ParamsReader::new(&launch.params()?));
     }
     launch.answer(&compiled, Some(bench_runner::OUTPUT_OPTION), &|reader| {
         let (summary, raw) = match launch.text(bench_runner::PART_OPTION)? {
-            "waits" => waits::run(reader)?,
-            "wakes" => wake::run(reader)?,
-            "memory" => memory::run(reader)?,
+            fields::WAITS => waits::run(reader)?,
+            fields::WAKES => wake::run(reader)?,
+            fields::MEMORY => memory::run(reader)?,
             part => return Err(bench_runner::unknown("part", part)),
         };
         launch.write("--raw", &raw)?;

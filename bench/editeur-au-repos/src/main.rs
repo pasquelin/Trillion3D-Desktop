@@ -181,6 +181,10 @@ fn ps_time(text: &str) -> Option<CpuTime> {
     })
 }
 
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `cpu_most_ms`.
+const CPU_MOST_MS_VAR: &str = "T3DD_EDITEUR_AU_REPOS_CPU_MOST_MS";
+
 /// The step `step_ms` the processor time is read to, refused when it is not finer than `most_ms`,
 /// the bound of C-5 it is held to: a reading as coarse as the bound could not tell a program
 /// asleep from one that is not.
@@ -188,7 +192,7 @@ fn fine_enough(step_ms: f64, most_ms: u64) -> Result<(), Stop> {
     if step_ms >= most_ms as f64 {
         return Err(Stop::Refused(format!(
             "the time of the processor is read to {step_ms} ms here, not finer than the bound of \
-             C-5, {most_ms} ms (T3DD_EDITEUR_AU_REPOS_CPU_MOST_MS)"
+             C-5, {most_ms} ms ({CPU_MOST_MS_VAR})"
         )));
     }
     Ok(())
@@ -242,8 +246,7 @@ impl Bench for AtRest {
             SETTLE_S_LEAST,
         )?;
         let rest_s = whole_setting("T3DD_EDITEUR_AU_REPOS_REST_S", REST_S_DEFAULT, REST_S_LEAST)?;
-        let cpu_most_ms =
-            whole_setting("T3DD_EDITEUR_AU_REPOS_CPU_MOST_MS", CPU_MOST_MS_DEFAULT, 0)?;
+        let cpu_most_ms = whole_setting(CPU_MOST_MS_VAR, CPU_MOST_MS_DEFAULT, 0)?;
         // The step the processor time is read to, checked before anything is launched.
         let cpu_step_ms = cpu_step_ms()?;
         fine_enough(cpu_step_ms, cpu_most_ms)?;

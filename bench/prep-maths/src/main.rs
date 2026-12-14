@@ -43,6 +43,9 @@
 // The widest group of a loop, one file for the command and the loops.
 #[path = "../kernels/src/group.rs"]
 mod group;
+// The names both sides write, one file for both.
+#[path = "../kernels/src/fields.rs"]
+mod fields;
 
 use bench_runner::{
     Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, Replays, Stop, TimedProgram, git,
@@ -69,21 +72,21 @@ const VARIANTS: [Variant; 3] = [
         name: bench_runner::preparatory_cpu_level!(),
         cpu: bench_runner::PREPARATORY_CPU_LEVEL,
         features: "",
-        timed: "all",
+        timed: fields::ALL,
     },
     // glam without its SIMD paths (Q-M5).
     Variant {
         name: concat!(bench_runner::preparatory_cpu_level!(), "-glam-scalar"),
         cpu: bench_runner::PREPARATORY_CPU_LEVEL,
         features: "glam-scalar",
-        timed: "glam",
+        timed: fields::GLAM,
     },
     // The floor of the engine, single precision only (Q-M6).
     Variant {
         name: "apple-m1",
         cpu: "apple-m1",
         features: "",
-        timed: "f32",
+        timed: fields::F32,
     },
 ];
 
@@ -219,11 +222,21 @@ impl PrepMaths {
     }
 }
 
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `runs`.
+const RUNS_VAR: &str = "T3DD_PREP_MATHS_RUNS";
+/// The variable of the setting `samples`.
+const SAMPLES_VAR: &str = "T3DD_PREP_MATHS_SAMPLES";
+/// The variable of the setting `sizes`.
+const SIZES_VAR: &str = "T3DD_PREP_MATHS_SIZES";
+/// The variable of the setting `t3dd_trillion3d_motor`.
+const TRILLION3D_MOTOR_VAR: &str = "T3DD_TRILLION3D_MOTOR";
+
 /// The repository of Trillion3D: the one `T3DD_TRILLION3D_MOTOR` names, or the sibling of the
 /// main working tree; canonical, so that the link resolves the same from every folder.
 fn locate(root: &Path) -> Result<(PathBuf, &'static str), Stop> {
-    let (given, located_by) = match setting_text("T3DD_TRILLION3D_MOTOR")? {
-        Some(path) => (PathBuf::from(path), "T3DD_TRILLION3D_MOTOR"),
+    let (given, located_by) = match setting_text(TRILLION3D_MOTOR_VAR)? {
+        Some(path) => (PathBuf::from(path), TRILLION3D_MOTOR_VAR),
         None => {
             let common = git(
                 root,
@@ -237,7 +250,7 @@ fn locate(root: &Path) -> Result<(PathBuf, &'static str), Stop> {
     };
     let motor = given.canonicalize().map_err(|e| {
         Stop::Usage(format!(
-            "cannot find the repository of Trillion3D at {} ({e}); set T3DD_TRILLION3D_MOTOR",
+            "cannot find the repository of Trillion3D at {} ({e}); set {TRILLION3D_MOTOR_VAR}",
             given.display()
         ))
     })?;
@@ -252,23 +265,16 @@ fn locate(root: &Path) -> Result<(PathBuf, &'static str), Stop> {
 }
 
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
-    let sizes = sorted_wholes_setting(
-        "T3DD_PREP_MATHS_SIZES",
-        DEFAULT_SIZES,
-        2 * group::WIDEST_GROUP,
-    )?;
+    let sizes = sorted_wholes_setting(SIZES_VAR, DEFAULT_SIZES, 2 * group::WIDEST_GROUP)?;
     if sizes.iter().any(|n| n % group::WIDEST_GROUP != 0) {
-        return Err(Stop::Usage(format!(
-            "T3DD_PREP_MATHS_SIZES: {}",
-            group::sizes_rule()
-        )));
+        return Err(Stop::Usage(format!("{SIZES_VAR}: {}", group::sizes_rule())));
     }
     let least_samples = bench_runner::least_samples(trial);
-    let samples = whole_setting("T3DD_PREP_MATHS_SAMPLES", DEFAULT_SAMPLES, least_samples)?;
-    let runs = whole_setting("T3DD_PREP_MATHS_RUNS", DEFAULT_RUNS, 1)?;
+    let samples = whole_setting(SAMPLES_VAR, DEFAULT_SAMPLES, least_samples)?;
+    let runs = whole_setting(RUNS_VAR, DEFAULT_RUNS, 1)?;
     if runs > samples {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_MATHS_RUNS ({runs}) must not exceed T3DD_PREP_MATHS_SAMPLES ({samples})"
+            "{RUNS_VAR} ({runs}) must not exceed {SAMPLES_VAR} ({samples})"
         )));
     }
     let known: Vec<&str> = VARIANTS.iter().map(|v| v.name).collect();
@@ -338,7 +344,7 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
 fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> Result<(), String> {
     cpu.check_release_with(
         compiled,
-        &json!({ "glam_scalar_math": !variant.features.is_empty() }),
+        &json!({ fields::GLAM_SCALAR_MATH: !variant.features.is_empty() }),
     )
 }
 
@@ -355,14 +361,14 @@ impl Bench for PrepMaths {
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
         let written = json!({
-            "sizes": p.sizes,
-            "samples": p.samples,
+            fields::SIZES: p.sizes,
+            fields::SAMPLES: p.samples,
             "runs": p.runs,
-            "sample_ms": p.sample_ms,
-            "warmup_ms": p.warmup_ms,
-            "seed": p.seed,
+            fields::SAMPLE_MS: p.sample_ms,
+            fields::WARMUP_MS: p.warmup_ms,
+            fields::SEED: p.seed,
             "variants": p.variants.iter().map(|v| v.name).collect::<Vec<_>>(),
-            "loops": p.loops.as_deref().unwrap_or(&LOOP_NAMES),
+            fields::LOOPS: p.loops.as_deref().unwrap_or(&LOOP_NAMES),
             "trillion3d_located_by": p.located_by,
             "build_environment": p.recorded,
         });
@@ -382,7 +388,7 @@ impl Bench for PrepMaths {
             )));
         }
         let kernels = root.join(KERNELS);
-        let link = kernels.join("trillion3d-math");
+        let link = kernels.join(fields::TRILLION3D_MATH);
         match std::fs::symlink_metadata(&link) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 std::fs::remove_file(&link).map_err(bench_runner::failed_on(&link))?
@@ -399,10 +405,10 @@ impl Bench for PrepMaths {
             .map_err(bench_runner::failed_on(&link))?;
 
         let wanted = [
-            "glam",
-            "wide",
-            "ultraviolet",
-            "trillion3d-math",
+            fields::GLAM,
+            fields::WIDE,
+            fields::ULTRAVIOLET,
+            fields::TRILLION3D_MATH,
             "libm",
             "serde_json",
         ];
@@ -495,8 +501,8 @@ impl Bench for PrepMaths {
                 }
                 runs_log.push(json!({
                     "run": run,
-                    "variant": variant.name,
-                    "samples": samples,
+                    fields::VARIANT: variant.name,
+                    fields::SAMPLES: samples,
                     "conditions_after": context.machine.conditions(),
                 }));
                 outputs.push((variant, output));
@@ -520,7 +526,10 @@ impl Bench for PrepMaths {
         let (mut coverage, mut protocol) = (Value::Null, Value::Null);
         for (_, result) in &mut merged {
             summarise(result);
-            for (key, kept) in [("coverage", &mut coverage), ("protocol", &mut protocol)] {
+            for (key, kept) in [
+                (fields::COVERAGE, &mut coverage),
+                (fields::PROTOCOL, &mut protocol),
+            ] {
                 let removed = result.as_object_mut().and_then(|f| f.remove(key));
                 if kept.is_null()
                     && let Some(value) = removed
@@ -537,7 +546,7 @@ impl Bench for PrepMaths {
                     "name": v.name,
                     "cpu": v.cpu,
                     "features": v.features,
-                    "timed": v.timed,
+                    fields::TIMED: v.timed,
                     "build": self.replays.line(v.name)?,
                     "result": result,
                 }))
@@ -559,8 +568,8 @@ impl Bench for PrepMaths {
             "resolved_versions": self.versions,
             // Between two medians, no step of the clock given (`comparisons`).
             "noise_rule": noise_rule_text(),
-            "coverage": coverage,
-            "protocol": protocol,
+            fields::COVERAGE: coverage,
+            fields::PROTOCOL: protocol,
             "runs": runs_log,
             "comparisons": comparisons,
             "variants": variants,
@@ -571,29 +580,36 @@ impl Bench for PrepMaths {
 /// Adds the samples of `next`, a later run of the same variant, to `base` (already in the merged
 /// form, see [`first_run`]): case by case, size by size. A missing part is a failure, not a skip.
 fn merge_run(base: &mut Value, next: &Value) -> Result<(), String> {
-    for (case, other) in bench_runner::paired_cases(base, next, "variant")? {
+    for (case, other) in bench_runner::paired_cases(base, next, fields::VARIANT)? {
         // A run that fails a check exits in error and stops the bench before any merge: the
         // `check_failed` of the first run stands for all of them.
-        if other["check_failed"]
+        if other[fields::CHECK_FAILED]
             .as_array()
             .is_none_or(|f| !f.is_empty())
         {
-            return Err(format!("{}: a run failed its result check", case["id"]));
+            return Err(format!(
+                "{}: a run failed its result check",
+                case[fields::ID]
+            ));
         }
-        let Some(timings) = case["timings"].as_array_mut() else {
-            return Err(format!("{}: a run has no timings", case["id"]));
+        let Some(timings) = case[fields::TIMINGS].as_array_mut() else {
+            return Err(format!("{}: a run has no timings", case[fields::ID]));
         };
         for timing in timings {
-            let Some(more) = other["timings"]
+            let Some(more) = other[fields::TIMINGS]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|t| t["n"] == timing["n"])
+                .find(|t| t[fields::N] == timing[fields::N])
             else {
-                return Err(format!("{}: a run lacks n = {}", other["id"], timing["n"]));
+                return Err(format!(
+                    "{}: a run lacks n = {}",
+                    other[fields::ID],
+                    timing[fields::N]
+                ));
             };
-            bench_runner::merge_samples(timing, more, "samples_ns_per_element")
-                .map_err(|why| format!("{}: {why}", other["id"]))?;
+            bench_runner::merge_samples(timing, more, fields::SAMPLES_NS_PER_ELEMENT)
+                .map_err(|why| format!("{}: {why}", other[fields::ID]))?;
         }
     }
     Ok(())
@@ -602,28 +618,28 @@ fn merge_run(base: &mut Value, next: &Value) -> Result<(), String> {
 /// A timing of the first run of a variant put in the merged form: the passes per sample and the
 /// number of samples as lists, one entry per run.
 fn first_run(timing: &mut Value) {
-    let passes = timing["passes_per_sample"].take();
-    let count = timing["samples_ns_per_element"]
+    let passes = timing[fields::PASSES_PER_SAMPLE].take();
+    let count = timing[fields::SAMPLES_NS_PER_ELEMENT]
         .as_array()
         .map_or(0, Vec::len);
-    timing["passes_per_sample"] = json!([passes]);
+    timing[fields::PASSES_PER_SAMPLE] = json!([passes]);
     timing["samples_per_run"] = json!([count]);
 }
 
 /// Every timing of every case of a run.
 fn timings_mut(result: &mut Value) -> impl Iterator<Item = &mut Value> {
-    result["cases"]
+    result[fields::CASES]
         .as_array_mut()
         .into_iter()
         .flatten()
-        .flat_map(|case| case["timings"].as_array_mut().into_iter().flatten())
+        .flat_map(|case| case[fields::TIMINGS].as_array_mut().into_iter().flatten())
 }
 
 /// The statistics of every timing of `result`, over all its samples.
 fn summarise(result: &mut Value) {
     for timing in timings_mut(result) {
         let mut samples: Vec<f64> =
-            bench_runner::written_numbers(&timing["samples_ns_per_element"]);
+            bench_runner::written_numbers(&timing[fields::SAMPLES_NS_PER_ELEMENT]);
         samples.sort_by(f64::total_cmp);
         if samples.is_empty() {
             continue;
@@ -645,7 +661,7 @@ impl Timed<'_> {
     }
 
     fn label(&self) -> String {
-        format!("{}:{}", self.variant, self.field("id"))
+        format!("{}:{}", self.variant, self.field(fields::ID))
     }
 }
 
@@ -656,7 +672,7 @@ fn compare(runs: &[(&Variant, Value)]) -> Vec<Value> {
     let timed: Vec<Timed> = runs
         .iter()
         .flat_map(|(v, r)| {
-            r["cases"]
+            r[fields::CASES]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -668,29 +684,33 @@ fn compare(runs: &[(&Variant, Value)]) -> Vec<Value> {
         // Only what the build timed: the loops write timings only for those; the others (the
         // cases in double precision of `apple-m1`, those of the other libraries in
         // `apple-m2-glam-scalar`) come with an empty list, there for their exactness.
-        .filter(|t| t.case["timings"].as_array().is_some_and(|a| !a.is_empty()))
+        .filter(|t| t.case[fields::TIMINGS].as_array().is_some_and(|a| !a.is_empty()))
         .collect();
     let mut out = Vec::new();
     for a in &timed {
         for b in &timed {
-            let alike =
-                a.field("op") == b.field("op") && a.field("precision") == b.field("precision");
-            let same_id = a.field("id") == b.field("id");
+            let alike = a.field(fields::OP) == b.field(fields::OP)
+                && a.field(fields::PRECISION) == b.field(fields::PRECISION);
+            let same_id = a.field(fields::ID) == b.field(fields::ID);
             let question = match (
                 (a.variant, b.variant),
-                (a.field("candidate"), b.field("candidate")),
+                (a.field(fields::CANDIDATE), b.field(fields::CANDIDATE)),
             ) {
-                (("apple-m2", "apple-m2"), ("glam", "trillion3d-math")) if alike => "Q-M1",
-                (("apple-m2", "apple-m2"), ("wide", "glam")) if alike => "Q-M3",
-                (("apple-m2", "apple-m2"), ("ultraviolet", "wide")) if alike => "Q-M4",
+                (("apple-m2", "apple-m2"), (fields::GLAM, fields::TRILLION3D_MATH)) if alike => {
+                    "Q-M1"
+                }
+                (("apple-m2", "apple-m2"), (fields::WIDE, fields::GLAM)) if alike => "Q-M3",
+                (("apple-m2", "apple-m2"), (fields::ULTRAVIOLET, fields::WIDE)) if alike => "Q-M4",
                 // The rotation of a series by `wide` against the method of trillion3d-math, the
                 // fastest of the forms admitted (DEC-123); against glam, it is Q-M3.
-                (("apple-m2", "apple-m2"), ("wide", "trillion3d-math"))
-                    if alike && a.field("op") == ROTATION_LOOP =>
+                (("apple-m2", "apple-m2"), (fields::WIDE, fields::TRILLION3D_MATH))
+                    if alike && a.field(fields::OP) == ROTATION_LOOP =>
                 {
                     "DEC-123"
                 }
-                (("apple-m2", "apple-m2-glam-scalar"), ("glam", "glam")) if same_id => "Q-M5",
+                (("apple-m2", "apple-m2-glam-scalar"), (fields::GLAM, fields::GLAM)) if same_id => {
+                    "Q-M5"
+                }
                 (("apple-m2", "apple-m1"), _) if same_id => "Q-M6",
                 _ => continue,
             };
@@ -702,17 +722,17 @@ fn compare(runs: &[(&Variant, Value)]) -> Vec<Value> {
 
 /// The statistics of `case` at size `n`.
 fn at_size<'a>(case: &'a Value, n: &Value) -> Option<&'a Value> {
-    case["timings"]
+    case[fields::TIMINGS]
         .as_array()?
         .iter()
-        .find(|x| x["n"] == *n)
+        .find(|x| x[fields::N] == *n)
         .map(|x| &x["ns_per_element"])
 }
 
 fn pairs(question: &str, a: &Timed, b: &Timed) -> Vec<Value> {
     let mut out = Vec::new();
-    for at in a.case["timings"].as_array().into_iter().flatten() {
-        let Some(sb) = at_size(b.case, &at["n"]) else {
+    for at in a.case[fields::TIMINGS].as_array().into_iter().flatten() {
+        let Some(sb) = at_size(b.case, &at[fields::N]) else {
             continue;
         };
         let sa = &at["ns_per_element"];
@@ -730,7 +750,7 @@ fn pairs(question: &str, a: &Timed, b: &Timed) -> Vec<Value> {
             "question": question,
             "a": a.label(),
             "b": b.label(),
-            "n": at["n"],
+            fields::N: at[fields::N],
             "median_a": ma,
             "median_b": mb,
             "ratio_b_over_a": mb / ma,

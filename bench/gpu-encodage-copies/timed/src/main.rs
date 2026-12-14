@@ -19,6 +19,7 @@ mod device;
 #[cfg(target_os = "macos")]
 mod encode;
 // Read on the systems of Apple alone, where the shapes are played; its tests run everywhere.
+mod fields;
 #[cfg(any(target_os = "macos", test))]
 mod setup;
 #[cfg(target_os = "macos")]

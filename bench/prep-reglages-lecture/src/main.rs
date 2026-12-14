@@ -20,6 +20,9 @@
 
 mod rules;
 mod settings;
+// The names both sides write, one file for both.
+#[path = "../timed/src/fields.rs"]
+mod fields;
 
 use bench_runner::{Bench, Context, Stop, TimedBuild, TimedProgram, VariantOutput};
 use serde_json::{Value, json};
@@ -105,7 +108,7 @@ fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> 
         let verb = if topology.logical == 1 {
             "counts"
         } else {
-            "count"
+            fields::COUNT
         };
         format!(
             "the levels of the cores were not read on this machine: its {} {verb} as one level",
@@ -115,7 +118,7 @@ fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> 
     let readers = if most_readers == 1 {
         "reader"
     } else {
-        "readers"
+        fields::READERS
     };
     let all = logical_processors(topology.logical);
     // What this machine could still launch, by setting the counts: up to all its logical
@@ -128,7 +131,8 @@ fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> 
         };
         format!(
             "; this machine can launch more, up to its {all}, by setting \
-             T3DD_PREP_REGLAGES_LECTURE_READERS{past_the_level}"
+             {}{past_the_level}",
+            settings::READERS
         )
     } else {
         String::new()
@@ -138,8 +142,9 @@ fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> 
         "measured": false,
         "why": format!(
             "this run launched {most_readers} {readers} at most; {cores}; by default the counts \
-             follow that level (T3DD_PREP_REGLAGES_LECTURE_READERS=auto){room}; past its {all}, \
-             a machine with more measures them"
+             follow that level ({}=auto){room}; past its {all}, \
+             a machine with more measures them",
+            settings::READERS
         ),
     }));
     json!(entries)
@@ -152,7 +157,7 @@ fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> 
 /// traffic of that line instead of the read.
 fn lines_hold(machine_line: &Result<u64, String>, compiled: &Value) -> Result<(), String> {
     let line = line_read(machine_line)?;
-    match compiled["own_line_bytes"].as_u64() {
+    match compiled[fields::OWN_LINE_BYTES].as_u64() {
         Some(own) if line <= own => Ok(()),
         Some(own) => Err(format!(
             "the cache line of this machine is {line} bytes, wider than the {own} the timed \
@@ -160,7 +165,7 @@ fn lines_hold(machine_line: &Result<u64, String>, compiled: &Value) -> Result<()
         )),
         None => Err(format!(
             "the timed program reports no alignment of its sources ({})",
-            compiled["own_line_bytes"]
+            compiled[fields::OWN_LINE_BYTES]
         )),
     }
 }
@@ -233,7 +238,7 @@ impl PrepReading {
         let mut read = bench_runner::read_json(&output).map_err(Stop::Failed)?;
         Ok(json!({
             "launch": name,
-            "readers": readers,
+            fields::READERS: readers,
             "result": read["result"].take(),
             "conditions_after": context.machine.conditions(),
         }))

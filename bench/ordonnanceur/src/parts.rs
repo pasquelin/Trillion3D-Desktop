@@ -10,14 +10,12 @@
 //! any build, and written by its variable: a control and its measure compare them all. One
 //! exception: the counts of posters, read only when `retake` is played.
 
+use crate::fields::{self, BURST_FRAME, BURST_STOLEN, INBOX_WAITING, RETAKE_PREFIX};
 use bench_runner::{Stop, at_most, known_names_in, setting_text, whole_setting, wholes_setting_in};
 use serde_json::{Map, Value, json};
 
 /// The part played (bench.ordonnanceur.part).
 pub const PART: &str = "T3DD_ORDONNANCEUR_PART";
-/// The key of the parameters of the measured program that names the part it plays
-/// (`timed/src/main.rs`), apart from `part`, the bench's name of the part.
-pub const PROGRAM_PART: &str = "program_part";
 
 /// The paths of `fire` played (bench.ordonnanceur.fire.paths).
 const FIRE_PATHS: &str = "T3DD_ORDONNANCEUR_FIRE_PATHS";
@@ -59,28 +57,25 @@ const WAIT_LIMIT_MS: &str = "T3DD_ORDONNANCEUR_WAIT_LIMIT_MS";
 
 /// The paths of `fire`, in the order a launch plays them: the names of the measured program
 /// (`timed/src/fire.rs`, `Path::name`).
-pub const FIRE: &[&str] = &["periodic-given", "one-shot", "periodic-derived"];
-/// The path of `fire` whose lot is one round: a timer of one due fires once.
-pub const ONE_SHOT: &str = "one-shot";
+pub const FIRE: &[&str] = &[
+    fields::PERIODIC_GIVEN,
+    fields::ONE_SHOT,
+    fields::PERIODIC_DERIVED,
+];
 /// The paths of `bound` (`timed/src/bound.rs`).
-pub const BOUND: &[&str] = &["bound-nodes", "inbox-waiting", "inbox-away"];
-/// The path of `bound` whose lot is R runs of the graph.
-const BOUND_NODES_PATH: &str = "bound-nodes";
-/// The path of `bound` whose posts reach a conductor that waits.
-const INBOX_WAITING: &str = "inbox-waiting";
-/// The path of `bound` whose posts reach a conductor away.
-const INBOX_AWAY: &str = "inbox-away";
+pub const BOUND: &[&str] = &[
+    fields::BOUND_NODES,
+    fields::INBOX_WAITING,
+    fields::INBOX_AWAY,
+];
 /// The one path of `grain` (`timed/src/grain.rs`).
-pub const GRAIN: &[&str] = &["fine-grain"];
+pub const GRAIN: &[&str] = &[fields::FINE_GRAIN];
 /// The paths of `steal` (`timed/src/steal.rs`).
-pub const STEAL: &[&str] = &["burst-urgent", "burst-frame", "burst-stolen"];
-/// The path of `steal` that holds the empty case, whose gain C1 is for.
-const BURST_FRAME: &str = "burst-frame";
-/// The path of `steal` whose burst is stolen from the own queue of a worker, every shelf empty:
-/// the main case of C1.
-const BURST_STOLEN: &str = "burst-stolen";
-/// The name of a path of `retake` before its posters (`timed/src/retake.rs`).
-pub const RETAKE_PREFIX: &str = "retake-";
+pub const STEAL: &[&str] = &[
+    fields::BURST_URGENT,
+    fields::BURST_FRAME,
+    fields::BURST_STOLEN,
+];
 /// Fixed (structure): the one path of `task-end`, a chain of one participant alone (amendment
 /// 34 point 10 (2): posted « in the own queue of a participant alone »), the path of `retake`
 /// of one poster.
@@ -242,11 +237,11 @@ impl Part {
     /// Its name, in the settings and the result.
     pub fn name(self) -> &'static str {
         match self {
-            Part::Fire => "fire",
-            Part::Bound => "bound",
-            Part::Grain => "grain",
-            Part::Steal => "steal",
-            Part::Retake => "retake",
+            Part::Fire => fields::FIRE,
+            Part::Bound => fields::BOUND,
+            Part::Grain => fields::GRAIN,
+            Part::Steal => fields::STEAL,
+            Part::Retake => fields::RETAKE,
             Part::TaskEnd => "task-end",
         }
     }
@@ -286,8 +281,8 @@ impl Part {
                 change: "the inbox read without its borrow by its owner \
                          (docs/design/ordonnanceur.md, amendment 40 point 5)",
                 no_gain: NOT_CODED,
-                proves: |path| path == BOUND_NODES_PATH || path == INBOX_WAITING,
-                proving_paths: || format!("{BOUND_NODES_PATH}, {INBOX_WAITING}"),
+                proves: |path| path == fields::BOUND_NODES || path == fields::INBOX_WAITING,
+                proving_paths: || format!("{}, {INBOX_WAITING}", fields::BOUND_NODES),
             }),
             Part::Grain => Reading::Gain(Gain {
                 change: "one read-modify-write per batch on the line of a node, with the rule of \
@@ -302,14 +297,14 @@ impl Part {
                 change: "the look before a take from a global shelf (audit C1, amendment 43 \
                          point 3)",
                 no_gain: OFF_DEVELOP,
-                proves: |path| path == BURST_FRAME || path == BURST_STOLEN,
+                proves: |path| path == fields::BURST_FRAME || path == fields::BURST_STOLEN,
                 proving_paths: || format!("{BURST_FRAME}, {BURST_STOLEN}"),
             }),
             Part::Retake => Reading::Gain(Gain {
                 change: "the free places of the reserve of tasks of fixed payload (audit C3, \
                          amendment 43 points 1 and 2)",
                 no_gain: NOT_CODED,
-                proves: |path| path.starts_with(RETAKE_PREFIX),
+                proves: |path| path.starts_with(fields::RETAKE_PREFIX),
                 proving_paths: || format!("{RETAKE_PREFIX}<posters>"),
             }),
             Part::TaskEnd => Reading::Cost(Cost {
@@ -349,9 +344,13 @@ impl Part {
     pub fn contrasts(self, paths: &[String]) -> Vec<(String, String)> {
         match self {
             Part::Bound => {
-                if paths.iter().any(|p| p == INBOX_WAITING) && paths.iter().any(|p| p == INBOX_AWAY)
+                if paths.iter().any(|p| p == fields::INBOX_WAITING)
+                    && paths.iter().any(|p| p == fields::INBOX_AWAY)
                 {
-                    vec![(INBOX_WAITING.to_owned(), INBOX_AWAY.to_owned())]
+                    vec![(
+                        fields::INBOX_WAITING.to_owned(),
+                        fields::INBOX_AWAY.to_owned(),
+                    )]
                 } else {
                     Vec::new()
                 }
@@ -399,7 +398,7 @@ pub struct AllParts {
 
 /// N: the fires of a lot of the path `path` of `fire`, at `timers` timers and `rounds` rounds.
 pub fn fires_per_lot(path: &str, timers: u64, rounds: u64) -> u64 {
-    if path == ONE_SHOT {
+    if path == fields::ONE_SHOT {
         timers
     } else {
         timers.saturating_mul(rounds)
@@ -452,7 +451,7 @@ pub fn read() -> Result<AllParts, Stop> {
             let known: Vec<&str> = Part::ALL.iter().map(|p| p.name()).collect();
             Stop::Usage(format!(
                 "{PART}: {}",
-                bench_runner::unknown_among("part", name, &known.join(", "))
+                bench_runner::unknown_among(fields::PART, name, &known.join(", "))
             ))
         })?,
     };
@@ -495,7 +494,7 @@ pub fn read() -> Result<AllParts, Stop> {
         .map(str::to_owned)
         .collect();
     let steal_tasks = whole_setting(STEAL_TASKS, DEFAULT_STEAL_TASKS, 1)?;
-    let stolen = part == Part::Steal && steal_paths.iter().any(|p| p == BURST_STOLEN);
+    let stolen = part == Part::Steal && steal_paths.iter().any(|p| p == fields::BURST_STOLEN);
     if stolen && steal_tasks > MOST_OWN_QUEUE_PLACES {
         return Err(Stop::Usage(format!(
             "{STEAL_TASKS} must be at most {MOST_OWN_QUEUE_PLACES} (the own queue of a \
@@ -560,15 +559,15 @@ pub fn read() -> Result<AllParts, Stop> {
                 .map(|p| (p.clone(), fires_per_lot(p, timers, rounds)))
                 .collect(),
             params: json!({
-                "paths": fire_paths,
-                "timers": timers,
-                "rounds": rounds,
-                "period_ns": period_ns,
-                "tolerance_ns": tolerance_ns,
+                fields::PATHS: fire_paths,
+                fields::TIMERS: timers,
+                fields::ROUNDS: rounds,
+                fields::PERIOD_NS: period_ns,
+                fields::TOLERANCE_NS: tolerance_ns,
             }),
             differing: bench_runner::pair::differing(&[
-                ("timers", timers, DEFAULT_TIMERS),
-                ("rounds", rounds, DEFAULT_ROUNDS),
+                (fields::TIMERS, timers, DEFAULT_TIMERS),
+                (fields::ROUNDS, rounds, DEFAULT_ROUNDS),
                 ("period", period_ns, DEFAULT_PERIOD_NS),
                 ("tolerance", tolerance_ns, DEFAULT_TOLERANCE_NS),
             ]),
@@ -581,7 +580,7 @@ pub fn read() -> Result<AllParts, Stop> {
             units: bound_paths
                 .iter()
                 .map(|p| {
-                    let n = if p == BOUND_NODES_PATH {
+                    let n = if p == fields::BOUND_NODES {
                         bound_rounds.saturating_mul(bound_nodes)
                     } else {
                         bound_posts
@@ -590,17 +589,17 @@ pub fn read() -> Result<AllParts, Stop> {
                 })
                 .collect(),
             params: json!({
-                "paths": bound_paths,
-                "workers": workers,
-                "nodes": bound_nodes,
-                "rounds": bound_rounds,
-                "posts": bound_posts,
+                fields::PATHS: bound_paths,
+                fields::WORKERS: workers,
+                fields::NODES: bound_nodes,
+                fields::ROUNDS: bound_rounds,
+                fields::POSTS: bound_posts,
             }),
             differing: bench_runner::pair::differing(&[
-                ("workers", workers, DEFAULT_WORKERS),
-                ("nodes", bound_nodes, DEFAULT_BOUND_NODES),
-                ("rounds", bound_rounds, DEFAULT_BOUND_ROUNDS),
-                ("posts", bound_posts, DEFAULT_BOUND_POSTS),
+                (fields::WORKERS, workers, DEFAULT_WORKERS),
+                (fields::NODES, bound_nodes, DEFAULT_BOUND_NODES),
+                (fields::ROUNDS, bound_rounds, DEFAULT_BOUND_ROUNDS),
+                (fields::POSTS, bound_posts, DEFAULT_BOUND_POSTS),
             ]),
             all_paths: bound_paths.len() == BOUND.len(),
             paths: bound_paths,
@@ -615,16 +614,16 @@ pub fn read() -> Result<AllParts, Stop> {
                     .map(|p| (p.clone(), grain_rounds.saturating_mul(grain_blocks)))
                     .collect(),
                 params: json!({
-                    "paths": grain_paths,
-                    "workers": workers,
-                    "blocks": grain_blocks,
-                    "rounds": grain_rounds,
+                    fields::PATHS: grain_paths,
+                    fields::WORKERS: workers,
+                    fields::BLOCKS: grain_blocks,
+                    fields::ROUNDS: grain_rounds,
                 }),
                 // B is named only when given otherwise than its default at these workers.
                 differing: bench_runner::pair::differing(&[
-                    ("workers", workers, DEFAULT_WORKERS),
-                    ("blocks", grain_blocks, most_blocks),
-                    ("rounds", grain_rounds, DEFAULT_GRAIN_ROUNDS),
+                    (fields::WORKERS, workers, DEFAULT_WORKERS),
+                    (fields::BLOCKS, grain_blocks, most_blocks),
+                    (fields::ROUNDS, grain_rounds, DEFAULT_GRAIN_ROUNDS),
                 ]),
                 // Its one path.
                 all_paths: true,
@@ -639,14 +638,14 @@ pub fn read() -> Result<AllParts, Stop> {
                 .map(|p| (p.clone(), steal_tasks))
                 .collect(),
             params: json!({
-                "paths": steal_paths,
-                "workers": workers,
-                "tasks": steal_tasks,
-                "sweep_ns": steal_sweep_ns,
+                fields::PATHS: steal_paths,
+                fields::WORKERS: workers,
+                fields::TASKS: steal_tasks,
+                fields::SWEEP_NS: steal_sweep_ns,
             }),
             differing: bench_runner::pair::differing(&[
-                ("workers", workers, DEFAULT_WORKERS),
-                ("tasks", steal_tasks, DEFAULT_STEAL_TASKS),
+                (fields::WORKERS, workers, DEFAULT_WORKERS),
+                (fields::TASKS, steal_tasks, DEFAULT_STEAL_TASKS),
                 ("sweep", steal_sweep_ns, DEFAULT_STEAL_SWEEP_NS),
             ]),
             all_paths: steal_paths.len() == STEAL.len(),
@@ -668,7 +667,7 @@ pub fn read() -> Result<AllParts, Stop> {
                 differing.push(format!("posters-{}", counts.join("-")));
             }
             differing.extend(bench_runner::pair::differing(&[(
-                "chain",
+                fields::CHAIN,
                 retake_chain,
                 DEFAULT_RETAKE_CHAIN,
             )]));
@@ -678,8 +677,8 @@ pub fn read() -> Result<AllParts, Stop> {
                     .map(|p| (p.clone(), retake_chain))
                     .collect(),
                 params: json!({
-                    "paths": retake_paths,
-                    "chain": retake_chain,
+                    fields::PATHS: retake_paths,
+                    fields::CHAIN: retake_chain,
                 }),
                 differing,
                 // Its posters, which a differing setting names.
@@ -693,11 +692,11 @@ pub fn read() -> Result<AllParts, Stop> {
         Part::TaskEnd => PartSettings {
             units: vec![(TASK_END_PATH.to_owned(), retake_chain)],
             params: json!({
-                "paths": [TASK_END_PATH],
-                "chain": retake_chain,
+                fields::PATHS: [TASK_END_PATH],
+                fields::CHAIN: retake_chain,
             }),
             differing: bench_runner::pair::differing(&[(
-                "chain",
+                fields::CHAIN,
                 retake_chain,
                 DEFAULT_RETAKE_CHAIN,
             )]),
@@ -709,12 +708,12 @@ pub fn read() -> Result<AllParts, Stop> {
         },
     };
     let mut defaults = json!({
-        "part": Part::DEFAULT.name(),
-        "timers": DEFAULT_TIMERS,
-        "rounds": DEFAULT_ROUNDS,
-        "period_ns": DEFAULT_PERIOD_NS,
-        "tolerance_ns": DEFAULT_TOLERANCE_NS,
-        "workers": DEFAULT_WORKERS,
+        fields::PART: Part::DEFAULT.name(),
+        fields::TIMERS: DEFAULT_TIMERS,
+        fields::ROUNDS: DEFAULT_ROUNDS,
+        fields::PERIOD_NS: DEFAULT_PERIOD_NS,
+        fields::TOLERANCE_NS: DEFAULT_TOLERANCE_NS,
+        fields::WORKERS: DEFAULT_WORKERS,
         "bound_nodes": DEFAULT_BOUND_NODES,
         "bound_rounds": DEFAULT_BOUND_ROUNDS,
         "bound_posts": DEFAULT_BOUND_POSTS,
@@ -723,14 +722,14 @@ pub fn read() -> Result<AllParts, Stop> {
         "steal_tasks": DEFAULT_STEAL_TASKS,
         "steal_sweep_ns": DEFAULT_STEAL_SWEEP_NS,
         "retake_chain": DEFAULT_RETAKE_CHAIN,
-        "wait_limit_ms": DEFAULT_WAIT_LIMIT_MS,
+        fields::WAIT_LIMIT_MS: DEFAULT_WAIT_LIMIT_MS,
     });
     // The defaults of every part are written, but the counts of posters for `task-end`, which
     // has one participant and no such setting.
     if part != Part::TaskEnd {
         defaults["retake_posters"] = json!(DEFAULT_RETAKE_POSTERS);
     }
-    played.params["wait_limit_ms"] = json!(wait_limit_ms);
+    played.params[fields::WAIT_LIMIT_MS] = json!(wait_limit_ms);
     Ok(AllParts {
         by_variable,
         defaults,
@@ -745,30 +744,41 @@ mod tests {
     /// The names of the paths are those of the measured program.
     #[test]
     fn the_paths_are_those_of_the_measured_program() {
+        // Written in the program, or taken from the file both share.
+        let read = |file: &str, before: &str, name: &str| {
+            file.contains(&format!("{before}\"{name}\""))
+                || file.contains(&format!(
+                    "{before}fields::{}",
+                    name.replace('-', "_").to_uppercase()
+                ))
+        };
         for (file, names) in [
             (include_str!("../timed/src/fire.rs"), FIRE),
             (include_str!("../timed/src/bound.rs"), BOUND),
             (include_str!("../timed/src/steal.rs"), STEAL),
         ] {
             for path in names {
-                assert!(file.contains(&format!("=> \"{path}\"")), "{path}");
+                assert!(read(file, "=> ", path), "{path}");
             }
         }
-        assert!(include_str!("../timed/src/grain.rs").contains("\"fine-grain\""));
-        assert!(include_str!("../timed/src/retake.rs").contains(&format!("\"{RETAKE_PREFIX}\"")));
         assert_eq!(TASK_END_PATH, format!("{RETAKE_PREFIX}1"));
-        assert!(FIRE.contains(&ONE_SHOT));
-        assert!(BOUND.contains(&BOUND_NODES_PATH));
+        assert!(FIRE.contains(&fields::ONE_SHOT));
+        assert!(BOUND.contains(&fields::BOUND_NODES));
     }
 
     /// Every part is a part of the measured program.
     #[test]
     fn the_parts_are_those_of_the_measured_program() {
         let program = include_str!("../timed/src/main.rs");
-        assert!(program.contains(&format!("reader.text(\"{PROGRAM_PART}\")")));
         for part in Part::ALL {
+            // Written in the program, or taken from the file both share.
+            let timed = part.timed();
             assert!(
-                program.contains(&format!("\"{}\" =>", part.timed())),
+                program.contains(&format!("\"{timed}\" =>"))
+                    || program.contains(&format!(
+                        "fields::{} =>",
+                        timed.replace('-', "_").to_uppercase()
+                    )),
                 "{part:?}"
             );
             assert!(
@@ -904,7 +914,7 @@ mod tests {
     /// N is K on the path of one due, R × K on a periodic path.
     #[test]
     fn the_fires_of_a_lot_follow_the_path() {
-        assert_eq!(fires_per_lot(ONE_SHOT, 1024, 16), 1024);
+        assert_eq!(fires_per_lot(fields::ONE_SHOT, 1024, 16), 1024);
         assert_eq!(fires_per_lot("periodic-given", 1024, 16), 16_384);
     }
 

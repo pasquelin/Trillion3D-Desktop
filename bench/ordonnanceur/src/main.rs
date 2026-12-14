@@ -27,6 +27,9 @@ mod copies;
 mod parts;
 mod rules;
 mod settings;
+// The names both sides write, one file for both.
+#[path = "../timed/src/fields.rs"]
+mod fields;
 
 use bench_runner::pair::{Fields, PairCommand, Rules};
 use bench_runner::{Bench, Context, Stop, VariantOutput};
@@ -129,9 +132,9 @@ impl Bench for Ordonnanceur {
         };
         let pairs = part.contrasts(paths);
         self.command.run(context, &rules, &|launches, cpu| Fields {
-            after_decision: vec![("part", json!(part.name()))],
+            after_decision: vec![(fields::PART, json!(part.name()))],
             after_paths: vec![("contrasts", json!(rules::contrasts(&pairs, launches)))],
-            after_builds: vec![("scheduler_config", rules::scheduler_configs(launches))],
+            after_builds: vec![(fields::SCHEDULER_CONFIG, rules::scheduler_configs(launches))],
             last: vec![(
                 bench_runner::DESIGNED_NOT_MEASURED_HERE,
                 json!(designed_not_measured_here(&cpu.arch, part)),

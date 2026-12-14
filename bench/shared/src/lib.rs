@@ -3276,7 +3276,7 @@ pub fn machine_facts() -> Value {
         "chip": sysctl("machdep.cpu.brand_string"),
         "performance_cores": sysctl(PERFORMANCE_CORES_KEY),
         "efficiency_cores": sysctl("hw.perflevel1.physicalcpu"),
-        "memory_bytes": sysctl("hw.memsize"),
+        "memory_bytes": sysctl(MEMORY_BYTES_KEY),
         "os": { "name": sw("-productName"), "version": sw("-productVersion"), "build": sw("-buildVersion") },
     })
 }
@@ -3386,6 +3386,14 @@ pub fn joined(values: &[u64], separator: &str) -> String {
 /// The key of `sysctl` that gives the physical cores of the fastest level, on the systems of
 /// Apple.
 pub const PERFORMANCE_CORES_KEY: &str = "hw.perflevel0.physicalcpu";
+/// The key of `sysctl` that gives the logical cores of the fastest level, on the systems of Apple.
+pub const PERFORMANCE_LOGICAL_CORES_KEY: &str = "hw.perflevel0.logicalcpu";
+/// The key of `sysctl` that gives the count of levels of cores, on the systems of Apple.
+pub const CORE_LEVELS_KEY: &str = "hw.nperflevels";
+/// The key of `sysctl` that gives the cache line, in bytes (macOS and the BSDs).
+pub const CACHE_LINE_KEY: &str = "hw.cachelinesize";
+/// The key of `sysctl` that gives the memory of the machine, in bytes, on the systems of Apple.
+pub const MEMORY_BYTES_KEY: &str = "hw.memsize";
 
 /// The whole number the system gives for `key` (`sysctl -n`, on macOS and the BSDs); `None` when
 /// it is not read or not a number.

@@ -20,6 +20,7 @@
 
 mod candidates;
 mod counters;
+mod fields;
 mod idle;
 mod series_ids;
 mod wake;
@@ -45,9 +46,9 @@ fn main() -> ExitCode {
 fn run_mode() -> Result<(), String> {
     let args = Args::parse(std::env::args().skip(1))?;
     match args.mode() {
-        "describe" => prep_commandes_probe::print_description(),
-        "run" => Plan::read(&args)?.run(),
-        "idle" => idle::main(&args),
+        fields::DESCRIBE => prep_commandes_probe::print_description(),
+        fields::RUN => Plan::read(&args)?.run(),
+        fields::IDLE => idle::main(&args),
         other => Err(bench_runner::unknown("mode", other)),
     }
 }
@@ -74,34 +75,37 @@ struct Plan {
 
 impl Plan {
     fn read(args: &Args) -> Result<Self, String> {
-        let candidates = args.list("candidates")?;
+        let candidates = args.list(fields::CANDIDATES)?;
         if let Some(unknown) = candidates
             .iter()
             .find(|c| !candidates::CANDIDATES.contains(&c.as_str()))
         {
-            return Err(bench_runner::unknown("candidate", unknown));
+            return Err(bench_runner::unknown(fields::CANDIDATE, unknown));
         }
-        let loads = args.list("loads")?;
-        if loads.iter().any(|l| l != "idle" && l != "saturated") {
+        let loads = args.list(fields::LOADS)?;
+        if loads
+            .iter()
+            .any(|l| l != fields::IDLE && l != fields::SATURATED)
+        {
             return Err("--loads: idle, saturated".into());
         }
         Ok(Self {
-            output: args.text("output")?.to_owned(),
+            output: args.text(fields::OUTPUT)?.to_owned(),
             candidates,
-            rates: args.values("rates")?,
-            wakes: args.value("wakes")?,
-            warmup: args.value("warmup")?,
+            rates: args.values(fields::RATES)?,
+            wakes: args.value(fields::WAKES)?,
+            warmup: args.value(fields::WARMUP)?,
             loads,
-            load_threads: args.value("load-threads")?,
-            waker_class: args.text("waker-class")?.to_owned(),
-            endpoint_class: args.text("endpoint-class")?.to_owned(),
-            contention_threads: args.value("contention-threads")?,
-            contention_calls: args.value("contention-calls")?,
-            contention_block: args.value::<u64>("contention-block")?.max(1),
-            poll_interval: Duration::from_micros(args.value("poll-interval-us")?),
-            channel_capacity: args.value("channel-capacity")?,
-            ack_timeout: Duration::from_millis(args.value("ack-timeout-ms")?),
-            run: args.value("run")?,
+            load_threads: args.value(fields::LOAD_THREADS_OPTION)?,
+            waker_class: args.text(fields::WAKER_CLASS_OPTION)?.to_owned(),
+            endpoint_class: args.text(fields::ENDPOINT_CLASS_OPTION)?.to_owned(),
+            contention_threads: args.value(fields::CONTENTION_THREADS)?,
+            contention_calls: args.value(fields::CONTENTION_CALLS)?,
+            contention_block: args.value::<u64>(fields::CONTENTION_BLOCK)?.max(1),
+            poll_interval: Duration::from_micros(args.value(fields::POLL_INTERVAL_US)?),
+            channel_capacity: args.value(fields::CHANNEL_CAPACITY)?,
+            ack_timeout: Duration::from_millis(args.value(fields::ACK_TIMEOUT_MS)?),
+            run: args.value(fields::RUN)?,
         })
     }
 
@@ -124,7 +128,7 @@ impl Plan {
         loads.rotate_left(self.run % turns);
         let mut series = Vec::new();
         for load in &loads {
-            let threads = if load == "saturated" {
+            let threads = if load == fields::SATURATED {
                 Some(Load::start(self.load_threads)?)
             } else {
                 None
@@ -149,8 +153,8 @@ impl Plan {
         bench_runner::write_json(
             std::path::Path::new(&self.output),
             &json!({
-                "describe": prep_commandes_probe::describe(),
-                "series": series.iter().map(Series::to_json).collect::<Vec<_>>(),
+                fields::DESCRIBE: prep_commandes_probe::describe(),
+                fields::SERIES: series.iter().map(Series::to_json).collect::<Vec<_>>(),
             }),
         )
     }
@@ -189,25 +193,25 @@ impl Plan {
         let seen = wake::finish(started, &shared)?;
         let paced = outcome.map_err(|_| "the waker panicked".to_owned())??;
         let mut series = Series::new(series_ids::paced(load, candidate, rate))
-            .info("candidate", json!(candidate))
-            .info("load", json!(load))
+            .info(fields::CANDIDATE, json!(candidate))
+            .info(fields::LOAD, json!(load))
             .info(
-                "load_threads",
-                json!(if load == "saturated" {
+                fields::LOAD_THREADS,
+                json!(if load == fields::SATURATED {
                     self.load_threads
                 } else {
                     0
                 }),
             )
-            .info("rate_hz", json!(rate))
-            .info("waker_class", paced.class)
-            .info("receiver_class", seen.class)
-            .samples("call_ns", &paced.costs)
-            .samples("latency_ns", &seen.latencies)
-            .counter("wakes", self.wakes)
-            .counter("late_wakes", paced.late)
-            .counter("unseen_wakes", paced.unseen)
-            .counter("refused_wakes", paced.refused)
+            .info(fields::RATE_HZ, json!(rate))
+            .info(fields::WAKER_CLASS, paced.class)
+            .info(fields::RECEIVER_CLASS, seen.class)
+            .samples(fields::CALL_NS, &paced.costs)
+            .samples(fields::LATENCY_NS, &seen.latencies)
+            .counter(fields::WAKES, self.wakes)
+            .counter(fields::LATE_WAKES, paced.late)
+            .counter(fields::UNSEEN_WAKES, paced.unseen)
+            .counter(fields::REFUSED_WAKES, paced.refused)
             .counter("empty_returns", seen.empty);
         if let Some(counted) = paced.counted {
             series = with_allocations(series, counted).counter("counted_wakes", self.wakes);
@@ -357,15 +361,15 @@ impl Plan {
             classes.push(one.class);
         }
         let mut series = Series::new(series_ids::contention(candidate, self.contention_threads))
-            .info("candidate", json!(candidate))
+            .info(fields::CANDIDATE, json!(candidate))
             .info("threads", json!(self.contention_threads))
-            .info("calls_per_block", json!(block))
+            .info(fields::CALLS_PER_BLOCK, json!(block))
             .info("waker_classes", json!(classes))
-            .info("receiver_class", seen.class)
-            .samples("block_ns", &given)
-            .samples("refused_block_ns", &mixed)
+            .info(fields::RECEIVER_CLASS, seen.class)
+            .samples(fields::BLOCK_NS, &given)
+            .samples(fields::REFUSED_BLOCK_NS, &mixed)
             .counter("calls", blocks * block * self.contention_threads as u64)
-            .counter("refused_wakes", refused);
+            .counter(fields::REFUSED_WAKES, refused);
         if let Some(counted) = counted {
             series = with_allocations(series, counted);
         }

@@ -10,6 +10,7 @@
 //! them once a sweep to see the end of a burst: a lot whose units are not all there is refused,
 //! and the path stops on it.
 
+use crate::fields;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::time::Instant;
@@ -157,7 +158,7 @@ impl Lots {
         Ok(Lots {
             kept,
             warmup,
-            wait_limit: params.millis("wait_limit_ms")?,
+            wait_limit: params.millis(fields::WAIT_LIMIT_MS)?,
         })
     }
 
@@ -192,16 +193,16 @@ impl Played {
     /// The path `name` as the measured program prints it.
     pub fn written(&self, name: &str) -> Value {
         json!({
-            "path": name,
-            "units_per_lot": self.units,
+            fields::PATH: name,
+            fields::UNITS_PER_LOT: self.units,
             "values": self.values,
-            "refused": self.refused.map(|r| json!({
+            fields::REFUSED: self.refused.map(|r| json!({
                 "lot": r.lot,
                 "expected": r.expected,
                 "counted": r.counted,
             })),
-            "table": self.table,
-            "scheduler_config": self.scheduler_config,
+            fields::TABLE: self.table,
+            fields::SCHEDULER_CONFIG: self.scheduler_config,
         })
     }
 }
@@ -279,8 +280,10 @@ pub fn paths_of<P: Copy + PartialEq>(
     name_of: fn(P) -> &'static str,
 ) -> Result<Vec<P>, String> {
     let mut asked = Vec::new();
-    for name in params.texts("paths")? {
-        asked.push(named(all, name_of, &name).ok_or_else(|| bench_runner::unknown("path", &name))?);
+    for name in params.texts(fields::PATHS)? {
+        asked.push(
+            named(all, name_of, &name).ok_or_else(|| bench_runner::unknown(fields::PATH, &name))?,
+        );
     }
     Ok(all.iter().copied().filter(|p| asked.contains(p)).collect())
 }
@@ -308,9 +311,9 @@ pub fn result(changes: u64, mut played: Vec<Value>) -> Result<Value, String> {
     let step = bench_runner::clock_step_or_refusal(changes)?;
     for path in &mut played {
         let within = path[READ_WITHIN_NS].as_f64().unwrap_or(0.0);
-        path["resolution_ns"] = json!(step.max(within));
+        path[fields::RESOLUTION_NS] = json!(step.max(within));
     }
-    Ok(json!({ "paths": played, "clock_step_ns": step }))
+    Ok(json!({ fields::PATHS: played, "clock_step_ns": step }))
 }
 
 /// The thread of the conductor, this one, attached to `scheduler` as `role` for the time of a

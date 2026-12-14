@@ -2,6 +2,7 @@
 //! quantiles (none for an empty series, written `null`), the noise rule of DEC-103 and the step
 //! of the clock it reads are bench/shared's.
 
+use crate::fields;
 use bench_runner::{SplitMix64, quartiles};
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -27,7 +28,7 @@ pub fn series(samples: &[f64]) -> Value {
         "iqr": q3 - q1,
         "min": sorted.first().copied().unwrap_or(f64::NAN),
         "max": sorted.last().copied().unwrap_or(f64::NAN),
-        "samples": samples,
+        fields::SAMPLES: samples,
     })
 }
 

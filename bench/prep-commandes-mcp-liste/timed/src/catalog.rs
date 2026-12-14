@@ -4,6 +4,7 @@
 //! witnesses; its pages serialized once for `bytes`, at each request for `serialize`, from the
 //! same types `rmcp` serializes.
 
+use crate::fields;
 use bench_runner::SplitMix64;
 use rmcp::model::{CacheScope, ListToolsResult, Tool};
 use serde_json::{Map, Value, json};
@@ -199,7 +200,7 @@ pub fn page(
             .parse::<usize>()
             .ok()
             .filter(|s| *s <= tools.len())
-            .ok_or_else(|| bench_runner::unknown("cursor", text))?,
+            .ok_or_else(|| bench_runner::unknown(fields::CURSOR, text))?,
     };
     let end = start.saturating_add(page.max(1)).min(tools.len());
     Ok(ListToolsResult {

@@ -38,8 +38,8 @@ fn run() -> Result<(), String> {
         &compiled,
         Some(bench_runner::OUTPUT_OPTION),
         &|reader| match launch.text(bench_runner::PART_OPTION)? {
-            "evaluate" => evaluate::run(reader),
-            "roundtrip" => roundtrip::run(reader),
+            fields::EVALUATE => evaluate::run(reader),
+            fields::ROUNDTRIP => roundtrip::run(reader),
             part => Err(bench_runner::unknown("part", part)),
         },
     )

@@ -83,6 +83,9 @@ mod derive;
 #[path = "../loops/src/expected.rs"]
 mod expected;
 mod stats;
+// The names both sides write, one file for both.
+#[path = "../loops/src/fields.rs"]
+mod fields;
 
 use bench_runner::{
     Bench, CheckedBuild, Context, CpuLevel, SplitMix64, Stop, TimedProgram, bounded_real_setting,
@@ -134,7 +137,13 @@ const MAIN_PARTS: [&str; 11] = [
     "A1", "A2", "A3", "A4", "A5", "A6", "B1", "B2", "C", "E", "F",
 ];
 /// The candidates of A8.
-const MEMORY_CANDIDATES: [&str; 5] = ["t0", "t1", "t1b", "bevy_ecs", "hecs"];
+const MEMORY_CANDIDATES: [&str; 5] = [
+    fields::T0,
+    fields::T1,
+    fields::T1B,
+    fields::BEVY_ECS,
+    fields::HECS,
+];
 
 /// The most decimal exponent of the values of F whose exact sum the 128 bits of its
 /// accumulator hold at 4 000 000 rows and more (the spread of magnitudes, the 24 bits of a
@@ -173,10 +182,15 @@ fn machine_fact(
         .ok_or_else(|| Stop::Usage(format!("{name}: cannot read it on this machine; set it")))
 }
 
+/// The keys of `sysctl` that give the L1 data cache: of the fastest level of cores, else of the
+/// machine.
+const L1D_FASTEST_LEVEL_KEY: &str = "hw.perflevel0.l1dcachesize";
+const L1D_KEY: &str = "hw.l1dcachesize";
+
 /// The L1 data cache of the fastest level of cores (DEC-105: read, never supposed).
 fn read_l1d() -> Option<u64> {
-    bench_runner::sysctl_number("hw.perflevel0.l1dcachesize")
-        .or_else(|| bench_runner::sysctl_number("hw.l1dcachesize"))
+    bench_runner::sysctl_number(L1D_FASTEST_LEVEL_KEY)
+        .or_else(|| bench_runner::sysctl_number(L1D_KEY))
         .or_else(|| {
             let size =
                 std::fs::read_to_string("/sys/devices/system/cpu/cpu0/cache/index0/size").ok()?;
@@ -238,6 +252,30 @@ impl Params {
     }
 }
 
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `a7_threads`.
+const A7_THREADS_VAR: &str = "T3DD_PREP_ECS_A7_THREADS";
+/// The variable of the setting `c2_point`.
+const C2_POINT_VAR: &str = "T3DD_PREP_ECS_C2_POINT";
+/// The variable of the setting `chunk_ceiling_bytes`.
+const CHUNK_CEILING_BYTES_VAR: &str = "T3DD_PREP_ECS_CHUNK_CEILING_BYTES";
+/// The variable of the setting `max_rows`.
+const MAX_ROWS_VAR: &str = "T3DD_PREP_ECS_MAX_ROWS";
+/// The variable of the setting `min_rows`.
+const MIN_ROWS_VAR: &str = "T3DD_PREP_ECS_MIN_ROWS";
+/// The variable of the setting `page_bytes`.
+const PAGE_BYTES_VAR: &str = "T3DD_PREP_ECS_PAGE_BYTES";
+/// The variable of the setting `q_ecs1_hot_margin`.
+const Q_ECS1_HOT_MARGIN_VAR: &str = "T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN";
+/// The variable of the setting `q_ecs1_structure_margin`.
+const Q_ECS1_STRUCTURE_MARGIN_VAR: &str = "T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN";
+/// The variable of the setting `runs`.
+const RUNS_VAR: &str = "T3DD_PREP_ECS_RUNS";
+/// The variable of the setting `samples`.
+const SAMPLES_VAR: &str = "T3DD_PREP_ECS_SAMPLES";
+/// The variable of the setting `segment_blocks`.
+const SEGMENT_BLOCKS_VAR: &str = "T3DD_PREP_ECS_SEGMENT_BLOCKS";
+
 fn read_params(trial: bool) -> Result<Params, Stop> {
     let parts = names_given_in(
         &setting_text,
@@ -246,11 +284,11 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         ALL_PARTS,
     )?;
     let least = bench_runner::least_samples(trial);
-    let samples = whole_setting("T3DD_PREP_ECS_SAMPLES", 21, least)?;
-    let runs = whole_setting("T3DD_PREP_ECS_RUNS", 3, 1)?;
+    let samples = whole_setting(SAMPLES_VAR, 21, least)?;
+    let runs = whole_setting(RUNS_VAR, 3, 1)?;
     if runs > samples {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_ECS_RUNS ({runs}) must not exceed T3DD_PREP_ECS_SAMPLES ({samples})"
+            "{RUNS_VAR} ({runs}) must not exceed {SAMPLES_VAR} ({samples})"
         )));
     }
     let a8_samples = whole_setting("T3DD_PREP_ECS_A8_SAMPLES", 10, least)?;
@@ -266,44 +304,44 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         )));
     }
     let l1d = machine_fact("T3DD_PREP_ECS_L1D_BYTES", read_l1d)?;
-    let page = machine_fact("T3DD_PREP_ECS_PAGE_BYTES", read_page)?;
+    let page = machine_fact(PAGE_BYTES_VAR, read_page)?;
     let fast_cores = machine_fact("T3DD_PREP_ECS_FAST_CORES", read_fast_cores)?;
     let fast = fast_cores.0;
     // The least target of a chunk: a power of two, as every target is (the rows of F are its
     // bytes over 4).
     if !page.0.is_power_of_two() {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_ECS_PAGE_BYTES: the page ({}, {}) must be a power of two",
+            "{PAGE_BYTES_VAR}: the page ({}, {}) must be a power of two",
             page.0, page.1
         )));
     }
 
     let chunk_fraction = bounded_real_setting("T3DD_PREP_ECS_CHUNK_FRACTION", 0.5, 0.001, 64.0)?;
-    let chunk_ceiling = whole_setting("T3DD_PREP_ECS_CHUNK_CEILING_BYTES", 1 << 20, 1)?;
+    let chunk_ceiling = whole_setting(CHUNK_CEILING_BYTES_VAR, 1 << 20, 1)?;
     if !chunk_ceiling.is_power_of_two() {
-        return Err(Stop::Usage(
-            "T3DD_PREP_ECS_CHUNK_CEILING_BYTES must be a power of two".into(),
-        ));
+        return Err(Stop::Usage(format!(
+            "{CHUNK_CEILING_BYTES_VAR} must be a power of two"
+        )));
     }
     if chunk_ceiling < page.0 {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_ECS_CHUNK_CEILING_BYTES ({chunk_ceiling}) must not be below the page ({})",
+            "{CHUNK_CEILING_BYTES_VAR} ({chunk_ceiling}) must not be below the page ({})",
             page.0
         )));
     }
-    let segment_blocks = whole_setting("T3DD_PREP_ECS_SEGMENT_BLOCKS", 16, 1)?;
+    let segment_blocks = whole_setting(SEGMENT_BLOCKS_VAR, 16, 1)?;
     if !segment_blocks.is_power_of_two() || segment_blocks > SEGMENT_BLOCKS_MOST {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_ECS_SEGMENT_BLOCKS ({segment_blocks}) must be a power of two, at most {SEGMENT_BLOCKS_MOST}"
+            "{SEGMENT_BLOCKS_VAR} ({segment_blocks}) must be a power of two, at most {SEGMENT_BLOCKS_MOST}"
         )));
     }
-    let min_rows = whole_setting("T3DD_PREP_ECS_MIN_ROWS", 64, 1)?;
-    let max_rows = whole_setting("T3DD_PREP_ECS_MAX_ROWS", 16384, 1)?;
+    let min_rows = whole_setting(MIN_ROWS_VAR, 64, 1)?;
+    let max_rows = whole_setting(MAX_ROWS_VAR, 16384, 1)?;
     // A chunk holds a power of two of rows: the least is raised to one.
     if min_rows.next_power_of_two() > max_rows {
-        return Err(Stop::Usage(
-            "T3DD_PREP_ECS_MIN_ROWS, raised to a power of two, must not exceed T3DD_PREP_ECS_MAX_ROWS".into(),
-        ));
+        return Err(Stop::Usage(format!(
+            "{MIN_ROWS_VAR}, raised to a power of two, must not exceed {MAX_ROWS_VAR}"
+        )));
     }
     let fractions = sorted_reals_setting(
         "T3DD_PREP_ECS_B1_FRACTIONS",
@@ -321,7 +359,7 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
     let chunk_list = |list: &[f64]| -> Value {
         json!(
             list.iter()
-                .map(|&f| json!({ "label": label(f), "fraction": f, "target_bytes": target(f) }))
+                .map(|&f| json!({ fields::LABEL: label(f), fields::FRACTION: f, fields::TARGET_BYTES: target(f) }))
                 .collect::<Vec<_>>()
         )
     };
@@ -337,54 +375,53 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         .chain((!A7_THREADS.contains(&fast)).then_some(fast))
         .map(|k| k.to_string())
         .collect();
-    let a7_threads =
-        sorted_wholes_setting("T3DD_PREP_ECS_A7_THREADS", &default_threads.join(","), 1)?;
+    let a7_threads = sorted_wholes_setting(A7_THREADS_VAR, &default_threads.join(","), 1)?;
     // The speedup of A7 is read over one thread.
     if !a7_threads.contains(&1) {
-        return Err(Stop::Usage(
-            "T3DD_PREP_ECS_A7_THREADS: 1 is required (the speedup is read over one thread)".into(),
-        ));
+        return Err(Stop::Usage(format!(
+            "{A7_THREADS_VAR}: 1 is required (the speedup is read over one thread)"
+        )));
     }
-    let c2_point = bounded_reals_setting("T3DD_PREP_ECS_C2_POINT", "100,-200,300", -1e9, 1e9)?;
+    let c2_point = bounded_reals_setting(C2_POINT_VAR, "100,-200,300", -1e9, 1e9)?;
     if c2_point.len() != 3 {
-        return Err(Stop::Usage(
-            "T3DD_PREP_ECS_C2_POINT: three coordinates are required".into(),
-        ));
+        return Err(Stop::Usage(format!(
+            "{C2_POINT_VAR}: three coordinates are required"
+        )));
     }
     let loads = json!({
-        "sizes": sorted_wholes_setting("T3DD_PREP_ECS_SIZES", "10000,100000,1000000,4000000", 16)?,
-        "sample_ms": whole_setting("T3DD_PREP_ECS_SAMPLE_MS", 20, 1)?,
-        "warmup_ms": whole_setting("T3DD_PREP_ECS_WARMUP_MS", 300, 1)?,
-        "seed": whole_setting("T3DD_PREP_ECS_SEED", 20_261_117, 0)?,
-        "chunk": {
-            "fraction": chunk_fraction,
+        fields::SIZES: sorted_wholes_setting("T3DD_PREP_ECS_SIZES", "10000,100000,1000000,4000000", 16)?,
+        fields::SAMPLE_MS: whole_setting("T3DD_PREP_ECS_SAMPLE_MS", 20, 1)?,
+        fields::WARMUP_MS: whole_setting("T3DD_PREP_ECS_WARMUP_MS", 300, 1)?,
+        fields::SEED: whole_setting("T3DD_PREP_ECS_SEED", 20_261_117, 0)?,
+        fields::CHUNK: {
+            fields::FRACTION: chunk_fraction,
             "ceiling_bytes": chunk_ceiling,
-            "target_bytes": target(chunk_fraction),
-            "min_rows": min_rows,
-            "max_rows": max_rows,
-            "spare_per_column": whole_setting("T3DD_PREP_ECS_SPARE_PER_COLUMN", 1, 0)?,
-            "segment_blocks": segment_blocks,
+            fields::TARGET_BYTES: target(chunk_fraction),
+            fields::MIN_ROWS: min_rows,
+            fields::MAX_ROWS: max_rows,
+            fields::SPARE_PER_COLUMN: whole_setting("T3DD_PREP_ECS_SPARE_PER_COLUMN", 1, 0)?,
+            fields::SEGMENT_BLOCKS: segment_blocks,
         },
-        "b1_chunks": b1.iter().map(|(l, f, t)| json!({ "label": l, "fraction": f, "target_bytes": t })).collect::<Vec<_>>(),
-        "b_n": whole_setting("T3DD_PREP_ECS_B_ENTITIES", 1_000_000, 16)?,
-        "a4_fraction": bounded_real_setting("T3DD_PREP_ECS_A4_FRACTION", 0.1, 0.0, 1.0)?,
-        "a5_churn": whole_setting("T3DD_PREP_ECS_A5_CHURN", 100_000, 1)?,
-        "a6_n": whole_setting("T3DD_PREP_ECS_A6_ENTITIES", 1_000_000, 16)?,
-        "a6_fractions": sorted_reals_setting("T3DD_PREP_ECS_A6_FRACTIONS", "0.01,0", 0.0, 1.0)?,
-        "a7_sizes": sorted_wholes_setting("T3DD_PREP_ECS_A7_SIZES", "1000000,4000000", 16)?,
+        fields::B1_CHUNKS: b1.iter().map(|(l, f, t)| json!({ fields::LABEL: l, fields::FRACTION: f, fields::TARGET_BYTES: t })).collect::<Vec<_>>(),
+        fields::B_N: whole_setting("T3DD_PREP_ECS_B_ENTITIES", 1_000_000, 16)?,
+        fields::A4_FRACTION: bounded_real_setting("T3DD_PREP_ECS_A4_FRACTION", 0.1, 0.0, 1.0)?,
+        fields::A5_CHURN: whole_setting("T3DD_PREP_ECS_A5_CHURN", 100_000, 1)?,
+        fields::A6_N: whole_setting("T3DD_PREP_ECS_A6_ENTITIES", 1_000_000, 16)?,
+        fields::A6_FRACTIONS: sorted_reals_setting("T3DD_PREP_ECS_A6_FRACTIONS", "0.01,0", 0.0, 1.0)?,
+        fields::A7_SIZES: sorted_wholes_setting("T3DD_PREP_ECS_A7_SIZES", "1000000,4000000", 16)?,
         "a7_threads": a7_threads,
         "a8_n": whole_setting("T3DD_PREP_ECS_A8_ENTITIES", 1_000_000, 1)?,
-        "b2_fractions": sorted_reals_setting("T3DD_PREP_ECS_B2_FRACTIONS", "0.01,0.1,1", 0.0, 1.0)?,
-        "c_sizes": sorted_wholes_setting("T3DD_PREP_ECS_C_SIZES", "65536,1048576", 16)?,
-        "c2_point": c2_point,
-        "c2_radius": bounded_real_setting("T3DD_PREP_ECS_C2_RADIUS", 800.0, 0.001, 1e9)?,
-        "e_threads": whole_setting("T3DD_PREP_ECS_E_THREADS", fast, 1)?,
-        "e_chunks": chunk_list(&e_fractions),
-        "e_batches": sorted_wholes_setting("T3DD_PREP_ECS_E_BATCHES", "1,2,4,8,16", 1)?,
-        "f_sizes": sorted_wholes_setting("T3DD_PREP_ECS_F_SIZES", "1000000,4000000", 16)?,
-        "f_threads": whole_setting("T3DD_PREP_ECS_F_THREADS", fast, 1)?,
-        "f_chunks": chunk_list(&f_fractions),
-        "f_exponent": bounded_real_setting("T3DD_PREP_ECS_F_EXPONENT", 6.0, 0.0, F_EXPONENT_MOST)?,
+        fields::B2_FRACTIONS: sorted_reals_setting("T3DD_PREP_ECS_B2_FRACTIONS", "0.01,0.1,1", 0.0, 1.0)?,
+        fields::C_SIZES: sorted_wholes_setting("T3DD_PREP_ECS_C_SIZES", "65536,1048576", 16)?,
+        fields::C2_POINT: c2_point,
+        fields::C2_RADIUS: bounded_real_setting("T3DD_PREP_ECS_C2_RADIUS", 800.0, 0.001, 1e9)?,
+        fields::E_THREADS: whole_setting("T3DD_PREP_ECS_E_THREADS", fast, 1)?,
+        fields::E_CHUNKS: chunk_list(&e_fractions),
+        fields::E_BATCHES: sorted_wholes_setting("T3DD_PREP_ECS_E_BATCHES", "1,2,4,8,16", 1)?,
+        fields::F_SIZES: sorted_wholes_setting("T3DD_PREP_ECS_F_SIZES", "1000000,4000000", 16)?,
+        fields::F_THREADS: whole_setting("T3DD_PREP_ECS_F_THREADS", fast, 1)?,
+        fields::F_CHUNKS: chunk_list(&f_fractions),
+        fields::F_EXPONENT: bounded_real_setting("T3DD_PREP_ECS_F_EXPONENT", 6.0, 0.0, F_EXPONENT_MOST)?,
     });
     Ok(Params {
         parts,
@@ -408,14 +445,9 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         ),
         q1_margins: margins_admitted(
             stats::Q1Margins {
-                hot: bounded_real_setting(
-                    "T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN",
-                    0.0,
-                    0.0,
-                    Q_ECS1_MARGIN_MOST,
-                )?,
+                hot: bounded_real_setting(Q_ECS1_HOT_MARGIN_VAR, 0.0, 0.0, Q_ECS1_MARGIN_MOST)?,
                 structure: bounded_real_setting(
-                    "T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN",
+                    Q_ECS1_STRUCTURE_MARGIN_VAR,
                     0.0,
                     0.0,
                     Q_ECS1_MARGIN_MOST,
@@ -436,7 +468,7 @@ fn margins_admitted(margins: stats::Q1Margins, trial: bool) -> Result<stats::Q1M
         return Ok(margins);
     }
     Err(Stop::Usage(format!(
-        "T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN ({}) and T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN ({}): a margin other than 0 is admitted in a trial only (--trial); in a measure, a gain beyond the noise would no longer be counted, against DEC-130: on a hot row, a gain of hecs, in the case of the rule; on a structural row, a gain of hecs or bevy_ecs, as a gain to combine",
+        "{Q_ECS1_HOT_MARGIN_VAR} ({}) and {Q_ECS1_STRUCTURE_MARGIN_VAR} ({}): a margin other than 0 is admitted in a trial only (--trial); in a measure, a gain beyond the noise would no longer be counted, against DEC-130: on a hot row, a gain of hecs, in the case of the rule; on a structural row, a gain of hecs or bevy_ecs, as a gain to combine",
         margins.hot, margins.structure
     )))
 }
@@ -468,8 +500,8 @@ fn built_as_asked(variant: &Variant, cpu: &CpuLevel, compiled: &Value) -> Result
     cpu.check_release_with(
         compiled,
         &json!({
-            "bevy_multi_threaded": variant.features == MULTI_THREADED.features,
-            "count_allocations": variant.features == COUNTING.features,
+            fields::BEVY_MULTI_THREADED: variant.features == MULTI_THREADED.features,
+            fields::COUNT_ALLOCATIONS: variant.features == COUNTING.features,
         }),
     )
 }
@@ -598,8 +630,8 @@ impl Bench for PrepEcs {
             .map_err(Stop::Failed)?
             .named_by_setting(CPU_SETTING, &p.cpu)?;
         let written = json!({
-            "parts": p.parts,
-            "samples": p.samples,
+            fields::PARTS: p.parts,
+            fields::SAMPLES: p.samples,
             "runs": p.runs,
             "cpu": p.cpu,
             "a8_samples": p.a8_samples,
@@ -608,8 +640,8 @@ impl Bench for PrepEcs {
             "fast_cores": { "value": p.fast_cores.0, "found": p.fast_cores.1 },
             "loads": p.loads,
             "part_d": { "structs": p.derive.structs, "enums": p.derive.enums, "repeats": p.derive.repeats },
-            "allocation_warmup_passes": p.allocation.0,
-            "allocation_passes": p.allocation.1,
+            fields::ALLOCATION_WARMUP_PASSES: p.allocation.0,
+            fields::ALLOCATION_PASSES: p.allocation.1,
             "q_ecs1_margins": p.q1_margins.json(),
             "build_environment": p.recorded,
         });
@@ -622,11 +654,11 @@ impl Bench for PrepEcs {
         let root = &context.root;
         let loops = root.join(LOOPS);
         let wanted = [
-            "bevy_ecs",
+            fields::BEVY_ECS,
             "bevy_tasks",
-            "hecs",
+            fields::HECS,
             "atomic_refcell",
-            "glam",
+            fields::GLAM,
             "memory-stats",
             "stats_alloc",
             "serde_json",
@@ -660,7 +692,7 @@ impl Bench for PrepEcs {
                 describe: &[bench_runner::DESCRIBE_OPTION],
             }
             .run(&|compiled| built_as_asked(variant, level, compiled))?;
-            self.builds.push(json!({ "variant": variant.name, "features": variant.features, "build": built.replay, "compiled": built.compiled }));
+            self.builds.push(json!({ "variant": variant.name, "features": variant.features, "build": built.replay, fields::COMPILED: built.compiled }));
         }
         if self.params()?.wants("D") {
             bench_runner::say!("preparing part D");
@@ -686,14 +718,14 @@ impl Bench for PrepEcs {
             let partial = json!({
                 "error": message,
                 "runs": gathered.log,
-                "memory": gathered.memory,
-                "allocations": gathered.allocations,
+                fields::MEMORY: gathered.memory,
+                fields::ALLOCATIONS: gathered.allocations,
                 "part_d": gathered.part_d,
                 // What the `clock_tick_ns` of each case is read from, and the rule that reads
                 // them, as in a result.
                 "noise_rule": stats::noise_rule(),
                 "clock_step_ns": clock_step_ns,
-                "cases": gathered.merged,
+                fields::CASES: gathered.merged,
             });
             // Personal paths hidden, as in `failed.json` beside it.
             let kept = bench_runner::write_hidden_json(&path, &partial);
@@ -721,23 +753,23 @@ impl Bench for PrepEcs {
             "resolved_versions": self.versions,
             "builds": self.builds,
             "machine_facts_for_the_rules": {
-                "l1d_bytes": { "value": p.l1d.0, "found": p.l1d.1, "key": "hw.perflevel0.l1dcachesize (fastest level), else hw.l1dcachesize, else Linux sysfs" },
+                "l1d_bytes": { "value": p.l1d.0, "found": p.l1d.1, "key": format!("{L1D_FASTEST_LEVEL_KEY} (fastest level), else {L1D_KEY}, else Linux sysfs") },
                 "page_bytes": { "value": p.page.0, "found": p.page.1 },
                 "fast_cores": { "value": p.fast_cores.0, "found": p.fast_cores.1, "key": format!("{}, else the available parallelism", bench_runner::PERFORMANCE_CORES_KEY) },
-                "chunk_sizes": p.b1.iter().map(|(l, f, t)| json!({ "label": l, "fraction_of_l1d": f, "target_bytes": t })).collect::<Vec<_>>(),
+                "chunk_sizes": p.b1.iter().map(|(l, f, t)| json!({ fields::LABEL: l, "fraction_of_l1d": f, fields::TARGET_BYTES: t })).collect::<Vec<_>>(),
             },
             "protocol_of_the_inputs": gathered.protocol,
-            "thread_classes": stats::thread_classes(&gathered.merged, &gathered.log),
-            "absent": gathered.absent,
+            fields::THREAD_CLASSES: stats::thread_classes(&gathered.merged, &gathered.log),
+            fields::ABSENT: gathered.absent,
             "noise_rule": stats::noise_rule(),
             "clock_step_ns": clock_step_ns,
             "runs": gathered.log,
             "questions": questions,
-            "allocations": gathered.allocations,
+            fields::ALLOCATIONS: gathered.allocations,
             "allocations_expected": stats::allocations_expected(&gathered.allocations),
-            "memory": gathered.memory,
+            fields::MEMORY: gathered.memory,
             "part_d": gathered.part_d,
-            "cases": gathered.merged,
+            fields::CASES: gathered.merged,
         }))
     }
 }
@@ -776,11 +808,11 @@ impl PrepEcs {
         }
         let base = |samples: u64, order_seed: u64| {
             let mut v = p.loads.clone();
-            v["samples"] = json!(samples);
-            v["order_seed"] = json!(order_seed);
+            v[fields::SAMPLES] = json!(samples);
+            v[fields::ORDER_SEED] = json!(order_seed);
             v
         };
-        let seed = p.loads["seed"].as_u64().unwrap_or(0);
+        let seed = p.loads[fields::SEED].as_u64().unwrap_or(0);
         for run in 0..p.runs {
             let samples = bench_runner::share_of_run(p.samples, p.runs, run);
             let memory_rounds = if p.wants("A8") {
@@ -793,32 +825,33 @@ impl PrepEcs {
                 let (variant, name, params) = match &launch {
                     Launch::Main => {
                         let mut v = base(samples, order_seed);
-                        v["mode"] = json!("timed");
-                        v["parts"] = json!(main_parts);
+                        v[fields::MODE] = json!(fields::TIMED);
+                        v[fields::PARTS] = json!(main_parts);
                         (&MAIN, format!("main-run{run}"), v)
                     }
                     Launch::Parallel(k) => {
                         let mut v = base(samples, order_seed);
-                        v["mode"] = json!("timed");
-                        v["parts"] = json!(["A7"]);
-                        v["threads"] = json!(k);
+                        v[fields::MODE] = json!(fields::TIMED);
+                        v[fields::PARTS] = json!(["A7"]);
+                        v[fields::THREADS] = json!(k);
                         (&MULTI_THREADED, format!("a7-{k}-threads-run{run}"), v)
                     }
                     Launch::Memory { candidate, round } => {
                         let mut v = base(1, order_seed);
-                        v["mode"] = json!("memory");
-                        v["memory"] = json!({ "candidate": candidate, "n": p.loads["a8_n"] });
+                        v[fields::MODE] = json!(fields::MEMORY);
+                        v[fields::MEMORY] =
+                            json!({ fields::CANDIDATE: candidate, fields::N: p.loads["a8_n"] });
                         (&MAIN, format!("a8-{candidate}-run{run}-{round}"), v)
                     }
                 };
                 let out = self.launch(context, variant, &name, &params)?;
-                gathered.log.push(json!({ "run": run, "launch": name, "conditions_after": context.machine.conditions(), "calling_thread_class": out["calling_thread_class"] }));
+                gathered.log.push(json!({ "run": run, "launch": name, "conditions_after": context.machine.conditions(), fields::CALLING_THREAD_CLASS: out[fields::CALLING_THREAD_CLASS] }));
                 match &launch {
-                    Launch::Memory { .. } => gathered.memory.push(out["memory"].clone()),
+                    Launch::Memory { .. } => gathered.memory.push(out[fields::MEMORY].clone()),
                     _ => {
                         if gathered.absent.is_null() {
-                            gathered.absent = out["absent"].clone();
-                            gathered.protocol = out["protocol"].clone();
+                            gathered.absent = out[fields::ABSENT].clone();
+                            gathered.protocol = out[fields::PROTOCOL].clone();
                         }
                         stats::merge(&mut gathered.merged, &out)
                             .map_err(|e| Stop::Failed(format!("launch {name}: {e}")))?;
@@ -829,19 +862,19 @@ impl PrepEcs {
 
         if p.wants("A4") || p.wants("A5") {
             let mut v = base(1, seed);
-            v["mode"] = json!("allocations");
-            v["parts"] = json!(
+            v[fields::MODE] = json!(fields::ALLOCATIONS);
+            v[fields::PARTS] = json!(
                 ["A4", "A5"]
                     .iter()
                     .filter(|x| p.wants(x))
                     .collect::<Vec<_>>()
             );
-            v["allocation_warmup_passes"] = json!(p.allocation.0);
-            v["allocation_passes"] = json!(p.allocation.1);
-            let out = self.launch(context, &COUNTING, "allocations", &v)?;
-            gathered.log.push(json!({ "launch": "allocations", "conditions_after": context.machine.conditions() }));
-            gathered.allocations = out["cases"].clone();
-            let failed: Vec<String> = out["cases"]
+            v[fields::ALLOCATION_WARMUP_PASSES] = json!(p.allocation.0);
+            v[fields::ALLOCATION_PASSES] = json!(p.allocation.1);
+            let out = self.launch(context, &COUNTING, fields::ALLOCATIONS, &v)?;
+            gathered.log.push(json!({ "launch": fields::ALLOCATIONS, "conditions_after": context.machine.conditions() }));
+            gathered.allocations = out[fields::CASES].clone();
+            let failed: Vec<String> = out[fields::CASES]
                 .as_array()
                 .into_iter()
                 .flatten()

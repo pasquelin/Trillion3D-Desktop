@@ -3,6 +3,7 @@
 //! step of the clock it reads are bench/shared's (`quantile`, `mean`, `noise_gap`,
 //! `clock_step_ns`).
 
+use crate::fields;
 use bench_runner::{P90, P99, P999, mean, quantile, quartiles};
 use serde_json::{Value, json};
 
@@ -22,14 +23,14 @@ pub fn summary(sorted: &[f64]) -> Value {
     json!({
         "count": sorted.len(),
         "mean": mean(sorted),
-        "p50": p50,
+        fields::P50: p50,
         "p90": q(P90),
-        "p99": q(P99),
-        "p99_9": q(P999),
+        fields::P99: q(P99),
+        fields::P99_9: q(P999),
         "max": sorted.last().copied().unwrap_or(f64::NAN),
         "q1": q1,
         "q3": q3,
-        "iqr": q3 - q1,
+        fields::IQR: q3 - q1,
     })
 }
 

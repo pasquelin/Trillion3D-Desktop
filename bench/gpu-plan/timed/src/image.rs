@@ -34,6 +34,7 @@
 //! asked, a claim refused for want of a free case, a value not submitted or not reached) is
 //! refused, and the shape stops on it.
 
+use crate::fields;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -79,8 +80,8 @@ impl Shape {
     /// Its name, as the settings and the result write it.
     pub fn name(self) -> &'static str {
         match self {
-            Shape::Plain => "plain",
-            Shape::Kept => "kept",
+            Shape::Plain => fields::PLAIN,
+            Shape::Kept => fields::KEPT,
         }
     }
 
@@ -103,11 +104,11 @@ struct Setup {
 impl Setup {
     fn read(params: &ParamsReader) -> Result<Setup, String> {
         let mut shapes = Vec::new();
-        for name in params.texts("shapes")? {
+        for name in params.texts(fields::SHAPES)? {
             shapes.push(Shape::named(&name).ok_or_else(|| bench_runner::unknown("shape", &name))?);
         }
-        let bands = params.whole_u32("bands")?;
-        let parts = params.whole_u32("parts")?;
+        let bands = params.whole_u32(fields::BANDS)?;
+        let parts = params.whole_u32(fields::PARTS)?;
         let setup = Setup {
             // In the order of `Shape::ALL`, each once.
             shapes: Shape::ALL
@@ -117,7 +118,7 @@ impl Setup {
             bands,
             parts,
             counts: LotCounts::read(params, parts)?,
-            wait_limit: NanoDuration(params.millis_as_nanos("wait_limit_ms")?),
+            wait_limit: NanoDuration(params.millis_as_nanos(fields::WAIT_LIMIT_MS)?),
             clock_step_changes: params.whole("clock_step_changes")?,
         };
         if setup.shapes.is_empty()
@@ -330,7 +331,7 @@ fn play(shape: Shape, setup: &Setup, topology: &CpuTopology) -> Result<Played, S
     let played = lots(&mut stage, setup);
     let defaults = DeviceOptions::default();
     let table = json!({
-        "bands": setup.bands,
+        fields::BANDS: setup.bands,
         "parts_asked": setup.parts,
         "images_per_lot": setup.counts.images,
         "image_cases_default": defaults.tapes.pools.image_cases,
@@ -382,19 +383,19 @@ impl Played {
             };
             json!({
                 "path": format!("{}-{stage}", self.shape.name()),
-                "units_per_lot": images,
+                fields::UNITS_PER_LOT: images,
                 "values": values,
-                "readings_per_unit": readings,
-                "participants_seen": lots.participants,
-                "refused": refused,
-                "table": self.table,
-                "scheduler_config": self.scheduler_config,
+                fields::READINGS_PER_UNIT: readings,
+                fields::PARTICIPANTS_SEEN: lots.participants,
+                fields::REFUSED: refused,
+                fields::TABLE: self.table,
+                fields::SCHEDULER_CONFIG: self.scheduler_config,
             })
         };
         vec![
-            path("plan", &lots.plan, ONE_PLAN),
-            path("parts", &lots.parts, lots.most_part_calls),
-            path("submit", &lots.submit, ONE_PLAN),
+            path(fields::PLAN, &lots.plan, ONE_PLAN),
+            path(fields::PARTS, &lots.parts, lots.most_part_calls),
+            path(fields::SUBMIT, &lots.submit, ONE_PLAN),
         ]
     }
 }

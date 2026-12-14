@@ -2,6 +2,7 @@
 //! (`bench_runner::thread_class`), and the energy state of the machine: platform calls reached
 //! through safe interfaces only.
 
+use crate::fields;
 use gdt_cpus::ThreadPriority;
 use objc2_foundation::{NSProcessInfo, NSProcessInfoThermalState};
 use serde_json::{Value, json};
@@ -23,14 +24,14 @@ pub enum Class {
 
 /// Every class, with its name in the bench.
 pub const CLASSES: [(Class, &str); 8] = [
-    (Class::Unset, "none"),
-    (Class::Interactive, "interactive"),
-    (Class::InteractiveMinus4, "interactive-4"),
-    (Class::UserInitiated, "user-initiated"),
-    (Class::Default, "default"),
-    (Class::Utility, "utility"),
-    (Class::Background, "background"),
-    (Class::RoundRobin47, "round-robin-47"),
+    (Class::Unset, fields::NONE),
+    (Class::Interactive, fields::INTERACTIVE),
+    (Class::InteractiveMinus4, fields::INTERACTIVE_4),
+    (Class::UserInitiated, fields::USER_INITIATED),
+    (Class::Default, fields::DEFAULT),
+    (Class::Utility, fields::UTILITY),
+    (Class::Background, fields::BACKGROUND),
+    (Class::RoundRobin47, fields::ROUND_ROBIN_47),
 ];
 
 impl Class {
@@ -40,7 +41,11 @@ impl Class {
             .find(|(_, n)| *n == name)
             .map(|(c, _)| *c)
             .ok_or_else(|| {
-                bench_runner::unknown_among("class", name, &CLASSES.map(|(_, n)| n).join(", "))
+                bench_runner::unknown_among(
+                    fields::CLASS,
+                    name,
+                    &CLASSES.map(|(_, n)| n).join(", "),
+                )
             })
     }
 
@@ -70,7 +75,7 @@ impl Class {
 /// Poses `class` on the calling thread; what `gdt-cpus` says it applied, or its error.
 pub fn pose(class: Class) -> Value {
     let Some(level) = class.level() else {
-        return json!({ "asked": class.name(), "posed": "nothing" });
+        return json!({ "asked": class.name(), fields::POSED: "nothing" });
     };
     described(class, level, &gdt_cpus::set_thread_priority(level))
 }
@@ -165,11 +170,11 @@ pub fn processors() -> usize {
 /// The energy state: the part `energy`, read by the bench's command before it measures.
 pub fn energy() -> Value {
     json!({
-        "low_power_mode": low_power_mode(),
+        fields::LOW_POWER_MODE: low_power_mode(),
         "thermal_state": thermal_state(),
-        "active_processors": active_processors(),
-        "processors": processors(),
-        "class_of_the_main_thread": bench_runner::thread_class(),
+        fields::ACTIVE_PROCESSORS: active_processors(),
+        fields::PROCESSORS: processors(),
+        fields::CLASS_OF_THE_MAIN_THREAD: bench_runner::thread_class(),
     })
 }
 

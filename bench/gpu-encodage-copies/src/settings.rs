@@ -2,6 +2,7 @@
 //! which a run must name; read and checked before the lock and the build (README.md,
 //! « Réglages »). The machine side's own settings are `bench-runner`'s.
 
+use crate::fields;
 use bench_runner::pair::{self, Counts, PairSettings, Session};
 use bench_runner::{Stop, bounded_whole_setting, known_names_in, setting_text, whole_setting};
 use serde_json::json;
@@ -28,7 +29,7 @@ const BANDS: &str = "T3DD_GPU_COPIES_BANDS";
 /// N, the copies of a band (bench.gpu_copies.copies).
 const COPIES: &str = "T3DD_GPU_COPIES_COPIES";
 /// The parts an image is encoded in (bench.gpu_copies.parts).
-const PARTS: &str = "T3DD_GPU_COPIES_PARTS";
+pub(crate) const PARTS: &str = "T3DD_GPU_COPIES_PARTS";
 /// The bytes of one copy of buffer (bench.gpu_copies.copy_bytes).
 const COPY_BYTES: &str = "T3DD_GPU_COPIES_COPY_BYTES";
 /// The texels of one row copied (bench.gpu_copies.row_texels).
@@ -59,13 +60,13 @@ const MOST_LINK_CALLS: &str = "T3DD_GPU_COPIES_MOST_LINK_CALLS";
 /// The shapes, in the order a launch plays them, each with its path: the names of the measured
 /// program (`timed/src/encode.rs`, `timed/src/surface.rs`).
 pub const SHAPE_PATHS: &[(&str, &str)] = &[
-    ("buffer", "buffer-encode"),
-    ("rows", "rows-encode"),
-    ("surface", "surface-turn"),
+    (fields::BUFFER, fields::BUFFER_ENCODE),
+    (fields::ROWS, fields::ROWS_ENCODE),
+    (fields::SURFACE, fields::SURFACE_TURN),
 ];
 /// The shapes whose path reads the encoding of a band: their values are per image, and the
 /// result adds them per command.
-pub const ENCODING_SHAPES: &[&str] = &["buffer", "rows"];
+pub const ENCODING_SHAPES: &[&str] = &[fields::BUFFER, fields::ROWS];
 
 /// Setting default (bench.gpu_copies.bands): the bands of an image, 8: each its own pass of
 /// copies, as the bands of the image the design names (« N copies par bande », docs/design/gpu.md
@@ -274,27 +275,27 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     // default: one list for the parameters, the variables and the defaults, in their order.
     let after_counts = [
         (
-            "wait_limit_ms",
+            fields::WAIT_LIMIT_MS,
             WAIT_LIMIT_MS,
             wait_limit_ms,
             DEFAULT_WAIT_LIMIT_MS,
         ),
-        ("side", SIDE, side, DEFAULT_SIDE),
-        ("rate_hz", RATE_HZ, rate_hz, DEFAULT_RATE_HZ),
+        (fields::SIDE, SIDE, side, DEFAULT_SIDE),
+        (fields::RATE_HZ, RATE_HZ, rate_hz, DEFAULT_RATE_HZ),
         (
-            "link_latency",
+            fields::LINK_LATENCY,
             LINK_LATENCY,
             link_latency,
             DEFAULT_LINK_LATENCY,
         ),
         (
-            "update_limit_ms",
+            fields::UPDATE_LIMIT_MS,
             UPDATE_LIMIT_MS,
             update_limit_ms,
             DEFAULT_UPDATE_LIMIT_MS,
         ),
         (
-            "most_link_calls",
+            fields::MOST_LINK_CALLS,
             MOST_LINK_CALLS,
             most_link_calls,
             DEFAULT_MOST_LINK_CALLS,
@@ -303,31 +304,31 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
 
     let same_crate = session.same_crate();
     let mut differing = pair::differing(&[
-        ("bands", bands, DEFAULT_BANDS),
-        ("copies", copies, DEFAULT_COPIES),
-        ("parts", parts, DEFAULT_PARTS),
+        (fields::BANDS, bands, DEFAULT_BANDS),
+        (fields::COPIES, copies, DEFAULT_COPIES),
+        (fields::PARTS, parts, DEFAULT_PARTS),
         ("bytes", copy_bytes, DEFAULT_COPY_BYTES),
         ("texels", row_texels, DEFAULT_ROW_TEXELS),
         ("images", images, DEFAULT_IMAGES),
-        ("turns", turns, DEFAULT_TURNS),
+        (fields::TURNS, turns, DEFAULT_TURNS),
     ]);
     differing.extend(pair::differing(&counts.differing()));
     differing.extend(pair::differing(&[
-        ("side", side, DEFAULT_SIDE),
+        (fields::SIDE, side, DEFAULT_SIDE),
         ("hz", rate_hz, DEFAULT_RATE_HZ),
         ("latency", link_latency, DEFAULT_LINK_LATENCY),
         ("linkcalls", most_link_calls, DEFAULT_MOST_LINK_CALLS),
     ]));
     let variant = pair::variant_parts(shapes.len() == names.len(), &shapes, &differing, same_crate);
     let mut params = json!({
-        "shapes": shapes,
-        "bands": bands,
-        "copies": copies,
-        "parts": parts,
-        "copy_bytes": copy_bytes,
-        "row_texels": row_texels,
+        fields::SHAPES: shapes,
+        fields::BANDS: bands,
+        fields::COPIES: copies,
+        fields::PARTS: parts,
+        fields::COPY_BYTES: copy_bytes,
+        fields::ROW_TEXELS: row_texels,
         "images": images,
-        "turns": turns,
+        fields::TURNS: turns,
     });
     counts.write_params(&mut params);
     for (key, _, value, _) in after_counts {
@@ -357,14 +358,14 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     written["params"] = params.clone();
     let mut defaults = json!({
         "mainline": pair::DEFAULT_MAINLINE,
-        "shapes": names,
-        "bands": DEFAULT_BANDS,
-        "copies": DEFAULT_COPIES,
-        "parts": DEFAULT_PARTS,
-        "copy_bytes": DEFAULT_COPY_BYTES,
-        "row_texels": DEFAULT_ROW_TEXELS,
+        fields::SHAPES: names,
+        fields::BANDS: DEFAULT_BANDS,
+        fields::COPIES: DEFAULT_COPIES,
+        fields::PARTS: DEFAULT_PARTS,
+        fields::COPY_BYTES: DEFAULT_COPY_BYTES,
+        fields::ROW_TEXELS: DEFAULT_ROW_TEXELS,
         "images": DEFAULT_IMAGES,
-        "turns": DEFAULT_TURNS,
+        fields::TURNS: DEFAULT_TURNS,
     });
     counts.write_defaults(&mut defaults);
     for (key, _, _, default) in after_counts {

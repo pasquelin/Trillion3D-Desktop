@@ -3,6 +3,7 @@
 //!
 //! Declaring a global allocator is safe code: each library implements the trait itself.
 
+use crate::fields;
 use crate::purge::{MIMALLOC_PREFIX, PURGE_DELAY_VARIABLE, PURGE_DELAY_ZERO};
 use serde_json::{Value, json};
 
@@ -62,21 +63,21 @@ use allocation_counter as _;
 
 /// The name of the global allocator of this build, as the command names its variants.
 pub const ALLOCATOR: &str = if cfg!(feature = "mimalloc3") {
-    "mimalloc3"
+    fields::MIMALLOC3
 } else if cfg!(feature = "mimalloc2") {
-    "mimalloc2"
+    fields::MIMALLOC2
 } else if cfg!(feature = "snmalloc") {
-    "snmalloc"
+    fields::SNMALLOC
 } else if cfg!(feature = "jemalloc") {
-    "jemalloc"
+    fields::JEMALLOC
 } else if cfg!(feature = "count-cap") {
-    "count-cap"
+    fields::COUNT_CAP
 } else if cfg!(feature = "count-stats-alloc") {
-    "count-stats-alloc"
+    fields::COUNT_STATS_ALLOC
 } else if cfg!(feature = "count-allocation-counter") {
-    "count-allocation-counter"
+    fields::COUNT_ALLOCATION_COUNTER
 } else {
-    "system"
+    fields::SYSTEM
 };
 
 /// What the name of a candidate of part A takes in a launch of the mode `purge-zero`.
@@ -171,18 +172,18 @@ impl Count {
             "allocations": self.allocations,
             "deallocations": self.deallocations,
             "reallocations": self.reallocations,
-            "bytes": self.bytes,
+            fields::BYTES: self.bytes,
         })
     }
 }
 
 /// The library that counts in this build, if any.
 pub const COUNTER: Option<&str> = if cfg!(feature = "count-cap") {
-    Some("cap")
+    Some(fields::CAP)
 } else if cfg!(feature = "count-stats-alloc") {
-    Some("stats_alloc")
+    Some(fields::STATS_ALLOC)
 } else if cfg!(feature = "count-allocation-counter") {
-    Some("allocation-counter")
+    Some(fields::ALLOCATION_COUNTER)
 } else {
     None
 };

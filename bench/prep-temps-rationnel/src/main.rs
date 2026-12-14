@@ -44,7 +44,11 @@ const TIMED_PROGRAM: &str = TIMED_BUILD.program;
 const RECORDED_PACKAGES: [&str; 2] = ["serde_json", "serde_core"];
 
 /// The parts of the demand and the part of the timed program that runs each.
-const PART_PROGRAMS: [(&str, &str); 3] = [("T1", "cost"), ("T2", "drift"), ("T3", "timecode")];
+const PART_PROGRAMS: [(&str, &str); 3] = [
+    ("T1", fields::COST),
+    ("T2", fields::DRIFT),
+    ("T3", fields::TIMECODE),
+];
 
 /// The result file: `bench/resultats/P1/prep-temps-rationnel.json` with every part; otherwise
 /// named after the parts run and the coverage settings that differ from their defaults
@@ -99,7 +103,7 @@ impl PrepTime {
 /// conditions of the machine read after it.
 fn run_part(context: &Context, part: &str, params: &Value) -> Result<Value, Stop> {
     let Some((_, timed_part)) = PART_PROGRAMS.iter().find(|(p, _)| *p == part) else {
-        return Err(Stop::Failed(bench_runner::unknown("part", part)));
+        return Err(Stop::Failed(bench_runner::unknown(fields::PART, part)));
     };
     bench_runner::say!("part {part}");
     let read = bench_runner::printed_json(
@@ -107,7 +111,7 @@ fn run_part(context: &Context, part: &str, params: &Value) -> Result<Value, Stop
         &mut TIMED_BUILD.part_command(&context.root, timed_part, params),
     )?;
     Ok(json!({
-        "part": part,
+        fields::PART: part,
         "result": read["result"],
         "conditions_after": context.machine.conditions(),
     }))

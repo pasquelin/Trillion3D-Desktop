@@ -28,10 +28,10 @@ fn main() -> ExitCode {
         bench_runner::printed_launch(
             &[bench_runner::PART_OPTION, bench_runner::PARAMS],
             &|launch, reader| match launch.text(bench_runner::PART_OPTION)? {
-                "cost" => cost::run(reader),
-                "drift" => drift::run(reader),
-                "timecode" => timecode::run(reader),
-                part => Err(bench_runner::unknown("part", part)),
+                fields::COST => cost::run(reader),
+                fields::DRIFT => drift::run(reader),
+                fields::TIMECODE => timecode::run(reader),
+                part => Err(bench_runner::unknown(fields::PART, part)),
             },
         ),
     )

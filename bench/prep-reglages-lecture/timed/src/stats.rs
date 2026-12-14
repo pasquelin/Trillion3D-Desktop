@@ -4,6 +4,7 @@
 //! (`noise_gap`, `clock_step_ns`), read by the command; the pseudo-random numbers of the bench
 //! too (`SplitMix64`), read by the program.
 
+use crate::fields;
 use bench_runner::{P99, mean, quantile, quartiles};
 use serde_json::{Value, json};
 
@@ -13,12 +14,12 @@ pub fn summary(sorted: &[f64], per: f64) -> Value {
     let (q1, p50, q3) = quartiles(sorted);
     let (q1, p50, q3) = (q1 / per, p50 / per, q3 / per);
     json!({
-        "count": sorted.len(),
+        fields::COUNT: sorted.len(),
         "mean": mean(sorted) / per,
-        "p50": p50,
+        fields::P50: p50,
         "q1": q1,
         "q3": q3,
-        "iqr": q3 - q1,
+        fields::IQR: q3 - q1,
         "p99": quantile(sorted, P99) / per,
         "min": sorted.first().copied().unwrap_or(f64::NAN) / per,
         "max": sorted.last().copied().unwrap_or(f64::NAN) / per,

@@ -9,7 +9,8 @@
 //! turns from one repetition to the next. Then one release build of each, for its size. The
 //! sources of the dependencies were fetched before the measure; the builds run `--offline`.
 
-use crate::params::Params;
+use crate::fields;
+use crate::params::{F_REPEATS_SETTING, Params};
 use crate::percentiles::add_percentiles;
 use bench_runner::{Context, PINNED_RELEASE, Stop, config_args};
 use serde_json::{Map, Value, json};
@@ -91,10 +92,10 @@ fn statistics(values: &[f64]) -> Value {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
     let mut out = Map::new();
-    out.insert("count".into(), json!(sorted.len()));
+    out.insert(fields::COUNT.into(), json!(sorted.len()));
     out.insert("samples".into(), json!(values));
-    out.insert("mean".into(), json!(bench_runner::mean(values)));
-    out.insert("min".into(), json!(sorted.first()));
+    out.insert(fields::MEAN.into(), json!(bench_runner::mean(values)));
+    out.insert(fields::MIN.into(), json!(sorted.first()));
     add_percentiles(
         &mut out,
         &|p| bench_runner::quantile(&sorted, p),
@@ -104,13 +105,13 @@ fn statistics(values: &[f64]) -> Value {
 }
 
 pub fn run(context: &Context, p: &Params) -> Result<Value, Stop> {
-    let stamp = context
-        .raw
-        .file_name()
-        .map_or_else(|| "run".to_owned(), |n| n.to_string_lossy().into_owned());
+    let stamp = context.raw.file_name().map_or_else(
+        || fields::RUN.to_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    );
     let copies = Copies(context.root.join(BUILDS).join(stamp));
     let base = &copies.0;
-    let repeats = usize::try_from(p.whole("F_REPEATS")?).unwrap_or(1);
+    let repeats = usize::try_from(p.whole(F_REPEATS_SETTING)?).unwrap_or(1);
     let mut cold: Vec<Vec<f64>> = vec![Vec::new(); VARIANTS.len()];
     let mut incremental: Vec<Vec<f64>> = vec![Vec::new(); VARIANTS.len()];
     for repeat in 0..repeats {

@@ -67,7 +67,7 @@ trait Form {
 struct ChaseLev;
 
 impl Form for ChaseLev {
-    const NAME: &'static str = "crossbeam-deque";
+    const NAME: &'static str = fields::CROSSBEAM_DEQUE;
     type Owner = crossbeam_deque::Worker<u64>;
     type Thief = crossbeam_deque::Stealer<u64>;
 
@@ -110,7 +110,7 @@ impl Form for ChaseLev {
 struct FixedCapacity;
 
 impl Form for FixedCapacity {
-    const NAME: &'static str = "st3";
+    const NAME: &'static str = fields::ST3;
     type Owner = st3::lifo::Worker<u64>;
     type Thief = st3::lifo::Stealer<u64>;
 
@@ -159,11 +159,11 @@ const STEAL_EMPTY: usize = 4;
 const STEAL_RETRY: usize = 5;
 const KINDS: usize = 6;
 const KIND_NAMES: [&str; KINDS] = [
-    "push",
+    fields::PUSH,
     "push_refused_full",
-    "pop",
-    "steal_success",
-    "steal_empty",
+    fields::POP,
+    fields::STEAL_SUCCESS,
+    fields::STEAL_EMPTY,
     "steal_retry",
 ];
 
@@ -580,7 +580,7 @@ fn participant<F: Form>(me: usize, owner: F::Owner, common: &Common<'_, F>) -> D
     let posed = platform::pose(Class::Interactive);
     let class = bench_runner::thread_class();
     let mut clock = clock_gaps();
-    let clock_ns = clock_summary(&mut clock)["kept_mean"]
+    let clock_ns = clock_summary(&mut clock)[fields::KEPT_MEAN]
         .as_f64()
         .unwrap_or(0.0);
     let frames = usize::try_from(shape.frames).unwrap_or(0);
@@ -755,29 +755,29 @@ fn series<F: Form>(load: Load, p: usize, shape: Shape, input: &[f32]) -> Value {
         .collect();
     let steals = attempts(STEAL_SUCCESS) + attempts(STEAL_EMPTY) + attempts(STEAL_RETRY);
     let mut described = json!({
-        "participants": p,
-        "seconds": seconds,
-        "pose_failures": platform::pose_failures(&poses),
+        fields::PARTICIPANTS: p,
+        fields::SECONDS: seconds,
+        fields::POSE_FAILURES: platform::pose_failures(&poses),
         "classes_read": done.iter().map(|d| d.class).collect::<Vec<_>>(),
-        "frame_ns": summary(&mut frame_ns),
-        "allocations_steady": {
-            "frames_with_allocations": frames_allocating,
-            "per_frame": summary(&mut allocated),
+        fields::FRAME_NS: summary(&mut frame_ns),
+        fields::ALLOCATIONS_STEADY: {
+            fields::FRAMES_WITH_ALLOCATIONS: frames_allocating,
+            fields::PER_FRAME: summary(&mut allocated),
         },
-        "operations": operations,
-        "empty_steal_share": (steals > 0).then(|| attempts(STEAL_EMPTY) as f64 / steals as f64),
+        fields::OPERATIONS: operations,
+        fields::EMPTY_STEAL_SHARE: (steals > 0).then(|| attempts(STEAL_EMPTY) as f64 / steals as f64),
         "clock_overhead_ns": clock_summary(&mut clock),
-        "every_item_taken_once": taken == expected && done.len() == p,
+        fields::EVERY_ITEM_TAKEN_ONCE: taken == expected && done.len() == p,
     });
     match load {
         Load::FewTasks(blocks) => {
-            described["load"] = json!("C4");
-            described["blocks_per_participant"] = json!(blocks);
+            described[fields::LOAD] = json!("C4");
+            described[fields::BLOCKS_PER_PARTICIPANT] = json!(blocks);
         }
         Load::OneOwner(tasks) | Load::EveryOwner(tasks) => {
-            described["load"] = json!("C5");
-            described["way"] = json!(load.way());
-            described["tasks_per_frame"] = json!(tasks);
+            described[fields::LOAD] = json!("C5");
+            described[fields::WAY] = json!(load.way());
+            described[fields::TASKS_PER_FRAME] = json!(tasks);
         }
     }
     described
@@ -788,36 +788,40 @@ fn run_series(one: Series, shape: Shape, input: &[f32]) -> Result<Value, String>
     let mut result = match one.form {
         ChaseLev::NAME => series::<ChaseLev>(one.load, one.participants, shape, input),
         FixedCapacity::NAME => series::<FixedCapacity>(one.load, one.participants, shape, input),
-        other => return Err(bench_runner::unknown("queue", other)),
+        other => return Err(bench_runner::unknown(fields::QUEUE, other)),
     };
-    result["queue"] = json!(one.form);
+    result[fields::QUEUE] = json!(one.form);
     Ok(result)
 }
 
 pub fn run(args: &Args) -> Result<Value, String> {
-    let load = args.text("load")?;
-    let queues: Vec<String> = args.values("queues")?;
+    let load = args.text(fields::LOAD)?;
+    let queues: Vec<String> = args.values(fields::QUEUES)?;
     let machine = Machine::read();
-    let asked: Vec<String> = args.values("participants")?;
+    let asked: Vec<String> = args.values(fields::PARTICIPANTS)?;
     let participants = machine.counts(&asked)?;
     let shape = Shape {
-        frames: args.value("frames")?,
-        warmup: args.value("warmup-frames")?,
-        chunk_len: args.value("chunk-len")?,
-        fmas: args.value("fmas")?,
+        frames: args.value(fields::FRAMES)?,
+        warmup: args.value(fields::WARMUP_FRAMES)?,
+        chunk_len: args.value(fields::CHUNK_LEN)?,
+        fmas: args.value(fields::FMAS)?,
     };
-    let seed: u64 = args.value("seed")?;
+    let seed: u64 = args.value(fields::SEED)?;
     if shape.frames == 0 || shape.chunk_len == 0 {
         return Err("frames and chunk-len must be positive".into());
     }
     for q in &queues {
         if !FORMS.contains(&q.as_str()) {
-            return Err(bench_runner::unknown_among("queue", q, &FORMS.join(", ")));
+            return Err(bench_runner::unknown_among(
+                fields::QUEUE,
+                q,
+                &FORMS.join(", "),
+            ));
         }
     }
     let loads: Vec<Load> = match load {
         "C4" => {
-            let blocks: Vec<u32> = args.values("blocks")?;
+            let blocks: Vec<u32> = args.values(fields::BLOCKS)?;
             let most_participants = participants.iter().max().copied().unwrap_or(1);
             for &b in &blocks {
                 // Every range of every participant, its end included, holds in a `u32`.
@@ -834,14 +838,14 @@ pub fn run(args: &Args) -> Result<Value, String> {
             blocks.into_iter().map(Load::FewTasks).collect()
         }
         "C5" => {
-            let tasks: u64 = args.value("tasks")?;
+            let tasks: u64 = args.value(fields::TASKS)?;
             if tasks == 0 || tasks > MOST_TASKS {
                 return Err(format!("tasks: from 1 to {MOST_TASKS}"));
             }
             vec![Load::OneOwner(tasks), Load::EveryOwner(tasks)]
         }
         other => {
-            return Err(bench_runner::unknown_among("load", other, "C4, C5"));
+            return Err(bench_runner::unknown_among(fields::LOAD, other, "C4, C5"));
         }
     };
     // The input of a block: the first chunk of D's input.
@@ -866,19 +870,19 @@ pub fn run(args: &Args) -> Result<Value, String> {
         results.push(run_series(one, shape, &input)?);
     }
     Ok(json!({
-        "load": load,
-        "queues": queues,
+        fields::LOAD: load,
+        fields::QUEUES: queues,
         "participants_resolved": machine.described(&asked, &participants),
-        "frames": shape.frames,
+        fields::FRAMES: shape.frames,
         "warmup_frames": shape.warmup,
         "frames_timed_whole": shape.frames.div_ceil(2),
         "frames_timing_their_operations": shape.frames / 2,
         "elements_per_block": shape.chunk_len,
         crate::stats::MULTIPLY_ADDS_PER_ELEMENT: shape.fmas,
-        "order_seed": seed,
-        "order": ran,
+        fields::ORDER_SEED: seed,
+        fields::ORDER: ran,
         "timing": format!("the frames kept alternate: the first timed whole by participant 0 (frame_ns), the next timing its operations (C4: each push, pop and steal alone; C5: the run of the pushes and the run of the pops of each participant by one pair of reads, each steal alone; a thief's run ends with the round that found every queue empty, which it counts); per operation, for each participant and each frame that timed it, the sum of its timings divided by its count (per_frame_mean_ns), and the same less the mean cost of the pairs of reads it carries ({}, the mean measured in each thread before the start, interruptions left out); the counts (count_in_the_frames_timing_their_operations, empty_steal_share) those of the frames that time their operations only, the frames timed whole counting nothing", fields::PER_FRAME_MEAN_LESS_THE_CLOCK),
-        "series": results,
+        fields::SERIES: results,
     }))
 }
 

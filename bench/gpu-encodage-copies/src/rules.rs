@@ -9,6 +9,7 @@
 //! issues; the fields a launch writes; the text of its rule; the figures per command of the
 //! encoding paths.
 
+use crate::fields;
 use bench_runner::pair::reading::SUMMARY;
 use bench_runner::pair::{Launch, TickRule, Words, read_path};
 use serde_json::{Value, json};
@@ -16,13 +17,13 @@ use serde_json::{Value, json};
 /// What each launch writes of each of its paths, in this order, the summary of its values where
 /// [`SUMMARY`] stands.
 pub const LAUNCH_FIELDS: &[&str] = &[
-    "units_per_lot",
+    fields::UNITS_PER_LOT,
     "resolution_ns",
-    "readings_per_unit",
-    "commands_per_unit",
+    fields::READINGS_PER_UNIT,
+    fields::COMMANDS_PER_UNIT,
     SUMMARY,
-    "refused",
-    "table",
+    fields::REFUSED,
+    fields::TABLE,
 ];
 
 /// How the step of a path is read: a value sums `readings_per_unit` readings of the clock, so
@@ -65,7 +66,7 @@ pub fn per_command(launches: &[Launch], paths: &[&str], commands: u64) -> Value 
                     .map(|ns| ns / commands as f64)
             };
             json!({
-                "path": path,
+                fields::PATH: path,
                 "commands_per_image": commands,
                 "head_p50_ns_per_command": each("head"),
                 "reference_p50_ns_per_command": each("reference"),

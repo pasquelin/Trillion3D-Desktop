@@ -5,6 +5,7 @@
 
 use crate::curves::{CaseKind, Rate};
 use crate::eval::{READINGS, Reading};
+use crate::fields;
 use bench_runner::ParamsReader;
 use bench_runner::timing::Protocol;
 use serde_json::Value;
@@ -53,17 +54,17 @@ impl TrackParams for ParamsReader<'_> {
                 READINGS
                     .into_iter()
                     .find(|r| r.name() == name)
-                    .ok_or_else(|| bench_runner::unknown("reading", name))
+                    .ok_or_else(|| bench_runner::unknown(fields::READING, name))
             })
             .collect()
     }
 
     fn protocol(&self) -> Result<Protocol, String> {
         Ok(Protocol {
-            samples: self.count("samples")?,
-            sample: self.millis("sample_ms")?,
-            warmup: self.millis("warmup_ms")?,
-            order_seed: self.whole("seed")?,
+            samples: self.count(fields::SAMPLES)?,
+            sample: self.millis(fields::SAMPLE_MS)?,
+            warmup: self.millis(fields::WARMUP_MS)?,
+            order_seed: self.whole(fields::SEED)?,
         })
     }
 }

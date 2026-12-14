@@ -5,6 +5,7 @@
 //! the few values both sides read: the written form of a rate, the bound of the images a
 //! timecode counts in a second.
 
+use crate::fields;
 use serde_json::{Value, json};
 
 use bench_runner::NANOS_PER_SECOND;
@@ -86,7 +87,7 @@ impl Span {
         json!({
             "first_index": self.first,
             "last_index": self.last,
-            "calls": self.calls,
+            fields::CALLS: self.calls,
             "first_ns": self.first_ns,
             "stride_ns": self.stride_ns,
             "last_ns": self.last_ns,
@@ -124,7 +125,7 @@ pub fn span(
         }
         _ => {
             return Err(bench_runner::unknown_among(
-                "family",
+                fields::FAMILY,
                 family,
                 &FAMILIES.join(", "),
             ));

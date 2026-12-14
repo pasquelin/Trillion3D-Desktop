@@ -2,12 +2,13 @@
 //! a build put together, their statistics, the comparisons, and the figures each rule of
 //! decision of the demand reads.
 
+use crate::fields;
 use crate::verdicts;
 use bench_runner::{noise_gap, noise_threshold, quantile};
 use serde_json::{Value, json};
 
 /// The candidate every comparison is made against: the one the design keeps.
-pub const KEPT: &str = "toml_edit";
+pub const KEPT: &str = fields::TOML_EDIT;
 
 /// The budgets the rules of decision of the demand name (`docs/plan/P1-bancs-preparatoires/
 /// reglages.md`). Not settings of the bench: they are the demand's, and the bench only reads
@@ -36,9 +37,9 @@ pub const F6_INFORMATION_BASE: &str = "with_common_std";
 /// Adds the cases of `next`, a later run of the same build, to `base`: case by case, their
 /// samples and their passes per sample. A missing case is a failure, not a skip.
 pub fn merge_run(base: &mut Value, next: &Value) -> Result<(), String> {
-    for (case, other) in bench_runner::paired_cases(base, next, "build")? {
-        bench_runner::merge_samples(case, other, "samples_ns_per_pass")
-            .map_err(|why| format!("{}: {why}", other["id"]))?;
+    for (case, other) in bench_runner::paired_cases(base, next, fields::BUILD)? {
+        bench_runner::merge_samples(case, other, fields::SAMPLES_NS_PER_PASS)
+            .map_err(|why| format!("{}: {why}", other[fields::ID]))?;
     }
     Ok(())
 }
@@ -46,10 +47,12 @@ pub fn merge_run(base: &mut Value, next: &Value) -> Result<(), String> {
 /// The cases of the first run of a build put in the merged form: passes per sample and the
 /// count of samples as lists, one entry per run.
 pub fn first_run(result: &mut Value) {
-    for case in result["cases"].as_array_mut().into_iter().flatten() {
-        let passes = case["passes_per_sample"].take();
-        let count = case["samples_ns_per_pass"].as_array().map_or(0, Vec::len);
-        case["passes_per_sample"] = json!([passes]);
+    for case in result[fields::CASES].as_array_mut().into_iter().flatten() {
+        let passes = case[fields::PASSES_PER_SAMPLE].take();
+        let count = case[fields::SAMPLES_NS_PER_PASS]
+            .as_array()
+            .map_or(0, Vec::len);
+        case[fields::PASSES_PER_SAMPLE] = json!([passes]);
         case["samples_per_run"] = json!([count]);
     }
 }
@@ -68,16 +71,18 @@ pub fn statistics(samples: &[f64]) -> Value {
         "q1": q1,
         "q3": q3,
         "iqr": q3 - q1,
-        "count": sorted.len(),
+        fields::COUNT: sorted.len(),
     })
 }
 
 /// The statistics of every case of a merged build: per pass, and per value of the file.
 pub fn summarise(result: &mut Value) {
-    for case in result["cases"].as_array_mut().into_iter().flatten() {
-        let samples: Vec<f64> = bench_runner::written_numbers(&case["samples_ns_per_pass"]);
+    for case in result[fields::CASES].as_array_mut().into_iter().flatten() {
+        let samples: Vec<f64> = bench_runner::written_numbers(&case[fields::SAMPLES_NS_PER_PASS]);
         let stats = statistics(&samples);
-        if let (Some(median), Some(values)) = (stats["median"].as_f64(), case["values"].as_f64()) {
+        if let (Some(median), Some(values)) =
+            (stats["median"].as_f64(), case[fields::VALUES].as_f64())
+        {
             case["ns_per_value_median"] = json!(median / values);
         }
         case["ns_per_pass"] = stats;
@@ -91,14 +96,18 @@ pub fn summarise(result: &mut Value) {
 /// interquartile range of the two is `in the noise`. No clock step is given: a sample is a time
 /// per pass, a pass far above a step of the clock.
 pub fn compare(build: &str, result: &Value) -> Vec<Value> {
-    let cases: Vec<&Value> = result["cases"].as_array().into_iter().flatten().collect();
+    let cases: Vec<&Value> = result[fields::CASES]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
     let mut out = Vec::new();
-    for a in cases.iter().filter(|c| c["candidate"] == KEPT) {
+    for a in cases.iter().filter(|c| c[fields::CANDIDATE] == KEPT) {
         for b in cases.iter().filter(|c| {
-            c["candidate"] != KEPT
-                && c["part"] == a["part"]
-                && c["load"] == a["load"]
-                && c["form"] == a["form"]
+            c[fields::CANDIDATE] != KEPT
+                && c[fields::PART] == a[fields::PART]
+                && c[fields::LOAD] == a[fields::LOAD]
+                && c[fields::FORM] == a[fields::FORM]
         }) {
             let (sa, sb) = (&a["ns_per_pass"], &b["ns_per_pass"]);
             let (Some((ma, ia)), Some((mb, ib))) = (
@@ -109,12 +118,12 @@ pub fn compare(build: &str, result: &Value) -> Vec<Value> {
             };
             let verdict = noise_gap((ma, ia), (mb, ib), None).words("a faster", "b faster");
             out.push(json!({
-                "build": build,
-                "part": a["part"],
-                "load": a["load"],
-                "form": a["form"],
-                "a": a["id"],
-                "b": b["id"],
+                fields::BUILD: build,
+                fields::PART: a[fields::PART],
+                fields::LOAD: a[fields::LOAD],
+                fields::FORM: a[fields::FORM],
+                "a": a[fields::ID],
+                "b": b[fields::ID],
                 "median_a_ns": ma,
                 "median_b_ns": mb,
                 "ratio_b_over_a": mb / ma,
@@ -128,7 +137,10 @@ pub fn compare(build: &str, result: &Value) -> Vec<Value> {
 
 /// The case `id` of a merged build.
 fn case<'a>(result: &'a Value, id: &str) -> Option<&'a Value> {
-    result["cases"].as_array()?.iter().find(|c| c["id"] == id)
+    result[fields::CASES]
+        .as_array()?
+        .iter()
+        .find(|c| c[fields::ID] == id)
 }
 
 /// A median read against a budget: the median, the p95, and whether the median holds.
@@ -158,11 +170,12 @@ fn edits_hold(checks: &Value, candidate: &str) -> Value {
         .into_iter()
         .flatten()
         .filter(|c| {
-            c["candidate"] == candidate && !c["way"].as_str().unwrap_or("").contains("not timed")
+            c[fields::CANDIDATE] == candidate
+                && !c[fields::WAY].as_str().unwrap_or("").contains("not timed")
         })
         .collect();
     fn kinds<'a>(of: &[&'a Value]) -> Vec<&'a str> {
-        let mut kinds: Vec<&str> = of.iter().filter_map(|c| c["kind"].as_str()).collect();
+        let mut kinds: Vec<&str> = of.iter().filter_map(|c| c[fields::KIND].as_str()).collect();
         kinds.sort_unstable();
         kinds.dedup();
         kinds
@@ -170,7 +183,7 @@ fn edits_hold(checks: &Value, candidate: &str) -> Value {
     let commented: Vec<&Value> = kept
         .iter()
         .copied()
-        .filter(|c| c["trailing_comment"].is_string())
+        .filter(|c| c[fields::TRAILING_COMMENT].is_string())
         .collect();
     let kinds_kept = kinds(&kept);
     json!({
@@ -178,10 +191,10 @@ fn edits_hold(checks: &Value, candidate: &str) -> Value {
         "edits_checked": kept.len(),
         "edits_with_a_trailing_comment": commented.len(),
         "trailing_comment_kept_for_every_kind": kinds(&commented) == kinds_kept
-            && every(&commented, |c| c["trailing_comment_kept"] == true),
-        "one_line_changed_for_every_kind": every(&kept, |c| c["lines_changed"] == 1),
-        "value_written_in_place_for_every_kind": every(&kept, |c| c["value_written_in_place"] == true),
-        "new_value_read_back_for_every_kind": every(&kept, |c| c["holds_the_new_value"] == true),
+            && every(&commented, |c| c[fields::TRAILING_COMMENT_KEPT] == true),
+        "one_line_changed_for_every_kind": every(&kept, |c| c[fields::LINES_CHANGED] == 1),
+        "value_written_in_place_for_every_kind": every(&kept, |c| c[fields::VALUE_WRITTEN_IN_PLACE] == true),
+        "new_value_read_back_for_every_kind": every(&kept, |c| c[fields::HOLDS_THE_NEW_VALUE] == true),
     })
 }
 
@@ -201,34 +214,36 @@ fn faults_hold(faults: &Value, candidate: &str) -> Value {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|f| f["candidate"] == candidate)
+        .filter(|f| f[fields::CANDIDATE] == candidate)
         .collect();
     let syntax: Vec<&Value> = of
         .iter()
         .copied()
-        .filter(|f| f["parsed"] == false)
+        .filter(|f| f[fields::PARSED] == false)
         .collect();
     let typed: Vec<&Value> = of
         .iter()
         .copied()
-        .filter(|f| f["parsed"] == true && f["setting"]["expected_kind"].is_string())
+        .filter(|f| {
+            f[fields::PARSED] == true && f[fields::SETTING][fields::EXPECTED_KIND].is_string()
+        })
         .collect();
     let wrong_kind: Vec<&Value> = typed
         .iter()
         .copied()
-        .filter(|f| f["duplicate"] != true)
+        .filter(|f| f[fields::DUPLICATE] != true)
         .collect();
     json!({
-        "faults": of.len(),
+        fields::FAULTS: of.len(),
         "syntax_errors": syntax.len(),
-        "syntax_errors_on_their_line": every(&syntax, |f| f["error"][verdicts::NAMES_THE_FAULT_LINE] == true),
-        "parsed": typed.len(),
+        "syntax_errors_on_their_line": every(&syntax, |f| f[fields::ERROR][verdicts::NAMES_THE_FAULT_LINE] == true),
+        fields::PARSED: typed.len(),
         "kinds_differ_for_every_value": every(&wrong_kind, |f| {
-            f["setting"][verdicts::KIND_DIFFERS] == true
+            f[fields::SETTING][verdicts::KIND_DIFFERS] == true
         }),
-        "values_with_a_position": every(&typed, |f| f["setting"][verdicts::VALUE_POSITION_GIVEN] == true),
-        "values_on_the_fault_line": every(&typed, |f| f["setting"][verdicts::POINTS_TO_FAULT_LINE] == true),
-        "duplicates_kept_in_silence": of.iter().any(|f| f["setting"][verdicts::DUPLICATE_KEPT_IN_SILENCE] == true),
+        "values_with_a_position": every(&typed, |f| f[fields::SETTING][verdicts::VALUE_POSITION_GIVEN] == true),
+        "values_on_the_fault_line": every(&typed, |f| f[fields::SETTING][verdicts::POINTS_TO_FAULT_LINE] == true),
+        "duplicates_kept_in_silence": of.iter().any(|f| f[fields::SETTING][verdicts::DUPLICATE_KEPT_IN_SILENCE] == true),
         "walks_refused": of.iter().filter(|f| f[verdicts::WALK_REFUSED].is_string()).count(),
     })
 }
@@ -248,7 +263,7 @@ pub fn rules(
         faults
             .iter()
             .find(|(b, _)| b == build)
-            .map_or(Value::Null, |(_, f)| f["faults"].clone())
+            .map_or(Value::Null, |(_, f)| f[fields::FAULTS].clone())
     };
     let f1 = |result: Option<&Value>, candidate: &str| -> Value {
         result.map_or(Value::Null, |r| {
@@ -262,9 +277,9 @@ pub fn rules(
     };
     let candidate = |result: Option<&Value>, build: &str, name: &str| {
         json!({
-            "build": build,
+            fields::BUILD: build,
             "f1_budget": f1(result, name),
-            "f4": result.map_or(Value::Null, |r| edits_hold(&r["edit_checks"], name)),
+            "f4": result.map_or(Value::Null, |r| edits_hold(&r[fields::EDIT_CHECKS], name)),
             "f7": faults_hold(&faults_of(build), name),
         })
     };
@@ -294,19 +309,19 @@ pub fn rules(
     f6_judged["within_budget"] = json!(judged_bytes.map(|a| a <= BUDGET_F6_BYTES as i64));
     let f3_of = |result: Option<&Value>| {
         result.map_or(Value::Null, |r| {
-            let id = r["cases"]
+            let id = r[fields::CASES]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|c| c["part"] == "F3" && c["candidate"] == KEPT)
-                .and_then(|c| c["id"].as_str())
+                .find(|c| c[fields::PART] == "F3" && c[fields::CANDIDATE] == KEPT)
+                .and_then(|c| c[fields::ID].as_str())
                 .unwrap_or("");
             against(r, id, BUDGET_F3_NS)
         })
     };
     let mut f3 = f3_of(base);
     if f3.is_object() {
-        f3["user_keys"] = json!(user_keys);
+        f3[fields::USER_KEYS] = json!(user_keys);
         f3["budget_keys"] = json!(BUDGET_F3_KEYS);
         if user_keys != BUDGET_F3_KEYS {
             // The budget is the demand's for 200 keys: another count is not read against it.
@@ -316,15 +331,15 @@ pub fn rules(
     let ratio_to_toml: Vec<&Value> = comparisons
         .iter()
         .filter(|c| {
-            c["build"] == "base"
-                && c["part"] == "F1"
+            c[fields::BUILD] == fields::BASE
+                && c[fields::PART] == "F1"
                 && c["b"].as_str().is_some_and(|b| b.ends_with("/toml"))
         })
         .collect();
     json!({
         "rule_1_files_of_the_author": {
-            "toml_edit": candidate(base, "base", KEPT),
-            "kdl_with_positions": candidate(span, "kdl-span", "kdl-span"),
+            fields::TOML_EDIT: candidate(base, fields::BASE, KEPT),
+            "kdl_with_positions": candidate(span, fields::KDL_SPAN_OPTION, fields::KDL_SPAN_OPTION),
         },
         "rule_2_user_file_of_a_shipped_game": {
             "f6_judged_without_common_std": f6_judged,
@@ -335,7 +350,7 @@ pub fn rules(
         // The demand: the variant without the parser's `simd` is published beside, and no rule
         // reads it.
         "toml_edit_without_simd_no_verdict": {
-            "build": "no-simd",
+            fields::BUILD: "no-simd",
             "f1": no_verdict(f1(no_simd, KEPT)),
             "f3": no_verdict(f3_of(no_simd)),
             "f6_without_common_std": added_by(F6_TOML_EDIT_NO_SIMD, F6_JUDGED_BASE),

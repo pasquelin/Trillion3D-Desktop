@@ -6,6 +6,7 @@
 //! issues a plain `fsync`.
 
 use crate::data::Rng;
+use crate::fields;
 use bench_runner::io_failed_on;
 use serde_json::{Value, json};
 use std::fs::{self, File};
@@ -26,9 +27,9 @@ enum Way {
 }
 
 const WAYS: [(&str, Way); 5] = [
-    ("full", Way::Full),
-    ("once", Way::Once),
-    ("none", Way::None),
+    (fields::FULL, Way::Full),
+    (fields::ONCE, Way::Once),
+    (fields::NONE, Way::None),
     ("full+folder", Way::FullAndFolder),
     ("once+folder", Way::OnceAndFolder),
 ];
@@ -41,7 +42,7 @@ impl Way {
 
 /// The extensions of a file of a save: written under the first, renamed to the second.
 const TEMPORARY: &str = "tmp";
-const SAVED: &str = "toml";
+const SAVED: &str = fields::TOML;
 
 fn slice(dir: &Path, k: usize, extension: &str) -> PathBuf {
     dir.join(format!("slice-{k}.{extension}"))
@@ -161,19 +162,19 @@ pub fn durable(
     drop(witness);
     fs::remove_file(&witness_path).map_err(io_failed_on(&witness_path))?;
     Ok(json!({
-        "folder": dir.display().to_string(),
-        "folder_sync": match &folder { Ok(()) => json!("ok"), Err(e) => json!(e.to_string()) },
-        "samples": samples,
-        "warmup_rounds": warmup_rounds,
+        fields::FOLDER: dir.display().to_string(),
+        fields::FOLDER_SYNC: match &folder { Ok(()) => json!("ok"), Err(e) => json!(e.to_string()) },
+        fields::SAMPLES: samples,
+        fields::WARMUP_ROUNDS: warmup_rounds,
         "order_seed": order_seed,
         "content": "pseudo-random bytes, the same for every save",
-        "after_each_save": "untimed: the files removed, then sync() (which starts the writes, it does not wait for them), the folder made durable (sync_all on it, when it can be), and a small witness file of the folder written again (one byte) and made durable (sync_all), the wait for the disk that always takes place, so that the next save starts from a clean disk",
-        "timings": configs.iter().map(|(name, _, count, size, samples)| json!({
-            "id": format!("{name}/{count}/{size}"),
-            "way": name,
-            "files": count,
-            "bytes_per_file": size,
-            "samples_ns": samples,
+        fields::AFTER_EACH_SAVE: "untimed: the files removed, then sync() (which starts the writes, it does not wait for them), the folder made durable (sync_all on it, when it can be), and a small witness file of the folder written again (one byte) and made durable (sync_all), the wait for the disk that always takes place, so that the next save starts from a clean disk",
+        fields::TIMINGS: configs.iter().map(|(name, _, count, size, samples)| json!({
+            fields::ID: format!("{name}/{count}/{size}"),
+            fields::WAY: name,
+            fields::FILES: count,
+            fields::BYTES_PER_FILE: size,
+            fields::SAMPLES_NS: samples,
         })).collect::<Vec<_>>(),
     }))
 }
