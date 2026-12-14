@@ -1716,6 +1716,57 @@ impl crate::jobs::BackgroundRunner for SharedRunner {
     }
 }
 
+// --- The setting of the ring of the starts ----------------------------------------------------
+
+#[test]
+fn the_starts_follow_session_starts_capacity() -> Outcome {
+    // At 0, nothing is kept, nothing written.
+    let mut values = settings();
+    values.session_starts_capacity = 0;
+    let session = Session::with(&values)?;
+    let mut source = interface();
+    session.start(&mut source, CallRequest::json("gi.check", &value(1)))?;
+    let none = session.list(&mut source, "{\"scope\":\"started\"}")?;
+    assert!(none.calls.is_empty(), "{none:?}");
+    // Changed, the next start makes a new ring: what the old one held is lost, and counted.
+    let mut more = values.clone();
+    more.session_starts_capacity = 8;
+    session
+        .registry
+        .apply_settings(&more, &crate::settings::CommandSettingsChanged::ALL);
+    for round in 2..=3 {
+        session.start(&mut source, CallRequest::json("gi.check", &value(round)))?;
+    }
+    let mut fewer = more.clone();
+    fewer.session_starts_capacity = 4;
+    session
+        .registry
+        .apply_settings(&fewer, &crate::settings::CommandSettingsChanged::ALL);
+    session.start(&mut source, CallRequest::json("gi.check", &value(4)))?;
+    let (script, lost, _) = session.export_with(&mut source, "{}")?;
+    assert_eq!(calls_of(&script), [call("gi.check", 4)]);
+    assert_eq!(lost, 2);
+    Ok(())
+}
+
+#[test]
+fn overwritten_starts_are_counted_in_lost_calls() -> Outcome {
+    let mut values = settings();
+    values.session_starts_capacity = 2;
+    let session = Session::with(&values)?;
+    let mut source = interface();
+    for round in 1..=5 {
+        session.start(&mut source, CallRequest::json("gi.check", &value(round)))?;
+    }
+    let (script, lost, _) = session.export_with(&mut source, "{}")?;
+    assert_eq!(
+        calls_of(&script),
+        [call("gi.check", 4), call("gi.check", 5)]
+    );
+    assert_eq!(lost, 3);
+    Ok(())
+}
+
 // --- The lines of a provider -------------------------------------------------------------------
 
 /// The detail `name` of `error`, as a text.

@@ -1199,9 +1199,9 @@ impl crate::Registry {
     /// `session.starts_capacity`: the places of the ring of the starts of each source. One
     /// atomic read.
     pub(crate) fn starts_capacity(&self) -> u64 {
-        // STAND-IN: 256 until `lot/doublons-39-noms` is merged and the setting declared; this
-        // lot does not merge before.
-        256
+        u64::from(crate::settings::LiveSettings::get(
+            &self.live.session_starts_capacity,
+        ))
     }
 
     /// `command.local.envelope_reserve`: the envelopes a source that gives them back keeps.
