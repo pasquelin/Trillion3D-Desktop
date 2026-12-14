@@ -22,9 +22,10 @@ use crate::file::{AUTHOR_EXTENSION, FileLimits, PLAYER_FILE_NAME};
 use crate::registry::{SETTING_MODULE, SettingsBuilder, SettingsError};
 use crate::value::SettingValue;
 
-/// Fixed (format): the folder of the engine in the storage of the user, which holds its files of
-/// settings that belong to no one project.
-const ENGINE_USER_FOLDER: &str = "t3dd";
+/// Fixed (format): the folder of the engine in each folder of the user (its configuration, its
+/// run, its cache): the files of settings that belong to no one project, the announcements of the
+/// link, the cache of the terminal.
+pub const ENGINE_USER_FOLDER: &str = "t3dd";
 
 /// Fixed (format): the folder, in the storage of the user, that holds one file of settings per
 /// project for a host of development (`setting.dev_user_dir`): the tool's own folder; the files

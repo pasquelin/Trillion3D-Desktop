@@ -17,8 +17,8 @@ use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
 use crate::file::text::{FLOAT_64_BITS, Plain, json_string, json_value};
 use crate::file::{
-    AUTHOR_EXTENSION_NAME, AUTO, BYTE_ORDER_MARK_TEXT, JSON_EXTENSION_NAME, LineIndex,
-    exact_fact_integer, unknown_name_message,
+    AUTHOR_EXTENSION, AUTHOR_EXTENSION_NAME, AUTO, BYTE_ORDER_MARK_TEXT, JSON_EXTENSION,
+    JSON_EXTENSION_NAME, LineIndex, exact_fact_integer, unknown_name_message,
 };
 use crate::index::{DeclIndex, Lookup};
 use crate::own::RegistrySettings;
@@ -115,7 +115,7 @@ pub fn settings_file_format(
             code: codes::FILE_FORMAT_UNKNOWN,
             argument,
             message: format!(
-                "{path}: a file of settings ends in .{AUTHOR_EXTENSION_NAME} or .{JSON_EXTENSION_NAME}"
+                "{path}: a file of settings ends in {AUTHOR_EXTENSION} or {JSON_EXTENSION}"
             )
             .into_boxed_str(),
         }),
@@ -545,7 +545,6 @@ fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String>
 mod tests {
     use super::*;
     use crate::fact_names;
-    use crate::file::AUTHOR_EXTENSION;
 
     #[test]
     fn files_are_known_by_their_extension_only() {
@@ -560,7 +559,7 @@ mod tests {
                     assert_eq!(error.argument, 3);
                     assert!(
                         error.message.contains(AUTHOR_EXTENSION)
-                            && error.message.contains(&format!(".{JSON_EXTENSION_NAME}"))
+                            && error.message.contains(JSON_EXTENSION)
                     );
                 }
                 Ok(format) => panic!("{path} is refused, not {format:?}"),

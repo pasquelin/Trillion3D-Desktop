@@ -60,7 +60,7 @@ impl Project {
         let made = user_folders(project.root())
             .map(|(_, folder)| folder)
             .into_iter()
-            .chain([settings.clone()]);
+            .chain([settings]);
         for folder in made {
             if let Err(error) = std::fs::create_dir_all(folder) {
                 panic!("the folder of a test is made: {error}");

@@ -93,6 +93,8 @@ pub const FORMAT: &str = "t3dd.settings.v1";
 /// file of the player named on the command line, the file of a user profile; the tooling's
 /// measures write theirs with it (`xtask`).
 pub const JSON_EXTENSION_NAME: &str = "json";
+/// Fixed (format): the extension of a file of JSON, its dot written: the end of its name.
+pub const JSON_EXTENSION: &str = t3dd_base::joined_text!(".", JSON_EXTENSION_NAME);
 
 /// Fixed (format): the extension of a file of the author, as a path gives it, without its dot.
 pub const AUTHOR_EXTENSION_NAME: &str = "toml";

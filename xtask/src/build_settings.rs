@@ -986,7 +986,7 @@ mod tests {
                 "--package",
                 "t3dd_reflect",
                 "--target-dir",
-                "/repository/target/build-settings",
+                &format!("/repository/{BUILD_SETTINGS_TARGET}"),
                 "--features=t3dd_reflect/fast",
             ]
         );

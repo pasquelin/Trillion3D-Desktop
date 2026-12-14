@@ -1062,13 +1062,16 @@ mod tests {
             .collect()
     }
 
+    /// The folder of the package the settings of a test name, under the build directory.
+    const PACKAGE_FOLDER: &str = "test-shaders";
+
     /// The settings of a test: the sources of `sources`, `slangc` the compiler named (empty:
-    /// none), the package in `test-shaders`.
+    /// none), the package in [`PACKAGE_FOLDER`].
     fn settings_of(sources: &[&str], slangc: &str) -> TestShadersSettings {
         let sources: Vec<String> = sources.iter().map(|&source| source.to_owned()).collect();
         TestShadersSettings {
             sources: t3dd_settings::SettingList::of(&sources),
-            target_dir: "test-shaders".to_owned(),
+            target_dir: PACKAGE_FOLDER.to_owned(),
             slangc: slangc.to_owned(),
         }
     }
@@ -1153,7 +1156,7 @@ mod tests {
         assert_eq!(first.skipped, None);
         assert_eq!(
             first.package_dir,
-            root.join(DEFAULT_BUILD_FOLDER).join("test-shaders")
+            root.join(DEFAULT_BUILD_FOLDER).join(PACKAGE_FOLDER)
         );
         assert_eq!(first.artifacts.len(), 1);
         assert_eq!(first.artifacts[0].source, "shaders/triangle.slang");
@@ -1197,9 +1200,10 @@ mod tests {
         );
         let mut beside = names(&root.join(DEFAULT_BUILD_FOLDER))?;
         beside.sort();
+        let lock = format!("{PACKAGE_FOLDER}.{}", super::LOCK_SUFFIX);
         assert_eq!(
             beside,
-            ["test-shaders", "test-shaders.lock"],
+            [PACKAGE_FOLDER, lock.as_str()],
             "the old package is removed"
         );
         Ok(())

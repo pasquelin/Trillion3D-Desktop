@@ -7,7 +7,7 @@
 use t3dd_base::test_support::Outcome;
 use t3dd_command::Status;
 
-use crate::host::{Host, Start, project_path, value};
+use crate::host::{Host, PROJECT_PATH, Start, project_path, value};
 use crate::surface::plan_changes;
 use t3dd_settings::PROJECT_FILE;
 
@@ -151,7 +151,9 @@ fn a_new_profile_is_written_under_the_name_of_its_group() -> Outcome {
     });
     let created = host.run(
         "setting.profile.create",
-        r#"{"selector":"calls.tier","profile":"top","file":"project:settings/project.toml","values":[{"name":"calls.quality","value":"3"}]}"#,
+        &format!(
+            r#"{{"selector":"calls.tier","profile":"top","file":"{PROJECT_PATH}","values":[{{"name":"calls.quality","value":"3"}}]}}"#
+        ),
     );
     assert_eq!(created.status, Status::Done, "{created:?}");
     let written = project_text(&host)?;
@@ -171,8 +173,7 @@ fn the_dry_run_of_a_profile_write_names_its_table() -> Outcome {
     let plan = plan_changes(&host.run_dry("setting.profile.set", SET_HIGH));
     assert!(
         plan.iter()
-            .any(|line| line
-                == "project:settings/project.toml, line 6: the table of the profile high"),
+            .any(|line| line == &format!("{PROJECT_PATH}, line 6: the table of the profile high")),
         "{plan:?}"
     );
     let plan = plan_changes(&host.run_dry(
@@ -181,8 +182,7 @@ fn the_dry_run_of_a_profile_write_names_its_table() -> Outcome {
     ));
     assert!(
         plan.iter()
-            .any(|line| line
-                == "project:settings/project.toml, line 6: the table of the profile high"),
+            .any(|line| line == &format!("{PROJECT_PATH}, line 6: the table of the profile high")),
         "{plan:?}"
     );
     let plan = plan_changes(&host.run_dry(
@@ -298,8 +298,8 @@ fn the_dry_run_of_a_profile_remove_names_its_table() -> Outcome {
     assert_eq!(
         tables,
         [
-            "project:settings/project.toml, line 6: the table of the profile high",
-            "project:settings/project.toml, line 9: the table of the profile high",
+            &format!("{PROJECT_PATH}, line 6: the table of the profile high"),
+            &format!("{PROJECT_PATH}, line 9: the table of the profile high"),
         ],
         "{plan:?}"
     );
@@ -313,7 +313,7 @@ fn the_dry_run_of_a_profile_remove_names_its_table() -> Outcome {
     assert_eq!(
         tables,
         [
-            "project:settings/project.toml, line 9: the table of the profile high",
+            &format!("{PROJECT_PATH}, line 9: the table of the profile high"),
             "project:settings/profiles/tier.toml, line 3: the table of the profile high",
         ],
         "{plan:?}"
@@ -373,14 +373,14 @@ fn described(host: &mut Host) -> Result<t3dd_settings::commands::forms::ProfileR
 fn a_profile_is_described_as_the_reader_keeps_it() -> Outcome {
     let mut host = chosen_high(BOTH);
     let row = described(&mut host)?;
-    assert_eq!((row.file.as_str(), row.line), (PROJECT, 6), "{row:?}");
+    assert_eq!((row.file.as_str(), row.line), (PROJECT_PATH, 6), "{row:?}");
     let mut host = Host::new(Start {
         project: Some(PROJECT_LATE),
         files: &[("settings/profiles/tier.toml", PROFILES_EARLY)],
         ..Start::default()
     });
     let row = described(&mut host)?;
-    assert_eq!((row.file.as_str(), row.line), (PROJECT, 9), "{row:?}");
+    assert_eq!((row.file.as_str(), row.line), (PROJECT_PATH, 9), "{row:?}");
     let mut host = Host::new(Start {
         project: Some("format = \"t3dd.settings.v1\"\n"),
         files: BY_NAME,
@@ -394,9 +394,6 @@ fn a_profile_is_described_as_the_reader_keeps_it() -> Outcome {
     );
     Ok(())
 }
-
-/// The project file, as the registry names it.
-const PROJECT: &str = "project:settings/project.toml";
 
 /// `setting.profile.remove` removes the profile from every file of the project that writes it:
 /// none is read again as the profile removed. Fault seen failing (review round 1): the writing
@@ -599,7 +596,7 @@ fn each_value_of_a_profile_names_its_own_file() -> Outcome {
     };
     assert_eq!(
         origin("calls.quality").as_deref(),
-        Some("project:settings/project.toml, line 5, column 1"),
+        Some(format!("{PROJECT_PATH}, line 5, column 1").as_str()),
         "{row:?}"
     );
     assert_eq!(

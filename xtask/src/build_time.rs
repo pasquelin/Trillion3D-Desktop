@@ -169,10 +169,6 @@ const PROBE_STEP: &str = "probe";
 /// series said.
 const LOG_EXTENSION: &str = "log";
 
-/// The extension of a JSON file a measure writes: the messages of a build, a result; the one
-/// of the engine's files of JSON.
-const JSON_EXTENSION: &str = t3dd_settings::JSON_EXTENSION_NAME;
-
 /// One of the four measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Measure {

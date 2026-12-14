@@ -15,9 +15,6 @@ use t3dd_settings::{
     CombinationError, FactView, SettingChoice, SettingList, SettingSetValue, SettingValue, Settings,
 };
 
-/// Fixed (format): the folder of the engine under the folder of run of the user (§3.9.1).
-pub const ENGINE_SUBDIR: &str = "t3dd";
-
 /// Setting bound (link.socket_dir): the cell of a path of `t3dd_command`, in the width of a
 /// length.
 pub const PATH_BYTES_MOST: u32 = {
@@ -245,7 +242,10 @@ const SOCKET_BUFFER_HOLE: &str =
 /// `link.socket_dir`: `t3dd/` under the folder of run of the user; empty where the system
 /// gives none (the module then takes its fallback, §3.9.1).
 fn socket_dir(view: &FactView<'_>) -> SettingValue {
-    view.folder_under(USER_RUNTIME_DIR, ENGINE_SUBDIR)
+    view.folder_under(
+        USER_RUNTIME_DIR,
+        t3dd_settings::commands::ENGINE_USER_FOLDER,
+    )
 }
 
 /// The check of the set (REG-6): a size of buffer is 0, or at least the least.

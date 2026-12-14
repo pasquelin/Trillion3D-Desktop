@@ -230,7 +230,9 @@ fn description() -> HostDescription {
 
 /// The private folder of the endpoint of a test in `scratch`.
 fn private_dir(scratch: &TestFolder) -> PathBuf {
-    scratch.path().join(crate::ENGINE_SUBDIR)
+    scratch
+        .path()
+        .join(t3dd_settings::commands::ENGINE_USER_FOLDER)
 }
 
 /// The file of the announcement an endpoint of this process writes in the private folder `dir`.
@@ -1348,7 +1350,9 @@ fn link_settings_are_declared_whole() -> Outcome {
     );
     assert_eq!(
         rule(&FactView::of_facts(&facts, reads)),
-        SettingValue::Text(format!("{run}/{}", crate::ENGINE_SUBDIR).into_boxed_str())
+        SettingValue::Text(
+            format!("{run}/{}", t3dd_settings::commands::ENGINE_USER_FOLDER).into_boxed_str()
+        )
     );
     Ok(())
 }

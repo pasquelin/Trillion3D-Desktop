@@ -49,9 +49,8 @@ pub use error::{LinkError, codes};
 pub use module::{LinkModule, MODULE, THREAD_NAME};
 pub use private::{make_private, write_private_file};
 pub use settings::{
-    CONNECTIONS_MOST, ENGINE_SUBDIR, LinkClass, LinkScope, LinkSettings, LocalTransport,
-    MESSAGE_BYTES_LEAST, MESSAGE_BYTES_MOST, PATH_BYTES_MOST, SOCKET_BUFFER_LEAST,
-    SOCKET_BUFFER_MOST, TerminalScope,
+    CONNECTIONS_MOST, LinkClass, LinkScope, LinkSettings, LocalTransport, MESSAGE_BYTES_LEAST,
+    MESSAGE_BYTES_MOST, PATH_BYTES_MOST, SOCKET_BUFFER_LEAST, SOCKET_BUFFER_MOST, TerminalScope,
 };
 pub use token::{NoRandom, SessionToken, TOKEN_BYTES, TOKEN_TEXT_BYTES};
 

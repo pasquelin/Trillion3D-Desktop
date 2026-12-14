@@ -267,7 +267,7 @@ fn a_platform_write_is_judged_at_its_place() -> Outcome {
 fn each_file_is_checked_and_compared_as_its_source() -> Outcome {
     let mut host = shaped();
     for path in [
-        "project:settings/project.toml",
+        crate::host::PROJECT_PATH,
         "project:settings/platforms/small.toml",
         "project:settings/profiles/tier.toml",
     ] {
@@ -474,7 +474,7 @@ fn a_file_unchanged_is_neither_swapped_nor_written() -> Outcome {
     let before = host.kept_copies();
     let migrate = host.run(
         "setting.file.migrate",
-        r#"{"path":"project:settings/project.toml"}"#,
+        &format!(r#"{{"path":"{}"}}"#, crate::host::PROJECT_PATH),
     );
     assert_eq!(migrate.status, Status::Done, "{migrate:?}");
     let migrate = migrate.result_as::<MigrateResult>().ok_or("the report")?;

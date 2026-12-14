@@ -462,6 +462,9 @@ pub struct PickSettings {
 #[cfg(feature = "author-files")]
 pub use t3dd_settings::test_support::project_path;
 
+/// The file of the project, as `root:path`: how the commands name it.
+pub const PROJECT_PATH: &str = t3dd_base::joined_text!("project:", t3dd_settings::PROJECT_FILE);
+
 /// A world of the main track: what its boundary reads.
 pub type MainWorld = ResourceList;
 
