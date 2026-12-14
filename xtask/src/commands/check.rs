@@ -386,7 +386,7 @@ pub fn script_shell(shell: &str, path: Option<&OsStr>) -> Result<PathBuf> {
 }
 
 /// Every file named `file_name` in the folders of `path`, in their order.
-fn programs_on_path(path: &OsStr, file_name: &str) -> Vec<PathBuf> {
+pub(crate) fn programs_on_path(path: &OsStr, file_name: &str) -> Vec<PathBuf> {
     std::env::split_paths(path)
         .map(|folder| folder.join(file_name))
         .filter(|candidate| candidate.is_file())

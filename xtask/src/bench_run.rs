@@ -1052,7 +1052,13 @@ mod shell_tests {
                  target/bench/tiny -- --trial"
             )
         );
-        let variables: Vec<&str> = lines.collect();
+        // The variables of the run alone: the ones the checks export for every test (the key and
+        // the folder of the test shaders) pass through the environment and are not its own.
+        let variables: Vec<&str> = lines
+            .filter(|line| {
+                line.starts_with("T3DD_BENCH_") || line.starts_with("T3DD_GPU_PLAN_HEAD=")
+            })
+            .collect();
         for expected in [
             "T3DD_BENCH_COOLDOWN_SECONDS=7",
             "T3DD_BENCH_CLOCK_STEP_CHANGES=1234",
