@@ -78,10 +78,11 @@ impl TaskOpener {
 
     /// The shared state, while the scheduler lives and its stop is not written: the one sense of
     /// « the scheduler gone » of the opener, which every call reads but `threads_alive` and the
-    /// walk of the threads of `close_owned`, whose threads outlive the stop. The stop never waits for the threads of its workers to end, which still
-    /// hold the shared state an instant after it returns, nor for a handle of a lane or of a
-    /// thread: the count of the state alone would let a read land in a table the stop already
-    /// emptied. One atomic load more than the upgrade, off the frame.
+    /// walk of the threads of `close_owned`, whose threads outlive the stop. The stop never
+    /// waits for the threads of its workers to end, which still hold the shared state an
+    /// instant after it returns, nor for a handle of a lane or of a thread: the count of the
+    /// state alone would let a read land in a table the stop already emptied. One atomic load
+    /// more than the upgrade, off the frame.
     fn running(&self) -> Option<Arc<Shared>> {
         self.shared
             .upgrade()
@@ -269,8 +270,8 @@ impl TaskOpener {
     /// has room.
     pub fn close_owned(&self, owner: TaskOwner, report: &mut OwnedReport) {
         // The upgrade alone, not `running`: a life may end after the stop of the scheduler —
-        // a host stopped after the scheduler —, and its threads, which the stop neither asks nor waits
-        // for, are asked and watched as before it; nothing else ends them.
+        // a host stopped after the scheduler —, and its threads, which the stop neither asks
+        // nor waits for, are asked and watched as before it; nothing else ends them.
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
