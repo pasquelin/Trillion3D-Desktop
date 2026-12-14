@@ -60,6 +60,7 @@ pub const fn mix_into(state: u64, value: u64) -> u64 {
 /// `state` must not be 0: from 0 it stays 0, which the debug builds refuse; from any other state
 /// it never reaches 0. The same on every machine.
 #[inline]
+#[must_use]
 pub const fn xorshift(state: &mut u64) -> u64 {
     debug_assert!(*state != 0, "a state of xorshift is never 0");
     *state ^= *state << XORSHIFT_SHIFTS[0];
