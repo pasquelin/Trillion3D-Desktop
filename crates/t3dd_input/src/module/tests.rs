@@ -13,7 +13,7 @@ use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId,
 };
 use t3dd_command::test_support::{CommandGate, Heard};
-use t3dd_command::{CallRequest, HostFacts, Registry, Status};
+use t3dd_command::{CallRequest, EventPayload, HostFacts, Registry, Status};
 use t3dd_ecs::World;
 use t3dd_ecs::test_support::test_world;
 use t3dd_module::test_support::{
@@ -30,9 +30,9 @@ use t3dd_tasks::Scheduler;
 use t3dd_tasks::test_support::test_scheduler;
 
 use super::*;
+use crate::commands::INPUT_RESOURCES;
 use crate::commands::inject::{SimulateArgs, SimulateResult, SimulatedEvent};
 use crate::commands::status::{DeviceDetail, DeviceList, InputStatus, StateList};
-use crate::commands::{INPUT_RESOURCES, Words};
 use crate::devices::{AttachedDevice, DeviceKind, InputPath};
 use crate::record::{InputKind, NO_WINDOW};
 use crate::ring::{EventTime, ProducerRing, Written};
@@ -1704,7 +1704,7 @@ fn attach_to_window(
 }
 
 /// The words a device event says of `device`, of the producer of the window, at `at`.
-fn window_device_words(device: AttachedDevice, at: u64, lost: bool) -> Words {
+fn window_device_words(device: AttachedDevice, at: u64, lost: bool) -> EventPayload {
     let raw = device.raw();
     [
         u64::from(raw.index()),

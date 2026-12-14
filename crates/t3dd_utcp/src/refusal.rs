@@ -11,8 +11,44 @@ pub(crate) fn refusal(
     name: &'static str,
     value: String,
 ) -> CommandError {
-    let text = template.text.replace(&format!("{{{name}}}"), &value);
-    CommandError::built(code, template, text, vec![(name, BuiltDetail::Text(value))])
+    refusal_of(code, template, vec![(name, value)])
+}
+
+/// The error of `code` whose message is `template`, each mark `{name}` of its text replaced by
+/// the value of that name in `values`, in one pass: a value that holds a mark is written as it
+/// is, never read again. A mark with no value stays as it is. Each value is a detail too.
+pub fn refusal_of(
+    code: t3dd_base::ErrorCode,
+    template: &'static MessageTemplate,
+    values: Vec<(&'static str, String)>,
+) -> CommandError {
+    let mut text = String::with_capacity(template.text.len());
+    let mut rest = template.text;
+    while let Some(open) = rest.find('{') {
+        let (before, mark) = rest.split_at(open);
+        text.push_str(before);
+        let filled = mark.find('}').and_then(|close| {
+            let name = &mark[1..close];
+            let value = values.iter().find(|(known, _)| *known == name)?;
+            Some((close, value))
+        });
+        match filled {
+            Some((close, (_, value))) => {
+                text.push_str(value);
+                rest = &mark[close + 1..];
+            }
+            None => {
+                text.push('{');
+                rest = &mark[1..];
+            }
+        }
+    }
+    text.push_str(rest);
+    let details = values
+        .into_iter()
+        .map(|(name, value)| (name, BuiltDetail::Text(value)))
+        .collect();
+    CommandError::built(code, template, text, details)
 }
 
 #[cfg(test)]
@@ -42,5 +78,23 @@ mod tests {
                 .is_ok()
         );
         assert_eq!(hint, "look at the end again");
+    }
+
+    static TWO_VALUES: MessageTemplate =
+        MessageTemplate::checked("{first} then {second}", &["first", "second"], None, None);
+
+    /// A value that holds the mark of another is written as it is: the text is filled in one
+    /// pass, never read again.
+    #[test]
+    fn a_value_that_holds_a_mark_is_never_filled_again() {
+        let error = refusal_of(
+            codes::NOT_FOUND,
+            &TWO_VALUES,
+            vec![
+                ("first", "{second}".to_owned()),
+                ("second", "two".to_owned()),
+            ],
+        );
+        assert_eq!(error.to_string(), "command.not_found: {second} then two");
     }
 }

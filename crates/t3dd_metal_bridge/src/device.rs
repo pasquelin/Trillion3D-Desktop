@@ -376,7 +376,8 @@ pub struct OpenOptions {
     pub max_buffers: usize,
     /// See `max_buffers`.
     pub max_textures: usize,
-    /// See `max_buffers`; the boundary makes no pipeline yet.
+    /// See `max_buffers`: the pipelines of render and of compute, and the states of depth and
+    /// stencil, which go with them.
     pub max_pipelines: usize,
     /// See `max_buffers`; the boundary makes no acceleration structure yet.
     pub max_accels: usize,
@@ -510,6 +511,8 @@ fn open_on_system(
         ApiPath::Metal4 => options.pools.max_per_queue.get(),
         ApiPath::Metal3 => 0,
     };
+    // The capabilities an artifact may need, read once (P119).
+    let pipelines = crate::pipeline::PipelineHome::new(&device);
     let opened = OpenedDevice {
         device: BridgeDevice {
             id,
@@ -540,6 +543,8 @@ fn open_on_system(
             own_waits_kept: AtomicU64::new(0),
             // A function of the binding, safe: the page of the system, read once.
             heap_round: u64::try_from(NSPageSize()).unwrap_or(u64::MAX),
+            access: crate::access::AccessHome::default(),
+            pipelines,
         },
         service: ServicePoint::new(id, residency, heaps_back, options.max_heaps, service_home),
         watcher,
@@ -606,6 +611,12 @@ pub struct BridgeDevice {
     own_waits_kept: AtomicU64,
     /// The multiple Metal rounds the size of a heap up to: the page of the system.
     heap_round: u64,
+    /// The check of the declared accesses: whether it is reserved, and its table of records
+    /// (§3.9; `docs/design/gpu.md` amendment 62 lines 3 (f) and 5 (d)).
+    access: crate::access::AccessHome,
+    /// What the making of pipelines keeps: the capabilities the device carries, read once here
+    /// (P119), and the compiler of Metal 4, made at the first pipeline (amendment 62 line 3 (a)).
+    pipelines: crate::pipeline::PipelineHome,
 }
 
 /// A kind of object counted against its limit.
@@ -614,6 +625,9 @@ pub(crate) enum ObjectKind {
     Buffer,
     Texture,
     Heap,
+    /// A pipeline of render or of compute, or a state of depth and stencil, which goes with the
+    /// pipelines (`gpu.objects.max_pipelines`; amendment 62 line 3 (b)).
+    Pipeline,
 }
 
 /// The objects of each kind alive, against their limits (`gpu.objects.*`).
@@ -626,20 +640,32 @@ pub(crate) struct ObjectCounts {
     others: [usize; KINDS_ONLY_RESERVED],
 }
 
-/// Fixed (structure): the kinds the boundary counts: buffers, textures, heaps.
-const KINDS_COUNTED: usize = 3;
+/// Fixed (structure): the kinds the boundary counts: buffers, textures, heaps, pipelines.
+const KINDS_COUNTED: usize = 4;
 
 /// Fixed (structure): the kinds the table holds room for, of which the boundary makes no object
-/// yet (§14): pipelines, acceleration structures.
-const KINDS_ONLY_RESERVED: usize = 2;
+/// yet (§14): acceleration structures.
+const KINDS_ONLY_RESERVED: usize = 1;
 
 impl ObjectCounts {
     fn new(options: &OpenOptions) -> Self {
         Self {
             alive: Default::default(),
-            limits: [options.max_buffers, options.max_textures, options.max_heaps],
-            others: [options.max_pipelines, options.max_accels],
+            limits: [
+                options.max_buffers,
+                options.max_textures,
+                options.max_heaps,
+                options.max_pipelines,
+            ],
+            others: [options.max_accels],
         }
+    }
+
+    /// The buffers and the textures the device may hold: the bound of the records of the check of
+    /// the declared accesses (§3.9).
+    pub(crate) fn resources(&self) -> usize {
+        self.limits[ObjectKind::Buffer as usize]
+            .saturating_add(self.limits[ObjectKind::Texture as usize])
     }
 
     /// The slots of the table: the sum of the five limits.
@@ -901,6 +927,28 @@ impl BridgeDevice {
         &self.limits
     }
 
+    /// What the device holds of the check of the declared accesses.
+    pub(crate) fn access_home(&self) -> &crate::access::AccessHome {
+        &self.access
+    }
+
+    /// What the making of pipelines keeps.
+    pub(crate) fn pipeline_home(&self) -> &crate::pipeline::PipelineHome {
+        &self.pipelines
+    }
+
+    /// Publishes a pipeline or a state `make` makes, counted against `gpu.objects.max_pipelines`
+    /// (amendment 62 line 3 (b)): an object of the table, given back in one step once retired,
+    /// never in the residency set.
+    pub(crate) fn publish_pipeline(
+        &self,
+        make: impl FnOnce() -> Result<NativeObject, BridgeError>,
+    ) -> Result<NativeSlot, BridgeError> {
+        // What Metal gives to be released later, in the making, goes in the pool of the call
+        // (P181).
+        crate::autorelease::per_call(|| self.publish(ObjectKind::Pipeline, None, |_| make()))
+    }
+
     /// The largest side of a 2D texture on this device (P9, P53).
     #[inline]
     pub(crate) fn largest_texture_side(&self) -> u32 {
@@ -920,11 +968,11 @@ impl BridgeDevice {
         &self,
         kind: ObjectKind,
         holds: Option<NativeSlot>,
-        make: impl FnOnce() -> Result<NativeObject, BridgeError>,
+        make: impl FnOnce(NativeSlot) -> Result<NativeObject, BridgeError>,
     ) -> Result<NativeSlot, BridgeError> {
         self.counted(kind, || {
             let reservation = self.table.reserve(holds)?;
-            let object = make()?;
+            let object = make(reservation.slot())?;
             let resident = object.own_allocation().is_some();
             Ok(reservation.publish(Arc::new(object), resident, resident))
         })
@@ -947,16 +995,23 @@ impl BridgeDevice {
 
     /// Creates a buffer of its own allocation (F6; P9, P12): its description compared with the
     /// device's limits first. Off the image: the `Arc` of the slot is allocated here.
+    ///
+    /// With the check of the declared accesses reserved, it takes a record first, refused when
+    /// the table is full (`gpu.access_records_full`), before any native call.
     pub fn create_buffer(&self, desc: &BufferDesc) -> Result<NativeSlot, BridgeError> {
-        self.publish(ObjectKind::Buffer, None, || {
-            memory::new_buffer(&self.native, desc, &self.limits).map(NativeObject::Buffer)
+        self.publish(ObjectKind::Buffer, None, |slot| {
+            let access = self.access.lease(slot)?;
+            memory::new_buffer(&self.native, desc, &self.limits)
+                .map(|made| NativeObject::Buffer(made.with_access(access)))
         })
     }
 
     /// Creates a 2D texture of its own allocation (F6; P9).
     pub fn create_texture(&self, desc: &TextureDesc) -> Result<NativeSlot, BridgeError> {
-        self.publish(ObjectKind::Texture, None, || {
-            memory::new_texture(&self.native, desc, &self.limits).map(NativeObject::Texture)
+        self.publish(ObjectKind::Texture, None, |slot| {
+            let access = self.access.lease(slot)?;
+            memory::new_texture(&self.native, desc, &self.limits)
+                .map(|made| NativeObject::Texture(made.with_access(access)))
         })
     }
 
@@ -1015,9 +1070,10 @@ impl BridgeDevice {
         offset: u64,
     ) -> Result<NativeSlot, BridgeError> {
         let anchor = creator.anchor;
-        self.publish(ObjectKind::Buffer, Some(anchor), || {
+        self.publish(ObjectKind::Buffer, Some(anchor), |slot| {
+            let access = self.access.lease(slot)?;
             memory::place_buffer(&self.native, creator, desc, offset, &self.limits)
-                .map(NativeObject::Buffer)
+                .map(|made| NativeObject::Buffer(made.with_access(access)))
         })
     }
 
@@ -1029,9 +1085,10 @@ impl BridgeDevice {
         offset: u64,
     ) -> Result<NativeSlot, BridgeError> {
         let anchor = creator.anchor;
-        self.publish(ObjectKind::Texture, Some(anchor), || {
+        self.publish(ObjectKind::Texture, Some(anchor), |slot| {
+            let access = self.access.lease(slot)?;
             memory::place_texture(&self.native, creator, desc, offset, &self.limits)
-                .map(NativeObject::Texture)
+                .map(|made| NativeObject::Texture(made.with_access(access)))
         })
     }
 
@@ -1152,18 +1209,21 @@ impl BridgeDevice {
     ) -> Result<ReadRingId, BridgeError> {
         let rank = u32::try_from(place).map_err(|_| BridgeError::OutOfBounds)?;
         let mut held = None;
-        let buffer = self.publish(ObjectKind::Buffer, None, || {
+        let buffer = self.publish(ObjectKind::Buffer, None, |_| {
             let made = crate::autorelease::per_call(|| {
                 memory::new_readback_buffer(&self.native, bytes, &self.limits)
             })?;
             held = Some(SharedBuffer(Retained::clone(&made.0)));
             Ok(NativeObject::Buffer(BufferObject {
+                gpu_address: objc2_metal::MTLBuffer::gpuAddress(&*made.0),
                 native: made,
                 bytes,
                 kind: MemoryKind::Readback,
                 // No command names it: its slots are written by `read_back` alone.
                 usage: BufferUsage::default(),
                 placed: false,
+                // The boundary's own: no access of it is ever declared.
+                access: None,
             }))
         })?;
         let memory = SlotMemory {
@@ -1400,9 +1460,21 @@ pub(crate) mod tests {
 
     /// Submits one batch with `waits`, for the tests that need no list.
     pub(crate) fn send(device: &BridgeDevice, batch: NativeBatch, waits: &[NativeWait]) -> Sent {
+        send_declared(device, batch, waits, &crate::access::SubmitEntry::NONE)
+    }
+
+    /// Submits one batch with `waits` and what it `declared`, for the tests that need no list.
+    pub(crate) fn send_declared(
+        device: &BridgeDevice,
+        batch: NativeBatch,
+        waits: &[NativeWait],
+        declared: &crate::access::SubmitEntry<'_>,
+    ) -> Sent {
         let mut batches = vec![batch];
         let mut spent = Vec::with_capacity(1);
-        let value = device.submit(&mut batches, waits, &mut spent).must();
+        let value = device
+            .submit_declared(&mut batches, waits, declared, &mut spent)
+            .must();
         Sent {
             value,
             spent: spent.pop().must(),
@@ -5580,13 +5652,18 @@ pub(crate) mod tests {
     /// `close_past_its_deadline_keeps_what_awaits_feedback` (F3, P4, §3.10): under Metal 4, a
     /// device destroyed while the GPU holds a commit past the test's short deadline keeps what
     /// awaits the feedback of that commit: the parts of a pool that outlives the device, let go
-    /// after it, keep their allocator, their command buffer, their options and their block,
+    /// after it, keep their allocator, their command buffer, their argument tables, their options
+    /// and their block,
     /// counted among the objects kept at close on the test's thread, never as parts let go in
     /// flight.
     #[test]
     fn close_past_its_deadline_keeps_what_awaits_feedback() {
-        /// What the parts keep: the allocator, the command buffer, the options and the block.
-        const PARTS_OBJECTS: u64 = 4;
+        /// What the parts keep: the allocator, the command buffer, the options and the block, and
+        /// the two argument tables the commands took snapshots of (`docs/design/gpu.md` amendment
+        /// 62 line 3 (c)).
+        const PARTS_OBJECTS: u64 = (crate::encode::METAL4_COMMAND_OBJECTS
+            + crate::encode::FEEDBACK_OBJECTS
+            + crate::argument_table::ARGUMENT_TABLES) as u64;
         let Some(adapter) = metal4_adapter() else {
             return;
         };

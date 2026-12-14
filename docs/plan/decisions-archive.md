@@ -440,6 +440,10 @@ Le mainteneur : « fais le now ». Questionnaire de l'agent qui conduit, quatre 
 4. Phrases des mires traduites par un agent : « Garder, relire plus tard » — marquées à relire avant une sortie publique.
 
 
+## DEC-320 — écart à T-IO-6 pour la géométrie dense (2026-12-14)
+
+L'agent qui conduit, en validant `renderer.md` amendement 3 (DEC-233, DEC-319) : T-IO-6, géométrie dense : le conteneur range **un bloc de taille variable par groupe de paquets**, et non des blocs fixes de 64 Kio, pour une résidence au grain du groupe (16 à 18 Kio) ; un bloc de plus de 64 Kio n'est coupé que pour la couche générale. Sous Apple, une **variante de plateforme** du conteneur est écrite dans le format de la file d'entrées-sorties de Metal (morceaux de `render.dense.metal_chunk_kib`, méthodes `lz4` et `lzBitmap`, hors de la liste de T-IO-6). Le sommaire et les blocs de géométrie restent les mêmes partout. Choix tranchés par l'agent qui conduit dans l'amendement : scène de mesure fabriquée à graine fixe, brevets lus avant le code de la carte (DEC-146), `render_dense` pris par défaut (DEC-101), défaut `grow` au débordement de la réserve (une mémoire au-dessus d'Unreal y serait dite au mainteneur), dépendances `lz4_flex` et `ruzstd` (Rust pur, MIT).
+
 ## Décisions de préparation
 
 Aucune en attente : toutes ont été confirmées ou remplacées par le mainteneur.

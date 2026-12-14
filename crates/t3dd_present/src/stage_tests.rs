@@ -157,8 +157,6 @@ const RESIZED_HELD: [u32; crate::PAIR] = [80, 60];
 
 /// Fixed (test): the events a read takes at most.
 const EVENTS_READ: usize = 64;
-/// Fixed (test): the words of an event.
-const EVENT_WORDS: usize = t3dd_command::EVENT_PAYLOAD_WORDS;
 
 /// What the module says of an output: its stage (number, generation), and its shared state.
 type OutputSeen = (Option<(u16, u32)>, Arc<OutputShared>);
@@ -667,7 +665,7 @@ impl Bench {
 
     /// The events `heard` since its last read: the rank of each topic among those heard, and its
     /// words.
-    fn heard(&self, heard: &mut Heard) -> Vec<(usize, [u64; EVENT_WORDS])> {
+    fn heard(&self, heard: &mut Heard) -> Vec<(usize, t3dd_command::EventPayload)> {
         heard.since(&self.commands, EVENTS_READ)
     }
 
@@ -2305,7 +2303,7 @@ fn failed_output_restarts_through_its_command() {
     let bound = crate::settings::PresentOutputSettings::default().max_restarts;
     let mut heard = Vec::new();
     let raw = window.raw();
-    let of_window = |words: &[u64; EVENT_WORDS]| {
+    let of_window = |words: &t3dd_command::EventPayload| {
         words[0] == u64::from(raw.index()) && words[1] == u64::from(raw.generation().get())
     };
     let cause = SURFACE_REFUSED_CAUSE;
@@ -2320,7 +2318,7 @@ fn failed_output_restarts_through_its_command() {
         "the output stays failed past its bound: {} {heard:?}",
         bench.status()
     );
-    let of_topic = |rank: usize| -> Vec<[u64; EVENT_WORDS]> {
+    let of_topic = |rank: usize| -> Vec<t3dd_command::EventPayload> {
         heard
             .iter()
             .filter(|(topic, words)| *topic == rank && of_window(words))

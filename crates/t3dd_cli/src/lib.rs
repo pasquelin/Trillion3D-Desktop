@@ -1,5 +1,40 @@
-//! Terminal front end generated from the command registry.
+//! Terminal front end generated from the command registry: the tool `t3dd`.
 //!
-//! Work package P1. Design: `docs/design/commandes.md`.
-//! Intentionally empty until that design is validated
-//! (`docs/regles/01-lire-specifier-concevoir.md`).
+//! Work package P1, lot `commandes-L6` (first pass). Design: `docs/design/commandes.md` (§3.1,
+//! §3.9, §3.12, §9.1, §9.4, §14; amendments 27, 30, 32, 33, 43, 87).
+//!
+//! The tool is where every public protocol is translated: the terminal, MCP and UTCP. A host
+//! speaks only its link (`t3dd_link`); the tool reaches it by its announcement and relays.
+//!
+//! - **A host of the kind `tool`.** The tool is started by the facade like any host that is
+//!   never a game: its own registry holds its commands (`host.*`, `utcp.*`), the federation of
+//!   the providers outside it, and the settings it inscribes (`tool_sets`).
+//! - **`ToolHost`**: the gate as the surfaces see it: the commands of the tool's domains go to
+//!   its registry, by a source of the scopes of the surface that the gate of the registry judges
+//!   at each call; the others to the host it is attached to, through the link, judged first by
+//!   the tool through every command they hold; the catalogue is the merge of the two.
+//! - **The terminal** ([`cli_tree`]): a tree of subcommands built at run time from the catalogue,
+//!   one per command, a field an option; the envelope as JSON, or for a person; a stable exit
+//!   status (`exit_status`).
+//! - **The entry points of the process** (`PROCESS_ENTRY_POINTS`): `t3dd mcp` makes the standard
+//!   input and output of the process its channel of MCP; `t3dd serve` keeps the tool alive as a
+//!   server of HTTP; `--help` and `--version`.
+
+mod codes;
+mod commands;
+mod entry;
+mod hosts;
+mod http;
+mod local_gate;
+mod relay;
+mod remote;
+mod settings;
+mod step_waker;
+mod stop;
+mod terminal;
+
+pub use entry::run;
+pub use terminal::{cli_tree, leak_catalog};
+
+/// Fixed (format): the channel of the journal of the tool.
+pub(crate) const CHANNEL: &str = "cli";

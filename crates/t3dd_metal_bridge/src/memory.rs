@@ -28,7 +28,10 @@ use objc2_metal::{
     MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
 };
 
+use crate::access::AccessLease;
+use crate::argument_table::Binding;
 use crate::device::{BridgeDevice, ObjectKind};
+use crate::pipeline::PUSH_DATA_MOST_BYTES;
 use crate::residency::ServiceHome;
 use crate::table::{NativeSlot, NativeTable, ViewWait};
 use crate::{BridgeError, keep_forever};
@@ -42,8 +45,15 @@ pub(crate) const CASE_BYTES: usize = size_of::<u64>();
 const NEUTRAL_TEXTURE_SIDE: u32 = 1;
 
 /// Fixed (structure): the native objects a table of resources keeps: its buffer, its neutral
-/// texture, its neutral buffer.
-const KEPT_BY_A_BIND_TABLE: usize = 3;
+/// texture, its neutral buffer, its block of push data of zeros, its block of samplers of zeros.
+const KEPT_BY_A_BIND_TABLE: usize = 5;
+
+/// Fixed (structure): the cases of samplers a pass binds as zeros until the table of the samplers
+/// exists (amendment 65 line 4 (e)): the fewest cases of that table, the lower bound of
+/// `gpu.table.sampler_slots` (`t3dd_gpu::SAMPLER_SLOTS_LOWEST`, held equal to it by an assertion
+/// at compilation in `t3dd_gpu_metal`), so that a shader that reads within the smallest table
+/// reads within this block.
+pub const SAMPLER_CASES_LEAST: u32 = 16;
 
 /// Fixed (format): the case that says "none": the end of the stack of the cases waiting for
 /// residency. The cases of a table stay below it.
@@ -113,6 +123,10 @@ impl BufferUsage {
     pub const SHADER_READ: Self = Self(1 << 2);
     /// Written by a shader, through its case in the table.
     pub const SHADER_WRITE: Self = Self(1 << 3);
+    /// The arguments of an indirect draw or dispatch, read by the GPU (P214; `docs/design/gpu.md`
+    /// amendment 62 line 5 (b)): Metal has no use of a buffer, so the boundary translates it into
+    /// nothing; it compares it.
+    pub const INDIRECT: Self = Self(1 << 4);
 
     /// Both sets of uses.
     #[must_use]
@@ -393,11 +407,23 @@ impl OwnedHeap {
 #[derive(Debug)]
 pub(crate) struct BufferObject {
     pub(crate) native: SharedBuffer,
+    /// Its address on the GPU, read once at its making: fixed for its life.
+    pub(crate) gpu_address: u64,
     pub(crate) bytes: u64,
     pub(crate) kind: MemoryKind,
     pub(crate) usage: BufferUsage,
     /// Placed in a heap: its residency is the heap's.
     pub(crate) placed: bool,
+    /// Its record of the check of the declared accesses, when the check is reserved and the
+    /// caller made it (§3.9): given back with it.
+    pub(crate) access: Option<AccessLease>,
+}
+
+impl BufferObject {
+    /// The same buffer, holding the record `access`.
+    pub(crate) fn with_access(self, access: Option<AccessLease>) -> Self {
+        Self { access, ..self }
+    }
 }
 
 /// A texture, with what the boundary checks against at each use.
@@ -411,6 +437,15 @@ pub(crate) struct TextureObject {
     pub(crate) usage: TextureUsage,
     /// Placed in a heap: its residency is the heap's.
     pub(crate) placed: bool,
+    /// Its record of the check of the declared accesses, as [`BufferObject::access`].
+    pub(crate) access: Option<AccessLease>,
+}
+
+impl TextureObject {
+    /// The same texture, holding the record `access`.
+    pub(crate) fn with_access(self, access: Option<AccessLease>) -> Self {
+        Self { access, ..self }
+    }
 }
 
 /// What a slot of the table holds.
@@ -437,6 +472,12 @@ pub(crate) enum NativeObject {
     /// device (under Metal 4, the layer's own set holds the images of the layer, P180). No view of
     /// it is made: a view would name it past the presentation of its image.
     LayerTexture(TextureObject),
+    /// A pipeline of render (`docs/design/gpu.md` amendment 62 line 3 (a)).
+    RenderPipeline(crate::pipeline::RenderPipelineObject),
+    /// A pipeline of compute.
+    ComputePipeline(crate::pipeline::ComputePipelineObject),
+    /// A state of depth and stencil (amendment 62 line 3 (b)).
+    DepthStencil(crate::depth_stencil::DepthStencilObject),
 }
 
 impl NativeObject {
@@ -449,6 +490,9 @@ impl NativeObject {
                 ObjectKind::Texture
             }
             Self::HeapAnchor => ObjectKind::Heap,
+            Self::RenderPipeline(_) | Self::ComputePipeline(_) | Self::DepthStencil(_) => {
+                ObjectKind::Pipeline
+            }
         }
     }
 
@@ -467,7 +511,12 @@ impl NativeObject {
     pub(crate) fn holds_native(&self) -> bool {
         matches!(
             self,
-            Self::Buffer(_) | Self::Texture(_) | Self::TextureView { .. }
+            Self::Buffer(_)
+                | Self::Texture(_)
+                | Self::TextureView { .. }
+                | Self::RenderPipeline(_)
+                | Self::ComputePipeline(_)
+                | Self::DepthStencil(_)
         )
     }
 
@@ -591,11 +640,13 @@ pub(crate) fn new_buffer(
         .newBufferWithLength_options(length, options)
         .ok_or(BridgeError::NativeRefused)?;
     Ok(BufferObject {
+        gpu_address: native.gpuAddress(),
         native: SharedBuffer(native),
         bytes: desc.bytes,
         kind: desc.kind,
         usage: desc.usage,
         placed: false,
+        access: None,
     })
 }
 
@@ -625,6 +676,7 @@ fn texture_object(
         kind: desc.kind,
         usage: desc.usage,
         placed,
+        access: None,
     }
 }
 
@@ -928,11 +980,13 @@ pub(crate) fn place_buffer(
     }
     .ok_or(BridgeError::NativeRefused)?;
     Ok(BufferObject {
+        gpu_address: native.gpuAddress(),
         native: SharedBuffer(native),
         bytes: desc.bytes,
         kind: desc.kind,
         usage: desc.usage,
         placed: true,
+        access: None,
     })
 }
 
@@ -964,6 +1018,10 @@ pub(crate) fn place_texture(
     Ok(texture_object(texture, desc, true))
 }
 
+/// Fixed (structure): the bindings a pass poses at its start: the resources, the samplers, the
+/// push data (amendment 65 line 4 (c)).
+const PASS_BINDINGS: usize = 3;
+
 /// The table of resources the shaders read by index (§3.7, Metal 4: a buffer of identifiers),
 /// written by the boundary alone. Each case is written by the view that holds it, and holds the
 /// neutral resource of the kind of its view while empty: the identifier of the neutral texture
@@ -972,6 +1030,8 @@ pub(crate) fn place_texture(
 pub(crate) struct BindTable {
     /// The cases, in memory the GPU reads and the processor writes.
     buffer: SharedBuffer,
+    /// Their address on the GPU, posed at the start of each pass (P138).
+    cases_address: u64,
     /// Whether a view holds each case.
     taken: Box<[AtomicBool]>,
     /// The cases whose view waits for its resource to be resident (P180): a stack without a lock,
@@ -991,6 +1051,18 @@ pub(crate) struct BindTable {
     neutral_buffer: u64,
     /// The neutral buffer itself, alive as long as the table.
     neutral_buffer_object: SharedBuffer,
+    /// The block of push data a pass binds until a block is bound: [`PUSH_DATA_MOST_BYTES`]
+    /// bytes of zeros, made at the opening, which no case names and nothing writes, so that no
+    /// pipeline reads past it whatever the size of the neutral buffer (amendment 65 line 4 (d)).
+    push_zero: SharedBuffer,
+    /// Its address on the GPU.
+    push_zero_address: u64,
+    /// The block of samplers a pass binds until the table of the samplers exists:
+    /// [`SAMPLER_CASES_LEAST`] cases of zeros, made at the opening, which no case names and
+    /// nothing writes, whatever the size of the neutral buffer (amendment 65 line 4 (e)).
+    sampler_zero: SharedBuffer,
+    /// Its address on the GPU.
+    sampler_zero_address: u64,
 }
 
 impl BindTable {
@@ -1022,8 +1094,12 @@ impl BindTable {
         let neutral = new_neutral_texture(device, limits)?;
         let neutral_texture = neutral.native.0.gpuResourceID().to_raw();
         let neutral_buffer = new_neutral_buffer(device, neutral_buffer_bytes, limits)?;
+        let push_zero = new_neutral_buffer(device, u64::from(PUSH_DATA_MOST_BYTES), limits)?;
+        let sampler_bytes = u64::from(SAMPLER_CASES_LEAST) * CASE_BYTES as u64;
+        let sampler_zero = new_neutral_buffer(device, sampler_bytes, limits)?;
         let table = Self {
             buffer: buffer.native,
+            cases_address: buffer.gpu_address,
             taken: (0..cases).map(|_| AtomicBool::new(false)).collect(),
             waiting: AtomicU32::new(NO_CASE),
             waiting_next: (0..cases).map(|_| AtomicU32::new(NO_CASE)).collect(),
@@ -1033,6 +1109,10 @@ impl BindTable {
             neutral_texture_object: neutral.native,
             neutral_buffer: neutral_buffer.native.0.gpuAddress(),
             neutral_buffer_object: neutral_buffer.native,
+            push_zero_address: push_zero.gpu_address,
+            push_zero: push_zero.native,
+            sampler_zero_address: sampler_zero.gpu_address,
+            sampler_zero: sampler_zero.native,
         };
         table.write_each((0..cases).map(|case| (case, neutral_texture)))?;
         Ok(table)
@@ -1043,6 +1123,8 @@ impl BindTable {
         keep_forever(&self.buffer.0);
         keep_forever(&self.neutral_texture_object.0);
         keep_forever(&self.neutral_buffer_object.0);
+        keep_forever(&self.push_zero.0);
+        keep_forever(&self.sampler_zero.0);
         KEPT_BY_A_BIND_TABLE
     }
 
@@ -1053,6 +1135,27 @@ impl BindTable {
             ProtocolObject::from_ref(&*self.buffer.0),
             ProtocolObject::from_ref(&*self.neutral_texture_object.0),
             ProtocolObject::from_ref(&*self.neutral_buffer_object.0),
+            ProtocolObject::from_ref(&*self.push_zero.0),
+            ProtocolObject::from_ref(&*self.sampler_zero.0),
+        ]
+    }
+
+    /// What a pass of render or of compute binds at its start (§3.7, P138), the buffer and its
+    /// address: at the binding of the resources, the buffer of the cases; at the binding of the
+    /// samplers until the table of the samplers exists (`docs/design/gpu.md` amendment 62 line 3
+    /// (c)), the block of zeros of [`SAMPLER_CASES_LEAST`] cases; at the binding of the push data
+    /// until a block is bound, the block of zeros of [`PUSH_DATA_MOST_BYTES`] bytes.
+    pub(crate) fn pass_bindings(
+        &self,
+    ) -> [(Binding, &ProtocolObject<dyn MTLBuffer>, u64); PASS_BINDINGS] {
+        [
+            (Binding::Resources, &*self.buffer.0, self.cases_address),
+            (
+                Binding::Samplers,
+                &*self.sampler_zero.0,
+                self.sampler_zero_address,
+            ),
+            (Binding::Push, &*self.push_zero.0, self.push_zero_address),
         ]
     }
 
@@ -1257,7 +1360,7 @@ pub(crate) fn new_view(
             let case = table.take(desc.case)?;
             (
                 case,
-                buffer.native.0.gpuAddress(),
+                buffer.gpu_address,
                 NativeObject::BufferView { case: desc.case },
             )
         }
@@ -1418,6 +1521,35 @@ mod tests {
                     Some(BridgeError::InvalidDescription),
                     "{api:?}: {desc:?}, its placement"
                 );
+            }
+        }
+    }
+
+    /// `pass_binds_blocks_of_zeros_of_their_own` (amendment 65 line 4 (d) and (e); 15 of the third
+    /// round): with a neutral buffer smaller than both, a pass binds at the samplers a block of
+    /// zeros of [`SAMPLER_CASES_LEAST`] cases, and at the push data one of
+    /// [`PUSH_DATA_MOST_BYTES`] bytes, neither the neutral buffer. Fault seen failing: the neutral
+    /// buffer bound at the samplers, eight bytes long. On each path.
+    #[test]
+    fn pass_binds_blocks_of_zeros_of_their_own() {
+        /// A neutral buffer smaller than both blocks.
+        const SMALL_NEUTRAL: u64 = 8;
+        for (adapter, api) in paths() {
+            let opened = open(
+                adapter,
+                &crate::device::OpenOptions {
+                    neutral_buffer_bytes: SMALL_NEUTRAL,
+                    ..options(api)
+                },
+            )
+            .must();
+            let [_, samplers, push] = opened.device.bind_table().pass_bindings();
+            for ((binding, buffer, address), bytes) in [
+                (samplers, u64::from(SAMPLER_CASES_LEAST) * CASE_BYTES as u64),
+                (push, u64::from(PUSH_DATA_MOST_BYTES)),
+            ] {
+                assert_eq!(buffer.length() as u64, bytes, "{api:?}: {binding:?}");
+                assert_eq!(buffer.gpuAddress(), address, "{api:?}: {binding:?}");
             }
         }
     }

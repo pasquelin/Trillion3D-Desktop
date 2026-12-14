@@ -17,7 +17,9 @@ kind = "tool"
 # t3dd_command is public: every refusal is its error of a command, with a stable code.
 # t3dd_user_folders is public: the two lists of the variables of the folders of the person are
 # those of the crate that reads them, re-exported here (docs/design/core.md amendment 79 point 9).
-public-deps = ["t3dd_command", "t3dd_user_folders"]
+# t3dd_settings and t3dd_reflect are public: `UtcpSettings` is a set of settings, its declaration a
+# `SettingSetDecl`, its value a reflected value (docs/design/commandes.md, amendment 32 point 21).
+public-deps = ["t3dd_command", "t3dd_user_folders", "t3dd_settings", "t3dd_reflect"]
 
 # The manual UTCP 1.1 (docs/design/commandes.md §3.12.3), written by a pure function from the
 # catalogue `t3dd.catalog.v1` of the registry: its names, its schemas (the one writer of
@@ -29,6 +31,10 @@ t3dd_command = { path = "../t3dd_command" }
 # The variables of the environment the folders of the person are read from, which the `cli`
 # template passes on.
 t3dd_user_folders = { path = "../t3dd_user_folders" }
+# The settings `utcp.*`, declared here by the derivation of `t3dd_settings`, with the reflection
+# every set derives (docs/design/commandes.md, amendment 32 points 14 and 21).
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings", default-features = false }
 serde_json = { workspace = true }
 
 # For the tests only, never in what the crate ships: validates each manual against our schema

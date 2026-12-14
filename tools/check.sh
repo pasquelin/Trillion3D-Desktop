@@ -99,10 +99,10 @@ unsealed_steps="fmt conformity deny advisories release shipped-build"
 sealed_crates="t3dd_metal_bridge t3dd_gpu_metal"
 
 # Those of `sealed_crates` that must have sealed tests: on a host of Apple where the seal compiled,
-# such a crate with none fails the step, never passes it with nothing run. Empty until
-# `metal-pont-dessin` writes the first sealed tests: that lot adds `t3dd_metal_bridge` here, and
-# `metal-dessin` adds `t3dd_gpu_metal` (docs/design/workspace.md, amendment 50, point 16).
-sealed_required_crates=""
+# such a crate with none fails the step, never passes it with nothing run. `metal-pont-dessin`
+# wrote the first sealed tests and added `t3dd_metal_bridge`; `metal-dessin` adds `t3dd_gpu_metal`
+# (docs/design/workspace.md, amendment 50, point 16).
+sealed_required_crates="t3dd_metal_bridge"
 
 # What the seal gave: empty until it ran, then `passed` or `failed`; the code of its failure; why
 # it compiled nothing (`not_apple`, `no_slangc`), empty when it compiled, read from its result.
@@ -306,7 +306,9 @@ frame_realtime() {
 # surfaces of the tool `t3dd` join this list with the lots that write them.
 command_parity() {
     run_ignored_test xtask commands::tests::parity_dev_commands_reach_every_surface_of_the_tool \
-        && run_ignored_test t3dd_mcp parity_mcp_schemas --arg cargo_args --test --arg cargo_args surface
+        && run_ignored_test t3dd_mcp parity_mcp_schemas --arg cargo_args --test --arg cargo_args surface \
+        && run_ignored_test t3dd_cli terminal::tests::parity_terminal --arg cargo_args --lib \
+        && run_ignored_test t3dd_cli parity_terminal_to_catalog --arg cargo_args --test --arg cargo_args terminal
 }
 
 # The boundary crates and the realizations on them, one test at a time: first without the debug
@@ -321,9 +323,11 @@ command_parity() {
 # (docs/design/gpu.md amendment 31 line 6). Its output is echoed as it comes. The first leaves
 # out every test under a module named `by_hand`: the measures, ignored too, run by their name
 # alone, never by a check; and every test under a module named `sealed_tests`, which the step
-# `sealed-draw` runs, so that no test runs twice.
+# `sealed-draw` runs, so that no test runs twice. Like `sealed-draw`, the first fails on a line
+# `skipped:`: a test that read no package, or found no adapter, never passes the step without
+# having run (docs/design/gpu.md amendment 65 line 2).
 bridge_alloc() {
-    local host expected_passed=0
+    local host expected_passed=0 output
     host="$(rustc -vV | sed -n 's/^host: //p')"
     if [ -z "$host" ]; then
         printf 'bridge-alloc: the line `host:` of `rustc -vV` could not be read\n' >&2
@@ -332,13 +336,20 @@ bridge_alloc() {
     case "$host" in
         *apple*) expected_passed=3 ;;
     esac
-    cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 \
-        --skip ::by_hand:: --skip sealed_tests:: \
-        && (
-            set -o pipefail
-            cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices:: 2>&1 \
-                | tee /dev/stderr | grep "^test result: ok\. $expected_passed passed" >/dev/null
-        )
+    output="$(
+        set -o pipefail
+        cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored \
+            --test-threads=1 --skip ::by_hand:: --skip sealed_tests:: 2>&1 | tee /dev/stderr
+    )" || return 1
+    if printf '%s\n' "$output" | grep -q 'skipped:'; then
+        printf 'bridge-alloc: a test was skipped\n' >&2
+        return 1
+    fi
+    (
+        set -o pipefail
+        cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices:: 2>&1 \
+            | tee /dev/stderr | grep "^test result: ok\. $expected_passed passed" >/dev/null
+    )
 }
 
 # Whether the step `$1` takes the seal of the test shaders: every step but `unsealed_steps`.
@@ -519,15 +530,16 @@ step() {
             shown="cargo xtask call dev.settings_coverage.check --arg write_report false; its test: cargo test --locked --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument) --test commands_coverage -- --ignored --exact settings_coverage --show-output"
             set -- cargo xtask call dev.settings_coverage.check --arg write_report false ;;
         command-parity)
-            description="parity of the commands of the tooling: the catalogue follows its schema; each command in it, its help and its gate; the tools of MCP follow the catalogue"
-            shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask, then test parity_mcp_schemas of t3dd_mcp (--test surface)"
+            description="parity of the commands: the catalogue of the tooling follows its schema; each command in it, its help and its gate; the tools of MCP follow the catalogue; every command of the catalogue is a subcommand of the terminal t3dd, on three compositions of modules, and the other way"
+            shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask, then test parity_mcp_schemas of t3dd_mcp (--test surface), then tests terminal::tests::parity_terminal (--lib) and parity_terminal_to_catalog (--test terminal) of t3dd_cli"
             set -- command_parity ;;
         bridge-alloc)
             # The boundary crates that exist and the realizations on them; each chooses its
-            # platform by `cfg`, and says "skipped" on a machine without a GPU at the floor
-            # (docs/design/gpu.md, amendment 2, line 23; amendment 22, line 2).
-            description="the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line host: of rustc -vV names apple), none elsewhere, where the library of the realization of Metal is empty"
-            shown="cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --skip ::by_hand:: --skip sealed_tests::; then cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::, which must say \"3 passed\" on a host of Apple's systems and \"0 passed\" elsewhere"
+            # platform by `cfg`, and says "skipped" on a machine without a GPU at the floor,
+            # which fails the step (docs/design/gpu.md, amendment 2, line 23; amendment 22,
+            # line 2; amendment 65 line 2).
+            description="the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line host: of rustc -vV names apple), none elsewhere, where the library of the realization of Metal is empty; a line skipped: fails the step"
+            shown="cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --skip ::by_hand:: --skip sealed_tests::, which must say no line skipped:; then cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::, which must say \"3 passed\" on a host of Apple's systems and \"0 passed\" elsewhere"
             set -- bridge_alloc ;;
         sealed-draw)
             description="the sealed tests of drawing of the boundary of Metal and of its realization, which read the package of the test shaders: their count N listed for each crate, then their run one at a time, which must say N passed and no line skipped:; none off Apple's systems; not run, and said, on a host of Apple without slangc"

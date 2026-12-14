@@ -1384,7 +1384,7 @@ impl Output {
         &self,
         restart_follows: bool,
         settings: &PresentOutputSettings,
-    ) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
+    ) -> t3dd_command::EventPayload {
         output_words(
             self.window,
             [
@@ -1398,7 +1398,7 @@ impl Output {
 
     /// The words of `present.output_restarted` for it: its window, the cause of its failure, the
     /// restarts counted, every restart, whether after a failure (`after_failure`).
-    fn restarted_words(&self, after_failure: bool) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
+    fn restarted_words(&self, after_failure: bool) -> t3dd_command::EventPayload {
         output_words(
             self.window,
             [
@@ -1542,7 +1542,7 @@ const OUTPUT_WORDS: usize = t3dd_command::EVENT_PAYLOAD_WORDS - 2;
 pub(crate) fn output_words(
     window: WindowId,
     values: [u64; OUTPUT_WORDS],
-) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
+) -> t3dd_command::EventPayload {
     let raw = window.raw();
     let [first, second, third, fourth] = values;
     [
@@ -1557,11 +1557,7 @@ pub(crate) fn output_words(
 
 /// The words of an event of an output: the slot and the generation of its window, then two
 /// values, the rest 0.
-pub(crate) fn event_words(
-    window: WindowId,
-    first: u64,
-    second: u64,
-) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
+pub(crate) fn event_words(window: WindowId, first: u64, second: u64) -> t3dd_command::EventPayload {
     output_words(window, [first, second, 0, 0])
 }
 

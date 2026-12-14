@@ -503,7 +503,7 @@ fn closed(commands: &Registry, track: TrackId, refused: Option<ErrorCode>) {
 }
 
 /// Emits `words` on the topic `name` of the main track, when the registry declares it.
-fn tell(commands: &Registry, name: &str, words: [u64; t3dd_command::EVENT_PAYLOAD_WORDS]) {
+fn tell(commands: &Registry, name: &str, words: t3dd_command::EventPayload) {
     if let Some(topic) = commands.topic(name) {
         let _told = commands.emit(
             topic,
