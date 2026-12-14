@@ -611,6 +611,16 @@ fn refusals_give_their_codes() -> Outcome {
             Err(codes::LIMITS_OUT_OF_RANGE)
         );
     }
+    for bound in [0, 11] {
+        let p = t3dd_geometry::BuildParams {
+            max_shape_triangles: bound,
+            ..default_params()
+        };
+        assert_eq!(
+            code(&good, &p),
+            Err(codes::MAX_SHAPE_TRIANGLES_OUT_OF_RANGE)
+        );
+    }
     for weight in [-0.1, 1.5, f32::NAN] {
         let p = t3dd_geometry::BuildParams {
             cone_weight: weight,
@@ -880,7 +890,7 @@ fn shapes_too_finely_cut_are_refused_before_anything_is_allocated() -> Outcome {
     };
     assert_eq!(code(torus, 1 << 24), Err(codes::SHAPE_INVALID));
     let cube = ShapeDesc::Box { half: [1.0; 3] };
-    assert_eq!(code(cube, 11), Err(codes::SHAPE_INVALID));
+    assert_eq!(code(cube, 11), Err(codes::MAX_SHAPE_TRIANGLES_OUT_OF_RANGE));
     assert_eq!(code(cube, 12), Ok(()));
     // Exactly the count made: a cylinder of 8 segments, 2 × 8 on its side and 8 per cap.
     let cylinder = ShapeDesc::Cylinder {
@@ -897,10 +907,13 @@ fn shapes_too_finely_cut_are_refused_before_anything_is_allocated() -> Outcome {
 
 #[test]
 fn split_flag_says_the_span_closed_the_meshlet() -> Outcome {
-    // T0 at the corner; B shares an edge with it but would stretch the meshlet past 4 m at 0.1 mm;
-    // G1 shares one vertex with T0, G2 one with G1. At six vertices, the first meshlet takes T0
-    // and G1, then stops for the vertices (G2 needs two, one is left): no split, though B was
-    // refused for the span on the way.
+    // The flag says: the meshlet closed, neither full nor the last, while a triangle the span
+    // refused would still have fitted its counts.
+    //
+    // Set. T0 at the corner; B shares an edge with it but would stretch the meshlet past 4 m at
+    // 0.1 mm; G1 shares one vertex with T0, G2 one with G1. At six vertices, the first meshlet takes
+    // T0 and G1 (five vertices) and stops: G2 needs two vertices, one is left; but B, refused for
+    // the span, needed one: the span closed it.
     let mut mesh = OwnedMesh {
         positions: vec![
             [-0.5, 0.0, 0.0],
@@ -927,12 +940,47 @@ fn split_flag_says_the_span_closed_the_meshlet() -> Outcome {
         (meshlets[0].vertex_count, meshlets[0].triangle_count),
         (5, 2)
     );
-    assert_eq!(meshlets[0].flags & MESHLET_FLAG_SPLIT, 0);
+    assert_ne!(meshlets[0].flags & MESHLET_FLAG_SPLIT, 0);
     let flagged = meshlets
         .iter()
         .filter(|m| m.flags & MESHLET_FLAG_SPLIT != 0)
         .count();
     assert_eq!(built.report().split_meshlets as usize, flagged);
+    // Not set. G1 at the corner, T0 sharing an edge with it, B sharing one vertex with T0 and
+    // refused for the span; then H, apart, joins by proximity (three vertices), and J, apart too,
+    // no longer fits: the meshlet closes at seven vertices of eight, and B, which needs two, would
+    // not have fitted either.
+    let mut mesh = OwnedMesh {
+        positions: vec![
+            [-0.5, 0.0, 0.0],
+            [0.1, 0.0, 0.0],
+            [0.1, 0.0, 0.1],
+            [-0.5, 0.0, 0.15],
+            [4.0, 0.0, 0.0],
+            [4.0, 0.0, -0.05],
+            [0.0, 0.0, 0.3],
+            [0.1, 0.0, 0.3],
+            [0.0, 0.0, 0.4],
+            [0.5, 0.0, 0.8],
+            [0.6, 0.0, 0.8],
+            [0.5, 0.0, 0.9],
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3, 1, 4, 5, 6, 7, 8, 9, 10, 11],
+        ..OwnedMesh::default()
+    };
+    mesh.parts = vec![MeshPart {
+        first_index: 0,
+        index_count: 15,
+        material_slot: 0,
+    }];
+    let built = mesh.build(&params(8, 124, 1.0e-4))?;
+    assert!(built.report().precision_lowered.is_none());
+    let meshlets = headers(&built);
+    assert_eq!(
+        (meshlets[0].vertex_count, meshlets[0].triangle_count),
+        (7, 3)
+    );
+    assert_eq!(meshlets[0].flags & MESHLET_FLAG_SPLIT, 0);
     // A strip of triangles half a metre long, 40 m in all: its meshlets close for the span, and
     // say it.
     let mut strip = OwnedMesh::default();
@@ -1029,5 +1077,24 @@ fn cone_weight_narrows_the_cones() -> Outcome {
             "surface at {weight}: {weighed} against {alone}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn shape_parameters_are_checked_before_the_shape_is_made() -> Outcome {
+    // 5 000 segments make 2.5 × 10⁷ triangles, past the bound of 2^24: were the shape counted or
+    // made first, the refusal would be the shape's. The weight is refused first, nothing made.
+    let params = t3dd_geometry::BuildParams {
+        cone_weight: f32::NAN,
+        ..default_params()
+    };
+    let sphere = ShapeDesc::Sphere {
+        radius: 1.0,
+        segments: 5_000,
+    };
+    let refused = build_shape(&sphere, &params)
+        .map(|_| ())
+        .map_err(|e| e.code());
+    assert_eq!(refused, Err(codes::CONE_WEIGHT_OUT_OF_RANGE));
     Ok(())
 }

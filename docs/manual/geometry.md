@@ -56,7 +56,7 @@ coordinates over [0, 1]².
 | `limits.max_triangles` | the most triangles of a meshlet, from 1 to 128 | `render.meshlet.max_triangles` |
 | `position_precision_m` | the largest step of the grid of the positions, in metres | `render.mesh.position_precision_m` |
 | `cone_weight` | from 0 to 1, how much the growth of a meshlet weighs the spread of the normals of its triangles against their distance: above zero the cones are narrower, and more meshlets facing away are skipped; 0 takes the distance alone | `render.meshlet.cone_weight` |
-| `max_shape_triangles` | the most triangles a basic shape may be made of: a shape cut finer is refused before anything is allocated | `render.mesh.shape_max_triangles` |
+| `max_shape_triangles` | the most triangles a basic shape may be made of, 12 (a box) at least: a shape cut finer is refused before anything is allocated | `render.mesh.max_shape_triangles` |
 
 ## What a built mesh holds
 
@@ -101,6 +101,7 @@ Each refusal has a stable code.
 | `geometry.precision_out_of_range` | a precision that is not a finite number above zero |
 | `geometry.shape_invalid` | a shape dimension that is not a finite number above zero, too few subdivisions, more triangles than `max_shape_triangles`, or a torus whose tube is as wide as its ring |
 | `geometry.cone_weight_out_of_range` | a cone weight outside 0 to 1 |
+| `geometry.max_shape_triangles_out_of_range` | a bound of the triangles of a shape under 12, the triangles of a box |
 | `geometry.too_large` | more vertices, triangles or meshlets than 32 bits address |
 
 A triangle whose corners repeat a vertex covers nothing: it is left out, and the report counts

@@ -89,6 +89,11 @@ pub enum GeometryError {
         /// The weight given.
         cone_weight: f32,
     },
+    /// The most triangles of a basic shape is under twelve, the triangles of a box.
+    MaxShapeTrianglesOutOfRange {
+        /// The bound given.
+        max_shape_triangles: u32,
+    },
     /// A basic shape with a dimension that is not a finite number above zero, with fewer
     /// subdivisions than it needs, or with more triangles than the build allows.
     ShapeInvalid,
@@ -110,6 +115,7 @@ impl HasErrorCode for GeometryError {
             Self::LimitsOutOfRange { .. } => codes::LIMITS_OUT_OF_RANGE,
             Self::PrecisionOutOfRange { .. } => codes::PRECISION_OUT_OF_RANGE,
             Self::ConeWeightOutOfRange { .. } => codes::CONE_WEIGHT_OUT_OF_RANGE,
+            Self::MaxShapeTrianglesOutOfRange { .. } => codes::MAX_SHAPE_TRIANGLES_OUT_OF_RANGE,
             Self::ShapeInvalid => codes::SHAPE_INVALID,
             Self::TooLarge => codes::TOO_LARGE,
         }
@@ -174,6 +180,13 @@ impl fmt::Display for GeometryError {
             Self::ConeWeightOutOfRange { cone_weight } => write!(
                 f,
                 "a weight of the spread of the normals of {cone_weight}: from 0 to 1"
+            ),
+            Self::MaxShapeTrianglesOutOfRange {
+                max_shape_triangles,
+            } => write!(
+                f,
+                "at most {max_shape_triangles} triangles per shape: a box has {}",
+                crate::shapes::BOX_TRIANGLES
             ),
             Self::ShapeInvalid => f.write_str(
                 "a dimension of the shape is not a finite number above zero, it has too few \

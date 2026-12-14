@@ -30,6 +30,9 @@ t3dd_base::error_codes! {
     /// The weight of the spread of the normals in the growth of a meshlet is not a number from 0
     /// to 1.
     pub CONE_WEIGHT_OUT_OF_RANGE = "geometry.cone_weight_out_of_range";
+    /// The most triangles of a basic shape is under twelve, the triangles of a box: not even a box
+    /// would be made.
+    pub MAX_SHAPE_TRIANGLES_OUT_OF_RANGE = "geometry.max_shape_triangles_out_of_range";
     /// A basic shape whose dimensions are not finite numbers above zero, whose subdivisions are
     /// fewer than the shape needs, or would make more triangles than the build allows.
     pub SHAPE_INVALID = "geometry.shape_invalid";

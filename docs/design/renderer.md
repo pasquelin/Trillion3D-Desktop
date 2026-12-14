@@ -2407,10 +2407,12 @@ chiffrée avec le moteur étudié.
    borne du sinus. L'axe est la moyenne des normales unitaires ; `s` est mesuré depuis l'axe **tel
    que la carte le décode** (8 bits), donc l'arrondi de l'axe est compris. Un triangle d'aire nulle
    ne compte pas (il n'est jamais vu). Essai `bounds_and_cones_are_conservative`.
-3. **Les drapeaux** : le bit 0 dit « découpé » : la **dernière** recherche du paquet n'a rien
-   trouvé parce que l'étendue de 16 bits a refusé un triangle qui tenait les nombres (un refus pour
-   l'étendue plus tôt, suivi d'une fermeture pour les sommets, ne le pose pas ; essai
-   `split_flag_says_the_span_closed_the_meshlet`) ; « déformé après coup » et « deux
+3. **Les drapeaux** : le bit 0 dit « découpé » : le paquet s'est fermé, ni plein ni dernier de sa
+   partie, **alors qu'un triangle refusé pour l'étendue de 16 bits y aurait encore tenu par les
+   nombres** (ses sommets à ajouter sous la borne, mesurés à la fermeture ; décision de l'agent qui
+   conduit, 2026-12-14). Un refus pour l'étendue d'un triangle qui ne tiendrait plus par les
+   nombres à la fermeture ne le pose pas ; essai `split_flag_says_the_span_closed_the_meshlet`,
+   un cas de chaque sorte ; « déformé après coup » et « deux
    faces » n'ont pas encore de bit : rien ne les écrit en `geometrie-L1` ; le lot qui les écrit
    (`rendu-mobiles` ou celui de la déformation, et la matière à deux faces) prend les bits 1 et 2.
 4. **L'enregistrement d'un sommet**, en mots de 32 bits : deux mots de position (trois décalages de
@@ -2486,13 +2488,17 @@ chiffrée avec le moteur étudié.
     surface ondulée, et l'effet de 0,25 y est mêlé : 0,5 est le point de départ, **à mesurer** par
     `bench/geometrie-paquets` (taux d'élimination par cônes sur la carte contre nombre de paquets).
     Code `geometry.cone_weight_out_of_range` pour une valeur hors de [0, 1].
-15. **La borne des formes de base** (réglage neuf `render.mesh.shape_max_triangles`, entier, défaut
+15. **La borne des formes de base** (réglage neuf `render.mesh.max_shape_triangles`, entier, défaut
     **2²⁴ = 16 777 216** triangles, bornes 12 (une boîte) à 2³² − 1, portée projet, prise d'effet
     immédiate pour la forme suivante ; `BuildParams::max_shape_triangles`). Les subdivisions d'une
     forme sont des `u16` sans plafond : une sphère de 65 535 segments ferait 4,3 × 10⁹ triangles et
     demanderait des dizaines de Gio avant toute erreur. Les nombres de sommets et de triangles sont
     calculés **avant toute allocation** ; au-delà de la borne, `geometry.shape_invalid` ; des
-    sommets ou des indices au-delà de 32 bits, `geometry.too_large`. Provenance du défaut : deux
+    sommets ou des indices au-delà de 32 bits, `geometry.too_large` ; une borne sous 12, les
+    triangles d'une boîte, est refusée par la vérification des paramètres
+    (`geometry.max_shape_triangles_out_of_range`). `build_shape` vérifie les paramètres **avant**
+    de compter ou de faire la forme (essai
+    `shape_parameters_are_checked_before_the_shape_is_made`). Provenance du défaut : deux
     écrans 4K à un triangle par pixel (2 × 8,3 × 10⁶) ; une forme de base n'en montre jamais plus,
     et le maillage construit tient alors en moins d'un Gio. Essai
     `shapes_too_finely_cut_are_refused_before_anything_is_allocated`.

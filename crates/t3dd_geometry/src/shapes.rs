@@ -32,6 +32,9 @@ const LEAST_SPHERE_ROWS: u16 = 2;
 const NEGATIVE: f32 = -1.0;
 /// Fixed (math): the six faces of a box.
 const BOX_FACES: usize = 6;
+/// Fixed (math): the twelve triangles of a box, two per face, which no subdivision changes: the
+/// least bound of the triangles of a shape, under which not even a box is made.
+pub(crate) const BOX_TRIANGLES: u32 = (BOX_FACES * QUAD_TRIANGLES.len() / TRIANGLE_CORNERS) as u32;
 /// Fixed (math): a row of cells of a surface of revolution lies between two rings.
 const RINGS_PER_ROW: usize = 2;
 /// Fixed (math): the four corners of a face of a box.
@@ -106,6 +109,8 @@ pub enum ShapeDesc {
 /// `params.max_shape_triangles` triangles is refused (`geometry.shape_invalid`), one whose
 /// vertices or indices would pass 32 bits too (`geometry.too_large`).
 pub fn build_shape(shape: &ShapeDesc, params: &BuildParams) -> Result<BuiltMesh, GeometryError> {
+    // The parameters first: nothing of the shape is counted or made under parameters refused.
+    params.check()?;
     let mesh = make(shape, params.max_shape_triangles)?;
     let uvs = [mesh.uvs.as_slice()];
     let parts = [MeshPart {
@@ -178,7 +183,7 @@ fn make(shape: &ShapeDesc, max_triangles: u32) -> Result<ShapeMesh, GeometryErro
             let faces = BOX_FACES as u64;
             let mut mesh = ShapeMesh::reserved(
                 faces * QUAD_CORNERS as u64,
-                faces * quad_triangles,
+                u64::from(BOX_TRIANGLES),
                 max_triangles,
             )?;
             make_box(&mut mesh, half);

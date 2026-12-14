@@ -14,8 +14,9 @@
 //!   is full whenever the limits allow; the next meshlet starts from the triangle nearest to the
 //!   centre of the last one.
 //! - **The span of 16 bits.** A triangle that would stretch the meshlet past 65 535 steps of the
-//!   grid on an axis is refused; a meshlet whose last search found nothing because of that span
-//!   closes with the flag [`crate::MESHLET_FLAG_SPLIT`].
+//!   grid on an axis is refused; a meshlet that closes, neither full nor the last of its part,
+//!   while a triangle the span refused would still fit its counts, carries the flag
+//!   [`crate::MESHLET_FLAG_SPLIT`].
 //!
 //! Every choice is ordered totally (counts, costs, then ranks): the same meshlets on every run and
 //! every thread.
@@ -79,8 +80,6 @@ struct Growing {
     centre_sum: [f64; t3dd_math::AXES],
     /// The sum of the unit normals of its triangles.
     normal_sum: Vec3,
-    /// The last search refused a triangle that fitted the counts for the span alone.
-    span_refused: bool,
 }
 
 impl Growing {
@@ -127,6 +126,11 @@ pub(crate) struct Builder<'a> {
     place: Vec<u32>,
     /// The ordinal of the meshlet a triangle last touched; zero: none.
     touched_by: Vec<u32>,
+    /// The triangles the span refused while the meshlet being grown grew.
+    span_refused: Vec<u32>,
+    /// The candidates of the list being searched, each with its cost and its squared distance,
+    /// computed once per search.
+    scored: Vec<(f32, f32, u32)>,
 }
 
 impl<'a> Builder<'a> {
@@ -154,6 +158,8 @@ impl<'a> Builder<'a> {
             added: Vec::new(),
             place: Vec::new(),
             touched_by: Vec::new(),
+            span_refused: Vec::new(),
+            scored: Vec::new(),
         }
     }
 
@@ -199,8 +205,8 @@ impl<'a> Builder<'a> {
                 high: [i32::MIN; t3dd_math::AXES],
                 centre_sum: [0.0; t3dd_math::AXES],
                 normal_sum: Vec3::default(),
-                span_refused: false,
             };
+            self.span_refused.clear();
             let mut next = Some(seed);
             while let Some(triangle) = next {
                 self.add(triangle, triangles, &mut growing, out);
@@ -209,23 +215,26 @@ impl<'a> Builder<'a> {
                 if growing.triangles >= max_triangles || left == 0 {
                     break;
                 }
-                // Each search says, for itself, whether the span refused a triangle.
-                growing.span_refused = false;
-                next = self.best_candidate(triangles, &mut growing);
+                next = self.best_candidate(triangles, &growing);
                 if next.is_none() {
-                    next = self
+                    let near = self
                         .proximity
-                        .nearest(&self.centres, &self.taken, growing.centre())
-                        .filter(|&near| self.fits(&triangles[near as usize], &mut growing));
+                        .nearest(&self.centres, &self.taken, growing.centre());
+                    next = near.filter(|&near| self.fits(near, triangles, &growing));
                 }
             }
-            self.close(out, first_vertex);
+            // Split: the meshlet closed, neither full nor last, while a triangle the span refused
+            // would still fit its counts.
             let full = growing.triangles >= max_triangles || growing.vertices >= max_vertices;
-            let flags = if growing.span_refused && !full && left > 0 {
-                MESHLET_FLAG_SPLIT
-            } else {
-                0
-            };
+            let split = !full
+                && left > 0
+                && self.span_refused.iter().any(|&refused| {
+                    !self.taken[refused as usize]
+                        && growing.vertices + self.outside(&triangles[refused as usize])
+                            <= max_vertices
+                });
+            let flags = if split { MESHLET_FLAG_SPLIT } else { 0 };
+            self.close(out, first_vertex);
             out.meshlets.push(RawMeshlet {
                 first_vertex,
                 vertex_count: growing.vertices,
@@ -333,15 +342,23 @@ impl<'a> Builder<'a> {
             .count() as u32
     }
 
-    /// Whether `triangle` fits the meshlet: its vertices under the bound, its positions within the
-    /// span; when it fits the counts and not the span, the meshlet notes it.
-    fn fits(&self, triangle: &[u32; TRIANGLE_CORNERS], growing: &mut Growing) -> bool {
+    /// Whether the triangle `triangle` fits the meshlet: its vertices under the bound, its
+    /// positions within the span; one that fits the counts and not the span is noted.
+    fn fits(
+        &mut self,
+        triangle: u32,
+        triangles: &[[u32; TRIANGLE_CORNERS]],
+        growing: &Growing,
+    ) -> bool {
+        let corners = &triangles[triangle as usize];
         let max_vertices = u32::from(self.params.limits.max_vertices);
-        if growing.vertices + self.outside(triangle) > max_vertices {
+        if growing.vertices + self.outside(corners) > max_vertices {
             return false;
         }
-        let within = self.within_span(triangle, growing);
-        growing.span_refused |= !within;
+        let within = self.within_span(corners, growing);
+        if !within {
+            self.span_refused.push(triangle);
+        }
         within
     }
 
@@ -374,38 +391,39 @@ impl<'a> Builder<'a> {
     }
 
     /// The candidate that adds the fewest vertices, then of the least cost, then the nearest, then
-    /// of the lowest rank; one refused for the span leaves its list.
+    /// of the lowest rank; one refused for the span leaves its list, and is noted. The costs of a
+    /// list are computed once per search: after a refusal, the next is taken among them.
     fn best_candidate(
         &mut self,
         triangles: &[[u32; TRIANGLE_CORNERS]],
-        growing: &mut Growing,
+        growing: &Growing,
     ) -> Option<u32> {
         let room = u32::from(self.params.limits.max_vertices) - growing.vertices;
         let centre = growing.centre();
         let axis = growing.normal_sum.try_normalize().unwrap_or_default();
+        let mut scored = core::mem::take(&mut self.scored);
+        let mut chosen = None;
         for added in 0..ADDED_COUNTS.min(room as usize + 1) {
-            loop {
-                let best = self.lists[added]
-                    .iter()
-                    .map(|&triangle| (self.cost(triangle, centre, axis), triangle))
-                    .min_by(|a, b| {
-                        let ((cost_a, near_a), (cost_b, near_b)) = (a.0, b.0);
-                        cost_a
-                            .total_cmp(&cost_b)
-                            .then(near_a.total_cmp(&near_b))
-                            .then(a.1.cmp(&b.1))
-                    });
-                let Some((_, triangle)) = best else {
-                    break;
-                };
+            scored.clear();
+            scored.extend(self.lists[added].iter().map(|&triangle| {
+                let (cost, squared) = self.cost(triangle, centre, axis);
+                (cost, squared, triangle)
+            }));
+            while let Some(at) = least(&scored) {
+                let triangle = scored.swap_remove(at).2;
                 if self.within_span(&triangles[triangle as usize], growing) {
-                    return Some(triangle);
+                    chosen = Some(triangle);
+                    break;
                 }
-                growing.span_refused = true;
+                self.span_refused.push(triangle);
                 self.unlist(triangle);
             }
+            if chosen.is_some() {
+                break;
+            }
         }
-        None
+        self.scored = scored;
+        chosen
     }
 
     /// Puts `triangle` in the list of `added` vertices.
@@ -484,4 +502,18 @@ impl<'a> Builder<'a> {
         }
         growing.normal_sum += self.normals[triangle as usize];
     }
+}
+
+/// Where the least of the scored candidates sits: the least cost, then the nearest, then the
+/// lowest rank.
+fn least(scored: &[(f32, f32, u32)]) -> Option<usize> {
+    scored
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| {
+            a.0.total_cmp(&b.0)
+                .then(a.1.total_cmp(&b.1))
+                .then(a.2.cmp(&b.2))
+        })
+        .map(|(at, _)| at)
 }

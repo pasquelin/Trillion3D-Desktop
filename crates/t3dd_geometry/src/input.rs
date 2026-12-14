@@ -3,6 +3,7 @@
 
 use crate::error::{Attribute, GeometryError};
 use crate::format::{MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, MAX_UV_SETS, TRIANGLE_CORNERS};
+use crate::shapes::BOX_TRIANGLES;
 
 /// An indexed mesh, borrowed: positions in metres in the space of the mesh, and the attributes
 /// of its vertices, each with one value per position. A triangle is three indices; its front
@@ -50,7 +51,7 @@ pub struct MeshletLimits {
 /// What a build is asked: the caller reads each value from its settings
 /// (`render.meshlet.max_vertices`, `render.meshlet.max_triangles`,
 /// `render.mesh.position_precision_m`, `render.meshlet.cone_weight`,
-/// `render.mesh.shape_max_triangles`).
+/// `render.mesh.max_shape_triangles`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BuildParams {
     /// The limits of a meshlet.
@@ -62,8 +63,8 @@ pub struct BuildParams {
     /// their distance, from 0 (distance alone) to 1 (spread alone): above zero, the cones are
     /// narrower and cull more.
     pub cone_weight: f32,
-    /// The most triangles a basic shape is made of: a shape whose subdivisions would make more is
-    /// refused before anything is allocated.
+    /// The most triangles a basic shape is made of, twelve (a box) at least: a shape whose
+    /// subdivisions would make more is refused before anything is allocated.
     pub max_shape_triangles: u32,
 }
 
@@ -111,6 +112,11 @@ impl BuildParams {
         if !(0.0..=1.0).contains(&self.cone_weight) {
             return Err(GeometryError::ConeWeightOutOfRange {
                 cone_weight: self.cone_weight,
+            });
+        }
+        if self.max_shape_triangles < BOX_TRIANGLES {
+            return Err(GeometryError::MaxShapeTrianglesOutOfRange {
+                max_shape_triangles: self.max_shape_triangles,
             });
         }
         Ok(())
