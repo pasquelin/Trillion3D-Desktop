@@ -21,6 +21,9 @@ use crate::settings::{FrameReloadSettings, read_copy};
 use crate::step::lot_of;
 use crate::track::FrameError;
 
+/// Fixed (format): the name the journal lines of a swap past one of its caps start with.
+const RELOAD_OVERRAN_LINE: &str = "frame.reload_overran";
+
 /// What a hook of the service lot is lent: the track served and its world, between two of its
 /// steps, and the board of the outputs.
 pub struct ServiceContext<'a> {
@@ -151,7 +154,11 @@ impl ExclusiveTask for ServiceHookNode {
             t3dd_journal::journal!(
                 warn,
                 "frame",
-                "frame.reload_overran: the pause of the swap of the code lasted {} ns, past its cap of {} ns",
+                t3dd_journal::joined_text!(
+                    RELOAD_OVERRAN_LINE,
+                    t3dd_journal::CODE_SEPARATOR,
+                    "the pause of the swap of the code lasted {} ns, past its cap of {} ns"
+                ),
                 pause,
                 pause_cap
             );
@@ -160,7 +167,11 @@ impl ExclusiveTask for ServiceHookNode {
             t3dd_journal::journal!(
                 warn,
                 "frame",
-                "frame.reload_overran: the photo of reload of the swap lasted {} ns, past its cap of {} ns",
+                t3dd_journal::joined_text!(
+                    RELOAD_OVERRAN_LINE,
+                    t3dd_journal::CODE_SEPARATOR,
+                    "the photo of reload of the swap lasted {} ns, past its cap of {} ns"
+                ),
                 snapshot,
                 snapshot_cap
             );

@@ -367,7 +367,11 @@ impl World {
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
-                "world.value_refused: a value of an extraction holds a reference to an entity deeper than a path to a field can name; the extraction was refused"
+                t3dd_journal::joined_text!(
+                    crate::deferred::VALUE_REFUSED_LINE,
+                    t3dd_journal::CODE_SEPARATOR,
+                    "a value of an extraction holds a reference to an entity deeper than a path to a field can name; the extraction was refused"
+                )
             );
         }
         // One notice for the whole passage, the lists back in the world first: an observer may

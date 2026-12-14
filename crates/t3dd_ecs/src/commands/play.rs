@@ -50,7 +50,11 @@ impl<'w> PlayWorld<'w> {
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
-                "world.authority_refused: a game action wrote an entity of another machine; the authority's value stands"
+                t3dd_journal::joined_text!(
+                    crate::deferred::AUTHORITY_REFUSED_LINE,
+                    t3dd_journal::CODE_SEPARATOR,
+                    "a game action wrote an entity of another machine; the authority's value stands"
+                )
             );
             return Ok(false);
         }
