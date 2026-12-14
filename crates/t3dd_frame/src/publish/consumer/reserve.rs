@@ -15,24 +15,18 @@ use core::ops::Range;
 use t3dd_alloc::{FrameBuffer, MemoryAccount};
 use t3dd_base::{EngineError, FrameIndex, TrackId, message};
 
-use super::{ChannelRanks, ConsumerWants, TakenStep};
+use super::{ChannelRanks, ConsumerWants, TakenStep, Taking};
 use crate::publish::channel::{KeptLane, PublishChannel};
+use crate::publish::lanes::segment_of;
 use crate::publish::record::TransformRecord;
 use crate::publish::registry::ChannelRegistry;
 use crate::ring::FrameSlot;
 use crate::track::FrameError;
 
-/// Makes an empty lane of the channel of rank `rank`, of values `T`, under `account`, its index
-/// reserved for `steps` steps.
-fn lane_of<T: Copy + Send + 'static>(rank: u16, account: MemoryAccount, steps: usize) -> KeptLane {
-    KeptLane::empty(PublishChannel::<T>::of_rank(rank, account), steps)
-}
-
 /// What makes the empty lanes of one channel a consumer wants, its type erased.
 #[derive(Clone, Copy, Debug)]
 struct LaneMaker {
-    make: fn(u16, MemoryAccount, usize) -> KeptLane,
-    rank: u16,
+    make: fn(MemoryAccount, usize) -> KeptLane,
     account: MemoryAccount,
     values: TypeId,
 }
@@ -41,7 +35,7 @@ impl LaneMaker {
     /// An empty lane, its index reserved for `steps` steps.
     #[inline]
     fn make(&self, steps: usize) -> KeptLane {
-        (self.make)(self.rank, self.account, steps)
+        (self.make)(self.account, steps)
     }
 }
 
@@ -92,9 +86,7 @@ impl Package {
     /// The lanes of the transforms of `segment`, none past those the slot used.
     #[inline]
     pub(crate) fn lanes(&self, segment: Range<u32>) -> &[FrameBuffer<TransformRecord>] {
-        let end = segment.end.min(self.used) as usize;
-        let start = (segment.start as usize).min(end);
-        self.transforms.get(start..end).unwrap_or(&[])
+        segment_of(&self.transforms, self.used as usize, segment)
     }
 
     /// The values of `T` of the channel of place `place` at the step of rank `step`.
@@ -133,29 +125,27 @@ impl Package {
     }
 
     /// Takes what `slot` holds that the consumer wants, for `image`: its index copied, the
-    /// family of the transforms exchanged when `placements`, each channel of `channels`
-    /// exchanged; the slot marks `key` took them. No allocation: the package holds the index of
+    /// family of the transforms exchanged when `taking` wants it, each channel it wants
+    /// exchanged; the slot marks its key took them. No allocation: the package holds the index of
     /// the slot, checked before.
     #[inline]
-    pub(crate) fn take(
-        &mut self,
-        slot: &mut FrameSlot,
-        image: FrameIndex,
-        (key, placements, channels): (u32, bool, &ChannelRanks),
-    ) {
+    pub(crate) fn take(&mut self, slot: &mut FrameSlot, image: FrameIndex, taking: &Taking) {
         self.image = image;
         self.track = slot.track();
         TakenStep::copy_index(slot, &mut self.steps);
         let publication = slot.publication_mut();
         self.used = publication.transforms().used();
-        if placements {
-            publication.take_transforms(&mut self.transforms, key);
+        if taking.placements {
+            publication.take_transforms(&mut self.transforms, taking.key);
         }
-        for (place, rank) in channels.as_slice().iter().enumerate() {
+        for (place, rank) in taking.channels.as_slice().iter().enumerate() {
             let Some(lane) = self.lanes.get_mut(place).and_then(Option::as_mut) else {
                 continue;
             };
-            if publication.channels_mut().take_lane(rank.raw(), lane, key) {
+            if publication
+                .channels_mut()
+                .take_lane(rank.raw(), lane, taking.key)
+            {
                 self.filled |= bit(place);
             }
         }
@@ -274,8 +264,7 @@ impl ConsumerReserve {
             return Err(not_wanted(rank.raw()));
         };
         let maker = LaneMaker {
-            make: lane_of::<T>,
-            rank: rank.raw(),
+            make: KeptLane::empty::<T>,
             account: channel.account(),
             values: TypeId::of::<T>(),
         };

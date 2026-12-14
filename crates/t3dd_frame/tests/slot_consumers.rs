@@ -177,13 +177,6 @@ fn rig_under(settings: &FrameSettings, world: World, paused: bool) -> (Rig, Trac
     (rig, track, start)
 }
 
-/// Plays the steps `from..to` of the rig, each at its instant from `start`.
-fn play(rig: &mut Rig, start: Nanos, from: u64, to: u64) {
-    for step in from..to {
-        rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-    }
-}
-
 /// What the image node of a stage of these tests does besides feeding its consumers.
 #[derive(Default)]
 struct StageProbe {
@@ -505,7 +498,7 @@ fn consumer_receives_the_buffers_the_steps_wrote() {
             start,
         );
         let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
-        play(&mut rig, start, 0, 24);
+        trial::play(&mut rig, start, 0..24);
         let written = locked(&probe.written).clone();
         let seen = consumer.seen();
         let received: Vec<usize> = seen
@@ -543,11 +536,11 @@ fn consumer_feed_allocates_nothing_once_warm() {
         };
         let consumer = inscribe(&mut rig, output, generation, shape, start);
         // Warm: the packages went round once, the lanes of the slots have their room.
-        play(&mut rig, start, 0, 24);
+        trial::play(&mut rig, start, 0..24);
         probe.measure.store(true, Ordering::Release);
         let taken = probe.taken.load(Ordering::Acquire);
         let calls = consumer.calls.load(Ordering::Acquire);
-        play(&mut rig, start, 24, 60);
+        trial::play(&mut rig, start, 24..60);
         assert!(
             consumer.calls.load(Ordering::Acquire) > calls,
             "fed while measured"
@@ -576,7 +569,7 @@ fn consumer_is_called_once_per_image_even_without_a_slot() {
         let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
         let images = probe.images.load(Ordering::Acquire);
         let calls = consumer.seen().calls.len();
-        play(&mut rig, start, 1, 13);
+        trial::play(&mut rig, start, 1..13);
         let drawn = probe.images.load(Ordering::Acquire) - images;
         assert!(drawn >= 10, "the stage drew without a step: {drawn}");
         let seen = consumer.seen();
@@ -602,7 +595,7 @@ fn head_records_come_first_in_what_is_taken() {
             start,
         );
         let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
-        play(&mut rig, start, 0, 6);
+        trial::play(&mut rig, start, 0..6);
         // One entity destroyed, then one made, which takes its index again: one step publishes
         // the disappearance of the index and the record of its new owner.
         let Some(&gone) = entities.first() else {
@@ -622,7 +615,7 @@ fn head_records_come_first_in_what_is_taken() {
         };
         let index = gone.raw().index();
         assert_eq!(made.raw().index(), index, "the index taken again");
-        play(&mut rig, start, 6, 10);
+        trial::play(&mut rig, start, 6..10);
         let seen = consumer.seen();
         let step = seen
             .slots
@@ -661,7 +654,7 @@ fn step_numbers_and_complete_flags_reach_the_consumer() {
             start,
         );
         let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
-        play(&mut rig, start, 0, 24);
+        trial::play(&mut rig, start, 0..24);
         let seen = consumer.seen();
         let ticks: Vec<u64> = seen
             .slots
@@ -702,7 +695,7 @@ fn taken_buffers_come_back_only_through_the_image_given() {
             ..Shape::of("scene")
         };
         let consumer = inscribe(&mut rig, output, generation, shape, start);
-        play(&mut rig, start, 0, 40);
+        trial::play(&mut rig, start, 0..40);
         let seen = consumer.seen();
         assert!(
             seen.given_back.iter().any(|&(given, _)| given > 0),
@@ -738,7 +731,7 @@ fn short_reserve_lends_without_waiting_and_counts() {
         };
         let consumer = inscribe(&mut rig, output, generation, shape, start);
         let images = probe.images.load(Ordering::Acquire);
-        play(&mut rig, start, 0, 40);
+        trial::play(&mut rig, start, 0..40);
         assert!(
             probe.images.load(Ordering::Acquire) - images >= 30,
             "no image waited"
@@ -791,7 +784,7 @@ fn a_second_stage_of_the_same_key_finds_the_steps_already_taken() {
             Shape::of("scene"),
             start,
         );
-        play(&mut rig, start, 0, 24);
+        trial::play(&mut rig, start, 0..24);
         let taken: Vec<u64> = taker
             .seen()
             .slots
@@ -859,12 +852,12 @@ fn a_consumer_added_late_gets_a_complete_publication() {
             OutputRedraw::WhileAwake,
             start,
         );
-        play(&mut rig, start, 0, 30);
+        trial::play(&mut rig, start, 0..30);
         // Nothing moves any more: without a complete publication, a consumer added now would
         // receive nothing of the scene.
         let now = start.saturating_add(NanoDuration(30 * STEP_120));
         let late = inscribe(&mut rig, output, generation, Shape::of("scene"), now);
-        play(&mut rig, start, 30, 40);
+        trial::play(&mut rig, start, 30..40);
         let seen = late.seen();
         assert_eq!(seen.rows, truth, "it holds every row");
         assert_eq!(seen.completes, 1, "one complete publication");
@@ -895,9 +888,9 @@ fn late_channel_is_handed_to_every_consumer() {
             start,
         );
         *locked(&probe.late) = vec![3, 5, 7];
-        play(&mut rig, start, 1, 5);
+        trial::play(&mut rig, start, 1..5);
         locked(&probe.late).push(9);
-        play(&mut rig, start, 5, 9);
+        trial::play(&mut rig, start, 5..9);
         for consumer in [&render, &sound] {
             let seen = consumer.seen();
             let three = seen.late.iter().filter(|(len, _)| *len == 3).count();
@@ -939,7 +932,7 @@ fn dropped_consumer_lease_removes_it_between_cycles() {
             start,
         );
         let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
-        play(&mut rig, start, 1, 4);
+        trial::play(&mut rig, start, 1..4);
         let Inscribed {
             lease,
             calls,
@@ -948,10 +941,10 @@ fn dropped_consumer_lease_removes_it_between_cycles() {
         } = consumer;
         assert!(calls.load(Ordering::Acquire) > 0);
         drop(lease);
-        play(&mut rig, start, 4, 6);
+        trial::play(&mut rig, start, 4..6);
         assert!(dropped.load(Ordering::Acquire), "the consumer fell");
         let after = calls.load(Ordering::Acquire);
-        play(&mut rig, start, 6, 10);
+        trial::play(&mut rig, start, 6..10);
         assert_eq!(calls.load(Ordering::Acquire), after, "never fed again");
         let registry = test_registry(&[&FRAME_SET], vec![Box::new(rig.conductor.output_board())])
             .unwrap_or_else(|said| panic!("{said}"));
@@ -974,7 +967,7 @@ fn reserve_room_is_said_by_the_list() {
             start,
         );
         let _consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
-        play(&mut rig, start, 0, 20);
+        trial::play(&mut rig, start, 0..20);
         let registry = test_registry(&[&FRAME_SET], vec![Box::new(rig.conductor.output_board())])
             .unwrap_or_else(|said| panic!("{said}"));
         let list: ConsumerList = result_now(&registry, "frame.consumer.list", "{}")
@@ -1029,15 +1022,15 @@ fn a_skipped_slot_is_repaired_for_the_consumer() {
             start,
         );
         let consumer = inscribe(&mut rig, wall, generation, Shape::of("wall"), start);
-        play(&mut rig, start, 0, FIRST_HOP);
+        trial::play(&mut rig, start, 0..FIRST_HOP);
         probe.stalled.store(true, Ordering::Release);
         let end = FIRST_HOP + u64::from(hops) + 4;
-        play(&mut rig, start, FIRST_HOP, end);
+        trial::play(&mut rig, start, FIRST_HOP..end);
         let taken_back = rig.conductor.steps_skipped(wall).unwrap_or(0);
         assert!(taken_back > 0, "slots of the wall were taken back");
         probe.stalled.store(false, Ordering::Release);
         let images = probe.images.load(Ordering::Acquire);
-        play(&mut rig, start, end, end + 1);
+        trial::play(&mut rig, start, end..end + 1);
         assert_eq!(probe.images.load(Ordering::Acquire), images + 1);
         assert_eq!(
             consumer.seen().rows,

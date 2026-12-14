@@ -3,7 +3,7 @@
 //! the caller's thread from the board of the outputs, never in a frame.
 
 use crate::conductor::{ConsumerListed, OutputBoard, OutputId};
-use crate::publish::{ChannelRegistry, ConsumerTracks};
+use crate::publish::{ChannelRank, ChannelRegistry, ConsumerTracks};
 
 /// One channel a consumer takes, as `frame.consumer.list` gives it.
 #[t3dd_command::command_result]
@@ -45,7 +45,8 @@ pub struct ConsumerListEntry {
     pub steps: u64,
     /// The packages it holds, until it gives them back.
     pub packages: u64,
-    /// The bytes its reserve holds, its packages held and empty.
+    /// The bytes its reserve holds, its packages held and empty: counted at the image of its
+    /// stage after the consumer was inscribed or after the last listing.
     pub bytes: u64,
     /// The images a slot was lent to it, its reserve short.
     pub lent: u64,
@@ -187,14 +188,7 @@ pub(crate) fn channel_list(board: &OutputBoard) -> ChannelList {
         .map(|view| {
             let takers: Vec<u32> = consumers
                 .iter()
-                .filter(|listed| {
-                    listed
-                        .view
-                        .channels
-                        .as_slice()
-                        .iter()
-                        .any(|wanted| wanted.raw() == view.rank)
-                })
+                .filter(|listed| listed.view.channels.contains(ChannelRank::of(view.rank)))
                 .map(|listed| u32::from(listed.place))
                 .collect();
             let account = view.account.stats().name;

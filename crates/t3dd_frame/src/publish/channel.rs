@@ -125,13 +125,11 @@ pub(crate) struct KeptLane {
 }
 
 impl KeptLane {
-    /// An empty lane of `channel`, its index reserved for `steps` steps. Off the image.
-    pub(crate) fn empty<T: Copy + Send + 'static>(
-        channel: PublishChannel<T>,
-        steps: usize,
-    ) -> Self {
+    /// An empty lane of values `T`, counted under `account`, its index reserved for `steps`
+    /// steps. Off the image.
+    pub(crate) fn empty<T: Copy + Send + 'static>(account: MemoryAccount, steps: usize) -> Self {
         Self {
-            values: Box::new(FrameBuffer::<T>::new(channel.account, 0)),
+            values: Box::new(FrameBuffer::<T>::new(account, 0)),
             ends: Vec::with_capacity(steps),
             taken_by: 0,
         }
@@ -230,7 +228,7 @@ impl SlotChannels {
         let (steps, closed) = (self.steps, self.closed);
         let kept = self.lanes.get_mut(rank)?.get_or_insert_with(|| {
             // A lane made after some steps closed: they wrote nothing in it.
-            let mut lane = KeptLane::empty(channel, steps);
+            let mut lane = KeptLane::empty::<T>(channel.account, steps);
             lane.ends.resize(closed, 0);
             lane
         });
@@ -396,7 +394,7 @@ mod tests {
             lane.push(9);
         }
         slot.close_step();
-        let mut empty = KeptLane::empty(bones, 4);
+        let mut empty = KeptLane::empty::<u32>(bones.account(), 4);
         assert!(slot.take_lane(bones.rank().raw(), &mut empty, 3));
         assert_eq!(empty.of_step::<u32>(0), [7]);
         assert_eq!(empty.of_step::<u32>(1), [8, 9]);

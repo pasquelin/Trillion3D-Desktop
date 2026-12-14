@@ -386,7 +386,7 @@ refused (`frame.channels_full`).
 
 | Command | What it tells |
 |---------|---------------|
-| `frame.consumer.list` | per stage (`output` for one), each consumer: its module, its key, the track it follows (all when absent), whether it takes the lanes of the transforms, its channels (rank, name, type), the images it was fed, the steps given to it, the packages it holds and the bytes its reserve holds, and the images a slot was lent to it; then the requests of inscription in flight, their bound, those refused and those cancelled |
+| `frame.consumer.list` | per stage (`output` for one), each consumer: its module, its key, the track it follows (all when absent), whether it takes the lanes of the transforms, its channels (rank, name, type), the images it was fed, the steps given to it, the packages it holds and the bytes its reserve holds (counted again at the image of its stage after each listing, so that no image pays for a count nobody reads), and the images a slot was lent to it; then the requests of inscription in flight, their bound, those refused and those cancelled |
 | `frame.channel.list` | each channel of the registry: its rank, its name, the type of its values, the module that declared it, the consumers that take it, and whether none does (what its module writes is then thrown when its slot is free again) |
 
 Each consumer inscribed emits `frame.consumer_added {output, consumer, generation}`; each that

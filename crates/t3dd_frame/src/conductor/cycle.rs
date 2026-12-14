@@ -21,12 +21,12 @@ use t3dd_tasks::{
 };
 
 use super::activity::{
-    ActivityReleaser, OutputActivity, OutputBoard, StageRequest, StageRequestCounts,
+    ActivityReleaser, OutputActivity, OutputBoard, StageRequest, StageRequestCounts, room,
 };
 use super::config::{ConductorDrive, FrameSettings, TrackClockSettings};
 use super::consumers::{
     CONSUMERS_ACCOUNT, ConsumerEnd, ConsumerHall, ConsumerRequest, StageOfRequest, account_refused,
-    consumer_settings, room,
+    consumer_settings,
 };
 use super::errors;
 use super::hook::{LotChoice, TrackHook};
@@ -283,6 +283,9 @@ struct StageEntry {
     /// Its lease dropped: no image is asked of it any more, and it leaves once its image is
     /// home.
     leaving: bool,
+    /// A lease of a consumer dropped while its image was out: its consumers are looked at again
+    /// once its image is home, and only then.
+    consumers_leaving: bool,
     /// The rank of the entry of its group of images, if it has one.
     group: Option<u16>,
     carrier: Option<Box<dyn RunInput>>,
@@ -803,9 +806,6 @@ pub struct FrameConductor {
     /// (`frame.md` amendment 55 point 2 (c)). Applied between two cycles, the input of each stage
     /// home.
     consumer_news: bool,
-    /// A lease of a consumer dropped while the image of a stage was out: its stages are looked at
-    /// again once their images are home.
-    consumers_leaving: bool,
     /// The consumers inscribed, as the conductor judges the conflicts by, and the requests that
     /// wait for the image of their stage to be home.
     consumer_hall: ConsumerHall,
@@ -1024,7 +1024,8 @@ fn steps_room(tracks: &TrackTable) -> usize {
 /// (`frame.consumer_removed` `{output, consumer, generation, cause}`), and lets it fall here, on
 /// the conductor's thread, waiting for nothing. Off the image.
 fn take_out_consumer(
-    (hall, board): (&mut ConsumerHall, &OutputBoard),
+    hall: &mut ConsumerHall,
+    board: &OutputBoard,
     input: &mut ImageInput,
     at: usize,
     end: ConsumerEnd,
@@ -1043,7 +1044,6 @@ fn take_out_consumer(
             0,
         ],
     );
-    drop(entry);
 }
 
 /// The entry of `track` among `entries`: a borrow of the entries alone, beside the table of
@@ -1288,7 +1288,6 @@ impl FrameConductor {
             held_stages: 0,
             stage_news: false,
             consumer_news: false,
-            consumers_leaving: false,
             consumer_hall: ConsumerHall::default(),
             consumers_account,
             groups: Vec::new(),
@@ -2462,6 +2461,7 @@ impl FrameConductor {
             graph: slot,
             generation,
             leaving: false,
+            consumers_leaving: false,
             group,
             stage,
             carrier: Some(Box::new(input)),
@@ -2753,24 +2753,24 @@ impl FrameConductor {
         self.consumer_news = false;
         let board = self.board.clone();
         let desk = board.consumers();
-        self.consumers_leaving |= desk.take_leaving();
-        let leaving = core::mem::take(&mut self.consumers_leaving);
+        let leaving = desk.take_leaving();
         let steps = steps_room(&self.tracks);
         for place in 0..self.stages.len() {
             let Some(stage) = held_at_mut(&mut self.stages, place) else {
                 continue;
             };
+            stage.consumers_leaving |= leaving;
             let Some(input) = image_input(&mut stage.carrier) else {
-                // Its image out: looked at again when it is home.
-                self.consumers_leaving |= leaving;
+                // Its image out: its consumers are looked at again when it is home.
                 continue;
             };
-            if leaving {
+            if core::mem::take(&mut stage.consumers_leaving) {
                 let mut at = 0;
                 while let Some(entry) = input.consumers.get(at) {
                     if desk.leaving(entry.place, entry.generation) {
                         take_out_consumer(
-                            (&mut self.consumer_hall, &board),
+                            &mut self.consumer_hall,
+                            &board,
                             input,
                             at,
                             ConsumerEnd::LeaseDropped,
@@ -2780,14 +2780,17 @@ impl FrameConductor {
                     }
                 }
             }
-            if input.consumers.iter_mut().any(|entry| entry.short_now()) {
-                // A reserve short: it grows by the margin, and the steps an image lends with it.
-                let margin = consumer_settings(&input.copies, &desk.settings).reserve_margin_images;
-                for entry in &mut input.consumers {
-                    if entry.short_now() {
-                        entry.grow(room(margin), steps);
-                    }
+            // A reserve short grows by the margin, and the steps an image lends with it.
+            let mut margin = None;
+            for entry in &mut input.consumers {
+                if entry.short_now() {
+                    let margin = *margin.get_or_insert_with(|| {
+                        consumer_settings(&input.copies, &desk.settings).reserve_margin_images
+                    });
+                    entry.grow(room(margin), steps);
                 }
+            }
+            if margin.is_some() {
                 input.feed.reserve(input.taken.capacity(), steps);
             }
             let over = input.late.over();
@@ -2840,16 +2843,15 @@ impl FrameConductor {
         match self.consumer_hall.inscribe(desk, request, stage_of) {
             Ok((consumer, generation, tracks)) => {
                 if !desk.desk.answer_added(case, consumer, generation) {
-                    // Its lease dropped as it was inscribed: it leaves at once, fed nothing.
+                    // Its lease dropped as it was inscribed: it leaves at once, fed nothing. It
+                    // is the last of its stage, just pushed.
                     if let Some(input) = held_at_mut(&mut self.stages, place)
                         .and_then(|stage| image_input(&mut stage.carrier))
-                        && let Some(at) = input
-                            .consumers
-                            .iter()
-                            .position(|entry| entry.place == consumer)
+                        && let Some(at) = input.consumers.len().checked_sub(1)
                     {
                         take_out_consumer(
-                            (&mut self.consumer_hall, &board),
+                            &mut self.consumer_hall,
+                            &board,
                             input,
                             at,
                             ConsumerEnd::LeaseDropped,
@@ -2967,7 +2969,8 @@ impl FrameConductor {
             while !input.consumers.is_empty() {
                 let last = input.consumers.len() - 1;
                 take_out_consumer(
-                    (&mut self.consumer_hall, &self.board),
+                    &mut self.consumer_hall,
+                    &self.board,
                     input,
                     last,
                     ConsumerEnd::StageRemoved,
@@ -5118,8 +5121,7 @@ impl FrameConductor {
             let place = u64::from(output.0);
             let desk = self.board.consumers();
             for entry in &mut input.consumers {
-                let bytes = entry.bytes();
-                desk.write_counts(entry.place, entry, bytes);
+                desk.write_counts(entry);
                 if core::mem::take(&mut entry.short_image) {
                     self.board.emit(
                         crate::commands::CONSUMER_RESERVE_SHORT.name,
@@ -5138,7 +5140,12 @@ impl FrameConductor {
             }
         }
         // Requests of consumers, or leases dropped, waited for this image.
-        self.consumer_news |= self.consumers_leaving || !self.consumer_hall.waiting.is_empty();
+        self.consumer_news |= stage.consumers_leaving
+            || self
+                .consumer_hall
+                .waiting
+                .iter()
+                .any(|(_, request)| request.stage == output);
         count_change(
             &mut self.out_over_half,
             stage.launched.is_some() && stage.left_over_half,

@@ -611,9 +611,9 @@ pub(crate) fn left(life: &AtomicU64, generation: u32) -> bool {
     word & PLACE_LEAVING != 0 && held_by(word, generation)
 }
 
-/// A count as a length, for a comparison with a length.
+/// A count of a setting as a length, or the room of a list.
 #[inline]
-fn wide(count: u32) -> usize {
+pub(crate) fn room(count: u32) -> usize {
     usize::try_from(count).unwrap_or(usize::MAX)
 }
 
@@ -1509,10 +1509,12 @@ impl<R> core::fmt::Debug for RequestDesk<R> {
 impl<R> RequestDesk<R> {
     /// A desk for `bound` requests in flight, all reserved now.
     pub(crate) fn new(bound: u32) -> Self {
-        let room = NonZeroUsize::new(wide(bound)).unwrap_or(NonZeroUsize::MIN);
+        let bound = NonZeroUsize::new(room(bound)).unwrap_or(NonZeroUsize::MIN);
         Self {
-            queue: BoundedQueue::new(room),
-            cases: (0..room.get()).map(|_| AtomicU64::new(CASE_FREE)).collect(),
+            queue: BoundedQueue::new(bound),
+            cases: (0..bound.get())
+                .map(|_| AtomicU64::new(CASE_FREE))
+                .collect(),
             closed: AtomicBool::new(false),
             refused: AtomicU64::new(0),
             cancelled: AtomicU64::new(0),

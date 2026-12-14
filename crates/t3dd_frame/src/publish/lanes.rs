@@ -26,6 +26,19 @@ use super::settings_copy::SlotSettings;
 use crate::clock::{RealAnchor, SimClock};
 use crate::ring::SlotStep;
 
+/// The lanes of `range` among `lanes`, none past the first `used`: the segment of a step, read in
+/// a slot or in the package a consumer took it into.
+#[inline]
+pub(crate) fn segment_of(
+    lanes: &[FrameBuffer<TransformRecord>],
+    used: usize,
+    range: Range<u32>,
+) -> &[FrameBuffer<TransformRecord>] {
+    let end = (range.end as usize).min(used);
+    let start = (range.start as usize).min(end);
+    lanes.get(start..end).unwrap_or(&[])
+}
+
 /// One family of lanes of a slot: the lanes in use, and those kept with their capacity past
 /// them.
 #[derive(Default)]
@@ -101,9 +114,7 @@ impl Lanes {
 
     /// The lanes of `range`, a segment of the slot's index: none past those in use.
     pub fn segment(&self, range: Range<u32>) -> &[FrameBuffer<TransformRecord>] {
-        let end = (range.end as usize).min(self.used);
-        let start = (range.start as usize).min(end);
-        self.lanes.get(start..end).unwrap_or(&[])
+        segment_of(&self.lanes, self.used, range)
     }
 
     /// Starts again empty, the lanes kept with their capacity.
@@ -308,19 +319,17 @@ impl SlotPublication {
 
     /// Exchanges the vector of the lanes of the transforms against `lanes`, emptied, and notes
     /// `key` took them (`Lanes::take_family`); a slot whose steps wrote no lane of them keeps
-    /// its vector, only marked. Whether lanes were exchanged.
+    /// its vector, only marked.
     #[inline]
     pub(crate) fn take_transforms(
         &mut self,
         lanes: &mut Vec<FrameBuffer<TransformRecord>>,
         key: u32,
-    ) -> bool {
+    ) {
         self.transforms_taken_by = key;
-        if self.transforms.used == 0 {
-            return false;
+        if self.transforms.used != 0 {
+            self.transforms.take_family(lanes);
         }
-        self.transforms.take_family(lanes);
-        true
     }
 
     /// The lanes of the transforms.

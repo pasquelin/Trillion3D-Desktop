@@ -32,7 +32,7 @@ pub use consumer::{
     ChannelRanks, ConsumerKey, ConsumerReserve, ConsumerTracks, ConsumerWants, FeedReport,
     SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,
 };
-pub(crate) use consumer::{FeedEntry, Package};
+pub(crate) use consumer::{FeedEntry, Package, Taking};
 pub(crate) use lanes::TrimShare;
 pub use lanes::{Lanes, PublishedStep, PublishedSteps, SegmentEnds, SlotPublication};
 pub(crate) use node::{Publication, PublishCursor, PublishFeed, say_cases_short};

@@ -25,13 +25,16 @@ use arc_swap::ArcSwapOption;
 use t3dd_alloc::{FrameBuffer, MemoryAccount};
 use t3dd_base::{EngineError, ErrorCode, FrameIndex, NameKey, message};
 
-use super::activity::{LeaseHold, PLACE_HELD, RequestDesk, left, place_generation, raise_leaving};
+use super::activity::{
+    LeaseHold, PLACE_HELD, RequestDesk, left, place_generation, raise_leaving, room,
+};
 use super::output::OutputId;
 use super::request::ImageRequests;
 use crate::interp::DisplayInstant;
 use crate::publish::{
     ChannelRanks, ChannelRegistry, ConsumerKey, ConsumerTracks, ConsumerWants, FeedEntry,
-    FeedReport, Package, SlotConsumer, SlotFeed, TakenStep, TransformRecord, type_mismatch_of_rank,
+    FeedReport, Package, SlotConsumer, SlotFeed, TakenStep, Taking, TransformRecord,
+    type_mismatch_of_rank,
 };
 use crate::ring::FrameSlot;
 use crate::settings::FrameConsumerSettings;
@@ -76,6 +79,9 @@ struct ConsumerCounts {
     held: AtomicU64,
     bytes: AtomicU64,
     lent: AtomicU64,
+    /// Raised by `frame.consumer.list` and when the place is taken: the bytes of the reserve,
+    /// a walk of its packages, are counted again at the next image of its stage, and only then.
+    bytes_wanted: AtomicBool,
 }
 
 /// The place of a consumer on the board: its word (generation, held, leaving), what the commands
@@ -100,7 +106,8 @@ pub(crate) struct ConsumerListed {
     pub(crate) steps: u64,
     /// The packages it holds.
     pub(crate) held: u64,
-    /// The bytes its reserve holds.
+    /// The bytes its reserve holds, as of the image after the place was taken or after the
+    /// last listing.
     pub(crate) bytes: u64,
     /// The images a slot was lent to it, its reserve short.
     pub(crate) lent: u64,
@@ -182,6 +189,7 @@ impl ConsumerDesk {
         ] {
             count.store(0, Ordering::Relaxed);
         }
+        place.counts.bytes_wanted.store(true, Ordering::Relaxed);
         let life = place.life.fetch_or(PLACE_HELD, Ordering::AcqRel);
         Some((raw, place_generation(life)))
     }
@@ -222,20 +230,26 @@ impl ConsumerDesk {
         }
     }
 
-    /// Writes back what the consumer of `place` did: after an image of its stage, on the
-    /// conductor's thread.
-    pub(crate) fn write_counts(&self, place: u16, entry: &ConsumerEntry, bytes: usize) {
-        let Some(held) = self.place(place) else {
+    /// Writes back what `entry` did: after an image of its stage, on the conductor's thread. The
+    /// bytes of its reserve only when a command asked for them since.
+    pub(crate) fn write_counts(&self, entry: &mut ConsumerEntry) {
+        let Some(held) = self.place(entry.place) else {
             return;
         };
         let counts = &held.counts;
         counts.images.store(entry.images, Ordering::Relaxed);
         counts.steps.store(entry.steps, Ordering::Relaxed);
-        counts.held.store(u64::from(entry.held), Ordering::Relaxed);
+        let reserve = entry.consumer.reserve();
         counts
-            .bytes
-            .store(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::Relaxed);
-        counts.lent.store(entry.lent, Ordering::Relaxed);
+            .held
+            .store(u64::from(reserve.held()), Ordering::Relaxed);
+        counts.lent.store(reserve.short(), Ordering::Relaxed);
+        if counts.bytes_wanted.load(Ordering::Relaxed)
+            && counts.bytes_wanted.swap(false, Ordering::Relaxed)
+        {
+            let bytes = u64::try_from(reserve.bytes()).unwrap_or(u64::MAX);
+            counts.bytes.store(bytes, Ordering::Relaxed);
+        }
     }
 
     /// The consumers held, of the stage `output` alone when given, in the order of their places:
@@ -254,6 +268,7 @@ impl ConsumerDesk {
                     return None;
                 }
                 let counts = &place.counts;
+                counts.bytes_wanted.store(true, Ordering::Relaxed);
                 Some(ConsumerListed {
                     place: raw,
                     view,
@@ -323,29 +338,25 @@ pub(crate) struct ConsumerEntry {
     consumer: Box<dyn SlotConsumer>,
     pub(crate) place: u16,
     pub(crate) generation: u32,
-    key: u32,
     tracks: ConsumerTracks,
-    placements: bool,
-    channels: ChannelRanks,
+    taking: Taking,
     images: u64,
     steps: u64,
-    lent: u64,
-    held: u32,
     /// Whether its last image lent it a slot, its reserve short: said once, when the image is
     /// home.
     pub(crate) short_image: bool,
 }
 
-/// Whether the key `key` took already, in a stage before, what a consumer that wants
-/// `placements` and `channels` takes of `slot`.
+/// Whether the key of `taking` took already, in a stage before, what it takes of `slot`.
 #[inline]
-fn took_before(slot: &FrameSlot, (key, placements, channels): (u32, bool, &ChannelRanks)) -> bool {
+fn took_before(slot: &FrameSlot, taking: &Taking) -> bool {
     let publication = slot.publication();
-    (placements && publication.transforms_taken_by() == key)
-        || channels
+    (taking.placements && publication.transforms_taken_by() == taking.key)
+        || taking
+            .channels
             .as_slice()
             .iter()
-            .any(|rank| publication.channels().taken_by(rank.raw()) == key)
+            .any(|rank| publication.channels().taken_by(rank.raw()) == taking.key)
 }
 
 impl ConsumerEntry {
@@ -362,8 +373,6 @@ impl ConsumerEntry {
     ) {
         scratch.entries.clear();
         scratch.lent_steps.clear();
-        let key = self.key;
-        let wants = (key, self.placements, &self.channels);
         let reserve = self.consumer.reserve();
         let mut short = false;
         let mut steps = 0_u32;
@@ -375,7 +384,7 @@ impl ConsumerEntry {
                 break;
             };
             steps = steps.saturating_add(slot.ticks());
-            if took_before(slot, wants) {
+            if took_before(slot, &self.taking) {
                 let from = scratch.lend_steps(slot);
                 scratch.entries.push(FeedEntry::Already {
                     track: slot.track(),
@@ -385,7 +394,7 @@ impl ConsumerEntry {
             }
             match reserve.take_empty(slot.capacity()) {
                 Some(mut package) => {
-                    package.take(slot, image, wants);
+                    package.take(slot, image, &self.taking);
                     let place = u16::try_from(scratch.packages.len()).unwrap_or(u16::MAX);
                     scratch.packages.push(package);
                     scratch.entries.push(FeedEntry::Held { package: place });
@@ -404,7 +413,6 @@ impl ConsumerEntry {
         }
         if short {
             reserve.note_short();
-            self.lent = self.lent.saturating_add(1);
         }
         self.short_image = short;
         let feed = SlotFeed {
@@ -416,12 +424,10 @@ impl ConsumerEntry {
             packages: &scratch.packages,
             slots: taken,
             lent_steps: &scratch.lent_steps,
-            channels: &self.channels,
+            channels: &self.taking.channels,
         };
         self.consumer.receive(&feed);
-        let reserve = self.consumer.reserve();
-        reserve.hold(scratch.packages.drain(..));
-        self.held = reserve.held();
+        self.consumer.reserve().hold(scratch.packages.drain(..));
         self.images = self.images.saturating_add(1);
         self.steps = self.steps.saturating_add(u64::from(steps));
         report.consumers = report.consumers.saturating_add(1);
@@ -438,11 +444,6 @@ impl ConsumerEntry {
     /// steps: at the point of service of its stage after an image found it short. Off the image.
     pub(crate) fn grow(&mut self, images: usize, steps: usize) {
         self.consumer.reserve().grow(images, steps);
-    }
-
-    /// The bytes its reserve holds.
-    pub(crate) fn bytes(&mut self) -> usize {
-        self.consumer.reserve().bytes()
     }
 }
 
@@ -559,10 +560,8 @@ impl LateChannel {
 #[derive(Clone, Copy, Debug)]
 struct Claim {
     place: u16,
-    key: u32,
     tracks: ConsumerTracks,
-    placements: bool,
-    channels: ChannelRanks,
+    taking: Taking,
 }
 
 /// What the conductor keeps of the consumers inscribed: their claims, the numbers of their keys,
@@ -638,7 +637,11 @@ impl ConsumerHall {
         let Some((place, generation)) = desk.take_place(view) else {
             return Err(Box::new(consumers_full(usize::from(u16::MAX) + 1)));
         };
-        let key = self.key_of(wants.key);
+        let taking = Taking {
+            key: self.key_of(wants.key),
+            placements: wants.placements,
+            channels: wants.channels,
+        };
         request
             .consumer
             .reserve()
@@ -646,23 +649,17 @@ impl ConsumerHall {
         input.feed.reserve(input.taken.capacity(), steps);
         self.claims.push(Claim {
             place,
-            key,
             tracks: wants.tracks,
-            placements: wants.placements,
-            channels: wants.channels,
+            taking,
         });
         input.consumers.push(ConsumerEntry {
             consumer: request.consumer,
             place,
             generation,
-            key,
             tracks: wants.tracks,
-            placements: wants.placements,
-            channels: wants.channels,
+            taking,
             images: 0,
             steps: 0,
-            lent: 0,
-            held: 0,
             short_image: false,
         });
         Ok((place, generation, wants.tracks))
@@ -677,18 +674,19 @@ impl ConsumerHall {
             .find(|(key, _)| *key == wants.key)
             .map(|(_, number)| *number);
         let held = self.claims.iter().find(|claim| {
-            Some(claim.key) != own
+            Some(claim.taking.key) != own
                 && claim.tracks.meets(wants.tracks)
-                && ((claim.placements && wants.placements)
+                && ((claim.taking.placements && wants.placements)
                     || claim
+                        .taking
                         .channels
                         .as_slice()
                         .iter()
-                        .any(|rank| wants.channels.as_slice().contains(rank)))
+                        .any(|&rank| wants.channels.contains(rank)))
         })?;
         self.keys
             .iter()
-            .find(|(_, number)| *number == held.key)
+            .find(|(_, number)| *number == held.taking.key)
             .map(|(key, _)| key.0)
     }
 
@@ -722,18 +720,16 @@ impl ConsumerHall {
             .position(|claim| claim.place == entry.place)
         {
             let gone = self.claims.remove(claim);
-            if !self.claims.iter().any(|claim| claim.key == gone.key) {
-                self.keys.retain(|(_, number)| *number != gone.key);
+            if !self
+                .claims
+                .iter()
+                .any(|claim| claim.taking.key == gone.taking.key)
+            {
+                self.keys.retain(|(_, number)| *number != gone.taking.key);
             }
         }
         Some(entry)
     }
-}
-
-/// A count of a setting as a room of a list.
-#[inline]
-pub(crate) fn room(count: u32) -> usize {
-    usize::try_from(count).unwrap_or(usize::MAX)
 }
 
 /// Fixed (format): the account of the channels presented late of the stages.

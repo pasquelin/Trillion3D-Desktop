@@ -113,7 +113,7 @@ impl ChannelRanks {
         channel: PublishChannel<T>,
     ) -> Result<(), ChannelRank> {
         let rank = channel.rank();
-        if self.as_slice().contains(&rank) {
+        if self.contains(rank) {
             return Ok(());
         }
         let Some(place) = self.ranks.get_mut(usize::from(self.len)) else {
@@ -135,6 +135,12 @@ impl ChannelRanks {
     pub(crate) fn place_of(&self, rank: ChannelRank) -> Option<usize> {
         self.as_slice().iter().position(|&held| held == rank)
     }
+
+    /// Whether `rank` is among them.
+    #[inline]
+    pub(crate) fn contains(&self, rank: ChannelRank) -> bool {
+        self.as_slice().contains(&rank)
+    }
 }
 
 /// What a consumer wants, said once at its inscription.
@@ -150,6 +156,18 @@ pub struct ConsumerWants {
     pub placements: bool,
     /// The channels it takes.
     pub channels: ChannelRanks,
+}
+
+/// What a consumer takes of a slot, under the number of its key: the mark it leaves in the slot,
+/// whether it takes the family of the transforms, and its channels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Taking {
+    /// The number of its key (never 0).
+    pub(crate) key: u32,
+    /// Whether it takes the lanes of the transforms.
+    pub(crate) placements: bool,
+    /// The channels it takes.
+    pub(crate) channels: ChannelRanks,
 }
 
 /// A consumer of the slots of an output stage, inscribed by its module through the board of
