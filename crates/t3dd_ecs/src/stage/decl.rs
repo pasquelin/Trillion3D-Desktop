@@ -282,10 +282,30 @@ impl SystemDecl {
     }
 }
 
+/// What the one that assembles a graph lends every building of its systems
+/// (`SystemSetup::with_host`): read by a parameter that knows it, never by the world. Its
+/// `Debug` says only whether one is lent.
+#[derive(Clone, Copy)]
+pub(crate) struct SetupHost<'a>(Option<&'a (dyn core::any::Any + Send + Sync)>);
+
+impl<'a> SetupHost<'a> {
+    /// What is lent, if anything.
+    pub(crate) fn get(self) -> Option<&'a (dyn core::any::Any + Send + Sync)> {
+        self.0
+    }
+}
+
+impl core::fmt::Debug for SetupHost<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(if self.0.is_some() { "lent" } else { "none" })
+    }
+}
+
 /// What the building of a system is told: the world its graph is compiled for, the types of
 /// that world, the place the node will take in the graph — its rank, which the compiler of
 /// the graph knows before it pushes the node (docs/design/ecs.md amendment 24 point 3) —, the
-/// pass of the step it is built for, and the graph it is in.
+/// pass of the step it is built for, the graph it is in, and what the one that assembles the
+/// graph lends its systems.
 #[derive(Clone, Copy, Debug)]
 pub struct SystemSetup<'a> {
     /// The world the graph is compiled for.
@@ -315,6 +335,9 @@ pub struct SystemSetup<'a> {
     /// authority (`BuiltSystem::authority_only`), and keeps the queries of a system
     /// `predicted`, not `derived`, to the rows of `Predicted`.
     pub authority: AuthorityCheck,
+    /// What the one that assembles the graph lends the building of each of its systems
+    /// (`with_host`, `NeedBuild::host`); none by default.
+    pub(crate) host: SetupHost<'a>,
 }
 
 impl<'a> SystemSetup<'a> {
@@ -329,6 +352,7 @@ impl<'a> SystemSetup<'a> {
             passes: 1,
             resim: false,
             authority: AuthorityCheck::Off,
+            host: SetupHost(None),
         }
     }
 
@@ -351,6 +375,16 @@ impl<'a> SystemSetup<'a> {
     /// The same setup, for a world of this mode of authority.
     pub const fn with_authority(self, authority: AuthorityCheck) -> Self {
         Self { authority, ..self }
+    }
+
+    /// The same setup, `host` lent to the building of each system: the one that assembles the
+    /// graph gives it to the parameters that know it (`NeedBuild::host`), which convert it;
+    /// the world never reads it.
+    pub const fn with_host(self, host: &'a (dyn core::any::Any + Send + Sync)) -> Self {
+        Self {
+            host: SetupHost(Some(host)),
+            ..self
+        }
     }
 }
 
