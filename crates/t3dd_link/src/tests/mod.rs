@@ -618,7 +618,9 @@ fn welcomed(stream: &mut impl std::io::Read) -> Outcome<(u32, bool)> {
 fn answer_of(message: &[u8]) -> Outcome<(Option<u64>, String)> {
     match wire::read_to_client(message)? {
         ToClient::Answer { id, envelope } => Ok((Some(id), text(envelope)?.to_owned())),
-        ToClient::Refused { id, code, message } => Ok((id, format!("{code}: {message}"))),
+        ToClient::Refused { id, code, message } => {
+            Ok((id, format!("{code}{}{message}", t3dd_base::CODE_SEPARATOR)))
+        }
         other => Err(format!("{other:?}").into()),
     }
 }

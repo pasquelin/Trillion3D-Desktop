@@ -898,7 +898,7 @@ fn said_fault(error: &t3dd_ecs::EcsError, what: &str) {
     t3dd_journal::journal!(
         error,
         "scene",
-        "{}: {}",
+        t3dd_journal::joined_text!("{}", t3dd_journal::CODE_SEPARATOR, "{}"),
         t3dd_base::HasErrorCode::code(error),
         what
     );
